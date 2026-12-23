@@ -26,6 +26,8 @@ impl Carrier {
 }
 pub(super) struct Carriage {
     pub(super) body: Carry,
+    /// Who carried it, whose alone it is.
+    pub(super) caller: Option<Caller>,
     pub(super) host: usize,
     link: Link,
 }
@@ -157,7 +159,12 @@ impl Daemon {
         }
     }
 
-    pub(super) async fn carry(&self, name: &str, body: &Carry) -> Result<Provisioned<ProviderDeclaration>, ProvisionError> {
+    pub(super) async fn carry(
+        &self,
+        name: &str,
+        body: &Carry,
+        caller: Option<Caller>,
+    ) -> Result<Provisioned<ProviderDeclaration>, ProvisionError> {
         crate::exposures::check_named("provider", name)?;
         self.not_configured(name)?;
         let Some(environment) = body.parent.environment.clone() else {
@@ -165,7 +172,7 @@ impl Daemon {
         };
         let _turn = self.turns(name).write_owned().await;
         if let Some(carriage) = self.carrier(name).and_then(|c| c.carriage.clone()) {
-            if carriage.body != *body {
+            if carriage.body != *body || carriage.caller != caller {
                 return Err(refused(format!("provider {name} is carried from a different body; remove it first")).into());
             }
             return Ok(Provisioned::Existing(self.declared(name, &self.statuses())));
@@ -205,7 +212,7 @@ impl Daemon {
             listener,
             self.stopping.subscribe(),
         ));
-        let carriage = Arc::new(Carriage { body: body.clone(), host, link });
+        let carriage = Arc::new(Carriage { body: body.clone(), caller, host, link });
         let relay = Relay { task, socket: socket.clone() };
         let carrier = Carrier { parent: parent.clone(), endpoint, socket: socket.clone(), _relay: relay, carriage: Some(carriage.clone()) };
         // Before the host has it: configuring may already dial the endpoint.
@@ -387,15 +394,19 @@ impl Daemon {
             let row = |resource, unit: &str, limit: Option<f64>| ResourceQuota {
                 key: QuotaKey { region: None, class: None, resource },
                 unit: unit.into(),
-                in_use: None,
+                in_use: quota.resources.iter().find(|r| r.key.resource == resource).and_then(|r| r.in_use),
                 limit,
             };
-            quota.resources.retain(|r| !matches!(r.key.resource, ResourceKind::Cpu | ResourceKind::Memory | ResourceKind::Disk));
-            quota.resources.extend([
+            let rows = [
                 row(ResourceKind::Cpu, "{vCPU}", Some(size.cpus)),
                 row(ResourceKind::Memory, "By", Some(size.memory_bytes as f64)),
                 row(ResourceKind::Disk, "By", size.disk_bytes.map(|disk| disk as f64)),
-            ]);
+            ];
+            if let Some(memory) = &mut quota.machine_memory {
+                memory.limit_bytes = size.memory_bytes;
+            }
+            quota.resources.retain(|r| !matches!(r.key.resource, ResourceKind::Cpu | ResourceKind::Memory | ResourceKind::Disk));
+            quota.resources.extend(rows);
         }
         Ok(quota)
     }

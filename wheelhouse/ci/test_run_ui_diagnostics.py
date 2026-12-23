@@ -26,7 +26,7 @@ CHECKED_IN = CI / "ui-diagnostics.toml"
 # The Windows job's set; tools/run-windows-diagnostics.ps1 takes it from --names.
 WINDOWS = [
     "shared_ui", "sidebar", "placement", "scroll_region", "preview", "tooltip", "panel", "jackstay_input",
-    "terminal_link", "terminal_clipboard", "terminal_selection", "terminal_glyph", "glyph_raster", "rich_text", "rich_text_queue",
+    "terminal_link", "terminal_clipboard", "terminal_selection", "terminal_glyph", "glyph_raster", "rich_text", "rich_text_queue", "page_parts", "picker_page",
     "table", "text_view", "glass", "popup_windows", "unseen_frame", "idle_frame",
 ]
 UISHELL_MAIN = CI.parent / "native" / "src" / "uishell" / "uishell_main.c"
@@ -165,8 +165,10 @@ class Runner(unittest.TestCase):
         """
         result = self.run_list(toml, "--os", "macos", fail="two", status=5)
         self.assertEqual(result.returncode, 5)
-        self.assertIn("failed (exit 5)", result.stderr)
-        self.assertIn("--two_diagnostics", result.stderr)
+        for stream in (result.stdout, result.stderr):
+            last = stream.splitlines()[-1]
+            self.assertTrue(last.startswith("run-ui-diagnostics: failed (exit 5): "), last)
+            self.assertIn("--two_diagnostics", last)
         self.assertEqual(self.flags(), ["--one_diagnostics", "--two_diagnostics"])
 
     def test_a_failing_command_stops_the_run(self):

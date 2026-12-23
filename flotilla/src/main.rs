@@ -149,7 +149,7 @@ async fn run_command(cli: Cli, command: Option<SubCommand>, format: OutputFormat
 
         Some(SubCommand::DaemonBridge) => run_daemon_bridge(&cli).await,
         Some(SubCommand::Complete(CompleteArgs { line, cursor_pos })) => {
-            run_complete(&line, cursor_pos);
+            run_complete(&cli, &line, cursor_pos).await;
             Ok(())
         }
         Some(SubCommand::Completions(CompletionsArgs { shell })) => {

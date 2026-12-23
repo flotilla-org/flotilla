@@ -4,8 +4,8 @@
 use std::collections::BTreeSet;
 
 use flotilla_agent_connector::{
-    log_set, push_turn, Fork, FormatTraits, HomeFiles, LaunchPlan, LaunchRequest, Launcher, LogFilePattern, LogRole, Replacement,
-    SessionLog, SessionLogs, SessionShape, ShapeId, Speaker, ThreadId, Turn, TUI_SHAPE,
+    log_set, push_turn, Fork, FormatTraits, HomeFiles, LaunchPlan, LaunchRequest, Launcher, LogFilePattern, LogRole, MemoryTree,
+    Replacement, SessionLog, SessionLogs, SessionShape, ShapeId, Speaker, ThreadId, Turn, TUI_SHAPE,
 };
 
 pub const HARNESS: &str = "codex";
@@ -173,21 +173,40 @@ impl SessionLog for Rollouts {
             if !restore.insert(path.clone()) {
                 continue;
             }
-            let Some(base) = home.first_line(&path).as_deref().and_then(history_base) else { continue };
+            let Some((base, _)) = home.first_line(&path).as_deref().and_then(history_base) else { continue };
             pending.extend(paths.iter().filter(|candidate| rollout_id(candidate) == Some(base.as_str())).cloned());
         }
         restore
+    }
+
+    fn missing_history(&self, thread: &ThreadId, home: &dyn HomeFiles) -> BTreeSet<String> {
+        let restore = self.restore_set(thread, home);
+        let bases = restore.iter().filter_map(|path| home.first_line(path).as_deref().and_then(history_base));
+        let held =
+            |base: &str, end: u64| restore.iter().any(|path| rollout_id(path) == Some(base) && home.len(path).is_none_or(|len| len >= end));
+        bases.filter(|(base, end)| !held(base, *end)).map(|(base, _)| base).collect()
+    }
+
+    /// Memories are off until `[features] memories` is set. They are under `memories/`, or
+    /// `memories_v2/` in a home first given them by a newer version
+    /// (https://developers.openai.com/codex/memories). Codex rebuilds the Git baseline and the
+    /// diff it consolidates from, so neither is memory.
+    fn memory(&self) -> &'static [MemoryTree] {
+        const EXCEPT: &[&str] = &[".git", "phase2_workspace_diff.md"];
+        &[MemoryTree { root: "memories", except: EXCEPT }, MemoryTree { root: "memories_v2", except: EXCEPT }]
     }
 }
 
 /// The rollout a `session_meta` line names as holding the thread's earlier history. Codex calls
 /// it `thread_id`, but it is a rollout id: a reverted thread's rollout carries one of its own.
-fn history_base(first_line: &[u8]) -> Option<String> {
+/// With it, how many of that rollout's bytes are the thread's history.
+fn history_base(first_line: &[u8]) -> Option<(String, u64)> {
     let line: serde_json::Value = serde_json::from_slice(first_line).ok()?;
     if line["type"] != "session_meta" {
         return None;
     }
-    line["payload"]["history_base"]["thread_id"].as_str().map(str::to_owned)
+    let base = &line["payload"]["history_base"];
+    Some((base["thread_id"].as_str()?.to_owned(), base["end_byte_offset"].as_u64().unwrap_or(0)))
 }
 
 /// The id a rollout's file name carries: its thread's, or after a revert the one after `_`.

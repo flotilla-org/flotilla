@@ -7,11 +7,10 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_protocol::UsageWindowReport;
-use flotilla_resources::account_access::requester_parts;
 use tracing::debug;
 
 /// The credential AgentSession `session`'s role is bound to for `item`, the harness adapter that
-/// declared the requirement (`claude-code`), if an open binding names one.
+/// declares the access (`claude-code`), if an open binding names one.
 pub(crate) async fn bound_credential(
     daemon: &InProcessDaemon,
     namespace: &str,
@@ -27,12 +26,11 @@ pub(crate) async fn bound_credential(
     let Some(record) = record else { return Ok(None) };
     let spec = record.spec();
     let (Some(convoy), Some(role)) = (spec.convoy.as_ref(), spec.role.as_ref()) else { return Ok(None) };
-    let bindings = daemon.account_records().convoy_bindings(namespace, convoy.name.as_ref(), true).await?;
-    Ok(bindings
-        .into_iter()
-        .filter(|binding| binding.spec.state.value.is_open() && binding.spec.item == item)
-        .find(|binding| requester_parts(&binding.spec.requester).is_some_and(|(_, bound)| bound == role.as_ref()))
-        .map(|binding| binding.spec.credential.0.to_string()))
+    let declarations = daemon.discovery_runtime().account_declarations();
+    let Some(access) = declarations.access(item) else { return Ok(None) };
+    // As its launch reads it: a binding is its convoy's home's, which need not be this host (#5188).
+    let binding = daemon.account_records().requester_binding(namespace, convoy.name.as_ref(), role.as_ref(), access).await?;
+    Ok(binding.filter(|binding| binding.spec.state.value.is_open()).map(|binding| binding.spec.credential.0.to_string()))
 }
 
 /// Records what AgentSession `session`, running `item`, reported, against the credential its

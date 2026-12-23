@@ -13,5 +13,5 @@ RUN set -eu; \
     test -x "${bin}/postgres"; \
     mkdir -p /opt/flotilla; \
     ln -s "${bin}" /opt/flotilla/postgres-bin
-ENV PATH="/opt/flotilla/postgres-bin:${PATH}"
+ENV PATH="/opt/flotilla/bin:/opt/flotilla/postgres-bin:${PATH}"
 COPY --from=postgres --chmod=0644 prelude.d/60-postgres.sh /etc/flotilla/prelude.d/60-postgres.sh

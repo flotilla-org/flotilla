@@ -91,6 +91,7 @@ use flotilla_resources::{
 };
 #[cfg(test)]
 use flotilla_resources::{ConditionValue, TerminalSessionIdentity};
+use flotilla_store::keyed_table::KeyedTable;
 use flotilla_store::kind_ports::{ApplyMeta, KindKeyed, KindListed};
 use flotilla_store::resolve_project_issue_sources;
 use futures::{FutureExt, StreamExt};
@@ -820,6 +821,7 @@ pub struct InProcessDaemon {
     local_host_identity: std::sync::OnceLock<local_host::LocalHostIdentity>,
     /// The tables the daemon runtime serves from this host's memory.
     memory_tables: std::sync::Mutex<Vec<Arc<dyn memory_tables::MemoryTable>>>,
+    keyed_tables: std::sync::Mutex<Vec<Arc<dyn KeyedTable>>>,
     dispatch_board_cache: dispatch_board::DispatchBoardCache,
     /// VCS capabilities are selected once for each checkout in its execution environment.
     checkout_providers: Arc<CheckoutProviders>,
@@ -1733,6 +1735,7 @@ impl InProcessDaemon {
             forge_budgets,
             local_host_identity: std::sync::OnceLock::new(),
             memory_tables: std::sync::Mutex::default(),
+            keyed_tables: std::sync::Mutex::default(),
             checkout_providers: Arc::clone(&checkout_providers),
             checkout_namespace_changes: tokio::sync::watch::channel(()).0,
             repository_providers: Mutex::new(HashMap::new()),
@@ -3529,10 +3532,17 @@ impl InProcessDaemon {
             }
         }
         for repository in &convoy.spec.repositories {
-            // Once a checkout exists, its owning environment resolves live
-            // branch/upstream facts. The provisioning ref is no longer evidence
-            // of the branch the crew is working on, even before it opens a PR.
-            if checkouts.values().any(|checkout| checkout.spec.repo_ref() == &repository.repo_ref) {
+            // A checkout's inspection names a change request only once the convoy is associated
+            // with one, and that one is then the evidence. Until then the forge observers' record
+            // of the convoy's branch is all that finds a PR its crew opened and has not submitted
+            // (#5193).
+            let mut checked_out = false;
+            let mut named = false;
+            for checkout in checkouts.values().filter(|checkout| checkout.spec.repo_ref() == &repository.repo_ref) {
+                checked_out = true;
+                named |= checkout.inspection().is_some_and(|inspection| inspection.change_request.is_some());
+            }
+            if named {
                 continue;
             }
             match self.admission.resolve_convoy_change_request(std::slice::from_ref(&repository.repo_ref), branch, None).await {
@@ -3548,6 +3558,10 @@ impl InProcessDaemon {
                     }
                 }
                 Ok(_) => {}
+                // A checkout completes the scan its landing waits for, whether or not the records read.
+                Err(error) if checked_out => {
+                    tracing::warn!(convoy = convoy_name, %branch, repository = %repository.repo_ref, %error, "a checked out branch's change request record did not read");
+                }
                 Err(error) => errors.push(error),
             }
         }
@@ -4426,6 +4440,7 @@ impl InProcessDaemon {
             manifest_roots: &*self.manifest_roots,
             attentions: self.attentions(),
             decisions: self.admission.decision_documents(),
+            change_request_branches: self.change_request_branches.get().map(|branches| &**branches),
         }
     }
 
@@ -4492,6 +4507,16 @@ impl InProcessDaemon {
     /// The tables this host serves from its memory.
     pub fn memory_tables(&self) -> Vec<Arc<dyn memory_tables::MemoryTable>> {
         self.memory_tables.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    /// Serve `table`, which this host keeps up by change, beside those installed before it.
+    pub fn install_keyed_table(&self, table: Arc<dyn KeyedTable>) {
+        self.keyed_tables.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(table);
+    }
+
+    /// The tables this host keeps up by change.
+    pub fn keyed_tables(&self) -> Vec<Arc<dyn KeyedTable>> {
+        self.keyed_tables.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
     }
 
     /// This daemon's own host as read in memory now.
@@ -5694,6 +5719,9 @@ impl InProcessDaemon {
             CommandAction::ConvoyStart { .. } => {
                 let command = self.with_starter(command, caller.as_ref()).await;
                 return boxed_action!(admission.execute_action_convoy_start(id, &command, &dispatching_principal_ref));
+            }
+            CommandAction::ConvoyPreview { .. } => {
+                return boxed_action!(admission.execute_action_convoy_preview(id, &command, &dispatching_principal_ref))
             }
             CommandAction::ConvoyRebind { .. } => return boxed_action!(admission.execute_action_convoy_rebind(id, &command)),
             CommandAction::ConvoyCreate { .. } => {

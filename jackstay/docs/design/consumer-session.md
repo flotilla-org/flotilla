@@ -1,0 +1,59 @@
+# Consumer sessions
+
+`jackstay::consumer` is a viewer's connection to one source: it opens the link,
+negotiates tracks, attaches media, forwards input and affordances, and keeps a
+one-frame mailbox the viewer drains at its own pace. Wheelhouse uses it behind
+its `wh_js_*` C facade (`wheelhouse/crates/wheelhouse-ffi/src/jackstay.rs`);
+Porthole uses the link and track selection for its own captures. There is one
+copy of each rule here; the C that used to hold them is gone (#5118).
+
+## Shape
+
+`Session::start(Config)` spawns two workers and returns at once.
+
+- **Media worker.** One *incarnation* per connection: open the route, set up a
+  path (CPU frames, native import, or native read-back), post frames until the
+  producer goes or the viewer stops, then reconnect after a short delay. The
+  incarnation's `Drop` is the common epilogue: cancel any wait, release the
+  mailbox frame if the viewer never took it, retire release timelines once no
+  held frame uses them, forget affordances and close an input track offered
+  on the media link.
+- **Input worker.** Connects the separate input endpoint, if any, and forwards
+  queued events; a reset from the producer bumps `input_epoch` and drops the
+  queue.
+
+The viewer calls `snapshot(&mut State, take, after)` once a frame. It fills a
+caller-owned `State` (fixed buffers, `Copy`) and, when asked, takes the mailbox
+frame newer than `after`. `State::frame_pending` says a frame is still waiting
+after this snapshot, so a viewer that declined one (not drawn, not admitted)
+knows to ask for another redraw without polling. Neither snapshot nor taking
+a frame allocates.
+
+## Routes
+
+| Route | Link | Then |
+|---|---|---|
+| `Link { handshake: true }` | Local Endpoint | v3 track handshake, then CPU setup on the video track |
+| `Link { handshake: false }` | Local Endpoint | the native loop gets the raw link (D3D11) |
+| `Attach` | Local Endpoint | an application exchange (Porthole's attach), then the track handshake |
+| `Service` | none | the native loop connects its own service (macOS Mach); the session opens the control link |
+
+The handshake runs on every route that has a link, including after Porthole's
+attach reply: Porthole's server has performed it there since its track-handshake
+change, and Wheelhouse's earlier C path skipped it.
+
+## Native media
+
+GPU work stays with the viewer: a `NativeMedia` runs one incarnation on the
+media worker and talks back only through `Incarnation` (`stopping`,
+`post_native`, `post_pixels`, `register_timeline`, `setup`, `wait_ready`,
+`tick`). Wheelhouse's D3D11 and Metal loops are C, reached through the
+`wh_js_run_*` hooks. A posted native frame moves into the mailbox; the viewer
+gives it back with `release` and a release value for the incarnation's
+timeline.
+
+## Allocation
+
+Per-frame calls on either side (snapshot, take, release, post, `stopping`,
+`tick`) allocate nothing; `wheelhouse-ffi/tests/jackstay_allocations.rs`
+counts them. CPU frames are copied into a `malloc` block the viewer frees.

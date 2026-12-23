@@ -1,0 +1,271 @@
+//! Lens-local depth. Never change the light map, facing atlas or study cameras.
+use super::*;
+
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Policy {
+    #[default]
+    Forward,
+    Primary,
+    Observers,
+    All,
+}
+
+impl Policy {
+    pub fn reversed(self, role: ViewRole) -> bool {
+        matches!(
+            (self, role),
+            (Self::All, _)
+                | (Self::Primary, ViewRole::Primary)
+                | (Self::Observers, ViewRole::Observer)
+        )
+    }
+}
+
+pub(super) fn projection(camera: Camera, aspect: f32) -> glam::Mat4 {
+    let mut p = lh::proj::directx::perspective(camera.fov_y, aspect, 0.04, 180.);
+    // Set clip.z = near before combining with view. Subtracting forward
+    // depth from 1 after projection would already have lost the low bits.
+    p.z_axis.z = 0.;
+    p.w_axis.z = 0.04;
+    p * lh::view::look_at_mat4(camera.eye, camera.target, Vec3::Y)
+}
+
+// Explicit layout for paired and deferred pipelines. Auto layouts are pipeline-exclusive.
+// Both variants then consume the same lighting, facing and water bind groups.
+pub(super) fn pipelines(
+    d: &Device,
+    desc: &RenderPipelineDescriptor<'_>,
+    lights: &[BindGroupEntry<'_>],
+    enabled: bool,
+) -> (RenderPipeline, Option<RenderPipeline>) {
+    if !enabled {
+        return (d.create_render_pipeline(desc), None);
+    }
+    let fs = desc.fragment.as_ref().and_then(|f| f.entry_point);
+    let (_, shared) = shared_layout(d, desc.label, lights, fs);
+    let mut paired = RenderPipelineDescriptor {
+        layout: Some(&shared),
+        ..desc.clone()
+    };
+    let forward = d.create_render_pipeline(&paired);
+    paired.depth_stencil.as_mut().unwrap().depth_compare = Some(CompareFunction::GreaterEqual);
+    if fs == Some("sky") {
+        paired.vertex.entry_point = Some("screenFar");
+    }
+    (forward, Some(d.create_render_pipeline(&paired)))
+}
+
+pub(super) fn shared_layout(
+    d: &Device,
+    label: Option<&str>,
+    lights: &[BindGroupEntry],
+    fs: Option<&str>,
+) -> (BindGroupLayout, PipelineLayout) {
+    let buffer = |ty| BindingType::Buffer {
+        ty,
+        has_dynamic_offset: false,
+        min_binding_size: None,
+    };
+    let texture = |sample_type| BindingType::Texture {
+        sample_type,
+        view_dimension: TextureViewDimension::D2,
+        multisampled: false,
+    };
+    let image = texture(TextureSampleType::Float { filterable: true });
+    let filter = BindingType::Sampler(SamplerBindingType::Filtering);
+    let storage = buffer(BufferBindingType::Storage { read_only: true });
+    let entry = |binding, ty| BindGroupLayoutEntry {
+        binding,
+        ty,
+        visibility: ShaderStages::VERTEX_FRAGMENT,
+        count: None,
+    };
+    let layout = |entries: &[BindGroupLayoutEntry]| {
+        d.create_bind_group_layout(&BindGroupLayoutDescriptor { label, entries })
+    };
+    let lighting = layout(
+        &lights
+            .iter()
+            .map(|e| {
+                entry(
+                    e.binding,
+                    match e.binding {
+                        0 => buffer(BufferBindingType::Uniform),
+                        1 => texture(TextureSampleType::Depth),
+                        2 => BindingType::Sampler(SamplerBindingType::Comparison),
+                        3 | 8 => image,
+                        4 => filter,
+                        5..=7 => storage,
+                        _ => unreachable!(),
+                    },
+                )
+            })
+            .collect::<Vec<_>>(),
+    );
+    let inputs = match fs {
+        Some("shade" | "shadeLake") => Some(layout(&[
+            entry(0, filter),
+            entry(1, image),
+            entry(2, image),
+        ])),
+        Some("developDisc") => Some(layout(&[entry(3, storage), entry(4, storage)])),
+        _ => None,
+    };
+    let groups = [Some(&lighting), inputs.as_ref()];
+    let shared = d.create_pipeline_layout(&PipelineLayoutDescriptor {
+        label,
+        bind_group_layouts: &groups[..1 + usize::from(inputs.is_some())],
+        immediate_size: 0,
+    });
+    (lighting, shared)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reciprocal_depth_and_unprojection() {
+        for lens in 0..5 {
+            let camera = crate::camera(lens);
+            let forward = camera.matrix(1.8);
+            let reverse = projection(camera, 1.8);
+            let d = (camera.target - camera.eye).normalize();
+            for z in [0.05, 1., 80., 179., 10000.] {
+                let p = camera.eye + d * z + Vec3::X * (z * 0.1);
+                let clip = reverse.project_point3(p);
+                assert!((clip.truncate() - forward.project_point3(p).truncate()).length() < 1e-5);
+                assert!((clip.z * (forward * p.extend(1.)).w - 0.04).abs() < 1e-5);
+                assert!(reverse.project_point3(p + d * 0.01).z < clip.z);
+                assert!(reverse.inverse().project_point3(clip).distance(p) < 0.00001 * z.max(1.));
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires Metal"]
+    fn millimetre_overlap() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::{block_on, Sun};
+        let adapter = block_on(Instance::default().request_adapter(&Default::default()))?;
+        let (d, q) = block_on(adapter.request_device(&Default::default()))?;
+        let format = TextureFormat::Rgba8UnormSrgb;
+        let mut renderer = Renderer::with_options(
+            &d,
+            format,
+            RendererOptions {
+                depth: Policy::Primary,
+                partial_indices: true,
+                ..Default::default()
+            },
+        );
+        let other = Renderer::new(&d, format);
+        assert!(renderer.partial_indices && !other.partial_indices);
+        assert_eq!(other.depth, Policy::Forward);
+        assert_eq!(renderer.depth, Policy::Primary);
+        drop(other);
+        let size = Extent3d {
+            width: 64,
+            height: 64,
+            depth_or_array_layers: 1,
+        };
+        let target = d.create_texture(&TextureDescriptor {
+            label: None,
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view = target.create_view(&Default::default());
+        let mut mesh = Mesh::default();
+        for (z, color) in [(80., [1., 0., 0., 2.]), (80.001, [0., 1., 0., 2.])] {
+            for [x, y] in [[-30., -30.], [30., -30.], [0., 30.]] {
+                mesh.vertices.push(Vertex {
+                    position: [x, y, z, 0.],
+                    normal: [0., 0., -1., 0.5],
+                    color,
+                });
+            }
+        }
+        let camera = Camera {
+            eye: Vec3::ZERO,
+            target: Vec3::Z,
+            fov_y: 1.,
+        };
+        let mut samples = Vec::new();
+        for indices in [
+            vec![0, 1, 2],
+            vec![3, 4, 5],
+            vec![0, 1, 2, 3, 4, 5],
+            vec![3, 4, 5, 0, 1, 2],
+        ] {
+            mesh.indices = indices;
+            let mut e = d.create_command_encoder(&Default::default());
+            // Revisit primary without a prepare. Its upload is secondary,
+            // but the depth convention must still be primary.
+            const BYTES: usize = 64 * 256;
+            let read = buffer(&d, 3 * BYTES as u64, BufferUsages::MAP_READ);
+            for i in 0..3 {
+                assert!(renderer.compose_for(
+                    &d,
+                    &q,
+                    &mut e,
+                    &view,
+                    [64, 64],
+                    (i == 0).then_some((
+                        &mesh,
+                        Sun {
+                            direction: Vec3::Y,
+                            time: 0.,
+                            speed: 0.,
+                            shaft: [0.; 4],
+                            bend: Default::default(),
+                        }
+                    )),
+                    Composition::Single {
+                        camera,
+                        original: false,
+                    },
+                    if i == 1 {
+                        ViewRole::Observer
+                    } else {
+                        ViewRole::Primary
+                    },
+                ));
+                e.copy_texture_to_buffer(
+                    target.as_image_copy(),
+                    TexelCopyBufferInfo {
+                        buffer: &read,
+                        layout: TexelCopyBufferLayout {
+                            offset: i * BYTES as u64,
+                            bytes_per_row: Some(256),
+                            rows_per_image: None,
+                        },
+                    },
+                    size,
+                );
+            }
+            q.submit([e.finish()]);
+            read.slice(..).map_async(MapMode::Read, |r| r.unwrap());
+            d.poll(PollType::wait_indefinitely())?;
+            let pixels = read.slice(..).get_mapped_range()?;
+            assert!(
+                pixels[..BYTES] == pixels[2 * BYTES..],
+                "held primary changed"
+            );
+            let p = 32 * 256 + 32 * 4;
+            samples.push([
+                pixels[p..p + 3].to_vec(),
+                pixels[p + BYTES..p + BYTES + 3].to_vec(),
+            ]);
+        }
+        eprintln!("near, far, both submission orders [reverse, forward]: {samples:?}");
+        assert_ne!(samples[0][0], samples[1][0]);
+        for i in [2, 3] {
+            assert_eq!(samples[i][0], samples[0][0]);
+        }
+        Ok(())
+    }
+}

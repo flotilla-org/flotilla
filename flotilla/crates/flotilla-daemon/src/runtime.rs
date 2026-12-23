@@ -24,6 +24,7 @@ mod primitives;
 mod provider_path;
 mod purser;
 mod remotes;
+mod restore;
 mod role_consumer;
 mod seed;
 mod session_logs;
@@ -45,17 +46,21 @@ use flotilla_credentials::{codex_central_auth_path, AgentMaterialRegistry, Codex
 use flotilla_crew::convoy::ConvoyReconciler;
 use flotilla_crew::reconcilers::vessel::{ConvoyVesselWake, VesselPlanning, VesselPlanningReads};
 use flotilla_discovery::registry::ProviderRegistry;
+use flotilla_engine_messages::inbox_view::InboxView;
 use flotilla_paths::path_context::DaemonHostPath;
 use flotilla_protocol::CanonicalHostId;
 use flotilla_provisioning::checkout_runtime::ChangeRequestObservations;
 use flotilla_provisioning::engine::ProvisioningLifecycles;
 use flotilla_provisioning::reconcilers::ForgeDefaultBranchResolver;
+use flotilla_provisioning::stored::{definition::FleetDesignationDefinition, project::ProjectDefinition};
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::LANDING_EVIDENCE_TTL;
 use flotilla_resources::{
     host_direct_environment_name, ConditionValue, Convoy, HostCondition, Repository, Resource, ResourceError, Vessel,
 };
+use flotilla_schema::Kind;
 use flotilla_store::{
+    keyed_table::KeyedTable,
     kind_ports::KindKeyed,
     load_metrics::{attributed, caller, inherit_or, within, Attributed},
 };
@@ -88,7 +93,7 @@ use self::tasks::{
 use self::terminal::TerminalControllerRuntime;
 use crate::server::{change_stream::Replication, environment_sockets::EnvironmentSocketService};
 use crate::{
-    blobs::TieredBlobStore,
+    blobs::{FleetStore, TieredBlobStore},
     kind_reads::{cascade_catalog, credential_reads, receiver_catalog},
     resource_manifest::manifest_root_name,
     startup::{phase, result_phase},
@@ -238,6 +243,13 @@ impl DaemonRuntime {
         // Message path the daemon opened over it.
         let (provisioning, lifecycle_followers) = open_provisioning_lifecycles(&daemon).await?;
         daemon.require_lifecycle_reads_installed()?;
+        // Installed before this returns, as it is served from then on; a read brings it up to date.
+        let inbox = InboxView::new(
+            daemon.message_primitives(),
+            options.namespace.clone(),
+            vec![FleetDesignationDefinition::CODE, ProjectDefinition::CODE],
+        );
+        daemon.install_keyed_table(Arc::clone(&inbox) as Arc<dyn KeyedTable>);
         // The account draw reads this host's own crews' usage, and with `[admission]
         // usage_query_url` every host's from the metrics server (#5046).
         let usage = crate::account_usage::FleetUsage::new(
@@ -246,11 +258,18 @@ impl DaemonRuntime {
             Arc::new(flotilla_provider_runtime::LazyHttpClient::default()),
         )?;
         daemon.admission().set_usage_readings(Arc::new(usage));
+        let fleet_stores = FleetStore::connect_all(&daemon_config)?;
+        // Each launch's decision document is kept beside the session logs (#5047). Installed before
+        // this returns, since the daemon serves queries from then on, while it restores (#5184).
+        let session_log_stores = options.session_log_stores.clone().unwrap_or_else(|| session_logs::stores(&fleet_stores));
+        if !session_log_stores.is_empty() {
+            daemon.admission().set_decision_documents(Arc::new(decisions::FleetDecisions::new(session_log_stores.clone())));
+        }
         let manifests = daemon_config.manifests;
         let relay = daemon_config.relay;
         let ntfy = daemon_config.notify.ntfy;
         let forge_default_branches = crate::dummy_fleet::dummy_forge_default_branches(daemon_config.dummy_fleet.as_ref());
-        let blob_store = Arc::new(TieredBlobStore::from_config(config.state_dir().as_path(), &daemon_config.blob_stores)?);
+        let blob_store = Arc::new(TieredBlobStore::over(config.state_dir().as_path(), &fleet_stores));
         phase(
             "set_brief_artifact_writer",
             daemon.set_brief_artifact_writer(Arc::new(crate::artifact::SystemBriefArtifactWriter {
@@ -317,6 +336,10 @@ impl DaemonRuntime {
             Arc::clone(&daemon.discovery_runtime().http),
             config.state_dir().as_path().to_path_buf(),
         ));
+        // `flotilla-work` sources mint on this host's relay install; without `[relay]` they are not held here.
+        if let Some(relay) = &relay {
+            credential_store.set_flotilla_work(relay.clone());
+        }
         // Cleanup must precede admitting commands that can mint new staging files.
         if let Err(error) = phase("cleanup_stale_github_app_token_files", credential_store.cleanup_stale_github_app_token_files()).await {
             warn!(%error, "failed to clean up stale GitHub App token staging files");
@@ -493,7 +516,7 @@ impl DaemonRuntime {
                 runtime_health.clone(),
             ),
         ]);
-        if let Some((shipper, service)) = archive_shipper(&daemon, &daemon_config.blob_stores, &runtime_health)? {
+        if let Some((shipper, service)) = archive_shipper(&daemon, fleet_stores, &runtime_health) {
             tasks.push(tokio::spawn(attributed(caller("archive shipper"), shipper.run(service))));
         }
         if let Some(relay) = relay {
@@ -574,6 +597,7 @@ impl DaemonRuntime {
         }
         tasks.push(spawn_charter_reconciliation_task(Arc::clone(&daemon), options.namespace.clone()));
         tasks.push(spawn_charter_head_observer_task(Arc::clone(&daemon)));
+        tasks.push(tokio::spawn(attributed(caller("inbox table"), inbox.follow())));
         if let Some(manifests) = manifests.clone() {
             if manifest_reconciler_enabled(&manifests.reconciler_root, &profile.host_id) {
                 tasks.push(spawn_manifest_reconciler_task(
@@ -686,6 +710,7 @@ impl DaemonRuntime {
                 .maybe_state(controller_state)
                 .provisioning(provisioning)
                 .options(options)
+                .session_log_stores(session_log_stores)
                 .runtime_health(runtime_health)
                 .maybe_front_door(front_door.clone())
                 .maybe_replication(replication)
@@ -710,6 +735,8 @@ struct StartupRestoration {
     /// their controllers.
     provisioning: ProvisioningLifecycles,
     options: RuntimeOptions,
+    /// The stores session logs ship to: the options' own, else the `[[blob_stores]]`.
+    session_log_stores: session_logs::Stores,
     runtime_health: RuntimeHealth,
     /// The main socket's publication through Tender, when the daemon serves one and has Tender.
     front_door: Option<Arc<front_door_publication::FrontDoorPublisher>>,
@@ -846,7 +873,7 @@ impl StartupRestoration {
                 &options.namespace,
                 options.controller_supervision.clone(),
                 runtime_health.clone(),
-                options.session_log_stores.clone(),
+                self.session_log_stores.clone(),
             )
             .into_iter()
             .map(AbortOnDropHandle::new),
@@ -942,7 +969,7 @@ fn spawn_controller_loops(
     namespace: &str,
     supervision: ControllerSupervision,
     runtime_health: RuntimeHealth,
-    session_log_stores: Option<Vec<(String, Arc<dyn object_store::ObjectStore>)>>,
+    session_log_stores: session_logs::Stores,
 ) -> Vec<JoinHandle<()>> {
     let forge_default_branch_resolver = Some(forge_default_branches(&state));
     let namespace_string = namespace.to_string();
@@ -986,10 +1013,11 @@ fn spawn_controller_loops(
     controllers.extend(spawn_clone_controller(&state, provisioning));
     let checkout = spawn_checkout_controller(&state, provisioning, &mut controllers);
     controllers.extend(checkout);
+    // Before the controllers that launch crews, which rebuild their homes from its stores.
+    controllers.extend(session_logs::spawn_session_logs(Arc::clone(&state), session_log_stores));
     let terminal = spawn_terminal_controller(&state, provisioning, &mut controllers);
     let feeders = spawn_feeder_controller(&state, provisioning, &mut controllers);
     controllers.push(feeder_activity::spawn_feeder_activity(Arc::clone(&state)));
-    controllers.extend(session_logs::spawn_session_logs(Arc::clone(&state), session_log_stores));
     controllers.extend(terminal);
     controllers.extend(feeders);
     let vessel = spawn_vessel_controller(&state, provisioning, &mut controllers);
@@ -1133,15 +1161,15 @@ pub fn engine_opener(config: &ConfigStore) -> flotilla_core::in_process::EngineO
 /// store. None without a store to ship to.
 fn archive_shipper(
     daemon: &Arc<InProcessDaemon>,
-    stores: &[flotilla_config::BlobStoreConfig],
+    stores: Vec<Arc<FleetStore>>,
     health: &RuntimeHealth,
-) -> Result<Option<(archive::ArchiveShipper, Arc<flotilla_schema_sqlite::stream::Service>)>, String> {
+) -> Option<(archive::ArchiveShipper, Arc<flotilla_schema_sqlite::stream::Service>)> {
     let decided = daemon.decided_store();
     if stores.is_empty() {
         info!("no [[blob_stores]] configured: ended engine resources stay local");
-        return Ok(None);
+        return None;
     }
-    let targets = archive::targets(stores)?;
+    let targets = archive::targets(stores);
     let health = health.clone();
     let shipper = archive::ArchiveShipper::new(
         decided.store(),
@@ -1150,7 +1178,7 @@ fn archive_shipper(
         daemon.clock_for_scenarios(),
         Arc::new(move |condition| health.report_archive(condition)),
     );
-    Ok(Some((shipper, decided)))
+    Some((shipper, decided))
 }
 
 /// `work` with its engine reads counted for `caller` in this daemon's controller metrics.
@@ -1390,7 +1418,8 @@ fn spawn_feeder_controller(
     let provider =
         Arc::new(fearnought::FearnoughtServers::new(Arc::clone(state), Arc::new(flotilla_provider_runtime::ProcessCommandRunner)));
     let records = Arc::clone(&engine.feeder_records) as Arc<dyn flotilla_resources::feeder_records::FeederRecords>;
-    let actuator = FeederActuator::new(Arc::clone(&provider), Arc::clone(&records), home, engine.process_facts.clone());
+    let reads = flotilla_provisioning::engine::reads::StoreReads::new(service.store());
+    let actuator = FeederActuator::new(Arc::clone(&provider), Arc::clone(&records), reads, home, engine.process_facts.clone());
     match Controller::start(
         Arc::clone(&engine.processes),
         Arc::new(actuator),
@@ -1876,53 +1905,6 @@ fn session_lineage(reads: &dyn flotilla_resources::lifecycle_reads::LifecycleRea
     };
     let Some(at) = launches.iter().position(|record| record.name == vessel) else { return own };
     launches[..=at].iter().map(|record| session.replacen(vessel, &record.name, 1)).collect()
-}
-
-/// The harness thread launch `launch` of a crew aboard vessel launch `vessel` continues (#4742):
-/// the one its newest earlier launch was identified with, where `harness`'s connector says its
-/// `shape` resumes. Its earlier launches include those aboard its work's earlier vessel launches
-/// in its convoy, as a standing convoy relaunched in place runs them (#4957). None starts a new
-/// thread, as an unreadable record does: a crew is never kept from launching by it.
-async fn earlier_thread(
-    daemon: &InProcessDaemon,
-    harness: &str,
-    shape: &str,
-    launch: &str,
-    vessel: &str,
-) -> Option<flotilla_agent::adapter::ResumedThread> {
-    let launcher = flotilla_protocol::agent_choice::launcher(harness)?;
-    if !launcher.resumes(&flotilla_agent_connector::ShapeId::new(shape)) {
-        return None;
-    }
-    let sessions = Arc::clone(daemon.message_primitives().sessions());
-    let reads = daemon.lifecycle_reads();
-    let (named, recorded, vessel) = (launch.to_owned(), harness.to_owned(), vessel.to_owned());
-    let found = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
-        let lineage = session_lineage(&*reads, &named, &vessel);
-        sessions.earlier_thread_in(&lineage, &named, &recorded)
-    }))
-    .await;
-    let earlier = match found {
-        Ok(Ok(earlier)) => earlier?,
-        Ok(Err(error)) => {
-            warn!(%launch, %error, "the crew's earlier thread could not be read; it starts a new one");
-            return None;
-        }
-        Err(error) => {
-            warn!(%launch, %error, "the read of the crew's earlier thread did not finish; it starts a new one");
-            return None;
-        }
-    };
-    match flotilla_agent_connector::ThreadId::new(earlier.thread) {
-        Ok(thread) => {
-            info!(%launch, %harness, %thread, started_by = %earlier.started_by, "the launch continues its crew's earlier thread");
-            Some(flotilla_agent::adapter::ResumedThread { thread, started_by: earlier.started_by })
-        }
-        Err(error) => {
-            warn!(%launch, %error, "the crew's earlier thread cannot be resumed; it starts a new one");
-            None
-        }
-    }
 }
 
 /// Each new feeder launch's AgentSession, created with the launch and named as it, for its role

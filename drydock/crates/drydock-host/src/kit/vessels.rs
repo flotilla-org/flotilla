@@ -31,6 +31,9 @@ pub struct Record {
     /// Absent for a vessel made by hand, which is listed unlabelled.
     #[serde(default)]
     pub label: Option<String>,
+    /// Absent for a vessel made before callers were recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<Caller>,
     #[serde(default)]
     pub size: Option<Size>,
     #[serde(default)]
@@ -89,6 +92,11 @@ pub trait Machine: Send + Sync + 'static {
     /// not be asked. An agent mid-upgrade has no socket for a moment, so the
     /// process decides, not the socket.
     async fn running(&self, id: &str, c: &Credentials) -> Result<bool>;
+    /// The end of the agent's log, for the error when it fails to start; `None`
+    /// where the machine does not read it.
+    async fn log_end(&self, _id: &str, _: &Credentials) -> Option<String> {
+        None
+    }
     /// How long to wait between looks at an agent that is starting.
     fn startup_poll(&self) -> Duration {
         Duration::from_millis(50)
@@ -102,13 +110,19 @@ pub trait Machine: Send + Sync + 'static {
     async fn connect(&self, id: &str, c: &Credentials) -> Result<ByteStream>;
     /// A stream to the Unix socket at `path` on the machine.
     async fn open(&self, path: &Path) -> Result<ByteStream>;
-    /// What the machine states of its capacity, for a machine that states it.
-    async fn quota(&self, _: &Credentials) -> Option<Result<Quota>> {
-        None
+    /// What the machine has for its vessels, for a machine that states it.
+    async fn capacity(&self, _: &Credentials) -> Result<Capacity> {
+        Err(refused("this machine states no capacity"))
     }
     fn states_capacity(&self) -> bool {
         false
     }
+}
+
+/// What a machine has for its vessels.
+pub struct Capacity {
+    pub cpus: f64,
+    pub memory: MachineMemory,
 }
 
 pub fn not_found() -> ProtocolError {
@@ -126,8 +140,9 @@ pub fn valid_id(prefix: &str, id: &str) -> bool {
         .and_then(|rest| rest.strip_prefix('-'))
         .is_some_and(|hex| hex.len() == 12 && hex.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
 }
-pub fn environment_id(prefix: &str, label: &str) -> String {
-    format!("{prefix}-{}", &format!("{:x}", Sha256::digest(label.as_bytes()))[..12])
+/// The id a request's [`holder`](ProvisionRequest::holder) gives its environment.
+pub fn environment_id(prefix: &str, holder: &str) -> String {
+    format!("{prefix}-{}", &format!("{:x}", Sha256::digest(holder.as_bytes()))[..12])
 }
 fn prepared_id(image_digest: &str, platform: &Platform) -> String {
     format!("prepared-{}", &format!("{:x}", Sha256::digest(format!("{image_digest}\n{platform}").as_bytes()))[..12])
@@ -217,8 +232,10 @@ impl<M: Machine> Vessels<M> {
             Observation::Stopped { cause: Some(StopCause::GuestHalted), kept: None }
         };
         Environment {
+            resources: None,
             id: found.id,
             label: found.record.label,
+            caller: found.record.caller,
             provider: self.name.clone(),
             state,
             granted_size: found.record.size,
@@ -242,13 +259,18 @@ impl<M: Machine> Vessels<M> {
                 }
                 // A machine that cannot be asked is asked again until the deadline.
                 if let Ok(false) = self.machine.running(id, c).await {
-                    return Err(unavailable(format!("agent exited during startup; see {LOG} in the vessel's directory")));
+                    return Err("agent exited during startup".to_owned());
                 }
                 tokio::time::sleep(self.machine.startup_poll()).await;
             }
         })
         .await;
-        ready.unwrap_or_else(|_| Err(unavailable(format!("agent did not answer hello within {STARTUP:?}"))))
+        let Err(failure) = ready.unwrap_or_else(|_| Err(format!("agent did not answer hello within {STARTUP:?}"))) else { return Ok(()) };
+        Err(unavailable(match self.machine.log_end(id, c).await.as_deref().map(str::trim_end) {
+            None => format!("{failure}; see {LOG} in the vessel's directory"),
+            Some("") => format!("{failure}; its {LOG} is empty"),
+            Some(end) => format!("{failure}; its {LOG} ends:\n{end}"),
+        }))
     }
 }
 
@@ -282,11 +304,11 @@ impl<M: Machine> Provider for Vessels<M> {
     }
     async fn provision(&self, r: ProvisionRequest, c: &Credentials) -> ProvisionResult {
         let _changing = self.lifecycle.lock().await;
-        let id = environment_id(self.machine.prefix(), &r.label);
+        let id = environment_id(self.machine.prefix(), &r.holder());
         // Only an absent vessel is created. An unreadable or corrupt record is an
         // error, and a directory another label hashed to is never written over.
         match self.found(&id, c).await {
-            Ok(found) if found.record.label.as_deref() == Some(r.label.as_str()) => {
+            Ok(found) if found.record.label.as_deref() == Some(r.label.as_str()) && r.owns(found.record.caller.as_ref()) => {
                 return Ok(Provisioned::Existing(self.environment(found)));
             }
             Ok(_) => {
@@ -310,7 +332,7 @@ impl<M: Machine> Provider for Vessels<M> {
             .into());
         }
         let (size, grant) = self.machine.grant(&r.size, c).await?;
-        let record = Record { label: Some(r.label), size: Some(size), platform: Some(r.prepared.platform), grant };
+        let record = Record { label: Some(r.label), caller: r.caller, size: Some(size), platform: Some(r.prepared.platform), grant };
         self.machine.create(&id, &record, c).await?;
         let left = |error| ProvisionFailure::made(error, &self.name, &id);
         // Reads take no lock, so a list during this start can show the new vessel
@@ -385,7 +407,17 @@ impl<M: Machine> SuspendResume for Vessels<M> {
 
 #[async_trait]
 impl<M: Machine> QuotaOperation for Vessels<M> {
+    /// The machine's CPUs and memory, with its vessels' granted sizes as in
+    /// use, suspended ones included: each holds its size until it is destroyed.
     async fn quota(&self, c: &Credentials) -> Result<Quota> {
-        self.machine.quota(c).await.unwrap_or_else(|| Err(refused("this machine states no capacity")))
+        let Capacity { cpus, memory } = self.machine.capacity(c).await?;
+        let vessels = self.list(c).await?;
+        let running = vessels.iter().filter(|e| e.state == Observation::Running).count();
+        Ok(Quota {
+            concurrency_in_use: Some(running as u64),
+            concurrency_limit: memory.whole.then_some(1),
+            machine_memory: Some(memory),
+            ..Quota::granted(&vessels, Some(cpus), Some(memory.limit_bytes))
+        })
     }
 }

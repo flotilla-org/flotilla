@@ -2499,9 +2499,10 @@ impl Aggregator {
             .filter_map(|session| {
                 let status = session.object.status.as_ref().filter(|status| status.phase == TerminalSessionPhase::Running)?;
                 let name = status.session_id.as_deref().unwrap_or(&session.object.metadata.name);
-                let described = status.attention_obstruction().map(|obstruction| obstruction.describe(name)).or_else(|| {
-                    status.delivery_refusals.as_ref().filter(|refusals| refusals.need_attention()).map(|refusals| refusals.describe(name))
-                })?;
+                let described = status
+                    .attention_obstruction()
+                    .map(|obstruction| obstruction.describe(name))
+                    .or_else(|| status.refusals_needing_attention(name))?;
                 Some(format!("{}: {described}", session.object.spec.role))
             })
             // Several blocked sessions on one vessel show one, chosen
@@ -4152,9 +4153,6 @@ mod tests {
                 .filter(|open| from.is_none_or(|from| from == open.sender) && scope.is_none_or(|scope| open.subject.within(scope)))
                 .cloned()
                 .collect())
-        }
-        async fn clear_within(&self, _: &str, _: &AttentionSubject) -> Result<(), String> {
-            Ok(())
         }
         async fn acknowledged(
             &self,

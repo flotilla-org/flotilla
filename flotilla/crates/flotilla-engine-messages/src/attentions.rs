@@ -9,6 +9,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use flotilla_address::{Address, Kind};
 use flotilla_inbox::InboxBackend;
+use flotilla_messaging::QuestionStanding;
 use flotilla_resources::{
     attentions::{self, Attentions, Fact, OpenAttention, Reclaiming, Sender, Subject},
     convoy::engine::{convoy_reference_address, split_launch, standing_name},
@@ -16,15 +17,13 @@ use flotilla_resources::{
 };
 use flotilla_schema::Timestamp;
 use flotilla_state_machines::{
-    machines::{
-        consumer::ConsumerKind,
-        message::{sent, DropReason, Message, MessageBody, MessageRef, MessageState},
-    },
+    machines::message::{sent, DropReason, Message, MessageBody, MessageRef, MessageSpec, MessageState},
     Resource, Version,
 };
 
 use super::{
-    attention::{Attention, Cause, Read},
+    attention::{convoy_of, Attention, Cause, Read},
+    moot,
     roles::FleetRoles,
     MessagePrimitives,
 };
@@ -57,11 +56,9 @@ impl Held {
         *self.message.state() == MessageState::Pending
     }
 
-    /// Whether a person acknowledged it at or after `began_at`: a settled message's time is when
-    /// it settled.
+    /// Whether a person acknowledged it at or after `began_at`.
     fn answers(&self, began_at: DateTime<Utc>) -> bool {
-        matches!(self.message.state(), MessageState::Settled { receiver: Some(receiver), .. } if receiver.kind == ConsumerKind::Person)
-            && self.message.since() >= Timestamp::from_datetime(&began_at)
+        moot::acknowledged(&self.message).is_some_and(|at| at >= Timestamp::from_datetime(&began_at))
     }
 }
 
@@ -81,15 +78,6 @@ fn subject_of(address: &Address, records: &BTreeMap<Address, String>) -> Option<
         (Kind::Checkout, _) => Some(Subject::Checkout { host: address.get(Kind::Host)?.to_owned(), checkout: name }),
         _ => None,
     }
-}
-
-/// The convoy `address` is in, or is.
-fn convoy_of(address: &Address) -> Option<Address> {
-    let mut at = address.clone();
-    while at.kind() != Kind::Convoy {
-        at = at.parent()?;
-    }
-    Some(at)
 }
 
 fn child(parent: &Address, kind: Kind, name: &str) -> Result<Address, String> {
@@ -113,54 +101,37 @@ impl MessagePrimitives {
         }
         self.attentions_among(namespace, &roles, messages.into_iter()).await
     }
-
-    /// The open attentions about `scope`: for a subject in a convoy, only the pending messages
-    /// in the inbox that convoy's attentions are sent to, read by that inbox's index, so a
-    /// reader such as crew list reads no message history.
-    async fn open_about(&self, namespace: &str, scope: Option<&Subject>) -> Result<Vec<Held>, String> {
-        let convoy = match scope {
-            Some(Subject::Convoy { convoy } | Subject::Vessel { convoy, .. } | Subject::ConvoyRole { convoy, .. }) => convoy,
-            _ => return self.held(namespace, None).await,
-        };
-        let Ok(roles) = self.roles_or_wait(namespace).await? else { return Ok(Vec::new()) };
-        let Some(inbox) = self.convoy_attention_inbox(namespace, convoy, &roles).await? else {
-            return self.held(namespace, None).await;
-        };
-        self.attentions_among(namespace, &roles, self.pending_in(&inbox)?.into_iter()).await
-    }
-
-    /// The person inbox a convoy's attentions are sent to, as [`Self::cause`] names it: its
-    /// dispatching principal's role in its project. None when the convoy is not held here.
-    async fn convoy_attention_inbox(&self, namespace: &str, convoy: &str, roles: &FleetRoles) -> Result<Option<Address>, String> {
-        let convoy = match self.keyed_reads().kinds().convoys.get_read(namespace, convoy).await {
-            Ok(convoy) => convoy.object,
-            Err(ResourceError::NotFound { .. }) => return Ok(None),
-            Err(error) => return Err(error.to_string()),
-        };
-        let principal = format!("principal:{}", convoy.spec.dispatching_principal_ref.name);
-        self.person_inbox(namespace, roles, &principal, Some(&convoy.spec.project_ref)).await.map(Some)
-    }
 }
 
 impl MessagePrimitives {
-    /// The message the question of seat `role` of convoy `convoy` waits in (#5060), by its address,
-    /// which `message.answer` takes: the escalation the stall recorded as `escalation`, its record
-    /// name, in the supervising seat's inbox (`supervisor`, a convoy record and role) or a person
-    /// role's; else the stall-judge's open message about the seat, which no escalation names.
-    /// None while this replica holds neither.
-    pub async fn question_message(
+    /// Where the question seat `role` of convoy `convoy` has asked since `began` stands (#5060):
+    /// the message it waits in, whose address `message.answer` takes, or answered, once a reply to
+    /// that message is held here (#5152). The message is the escalation the stall recorded as
+    /// `escalation`, its record name, in the supervising seat's inbox (`supervisor`, a convoy
+    /// record and role) or a person role's; else the stall-judge's message about the seat, which
+    /// no escalation names.
+    pub async fn question_standing(
         &self,
         namespace: &str,
-        convoy: &str,
-        role: &str,
+        (convoy, role): (&str, &str),
+        began: DateTime<Utc>,
         escalation: Option<&str>,
         supervisor: Option<(&str, &str)>,
-    ) -> Result<Option<Address>, String> {
+    ) -> Result<QuestionStanding, String> {
+        let waits = |id: &str| id.parse::<Address>().map(QuestionStanding::Waits).map_err(|error| error.to_string());
         let Some(record) = escalation else {
             let seat = Subject::ConvoyRole { convoy: convoy.to_owned(), role: role.to_owned() };
-            let told = self.open_about(namespace, Some(&seat)).await?;
-            let told = told.into_iter().find(|held| held.sender == Sender::StallJudge && held.subject == seat);
-            return told.map(|held| held.message.name().parse::<Address>().map_err(|error| error.to_string())).transpose();
+            let told = |held: &Held| held.sender == Sender::StallJudge && held.subject == seat;
+            if let Some(held) = self.held(namespace, None).await?.into_iter().find(told) {
+                return waits(held.message.name());
+            }
+            // Answering takes the message, so an answered one is no longer open.
+            for held in self.held(namespace, Some(began)).await?.into_iter().filter(told) {
+                if self.answered(held.message.name(), held.home)? {
+                    return Ok(QuestionStanding::Answered);
+                }
+            }
+            return Ok(QuestionStanding::Untold);
         };
         let mut inboxes = Vec::new();
         if let Some((convoy, role)) = supervisor {
@@ -172,11 +143,22 @@ impl MessagePrimitives {
         }
         inboxes.extend(self.person_inboxes(namespace).await?);
         for inbox in inboxes {
-            if let Some((id, _)) = self.locate_in(&inbox, record)? {
-                return id.parse::<Address>().map(Some).map_err(|error| error.to_string());
-            }
+            let Some((id, home)) = self.locate_in(&inbox, record)? else { continue };
+            return match self.answered(&id, home)? {
+                true => Ok(QuestionStanding::Answered),
+                false => waits(&id),
+            };
         }
-        Ok(None)
+        Ok(QuestionStanding::Untold)
+    }
+
+    /// Whether a reply to message `id`, homed at `home`, is held here.
+    fn answered(&self, id: &str, home: String) -> Result<bool, String> {
+        let replies = self
+            .read()
+            .and_then(|read| read.query::<_, Resource<Message>>(&MessageSpec::by_reply(&MessageRef::new(id, home))))
+            .map_err(|error| error.to_string())?;
+        Ok(!replies.is_empty())
     }
 
     /// The attentions among `messages`: from an attention's sender, about one subject, in text.
@@ -300,7 +282,10 @@ impl MessagePrimitives {
             address: super::convoy_reference_address(name, &convoy.object.spec.project_ref)?,
             revision: convoy.object.metadata.resource_version.clone(),
         };
-        let principal = format!("principal:{}", convoy.object.spec.dispatching_principal_ref.name);
+        let principal = match fact {
+            Fact::Stalled { person: Some(person), .. } => person.clone(),
+            _ => format!("principal:{}", convoy.object.spec.dispatching_principal_ref.name),
+        };
         let inbox = self.person_inbox(namespace, roles, &principal, Some(&convoy.object.spec.project_ref)).await?;
         let cause = match fact {
             Fact::Hold { .. } => Cause::Hold { convoy: held },
@@ -333,7 +318,8 @@ impl MessagePrimitives {
                 Cause::DeliveryHeld { role: Read { address: child(&held.address, Kind::Role, role)?, revision: held.revision } }
             }
             Fact::Stalled { role, .. } => {
-                Cause::Stalled { role: Read { address: child(&held.address, Kind::Role, role)?, revision: held.revision } }
+                let address = role.as_ref().map_or_else(|| Ok(held.address.clone()), |role| child(&held.address, Kind::Role, role))?;
+                Cause::Stalled { subject: Read { address, revision: held.revision } }
             }
             Fact::AccountLimit { role, .. } => {
                 Cause::AccountLimit { role: Read { address: child(&held.address, Kind::Role, role)?, revision: held.revision } }
@@ -403,14 +389,9 @@ impl Attentions for MessagePrimitives {
         self.withdraw_open(self.about(namespace, sender, subject, None).await?).await
     }
 
-    async fn clear_within(&self, namespace: &str, scope: &Subject) -> Result<(), String> {
-        let within = self.held(namespace, None).await?.into_iter().filter(|held| held.subject.within(scope)).collect();
-        self.withdraw_open(within).await
-    }
-
     async fn open(&self, namespace: &str, from: Option<Sender>, scope: Option<&Subject>) -> Result<Vec<OpenAttention>, String> {
         Ok(self
-            .open_about(namespace, scope)
+            .held(namespace, None)
             .await?
             .into_iter()
             .filter(|held| {

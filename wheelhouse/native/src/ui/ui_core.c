@@ -3965,6 +3965,15 @@ ui_set_next_pref_size(Axis2 axis, UI_Size v)
   return (axis == Axis2_X ? ui_set_next_pref_width : ui_set_next_pref_height)(v);
 }
 
+// A radius past half the box's shorter side draws it as a pill: the rect
+// shader distorts a radius larger than that.
+internal F32
+ui_corner_radius_fit(Rng2F32 rect, F32 radius)
+{
+  Vec2F32 dim = dim_2f32(rect);
+  return Clamp(0.f, radius, Min(dim.x, dim.y)/2);
+}
+
 internal void
 ui_push_corner_radius(F32 v)
 {

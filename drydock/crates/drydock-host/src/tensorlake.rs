@@ -312,7 +312,10 @@ impl Tensorlake {
         )?;
         let tags = self.tags(v.name.as_deref());
         Ok(Environment {
+            resources: None,
             label: tags.as_ref().and_then(|t| t.get(LABEL_TAG).cloned()),
+            // A sandbox's name is all it keeps of drydock's, and has no room for one.
+            caller: None,
             id: v.id.to_string(),
             provider: self.name.clone(),
             state: kit::observe(STATES, &v.status),
@@ -688,6 +691,7 @@ impl Provider for Tensorlake {
     async fn provision(&self, r: ProvisionRequest, c: &Credentials) -> ProvisionResult {
         check_prepared(TENSORLAKE, &self.name, &r.prepared, &image_name(&r.prepared.image_digest, &r.prepared.platform))?;
         let policy = Policy::request(&r.egress)?;
+        kit::unrecorded(TENSORLAKE, &r)?;
         let name = sandbox_name(&self.name, &r.label);
         let rows: Vec<Sandbox> = self.paged(&["sandboxes"], "sandboxes", c).await?;
         for row in rows.into_iter().filter(|row| row.name.as_deref() == Some(name.as_str())) {
@@ -710,8 +714,10 @@ impl Provider for Tensorlake {
         let v: Created =
             self.api.call(Method::POST, self.api.url(&["sandboxes"])?, Body::json(&body)?, c).await.map_err(ProvisionFailure::creating)?;
         Ok(Provisioned::Created(Environment {
+            resources: None,
             id: v.sandbox_id.to_string(),
             label: Some(r.label),
+            caller: None,
             provider: self.name.clone(),
             state: kit::observe(STATES, &v.status),
             granted_size: None,
@@ -1002,6 +1008,7 @@ mod tests {
             tools_digest: "tools".into(),
         };
         let request = ProvisionRequest {
+            caller: None,
             label: label.clone(),
             prepared,
             size: Size { cpus: 1.0, memory_bytes: GIB, disk_bytes: Some(10 * GIB) },

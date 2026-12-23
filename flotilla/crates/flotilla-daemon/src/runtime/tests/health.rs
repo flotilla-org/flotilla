@@ -479,3 +479,26 @@ async fn capability_regression_keeps_live_forge_observer() {
         flotilla_observation::forge_observation::NO_READY_FORGE_OBSERVER
     );
 }
+
+// Behaviour (#5184): a daemon serves queries while it restores, and until it had restored it said
+// a host with a blob store has none. This one is held before restoring: its server is not ready.
+#[tokio::test(start_paused = true)]
+async fn a_daemon_still_restoring_keeps_decision_documents_in_its_blob_store() {
+    let temp = TempDir::new().expect("tempdir");
+    fs::write(temp.path().join("daemon.toml"), "machine_id = \"decisions-while-restoring-test\"\n").expect("daemon config");
+    let config = Arc::new(ConfigStore::with_base(temp.path()));
+    let daemon = sqlite_daemon(Vec::new(), Arc::clone(&config)).await;
+    let (_server, startup_ready) = tokio::sync::watch::channel(false);
+    let store = Arc::new(object_store::memory::InMemory::new()) as Arc<dyn object_store::ObjectStore>;
+    let options = RuntimeOptions {
+        startup_ready: Some(startup_ready),
+        session_log_stores: Some(vec![("memory".to_owned(), store)]),
+        ..RuntimeOptions::default()
+    };
+    let runtime = DaemonRuntime::start_with_options(Arc::clone(&daemon), config, None, options).await.expect("daemon should start");
+
+    let documents = daemon.admission().decision_documents();
+    assert_eq!(documents.read("convoy-1#1").await, Ok(None), "the store is read, and holds no such launch");
+
+    runtime.shutdown().await;
+}

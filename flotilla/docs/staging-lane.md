@@ -16,8 +16,8 @@ forge; its pass or fail is the lane's health signal. The scripts are in
 | `setup-driver` | the build host, once | installs the driver's scripts and its `systemctl --user` timer |
 | `publish` | a machine that reaches every step's host (below) | refreshes the lane's scripts, uploads the generation to the package store, then commits `channels/staging.json` (or, with a local channel, copies the generation to each host and moves each host's channel file) |
 | `upload-generation` | (run by `publish` where the package write token is) | fetches the generation from the relay host, checks it against its `generation.json`, and uploads it |
-| `setup-host` | each lane host, once | writes `daemon.toml` (`fleet = "staging"`, so a lane host never follows a lab host its Tender trusts, a `[dummy_fleet]` and its shared forge, no real credential), `fleet-follow.json` (`after_install`) and `~/staging-lane/lane.json` |
-| `setup-drydock` | each lane host, run by `setup-host` and by `publish` before each install | declares this user's rootless Docker Engine to drydockd: it reads the engine's `/info` and refuses unless it is rootless and uses the systemd cgroup driver (drydock's `docker_engine` refuses a sized launch on an engine that does not enforce memory and CPU limits), then writes `~/.config/drydock/drydock.toml` (one `docker_engine` instance, `<name>-docker`) and names drydockd's socket under `daemon.toml`'s `[drydock]` |
+| `setup-host` | each lane host, once | describes the host to [`setup-fleet-host`](host-setup.md), which writes its configuration as for any fleet's host, and writes the lane's own `~/staging-lane/lane.json`. What it adds is the lane's: `fleet = "staging"` (so a lane host never follows a lab host its Tender trusts), a `[dummy_fleet]` with its shared forge and no real credential, and the scenario as `after_install` |
+| `setup-drydock` | each lane host, by `publish` before each install | the lane's one drydock instance, `<name>-docker`, on this user's rootless Docker Engine: `setup-fleet-host --drydockd-only` checks that engine, running a container with limits, and brings `drydock.toml` up to date |
 | `scenario` | each lane host | the health check, below |
 | `after-install` | (the follower's `after_install`) | waits (up to 10 minutes, following the peer's follower journal) for the peer to report the same generation installed, since one channel commit wakes both hosts, then runs `scenario` for it |
 
@@ -49,7 +49,8 @@ scripts/staging-lane/publish --config ~/.config/flotilla/staging-lane-publish.js
 `publish` reads where each step runs from its configuration (the format is in the
 script's help):
 
-1. it refreshes `~/staging-lane/bin` on each lane host from the checkout it runs in,
+1. it refreshes `~/staging-lane/bin` on each lane host from the checkout it runs in
+   (`setup-fleet-host` and `fleet-install` go in its `installer/`),
    runs `setup-drydock` there, so the install that follows starts drydockd on the host's
    Docker Engine, and copies the generation's `dummy-fleet-catalog` to
    `~/staging-lane/catalog/<generation>/`;
@@ -89,7 +90,7 @@ build host (feta) runs a pass ten minutes after the last one ends. A pass:
 1. tests `staging` if its tip is a commit the lane has not tested yet (a push by
    hand, or a batch whose test did not finish);
 2. otherwise makes a batch: `main`, with every open, non-draft pull request against
-   it whose head's required checks (those `main`'s rulesets require: Format, Clippy
+   it (and the ready layers of each stack, [below](#stacks)) whose head's required checks (those `main`'s rulesets require: Format, Clippy
    and Test; every check run if none are required) are complete and green, merged
    in pull request order. A pull request that conflicts with the batch so far is
    left out and named. When the batch's tree differs from `staging`'s, the driver
@@ -116,6 +117,40 @@ pass tries it again, for as long as publishing keeps failing; a publish outage n
 counts against a pull request. A failed build counts as the batch failing only once a
 second pass on the same commit fails too (a fetch during an outage fails a build too). A check or pull request the driver cannot read is never green
 and never merged.
+
+### Stacks
+
+The driver takes a stack of linked pull requests (`gh stack`) based on `main` as one unit,
+in the place of its lowest number:
+
+- **Which layers.** From the bottom up, as far as the layers are ready: green on the
+  required checks, not a draft, not held, and with a branch that contains the head of the
+  layer below. The first that is not ready is left out, and so is every layer above it,
+  with a reason that names it. One batch tests the layers it takes together.
+- **Skipped checks.** A layer on which CI skipped a required check lands only together
+  with a layer above it that has a full run, or as the top of its stack.
+- **Merging.** The layers land in one operation with GitHub's asynchronous merge
+  (`PUT /repos/{owner}/{repo}/pulls/{number}/merge-async`), squashed, one commit each, all
+  or none. The call names the top layer's tested head. That pins the lower ones too: GitHub
+  refuses a layer whose head does not descend from the head below it. GitHub then rebases
+  the layers left above and bases the lowest on `main`; they enter a later batch once their
+  checks pass on the new heads.
+- **A failing batch.** Layers stand bottom first in a batch, so its first half never holds
+  a layer without those below it. The half moves to the nearest place where a batch can
+  stop when it would end at a layer that lands only with one above it. A failing batch
+  that is nothing but such layers and the one above them holds that top layer.
+- **A refused stack.** When GitHub refuses the merge for the branches themselves (a layer
+  that must be rebased, or a conflict), the driver comments on the layer GitHub named, or on
+  the top one, and holds it until its head changes. The layers below land in a later batch.
+  The fix is `gh stack rebase`, then `gh stack push`. The usual cause is a merge of `main`
+  into a layer that resolved a conflict; a merge commit without one is accepted.
+
+A pull request based on another branch and not linked into a stack never enters a batch,
+nor does a stack based on a branch other than `main`; each pass logs them.
+`gh stack link` links pull requests.
+
+GitHub refuses the ordinary merge of any pull request in a stack, including the last one
+left. To merge by hand, use `gh stack merge`.
 
 ### Promotion
 

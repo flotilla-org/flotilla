@@ -47,13 +47,17 @@ use flotilla_engine_messages::{
 use flotilla_inbox::{InboxBackend, Rules};
 use flotilla_messaging::TurnHeader;
 use flotilla_protocol::LifecycleReading;
-use flotilla_resources::lifecycle_reads::ChangeCursor;
+use flotilla_resources::{
+    attentions::{Attention, Attentions, Fact, Sender, Subject},
+    lifecycle_reads::ChangeCursor,
+    DeliveryRefusals, TerminalSessionSource,
+};
 use flotilla_schema::Timestamp;
 use flotilla_state_machines::{
     machines::{
         agent_session::EndReason,
         consumer::Receiver,
-        message::{Deliver, Message, MessageRefusal},
+        message::{Deliver, Message},
     },
     Resource, Transport, WriteError,
 };
@@ -61,6 +65,7 @@ use futures::TryStreamExt;
 use tracing::{debug, info, info_span, warn, Instrument};
 
 use super::{
+    session_logs::{LogEnd, Shipments},
     state::ControllerRuntimeState,
     terminal::{submit_and_confirm, EngineTurn, PendingTerminalDelivery, TerminalControllerRuntime},
 };
@@ -97,6 +102,8 @@ struct Deferral {
     until: Option<tokio::time::Instant>,
     /// The launch whose observation shows the refusals (#4795), once one was refused untyped.
     refused: Option<String>,
+    /// The convoy role a person was told refuses its turns (#5167), once one was.
+    told: Option<Subject>,
 }
 
 /// What collecting finished turns found.
@@ -116,6 +123,9 @@ struct InFlight {
     submitted_at: chrono::DateTime<Utc>,
     /// Confirmed, but a receipt was refused: the next pass retries only the receipts.
     confirmed: bool,
+    /// Seen typed, but behind a turn under way or into a launch being torn down: held with no
+    /// bound, and never retyped there, until the agent takes it up or the launch ends.
+    waiting: bool,
 }
 
 pub(super) struct MessageDelivery {
@@ -144,6 +154,9 @@ pub(super) struct MessageDelivery {
     inflight: BTreeMap<String, InFlight>,
     /// The sessions, by delivery key, whose turns were refused untyped or failed, backing off.
     deferred: BTreeMap<String, Deferral>,
+    /// The convoy roles a person has been told refuse their turns, an earlier run of this daemon's
+    /// among them; none until the open attentions are first read.
+    refusing: Option<BTreeSet<Subject>>,
     /// Messages typed without confirmation, held so a pass never retypes them
     /// before the delivery hold runs out.
     held: TurnHolds,
@@ -176,6 +189,10 @@ pub(super) struct MessageDelivery {
     waited: bool,
     /// The person and service consumers' bindings, as the fleet roles and Projects last read.
     wanted: Option<BTreeSet<(Address, Receiver)>>,
+    /// The crews' session logs being closed: a session ends once its log has.
+    pub(super) logs: Arc<Shipments>,
+    /// Wakes a pass as a log's close ends.
+    logs_ended: tokio::sync::watch::Receiver<()>,
     /// When the last sweep found an open message's deadline or unbound threshold next passes.
     sweep_due: Option<Timestamp>,
     /// When the next awaiting reply's deadline passes, as last read.
@@ -195,11 +212,27 @@ struct Causes {
     heard: bool,
     /// A held turn's agent showed it took a turn up.
     evidence: bool,
+    /// The notes on a convoy an open message has a condition on changed.
+    noted: bool,
+}
+
+/// Resolves once the notes change on a convoy that one of the `open` messages has a condition on.
+async fn noted(notes: &mut Option<tokio::sync::broadcast::Receiver<String>>, open: &OpenMessages) {
+    use tokio::sync::broadcast::error::RecvError;
+    while let Some(changes) = notes {
+        match changes.recv().await {
+            Ok(launch) if open.conditional_on(&launch) => return,
+            Ok(_) => {}
+            Err(RecvError::Lagged(_)) => return,
+            Err(RecvError::Closed) => *notes = None,
+        }
+    }
+    std::future::pending().await
 }
 
 impl Default for Causes {
     fn default() -> Self {
-        Self { all: true, kinds: BTreeSet::new(), heard: false, evidence: false }
+        Self { all: true, kinds: BTreeSet::new(), heard: false, evidence: false, noted: false }
     }
 }
 
@@ -292,6 +325,7 @@ impl MessageDelivery {
             })
         };
         state.daemon.crew_progress().on_turn_evidence(Arc::downgrade(&evidence));
+        let logs = Arc::clone(state.session_logs.get_or_init(Arc::default));
         Self {
             state,
             primitives,
@@ -307,6 +341,7 @@ impl MessageDelivery {
             sessions_seen: None,
             inflight: BTreeMap::new(),
             deferred: BTreeMap::new(),
+            refusing: None,
             held: TurnHolds::default(),
             held_turns: Vec::new(),
             written: flotilla_schema::reads::Written::new(),
@@ -322,6 +357,8 @@ impl MessageDelivery {
             roles: None,
             waited: false,
             wanted: None,
+            logs_ended: logs.ended(),
+            logs,
             sweep_due: None,
             awaiting_due: None,
             deadline: None,
@@ -336,6 +373,9 @@ impl MessageDelivery {
         stops.running.store(true, std::sync::atomic::Ordering::SeqCst);
         let mut stop = stops.requested.subscribe();
         let mut failures = 0_u32;
+        // A convoy's phases also follow notes held only in memory, which no commit tells of.
+        let reads = self.state.daemon.lifecycle_reads();
+        let mut notes = reads.convoys().ok().map(|convoys| convoys.memory().subscribe());
         loop {
             metrics.wakes.increment();
             metrics.woke("pass");
@@ -369,6 +409,10 @@ impl MessageDelivery {
                 }
                 () = wake.notified() => {}
                 () = self.taken.woken() => {}
+                Ok(()) = self.logs_ended.changed() => {}
+                () = noted(&mut notes, &self.open) => {
+                    self.causes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).noted = true;
+                }
                 () = async {
                     match next {
                         Some(wait) => tokio::time::sleep(wait).await,
@@ -464,7 +508,7 @@ impl MessageDelivery {
 
     /// Defers session `key`'s next turn: its turn was refused untyped, or failed.
     fn defer(&mut self, key: &str, why: &str) {
-        let deferral = self.deferred.entry(key.to_owned()).or_insert(Deferral { attempts: 0, until: None, refused: None });
+        let deferral = self.deferred.entry(key.to_owned()).or_insert(Deferral { attempts: 0, until: None, refused: None, told: None });
         deferral.attempts = deferral.attempts.saturating_add(1);
         let wait = REFUSED.delay(deferral.attempts);
         deferral.until = Some(tokio::time::Instant::now() + wait);
@@ -473,8 +517,9 @@ impl MessageDelivery {
 
     /// Session `key`'s turn was refused untyped (#4795): deferred as any refusal is, and shown on
     /// launch `launch`'s observation, so explain, the resume's answer and the crew's attention say
-    /// why its messages wait. A row of refusals long enough to need a person is logged once.
-    fn refuse(&mut self, key: &str, launch: &str, why: &str) {
+    /// why its messages wait. A row of refusals long enough to need a person is logged once, and told
+    /// to one (#5167).
+    async fn refuse(&mut self, key: &str, launch: &str, why: &str) {
         self.defer(key, why);
         if let Some(deferral) = self.deferred.get_mut(key) {
             deferral.refused = Some(launch.to_owned());
@@ -490,16 +535,69 @@ impl MessageDelivery {
         let now = self.state.daemon.clock().now();
         let mut refusals = None;
         terminals.observations().update(launch, |observation| {
-            let next = flotilla_resources::DeliveryRefusals::after(observation.delivery_refusals.as_ref(), now, why);
+            let next = DeliveryRefusals::after(observation.delivery_refusals.as_ref(), now, why);
             refusals = Some(next.clone());
             observation.delivery_refusals = Some(next);
         });
-        if let Some(refusals) = refusals.filter(|refusals| refusals.attempts == flotilla_resources::DeliveryRefusals::ATTENTION_AFTER) {
+        let Some(refusals) = refusals.filter(DeliveryRefusals::need_attention) else { return };
+        if refusals.attempts == DeliveryRefusals::ATTENTION_AFTER {
             warn!(
                 session = %key, %launch, attempts = refusals.attempts, since = %refusals.since, reason = %refusals.reason,
                 "every turn offered this session is refused untyped; its crew needs a person to clear the screen"
             );
         }
+        if let Err(error) = self.tell_refusals(key, &refusals).await {
+            warn!(session = %key, %error, "a person could not be told that a terminal refuses its turns; the next refusal tries again");
+        }
+    }
+
+    /// Tells a person, once for a row of refusals, that session `key`'s crew cannot be reached and why.
+    async fn tell_refusals(&mut self, key: &str, refusals: &DeliveryRefusals) -> Result<(), String> {
+        let Some((session, seat)) = self.seat(key) else { return Ok(()) };
+        if !self.refusing().await?.contains(&seat) {
+            let Subject::ConvoyRole { convoy, role } = seat.clone() else { return Ok(()) };
+            let fact = Fact::DeliveryHeld { session, convoy, role };
+            self.primitives.raise(&self.namespace, &Attention::new(fact, refusals.describe(key), refusals.since)).await?;
+            self.refusing.get_or_insert_default().insert(seat.clone());
+        }
+        if let Some(deferral) = self.deferred.get_mut(key) {
+            deferral.told = Some(seat);
+        }
+        Ok(())
+    }
+
+    /// The crew at `seat` took a turn, or its session is gone: what a person was told no longer holds.
+    async fn untell_refusals(&mut self, seat: Subject) {
+        let cleared = match self.refusing().await {
+            Ok(refusing) if !refusing.contains(&seat) => return,
+            Ok(_) => self.primitives.clear(&self.namespace, Sender::TurnRules, &seat).await,
+            Err(error) => Err(error),
+        };
+        match cleared {
+            Ok(()) => {
+                self.refusing.get_or_insert_default().remove(&seat);
+            }
+            Err(error) => warn!(?seat, %error, "the attention of a terminal that takes turns again could not be cleared"),
+        }
+    }
+
+    /// The seats a person has been told refuse their turns, read once from the open attentions.
+    async fn refusing(&mut self) -> Result<&BTreeSet<Subject>, String> {
+        if self.refusing.is_none() {
+            let open = self.primitives.open(&self.namespace, Some(Sender::TurnRules), None).await?;
+            self.refusing = Some(open.into_iter().map(|open| open.subject).collect());
+        }
+        Ok(self.refusing.get_or_insert_default())
+    }
+
+    /// The crew session typed into under delivery key `key`, and the convoy role it holds.
+    fn seat(&self, key: &str) -> Option<(String, Subject)> {
+        self.holders.values().filter(|holder| holder.launch.delivery_key() == key).find_map(|holder| {
+            let HeldLaunch::Terminal { terminal, .. } = &holder.launch else { return None };
+            let TerminalSessionSource::Agent { context, .. } = &terminal.spec.source else { return None };
+            let seat = Subject::ConvoyRole { convoy: context.convoy.clone(), role: terminal.spec.role.clone() };
+            Some((terminal.metadata.name.clone(), seat))
+        })
     }
 
     /// Launch `launch` took a turn, or no longer holds one to take: its refusals are no longer shown.
@@ -545,7 +643,7 @@ impl MessageDelivery {
         // session's retry.
         let due = admitted || collected || timed || retry;
         if due {
-            self.start_turns().await?;
+            self.start_turns().await;
         }
         if touched(&self.kinds.routing) {
             self.follow_routing().await;
@@ -570,17 +668,18 @@ impl MessageDelivery {
         // rebind (its terminal may already have ended), or a bind or end left for a later pass.
         let created = Some(self.primitives.sessions().created());
         let rebinding = changed || collected || unheld || self.rebind_due || consumers != self.consumers || created != self.sessions_seen;
+        let mut freed = false;
         if rebinding {
             let span = info_span!("message_delivery.rebind", holders = self.holders.len());
-            self.rebind(consumers, now).instrument(span).await?;
+            freed = self.rebind(consumers, now).instrument(span).await?;
         }
         // The pending messages here, as of now: the holders routing found since, or whose turn
         // settled, have a turn to start.
         if admitted {
             self.open.refresh_off_thread(&self.primitives).instrument(info_span!("message_delivery.follow_open")).await?;
         }
-        if due || changed {
-            self.start_turns().await?;
+        if due || changed || freed {
+            self.start_turns().await;
         }
         if self.open.open().next().is_none() {
             self.sweep_due = None;
@@ -590,6 +689,7 @@ impl MessageDelivery {
             || collected
             || rebinding
             || causes.heard
+            || causes.noted
             || admitted
             || touched(&self.kinds.receipts)
             || touched(&self.kinds.conditions)
@@ -693,8 +793,9 @@ impl MessageDelivery {
 
     /// Binds each live session's record to the inboxes it holds, and the
     /// person and service consumers to `consumers`, unbinds the rest, and
-    /// ends the records of sessions no longer live.
-    async fn rebind(&mut self, consumers: BTreeSet<(Address, Receiver)>, now: Timestamp) -> Result<(), String> {
+    /// ends the records of sessions no longer live. Whether an ended launch left a held turn it did
+    /// not take, whose messages are due again.
+    async fn rebind(&mut self, consumers: BTreeSet<(Address, Receiver)>, now: Timestamp) -> Result<bool, String> {
         self.rebind_due = false;
         self.consumers.clone_from(&consumers);
         let mut desired: BTreeSet<_> =
@@ -736,6 +837,7 @@ impl MessageDelivery {
         // held before a restart, ends as well as one held now.
         let held: BTreeSet<_> = self.holders.values().map(|holder| holder.consumer.id.to_string()).collect();
         let (created, live) = self.primitives.sessions().live();
+        let mut freed = false;
         for name in live.difference(&held).cloned().collect::<Vec<_>>() {
             // A turn still settling ends its session only once its receipt is recorded.
             if self.inflight.values().any(|turn| turn.consumer.id == name) {
@@ -766,16 +868,29 @@ impl MessageDelivery {
                 Some(true) => EndReason::Completed,
                 Some(false) => EndReason::Lost,
             };
+            // Ended says to every home that nothing more of the crew's conversation is to come.
+            if self.logs.end_of(&name) == LogEnd::Pending {
+                self.rebind_due = true;
+                continue;
+            }
+            // An ended session takes no receipt: the turns typed into the launch are settled first.
+            freed |= self.settle_held(&name).await;
+            if self.held_turns.iter().any(|turn| turn.consumer.id == name) {
+                self.rebind_due = true;
+                continue;
+            }
             let sessions = Arc::clone(self.primitives.sessions());
             let ended = name.clone();
             // A SQLite write: off the async workers.
             tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || sessions.end(&ended, reason, now)))
                 .await
                 .map_err(|error| error.to_string())??;
+            self.state.daemon.crew_progress().forget(&name);
+            self.logs.forget(&name);
         }
         // Only once every end is written: a pass that failed part way looks at them all again.
         self.sessions_seen = Some(created);
-        Ok(())
+        Ok(freed)
     }
 
     /// Settles finished turns, or with `settle` every turn once it finishes: a confirmed one
@@ -805,11 +920,16 @@ impl MessageDelivery {
             };
             collected.unheld |= !self.holders.values().any(|holder| holder.consumer.id == turn.consumer.id);
             match &outcome {
-                Ok(TerminalDeliveryOutcome::Deferred(why)) => self.refuse(&session, &turn.consumer.id, why),
+                Ok(TerminalDeliveryOutcome::Deferred(why)) => self.refuse(&session, &turn.consumer.id, why).await,
                 Err(error) => self.defer(&session, error),
                 Ok(_) => {
-                    if let Some(launch) = self.deferred.remove(&session).and_then(|deferral| deferral.refused) {
-                        self.clear_refusals(&launch);
+                    let deferral = self.deferred.remove(&session);
+                    if let Some(launch) = deferral.as_ref().and_then(|deferral| deferral.refused.as_deref()) {
+                        self.clear_refusals(launch);
+                    }
+                    let told = deferral.and_then(|deferral| deferral.told);
+                    if let Some(seat) = told.or_else(|| self.seat(&session).map(|(_, seat)| seat)) {
+                        self.untell_refusals(seat).await;
                     }
                     collected.settled = true;
                 }
@@ -819,6 +939,7 @@ impl MessageDelivery {
                 // transport confirms the turn, then the deliver. A receipt whose deliver is
                 // refused or interrupted stays committed: the message is no longer pending
                 // for this consumer, so it is never retyped, and the sweep records its deliver.
+                Ok(TerminalDeliveryOutcome::Confirmed) if self.waits(&turn) => self.hold_waiting(turn),
                 Ok(TerminalDeliveryOutcome::Confirmed) => self.record_turn(turn).await,
                 // Typed, but no stable busy signal followed: held, never retyped, until the agent's
                 // record confirms it or the hold runs out.
@@ -835,6 +956,10 @@ impl MessageDelivery {
                     let typed_at = i64::try_from(at_unix_ms).ok().and_then(chrono::DateTime::<Utc>::from_timestamp_millis);
                     let mut turn = turn;
                     turn.submitted_at = typed_at.unwrap_or(turn.submitted_at);
+                    if self.waits(&turn) {
+                        self.hold_waiting(turn);
+                        continue;
+                    }
                     let left = (turn.submitted_at + flotilla_resources::delivery_hold::DELIVERY_HOLD_FOR) - self.state.daemon.clock().now();
                     let until = tokio::time::Instant::now() + left.to_std().unwrap_or_default();
                     info!(%session, messages = ?turn.members, submitted_at = %turn.submitted_at, "a turn typed before this daemon started is held");
@@ -858,28 +983,81 @@ impl MessageDelivery {
     async fn settle_turns(&mut self) {
         self.collect_turns(true).await;
         self.confirm_held_turns().await;
+        // The next daemon could not tell a waiting turn from one never typed, and would type it again.
+        let (waiting, held): (Vec<_>, Vec<_>) = std::mem::take(&mut self.held_turns)
+            .into_iter()
+            .partition(|turn| turn.waiting && !self.ending(&turn.consumer.id).unwrap_or(true));
+        self.held_turns = held;
+        for turn in waiting {
+            self.record_turn(turn).await;
+        }
+    }
+
+    /// Whether the agent has yet to take up `turn`, seen typed: its hooks say it was already
+    /// working, or its launch is being torn down.
+    fn waits(&self, turn: &InFlight) -> bool {
+        let waits = || {
+            if self.ending(&turn.consumer.id)? {
+                return Ok(true);
+            }
+            let agent = self.state.daemon.lifecycle_reads().agent_sessions()?.read(&turn.consumer.id, None)?;
+            let behind =
+                agent.is_some_and(|agent| !agent.from_screen() && agent.working_since().is_some_and(|since| since <= turn.submitted_at));
+            Ok::<_, String>(behind && !self.took_up(turn)?)
+        };
+        waits().unwrap_or_else(|error| {
+            debug!(session = %turn.consumer.id, %error, "whether a typed turn waits behind another could not be read");
+            false
+        })
+    }
+
+    fn hold_waiting(&mut self, mut turn: InFlight) {
+        info!(session = %turn.consumer.id, messages = ?turn.members, submitted_at = %turn.submitted_at, "a typed turn waits for its agent to take it up");
+        self.held.hold_open(turn.members.iter().cloned());
+        turn.waiting = true;
+        self.held_turns.push(turn);
+    }
+
+    /// Whether `launch` has ended or is being torn down: its vessel's lease ended.
+    fn ending(&self, launch: &str) -> Result<bool, String> {
+        let reads = self.state.daemon.lifecycle_reads();
+        let vessel = match reads.terminals()?.get(launch, None)? {
+            Some(terminal) if terminal.reading.ended() => return Ok(true),
+            Some(terminal) => terminal.vessel,
+            None => match reads.feeders()?.get(launch)? {
+                Some(feeder) if feeder.reading.ended() => return Ok(true),
+                feeder => feeder.map(|feeder| feeder.vessel),
+            },
+        };
+        let Some(vessel) = vessel else { return Ok(false) };
+        Ok(reads.vessels()?.get(&vessel, None)?.is_some_and(|vessel| vessel.reading.ended()))
     }
 
     /// Starts a turn for each holder with a message pending in an inbox it holds and no turn in
     /// flight: the holders of the inboxes [`OpenMessages`] holds pending messages in, never every
     /// holder. Each start reads its own session's inboxes and messages, so the starts are prepared
     /// concurrently, at most [`TURN_STARTS`] at once; each is then started in turn, at most one
-    /// turn in flight per session, its messages in admission order.
-    async fn start_turns(&mut self) -> Result<(), String> {
+    /// turn in flight per session, its messages in admission order. One that cannot be started defers
+    /// its own session alone.
+    async fn start_turns(&mut self) {
         use futures::StreamExt;
         let span = info_span!("message_delivery.start_turns", due = tracing::field::Empty, started = tracing::field::Empty);
         self.state.daemon.reached().at_least(&self.written.tokens()).await;
         // A session no longer held has no turn to retry.
         let held: BTreeSet<&str> = self.holders.values().map(|holder| holder.launch.delivery_key()).collect();
-        let mut released = Vec::new();
+        let (mut released, mut untold) = (Vec::new(), Vec::new());
         self.deferred.retain(|key, deferral| {
             let keep = held.contains(key.as_str());
             if !keep {
                 released.extend(deferral.refused.take());
+                untold.extend(deferral.told.take());
             }
             keep
         });
         released.iter().for_each(|launch| self.clear_refusals(launch));
+        for seat in untold {
+            self.untell_refusals(seat).await;
+        }
         async {
             let due: BTreeSet<&String> = self.open.pending_inboxes().filter_map(|inbox| self.inbox_holders.get(inbox)).flatten().collect();
             let due: Vec<&Holder> = due
@@ -905,20 +1083,24 @@ impl MessageDelivery {
             }
             drop(preparing);
             let mut started = 0_usize;
-            let mut failed = None;
             for (name, prepared) in prepared {
-                match prepared {
-                    Ok(Some(prepared)) => match self.start_prepared(&name, prepared).await {
-                        Ok(true) => started += 1,
-                        Ok(false) => {}
-                        Err(error) => failed = failed.or(Some(error)),
-                    },
-                    Ok(None) => {}
-                    Err(error) => failed = failed.or(Some(error)),
+                let start = match prepared {
+                    Ok(Some(prepared)) => self.start_prepared(&name, prepared).await,
+                    Ok(None) => Ok(false),
+                    Err(error) => Err(error),
+                };
+                match start {
+                    Ok(true) => started += 1,
+                    Ok(false) => {}
+                    Err(error) => {
+                        warn!(session = %name, %error, "a session cannot be given its turn; its messages wait, and only its own");
+                        if let Some(key) = self.holders.get(&name).map(|holder| holder.launch.delivery_key().to_owned()) {
+                            self.defer(&key, &error);
+                        }
+                    }
                 }
             }
             tracing::Span::current().record("started", started);
-            failed.map_or(Ok(()), Err)
         }
         .instrument(span)
         .await
@@ -928,7 +1110,11 @@ impl MessageDelivery {
     /// clears it once no turn is held there: the session view explains the hold (#3108).
     fn show_held_turns(&mut self) {
         let mut held = BTreeMap::<String, chrono::DateTime<Utc>>::new();
-        for turn in self.held_turns.iter().filter(|turn| !turn.confirmed && turn.members.iter().any(|message| self.held.is_held(message))) {
+        for turn in self
+            .held_turns
+            .iter()
+            .filter(|turn| !turn.confirmed && !turn.waiting && turn.members.iter().any(|message| self.held.is_held(message)))
+        {
             let since = held.entry(turn.consumer.id.to_string()).or_insert(turn.submitted_at);
             *since = (*since).min(turn.submitted_at);
         }
@@ -956,22 +1142,24 @@ impl MessageDelivery {
     }
 
     /// Records a confirmed turn: each message's receipt, then its deliver. A message whose receipt
-    /// is refused stays held, never retyped: the turn is kept as confirmed, so the next pass retries
-    /// only its receipt, until the hold runs out. A message that ended meanwhile (superseded,
-    /// withdrawn, expired) can never take a receipt, so it is released, not retried.
+    /// could not be written stays held, never retyped: the turn is kept as confirmed, so the next
+    /// pass retries only its receipt, until the hold runs out. A message that refuses the receipt
+    /// (it was superseded, withdrawn or expired meanwhile, or has another) is no longer pending
+    /// here and can never take it, so it is released, not retried.
     async fn record_turn(&mut self, mut turn: InFlight) {
+        let waited = std::mem::take(&mut turn.waiting);
         let inbox = self.primitives.inbox();
         let mut refused = Vec::new();
         for message in std::mem::take(&mut turn.members) {
             match inbox.receive(&turn.consumer, &message, Transport::Turn).await {
                 Ok(()) => {}
-                Err(flotilla_inbox::Error::Message(WriteError::Refused(MessageRefusal::Ended))) => {
-                    info!(message_id = %message, "a confirmed turn's message ended before its receipt; nothing is recorded or retried");
+                Err(flotilla_inbox::Error::Message(WriteError::Refused(refusal))) => {
+                    info!(message_id = %message, ?refusal, "a confirmed turn's message can no longer take its receipt; nothing is recorded or retried");
                     self.held.release(&message);
                     continue;
                 }
                 Err(error) => {
-                    warn!(message_id = %message, %error, "a confirmed turn's receipt was refused; it is retried, never retyped");
+                    warn!(message_id = %message, %error, "a confirmed turn's receipt was not written; it is retried, never retyped");
                     refused.push(message);
                     continue;
                 }
@@ -987,7 +1175,7 @@ impl MessageDelivery {
         // A turn confirmed at once was never held: its hold starts now.
         let until =
             tokio::time::Instant::now() + flotilla_resources::delivery_hold::DELIVERY_HOLD_FOR.to_std().expect("positive hold bound");
-        self.held.hold(refused.iter().filter(|message| !self.held.is_held(message)).cloned().collect::<Vec<_>>(), until);
+        self.held.hold(refused.iter().filter(|message| waited || !self.held.is_held(message)).cloned().collect::<Vec<_>>(), until);
         turn.members = refused;
         turn.confirmed = true;
         self.held_turns.push(turn);
@@ -996,7 +1184,8 @@ impl MessageDelivery {
     /// Confirms held turns the agent took up (#3108): its AgentSession began working after the
     /// turn was submitted, or this daemon saw a prompt submit or tool call after it, or, for a
     /// notify-only Codex crew, its next completion. A turn whose hold ran out, or whose messages
-    /// were superseded, is no longer held.
+    /// were superseded, is no longer held. One typed into a launch being torn down is settled at its
+    /// end ([`Self::settle_held`]).
     async fn confirm_held_turns(&mut self) {
         for turn in &mut self.held_turns {
             turn.members.retain(|message| self.held.is_held(message));
@@ -1008,40 +1197,10 @@ impl MessageDelivery {
                 confirmed.push(index);
                 continue;
             }
-            let agent = match self.state.daemon.lifecycle_reads().agent_sessions().and_then(|reads| reads.read(&turn.consumer.id, None)) {
-                Ok(agent) => agent,
-                Err(error) => {
-                    debug!(session = %turn.consumer.id, %error, "a held turn has no AgentSession to confirm it");
-                    continue;
-                }
-            };
-            let took_up = agent.as_ref().is_some_and(|agent| agent.took_up_after(turn.submitted_at));
-            // The session's newest launch, while it is still the launch the turn was typed in.
-            let session = flotilla_resources::terminal_records::launched(&turn.consumer.id);
-            let read = self.state.daemon.lifecycle_reads().terminals().and_then(|terminals| {
-                let launch = terminals.get(session, None)?;
-                Ok(launch.map(|launch| {
-                    let observation = terminals.observations().get(&launch.name);
-                    (launch.agent_session.clone(), launch.read_view(&self.namespace, None, observation.as_ref(), None))
-                }))
-            });
-            let completed = !took_up
-                && match read {
-                    Ok(Some((launched, terminal))) => {
-                        launched.as_deref() == Some(turn.consumer.id.as_str())
-                            && terminal
-                                .status
-                                .as_ref()
-                                .is_some_and(|status| status.codex_completed_after(agent.as_ref(), turn.submitted_at))
-                    }
-                    Ok(None) => false,
-                    Err(error) => {
-                        debug!(session = %turn.consumer.id, %error, "a held turn's session could not be read");
-                        false
-                    }
-                };
-            if took_up || completed {
-                confirmed.push(index);
+            match self.took_up(turn).and_then(|took_up| Ok(took_up && !self.ending(&turn.consumer.id)?)) {
+                Ok(true) => confirmed.push(index),
+                Ok(false) => {}
+                Err(error) => debug!(session = %turn.consumer.id, %error, "a held turn's evidence could not be read"),
             }
         }
         let confirmed: Vec<_> = confirmed.into_iter().rev().map(|index| self.held_turns.remove(index)).collect();
@@ -1051,8 +1210,57 @@ impl MessageDelivery {
             }
             self.record_turn(turn).await;
         }
-        // Only an unconfirmed turn waits on the agent's evidence.
+        self.watch_evidence();
+    }
+
+    /// Has the agents' evidence wake a pass while an unconfirmed turn waits on it.
+    fn watch_evidence(&self) {
         self.holding.store(self.held_turns.iter().any(|turn| !turn.confirmed), std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Whether the launch held turn `turn` was typed into took it up, by that launch's own evidence.
+    fn took_up(&self, turn: &InFlight) -> Result<bool, String> {
+        let reads = self.state.daemon.lifecycle_reads();
+        let agent = reads.agent_sessions()?.read(&turn.consumer.id, None)?;
+        if agent.as_ref().is_some_and(|agent| agent.took_up_after(turn.submitted_at)) {
+            return Ok(true);
+        }
+        let terminals = reads.terminals()?;
+        let Some(launch) = terminals.get(&turn.consumer.id, None)? else { return Ok(false) };
+        let terminal = launch.read_view(&self.namespace, None, terminals.observations().get(&launch.name).as_ref(), None);
+        Ok(terminal.status.is_some_and(|status| status.codex_completed_after(agent.as_ref(), turn.submitted_at)))
+    }
+
+    /// Settles the turns typed into `launch` and held, once it has ended and while its AgentSession
+    /// can still take a receipt (#5189): one it took up is received, and one it did not is held no
+    /// longer, so its messages go to the next launch, as do those of one it took up whose log never
+    /// closed: the next launch may not find them there. A turn stays held only when its evidence could
+    /// not be read or its receipt not written: that is tried again before the session ends. Whether
+    /// it freed any.
+    pub(super) async fn settle_held(&mut self, launch: &str) -> bool {
+        let (typed, others): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.held_turns).into_iter().partition(|turn| turn.consumer.id == launch);
+        self.held_turns = others;
+        let unclosed = self.logs.end_of(launch) == LogEnd::Unclosed;
+        let mut freed = false;
+        for mut turn in typed {
+            turn.members.retain(|message| self.held.is_held(message));
+            let took_up = if turn.confirmed { Ok(true) } else { self.took_up(&turn).map(|took_up| took_up && !unclosed) };
+            match took_up {
+                Ok(true) => self.record_turn(turn).await,
+                Ok(false) => {
+                    info!(session = %launch, messages = ?turn.members, unclosed, "a launch ended without taking a held turn, or its log did not close; its messages are undelivered again");
+                    turn.members.iter().for_each(|message| self.held.release(message));
+                    freed = true;
+                }
+                Err(error) => {
+                    debug!(session = %launch, %error, "a held turn's evidence could not be read; its launch's session ends later");
+                    self.held_turns.push(turn);
+                }
+            }
+        }
+        self.watch_evidence();
+        freed
     }
 
     /// A due operator or supervisor turn supersedes this session's held
@@ -1135,13 +1343,17 @@ impl MessageDelivery {
                     continue;
                 }
                 if self.held.is_held(&item.message) {
-                    held.push(item.message);
+                    // A waiting turn is still to be taken up: nothing supersedes it.
+                    if !self.held_turns.iter().any(|turn| turn.waiting && turn.members.contains(&item.message)) {
+                        held.push(item.message);
+                    }
                 } else {
                     turns.push(item.message);
                 }
             }
         }
-        if turns.is_empty() {
+        // A launch being torn down takes no turn: its messages wait for the next.
+        if turns.is_empty() || self.ending(&holder.consumer.id)? {
             return Ok(None);
         }
         // Framing reads the records the turns' headers name: only once a turn is due.
@@ -1248,7 +1460,7 @@ impl MessageDelivery {
         deliveries.insert(key.clone(), PendingTerminalDelivery { task, engine_turn: EngineTurn::new(stop) });
         let consumer = holder.consumer.clone();
         drop(deliveries);
-        self.inflight.insert(key, InFlight { consumer, members, submitted_at, confirmed: false });
+        self.inflight.insert(key, InFlight { consumer, members, submitted_at, confirmed: false, waiting: false });
         Ok(true)
     }
 }
@@ -1368,7 +1580,7 @@ struct DeliveryKinds {
     /// The session, feeder, vessel and convoy launches role routing reads.
     routing: BTreeSet<flotilla_schema::KindCode>,
     /// The convoys whose ends withdraw messages pending to their seats, and the records the
-    /// conditions read.
+    /// conditions read, those a convoy's phases are composed from among them.
     conditions: BTreeSet<flotilla_schema::KindCode>,
 }
 
@@ -1390,6 +1602,8 @@ impl DeliveryKinds {
         routing.insert(Resource::<Convoy>::CODE);
         routing.extend(reads.feeders().map(|feeders| feeders.codes()).unwrap_or_default());
         routing.extend(reads.vessels().map(|vessels| vessels.codes()).unwrap_or_default());
+        let mut conditions = routing.clone();
+        conditions.extend([forge_observation::ChangeRequestRecord::CODE, forge_observation::IssueRecord::CODE, ArtifactRecord::CODE]);
         Self {
             roles: BTreeSet::from([FleetDesignationDefinition::CODE]),
             people: BTreeSet::from([ProjectDefinition::CODE]),
@@ -1399,12 +1613,7 @@ impl DeliveryKinds {
             agents: BTreeSet::from([Resource::<AgentSession>::CODE]),
             terminals,
             routing,
-            conditions: BTreeSet::from([
-                Resource::<Convoy>::CODE,
-                forge_observation::ChangeRequestRecord::CODE,
-                forge_observation::IssueRecord::CODE,
-                ArtifactRecord::CODE,
-            ]),
+            conditions,
         }
     }
 

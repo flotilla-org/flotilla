@@ -53,7 +53,8 @@ pub const LIMITS: Limits = Limits {
     ..flotilla_cbor::DEFAULT_LIMITS
 };
 pub(crate) const FRAMING: Framing = Framing::new(MAGIC, LIMITS);
-const TIMEOUT: Duration = Duration::from_secs(5);
+/// How long [`accept`], [`accept_relaying_input`] and [`connect`] let the whole handshake take.
+pub const TIMEOUT: Duration = Duration::from_secs(5);
 
 /// A track kind: a core kind, or an app kind named by reverse domain (for
 /// example `org.example.cue`) whose descriptor Jackstay treats as opaque.
@@ -252,7 +253,13 @@ pub struct Accepted {
 /// refusal, all owned channels close; keep pumping target cleanup. The whole
 /// handshake is bounded to five seconds.
 pub fn accept(stream: Stream, offer: &Offer, target: Option<Target>, playback: &[Playback]) -> Result<Accepted, Error> {
-    accept_with(stream, offer, target.map_or(InputHost::Refuse, InputHost::Target), playback)
+    accept_with(
+        stream,
+        offer,
+        target.map_or(InputHost::Refuse, InputHost::Target),
+        playback,
+        TIMEOUT,
+    )
 }
 
 /// [`accept`] for a host that relays input rather than executing it, such as
@@ -262,16 +269,28 @@ pub fn accept(stream: Stream, offer: &Offer, target: Option<Target>, playback: &
 /// relay carries the controller's protocol bytes, hello included, to the
 /// executor it stands in for; that executor's admission decides.
 pub fn accept_relaying_input(stream: Stream, offer: &Offer, playback: &[Playback]) -> Result<Accepted, Error> {
-    accept_with(stream, offer, InputHost::Relay, playback)
+    accept_with(stream, offer, InputHost::Relay, playback, TIMEOUT)
 }
 
-enum InputHost {
+/// What the host does with an input track selected for writing.
+pub enum InputHost {
+    /// Refuses it, as [`accept`] does without a target.
     Refuse,
+    /// Serves it on the target, as [`accept`] does.
     Target(Target),
+    /// Returns its raw channel, as [`accept_relaying_input`] does.
     Relay,
 }
 
-fn accept_with(stream: Stream, offer: &Offer, input_host: InputHost, playback: &[Playback]) -> Result<Accepted, Error> {
+/// [`accept`] or [`accept_relaying_input`], for a host that chooses how long the whole handshake
+/// may take.
+pub fn accept_with(
+    stream: Stream,
+    offer: &Offer,
+    input_host: InputHost,
+    playback: &[Playback],
+    timeout: Duration,
+) -> Result<Accepted, Error> {
     let mut ids = HashSet::new();
     let mut single_kinds = HashSet::new();
     let ring = |id| playback.iter().find(|p| p.id() == id);
@@ -284,7 +303,7 @@ fn accept_with(stream: Stream, offer: &Offer, input_host: InputHost, playback: &
             return Err(Error::Protocol("invalid offer"));
         }
     }
-    let mut handshake = Handshake::new(stream)?;
+    let mut handshake = Handshake::new(stream, timeout)?;
     handshake.write(offer)?;
     let selection: Selection = handshake.read()?;
     let mut selected = HashSet::new();
@@ -527,7 +546,7 @@ pub struct Connected {
 
 /// Read the offer of the selected source. Call off the GUI/input thread.
 pub fn connect(stream: Stream) -> Result<Offered, Error> {
-    let mut handshake = Handshake::new(stream)?;
+    let mut handshake = Handshake::new(stream, TIMEOUT)?;
     let offer: Offer = handshake.read()?;
     let mut ids = HashSet::new();
     if !offer.tracks.iter().all(|t| ids.insert(t.id)) {
@@ -655,11 +674,11 @@ struct Handshake<S: BorrowMut<Stream> = Stream> {
 }
 
 impl<S: BorrowMut<Stream>> Handshake<S> {
-    fn new(stream: S) -> io::Result<Self> {
+    fn new(stream: S, timeout: Duration) -> io::Result<Self> {
         #[cfg(unix)]
         crate::socket_options::suppress_sigpipe(stream.borrow())?;
         Ok(Self {
-            exchange: Bounded::new(stream, TIMEOUT)?,
+            exchange: Bounded::new(stream, timeout)?,
         })
     }
     fn read<M: Message>(&mut self) -> Result<M, Error> {

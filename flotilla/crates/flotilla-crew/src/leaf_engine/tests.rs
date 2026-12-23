@@ -517,7 +517,7 @@ fn observe_agent(home: &EngineHome, session: &str, state: TerminalAttentionState
     };
     agents().observe(&launch, activity, cause, at);
     if source == TerminalAttentionSource::Hook {
-        agents().progress.hook(session, at);
+        agents().progress.hook(&launch, at);
     }
 }
 
@@ -531,7 +531,7 @@ async fn observe_claude_hook(case: &Case, wake: &ReconcilerWake, event: &str, no
         other => panic!("unexpected hook: {other:?}"),
     };
     if parsed.event_type == flotilla_protocol::AgentEventType::ToolActive {
-        agents().progress.tool("resumed-coder", now);
+        agents().progress.tool(&case.home.fixture().terminals.record("resumed-coder").name, now);
     }
     observe_actor_source(case, wake, state, TerminalAttentionSource::Hook, now).await;
 }

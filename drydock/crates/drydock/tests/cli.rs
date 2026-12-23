@@ -225,6 +225,7 @@ async fn routing_environment(daemon: &Daemon, socket: &std::path::Path) -> Envir
     host.provision(
         "demo",
         &ProvisionRequest {
+            caller: None,
             label: "routing-fixture".into(),
             prepared,
             size,
@@ -365,6 +366,7 @@ fn generated_provider_lifecycle(tc: hegel::TestCase) {
                         .await
                         .unwrap();
                     let request = ProvisionRequest {
+                        caller: None,
                         label: format!("label-{label}"),
                         prepared,
                         size,

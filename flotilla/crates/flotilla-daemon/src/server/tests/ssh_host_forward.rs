@@ -560,6 +560,15 @@ async fn an_mcp_client_in_a_vessel_calls_verbs_as_its_crew() {
     assert_eq!(tool("convoy_explain").expect("explain")["annotations"]["readOnlyHint"], true);
     assert!(tool("convoy_stall").is_some());
     assert!(tool("fleet_weigh").is_none(), "a verb only the user runs lists no tool for a crew");
+    // A parameter is described by the verb's own words, a subject's with its address's form (#5152).
+    let described = |name: &str, param: &str| {
+        let schema = &tool(name).unwrap_or_else(|| panic!("no tool {name}"))["inputSchema"]["properties"][param];
+        schema["description"].as_str().unwrap_or_default().to_owned()
+    };
+    let timeout = described("convoy_wait", "timeout");
+    assert!(timeout.contains("`2m`") && timeout.contains("number of seconds") && timeout.contains("180 seconds"), "{timeout}");
+    let vessel = described("convoy_resume", "vessel");
+    assert!(vessel.contains("inferred when exactly one") && vessel.contains("vessel address"), "{vessel}");
     // The message verbs list from the catalog as any verb does (#5002).
     for name in ["message_send", "message_acknowledge", "message_answer"] {
         assert!(tool(name).is_some(), "{name} is a crew's tool");

@@ -1,14 +1,17 @@
-//! A fleet blob store: a `[[blob_stores]]` entry reached through `object_store`'s S3 client.
+//! A fleet blob store: a `[[blob_stores]]` entry reached through `object_store`'s S3 client, as a
+//! bucket of the operator's own or as this install's on flotilla.work.
 
 use std::{path::Path, sync::Arc};
 
 use async_trait::async_trait;
-use flotilla_config::BlobStoreConfig;
+use flotilla_config::{BlobStoreConfig, DaemonConfig, RelayConfig, S3StoreConfig};
 use futures::TryStreamExt;
 use object_store::{
-    aws::AmazonS3Builder, path::Path as ObjectPath, prefix::PrefixStore, Attribute, Attributes, ObjectStore, PutOptions, PutPayload,
+    aws::AmazonS3Builder, path::Path as ObjectPath, prefix::PrefixStore, Attribute, Attributes, ObjectStore, PutMultipartOptions,
+    PutOptions, PutPayload,
 };
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 use url::Url;
 
@@ -28,10 +31,45 @@ pub struct S3Credentials {
 pub struct FleetStore {
     objects: Arc<dyn ObjectStore>,
     location: String,
+    id: String,
+    /// Objects larger than this are uploaded in parts of this size; none where the store takes
+    /// any object in one request.
+    part_bytes: Option<usize>,
 }
 
 impl FleetStore {
-    pub fn connect(config: &BlobStoreConfig) -> Result<Self, String> {
+    /// Every store `config` names, in its order.
+    pub fn connect_all(config: &DaemonConfig) -> Result<Vec<Arc<Self>>, String> {
+        let connect = |store: &BlobStoreConfig| match (store, &config.relay) {
+            (BlobStoreConfig::S3(store), _) => Self::connect_s3(store),
+            (BlobStoreConfig::FlotillaWork(store), Some(relay)) => {
+                if let Some(base) = &store.view_base_url {
+                    let url = view_base("flotilla-work", base)?;
+                    // Another install's path would give links its readers are refused.
+                    if url.path().trim_matches('/') != relay.install_id {
+                        return Err(format!(
+                            "view_base_url for store flotilla-work must be install {}'s path, not {base}",
+                            relay.install_id
+                        ));
+                    }
+                }
+                Ok(Self::on_relay(flotilla_relay_store::connect(relay)?, relay))
+            }
+            (BlobStoreConfig::FlotillaWork(_), None) => {
+                Err("a flotilla-work blob store needs [relay], which this host does not have".into())
+            }
+        };
+        config.blob_stores.iter().map(|store| connect(store).map(Arc::new)).collect()
+    }
+
+    /// `store`, the bucket of the install `relay` names.
+    pub fn on_relay(store: Arc<dyn ObjectStore>, relay: &RelayConfig) -> Self {
+        let location = flotilla_relay_store::location(relay);
+        let id = format!("{:x}", Sha256::digest(format!("flotilla-work\n{location}")));
+        Self { objects: store, location, id, part_bytes: Some(flotilla_relay_store::PART_BYTES) }
+    }
+
+    fn connect_s3(config: &S3StoreConfig) -> Result<Self, String> {
         let credentials: S3Credentials = serde_json::from_slice(
             &std::fs::read(&config.credential_file)
                 .map_err(|error| format!("read S3 credential reference {}: {error}", config.credential_file.display()))?,
@@ -42,11 +80,22 @@ impl FleetStore {
     }
 
     /// `store` (the bucket's root) as the fleet store `config` names.
-    pub fn new(store: Arc<dyn ObjectStore>, config: &BlobStoreConfig) -> Self {
+    pub fn new(store: Arc<dyn ObjectStore>, config: &S3StoreConfig) -> Self {
         let prefix = config.prefix.trim_matches('/');
         let objects: Arc<dyn ObjectStore> =
             if prefix.is_empty() { store } else { Arc::new(PrefixStore::new(store, ObjectPath::from_iter(prefix.split('/')))) };
-        Self { objects, location: format!("{}/{}/{}", config.endpoint.trim_end_matches('/'), config.bucket, prefix) }
+        let identity = format!("{}\n{}\n{}\n{}", config.endpoint, config.bucket, config.prefix, config.region);
+        Self {
+            objects,
+            location: format!("{}/{}/{}", config.endpoint.trim_end_matches('/'), config.bucket, prefix),
+            id: format!("{:x}", Sha256::digest(identity.as_bytes())),
+            part_bytes: None,
+        }
+    }
+
+    /// Names the store among this host's: its sync markers are kept under it.
+    pub(super) fn id(&self) -> &str {
+        &self.id
     }
 
     /// Where the store's objects live, for errors and alerts: endpoint, bucket and prefix.
@@ -76,8 +125,28 @@ impl FleetStore {
         if let Some(media_type) = media_type {
             attributes.insert(Attribute::ContentType, media_type.to_owned().into());
         }
+        if let Some(part_bytes) = self.part_bytes.filter(|part_bytes| bytes.len() > *part_bytes) {
+            return self.put_parts(key, bytes, attributes, part_bytes).await.map_err(|error| self.failed(&error));
+        }
         let options = PutOptions { attributes, ..PutOptions::default() };
         self.objects.put_opts(key, PutPayload::from(bytes.to_vec()), options).await.map(|_| ()).map_err(|error| self.failed(&error))
+    }
+
+    async fn put_parts(&self, key: &ObjectPath, bytes: &[u8], attributes: Attributes, part_bytes: usize) -> object_store::Result<()> {
+        let options = PutMultipartOptions { attributes, ..PutMultipartOptions::default() };
+        let mut upload = self.objects.put_multipart_opts(key, options).await?;
+        let result = async {
+            for part in bytes.chunks(part_bytes) {
+                upload.put_part(PutPayload::from(part.to_vec())).await?;
+            }
+            upload.complete().await.map(|_| ())
+        }
+        .await;
+        if result.is_err() {
+            // The store drops an upload left unfinished in time, so a failure here is not another.
+            let _ = upload.abort().await;
+        }
+        result
     }
 
     async fn get_key(&self, key: &ObjectPath) -> Result<Option<Vec<u8>>, String> {
@@ -94,7 +163,7 @@ impl FleetStore {
 }
 
 /// The S3 client for `config`, path-style, with `credentials`.
-pub(crate) fn s3_builder(config: &BlobStoreConfig, credentials: &S3Credentials) -> Result<AmazonS3Builder, String> {
+pub(crate) fn s3_builder(config: &S3StoreConfig, credentials: &S3Credentials) -> Result<AmazonS3Builder, String> {
     let insecure = validate_config_transport(config)?;
     if config.bucket.is_empty() || !config.bucket.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-' || c == b'.') {
         return Err("invalid S3 bucket".into());
@@ -123,14 +192,20 @@ pub(crate) fn s3_builder(config: &BlobStoreConfig, credentials: &S3Credentials) 
     Ok(builder)
 }
 
+/// The root of `store`'s links.
+fn view_base(store: &str, base: &str) -> Result<Url, String> {
+    let url = Url::parse(base).map_err(|error| format!("invalid view_base_url for store {store}: {error}"))?;
+    if !matches!(url.scheme(), "http" | "https") || url.query().is_some() || url.fragment().is_some() {
+        return Err(format!("view_base_url for store {store} must be an HTTP URL without query or fragment"));
+    }
+    Ok(url)
+}
+
 /// Refuses a plain-HTTP endpoint off this host unless the entry opts in, and returns whether the
 /// endpoint is plain HTTP.
-fn validate_config_transport(config: &BlobStoreConfig) -> Result<bool, String> {
+fn validate_config_transport(config: &S3StoreConfig) -> Result<bool, String> {
     if let Some(base) = &config.view_base_url {
-        let url = Url::parse(base).map_err(|error| format!("invalid view_base_url for store {}: {error}", config.bucket))?;
-        if !matches!(url.scheme(), "http" | "https") || url.query().is_some() || url.fragment().is_some() {
-            return Err(format!("view_base_url for store {} must be an HTTP URL without query or fragment", config.bucket));
-        }
+        view_base(&config.bucket, base)?;
     }
     let endpoint = Url::parse(&config.endpoint).map_err(|error| format!("invalid S3 endpoint for store {}: {error}", config.bucket))?;
     if !matches!(endpoint.scheme(), "http" | "https") || endpoint.query().is_some() || endpoint.fragment().is_some() {
@@ -139,13 +214,7 @@ fn validate_config_transport(config: &BlobStoreConfig) -> Result<bool, String> {
     if endpoint.scheme() != "http" {
         return Ok(false);
     }
-    let loopback = match endpoint.host() {
-        Some(url::Host::Domain(host)) => host == "localhost",
-        Some(url::Host::Ipv4(address)) => address.is_loopback(),
-        Some(url::Host::Ipv6(address)) => address.is_loopback(),
-        None => false,
-    };
-    if !loopback && !config.allow_insecure_http {
+    if !flotilla_relay_store::is_loopback(&endpoint) && !config.allow_insecure_http {
         return Err(format!(
             "blob store {} uses non-loopback HTTP endpoint {}; set allow_insecure_http = true to opt in",
             config.bucket, config.endpoint
@@ -238,7 +307,7 @@ mod tests {
     // URL must be a plain HTTP URL.
     #[test]
     fn configured_http_requires_loopback_or_explicit_opt_in() {
-        let config = |endpoint: &str, allow_insecure_http| BlobStoreConfig {
+        let config = |endpoint: &str, allow_insecure_http| S3StoreConfig {
             endpoint: endpoint.into(),
             bucket: "test-bucket".into(),
             region: "us-east-1".into(),

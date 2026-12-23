@@ -100,8 +100,9 @@ pub enum Fact {
     CredentialRefresh { convoy: String, vessel: String, failures: BTreeMap<String, String> },
     /// Turns to a crew session's convoy role are held until a person rules.
     DeliveryHeld { session: String, convoy: String, role: String },
-    /// A convoy role's stall reached the operator with no person named to supervise it.
-    Stalled { convoy: String, role: String },
+    /// A stall reached a person: about a convoy role, or the convoy for one about no seat. `person`
+    /// is the principal its supervision ladder names; without one its dispatching principal hears it.
+    Stalled { convoy: String, role: Option<String>, person: Option<String> },
     /// A convoy role's account reached its usage limit and the crew stopped, under the fleet's
     /// `at_limit: ask` (#5046), or under `move` with no other account usable.
     AccountLimit { convoy: String, role: String },
@@ -130,14 +131,15 @@ impl Fact {
                 Subject::StandingRole { project: project.clone(), role: role.clone() }
             }
             Fact::CredentialRefresh { convoy, vessel, .. } => Subject::Vessel { convoy: convoy.clone(), vessel: vessel.clone() },
-            Fact::DeliveryHeld { convoy, role, .. } | Fact::Stalled { convoy, role } | Fact::AccountLimit { convoy, role } => {
-                Subject::ConvoyRole { convoy: convoy.clone(), role: role.clone() }
-            }
+            Fact::Stalled { convoy, role: None, .. } => Subject::convoy(convoy.clone()),
+            Fact::DeliveryHeld { convoy, role, .. }
+            | Fact::Stalled { convoy, role: Some(role), .. }
+            | Fact::AccountLimit { convoy, role } => Subject::ConvoyRole { convoy: convoy.clone(), role: role.clone() },
         }
     }
 
-    /// The convoy whose dispatching principal hears it. A refused admission has none: the
-    /// principal admission would have stamped hears it.
+    /// The convoy whose dispatching principal hears it, unless a stall names another person. A
+    /// refused admission has none: the principal admission would have stamped hears it.
     pub fn convoy(&self) -> Option<&str> {
         match self {
             Fact::Hold { convoy, .. }
@@ -219,11 +221,6 @@ pub trait Attentions: Send + Sync {
     /// Withdraws the open attention from `sender` about `subject`: its fact ended. An acknowledged
     /// one stays as it was. None is no error.
     async fn clear(&self, namespace: &str, sender: Sender, subject: &Subject) -> Result<(), String>;
-
-    /// Ends every attention about `scope` or a record under it, from every sender and in every
-    /// state: the records are gone. Open ones are withdrawn; the old store deletes acknowledged
-    /// ones too, while the engine keeps a settled message as what was said.
-    async fn clear_within(&self, namespace: &str, scope: &Subject) -> Result<(), String>;
 
     /// The open attentions from `from`, or every sender, about `scope` or a record under it, or
     /// about every record.

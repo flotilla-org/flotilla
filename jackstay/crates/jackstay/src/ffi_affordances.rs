@@ -176,7 +176,7 @@ fn size(v: FtAffSize) -> Option<Option<Size>> {
     })
 }
 const MEDIA: &[&str] = &["play", "pause", "stop", "next", "previous", "seek_absolute", "seek_relative"];
-const NAV: &[&str] = &["back", "forward", "reload", "stop", "load"];
+pub(crate) const NAV: &[&str] = &["back", "forward", "reload", "stop", "load"];
 const SCROLL: &[&str] = &["scroll_by_step", "set_position"];
 fn names(d: Domain) -> &'static [&'static str] {
     match d {
@@ -444,7 +444,7 @@ fn view_size(s: &Option<Size>) -> FtAffSize {
         height: s.as_ref().map_or(0., |s| s.height),
     }
 }
-fn bits(c: &std::collections::BTreeMap<String, bool>, names: &[&str]) -> u32 {
+pub(crate) fn bits(c: &std::collections::BTreeMap<String, bool>, names: &[&str]) -> u32 {
     names
         .iter()
         .enumerate()

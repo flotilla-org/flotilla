@@ -12,6 +12,7 @@ pub mod api;
 pub mod egress;
 pub mod endpoint;
 pub mod exchange;
+pub mod feed;
 pub mod guest;
 pub mod image;
 pub mod labels;
@@ -30,6 +31,18 @@ pub const GIB: u64 = 1 << 30;
 pub const PROVIDER_TAG: &str = OWNER_TAG;
 /// The provider-side tag holding the environment's label.
 pub const LABEL_TAG: &str = "flotilla.label";
+
+/// Refuses a request made for a Tender instance, at a vendor that keeps
+/// nothing the module could record the caller in: the instance could never see
+/// what it made. The local caller's own is what has no caller recorded.
+pub fn unrecorded(vendor: Vendor, r: &ProvisionRequest) -> Result<()> {
+    match &r.caller {
+        None | Some(Caller::Local) => Ok(()),
+        Some(caller) => {
+            Err(refused(format!("{vendor} keeps no record of who an environment is for, so drydock makes none there for {caller}")))
+        }
+    }
+}
 
 /// A vendor's display name, as errors and refusals say it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

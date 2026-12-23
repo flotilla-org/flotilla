@@ -5,6 +5,7 @@
 //! deliveries to consumers as [`StreamFrame`]s over
 //! `GET /i/<install>/stream?cursor=N`. Consumers acknowledge with [`ConsumerFrame`]s.
 //! Installs and sources are provisioned through the operator-authenticated [`admin`] API.
+//! An install bound to GitHub App installations mints their tokens through the [`github`] routes.
 //!
 //! Stream query parameters, all optional besides `cursor`: `source=` and
 //! `subject_prefix=` (each repeatable; a delivery matches any of the given values)
@@ -15,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub mod admin;
+pub mod github;
 pub mod source;
 
 /// One verified webhook delivery as the relay keeps it.

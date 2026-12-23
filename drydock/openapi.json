@@ -7,7 +7,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "17"
+    "version": "19"
   },
   "paths": {
     "/v1/config": {
@@ -3559,6 +3559,10 @@
             },
             "description": "How a vessel image reaches this provider, preferred first. A prepare\nrequest that names no route gets the first; one naming another is refused."
           },
+          "machine_memory": {
+            "type": "boolean",
+            "description": "Its environments share the memory of a machine of the user's own,\nwhich its quota states ([`Quota::machine_memory`]): drydockd grants no\nmore than the machine has."
+          },
           "pause": {
             "type": "boolean",
             "description": "A second way to stop an environment, beside suspend: pause stops its\nCPUs and keeps it, memory and all, resident where it runs, holding\nwhat it holds while running; resume continues it at once. Suspend\nstores it away and gives those up. Needs `suspend_resume` for resume."
@@ -4099,6 +4103,14 @@
           "egress"
         ],
         "properties": {
+          "caller": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who it was made for. Absent when that is not known: it was made before\ndrydock recorded callers, or not by drydock, or where the vendor keeps\nno record of it.",
+            "pattern": "^(local|tender-[A-Za-z0-9]+)$"
+          },
           "egress": {
             "$ref": "#/components/schemas/Enforcement"
           },
@@ -4164,6 +4176,17 @@
           "provider": {
             "type": "string"
           },
+          "resources": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Resources",
+                "description": "The resources its engine reports it runs with and has used, on an\ninspect; absent where the module reads none."
+              }
+            ]
+          },
           "state": {
             "$ref": "#/components/schemas/Observation"
           },
@@ -4202,6 +4225,14 @@
           "event"
         ],
         "properties": {
+          "caller": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who the environment was made for, absent when that is not known.",
+            "pattern": "^(local|tender-[A-Za-z0-9]+)$"
+          },
           "cursor": {
             "type": "string",
             "description": "Opaque cursor to send as `since` on reconnect; resume is exclusive."
@@ -5292,6 +5323,25 @@
         ],
         "description": "How a client is handed an end drydock makes on its machine: an exposure's,\nor an instance's endpoint carried by its parent. Drydock chooses it; only a\nUnix socket for now."
       },
+      "MachineMemory": {
+        "type": "object",
+        "description": "What a machine of the user's own has for environments to share.",
+        "required": [
+          "limit_bytes"
+        ],
+        "properties": {
+          "limit_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The most memory every environment on the machine may hold together.",
+            "minimum": 0
+          },
+          "whole": {
+            "type": "boolean",
+            "description": "An environment here gets the whole machine, whatever size it asks for."
+          }
+        }
+      },
       "Missing": {
         "type": "string",
         "description": "What a `not_found` did not find.",
@@ -6190,6 +6240,10 @@
           "module": {
             "type": "string"
           },
+          "overcommit": {
+            "type": "boolean",
+            "description": "Server only: lets environments of this instance be made beyond their\nmachine's memory. Absent, a provision that does not fit is refused."
+          },
           "ownership": {
             "$ref": "#/components/schemas/Ownership",
             "description": "Whether drydock owns the vendor account or shares it."
@@ -6321,6 +6375,14 @@
           "size"
         ],
         "properties": {
+          "caller": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who asks, as drydockd tells its hosts, for the module to record with\nthe environment. drydockd takes it from the connection and refuses a\nclient's request that states one.",
+            "pattern": "^(local|tender-[A-Za-z0-9]+)$"
+          },
           "egress": {
             "$ref": "#/components/schemas/EgressRequest"
           },
@@ -6430,6 +6492,17 @@
               "null"
             ],
             "format": "double"
+          },
+          "machine_memory": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MachineMemory",
+                "description": "The memory of the machine the environments run on, from an instance\nthat declares `machine_memory`."
+              }
+            ]
           },
           "resources": {
             "type": "array",
@@ -6795,6 +6868,69 @@
           },
           "unit": {
             "$ref": "#/components/schemas/String"
+          }
+        }
+      },
+      "Resources": {
+        "type": "object",
+        "description": "What an engine reports of one environment's resources. Each is absent when\nthe engine does not state it.",
+        "properties": {
+          "cpu_shares": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Its CPU weight beside others on the machine, as Docker's CPU shares.",
+            "minimum": 0
+          },
+          "exit_code": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The exit code of its main process, once it has exited."
+          },
+          "memory_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Memory in use now, its page cache included.",
+            "minimum": 0
+          },
+          "memory_limit_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "out_of_memory": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether a process of it was killed for memory since it last started,\nunder its own limit or one above it. It may run on: a build in it can\nbe killed without its main process."
+          },
+          "slice": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The systemd slice it runs in, when it was put in one."
+          },
+          "swap_limit_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Swap it may use beside its memory limit.",
+            "minimum": 0
           }
         }
       },

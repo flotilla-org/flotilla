@@ -47,8 +47,15 @@ async fn clients_reach_a_host_over_the_local_endpoint() {
         )
         .await
         .unwrap();
-    let request =
-        ProvisionRequest { label: "label".into(), prepared, size, egress: EgressRequest::default(), ssh_public_key: None, mounts: vec![] };
+    let request = ProvisionRequest {
+        caller: None,
+        label: "label".into(),
+        prepared,
+        size,
+        egress: EgressRequest::default(),
+        ssh_public_key: None,
+        mounts: vec![],
+    };
     let environment = client.provision("a", &request).await.unwrap().into_inner();
     let mut stream = client.relay("a", &environment.id).await.unwrap();
     stream.write_all(b"over the local endpoint").await.unwrap();

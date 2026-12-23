@@ -1,0 +1,86 @@
+# Page parts
+
+Use these parts for any page a person reads or fills in: a conversation, a
+form, a start screen, a settings page. They are in
+`native/src/uishell/uishell_parts.c`, and the Agent View is built from them.
+`ui_button` and `ui_line_edit` stay as they are, square and dense, for
+debugger-like views such as tables of values.
+
+![The sample page in the dark theme, at a wide pane](page-parts/dark-wide.png)
+
+![The sample page in the light theme, at a narrow pane](page-parts/light-narrow.png)
+
+The sample page is `uishell_parts_sample` in
+`native/src/uishell/uishell_parts_diagnostics.c`. To draw it again:
+
+```bash
+./build/wheelhouse --page_parts_diagnostics --page_parts_screenshots:DIR
+```
+
+## The look
+
+`uishell_look()` gives one set of measurements and colours, taken from the
+text as it is drawn: every length is a share of the text's em in pixels, so
+the parts grow with the font.
+
+| Name | What it is for |
+|---|---|
+| `line` | A line of text in a text box |
+| `space_xs` … `space_l` | Gaps: a menu's inset, a card's padding, between parts, a page's margin |
+| `section_pad` | What the window's look adds round a page or a group; 0 in Classic. Terminals, tables and code don't use them |
+| `radius_small` | A row or a quiet button |
+| `radius_card` | Cards, tiles, menus and a prompt's bubble |
+| `radius_panel` | A panel's corners |
+| `radius_pill` | Buttons and chips: past half a box's height it draws a pill |
+| `control_h`, `row_h` | A button or chip; a menu row, with what the look adds to a row |
+| `on_ground`, `ground` | Whether panels sit on a ground, and its colour: the theme's `ground background`, or one made from its `background` |
+| `surface`, `surface_faint` | A card, and a fainter one (a prompt not yet sent) |
+| `raised`, `raised_rule` | A menu and its edge, above the page and a card: on a ground in a dark theme, a step from the page toward the text; otherwise the theme's selected-tab fill, lifted past a card's in a dark theme |
+| `muted` | All secondary text, one opaque grey: the least step from the page toward the text that reads at 4.5:1 on a card |
+| `primary`, `on_primary` | The primary button: the accent, deepened until its light label reads at 4.5:1 |
+| `refusal` | Text that says why something can't be done: the theme's red, shifted until it reads at 4.5:1 on a card |
+| `focus` | The ring of the box the keyboard has reached |
+| `hover`, `selection`, `rule`, `accent` | Under the pointer; chosen; a rule; a selected tile's ring |
+
+The theme's colours are linear. `muted` and `raised_rule` are steps as the
+eye sees them, so they look the same distance apart in a light theme and a
+dark one.
+
+The window has a look of its own (the `look` setting: Cards or Classic),
+which sets the defaults of the settings that shape panels, tabs, rows and
+sections. `uishell_look()` reads those settings, and the panels, the tabs and
+the sidebar read theirs from it or from the same settings, so there is one set
+of measurements. The table of what each look sets is `rd_look_values` in
+`native/src/shell/shell_core.c`.
+
+## The parts
+
+| Part | Call | What it is |
+|---|---|---|
+| Page | `uishell_page` | A centred reading column with margin on all four sides, and an optional area docked at its foot |
+| Whole page | `uishell_page_begin`, `uishell_page_end` | Fills a pane, scrolls when its parts are taller, and takes the keyboard through them |
+| Card | `uishell_card` | Filled, rounded and padded; no border, and no focus ring around it |
+| Text box | `uishell_text_box_keys`, `uishell_text_box_build` | Wraps and grows to a limit, then scrolls; has a placeholder; takes the keys on a single click |
+| Primary button | `uishell_button_primary` | A pill with a label, or round with an arrow |
+| Quiet button | `uishell_button_quiet` | Text, with a wash under the pointer |
+| Chip | `uishell_chip` | What is chosen, with an arrow that opens its list |
+| Tile | `uishell_tile` | A larger button: a title, one line under it, and a selected state |
+| Setting | `uishell_setting`, `uishell_setting_text` | A row of a card: what a value is, what it is now and where that comes from; opened for its choices, or typed in place. The source goes under the value on a narrow card |
+| Choice | `uishell_choice` | One of an open setting's choices, with a note; dimmed, it can still be chosen unless `refused` |
+| Text, link | `uishell_text`, `uishell_link` | Wrapped text, and text that acts after it |
+| Menu | `uishell_menu_rect`, `uishell_menu`, `uishell_menu_row`, `uishell_menu_rule` | Raised and edged, a small gap from the box or chip it opens from, with flat rows, a line of secondary text per row, and dimmed rows that can still be chosen |
+
+A text box is placed in two steps, because its height depends on the keys
+it takes this frame: `uishell_text_box_keys` takes them and says how tall it
+is, the page places it (usually in a card that holds its focus, named by
+`uishell_card_key`), and `uishell_text_box_build` draws it there.
+
+On a page built between `uishell_page_begin` and `uishell_page_end`, Tab,
+Shift+Tab and the arrow keys go through the boxes in the order they are
+built, ring the one they reach and scroll it into sight; Enter presses it. A
+text box takes the keys when reached, Tab leaves it for the next box, and Esc
+leaves it ringed until Enter. Give a text box the page's `UIShell_PageFocus`
+for this, and use `uishell_page_focus` to move the keys to a box.
+
+Parts are built in the order they should draw: a menu that opens over a
+card is built before the card.

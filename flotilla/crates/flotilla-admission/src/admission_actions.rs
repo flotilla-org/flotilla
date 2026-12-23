@@ -132,6 +132,42 @@ impl AdmissionActions<'_> {
         Err("ConvoyStart action selected the wrong handler".to_string())
     }
 
+    /// What a start of the command's intent would use and refuse, answered at once: nothing is
+    /// admitted, and the preview waits for no home.
+    pub async fn execute_action_convoy_preview(
+        &self,
+        id: u64,
+        command: &Command,
+        dispatching_principal_ref: &Option<PrincipalRef>,
+    ) -> Result<u64, String> {
+        let CommandAction::ConvoyPreview { intent } = &command.action else {
+            return Err("ConvoyPreview action selected the wrong handler".to_string());
+        };
+        let identity = self.events.start(id, command.description().to_string());
+        let acting_namespace = self.provisioning_namespace().await;
+        let default_namespace = intent.namespace.clone().unwrap_or_else(|| acting_namespace.clone());
+        // Naming no project previews a start in the fleet's own, which the preview resolves.
+        let normalized = match intent.project_ref.is_empty() {
+            true => Ok((**intent).clone()),
+            false => normalize_convoy_start_intent(&default_namespace, intent),
+        };
+        let preview = match normalized {
+            Ok(intent) => {
+                let principal =
+                    dispatching_principal_ref.clone().unwrap_or_else(|| PrincipalRef::implicit_for_namespace(&acting_namespace));
+                let namespace = intent.namespace.clone().unwrap_or(acting_namespace);
+                self.admission.preview_convoy_start(&namespace, &intent, &principal).await
+            }
+            Err(reason) => crate::preview::refused(reason),
+        };
+        let result = match serde_json::to_value(preview) {
+            Ok(preview) => CommandValue::ConvoyPreviewed { preview },
+            Err(error) => CommandValue::Error { message: error.to_string() },
+        };
+        self.events.finish(id, identity, result);
+        Ok(id)
+    }
+
     pub async fn execute_action_convoy_create(
         &self,
         id: u64,

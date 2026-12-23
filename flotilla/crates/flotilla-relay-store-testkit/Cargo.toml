@@ -1,0 +1,36 @@
+[package]
+name = "flotilla-relay-store-testkit"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Dev-only relay stand-in serving an install's bucket, and the store tests hold their contracts against, on it or on a running relay"
+license = "Apache-2.0 OR MIT"
+
+[dependencies]
+flotilla-config = {workspace = true}
+flotilla-relay-store = {workspace = true}
+async-trait = {workspace = true}
+http = {workspace = true}
+http-body-util = {workspace = true}
+object_store = {workspace = true, features = ["aws"]}
+percent-encoding = {workspace = true}
+tempfile = {workspace = true}
+url = {workspace = true}
+uuid = {workspace = true, features = ["v4"]}
+
+[dev-dependencies]
+# No test uses it: flotilla-config brings tokio in, and the build graph wants its test
+# features selected the same in every dev build.
+tokio = {workspace = true, features = ["full", "test-util"]}
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+flotilla-build-features-http = {workspace = true}
+flotilla-build-features-hmac = {workspace = true}
+flotilla-build-features-types = {workspace = true}

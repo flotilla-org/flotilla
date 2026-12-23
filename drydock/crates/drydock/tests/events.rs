@@ -50,6 +50,8 @@ struct Vendor {
 }
 fn sandbox(provider: &str, state: Observation, vendor: &str) -> Environment {
     Environment {
+        resources: None,
+        caller: None,
         id: SANDBOX.into(),
         label: Some("vessel".into()),
         provider: provider.into(),
@@ -110,6 +112,7 @@ fn provision(daemon: &Arc<Daemon>) -> tokio::task::JoinHandle<Result<Provisioned
         tools_digest: "tools".into(),
     };
     let request = ProvisionRequest {
+        caller: None,
         label: "vessel".into(),
         prepared,
         size: Size { cpus: 1.0, memory_bytes: 1 << 30, disk_bytes: Some(3 << 30) },

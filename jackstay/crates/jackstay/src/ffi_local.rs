@@ -74,7 +74,7 @@ impl From<Connection> for FtLocalConnection {
     }
 }
 
-fn status(error: &Error) -> FtStatus {
+pub(crate) fn status(error: &Error) -> FtStatus {
     match error {
         Error::InUse => FT_STATUS_ADDRESS_IN_USE,
         Error::UntrustedServer(_) | Error::RefusedPeer(_) => FT_STATUS_UNTRUSTED_PEER,

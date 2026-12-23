@@ -118,7 +118,7 @@ def checks():
         exported_headers = {"wheelhouse.h": "crates/wheelhouse-ffi/include/wheelhouse.h"},
         header_namespace = "",
         exported_linker_flags = RUST_STD_LIBS,
-        exported_deps = [":wheelhouse-ffi"],
+        exported_deps = [":wheelhouse-ffi", ":jackstay-libs"],
         target_compatible_with = LINUX,
     )
 

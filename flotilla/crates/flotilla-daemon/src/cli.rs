@@ -18,7 +18,7 @@ use tracing::{info, Subscriber};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 use crate::{
-    blobs::TieredBlobStore,
+    blobs::FleetStore,
     resource_limits::raise_file_descriptor_limit,
     restart_history::DaemonLifecycle,
     runtime::{DaemonRuntime, RuntimeOptions},
@@ -68,7 +68,7 @@ impl Settings {
 /// and the blob stores. Its callers read observation roots.
 fn preflight(config: &ConfigStore, daemon_config: &DaemonConfig) -> Result<(), String> {
     config.load_hosts()?;
-    TieredBlobStore::from_config(config.state_dir().as_path(), &daemon_config.blob_stores)?;
+    FleetStore::connect_all(daemon_config)?;
     Ok(())
 }
 

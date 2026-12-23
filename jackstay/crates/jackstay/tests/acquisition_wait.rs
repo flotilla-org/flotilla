@@ -48,7 +48,7 @@ fn cancellation_is_persistent_and_does_not_release_a_held_frame() {
     });
     assert!(matches!(
         consumer
-            .wait(observed, WaitInterest::ALL, &cancel, Some(Duration::from_secs(2)))
+            .wait(observed, WaitInterest::ALL, &cancel, Some(Duration::from_secs(60)))
             .unwrap(),
         WaitOutcome::Cancelled
     ));

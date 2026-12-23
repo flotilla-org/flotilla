@@ -22,7 +22,7 @@ Each verb the daemon lists to the caller (`GET /verbs`) is one tool, beside [`ta
 | `name` | its name with `.` as `_` (`convoy.abandon` is `convoy_abandon`): MCP allows `.`, the Claude API refuses it |
 | `title` | its label |
 | `description` | its help, then `Applies when:` and its `when` conditions |
-| `inputSchema` | `subject`, or `subjects` for a verb that picks `each` or `set`; its parameters; an optional `invocation` id |
+| `inputSchema` | `subject`, or `subjects` for a verb that picks `each` or `set`; its parameters, each described by the doc comment on its field in the verb's declaration (`help` in `verbs_params`); an optional `invocation` id |
 | `annotations` | `readOnlyHint` and `destructiveHint` from its effect, `idempotentHint` from its declaration |
 
 A broken verb lists no tool, nor, for a crew, a verb no crew may call. A verb's `confirm` is not

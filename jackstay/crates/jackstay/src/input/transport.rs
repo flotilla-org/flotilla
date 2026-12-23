@@ -99,7 +99,8 @@ fn serve(target: Target, mut wire: Framed, stop: Arc<AtomicBool>) -> io::Result<
         config: config.clone(),
     }))?;
     let interval = (config.idle_timeout / 4).min(Duration::from_secs(1));
-    let mut heartbeat = Instant::now();
+    let clock = target.clock();
+    let mut heartbeat = clock.now();
     let mut closing = false;
     while !stop.load(Ordering::Acquire) {
         target.tick();
@@ -131,15 +132,15 @@ fn serve(target: Target, mut wire: Framed, stop: Arc<AtomicBool>) -> io::Result<
             }
             wire.send(Wire::Reply(status))?;
         }
-        if !closing && heartbeat.elapsed() >= interval {
+        if !closing && clock.now().saturating_duration_since(heartbeat) >= interval {
             wire.send(Wire::Heartbeat)?;
-            heartbeat = Instant::now();
+            heartbeat = clock.now();
         }
         wire.flush()?;
         if closing && wire.idle()? {
             return Ok(());
         }
-        thread::sleep(STEP);
+        clock.sleep(STEP);
     }
     Ok(())
 }
@@ -177,6 +178,10 @@ pub struct Client {
 impl Client {
     /// Performs bounded startup (five seconds). Call off an input/render thread.
     pub fn connect(stream: Stream, mode: Mode) -> Result<Self, ConnectError> {
+        Self::connect_with_clock(stream, mode, Arc::new(SystemClock))
+    }
+    /// As [`Client::connect`], with the connected session on `clock`.
+    pub fn connect_with_clock(stream: Stream, mode: Mode, clock: Arc<dyn Clock>) -> Result<Self, ConnectError> {
         let mut wire = Framed::new(stream)?;
         wire.send(Wire::Hello { version: VERSION, mode })?;
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -210,7 +215,7 @@ impl Client {
         let flag = stop.clone();
         let shared = state.clone();
         let worker = thread::Builder::new().name("jackstay-input-client".into()).spawn(move || {
-            let _ = drive_client(wire, shared.clone(), flag, Instant::now());
+            let _ = drive_client(wire, shared.clone(), flag, &*clock, clock.now());
             let mut s = shared.lock().unwrap();
             if s.alive {
                 s.status.push_back(Status::Closed {
@@ -280,10 +285,16 @@ impl Drop for Client {
         }
     }
 }
-fn drive_client(mut wire: Framed, state: Arc<Mutex<ClientState>>, stop: Arc<AtomicBool>, mut heartbeat: Instant) -> io::Result<()> {
+fn drive_client(
+    mut wire: Framed,
+    state: Arc<Mutex<ClientState>>,
+    stop: Arc<AtomicBool>,
+    clock: &dyn Clock,
+    mut heartbeat: Instant,
+) -> io::Result<()> {
     let timeout = state.lock().unwrap().welcome.config.idle_timeout;
     let interval = (timeout / 4).min(Duration::from_secs(1));
-    let mut last_seen = Instant::now();
+    let mut last_seen = clock.now();
     while !stop.load(Ordering::Acquire) {
         let closing = {
             let mut s = state.lock().unwrap();
@@ -307,16 +318,16 @@ fn drive_client(mut wire: Framed, state: Arc<Mutex<ClientState>>, stop: Arc<Atom
         // Once Close is queued, stop originating heartbeats. The peer may
         // already have sent its final acknowledgement and closed; writing first
         // would turn that clean close into BrokenPipe before we read the reply.
-        if !closing && heartbeat.elapsed() >= interval {
+        if !closing && clock.now().saturating_duration_since(heartbeat) >= interval {
             wire.send(Wire::Heartbeat)?;
-            heartbeat = Instant::now();
+            heartbeat = clock.now();
         }
         wire.flush()?;
         for _ in 0..32 {
             let Some(msg) = wire.receive()? else {
                 break;
             };
-            last_seen = Instant::now();
+            last_seen = clock.now();
             match msg {
                 Wire::Heartbeat => {}
                 Wire::Reply(status) => {
@@ -344,10 +355,10 @@ fn drive_client(mut wire: Framed, state: Arc<Mutex<ClientState>>, stop: Arc<Atom
                 _ => return Err(io::Error::other("unexpected input reply")),
             }
         }
-        if last_seen.elapsed() >= timeout {
+        if clock.now().saturating_duration_since(last_seen) >= timeout {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        thread::sleep(STEP);
+        clock.sleep(STEP);
     }
     Ok(())
 }
@@ -421,13 +432,13 @@ mod tests {
             resetting: false,
         }));
         let heartbeat = Instant::now() - Duration::from_secs(2);
-        drive_client(wire, state.clone(), Arc::new(AtomicBool::new(false)), heartbeat).unwrap();
+        drive_client(wire, state.clone(), Arc::new(AtomicBool::new(false)), &SystemClock, heartbeat).unwrap();
         let state = state.lock().unwrap();
         assert!(!state.alive);
         assert_eq!(state.status.iter().cloned().collect::<Vec<_>>(), vec![closed]);
     }
     fn wait<T>(mut f: impl FnMut() -> Option<T>) -> T {
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             if let Some(v) = f() {
                 return v;

@@ -119,9 +119,8 @@ pub(super) fn resolve_target(
             }
             supervisor
         }
-        SupervisionTarget::Address { address } if address.starts_with("principal:") => {
-            Some((convoy.metadata.name.clone(), String::new(), address.clone(), StallRung::Operator))
-        }
+        // A person is told through an attention, not sent a supervisor's turn.
+        target if super::stalls::named_person(target).is_some() => None,
         SupervisionTarget::Address { address } => receivers.resolve(address).map_err(|error| error.to_string())?.map(|holder| {
             let labels = &holder.object.metadata.labels;
             (
@@ -310,6 +309,22 @@ impl super::LeafSubscriptionTable {
         let mut missing_rung = StallRung::Operator;
         for (index, target) in policy.iter().enumerate().skip(start) {
             missing_rung = target_rung(target);
+            if let Some(person) = super::stalls::named_person(target) {
+                let reason = super::stalls::stall_escalation_brief(convoy, stalled, sender, Some(message));
+                if let Err(error) = self.tell_person(namespace, convoy, stalled, Some(person), reason).await {
+                    return Ok(EscalationAdmission::Refused(Box::new(CommandValue::CrewEscalationRefused {
+                        rung: missing_rung,
+                        reason: format!("receiver `{person}` is unreachable: {error}"),
+                    })));
+                }
+                condition.rung = StallRung::Operator;
+                condition.supervision_index = Some(index);
+                condition.supervision_message = None;
+                condition.supervision_exhausted = true;
+                condition.supervisor = None;
+                condition.maker = Some(LeafMaker::Actor { vessel: source_vessel.into(), role: source_role.into() });
+                return Ok(EscalationAdmission::Admitted { receiver: person.to_owned(), condition: Box::new(condition) });
+            }
             let candidate = resolve_target(&receivers, convoy, &mut condition, target, &convoys)?;
             let Some((target_convoy, vessel, role, rung)) = candidate else {
                 continue;
@@ -338,17 +353,15 @@ impl super::LeafSubscriptionTable {
             };
             // A declared crew state is not a receiver binding. Turn admission
             // can queue an unbound role, so check the binding before calling it.
-            if !receiver.starts_with("principal:") {
-                match receivers.resolve(&receiver) {
-                    Ok(Some(_)) => {}
-                    Ok(None) => {
-                        return Ok(EscalationAdmission::Refused(Box::new(CommandValue::CrewEscalationRefused {
-                            rung,
-                            reason: format!("receiver `{receiver}` is not bound"),
-                        })))
-                    }
-                    Err(reason) => return Err(reason.to_string()),
+            match receivers.resolve(&receiver) {
+                Ok(Some(_)) => {}
+                Ok(None) => {
+                    return Ok(EscalationAdmission::Refused(Box::new(CommandValue::CrewEscalationRefused {
+                        rung,
+                        reason: format!("receiver `{receiver}` is not bound"),
+                    })))
                 }
+                Err(reason) => return Err(reason.to_string()),
             }
             let intent = super::CrewTurnIntent::builder()
                 .receiver(addressed)
@@ -361,9 +374,9 @@ impl super::LeafSubscriptionTable {
                 .subject_revision(stalled.began_at.timestamp_micros().to_string())
                 .sender(party.clone())
                 .relation(flotilla_resources::MessageRelation::Supervisor)
-                .expectation(super::stalls::supervision_expectation(rung))
+                .expectation(flotilla_messaging::IntentExpectation::Reply)
                 .references(vec![super::stalls::convoy_reference(convoy)?])
-                .maybe_stall_of((rung != StallRung::Operator).then(|| super::stalls::stall_of(convoy, stalled)))
+                .stall_of(super::stalls::stall_of(convoy, stalled))
                 .build();
             let admission = match self.deliver(&intent).await {
                 Ok(admission) => admission,
@@ -377,17 +390,9 @@ impl super::LeafSubscriptionTable {
             condition.rung = rung;
             condition.supervision_index = Some(index);
             condition.supervision_message = Some(admission.message);
-            condition.supervision_exhausted = rung == StallRung::Operator;
-            condition.supervisor = (rung != StallRung::Operator).then(|| StallSupervisor {
-                convoy: target_convoy.clone(),
-                vessel: vessel.clone(),
-                role: role.clone(),
-            });
-            condition.maker = if rung == StallRung::Operator {
-                Some(LeafMaker::Actor { vessel: source_vessel.into(), role: source_role.into() })
-            } else {
-                Some(LeafMaker::Supervisor { convoy: target_convoy, vessel, role })
-            };
+            condition.supervision_exhausted = false;
+            condition.supervisor = Some(StallSupervisor { convoy: target_convoy.clone(), vessel: vessel.clone(), role: role.clone() });
+            condition.maker = Some(LeafMaker::Supervisor { convoy: target_convoy, vessel, role });
             return Ok(EscalationAdmission::Admitted { receiver, condition: Box::new(condition) });
         }
         Ok(EscalationAdmission::Refused(Box::new(CommandValue::CrewEscalationRefused {

@@ -1,5 +1,8 @@
 use jackstay::input::*;
 
+#[path = "support/clock.rs"]
+mod clock;
+
 #[test]
 fn disconnected_controller_waits_for_in_flight_down_and_confirmed_cleanup() {
     let target = Target::new(Config::default()).unwrap();
@@ -225,15 +228,18 @@ fn clean_rejections_preserve_session_and_physical_mode_has_no_source_repeat() {
 }
 #[test]
 fn stalled_controller_expires_and_cannot_revive_by_sending_a_late_heartbeat() {
-    let t = Target::new(Config {
+    // No connection, so no workers.
+    let clock = clock::SteppedClock::new(0);
+    let config = Config {
         idle_timeout: std::time::Duration::from_millis(100),
         ..Config::default()
-    })
-    .unwrap();
+    };
+    let idle = config.idle_timeout;
+    let t = Target::with_clock(config, clock.clone()).unwrap();
     let c = t.admit(Mode::Cooperative).unwrap();
     c.submit(1, 1, down(1)).unwrap();
     finish(&t);
-    std::thread::sleep(std::time::Duration::from_millis(120));
+    clock.advance(idle);
     let _ = c.heartbeat();
     assert_eq!(c.submit(1, 2, down(2)), Err(Error::Busy));
     assert!(matches!(

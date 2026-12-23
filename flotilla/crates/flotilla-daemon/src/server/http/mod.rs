@@ -14,6 +14,7 @@ mod hook_tests;
 pub(in crate::server) mod hooks;
 mod login;
 pub(in crate::server) mod metrics;
+mod process_memory;
 mod resource_api;
 mod root;
 mod surface;
@@ -174,6 +175,7 @@ impl HttpRouter {
             subjects: self.subjects.clone(),
             derived: self.derived.clone(),
             memory: self.daemon.as_ref().map(|daemon| daemon.memory_tables()).unwrap_or_default(),
+            keyed: self.daemon.as_ref().map(|daemon| daemon.keyed_tables()).unwrap_or_default(),
             queries: queries.or_else(|| self.daemon.as_ref().map(|daemon| QueryFeed::new(Arc::clone(daemon), self.incarnation.clone()))),
             incarnation: self.incarnation.clone(),
             positions: Arc::clone(&self.positions),

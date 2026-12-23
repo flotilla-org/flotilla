@@ -563,4 +563,45 @@ mod tests {
         answered(&primitives, &after).await;
         assert_eq!(*realised.asked.lock().expect("asked"), vec![("feature".to_owned(), true), ("gone".to_owned(), true)]);
     }
+
+    /// Inspects while each request it is asked about ends: checkout `delivered`'s is delivered by
+    /// the delivery pass, which saw its receipt first, and any other's is dropped.
+    struct Overtaken(Arc<MessagePrimitives>);
+
+    #[async_trait]
+    impl RequestedInspection for Overtaken {
+        async fn inspect(&self, checkout: &str, _remote: bool) -> Result<Option<String>, String> {
+            use flotilla_state_machines::{machines::message::Deliver, Transport};
+            let inbox = roles::checkout_inspector(HOME)?;
+            let (_, held) = self.0.pending_in(&inbox)?.pop().expect("the request");
+            if checkout != "delivered" {
+                self.0.fail_request(held.name(), "its convoy was abandoned").await?;
+                return Ok(None);
+            }
+            let service = self.0.register_service(roles::CHECKOUT_INSPECTOR, flotilla_schema::Timestamp(0)).await?;
+            self.0.inbox().receive(&service, held.name(), Transport::Turn).await.map_err(|error| error.to_string())?;
+            let deliver = Deliver { receiver: service, transport: Transport::Turn };
+            self.0.inbox().deliver(held.name(), deliver).await.map_err(|error| error.to_string())?;
+            Ok(None)
+        }
+    }
+
+    // Behaviour: a request that ends while the role answers it, delivered by the delivery pass or
+    // dropped, keeps the end it has, and the role logs no failure and serves on.
+    #[tokio::test(start_paused = true)]
+    async fn a_request_that_ends_while_it_is_answered_is_no_failure() {
+        let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::WARN);
+        let _logs = tracing::dispatcher::set_default(&dispatch);
+        let (_engine, messages) = home().await;
+        let primitives = Arc::clone(messages.primitives());
+        let inspector = Arc::new(CheckoutInspector { inspection: Arc::new(Overtaken(Arc::clone(&primitives))) as _ });
+        tokio::spawn(super::super::role_consumer::serve_role(Arc::clone(&primitives), inspector));
+        let dropped = request(&primitives, "dropped").await;
+        settle().await;
+        assert!(matches!(primitives.request_answer(&dropped).await.expect("answer"), RequestAnswer::Failed { .. }));
+        let delivered = request(&primitives, "delivered").await;
+        answered(&primitives, &delivered).await;
+        settle().await;
+        assert!(logs.lines().is_empty(), "{}", logs.text());
+    }
 }

@@ -193,6 +193,9 @@ pub struct Working {
     /// The normalised harness distribution for the drawn family.
     #[serde(default)]
     pub harnesses: BTreeMap<String, f64>,
+    /// Each harness's chance over every family it may be drawn for.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub harness_odds: BTreeMap<String, f64>,
     /// The normalised distribution over the drawn harness's names for the drawn family.
     #[serde(default)]
     pub versions: BTreeMap<String, f64>,

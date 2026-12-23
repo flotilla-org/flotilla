@@ -132,13 +132,14 @@ pub fn crew_call(action: &CommandAction, seat: &Seat) -> Result<Option<CrewCall>
                 json!({ "vessel_ref": context.vessel_ref, "role": context.role, "operation": "fail", "message": message }),
             )
         }
-        CommandAction::ConvoyStart { intent } => {
+        CommandAction::ConvoyStart { intent } | CommandAction::ConvoyPreview { intent } => {
             let mut whole = serde_json::to_value(intent).map_err(|error| error.to_string())?;
             if let Value::Object(fields) = &mut whole {
                 fields.remove("project_ref");
             }
+            let verb = if matches!(action, CommandAction::ConvoyStart { .. }) { "convoy.start" } else { "convoy.preview" };
             CrewCall::new(
-                "convoy.start",
+                verb,
                 project(Some(&intent.project_ref))?,
                 json!({ "brief": intent.instruction.clone().unwrap_or_default(), "intent": whole }),
             )
@@ -254,6 +255,7 @@ pub fn value_of(action: &CommandAction, invoked: Invoked) -> CommandValue {
                 naming: serde_json::from_value(result["naming"].clone()).ok().flatten(),
             }
         }
+        CommandAction::ConvoyPreview { .. } => CommandValue::ConvoyPreviewed { preview: result.unwrap_or_default() },
         // `convoy.explain` answers the explanation itself, as the tables' verb does.
         CommandAction::QueryExplainConvoy { .. } => match result.map(serde_json::from_value) {
             Some(Ok(explanation)) => CommandValue::ConvoyExplanation(Box::new(explanation)),

@@ -202,6 +202,7 @@ impl Catalog {
         layout.table("params", TableRole::Child, |layout| {
             layout.key(|layout| layout.column("name", ColumnType::Text, true));
             layout.column("label", ColumnType::Text, true);
+            layout.column("help", ColumnType::Text, false);
             layout.column("type", ColumnType::Text, true);
             layout.property("description", json!("string, text, integer, number, bool, enum, json, or a subject's address kind"));
             layout.column("required", ColumnType::Bool, true);
@@ -254,6 +255,7 @@ impl Catalog {
                     ("verb".into(), json!(name)),
                     ("name".into(), json!(param.name)),
                     ("label".into(), json!(generated_label(param.name))),
+                    ("help".into(), json!(param.help)),
                     ("type".into(), json!(param.ty.as_str())),
                     ("required".into(), json!(param.required)),
                     ("default".into(), json!(param.default)),

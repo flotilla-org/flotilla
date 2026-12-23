@@ -149,14 +149,18 @@ fn argv_session_runs_without_shell_or_profile() {
 
 // The provider descriptor's argv reaches both the in-process and the daemon
 // spawn (an empty, non-NULL command is no command), and a descriptor naming
-// both a command and an argv creates nothing.
+// both a command and an argv creates nothing. The program starts with the
+// default SIGPIPE handling, though both hosts (Rust programs) ignore it.
 #[test]
 fn provider_descriptor_argv_runs_directly_in_both_backends() {
     let temp = tempfile::Builder::new().prefix("cleat-argv-").tempdir_in("/tmp").unwrap();
     let root = temp.path().to_string_lossy().into_owned();
     for (backend, name) in [(CLEAT_PROVIDER_BACKEND_IN_PROCESS, "in-process"), (CLEAT_PROVIDER_BACKEND_DAEMON, "daemon")] {
         let capture = temp.path().join(name);
-        let script = format!("printf '[%s]\\n' \"$@\" > '{}'; echo '<end>' >> '{}'; sleep 30", capture.display(), capture.display());
+        let script = format!(
+            "{{ printf '[%s]\\n' \"$@\"; sh -c 'kill -PIPE $$; echo SIGPIPE ignored'; echo '<end>'; }} > '{}'; sleep 30",
+            capture.display()
+        );
         let argv = ["/bin/sh", "-c", script.as_str(), "sh", "two words", "\"q\""];
         let argv_strs: Vec<CleatStr> = argv.iter().map(|arg| CleatStr { ptr: arg.as_ptr(), len: arg.len() }).collect();
         let command = b"true";

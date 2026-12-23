@@ -231,6 +231,115 @@ trait works against the embedded `Daemon` or a Unix-socket `Client`. `/v1/events
 merges host streams with an opaque vector cursor; partial snapshots explicitly
 mark other hosts' providers unavailable so they cannot imply deletion.
 
+### Callers
+
+One drydockd can serve several callers, such as the homes of several fleets. A
+request's caller is who its connection is from. It is never a field a client
+fills in: a provision that states a `caller` is refused.
+
+- **The local caller** (`local`) is any process of drydockd's own account on its
+  own machine, connected to its socket. On Windows it is the only one. A Tender
+  Binding on that machine links straight to the socket, so a process there is the
+  local caller through it too.
+- **A Tender instance** (`tender-<fingerprint>`) reaches the socket through a
+  publication. Tender connects from a client socket it names, one per connection,
+  and drydockd asks the account's Tender whose that is, once per connection. When
+  Tender does not answer, or knows no caller there, the connection gets 403.
+
+Each environment's caller is recorded where its module keeps its label, as
+`drydock.caller` in the vendor's tags or in the vessel's record, so it outlives
+drydockd, which keeps no store. A caller's list, events and snapshots hold its own
+environments alone, and every route naming another caller's environment answers as
+for an absent one: 404 with `missing: environment`. Labels are each caller's own,
+so two callers' same label names two environments. An instance carried into an
+environment belongs to the environment's caller, and to others it is unknown.
+Declarations, quota and usage are an instance's, the same for all its callers, and
+so is its held credential, which any caller may deliver.
+
+An environment made before drydock recorded callers has no `caller` in its row:
+unknown is said as absent, not guessed. The local caller sees it and may destroy
+it, and its label still names it for that caller, since everything was made
+through the local socket until then. No Tender caller sees it. The same holds of
+what drydock did not make.
+
+Some vendors keep nothing a caller can be recorded in: Sail and Tensorlake, and
+Archil, whose tag values are too short for a fingerprint. Their modules refuse a
+Tender caller's provision, and serve the local caller. Modal and Namespace
+document no limit on the length of a tag; were one shorter than the 71
+characters of a Tender caller, the vendor would refuse the create.
+
+drydockd publishes itself through the account's Tender when drydock.toml names
+an audience:
+
+```toml
+[publication]
+# The Tender instances that may use drydockd, by fingerprint: the homes of the
+# fleets it serves. Required, and never empty.
+audience = ["3f1c…", "a90b…"]
+# name = "drydock/api"   # the default
+# scope = "drydock:lab"  # by default the Tender instance's own, which needs no grant
+```
+
+Without the section it is not published. drydockd publishes when it starts and
+again whenever Tender starts, and withdraws when it stops or reloads.
+`scripts/live-shared-machine.py` checks all of this on a real machine and its engine.
+
+### Machine memory
+
+An `ssh_host` machine and a Docker engine are the user's own, with memory that
+drydockd shares out (`machine_memory` in their capabilities). It refuses a
+provision whose memory does not fit beside everything drydock made on that
+machine, for any caller, through any instance:
+
+```json
+{"kind": "quota_exhausted", "left": {"kind": "none"},
+ "reason": "b3-engine's machine has 4 GiB of memory free and this environment asks for 8 GiB: 3 environments hold 48 GiB of its 52 GiB"}
+```
+
+- **The machine** is what the `parent` keys lead to: an `ssh_host` instance and the
+  engines whose parent it is are one machine. drydockd learns it from nothing
+  else, so give an engine on an `ssh_host` machine that parent, even when it could
+  be reached another way.
+- **The ceiling** is read from the instance nearest the machine at each provision.
+  For `ssh_host` it is the least of the user slice's `MemoryMax`, any limit above
+  it and the physical memory; for an engine without a parent it is the engine's
+  `MemTotal`.
+- **What is held** is the granted memory of every environment drydock made there,
+  running or not, until it is destroyed. A provision under way holds its own, so
+  two at once never both take the last of it. What runs there outside drydock is
+  not counted.
+- **A machine that cannot enforce limits** grants a vessel the whole of itself. The
+  vessel is placed only when drydock has nothing there, and nothing is placed
+  beside it.
+- **Memory that cannot be read** is never counted as none. An environment with no
+  limit drydock can read, or an instance on the machine that does not answer,
+  refuses the provision, saying which.
+- **CPU sizes are ceilings**, and may sum past the machine's CPUs.
+
+An instance may give that up. `overcommit = true` beside its `module` lets its
+environments' memory add up to more than the machine has:
+
+```toml
+[providers.feta]
+module = "docker_engine"
+overcommit = true
+settings = { endpoint = "unix:///var/run/docker.sock", slice = "crews.slice" }
+```
+
+It is a boolean, read by drydockd alone, and turns the refusal off for that
+instance only. What it hands out still counts for every other instance on the
+machine. Absent, or `false`, the refusal stands: nothing is inferred from a slice
+or any other setting. On an instance without `machine_memory` it changes nothing.
+What then keeps the crews from taking the machine down is the operator's, usually
+a systemd slice with a `MemoryMax`
+([Docker Engine's settings](docs/provider-credentials.md#docker-engine-docker_engine-rust-host)).
+
+The CPU and memory rows of these instances' quota state as `in_use` what the
+instance's own environments were granted, and leave it out when a size cannot be
+read. `machine_memory` states the ceiling. No other module is refused this way: a
+vendor's capacity is the vendor's, and an environment in a
+[carried instance](#carried-instances) takes memory its parent environment holds.
+
 ### Destination checks
 
 The vessel agent can try a list of destinations from inside the vessel
@@ -428,8 +537,8 @@ From then on it is an ordinary instance: `POST
   parent environment must already exist, so there are no cycles. The parent
   vessel must be one drydock holds the key of, as for exposures.
 - **Capacity.** A carried instance declares `quota`. Its CPU, memory and disk
-  rows carry the parent environment's granted size as `limit`, and no
-  `in_use`; a disk the grant does not state has no `limit`; the module's own figures, such as `concurrency_in_use`, are passed
+  rows carry the parent environment's granted size as `limit`, and as
+  `in_use` what the module states; a disk the grant does not state has no `limit`; the module's own figures, such as `concurrency_in_use`, are passed
   through. drydock enforces nothing beyond what the inner engine refuses.
 - **Egress.** Each layer reports its own. A container's row states the inner
   engine's enforcement and the sandbox's row the sandbox's; the effective
@@ -472,6 +581,7 @@ Refusals are `422` (`{"kind": "refused", "reason": ...}`):
 | `PUT` whose `parent` names no `environment` | `a carried instance's parent names an environment` |
 | `PUT` of a module that cannot be given its endpoint | `module e2b cannot be given its endpoint, so it cannot be carried` |
 | `PUT` without `parent.endpoint`, of a module without a recipe | `module m has no recipe; name the endpoint its engine answers on` |
+| `PUT` of a name another caller's instance has | `the name x is taken; carry the instance under another` |
 | `PUT` naming a parent that is not an instance | `parent daytna is not a provider` |
 | `PUT` naming a parent whose vessels run no agent | `provider p declares no vessel agent, which carrying needs` |
 | `PUT` into a parent environment that is gone | `parent environment sb-7f3a of daytona is gone` |
@@ -567,6 +677,11 @@ corepack pnpm --dir hosts/typescript pack:companion
 The drift test compares deterministic generation with the checked-in document.
 Regenerate it whenever wire types or route descriptions change. CI separately
 validates the document against OpenAPI 3.1.
+
+Protocol version 18 adds callers and machine memory: `caller` on an
+environment, an event and a provision (where only drydockd states it, to its
+hosts), `machine_memory` in capabilities and in a quota, and the refusal of a
+provision that does not fit its machine.
 
 Protocol version 17 adds named storage: `mounts` on a provision and the
 `mounts` routes, `storage` and `remaps_users` in capabilities, `mounts` on an
@@ -824,6 +939,21 @@ each kind: for each kind the provider declares, the `storage` scenario
 provisions with a mount of it, attaches and detaches it where the kind attaches
 while running, and mounts it again in a second environment once the first is
 destroyed. A declared kind the options name nothing of is reported not checked.
+On an engine that remaps users, `storage_owner` (`{"uid": 0, "gid": 0}`) is the owner
+the guest must be told the `host_path` storage has.
+
+`resources` in the options says what the `resources` scenario holds an instance to:
+
+```json
+{"slice": "crews.slice", "cpu_shares": 512, "overcommit": false,
+ "out_of_memory_probe": {"command": ["sh", "-c", "tail /dev/zero; true"]}}
+```
+
+Every environment must report that slice and weight and its granted memory as its
+limit; one made for it runs the probe and must be reported killed for memory; and one
+of all the machine's memory, beside the run's own, must be refused, or made where
+`overcommit` is true. What is left out is reported not checked.
+`scripts/live-crew-host.py` runs this on a real engine, from the instance's own settings.
 
 The `image_user` scenario checks the user the image declares, which an
 environment reports as `image_user`: through the vessel's agent it starts a
@@ -1052,7 +1182,7 @@ module that declares `exclusive_label` does this itself; for any other,
 drydockd lists the instance's environments before the create, one list per
 provision, and holds one provision of a label at a time, through its settle
 wait, so a second provision of the label waits for the first to answer. That
-hold is within one drydockd: two drydockds sharing an instance on one account
+hold is within one drydockd, and a label is its [caller](#callers)'s own: two drydockds sharing an instance on one account
 can still race.
 The declaration clients read states `exclusive_label` for every instance.
 A take-up answers like a create: under `settle` a running or starting
@@ -1112,15 +1242,15 @@ there is no watch.
 A module declares its `ways_in`: how drydockd can hear of a change. Most
 modules have `poll` (list at an interval); Daytona also declares `webhook`, its
 `sandbox.created` and `sandbox.state.updated` deliveries, and E2B its six
-`sandbox.lifecycle.*` deliveries. Sprites declares `feed` alone: a stream of
+`sandbox.lifecycle.*` deliveries. Sprites and Docker Engine declare `feed`: a stream of
 the vendor's events that drydockd follows itself, with no relay. drydockd
 opens the stream through the module, lists once it is open (as Fly says to,
 so no change falls between the list and the stream), reads each line as an
 event observed by `feed`, and opens it again, and lists again, when it ends
 or stays silent for three of its heartbeats. It waits a second before
 opening a failed feed again, twice as long after each failure up to a
-minute, and between feeds lists every `poll_seconds` (300 by default) to
-fill gaps. For webhooks the installation
+minute, and beside the feed lists every `poll_seconds` to fill gaps: 300 by default, or
+the module's own interval where it declares `poll` too, as Docker Engine does. For webhooks the installation
 chooses: an instance reads its vendor's webhooks from a
 [webhook relay](https://github.com/flotilla-org/flotilla.work) stream when
 given one:

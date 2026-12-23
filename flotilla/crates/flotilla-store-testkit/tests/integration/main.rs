@@ -20,6 +20,7 @@ mod provisioning_status_patch;
 mod repository;
 mod resource_projection;
 mod role_cascade_tests;
+mod stored_feeds;
 #[path = "../../../../tests/support/integration_modules.rs"]
 mod test_module_registration;
 mod watch_view;

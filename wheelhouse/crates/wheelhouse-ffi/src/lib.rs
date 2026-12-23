@@ -8,6 +8,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::{c_char, CString},
     panic::{catch_unwind, AssertUnwindSafe},
+    process::{Command, Stdio},
     ptr,
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -39,6 +40,8 @@ pub mod composer;
 pub mod dashboard;
 pub mod dock;
 pub mod documents;
+/// cbindgen:ignore
+pub mod jackstay;
 pub mod lifecycle;
 pub mod locals;
 pub mod overview;
@@ -166,9 +169,7 @@ pub struct WheelhouseCore {
     /// sidebar revision it was read at: an open menu asks every frame.
     level_menu: Vec<wheelhouse_core::sidebar::LevelMenuItem>,
     level_menu_at: Option<(String, u64)>,
-    /// What the last picker call lent out.
-    picker_project: String,
-    picker_choices: wheelhouse_core::picker::Choices,
+    pickers: picker::Pickers,
     /// Each picker start whose command failed, and why, until the picker
     /// next asks after its start.
     start_failures: Arc<Mutex<Vec<(WorkspaceId, String)>>>,
@@ -309,8 +310,7 @@ pub unsafe extern "C" fn wheelhouse_create(config_kdl: *const u8, len: usize, er
             overview_subjects: None,
             level_menu: vec![],
             level_menu_at: None,
-            picker_project: String::new(),
-            picker_choices: Default::default(),
+            pickers: Default::default(),
             start_failures: Default::default(),
             locals: None,
         })),
@@ -1382,26 +1382,38 @@ pub unsafe extern "C" fn wheelhouse_copy_subject_url(h: *mut WheelhouseCore, ent
 /// its reason (what the command said there) handed to `failed`, on the
 /// thread that waits for it.
 pub(crate) fn spawn_reporting(argv: &[String], failed: impl FnOnce(String) + Send + 'static) -> Result<(), String> {
+    let line = argv.join(" ");
+    spawn_answering(argv, Stdio::null(), move |answer| {
+        if let Err(reason) = answer {
+            eprintln!("wheelhouse: `{line}` failed: {reason}");
+            failed(reason);
+        }
+    })
+}
+/// Start `argv` and hand what it printed (with `stdout` piped), or why it
+/// failed, to `done`, on the thread that waits for it.
+pub(crate) fn spawn_answering(
+    argv: &[String],
+    stdout: Stdio,
+    done: impl FnOnce(Result<String, String>) + Send + 'static,
+) -> Result<(), String> {
     let (program, args) = argv.split_first().ok_or("empty command")?;
-    let child = std::process::Command::new(program)
+    let child = Command::new(program)
         .args(args)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
+        .stdin(Stdio::null())
+        .stdout(stdout)
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| format!("cannot run {program}: {e}"))?;
-    let line = argv.join(" ");
     std::thread::spawn(move || {
-        let reason = match child.wait_with_output() {
-            Ok(output) if output.status.success() => return,
-            Ok(output) => match String::from_utf8_lossy(&output.stderr).trim() {
+        done(match child.wait_with_output() {
+            Ok(output) if output.status.success() => Ok(String::from_utf8_lossy(&output.stdout).into_owned()),
+            Ok(output) => Err(match String::from_utf8_lossy(&output.stderr).trim() {
                 "" => format!("exited with {}", output.status),
                 said => said.to_owned(),
-            },
-            Err(e) => format!("could not be waited on: {e}"),
-        };
-        eprintln!("wheelhouse: `{line}` failed: {reason}");
-        failed(reason);
+            }),
+            Err(e) => Err(format!("could not be waited on: {e}")),
+        })
     });
     Ok(())
 }

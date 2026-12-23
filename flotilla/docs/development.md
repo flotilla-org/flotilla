@@ -319,13 +319,15 @@ GitHub Actions keeps target caches because compiled dependencies are expensive a
 
 ## CI for stacked pull requests
 
-In a GitHub PR stack, CI's `Stack scope` job limits the expensive jobs (Test, the cleat launch environment contracts, and the Windows and macOS platform jobs) to two layers:
+In a GitHub PR stack, Format, Clippy, Test and the platform jobs (`buck2.yml`) run on every layer. CI's `Stack scope` job (`ci.yml`) limits the cleat launch environment contracts to two layers:
 - the lowest unmerged layer, which merges next;
 - the top layer, which carries the whole changeset.
 
-Middle layers run Format, Clippy and the cheap checks. The skipped required Test check counts as passing. Platform path classification diffs against the stack's base, so the top layer's platform jobs cover the whole stack. PRs outside a stack, pushes to `main` and merge-group runs are unchanged. The `ci:full` label forces the full set on any layer. CI reads the label live, but adding it starts no run: push again or re-run the workflow.
+PRs outside a stack, pushes to `main` and merge-group runs are unchanged. The `ci:full` label forces the full set on any layer. CI reads the label live, but adding it starts no run: push again or re-run the workflow.
 
-Merge a stack **one layer at a time, or whole**. When a layer merges, the next becomes the lowest unmerged layer and gets the full run before it merges. A partial `gh stack merge` (layers 1–k, below the top) would land layer k without a full Test run.
+The staging lane merges stacks, as far up as their layers are ready ([staging-lane.md](staging-lane.md), "Stacks"). By hand, use `gh stack merge`: GitHub refuses an ordinary merge of any layer.
+
+To bring `main` into a stack, run `gh stack rebase`, then `gh stack push`. Don't merge `main` into a layer: GitHub refuses the stack when that merge resolved a conflict.
 
 ## Crew idle supervision
 

@@ -36,6 +36,7 @@ struct Flight {
     end: bool,
 }
 struct State {
+    clock: Arc<dyn Clock>,
     config: Config,
     next_controller: u64,
     next_work: u64,
@@ -47,6 +48,10 @@ struct State {
 }
 impl Target {
     pub fn new(config: Config) -> Result<Self, Error> {
+        Self::with_clock(config, Arc::new(SystemClock))
+    }
+    /// As [`Target::new`], with its sessions, and the servers over it, on `clock`.
+    pub fn with_clock(config: Config, clock: Arc<dyn Clock>) -> Result<Self, Error> {
         if config.modes == 0
             || config.modes & !7 != 0
             || config.capabilities & !CAP_ALL != 0
@@ -63,6 +68,7 @@ impl Target {
             return Err(Error::Invalid);
         }
         Ok(Self(Arc::new(Mutex::new(State {
+            clock,
             config,
             next_controller: 0,
             next_work: 0,
@@ -75,6 +81,9 @@ impl Target {
     }
     pub fn config(&self) -> Config {
         self.0.lock().unwrap().config.clone()
+    }
+    pub(super) fn clock(&self) -> Arc<dyn Clock> {
+        self.0.lock().unwrap().clock.clone()
     }
     pub fn admit(&self, mode: Mode) -> Result<Controller, Error> {
         let mut s = self.0.lock().unwrap();
@@ -90,12 +99,13 @@ impl Target {
         s.next_controller = s.next_controller.checked_add(1).ok_or(Error::Closed)?;
         let id = s.next_controller;
         let mailbox = Arc::new(Mutex::new(VecDeque::new()));
+        let last_seen = s.clock.now();
         s.active = Some(Active {
             id,
             mode,
             epoch: 1,
             last_sequence: 0,
-            last_seen: Instant::now(),
+            last_seen,
             keys: HashMap::new(),
             buttons: HashSet::new(),
             scroll_open: false,
@@ -264,8 +274,9 @@ impl Controller {
     pub fn heartbeat(&self) -> Result<(), Error> {
         let mut s = self.target.0.lock().unwrap();
         s.expire();
+        let now = s.clock.now();
         let a = s.active.as_mut().filter(|a| a.id == self.id).ok_or(Error::Closed)?;
-        a.last_seen = Instant::now();
+        a.last_seen = now;
         Ok(())
     }
     /// Admission to the bounded queue, not executor completion. Sequence is strictly
@@ -370,10 +381,11 @@ impl Drop for Controller {
 }
 impl State {
     fn expire(&mut self) {
+        let now = self.clock.now();
         if self
             .active
             .as_ref()
-            .is_some_and(|a| a.last_seen.elapsed() >= self.config.idle_timeout)
+            .is_some_and(|a| now.saturating_duration_since(a.last_seen) >= self.config.idle_timeout)
         {
             self.cancel(Scope::All, Reason::Expired, true);
         }

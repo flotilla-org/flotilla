@@ -40,6 +40,8 @@ fn occurred(frame: &Value) -> Timestamp {
 /// The recorded sandbox as a list shows it once it is made: pending.
 fn listed(provider: &str) -> Environment {
     Environment {
+        resources: None,
+        caller: None,
         id: recorded_id(),
         label: Some("vessel".into()),
         provider: provider.into(),
@@ -199,6 +201,7 @@ async fn a_resume_is_reported_with_every_option_off() {
         tools_digest: "tools".into(),
     };
     let request = ProvisionRequest {
+        caller: None,
         label: "vessel".into(),
         prepared,
         size: Size { cpus: 1.0, memory_bytes: 1 << 30, disk_bytes: Some(10 << 30) },

@@ -1,5 +1,46 @@
 # Claude Code recognizer fixtures
 
+## Messages waiting in Claude Code's own queue (flotilla-org/flotilla#5167)
+
+Recorded 2026-12-22 on Linux with **Claude Code 2.1.337 and 2.1.354** and cleat 0.1.0
+(Ghostty VT), at 200×50, following the [crew-settings reproduction
+below](#reproduction) with `--model opus`. Three things differ: the settings add a `Stop`
+hook that runs `sleep 5`, so the turn stays open after its last tool call; the 2.1.337
+binary came from npm, its checksum verified; and `CLEAT_RECOGNIZERS_DIR` named the rules of
+this change, so the guarded sends were admitted.
+
+| Cast | Terminal size | Expectations |
+| --- | --- | --- |
+| `crew-queue-2.1.337-200x50.cast` | 200 columns × 50 rows | `crew-queue-2.1.337-200x50.toml` |
+| `crew-queue-2.1.354-200x50.cast` | 200 columns × 50 rows | `crew-queue-2.1.354-200x50.toml` |
+
+A message submitted while Claude works waits in Claude Code's queue, and the empty box
+shows the faint placeholder `Press up to edit queued messages`. Only the style tells it from
+a draft of the same words, so faint text alone in the box reads as an empty box; the
+placeholder is also reported as the `queue` role.
+
+| Marker | Screen at marker |
+| --- | --- |
+| `empty` | Banner and empty composer. |
+| `queued` | A Bash sleep runs; `Reply with the word Alpha.` waits, `Queued · ctrl+enter to send now` under it, the placeholder in the box. |
+| `queued-two` | `Beta` sent into that box joins the queue. |
+| `queued-stop-hook` | The reply is done and the Stop hook runs; `Gamma` waits. |
+| `queued-stop-hook-two` | `Delta` joins it. |
+| `drained` | All four were answered, with no key pressed; the empty composer. |
+| `placeholder-typed` | The placeholder's words typed as a draft: not faint, so a draft. |
+| `delivered-over-typed` | That draft cleared with `C-u` and `Reply with the word Epsilon.` sent and answered. |
+
+Each message went in with `cleat send --submit --if "composer[value='']"
+--controller-idle 2s`, and every one was admitted. Claude answered Alpha, Beta, Gamma and
+Delta in the order sent: submitting adds to the queue and sends nothing early. That agrees
+with [Claude Code's documentation](https://code.claude.com/docs/en/interactive-mode):
+messages queued during tool calls are passed on when those calls finish, and the rest go out
+when the turn ends.
+
+Privacy: only throwaway text was typed. Searches of both casts for the OAuth token, host
+name, scratch path, `@` and `sk-ant` find nothing. Nothing in the casts was edited; each is
+cut after its last marker.
+
 ## Flotilla crew settings at 200×50, Claude Code 2.1.354 (flotilla-org/flotilla#5035)
 
 Recorded 2026-12-21 on Linux with **Claude Code 2.1.354** and cleat 0.1.0
@@ -388,7 +429,7 @@ Both casts were read in full (every output and input event, decoded) before comm
 ## Executable recognizer coverage (#353)
 
 Run `cargo test -p cleat --lib claude_code_cast_fixtures` with the prepared
-Ghostty VT backend. All 64 markers are checked, including the 36 crew-settings markers. The rule file declares only the
+Ghostty VT backend. All 80 markers are checked, including the 52 crew-settings markers. The rule file declares only the
 four exact recorded versions; the 2.1.287 claim covers composer scenarios, not
 unrecorded authenticated states.
 

@@ -7,6 +7,7 @@ use flotilla_resources::*;
 use flotilla_resources::{error, host, resource};
 
 mod convoy;
+pub mod keyed_table;
 pub mod load_metrics;
 pub mod occupancy;
 pub use convoy::*;

@@ -99,6 +99,10 @@ _Avoid_: Kitty image atlas, font fallback cache, Cleat texture
 The shell-owned visual furniture around view content — title bar, tab strips, panel dividers, status bar, scrollbars. Its visibility, style, and density are configurable properties, not fixed features.
 _Avoid_: Theme (the visual parameter set), layout, view content
 
+**Look**:
+A named set of defaults for the settings that shape the window: panel gaps, corners and lines, the tab style, row and section padding. **Cards** has rounded panels on a ground of their own; **Classic** has flush panels with lines between them. It goes with any **Theme**, and a person's own value for a setting wins over the Look's.
+_Avoid_: Theme (colours), Profile, skin
+
 **Selection Handle**:
 A shell chrome element that represents the currently selected content through a selection relationship or binding. It may visually attach to the region that content occupies when the geometry supports it, but it is not a general mechanism for merging arbitrary regions; examples include the selected tab for a **Selected View** and the **Workspace Inventory Entry** for the **Visible Workspace**.
 _Avoid_: Notch, selected item, active tab
@@ -124,7 +128,7 @@ The domain entity a **Workspace** represents, such as a project or convoy. A **V
 _Avoid_: Workspace ID, target reference, selected view
 
 **Picker**:
-What `+` opens: a subjectless **Workspace** whose one **View** chooses what to start in it, a workspace, a terminal or a conversation (a workflow's convoy). A local kind is made in the picker's own **Workspace**; a started convoy's own **Workspace** replaces it once flotilla publishes the convoy, and only then are the start's kind and choices remembered; a start flotilla refuses hands the picker back with the reason. Left without starting anything, it closes.
+What `+` opens: a subjectless **Workspace** whose one **View** chooses what to start in it: a terminal, an empty workspace, or one of the workflows flotilla offers, as a convoy. A local kind is made in the picker's own **Workspace**; a started convoy's own **Workspace** replaces it once flotilla publishes the convoy, and only then are its choices remembered for that project and workflow; a start flotilla refuses hands the picker back with the reason. Left without starting anything, it closes.
 _Avoid_: New workspace dialog, launcher
 
 **Runtime Instance**:

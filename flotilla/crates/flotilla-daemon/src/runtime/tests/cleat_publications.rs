@@ -45,23 +45,18 @@ const HOST_DIRECT: &str = "host-direct";
 pub(super) struct TestTender {
     pub paths: Paths,
     daemon: Option<Daemon>,
-    starts: usize,
 }
 
 impl TestTender {
     pub async fn start(root: &Path) -> Self {
-        let paths = Paths { config: root.join("config"), state: root.join("state-0"), runtime: root.join("run") };
+        let paths = Paths { config: root.join("config"), state: root.join("state"), runtime: root.join("run") };
         let daemon = Daemon::start(paths.clone()).await.expect("tender starts");
-        Self { paths, daemon: Some(daemon), starts: 0 }
+        Self { paths, daemon: Some(daemon) }
     }
 
-    /// Stop it and start Tender again on the same runtime directory, under a new epoch. The new
-    /// daemon has a state directory of its own: a stopped one releases its store lock only as its
-    /// aborted tasks unwind (flotilla-org/rigging#65).
+    /// Stop it and start Tender again on the same paths, under a new epoch.
     pub async fn restart(&mut self) {
         self.stop().await;
-        self.starts += 1;
-        self.paths.state = self.paths.runtime.with_file_name(format!("state-{}", self.starts));
         self.daemon = Some(Daemon::start(self.paths.clone()).await.expect("tender starts again"));
     }
 

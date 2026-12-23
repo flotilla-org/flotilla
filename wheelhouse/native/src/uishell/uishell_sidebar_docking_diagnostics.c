@@ -696,7 +696,7 @@ uishell_sidebar_docking_diagnostics(RD_WindowState *ws)
   DockFailure(!rd_panel_address_match(rd_panel_from_cfg(second_view), rd_panel_from_cfg(view)));
   UIShell_WorkspaceMount merged = uishell_workspace_mount_from_cfg(scratch.arena, view);
   DockFailure(rd_dock_presentation(RD_DockHostKind_Sidebar,
-    rd_panel_node_from_id(merged.panel_tree.root, rd_panel_from_cfg(view).id)->tabs.count) != RD_DockPresentation_SectionHeader);
+    rd_panel_node_from_id(merged.panel_tree.root, rd_panel_from_cfg(view).id)->tabs.count, 0) != RD_DockPresentation_SectionHeader);
   before = rd_state->cmds[0].last;
   UIShell_RegsScope(.window = window->id, .panel = rd_panel_from_cfg(second_view), .view = rd_view_address_from_cfg(second_view),
                    .dst_panel = rd_panel_from_cfg(view), .dir2 = Dir2_Right)

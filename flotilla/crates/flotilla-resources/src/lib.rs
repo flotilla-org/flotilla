@@ -6,7 +6,7 @@
 pub mod access_delivery;
 pub mod account_usage;
 pub mod agent_activity;
-pub use agent_activity::crew_attention;
+pub use agent_activity::{crew_attention, crew_attention_reason};
 pub mod account_access;
 pub mod decision_documents;
 pub use access_delivery::{AccessDelivery, AccessDeliverySpec};
@@ -274,12 +274,12 @@ pub use vessel_occupancy::{home_copies_first, HostOccupancy};
 pub use watch::{ResourceList, ResourcePosition, ResourceTombstone, WatchEvent, WatchStart, WatchStream};
 pub use workflow_template::{
     builtin_workflow_templates, conversation_workflow_spec, current_builtin_workflow_name, implement_review_workflow_spec,
-    interactive_single_workflow_spec, leaf_operator, legacy_field_path, legacy_template_text, parse_leaf_template,
+    interactive_single_workflow_spec, leaf_operator, legacy_field_path, legacy_template_text, parse_leaf_template, resolve_inputs,
     single_agent_shepherd_workflow_spec, single_agent_workflow_spec, task_workflow_spec, template_leaf, validate, AllocationDecision,
     ArtifactSubjectBinding, ClaimExit, CompletionCondition, CrewCompletionExpectation, CrewSource, CrewSpec, ExitDeclaration, HoldAct,
-    InputDefinition, InterpolationField, InterpolationLocation, LegacyCompletionExpectation, RoleHandoff, Selector, StallNudgePolicy,
-    Stance, SubjectVariable, SupervisionTarget, TemplatePromise, TurnDeliveryRule, TurnDeliveryTarget, ValidationError, VesselRequirement,
-    WorkflowTemplate, WorkflowTemplateSpec, CONVERSATION_WORKFLOW, TASK_WORKFLOW,
+    InputDefinition, InputRefusal, InputType, InterpolationField, InterpolationLocation, LegacyCompletionExpectation, RoleHandoff,
+    Selector, StallNudgePolicy, Stance, SubjectVariable, SupervisionTarget, TemplatePromise, TurnDeliveryRule, TurnDeliveryTarget,
+    ValidationError, VesselRequirement, WorkflowStart, WorkflowTemplate, WorkflowTemplateSpec, CONVERSATION_WORKFLOW, TASK_WORKFLOW,
 };
 
 pub mod role_cascade;

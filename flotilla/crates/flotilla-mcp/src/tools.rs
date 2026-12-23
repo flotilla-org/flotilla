@@ -239,6 +239,14 @@ fn param_schema(param: &Value, context: &Context) -> (Value, bool) {
         "json" => (json!({"description": "any JSON value"}), false),
         kind => (json!({"type": "string", "description": address_description(kind, context)}), true),
     };
+    // What the verb says of the parameter, before what its type says of any value (#5152).
+    if let Some(help) = param["help"].as_str() {
+        let described = match schema["description"].as_str() {
+            Some(of_type) => format!("{help}\n{of_type}"),
+            None => help.to_owned(),
+        };
+        schema["description"] = Value::from(described);
+    }
     if let Some(default) = param["default"].as_str() {
         let typed = match ty {
             "integer" => default.parse::<i64>().map(Value::from).ok(),

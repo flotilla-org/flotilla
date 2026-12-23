@@ -234,7 +234,7 @@ async fn agent_pins_exactly_and_is_recorded_as_a_pin() {
     let mut pinned = intent(&[], None);
     pinned.agent_overrides = vec![AgentOverride {
         capability: "code".into(),
-        adapter: "codex".into(),
+        adapter: Some("codex".into()),
         model: Some("gpt-pinned".into()),
         shape: Some("app-server".into()),
     }];
@@ -277,7 +277,7 @@ async fn a_role_with_nothing_left_to_draw_is_refused_unless_agent_pins_it() {
     let refused = admit(&fixture, 3, &intent(&["ui"], None)).await.err().expect("nothing to draw");
     assert!(refused.contains("role `coder`"), "{refused}");
     let mut pinned = intent(&["ui"], None);
-    pinned.agent_overrides = vec![AgentOverride { capability: "code".into(), adapter: "codex".into(), model: None, shape: None }];
+    pinned.agent_overrides = vec![AgentOverride { capability: "code".into(), adapter: Some("codex".into()), model: None, shape: None }];
     let prepared = admit(&fixture, 3, &pinned).await.expect("a pin draws nothing");
     assert_eq!(selector(&prepared).adapter.as_deref(), Some("codex"));
 }

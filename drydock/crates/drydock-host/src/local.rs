@@ -27,6 +27,8 @@ use std::{
 };
 
 const TERMINATION_GRACE: Duration = Duration::from_secs(2);
+/// How many bytes from the end of the agent's log a failed start reports.
+const LOG_END: u64 = 4096;
 const PID: &str = "agent.pid";
 const SCOPE: &str = "agent.scope";
 
@@ -245,6 +247,15 @@ impl Machine for Local {
     async fn running(&self, id: &str, _: &Credentials) -> Result<bool> {
         Ok(running(&self.dir(id), &self.socket(id)).await)
     }
+    async fn log_end(&self, id: &str, _: &Credentials) -> Option<String> {
+        use tokio::io::{AsyncReadExt, AsyncSeekExt};
+        let mut log = tokio::fs::File::open(self.dir(id).join(LOG)).await.ok()?;
+        let length = log.metadata().await.ok()?.len();
+        log.seek(std::io::SeekFrom::Start(length.saturating_sub(LOG_END))).await.ok()?;
+        let mut end = Vec::new();
+        log.take(LOG_END).read_to_end(&mut end).await.ok()?;
+        Some(String::from_utf8_lossy(&end).into_owned())
+    }
     async fn stop(&self, id: &str, _: &Credentials) -> Result<()> {
         stop(&self.dir(id), &self.socket(id)).await
     }
@@ -307,12 +318,24 @@ fn process(pid: i32, socket: &Path) -> Process {
         return Process::Gone;
     }
     match std::fs::read(format!("/proc/{pid}/cmdline")) {
-        Ok(cmdline) if cmdline.is_empty() => Process::Gone,
+        // A zombie has no command line and no executable. A process in the middle
+        // of an exec has its executable before its command line, so an agent
+        // just started, or replacing itself, is known by the vessel's own copy.
+        Ok(cmdline) if cmdline.is_empty() => match std::fs::read_link(format!("/proc/{pid}/exe")) {
+            Ok(executable) if in_vessel(&executable, socket) => Process::Agent,
+            Ok(_) => Process::Other,
+            Err(_) => Process::Gone,
+        },
         Ok(cmdline) if cmdline.split(|b| *b == 0).any(|arg| arg == socket.as_os_str().as_bytes()) => Process::Agent,
         Ok(_) => Process::Other,
         // Procfs is how the process is recognised; the module is ready only where it exists.
         Err(_) => Process::Gone,
     }
+}
+/// Whether `executable` lies in the vessel whose agent serves `socket`.
+fn in_vessel(executable: &Path, socket: &Path) -> bool {
+    let dir = socket.ancestors().nth(Path::new(SOCKET).components().count());
+    dir.and_then(|dir| dir.canonicalize().ok()).is_some_and(|dir| executable.starts_with(dir))
 }
 /// Kill the agent and everything in its scope, and wait until they are gone.
 async fn stop(dir: &Path, socket: &Path) -> Result<()> {
@@ -428,5 +451,59 @@ mod tests {
         let status = spawn_retrying_busy(&mut command).await.unwrap().wait().await.unwrap();
         assert!(status.success());
         release.await.unwrap();
+    }
+
+    // A process just started is the vessel's agent, though its command line is
+    // empty until its exec is over; once it has ended it is gone, reaped or not.
+    // Without a `pre_exec`, spawn returns before the exec replaces the process's
+    // image, so looking as soon as it has lands inside that window.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_process_in_the_middle_of_an_exec_is_not_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (agent, socket) = (root.join(AGENT), root.join(SOCKET));
+        std::fs::create_dir_all(agent.parent().unwrap()).unwrap();
+        std::fs::copy("/bin/sh", &agent).unwrap();
+        for _ in 0..200 {
+            let mut command = tokio::process::Command::new(&agent);
+            command.args(["-c", "read line"]).arg(&socket).stdin(Stdio::piped());
+            let mut child = spawn_retrying_busy(&mut command).await.unwrap();
+            let pid = child.id().unwrap() as i32;
+            while std::fs::read_link(format!("/proc/{pid}/exe")).unwrap() != agent {}
+            assert!(process(pid, &socket) == Process::Agent, "a live agent is taken for another process or none");
+            child.start_kill().unwrap();
+            let ended = ended_unreaped(pid);
+            assert!(ended && process(pid, &socket) == Process::Gone, "an ended agent is taken for a live one");
+            child.wait().await.unwrap();
+        }
+    }
+    /// Wait for the child's exit and leave it a zombie.
+    #[cfg(target_os = "linux")]
+    fn ended_unreaped(pid: i32) -> bool {
+        // SAFETY: waitid writes one siginfo_t; WNOWAIT leaves the child to its owner.
+        unsafe {
+            let mut info: libc::siginfo_t = std::mem::zeroed();
+            libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOWAIT) == 0
+        }
+    }
+
+    // An agent that fails to start says why in the error, not only in a file (#5211).
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_failed_start_reports_the_end_of_the_agents_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent = dir.path().join("agent");
+        std::fs::write(&agent, "#!/bin/sh\nhead -c 9000 /dev/zero | tr '\\0' x\necho 'the token file is missing' >&2\nexit 1\n").unwrap();
+        let machine = || Local { root: dir.path().join("vessels"), agent: Some(agent.clone()) };
+        let id = vessels::environment_id("local", "failing");
+        let record = serde_json::from_str("{}").unwrap();
+        machine().create(&id, &record, &Credentials::default()).await.unwrap();
+        let provider = Vessels::new("local", machine());
+        let token = ResumeToken { token: Secret::new(format!("local:{id}")) };
+        let error = SuspendResume::resume(&provider, &id, token, &Credentials::default()).await.unwrap_err();
+        let ProtocolError::Unavailable { reason, .. } = error else { panic!("{error:?}") };
+        assert!(reason.contains("exited during startup") && reason.ends_with("the token file is missing"), "{reason}");
+        assert!(reason.len() < 5000, "only the end of the log is reported");
     }
 }

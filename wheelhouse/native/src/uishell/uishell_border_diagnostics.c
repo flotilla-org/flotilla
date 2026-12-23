@@ -56,6 +56,23 @@ uishell_border_diagnostics(RD_WindowState *ws)
   }
   cfg_node_release(rd_state->cfg, zero_owner);
   if(!ok) { fprintf(stderr, "FAIL controlled-split allocation alignment/range\n"); }
+  // A View behind another gives the tool strip something to hold, so the
+  // seam samples below sit between the sidebar and the strip.
+  CFG_Node *behind = &cfg_nil_node;
+  {
+    UIShell_ControlledSplit split = uishell_root_controlled_split_from_window(saved.arena, window);
+    UIShell_WorkspaceMount *m = uishell_controlled_split_selected_mount(&split);
+    RD_PanelNode *leaf = m ? m->panel_tree.root : &rd_nil_panel_node;
+    while(leaf->first != &rd_nil_panel_node) { leaf = leaf->first; }
+    if(leaf != &rd_nil_panel_node) { behind = rd_fixture_view(leaf->address, str8_lit("text"), str8_zero(), 0); }
+    // The strip shows from the frame after the one that stores the View.
+    for(U32 frame = 0; frame < 2; frame++)
+    {
+      fnt_frame();
+      dr_begin_frame(rd_font_from_slot(RD_FontSlot_Icons));
+      rd_window_frame();
+    }
+  }
   U8 baseline[2][128] = {0};
   B32 saved_suppress = rd_state->frame_replay.suppress_input;
   rd_state->frame_replay.suppress_input = 1;
@@ -155,9 +172,12 @@ uishell_border_diagnostics(RD_WindowState *ws)
       Temp scratch = scratch_begin(&saved.arena, 1);
       show = cfg_node_child_from_string_or_alloc(rd_state->cfg, user, str8_lit("show_tool_strip"));
       cfg_node_new_replace(rd_state->cfg, show, shown ? str8_lit("1") : str8_lit("0"));
-      fnt_frame();
-      dr_begin_frame(rd_font_from_slot(RD_FontSlot_Icons));
-      rd_window_frame();
+      for(U32 frame = 0; frame < 2; frame++)
+      {
+        fnt_frame();
+        dr_begin_frame(rd_font_from_slot(RD_FontSlot_Icons));
+        rd_window_frame();
+      }
       F32 font_size = 0;
       UIShell_RegsScope(.window = ws->cfg_id, .panel = rd_nil_panel_address, .view = rd_nil_view_address, .tab = rd_nil_view_address)
       { font_size = rd_font_size(); }
@@ -288,6 +308,7 @@ uishell_border_diagnostics(RD_WindowState *ws)
   }
   if(had_pct) { cfg_node_new_replace(rd_state->cfg, pct, old_pct); }
   else { cfg_node_release(rd_state->cfg, pct); }
+  if(behind != &cfg_nil_node && cfg_node_from_id(behind->id) == behind) { rd_fixture_remove(behind); }
   rd_state->frame_replay.suppress_input = saved_suppress;
   fprintf(stderr, "Controlled-split border raster diagnostics: %s (fractional positions, 1x/2x)\n", ok ? "passed" : "FAILED");
   scratch_end(saved);

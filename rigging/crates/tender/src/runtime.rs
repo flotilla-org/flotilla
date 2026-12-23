@@ -1,6 +1,8 @@
 //! Hosting clock and Tender-owned policy storage, independent of application types.
 use std::{io, path::PathBuf, sync::Mutex, time::Instant};
 
+use tokio::sync::watch;
+
 /// Milliseconds within an opaque monotonic epoch. A reload may reuse deadlines
 /// only in the same epoch and at a tick no earlier than the saved high-water mark.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -59,7 +61,16 @@ impl Store for MemoryStore {
 /// existing state is an error, never an invitation to mint a new authority.
 pub struct FileStore {
     path: PathBuf,
-    _lock: std::fs::File,
+    lock: std::fs::File,
+    /// Closed once the lock is released.
+    held: watch::Sender<()>,
+}
+impl Drop for FileStore {
+    fn drop(&mut self) {
+        // Closing the file would not release it while a child being spawned
+        // still shares it.
+        let _ = self.lock.unlock();
+    }
 }
 impl FileStore {
     pub fn new(path: PathBuf) -> io::Result<Self> {
@@ -84,7 +95,12 @@ impl FileStore {
         }
         let lock = options.open(path.with_extension("lock"))?;
         lock.try_lock().map_err(io::Error::other)?;
-        Ok(Self { path, _lock: lock })
+        Ok(Self { path, lock, held: watch::channel(()).0 })
+    }
+    /// Closes once this store is dropped and its lock released, so that
+    /// another may open it.
+    pub fn held(&self) -> watch::Receiver<()> {
+        self.held.subscribe()
     }
 }
 impl Store for FileStore {

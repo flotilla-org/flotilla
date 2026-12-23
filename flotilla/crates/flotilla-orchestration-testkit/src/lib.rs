@@ -5,6 +5,7 @@ use flotilla_admission::convoy_ensure::{ConvoyEnsureAdmission, StandingConvoyBac
 use flotilla_admission::reconcilers::convoy_ensure::EnsureSelection;
 use flotilla_agent::brief_artifact::BriefArtifactWriter;
 use flotilla_config::ConfigStore;
+use flotilla_engine_messages_testkit::{acknowledge, person_messages};
 use flotilla_protocol::{CommandAction, HostName, NodeId};
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::BRIEF_ARTIFACTS_ANNOTATION;
@@ -238,10 +239,9 @@ async fn open_attentions(daemon: &InProcessDaemon) -> Vec<OpenAttention> {
 /// A person acknowledges every message waiting for them at `daemon`'s home, and says how many.
 async fn acknowledge_waiting(daemon: &InProcessDaemon) -> usize {
     let messages = daemon.message_primitives();
-    let waiting = messages.person_messages("flotilla").await.expect("person messages");
-    for (_, message) in &waiting {
-        let record = flotilla_engine_messages::view::record_name(message.name()).expect("a message record");
-        messages.acknowledge("flotilla", &record).await.expect("acknowledge");
+    let waiting = person_messages(&messages, "flotilla").await;
+    for message in &waiting {
+        acknowledge(&messages, "flotilla", message).await;
     }
     waiting.len()
 }

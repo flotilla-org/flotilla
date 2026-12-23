@@ -544,11 +544,27 @@ fn default_artifact_retention_days() -> BTreeMap<String, u64> {
 
 /// Host-local event relay settings. The token is read from a daemon-owned file;
 /// this path is never included in a vessel's staged credential set.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 pub struct RelayConfig {
     pub endpoint: String,
     pub install_id: String,
     pub consumer_token_file: PathBuf,
+}
+
+impl RelayConfig {
+    /// The install's consumer token, read from its file on every call so a rotation takes effect
+    /// at once. An unreadable or empty file is refused, naming the file and never its contents.
+    pub async fn consumer_token(&self) -> Result<String, String> {
+        let path = self.consumer_token_file.display();
+        let token = tokio::fs::read_to_string(&self.consumer_token_file)
+            .await
+            .map_err(|error| format!("read relay consumer token file `{path}`: {error}"))?;
+        let token = token.trim();
+        if token.is_empty() {
+            return Err(format!("relay consumer token file `{path}` is empty"));
+        }
+        Ok(token.to_string())
+    }
 }
 
 /// `[notify]` in `daemon.toml` (#4961): the push services this host publishes on when a Message
@@ -586,10 +602,68 @@ impl NtfyConfig {
     }
 }
 
-/// Fleet blob storage is configured only on the daemon. The referenced file
-/// contains S3 credentials and is never copied into a crew environment.
+/// One `[[blob_stores]]` entry. Fleet blob storage is configured only on the daemon.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BlobStoreConfig {
+    /// An S3 bucket: an entry with no `kind`.
+    S3(S3StoreConfig),
+    /// `kind = "flotilla-work"`: this install's own bucket on flotilla.work.
+    FlotillaWork(FlotillaWorkStoreConfig),
+}
+
+/// The endpoint, install and consumer token file are `[relay]`'s, and have no field here.
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct FlotillaWorkStoreConfig {
+    /// The install's path on flotilla.work's hostname for links, once it has a Cloudflare Access
+    /// application. Without it artifacts have no view link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view_base_url: Option<String>,
+}
+
+impl BlobStoreConfig {
+    /// Where people open the store's artifacts: a link is this and the artifact's digest.
+    pub fn view_base_url(&self) -> Option<&str> {
+        match self {
+            Self::S3(store) => store.view_base_url.as_deref(),
+            Self::FlotillaWork(store) => store.view_base_url.as_deref(),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for BlobStoreConfig {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let mut entry = toml::Table::deserialize(deserializer)?;
+        match entry.remove("kind") {
+            None => entry.try_into().map(Self::S3).map_err(Error::custom),
+            Some(toml::Value::String(kind)) if kind == "flotilla-work" => entry.try_into().map(Self::FlotillaWork).map_err(|error| {
+                Error::custom(format!("flotilla-work blob store, whose endpoint, install and token file are [relay]'s: {error}"))
+            }),
+            Some(kind) => {
+                Err(Error::custom(format!("unknown blob store kind {kind}: expected \"flotilla-work\", or none for an S3 store")))
+            }
+        }
+    }
+}
+
+impl Serialize for BlobStoreConfig {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::S3(store) => store.serialize(serializer),
+            Self::FlotillaWork(store) => {
+                let mut entry = toml::Table::try_from(store).map_err(serde::ser::Error::custom)?;
+                entry.insert("kind".into(), "flotilla-work".into());
+                entry.serialize(serializer)
+            }
+        }
+    }
+}
+
+/// An S3 bucket holding fleet blobs. The referenced file contains S3 credentials and is never
+/// copied into a crew environment.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-pub struct BlobStoreConfig {
+pub struct S3StoreConfig {
     pub endpoint: String,
     pub bucket: String,
     #[serde(default = "default_blob_store_region")]
@@ -613,7 +687,7 @@ pub fn artifact_view_url(artifact: &flotilla_resources::ArtifactSpec, stores: &[
 /// Used when a caller has a digest reference before its artifact envelope arrives.
 pub fn artifact_view_url_for_digest(digest: &str, stores: &[BlobStoreConfig]) -> Option<String> {
     stores.iter().find_map(|store| {
-        let base = store.view_base_url.as_deref()?;
+        let base = store.view_base_url()?;
         let url = url::Url::parse(base).ok()?;
         if !matches!(url.scheme(), "http" | "https") || url.query().is_some() || url.fragment().is_some() {
             return None;
@@ -638,7 +712,7 @@ mod artifact_view_url_tests {
             .media_type("text/markdown".into())
             .expires_at(chrono::DateTime::<chrono::Utc>::UNIX_EPOCH)
             .build();
-        let mut store = BlobStoreConfig {
+        let mut store = S3StoreConfig {
             endpoint: "https://storage.example.test".into(),
             bucket: "artifacts".into(),
             region: "us-east-1".into(),
@@ -647,9 +721,41 @@ mod artifact_view_url_tests {
             allow_insecure_http: false,
             view_base_url: None,
         };
-        assert_eq!(artifact_view_url(&artifact, &[store.clone()]), None);
+        assert_eq!(
+            artifact_view_url(&artifact, &[BlobStoreConfig::S3(store.clone()), BlobStoreConfig::FlotillaWork(Default::default())]),
+            None
+        );
         store.view_base_url = Some("https://artifacts.example.test/artifacts/fleet/".into());
-        assert_eq!(artifact_view_url(&artifact, &[store]), Some("https://artifacts.example.test/artifacts/fleet/abc123".into()));
+        assert_eq!(
+            artifact_view_url(&artifact, &[BlobStoreConfig::FlotillaWork(Default::default()), BlobStoreConfig::S3(store)]),
+            Some("https://artifacts.example.test/artifacts/fleet/abc123".into())
+        );
+    }
+
+    // An entry without a kind is the S3 store it always was. One on flotilla.work is its kind
+    // and where its links open, so the relay's settings have one place to be written.
+    #[test]
+    fn a_blob_store_is_an_s3_bucket_or_this_installs() {
+        let parse = |text: &str| toml::from_str::<DaemonConfig>(text).map(|config| config.blob_stores).map_err(|error| error.to_string());
+        let s3 = "endpoint = \"https://storage.example.test\"\nbucket = \"artifacts\"\ncredential_file = \"c.json\"";
+        let plain = parse(&format!("[[blob_stores]]\n{s3}")).expect("an S3 store");
+        assert!(matches!(plain.as_slice(), [BlobStoreConfig::S3(store)] if store.bucket == "artifacts" && store.region == "us-east-1"));
+        assert_eq!(
+            parse("[[blob_stores]]\nkind = \"flotilla-work\"").expect("a relay store"),
+            [BlobStoreConfig::FlotillaWork(Default::default())]
+        );
+        let linked =
+            parse("[[blob_stores]]\nkind = \"flotilla-work\"\nview_base_url = \"https://files.example.test/one\"").expect("with links");
+        assert_eq!(artifact_view_url_for_digest("abc123", &linked), Some("https://files.example.test/one/abc123".into()));
+        let refused =
+            parse("[[blob_stores]]\nkind = \"flotilla-work\"\nendpoint = \"https://relay.example.test\"").expect_err("a second endpoint");
+        assert!(refused.contains("`endpoint`") && refused.contains("[relay]"), "{refused}");
+        assert!(parse("[[blob_stores]]\nkind = \"gcs\"").expect_err("an unknown kind").contains("gcs"));
+        assert!(parse("[[blob_stores]]\nbucket = \"b\"").expect_err("a missing endpoint").contains("endpoint"));
+        for store in plain.into_iter().chain(linked).chain([BlobStoreConfig::FlotillaWork(Default::default())]) {
+            let written = toml::to_string(&store).expect("writes");
+            assert_eq!(toml::from_str::<BlobStoreConfig>(&written).expect("reads back"), store);
+        }
     }
 }
 

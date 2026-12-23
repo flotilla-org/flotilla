@@ -51,6 +51,9 @@ pub enum ConvoyVerb {
     Resume(ConvoyResumeArgs),
     /// Start a convoy through Project-scoped admission completion
     Start(Box<ConvoyStartArgs>),
+    /// What `convoy start` with the same flags would use, where each value comes from, and what
+    /// it would refuse; starts nothing
+    Preview(Box<ConvoyPreviewArgs>),
     /// Create a convoy from a workflow template
     Create(ConvoyCreateArgs),
 }
@@ -132,8 +135,9 @@ pub struct ConvoyResumeArgs {
 
 #[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
 pub struct ConvoyStartArgs {
-    /// Project whose definitions and repository set admission snapshots
-    #[arg(long)]
+    /// Project whose definitions and repository set admission snapshots; `convoy preview` without
+    /// one previews a start in the fleet's own project
+    #[arg(long, default_value = "", hide_default_value = true)]
     pub project: String,
     /// Existing pull request number to adopt
     #[arg(
@@ -218,6 +222,101 @@ pub struct ConvoyStartArgs {
     /// Attach to the convoy's first crew session even when a presentation surface is connected
     #[arg(long, conflicts_with = "no_attach")]
     pub attach: bool,
+}
+
+impl ConvoyStartArgs {
+    /// The start these flags ask for, as `convoy start` sends it and `convoy preview` asks about it.
+    pub fn intent(self) -> Result<ConvoyStartIntent, String> {
+        let ConvoyStartArgs {
+            project,
+            change_request,
+            continue_branch,
+            continue_pr,
+            issue,
+            issue_service,
+            issue_scope,
+            name,
+            branch,
+            workflow,
+            inputs,
+            instruction,
+            placement_policy,
+            needs,
+            escalation_reason,
+            agent_overrides,
+            promise_exclusions,
+            account_pins,
+            promises,
+            skills,
+            features,
+            surface,
+            title,
+            no_attach,
+            attach,
+        } = self;
+        let issues = match (issue, issue_service, issue_scope) {
+            (None, None, None) => Vec::new(),
+            (Some(value), None, None) => {
+                let selector = match value.split_once('#') {
+                    Some((alias, id)) if !alias.is_empty() && !id.is_empty() => {
+                        IssueSelector::Alias { alias: alias.to_string(), id: id.to_string() }
+                    }
+                    Some(_) => return Err("alias-qualified --issue must be ALIAS#ID".to_string()),
+                    None => IssueSelector::Id(value),
+                };
+                vec![selector]
+            }
+            (Some(id), Some(service), Some(scope)) => {
+                vec![IssueSelector::Reference(IssueRef { source: IssueSource { service, scope }, id })]
+            }
+            (None, Some(_), _) | (None, _, Some(_)) => {
+                return Err("--issue-service and --issue-scope require --issue".to_string());
+            }
+            (Some(_), Some(_), None) | (Some(_), None, Some(_)) => {
+                return Err("--issue-service and --issue-scope must be supplied together".to_string());
+            }
+        };
+        Ok(ConvoyStartIntent {
+            continuation: continue_branch
+                .map(flotilla_protocol::ConvoyContinuation::Branch)
+                .or_else(|| continue_pr.map(flotilla_protocol::ConvoyContinuation::ChangeRequest)),
+            standing_role: None,
+            namespace: None,
+            project_ref: project,
+            change_request,
+            issues,
+            name,
+            branch,
+            workflow_ref: workflow,
+            inputs,
+            instruction,
+            placement_policy,
+            needs,
+            escalation_reason,
+            agent_overrides,
+            promise_exclusions,
+            promises,
+            skills,
+            auto_attach: match (attach, no_attach) {
+                (true, false) => ConvoyAutoAttach::Always,
+                (false, true) => ConvoyAutoAttach::Never,
+                (false, false) => ConvoyAutoAttach::Default,
+                (true, true) => unreachable!("clap rejects conflicting attach flags"),
+            },
+            account_pins,
+            features,
+            surface,
+            invocation: None,
+            title,
+            started_by: None,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
+pub struct ConvoyPreviewArgs {
+    #[command(flatten)]
+    pub start: ConvoyStartArgs,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
@@ -505,99 +604,35 @@ impl ConvoyNoun {
                 })
             }
             ConvoyVerb::Start(args) => {
-                let ConvoyStartArgs {
-                    project,
-                    change_request,
-                    continue_branch,
-                    continue_pr,
-                    issue,
-                    issue_service,
-                    issue_scope,
-                    name,
-                    branch,
-                    workflow,
-                    inputs,
-                    instruction,
-                    placement_policy,
-                    needs,
-                    escalation_reason,
-                    agent_overrides,
-                    promise_exclusions,
-                    account_pins,
-                    promises,
-                    skills,
-                    features,
-                    surface,
-                    title,
-                    no_attach,
-                    attach,
-                } = *args;
                 if self.subject.is_some() {
                     return Err("convoy start does not take a positional convoy name; use --name".to_string());
                 }
-                let issues = match (issue, issue_service, issue_scope) {
-                    (None, None, None) => Vec::new(),
-                    (Some(value), None, None) => {
-                        let selector = match value.split_once('#') {
-                            Some((alias, id)) if !alias.is_empty() && !id.is_empty() => {
-                                IssueSelector::Alias { alias: alias.to_string(), id: id.to_string() }
-                            }
-                            Some(_) => return Err("alias-qualified --issue must be ALIAS#ID".to_string()),
-                            None => IssueSelector::Id(value),
-                        };
-                        vec![selector]
-                    }
-                    (Some(id), Some(service), Some(scope)) => {
-                        vec![IssueSelector::Reference(IssueRef { source: IssueSource { service, scope }, id })]
-                    }
-                    (None, Some(_), _) | (None, _, Some(_)) => {
-                        return Err("--issue-service and --issue-scope require --issue".to_string());
-                    }
-                    (Some(_), Some(_), None) | (Some(_), None, Some(_)) => {
-                        return Err("--issue-service and --issue-scope must be supplied together".to_string());
-                    }
-                };
+                if args.project.is_empty() {
+                    return Err("convoy start needs --project".to_string());
+                }
+                let intent = Box::new(args.intent()?);
                 Ok(Resolved::NeedsContext {
                     command: Command {
                         node_id: None,
                         provisioning_target: None,
                         context_repo: None,
-                        action: CommandAction::ConvoyStart {
-                            intent: Box::new(ConvoyStartIntent {
-                                continuation: continue_branch
-                                    .map(flotilla_protocol::ConvoyContinuation::Branch)
-                                    .or_else(|| continue_pr.map(flotilla_protocol::ConvoyContinuation::ChangeRequest)),
-                                standing_role: None,
-                                namespace: None,
-                                project_ref: project,
-                                change_request,
-                                issues,
-                                name,
-                                branch,
-                                workflow_ref: workflow,
-                                inputs,
-                                instruction,
-                                placement_policy,
-                                needs,
-                                escalation_reason,
-                                agent_overrides,
-                                promise_exclusions,
-                                promises,
-                                skills,
-                                auto_attach: match (attach, no_attach) {
-                                    (true, false) => ConvoyAutoAttach::Always,
-                                    (false, true) => ConvoyAutoAttach::Never,
-                                    (false, false) => ConvoyAutoAttach::Default,
-                                    (true, true) => unreachable!("clap rejects conflicting attach flags"),
-                                },
-                                account_pins,
-                                features,
-                                surface,
-                                invocation: None,
-                                title,
-                                started_by: None,
-                            }),
-                        },
+                        action: CommandAction::ConvoyStart { intent },
+                    },
+                    repo: RepoContext::None,
+                    host: HostResolution::Local,
+                })
+            }
+            ConvoyVerb::Preview(args) => {
+                if self.subject.is_some() {
+                    return Err("convoy preview does not take a positional convoy name; use --name".to_string());
+                }
+                let intent = Box::new(args.start.intent()?);
+                Ok(Resolved::NeedsContext {
+                    command: Command {
+                        node_id: None,
+                        provisioning_target: None,
+                        context_repo: None,
+                        action: CommandAction::ConvoyPreview { intent },
                     },
                     repo: RepoContext::None,
                     host: HostResolution::Local,
@@ -898,12 +933,20 @@ mod tests {
         assert_eq!(
             intent.agent_overrides,
             vec![
-                AgentOverride { capability: "code".into(), adapter: "claude-code".into(), model: Some("opus".into()), shape: None },
-                AgentOverride { capability: "review".into(), adapter: "codex".into(), model: None, shape: None },
+                AgentOverride { capability: "code".into(), adapter: Some("claude-code".into()), model: Some("opus".into()), shape: None },
+                AgentOverride { capability: "review".into(), adapter: Some("codex".into()), model: None, shape: None },
             ]
         );
 
-        for malformed in ["", ":opus", "code=", "claude-code:", "claude-code:opus; rm -rf ~", "cl$(whoami):opus", "claude code"] {
+        let model_alone =
+            ConvoyNoun::try_parse_from(["convoy", "start", "--project", "flotilla", "--agent", "review=:opus"]).expect("a model alone");
+        let super::ConvoyVerb::Start(args) = model_alone.verb else { panic!("start") };
+        assert_eq!(
+            args.agent_overrides,
+            [AgentOverride { capability: "review".into(), adapter: None, model: Some("opus".into()), shape: None }]
+        );
+
+        for malformed in ["", ":", "code=", "claude-code:", "claude-code:opus; rm -rf ~", "cl$(whoami):opus", "claude code"] {
             ConvoyNoun::try_parse_from(["convoy", "start", "--project", "flotilla", "--agent", malformed])
                 .expect_err("malformed agent override must fail");
         }

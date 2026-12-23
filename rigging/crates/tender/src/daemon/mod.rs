@@ -276,7 +276,8 @@ impl Daemon {
     }
 
     /// Stop serving. Publications become unavailable; the next start
-    /// publishes the configured ones again and withdraws the rest.
+    /// publishes the configured ones again and withdraws the rest. Once this
+    /// returns, another may start on the same paths.
     pub async fn shutdown(mut self) {
         // Event feeds end first: the control server waits for open responses.
         self.stopping.take();
@@ -286,6 +287,12 @@ impl Daemon {
         let _ = (&mut self.control).await;
         self.maintenance.abort();
         let _ = (&mut self.maintenance).await;
+        let store = self.inner.server.store();
+        drop(self);
+        // The tasks just aborted hold the store until they have unwound.
+        if let Some(mut store) = store {
+            while store.changed().await.is_ok() {}
+        }
     }
 }
 
@@ -413,7 +420,15 @@ impl Inner {
             let published = self.policy().publish(&self.session, claim).await?;
             let lease = published.lease;
             let endpoint = request.endpoint.clone();
-            let pump = pump(published.incoming, endpoint, self.callers.clone(), self.policy().clone(), self.session.clone(), lease.clone());
+            let carrier = Carrier {
+                endpoint,
+                callers: self.callers.clone(),
+                policy: self.policy().clone(),
+                session: self.session.clone(),
+                lease: lease.clone(),
+                stopped: self.stopped.clone(),
+            };
+            let pump = pump(published.incoming, carrier);
             (lease, Some(spawn(pump)))
         } else {
             (self.policy().reserve(&self.session, claim)?, None)
@@ -623,36 +638,49 @@ async fn reachable(endpoint: &Path) -> bool {
     matches!(timeout(ENDPOINT_TIMEOUT, local::connect(endpoint)).await, Ok(Ok(_)))
 }
 
-/// Carry each accepted stream to the local endpoint, from a client socket
-/// that names its caller for as long as it is open. A failed open marks the
-/// publication unavailable; maintenance publishes it again once it answers.
-async fn pump(
-    mut incoming: mpsc::UnboundedReceiver<Incoming>,
+/// What carries a publication's streams to its local endpoint.
+#[derive(Clone)]
+struct Carrier {
     endpoint: PathBuf,
     callers: Callers,
     policy: MemoryTender,
     session: Session,
     lease: Lease,
-) {
-    while let Some(Incoming { caller, via, mut stream }) = incoming.recv().await {
-        let caller = Caller { instance: caller, via, publication: lease.id.clone() };
-        let endpoint = endpoint.clone();
-        let callers = callers.clone();
-        let policy = policy.clone();
-        let session = session.clone();
-        let lease = lease.clone();
+    /// Closed when the daemon stops.
+    stopped: watch::Receiver<()>,
+}
+
+/// Carry each accepted stream to the local endpoint, on a task that ends with
+/// the stream or the daemon, whichever is first.
+async fn pump(mut incoming: mpsc::UnboundedReceiver<Incoming>, carrier: Carrier) {
+    while let Some(incoming) = incoming.recv().await {
+        let carrier = carrier.clone();
+        let mut stopped = carrier.stopped.clone();
         spawn(async move {
-            match open(&callers, &endpoint, caller).await {
-                Some((mut service, entry)) => {
-                    let _ = copy_bidirectional(&mut stream, &mut service).await;
-                    // Forgotten before the daemon closes its end of the connection.
-                    drop(entry);
-                }
-                None => {
-                    let _ = policy.disconnect(&session, &lease).await;
-                }
+            select! {
+                () = carrier.carry(incoming) => {}
+                _ = stopped.changed() => {}
             }
         });
+    }
+}
+
+impl Carrier {
+    /// From a client socket that names its caller for as long as it is open.
+    /// A failed open marks the publication unavailable; maintenance publishes
+    /// it again once it answers.
+    async fn carry(self, Incoming { caller, via, mut stream }: Incoming) {
+        let caller = Caller { instance: caller, via, publication: self.lease.id.clone() };
+        match open(&self.callers, &self.endpoint, caller).await {
+            Some((mut service, entry)) => {
+                let _ = copy_bidirectional(&mut stream, &mut service).await;
+                // Forgotten before the daemon closes its end of the connection.
+                drop(entry);
+            }
+            None => {
+                let _ = self.policy.disconnect(&self.session, &self.lease).await;
+            }
+        }
     }
 }
 
@@ -748,6 +776,7 @@ mod tests {
         drop(state);
         maintaining.await.expect("maintain");
         assert!(inner.state.lock().await.local.contains_key(&id), "maintenance dropped a publish it raced");
+        drop(inner);
         daemon.shutdown().await;
     }
 

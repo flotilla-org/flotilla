@@ -32,23 +32,34 @@ pub const Listener = struct {
     io: std.Io,
     allocator: std.mem.Allocator,
     fd: i32,
-    path: []const u8,
+    path: [:0]const u8,
     inode: os.fs.File.INode,
 
     pub fn init(io: std.Io, allocator: std.mem.Allocator, path: []const u8) !Listener {
         if (!std.fs.path.isAbsolute(path)) return error.AbsoluteEndpointRequired;
-        const addr = try os.net.Address.initUnix(path);
-        const owned = try allocator.dupe(u8, path);
+        // Checked here, as a consumer would only find out by failing to connect.
+        _ = try os.net.Address.initUnix(path);
+        const owned = try allocator.dupeZ(u8, path);
         errdefer allocator.free(owned);
+        // A consumer connects as soon as the path appears, so the socket listens under a name of
+        // its own beside it first. The link then fails on a path that exists: never replace
+        // another publication, even if its owner appears dead.
+        var tag: [4]u8 = undefined;
+        io.random(&tag);
+        const staged = try std.fmt.allocPrintSentinel(allocator, "{s}/.{x}", .{ std.fs.path.dirname(path) orelse "/", &tag }, 0);
+        defer allocator.free(staged);
+        const addr = try os.net.Address.initUnix(staged);
         const fd = try os.posix.socket(std.posix.AF.UNIX, std.posix.SOCK.STREAM | std.posix.SOCK.CLOEXEC | std.posix.SOCK.NONBLOCK, 0);
         errdefer os.posix.close(fd);
-        // Never unlink another publication, even if its owner appears dead.
         try os.posix.bind(fd, &addr.any, addr.getOsSockLen());
-        errdefer os.fs.deleteFileAbsolute(io, path) catch {};
-        const terminated = try allocator.dupeZ(u8, path);
-        defer allocator.free(terminated);
-        if (std.c.chmod(terminated, 0o600) != 0) return error.EndpointPermissions;
+        defer _ = std.c.unlink(staged);
+        if (std.c.chmod(staged, 0o600) != 0) return error.EndpointPermissions;
         try os.posix.listen(fd, 16);
+        if (std.c.link(staged, owned) != 0) return switch (std.posix.errno(-1)) {
+            .EXIST => error.AddressInUse,
+            else => error.EndpointUnavailable,
+        };
+        errdefer _ = std.c.unlink(owned);
         const info = try os.fs.cwd(io).statFile(path);
         return .{ .io = io, .allocator = allocator, .fd = fd, .path = owned, .inode = info.inode };
     }

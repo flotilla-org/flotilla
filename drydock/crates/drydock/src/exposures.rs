@@ -73,6 +73,7 @@ pub(crate) struct Notice {
     pub provider: String,
     pub id: String,
     pub label: String,
+    pub caller: Option<Caller>,
     pub kind: EventKind,
 }
 
@@ -104,6 +105,9 @@ struct Record {
     /// their directory, which is a launch's label.
     #[serde(default)]
     label: Option<String>,
+    /// Who the environment was made for, when that is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    caller: Option<Caller>,
     #[serde(default)]
     inward: BTreeMap<String, InwardRequest>,
     #[serde(default)]
@@ -228,7 +232,13 @@ impl Exposures {
         }
         let label = environment.label.ok_or_else(|| refused("environment has no drydock-managed SSH key".into()))?;
         let directory = key.parent().ok_or_else(|| refused("environment key has no directory".into()))?.to_path_buf();
-        let record = Record { provider: provider.into(), environment: id.into(), label: Some(label.clone()), ..Record::default() };
+        let record = Record {
+            provider: provider.into(),
+            environment: id.into(),
+            label: Some(label.clone()),
+            caller: environment.caller,
+            ..Record::default()
+        };
         let vessel = Vessel::start(&self.shared, directory, label, record).map_err(|e| Error::Transport(format!("exposures: {e}")))?;
         self.vessels.lock().unwrap().insert((provider.into(), id.into()), vessel.clone());
         Ok(vessel)
@@ -537,6 +547,7 @@ struct Vessel {
     provider: String,
     id: String,
     label: String,
+    caller: Option<Caller>,
     file: PathBuf,
     local: PathBuf,
     state: tokio::sync::Mutex<State>,
@@ -604,6 +615,7 @@ impl Vessel {
         let vessel = Arc::new(Self {
             provider: record.provider.clone(),
             id: record.environment.clone(),
+            caller: record.caller.clone(),
             file: directory.join(STORE_FILE),
             label,
             local,
@@ -740,7 +752,13 @@ impl Vessel {
         self.send(shared, EventKind::Exposure { direction: key.0, name: key.1.clone(), ready, error, removed });
     }
     fn send(&self, shared: &Shared, kind: EventKind) {
-        let _ = shared.events.send(Notice { provider: self.provider.clone(), id: self.id.clone(), label: self.label.clone(), kind });
+        let _ = shared.events.send(Notice {
+            provider: self.provider.clone(),
+            id: self.id.clone(),
+            label: self.label.clone(),
+            caller: self.caller.clone(),
+            kind,
+        });
     }
 
     /// Record capture's outcome, firing an event when `ready` changes or

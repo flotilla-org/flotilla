@@ -28,8 +28,9 @@ pub(super) struct Observed {
     pub(super) polls: watch::Sender<Option<ProtocolError>>,
     /// Asks the observer to poll now rather than at its next interval.
     pub(super) poll_now: Notify,
-    /// Tells the observer this instance's provision returned an id.
-    pub(super) claimed_now: Notify,
+    /// Tells the observer that a provision returned an id or a destroy ended,
+    /// so that events held back for it may be applied.
+    pub(super) released_now: Notify,
     /// What this instance provisioned and no list has shown yet: its first
     /// vendor event starts from this row, and it is this instance's own.
     pub(super) claimed: Mutex<BTreeMap<String, Environment>>,
@@ -55,7 +56,7 @@ impl Observed {
             pushed,
             polls: watch::channel(None).0,
             poll_now: Notify::new(),
-            claimed_now: Notify::new(),
+            released_now: Notify::new(),
             claimed: Mutex::default(),
             suspended: Mutex::default(),
             auth,
@@ -69,7 +70,7 @@ impl Observed {
     }
     /// What the observer holds of `id`: its row, or what this instance's
     /// provision returned of it before any list showed it.
-    fn held(&self, id: &str) -> Option<Environment> {
+    pub(super) fn held(&self, id: &str) -> Option<Environment> {
         self.row(id).or_else(|| self.claimed.recover().get(id).cloned())
     }
     /// Watch `id` closely until the observer holds it as `settles` says,
@@ -291,16 +292,16 @@ impl Added {
     }
 }
 
-/// One provision of a label at a time, within this drydockd.
+/// One provision of a request's [`holder`](ProvisionRequest::holder) at a time, within this drydockd.
 #[derive(Default)]
 pub(super) struct Labels(Mutex<BTreeMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>);
 impl Labels {
-    pub(super) async fn hold(&self, label: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    pub(super) async fn hold(&self, holder: String) -> tokio::sync::OwnedMutexGuard<()> {
         let lock = {
             let mut locks = self.0.recover();
             locks.retain(|_, lock| lock.strong_count() > 0);
-            let lock = locks.get(label).and_then(std::sync::Weak::upgrade).unwrap_or_default();
-            locks.insert(label.to_owned(), Arc::downgrade(&lock));
+            let lock = locks.get(&holder).and_then(std::sync::Weak::upgrade).unwrap_or_default();
+            locks.insert(holder, Arc::downgrade(&lock));
             lock
         };
         lock.lock_owned().await
@@ -363,14 +364,14 @@ impl Provider for Added {
         let label = r.label.clone();
         let named = match self.exclusive {
             true => None,
-            false => self.list(c).await?.into_iter().find(|e| e.label.as_deref() == Some(r.label.as_str()) && e.live()),
+            false => self.list(c).await?.into_iter().find(|e| r.names(e) && e.live()),
         };
         let (e, created) = match named {
             Some(e) => (e, false),
             None => match self.inner.provision(r, c).await? {
                 Provisioned::Created(e) => {
                     self.observed.claimed.recover().insert(e.id.clone(), e.clone());
-                    self.observed.claimed_now.notify_one();
+                    self.observed.released_now.notify_one();
                     (e, true)
                 }
                 Provisioned::Existing(e) => (e, false),

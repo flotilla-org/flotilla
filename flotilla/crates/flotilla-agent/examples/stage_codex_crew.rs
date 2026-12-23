@@ -46,6 +46,7 @@ async fn main() {
             environment,
             fulfilment_grants: restricted.then(Default::default),
             resume: None,
+            project: None,
         })
         .unwrap();
     std::fs::write(

@@ -330,6 +330,11 @@ pub enum CredentialSource {
     },
     #[store(code = "ga")]
     GithubApp { app_id_path: Text, private_key_path: Text },
+    /// GitHub App installation tokens minted by flotilla.work for this host's relay install, which
+    /// its operator binds to the installations it may use. Its address, install and consumer token
+    /// file are the minting host's `[relay]` in `daemon.toml`; no host holds the App key.
+    #[store(code = "fw")]
+    FlotillaWork,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Stored)]
@@ -901,6 +906,15 @@ mod tests {
                 .expect("configured App declaration");
         assert_eq!(configured.github_actor_login(), Some("crew-app[bot]"));
         assert_eq!(configured.github_graphql_actor_login(), Some("crew-app"));
+    }
+
+    // Behaviour (#4985): the flotilla.work source is authored with its kind alone; where its tokens
+    // are minted is the minting host's `[relay]`, never the declaration.
+    #[test]
+    fn flotilla_work_source_is_authored_by_kind_alone() {
+        let source: CredentialSource = serde_yml::from_str("kind: flotilla-work\n").expect("decode source");
+        assert_eq!(source, CredentialSource::FlotillaWork);
+        assert_eq!(serde_json::to_string(&source).expect("encode source"), r#"{"kind":"flotilla-work"}"#);
     }
 
     #[test]

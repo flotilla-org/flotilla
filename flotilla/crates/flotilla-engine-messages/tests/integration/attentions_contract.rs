@@ -8,7 +8,7 @@ use std::{collections::BTreeMap, time::Duration};
 use chrono::{DateTime, Utc};
 
 use flotilla_engine_convoys_testkit::{single_agent, EngineHome};
-use flotilla_engine_messages::view::record_name;
+use flotilla_engine_messages_testkit::{acknowledge, person_messages};
 use flotilla_resources::{
     attentions::{Attention, Attentions, Fact, Reclaiming, Sender, Subject},
     ConvoyEnsure, ConvoySpec,
@@ -70,17 +70,11 @@ impl Engine {
     async fn acknowledge(&self, fact: &Fact) {
         let primitives = self.home.messages.primitives();
         let sender = format!("fleet:lab/role:{}", fact.sender().role());
-        let pending: Vec<_> = primitives
-            .person_messages(NAMESPACE)
-            .await
-            .expect("messages")
-            .into_iter()
-            .filter(|(_, message)| message.spec().sender.as_str() == sender)
-            .collect();
-        for (_, message) in pending {
+        let pending = person_messages(primitives, NAMESPACE).await;
+        for message in pending.iter().filter(|message| message.spec().sender.as_str() == sender) {
             let about = message.spec().subject().expect("subject").address.clone();
             if about.as_str().ends_with(subject_suffix(&fact.subject()).replace('#', "%23").as_str()) {
-                primitives.acknowledge(NAMESPACE, &record_name(message.name()).expect("record")).await.expect("acknowledge");
+                acknowledge(primitives, NAMESPACE, message).await;
             }
         }
     }
@@ -154,18 +148,9 @@ const FACTS: usize = 7;
 
 #[derive(Debug, Clone, Copy)]
 enum Step {
-    Raise {
-        fact: usize,
-        reason: usize,
-    },
-    Clear {
-        fact: usize,
-    },
-    Acknowledge {
-        fact: usize,
-    },
-    /// Every attention about the convoy and the records under it ends.
-    ClearWithin,
+    Raise { fact: usize, reason: usize },
+    Clear { fact: usize },
+    Acknowledge { fact: usize },
 }
 
 /// One fact's episode, as its writer knows it.
@@ -244,21 +229,18 @@ async fn check(engine: &Engine, model: &mut Model, after: &[Step]) {
     }
 }
 
-// Behaviour: any sequence of raises, clears and acknowledgements of every fact, and the convoy's
-// records ending, leaves the engine's open attentions and answered episodes as the model's. The
-// case count is the profile's.
+// Behaviour: any sequence of raises, clears and acknowledgements of every fact leaves the engine's
+// open attentions and answered episodes as the model's. The case count is the profile's.
 #[hegel::test]
 fn the_engine_keeps_the_attentions_contract(tc: TestCase) {
     let count = tc.draw(gs::integers::<usize>().min_value(1).max_value(14));
-    // Raises, clears and acknowledgements of every fact, and the convoy's records ending.
     let steps: Vec<Step> = (0..count)
         .map(|_| {
             let fact = tc.draw(gs::integers::<usize>().min_value(0).max_value(FACTS - 1));
-            match tc.draw(gs::integers::<u8>().min_value(0).max_value(6)) {
+            match tc.draw(gs::integers::<u8>().min_value(0).max_value(5)) {
                 0..=2 => Step::Raise { fact, reason: tc.draw(gs::integers::<usize>().min_value(0).max_value(1)) },
                 3 => Step::Clear { fact },
-                4 | 5 => Step::Acknowledge { fact },
-                _ => Step::ClearWithin,
+                _ => Step::Acknowledge { fact },
             }
         })
         .collect();
@@ -294,16 +276,6 @@ fn the_engine_keeps_the_attentions_contract(tc: TestCase) {
                         model.answered.insert(key.clone(), (model.episodes[&key].began_at, reason));
                     }
                 }
-                Step::ClearWithin => {
-                    let convoy = Subject::convoy(&demo);
-                    engine.attentions().clear_within(NAMESPACE, &convoy).await.expect("clear within");
-                    for fact in 0..FACTS {
-                        let key = key(&demo, fact);
-                        if key.1.within(&convoy) {
-                            model.end(&key);
-                        }
-                    }
-                }
             }
             check(&engine, &mut model, &steps[..=index]).await;
         }
@@ -336,28 +308,6 @@ async fn the_engine_answers_an_episode_once() {
     assert_eq!(open().await.len(), 1, "a new episode is told again");
     attentions.clear(NAMESPACE, sender, &subject).await.expect("clear");
     assert!(open().await.is_empty(), "clearing withdraws the open one");
-}
-
-// Behaviour: clearing within a convoy ends every attention about it and its records, acknowledged
-// or open, and none about another record.
-#[tokio::test(start_paused = true)]
-async fn the_engine_clears_every_attention_within_a_convoy() {
-    let engine = Engine::open().await;
-    let demo = engine.demo.clone();
-    let attentions = engine.attentions();
-    let began_at = episode_start().await;
-    for fact in 0..FACTS {
-        attentions.raise(NAMESPACE, &attention(&demo, fact, "held", began_at)).await.expect("raise");
-    }
-    engine.acknowledge(&attention(&demo, 0, "", began_at).fact).await;
-    attentions.clear_within(NAMESPACE, &Subject::convoy(&demo)).await.expect("clear within");
-    let left: std::collections::BTreeSet<_> =
-        attentions.open(NAMESPACE, None, None).await.expect("open").into_iter().map(|open| open.subject).collect();
-    assert_eq!(
-        left,
-        [key(&demo, 2).1, key(&demo, 5).1].into(),
-        "only the standing role's drift and the checkout's reclaim are not under the convoy"
-    );
 }
 
 /// One round of `from`'s stream applied at `to`, as a follower does.
@@ -413,8 +363,7 @@ async fn another_homes_attentions_signal_their_readers_when_they_arrive() {
     let seen = b.open(NAMESPACE, Some(sender), Some(&subject)).await.expect("open at home b");
     assert_eq!(seen.len(), 1, "home b reads home a's hold");
 
-    let (_, message) = a.person_messages(NAMESPACE).await.expect("messages").into_iter().next().expect("the hold");
-    a.acknowledge(NAMESPACE, &record_name(message.name()).expect("record")).await.expect("acknowledge at home a");
+    acknowledge(a, NAMESPACE, person_messages(a, NAMESPACE).await.first().expect("the hold")).await;
     follow(a_store, "home-a", b_store, &mut cursor);
     next_signal(&mut signal, "the acknowledgement's entries signal home b's readers").await;
     assert!(b.open(NAMESPACE, Some(sender), Some(&subject)).await.expect("open at home b").is_empty());

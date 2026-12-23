@@ -152,8 +152,9 @@ flotilla convoy start --project flotilla --issue 1234 \
     --agent claude-code:sonnet --agent review=codex --no-attach
 ```
 
-The flag is `--agent [capability=]adapter[:segment]...` and is repeatable, once
-per capability. Each segment after the harness is one its connector declares,
+The flag is `--agent [capability=]adapter[:segment]...`, or
+`--agent [capability=]:model` for a model alone, and is repeatable, once per
+capability. Each segment after the harness is one its connector declares,
 recognised by its value: a model, or a session shape. `claude-code` runs `tui`
 (the default) or `sdk`, and `codex` runs `tui` or `app-server`; so
 `claude-code:opus:sdk` and `claude-code:sdk:opus` choose the same thing, and a
@@ -179,11 +180,14 @@ Semantics worth knowing:
   carried alongside it. Placement validation, the vessel reconciler, and
   terminal launch all read the same effective requirement from the snapshot's
   selector; the template itself stays capability-only.
-- An adapter override does not inherit a drawn model. The built-in weights
-  pair `review` with `claude-code` on `opus`, but
-  `--agent review=codex` launches codex with no model, because a model name
-  only means something against the harness it was chosen for. Name the model
-  explicitly when you want one.
+- An override narrows the draw rather than replacing it. A harness alone is
+  drawn a model among the families it runs, `--agent :claude-fable` draws the
+  harness among those that run that family, and `--surface` narrows the same
+  draw. A harness the dispatch weights do not name keeps whatever model the
+  override gives, or none.
+- A harness and a model that clash refuse the start, naming both:
+  "role `worker`: codex does not run claude-opus". So do a harness and a
+  surface it has no shape for.
 - Placement admission checks the *effective* adapter. Dispatching to a host
   that does not have it is refused, and the refusal names the adapter:
   "workflow requires agent adapter `claude-code`, which is not available in
@@ -191,6 +195,13 @@ Semantics worth knowing:
 - Overriding a capability that no agent crew in the workflow selects is
   refused, and the refusal lists the capabilities the workflow does carry.
 - Adapter and model tokens are restricted to alphanumerics, `.`, `_`, and `-`.
+
+`flotilla convoy preview` takes the same flags and prints what the start would
+use, where each value comes from and what it would refuse, without starting
+anything; a draw is shown as its odds. Each value lists its options: one that
+does not go with a choice you made names it, and one no start here can use says
+why. Without `--project` it previews the fleet's designated project, which
+`convoy start` never assumes.
 
 Reach for it when coding work should run on a different harness than the
 default — most often when one subscription's weekly budget is spent and the
@@ -463,6 +474,12 @@ publication = { scope = "drydock:lab", name = "drydock/api" }
 lab_reach = { hostname = "feta", port = 2222 }
 capture = { purser = "lab" }
 ```
+
+The publication is the one drydockd makes itself, to the audience its own
+`[publication]` table names (`drydock/README.md`, "Callers"); a `scope` other
+than its Tender instance's needs a grant there. flotillad reaches a drydockd on
+its own host through the socket, as its local caller, and sees and destroys that
+caller's environments alone.
 
 flotillad lists each drydockd's instances when it starts, and waits up to a
 minute for the answer. A drydockd that does not answer is a host condition,
@@ -858,6 +875,35 @@ WebSocket first and uses long polling if the upgrade is unavailable. A healthy
 connection slows change-request polling to a 15-minute backstop; disconnects
 and retention gaps trigger a full refresh of locally owned demanded subjects.
 
+### GitHub App tokens minted by flotilla.work
+
+A GitHub App `CredentialSpec` whose source is `flotilla-work` holds no App key on
+any host. The daemon mints each installation token on this host's relay install,
+with the same `[relay]` endpoint, install and consumer token file:
+
+```yaml
+spec:
+  consumer: {adapter: github-app, actor_login: example-crew[bot], installation_repository: example/repo}
+  source: {kind: flotilla-work}
+  lifecycle: refreshable
+```
+
+The relay's operator binds the install to the GitHub App installations it may use
+(`relay-admin github bind`); the relay refuses any other, naming it. An
+`installation_repository` is looked up among those bindings by its owner. Every
+token is narrowed to the grant's repositories and permissions, as with a host-held
+key. The consumer token file is read on each request, so a rotation takes effect at
+once.
+
+The source is held only on a host with `[relay]` whose consumer token file is not
+empty; elsewhere delivery fails naming `[relay]`. Tokens last an hour and are
+refreshed half-way, so a token already delivered outlives a relay outage of at
+least 30 minutes; failed refreshes back off from 30 seconds to 5 minutes and raise
+the vessel's credential attention as they do for a host-held key. A build older
+than this one cannot read a `flotilla-work` declaration: author it only once every
+host has rolled. The `github-app` source, with `app_id_path` and
+`private_key_path`, stays for an operator who runs their own App.
+
 ## Pushes to a person
 
 When a Message addressed to a person is admitted (a crew's question, an escalated
@@ -882,7 +928,8 @@ it readable only by the daemon's account. It is never staged to crews.
 paths under the home directory, and relative paths under the config directory.
 
 Each notification is titled with the conversation's title: the sender's convoy's
-title, else that convoy's name, else, for a sender in no convoy, its address. It
+title, else that convoy's name, else, for a sender in no convoy, its address. One
+the fleet sends about a convoy, as of a stall, takes that convoy's title. It
 carries the Message's first lines, and links to
 `https://flotilla.work/<message address>`. A Message pushes once: the host keeps
 the addresses it pushed under its state directory (`notify/`) while they wait,
@@ -1027,6 +1074,52 @@ host only after sync reaches a fleet store. On startup, sync recovers pending
 uploads from local blobs and per-store markers; later passes process new writes
 and cache fills without walking the full local blob directory.
 
+### Storage on flotilla.work
+
+A host with [`[relay]`](#event-relay) can keep its fleet's blobs, session logs,
+archive bundles and decision documents in its install's own bucket on
+flotilla.work:
+
+```toml
+[[blob_stores]]
+kind = "flotilla-work"
+```
+
+The endpoint, install and consumer token file are `[relay]`'s, not fields here,
+and the daemon refuses to start with the entry and no `[relay]`. The endpoint
+must be HTTPS, or loopback HTTP. An entry without `kind` is an S3 store, and a
+host may have both. A build older than this one refuses the entry, so add it
+once the host has rolled.
+
+The daemon holds no bucket credential. It sends S3 requests to
+`<endpoint>/i/<install_id>/objects`, with the consumer token in place of an S3
+signature, and the relay passes them to the install's bucket. The token file is
+read on each request, so a rotation needs no restart. An install whose bucket is
+not set up on the relay is refused, naming the binding it lacks (the flotilla.work
+README says how to add one).
+
+Blobs over 8 MiB are uploaded in parts of 8 MiB, so a blob's size is not limited by
+Cloudflare's 100 MB limit on a request. A session-log chunk is one request: a single
+transcript line over 100 MB is refused and its stream stops there, with the error in
+`flotilla table session_logs`.
+
+The relay being down is what any store being down is. Each request is retried up to
+10 times, for at most three minutes. Blobs wait on the host, and blob sync backs off
+and tries again. A running crew's session log ships at its next flush. The log of a
+vessel that ends during the outage is kept only as far as it had shipped, and a launch
+decided during it has no decision document.
+
+Artifacts have no `view_url` until the entry says where people open them:
+
+```toml
+view_base_url = "https://files.flotilla.work/<install_id>"
+```
+
+That page asks for a Cloudflare sign-in and opens only for the people the install's
+Access application lists. Set it once the application exists (the flotilla.work README,
+"Artifact links"): an install without one is refused there. The daemon refuses a
+`view_base_url` that is not this install's path.
+
 ### Session logs
 
 When a blob store is configured, the daemon ships each identified crew's
@@ -1058,6 +1151,26 @@ vessel's teardown: before the vessel and its agent go, it ships the
 transcript's last lines and closes each of its crews' generations, waiting at
 most 30 seconds. A vessel lost or killed before then leaves its generations
 open.
+
+The crew's memory files ship beside its log: once its thread is named, at each
+turn's end, and when its launch stops or its vessel is torn down. They are the
+files its harness keeps between sessions in its home: Claude Code's
+`projects/<project>/memory/` and `agent-memory/`, and Codex's `memories/` or
+`memories_v2/`. A changed file is a new object, whole, under
+`<prefix>/memory/<harness>/<convoy id>/<role>/<file path>/<version>`, and older
+versions are kept. The convoy id is the convoy's name and home, so memory
+belongs to a role in a convoy whichever thread or vessel it runs.
+
+A crew relaunched away from the vessel it last ran in gets its harness home back
+from the stores before its harness starts: the thread it resumes, checked whole
+against its hash chain, and the newest version of each memory file. A thread
+that does not come back whole is not resumed; the launch starts a new one and
+logs why, in a warning whose fields are `launch`, `conversation` (the convoy id
+and role), `harness` and `reason`. Nothing else records it. So does one whose
+last launch's log was never shipped, as a cloud sandbox's is not: no harness
+version is observed there. Lines written after the last flush of a vessel that
+was lost are not in the stores, and so not in the resumed thread. A home kept in
+named storage or on the host saves the write, and nothing depends on it.
 
 `flotilla table session_logs` shows each stream the host is shipping: how far
 the store holds the transcript, when it last flushed, and why a stream failed.

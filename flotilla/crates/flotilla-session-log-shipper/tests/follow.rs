@@ -124,6 +124,10 @@ impl VesselFiles for Fake {
             }
         })))
     }
+
+    async fn read(&self, path: &Path, _limit: u64) -> io::Result<Option<Vec<u8>>> {
+        Ok(self.tree.lock().unwrap().files.get(path).map(|file| file.bytes.clone()))
+    }
 }
 
 /// A host-direct vessel: a directory on this host, its files listed and followed by the agent a
@@ -187,6 +191,10 @@ impl VesselFiles for HostDirect {
     async fn follow(&self, path: &Path, offset: u64) -> io::Result<Followed> {
         self.agent.follow_file(path, offset).await.map_err(io::Error::other)
     }
+
+    async fn read(&self, path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
+        self.agent.read(path, limit).await.map_err(io::Error::other)
+    }
 }
 
 /// A vessel's files, with each follow its agent was asked for: the file, from where.
@@ -205,6 +213,10 @@ impl<V: Vessel> VesselFiles for Recorded<V> {
         let followed = self.vessel.follow(path, offset).await?;
         self.follows.lock().unwrap().push((path.to_path_buf(), offset));
         Ok(followed)
+    }
+
+    async fn read(&self, path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
+        self.vessel.read(path, limit).await
     }
 }
 

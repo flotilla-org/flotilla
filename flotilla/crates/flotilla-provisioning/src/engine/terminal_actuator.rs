@@ -39,7 +39,7 @@ use flotilla_resources::{
     terminal_records::{TerminalLaunchFacts as FactsView, TerminalRecord, TerminalRecords, PROCESS_EXITED},
     ScreenObstruction, TerminalAttention, TerminalAttentionState, TerminalOccupancy,
 };
-use flotilla_schema::{reads::carry, Identity, Kind, KindCode, Text};
+use flotilla_schema::{reads::carry, Identity, Kind, KindCode, Ref, Text};
 use flotilla_state_machines::{
     machines::{
         convoy::{Convoy, ConvoyLabel},
@@ -223,12 +223,12 @@ pub struct TerminalActuator<P: ?Sized> {
 }
 
 /// What a launch's environment does to it at teardown.
-struct EnvironmentTeardown {
+pub(super) struct EnvironmentTeardown {
     /// The environment has ended, or no record of it is left.
-    ended: bool,
+    pub(super) ended: bool,
     /// Its teardown ends the processes run in it, as a container's does; assumed when no record
     /// is left to say.
-    ends_processes: bool,
+    pub(super) ends_processes: bool,
 }
 
 impl<P: ?Sized> TerminalActuator<P> {
@@ -253,30 +253,29 @@ impl<P: ?Sized> TerminalActuator<P> {
             .map_err(|error| transient(format!("read terminal launch {name}: {error}")))?
             .ok_or_else(|| transient(format!("terminal launch {name} is not held here")))
     }
+}
 
-    fn environment_teardown(&self, request: &TerminalSessionRequest) -> Result<EnvironmentTeardown, Cause> {
-        let environment = &request.environment;
-        let loaded = self
-            .reads
-            .read(|read| {
-                Ok(read.get::<Resource<Lifecycle<EnvironmentKind>>>(&environment.name, &environment.home).map(|found| found.value))
-            })
-            .map_err(|error| transient(format!("read environment {}: {error}", environment.name)))?;
-        let Some(loaded) = loaded else {
-            // An environment archived at its home took its processes with it; one this store does
-            // not read is not known to have ended, and is read again.
-            let identity = environment.identity();
-            let archived =
-                self.reads.archived(&identity).map_err(|error| transient(format!("read environment {}: {error}", environment.name)))?;
-            return match archived {
-                true => Ok(EnvironmentTeardown { ended: true, ends_processes: true }),
-                false => Err(transient(format!("environment {} at {} is not read here", environment.name, environment.home))),
-            };
+/// How far `environment`'s teardown is, as `reads` hold it.
+pub(super) fn environment_teardown(
+    reads: &StoreReads,
+    environment: &Ref<Resource<Lifecycle<EnvironmentKind>>>,
+) -> Result<EnvironmentTeardown, Cause> {
+    let loaded = reads
+        .read(|read| Ok(read.get::<Resource<Lifecycle<EnvironmentKind>>>(&environment.name, &environment.home).map(|found| found.value)))
+        .map_err(|error| transient(format!("read environment {}: {error}", environment.name)))?;
+    let Some(loaded) = loaded else {
+        // An environment archived at its home took its processes with it; one this store does
+        // not read is not known to have ended, and is read again.
+        let identity = environment.identity();
+        let archived = reads.archived(&identity).map_err(|error| transient(format!("read environment {}: {error}", environment.name)))?;
+        return match archived {
+            true => Ok(EnvironmentTeardown { ended: true, ends_processes: true }),
+            false => Err(transient(format!("environment {} at {} is not read here", environment.name, environment.home))),
         };
-        let recipe =
-            RecipeOf::of(loaded.spec().recipe.value()).map_err(|error| transient(format!("environment {}: {error}", environment.name)))?;
-        Ok(EnvironmentTeardown { ended: !loaded.state().live(), ends_processes: recipe.teardown_ends_processes() })
-    }
+    };
+    let recipe =
+        RecipeOf::of(loaded.spec().recipe.value()).map_err(|error| transient(format!("environment {}: {error}", environment.name)))?;
+    Ok(EnvironmentTeardown { ended: !loaded.state().live(), ends_processes: recipe.teardown_ends_processes() })
 }
 
 #[async_trait]
@@ -319,7 +318,7 @@ where
     async fn release(&self, name: &str, request: &TerminalSessionRequest, identity: Option<&str>) -> Result<(), Cause> {
         self.records.observations().forget(name);
         self.briefs.arrived(name);
-        let environment = self.environment_teardown(request)?;
+        let environment = environment_teardown(&self.reads, &request.environment)?;
         // An ended container's teardown removed its sessions, pool and harness with it; a
         // host-direct environment's end stops nothing, so its sessions are still killed here.
         if environment.ended && environment.ends_processes {
@@ -549,8 +548,9 @@ where
         let now = flotilla_resources::clock::now();
         match self.provider.read_screen(record, session_id).await {
             Ok(Some(reading)) => {
-                if let (Some(progress), Some(digest)) = (&self.progress, reading.output_digest.as_deref()) {
-                    progress.output(record.session_name(), digest, now);
+                let output = self.progress.as_ref().zip(record.crew_id()).zip(reading.output_digest.as_deref());
+                if let Some(((progress, crew), digest)) = output {
+                    progress.output(crew, digest, now);
                 }
                 // A screen read restates the obstruction; other evidence leaves it.
                 let obstruction = reading

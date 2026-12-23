@@ -2,7 +2,7 @@ use super::*;
 use crate::server::change_stream::Replication;
 use crate::testkits::engine::{admit_convoy, engine, runtime_terminals};
 use flotilla_crew::crew_capabilities::CardScope;
-use flotilla_engine_messages::view::record_name;
+use flotilla_engine_messages_testkit::{acknowledge, person_messages};
 use flotilla_resources::attentions::Subject;
 use tokio_util::task::AbortOnDropHandle;
 
@@ -58,8 +58,8 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     // A person acknowledges every open attention: each is a Message pending at this home.
     let primitives = daemon.message_primitives();
     let acknowledge_all = || async {
-        for (_, message) in primitives.person_messages(NAMESPACE).await.expect("messages") {
-            primitives.acknowledge(NAMESPACE, &record_name(message.name()).expect("record")).await.expect("acknowledge attention");
+        for message in person_messages(&primitives, NAMESPACE).await {
+            acknowledge(&primitives, NAMESPACE, &message).await;
         }
     };
     reconcile_credential_refresh_attention_in(

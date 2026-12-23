@@ -637,7 +637,13 @@ async fn settled_crew_on_a_lost_vessel_keeps_its_outcome() {
             crew_phase;
         let view = crew.crew_state(&context, &convoy).await.expect("view");
         assert_eq!(view.members[0].state, expected, "{session_ending:?}, {crew_phase:?}");
-        assert_eq!(view.members[0].reason.is_some(), expected == "lost");
+        // A failed session says why it failed (#5169), a lost one why it is lost, any other nothing.
+        let reason = view.members[0].reason.as_deref();
+        match expected {
+            "lost" => assert!(reason.is_some_and(|reason| reason.contains("host reboot")), "{reason:?}"),
+            "failed" => assert_eq!(reason, Some("agent launch rejected")),
+            _ => assert_eq!(reason, None),
+        }
     }
 }
 
@@ -806,6 +812,8 @@ async fn run_escalation_scenarios(
         (true, true, true, false, false, true, true),
         (bound, reachable, cursor, operator, conflict, collocated && !operator && !conflict, missing_terminal),
     ] {
+        // A person is told, not delivered a turn, so no delivery fails or races the ruling.
+        let (reachable, conflict) = (reachable || operator, conflict && !operator);
         // A bound next governor is a working convoy at the home; an unbound one names a convoy
         // the home has never admitted.
         let next = Crewed { name: "next", role: "governor", work: "watch", member: "governor", session: "next-session" };
@@ -1086,8 +1094,12 @@ fn assert_escalation_transferred(
     assert_eq!(stall.supervision_index, Some(1));
     assert_eq!(records.len(), 2);
     let escalation = records.iter().find(|record| record.spec.receiver == receiver).expect("next receiver Message");
-    assert_eq!(escalation.spec.relation, MessageRelation::Supervisor);
-    assert_eq!(escalation.spec.expectation, if operator { MessageExpectation::None } else { MessageExpectation::Reply });
+    let expected = match operator {
+        true => (MessageRelation::System, MessageExpectation::None),
+        false => (MessageRelation::Supervisor, MessageExpectation::Reply),
+    };
+    assert_eq!((escalation.spec.relation, &escalation.spec.expectation), (expected.0, &expected.1));
+    assert!(escalation.spec.body.contains("please handle this"), "in the escalation's own words: {}", escalation.spec.body);
 }
 
 // A legacy cursor (one an import carried) names an escalation that was never sent: the

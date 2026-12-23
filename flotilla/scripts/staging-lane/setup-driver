@@ -38,7 +38,8 @@ mkdir -p "$share"
 rm -rf "$share/.new"
 mkdir "$share/.new"
 # The layout `publish` and `build-generation` expect beside them.
-tar -C "$flotilla_root" -cf - scripts/staging-lane scripts/fleet-install ci/fleet-candidates/generation_validation.py \
+tar -C "$flotilla_root" -cf - scripts/staging-lane scripts/fleet-install scripts/setup-fleet-host \
+  ci/fleet-candidates/generation_validation.py \
   | tar -C "$share/.new" -xf -
 rm -rf "$share/flotilla"
 mv "$share/.new" "$share/flotilla"

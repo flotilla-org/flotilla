@@ -957,9 +957,11 @@ typedef enum RD_DockPresentation
 {
   RD_DockPresentation_Tabs,
   RD_DockPresentation_SectionHeader,
+  // One View and nothing to switch to: no tab bar.
+  RD_DockPresentation_Bare,
 } RD_DockPresentation;
 
-internal RD_DockPresentation rd_dock_presentation(RD_DockHostKind host, U64 tab_count);
+internal RD_DockPresentation rd_dock_presentation(RD_DockHostKind host, U64 tab_count, B32 view_dragged_over);
 
 typedef U32 RD_ViewTraits;
 enum
@@ -1129,18 +1131,18 @@ internal RD_ViewAddressList rd_dock_restore(RD_DockDocuments *documents, RD_Dock
 // The body width `destination` (or the panel a split there makes) would have
 // once a drop of `view` completes, measured on a copy; `shown` is the rule
 // the drop commands settle its source with. With no View (nil) it measures
-// the split alone.
+// the split alone. A panel left alone takes `lone_inset`.
 internal F32 rd_dock_moving_width(RD_Arrangement *arrangement, RD_PanelID destination, RD_ViewAddress view,
-                                 RD_ArrangementTabRule *shown, Rng2F32 area, Dir2 dir, F32 inset);
+                                 RD_ArrangementTabRule *shown, Rng2F32 area, Dir2 dir, F32 inset, F32 lone_inset);
 //~ END verbatim: shell_docking.h types
 
 //~ BEGIN verbatim: shell_docking.c
 internal RD_DockPresentation
-rd_dock_presentation(RD_DockHostKind host, U64 tab_count)
+rd_dock_presentation(RD_DockHostKind host, U64 tab_count, B32 view_dragged_over)
 {
   // A sidebar section's header holds all its panel's Views (sidebar-headers.md).
   if(host == RD_DockHostKind_Sidebar) { return RD_DockPresentation_SectionHeader; }
-  return RD_DockPresentation_Tabs;
+  return tab_count >= 2 || view_dragged_over ? RD_DockPresentation_Tabs : RD_DockPresentation_Bare;
 }
 
 // One checker for drag feedback, command execution, and layout restore.
@@ -1418,7 +1420,7 @@ rd_dock_restore(RD_DockDocuments *documents, RD_DockRegistration *registration)
 // consumes both X edges.
 internal F32
 rd_dock_moving_width(RD_Arrangement *arrangement, RD_PanelID destination, RD_ViewAddress view,
-                     RD_ArrangementTabRule *shown, Rng2F32 area, Dir2 dir, F32 inset)
+                     RD_ArrangementTabRule *shown, Rng2F32 area, Dir2 dir, F32 inset, F32 lone_inset)
 {
   Temp scratch = scratch_begin(0, 0);
   RD_Arrangement *proposal = rd_arrangement_copy(scratch.arena, arrangement);
@@ -1429,6 +1431,7 @@ rd_dock_moving_width(RD_Arrangement *arrangement, RD_PanelID destination, RD_Vie
     panel = rd_arrangement_panel_from_id(proposal, dir == Dir2_Invalid ? destination : rd_arrangement_split(proposal, destination, dir));
   }
   Rng2F32 rect = rd_arrangement_rect(proposal, area, panel);
+  if(proposal->root->first == &rd_nil_arrangement_panel) { inset = lone_inset; }
   F32 result = panel == &rd_nil_arrangement_panel ? 0 : Max(0.f, round_f32(rect.x1-inset)-round_f32(rect.x0+inset));
   scratch_end(scratch);
   return result;

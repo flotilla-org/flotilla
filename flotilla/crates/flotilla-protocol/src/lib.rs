@@ -4,6 +4,7 @@ pub mod agent_choice;
 pub mod arg;
 pub mod call;
 pub mod commands;
+pub mod convoy_preview;
 pub mod decisions;
 pub mod delta;
 pub mod environment;
@@ -226,9 +227,13 @@ pub use commands::{
     ExplainedAccountProvision, ExplainedArtifact, ExplainedChangeRequest, ExplainedCheckout, ExplainedClone, ExplainedCondition,
     ExplainedCrewDelivery, ExplainedDecisionLedger, ExplainedDecisions, ExplainedDeliveredNeed, ExplainedDeliveryRetry, ExplainedFeature,
     ExplainedHold, ExplainedLaunch, ExplainedLeafFiring, ExplainedSettlement, ExplainedSubscription, ExplainedTerminalCondition,
-    ExplainedUnclaimedWork, ExplainedUnmetExpectation, IssueSelector, ManifestResolution, PromiseOwner, RepoSelector, ResourceCursor,
-    ResourceJsonResponse, ResourceReadEnvelope, ResourceReadRecord, ResourceRecordProvenance, ResourceRecordType, SessionLogListing,
-    SessionLogPage, SessionLogPart, StallProposedDisposition, StallReason, StepStatus, TurnDeliveryRung,
+    ExplainedUnclaimedWork, ExplainedUnfollowedChangeRequest, ExplainedUnmetExpectation, IssueSelector, ManifestResolution, PromiseOwner,
+    RepoSelector, ResourceCursor, ResourceJsonResponse, ResourceReadEnvelope, ResourceReadRecord, ResourceRecordProvenance,
+    ResourceRecordType, SessionLogListing, SessionLogPage, SessionLogPart, StallProposedDisposition, StallReason, StepStatus,
+    TurnDeliveryRung,
+};
+pub use convoy_preview::{
+    ConvoyPreview, PreviewClash, PreviewField, PreviewOdds, PreviewOption, PreviewRefusal, PreviewSource, SourceKind,
 };
 pub use delta::{Branch, BranchStatus, Change, DeltaEntry, EntryOp};
 pub use provider_data::{

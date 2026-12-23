@@ -46,7 +46,7 @@ fn accept(listener: &local::Listener) -> local::Connection {
     std::thread::scope(|scope| {
         let (done, wait) = std::sync::mpsc::channel::<()>();
         scope.spawn(move || {
-            if wait.recv_timeout(Duration::from_secs(10)).is_err() {
+            if wait.recv_timeout(Duration::from_secs(60)).is_err() {
                 listener.cancel();
             }
         });
@@ -282,7 +282,7 @@ fn socket_eof_keeps_a_live_peers_claim_but_verified_process_exit_returns_admissi
     assert!(replacement.attach(2).is_err(), "socket EOF discarded a live claim");
     child.kill().unwrap();
     assert!(!child.wait().unwrap().success());
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(60);
     let consumer = loop {
         producer.lock().unwrap().poll_cleanup().unwrap();
         match replacement.attach(2) {

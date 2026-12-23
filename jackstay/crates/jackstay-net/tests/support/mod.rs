@@ -2,7 +2,10 @@
 #![allow(dead_code)]
 
 use std::{
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -26,6 +29,7 @@ pub fn start(name: &str, width: u32, height: u32) -> (Source, Endpoint) {
             last: None,
             resize: None,
             text: Arc::default(),
+            published: Arc::default(),
         },
     )
 }
@@ -95,6 +99,8 @@ pub struct Synthetic {
     pub resize: Option<(u64, u32, u32)>,
     /// Text input events executed, in order.
     pub text: Arc<Mutex<Vec<String>>>,
+    /// The newest sequence handed to the source.
+    pub published: Arc<AtomicU64>,
 }
 
 impl Synthetic {
@@ -115,6 +121,7 @@ impl Producer for Synthetic {
         }
         self.last = Some(Instant::now());
         self.next += 1;
+        self.published.store(self.next, Ordering::Release);
         let (width, height) = self.size(self.next);
         Some(Frame {
             descriptor: FrameDescriptor {

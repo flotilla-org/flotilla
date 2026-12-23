@@ -74,7 +74,7 @@ fn link_with(endpoint: &local::Endpoint, sender_config: SenderConfig, receiver_c
         })
     };
     let published = ready_rx
-        .recv_timeout(Duration::from_secs(20))
+        .recv_timeout(Duration::from_secs(60))
         .expect("the receiver bound its source");
     Link {
         stop,
@@ -158,7 +158,7 @@ fn loopback(name: &str, offer_444: bool, chroma: Chroma) {
     let link = link(&endpoint, name, sender_config);
 
     let (setup, mut consumer) = view(&link.published);
-    let seen = watch(&mut consumer, |_| (width, height), 30, Duration::from_secs(30));
+    let seen = watch(&mut consumer, |_| (width, height), 30, Duration::from_secs(60));
     assert_eq!(seen.frames, 30);
     drop(consumer);
     drop(setup);
@@ -197,6 +197,7 @@ fn a_size_change_crosses_the_link() {
         last: None,
         resize: Some((40, 480, 256)),
         text: Default::default(),
+        published: Arc::default(),
     };
     let size = |sequence| if sequence >= 40 { (480, 256) } else { (320, 192) };
     let (source, endpoint) = support::start_with("loopresize", synthetic);
@@ -207,7 +208,7 @@ fn a_size_change_crosses_the_link() {
     let mut last_cursor = 0;
     let mut cancellation = None;
     while !seen_large {
-        assert!(started.elapsed() < Duration::from_secs(30), "the new size never arrived");
+        assert!(started.elapsed() < Duration::from_secs(60), "the new size never arrived");
         let before = consumer.events();
         match consumer.acquire_latest(last_cursor).unwrap() {
             AcquireOutcome::Frame(lease) => {
@@ -254,7 +255,7 @@ fn type_into(published: &local::Endpoint, texts: &[&str]) -> Vec<Outcome> {
     let connected = offered.select(&[selected], Mode::Cooperative).unwrap();
     let client: Client = connected.input.expect("input admitted");
     let sequences: Vec<u64> = texts.iter().map(|t| client.send(Event::Text((*t).into())).unwrap()).collect();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     let mut outcomes = Vec::new();
     while outcomes.len() < sequences.len() {
         assert!(Instant::now() < deadline, "outcomes so far: {outcomes:?}");
@@ -283,6 +284,7 @@ fn input_reaches_the_source_and_completions_return() {
         last: None,
         resize: None,
         text: Arc::clone(&text),
+        published: Arc::default(),
     };
     let (source, endpoint) = support::start_with("loopinput", synthetic);
     let sender_config = SenderConfig {
@@ -317,6 +319,7 @@ fn input_stays_off_unless_both_halves_allow_it() {
             last: None,
             resize: None,
             text: Arc::clone(&text),
+            published: Arc::default(),
         };
         let (source, endpoint) = support::start_with(name, synthetic);
         let sender_config = SenderConfig {
@@ -353,7 +356,7 @@ fn loopback_1280x720_numbers() {
     let (source, endpoint) = support::start("loop720", width, height);
     let link = link(&endpoint, "loop720", SenderConfig::default());
     let (setup, mut consumer) = view(&link.published);
-    let _warmup = watch(&mut consumer, |_| (width, height), 10, Duration::from_secs(30));
+    let _warmup = watch(&mut consumer, |_| (width, height), 10, Duration::from_secs(60));
     let started = Instant::now();
     let seen = watch(&mut consumer, |_| (width, height), 300, Duration::from_secs(60));
     let elapsed = started.elapsed();

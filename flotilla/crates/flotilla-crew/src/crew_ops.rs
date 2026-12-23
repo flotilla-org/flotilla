@@ -50,7 +50,7 @@ use crate::leaf_engine::{
     crew_role_address, supervision_message_source, turn_message_producer_key, CrewTurnAdmission, CrewTurnIntent, EscalationAdmission,
     LeafSubscriptionTable, Party, ResourceIntentPublisher, TurnDeliveryActuator,
 };
-use flotilla_resources::crew_attention;
+use flotilla_resources::{crew_attention, crew_attention_reason};
 
 use flotilla_config::ConfigStore;
 
@@ -974,13 +974,17 @@ impl CrewService {
                     .role(process.role.clone())
                     .kind(if matches!(process.source, CrewSource::Agent { .. }) { "agent" } else { "tool" }.to_string())
                     .state(state.to_string())
-                    .maybe_reason(member_loss.map(|reason| {
-                        if reason.starts_with("lost, recoverable") {
-                            reason.clone()
-                        } else {
-                            format!("lost, recoverable: {reason}")
-                        }
-                    }))
+                    .maybe_reason(
+                        member_loss
+                            .map(|reason| {
+                                if reason.starts_with("lost, recoverable") {
+                                    reason.clone()
+                                } else {
+                                    format!("lost, recoverable: {reason}")
+                                }
+                            })
+                            .or_else(|| session.and_then(|session| crew_attention_reason(session.status.as_ref(), &session.metadata.name))),
+                    )
                     .maybe_attention(crew_attention(session.and_then(|session| session.status.as_ref()), agent.as_ref()))
                     .maybe_adapter(crew.map(|crew| crew.adapter.clone()))
                     .maybe_model(crew.and_then(|crew| crew.model.clone()))
@@ -1355,7 +1359,16 @@ impl CrewService {
                 off_frame(|| engine.fail_seat(&convoy, vessel, role, &sender, message)).await?;
             }
             SupervisorRuling::Escalate { receiver, condition } => {
-                return off_frame(|| self.record_escalation(namespace, convoy_name, vessel, role, status, receiver, condition)).await;
+                let escalated = condition.clone();
+                let recorded =
+                    off_frame(|| self.record_escalation(namespace, convoy_name, vessel, role, status, receiver, condition)).await;
+                if escalated.rung == flotilla_resources::StallRung::Operator {
+                    match &recorded {
+                        Ok(_) => self.leaf_subscriptions.person_told(namespace, convoy_name, &escalated).await,
+                        Err(_) => self.leaf_subscriptions.untell_person(namespace, convoy_name, &escalated).await,
+                    }
+                }
+                return recorded;
             }
         }
         Ok(CommandValue::Ok)
@@ -1574,9 +1587,8 @@ impl CrewService {
     }
 
     async fn cascade_convoy_children(&self, namespace: &str, name: &str) -> Result<(), String> {
-        // Every attention about the convoy and the records under it ends with them, acknowledged or
-        // not; first, while the records still name what each is about.
-        self.reads.attentions.clear_within(namespace, &Subject::convoy(name)).await?;
+        // The role's hold on this generation ends with it.
+        self.reads.attentions.clear(namespace, Sender::Standing, &Subject::convoy(name)).await?;
         // The convoy's vessels, checkouts and terminal sessions are the engine's: the vessel
         // requester releases each live launch once its convoy is gone, and their controllers release
         // what was held for the engine Convoy and the launches once those have ended.

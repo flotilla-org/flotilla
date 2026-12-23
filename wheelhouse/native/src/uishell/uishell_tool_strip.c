@@ -7,7 +7,7 @@
 // placed or not), the related workspaces and the linked items its subject
 // kind's `strip` lists. Each section shows as many items as its user setting
 // says and scrolls the rest; the linked items take what is left. Dragging a
-// divider resizes the section above it.
+// divider resizes the section above it; dragging a View puts it in a panel.
 
 typedef enum UIShell_StripSection
 {
@@ -163,6 +163,64 @@ uishell_tool_strip_entity(UIShell_SidebarState *state, Rng2F32 rect, UIShell_Str
   if(ui_clicked(sig)) { uishell_sidebar_card_queue_action(state, node, 0); }
 }
 
+// A View not shown, dragged from the strip, shows where it is dropped: in
+// the panel, or beside it. The drop lands as the panels build, so it is
+// shown as the strip next builds, before them.
+internal void
+uishell_tool_strip_drop(RD_PanelAddress destination, Dir2 direction, RD_ViewAddress previous_tab)
+{
+  RD_WindowState *ws = rd_window_state_from_cfg__existing(cfg_node_from_id(rd_state->drag_drop_regs->window));
+  if(ws == &rd_nil_window_state || !ws->sidebar) { return; }
+  ws->sidebar->strip_drop = 1;
+  ws->sidebar->strip_drop_panel = destination;
+  ws->sidebar->strip_drop_direction = direction;
+  rd_request_frame();
+}
+
+internal void
+uishell_tool_strip_drop_apply(RD_WindowState *ws, UIShell_SidebarState *state)
+{
+  if(!state->strip_drop) { return; }
+  state->strip_drop = 0;
+  CFG_Node *owner = cfg_node_from_id(state->strip_drag_owner);
+  String8 key = str8(state->strip_drag_key, state->strip_drag_key_size);
+  uishell_store_show_slot(owner, state->strip_drop_panel.id, key);
+  if(state->strip_drop_direction == Dir2_Invalid) { return; }
+  Temp scratch = scratch_begin(0, 0);
+  UIShell_StripViews views = uishell_store_strip_views(scratch.arena, owner);
+  for(U64 i = 0; i < views.count; i++)
+  {
+    if(!str8_match(views.v[i].key, key, 0) || views.v[i].view == &cfg_nil_node) { continue; }
+    RD_ViewAddress shown = rd_view_address_from_cfg(views.v[i].view);
+    uishell_cmd("split_panel", .window = ws->cfg_id, .dst_panel = state->strip_drop_panel, .panel = rd_panel_from_view(shown), .view = shown,
+                .dir2 = state->strip_drop_direction);
+  }
+  scratch_end(scratch);
+}
+
+// A View's item drags as its tab does; one not shown drags as a View to create.
+internal void
+uishell_tool_strip_view_drag(RD_WindowState *ws, UI_Signal sig, CFG_Node *owner, UIShell_StripView *view)
+{
+  if(!ui_dragging(sig) || rd_drag_is_active() || length_2f32(ui_drag_delta()) <= UIShell_DragThresholdPT) { return; }
+  if(view->view != &cfg_nil_node)
+  {
+    RD_ViewAddress address = rd_view_address_from_cfg(view->view);
+    UIShell_RegsScope(.window = ws->cfg_id, .panel = rd_panel_from_view(address), .view = address, .tab = address)
+    { rd_drag_begin(UIShell_ContextRegSlot_View); }
+    return;
+  }
+  UIShell_SidebarState *state = ws->sidebar;
+  if(!state || view->key.size > sizeof(state->strip_drag_key)) { return; }
+  MemoryCopy(state->strip_drag_key, view->key.str, view->key.size);
+  state->strip_drag_key_size = view->key.size;
+  state->strip_drag_owner = owner->id;
+  UIShell_RegsScope(.window = ws->cfg_id, .panel = rd_nil_panel_address, .view = rd_nil_view_address, .tab = rd_nil_view_address)
+  { rd_drag_begin(UIShell_ContextRegSlot_View); }
+  rd_state->drag_drop_creation_name = str8_lit("tool_strip_slot");
+  rd_state->drag_drop_commit = uishell_tool_strip_drop;
+}
+
 internal void
 uishell_tool_strip_set_size(String8 name, F32 size)
 {
@@ -233,6 +291,7 @@ internal void
 uishell_tool_strip_ui(RD_WindowState *ws, Rng2F32 rect, UIShell_ControlledSplit *split)
 {
   UIShell_SidebarState *state = uishell_sidebar_init(ws);
+  uishell_tool_strip_drop_apply(ws, state);
   state->strip_rect = rect;
   if(dim_2f32(rect).x <= 0 || dim_2f32(rect).y <= 0) { return; }
   Temp scratch = scratch_begin(0, 0);
@@ -364,6 +423,7 @@ uishell_tool_strip_ui(RD_WindowState *ws, Rng2F32 rect, UIShell_ControlledSplit 
             UI_Signal sig = uishell_tool_strip_item(r, uishell_tool_strip_view_icon(view), 1, focused, !placed, 0, key);
             String8 title = uishell_store_slot_title(view->key);
             uishell_tool_strip_tooltip(sig, placed ? title : push_str8f(scratch.arena, "%S (not shown: click to show)", title));
+            uishell_tool_strip_view_drag(ws, sig, owner, view);
             if(ui_clicked(sig))
             {
               if(placed)

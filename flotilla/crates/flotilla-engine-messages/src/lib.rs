@@ -15,7 +15,10 @@ pub mod attentions;
 pub mod awaiting;
 pub mod framing;
 pub mod held_roles;
+pub mod inbox_view;
 pub mod keyed_reads;
+mod moot;
+mod phase_changes;
 pub mod ports;
 mod principal_roles;
 pub mod records;
@@ -57,8 +60,11 @@ use flotilla_schema::{
 use flotilla_schema_sqlite::{stream::Service, StoreError};
 use flotilla_state_machines::{
     machines::{
-        agent_session::{AgentSession, AgentSessionLabel, AgentSessionRequest, MemoryAgentSessionWorld, Receive, StartedBy},
+        agent_session::{
+            AgentSession, AgentSessionLabel, AgentSessionRequest, AgentSessionSpec, MemoryAgentSessionWorld, Receive, StartedBy,
+        },
         consumer::{ConsumerKind, Receiver},
+        convoy::ConvoyId,
         message::{
             Deliver, DropReason, Expectation, MemoryMessageWorld, Message, MessageLabel, MessageRef, MessageSpec, MessageState, Relation,
             Supersedes,
@@ -155,6 +161,18 @@ pub struct Sessions {
 pub struct EarlierThread {
     pub thread: String,
     pub started_by: String,
+    /// The newest earlier launch identified with it, and the home that launch is recorded at.
+    pub last_run_by: String,
+    pub last_run_at: String,
+}
+
+/// A crew's place in its convoy, the same wherever its vessels are leased.
+#[derive(Clone, Copy, Debug)]
+pub struct CrewSeat<'a> {
+    pub convoy: &'a ConvoyId,
+    pub role: &'a str,
+    /// What its work's vessels are launches of.
+    pub vessels: &'a str,
 }
 
 /// What this home's writer recorded of one of its sessions, as it recorded it.
@@ -448,9 +466,14 @@ impl Sessions {
                 })
             })
             .collect();
-        let Some((_, _, thread)) = identified.iter().max_by_key(|(at, _, _)| *at) else { return Ok(None) };
+        let Some((_, last, thread)) = identified.iter().max_by_key(|(at, _, _)| *at) else { return Ok(None) };
         let started_by = identified.iter().filter(|(_, _, other)| other == thread).min_by_key(|(at, _, _)| *at);
-        Ok(started_by.map(|(_, name, _)| EarlierThread { thread: thread.clone(), started_by: (*name).to_owned() }))
+        Ok(started_by.map(|(_, name, _)| EarlierThread {
+            thread: thread.clone(),
+            started_by: (*name).to_owned(),
+            last_run_by: (*last).to_owned(),
+            last_run_at: self.home.log().home().to_owned(),
+        }))
     }
 
     /// One keyed read of a session; absence means no such record.
@@ -970,6 +993,70 @@ impl MessagePrimitives {
     pub fn service(&self) -> &Arc<Service> {
         &self.service
     }
+
+    /// The thread launch `launch` of the crew in `seat` continues, wherever it last ran:
+    /// [`Sessions::earlier_thread_in`] at this home, or the thread of `harness` its newest launch
+    /// at another home was identified with, when that launch is the later (#4960).
+    pub fn earlier_thread(
+        &self,
+        seat: CrewSeat<'_>,
+        lineage: &[String],
+        launch: &str,
+        harness: &str,
+    ) -> Result<Option<EarlierThread>, String> {
+        let here = self.sessions.earlier_thread_in(lineage, launch, harness)?;
+        let views = Views::of(&self.service.store()).and_then(|views| views.read()).map_err(|error| error.to_string())?;
+        let sessions = views
+            .query::<_, Resource<AgentSession>>(&AgentSessionSpec::by_convoy(seat.convoy))
+            .map_err(|error| format!("AgentSessions of convoy {}: {error}", seat.convoy.name))?;
+        let elsewhere: Vec<_> = sessions
+            .iter()
+            .filter(|session| *session.home != *self.home)
+            .filter_map(|session| {
+                let spec = session.value.spec();
+                let vessel = spec.vessel.as_ref()?;
+                let same = spec.role.as_deref() == Some(seat.role) && LaunchName::launch_of(&vessel.name) == seat.vessels;
+                let (recorded, thread) = session.value.state().identity()?;
+                (same && recorded == harness).then_some((session.created_at, session, thread))
+            })
+            .collect();
+        let Some((at, newest, thread)) = elsewhere.iter().max_by_key(|(at, ..)| *at) else { return Ok(here) };
+        if let Some(here) = &here {
+            let last = views.found::<Resource<AgentSession>>(&here.last_run_by, &self.home);
+            if last.is_some_and(|last| last.created_at >= *at) {
+                return Ok(Some(here.clone()));
+            }
+        }
+        // The thread's first launch is this home's, where it ran here before it moved.
+        let started_here = here.filter(|here| here.thread == *thread).map(|here| here.started_by);
+        let first = elsewhere.iter().filter(|(_, _, other)| other == thread).min_by_key(|(at, ..)| *at);
+        Ok(Some(EarlierThread {
+            thread: (*thread).to_owned(),
+            started_by: started_here.or_else(|| first.map(|(_, session, _)| session.name.clone())).unwrap_or_else(|| newest.name.clone()),
+            last_run_by: newest.name.clone(),
+            last_run_at: newest.home.to_string(),
+        }))
+    }
+    /// The newest AgentSession of `role`'s crew in `convoy` aboard one of `vessels`, each its name
+    /// and home: the session's own name and home.
+    pub fn newest_session(
+        &self,
+        convoy: &ConvoyId,
+        role: &str,
+        vessels: &BTreeSet<(String, String)>,
+    ) -> Result<Option<(String, String)>, String> {
+        let views = Views::of(&self.service.store()).and_then(|views| views.read()).map_err(|error| error.to_string())?;
+        let sessions = views
+            .query::<_, Resource<AgentSession>>(&AgentSessionSpec::by_convoy(convoy))
+            .map_err(|error| format!("AgentSessions of convoy {}: {error}", convoy.name))?;
+        let aboard = sessions.iter().filter(|session| {
+            let spec = session.value.spec();
+            let vessel = spec.vessel.as_ref().map(|vessel| (vessel.name.to_string(), vessel.home.to_string()));
+            spec.role.as_deref() == Some(role) && vessel.is_some_and(|vessel| vessels.contains(&vessel))
+        });
+        Ok(aboard.max_by_key(|session| session.created_at).map(|session| (session.name.clone(), session.home.to_string())))
+    }
+
     /// A tick for each commit after this call that writes a Message, this home's or one applied
     /// from another home's log, read from the log rather than by listing the messages.
     pub fn changes(&self) -> Result<futures::stream::BoxStream<'static, ()>, ResourceError> {
@@ -1370,10 +1457,13 @@ impl MessagePrimitives {
     /// A service here could not do what request `message` asked, for `reason` (#3108, #4478): it
     /// publishes the delivery failure, the evidence a failed drop needs, and drops the request
     /// with the service's reason, so its sender's wait fails with that reason instead of reading
-    /// what is not there.
+    /// what is not there. A request that ended meanwhile is left as it ended.
     pub async fn fail_request(&self, message: &str, reason: &str) -> Result<(), String> {
         self.world.update(|world| world.delivery_failure.put(&flotilla_state_machines::Ref::new(message), ()));
-        self.inbox.drop(message, DropReason::Failed { detail: reason.into() }).await.map_err(|error| error.to_string())
+        match self.inbox.drop(message, DropReason::Failed { detail: reason.into() }).await {
+            Err(error) if !sweep::already_ended(&error) => Err(error.to_string()),
+            _ => Ok(()),
+        }
     }
 
     /// Every person role's inbox in `namespace` (#3938): each person role
@@ -1395,18 +1485,6 @@ impl MessagePrimitives {
     /// the fleet roles name it: no other record is read.
     pub async fn inbox_for(&self, namespace: &str, receiver: &str) -> Result<Address, String> {
         self.roles(namespace).await?.inbox(receiver)
-    }
-
-    /// The messages waiting in the person roles' inboxes (#3938), at every
-    /// home this replica follows, with their homes: each is acknowledged or
-    /// answered at its own home. Reading them writes no receipt.
-    pub async fn person_messages(&self, namespace: &str) -> Result<Vec<(String, Resource<Message>)>, String> {
-        let mut waiting = Vec::new();
-        for inbox in self.person_inboxes(namespace).await? {
-            waiting.extend(self.pending_in(&inbox)?);
-        }
-        self.in_admission_order(&mut waiting, |message| message.spec().admitted_seq);
-        Ok(waiting)
     }
 
     /// The message a person names by its old record name, by its exact identity in each person
@@ -1448,12 +1526,6 @@ impl MessagePrimitives {
         self.answer_receiver_at(namespace, message.as_str(), located).await
     }
 
-    /// [`Self::answer_receiver`] of the message a person names by its old record name.
-    pub async fn person_answer_receiver(&self, namespace: &str, record: &str) -> Result<Address, String> {
-        let located = self.locate_for_person(namespace, record).await?;
-        self.answer_receiver_at(namespace, record, located).await
-    }
-
     async fn answer_receiver_at(&self, namespace: &str, named: &str, located: Option<(String, String)>) -> Result<Address, String> {
         let (id, home) = located.ok_or_else(|| format!("message `{named}` is not in this home's replica"))?;
         let (_, _, original) = self
@@ -1464,21 +1536,11 @@ impl MessagePrimitives {
         attention::answer_receiver(&roles, original.spec()).map_err(|why| format!("message `{named}` cannot be answered: {why}"))
     }
 
-    /// The person acknowledges a message waiting in one of their role inboxes
-    /// homed here (#3938): their receipt, then the message's deliver, which
-    /// settles one expecting nothing and leaves one expecting a reply awaiting
-    /// it. A message the person already took is acknowledged as it is.
-    pub async fn acknowledge(&self, namespace: &str, record: &str) -> Result<Resource<Message>, String> {
-        let (id, home) = self.person_message(namespace, record).await?;
-        let person = self.register_person(self.world.now()).await?;
-        self.take(&id, &home, record, &person, |receiver| receiver == &person).await
-    }
-
     /// Message `message` acknowledged by `taker` (#5002): a person, for a message in one of the
     /// person roles' inboxes, or a crew session, for one in an inbox that session holds here (its
     /// seat, or the project's standing role it holds). The receipt is the taker's own, then the
-    /// message's deliver, as [`Self::acknowledge`] writes them; a message the taker already took
-    /// is acknowledged as it is. A crew whose seat took it through an earlier session took it too.
+    /// message's deliver, which settles one expecting nothing and leaves one expecting a reply
+    /// awaiting it; a message the taker already took is acknowledged as it is. A crew whose seat took it through an earlier session took it too.
     pub async fn acknowledge_as(&self, namespace: &str, message: &Address, taker: &Taker) -> Result<Resource<Message>, String> {
         let inbox =
             message.parent().filter(|_| message.kind() == AddressKind::Message).ok_or_else(|| format!("`{message}` is not a message"))?;
@@ -1574,18 +1636,30 @@ impl MessagePrimitives {
             taken if taken.receiver().is_some_and(&taken_by_taker) => return Ok(message),
             taken => return Err(format!("message `{shown}` was already taken: {taken:?}")),
         }
-        self.inbox.receive(taker, id, Transport::Turn).await.map_err(|error| error.to_string())?;
-        if let Err(error) = self.inbox.deliver(id, Deliver { receiver: taker.clone(), transport: Transport::Turn }).await {
-            // The sweep delivers a committed receipt too (#4310); one that won the race to this
-            // receipt has taken the message for the taker already.
-            let taken = self.inbox.get_async(id).await.map_err(|error| error.to_string())?;
-            if !taken.is_some_and(|message| delivered_to(message.state(), taker)) {
-                return Err(error.to_string());
-            }
+        if !self.receive_delivered(taker, id, Transport::Turn).await? {
+            return Err(format!("message `{shown}` ended before it was taken"));
         }
         let _ = self.attention_changes.send(());
         let _ = self.acknowledgements.send(());
         self.inbox.get_async(id).await.map_err(|error| error.to_string())?.ok_or_else(|| format!("message `{shown}` is gone"))
+    }
+
+    /// Records that `consumer` took message `id` by `transport`, its receipt and then its deliver:
+    /// whether the message is the consumer's, or had ended first, as one withdrawn meanwhile has.
+    /// The sweep delivers a committed receipt too, so a deliver refused because the sweep's
+    /// came first is a message taken.
+    pub async fn receive_delivered(&self, consumer: &Receiver, id: &str, transport: Transport) -> Result<bool, String> {
+        let taken = match self.inbox.receive(consumer, id, transport).await {
+            Ok(()) => self.inbox.deliver(id, Deliver { receiver: consumer.clone(), transport }).await,
+            Err(error) => Err(error),
+        };
+        let Err(error) = taken else { return Ok(true) };
+        let held = self.inbox.get_async(id).await.map_err(|error| error.to_string())?;
+        match held {
+            Some(message) if delivered_to(message.state(), consumer) => Ok(true),
+            Some(message) if matches!(message.state(), MessageState::Settled { .. } | MessageState::Dropped { .. }) => Ok(false),
+            _ => Err(error.to_string()),
+        }
     }
 
     /// The fleet roles of `namespace`, using the designation's fleet identity.

@@ -144,7 +144,7 @@ async fn respond(
         }
         return encoding.render(StatusCode::OK, description.schema);
     }
-    let query = match Query::parse(&params, &description.table) {
+    let query = match Query::parse(&source.ordered(params), &description.table) {
         Ok(query) => query,
         Err(error) => return failure(error, encoding),
     };

@@ -38,8 +38,8 @@ use super::{
     controller::{Actuator, Backing, BackingEvent, Holding, ProviderFailure, Usability},
     environment_actuator::{has_ended, state_of},
     launch_log::StagedFacts,
-    reads::{ReadError, Reading},
-    terminal_actuator::LaunchFailure,
+    reads::{ReadError, Reading, StoreReads},
+    terminal_actuator::{environment_teardown, LaunchFailure},
     terminals::{holder_vessel, stored_agent},
 };
 use crate::stored::{
@@ -86,6 +86,7 @@ pub trait FeederProvider: Send + Sync {
 pub struct FeederActuator<P: ?Sized> {
     provider: Arc<P>,
     records: Arc<dyn FeederRecords>,
+    reads: StoreReads,
     home: String,
     /// The facts each launch's Realise edge writes.
     staged: StagedFacts<ProcessLaunchFacts>,
@@ -95,10 +96,11 @@ impl<P: ?Sized> FeederActuator<P> {
     pub fn new(
         provider: Arc<P>,
         records: Arc<dyn FeederRecords>,
+        reads: StoreReads,
         home: impl Into<String>,
         staged: StagedFacts<ProcessLaunchFacts>,
     ) -> Self {
-        Self { provider, records, home: home.into(), staged }
+        Self { provider, records, reads, home: home.into(), staged }
     }
 
     fn record(&self, name: &str) -> Result<FeederRecord, Cause> {
@@ -146,8 +148,13 @@ where
         }
     }
 
-    async fn release(&self, name: &str, _: &ProcessRequest, identity: Option<&str>) -> Result<(), Cause> {
+    async fn release(&self, name: &str, request: &ProcessRequest, identity: Option<&str>) -> Result<(), Cause> {
         let Some(feeder) = identity else { return Ok(()) };
+        // An ended container took its server and feeders with it: nothing there can be asked.
+        let environment = environment_teardown(&self.reads, &request.environment)?;
+        if environment.ended && environment.ends_processes {
+            return Ok(());
+        }
         let record = self.record(name)?;
         self.provider.stop(&record, feeder).await.map_err(transient)
     }

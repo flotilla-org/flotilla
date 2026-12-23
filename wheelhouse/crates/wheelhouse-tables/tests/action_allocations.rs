@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use binnacle_core::{Action, Viewport};
 use binnacle_testkit::fake_tables::Step;
-use served::{convoys, server, text, Host};
+use served::{convoy, convoys, server, Host};
 
 struct Counting;
 
@@ -69,6 +69,8 @@ fn an_idle_frame_of_a_table_with_verbs_allocates_nothing() {
     // The verbs have come: the row's menu offers them.
     host.menu_with("Look");
     host.grid.action(Action::Cancel);
+    // A frame that takes in a message is not idle.
+    host.settled(&fake);
     for _ in 0..3 {
         frame(&mut host);
     }
@@ -87,20 +89,24 @@ fn a_busy_frames_cost_does_not_grow() {
     let mut host = Host::open(&fake, "convoys");
     host.focus_first();
     host.menu_with("Look");
+    host.settled(&fake);
+    for _ in 0..3 {
+        frame(&mut host);
+    }
     let mut busy = Vec::new();
     for n in 0..20 {
-        let row: binnacle_described::Row = [
-            ("name".to_owned(), text("a")),
-            ("address".to_owned(), text("project:p/convoy:a")),
-            ("status.phase".to_owned(), text(&format!("phase {n}"))),
-        ]
-        .into();
-        // A frame that ran before its row came would cost nothing and pass
-        // the cost of two to the next.
-        host.forget_wakes();
+        let row = convoy("a", &format!("phase {n}"), "");
+        let before = host.table.revision();
         fake.push(Step::Upsert { table: "convoys".into(), row });
-        host.wait();
-        busy.push(allocations(|| frame(&mut host)));
+        // The frame that took the row in, not one a wake left over from the
+        // row before brought.
+        busy.push(loop {
+            host.wait();
+            let cost = allocations(|| frame(&mut host));
+            if host.table.revision() != before {
+                break cost;
+            }
+        });
     }
     eprintln!("busy frames: {busy:?}");
     // The channel the rows come on allocates now and then, so a frame may

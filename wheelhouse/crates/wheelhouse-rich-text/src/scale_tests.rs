@@ -1,10 +1,56 @@
 //! Scale: a 10k-line document, and lookups in big height indexes. The
 //! timings print with `--nocapture`; run in release for real numbers.
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
 use std::time::{Duration, Instant};
 
+use super::conversation::ARGUMENTS_READ;
 use super::heights::{Entry as Row, HeightIndex, CHUNK};
 use super::*;
 use wheelhouse_testkit::rich_text::{self as generate, Choose, Seeded};
+
+thread_local! {
+    static ALLOCATED: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Counts the bytes each thread allocates. A buffer that grows counts what it
+/// grew by: a doubling one's moves cost no more than that in all.
+struct Counting;
+
+fn allocated(bytes: usize) {
+    // At a thread's teardown the counter may be gone: nothing to count.
+    let _ = ALLOCATED.try_with(|n| n.set(n.get() + bytes as u64));
+}
+
+unsafe impl GlobalAlloc for Counting {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        allocated(layout.size());
+        System.alloc(layout)
+    }
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        allocated(layout.size());
+        System.alloc_zeroed(layout)
+    }
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, size: usize) -> *mut u8 {
+        allocated(size.saturating_sub(layout.size()));
+        System.realloc(ptr, layout, size)
+    }
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        System.dealloc(ptr, layout)
+    }
+}
+
+#[global_allocator]
+static ALLOCATOR: Counting = Counting;
+
+/// The work `f` does on this thread, however loaded the machine: the bytes it
+/// allocates and the bytes of calls' arguments it reads.
+fn work(f: impl FnOnce()) -> u64 {
+    let done = || ALLOCATED.with(Cell::get) + ARGUMENTS_READ.with(Cell::get);
+    let before = done();
+    f();
+    done() - before
+}
 
 /// The index of a top-level paragraph near the middle: one whose first
 /// character is a letter.
@@ -208,25 +254,17 @@ fn stream_arguments(pieces: &[String], input_prefix: &str) {
         .collect();
     let mut rich = RichText::open_conversation(&[line(r#"{"type":"Hello","contract":2}"#.into()), line(start.into())].concat());
     // The closing delta parses and folds the whole input once, a cost of its
-    // size that would swamp the halves on a slow allocator (Windows CI), so
-    // it is timed apart.
+    // size, so it is counted apart.
     let (closing, streaming) = deltas.split_last().unwrap();
-    let (half, mut first, mut last) = (streaming.len() / 2, Duration::ZERO, Duration::ZERO);
-    for (i, delta) in streaming.iter().enumerate() {
-        let started = Instant::now();
-        rich.append(delta);
-        if i < half {
-            first += started.elapsed();
-        } else {
-            last += started.elapsed();
-        }
-    }
-    let started = Instant::now();
-    rich.append(closing);
-    let closed = started.elapsed();
-    eprintln!("{} deltas of {} bytes: first half {first:?}, second half {last:?}, closing {closed:?}", deltas.len(), args.len());
+    let costs: Vec<u64> = streaming.iter().map(|delta| work(|| _ = rich.append(delta))).collect();
+    let closed = work(|| _ = rich.append(closing));
+    let (first, last) = costs.split_at(costs.len() / 2);
+    let (first, last) = (first.iter().sum::<u64>(), last.iter().sum::<u64>());
+    eprintln!("{} deltas of {} bytes: work of {first} in the first half, {last} in the second, {closed} closing", deltas.len(), args.len());
     // A quadratic cost puts three times the first half's in the second.
-    assert!(last < first * 2, "late deltas took {last:?}, early ones {first:?}");
+    assert!(last < first * 3 / 2, "late deltas cost {last}, early ones {first}");
+    // The closing delta reads it all: the count sees a read of the whole input.
+    assert!(closed > args.len() as u64, "closing cost {closed} for {} bytes", args.len());
     let call = rich.doc().get(Key::named(&["t", "tool", "c"])).unwrap();
     let input = rich.doc().children(call).next().unwrap();
     let want = input_prefix;

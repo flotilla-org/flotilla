@@ -461,6 +461,8 @@ impl Sprites {
             [one] => kit::labels::decode(one).map_or((None, false), |label| (Some(label), true)),
             _ => (None, false),
         };
+        let caller = format!("{CALLER_TAG}:");
+        let caller = v.labels.iter().find_map(|l| l.strip_prefix(&caller)).and_then(|c| kit::labels::decode(c)?.parse().ok());
         let owner = self.owner_label();
         let tags = owner.filter(|owner| ours && v.labels.contains(owner)).map(|_| {
             let label = label.iter().map(|label| (LABEL_TAG.to_owned(), label.clone()));
@@ -475,8 +477,10 @@ impl Sprites {
         let rules = policy.map(|p| p.rules).filter(|rules| !rules.is_empty());
         let words = reason(&v);
         Ok(Environment {
+            resources: None,
             id: v.name.into(),
             label,
+            caller,
             provider: self.name.clone(),
             state,
             granted_size: granted,
@@ -667,7 +671,7 @@ impl Provider for Sprites {
         check_prepared(SPRITES, &self.name, &r.prepared, &r.prepared.image_digest)?;
         let mut config = limits(&r.size)?;
         let rules = rules(&r.egress)?;
-        let name = sprite_name(&self.name, &r.label);
+        let name = sprite_name(&self.name, &r.holder());
         config["image_url"] = json!(r.prepared.image_digest);
         // Idle, a Sprite suspends with its processes rather than warm-stopping
         // without them.
@@ -678,7 +682,8 @@ impl Provider for Sprites {
         if let Some(init) = &self.settings.init {
             config["init"] = json!(init);
         }
-        let labels: Vec<String> = [label(LABEL_TAG, &r.label)?].into_iter().chain(self.owner_label()).collect();
+        let caller = r.caller.as_ref().map(|caller| label(CALLER_TAG, &caller.to_string())).transpose()?;
+        let labels: Vec<String> = [label(LABEL_TAG, &r.label)?].into_iter().chain(caller).chain(self.owner_label()).collect();
         let body = json!({"name": name, "labels": labels, "start": false, "config": config});
         let url = self.api.url(&["sprites"])?;
         let operation = operation(&Method::POST, &url);
@@ -953,7 +958,7 @@ impl VendorFeed for Sprites {
             let failure = Failure { vendor: SPRITES, operation: &operation, status: head.status.as_u16(), body: &text, retry_after: None };
             return Err(classify(&failure));
         }
-        Ok(feed::stream(body))
+        Ok(kit::feed::body(body))
     }
 }
 
@@ -990,46 +995,6 @@ impl VendorEvents for Sprites {
             }
             _ => vec![],
         })
-    }
-}
-
-/// A streaming body as a byte stream drydock reads; what it writes goes nowhere.
-mod feed {
-    use crate::module::ByteStream;
-    use rigging_http_client::StreamingBody;
-    use std::{
-        pin::Pin,
-        task::{Context, Poll},
-    };
-    use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-
-    pub fn stream(body: StreamingBody) -> ByteStream {
-        let chunks = futures::stream::unfold(Some(body), |body| async move {
-            let mut body = body?;
-            match body.chunk().await {
-                Ok(Some(chunk)) => Some((Ok(chunk), Some(body))),
-                Ok(None) => None,
-                Err(error) => Some((Err(std::io::Error::other(error)), None)),
-            }
-        });
-        Box::new(ReadOnly(tokio_util::io::StreamReader::new(Box::pin(chunks))))
-    }
-    struct ReadOnly<R>(R);
-    impl<R: AsyncRead + Unpin> AsyncRead for ReadOnly<R> {
-        fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
-            Pin::new(&mut self.0).poll_read(cx, buf)
-        }
-    }
-    impl<R: Unpin> AsyncWrite for ReadOnly<R> {
-        fn poll_write(self: Pin<&mut Self>, _: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
-            Poll::Ready(Ok(buf.len()))
-        }
-        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-            Poll::Ready(Ok(()))
-        }
-        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-            Poll::Ready(Ok(()))
-        }
     }
 }
 

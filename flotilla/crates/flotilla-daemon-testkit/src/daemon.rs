@@ -113,7 +113,7 @@ struct Composition {
     fearnought: bool,
     tender: Option<Arc<TestTender>>,
     /// The store session logs ship to, kept across restarts as a fleet store outlives a daemon.
-    session_logs: Option<Arc<object_store::memory::InMemory>>,
+    session_logs: Option<Arc<dyn object_store::ObjectStore>>,
 }
 
 /// The transports the real forge providers reach their forges through:
@@ -190,6 +190,9 @@ impl TestDaemon {
         /// [`TestDaemon::session_log`], as a host with a `[[blob_stores]]` store ships them.
         #[builder(default)]
         session_log_store: bool,
+        /// Ship them to this store instead, as hosts whose `[[blob_stores]]` name one store do: the
+        /// daemon's object store service, which a test may stand in for.
+        session_logs_in: Option<Arc<dyn object_store::ObjectStore>>,
     ) -> Self {
         assert_virtual_time();
         let dir = HostDir(tempfile::TempDir::new().expect("tempdir"));
@@ -212,7 +215,9 @@ impl TestDaemon {
                 Some(daemon) => Some(Arc::clone(daemon.composition.tender.as_ref().expect("a TestDaemon started with Tender"))),
                 None => tender.then(|| Arc::new(TestTender::start(&dir.path().join("t")))),
             },
-            session_logs: session_log_store.then(|| Arc::new(object_store::memory::InMemory::new())),
+            session_logs: session_logs_in.or_else(|| {
+                session_log_store.then(|| Arc::new(object_store::memory::InMemory::new()) as Arc<dyn object_store::ObjectStore>)
+            }),
         };
         let mut discovery = discovery(&dir, &composition);
         let fleet = install_dummy_fleet(&daemon_config, config.state_dir().as_path(), &mut discovery)
@@ -328,9 +333,9 @@ fn discovery(dir: &HostDir, composition: &Composition) -> flotilla_discovery::Di
     detectors.push(Box::new(CommandDetector::new("gh", &["--version"], parse_first_dotted_version)));
     let factories = &mut discovery.factories;
     factories.change_requests =
-        vec![Box::new(GitHubChangeRequestFactory), Box::new(ForgejoChangeRequestFactory::new(Arc::clone(&forges.http)))];
+        vec![Box::new(GitHubChangeRequestFactory::default()), Box::new(ForgejoChangeRequestFactory::new(Arc::clone(&forges.http)))];
     factories.issue_trackers =
-        vec![Box::new(GitHubIssueProviderFactory), Box::new(ForgejoIssueProviderFactory::new(Arc::clone(&forges.http)))];
+        vec![Box::new(GitHubIssueProviderFactory::default()), Box::new(ForgejoIssueProviderFactory::new(Arc::clone(&forges.http)))];
     discovery
 }
 
@@ -378,10 +383,7 @@ async fn compose(
         environment_sockets: Some(front_door.socket_service()),
         hook_endpoint: Some(hooks),
         tender_runtime: composition.tender.as_ref().map(|tender| Ok(tender.runtime.clone())),
-        session_log_stores: composition
-            .session_logs
-            .as_ref()
-            .map(|store| vec![(SESSION_LOG_STORE.to_owned(), Arc::clone(store) as Arc<dyn object_store::ObjectStore>)]),
+        session_log_stores: composition.session_logs.as_ref().map(|store| vec![(SESSION_LOG_STORE.to_owned(), Arc::clone(store))]),
         push_http: composition.http.clone().map(flotilla_daemon::runtime::PushHttp),
         ..harness_options(composition.resync)
     };
@@ -412,7 +414,7 @@ async fn compose(
 
 impl TestDaemon {
     /// The session log of `harness`'s `thread` as the store holds it, each generation whole and
-    /// checked; the daemon must have been started with `.session_log_store(true)`.
+    /// checked; the daemon must have been started with a session-log store.
     pub async fn session_log(
         &self,
         harness: &str,
@@ -606,6 +608,12 @@ impl TestDaemon {
     /// What the operator's requests read here, and the writes refused them, by kind.
     pub fn operator_reads(&self) -> ReadCounts {
         self.operator.reads.snapshot()
+    }
+
+    /// The engine reads controller loop `kind`'s passes have made since this daemon started.
+    pub fn loop_reads(&self, kind: &str) -> ReadCounts {
+        let runtime = self.runtime.as_ref().expect("a running daemon");
+        runtime.controller_metrics.for_kind(kind).reads.snapshot()
     }
 
     /// The decided store's load: its lock's holds by caller, the operator's as [`OPERATOR`].
@@ -842,10 +850,7 @@ impl TestDaemon {
         let mut target = format!("/tables/{table}/rows?limit=10000");
         if !condition.is_empty() {
             target.push_str("&where=");
-            target.extend(condition.bytes().map(|byte| match byte {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => char::from(byte).to_string(),
-                _ => format!("%{byte:02X}"),
-            }));
+            target.push_str(&url_encoded(condition));
         }
         let (status, body) = local_get(&self.daemon, &target).await;
         assert_eq!(status, 200, "GET {target}: {}", String::from_utf8_lossy(&body));
@@ -866,12 +871,18 @@ impl TestDaemon {
     /// A watch of the table `table`, as an operator streams it from
     /// `/tables/{table}/rows?watch=true`.
     pub async fn watch_table(&self, table: &str) -> TableWatch {
+        self.watch_table_as(table, &[]).await
+    }
+
+    /// [`Self::watch_table`] with more of the tables API's parameters, such as `where` and `count`.
+    pub async fn watch_table_as(&self, table: &str, params: &[(&str, &str)]) -> TableWatch {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
         let (client, server) = tokio::net::UnixStream::pair().expect("socket pair");
         let mut client = Tracked::new(client);
         let serving = tokio::spawn(flotilla_daemon::server::serve_local_http(server, Arc::clone(&self.daemon), None));
+        let params: String = params.iter().map(|(name, value)| format!("&{name}={}", url_encoded(value))).collect();
         let request = format!(
-            "GET /tables/{table}/rows?namespace={NAMESPACE}&limit=10000&watch=true HTTP/1.1\r\nHost: flotilla.local\r\nAccept: application/x-ndjson\r\n\r\n"
+            "GET /tables/{table}/rows?namespace={NAMESPACE}&limit=10000&watch=true{params} HTTP/1.1\r\nHost: flotilla.local\r\nAccept: application/x-ndjson\r\n\r\n"
         );
         client.write_all(request.as_bytes()).await.expect("send request");
         let mut body = tokio::io::BufReader::new(client);
@@ -1115,6 +1126,16 @@ impl Drop for StoreHold {
             thread.join().expect("the store's holder");
         }
     }
+}
+
+/// `text` as a query parameter's value.
+fn url_encoded(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => char::from(byte).to_string(),
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
 }
 
 /// A table watch over the daemon's local HTTP surface; dropping it disconnects.

@@ -45,6 +45,14 @@ user the "Create symbolic links" right (`SeCreateSymbolicLinkPrivilege`, in Loca
 Policy) also works, but takes administrator rights to grant and a sign-out to take effect.
 Restart the Buck2 daemon (`buck2 kill`) after turning either on.
 
+### Windows: files in use
+
+A file Python has open can't be replaced on Windows, and Buck2 replaces some: two configurations
+of a target that write the same bytes share one content-based path, and the second renames its
+copy over the first's while a tool may be reading it. That failed builds with "Binary being
+executed, please close the process first" (#5156). So the prelude's Python tools run through
+`toolchains/share_delete.py` there, which opens what they read so that it can be replaced.
+
 ## Layout
 
 | Path | What |
@@ -182,11 +190,14 @@ from Cargo or Git takes it as a declared input, as those above do.
 the tree's root, not its crate's directory. The generator gives every test the run-time
 environment Cargo would:
 
-- `CARGO_MANIFEST_DIR`, the crate's directory relative to the root (at compile time it is an
-  absolute path to the crate's sources, so `env!("CARGO_MANIFEST_DIR")` paths work too);
+- `CARGO_MANIFEST_DIR`, the crate's directory relative to the root (at compile time it is the
+  absolute path of the crate's directory in the checkout, as under Cargo, so
+  `env!("CARGO_MANIFEST_DIR")` paths work too, in a binary taken from the action cache as
+  well);
 - `CARGO_BIN_EXE_<bin>` for the package's binaries, at compile time for integration tests as
   Cargo does, and at run time for every test, standing in for Cargo leaving the binaries
-  beside the test executable;
+  beside the test executable. The compile-time one is a path that does not depend on the
+  binary (`output_path` in `defs.bzl`): only running the test builds it;
 - the `[env]` table of `.cargo/config.toml` (`RUST_MIN_STACK`);
 - `HEGEL_CONFIG`, the project's `hegel.toml`, which hegel otherwise looks for from the
   working directory up;
@@ -252,6 +263,7 @@ variables (a new daemon inherits them), as `cleat/CLAUDE.md` says for Cargo:
 ```sh
 buck2/lint.py fmt                                  # rustfmt, one cached check per crate
 buck2/lint.py clippy //cleat: //flotilla:flotilla-core  # Clippy, -D warnings; Buck patterns or @file
+buck2/lint.py graph                                # what Clippy would build; fails if it links anything
 buck2/affected_tests.py --rust "$(git merge-base origin/main HEAD)" HEAD   # what Clippy checks on a PR
 buck2/platform_tests.py macos --base origin/main   # what the macOS job would run; --run runs it
 buck2/ci_usage.py --pr 5009                         # CI wall time and runner minutes per commit
@@ -263,6 +275,13 @@ buck2/ci_usage.py --pr 5009                         # CI wall time and runner mi
   target carries its crate's `[lints]` (or the workspace's) and Cargo's `--check-cfg`, so
   rustc and Clippy warn as under Cargo, and its project's `clippy.toml`
   (`clippy_configuration`). binnacle's libraries also build `[doc]` with `-D warnings`.
+  Clippy reads its dependencies' metadata, which Buck makes with `rustc check`; only proc
+  macros, build scripts and what those use are built in full, for the host. So a crate's
+  compile-time attributes must not name a built program with `$(location)`: that linked 39
+  programs, with every library below them, to lint the tests that name them (#5257).
+  `lint.py graph` (in the generated files job) fails when one does. A library is linted twice,
+  alone and with its unit tests: only the first reports code that nothing but a test uses
+  (`dead_code`, unused imports) and code under `cfg(not(test))`.
 - **Doctests**: a library with doctests (a code block in its sources) has `doctests = True`;
   `buck2 test` of the library runs them, and `affected_tests.py` selects it.
 - **Feature variants**: a crate built with other features than the tree's resolution is a
@@ -358,12 +377,38 @@ another toolchain misses instead of reusing a different compiler's output. Under
 rustc's incremental mode is off, as its actions are never cached.
 
 The staging lane (`flotilla/scripts/staging-lane/build-generation`) keeps the cache in its work
-directory, and its server runs in the build's container. CI runs without it: the Linux job's warm
-builds with the cache failed to link the wasm tests (E0463), so it is off until #5069. CI's
-pull requests still build only the targets their change can affect (`buck2/affected_tests.py
---build`, by the rules that select their tests); a push to main builds `//...`. Run `buck2 test`
-without the cache: a test binary taken from it can't read its fixtures, which it finds through
-source links in buck-out that only its own compile makes (#5069).
+directory, and its server runs in the build's container. CI's Linux Test job restores main's
+from GitHub's Actions cache (keyed by the salt) to `/mnt`; a push to main or a manual run saves
+the next one when the job passes and drops the older ones on its ref. Pull requests read main's
+and save none, as the repository's caches share 10 GB, and build only the targets their change
+can affect (`buck2/affected_tests.py --build`, by the rules that select their tests); a push to
+main builds `//...`. CI passes `--upload-limit 24`: an action whose outputs pass 24 MiB (most
+test binaries, the binaries' links, the staticlibs, the largest rlibs) is not written, which
+keeps what a `//...` build reads and writes to about 3.7 GiB. Each save carries the restored
+entries forward, so CI's `--max-size 5` is what a saved cache comes to once main has moved
+(4.6 GiB in the Actions cache). bazel-remote evicts least recently used first, and a build's
+lookups and writes make their entries newer than any it does not touch, so a cap above one
+build's 3.7 GiB evicts only entries that build never used.
+
+The Linux Clippy job keeps a smaller cache of its own (`buck2/action-cache`): `buck2-clippy-cache-*`,
+at most 2 GiB, saved by pushes to main and read by pull requests. A full set is under 1 GiB;
+the rest is room, since a push looks up only what it affects and bazel-remote evicts the least
+recently used. It holds the `rustc check`
+metadata Clippy reads, the proc macros and the build scripts' output, and
+`//cleat/ghostty:ghostty-vt-install`, which Cleat's build script needs. It holds no Clippy
+result: the prelude never uploads one. A push writes what its own change affects, so a cache
+begun by a new salt (a new runner image, say) fills over the pushes that follow; a change to
+the toolchain or to `buck2/` lints every target and so fills it at once.
+
+A genrule's output is uploaded only with a label that prefers local execution
+(`labels = ["large_copy"]` is the prelude's one), as `ghostty-vt-install` has.
+
+The salt names the checkout's path because outputs name it: the prelude compiles
+`CARGO_MANIFEST_DIR` and `OUT_DIR` as absolute paths. `CARGO_MANIFEST_DIR` is the crate's
+directory in the checkout (`$(location :<crate>.Cargo.toml)/..`, the generated `export_file` of
+its `Cargo.toml`), not the prelude's default, the crate's source links in buck-out: only running
+a compile makes those, so a test, or a testkit, taken from the cache found no fixtures there
+(#5069).
 
 ```bash
 buck2/cache.sh start --dir ~/.cache/flotilla-buck2 --salt-file rust-toolchain.toml

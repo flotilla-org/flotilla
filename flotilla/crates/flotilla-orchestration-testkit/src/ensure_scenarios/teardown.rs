@@ -1,6 +1,7 @@
 //! Teardown scenarios using the shared daemon harness.
 
 use super::*;
+use flotilla_engine_messages::sweep::OpenMessages;
 use flotilla_resources::attentions::{Attention, Fact};
 
 pub async fn concurrent_convoy_phase_change_prevents_operator_abandonment() {
@@ -235,6 +236,9 @@ pub async fn convoy_teardown_removes_its_managed_children() {
 
     daemon.crew().reap("flotilla", &convoy_ref).await.expect("convoy teardown");
 
+    // Its hold ends with the teardown; the message sweep its end wakes withdraws the rest.
+    let messages = daemon.message_primitives();
+    flotilla_engine_messages_testkit::sweep(&messages, "flotilla", &mut OpenMessages::default()).await.expect("sweep");
     assert!(open_attentions(&daemon).await.is_empty(), "no attention is left about the reaped convoy");
 
     // The convoy ends and is never deleted (#3108).
