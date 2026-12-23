@@ -6789,7 +6789,6 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
                                               view_reaches_tab*UI_BoxFlag_ClipToRect|
                                               UI_BoxFlag_DisableFocusOverlay|
                                               UI_BoxFlag_DisableFocusBorder|
-                                              (arranging*UI_BoxFlag_IgnoreInteraction)|
                                               ((scaled || (DEV_draw_panel_surface && panel_tree.focused == panel))*UI_BoxFlag_RenderToSurface),
                                               panel_key);
             if(scaled) { panel_box->shown_rect = placed_rect; }

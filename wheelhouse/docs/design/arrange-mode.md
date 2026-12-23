@@ -55,5 +55,5 @@ A dragged boundary, or dock seam, is only shown until it is let go: Views
 stay laid out as they were before the drag, and are laid out once at its end.
 
 A View gets no pointer, wheel or keys in the mode. A box over it takes the
-pointer, its own boxes are `UI_BoxFlag_IgnoreInteraction`, and it is built
-with no events, for the Views that read them directly.
+pointer, and it is built with no events, for the Views that read them
+directly.
