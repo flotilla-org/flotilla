@@ -30,7 +30,11 @@ use flotilla_daemon_api::action_support::empty_repo_identity;
 use flotilla_discovery_api::EnvironmentAssertion;
 use flotilla_discovery_api::EnvironmentBag;
 use flotilla_executor::action_support::{fallback_repo_identity, AddRepoOutcome};
-use flotilla_resources::{designation_refusal, ResumeIntent};
+use flotilla_resources::{
+    designation_refusal,
+    lifecycle_reads::{record_codes, LifecycleReads, RecordSet},
+    unreadable, ResumeIntent,
+};
 use flotilla_schema::reads::carry;
 use flotilla_store::off_frame;
 pub use projection_ports::DecidedAgentSessions;
@@ -4109,6 +4113,15 @@ impl InProcessDaemon {
         let mut migratable_keys = superseded_keys.difference(&other_tracked_keys).cloned().collect::<BTreeSet<_>>();
         migratable_keys.extend(declared_alias_keys);
 
+        // A Project or a checkout that does not read may be of any repository (#5339): none is
+        // forgotten or marked superseded while one does not.
+        let codes = record_codes(self.lifecycle_reads.as_ref(), &[RecordSet::Checkouts]);
+        let mut unread = projects.unreadable().await.map_err(|error| error.to_string())?;
+        unread.extend(self.lifecycle_reads.unreadable(&codes)?);
+        if let (false, Some(record)) = (migratable_keys.is_empty(), unread.first()) {
+            warn!(%record, "superseded repositories are kept: what references them is not known");
+            migratable_keys.clear();
+        }
         let remaining_projects = projects.definitions(&namespace).await.map_err(|error| error.to_string())?;
         for old_key in &migratable_keys {
             let still_referenced =
@@ -5340,6 +5353,9 @@ impl InProcessDaemon {
         if homes.iter().any(|(name, ..)| *name != homes[0].0) {
             return Err("project role has multiple holder declarations".into());
         }
+        // Another home's declaration, or the only one, may be one that does not read (#5339).
+        let unread = self.listed::<ConvoyEnsure>().unreadable().await.map_err(|error| error.to_string())?;
+        unreadable::none(unread.into_iter().filter(|ensure| ensure.may_hold("project", project) && ensure.may_hold("role", role)))?;
         // The earliest creation, then the lexically first home: the engine keeps no creation
         // time, so there the first home holding it.
         Ok(homes.into_iter().map(|(_, created, home)| (created, home)).min().map(|(_, home)| home))

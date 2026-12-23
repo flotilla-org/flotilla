@@ -760,14 +760,15 @@ where
         }
         let actuator = self.actuator.as_ref();
         let found = self.reads.read(|read| {
-            held.iter()
+            Ok(held
+                .iter()
                 .map(|(name, _, resource)| {
                     let request = resource.spec();
                     let Holding { ended: holder_ended, records: holders } = actuator.holder(read, name, request)?;
                     let blockers = if holder_ended { actuator.release_blockers(read, name, request)? } else { Vec::new() };
                     Ok(Found { holder_ended, holders, usability: actuator.usability(read, request)?, holdings_complete: true, blockers })
                 })
-                .collect::<Result<Vec<_>, ReadError>>()
+                .collect::<Vec<Result<Found, ReadError>>>())
         });
         let found = match found {
             Ok(found) => found,
@@ -779,7 +780,16 @@ where
                 return;
             }
         };
-        for ((name, trigger, resource), mut found) in held.into_iter().zip(found) {
+        for ((name, trigger, resource), found) in held.into_iter().zip(found) {
+            // One whose read fails is looked at again by itself; the others are judged.
+            let mut found = match found {
+                Ok(found) => found,
+                Err(error) => {
+                    warn!(kind = K::NAME, name, %error, "controller read failed");
+                    self.read_refused(runner, &name, trigger, resource.spec(), error);
+                    continue;
+                }
+            };
             if let Some(holdings) = self.holdings.get(&name) {
                 found.usability.extend(holdings.held.iter().cloned());
                 found.holdings_complete = holdings.complete;
@@ -1048,7 +1058,7 @@ where
             // Observed again: the finding is found again.
             Err(error) => {
                 warn!(kind = K::NAME, name, %error, "holder read failed; the finding is not recorded");
-                self.read_failed(runner, name, Trigger::Start);
+                self.read_refused(runner, name, Trigger::Start, request, error);
                 false
             }
         }
@@ -1140,6 +1150,18 @@ where
         depends.extend(found.blockers.iter().cloned());
         depends.extend(found.holders.iter().cloned());
         runner.link(name, depends);
+    }
+
+    /// What `name` is judged by could not be read. One refused for a record this build cannot decode
+    /// follows that record too: it is looked at again when an entry makes it readable or deletes it,
+    /// which may come long after the backoff has ended.
+    fn read_refused(&mut self, runner: &mut Runner<Done>, name: &str, trigger: Trigger, request: &K::Request, error: ReadError) {
+        if let Some(unreadable) = error.unreadable {
+            let mut depends = self.actuator.dependencies(request);
+            depends.push(unreadable);
+            runner.link(name, depends);
+        }
+        self.read_failed(runner, name, trigger);
     }
 
     /// A read of `name`, woken for `trigger`, failed: it is looked at again on the backoff.

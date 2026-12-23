@@ -10,6 +10,7 @@ use async_trait::async_trait;
 use chrono::Duration;
 use flotilla_agent::brief_artifact::BriefArtifactWriter;
 use flotilla_protocol::CallerCrew;
+use flotilla_resources::unreadable;
 use flotilla_resources::{
     address::artifact_slot_record_name,
     lifecycle_reads::LifecycleReads,
@@ -401,6 +402,11 @@ impl ArtifactService<'_> {
             retention.apply(ReadWatchEvent::Added(item), now);
         }
         Ok(retention)
+    }
+
+    /// Refused, naming it, while an artifact held here, at any home, is unreadable.
+    pub(crate) async fn every_reference_read(&self) -> Result<(), String> {
+        unreadable::none(self.artifacts.unreadable().await.map_err(|error| error.to_string())?)
     }
 
     /// Deletes this home's artifacts `names`, each leaving `retention` as it goes. The first that

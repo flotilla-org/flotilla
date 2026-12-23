@@ -528,6 +528,11 @@ impl KindRecords<Convoy> for ConvoyViews {
         Ok(chosen(self.sources().await?, &here).into_values().collect())
     }
 
+    /// Each is also listed, as the view that says why.
+    async fn unreadable(&self) -> Result<Vec<flotilla_resources::unreadable::UnreadableRecord>, String> {
+        self.reads.unreadable(&self.convoys()?.codes())
+    }
+
     async fn sources(&self) -> Result<Vec<Record<Convoy>>, String> {
         Ok(self.blocking(|views| views.every()).await?.into_iter().map(record).collect())
     }

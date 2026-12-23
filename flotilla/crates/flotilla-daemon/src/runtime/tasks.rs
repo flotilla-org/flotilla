@@ -282,14 +282,20 @@ async fn retain(
         if failed.is_none() {
             due.clear();
         }
-        for digest in retention.collectable(now) {
+        // The blob of an artifact that does not read (#5339) is still referenced, by a digest not
+        // known: none is collected while there is one.
+        if failed.is_none() {
+            failed = service.every_reference_read().await.err();
+        }
+        let collectable = if failed.is_none() { retention.collectable(now) } else { Vec::new() };
+        for digest in collectable {
             match blobs.collect(&digest, grace).await {
                 Ok(None) => retention.collected(&digest),
                 Ok(Some(left)) => retention.defer(&digest, now + chrono::Duration::from_std(left).unwrap_or(chrono::Duration::MAX)),
                 Err(error) => drop(failed.get_or_insert(error)),
             }
         }
-        if leftovers.is_some_and(|at| at <= tokio::time::Instant::now()) {
+        if failed.is_none() && leftovers.is_some_and(|at| at <= tokio::time::Instant::now()) {
             match blobs.gc_unreferenced(&retention.referenced(), grace).await {
                 Ok(left) => leftovers = left.map(|left| tokio::time::Instant::now() + left),
                 Err(error) => drop(failed.get_or_insert(error)),
@@ -368,10 +374,14 @@ pub(super) async fn run_checkout_archive_gc(archive_sweep: CheckoutArchiveSweep)
                 Err(error) => warn!(%error, "checkout archive sweep could not load archive roots"),
             }
             let reads = archive_sweep.daemon.lifecycle_reads();
-            match tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || reads.clones()?.here()))
-                .await
-                .map_err(|error| error.to_string())
-                .and_then(|here| here)
+            match tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
+                let mut clones = reads.clones()?.every()?;
+                clones.retain(|clone| reads.home().is_ok_and(|home| clone.home == home));
+                Ok::<_, String>(clones)
+            }))
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|here| here)
             {
                 Ok(clones) => {
                     for clone in clones {

@@ -40,7 +40,7 @@ use flotilla_state_machines::{
 
 use super::{
     launch_log::StagedFacts,
-    reads::{indexed, keyed, latest, view, ReadError, Reading, StoreReads, View},
+    reads::{indexed, keyed, latest, scan, ReadError, Reading, Scan, StoreReads, View},
     record_feed::RecordFeed,
     EngineError, Lifecycles,
 };
@@ -69,7 +69,7 @@ pub fn holder_of(holder: &CheckoutHolder) -> Holder {
 fn open_convoy(read: &Reading, name: &str) -> Result<Result<(Identity, u64), String>, ReadError> {
     let code = <Resource<EngineConvoy> as Kind>::CODE;
     let mut ended = false;
-    for found in read.views().named::<Resource<EngineConvoy>>(name) {
+    for found in read.views().named::<Resource<EngineConvoy>>(name).whole()? {
         if found.value.state().label() == ConvoyLabel::Open {
             return Ok(Ok((Identity { kind: code, name: found.name, home: found.home.to_string() }, found.version)));
         }
@@ -255,13 +255,6 @@ impl EngineCheckouts {
         }
     }
 
-    /// Every launch `home` holds.
-    fn scan(read: &Reading, home: &str) -> Result<Vec<View<CheckoutKind>>, ReadError> {
-        let mut found = read.every::<Resource<Checkout>>(home);
-        found.sort_by_key(|found| found.arrival);
-        found.into_iter().map(|found| view::<CheckoutKind>(read, found)).collect()
-    }
-
     /// Follows the checkouts' records in `service`'s log, at every home, telling
     /// [`CheckoutRecords::changes`] of each. It runs at the store's commits.
     pub fn follow(&self, service: Arc<flotilla_schema_sqlite::stream::Service>) -> Result<tokio::task::JoinHandle<()>, String> {
@@ -278,7 +271,7 @@ impl EngineCheckouts {
 
     /// `view` as a reader sees it, with its launch's facts and its home's inspection.
     fn record(&self, read: &Reading, view: View<CheckoutKind>) -> Result<CheckoutRecord, ReadError> {
-        let integration = match read.get::<CheckoutIntegration>(&view.name, &view.home) {
+        let integration = match read.get::<CheckoutIntegration>(&view.name, &view.home)? {
             Some(found) => Some(self.integration(read, &view.name, &view.home, &found)?),
             None => None,
         };
@@ -287,7 +280,7 @@ impl EngineCheckouts {
 
     /// `view` as a reader sees it, with its launch's facts; its inspection is not read.
     fn launch(&self, read: &Reading, view: View<CheckoutKind>) -> Result<CheckoutLaunch, ReadError> {
-        let degraded = read.get::<CheckoutFacts>(&view.name, &view.home).and_then(|found| found.value.degraded.clone());
+        let degraded = read.get::<CheckoutFacts>(&view.name, &view.home)?.and_then(|found| found.value.degraded.clone());
         // An uncounted try's cause stands on a launch with no counted failure: what it waits on.
         let waiting = match &view.state {
             LifecycleState::Requested { failures: 0, last_failure: Some(last) } => Some(last.cause.detail.to_string()),
@@ -320,11 +313,7 @@ impl EngineCheckouts {
         let inspected_here = (home == self.home()).then(|| self.inspections.lock().expect("inspections lock").get(name).copied()).flatten();
         let inspected = match inspected_here.or(integration.failing_since) {
             Some(at) => at,
-            None => read
-                .views()
-                .held(CheckoutIntegration::CODE, name, home)
-                .and_then(|held| held.cause.as_ref())
-                .map_or(confirmed, |change| change.at),
+            None => read.views().cause(CheckoutIntegration::CODE, name, home).map_or(confirmed, |change| change.at),
         };
         Ok(Integration {
             inspection: inspection_of(integration),
@@ -365,11 +354,11 @@ impl EngineCheckouts {
                     Launches::Named { name, .. } => latest::<CheckoutKind>(read, name, &homes[0])?.into_iter().collect(),
                     Launches::Held(holder) => indexed(read, &CheckoutRequest::by_holder(&holder_of(holder)))?,
                     Launches::Here | Launches::Every => {
-                        let mut views = Vec::new();
+                        let mut records = Vec::new();
                         for home in &homes {
-                            views.extend(Self::scan(read, home)?);
+                            records.extend(scan(read, home, Scan::Listing, |view| each(self, read, view))?);
                         }
-                        views
+                        return Ok(records);
                     }
                 };
                 views.into_iter().map(|view| each(self, read, view)).collect()

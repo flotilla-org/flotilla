@@ -163,10 +163,17 @@ pub trait EngineMessages: Send + Sync {
         seat: &str,
         after: Option<chrono::DateTime<chrono::Utc>>,
     ) -> Result<Option<SeatMessage>, flotilla_resources::ResourceError>;
+    /// Those of `receivers` (old crew addresses) whose inbox holds a message this build cannot read,
+    /// each with why: a reader that acts on what a seat does not hold waits for them.
+    async fn unread_seats(
+        &self,
+        namespace: &str,
+        receivers: &[String],
+    ) -> Result<std::collections::BTreeMap<String, String>, flotilla_resources::ResourceError>;
     /// What the stall judge reads of crew seats' inboxes, local or replicated: for each of
     /// `receivers` (old crew addresses), its open messages, the last one admitted among those
     /// settled and the one delivered last and not dropped since; then each `named` (receiver,
-    /// record) message by its exact identity.
+    /// record) message by its exact identity. A seat of [`Self::unread_seats`] is given none.
     async fn seat_standings(
         &self,
         namespace: &str,

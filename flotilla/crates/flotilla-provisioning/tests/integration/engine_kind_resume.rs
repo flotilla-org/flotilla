@@ -101,3 +101,50 @@ async fn a_watch_opened_before_a_list_delivers_a_change_committed_between_them()
     .await;
     assert!(delivered.is_ok(), "the change committed after the watch opened arrives as an event");
 }
+
+/// What a watch hands on until it has nothing more: each event's name with what it says of it.
+async fn said(watch: &mut flotilla_read_surface::FedStream<FulfilmentKind>) -> Vec<(&'static str, String)> {
+    let mut said = Vec::new();
+    while let Ok(fed) = tokio::time::timeout(Duration::from_secs(1), watch.next()).await {
+        match fed.expect("watch open").expect("event") {
+            Fed::Event(ReadWatchEvent::Added(kind)) => said.push(("added", kind.object.metadata.name)),
+            Fed::Event(ReadWatchEvent::Modified(kind)) => said.push(("modified", kind.object.metadata.name)),
+            Fed::Event(ReadWatchEvent::Deleted(kind)) => said.push(("deleted", kind.object.metadata.name)),
+            Fed::Event(ReadWatchEvent::DeletedByName { tombstone, .. }) => said.push(("deleted", tombstone.name)),
+            Fed::Bookmark(_) => {}
+        }
+    }
+    said
+}
+
+// Behaviour (#5339): a record that turns unreadable is still there, so a watch says nothing of it:
+// never that it is deleted. Reading again it is as it then reads, and its deletion is told, also
+// where it was unreadable from the start.
+#[tokio::test(start_paused = true)]
+async fn a_watch_tells_no_deletion_of_a_record_that_turns_unreadable() {
+    let records = flotilla_kind_records_testkit::memory_records::<FulfilmentKind>("alpha");
+    let reads = ResourceReads::new();
+    reads.serve_in(NS);
+    reads.install::<FulfilmentKind>(records.clone());
+    let kinds = reads.of::<FulfilmentKind>().expect("FulfilmentKind served");
+    records.hold("beta", "held", host_direct("kiwi"), None);
+    records.hold_unreadable("beta", "never-read");
+    let position = kinds.position().await.expect("position");
+    let mut watch = kinds.follow_from(NS, &position).await.expect("watch");
+    assert_eq!(said(&mut watch).await, []);
+
+    records.hold_unreadable("beta", "held");
+    assert_eq!(said(&mut watch).await, [], "it is still there");
+    assert!(kinds.copies(NS, "held").await.expect_err("it does not read").to_string().contains("held"));
+    let mut resumed = kinds.follow_from(NS, &position).await.expect("resume");
+    assert_eq!(said(&mut resumed).await, [], "nor is a resumer told it is gone");
+
+    records.hold("beta", "held", host_direct("feta"), None);
+    let [(what, name)] = said(&mut watch).await.try_into().expect("one event");
+    assert!(what != "deleted" && name == "held", "{what} {name}");
+    records.hold_unreadable("beta", "held");
+    records.release("beta", "held");
+    records.release("beta", "never-read");
+    let gone = [("deleted", "held".to_owned()), ("deleted", "never-read".to_owned())];
+    assert_eq!(said(&mut watch).await, gone);
+}

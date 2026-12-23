@@ -114,6 +114,13 @@ impl LifecycleReads for WithConvoys {
         self.reads.try_reading(kind, name, origin)
     }
 
+    fn unreadable(
+        &self,
+        kinds: &[flotilla_resources::engine_records::KindCode],
+    ) -> Result<Vec<flotilla_resources::unreadable::UnreadableRecord>, String> {
+        self.reads.unreadable(kinds)
+    }
+
     fn vessels(&self) -> Result<&dyn VesselRecords, String> {
         self.reads.vessels()?;
         Ok(&self.vessels)

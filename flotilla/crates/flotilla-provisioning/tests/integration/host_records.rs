@@ -305,6 +305,10 @@ impl KindRecords<Host> for SecondWriter {
     async fn list(&self) -> Result<Vec<Record<Host>>, String> {
         self.inner.list().await
     }
+    async fn unreadable(&self) -> Result<Vec<flotilla_resources::unreadable::UnreadableRecord>, String> {
+        self.inner.unreadable().await
+    }
+
     async fn sources(&self) -> Result<Vec<Record<Host>>, String> {
         self.inner.sources().await
     }

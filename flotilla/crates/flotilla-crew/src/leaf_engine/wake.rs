@@ -630,6 +630,21 @@ impl ReconcilerWake {
                     .join(", ");
                 underivable.insert(0, format!("conflicting relationships for {details}"));
             }
+            let checkouts = match flotilla_resources::convoy::engine::checkout_holder(convoy) {
+                Some(holder) => {
+                    let reads = Arc::clone(&self.subscriptions.inner.lifecycle_reads);
+                    tokio::task::spawn_blocking(carry(move || reads.checkouts()?.held(&holder)))
+                        .await
+                        .map_err(|error| format!("held checkouts: {error}"))?
+                        .map(latest_launches)
+                }
+                None => Ok(BTreeMap::new()),
+            };
+            // One that does not read costs this convoy's rows alone (#5339).
+            let checkouts = checkouts.unwrap_or_else(|error| {
+                underivable.push(error);
+                BTreeMap::new()
+            });
             underivable.dedup();
             if !underivable.is_empty() {
                 let created_at = convoy.metadata.creation_timestamp;
@@ -654,16 +669,6 @@ impl ReconcilerWake {
                     episode_key: EpisodeKeyFields::default(),
                 });
             }
-            let checkouts = match flotilla_resources::convoy::engine::checkout_holder(convoy) {
-                Some(holder) => {
-                    let reads = Arc::clone(&self.subscriptions.inner.lifecycle_reads);
-                    let held = tokio::task::spawn_blocking(carry(move || reads.checkouts()?.held(&holder)))
-                        .await
-                        .map_err(|error| format!("held checkouts: {error}"))??;
-                    latest_launches(held)
-                }
-                None => BTreeMap::new(),
-            };
             inputs.extend(checkouts.keys().map(|name| checkout_dependency(name)));
             // A worktree's clone stands as a controller row while the engine's reading of it is a
             // failure (#3108): the leaf shows its cause, or that its attempts are spent.
@@ -677,7 +682,12 @@ impl ReconcilerWake {
                     let (reads, repository) = (Arc::clone(&self.subscriptions.inner.lifecycle_reads), spec.repo_ref.clone());
                     let records = tokio::task::spawn_blocking(carry(move || reads.clones()?.of_repository(&repository)))
                         .await
-                        .map_err(|error| format!("clone readings: {error}"))??;
+                        .map_err(|error| format!("clone readings: {error}"))?;
+                    // Its change is a dependency above: the rows are built again once it reads.
+                    let records = records.unwrap_or_else(|error| {
+                        tracing::warn!(repository = %spec.repo_ref, %error, "a clone does not read; its failure is not shown");
+                        Vec::new()
+                    });
                     clone_readings.insert(spec.repo_ref.clone(), records);
                 }
                 let Some(retry) = clone_readings[&spec.repo_ref]
@@ -711,7 +721,14 @@ impl ReconcilerWake {
             }
             let convoy_vessels = match &every_vessel {
                 Some(vessels) => vessel_reads::crewed(convoy, vessels),
-                None => vessel_reads::crewed(convoy, &vessel_reads::of_convoy(lifecycle_reads, &convoy.metadata.name)?),
+                // Only what wakes the convoy is read of them; one that does not read wakes every convoy.
+                None => match vessel_reads::of_convoy(lifecycle_reads, &convoy.metadata.name) {
+                    Ok(vessels) => vessel_reads::crewed(convoy, &vessels),
+                    Err(error) => {
+                        tracing::warn!(convoy = %convoy.metadata.name, %error, "a convoy's vessels do not read");
+                        BTreeMap::new()
+                    }
+                },
             };
             inputs.extend(convoy_vessels.keys().cloned());
             if launch_underway(status.phase) {

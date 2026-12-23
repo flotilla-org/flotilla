@@ -74,6 +74,13 @@ impl LifecycleReads for Held {
         self.reads.try_reading(kind, name, origin)
     }
 
+    fn unreadable(
+        &self,
+        kinds: &[flotilla_resources::engine_records::KindCode],
+    ) -> Result<Vec<flotilla_resources::unreadable::UnreadableRecord>, String> {
+        self.reads.unreadable(kinds)
+    }
+
     fn environments(&self) -> Result<&dyn EnvironmentRecords, String> {
         self.reads.environments()
     }

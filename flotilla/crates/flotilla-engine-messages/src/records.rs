@@ -15,6 +15,7 @@ use flotilla_engine_store::{
 use flotilla_resources::{
     engine_records::{KindRecords, LogPosition, Record, Since, WriteError},
     ownership::{OwnerRule, Ownership},
+    unreadable::UnreadableRecord,
     Message as OldMessage, MessageSpec, MessageStatus, ReadResourceObject, ResourceProvenance,
 };
 use flotilla_schema::Kind as _;
@@ -114,6 +115,23 @@ impl KindRecords<OldMessage> for MessageRecords {
     async fn list(&self) -> Result<Vec<Record<OldMessage>>, String> {
         let views = self.primitives.verb_listing(&self.namespace()).map_err(|error| error.to_string())?;
         views.into_iter().map(|read| self.object(read)).collect()
+    }
+
+    async fn unreadable(&self) -> Result<Vec<flotilla_resources::unreadable::UnreadableRecord>, String> {
+        let views = Views::of(&self.primitives.service().store()).and_then(|views| views.read()).map_err(|error| error.to_string())?;
+        let held = views.every_unreadable(Resource::<Message>::CODE).map(|held| UnreadableRecord {
+            kind: held.kind.clone(),
+            code: held.identity.kind,
+            name: held.identity.name.clone(),
+            home: held.identity.home.clone(),
+            column: held.reason.column().map(str::to_owned),
+            value: held.reason.value(),
+            reason: held.reason.to_string(),
+            created_at: Some(held.created_at.to_datetime()),
+            texts: held.texts.clone(),
+            sets: held.sets.clone(),
+        });
+        Ok(held.collect())
     }
 
     /// Each message has one home, its receiver's, so every source is its only record.

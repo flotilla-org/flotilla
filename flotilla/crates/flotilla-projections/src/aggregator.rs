@@ -33,12 +33,13 @@ use flotilla_resources::{
     api_version, convoy_subject_rows, repository_display_labels, subject_relationship_conflicts, Checkout, CheckoutSpec, Convoy,
     ConvoyEnsure, ConvoyPhase as ResourceConvoyPhase, ConvoyStatus, CrewSource, FulfilmentKind, FulfilmentRealisation, Project,
     ReadResourceObject, ReadWatchEvent, Repository, Resource, ResourceError, ResourceObject, ResourceProvenance, StallRung,
-    StalledCondition, VesselRequirement, WorkPhase as ResourceWorkPhase, WorkState, CONVOY_LABEL, CONVOY_UNREADABLE_ANNOTATION, ROLE_LABEL,
+    StalledCondition, VesselRequirement, WorkPhase as ResourceWorkPhase, WorkState, CONVOY_LABEL, ROLE_LABEL,
 };
 use flotilla_resources::{
     convoy::vessel_fulfilment_kind,
     crew_changes::{self, CrewChange},
     terminal_reads::{self, TerminalRead},
+    unreadable::unreadable_reason,
     vessel_reads::{self, VesselRead},
 };
 #[cfg(test)]
@@ -2495,12 +2496,6 @@ fn stalled_surface_state(stalled: &StalledCondition) -> SurfaceState {
         StallRung::Governor => SurfaceState::StalledHandled { rung: flotilla_protocol::result_set::HandledRung::Governor },
         StallRung::Operator => SurfaceState::NeedsYou,
     }
-}
-
-/// Why the convoy views could not read `convoy`'s launch. They list such a launch with no status
-/// and the reason; a launch they read always has a status, and never carries the reason.
-fn unreadable_reason(convoy: &ResourceObject<Convoy>) -> Option<&String> {
-    convoy.metadata.annotations.get(CONVOY_UNREADABLE_ANNOTATION).filter(|_| convoy.status.is_none())
 }
 
 fn unreadable_row(resource: &ResourceRef, home: HostName, convoy: &ResourceObject<Convoy>, reason: String) -> ConvoyRow {

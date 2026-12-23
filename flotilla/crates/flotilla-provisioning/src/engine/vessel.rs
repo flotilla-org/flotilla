@@ -55,7 +55,7 @@ use super::{
     checkouts::holder_of,
     evidence,
     leasing::{self, realisation, Caps, Leasing},
-    reads::{indexed, keyed, view, ReadError, Reading, StoreReads, View},
+    reads::{indexed, keyed, scan, view, ReadError, Reading, Scan, StoreReads, View},
     record_feed::RecordFeed,
     viewed_read, EngineError, Gather, Lifecycles, ReleaseEvidence, Step,
 };
@@ -266,12 +266,6 @@ impl EngineVessels {
         self.launches_read.fetch_add(records.len() as u64, Ordering::Relaxed);
         Ok(records)
     }
-
-    fn scan(read: &Reading, home: &str) -> Result<Vec<View<VesselKind>>, ReadError> {
-        let mut found = read.every::<Resource<Vessel>>(home);
-        found.sort_by_key(|found| found.arrival);
-        found.into_iter().map(|found| view::<VesselKind>(read, found)).collect()
-    }
 }
 
 impl VesselRecords for EngineVessels {
@@ -322,7 +316,7 @@ impl VesselRecords for EngineVessels {
         let launches = self
             .reads
             .read(|read| {
-                let convoys = read.views().named::<Resource<Convoy>>(convoy);
+                let convoys = read.views().named::<Resource<Convoy>>(convoy).whole()?;
                 if convoys.is_empty() {
                     return Ok(None);
                 }
@@ -330,7 +324,7 @@ impl VesselRecords for EngineVessels {
                 for found in convoys {
                     self.convoys_read.fetch_add(1, Ordering::Relaxed);
                     let admission = AdmissionDocument::decode(convoy, found.value.spec().admission.value().bytes())
-                        .map_err(|error| ReadError(format!("convoy {convoy}'s admission: {error}")))?;
+                        .map_err(|error| ReadError::new(format!("convoy {convoy}'s admission: {error}")))?;
                     let id = ConvoyId::new(convoy, &*found.home);
                     for work in &admission.workflow_snapshot.vessels {
                         let launch_of = flotilla_resources::vessel_resource_name(flotilla_resources::convoy::launch_of(convoy), &work.name);
@@ -391,7 +385,7 @@ impl VesselRecords for EngineVessels {
     }
 
     fn at(&self, home: &str) -> Result<Vec<VesselRecord>, String> {
-        self.records(&format!("at {home}"), |read| Self::scan(read, home))
+        self.records(&format!("at {home}"), |read| scan(read, home, Scan::Whole, Ok))
     }
 
     fn every(&self) -> Result<Vec<VesselRecord>, String> {
@@ -399,7 +393,7 @@ impl VesselRecords for EngineVessels {
         self.records("at every home", |read| {
             let mut views = Vec::new();
             for home in &homes {
-                views.extend(Self::scan(read, home)?);
+                views.extend(scan(read, home, Scan::Listing, Ok)?);
             }
             Ok(views)
         })
@@ -506,9 +500,9 @@ impl EngineVessels {
 
 /// What vessel launch `vessel` at `home` serves: its convoy, and its work, as what a person is
 /// told of when the release of something held for it keeps failing. None when this store does not
-/// hold it.
+/// hold it, or cannot read it.
 pub(crate) fn reclaiming(read: &Reading, vessel: &str, home: &str) -> Option<(String, Reclaiming)> {
-    let found = read.get::<Resource<Lifecycle<VesselKind>>>(vessel, home)?;
+    let found = read.get::<Resource<Lifecycle<VesselKind>>>(vessel, home).ok()??;
     let spec = found.value.spec();
     let convoy = spec.convoy.name.clone();
     let of = format!("{}-", flotilla_resources::convoy::launch_of(&convoy));

@@ -39,14 +39,14 @@ use flotilla_state_machines::{
 use super::holds::first;
 
 /// What holds `session`, homed at `home`: empty when nothing does, `None` when its convoy's record
-/// is not read here, so its seat is unknown.
+/// is not here, so its seat is unknown. Refused while a record it reads is unreadable: that one may hold it.
 pub fn holds(read: &ViewRead, session: &Resource<AgentSession>, home: &str) -> Result<Option<BTreeSet<String>>, StoreError> {
     let name = session.name();
     let spec = session.spec();
     let mut holds = BTreeSet::new();
 
     if let (Some(convoy), Some(role)) = (&spec.convoy, &spec.role) {
-        let Some(loaded) = read.get::<Resource<Convoy>>(&convoy.name, &convoy.home) else { return Ok(None) };
+        let Some(loaded) = read.get::<Resource<Convoy>>(&convoy.name, &convoy.home)? else { return Ok(None) };
         let convoy_spec = loaded.spec();
         let seat = seat_address(&convoy_spec.project, &convoy.name, role)
             .map_err(|error| StoreError::Stream(format!("session {name}'s seat: {error}")))?;

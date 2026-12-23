@@ -50,7 +50,7 @@ pub fn request_of(request: &FeederLaunchRequest, home: &str) -> Result<ProcessRe
 
 /// `view` as a reader sees it, with the harness its launch was realised with.
 pub(crate) fn record(read: &Reading, view: View<ProcessKind>) -> Result<FeederRecord, ReadError> {
-    let agent = read.get::<ProcessLaunchFacts>(&view.name, &view.home).map(|found| agent_view(&found.value.agent));
+    let agent = read.get::<ProcessLaunchFacts>(&view.name, &view.home)?.map(|found| agent_view(&found.value.agent));
     let request = view.request;
     Ok(FeederRecord {
         environment: request.environment.name.to_string(),
@@ -158,13 +158,20 @@ impl FeederRecords for EngineFeeders {
         let names: Vec<String> =
             self.lifecycles.live().map_err(|error| error.to_string())?.iter().map(|launch| launch.name().to_owned()).collect();
         let home = self.home().to_owned();
-        self.records("live here", |read| {
-            let mut views = Vec::with_capacity(names.len());
-            for name in &names {
-                views.extend(keyed::<ProcessKind>(read, name, &home)?);
-            }
-            Ok(views)
-        })
+        self.reads
+            .read(|read| {
+                let mut records = Vec::with_capacity(names.len());
+                for name in &names {
+                    match keyed::<ProcessKind>(read, name, &home).and_then(|view| view.map(|view| record(read, view)).transpose()) {
+                        Ok(found) => records.extend(found),
+                        // Moved since to what does not read, or its launch facts do not.
+                        Err(error) if error.unreadable.is_some() => {}
+                        Err(error) => return Err(error),
+                    }
+                }
+                Ok(records)
+            })
+            .map_err(|error| format!("engine feeders live here: {error}"))
     }
 
     fn request(&self, request: FeederLaunchRequest) -> Result<String, String> {

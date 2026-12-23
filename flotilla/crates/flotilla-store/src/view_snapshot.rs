@@ -239,6 +239,11 @@ impl<T: Resource> SnapshotKind<T> {
 
 #[async_trait::async_trait]
 impl<T: Resource> KindKeyed<T> for SnapshotKind<T> {
+    /// None: the snapshot holds what its maker read, who judged what did not read.
+    async fn unreadable(&self) -> Result<Vec<flotilla_resources::unreadable::UnreadableRecord>, ResourceError> {
+        Ok(Vec::new())
+    }
+
     async fn get(&self, namespace: &str, name: &str) -> Result<ResourceObject<T>, ResourceError> {
         if let Some(builtin) = self.builtins(namespace, &[], Some(name))?.into_iter().next() {
             return Ok(builtin);

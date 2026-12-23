@@ -37,7 +37,7 @@ use flotilla_provider_runtime::{
     execution_context::{BaseLayer, BoundLayer},
     ChannelLabel, CommandLines, CommandOutput, CommandProcess, CommandRunner,
 };
-use flotilla_resources::{lifecycle_reads::LifecycleReads, terminal_reads, terminal_records::TerminalRecord};
+use flotilla_resources::{lifecycle_reads::LifecycleReads, terminal_reads, terminal_records::TerminalRecord, unreadable};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex, OnceCell};
@@ -854,8 +854,10 @@ pub(super) struct VesselLiveness<'a> {
 }
 
 impl<'a> VesselLiveness<'a> {
-    /// The liveness of `environment`'s vessels, its sessions read as of now.
+    /// The liveness of `environment`'s vessels, its sessions read as of now. Refused while one that
+    /// may run there does not read (#5339): its vessel would pass for gone.
     pub(super) fn read(reads: &'a dyn LifecycleReads, environment: &str) -> Result<Self, String> {
+        unreadable::none(unreadable::sessions_in(reads, Some(environment))?)?;
         let sessions = terminal_reads::listed(reads)?.into_iter().filter(|session| session.launch.environment == environment);
         Ok(Self { reads, named: sessions.filter_map(|session| session.launch.vessel).collect() })
     }

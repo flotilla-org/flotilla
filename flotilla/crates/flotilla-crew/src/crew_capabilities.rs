@@ -793,7 +793,8 @@ async fn image_readers_changed(
 }
 
 /// The newest launch of each of this home's sessions that `scope` names or `by_name` names (by
-/// session name), and the vessel launches read finding them, by name.
+/// session name), and the vessel launches read finding them, by name. What does not read costs
+/// its own card alone.
 fn sessions_in(
     reads: &dyn LifecycleReads,
     scope: &CardScope,
@@ -803,15 +804,16 @@ fn sessions_in(
     let here = terminals.home().to_owned();
     let mut vessels = BTreeMap::new();
     if scope.every {
-        return Ok((newest_launches(terminals.at(&here)?).into_values().collect(), vessels));
+        return Ok((newest_launches(terminals.every()?.into_iter().filter(|record| record.home == here)).into_values().collect(), vessels));
     }
     let mut found = Vec::new();
     for environment in &scope.environments {
         found.extend(terminals.of_environment(environment, &here)?);
     }
+    let unread = |of: &str, error: &String| warn!(%of, %error, "a capability card waits: what it is of does not read");
     for convoy in &scope.convoys {
-        for vessel in reads.vessels()?.of_convoy(convoy)? {
-            found.extend(terminals.of_vessel(&vessel.name)?);
+        for vessel in reads.vessels()?.of_convoy(convoy).inspect_err(|error| unread(convoy, error)).unwrap_or_default() {
+            found.extend(terminals.of_vessel(&vessel.name).inspect_err(|error| unread(&vessel.name, error)).unwrap_or_default());
             vessels.insert(vessel.name.clone(), vessel);
         }
     }
@@ -821,7 +823,7 @@ fn sessions_in(
     named.extend(by_name.iter().cloned());
     let mut sessions = Vec::new();
     for name in named {
-        sessions.extend(terminals.get(&name, None)?);
+        sessions.extend(terminals.get(&name, None).inspect_err(|error| unread(&name, error)).unwrap_or_default());
     }
     Ok((sessions, vessels))
 }

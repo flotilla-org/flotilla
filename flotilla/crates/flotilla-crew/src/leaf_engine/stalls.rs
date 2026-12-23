@@ -988,6 +988,20 @@ impl ReconcilerWake {
                 );
                 continue;
             }
+            // Whether its crew holds an undelivered turn or a question is not known (#5339).
+            let seats: Vec<String> = flotilla_resources::convoy_crew_seats(convoy).into_iter().collect();
+            let unread =
+                self.subscriptions.message_primitives().unread_seats(namespace, &seats).await.map_err(|error| error.to_string())?;
+            if let Some((seat, reason)) = unread.first_key_value() {
+                tracing::debug!(convoy = %convoy.metadata.name, %seat, %reason, "its stalls are not judged while a message to its crew does not read");
+                continue;
+            }
+            // Nor whether a crew whose vessel or session does not read is at work.
+            let crew = flotilla_resources::unreadable::crew_of(self.subscriptions.inner.lifecycle_reads.as_ref(), &convoy.metadata.name)?;
+            if let Some(unread) = crew {
+                tracing::debug!(convoy = %convoy.metadata.name, %unread, "its stalls are not judged while its crew does not read");
+                continue;
+            }
             let waits = std::sync::Mutex::new(Waits::default());
             let first = pass.first.contains(&convoy.metadata.name);
             self.judge_convoy_stall(StallTick { waits: &waits, first, ..tick }, convoy).await?;

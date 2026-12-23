@@ -26,6 +26,7 @@ use flotilla_protocol::{
     qualified_path::{HostId, QualifiedPath},
     ProviderData,
 };
+use flotilla_resources::unreadable;
 use flotilla_resources::{
     checkout_path::checkout_path,
     definition_provenance::{MANIFEST_RECONCILER_ROOT_ANNOTATION, WHOLE_REPOSITORY_PROJECT_MANAGER},
@@ -610,6 +611,10 @@ impl ProjectService<'_> {
         // One declaration backs one Project (#4792): several Projects may share a repository, each
         // from its own directory, but never one file.
         let file = inspection.file();
+        if existing_project.is_none() {
+            // One that does not read may be backed by this file (#5339).
+            unreadable::none(projects.unreadable().await.map_err(|error| error.to_string())?)?;
+        }
         let holders = projects.definitions(&namespace).await.map_err(|error| error.to_string())?;
         for holder in holders.iter().filter(|holder| holder.metadata.name != declaration.name) {
             let annotations = &holder.metadata.annotations;

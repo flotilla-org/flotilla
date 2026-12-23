@@ -2,10 +2,7 @@
 //! request shows its readers and providers, and the [`EnvironmentRecords`] port over the decided
 //! store.
 
-use std::{
-    collections::{BTreeMap, HashMap},
-    sync::Arc,
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 use flotilla_protocol::ConfiguredResourceLimits;
 use flotilla_resources::{
@@ -18,9 +15,9 @@ use flotilla_schema_sqlite::StoreHandle;
 use flotilla_state_machines::Resource;
 
 use super::{
-    reads::{indexed, keyed, view, ReadError, Reading, StoreReads, View},
+    reads::{indexed, keyed, scan, view, Joined, ReadError, Reading, Scan, StoreReads, View},
     record_feed::RecordFeed,
-    Lifecycles,
+    Lifecycles, LiveKind,
 };
 use crate::stored::{
     environment::{
@@ -209,12 +206,7 @@ pub fn facts_of(facts: &EnvironmentLaunchFacts) -> LaunchFacts {
 
 /// The facts of launch `name` at `home`, if it was realised.
 fn stored_facts(read: &Reading, name: &str, home: &str) -> Result<Option<LaunchFacts>, ReadError> {
-    Ok(read.get::<EnvironmentLaunchFacts>(name, home).map(|found| facts_of(&found.value)))
-}
-
-/// The facts of every launch realised at `home`, by launch: one scan, joined by the caller.
-fn facts_at(read: &Reading, home: &str) -> Result<HashMap<String, LaunchFacts>, ReadError> {
-    Ok(read.every::<EnvironmentLaunchFacts>(home).into_iter().map(|found| (found.name, facts_of(&found.value))).collect())
+    Ok(read.get::<EnvironmentLaunchFacts>(name, home)?.map(|found| facts_of(&found.value)))
 }
 
 /// A launch's power as its readers see it; none for a time no reader can tell.
@@ -226,15 +218,10 @@ pub fn power_of(power: &EnvironmentPower) -> Option<flotilla_resources::VesselPo
     Some(flotilla_resources::VesselPower { state, since: power.since.to_datetime()? })
 }
 
-/// The power of every launch at `home` that has one, by launch.
-fn powers_at(read: &Reading, home: &str) -> HashMap<String, flotilla_resources::VesselPower> {
-    read.every::<EnvironmentPower>(home).into_iter().filter_map(|found| Some((found.name, power_of(&found.value)?))).collect()
-}
-
 /// `view` as a reader sees it, with its launch's facts and power.
 fn record(read: &Reading, view: View<EnvironmentKind>) -> Result<EnvironmentRecord, ReadError> {
     let launch = stored_facts(read, &view.name, &view.home)?;
-    let power = read.get::<EnvironmentPower>(&view.name, &view.home).and_then(|found| power_of(&found.value));
+    let power = read.get::<EnvironmentPower>(&view.name, &view.home)?.and_then(|found| power_of(&found.value));
     record_with(view, launch, power)
 }
 
@@ -244,7 +231,7 @@ fn record_with(
     launch: Option<LaunchFacts>,
     power: Option<flotilla_resources::VesselPower>,
 ) -> Result<EnvironmentRecord, ReadError> {
-    let spec = spec_of(&view.request).map_err(ReadError)?;
+    let spec = spec_of(&view.request).map_err(ReadError::new)?;
     let vessel = view.request.holder.as_ref().and_then(|holder| holder.0.strip_prefix("vessel:")).map(str::to_owned);
     let requested_at = view.created;
     Ok(EnvironmentRecord { reading: view.judgement.reading(), name: view.name, home: view.home, spec, vessel, requested_at, launch, power })
@@ -356,7 +343,7 @@ impl EnvironmentRecords for EngineEnvironments {
         self.reads
             .read(|read| {
                 let mut found = None;
-                for candidate in read.views().named::<Resource<Environment>>(name) {
+                for candidate in read.views().named::<Resource<Environment>>(name).resolving(&local)? {
                     let view = view::<EnvironmentKind>(read, candidate)?;
                     let here = view.home == local;
                     if found.is_none() || here {
@@ -372,20 +359,27 @@ impl EnvironmentRecords for EngineEnvironments {
     }
 
     fn live(&self) -> Result<Vec<EnvironmentRecord>, String> {
-        let names = self
-            .lifecycles
-            .live()
-            .map_err(|error| error.to_string())?
-            .into_iter()
-            .map(|resource| resource.name().to_owned())
-            .collect::<Vec<_>>();
-        let home = self.home().to_owned();
+        let home = self.home();
         self.reads
             .read(|read| {
-                let mut records = Vec::new();
-                for name in &names {
-                    if let Some(view) = keyed::<EnvironmentKind>(read, name, &home)? {
-                        records.push(record(read, view)?);
+                let live = read.query_at::<_, Resource<Environment>>(&EnvironmentKind::live(), home)?;
+                live.into_iter().map(|found| record(read, view::<EnvironmentKind>(read, found)?)).collect()
+            })
+            .map_err(|error| format!("engine live environments: {error}"))
+    }
+
+    fn live_readable(&self) -> Result<Vec<EnvironmentRecord>, String> {
+        let home = self.home();
+        self.reads
+            .read(|read| {
+                let live = read.views().select_at::<_, Resource<Environment>>(&EnvironmentKind::live(), home)?;
+                let mut records = Vec::with_capacity(live.found.len());
+                for found in live.found {
+                    match view::<EnvironmentKind>(read, found).and_then(|view| record(read, view)) {
+                        Ok(record) => records.push(record),
+                        // Its launch facts or power do not read.
+                        Err(error) if error.unreadable.is_some() => {}
+                        Err(error) => return Err(error),
                     }
                 }
                 Ok(records)
@@ -399,17 +393,14 @@ impl EnvironmentRecords for EngineEnvironments {
             .read(|read| {
                 let mut records = Vec::new();
                 for home in &homes {
-                    let mut held = read.every::<Resource<Environment>>(home);
-                    held.sort_by_key(|found| found.arrival);
-                    let views = held.into_iter().map(|found| view::<EnvironmentKind>(read, found)).collect::<Result<Vec<_>, _>>()?;
-                    // The home's launch facts in one scan, joined here.
-                    let mut facts = facts_at(read, home)?;
-                    let mut powers = powers_at(read, home);
-                    for view in views {
-                        let launch = facts.remove(&view.name);
-                        let power = powers.remove(&view.name);
-                        records.push(record_with(view, launch, power)?);
-                    }
+                    // The home's launch facts and powers in one scan each, joined here.
+                    let mut facts = Joined::<EnvironmentLaunchFacts>::at(read, home);
+                    let mut powers = Joined::<EnvironmentPower>::at(read, home);
+                    records.extend(scan::<EnvironmentKind, _>(read, home, Scan::Listing, |view| {
+                        let launch = facts.take(&view.name)?.map(|found| facts_of(&found.value));
+                        let power = powers.take(&view.name)?.and_then(|found| power_of(&found.value));
+                        record_with(view, launch, power)
+                    })?);
                 }
                 Ok(records)
             })
@@ -433,7 +424,7 @@ impl EnvironmentRecords for EngineEnvironments {
         let homes = (self.homes)();
         let builder_home = |build: &str| {
             self.reads
-                .read(|read| Ok(super::image_builds::builder_home(read, &homes, build)))
+                .read(|read| super::image_builds::builder_home(read, &homes, build))
                 .map_err(|error| format!("find the builder of {build}: {error}"))?
                 .ok_or_else(|| format!("image build {build} is demanded at no home this one follows"))
         };

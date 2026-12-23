@@ -39,6 +39,7 @@ use flotilla_resources::convoy::engine::{split_launch, standing_name, EngineConv
 use flotilla_resources::convoy::reconcile::{admitted_snapshot, SnapshotRefusal};
 use flotilla_resources::convoy_address::{convoy_address, convoy_invocation_record_name, convoy_record_name};
 use flotilla_resources::discovered_checkouts::DiscoveredCheckouts;
+use flotilla_resources::unreadable;
 use flotilla_resources::ReadResourceList;
 use flotilla_resources::{
     capped_github_app_permissions, is_prepared_snapshot, normalize_issue_source, AllocationDecision, BoundChangeRequest, CapabilityNeed,
@@ -2155,6 +2156,8 @@ pub async fn installation_image_defaults(
             return declarations.resolve(name, &project.spec).map(|cascade| cascade.image_defaults).map_err(|error| error.to_string());
         }
     }
+    let unread = sources.crew_defaults.unreadable().await.map_err(|error| error.to_string())?;
+    unreadable::none(unread.into_iter().filter(|defaults| !defaults.texts.contains_key("project_ref")))?;
     let fleet_root = StoreQuery { missing_fields: BTreeSet::from(["spec.project_ref".to_owned()]), ..Default::default() };
     let defaults =
         flotilla_store::selected_definitions(&*sources.crew_defaults, namespace, fleet_root).await.map_err(|error| error.to_string())?;
@@ -2353,6 +2356,8 @@ impl AdmissionReadContext<'_> {
         // All graph declarations participate in ancestor/cycle validation. Load
         // once and reuse the exact merged catalog for every decision in this request.
         let projects = flotilla_store::read_definition_catalog(&*kinds.projects, namespace).await?;
+        let unread = kinds.projects.unreadable().await.map_err(|error| error.to_string())?;
+        unreadable::none(unread.into_iter().filter(|project| project.name == project_ref))?;
         let project = projects
             .iter()
             .find(|project| project.metadata.name == project_ref)
@@ -2363,6 +2368,8 @@ impl AdmissionReadContext<'_> {
             projects.iter().map(|project| (project.metadata.name.clone(), project.spec.parent.clone())).collect(),
             fleet.first().map(|designation| designation.spec.project.clone()),
         );
+        let unread = flotilla_store::UnreadableLayers::read(&*kinds.projects, &*kinds.crew_defaults).await.map_err(|e| e.to_string())?;
+        unread.refuse(&hierarchy, project_ref, &project.spec)?;
         let specs = projects.iter().map(|project| (project.metadata.name.clone(), project.spec.clone())).collect();
         let layers = defaults.iter().map(|defaults| (defaults.metadata.name.clone(), defaults.spec.clone())).collect::<Vec<_>>();
         let cascade = flotilla_resources::ResolvedCascade::from_specs(&hierarchy, &specs, &layers, project_ref, &project.spec)
@@ -2462,6 +2469,14 @@ impl AdmissionReadContext<'_> {
             .collect::<BTreeSet<_>>();
         let mut role_values = roles;
         role_values.insert(String::new());
+        // A grant that does not read may give this convoy's crews a credential (#5339): admission
+        // freezes what they have, so it waits.
+        let unread = kinds.credential_grants.unreadable().await.map_err(|error| error.to_string())?;
+        unreadable::none(unread.into_iter().filter(|grant| {
+            !grant.texts.contains_key("host_action")
+                && grant.may_select("projects", project_ref)
+                && role_values.iter().any(|role| grant.may_select("roles", role))
+        }))?;
         let grant_query = credential_grant_query(Some(project_ref), role_values);
         let grants = kinds.credential_grants.query(namespace, &grant_query).await.map_err(|error| error.to_string())?;
         let credential_names = grants

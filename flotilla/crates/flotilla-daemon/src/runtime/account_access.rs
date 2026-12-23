@@ -37,8 +37,9 @@ use flotilla_resources::{
         binding_name, material_generation, AccessName, AccountBindingSpec, AccountChange, AccountProvisionSpec, AccountRecords,
         BindingRecord, Delivered, ProvisionPlan, ProvisionRecord,
     },
+    lifecycle_reads::LifecycleReads,
     terminal_reads::{self, TerminalRead},
-    ResourceError,
+    unreadable, ResourceError,
 };
 use flotilla_resources::{convoy_records::OpenLaunches, credential_records::CredentialChange, lifecycle_reads::RecordChange};
 use flotilla_schema::Identity;
@@ -299,7 +300,8 @@ async fn reconcile_provision(state: &Arc<ControllerRuntimeState>, namespace: &st
 
 /// The requester's crew sessions here, at `place` where one is named: those whose convoy, role and
 /// access name this binding. Matching by the derived name, not by parsing it, holds whatever the
-/// names contain.
+/// names contain. Refused while a session or a vessel here that may be one of them does not read
+/// (#5339): it would run on with what is taken from it.
 fn requester_sessions(
     state: &ControllerRuntimeState,
     binding: &BindingRecord,
@@ -310,6 +312,11 @@ fn requester_sessions(
     let sessions =
         terminal_reads::listed(state.daemon.lifecycle_reads().as_ref()).map_err(|error| format!("list terminal sessions: {error}"))?;
     let requester = binding_name(&convoy, &role, access);
+    let reads = state.daemon.lifecycle_reads();
+    let here = LifecycleReads::home(reads.as_ref())?;
+    let mut unread = unreadable::sessions_in(reads.as_ref(), place)?;
+    unread.extend(reads.unreadable(&reads.vessels()?.codes())?);
+    unreadable::none(unread.into_iter().filter(|record| record.home == here && record.may_hold("role", &role)))?;
     Ok(sessions
         .into_iter()
         .filter(|session| {
@@ -338,9 +345,8 @@ async fn place_runner(
 /// names: a rebound requester's next launch came first, so what stands there is that launch's.
 async fn replaced(state: &ControllerRuntimeState, namespace: &str, ended: &ProvisionRecord) -> Result<bool, String> {
     let accounts = state.daemon.account_records();
-    for other in accounts.local_provisions(namespace).await? {
-        let same_copy = other.spec.place == ended.spec.place && other.spec.home == ended.spec.home;
-        if !same_copy || other.spec.binding == ended.spec.binding || other.spec.delivered.is_none() {
+    for other in accounts.provisions_at(namespace, &ended.spec.place, &ended.spec.home).await? {
+        if other.spec.binding == ended.spec.binding || other.spec.delivered.is_none() {
             continue;
         }
         if accounts.binding(namespace, &other.spec.binding.name).await?.is_some_and(|binding| binding.spec.state.value.is_open()) {

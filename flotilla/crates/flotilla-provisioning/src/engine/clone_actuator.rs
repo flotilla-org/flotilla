@@ -134,16 +134,16 @@ const ENVIRONMENT: KindCode = <Resource<Lifecycle<EnvironmentKind>> as Kind>::CO
 const OBSERVATION: KindCode = <HostObservation as Kind>::CODE;
 
 /// The host whose provider realises environment `name` at `home`.
-pub(crate) fn environment_host(read: &Reading, name: &str, home: &str) -> Option<String> {
+pub(crate) fn environment_host(read: &Reading, name: &str, home: &str) -> Result<Option<String>, ReadError> {
     let found = read.get::<Resource<Lifecycle<EnvironmentKind>>>(name, home)?;
-    host_provider(&found.value.spec().provider).map(|(host, _)| host.to_owned())
+    Ok(found.and_then(|found| host_provider(&found.value.spec().provider).map(|(host, _)| host.to_owned())))
 }
 
 /// The name a person knows the host of environment `name` by: its display name, else its record's.
-pub(crate) fn environment_host_name(read: &Reading, name: &str, home: &str) -> Option<String> {
-    let host = environment_host(read, name, home)?;
-    let display = read.get::<HostRecord>(&host, home).map(|found| found.value.display_name.to_string());
-    Some(display.filter(|display| !display.is_empty()).unwrap_or(host))
+pub(crate) fn environment_host_name(read: &Reading, name: &str, home: &str) -> Result<Option<String>, ReadError> {
+    let Some(host) = environment_host(read, name, home)? else { return Ok(None) };
+    let display = read.get::<HostRecord>(&host, home)?.map(|found| found.value.display_name.to_string());
+    Ok(Some(display.filter(|display| !display.is_empty()).unwrap_or(host)))
 }
 
 #[async_trait]
@@ -156,7 +156,7 @@ where
         // of the same origin already at its path.
         let state = self
             .reads
-            .read(|read| Ok(read.get::<Resource<Lifecycle<CloneKind>>>(name, &self.home).map(|found| found.value.state().clone())))
+            .read(|read| Ok(read.get::<Resource<Lifecycle<CloneKind>>>(name, &self.home)?.map(|found| found.value.state().clone())))
             .map_err(|error| Cause::new(CauseCategory::Transient, format!("read clone {name}: {error}")))?;
         Ok(match state {
             Some(LifecycleState::Realised { identity }) => Backing::Present { identity: identity.into() },
@@ -211,13 +211,13 @@ where
     fn usability(&self, read: &Reading, request: &CloneRequest) -> Result<Vec<Usability>, ReadError> {
         let environment = &request.environment;
         let realised =
-            matches!(state_of::<EnvironmentKind>(read, &environment.name, &environment.home), Some(LifecycleState::Realised { .. }));
+            matches!(state_of::<EnvironmentKind>(read, &environment.name, &environment.home)?, Some(LifecycleState::Realised { .. }));
         let mut facts = vec![Usability {
             fact: Identity { kind: ENVIRONMENT, name: environment.name.to_string(), home: environment.home.to_string() },
             usable: realised,
         }];
-        let Some(host) = environment_host(read, &environment.name, &environment.home) else { return Ok(facts) };
-        let Some(observation) = read.get::<HostObservation>(&host, &self.home) else { return Ok(facts) };
+        let Some(host) = environment_host(read, &environment.name, &environment.home)? else { return Ok(facts) };
+        let Some(observation) = read.get::<HostObservation>(&host, &self.home)? else { return Ok(facts) };
         let unreachable = remote_host(&request.url)
             .and_then(|remote| observation.value.conditions.get(remote_condition_type(&remote).as_str()).map(|condition| condition.value))
             == Some(Value::False);

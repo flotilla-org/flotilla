@@ -926,7 +926,7 @@ impl SessionLogReader {
             let read = daemon.views().read().map_err(|error| error.to_string())?;
             let mut seats = Vec::new();
             for home in read.homes() {
-                for session in read.every::<Resource<AgentSession>>(home) {
+                for session in read.every::<Resource<AgentSession>>(home).found {
                     let spec = session.value.spec();
                     let (Some(convoy), Some(role)) = (&spec.convoy, &spec.role) else { continue };
                     let Some((harness, thread)) = session.value.state().identity() else { continue };

@@ -863,6 +863,20 @@ impl std::fmt::Display for Unregistered {
     }
 }
 
+/// Why each inbox holding a message this build cannot read does.
+#[derive(Default)]
+struct UnreadInboxes {
+    named: BTreeMap<String, String>,
+    /// A message whose inbox does not read either may be in any.
+    unknown: Option<String>,
+}
+
+impl UnreadInboxes {
+    fn of(&self, inbox: &Address) -> Option<&String> {
+        self.named.get(inbox.as_str()).or(self.unknown.as_ref())
+    }
+}
+
 /// The new path at one home.
 pub struct MessagePrimitives {
     home: String,
@@ -1061,7 +1075,7 @@ impl MessagePrimitives {
             .collect();
         let Some((at, newest, thread)) = elsewhere.iter().max_by_key(|(at, ..)| *at) else { return Ok(here) };
         if let Some(here) = &here {
-            let last = views.found::<Resource<AgentSession>>(&here.last_run_by, &self.home);
+            let last = views.found::<Resource<AgentSession>>(&here.last_run_by, &self.home).map_err(|error| error.to_string())?;
             if last.is_some_and(|last| last.created_at >= *at) {
                 return Ok(Some(here.clone()));
             }
@@ -1224,7 +1238,9 @@ impl MessagePrimitives {
         messages
             .iter()
             .map(|(home, message)| {
-                let held = read.held(Resource::<Message>::CODE, message.name(), home).ok_or_else(|| {
+                let held =
+                    read.held(Resource::<Message>::CODE, message.name(), home).map_err(|error| ResourceError::other(error.to_string()))?;
+                let held = held.ok_or_else(|| {
                     let identity = Identity { kind: Resource::<Message>::CODE, name: message.name().to_owned(), home: home.clone() };
                     ResourceError::other(StoreError::NotCreated { identity }.to_string())
                 })?;
@@ -1501,7 +1517,8 @@ impl MessagePrimitives {
     /// this home holds none.
     fn answer_at(&self, home: &str, message: &str) -> Result<Option<RequestAnswer>, String> {
         let read = self.read().map_err(|error| error.to_string())?;
-        Ok(read.get::<Resource<Message>>(message, home).map(|message| RequestAnswer::of(message.state())))
+        let held = read.get::<Resource<Message>>(message, home).map_err(|error| error.to_string())?;
+        Ok(held.map(|message| RequestAnswer::of(message.state())))
     }
 
     /// A service here could not do what request `message` asked, for `reason` (#3108, #4478): it
@@ -2202,6 +2219,16 @@ impl MessagePrimitives {
         self.in_inbox(inbox, MessageLabel::Pending)
     }
 
+    /// The messages of `inbox` in `label` that can be read, as [`Self::in_inbox`] orders them: for a
+    /// reader that shows or acts on each it is given and decides nothing on the others.
+    pub fn readable_in(&self, inbox: &Address, label: MessageLabel) -> Result<Vec<(String, Resource<Message>)>, String> {
+        let selected = self.read().and_then(|read| read.select::<_, Resource<Message>>(&MessageSpec::by_inbox(inbox, &label)));
+        let found = selected.map_err(|error| error.to_string())?.found;
+        let mut out: Vec<_> = found.into_iter().map(|message| (message.home.to_string(), Resource::clone(&message.value))).collect();
+        self.in_admission_order(&mut out, |message| message.spec().admitted_seq);
+        Ok(out)
+    }
+
     /// Every message in `inbox` in each state, a state at a time, each in [`Self::in_admission_order`].
     pub fn inbox_messages(&self, inbox: &Address) -> Result<Vec<(String, Resource<Message>)>, String> {
         let mut all = Vec::new();
@@ -2249,22 +2276,24 @@ impl MessagePrimitives {
     }
 
     /// The messages of `inbox` settled at or after `since`, latest first, read down its settled
-    /// index until one settled before.
+    /// index until one settled before, past any that cannot be read.
     pub fn settled_since(&self, inbox: &Address, since: Timestamp) -> Result<Vec<(String, Resource<Message>)>, String> {
         let mut settled = Vec::new();
-        self.walk(&MessageSpec::settled_by_inbox(inbox), true, |home, message| {
-            if message.since() < since {
+        let read = self.read().map_err(|error| error.to_string())?;
+        read.walk_readable::<_, Resource<Message>>(&MessageSpec::settled_by_inbox(inbox), true, |message| {
+            if message.value.since() < since {
                 return false;
             }
-            settled.push((home, message));
+            settled.push((message.home.to_string(), Resource::clone(&message.value)));
             true
-        })?;
+        })
+        .map_err(|error| error.to_string())?;
         Ok(settled)
     }
 
     /// Walks `query`'s messages, ascending or from the top when `down`, handing each to `take`
     /// with its home until it answers false or the index ends. Each one it reaches is read and
-    /// counted; none beyond.
+    /// counted; none beyond. Refused at one it reaches that cannot be read.
     fn walk<K>(&self, query: &IndexQuery<K>, down: bool, mut take: impl FnMut(String, Resource<Message>) -> bool) -> Result<(), String> {
         self.read()
             .and_then(|read| {
@@ -2319,7 +2348,7 @@ impl MessagePrimitives {
         let read = self.read().map_err(|error| ResourceError::other(error.to_string()))?;
         let mut out = Vec::new();
         for home in read.homes() {
-            let mut messages = read.every::<Resource<Message>>(home);
+            let mut messages = read.every::<Resource<Message>>(home).found;
             // In the order its home wrote them.
             messages.sort_by_key(|message| message.arrival);
             for message in messages {
@@ -2352,7 +2381,8 @@ impl MessagePrimitives {
     /// receiver that is no address has none.
     pub(crate) fn verb_open_to(&self, namespace: &str, receiver: &str) -> Result<Vec<ReadResourceObject<OldMessage>>, ResourceError> {
         let Ok(inbox) = receiver.parse::<Address>() else { return Ok(Vec::new()) };
-        let rows = self.open_in(&inbox).map_err(ResourceError::other)?;
+        let mut rows = self.readable_in(&inbox, MessageLabel::Pending).map_err(ResourceError::other)?;
+        rows.extend(self.readable_in(&inbox, MessageLabel::Awaiting).map_err(ResourceError::other)?);
         let created = self.created_of(&rows)?;
         rows.into_iter()
             .zip(created)
@@ -2366,7 +2396,8 @@ impl MessagePrimitives {
     /// The message `id` homed at `home`, with its home and when it was created.
     fn load_at(&self, id: String, home: String) -> Result<Option<(String, CreatedAt, Resource<Message>)>, ResourceError> {
         let read = self.read().map_err(|error| ResourceError::other(error.to_string()))?;
-        Ok(read.found::<Resource<Message>>(&id, &home).map(|found| (home, found.created_at, Resource::clone(&found.value))))
+        let found = read.found::<Resource<Message>>(&id, &home).map_err(|error| ResourceError::other(error.to_string()))?;
+        Ok(found.map(|found| (home, found.created_at, Resource::clone(&found.value))))
     }
 
     /// The message `id` homed at `home`, in the old shape.
@@ -2640,7 +2671,8 @@ impl MessagePrimitives {
 
     /// Each of `inboxes`' open messages, each home's last admitted among those settled and the one
     /// delivered last and not dropped since; then each `named` message by its exact identity,
-    /// each held with its home.
+    /// each held with its home. An inbox of [`Self::unread_inboxes`] is left out whole, and so is a
+    /// named message that does not read.
     fn seat_rows(
         &self,
         inboxes: &BTreeSet<Address>,
@@ -2650,17 +2682,47 @@ impl MessagePrimitives {
         let mut keep = |(home, message): (String, Resource<Message>)| {
             rows.entry(message.name().to_owned()).or_insert((home, message));
         };
-        for inbox in inboxes {
+        let unread = self.unread_inboxes()?;
+        for inbox in inboxes.iter().filter(|inbox| unread.of(inbox).is_none()) {
             self.open_in(inbox).map_err(ResourceError::other)?.into_iter().for_each(&mut keep);
             self.newest_in(inbox, MessageLabel::Settled).map_err(ResourceError::other)?.into_iter().for_each(&mut keep);
             self.newest_delivered(inbox).map_err(ResourceError::other)?.into_iter().for_each(&mut keep);
         }
+        let read = self.read().map_err(|error| ResourceError::other(error.to_string()))?;
         for (inbox, _, record) in named {
             if let Some((id, home)) = self.locate_in(inbox, record).map_err(ResourceError::other)? {
+                if read.unreadable(Resource::<Message>::CODE, &id, &home).is_some() {
+                    continue;
+                }
                 self.load_at(id, home)?.map(|(home, _, message)| (home, message)).into_iter().for_each(&mut keep);
             }
         }
         Ok(rows.into_values().collect())
+    }
+
+    /// The inboxes holding a message this build cannot read (#5339).
+    fn unread_inboxes(&self) -> Result<UnreadInboxes, ResourceError> {
+        let mut unread = UnreadInboxes::default();
+        for message in self.read().map_err(|error| ResourceError::other(error.to_string()))?.every_unreadable(Resource::<Message>::CODE) {
+            let reason = message.error().to_string();
+            match message.texts.get("inbox") {
+                Some(inbox) => drop(unread.named.entry(inbox.clone()).or_insert(reason)),
+                None => drop(unread.unknown.get_or_insert(reason)),
+            }
+        }
+        Ok(unread)
+    }
+
+    /// Those of `receivers` (old crew addresses) whose inbox holds a message this build cannot
+    /// read, each with why: what waits there is not known.
+    pub async fn unread_seats(&self, namespace: &str, receivers: &[String]) -> Result<BTreeMap<String, String>, ResourceError> {
+        let unread = self.unread_inboxes()?;
+        if unread.named.is_empty() && unread.unknown.is_none() {
+            return Ok(BTreeMap::new());
+        }
+        let roles = self.roles(namespace).await.map_err(ResourceError::invalid)?;
+        let reason = |receiver: &String| Some((receiver.clone(), unread.of(&roles.inbox(receiver).ok()?)?.clone()));
+        Ok(receivers.iter().filter_map(reason).collect())
     }
 
     /// The inboxes old receivers' messages are in. A person's role depends on the message's
@@ -2785,6 +2847,10 @@ impl flotilla_messaging::EngineMessages for MessagePrimitives {
     ) -> Result<Option<flotilla_messaging::SeatMessage>, ResourceError> {
         MessagePrimitives::latest_guidance(self, namespace, seat, after).await
     }
+    async fn unread_seats(&self, namespace: &str, receivers: &[String]) -> Result<BTreeMap<String, String>, ResourceError> {
+        MessagePrimitives::unread_seats(self, namespace, receivers).await
+    }
+
     async fn seat_standings(
         &self,
         namespace: &str,

@@ -7,6 +7,7 @@ use std::{
 
 use flotilla_resources::{
     engine_records::{KindRecords, LogPosition, Record, Since, WriteError},
+    unreadable::UnreadableRecord,
     Resource,
 };
 use futures::stream::BoxStream;
@@ -25,6 +26,8 @@ pub struct MemoryRecords<R: Resource> {
 struct State<R: Resource> {
     /// Every home's records, by name and home.
     records: BTreeMap<(String, String), Record<R>>,
+    /// The records this build cannot read, by name and home: none of them is in `records`.
+    unread: BTreeSet<(String, String)>,
     /// Each home's changes, in order: the name each touched.
     log: BTreeMap<String, Vec<String>>,
     subscribers: Vec<futures::channel::mpsc::UnboundedSender<()>>,
@@ -46,7 +49,7 @@ impl<R: Resource> MemoryRecords<R> {
         Self {
             home: home.to_owned(),
             profile,
-            state: Mutex::new(State { records: BTreeMap::new(), log: BTreeMap::new(), subscribers: Vec::new() }),
+            state: Mutex::new(State { records: BTreeMap::new(), unread: BTreeSet::new(), log: BTreeMap::new(), subscribers: Vec::new() }),
         }
     }
 
@@ -72,15 +75,28 @@ impl<R: Resource> MemoryRecords<R> {
                 status,
             },
         };
+        state.unread.remove(&key);
         state.records.insert(key, record.clone());
         Self::logged(&mut state, home, name);
         record
     }
 
+    /// `home`'s record `name` is held here in a form this build cannot read, until it is held or
+    /// released again; the change reaches this home's readers.
+    pub fn hold_unreadable(&self, home: &str, name: &str) {
+        let mut state = self.state();
+        let key = (name.to_owned(), home.to_owned());
+        state.records.remove(&key);
+        state.unread.insert(key);
+        Self::logged(&mut state, home, name);
+    }
+
     /// `home` no longer holds `name`; the change reaches this home's readers.
     pub fn release(&self, home: &str, name: &str) {
         let mut state = self.state();
-        state.records.remove(&(name.to_owned(), home.to_owned()));
+        let key = (name.to_owned(), home.to_owned());
+        state.records.remove(&key);
+        state.unread.remove(&key);
         Self::logged(&mut state, home, name);
     }
 
@@ -128,6 +144,22 @@ impl<R: Resource> KindRecords<R> for MemoryRecords<R> {
         let state = self.state();
         let names: BTreeSet<&String> = state.records.keys().map(|(name, _)| name).collect();
         Ok(names.into_iter().filter_map(|name| self.resolve(&state, name)).collect())
+    }
+
+    async fn unreadable(&self) -> Result<Vec<UnreadableRecord>, String> {
+        let unread = |(name, home): &(String, String)| UnreadableRecord {
+            kind: R::API_PATHS.kind.to_owned(),
+            code: flotilla_resources::engine_records::KindCode::new("zz"),
+            name: name.clone(),
+            home: home.clone(),
+            column: None,
+            value: None,
+            reason: "it is in a later build's form".to_owned(),
+            created_at: None,
+            texts: BTreeMap::new(),
+            sets: BTreeMap::new(),
+        };
+        Ok(self.state().unread.iter().map(unread).collect())
     }
 
     async fn sources(&self) -> Result<Vec<Record<R>>, String> {

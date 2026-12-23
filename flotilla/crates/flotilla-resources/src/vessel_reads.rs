@@ -114,9 +114,7 @@ pub fn requirement(reads: &dyn LifecycleReads, vessel: &str) -> Result<VesselReq
     let launch = reads.vessels()?.find(vessel)?.ok_or_else(|| format!("no vessel launch {vessel} is held here"))?;
     let convoy = reads
         .convoys()?
-        .named(&launch.convoy, Some(&launch.convoy_home))?
-        .records
-        .pop()
+        .get(&launch.convoy, Some(&launch.convoy_home))?
         .ok_or_else(|| format!("vessel {vessel}'s convoy {} is not held here", launch.convoy))?;
     requirement_of(&convoy, launch.work())
         .cloned()
@@ -175,18 +173,21 @@ fn newest(launches: Vec<VesselRecord>) -> impl Iterator<Item = VesselRecord> {
     newest.into_values()
 }
 
-/// A convoy and its phases, as its vessels are joined with them.
+/// A convoy and its phases, as its vessels are joined with them; none while it is not held here,
+/// or is and does not read.
 type HeldConvoy = Option<(Arc<ConvoyRecord>, ConvoyReading)>;
 
 /// The convoys one read's vessels serve, each read once.
 struct Convoys<'a> {
     reads: &'a dyn LifecycleReads,
     held: BTreeMap<(String, String), HeldConvoy>,
+    /// Those of `held` that are held here and do not read.
+    unread: BTreeSet<(String, String)>,
 }
 
 impl<'a> Convoys<'a> {
     fn new(reads: &'a dyn LifecycleReads) -> Self {
-        Self { reads, held: BTreeMap::new() }
+        Self { reads, held: BTreeMap::new(), unread: BTreeSet::new() }
     }
 
     fn of(&mut self, launch: &VesselRecord) -> Result<HeldConvoy, String> {
@@ -196,6 +197,9 @@ impl<'a> Convoys<'a> {
         }
         // One that cannot be read says nothing of its vessels, which read without it.
         let listing = self.reads.convoys()?.named(&launch.convoy, Some(&launch.convoy_home))?;
+        if !listing.unreadable.is_empty() {
+            self.unread.insert(key.clone());
+        }
         let held = match listing.records.into_iter().next() {
             Some(convoy) => {
                 let phases = phases(self.reads, &convoy)?;
@@ -208,7 +212,7 @@ impl<'a> Convoys<'a> {
     }
 
     /// The newest launch of each work among `launches`, leaving out those released, and those that
-    /// ended otherwise once their convoy is over.
+    /// ended otherwise once their convoy is over: one that does not read is not known to be.
     fn listed(&mut self, launches: Vec<VesselRecord>) -> Result<Vec<VesselRecord>, String> {
         let mut listed = Vec::new();
         for launch in newest(launches) {
@@ -220,7 +224,10 @@ impl<'a> Convoys<'a> {
     }
 
     fn live(&mut self, launch: &VesselRecord) -> Result<bool, String> {
-        Ok(self.of(launch)?.is_some_and(|(_, phases)| !phases.phase.is_terminal()))
+        Ok(match self.of(launch)? {
+            Some((_, phases)) => !phases.phase.is_terminal(),
+            None => self.unread.contains(&(launch.convoy.clone(), launch.convoy_home.clone())),
+        })
     }
 
     fn join(&mut self, launch: VesselRecord) -> Result<VesselRead, String> {

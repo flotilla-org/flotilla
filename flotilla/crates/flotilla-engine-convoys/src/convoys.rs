@@ -14,16 +14,17 @@ use std::{
 
 use flotilla_address::Address;
 use flotilla_engine_store::{
-    views::{ViewRead, Views},
+    unreadable::Selected,
+    views::{Found, ViewRead, Views},
     StoreLog,
 };
 use flotilla_provisioning::engine::account::LaunchBindings;
 use flotilla_resources::{
-    convoy::engine::{Delivery, SettlementEvidence},
+    convoy::engine::{split_launch, Delivery, SettlementEvidence},
     convoy_records::ConvoyMemory,
 };
 use flotilla_schema::{Kind, Timestamp};
-use flotilla_schema_sqlite::stream::Service;
+use flotilla_schema_sqlite::{stream::Service, StoreError};
 use flotilla_state_machines::{
     launch_name,
     machines::convoy::{Convoy, ConvoyEdge, ConvoyLabel, ConvoyRefusal, ConvoyRequest, ConvoySpec, Deliver, MemoryConvoyWorld, Retire},
@@ -101,8 +102,7 @@ impl Convoys {
     /// the `by_launch` index at that home. Absence means no such replica.
     pub fn replica(&self, of: &str, project: &Address, home: &str) -> Result<Option<Resource<Convoy>>, String> {
         let query = ConvoySpec::by_launch(project, &of.into());
-        // The index orders a launch's numbers ascending: the newest is the last.
-        let newest = self.views()?.query_at::<_, Resource<Convoy>>(&query, home).map_err(|error| error.to_string())?.pop();
+        let newest = self.views()?.select_at(&query, home).and_then(newest_launch).map_err(|error| error.to_string())?;
         Ok(newest.map(|launch| Resource::clone(&launch.value)))
     }
 
@@ -120,10 +120,13 @@ impl Convoys {
 
     /// The names of the launches homed here that have not retired, from their declared index: a
     /// controller's start set. An ended launch is among them, as its submitted change requests
-    /// still resolve, and nothing else wakes it once a restart has lost what it reads.
+    /// still resolve, and nothing else wakes it once a restart has lost what it reads; so is one
+    /// that is unreadable, whose own pass is refused.
     pub fn unretired_launches(&self) -> Result<Vec<String>, String> {
-        let unretired = self.views()?.query_at::<_, Resource<Convoy>>(&ConvoySpec::unretired(), &self.home_name);
-        Ok(unretired.map_err(|error| format!("convoys: {error}"))?.into_iter().map(|convoy| convoy.name).collect())
+        let unretired = self.views()?.select_at::<_, Resource<Convoy>>(&ConvoySpec::unretired(), &self.home_name);
+        let unretired = unretired.map_err(|error| format!("convoys: {error}"))?;
+        let unreadable = unretired.unreadable.iter().map(|convoy| convoy.identity.name.clone());
+        Ok(unretired.found.into_iter().map(|convoy| convoy.name).chain(unreadable).collect())
     }
 
     /// The launch named `name` (`<of>#<n>`) homed here, whether or not it is the newest.
@@ -414,4 +417,16 @@ impl std::fmt::Display for EditError {
             EditError::Write { error, .. } => write!(f, "the engine did not write: {error}"),
         }
     }
+}
+
+/// The newest of one name's launches at one home, as `by_launch` orders them: refused while one
+/// that is unreadable is, or may be, newer.
+pub(crate) fn newest_launch(mut launches: Selected<Found<Resource<Convoy>>>) -> Result<Option<Found<Resource<Convoy>>>, StoreError> {
+    let newest = launches.found.pop();
+    let number = newest.as_ref().map(|launch| launch.value.spec().launch);
+    launches.unless(|held| {
+        let held = split_launch(&held.identity.name).map(|(_, number)| number);
+        held.is_none_or(|held| number.is_none_or(|number| held > number))
+    })?;
+    Ok(newest)
 }

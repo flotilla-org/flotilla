@@ -66,9 +66,14 @@ pub trait EnvironmentRecords: Send + Sync {
     /// `name` at whichever home holds it. Environment names are fleet-unique by construction
     /// (`host-direct-<host>`, `env-<vessel>`); when two homes hold one, this home's is preferred.
     fn find(&self, name: &str) -> Result<Option<EnvironmentRecord>, String>;
-    /// This home's environments that have not ended.
+    /// This home's environments that have not ended; refused while one of them cannot be read, for
+    /// a reader that acts on what is not among them.
     fn live(&self) -> Result<Vec<EnvironmentRecord>, String>;
-    /// Every environment at every home this one follows, ended or not.
+    /// Those of [`EnvironmentRecords::live`] that can be read, for a reader that looks for one.
+    fn live_readable(&self) -> Result<Vec<EnvironmentRecord>, String> {
+        self.live()
+    }
+    /// Every environment at every home this one follows that can be read, ended or not.
     fn every(&self) -> Result<Vec<EnvironmentRecord>, String>;
     /// The environments held for `vessel`, across homes, every one, ended or not.
     fn held(&self, vessel: &str) -> Result<Vec<EnvironmentRecord>, String>;

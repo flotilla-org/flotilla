@@ -25,6 +25,7 @@ use flotilla_engine_store::{
 use flotilla_resources::{
     engine_records::{LogPosition, Since, UnloggedJournal},
     manifest_roots::{refusal_evidence, refusals, removals, root_stall, ManifestRoots, PassReport, RootDeclaration, RootView},
+    unreadable::UnreadableRecord,
     DocumentKey, DocumentPhase, DocumentState, ManifestRootSpec, ManifestRootStatus, Resolution, ResolutionAction, ResolutionOutcome,
 };
 use flotilla_schema::{Kind, KindCode, Text, Timestamp};
@@ -149,15 +150,17 @@ impl EngineManifestRoots {
     /// Root `name`'s live generation at each home. A retired generation keeps its records for
     /// attribution but is no longer declared, so no view shows it, as the old store's deleted root.
     fn views(&self, name: Option<&str>) -> Result<Vec<RootView>, String> {
-        Ok(live_roots(&self.reads.viewed()?, name).into_iter().map(|root| self.view(&root.home, &root.value)).collect())
+        Ok(live_roots(&self.reads.viewed()?, name)?.into_iter().map(|root| self.view(&root.home, &root.value)).collect())
     }
 }
 
-/// Root `name`'s (or every root's) live generation at each home, by home, then name.
-fn live_roots(read: &ViewRead, name: Option<&str>) -> Vec<Root> {
+/// Root `name`'s (or every root's) live generation at each home, by home, then name. A read of one
+/// name is refused while a generation of it is unreadable; the listing leaves such a one out.
+fn live_roots(read: &ViewRead, name: Option<&str>) -> Result<Vec<Root>, String> {
     let mut chosen = BTreeMap::<(String, String), Root>::new();
     for home in read.homes() {
-        for root in read.every::<Resource<ManifestRoot>>(home) {
+        let roots = read.every::<Resource<ManifestRoot>>(home).unless(|held| name.is_some_and(|name| base(&held.identity.name) == name));
+        for root in roots.map_err(|error| error.to_string())? {
             if name.is_some_and(|name| base(&root.name) != name) || !matches!(root.value.state(), RootState::Bound { .. }) {
                 continue;
             }
@@ -167,7 +170,7 @@ fn live_roots(read: &ViewRead, name: Option<&str>) -> Vec<Root> {
             }
         }
     }
-    chosen.into_values().collect()
+    Ok(chosen.into_values().collect())
 }
 
 /// Applies `edge` to root `engine` of `roots`; a write that changes nothing is done.
@@ -509,8 +512,8 @@ type RootRecord = flotilla_resources::engine_records::Record<flotilla_resources:
 
 impl EngineManifestRoots {
     /// Every home's live root (named `name`, when given) as the resource.
-    fn objects(&self, read: &ViewRead, name: Option<&str>) -> Vec<RootRecord> {
-        live_roots(read, name)
+    fn objects(&self, read: &ViewRead, name: Option<&str>) -> Result<Vec<RootRecord>, String> {
+        let objects = live_roots(read, name)?
             .into_iter()
             .map(|root| {
                 let view = self.view(&root.home, &root.value);
@@ -526,7 +529,8 @@ impl EngineManifestRoots {
                     status: Some(view.status),
                 }
             })
-            .collect()
+            .collect();
+        Ok(objects)
     }
 }
 
@@ -563,14 +567,18 @@ impl flotilla_resources::engine_records::KindRecords<flotilla_resources::Manifes
     }
 
     async fn get(&self, name: &str) -> Result<Option<RootRecord>, String> {
-        let mut held = self.objects(&self.reads.viewed()?, Some(name));
+        let mut held = self.objects(&self.reads.viewed()?, Some(name))?;
         held.sort_by_key(|object| (object.home != self.home, object.home.clone()));
         Ok(held.into_iter().next())
     }
 
+    async fn unreadable(&self) -> Result<Vec<UnreadableRecord>, String> {
+        self.reads.unreadable(&[ROOT])
+    }
+
     async fn list(&self) -> Result<Vec<RootRecord>, String> {
         let mut by_name = BTreeMap::new();
-        let mut objects = self.objects(&self.reads.viewed()?, None);
+        let mut objects = self.objects(&self.reads.viewed()?, None)?;
         objects.sort_by_key(|object| (object.home != self.home, object.home.clone()));
         for object in objects {
             by_name.entry(object.name.clone()).or_insert(object);
@@ -579,7 +587,7 @@ impl flotilla_resources::engine_records::KindRecords<flotilla_resources::Manifes
     }
 
     async fn sources(&self) -> Result<Vec<RootRecord>, String> {
-        Ok(self.objects(&self.reads.viewed()?, None))
+        self.objects(&self.reads.viewed()?, None)
     }
 
     /// Positioned before the judgements are read, so a change among them is named again, never
@@ -587,7 +595,7 @@ impl flotilla_resources::engine_records::KindRecords<flotilla_resources::Manifes
     async fn positioned(&self) -> Result<(Vec<RootRecord>, LogPosition), String> {
         let read = self.reads.viewed()?;
         let position = LogPosition { homes: read.watermarks(), unlogged: Some(locked(&self.unlogged).read()) };
-        Ok((self.objects(&read, None), position))
+        Ok((self.objects(&read, None)?, position))
     }
 
     async fn position(&self) -> Result<LogPosition, String> {
@@ -610,7 +618,7 @@ impl flotilla_resources::engine_records::KindRecords<flotilla_resources::Manifes
     }
 
     async fn copies(&self, name: &str) -> Result<Vec<RootRecord>, String> {
-        Ok(self.objects(&self.reads.viewed()?, Some(name)))
+        self.objects(&self.reads.viewed()?, Some(name))
     }
 
     async fn apply(

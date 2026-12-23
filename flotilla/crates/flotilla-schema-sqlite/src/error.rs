@@ -66,6 +66,10 @@ pub enum StoreError {
     /// declare, so the parts it does are not the record.
     #[error("the {kind} resource named {name} holds a part this build does not declare, so it reads as unknown")]
     Unread { kind: KindCode, name: String },
+    /// A record held here whose stored value this build cannot decode, such as an address in a form
+    /// a later build wrote: there and unreadable, never absent (#5339).
+    #[error("{kind} `{}` of home {} is held here but this build cannot read it: {reason}", identity.name, identity.home)]
+    Unreadable { kind: String, identity: Box<Identity>, reason: Box<DecodeError> },
     /// A spec edit (`update`) changed what only an edge writes: a `state` column (`column` is
     /// set), or a `records` or `history` table, by an append, a change or a removal (`column` is
     /// `None`). Rows nested in a spec child row the edit inserts or removes go with that row.
