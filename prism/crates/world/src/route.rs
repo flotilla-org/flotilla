@@ -8,7 +8,7 @@ const RATE: f32 = std::f32::consts::TAU / PERIOD as f32;
 const SWING: f32 = 0.54;
 const HALF: f32 = 0.5;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) struct Route {
     phase: f32,
     amount: f32,

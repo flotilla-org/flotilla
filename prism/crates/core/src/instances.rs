@@ -110,6 +110,47 @@ impl<T> Instances<T> {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
+    fn same_order<U>(&self, source: &Instances<U>) -> bool {
+        self.entries
+            .iter()
+            .map(|e| e.0)
+            .eq(source.entries.iter().map(|e| e.0))
+    }
+
+    /// Project once per source tick into a reusable presentation buffer.
+    /// The host lends this buffer to all observers of that tick. Resolve
+    /// picks against the displayed buffer, then check the ID on the source.
+    pub fn project_from<U>(
+        &mut self,
+        source: &Instances<U>,
+        mut sample: impl FnMut(InstanceId, &U) -> T,
+    ) {
+        if self.entries.len() != source.entries.len() {
+            let entries = source
+                .entries
+                .iter()
+                .map(|(id, name, src)| (*id, name.clone(), sample(*id, src)))
+                .collect();
+            *self = Self {
+                entries,
+                positions: source.positions.clone(),
+            };
+            return;
+        }
+        if !self.same_order(source) {
+            for (dst, src) in self.entries.iter_mut().zip(&source.entries) {
+                if dst.0 != src.0 {
+                    dst.0 = src.0;
+                    dst.1.clone_from(&src.1);
+                }
+            }
+            self.positions.clone_from(&source.positions);
+        }
+        for (dst, (id, src)) in self.entries.iter_mut().zip(source.entries()) {
+            dst.2 = sample(id, src);
+        }
+    }
+
     /// Freeze a presentation copy. Keep names, lookup table and values in
     /// place while membership and order are unchanged. Mutations to one
     /// frame cannot affect another frame or the authoritative store.
@@ -117,12 +158,7 @@ impl<T> Instances<T> {
     where
         T: Clone,
     {
-        if self
-            .entries
-            .iter()
-            .map(|e| e.0)
-            .eq(source.entries.iter().map(|e| e.0))
-        {
+        if self.same_order(source) {
             for (dst, src) in self.entries.iter_mut().zip(&source.entries) {
                 dst.2.clone_from(&src.2);
             }
@@ -160,4 +196,26 @@ fn local_lifetime_is_independent_of_name_and_order() {
     a.clear();
     assert_ne!(a.mount("stage", 1).unwrap(), one);
     assert!(a.get(one).is_none());
+}
+
+#[test]
+fn projection_follows_order_and_lifetime_across_membership_changes() {
+    let mut source = Instances::default();
+    let a = source.mount("a", 1).unwrap();
+    let b = source.mount("b", 2).unwrap();
+    let mut out = Instances::default();
+    let sample = |id, n: &i32| (id, *n);
+    out.project_from(&source, sample);
+    source.swap_order(a, b).unwrap();
+    let next = source.replace(a, 3).unwrap();
+    assert_eq!(out.resolve("a"), Some(a));
+    out.project_from(&source, sample);
+    assert!(out.get(a).is_none());
+    assert_eq!(out.resolve("a"), Some(next));
+    assert_eq!(out.name(b), Some("b"));
+    assert!(out.iter().copied().eq([(b, 2), (next, 3)]));
+    source.remove(b).unwrap();
+    out.project_from(&source, sample);
+    assert_eq!(out.get(next), Some(&(next, 3)));
+    assert!(out.resolve("b").is_none());
 }

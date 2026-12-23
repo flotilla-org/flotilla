@@ -88,7 +88,7 @@ fn hit(nodes: &[Node], faces: &[Triangle], p: Vec3, dir: Vec3, radius: f32) -> (
 }
 
 fn pigment(v: &Vertex) -> Vec3 {
-    if v.position[3] == 20. {
+    if crate::deformation::Deformation::decode(v.position[3]).1 == 20. {
         let rgb = v.color[2] as u32;
         Vec3::new(
             (rgb & 255) as f32,

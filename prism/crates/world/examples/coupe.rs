@@ -84,9 +84,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     world.mount_behaviour(&RACE, "road", &prism_world::TRACKSIDE)?;
     if matches!(mode.as_deref(), Some("--launch" | "--launch-bake")) {
         use prism_world::swell;
-        let mut state = [0., 0., 0., 0.2, 0., 0., 15., 0.];
+        let mut drive = prism_world::BoatDrive {
+            seconds: 0.,
+            lead: 0.2,
+        };
+        let mut state = [0., 0., 0., drive.lead, 0., 0., 15., 0.];
         for tick in 0..=108 {
-            state[0] = tick as f32 / 60.;
+            drive.seconds = tick as f32 / 60.;
+            state[0] = drive.seconds;
             world.extract(
                 &swell::COURSE,
                 &Input {
@@ -97,7 +102,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             );
         }
         let mesh = &mut world.output.mesh;
-        let poses = swell::fleet(world.pool.as_ref().unwrap(), mesh, state);
+        let poses = drive.fleet(world.pool.as_ref().unwrap(), mesh);
         if mode.as_deref() == Some("--launch-bake") {
             mesh.bake_rigid();
         }
@@ -162,7 +167,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut output = std::io::stdout().lock();
         for tick in 0..300 {
             let time = tick as f32 / 60.;
-            let state = [time, 0., 0., 0.28 * (time * 2.).cos(), 0., 0., 6., 0.];
+            let drive = prism_world::RaceDrive {
+                seconds: time,
+                lead: 0.28 * (time * 2.).cos(),
+            };
+            let state = [drive.seconds, 0., 0., drive.lead, 0., 0., 6., 0.];
             let wave = std::array::from_fn(|i| {
                 let z = i as f32 * 0.2 - 12.;
                 let distance = time * RACE.speed + z;
@@ -203,7 +212,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 };
                 for (label, camera) in [
                     ("chase", chase),
-                    ("side", prism_world::viewpoint(1, state)),
+                    ("side", prism_world::Shot::Race(drive).camera(1)),
                     ("tyre", tyre),
                 ] {
                     fs::write(
@@ -338,7 +347,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             });
             let lane = (&[0.4; 256], &bands);
             let twin = prism_world::TwinRoad::new([lane, lane]);
-            let state = [0., 0., 0., 0.2, 0., 0., 6., 0.];
+            let drive = prism_world::RaceDrive {
+                seconds: 0.,
+                lead: 0.2,
+            };
+            let state = [drive.seconds, 0., 0., drive.lead, 0., 0., 6., 0.];
             world.extract(
                 &RACE,
                 &Input {
@@ -347,7 +360,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     fingers: [None; 2],
                 },
             );
-            let camera = prism_world::viewpoint(1, state);
+            let camera = prism_world::Shot::Race(drive).camera(1);
             fs::write(
                 out.join(format!("{name}.rgba")),
                 render(&world.output.mesh, camera)?,

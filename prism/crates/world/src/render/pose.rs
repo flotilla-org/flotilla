@@ -17,6 +17,11 @@ pub(super) struct Controls {
 }
 
 impl Controls {
+    #[cfg(test)]
+    pub(super) fn shares_writable_buffers(&self, other: &Self) -> bool {
+        self.palette == other.palette || self.vertices == other.vertices
+    }
+
     pub(super) fn upload(
         d: &Device,
         mesh: &Articulation,

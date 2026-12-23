@@ -32,12 +32,9 @@ impl KitBounds {
             if tag < 0. {
                 return None;
             }
-            // Loaded tyres only lift and expand axially (posePart).
-            let flex = if tag == 22. {
-                x.abs() * 2.5 * 0.014
-            } else {
-                0.
-            };
+            let flex = crate::deformation::Deformation::decode(tag)
+                .0
+                .axial_margin(x);
             let p = Vec3::new(x, y, z);
             lo = lo.min(p - Vec3::X * flex);
             hi = hi.max(p + Vec3::X * flex);
@@ -47,7 +44,10 @@ impl KitBounds {
             centre: (lo + hi) * 0.5,
             extent: (hi - lo) * 0.5,
             radius,
-            follows_route: source.vertices.iter().all(|v| v.position[3] < 9.5),
+            follows_route: source
+                .vertices
+                .iter()
+                .all(|v| crate::deformation::Deformation::decode(v.position[3]).1 < 9.5),
         })
     }
     fn placed(

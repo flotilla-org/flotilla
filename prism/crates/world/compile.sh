@@ -26,3 +26,6 @@ perl -0777 -pi -e 's/\n+\z/\n/' src/guide.wgsl
   -entry sprayView -entry sprayMirror -entry scatterSpray \
   -line-directive-mode none -o src/spray.wgsl
 perl -0777 -pi -e 's/\n+\z/\n/' src/spray.wgsl
+"$compiler" src/rigid.slang -DPRISM_EQUIPMENT=0 -DPRISM_DISPLAY=0 -target wgsl \
+  -entry projectRigid -entry shadeRigid -line-directive-mode none -o src/rigid.wgsl
+perl -0777 -pi -e 's/\n+\z/\n/' src/rigid.wgsl

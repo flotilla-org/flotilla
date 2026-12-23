@@ -52,36 +52,23 @@ pub struct Fluid {
 
 #[cfg(feature = "bells")]
 mod bells;
+
 #[cfg(feature = "racing")]
 pub(crate) mod dynamics;
 #[cfg(feature = "racing")]
 pub use geometry::causeway;
 #[cfg(feature = "boats")]
-pub use geometry::swell;
+pub use geometry::swell::{self, BoatDrive};
 #[cfg(feature = "soundstage")]
 mod soundstage;
 pub(crate) const BANK: f32 = 5.1;
 const SPEED: f32 = crate::rail::SWELL_SPEED;
 mod wet;
 pub use wet::{BankSource, BankWaves, BasinSurface, Pool, SwellFrame};
-#[cfg(feature = "performance")]
-impl Sun {
-    pub fn performance(state: [f32; 8]) -> Self {
-        let level = if state[4] < 0. {
-            0.32
-        } else {
-            state[4].min(1.)
-        };
-        let elevation = 0.138 + 0.13 * level + 0.04 * state[5].clamp(0., 1.);
-        Self {
-            bend: Bend::default(),
-            shaft: [0.; 4],
-            time: state[0],
-            speed: if state[6] == 6. { RACE.speed } else { 0. },
-            direction: Vec3::new(-0.4, elevation, 1.).normalize(),
-        }
-    }
-}
+pub(crate) mod direction;
+pub use direction::{viewpoint, Shot};
+#[cfg(feature = "racing")]
+pub use dynamics::RaceDrive;
 pub struct Input<'a> {
     pub ground: Ground<'a>,
     pub state: [f32; 8],
@@ -157,7 +144,7 @@ pub static TOUCH: Module = Module {
 };
 #[cfg(feature = "racing")]
 pub static COUPES: Module = Module {
-    produce: Some(dynamics::run),
+    produce: Some(direction::race),
     geometry: Some(dynamics::draw),
     effect: Some(sheets::build),
     ..Module::new("racing.coupes")
@@ -203,7 +190,8 @@ pub static SOUNDSTAGE: Recipe = Recipe {
 };
 #[cfg(feature = "bells")]
 pub static CHIMES: Module = Module {
-    produce: Some(bells::play),
+    produce: Some(direction::chimes),
+    geometry: Some(bells::draw),
     receive: Some(bells::crown),
     ..Module::new("bells.chimes")
 };
@@ -500,30 +488,6 @@ pub fn low_chase(
         lens.fov_y = 2. * (half.tan() / (aspect * 0.96)).atan();
     }
     lens
-}
-
-pub fn viewpoint(index: u8, state: [f32; 8]) -> Camera {
-    #[cfg(feature = "boats")]
-    if state[6] == 15. {
-        return swell::camera(index);
-    }
-    #[cfg(feature = "soundstage")]
-    if state[6] == 8. {
-        return soundstage::lens(index);
-    }
-    #[cfg(feature = "racing")]
-    if state[6] == 6. && index == 0 {
-        return dynamics::chase(state[0], state[3]);
-    } else if state[6] == 6. && index == 1 {
-        // Ride inside the gantry braces, with room for a full lead change.
-        return Camera {
-            eye: Vec3::new(4.33, 3.62, -0.26),
-            target: Vec3::new(1.38, 0.45, 0.),
-            fov_y: 1.44,
-        };
-    }
-    let _ = state;
-    camera(index)
 }
 
 #[cfg(all(test, feature = "performance"))]

@@ -7,12 +7,13 @@ use wgpu::{Buffer, Device, Queue};
 const STRIDE: usize = size_of::<PanelContacts>();
 
 pub(super) fn refresh(cache: &mut Vec<PanelContacts>, mesh: &Mesh) -> std::ops::Range<usize> {
-    let len = mesh.assemblies.len() + 1;
+    let len = mesh.assemblies.len() + 1 + mesh.surface_contacts.len();
     let mut first = len;
     let mut end = 0;
     cache.truncate(len);
-    let rows =
-        std::iter::once(&mesh.panel_contacts).chain(mesh.assemblies.iter().map(|m| &m.contacts));
+    let rows = std::iter::once(&mesh.panel_contacts)
+        .chain(mesh.assemblies.iter().map(|m| &m.contacts))
+        .chain(&mesh.surface_contacts);
     for (index, row) in rows.enumerate() {
         if let Some(old) = cache.get_mut(index) {
             if bytemuck::bytes_of(old) == bytemuck::bytes_of(row) {

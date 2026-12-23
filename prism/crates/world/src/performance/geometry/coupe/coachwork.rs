@@ -1,7 +1,7 @@
 use super::*;
 
-const SEAL: Finish = Finish(v(0.005, 0.007, 0.011), 0.82, 0.);
-const SATIN: Finish = Finish(v(0.045, 0.059, 0.092), 0.34, 0.);
+const SEAL: Finish = Shading::Plain.finish(v(0.005, 0.007, 0.011), 0.82, 0.);
+const SATIN: Finish = Shading::Plain.finish(v(0.045, 0.059, 0.092), 0.34, 0.);
 
 fn ramp(x: f32) -> f32 {
     let t = x.clamp(0., 1.);

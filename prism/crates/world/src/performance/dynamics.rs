@@ -189,39 +189,57 @@ fn drive(g: &Ground, time: f32, side: f32, motion: Vec3) -> Car {
 #[derive(Clone, Default)]
 struct Leads(VecDeque<(u64, f32)>);
 
-pub fn run(input: &Input, out: &mut Output) {
-    let tick = (input.state[0] * 60.).round() as u64;
-    let leads = &mut out.memory.edit::<Leads>().0;
-    if let Some(&(last, lead)) = leads.back() {
-        if last == tick {
-            leads.pop_back();
+/// One observation from any motion source. Camera choice is independent.
+#[derive(Clone, Copy)]
+pub struct RaceDrive {
+    pub seconds: f32,
+    pub lead: f32,
+}
+
+impl Leads {
+    fn sample(&mut self, tick: u64, value: f32) -> Vec3 {
+        let leads = &mut self.0;
+        if leads.back().is_some_and(|&(last, _)| last > tick) {
+            leads.clear();
         }
-        for t in (last + 1).max(tick.saturating_sub(35))..tick {
-            leads.push_back((t, lead));
-        }
-    }
-    leads.push_back((tick, input.state[3]));
-    while leads.len() > 36 {
-        leads.pop_front();
-    }
-    let motion = lead_motion(leads);
-    let faders = input.ground.twin.and_then(|t| t.faders);
-    out.annotations.publish(Tyres(out.contacts.len()));
-    out.published.publish(crate::RaceFrame {
-        faders,
-        gap: 4. * motion.x,
-    });
-    let cars = [-1., 1.].map(|side| {
-        let mut car = drive(&input.ground, input.state[0], side, motion);
-        out.contacts.extend(car.tyres);
-        if let Some(route) = input.ground.course.route {
-            for wheel in &mut car.tyres {
-                wheel.sole = route.point(wheel.sole);
+        if let Some(&(last, lead)) = leads.back() {
+            if last == tick {
+                leads.pop_back();
+            }
+            for t in last.saturating_add(1).max(tick.saturating_sub(35))..tick {
+                leads.push_back((t, lead));
             }
         }
-        car
-    });
-    out.published.publish(Cars(cars));
+        leads.push_back((tick, value));
+        while leads.len() > 36 {
+            leads.pop_front();
+        }
+        lead_motion(leads)
+    }
+}
+
+impl RaceDrive {
+    pub fn advance(self, ground: &Ground, out: &mut Output) {
+        let tick = (self.seconds * 60.).round() as u64;
+        let motion = out.memory.edit::<Leads>().sample(tick, self.lead);
+        let faders = ground.twin.and_then(|t| t.faders);
+        out.annotations.publish(Tyres(out.contacts.len()));
+        out.published.publish(crate::RaceFrame {
+            faders,
+            gap: 4. * motion.x,
+        });
+        let cars = [-1., 1.].map(|side| {
+            let mut car = drive(ground, self.seconds, side, motion);
+            out.contacts.extend(car.tyres);
+            if let Some(route) = ground.course.route {
+                for wheel in &mut car.tyres {
+                    wheel.sole = route.point(wheel.sole);
+                }
+            }
+            car
+        });
+        out.published.publish(Cars(cars));
+    }
 }
 
 pub(super) fn draw(input: &Input, source: &crate::Publications, mesh: &mut crate::Mesh) {
@@ -240,7 +258,14 @@ pub(super) fn draw(input: &Input, source: &crate::Publications, mesh: &mut crate
     if mesh.sky == crate::Sky::Clear {
         mesh.sky = crate::Sky::Canyon;
     }
-    Coupe::append_pair(mesh, &poses, faders, input.ground.course.route.is_some());
+    use crate::geometry::coupe::Space;
+    // Sampled circuits already resolved the vehicle poses along the route.
+    let space = if input.ground.course.route.is_some() {
+        Space::World
+    } else {
+        Space::Course
+    };
+    Coupe::append_pair(mesh, &poses, faders, space);
 }
 
 #[cfg(test)]
@@ -484,4 +509,14 @@ mod tests {
             }
         }
     }
+}
+
+#[test]
+fn seeking_discards_future_lead_and_duplicate_ticks_replace() {
+    let mut history = Leads::default();
+    history.sample(100, -1.);
+    history.sample(101, 1.);
+    assert_eq!(history.sample(2, 0.3), v(0.3, 0., 0.));
+    assert_eq!(history.sample(2, 0.5), v(0.5, 0., 0.));
+    assert_eq!(history.sample(1000, 0.5), v(0.5, 0., 0.));
 }

@@ -1,8 +1,8 @@
 use super::*;
 
-const LINER: Finish = Finish(v(0.006, 0.008, 0.011), 0.86, 0.);
-const SEAL: Finish = Finish(v(0.024, 0.026, 0.032), 0.58, 0.);
-const ENAMEL: Finish = Finish(v(0.71, 0.038, 0.014), 0.235, 0.);
+const LINER: Finish = Shading::Plain.finish(v(0.006, 0.008, 0.011), 0.86, 0.);
+const SEAL: Finish = Shading::Plain.finish(v(0.024, 0.026, 0.032), 0.58, 0.);
+const ENAMEL: Finish = Shading::Plain.finish(v(0.71, 0.038, 0.014), 0.235, 0.);
 
 pub(super) fn housing(m: &mut Model, s: f32, axle: f32, paint: Finish) {
     // The tub and folded returns close against both ends of the sill.

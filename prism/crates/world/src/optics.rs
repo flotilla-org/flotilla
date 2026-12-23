@@ -417,6 +417,7 @@ fn named_strip_lights_survive_growth_reorder_and_removal() -> Check<()> {
 #[test]
 #[ignore = "requires Metal"]
 fn independent_car_materials_match_local_placement() -> Check<()> {
+    use crate::geometry::coupe::Space;
     use crate::{Camera, Coupe, CoupePose};
     use glam::vec3;
     let mut capture = capture(512, 320, false)?;
@@ -428,16 +429,16 @@ fn independent_car_materials_match_local_placement() -> Check<()> {
     };
     let sun = Sun::performance([0.; 8]);
     for bake in [false, true] {
-        let mut render = |fixed| {
+        let mut render = |space| {
             let mut mesh = Mesh::default();
-            Coupe::Cyan.append(&mut mesh, &pose, Some(0.5), fixed);
+            Coupe::Cyan.append_in(&mut mesh, &pose, Some(0.5), space);
             if bake {
                 mesh.bake_rigid();
             }
             capture(&mesh, camera, sun, false)
         };
-        let local = render(false)?;
-        let fixed = render(true)?;
+        let local = render(Space::Course)?;
+        let fixed = render(Space::World)?;
         let changed = local
             .as_chunks::<4>()
             .0
@@ -570,5 +571,77 @@ fn sky_ground_and_mist_are_independent_of_facing_cameras() -> Check<()> {
         }
         skies.push(image);
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Metal"]
+fn loaded_finish_matches_baked_contact_on_metal() -> Check<()> {
+    use crate::{tyre, Camera, Coupe, CoupePose};
+    use glam::{vec3, Mat3, Vec3};
+    use std::sync::LazyLock;
+    // Isolate a production wheel. Give its tread the same metal finish with
+    // and without deformation, so a dropped load flag can't pass unnoticed.
+    static WHEELS: LazyLock<[Mesh; 2]> = LazyLock::new(|| {
+        let mut car = Mesh::default();
+        Coupe::Cyan.append_in(
+            &mut car,
+            &CoupePose::level(Vec3::ZERO, 0., 0.),
+            None,
+            crate::geometry::coupe::Space::World,
+        );
+        let wheel = car
+            .rigid
+            .iter()
+            .map(|part| part.source)
+            .find(|m| m.vertices.iter().any(|v| v.position[3] == tyre::RUBBER))
+            .unwrap();
+        [false, true].map(|load| {
+            let mut m = Mesh::default();
+            m.indices.clone_from(&wheel.indices);
+            m.vertices.clone_from(&wheel.vertices);
+            for v in &mut m.vertices {
+                if v.position[3] == tyre::RUBBER {
+                    v.position[3] = if load {
+                        crate::deformation::Deformation::LoadedTyre.encode(3.)
+                    } else {
+                        3.
+                    };
+                    v.color = [0.85, 0.32, 0.08, 0.1];
+                }
+            }
+            m
+        })
+    });
+    let mut capture = capture(512, 320, false)?;
+    let camera = Camera {
+        eye: vec3(0.52, -0.42, -0.78),
+        target: vec3(0., -0.29, 0.),
+        fov_y: 0.36,
+    };
+    let mut render = |load: bool, bake: bool| {
+        let mut mesh = Mesh::default();
+        mesh.place_rigid(&WHEELS[load as usize], Vec3::ZERO, Mat3::IDENTITY);
+        if bake {
+            mesh.bake_rigid();
+        }
+        capture(&mesh, camera, Sun::performance([0.; 8]), false)
+    };
+    let rigid = render(false, false)?;
+    let live = render(true, false)?;
+    let baked = render(true, true)?;
+    let changed = |reference: &[u8]| {
+        live.as_chunks::<4>()
+            .0
+            .iter()
+            .zip(reference.as_chunks::<4>().0)
+            .filter(|(a, b)| a != b)
+            .count()
+    };
+    let signal = changed(&rigid);
+    let error = changed(&baked);
+    eprintln!("loaded vs rigid {signal} pixels, loaded vs CPU {error} pixels");
+    assert!(signal > 1000);
+    assert!(error * 100 < signal);
     Ok(())
 }

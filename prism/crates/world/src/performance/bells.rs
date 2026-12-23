@@ -1,4 +1,4 @@
-//! A tide instrument. Each resonator follows a different slice of deck A.
+//! A tide instrument. Opposite bells share a cam.
 //! Stroke, contact and the visible hammer all use the same kinematic pose.
 use super::*;
 use std::f32::consts::TAU;
@@ -21,29 +21,89 @@ fn rod(m: &mut Mesh, a: Vec3, b: Vec3, r: f32, s: f32, c: Vec3, glow: f32) {
         }
     }
 }
-pub fn play(i: &Input, o: &mut Output) {
-    let m = &mut o.mesh;
+/// One observation of the instrument, independent of camera and signal source.
+#[derive(Clone, Copy)]
+pub(super) struct BellDrive {
+    pub seconds: f32,
+    /// Common downward bias, saturated to 0..1.
+    pub accent: f32,
+    /// Cam lift and meter level for each bell, starting at +Z toward +X.
+    pub levels: [f32; 12],
+}
+
+#[derive(Clone, Copy)]
+struct Hammer {
+    angle: f32,
+    phase: f32,
+    stroke: f32,
+    foot: Vec3,
+    level: f32,
+}
+
+#[derive(Clone)]
+struct Hammers([Hammer; 12]);
+
+impl BellDrive {
+    /// Publish the unclipped poses before the solver resolves penetration.
+    pub fn advance(self, out: &mut Output) {
+        let accent = self.accent.clamp(0., 1.) * 0.2;
+        let poses = std::array::from_fn(|j| {
+            let angle = j as f32 * TAU / 12.;
+            let (s, c) = angle.sin_cos();
+            let level = self.levels[j];
+            let phase = self.seconds * 4.8 + angle * 2.;
+            let stroke = 0.94 + level * 0.45;
+            let base = stroke * (1. + phase.sin()) - 0.24 - accent;
+            let foot = Vec3::new(s, 0., c) * 3.2 + Vec3::Y * base;
+            Hammer {
+                angle,
+                phase,
+                stroke,
+                foot,
+                level,
+            }
+        });
+        // Keep velocity separate from lift. Combining sin and cos changes
+        // rounding on macOS and can alter the contact history.
+        for &Hammer {
+            phase,
+            stroke,
+            foot,
+            ..
+        } in &poses
+        {
+            out.contacts.push(Probe {
+                sole: foot,
+                velocity: Vec3::Y * (stroke * 4.8 * phase.cos()),
+                age: 0.,
+            });
+        }
+        out.published.publish(Hammers(poses));
+    }
+}
+
+pub(super) fn draw(_: &Input, source: &Publications, m: &mut Mesh) {
+    let Some(Hammers(poses)) = source.get::<Hammers>() else {
+        return;
+    };
     let brass = Vec3::new(0.83, 0.41, 0.102);
     let gold = Vec3::new(1., 0.69, 0.29);
     let dark = Vec3::new(0.06, 0.045, 0.115);
-    let t = i.state[0];
-    for j in 0..12 {
-        let a = j as f32 * TAU / 12.;
-        let (s, c) = a.sin_cos();
-        let p = Vec3::new(s, 0., c) * 3.2;
+    for &Hammer {
+        angle: a,
+        foot,
+        level,
+        ..
+    } in poses
+    {
+        let p = Vec3::new(foot.x, 0., foot.z);
         let q = Vec3::new((a + TAU / 12.).sin(), 0., (a + TAU / 12.).cos()) * 3.2;
         let top = 3.65 * Vec3::Y;
-        let tint = Vec3::new(0.09, 0.85, 1.).lerp(Vec3::new(1., 0.1, 0.4), 0.5 + 0.5 * c);
+        let tint = Vec3::new(0.09, 0.85, 1.).lerp(Vec3::new(1., 0.1, 0.4), 0.5 + 0.5 * a.cos());
         rod(m, p + top, q + top, 0.095, 0.095, brass, 0.);
         rod(m, p + top * 1.04, q + top * 1.04, 0.03, 0.03, tint, 2.);
-        let env = i.ground.wave[60 + j * 7];
-        // Opposite bells share a cam. Deck energy sets each cam's lift.
-        let phase = t * 4.8 + a * 2.;
-        let stroke = 0.94 + env * 0.45;
-        let base = stroke * (1. + phase.sin()) - 0.24 - i.state[5].clamp(0., 1.) * 0.2;
-        let foot = p + Vec3::Y * base;
         let at = |y| foot + Vec3::Y * y;
-        let light = 0.45 + 3. * ((0.45 - base) / 0.7).clamp(0., 1.);
+        let light = 0.45 + 3. * ((0.45 - foot.y) / 0.7).clamp(0., 1.);
         let spindle = |y| p + top + Vec3::Y * y;
         rod(m, at(0.78), spindle(0.45), 0.035, 0.035, gold, 0.);
         // Bronze skirt, rolled lip, glowing throat and stepped crown.
@@ -62,7 +122,7 @@ pub fn play(i: &Input, o: &mut Output) {
         ] {
             rod(m, at(bottom), at(y), r, next, color, glow);
         }
-        let meter = 0.48 + env * 1.15;
+        let meter = 0.48 + level * 1.15;
         rod(m, spindle(-0.23), spindle(-0.15), 0.045, 0.155, gold, 0.);
         rod(m, spindle(-0.15), spindle(0.17), 0.155, 0.155, dark, 0.);
         rod(m, spindle(0.17), spindle(0.24), 0.155, 0.12, gold, 0.);
@@ -76,11 +136,6 @@ pub fn play(i: &Input, o: &mut Output) {
             gold,
             0.,
         );
-        o.contacts.push(Probe {
-            sole: foot,
-            velocity: Vec3::Y * (stroke * 4.8 * phase.cos()),
-            age: 0.,
-        });
     }
 }
 
@@ -138,4 +193,44 @@ pub fn crown(pool: &Pool, mesh: &mut Mesh) {
     }
 }
 
-// Concentric floor inlays double as a scale for reading travelling fronts.
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hammer_contacts_and_geometry_use_the_published_levels() {
+        let levels: [f32; 12] = std::array::from_fn(|j| j as f32 / 12.);
+        let mut wave = [0.; 256];
+        for (j, level) in levels.into_iter().enumerate() {
+            wave[60 + j * 7] = level;
+        }
+        let input = Input {
+            ground: Ground::road(&wave),
+            state: [0.5, 0., 0., 0., 0., 1.8, 0., 0.],
+            fingers: [None; 2],
+        };
+        let mut deck = Output::default();
+        CHIMES.produce.unwrap()(&input, &mut deck);
+        assert_eq!(deck.contacts.len(), 12);
+        let poses = &deck.published.get::<Hammers>().unwrap().0;
+        for (j, hammer) in poses.iter().enumerate() {
+            assert_eq!(hammer.level, levels[j]);
+            assert_eq!(hammer.foot, deck.contacts[j].sole);
+        }
+        // Hammer zero has no level input and the accent saturates at one.
+        let height = 0.94 * (1. + 2.4_f32.sin()) - 0.24 - 0.2;
+        assert!((deck.contacts[0].sole.y - height).abs() < 1e-5);
+        assert!(deck.mesh.vertices.is_empty());
+        let mut replay = Mesh::default();
+        let draw = CHIMES.geometry.unwrap();
+        draw(&input, &deck.published, &mut deck.mesh);
+        let other = Input {
+            ground: Ground::road(&[0.; 256]),
+            state: [0.; 8],
+            fingers: [None; 2],
+        };
+        draw(&other, &deck.published, &mut replay);
+        assert!(!replay.vertices.is_empty());
+        assert!(replay == deck.mesh);
+    }
+}

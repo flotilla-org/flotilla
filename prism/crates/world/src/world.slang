@@ -1,3 +1,6 @@
+#ifndef PRISM_RIGID
+#define PRISM_RIGID false
+#endif
 #include "shaders/finish.slang"
 #include "shaders/optics.slang"
 // Column vectors packed by glam. Spell out the multiply to avoid backend matrix conventions.
@@ -64,23 +67,13 @@ struct Placement {
 float3 rotatePart(Placement pose,float3 p) {
     return pose.right*p.x+pose.up*p.y+pose.forward*p.z;
 }
+#include "deformation.slang"
 void posePart(inout float4 p, inout float4 n, Placement pose) {
     if(pose.translation.w!=0.) {
         let x=p.x;
         p.xyz=rotatePart(pose,p.xyz);
         n.xyz=rotatePart(pose,n.xyz);
-        // Loaded tyre profile, also used by the CPU in tyre.rs.
-        if(p.w==22. && p.y<-.27) {
-            let radial=p.xyz-pose.right*x;
-            let radius=length(radial);
-            let down=-radial.y/radius;
-            let lift=max(.355*down-.342,0.);
-            let flex=saturate((radius-.269)/.060);
-            p.y+=lift*flex;
-            p.xyz+=pose.right*(x*2.5*lift*flex);
-            let tangent=float3(0.,1.,0.)+radial*(down/radius);
-            if(lift>0.) n.xyz=normalize(n.xyz+tangent*(n.y*flex*.355/radius));
-        }
+        deformPart(p,n,pose.right,x);
         if(pose.translation.w>1.) p.w+=32.;
     }
     p.xyz+=pose.translation.xyz;
@@ -252,6 +245,7 @@ float3 environmentClear(float3 ray,float roughness) {
 }
 float3 environment(float3 ray,float roughness) {
     let clear=environmentClear(ray,roughness);
+    if(PRISM_RIGID) return clear;
     if(frame.lighting.sky==ALPINE_SKY) {
         let haze=exp(-4.6*abs(ray.y));
         let glow=pow(saturate(dot(ray,frame.sun.xyz)),9.);
@@ -345,7 +339,7 @@ float visibility(float3 p,float3 n) {
 }
 
 float3 mist(float3 color,float3 delta) {
-    if(frame.lighting.sky==ALPINE_SKY) {
+    if(!PRISM_RIGID && frame.lighting.sky==ALPINE_SKY) {
         let range=length(delta);
         let air=atmosphere(-normalize(delta));
         let transmittance=exp(-range*float3(.012,.009,.006)*(1.-exp(-.045*range)));
@@ -473,6 +467,7 @@ float3 shadeMaterial(Surface s,float3 eye,float4 bounce) {
     float rough=clamp(s.normal.w,.12,1.);
     float3 paint=s.paint.rgb;
     float access=1.-s.transfer.a;
+#ifndef PRISM_BASE_MATERIALS
     if(abs(tag-24.5)<.75) {
         let footprint=frame.motion.w/max(.00001,s.clip.w*max(.15,dot(n,v)));
         mineralSurface(p,footprint,tag>24.5,paint,n,rough);
@@ -524,7 +519,9 @@ float3 shadeMaterial(Surface s,float3 eye,float4 bounce) {
         float3 up=float3(0.,1.,0.);
         n=normalize(n+(up-n*n.y)*exposed*(.13*cos(phase)+.07*vein+.45*chip+.28*grainy));
     }
+#endif // base materials
     let shadow=visibility(p,n);
+#ifndef PRISM_BASE_MATERIALS
     if(tag>5.5 && tag<9.5) return matter(s,n,v,l,shadow);
 #if PRISM_EQUIPMENT
     if(tag>9.5 && tag<15.5) {
@@ -538,6 +535,7 @@ float3 shadeMaterial(Surface s,float3 eye,float4 bounce) {
     // Flocked wheel housing. Baked aperture attenuates skylight only.
     if(abs(tag-23.)<.5)
         return paint*(s.paint.w*float3(.5,.62,.9)+shadow*saturate(dot(n,l))*float3(2.3,1.32,.75));
+#endif // base materials
     let enamel=abs(tag-20.)<.5;
     let window=abs(tag-21.)<.5;
     let custom=enamel && s.paint.w<-.5;
@@ -550,6 +548,7 @@ float3 shadeMaterial(Surface s,float3 eye,float4 bounce) {
     let nl=saturate(dot(n,l));
     let nv=saturate(dot(n,v));
     let h=normalize(v+l);
+#ifndef PRISM_BASE_MATERIALS
     if(enamel) {
         // Metallic base under a smooth dielectric coat. A broader, tinted
         // lobe carries the sky across the creases and loses chroma edge on.
@@ -579,6 +578,7 @@ float3 shadeMaterial(Surface s,float3 eye,float4 bounce) {
             rough=clamp(rough+detail*pigment.y*(.12*fleck-.08*flake),.12,1.);
         }
     }
+#endif // base materials
     let nh=saturate(dot(n,h));
     let a=rough*rough;
     let a2=a*a;
@@ -599,6 +599,7 @@ float3 shadeMaterial(Surface s,float3 eye,float4 bounce) {
     let r=reflect(-v,n);
     let env=environment(r,rough)+float3(.16,.75,1.3)*pow(saturate(dot(r,normalize(float3(1.,.5,-.2)))),10.);
     color+=access*lerp(env,bounce.rgb,bounce.a)*reflectedRay(material,nv)*(1.-.88*rough);
+#ifndef PRISM_BASE_MATERIALS
     // Clear lacquer over metallic base coat. The track's horizon and two
     // long luminous strips reflect continuously across curved panels.
     if((enamel && layers.z>0.) || window) {
@@ -616,6 +617,7 @@ float3 shadeMaterial(Surface s,float3 eye,float4 bounce) {
     else if(frame.lighting.fill!=0u) {
         color+=lightStrips(p,n,r,diffuse,.04,max(.04,rough*.23),true);
     }
+#endif // base materials
     if(drop) color=.38*color+float3(.4,1.5,1.9)*(.08+pow(1.-nv,3.));
     return color;
 }

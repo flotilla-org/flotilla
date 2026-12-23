@@ -102,16 +102,9 @@ fn posePart_0( p_1 : ptr<function, vec4<f32>>,  n_0 : ptr<function, vec4<f32>>, 
         (*n_0).x = _S4.x;
         (*n_0).y = _S4.y;
         (*n_0).z = _S4.z;
-        var _S5 : bool;
-        if(((*p_1).w) == 22.0f)
-        {
-            _S5 = (((*p_1).y) < -0.27000001072883606f);
-        }
-        else
-        {
-            _S5 = false;
-        }
-        if(_S5)
+        var _S5 : bool = (((*p_1).w) >= 64.0f);
+        (*p_1)[i32(3)] = select((*p_1).w, (*p_1).w - 64.0f, _S5);
+        if((((_S5 | ((((*p_1).w) == 22.0f)))) & ((((*p_1).y) < -0.27000001072883606f))))
         {
             var _S6 : vec3<f32> = (*p_1).xyz - pose_1.right_0 * vec3<f32>(_S2);
             var _S7 : f32 = length(_S6);

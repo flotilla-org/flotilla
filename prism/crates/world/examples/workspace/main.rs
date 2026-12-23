@@ -2,7 +2,7 @@
 mod gallery;
 use gallery::{Gallery, Raster, H, W};
 use glam::Vec3;
-use prism_world::{Camera, Renderer, Sun};
+use prism_world::{AssemblyPool, Camera, RendererStartup, SceneUpdate, Sun};
 use std::{fs, path::Path};
 use wgpu::*;
 #[path = "../../src/support.rs"]
@@ -17,7 +17,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (device, queue) = block_on(adapter.request_device(&Default::default()))?;
     let format = TextureFormat::Rgba8UnormSrgb;
 
-    let mut renderer = Renderer::new(&device, format);
+    let independent = std::env::args_os()
+        .skip(2)
+        .any(|arg| arg == "--independent");
+    let startup = RendererStartup {
+        parallel: independent,
+        trace: std::env::var_os("PRISM_TRACE").is_some(),
+        ..Default::default()
+    };
+    let pool = independent.then(|| AssemblyPool::new(&device));
+    let mut observers: Vec<_> = (0..if independent { 2 } else { 1 })
+        .map(|_| {
+            let mut renderer = startup.build(&device, format);
+            renderer.set_assembly_pool(pool.clone());
+            renderer
+        })
+        .collect();
     let size = Extent3d {
         width: 1600,
         height: 900,
@@ -41,7 +56,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         mapped_at_creation: false,
     });
     let mut groups = vec![vec![1, 2, 3], vec![4, 5, 6], vec![7, 8, 9]];
-    let mut gallery = Gallery::new(&groups, 5);
+    let mut gallery = Gallery::new(&groups, 5, independent);
     let cameras = [
         Camera {
             eye: Vec3::new(-2.7, 5.8, -9.),
@@ -61,56 +76,60 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         shaft: [0.; 4],
         bend: Default::default(),
     };
-    let mut capture =
-        |gallery: &Gallery, name: &str| -> Result<[Vec<u8>; 2], Box<dyn std::error::Error>> {
-            let mut images = [vec![], vec![]];
-            for (index, camera) in cameras.into_iter().enumerate() {
-                let mut e = device.create_command_encoder(&Default::default());
-                if index == 0 {
-                    renderer.prepare(&device, &queue, &mut e, &gallery.mesh, sun);
-                }
-                assert!(renderer.redraw(
-                    &device,
-                    &queue,
-                    &mut e,
-                    &view,
-                    [size.width, size.height],
-                    camera,
-                    false
-                ));
-                e.copy_texture_to_buffer(
-                    tex.as_image_copy(),
-                    TexelCopyBufferInfo {
-                        buffer: &buffer,
-                        layout: TexelCopyBufferLayout {
-                            offset: 0,
-                            bytes_per_row: Some(size.width * 4),
-                            rows_per_image: None,
-                        },
-                    },
-                    size,
-                );
-                queue.submit([e.finish()]);
-                buffer.slice(..).map_async(MapMode::Read, |r| r.unwrap());
-                device.poll(PollType::wait_indefinitely())?;
-                images[index] = buffer.slice(..).get_mapped_range()?.to_vec();
-                buffer.unmap();
-                fs::write(out.join(format!("{name}-{index}.rgba")), &images[index])?;
+    let mut capture = |gallery: &Gallery,
+                       name: &str,
+                       change: SceneUpdate|
+     -> Result<[Vec<u8>; 2], Box<dyn std::error::Error>> {
+        let mut images = [vec![], vec![]];
+        for (index, camera) in cameras.into_iter().enumerate() {
+            let mut e = device.create_command_encoder(&Default::default());
+            let renderer = &mut observers[if independent { index } else { 0 }];
+            if independent || index == 0 {
+                renderer.update(&device, &queue, &mut e, &gallery.mesh, sun, change);
             }
-            assert!(images[0] != images[1]);
-            Ok(images)
-        };
+            assert!(renderer.redraw(
+                &device,
+                &queue,
+                &mut e,
+                &view,
+                [size.width, size.height],
+                camera,
+                false
+            ));
+            e.copy_texture_to_buffer(
+                tex.as_image_copy(),
+                TexelCopyBufferInfo {
+                    buffer: &buffer,
+                    layout: TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(size.width * 4),
+                        rows_per_image: None,
+                    },
+                },
+                size,
+            );
+            queue.submit([e.finish()]);
+            buffer.slice(..).map_async(MapMode::Read, |r| r.unwrap());
+            device.poll(PollType::wait_indefinitely())?;
+            images[index] = buffer.slice(..).get_mapped_range()?.to_vec();
+            buffer.unmap();
+            fs::write(out.join(format!("{name}-{index}.rgba")), &images[index])?;
+        }
+        assert!(images[0] != images[1]);
+        Ok(images)
+    };
     for id in 1..=9 {
         gallery.publish(id, &raster(id), 75);
     }
     let topology = gallery.mesh.indices.clone();
     let storage = gallery.mesh.vertices.as_ptr();
-    let before = capture(&gallery, "initial")?;
+    let traffic = gallery.selected_ranges();
+    let before = capture(&gallery, "initial", SceneUpdate::Rebuild)?;
     let position = gallery.position(5);
     for t in 0..120 {
         gallery.publish(5, &raster(t), t as u8 * 2);
     }
-    let live = capture(&gallery, "live")?;
+    let live = capture(&gallery, "live", SceneUpdate::Fixed(&traffic))?;
     assert_eq!(gallery.queries, 1);
     assert_eq!(gallery.mesh.vertices.as_ptr(), storage);
     assert_eq!(gallery.mesh.indices, topology);
@@ -121,9 +140,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     gallery.regroup(&groups);
     assert_ne!(position, gallery.position(5));
     assert_eq!(fixed, gallery.position(1));
-    let regroup = capture(&gallery, "regroup")?;
+    let regroup = capture(&gallery, "regroup", SceneUpdate::Rebuild)?;
     gallery.publish(5, &raster(96), 200);
-    let final_pair = capture(&gallery, "final")?;
+    let final_pair = capture(&gallery, "final", SceneUpdate::Fixed(&traffic))?;
     assert_eq!(gallery.queries, 2);
     assert_eq!(gallery.mesh.vertices.as_ptr(), storage);
     assert_eq!(gallery.mesh.indices, topology);
@@ -154,7 +173,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
-    assert_eq!(renderer.prepare_count(), 4);
+    for renderer in &observers {
+        assert_eq!(renderer.prepare_count(), if independent { 4 } else { 2 });
+        println!(
+            "static {} bytes, pool hits {}, dynamic {} bytes",
+            renderer.assembly_upload_bytes(),
+            renderer.assembly_pool_hits(),
+            renderer.dynamic_mesh_bytes()
+        );
+    }
+    if independent {
+        assert!(observers[0].assembly_upload_bytes() > 0);
+        assert_eq!(observers[1].assembly_upload_bytes(), 0);
+        assert!(observers[1].assembly_pool_hits() > 0);
+    }
     println!("4 snapshots, 8 renders, 120 traffic updates without regroup, 2 grouped reads, 1 geometry build.");
     Ok(())
 }
