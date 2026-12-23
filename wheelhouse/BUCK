@@ -2249,7 +2249,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "picker",
-        "CARGO_MANIFEST_DIR": "crates/wheelhouse-ffi",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-ffi.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
