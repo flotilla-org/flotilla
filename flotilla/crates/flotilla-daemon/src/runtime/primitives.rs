@@ -232,7 +232,8 @@ struct Causes {
     evidence: bool,
     /// The notes on a convoy an open message has a condition on changed.
     noted: bool,
-    /// A crew session at another home changed: what waited for its end may be due here.
+    /// A crew session at another home changed, or a home was linked or unlinked: what waited for
+    /// such a session's end may be due here.
     elsewhere: bool,
 }
 
@@ -426,6 +427,7 @@ impl MessageDelivery {
         let reads = self.state.daemon.lifecycle_reads();
         let mut notes = reads.convoys().ok().map(|convoys| convoys.memory().subscribe());
         let mut answering = self.state.agents_answering.subscribe();
+        let mut linked = self.state.daemon.linked_homes();
         loop {
             metrics.wakes.increment();
             metrics.woke("pass");
@@ -463,6 +465,9 @@ impl MessageDelivery {
                 Ok(()) = self.logs_ended.changed() => {}
                 () = noted(&mut notes, &self.open) => {
                     self.causes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).noted = true;
+                }
+                Ok(()) = linked.changed() => {
+                    self.causes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).elsewhere = true;
                 }
                 environment = answered(&mut answering, &waiting) => self.retry_now(environment.as_ref()),
                 () = async {

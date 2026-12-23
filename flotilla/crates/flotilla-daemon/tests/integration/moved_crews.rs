@@ -231,9 +231,7 @@ impl Move {
         for name in names {
             let typed = self.old.fleet.counts().turns_received;
             self.tell_from(&self.old.fleet, name).await;
-            while self.old.fleet.counts().turns_received == typed {
-                tokio::time::sleep(Duration::from_secs(1)).await;
-            }
+            typed_after(&self.old.fleet, typed).await;
         }
         tokio::time::sleep(Duration::from_secs(5)).await;
     }
@@ -303,6 +301,17 @@ fn message_to(convoy: &str, name: &str, body: &str) -> CommandAction {
     let mut document = operator_message(name, &inbox.to_string());
     document["spec"]["body"] = body.into();
     CommandAction::ResourceApply { namespace: NAMESPACE.into(), document }
+}
+
+/// Waits until `daemon`'s crews have been typed more than `typed` turns.
+async fn typed_after(daemon: &TestDaemon, typed: u64) {
+    for _ in 0..600 {
+        if daemon.counts().turns_received > typed {
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    panic!("no turn is typed after the first {typed}: {:?}", daemon.counts());
 }
 
 /// Where message `name` stands as `daemon` shows it to a person, and what it says of that.
@@ -396,9 +405,7 @@ async fn a_moved_crew_whose_log_is_never_closed_launches_after_a_bounded_wait_an
     role.old_uplink.now_serves(Serves::NoUpload);
     let typed = role.old.fleet.counts().turns_received;
     role.send("on-its-way").await;
-    while role.old.fleet.counts().turns_received == typed {
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
+    typed_after(&role.old.fleet, typed).await;
     tokio::time::sleep(Duration::from_secs(5)).await;
     role.roll().await;
     let rolled = tokio::time::Instant::now();
@@ -472,6 +479,8 @@ async fn messages_sent_from_either_host_during_a_move_reach_the_new_launch() {
     role.roll().await;
     role.old.fleet.wait_logged("terminal_session", &first, "Gone").await;
     role.tell_from(&role.old.fleet, "from-the-old-host").await;
+    // Paused time gives both the same instant otherwise, and neither is the earlier.
+    tokio::time::sleep(Duration::from_millis(1)).await;
     role.tell_from(&role.new, "from-the-new-host").await;
     let (moved, _) = role.launched(&role.new).await;
     role.received_once_by(&moved, &["from-the-old-host", "from-the-new-host"]).await;
@@ -527,9 +536,7 @@ async fn a_new_host_that_restarts_before_its_receipt_types_nothing_again() {
     let typed = role.new.counts().turns_received;
     role.roll().await;
     let (moved, _) = role.launched(&role.new).await;
-    while role.new.counts().turns_received == typed {
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
+    typed_after(&role.new, typed).await;
     assert_eq!(status(&role.new, "first").await.0, "Pending", "it is typed behind the launch's first turn");
     let typed = role.new.counts().turns_received;
     role.new = role.new.restart().await;
@@ -539,7 +546,7 @@ async fn a_new_host_that_restarts_before_its_receipt_types_nothing_again() {
 
 // Behaviour: the old host goes down before the new one hears that the crew's launch there ended. That
 // launch may have taken the message up, so it waits, saying for which host, until that is back; what
-// is sent to the new launch meanwhile does not wait.
+// is sent to the new launch waits behind it only until that host is known to be down.
 #[tokio::test(start_paused = true)]
 async fn a_message_waits_for_a_host_that_went_down_before_its_launch_was_seen_to_end() {
     let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::INFO);
@@ -553,14 +560,20 @@ async fn a_message_waits_for_a_host_that_went_down_before_its_launch_was_seen_to
     // From here the new host hears nothing of the old one.
     role.old.fleet.stop_answering();
     let (moved, _) = role.launched(&role.new).await;
-    let old = role.old.fleet.stop().await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     tell(&role.new, &role.convoy, "sent-since", &said("sent-since")).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let (state, reason) = status(&role.new, "sent-since").await;
+    assert_eq!(state, "Pending", "the earlier one goes first while the old host may answer");
+    assert!(reason.contains("waiting on host old: a message sent before this one"), "{reason}");
+    let typed = role.new.counts().turns_received;
+    let old = role.old.fleet.stop().await;
+    typed_after(&role.new, typed).await;
     tokio::time::sleep(LONG_TURN * 3).await;
+    assert_ne!(status(&role.new, "sent-since").await.0, "Pending", "a host that is down holds up only its own");
     let (state, reason) = status(&role.new, "waiting").await;
     assert_eq!(state, "Pending");
     assert!(reason.contains("waiting on host old"), "{reason}");
-    assert_ne!(status(&role.new, "sent-since").await.0, "Pending", "what was sent to the new launch does not wait");
     role.old_uplink.now_serves(Serves::Promptly);
     role.old.fleet = old.start().await;
     role.received_once_by(&moved, &["sent-since", "waiting"]).await;

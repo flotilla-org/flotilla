@@ -140,7 +140,8 @@ impl MessagePrimitives {
     /// whichever home stores them, in the order they were sent. While a session of its crew at
     /// another home has not ended, that session may take what it was given: until then this one is
     /// given only what this home admitted after it started, which reached the other home behind its
-    /// start. One that a newer session replaced is given nothing. Those `rules` only note are
+    /// start, and none of that ahead of an earlier message while the other home is followed, as its
+    /// session's end is on the way. One that a newer session replaced is given nothing. Those `rules` only note are
     /// received here, and those `held` are only named.
     pub async fn waiting_for(
         &self,
@@ -163,7 +164,12 @@ impl MessagePrimitives {
                 return Ok(due);
             }
             waiting = self.waiting_at(&read, inboxes, &crew, read.homes())?;
-            waiting.retain(|(at, waiting)| others.is_empty() || (*waiting.message.home == *self.home && *at > own.created_at));
+            let ready = |at: CreatedAt, home: &str| others.is_empty() || (home == self.home && at > own.created_at);
+            if self.settling(others.iter().copied()) {
+                let first_held = waiting.iter().position(|(at, waiting)| !ready(*at, &waiting.message.home));
+                waiting.truncate(first_held.unwrap_or(waiting.len()));
+            }
+            waiting.retain(|(at, waiting)| ready(*at, &waiting.message.home));
         } else {
             // The inbox here knows every receipt for its own, as no session elsewhere has any.
             let mut latest = CreatedAt(i64::MIN);
@@ -197,6 +203,12 @@ impl MessagePrimitives {
             }
         }
         Ok(due)
+    }
+
+    /// Whether the end of each of `sessions` can still be heard: its home is this one or is followed.
+    fn settling<'a>(&self, mut sessions: impl Iterator<Item = &'a CrewSession>) -> bool {
+        let followed = self.followed_homes();
+        sessions.all(|session| session.home == self.home || followed.contains(&session.home))
     }
 
     /// Records the delivery of `message`, which its rule only notes, and its receipt where `receive`.
@@ -358,10 +370,22 @@ impl MessagePrimitives {
         let sessions = sessions_holding(read, &resource.spec().inbox)?;
         let mut running = sessions.iter().rev().filter(|session| !session.ended);
         let Some(newest) = running.next() else { return Ok(None) };
-        if home == newest.home && created > newest.created_at {
-            return Ok(None);
+        let earlier: Vec<_> = running.filter(|session| session.home != newest.home).collect();
+        let ready = |at: CreatedAt, home: &str| home == newest.home && at > newest.created_at;
+        if ready(created, home) {
+            let Some(last) = earlier.first().filter(|_| self.settling(earlier.iter().copied())) else { return Ok(None) };
+            let inboxes = BTreeSet::from([resource.spec().inbox.clone()]);
+            let waiting = self.waiting_at(read, &inboxes, &sessions, read.homes())?;
+            let behind = waiting.iter().any(|(at, waiting)| *at < created && !ready(*at, &waiting.message.home));
+            return Ok(behind.then(|| {
+                let host = self.host_named(&last.home);
+                format!(
+                    "waiting on host {host}: a message sent before this one waits for the crew's earlier session {} there to end",
+                    last.name
+                )
+            }));
         }
-        if let Some(earlier) = running.find(|session| session.home != newest.home) {
+        if let Some(earlier) = earlier.first() {
             let host = self.host_named(&earlier.home);
             return Ok(Some(format!(
                 "waiting on host {host}: the end of the crew's earlier session {} there is not known yet",
