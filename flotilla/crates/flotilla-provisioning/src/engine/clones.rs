@@ -14,7 +14,7 @@ use flotilla_resources::{
 };
 use flotilla_schema::{Kind, Ref, Timestamp};
 use flotilla_schema_sqlite::StoreHandle;
-use flotilla_state_machines::Resource;
+use flotilla_state_machines::{machines::lifecycle::LifecycleState, CauseCategory, Resource};
 
 use super::{
     reads::{indexed, keyed, latest, view, ReadError, Reading, StoreReads, View},
@@ -51,6 +51,7 @@ fn record(read: &Reading, view: View<CloneKind>) -> Result<CloneRecord, ReadErro
     let default_branch = read.get::<CloneFacts>(&view.name, &view.home).and_then(|found| found.value.default_branch.clone());
     Ok(CloneRecord {
         reading: view.judgement.reading(),
+        refused: matches!(&view.state, LifecycleState::GaveUp { cause } if cause.category == CauseCategory::Refused),
         spec: spec_of(&view.request),
         discovered: view.request.discovered,
         requested_at: view.created,

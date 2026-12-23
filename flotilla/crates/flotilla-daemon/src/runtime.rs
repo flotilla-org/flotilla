@@ -1602,6 +1602,7 @@ fn spawn_convoy_controller(
                 daemon.convoy_engine_path(),
                 daemon.crew_message_path(),
             )
+            .with_attentions(daemon.attentions())
             .with_forges(daemon.forge_records())
             .with_change_requests(surface.keyed(), daemon.crew().change_request_stale_after())
             .with_artifacts(surface.keyed())

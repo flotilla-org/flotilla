@@ -5491,6 +5491,7 @@ mod tests {
                 discovered: false,
                 requested_at: chrono::DateTime::UNIX_EPOCH,
                 reading,
+                refused: false,
                 default_branch: None,
             }))
         }

@@ -963,8 +963,10 @@ async fn stale_busy_screen_does_not_stall() {
     assert!(case.status().await.stalled.is_none());
 }
 
+// A failing clone stands as one controller row while it retries, stalling nothing; once it gives up
+// it has no row, since its checkout gives up with it and the convoy ends.
 #[tokio::test(start_paused = true)]
-async fn clone_controller_rows_judge_transient_terminal_and_exhausted_failures() {
+async fn clone_controller_rows_stand_while_a_clone_retries() {
     let (_, home) = engine_backend().await;
     let wake = supervision_wake(&home);
     let launch = home.admit("delivery", convoy_spec(), single_agent("coder")).await;
@@ -1001,17 +1003,6 @@ async fn clone_controller_rows_judge_transient_terminal_and_exhausted_failures()
         wake.judge_stalls("flotilla", &objects).await.expect("judge clone controller row");
         home.view(&launch).await.status.expect("status").stalled
     };
-    // A transient failure retries without stalling.
-    clones.retry(&first, "network unreachable");
-    assert_eq!(judge_clone().await.as_ref().map(|stalled| stalled.evidence.as_str()), None);
-    // A clone that gives up stalls with its cause.
-    clones.finish(&first, flotilla_provisioning_testkit::Ending::GaveUp("repository not found"));
-    assert_eq!(judge_clone().await.as_ref().map(|stalled| stalled.evidence.as_str()), Some("repository not found"));
-    // Its next launch, its attempts spent, gives up in the same step (the Clone policy's three
-    // tries) and stalls with the last failure's cause. A launch read between spending its attempts
-    // and giving up stalls as retrying without progress (`wake::clone_retry_tests`).
-    let second = clones.request(&repository, &clone_spec, false);
-    assert_ne!(second, first, "a clone that gave up is requested again as its next launch");
     let clone_row = || async {
         wake.subscriptions
             .rows()
@@ -1022,7 +1013,7 @@ async fn clone_controller_rows_judge_transient_terminal_and_exhausted_failures()
     };
     let mut standing_row_id = None;
     for _ in 0..2 {
-        clones.retry(&second, "network unreachable");
+        clones.retry(&first, "network unreachable");
         assert_eq!(judge_clone().await.as_ref().map(|stalled| stalled.evidence.as_str()), None, "retries short of the policy");
         let id = clone_row().await.expect("clone controller row");
         assert!(
@@ -1031,8 +1022,10 @@ async fn clone_controller_rows_judge_transient_terminal_and_exhausted_failures()
         );
         standing_row_id = Some(id);
     }
-    clones.retry(&second, "network unreachable");
-    assert_eq!(judge_clone().await.as_ref().map(|stalled| stalled.evidence.as_str()), Some("network unreachable"));
+    // The Clone policy's third try is its last.
+    clones.retry(&first, "network unreachable");
+    assert_eq!(judge_clone().await.as_ref().map(|stalled| stalled.evidence.as_str()), None);
+    assert_eq!(clone_row().await, None, "a clone that gave up has no row");
 }
 
 // #2499: Landing keeps its exit gates while the observed maker waits at a
