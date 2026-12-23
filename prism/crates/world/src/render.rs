@@ -88,8 +88,8 @@ mod receivers;
 #[cfg(test)]
 mod resolve_test;
 mod shadows;
-mod updates;
 mod surface;
+mod updates;
 pub use surface::SurfaceRequirements;
 pub use updates::SceneUpdate;
 mod surfel;
@@ -1067,8 +1067,19 @@ impl Renderer {
                 label: Some("Prism rigid surface"),
                 source: ShaderSource::Wgsl(include_str!("rigid.wgsl").into()),
             });
-            let mut variant = pipeline::Factory { world: &module, shadow_layouts: &mut *factory.shadow_layouts, ..factory };
-            Box::new(variant.make("projectRigid", Some("shadeRigid"), true, &bindings[..3], AA, HDR))
+            let mut variant = pipeline::Factory {
+                world: &module,
+                shadow_layouts: &mut *factory.shadow_layouts,
+                ..factory
+            };
+            Box::new(variant.make(
+                "projectRigid",
+                Some("shadeRigid"),
+                true,
+                &bindings[..3],
+                AA,
+                HDR,
+            ))
         });
         Self {
             #[cfg(feature = "pass-timing")]
@@ -2007,7 +2018,11 @@ impl Renderer {
                 }
                 Step::World => (
                     "Prism world",
-                    if self.rigid_active { self.rigid.as_deref().unwrap() } else { &self.surface },
+                    if self.rigid_active {
+                        self.rigid.as_deref().unwrap()
+                    } else {
+                        &self.surface
+                    },
                     Some(v.ms_color.as_ref().unwrap_or(&v.image.lit)),
                     Some(&v.ms_depth),
                 ),
@@ -2129,7 +2144,9 @@ impl Renderer {
             let restore_surface = |r: &mut RenderPass<'_>| {
                 r.set_pipeline(pass.lens(reversed));
                 r.set_bind_group(0, lighting_pass.group(pass), &[]);
-                if !self.rigid_active { r.set_bind_group(1, world_inputs(), &[]); }
+                if !self.rigid_active {
+                    r.set_bind_group(1, world_inputs(), &[]);
+                }
             };
             if world {
                 // Only the final lens is cropped. Reflected and refracted rays
@@ -2141,7 +2158,9 @@ impl Renderer {
                     // Keep geometry and attachments, restrict world fragments.
                     r.set_scissor_rect(w / 2, h / 2, 1, 1);
                 }
-                if !self.rigid_active { r.set_bind_group(1, world_inputs(), &[]); }
+                if !self.rigid_active {
+                    r.set_bind_group(1, world_inputs(), &[]);
+                }
             }
             // GPU targeting can change the camera after encoding. Keep the
             // water-plane test but skip view rejection without the final matrix.

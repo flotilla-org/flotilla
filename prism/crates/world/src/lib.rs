@@ -414,10 +414,10 @@ pub struct Camera {
     pub target: Vec3,
     pub fov_y: f32,
 } // radians
+mod deformation;
 #[cfg(any(feature = "coupe", feature = "boats"))]
 #[path = "performance/geometry/mod.rs"]
 mod geometry;
-mod deformation;
 mod tyre;
 #[cfg(feature = "coupe")]
 pub use geometry::coupe::{Coupe, CoupePose};
@@ -490,7 +490,10 @@ mod render;
 #[cfg(feature = "pass-timing")]
 pub mod timing;
 pub use rail::{Course, Matter, ShellAnchor, TILE_BYTES};
-pub use render::{Aperture, AssemblyPool, Composition, Effect, PipelineWarmup, Renderer, SceneUpdate, ViewFinish, ViewRole};
+pub use render::{
+    Aperture, AssemblyPool, Composition, Effect, PipelineWarmup, Renderer, SceneUpdate, ViewFinish,
+    ViewRole,
+};
 
 /// Shared by the sun disc, specular highlights and the shadow projector.
 #[derive(Clone, Copy, PartialEq)]
