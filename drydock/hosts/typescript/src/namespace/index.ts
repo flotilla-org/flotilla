@@ -42,6 +42,8 @@ const MiB = 1024 * 1024;
 const GiB = 1024 * MiB;
 /** The devbox label holding the client's label: its name, not a handle. */
 export const LABEL = "drydock.label";
+/** The devbox label holding who it was made for. */
+export const CALLER = "drydock.caller";
 /** The devbox label naming the instance that made it, on a shared account. */
 export const OWNER = "drydock.provider";
 /** The devbox label holding the egress policy identity requested at create. */
@@ -521,6 +523,7 @@ class Namespace implements Provider {
       [LABEL]: request.label,
       [POLICY]: policyIdentity(policy),
     };
+    if (request.caller != null) labels[CALLER] = request.caller;
     if (this.ownership === "shared_account") labels[OWNER] = this.name;
     // Namespace names must be unique, and a label may be provisioned again.
     const name = `drydock-${randomBytes(12).toString("hex")}`;
@@ -582,6 +585,7 @@ class Namespace implements Provider {
       vendor: { state: info.state, tags: { ...info.labels } },
     };
     if (info.labels[LABEL] !== undefined) row.label = info.labels[LABEL];
+    if (info.labels[CALLER] !== undefined) row.caller = info.labels[CALLER];
     if (info.labels[POLICY] !== undefined)
       row.egress_policy = info.labels[POLICY];
     // A size is all three, as Namespace states them, or none.

@@ -8,9 +8,10 @@ use drydock_protocol::{
 use rigging_process::EnvVars;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
+use tender_types::Fingerprint;
 
 /// The configuration document in TOML, plus the CLI's launch defaults, which
 /// are not part of that document.
@@ -26,6 +27,38 @@ pub struct Config {
     /// The default targets for "try these destinations". Parsed and validated here; drydockd does not consume them yet.
     #[serde(default)]
     pub destinations: DefaultDestinations,
+    /// Publishing the API through the account's Tender. Absent: not published.
+    pub publication: Option<Publication>,
+}
+/// The Tender publication of drydockd's API socket.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Publication {
+    /// The Tender instances that may use drydockd, by fingerprint: the homes
+    /// of the fleets it serves.
+    pub audience: BTreeSet<Fingerprint>,
+    /// The Tender instance's own scope when absent.
+    pub scope: Option<String>,
+    #[serde(default = "publication_name")]
+    pub name: String,
+}
+fn publication_name() -> String {
+    "drydock/api".into()
+}
+impl Publication {
+    fn check(&self) -> Result<(), String> {
+        if cfg!(not(unix)) {
+            return Err("publication: Tender publishes a Unix socket, which this host does not offer".into());
+        }
+        if self.audience.is_empty() {
+            return Err("publication: audience names no Tender instance".into());
+        }
+        let fingerprint = |f: &&Fingerprint| f.0.len() == 64 && f.0.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+        match self.audience.iter().find(|f| !fingerprint(f)) {
+            Some(Fingerprint(other)) => Err(format!("publication: audience {other:?} is not a Tender instance's fingerprint")),
+            None => Ok(()),
+        }
+    }
 }
 /// The shipped targets for the cases no provider lists, once per installation.
 /// Each list given in `[destinations]` replaces the shipped one whole.
@@ -246,6 +279,7 @@ impl Config {
                 return Err(format!("provider {name} pulls from unknown registry {unknown:?}"));
             }
         }
+        config.publication.as_ref().map_or(Ok(()), Publication::check)?;
         config.check_parents()?;
         for (name, registry) in &config.registries {
             registry.location().map_err(|e| format!("registry {name}: {e}"))?;

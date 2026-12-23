@@ -8,8 +8,8 @@ use crate::{
     launch::{self, ImageResolver, LaunchOptions, RegistryResolver},
 };
 use axum::{
-    Json, Router,
-    extract::{Request, State},
+    Extension, Json, Router,
+    extract::Request,
     http::StatusCode,
     middleware::{self, Next},
     response::IntoResponse,
@@ -27,6 +27,10 @@ use std::{
 use tokio::sync::Mutex;
 
 mod carried;
+mod memory;
+#[cfg(unix)]
+mod publication;
+mod scope;
 pub use crate::api::ProviderApi;
 use carried::{Carrier, ChildListener, agent_error, child_socket};
 use drydock_protocol::service::{Service, ServiceInfo};
@@ -116,6 +120,9 @@ pub struct Inner {
     /// This daemon, for the relays of instances carried after it started.
     this: Arc<std::sync::OnceLock<std::sync::Weak<Inner>>>,
     starting: tokio::sync::watch::Sender<BTreeMap<String, Client>>,
+    machines: memory::Machines,
+    #[cfg(unix)]
+    tender: Result<PathBuf, String>,
 }
 /// A child's socket, served until the daemon goes.
 struct Relay {
@@ -142,6 +149,9 @@ pub struct Seams {
     pub timing: crate::exposures::Timing,
     /// Registries, as staging reaches them.
     pub registries: crate::staging::Transfer,
+    /// The runtime directory of the account's Tender, or why there is none.
+    #[cfg(unix)]
+    pub tender: Result<PathBuf, String>,
 }
 impl Seams {
     pub fn new(resolver: Arc<dyn ImageResolver>) -> Self {
@@ -153,7 +163,19 @@ impl Seams {
             guest: Default::default(),
             timing: Default::default(),
             registries: Default::default(),
+            #[cfg(unix)]
+            tender: tender_types::paths::runtime_dir_from_env(),
         }
+    }
+}
+
+/// A task that ends with this.
+#[cfg(unix)]
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+#[cfg(unix)]
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 
@@ -274,7 +296,7 @@ impl Daemon {
         seams: Seams,
     ) -> Result<Arc<Self>, String> {
         #[cfg(unix)]
-        let Seams { resolver, dialer, builds, guest, timing, registries } = seams;
+        let Seams { resolver, dialer, builds, guest, timing, registries, tender } = seams;
         #[cfg(not(unix))]
         let Seams { resolver, builds, guest, timing, registries } = seams;
         crate::local::private_dir(run)?;
@@ -412,6 +434,9 @@ impl Daemon {
             run: run.to_owned(),
             this: daemon.clone(),
             starting,
+            machines: Default::default(),
+            #[cfg(unix)]
+            tender,
             config,
             staging,
             modules,
@@ -593,14 +618,14 @@ impl Daemon {
         }
         declaration
     }
-    /// Daemon routes first; every provider operation falls through to the shared router.
-    pub fn router(self: &Arc<Self>) -> Router {
+    /// Daemon routes first; every provider operation falls through to the
+    /// shared router. Each request comes with its caller's [`scope::Scoped`].
+    fn router(self: &Arc<Self>) -> Router {
         Router::new()
             .route("/v1/providers/{provider}/launch", post(launch_route))
             .route("/v1/providers/{provider}/prepare", post(prepare_route))
             .route("/v1/providers/{provider}/environments/{id}/shell", post(shell_route))
             .method_not_allowed_fallback(crate::api::method_not_allowed)
-            .with_state(self.clone())
             .fallback_service(crate::api::server_router(self.clone(), self.stopping.subscribe()))
     }
     /// Serve the API on `socket`, to this user alone: the peer's uid is
@@ -624,9 +649,41 @@ impl Daemon {
         server: rigging_http_serve::UnixServer,
         shutdown: impl std::future::Future<Output = ()> + Send + 'static,
     ) -> std::io::Result<()> {
-        use rigging_http_serve::Caller;
-        let (router, shutdown) = self.serving(shutdown);
-        server.serve(router, Caller::<()>::Unix, shutdown).await
+        use rigging_http_serve::{Caller as Peer, PeerCredentials};
+        let socket = server.path()?;
+        let publisher = self.config.publication.clone().map(|publication| {
+            let tender = self.tender.clone().map_err(std::io::Error::other)?;
+            Ok::<_, std::io::Error>(Arc::new(publication::Publisher { tender, publication, socket }))
+        });
+        let publisher = publisher.transpose()?;
+        let following = publisher.clone().map(|publisher| AbortOnDrop(tokio::spawn(async move { publisher.follow().await })));
+        let (router, shutdown) = self.serving(async move {
+            shutdown.await;
+            // Stopped first, so that it does not publish again what is withdrawn.
+            drop(following);
+            if let Some(publisher) = publisher {
+                publisher.withdraw().await;
+            }
+        });
+        let uid = rustix::process::geteuid().as_raw();
+        let tender = self.tender.clone();
+        let named = move |peer: PeerCredentials, socket: Option<PathBuf>| {
+            let tender = tender.clone();
+            async move {
+                match socket {
+                    _ if peer.uid != uid => Peer::Unix(peer),
+                    None => Peer::Custom(Caller::Local),
+                    Some(socket) => match publication::caller(&tender, &socket).await {
+                        Ok(caller) => Peer::Custom(caller),
+                        Err(reason) => {
+                            tracing::warn!(socket = %socket.display(), %reason, "refused a connection whose caller cannot be named");
+                            Peer::Unix(peer)
+                        }
+                    },
+                }
+            }
+        };
+        server.serve_naming(router, named, shutdown).await
     }
     #[cfg(windows)]
     async fn serve_pipe(
@@ -634,25 +691,26 @@ impl Daemon {
         server: rigging_http_serve::PipeServer,
         shutdown: impl std::future::Future<Output = ()> + Send + 'static,
     ) -> std::io::Result<()> {
-        use rigging_http_serve::Caller;
         let (router, shutdown) = self.serving(shutdown);
-        server.serve(router, Caller::Custom(()), shutdown).await
+        server.serve(router, rigging_http_serve::Caller::Custom(Caller::Local), shutdown).await
     }
     fn serving(
         self: &Arc<Self>,
         shutdown: impl std::future::Future<Output = ()> + Send + 'static,
     ) -> (Router, impl std::future::Future<Output = ()> + Send + 'static) {
-        use rigging_http_serve::Caller;
-        #[cfg(unix)]
-        let uid = rustix::process::geteuid().as_raw();
+        use rigging_http_serve::Caller as Peer;
+        let daemon = Self::clone(self);
         let router = self.router().layer(middleware::from_fn(
-            move |axum::Extension(caller): axum::Extension<Caller>, req: Request, next: Next| async move {
-                match caller {
-                    #[cfg(unix)]
-                    Caller::Unix(peer) if peer.uid == uid => next.run(req).await,
-                    #[cfg(windows)]
-                    Caller::Custom(()) => next.run(req).await,
-                    _ => StatusCode::FORBIDDEN.into_response(),
+            move |axum::Extension(peer): axum::Extension<Peer<Caller>>, mut req: Request, next: Next| {
+                let daemon = daemon.clone();
+                async move {
+                    let Peer::Custom(caller) = peer else {
+                        // Closed, so that a client asks again on a connection
+                        // whose caller may be named by then.
+                        return (StatusCode::FORBIDDEN, [(axum::http::header::CONNECTION, "close")]).into_response();
+                    };
+                    scope::Scoped { daemon, caller }.serve(&mut req);
+                    next.run(req).await
                 }
             },
         ));
@@ -709,7 +767,11 @@ impl Daemon {
             _ => Ok(request),
         }
     }
+    /// A launch by the process this daemon is part of: the local caller's.
     pub async fn launch(&self, provider: &str, options: &LaunchOptions) -> Result<Environment, ProvisionError> {
+        self.launch_for(provider, options, Caller::Local).await
+    }
+    async fn launch_for(&self, provider: &str, options: &LaunchOptions, caller: Caller) -> Result<Environment, ProvisionError> {
         let (prepared, size) = self.prepare(provider, options).await?;
         let platform = prepared.platform.clone();
         let label = uuid::Uuid::new_v4().to_string();
@@ -722,6 +784,7 @@ impl Daemon {
             egress: options.egress.or(self.configured(provider)?.egress).unwrap_or(Egress::Open).request(),
             ssh_public_key: Some(public),
             mounts: vec![],
+            caller: Some(caller),
         };
         // Retain key and the resolved digests even on an ambiguous provision error.
         // This is launch evidence and key ownership, never desired-state reconciliation.
@@ -736,6 +799,7 @@ impl Daemon {
         // Find the agent build for the prepared platform before creating anything.
         let agent_build = if agent { Some(self.agent_build(&platform).await?) } else { None };
         let client = host.handle.client.credentialed(self.credential.clone());
+        let _reserved = self.fits(provider, &request).await?;
         let provisioned = self.invalidating(provider, client.provision(provider, &request).await).await?;
         if let Some(build) = agent_build {
             let (crate::api::Provisioned::Created(environment) | crate::api::Provisioned::Existing(environment)) = &provisioned;
@@ -857,7 +921,7 @@ impl Daemon {
         if request.ssh_public_key.is_some() {
             return Ok(None);
         }
-        let directory = self.client_key_directory(&request.label);
+        let directory = self.client_key_directory(&request.holder());
         let held = directory.join("id_ed25519");
         let holds = || held.is_file() && held.with_extension("pub").is_file();
         // A key drydock already holds was made for a provider that runs the agent.
@@ -867,8 +931,8 @@ impl Daemon {
         let lock = {
             let mut locks = self.keying.lock().unwrap();
             locks.retain(|_, lock| lock.strong_count() > 0);
-            let lock = locks.get(&request.label).and_then(std::sync::Weak::upgrade).unwrap_or_default();
-            locks.insert(request.label.clone(), Arc::downgrade(&lock));
+            let lock = locks.get(&request.holder()).and_then(std::sync::Weak::upgrade).unwrap_or_default();
+            locks.insert(request.holder(), Arc::downgrade(&lock));
             lock
         };
         let _keying = lock.lock().await;
@@ -883,7 +947,7 @@ impl Daemon {
             // provision below is adopted without drydock's key: labels are the
             // client's, and drydock does not arbitrate between two clients of one.
             let existing = self.runtime(provider)?.list(provider).await?;
-            let named = |e: &Environment| e.live() && e.label.as_deref() == Some(request.label.as_str());
+            let named = |e: &Environment| e.live() && request.names(e);
             if existing.iter().any(named) {
                 return Err(Error::Protocol(ProtocolError::Refused {
                     reason: "drydock holds no SSH key for the environment this label names".into(),
@@ -916,10 +980,11 @@ impl Daemon {
         Ok(Some(request))
     }
 
-    /// The directory holding a client label's key, named by the label's
-    /// digest: a label never selects a filesystem path, nor a launch's key.
-    fn client_key_directory(&self, label: &str) -> PathBuf {
-        self.keys.join(format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(label.as_bytes())))
+    /// The directory holding the key of a client's label, named by the
+    /// [`holder`]'s digest: a label never selects a filesystem path, nor a
+    /// launch's key, nor another caller's.
+    fn client_key_directory(&self, holder: &str) -> PathBuf {
+        self.keys.join(format!("{:x}", <sha2::Sha256 as sha2::Digest>::digest(holder.as_bytes())))
     }
     pub fn key_for(&self, environment: &Environment) -> Result<PathBuf, Error> {
         let label = environment
@@ -930,12 +995,15 @@ impl Daemon {
         if let Ok(uuid) = uuid::Uuid::parse_str(label)
             && uuid.hyphenated().to_string() == label
         {
-            let launched = self.keys.join(label).join("id_ed25519");
-            if launched.is_file() {
-                return Ok(launched);
+            let launched = self.keys.join(label);
+            // Another caller may have given a client's label of the same text.
+            let record = std::fs::read(launched.join("request.json")).ok();
+            let request = record.and_then(|record| serde_json::from_slice::<ProvisionRequest>(&record).ok());
+            if launched.join("id_ed25519").is_file() && request.is_none_or(|request| request.names(environment)) {
+                return Ok(launched.join("id_ed25519"));
             }
         }
-        Ok(self.client_key_directory(label).join("id_ed25519"))
+        Ok(self.client_key_directory(&holder(label, environment.caller.as_ref())).join("id_ed25519"))
     }
 }
 // Routing between per-host runtimes. Policy stays in each host's Runtime;
@@ -981,6 +1049,7 @@ impl ProviderApi for Daemon {
     }
     async fn provision(&self, p: &str, request: &ProvisionRequest) -> Result<crate::api::Provisioned<Environment>, ProvisionError> {
         let _turn = self.provisioning(p).await;
+        let _reserved = self.fits(p, request).await?;
         let keyed = self.keyed(p, request).await?;
         let provisioned = self.invalidating(p, self.runtime(p)?.provision(p, keyed.as_ref().unwrap_or(request)).await).await?;
         if self.uploads(p) {
@@ -1049,7 +1118,7 @@ impl ProviderApi for Daemon {
         {
             return self.carried_quota(p, link).await;
         }
-        self.runtime(p)?.quota(p).await
+        self.machine_quota(p).await
     }
     async fn usage(&self, p: &str, period: &Period) -> Result<Usage, Error> {
         self.runtime(p)?.usage(p, period).await
@@ -1070,7 +1139,7 @@ impl ProviderApi for Daemon {
         environment(self.invalidating(p, self.runtime(p)?.detach(p, id, target).await).await)
     }
     async fn put_provider(&self, name: &str, body: &Carry) -> Result<crate::api::Provisioned<ProviderDeclaration>, ProvisionError> {
-        self.carry(name, body).await
+        self.carry(name, body, None).await
     }
     async fn remove_provider(&self, name: &str) -> Result<(), Error> {
         self.uncarry(name).await
@@ -1206,48 +1275,42 @@ enum PrepareInput {
     Defaults(LaunchOptions),
 }
 async fn prepare_route(
-    State(d): State<Arc<Daemon>>,
+    Extension(scoped): Extension<scope::Scoped>,
     ApiPath(p): ApiPath<String>,
     ApiJson(input): ApiJson<PrepareInput>,
 ) -> Result<Json<Prepared>, ApiError> {
     Ok(Json(match input {
-        PrepareInput::Exact(r) => ProviderApi::prepare(&*d, &p, &r).await?,
-        PrepareInput::Defaults(o) => d.prepare(&p, &o).await?.0,
+        PrepareInput::Exact(r) => ProviderApi::prepare(&scoped, &p, &r).await?,
+        PrepareInput::Defaults(o) => scoped.prepare(&p, &o).await?,
     }))
 }
 async fn launch_route(
-    State(d): State<Arc<Daemon>>,
+    Extension(scoped): Extension<scope::Scoped>,
     ApiPath(p): ApiPath<String>,
     ApiJson(o): ApiJson<LaunchOptions>,
 ) -> Result<Json<Environment>, ProvisionAnswer> {
-    Ok(Json(d.launch(&p, &o).await?))
+    Ok(Json(scoped.launch(&p, &o).await?))
 }
 async fn shell_route(
-    State(d): State<Arc<Daemon>>,
+    Extension(scoped): Extension<scope::Scoped>,
     ApiPath((p, id)): ApiPath<(String, String)>,
 ) -> Result<Json<crate::shell::Session>, ApiError> {
-    let client = d.runtime(&p)?;
-    let reach = client.reach(&p, &id).await?;
-    match reach {
-        Reach::Ssh { .. } => {}
-        Reach::Dial { .. } => {
-            return Err(Error::Protocol(ProtocolError::Refused {
-                reason: "shell over Dial needs the vessel agent; only SSH is available yet".into(),
-            })
-            .into());
-        }
-        Reach::Relay { .. } => {
-            return Err(Error::Protocol(ProtocolError::Refused {
-                reason: "shell over Relay needs the vessel agent; only SSH is available yet".into(),
-            })
-            .into());
-        }
-    }
-    let environment = client.inspect(&p, &id).await?;
-    Ok(Json(crate::shell::Session { reach, identity_file: d.key_for(&environment)? }))
+    Ok(Json(scoped.shell(&p, &id).await?))
 }
 
 impl Daemon {
+    async fn shell(&self, p: &str, id: &str) -> Result<crate::shell::Session, Error> {
+        let client = self.runtime(p)?;
+        let reach = client.reach(p, id).await?;
+        let refused = |way: &str| launch::refused(format!("shell over {way} needs the vessel agent; only SSH is available yet"));
+        match reach {
+            Reach::Ssh { .. } => {}
+            Reach::Dial { .. } => return Err(refused("Dial")),
+            Reach::Relay { .. } => return Err(refused("Relay")),
+        }
+        let environment = client.inspect(p, id).await?;
+        Ok(crate::shell::Session { reach, identity_file: self.key_for(&environment)? })
+    }
     fn observation_stream(&self, since: Option<&str>) -> crate::api::ObservationStream {
         use futures::{StreamExt, stream::BoxStream};
         let mut cursors: BTreeMap<usize, String> = since.and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
@@ -1293,7 +1356,7 @@ impl Daemon {
                     Next::Exposure(notice)=>{
                         let cursor=serde_json::to_string(&cursors).expect("cursor map serializes");
                         yield Ok(ObserveRecord::Event{event:Event{
-                            cursor,id:notice.id,provider:notice.provider,label:Some(notice.label),
+                            cursor,id:notice.id,provider:notice.provider,label:Some(notice.label),caller:notice.caller,
                             timestamp:chrono::Utc::now().into(),timestamp_source:TimestampSource::Adaptor,event:notice.kind,vendor:None,observed:None,
                         }});
                         continue;
@@ -1355,6 +1418,7 @@ fn conservative_capabilities() -> Capabilities {
         image_routes: vec![],
         usage: false,
         quota: false,
+        machine_memory: false,
         host_filesystem: false,
         host_processes: false,
         exclusive_label: false,
@@ -1377,6 +1441,7 @@ mod tests {
     fn vessel_platform_falls_back_to_the_only_declared_platform() {
         let (amd, arm) = (Platform::new("linux", "amd64"), Platform::new("linux", "arm64"));
         let environment = Environment {
+            caller: None,
             id: "e".into(),
             label: None,
             provider: "p".into(),

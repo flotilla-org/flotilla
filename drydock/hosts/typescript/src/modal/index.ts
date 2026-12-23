@@ -27,11 +27,12 @@ import { compile } from "../validation.js";
 import { Clients } from "./clients.js";
 
 const MiB = 1024 * 1024;
-/** The tags drydock puts on a sandbox: the client's label, and on a shared
- * account the instance that made it. */
+/** The tags drydock puts on a sandbox: the client's label, who it was made
+ * for, and on a shared account the instance that made it. */
 export const TAGS = {
   provider: "drydock.provider",
   label: "flotilla.label",
+  caller: "drydock.caller",
 } as const;
 const AGENT = "/opt/drydock/drydock-agent";
 const SOCKET = "/run/drydock/agent.sock";
@@ -498,6 +499,7 @@ class Modal implements Provider {
     const { cpu, memoryMiB } = resources(request.size);
     const network = networkFields(request.egress);
     const tags: Record<string, string> = { [TAGS.label]: request.label };
+    if (request.caller != null) tags[TAGS.caller] = request.caller;
     if (this.shared) tags[TAGS.provider] = this.name;
     return this.using(credential, async (client) => {
       const app = await this.app(client);
@@ -537,6 +539,7 @@ class Modal implements Provider {
         environment: {
           ...this.row(sandbox.sandboxId, undefined),
           label: request.label,
+          ...(request.caller != null && { caller: request.caller }),
         },
       };
     });
@@ -582,9 +585,11 @@ class Modal implements Provider {
     if (!observed) return row;
     const { exit, tags } = observed;
     const label = tags[TAGS.label];
+    const caller = tags[TAGS.caller];
     return {
       ...row,
       ...(label !== undefined && { label }),
+      ...(caller !== undefined && { caller }),
       state: exit === null ? { state: "running" } : { state: "gone" },
       vendor:
         exit === null

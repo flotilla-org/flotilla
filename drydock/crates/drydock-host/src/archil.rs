@@ -360,6 +360,7 @@ impl Archil {
         Environment {
             id: v.sandbox_id.into(),
             label: v.labels.as_ref().and_then(|l| l.get(LABEL_TAG)).and_then(|l| kit::labels::decode(l)),
+            caller: Caller::tagged(v.labels.as_ref()),
             provider: self.name.clone(),
             state,
             // Archil states vCPUs and memory, and no disk size.
@@ -435,7 +436,11 @@ impl Provider for Archil {
         check_prepared(ARCHIL, &self.name, &r.prepared, &r.prepared.image_digest)?;
         let mut body = shape(&r.size)?;
         let network = policy(&r.egress)?;
+        // An instance's fingerprint is longer than the 63 characters a label
+        // value holds.
+        kit::unrecorded(ARCHIL, &r)?;
         let mut labels = BTreeMap::from([(LABEL_TAG, label_tag(&r.label)?)]);
+        labels.extend(r.caller.as_ref().map(|caller| (CALLER_TAG, caller.to_string())));
         if self.ownership == Ownership::SharedAccount {
             labels.insert(OWNER_TAG, self.name.clone());
         }

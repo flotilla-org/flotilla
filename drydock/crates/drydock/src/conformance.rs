@@ -1544,6 +1544,7 @@ mod tests {
             let usage = Usage { measurements: None, period: period.clone(), environment_hours: vec![SizeUsage { size, hours: value }] };
             assert_eq!(valid_usage(&usage, &period).is_ok(), value.is_finite() && value >= 0.);
             let quota = Quota {
+                machine_memory: None,
                 resources: vec![],
                 credits_remaining: Some(value),
                 credit_unit: None,

@@ -19,6 +19,7 @@ use crate::{
 use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose::URL_SAFE};
 use drydock_protocol::*;
+use futures::StreamExt;
 use reqwest::{
     Method,
     header::{CONTENT_TYPE, HeaderName, HeaderValue},
@@ -38,6 +39,8 @@ const AGENT: &str = "/opt/drydock/drydock-agent";
 /// How long the engine may take to answer an exec start; the process's own
 /// time is bounded apart.
 const HANDSHAKE: Duration = Duration::from_secs(30);
+/// How many containers are inspected at once for their sizes.
+const INSPECTS: usize = 8;
 /// How many times an exec's exit is asked for once its stream ends.
 const EXIT_POLLS: usize = 10;
 
@@ -72,6 +75,10 @@ struct Info {
     containers_running: Option<u64>,
     #[serde(rename = "Warnings")]
     warnings: Option<Vec<String>>,
+    #[serde(rename = "NCPU")]
+    cpus: Option<f64>,
+    #[serde(rename = "MemTotal")]
+    memory_total: Option<u64>,
     #[serde(rename = "SecurityOptions")]
     security_options: Option<Vec<String>>,
 }
@@ -146,6 +153,17 @@ impl Config {
 struct HostConfig {
     network_mode: Option<String>,
     mounts: Option<Vec<Asked>>,
+    /// The container's limits, on an inspect alone; zero for none.
+    nano_cpus: Option<i64>,
+    memory: Option<i64>,
+}
+impl HostConfig {
+    /// The size a container is held to; none when either limit is missing.
+    fn size(&self) -> Option<Size> {
+        let cpus = self.nano_cpus.filter(|n| *n > 0)? as f64 / 1e9;
+        let memory_bytes = u64::try_from(self.memory?).ok().filter(|n| *n > 0)?;
+        Some(Size { cpus, memory_bytes, disk_bytes: None })
+    }
 }
 /// A list row: the state is its name alone.
 #[derive(Deserialize)]
@@ -257,6 +275,7 @@ impl Module for DockerEngineModule {
                 remaps_users: None,
             }),
             images: Mutex::default(),
+            sizes: Mutex::default(),
         }))
     }
 }
@@ -270,6 +289,9 @@ pub struct DockerEngine {
     stated: Mutex<Stated>,
     /// Each image's platform as the engine stated it, by image id.
     images: Mutex<BTreeMap<String, Platform>>,
+    /// Each of drydock's containers' size by id, as an inspect last stated it: a list
+    /// states none, and only an update of the container would change it.
+    sizes: Mutex<BTreeMap<String, Size>>,
 }
 /// What the engine last said of itself.
 struct Stated {
@@ -398,7 +420,7 @@ impl DockerEngine {
         Ok(platform)
     }
     /// A row as the engine states it. Egress is enforced when the container
-    /// has no network; the engine states no disk, so no granted size.
+    /// has no network.
     fn environment(
         &self,
         id: String,
@@ -406,14 +428,16 @@ impl DockerEngine {
         labels: Option<BTreeMap<String, String>>,
         network: Option<String>,
         platform: Option<Platform>,
+        size: Option<Size>,
     ) -> Environment {
         let isolated = network.as_deref() == Some("none");
         Environment {
             id,
             provider: self.name.clone(),
             label: labels.as_ref().and_then(|l| l.get(LABEL_TAG)).cloned(),
+            caller: Caller::tagged(labels.as_ref()),
             state: kit::observe(STATES, &state),
-            granted_size: None,
+            granted_size: size,
             egress: if isolated { Enforcement::Enforced } else { Enforcement::Advisory },
             platform,
             egress_measured: false,
@@ -440,10 +464,19 @@ impl DockerEngine {
             "exited" | "dead" => time(s.finished_at.as_deref()),
             _ => None,
         };
+        let id = String::from(v.id);
+        let size = v.host_config.as_ref().and_then(HostConfig::size);
+        {
+            let mut sizes = self.sizes.lock().unwrap_or_else(PoisonError::into_inner);
+            match &size {
+                Some(size) => sizes.insert(id.clone(), size.clone()),
+                None => sizes.remove(&id),
+            };
+        }
         let (network, asked) = v.host_config.map_or((None, None), |h| (h.network_mode, h.mounts));
         let image_user = v.config.as_ref().map(Config::image_user);
         let labels = v.config.and_then(|c| c.labels);
-        let mut environment = self.environment(v.id.into(), s.status.into(), labels, network, platform);
+        let mut environment = self.environment(id, s.status.into(), labels, network, platform, size);
         environment.image_user = image_user;
         environment.timestamp = at;
         environment.mounts = v.mounts.map(|reported| mounted(reported, asked.as_deref().unwrap_or_default()));
@@ -514,6 +547,7 @@ impl Provider for DockerEngine {
                 tools_layer: ToolsLayer::Upload,
             }],
             quota: true,
+            machine_memory: true,
             storage: storage(),
             remaps_users: self.stated.lock().unwrap_or_else(PoisonError::into_inner).remaps_users,
             ..remote
@@ -608,7 +642,9 @@ impl Provider for DockerEngine {
         if let Some(reason) = unenforced(&info) {
             return Err(refused(reason).into());
         }
+        let caller = r.caller.as_ref().map(Caller::to_string);
         let mut labels = BTreeMap::from([(LABEL_TAG, r.label.as_str())]);
+        labels.extend(caller.as_deref().map(|caller| (CALLER_TAG, caller)));
         if self.ownership == Ownership::SharedAccount {
             labels.insert(OWNER_TAG, &self.name);
         }
@@ -647,7 +683,7 @@ impl Provider for DockerEngine {
         });
         // The engine holds a name once, so it decides between two creates of
         // the instance's label that drydockd's hold did not order.
-        let name = format!("drydock-{}", &kit::digest(&format!("{}\0{}", self.name, r.label))[..40]);
+        let name = format!("drydock-{}", &kit::digest(&format!("{}\0{}", self.name, r.holder()))[..40]);
         let mut url = self.url(&["containers", "create"])?;
         url.query_pairs_mut().append_pair("name", &name).append_pair("platform", &r.prepared.platform.to_string());
         let response =
@@ -658,7 +694,7 @@ impl Provider for DockerEngine {
                 Err(e) => Err(e),
             };
             let mut found = found.map_err(|e| e.context("taking up the container the name holds"))?;
-            if found.label.as_deref() != Some(r.label.as_str()) {
+            if !r.names(&found) {
                 return Err(refused(format!("container {name} does not carry label {}", r.label)).into());
             }
             // Its maker starts it next.
@@ -684,7 +720,9 @@ impl Provider for DockerEngine {
         found.map(Provisioned::Created).map_err(|e| left(e, "inspecting the started container"))
     }
     /// Every container, stopped ones included; on a shared account only those
-    /// carrying this instance's label, by the engine's own filter.
+    /// carrying this instance's label, by the engine's own filter. The size
+    /// of one of drydock's is read once, from its inspect: until that
+    /// succeeds the row states none.
     async fn list(&self, c: &Credentials) -> Result<Vec<Environment>> {
         let mut url = self.url(&["containers", "json"])?;
         url.query_pairs_mut().append_pair("all", "1");
@@ -693,11 +731,33 @@ impl Provider for DockerEngine {
             url.query_pairs_mut().append_pair("filters", &filters.to_string());
         }
         let rows: Vec<Row> = self.api.get(url, c).await?;
+        let mut sizes = {
+            let mut known = self.sizes.lock().unwrap_or_else(PoisonError::into_inner);
+            known.retain(|id, _| rows.iter().any(|v| *v.id == **id));
+            known.clone()
+        };
+        let made = |v: &Row| v.labels.as_ref().is_some_and(|l| l.contains_key(LABEL_TAG));
+        let unread: Vec<String> = rows.iter().filter(|v| made(v) && !sizes.contains_key(&*v.id)).map(|v| v.id.to_string()).collect();
+        let reads = unread.into_iter().map(|id| async move {
+            let read = self.container(&id, c).await;
+            (id, read)
+        });
+        let mut removed = Vec::new();
+        for (id, read) in futures::stream::iter(reads).buffered(INSPECTS).collect::<Vec<_>>().await {
+            match read {
+                Ok(container) => sizes.extend(container.host_config.and_then(|h| h.size()).map(|size| (id, size))),
+                // Removed since it was listed.
+                Err(ProtocolError::NotFound { .. }) => removed.push(id),
+                Err(error) => tracing::warn!(provider = %self.name, environment_id = %id, %error, "a container's size could not be read"),
+            }
+        }
+        self.sizes.lock().unwrap_or_else(PoisonError::into_inner).extend(sizes.clone());
         let mut environments = Vec::with_capacity(rows.len());
-        for v in rows {
+        for v in rows.into_iter().filter(|v| !removed.iter().any(|id| **id == *v.id)) {
             let platform = self.image_platform(v.image_id.as_deref(), c).await?;
             let network = v.host_config.and_then(|h| h.network_mode);
-            environments.push(self.environment(v.id.into(), v.state.into(), v.labels, network, platform));
+            let size = sizes.remove(&*v.id);
+            environments.push(self.environment(v.id.into(), v.state.into(), v.labels, network, platform, size));
         }
         Ok(environments)
     }
@@ -807,13 +867,21 @@ impl GuestFiles for DockerEngine {
     }
 }
 
-/// What the engine states of its load: its count of running containers, all
-/// of them. It states no limit, and admits nothing.
+/// The machine as the engine states it, with the sizes of drydock's
+/// containers as in use, and the engine's count of running containers, all of
+/// them. The engine admits nothing on it: drydockd does.
 #[async_trait]
 impl QuotaOperation for DockerEngine {
     async fn quota(&self, c: &Credentials) -> Result<Quota> {
         let info: Info = self.api.get(self.url(&["info"])?, c).await?;
-        Ok(Quota { concurrency_in_use: info.containers_running, ..Quota::default() })
+        let Some(limit_bytes) = info.memory_total.filter(|n| *n > 0) else {
+            return Err(ProtocolError::unavailable("Docker Engine's /info states no MemTotal", None));
+        };
+        Ok(Quota {
+            concurrency_in_use: info.containers_running,
+            machine_memory: Some(MachineMemory { limit_bytes, whole: false }),
+            ..Quota::granted(&self.list(c).await?, info.cpus, Some(limit_bytes))
+        })
     }
 }
 
@@ -830,7 +898,16 @@ mod tests {
 
     fn info(memory: Option<bool>, cpu: Option<bool>, warnings: &[&str]) -> Info {
         let warnings = Some(warnings.iter().map(|w| w.to_string()).collect());
-        Info { memory_limit: memory, swap_limit: None, cpu_cfs_quota: cpu, containers_running: None, warnings, security_options: None }
+        Info {
+            memory_limit: memory,
+            swap_limit: None,
+            cpu_cfs_quota: cpu,
+            containers_running: None,
+            warnings,
+            cpus: None,
+            memory_total: None,
+            security_options: None,
+        }
     }
 
     // userns or rootless among the security options, each comma-separated, is
