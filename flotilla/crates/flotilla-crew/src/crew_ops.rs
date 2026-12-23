@@ -983,7 +983,7 @@ impl CrewService {
                                     format!("lost, recoverable: {reason}")
                                 }
                             })
-                            .or_else(|| crew_attention_reason(session.and_then(|session| session.status.as_ref()))),
+                            .or_else(|| session.and_then(|session| crew_attention_reason(session.status.as_ref(), &session.metadata.name))),
                     )
                     .maybe_attention(crew_attention(session.and_then(|session| session.status.as_ref()), agent.as_ref()))
                     .maybe_adapter(crew.map(|crew| crew.adapter.clone()))

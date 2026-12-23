@@ -393,6 +393,13 @@ impl TerminalSessionStatus {
             .or_else(|| self.delivery_refusals.as_ref().map(|refusals| refusals.describe(session)))
     }
 
+    /// Why this running session needs a person: its terminal keeps refusing the turns offered it
+    /// (#4795). `name` is what its recovery commands use when the pool gave it no session.
+    pub fn refusals_needing_attention(&self, name: &str) -> Option<String> {
+        let refusals = self.delivery_refusals.as_ref().filter(|refusals| refusals.need_attention())?;
+        (self.phase == TerminalSessionPhase::Running).then(|| refusals.describe(self.session_id.as_deref().unwrap_or(name)))
+    }
+
     /// The current screen obstruction that needs an operator, including input dialogs.
     pub fn attention_obstruction(&self) -> Option<&ScreenObstruction> {
         if self.attention.as_ref().is_some_and(|attention| {

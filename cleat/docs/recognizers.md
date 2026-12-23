@@ -43,7 +43,9 @@ hint: an empty composer there is the marker alone with the cursor at the value
 start. The 2.1.337 recording at 200×50 includes the diff panel, whose divider
 ends on the composer's top rule. The 2.1.354 recording at 200×50 covers the
 same crew scenarios plus working and the question dialog, which 2.1.354 draws
-without the rule before its footer.
+without the rule before its footer. Two 200×50 recordings, of 2.1.337 and 2.1.354,
+cover messages waiting in Claude Code's own queue: the box is empty (`composer`
+is `""`) and the `queue` role is present.
 Select it explicitly with `--recognizer claude-code`.
 
 `codex` is verified against the recorded 0.160.0 and 0.162.1 harnesses;
