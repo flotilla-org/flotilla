@@ -34,6 +34,7 @@ use flotilla_provider_runtime::{CommandRunner, ObservationError};
 use flotilla_resources::account_access::PendingBinding;
 use flotilla_resources::address::{record_name, remote_change_request_address};
 use flotilla_resources::checkout_path::checkout_path;
+use flotilla_resources::clone_records;
 use flotilla_resources::convoy::engine::{split_launch, standing_name, EngineConvoyPath};
 use flotilla_resources::convoy::reconcile::{admitted_snapshot, SnapshotRefusal};
 use flotilla_resources::convoy_address::{convoy_address, convoy_invocation_record_name, convoy_record_name};
@@ -3128,13 +3129,31 @@ impl AdmissionReadContext<'_> {
         Ok(soonest)
     }
 
+    /// The refused clones still standing of the repositories `workflow`'s vessels work in, by the
+    /// environment each is in: its host cannot make a checkout of one.
+    fn refused_clones(
+        &self,
+        repositories: &[ConvoyRepositorySpec],
+        workflow: &WorkflowTemplateSpec,
+    ) -> Result<BTreeMap<String, clone_records::CloneRecord>, String> {
+        let needed = repositories.iter().map(|repository| &repository.repo_ref).filter(|key| {
+            workflow.vessels.is_empty()
+                || workflow.vessels.iter().any(|vessel| vessel.repository_refs.as_ref().is_none_or(|refs| refs.contains(key)))
+        });
+        let mut refused = BTreeMap::new();
+        for repository in needed.collect::<BTreeSet<_>>() {
+            refused.extend(clone_records::standing_refusals(self.runtime.lifecycle_reads.clones()?.of_repository(repository)?));
+        }
+        Ok(refused)
+    }
+
     async fn decide_capability_placement_once(
         &self,
         context: &PlacementContext<'_>,
         workflow: &WorkflowTemplateSpec,
         needs: &BTreeSet<CapabilityNeed>,
     ) -> Result<(PlacementResolution, Vec<String>), String> {
-        let PlacementContext { namespace, project_ref, repositories: _, intent, purpose } = *context;
+        let PlacementContext { namespace, project_ref, repositories, intent, purpose } = *context;
         let pin = intent.placement_policy.as_deref();
         let escalation_reason = intent.escalation_reason.as_deref();
         // Admission's own snapshots are kinds too, frozen for their convoys; none is a candidate.
@@ -3176,6 +3195,9 @@ impl AdmissionReadContext<'_> {
                 return Err(format!("fulfilment kind `{pin}` does not exist"));
             }
         }
+        // Routing takes the records of another home as hints, and refuses on none of them.
+        let refused_clones =
+            if purpose == PlacementPurpose::Admission { self.refused_clones(repositories, workflow)? } else { BTreeMap::new() };
         let mut candidates = Vec::new();
         let mut rejected = Vec::new();
         let composed_images = tokio::sync::OnceCell::new();
@@ -3322,7 +3344,24 @@ impl AdmissionReadContext<'_> {
             let mut selected = kind.clone();
             if purpose == PlacementPurpose::Admission {
                 let checked = async {
-                    resolve_placement_provider(&*self.kinds.hosts, namespace, &mut selected).await?;
+                    let provider = resolve_placement_provider(&*self.kinds.hosts, namespace, &mut selected).await?;
+                    // A drydock's vessel works in the host's clones only where its provider stores there.
+                    let host_clones = match &selected.spec.realisation {
+                        FulfilmentRealisation::HostDirect | FulfilmentRealisation::DockerPerVessel { .. } => true,
+                        FulfilmentRealisation::Drydock { .. } => provider.storage_host.as_deref() == Some(target_host.reference.as_str()),
+                        FulfilmentRealisation::RetiredCloudSandbox => false,
+                    };
+                    if let Some(clone) = refused_clones
+                        .get(&flotilla_resources::host_direct_environment_name(target_host.reference.as_str()))
+                        .filter(|_| host_clones)
+                    {
+                        let LifecycleReading::GaveUp { cause } = &clone.reading else { unreachable!("a refused clone gave up") };
+                        return Err(format!(
+                            "{}; `flotilla resource reconcile-now clone {}` there tries it again",
+                            clone_records::gave_up(&clone.name, &clone.spec.url, &target_host.display_name, cause),
+                            clone.clone_name()
+                        ));
+                    }
                     // A literal image is checked now; composed images freeze per vessel once the
                     // placement is final.
                     if let FulfilmentRealisation::DockerPerVessel {

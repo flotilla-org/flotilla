@@ -3,7 +3,7 @@
 //! A convoy is its engine launch, read through its view. This controller turns what its home
 //! observes of a launch into the launch's edges and the home's notes on it: observed promises
 //! become the engine's Observer edges, change requests found on its branches are linked, landing's
-//! settlement delivers it, and a convoy whose work failed ends Failed. It writes no status: the
+//! settlement delivers it, and a convoy whose work failed ends Failed, a person told when its vessel failed. It writes no status: the
 //! view derives phases from the launch and its joins, and a capacity wait or settlement attention
 //! is a note in the home's memory. Once the launch has ended and its checkouts are released, its
 //! prepared snapshots are collected and its notes dropped. It creates and deletes no vessels; the
@@ -14,6 +14,7 @@ use chrono::{DateTime, Utc};
 use flotilla_messaging::DeliveryHold;
 use flotilla_protocol::{LeafAddress, Subject};
 use flotilla_resources::address::record_name;
+use flotilla_resources::attentions::{Attention, Attentions, Fact};
 use flotilla_resources::convoy::engine::{deciding, note, Actor, Delivery, EngineConvoyPath, EngineConvoys, SettlementEvidence};
 use flotilla_resources::convoy::reconcile::*;
 use flotilla_resources::host_records::HostRecords;
@@ -42,6 +43,8 @@ pub struct ConvoyReconciler {
     /// The engine's Messages.
     messages: crate::ports::MessagePath,
     lifecycle_reads: Arc<dyn lifecycle_reads::LifecycleReads>,
+    /// Where a person is told of a convoy that failed with its vessel; none tells no one.
+    attentions: Option<Arc<dyn Attentions>>,
 }
 
 /// What one pass did to the launch, and the deadline at which it must look again without a change.
@@ -79,7 +82,13 @@ impl ConvoyReconciler {
             engine,
             messages,
             lifecycle_reads,
+            attentions: None,
         }
+    }
+
+    pub fn with_attentions(mut self, attentions: Arc<dyn Attentions>) -> Self {
+        self.attentions = Some(attentions);
+        self
     }
 
     /// Every home's artifacts, read by name in a convoy's namespace.
@@ -303,6 +312,27 @@ impl ConvoyReconciler {
         engine.memory().update(&obj.metadata.name, |notes| notes.target_mismatches = mismatches);
     }
 
+    /// Tells a person that `obj` fails for `reason` when a vessel of it failed: no seat of it is left
+    /// to stall. It is told before the launch ends, so a crash between the two tells it again, which
+    /// changes nothing. A seat a supervisor failed was a ruling, and a standing role's own hold says
+    /// when its launches keep failing.
+    async fn tell_vessel_failed(&self, obj: &ResourceObject<Convoy>, status: &ConvoyStatus, reason: &str) -> Result<(), ResourceError> {
+        let Some(attentions) = self.attentions.as_ref().filter(|_| !flotilla_resources::convoy::reconcile::is_standing(obj)) else {
+            return Ok(());
+        };
+        let failed = self.launch_vessels(obj).await?.into_iter().find(|vessel| {
+            vessel.phase() == VesselPhase::Failed && status.work.get(vessel.work()).is_some_and(|work| work.phase == WorkPhase::Failed)
+        });
+        let Some(vessel) = failed else { return Ok(()) };
+        let fact = Fact::VesselFailed { convoy: obj.metadata.name.clone(), vessel: vessel.work().to_owned() };
+        let reason = format!("{} failed: {reason}", obj.metadata.name);
+        // The convoy ends all the same: its slot is not held for a message.
+        if let Err(error) = attentions.raise(&obj.metadata.namespace, &Attention::new(fact, reason, vessel.since)).await {
+            tracing::warn!(convoy = %obj.metadata.name, %error, "a failed convoy could not be told to a person");
+        }
+        Ok(())
+    }
+
     /// An ended launch's teardown: once the checkouts held for it are released, its prepared
     /// snapshots are collected and its home's notes on it dropped.
     async fn tear_down(&self, engine: &dyn EngineConvoys, obj: &ResourceObject<Convoy>) -> Result<(), ResourceError> {
@@ -475,6 +505,7 @@ impl ConvoyReconciler {
             if status.finished_at.is_none() {
                 // The view derived the failure from a failed work; the launch has not ended yet.
                 let reason = status.message.clone().unwrap_or_else(|| failed_work_reason(status));
+                self.tell_vessel_failed(obj, status, &reason).await?;
                 engine.fail(obj, CONVOY_CONTROLLER, &reason).await.map_err(ResourceError::other)?;
                 return Ok(ConvoyPass::default());
             }

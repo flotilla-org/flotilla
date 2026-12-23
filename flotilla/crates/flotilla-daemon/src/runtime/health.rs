@@ -13,6 +13,7 @@ use flotilla_projections::IssuePollingHealth;
 
 use flotilla_credentials::CredentialStore;
 use flotilla_protocol::HostSummary;
+use flotilla_resources::launch_name::LaunchName;
 use flotilla_resources::ResourceError;
 use flotilla_resources::{
     ConditionValue, CredentialExpiry, Forge, FreeSpace, FulfilmentFacts, Host, HostCondition, HostStatus, HostStatusPatch, ResourceObject,
@@ -29,6 +30,8 @@ use crate::{
     resource_limits::file_descriptor_pressure_condition, resource_manifest::manifest_root_name, supervisor::RestartBudgetExhausted,
 };
 
+/// The condition type of a forge credential that could not be read or minted, before its service.
+const OBSERVATION_CREDENTIAL_CONDITION: &str = "ForgeObservationCredential/";
 const FLEET_DESIGNATION_CONDITION_TYPE: &str = "Message/FleetDesignation";
 
 #[derive(Debug, Clone)]
@@ -395,6 +398,9 @@ pub(super) async fn apply_host_heartbeat_with_credentials(
     if let Some(condition) = daemon_forgejo_credential_condition(daemon, namespace).await {
         conditions.push(condition);
     }
+    if credentials_changed(host.status.as_ref(), &held_credentials, &conditions) {
+        retry_refused_clones(daemon).await;
+    }
     let report = HeartbeatReport {
         description: summary,
         providers: runtime_health.host_observations.provider_advertisements().await,
@@ -418,6 +424,49 @@ pub(super) async fn apply_host_heartbeat_with_credentials(
         .map_err(|err| err.to_string())?;
     memory.published = Some(report);
     Ok(())
+}
+
+/// Whether the host's credentials changed for the better since `published`, its last published
+/// status: it holds one it did not, or one that could not be used now can. Judged against the
+/// stored status, a change made while the daemon was down counts too.
+fn credentials_changed(published: Option<&HostStatus>, held: &BTreeSet<String>, conditions: &[HostCondition]) -> bool {
+    let Some(published) = published else { return false };
+    let gained = published.held_credentials().is_ok_and(|before| !held.is_subset(&before));
+    let failing = |conditions: &[HostCondition]| {
+        conditions
+            .iter()
+            .filter(|condition| {
+                condition.condition_type.starts_with(OBSERVATION_CREDENTIAL_CONDITION) && condition.value == ConditionValue::False
+            })
+            .map(|condition| condition.condition_type.clone())
+            .collect::<BTreeSet<_>>()
+    };
+    gained || !failing(&published.conditions).is_subset(&failing(conditions))
+}
+
+/// Requests the next launch of each clone here whose remote refused this host: its credentials
+/// changed, so the refusal may no longer stand.
+async fn retry_refused_clones(daemon: &Arc<InProcessDaemon>) {
+    let reads = daemon.lifecycle_reads();
+    let retried = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || -> Result<(), String> {
+        let clones = reads.clones()?;
+        let mut newest = BTreeMap::new();
+        for launch in clones.here()? {
+            newest
+                .entry(launch.clone_name().to_owned())
+                .and_modify(|held: &mut (u64, bool)| *held = (*held).max((LaunchName::number_of(&launch.name), launch.refused)))
+                .or_insert((LaunchName::number_of(&launch.name), launch.refused));
+        }
+        for (clone, _) in newest.into_iter().filter(|(_, (_, refused))| *refused) {
+            clones.renew(&clone)?;
+        }
+        Ok(())
+    }))
+    .await
+    .unwrap_or_else(|error| Err(error.to_string()));
+    if let Err(error) = retried {
+        warn!(%error, "refused clones could not be tried again on changed credentials");
+    }
 }
 
 /// Where the heartbeat publishes its own Host's status.

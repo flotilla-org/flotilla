@@ -7,7 +7,8 @@
 //!   it is there. A convoy continuing a repository's branch continues it instead. A local clone
 //!   that could not share its source's objects is staged as the launch's [`CheckoutFacts`].
 //! - **Waits**, which are not tries: it is tried only while its environment is realised and, for
-//!   a worktree or local clone, its clone's launch is realised.
+//!   a worktree or local clone, its clone's launch is realised. A clone launch that ended is never
+//!   realised again, so the checkout gives up with it, saying why.
 //! - **The holder** is the engine Convoy the launch was created under, at the version its
 //!   requester read: it has ended at the first entry after that version that delivers or
 //!   abandons it, read from the Convoy's log rather than from its current state.
@@ -25,6 +26,7 @@ use flotilla_engine_store::views::{Held, ResourceLog};
 use flotilla_resources::attentions::Reclaiming;
 use flotilla_resources::{
     checkout_records::{launched, CheckoutHolder, CheckoutRecords, Inspection},
+    clone_records::gave_up,
     convoy::admission::AdmissionDocument,
     vessel_resource_name, CheckoutSpec, CloneCredentials,
 };
@@ -44,7 +46,7 @@ use tracing::warn;
 
 use super::{
     checkouts::spec_of,
-    clone_actuator::{classify, CloneFailure},
+    clone_actuator::{classify, environment_host_name, CloneFailure},
     controller::{Actuator, Backing, Holding, ProviderFailure, Usability},
     environment_actuator::{live, state_of},
     launch_log::StagedFacts,
@@ -415,7 +417,7 @@ fn creation_failure(message: String) -> ProviderFailure {
         CloneFailure::Transport => ProviderFailure::new(Cause::new(CauseCategory::External, message), true),
         CloneFailure::DiskFull => transient(message),
         CloneFailure::Misconfigured => ProviderFailure::new(Cause::new(CauseCategory::Misconfigured, message), false),
-        CloneFailure::Other => ProviderFailure::new(Cause::new(CauseCategory::Refused, message), false),
+        CloneFailure::Refused | CloneFailure::Other => ProviderFailure::new(Cause::new(CauseCategory::Refused, message), false),
     }
 }
 
@@ -470,9 +472,12 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
     /// environment. A clone in another environment is a wrong input.
     fn clone_path(&self, request: &CheckoutRequest) -> Result<Option<String>, ProviderFailure> {
         let Some(clone) = &request.clone else { return Ok(None) };
-        let found = self
+        let (found, host) = self
             .reads
-            .read(|read| clone_launch(read, &clone.name, &clone.home))
+            .read(|read| {
+                let host = environment_host_name(read, &request.environment.name, &request.environment.home);
+                Ok((clone_launch(read, &clone.name, &clone.home)?, host.unwrap_or_else(|| clone.home.to_string())))
+            })
             .map_err(|error| transient(format!("read clone {}: {error}", clone.name)))?;
         match found {
             Some((_, LifecycleState::Realised { .. }, clone_request)) if clone_request.environment == request.environment => {
@@ -480,6 +485,15 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
             }
             Some((launch, LifecycleState::Realised { .. }, _)) => Err(ProviderFailure::new(
                 Cause::new(CauseCategory::Misconfigured, format!("clone {launch} is in another environment than the checkout")),
+                false,
+            )),
+            // An ended launch is never revived, so this checkout can never be made from it.
+            Some((launch, LifecycleState::GaveUp { cause }, clone_request)) => Err(ProviderFailure::new(
+                Cause::new(cause.category, gave_up(&launch, &clone_request.url, &host, &cause.detail)),
+                false,
+            )),
+            Some((launch, state, clone_request)) if !state.live() => Err(ProviderFailure::new(
+                Cause::new(CauseCategory::External, format!("clone {launch} of {} on {host} is gone", clone_request.url)),
                 false,
             )),
             Some((launch, ..)) => Err(transient(format!("clone {launch} is not realised"))),
@@ -958,10 +972,9 @@ where
         if let Some(clone) = &request.clone {
             let found = clone_launch(read, &clone.name, &clone.home)?;
             let launch = found.as_ref().map_or_else(|| clone.name.to_string(), |(launch, ..)| launch.clone());
-            facts.push(Usability {
-                fact: Identity { kind: CLONE, name: launch, home: clone.home.to_string() },
-                usable: matches!(found, Some((_, LifecycleState::Realised { .. }, _))),
-            });
+            // Only a clone still to be made is waited for: a try from one that ended says how it ended.
+            let settled = found.is_some_and(|(_, state, _)| matches!(state, LifecycleState::Realised { .. }) || !state.live());
+            facts.push(Usability { fact: Identity { kind: CLONE, name: launch, home: clone.home.to_string() }, usable: settled });
         }
         Ok(facts)
     }

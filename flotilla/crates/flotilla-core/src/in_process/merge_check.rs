@@ -165,6 +165,7 @@ mod tests {
             discovered: false,
             requested_at: chrono::DateTime::from_timestamp(1_700_000_000, 0).expect("timestamp"),
             reading,
+            refused: false,
             default_branch: Some("main".into()),
         }
     }

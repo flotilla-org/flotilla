@@ -285,9 +285,15 @@ impl AdmissionActions<'_> {
                 adopted_checkout_refs.insert(repo_ref, checkout_ref);
                 adopted_checkout_spec = Some(spec);
             }
+            // An adopted checkout is worked in as it is, so its repository needs nothing of the host.
+            let needed = repositories
+                .iter()
+                .filter(|repository| !adopted_checkout_refs.contains_key(&repository.repo_ref))
+                .cloned()
+                .collect::<Vec<_>>();
             let mut placement = match self
                 .admission
-                .resolve_created_convoy_placement(&namespace, project_identity, &repositories, &workflow.spec, placement_policy.as_deref())
+                .resolve_created_convoy_placement(&namespace, project_identity, &needed, &workflow.spec, placement_policy.as_deref())
                 .await
             {
                 Ok(placement) => placement,

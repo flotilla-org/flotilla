@@ -19,8 +19,10 @@ pub const TURN_RULES: FleetRole = FleetRole {
     purpose: "Delivers crew turns and held turns, and withdraws a turn once its delivery condition lapses.",
 };
 pub const NUDGE: FleetRole = FleetRole { name: "nudge", purpose: "Nudges a quiet crew toward the obligation it has not yet met." };
-pub const STALL_JUDGE: FleetRole =
-    FleetRole { name: "stall-judge", purpose: "Judges a quiet crew stalled and escalates it to its supervisor." };
+pub const STALL_JUDGE: FleetRole = FleetRole {
+    name: "stall-judge",
+    purpose: "Judges a quiet crew stalled and escalates it to its supervisor, and tells a person when a convoy fails with its vessel.",
+};
 pub const CAPABILITIES: FleetRole = FleetRole {
     name: "capabilities",
     purpose: "Tells a crew when the credentials and tools it may use change, and tells a person when a credential stops refreshing.",
