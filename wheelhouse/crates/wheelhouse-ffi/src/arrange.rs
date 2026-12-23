@@ -1,7 +1,6 @@
 //! Arrange mode (docs/design/arrange-mode.md): a window's state, and how a
 //! panel's bar is laid out in the room it has. No call here but create
 //! allocates.
-use super::*;
 use wheelhouse_core::arrange::{self, Arrange, Room, Shown, CONTROLS};
 
 /// A bar's controls after its drag handle, in order: indices of
