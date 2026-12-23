@@ -198,6 +198,13 @@ def ease(shards):
         best[2].add(best[1])
 
 
+def minutes(shard, units, build):
+    """What the shard's building and testing should take."""
+    names = [n for b in shard.bundles for n in b[2]]
+    needs = set().union(*(units[n][1] for n in names))
+    return (sum(units[n][0] for n in names) + sum(build[t] for t in needs)) / CORES / 60
+
+
 def plan(tests, targets, deps, times):
     """The shards for the selected tests and targets, and the targets left out
     because they are incompatible with this host."""
@@ -218,7 +225,8 @@ def plan(tests, targets, deps, times):
     bundles = bundle(units, build)
     for count in range(1, MAX_SHARDS + 1):
         shards = [s for s in split(bundles, build, count) if s.bundles]
-        if max(s.cost for s in shards) / CORES / 60 <= GOAL:
+        # With the cheap targets too, which are minutes together.
+        if max(minutes(s, units, build) for s in shards) <= GOAL:
             break
     out = []
     for shard in sorted(shards, key=lambda s: -s.cost):
