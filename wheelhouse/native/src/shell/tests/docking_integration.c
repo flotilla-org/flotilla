@@ -235,6 +235,9 @@ entry_point(CmdLine *cmdline)
   // a deep split chain copies without exhausting the C stack.
   CFG_Node *user = cfg_node_new(rd_state->cfg, cfg_node_root(), str8_lit("user"));
   CFG_Node *window = cfg_node_new(rd_state->cfg, user, str8_lit("window"));
+  // --look: the look to run in, else the default.
+  String8 look = cmd_line_string(cmdline, str8_lit("look"));
+  if(look.size != 0) { cfg_node_new(rd_state->cfg, cfg_node_new(rd_state->cfg, user, str8_lit("look")), look); }
   // Nonzero spacing makes renderer/measurement drift observable.
   cfg_node_new(rd_state->cfg, cfg_node_new(rd_state->cfg, user, str8_lit("panel_gap")), str8_lit("1"));
   cfg_node_new(rd_state->cfg, cfg_node_new(rd_state->cfg, user, str8_lit("font_size")), str8_lit("16"));
@@ -407,7 +410,8 @@ entry_point(CmdLine *cmdline)
       axis2_from_dir2(dir) == Axis2_X ? (axis == Axis2_X ? 0.416666f : 0.5f) : 1.f;
     F32 inset = 0, strip = 0;
     UIShell_RegsScope(.window = window->id, .panel = rd_nil_panel_address, .view = rd_nil_view_address, .tab = rd_nil_view_address)
-    { inset = rd_panel_inset_px(rd_font_size()); strip = uishell_tool_strip_width_px(ws, rd_font_size()); }
+    // A centre move leaves the destination alone in its area.
+    { inset = rd_panel_area_inset_px(panels.owner, dir == Dir2_Invalid, rd_font_size()); strip = uishell_tool_strip_width_px(ws, rd_font_size()); }
     for(U32 pixels = 100; pixels < 1600; pixels++)
     {
       integration_rect.x1 = pixels;

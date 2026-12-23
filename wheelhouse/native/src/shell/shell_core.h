@@ -1930,6 +1930,8 @@ internal void rd_frame(void);
 
 internal F32 rd_dock_target_width(Arena *arena, RD_PanelAddress destination, Dir2 dir, RD_ViewAddress view, B32 *unavailable);
 internal F32 rd_panel_inset_px(F32 font_size);
+// Whether the window shows the theme's ground behind its panels.
+internal B32 rd_panels_on_ground(void);
 
 internal B32 rd_dock_move_allowed(Arena *arena, char *operation, RD_ViewAddress view, RD_PanelAddress destination, Dir2 dir);
 
