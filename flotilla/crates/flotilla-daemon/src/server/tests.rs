@@ -26,8 +26,9 @@ use flotilla_protocol::{
     DaemonEvent, EnvironmentId, HostName, Message, NodeId, QueryCursor, RepoIdentity, Request, Response, ResponseResult,
 };
 use flotilla_resources::{
-    Convoy, ConvoySpec, InputMeta, ObservedCheckoutSpec as ResourceObservedCheckoutSpec, Selector, TerminalAttentionState, TerminalBrief,
-    TerminalCrewContext, TerminalSession, TerminalSessionSource, TerminalSessionSpec,
+    terminal_reads::{self, TerminalRead},
+    terminal_records::{TerminalLaunchRequest, TerminalLaunchSource},
+    Convoy, ConvoySpec, InputMeta, ObservedCheckoutSpec as ResourceObservedCheckoutSpec, TerminalAttentionState, TerminalBrief,
 };
 use flotilla_test_support::TestSocketDir;
 use flotilla_transport::message::{message_session_pair, MessageSession};
@@ -56,7 +57,6 @@ use crate::testkits::engine::engine;
 use crate::testkits::engine::request_session;
 use crate::testkits::engine::run_session;
 use crate::testkits::engine::runtime_terminals;
-use crate::testkits::engine::session_request;
 use flotilla_engine_messages_testkit::agent_session_request;
 
 #[tokio::test]
@@ -678,16 +678,17 @@ async fn dispatch_agent_hook_started_updates_existing_session_entry() {
 #[tokio::test]
 async fn managed_claude_permission_prompt_marks_terminal_as_needing_input() {
     let (_tmp, daemon) = empty_daemon().await;
-    let sessions = daemon.resource_reads().keyed::<TerminalSession>();
-    let spec = TerminalSessionSpec {
-        env_ref: "host-direct".into(),
+    let spec = TerminalLaunchRequest {
+        session: "terminal-demo-coder".into(),
+        environment: "host-direct".into(),
+        vessel: None,
         role: "coder".into(),
-        source: TerminalSessionSource::Tool { command: "claude".into() },
+        pool: "cleat".into(),
         cwd: "/repo".into(),
         env: Default::default(),
-        pool: "cleat".into(),
+        source: TerminalLaunchSource::Tool { command: "claude".into() },
     };
-    run_session(&daemon, "terminal-demo-coder", &spec, &Default::default());
+    run_session(&daemon, &spec, &Default::default());
     let agent_state_store = flotilla_agent::shared_in_memory_agent_state_store();
 
     let response = dispatch_request_with_state(
@@ -711,11 +712,8 @@ async fn managed_claude_permission_prompt_marks_terminal_as_needing_input() {
     .await;
 
     assert!(matches!(ok_response(response, 8), Response::AgentHook));
-    let observed = sessions.get("flotilla", "terminal-demo-coder").await.expect("observed terminal");
-    assert_eq!(
-        observed.status.and_then(|status| status.attention).map(|attention| attention.state),
-        Some(TerminalAttentionState::NeedsInput)
-    );
+    let observed = session_read(&daemon, "terminal-demo-coder");
+    assert_eq!(observed.observation.attention.map(|attention| attention.state), Some(TerminalAttentionState::NeedsInput));
 }
 
 #[tokio::test(start_paused = true)]
@@ -751,7 +749,6 @@ async fn managed_hook_turns_update_attention_through_terminal_session() {
             .await
             .expect("fleet designation");
     }
-    let sessions = daemon.resource_reads().keyed::<TerminalSession>();
     for (harness_name, harness, active_event, active_payload, idle_event, idle_payload) in [
         (
             "claude-code",
@@ -792,22 +789,25 @@ async fn managed_hook_turns_update_attention_through_terminal_session() {
         let vessel = install_engine(&daemon).vessels.request(&convoy_name, "work", daemon.local_host_id().expect("local host").as_str());
         // The crew's vessel stands ready, so its convoy is active.
         install_engine(&daemon).vessels.ready(&vessel, "contained-vessel");
-        let spec = TerminalSessionSpec {
-            env_ref: "contained-vessel".into(),
+        let spec = TerminalLaunchRequest {
+            session: name.to_string(),
+            environment: "contained-vessel".into(),
+            vessel: Some(vessel),
             role: "coder".into(),
-            source: TerminalSessionSource::Agent {
-                selector: Selector::for_capability("coding"),
+            pool: "cleat".into(),
+            cwd: "/repo".into(),
+            env: Default::default(),
+            source: TerminalLaunchSource::Agent {
+                capability: "coding".into(),
+                adapter: None,
+                model: None,
                 brief: TerminalBrief {
                     artifact_digest: None,
                     path: ".flotilla/briefs/coder.md".into(),
                     content: "fix".into(),
                     copies: Vec::new(),
                 },
-                context: Box::new(TerminalCrewContext { namespace: "flotilla".into(), convoy: convoy_name.clone(), vessel_ref: vessel }),
             },
-            cwd: "/repo".into(),
-            env: Default::default(),
-            pool: "cleat".into(),
         };
         let facts = flotilla_resources::terminal_records::TerminalLaunchFacts {
             agent: Some(flotilla_resources::terminal_records::AgentLaunch {
@@ -820,7 +820,7 @@ async fn managed_hook_turns_update_attention_through_terminal_session() {
             ..Default::default()
         };
         // Running for twenty minutes without a turn hook.
-        let launch = request_session(&daemon, &name, &spec);
+        let launch = request_session(&daemon, &spec);
         daemon.message_primitives().sessions().ensure(&name, agent_session_request(), flotilla_schema::Timestamp(0)).expect("session");
         let started = flotilla_schema::Timestamp::from_datetime(&(flotilla_resources::clock::now() - chrono::Duration::minutes(20)));
         install_engine(&daemon).terminals.ready_at(&launch, &name, &facts, started);
@@ -896,8 +896,8 @@ async fn managed_hook_turns_update_attention_through_terminal_session() {
                 );
                 assert_eq!(agents.list_agents().len(), 1, "repeated hook events must not orphan identities");
             }
-            let observed = sessions.get("flotilla", &name).await.expect("observed terminal");
-            let attention = observed.status.and_then(|status| status.attention).expect("attention");
+            let observed = session_read(&daemon, &name);
+            let attention = observed.observation.attention.expect("attention");
             assert_eq!(attention.state, expected);
             assert_eq!(attention.source, flotilla_resources::TerminalAttentionSource::Hook);
             daemon.reconcile_crew_stalls_once("flotilla").await.expect("observe actor hook");
@@ -1844,25 +1844,28 @@ async fn slow_startup_reconciliation_does_not_delay_listening_or_fleet_health() 
     let vessel = vessels.request(&convoy, "work", daemon.local_host_id().expect("local host").as_str());
     vessels.ready(&vessel, &env_ref);
     // The live crew's launch, running before this start as the last run's controller left it.
-    let spec = TerminalSessionSpec {
-        env_ref,
+    let spec = TerminalLaunchRequest {
+        session: "live-crew".into(),
+        environment: env_ref,
+        vessel: Some(vessel),
         role: "coder".into(),
+        pool: "fake-terminals".into(),
         cwd: "/workspace".into(),
         env: Default::default(),
-        pool: "fake-terminals".into(),
-        source: TerminalSessionSource::Agent {
-            selector: Selector { capability: "code".into(), adapter: None, model: None, shape: None },
+        source: TerminalLaunchSource::Agent {
+            capability: "code".into(),
+            adapter: None,
+            model: None,
             brief: TerminalBrief {
                 artifact_digest: None,
                 path: ".flotilla/briefs/coder.md".into(),
                 content: "test".into(),
                 copies: Vec::new(),
             },
-            context: Box::new(TerminalCrewContext { namespace: "flotilla".into(), convoy: convoy.clone(), vessel_ref: vessel }),
         },
     };
     let terminals = runtime_terminals(&daemon);
-    let launch = terminals.request(&session_request("live-crew", &spec));
+    let launch = terminals.request(&spec);
     terminals.ready(&launch, "live-crew", &Default::default());
     let runtime = tokio::time::timeout(
         StdDuration::from_secs(2),
@@ -2019,6 +2022,11 @@ pub(super) fn launch_of(daemon: &InProcessDaemon, session: &str) -> String {
         .name
 }
 
+/// Session `session` as `daemon` reads it.
+pub(super) fn session_read(daemon: &InProcessDaemon, session: &str) -> TerminalRead {
+    terminal_reads::get(daemon.lifecycle_reads().as_ref(), session).expect("read session").expect("a session")
+}
+
 /// Places `placed`'s crew in `environment`, returning its convoy's launch.
 pub(super) async fn place_crew(daemon: &InProcessDaemon, environment: &str, placed: PlacedCrew<'_>) -> String {
     place_crew_in(daemon, environment, placed, "flotilla").await
@@ -2027,17 +2035,18 @@ pub(super) async fn place_crew(daemon: &InProcessDaemon, environment: &str, plac
 /// `place_crew` for a crew whose convoy works in `project`.
 pub(super) async fn place_crew_in(daemon: &InProcessDaemon, environment: &str, placed: PlacedCrew<'_>, project: &str) -> String {
     let (convoy, spec) = crew_session_in(daemon, environment, placed.convoy, project).await;
-    run_session(daemon, placed.session, &spec, &codex_crew_facts());
+    let spec = TerminalLaunchRequest { session: placed.session.into(), ..spec };
+    run_session(daemon, &spec, &codex_crew_facts());
     convoy
 }
 
 /// An active single-agent convoy `convoy`'s launch, and its coder session placed in
 /// `environment`, not yet requested.
-pub(super) async fn crew_session(daemon: &InProcessDaemon, environment: &str, convoy: &str) -> (String, TerminalSessionSpec) {
+pub(super) async fn crew_session(daemon: &InProcessDaemon, environment: &str, convoy: &str) -> (String, TerminalLaunchRequest) {
     crew_session_in(daemon, environment, convoy, "flotilla").await
 }
 
-async fn crew_session_in(daemon: &InProcessDaemon, environment: &str, convoy: &str, project: &str) -> (String, TerminalSessionSpec) {
+async fn crew_session_in(daemon: &InProcessDaemon, environment: &str, convoy: &str, project: &str) -> (String, TerminalLaunchRequest) {
     let mut vessels = flotilla_resources::single_agent_workflow_spec().vessels;
     // These identity scenarios have no PR deliverable.
     let coder = &mut vessels[0].crew[0];
@@ -2058,16 +2067,19 @@ async fn crew_session_in(daemon: &InProcessDaemon, environment: &str, convoy: &s
     let spec = ConvoySpec::builder().workflow_ref("single-agent".into()).project_ref(project.into()).build();
     let convoy = admit_convoy(daemon, flotilla_engine_convoys_testkit::convoy("flotilla", convoy, spec, status)).await;
     let vessel = install_engine(daemon).vessels.request(&convoy, "work", daemon.local_host_id().expect("local host").as_str());
-    let spec = TerminalSessionSpec {
-        env_ref: environment.into(),
+    let spec = TerminalLaunchRequest {
+        session: "starting-session".into(),
+        environment: environment.into(),
+        vessel: Some(vessel),
         role: "coder".into(),
-        cwd: "/workspace".into(),
         pool: "cleat".into(),
+        cwd: "/workspace".into(),
         env: Default::default(),
-        source: TerminalSessionSource::Agent {
-            selector: Selector::for_capability("coding"),
+        source: TerminalLaunchSource::Agent {
+            capability: "coding".into(),
+            adapter: None,
+            model: None,
             brief: TerminalBrief { path: "brief.md".into(), content: "work".into(), copies: Vec::new(), artifact_digest: None },
-            context: Box::new(TerminalCrewContext { namespace: "flotilla".into(), convoy: convoy.clone(), vessel_ref: vessel }),
         },
     };
     (convoy, spec)
@@ -2081,7 +2093,7 @@ async fn crew_session_in(daemon: &InProcessDaemon, environment: &str, convoy: &s
 async fn a_crew_calling_while_its_session_starts_is_placed_once_realised() {
     let (_tmp, daemon) = empty_daemon().await;
     let (_, spec) = crew_session(&daemon, "starting-environment", "own").await;
-    let launch = request_session(&daemon, "starting-session", &spec);
+    let launch = request_session(&daemon, &spec);
     let placed = || async {
         let crews = super::environment_connection::environment_crews(&daemon, &EnvironmentId::new("starting-environment"))
             .await
@@ -2330,23 +2342,22 @@ pub(super) async fn supervisor_daemon() -> (tempfile::TempDir, Arc<InProcessDaem
         let launch = admit_convoy(&daemon, convoy).await;
         install_engine(&daemon).vessels.request(&launch, "work", &host);
     }
-    let spec = TerminalSessionSpec {
-        env_ref: "supervisor-environment".into(),
+    let spec = TerminalLaunchRequest {
+        session: "supervisor-session".into(),
+        environment: "supervisor-environment".into(),
+        vessel: Some(vessel_of(&daemon, &supervisor)),
         role: "coder".into(),
-        cwd: "/workspace".into(),
         pool: "cleat".into(),
+        cwd: "/workspace".into(),
         env: Default::default(),
-        source: TerminalSessionSource::Agent {
-            selector: Selector::for_capability("coding"),
+        source: TerminalLaunchSource::Agent {
+            capability: "coding".into(),
+            adapter: None,
+            model: None,
             brief: TerminalBrief { path: "brief.md".into(), content: "work".into(), copies: Vec::new(), artifact_digest: None },
-            context: Box::new(TerminalCrewContext {
-                namespace: "flotilla".into(),
-                convoy: current_launch(&daemon, &supervisor),
-                vessel_ref: vessel_of(&daemon, &supervisor),
-            }),
         },
     };
-    let launch = request_session(&daemon, "supervisor-session", &spec);
+    let launch = request_session(&daemon, &spec);
     install_engine(&daemon).terminals.ready(&launch, "supervisor-session", &codex_crew_facts());
     reads
         .keyed::<ConvoyEnsure>()
@@ -2787,16 +2798,17 @@ async fn agent_activity_hooks_record_only_changes_for_each_harness_and_transport
         for http in [false, true] {
             let name = format!("{harness_name}-{http}");
             let terminal = flotilla_protocol::AgentHookTerminalRef { namespace: "flotilla".into(), session_name: name.clone() };
-            let terminals = daemon.resource_reads().keyed::<TerminalSession>();
-            let spec = TerminalSessionSpec {
-                env_ref: "host-direct".into(),
+            let spec = TerminalLaunchRequest {
+                session: name.to_string(),
+                environment: "host-direct".into(),
+                vessel: None,
                 role: "coder".into(),
-                source: hooked_agent(),
+                pool: "test".into(),
                 cwd: "/repo".into(),
                 env: Default::default(),
-                pool: "test".into(),
+                source: hooked_agent(),
             };
-            let launch = run_session(&daemon, &name, &spec, &Default::default());
+            let launch = run_session(&daemon, &spec, &Default::default());
             primitives.sessions().ensure(&launch, agent_session_request(), flotilla_schema::Timestamp(0)).unwrap();
             let router = HttpRouter::for_daemon(
                 Arc::clone(&daemon),
@@ -2804,10 +2816,7 @@ async fn agent_activity_hooks_record_only_changes_for_each_harness_and_transport
                 ListenerOrigin::default(),
             )
             .into_router()
-            .layer(Extension(CallerAuth::Hook {
-                terminal: terminal.clone(),
-                generation: super::http::hooks::launch_generation(&terminals.get("flotilla", &name).await.expect("terminal")),
-            }));
+            .layer(Extension(CallerAuth::Hook { terminal: terminal.clone(), generation: launch.clone() }));
             let (harness, parser) = flotilla_agent::parser_for_harness(harness_name).unwrap();
             let interrupt =
                 if harness_name == "codex" { ("interrupt", "Interrupt") } else { ("post-tool-use-failure", "PostToolUseFailure") };
@@ -2893,11 +2902,12 @@ async fn agent_activity_hooks_record_only_changes_for_each_harness_and_transport
 
 /// A daemon whose session `agent` runs, and the launch its AgentSession is named by.
 /// An agent's launch source, for hook tests that create its AgentSession themselves.
-fn hooked_agent() -> TerminalSessionSource {
-    TerminalSessionSource::Agent {
-        selector: Selector::for_capability("coding"),
+fn hooked_agent() -> TerminalLaunchSource {
+    TerminalLaunchSource::Agent {
+        capability: "coding".into(),
+        adapter: None,
+        model: None,
         brief: TerminalBrief { artifact_digest: None, path: ".flotilla/briefs/coder.md".into(), content: "fix".into(), copies: Vec::new() },
-        context: Box::new(TerminalCrewContext { namespace: "flotilla".into(), convoy: String::new(), vessel_ref: String::new() }),
     }
 }
 
@@ -2905,15 +2915,17 @@ async fn activity_failure_test_daemon(
 ) -> (tempfile::TempDir, Arc<InProcessDaemon>, Arc<flotilla_engine_messages::MessagePrimitives>, String) {
     let (tmp, daemon) = empty_daemon().await;
     let primitives = daemon.message_primitives();
-    let spec = TerminalSessionSpec {
-        env_ref: "host-direct".into(),
+    let spec = TerminalLaunchRequest {
+        session: "agent".into(),
+        environment: "host-direct".into(),
+        vessel: None,
         role: "coder".into(),
-        source: hooked_agent(),
+        pool: "test".into(),
         cwd: "/repo".into(),
         env: Default::default(),
-        pool: "test".into(),
+        source: hooked_agent(),
     };
-    let launch = request_session(&daemon, "agent", &spec);
+    let launch = request_session(&daemon, &spec);
     install_engine(&daemon).terminals.ready(&launch, "agent", &Default::default());
     (tmp, daemon, primitives, launch)
 }
@@ -2954,8 +2966,8 @@ async fn agent_activity_store_failure_preserves_legacy_attention() {
             .build();
         let response = dispatch_request_with_state(&daemon, daemon.agent_state_store(), 1, Request::AgentHook { event }).await;
         assert!(matches!(ok_response(response, 1), Response::AgentHook));
-        let terminal = daemon.resource_reads().keyed::<TerminalSession>().get("flotilla", "agent").await.unwrap();
-        assert_eq!(terminal.status.unwrap().attention.unwrap().state, TerminalAttentionState::Working);
+        let terminal = session_read(&daemon, "agent");
+        assert_eq!(terminal.observation.attention.unwrap().state, TerminalAttentionState::Working);
         assert!(primitives.sessions().get(&launch).expect("the log reads").is_none(), "failed activity writes write nothing");
     }
 }

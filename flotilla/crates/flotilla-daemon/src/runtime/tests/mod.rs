@@ -73,6 +73,8 @@ use flotilla_replay_testkit::Masks;
 use flotilla_replay_testkit::ReplayHttpClient;
 use flotilla_replay_testkit::Session;
 use flotilla_resources::environment_records::EnvironmentRecords;
+use flotilla_resources::terminal_reads::{self, TerminalRead};
+use flotilla_resources::terminal_records::{TerminalLaunchRequest, TerminalLaunchSource, TerminalRecord};
 use flotilla_resources::{
     clone_key, Checkout, CheckoutSpec, CheckoutSpec as ResourceCheckoutSpec, CheckoutWorktreeSpec, CloneSpec, ConditionValue, Convoy,
     ConvoyEnsure, ConvoyEnsureSpec, ConvoyPhase, ConvoyProvisioningState, ConvoyRepositorySpec, ConvoySpec, ConvoyStatus,
@@ -80,9 +82,8 @@ use flotilla_resources::{
     CrewSource, CrewSpec, EnvironmentSpec, Forge, ForgeSpec, FulfilmentFacts, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation,
     Host, HostDirectEnvironmentSpec, HostSpec, HostStatus, HostStatusPatch, InputMeta, ModelProbeState,
     ObservedCheckoutSpec as ResourceObservedCheckoutSpec, Repository, RepositoryKey, RepositorySpec, RepositoryTrust, Resource,
-    ResourceError, Selector, TerminalAttentionState, TerminalSession, TerminalSessionPhase, TerminalSessionSource, TerminalSessionSpec,
-    Vessel, VesselRequirement, WorkPhase, WorkflowTemplate, WorkflowTemplateSpec, ACTUATOR_HOST_REF_ANNOTATION, CREDENTIAL_REFS_ENV,
-    CREDENTIAL_SCOPES_ENV, MANAGED_BY_LABEL,
+    ResourceError, Selector, TerminalAttentionState, TerminalBrief, VesselRequirement, WorkPhase, WorkflowTemplate, WorkflowTemplateSpec,
+    CREDENTIAL_REFS_ENV, CREDENTIAL_SCOPES_ENV, MANAGED_BY_LABEL,
 };
 use flotilla_store::kind_ports::{KindKeyed, KindListed};
 use flotilla_terminal::{
@@ -142,6 +143,8 @@ mod ssh_host_harness;
 mod supervisor_turns;
 mod tender_events;
 mod terminal;
+#[cfg(unix)]
+mod vessel_agent;
 mod vessel_seats;
 mod work_credentials;
 

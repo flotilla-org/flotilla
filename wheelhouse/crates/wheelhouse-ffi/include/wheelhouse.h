@@ -388,14 +388,11 @@ typedef struct BinnacleGrid BinnacleGrid;
 // Its drag floater shows it live rather than as a texture (#253).
 #define WHEELHOUSE_VIEW_TRAIT_LIVE_DRAG_PREVIEW (1 << 7)
 
-// Draws a value: a Lens type of its name opens it.
+// Draws content, which headless tests draw as nothing.
 #define WHEELHOUSE_VIEW_TRAIT_VISUALIZER (1 << 8)
 
 // A dragged expression dropped on it becomes its expression.
 #define WHEELHOUSE_VIEW_TRAIT_EXPRESSION_DROP (1 << 9)
-
-// Draws its evaluated expression from `legacy_eval` (#313).
-#define WHEELHOUSE_VIEW_TRAIT_LEGACY_EVAL (1 << 10)
 
 // Declares a producer version: shape-only preservation is safe for it.
 #define WHEELHOUSE_VIEW_TRAIT_VERSIONED_SURFACE (1 << 11)
@@ -533,6 +530,38 @@ typedef struct BinnacleGrid BinnacleGrid;
 #define WHEELHOUSE_HOME_GROUP 1
 
 #define WHEELHOUSE_HOME_PROJECT 2
+
+#define WHEELHOUSE_LIST_COMMAND 0
+
+#define WHEELHOUSE_LIST_SETTING 1
+
+#define WHEELHOUSE_LIST_PROJECT 2
+
+#define WHEELHOUSE_LIST_THEME 3
+
+#define WHEELHOUSE_LIST_VIEW 4
+
+#define WHEELHOUSE_LIST_FOLDER 5
+
+#define WHEELHOUSE_LIST_FILE 6
+
+// How a row's value is shown and changed.
+#define WHEELHOUSE_LIST_NO_CONTROL 0
+
+// Typed in place.
+#define WHEELHOUSE_LIST_TEXT 1
+
+// `along` is 1 when it is on.
+#define WHEELHOUSE_LIST_SWITCH 2
+
+// `along` is how far along its range the value is, from 0 to 1.
+#define WHEELHOUSE_LIST_SLIDER 3
+
+// The host supplies the value, under the name `host`.
+#define WHEELHOUSE_LIST_FROM_HOST 4
+
+// The host supplies the action, under the name `host`.
+#define WHEELHOUSE_LIST_HOST_ACTION 5
 
 // A local edit's kind; WheelhouseLocalIntent says which fields each reads.
 #define WHEELHOUSE_LOCAL_ADD_SECTION 0
@@ -1096,6 +1125,16 @@ typedef struct BinnacleGrid BinnacleGrid;
 // instance follows, until wheelhouse_slot_release_previous.
 #define WHEELHOUSE_OVERLAY_DEPARTED 1
 
+#define WHEELHOUSE_SOURCE_NONE 0
+
+// A list, or the app's own log (`output`); its name was written.
+#define WHEELHOUSE_SOURCE_QUERY 1
+
+// A file or folder; its path was written.
+#define WHEELHOUSE_SOURCE_FILE 2
+
+#define WHEELHOUSE_SOURCE_FOLDER 3
+
 // A section's content, new or changed (`node` is its content).
 #define WHEELHOUSE_OP_SECTION 0
 
@@ -1309,6 +1348,8 @@ typedef struct WheelhouseDelta WheelhouseDelta;
 // A batch of effects, taken once. It owns its text and survives the
 // sidebar; releasing it does not complete its requests.
 typedef struct WheelhouseEffects WheelhouseEffects;
+
+typedef struct WheelhouseList WheelhouseList;
 
 typedef struct WheelhouseRichDelta WheelhouseRichDelta;
 
@@ -2164,6 +2205,75 @@ typedef struct {
   WheelhouseText home;
 } WheelhouseWorkspaceLife;
 
+// A command, project, theme, View, folder or file to list.
+typedef struct {
+  // Whose it is, as the host names it.
+  uint64_t owner;
+  WheelhouseText id;
+  WheelhouseText label;
+  // Its description.
+  WheelhouseText about;
+} WheelhouseListItem;
+
+// A setting to read, and what each level has saved for it.
+typedef struct {
+  WheelhouseText name;
+  // The View's kind.
+  WheelhouseText kind;
+  // The user's `look`, as saved.
+  WheelhouseText look;
+  // By WHEELHOUSE_SETTING_VIEW to _PROJECT; empty where a level has none.
+  WheelhouseText saved[WHEELHOUSE_SETTING_LEVELS];
+  // The levels that take part, a bit each (1 << WHEELHOUSE_SETTING_VIEW).
+  uint32_t levels;
+  // Only the first level taking part counts, unless the setting is one a
+  // View inherits: what an editor of that level's settings shows.
+  uint32_t own;
+  // The default of an amount declared in code, or NULL.
+  const float *declared;
+} WheelhouseSettingQuery;
+
+// Finds what is saved of the setting `name` for the owner being listed: it
+// fills in everything but the name. What it points to must live as long as
+// the call that asked.
+typedef void (*WheelhouseListSaved)(void *host, WheelhouseText name, WheelhouseSettingQuery *query);
+
+// A row, whose texts live until the list is started again.
+typedef struct {
+  // The same for as long as the row stands for the same thing; never 0.
+  uint64_t key;
+  // WHEELHOUSE_LIST_COMMAND to _FILE.
+  uint32_t kind;
+  // WHEELHOUSE_LIST_NO_CONTROL to _HOST_ACTION.
+  uint32_t control;
+  uint64_t owner;
+  WheelhouseText id;
+  WheelhouseText label;
+  WheelhouseText about;
+  // Its value as shown.
+  WheelhouseText value;
+  // What an editor of the value starts with.
+  WheelhouseText typed;
+  WheelhouseText host;
+  float along;
+  uint32_t depth;
+  // A folder whose contents are listed under it.
+  uint32_t open;
+  // It has a saved value, which can go back to the default.
+  uint32_t reverts;
+  // A default declared in C code.
+  uint32_t declared;
+  // Its value reads as code, not prose.
+  uint32_t code;
+} WheelhouseListRow;
+
+// The rows selected, `first` up to `end`, and the one the keys move from.
+typedef struct {
+  size_t first;
+  size_t end;
+  size_t cursor;
+} WheelhouseListSelection;
+
 // A pin (a `.ref`, a ghost), known by its ghost id. `target` is empty when
 // it names none; a pin whose target is gone shows by its `label`.
 typedef struct {
@@ -2812,24 +2922,6 @@ typedef struct {
   uint32_t start;
   uint32_t end;
 } WheelhouseRichMatch;
-
-// A setting to read, and what each level has saved for it.
-typedef struct {
-  WheelhouseText name;
-  // The View's kind.
-  WheelhouseText kind;
-  // The user's `look`, as saved.
-  WheelhouseText look;
-  // By WHEELHOUSE_SETTING_VIEW to _PROJECT; empty where a level has none.
-  WheelhouseText saved[WHEELHOUSE_SETTING_LEVELS];
-  // The levels that take part, a bit each (1 << WHEELHOUSE_SETTING_VIEW).
-  uint32_t levels;
-  // Only the first level taking part counts, unless the setting is one a
-  // View inherits: what an editor of that level's settings shows.
-  uint32_t own;
-  // The default of an amount declared in code, or NULL.
-  const float *declared;
-} WheelhouseSettingQuery;
 
 // A setting's value, in the field of the type it was read as.
 typedef struct {
@@ -4281,6 +4373,98 @@ uint32_t wheelhouse_workspace_seed_life(WheelhouseCore *h,
                                         WheelhouseText project,
                                         char **error_out);
 
+// An empty list, with nothing selected. Free it with wheelhouse_list_free.
+WheelhouseList *wheelhouse_list_new(void);
+
+void wheelhouse_list_free(WheelhouseList *h);
+
+// Starts the list again for `query`, to be filled by the calls below in the
+// order its rows go. Only what the query matches is listed. The selection
+// stays on its row, unless the query is another one. Call it only when what
+// the list shows may have changed.
+void wheelhouse_list_begin(WheelhouseList *h, WheelhouseText query);
+
+// Adds a command, which `tags` and the names of its key bindings find too.
+void wheelhouse_list_command(WheelhouseList *h,
+                             const WheelhouseListItem *command,
+                             WheelhouseText tags,
+                             const WheelhouseText *bindings,
+                             size_t count);
+
+// Adds a WHEELHOUSE_LIST_PROJECT, _THEME or _VIEW.
+void wheelhouse_list_item(WheelhouseList *h, uint32_t kind, const WheelhouseListItem *add);
+
+// Adds a WHEELHOUSE_LIST_FOLDER or _FILE that `needle` matches, which is the
+// query without the path of the folder it is in. Returns 1 for an open
+// folder: what is in it goes next, one deeper.
+uint32_t wheelhouse_list_file(WheelhouseList *h,
+                              uint32_t kind,
+                              const WheelhouseListItem *add,
+                              WheelhouseText needle,
+                              uint32_t depth);
+
+// Adds the settings of `scope` that are shown, for `owner`.
+void wheelhouse_list_settings(WheelhouseList *h,
+                              WheelhouseText scope,
+                              uint64_t owner,
+                              WheelhouseListSaved saved,
+                              void *host);
+
+// Adds an amount declared in C code, as a setting. `range` is its least and
+// greatest, or NULL.
+void wheelhouse_list_declared(WheelhouseList *h,
+                              const WheelhouseListItem *add,
+                              float default_,
+                              const float *range,
+                              const WheelhouseSettingQuery *saved);
+
+size_t wheelhouse_list_count(const WheelhouseList *h);
+
+// Reads the row at `index`. Returns 0 past the last.
+uint32_t wheelhouse_list_row(const WheelhouseList *h, size_t index, WheelhouseListRow *out);
+
+// Opens or closes a folder, by its row's key, from the next time the list
+// is started.
+void wheelhouse_list_set_open(WheelhouseList *h, uint64_t key, uint32_t open);
+
+// Returns 0 when nothing is selected.
+uint32_t wheelhouse_list_selected(const WheelhouseList *h, WheelhouseListSelection *out);
+
+// The row Return takes: the selected one, or the first when none is. 0 when
+// there is none, or several are selected.
+uint32_t wheelhouse_list_chosen(const WheelhouseList *h, size_t *out);
+
+// Selects the row at `index`, or none past the last; with `extend`, every
+// row up to it from where the selection began.
+void wheelhouse_list_select(WheelhouseList *h, size_t index, uint32_t extend);
+
+// Moves the selection by rows, round from either end through none selected.
+void wheelhouse_list_step(WheelhouseList *h, int64_t rows, uint32_t extend);
+
+// Moves the selection by rows, stopping at either end.
+void wheelhouse_list_page(WheelhouseList *h, int64_t rows, uint32_t extend);
+
+// What the row's switch or slider saves when moved to `along`, until it is
+// next asked. Returns 0 for a row with neither.
+uint32_t wheelhouse_list_moved(WheelhouseList *h, size_t index, float along, WheelhouseText *out);
+
+// What typing `typed` in the row saves: `typed`, or one of `themes` for a
+// theme. Returns 0 when it saves nothing yet, or, when `finished`, at all.
+uint32_t wheelhouse_list_typed(const WheelhouseList *h,
+                               size_t index,
+                               WheelhouseText typed,
+                               uint32_t finished,
+                               const WheelhouseText *themes,
+                               size_t count,
+                               WheelhouseText *out);
+
+// Where the words of `query` are in `within`, as byte ranges, two numbers
+// each. Writes at most `capacity` of them, and returns how many it wrote.
+size_t wheelhouse_list_find(WheelhouseText query,
+                            WheelhouseText within,
+                            uint64_t *out,
+                            size_t capacity);
+
 // The local sections, groups and pins, borrowed from the core until the
 // next call that changes it: read it once a frame, and copy what is kept
 // longer. Allocates nothing while they haven't changed. NULL on error.
@@ -5135,9 +5319,8 @@ uint32_t wheelhouse_setting_read(WheelhouseSettings *h,
                                  uint32_t want,
                                  WheelhouseSettingValue *out);
 
-// The settings' schemas, as metadesk: each scope's name and text, which
-// live as long as the library. Returns 0 past the last.
-uint32_t wheelhouse_setting_schema(size_t index, WheelhouseText *name, WheelhouseText *schema);
+// Whether `name` in `scope` holds a path.
+uint32_t wheelhouse_setting_is_path(WheelhouseText scope, WheelhouseText name);
 
 // A registered workspace's slots. Free them with wheelhouse_slots_free.
 WheelhouseSlots *wheelhouse_slots_get(WheelhouseCore *h,
@@ -5300,6 +5483,18 @@ WheelhouseOverlay *wheelhouse_overlay_get(WheelhouseCore *h,
                                           char **error_out);
 
 void wheelhouse_overlay_free(WheelhouseOverlay *overlay);
+
+// What `expression` names, a WHEELHOUSE_SOURCE_* value, with its name or
+// path written to `out` and its length to `out_len`. Neither is ever longer
+// than `expression`.
+uint32_t wheelhouse_source_read(WheelhouseText expression,
+                                uint8_t *out,
+                                size_t capacity,
+                                size_t *out_len);
+
+// Writes the expression of a View of the file at `path` to `out`. Returns
+// its length, which may be more than `capacity`.
+size_t wheelhouse_source_of_file(WheelhouseText path, uint8_t *out, size_t capacity);
 
 // Follow the sidebar's changes. Write the subscription's ID to `out`.
 uint32_t wheelhouse_subscribe(WheelhouseCore *h, uint64_t *out, char **error_out);

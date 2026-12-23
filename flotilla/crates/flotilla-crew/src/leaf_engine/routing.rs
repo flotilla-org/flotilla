@@ -9,9 +9,14 @@ use flotilla_change_request::observation::ChangeRequestKey;
 use flotilla_protocol::LeafAddress;
 use flotilla_resources::{
     address::{leaf_address, record_name},
+    crew_changes::{self, CrewChange},
+    lifecycle_reads::LifecycleReads,
     ForgeSpec, Resource, ResourceError,
 };
-use flotilla_store::kind_ports::KindQueried;
+use flotilla_store::{
+    kind_ports::KindQueried,
+    load_metrics::{attributed, caller},
+};
 use futures::{
     stream::{BoxStream, SelectAll},
     StreamExt,
@@ -162,11 +167,34 @@ async fn object_watch<T: Resource>(
         .boxed())
 }
 
+/// The vessels whose reading may have changed, by launch name.
+fn vessel_watch(reads: Arc<dyn LifecycleReads>) -> BoxStream<'static, Result<ObjectAddress, ResourceError>> {
+    crew_changes::changes(Arc::clone(&reads))
+        .flat_map(move |change| {
+            let named = match change {
+                CrewChange::Vessel { vessel, .. } | CrewChange::Session { vessel: Some(vessel), .. } => Ok(vec![vessel]),
+                CrewChange::Session { vessel: None, .. } => Ok(Vec::new()),
+                CrewChange::Convoy(convoy) => reads
+                    .vessels()
+                    .and_then(|vessels| vessels.of_convoy(&convoy))
+                    .map(|vessels| vessels.into_iter().map(|vessel| vessel.name).collect()),
+                // Which vessels cannot be told: the watch opens again, and every row is judged again.
+                CrewChange::Every => Err("vessel changes were missed".to_owned()),
+            };
+            futures::stream::iter(match named {
+                Ok(names) => names.into_iter().map(|name| Ok(ObjectAddress { kind: ObjectKind::Vessel, name })).collect(),
+                Err(error) => vec![Err(ResourceError::other(error))],
+            })
+        })
+        .chain(futures::stream::once(async { Err(ResourceError::other("leaf vessel watch closed")) }))
+        .boxed()
+}
+
 pub(super) async fn open_watches(reads: &LeafReads, namespace: &str) -> Result<ObjectEvents, ResourceError> {
     let mut streams = SelectAll::new();
     // Watches precede addressed reads, buffering changes across initial load/resync.
     streams.push(object_watch(&*reads.convoys, namespace, ObjectKind::Convoy).await?);
-    streams.push(object_watch(&*reads.vessels, namespace, ObjectKind::Vessel).await?);
+    streams.push(vessel_watch(Arc::clone(&reads.sessions)));
     streams.push(object_watch(&*reads.change_requests, namespace, ObjectKind::ChangeRequest).await?);
     streams.push(object_watch(&*reads.issues, namespace, ObjectKind::Issue).await?);
     streams.push(object_watch(&*reads.artifacts, namespace, ObjectKind::Artifact).await?);
@@ -263,8 +291,10 @@ impl LeafSubscriptionTable {
                 drop(routing);
                 let streams = opening.await?;
                 routing = self.inner.routing.lock().await;
-                let task =
-                    tokio::spawn(route_events(Arc::downgrade(&self.inner), self.inner.reads.clone(), row.namespace.clone(), streams));
+                let task = {
+                    let routed = route_events(Arc::downgrade(&self.inner), self.inner.reads.clone(), row.namespace.clone(), streams);
+                    tokio::spawn(attributed(caller("leaf routing"), routed))
+                };
                 routing.namespaces.insert(
                     row.namespace.clone(),
                     NamespaceRouting { index: HashMap::new(), rows: HashMap::new(), _task: RouterTask(task) },

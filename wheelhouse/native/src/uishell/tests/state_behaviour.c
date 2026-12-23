@@ -412,13 +412,11 @@ state_restart(RD_WindowState *ws, UI_Theme *theme, String8 dashboard)
 }
 
 // What Workspace Settings does when a setting is edited: it writes the
-// setting's eval space (rd_eval_space_write); empty removes it.
+// setting; empty removes it.
 internal void
 state_setting_edit(CFG_Node *cfg, String8 key, String8 value)
 {
-  E_Space space = rd_eval_space_from_cfg(cfg);
-  space.u64s[1] = e_id_from_string(key);
-  rd_eval_space_write(space, value.str, r1u64(0, value.size));
+  rd_cfg_setting_write(cfg, key, value);
 }
 
 // Whether `workspace` is drawn in the theme named `name`; none draws the
@@ -849,7 +847,7 @@ state_terminal(CFG_Node *view)
 {
   Temp scratch = scratch_begin(0, 0);
   WH_Renderer *renderer = wh_renderer_from_name(view->string);
-  RD_ViewState *vs = rd_view_state_from_view(rd_view_address_from_cfg(view), 0);
+  RD_ViewState *vs = rd_view_state_from_view(rd_view_address_from_cfg(view));
   UIShell_TerminalViewState *tv = rd_view_user_data(vs, renderer->state_size);
   if(!tv->initialized)
   {
@@ -1070,16 +1068,6 @@ entry_point(CmdLine *cmdline)
   // sections when the sidebar is drawn (state_sidebar_draw).
   rd_state->headless_views = 1;
   rd_state->headless_sections = 1;
-  e_select_cache(rd_state->eval_cache);
-  E_BaseCtx base_ctx = {.address_arch = Arch_CURRENT, .space_gen = rd_eval_space_gen,
-                       .space_read = rd_eval_space_read, .space_write = rd_eval_space_write}; e_select_base_ctx(&base_ctx);
-  // Settings evaluate through the production raw lens, as in the frame setup.
-  E_String2ExprMap macros = e_string2expr_map_make(rd_state->arena, 16);
-  E_Expr *raw = e_push_expr(rd_state->arena, E_ExprKind_LeafOffset, r1u64(0, 0));
-  raw->type_key = e_type_key_cons(.kind = E_TypeKind_LensSpec, .name = str8_lit("raw"));
-  e_string2expr_map_insert(rd_state->arena, &macros, str8_lit("raw"), raw);
-  E_IRCtx ir_ctx = {.macro_map = &macros}; e_select_ir_ctx(&ir_ctx);
-  E_InterpretCtx interpret_ctx = {0}; e_select_interpret_ctx(&interpret_ctx);
   Temp scratch = scratch_begin(0, 0);
   UI_Theme theme = {0};
 
@@ -2028,7 +2016,7 @@ entry_point(CmdLine *cmdline)
     words = wh_slot_placeholder_from_ctx(scratch.arena, pair_renderer, &waited);
     StateCheck(str8_match(words.title, str8_lit("This terminal couldn't start"), 0) && str8_find_needle(words.detail, 0, str8_lit("Retry"), 0) < words.detail.size);
     // Commands sent to it are held, and replayed once it shows.
-    RD_ViewState *vs = rd_view_state_from_view(pair_address, 0);
+    RD_ViewState *vs = rd_view_state_from_view(pair_address);
     UIShell_CmdList *frame_cmds = &rd_state->cmds[rd_state->cmds_gen%ArrayCount(rd_state->cmds)];
     UIShell_CmdList frame_saved = *frame_cmds;
     MemoryZeroStruct(frame_cmds);
@@ -3417,7 +3405,7 @@ entry_point(CmdLine *cmdline)
     }
     StateCheck(ws->root_controlled_split_selected_workspace_id == other);
     StateCheck(state_runtimes_released == released);
-    for(U64 i = 0; i < ArrayCount(terminals); i++) { StateCheck(rd_view_state_from_view(rd_view_address_from_cfg(terminals[i]), 0)->user_data == tvs[i]); }
+    for(U64 i = 0; i < ArrayCount(terminals); i++) { StateCheck(rd_view_state_from_view(rd_view_address_from_cfg(terminals[i]))->user_data == tvs[i]); }
     for(U64 i = 1; i < ArrayCount(tvs); i++) { StateCheck(state_terminal_running(tvs[i])); }
 
     // Closing it and keeping it releases all three runtimes.

@@ -679,7 +679,7 @@ uishell_table_diagnostics(RD_WindowState *ws)
     {
       CFG_Node *view = rd_fixture_view(panel, str8_lit("table"), str8_lit("records"), 1);
       RD_ViewAddress address = rd_view_address_from_cfg(view);
-      RD_ViewState *vs = rd_view_state_from_view(address, 0);
+      RD_ViewState *vs = rd_view_state_from_view(address);
       CFG_Node *query = cfg_node_child_from_string_or_alloc(rd_state->cfg, view, str8_lit("query"));
       cfg_node_new_replace(rd_state->cfg, cfg_node_child_from_string_or_alloc(rd_state->cfg, query, str8_lit("cmd")), str8_lit("search"));
       cfg_node_new_replace(rd_state->cfg, cfg_node_child_from_string_or_alloc(rd_state->cfg, query, str8_lit("input")), str8_lit("bergen"));
@@ -750,7 +750,7 @@ uishell_table_diagnostics(RD_WindowState *ws)
         Vec2F32 away = v2f32(450, 300);
         UI_Box *part = &ui_nil_box;
         for(U32 frame = 0; frame < 3; frame += 1) { uishell_table_diag_view_frame(ws, view, UI_ScrollBarStyle_Classic, none, away, UIShell_TableDiagBar_Thumb, &part); }
-        UIShell_TableState *state = (UIShell_TableState *)rd_view_state_from_view(address, 0)->user_data;
+        UIShell_TableState *state = (UIShell_TableState *)rd_view_state_from_view(address)->user_data;
         UI_Box *bar = &ui_nil_box;
         UI_Box *field = &ui_nil_box;
         for(UI_Box *box = ui_state->root; !ui_box_is_nil(box); box = ui_box_rec_df_pre(box, ui_state->root).next)
@@ -836,7 +836,7 @@ uishell_table_diagnostics(RD_WindowState *ws)
           Vec2F32 away = v2f32(450, 300);
           UI_Box *part = &ui_nil_box, *grid_box = &ui_nil_box;
           for(U32 frame = 0; frame < 3; frame += 1) { grid_box = uishell_table_diag_view_frame(ws, view, UI_ScrollBarStyle_Classic, none, away, UIShell_TableDiagBar_Thumb, &part); }
-          UIShell_TableState *state = (UIShell_TableState *)rd_view_state_from_view(address, 0)->user_data;
+          UIShell_TableState *state = (UIShell_TableState *)rd_view_state_from_view(address)->user_data;
           BinnacleSnapshot *snap = ui_box_is_nil(grid_box) ? 0 : &((UIShell_TableDraw *)grid_box->custom_draw_user_data)->snap;
           TableCheck(state && state->table && snap && snap->axes[BINNACLE_ROWS].strip_len > 2 && snap->axes[BINNACLE_COLS].strip_len > 2,
                      "the copy checks' table shows a block to select");
@@ -901,7 +901,7 @@ uishell_table_diagnostics(RD_WindowState *ws)
         Vec2F32 away = v2f32(450, 300);
         UI_Box *part = &ui_nil_box, *grid_box = &ui_nil_box;
         for(U32 frame = 0; frame < 3; frame += 1) { grid_box = uishell_table_diag_view_frame(ws, view, UI_ScrollBarStyle_Classic, none, away, UIShell_TableDiagBar_Thumb, &part); }
-        UIShell_TableState *state = (UIShell_TableState *)rd_view_state_from_view(address, 0)->user_data;
+        UIShell_TableState *state = (UIShell_TableState *)rd_view_state_from_view(address)->user_data;
         UIShell_TableDraw *d = ui_box_is_nil(grid_box) ? 0 : (UIShell_TableDraw *)grid_box->custom_draw_user_data;
         TableCheck(d != 0 && d->snap.axes[BINNACLE_COLS].strip_len > 2, "the records table shows its columns");
         if(d != 0 && d->snap.axes[BINNACLE_COLS].strip_len > 2)
@@ -1064,7 +1064,7 @@ uishell_table_diagnostics(RD_WindowState *ws)
           MenuEvent(((UI_Event){.kind = UI_EventKind_Release, .key = WM_Key_LeftMouseButton, .pos = at_}), at_); MenuFrames(2, away); } } while(0)
 #define MenuType(text) do { MenuEvent(((UI_Event){.kind = UI_EventKind_Text, .string = str8_lit(text)}), away); MenuFrames(2, away); } while(0)
         MenuFrames(3, away);
-        UIShell_TableState *state = (UIShell_TableState *)rd_view_state_from_view(address, 0)->user_data;
+        UIShell_TableState *state = (UIShell_TableState *)rd_view_state_from_view(address)->user_data;
         U64 all = state->rows_count;
         TableCheck(!ui_box_is_nil(uishell_table_diag_box(str8_lit("###table_caret_4"))), "a column that takes conditions has a caret");
         TableCheck(ui_box_is_nil(uishell_table_diag_box(str8_lit("###table_caret_0"))), "the ids, which take none, have no caret");

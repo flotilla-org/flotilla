@@ -8,6 +8,8 @@ use flotilla_resources::terminal_records::{AgentLaunch, TerminalLaunchFacts, Ter
 use flotilla_resources::ResumeIntent;
 use std::collections::BTreeSet;
 
+use flotilla_resources::terminal_reads::{self, TerminalRead};
+
 use super::*;
 
 /// Starts the coder's session, `resumed-coder`, in the work's vessel under harness `harness`.
@@ -19,17 +21,16 @@ fn resume_coder_under(case: &Case, harness: &str) {
     case.home.launch_session(&request);
 }
 
-/// When the coder's session started, as its view reads.
-async fn coder_session_started(case: &Case) -> DateTime<Utc> {
-    case.surface
-        .listed::<TerminalSession>()
-        .local("flotilla")
-        .await
-        .expect("sessions")
-        .into_iter()
-        .find(|session| session.spec.role == "coder")
-        .and_then(|session| session.status?.started_at)
-        .expect("the coder's session started")
+/// When the coder's session started.
+fn coder_session_started(case: &Case) -> DateTime<Utc> {
+    let session = coder_session(case);
+    assert!(session.is_running(), "the coder's session started");
+    session.launch.since
+}
+
+fn coder_session(case: &Case) -> TerminalRead {
+    let sessions = terminal_reads::listed(case.home.reads().as_ref()).expect("sessions");
+    sessions.into_iter().find(|session| session.role() == "coder").expect("the coder's session")
 }
 
 /// The case's work, with its coder at work in `resumed-coder` and no stall: [`idle_nudge_scenario`]
@@ -229,7 +230,7 @@ async fn missing_turn_hook_case(age: i64, claude: bool, other_attention: bool) {
     let case = project_supervision_case(&[]).await;
     case.note(|status| status.stalls.clear()).await;
     resume_coder_under(&case, if claude { "claude-code" } else { "codex" });
-    let start = coder_session_started(&case).await;
+    let start = coder_session_started(&case);
     let now = start + chrono::Duration::seconds(age);
     let other = ConvoyAttention { source: "settlement".into(), reason: "keep this".into(), raised_at: start };
     if other_attention {
@@ -1121,12 +1122,12 @@ async fn read_by_one_judgement(others: usize) -> (u64, u64, u64) {
 }
 
 // Behaviour: a stall judgement reads each crew seat's messages as the engine holds them: it
-// loads each seat's message once, converts none to the old shape, and gets no convoy record to
-// spell their receivers.
+// loads each seat's message once, converts none to the old shape, and gets each convoy's record once,
+// for its vessels, and none to spell the messages' receivers.
 #[tokio::test(start_paused = true)]
 async fn a_judgement_reads_seat_messages_without_converting_them() {
-    assert_eq!(read_by_one_judgement(5).await, (6, 0, 0), "six seats' messages are loaded, and none converted");
-    assert_eq!(read_by_one_judgement(60).await, (61, 0, 0), "sixty-one seats' messages are loaded, and none converted");
+    assert_eq!(read_by_one_judgement(5).await, (6, 0, 6), "six seats' messages are loaded, and none converted");
+    assert_eq!(read_by_one_judgement(60).await, (61, 0, 61), "sixty-one seats' messages are loaded, and none converted");
 }
 
 // #3118: one declared stall episode yields one receiver-homed Message even
@@ -1475,9 +1476,6 @@ fn pending_launch_progress_is_bounded_and_recovers(tc: hegel::TestCase) {
         let mut workflow = supervised_workflow();
         workflow.vessels[0].crew.push(flotilla_engine_convoys_testkit::agent("latent"));
         let case = working_coder(workflow).await;
-        // The sessions' log is followed, as a daemon follows its store: the watch view learns
-        // of the request and its retries.
-        let _follower = case.home.fixture().terminals.terminals.follow(Arc::clone(case.home.service())).expect("follow sessions");
         let status = case.status().await;
         assert_eq!(status.crew_work["work"]["coder"].phase, CrewWorkPhase::Pending);
         let start = status.started_at.expect("the launch started");
@@ -1495,28 +1493,7 @@ fn pending_launch_progress_is_bounded_and_recovers(tc: hegel::TestCase) {
         }
         // Requesting the session is real launch progress even after a long queue wait.
         let request = TerminalLaunchRequest { session: "resumed-coder".into(), ..TerminalsFixture::agent(&case.vessel, "coder", "env") };
-        let cell = case.wake.views("flotilla").await.expect("views");
-        let views = cell.get().expect("initialized views");
-        let mut changes = views.sessions.subscribe_local_keys();
         let session = case.home.fixture().terminals.request(&request);
-        // The judge reads its watch view, so it judges once that view has heard the request: a
-        // session for the coder's seat on its vessel.
-        let heard = || async {
-            views.sessions.shared_list().await.expect("session view").items.iter().any(|session| {
-                session.object.spec.role == "coder"
-                    && session.object.metadata.labels.get(flotilla_resources::VESSEL_LABEL).map(String::as_str) == Some("work")
-            })
-        };
-        tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            while !heard().await {
-                match changes.recv().await {
-                    Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
-                    Err(broadcast::error::RecvError::Closed) => panic!("the session view stopped"),
-                }
-            }
-        })
-        .await
-        .expect("the judge's view hears the request");
         assert!(judge(899).await.attention.is_none());
         for seconds in [1798] {
             let status = judge(seconds).await;
@@ -1536,13 +1513,8 @@ fn pending_launch_progress_is_bounded_and_recovers(tc: hegel::TestCase) {
         assert_eq!(judge(1900).await.attention, Some(other), "launch health must preserve unrelated attention");
         case.note(|status| status.attention = None).await;
         // Retry failures are diagnostic evidence, not successful progress: a launch that is
-        // retrying shows its reading's reason, as the session view does.
+        // retrying shows its reading's reason, as the session does.
         case.home.fixture().terminals.retry(&session, "launcher retry failed");
-        let coder_session = || async {
-            let sessions = case.surface.listed::<TerminalSession>().local("flotilla").await.expect("sessions");
-            sessions.into_iter().find(|session| session.spec.role == "coder").expect("the coder's session")
-        };
-        view_heard(&views.sessions, &coder_session().await).await;
         assert!(judge(1901).await.attention.expect("retry stays overdue").reason.contains("launcher retry failed"));
         // The session runs: the coder works, and the launch's attention clears.
         let agent = AgentLaunch { adapter: "claude".into(), model: None, stance: "trusted-implicit".into(), home: None, version: None };
@@ -1552,7 +1524,6 @@ fn pending_launch_progress_is_bounded_and_recovers(tc: hegel::TestCase) {
             &TerminalLaunchFacts { agent: Some(agent), ..Default::default() },
         );
         assert_eq!(case.status().await.crew_work["work"]["coder"].phase, CrewWorkPhase::Working);
-        view_heard(&views.sessions, &coder_session().await).await;
         assert!(judge(1902).await.attention.is_none(), "recovery clears launch attention");
     });
 }
@@ -1578,29 +1549,8 @@ async fn engine_vessel_progress_resets_the_launch_bound() {
         }
     };
     assert!(judge(start).await.is_none());
-    // The vessels' log is followed, as a daemon follows its store: the watch view learns of Ready.
-    let _follower = home.fixture().vessels.vessels.follow(Arc::clone(home.service())).expect("follow vessels");
-    let cell = wake.views("flotilla").await.expect("views");
-    let views = cell.get().expect("initialized views");
-    let mut changes = views.vessels.subscribe_local_keys();
     home.fixture().vessels.ready(&vessel, "env");
-    // The judge reads its watch view, so it judges once that view has heard Ready.
-    let ready_at = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-        loop {
-            let heard = views.vessels.shared_named(&vessel).await.expect("vessel view");
-            if let Some(ready_at) = heard.iter().find_map(|read| {
-                read.object.status.as_ref().filter(|status| status.phase == flotilla_resources::VesselPhase::Ready)?.ready_at
-            }) {
-                return ready_at;
-            }
-            match changes.recv().await {
-                Ok(_) | Err(broadcast::error::RecvError::Lagged(_)) => {}
-                Err(broadcast::error::RecvError::Closed) => panic!("the vessel view stopped"),
-            }
-        }
-    })
-    .await
-    .expect("the judge's view hears Ready");
+    let ready_at = home.reads().vessels().expect("vessels").get(&vessel, None).expect("read").expect("the vessel").since;
     // The engine stamps Ready with the wall clock, as it stamps the launch's start, so the bound
     // counts from the vessel's Ready.
     assert!(ready_at >= start);

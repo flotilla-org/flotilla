@@ -23,24 +23,6 @@ struct UI_ScrollListRowBlock
   U64 item_count;
 };
 
-typedef struct UI_ScrollListRowBlockChunkNode UI_ScrollListRowBlockChunkNode;
-struct UI_ScrollListRowBlockChunkNode
-{
-  UI_ScrollListRowBlockChunkNode *next;
-  UI_ScrollListRowBlock *v;
-  U64 count;
-  U64 cap;
-};
-
-typedef struct UI_ScrollListRowBlockChunkList UI_ScrollListRowBlockChunkList;
-struct UI_ScrollListRowBlockChunkList
-{
-  UI_ScrollListRowBlockChunkNode *first;
-  UI_ScrollListRowBlockChunkNode *last;
-  U64 chunk_count;
-  U64 total_count;
-};
-
 typedef struct UI_ScrollListRowBlockArray UI_ScrollListRowBlockArray;
 struct UI_ScrollListRowBlockArray
 {
@@ -144,20 +126,6 @@ internal UI_Signal ui_sort_headerf(B32 sorting, B32 ascending, char *fmt, ...);
 //~ rjf: Color Pickers
 
 //- rjf: tooltips
-internal void ui_do_color_tooltip_hsv(Vec3F32 hsv);
-internal void ui_do_color_tooltip_hsva(Vec4F32 hsva);
-
-//- rjf: saturation/value picker
-internal UI_Signal ui_sat_val_picker(F32 hue, F32 *out_sat, F32 *out_val, String8 string);
-internal UI_Signal ui_sat_val_pickerf(F32 hue, F32 *out_sat, F32 *out_val, char *fmt, ...);
-
-//- rjf: hue picker
-internal UI_Signal ui_hue_picker(F32 *out_hue, F32 sat, F32 val, String8 string);
-internal UI_Signal ui_hue_pickerf(F32 *out_hue, F32 sat, F32 val, char *fmt, ...);
-
-//- rjf: alpha picker
-internal UI_Signal ui_alpha_picker(F32 *out_alpha, String8 string);
-internal UI_Signal ui_alpha_pickerf(F32 *out_alpha, char *fmt, ...);
 
 ////////////////////////////////
 //~ rjf: Simple Layout Widgets
@@ -195,8 +163,6 @@ internal UI_Box *  ui_table_cell_sized_begin(UI_Size size);
 ////////////////////////////////
 //~ rjf: Scroll Regions
 
-internal void ui_scroll_list_row_block_chunk_list_push(Arena *arena, UI_ScrollListRowBlockChunkList *list, U64 cap, UI_ScrollListRowBlock *block);
-internal UI_ScrollListRowBlockArray ui_scroll_list_row_block_array_from_chunk_list(Arena *arena, UI_ScrollListRowBlockChunkList *list);
 internal U64 ui_scroll_list_row_from_item(UI_ScrollListRowBlockArray *blocks, U64 item);
 internal U64 ui_scroll_list_item_from_row(UI_ScrollListRowBlockArray *blocks, U64 row);
 

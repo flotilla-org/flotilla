@@ -12,8 +12,8 @@ use flotilla_engine_messages::MessagePrimitives;
 use flotilla_inbox::InboxBackend;
 use flotilla_messaging::{IntentExpectation, IntentReference};
 use flotilla_resources::{
-    ConvoySpec, MessageRelation, ResourceProvenance, Selector, TerminalBrief, TerminalCrewContext, TerminalSessionSource,
-    TerminalSessionSpec,
+    terminal_records::{TerminalLaunchRequest, TerminalLaunchSource},
+    ConvoySpec, MessageRelation, ResourceProvenance, TerminalBrief,
 };
 use flotilla_schema::Timestamp;
 use flotilla_schema_sqlite::stream::{Follower, Service};
@@ -104,17 +104,20 @@ fn pump(from: &Service, from_home: &str, to: &Service, cursor: &mut Option<u64>)
     *cursor = Some(next);
 }
 
-fn crew_session(convoy: &str, vessel: &str) -> TerminalSessionSpec {
-    TerminalSessionSpec {
-        env_ref: "test-env".into(),
+fn crew_session(vessel: &str) -> TerminalLaunchRequest {
+    TerminalLaunchRequest {
+        session: "crew-b-session".into(),
+        environment: "test-env".into(),
+        vessel: Some(vessel.into()),
         role: "coder".into(),
+        pool: "cleat".into(),
         cwd: "/workspace".into(),
         env: Default::default(),
-        pool: "cleat".into(),
-        source: TerminalSessionSource::Agent {
-            selector: Selector::for_capability("coding"),
+        source: TerminalLaunchSource::Agent {
+            capability: "coding".into(),
+            adapter: None,
+            model: None,
             brief: TerminalBrief { path: "brief.md".into(), content: "brief".into(), artifact_digest: None, copies: Vec::new() },
-            context: Box::new(TerminalCrewContext { namespace: NS.into(), convoy: convoy.into(), vessel_ref: vessel.into() }),
         },
     }
 }
@@ -173,7 +176,7 @@ pub(super) async fn messages_are_homed_at_the_receiver_and_replies_route_by_subj
     // The crew's session is B's engine launch, held for its vessel's launch at B.
     let vessel = flotilla_daemon_testkit::engine::engine(b).vessels.request(&crew, "work", &home_b);
     let terminals = &flotilla_daemon_testkit::engine::engine(b).terminals;
-    let launch = terminals.request(&flotilla_daemon_testkit::engine::session_request("crew-b-session", &crew_session(&crew, &vessel)));
+    let launch = terminals.request(&crew_session(&vessel));
     let facts = flotilla_resources::terminal_records::TerminalLaunchFacts {
         agent: Some(flotilla_resources::terminal_records::AgentLaunch {
             adapter: "codex".into(),

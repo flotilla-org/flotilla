@@ -50,15 +50,13 @@ def main():
         return
     assert comments == json.loads(baseline.read_text()), "PR comments changed during acceptance"
     snapshots = {}
-    for kind in ["Convoy", "TerminalSession", "Message", "Artifact"]:
+    for kind in ["Convoy", "Message", "Artifact"]:
         snapshots[kind] = json.loads(run(args.bin, "--json", "resource", "list", kind, "--namespace", args.namespace))
         (args.evidence / f"{args.mode}-{kind}.json").write_text(json.dumps(snapshots[kind], indent=2))
     convoy = next(record for record in records(snapshots["Convoy"]) if record["metadata"]["name"] == args.convoy)
     holds = [queue["hold"] for queue in convoy["status"].get("turn_deliveries", {}).values() if queue.get("hold")]
     if args.mode == "hold":
         assert len(holds) == 1, "expected one exercised hold"
-        sessions = [record for record in records(snapshots["TerminalSession"]) if record["metadata"].get("labels", {}).get("flotilla.work/convoy") == args.convoy]
-        assert any(record.get("status", {}).get("turn_delivery_hold") for record in sessions), "missing session hold"
         signals = [record for record in records(snapshots["Message"]) if record["spec"]["sender"] == "system:turn-rules"
                    and record["spec"]["body"].startswith(f"Automatic turn delivery is held for {args.convoy}/")]
         assert len(signals) == 1, "expected one supervisor signal"

@@ -13,7 +13,7 @@ use flotilla_config::ConfigStore;
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_daemon::runtime::{DaemonRuntime, RuntimeOptions};
 use flotilla_daemon_api::daemon::DaemonHandle;
-use flotilla_daemon_testkit::engine::{admit_convoy, session_request};
+use flotilla_daemon_testkit::engine::admit_convoy;
 use flotilla_discovery_testkit::fake_discovery;
 use flotilla_discovery_testkit::fake_discovery_with_provider_set;
 use flotilla_discovery_testkit::FakeDiscoveryProviders;
@@ -30,11 +30,11 @@ use flotilla_protocol::QueryCursor;
 use flotilla_protocol::QueryScope;
 use flotilla_protocol::TerminalStatus;
 use flotilla_protocol_testkit::TestIssue;
-use flotilla_resources::terminal_records::{TerminalLaunchFacts, TerminalLaunchRequest};
+use flotilla_resources::terminal_records::{TerminalLaunchFacts, TerminalLaunchRequest, TerminalLaunchSource};
 use flotilla_resources::{
     CheckoutSpec, Convoy, ConvoyPhase as ResourceConvoyPhase, ConvoySpec, ConvoyStatus, EnvironmentSpec, HostDirectEnvironmentSpec,
-    InputMeta, ObservedCheckoutSpec, Project, ProjectRepositorySpec, ProjectSpec, Repository, RepositorySpec, TerminalSessionSource,
-    TerminalSessionSpec, VesselRequirement, WorkPhase as ResourceWorkPhase, WorkState, WorkflowSnapshot,
+    InputMeta, ObservedCheckoutSpec, Project, ProjectRepositorySpec, ProjectSpec, Repository, RepositorySpec, VesselRequirement,
+    WorkPhase as ResourceWorkPhase, WorkState, WorkflowSnapshot,
 };
 use flotilla_terminal::TerminalSession as PoolTerminalSession;
 
@@ -752,23 +752,25 @@ async fn running_convoyless_session_emits_attachable_independent_row() {
         &host_id.to_string(),
     );
     let terminals = flotilla_daemon_testkit::engine::runtime_terminals(&daemon);
-    let tool = |env_ref: &str, role: &str, pool: &str| TerminalSessionSpec {
-        env_ref: env_ref.to_string(),
+    let tool = |session: &str, env_ref: &str, role: &str, pool: &str| TerminalLaunchRequest {
+        session: session.into(),
+        environment: env_ref.to_string(),
+        vessel: None,
         role: role.to_string(),
-        source: TerminalSessionSource::Tool { command: "bash".to_string() },
+        pool: pool.to_string(),
         cwd: "/repo".to_string(),
         env: Default::default(),
-        pool: pool.to_string(),
+        source: TerminalLaunchSource::Tool { command: "bash".to_string() },
     };
     // A launch in a cleat pool is realised with the daemon holding it; one with no observed
     // endpoint offers no attach.
     let in_cleat = TerminalLaunchFacts { endpoint: Some(("/run/cleat".to_owned(), "default".to_owned())), ..Default::default() };
     let convoy_launch = terminals.request(&TerminalLaunchRequest {
         vessel: Some(vessel.clone()),
-        ..session_request("terminal-convoy-coder", &tool(&environment_name, "coder", "fake-terminals"))
+        ..tool("terminal-convoy-coder", &environment_name, "coder", "fake-terminals")
     });
     terminals.ready(&convoy_launch, "cleat-convoy-coder", &in_cleat);
-    let unresolvable = terminals.request(&session_request("terminal-unresolvable", &tool("missing-environment", "observer", "fake")));
+    let unresolvable = terminals.request(&tool("terminal-unresolvable", "missing-environment", "observer", "fake"));
     terminals.ready(&unresolvable, "cleat-unresolvable", &Default::default());
     let options = RuntimeOptions {
         namespace: "flotilla".to_string(),
@@ -787,7 +789,7 @@ async fn running_convoyless_session_emits_attachable_independent_row() {
 
     // A launch carries no repository: no writer ever labels an engine session with one, so the
     // independent row's repository is not asserted here (#3108).
-    let yeoman = terminals.request(&session_request("terminal-yeoman", &tool(&environment_name, "yeoman", "fake-terminals")));
+    let yeoman = terminals.request(&tool("terminal-yeoman", &environment_name, "yeoman", "fake-terminals"));
     terminals.ready(&yeoman, "cleat-yeoman", &in_cleat);
 
     // Wait for the yeoman's attach, then read a full snapshot: a delta only carries changed

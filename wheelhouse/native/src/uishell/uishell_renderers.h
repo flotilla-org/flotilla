@@ -3,8 +3,8 @@
 
 // Wheelhouse's Renderers (CONTEXT.md, "Renderer"): one entry each. Adding a
 // Renderer is one entry here and its UI function, `ui(WH_ViewContext *ctx)`
-// (shell_core.h, "Renderers"). Docking validity, rendering, the view lister,
-// and expand rules all read this list. Its presentation settings are
+// (shell_core.h, "Renderers"). Docking validity, rendering, and the view
+// lister all read this list. Its presentation settings are
 // wheelhouse-core's settings/table.rs's, by its name; nothing else names
 // View kinds. It needs no other types, so the headless docking tests can
 // include it (native/src/shell/tests/docking.c).
@@ -38,12 +38,10 @@ enum
 // Column helpers, so an entry can say it has none.
 #define WH_STATE(T) sizeof(T)
 #define WH_NO_STATE 0
-#define WH_EXPAND(name) EV_EXPAND_RULE_INFO_FUNCTION_NAME(name)
-#define WH_NO_EXPAND 0
 #define WH_PLACEHOLDER(name) WH_SLOT_PLACEHOLDER_FUNCTION_NAME(name)
 #define WH_NO_PLACEHOLDER 0
 
-// X(name, ui, state, content, traits, minimum_width, default_host, expand, placeholder)
+// X(name, ui, state, content, traits, minimum_width, default_host, placeholder)
 //   name           the View kind, as config and View Specs spell it
 //   ui             its UI function, WH_VIEW_UI_FUNCTION_DEF(ui)
 //   state          its per-view state type, WH_STATE(T), or WH_NO_STATE; the
@@ -52,7 +50,6 @@ enum
 //   traits         RD_ViewTrait_* (shell_docking.h)
 //   minimum_width  the narrowest host it docks in, in pixels (0: any)
 //   default_host   RD_DockHostKind_<default_host>
-//   expand         its expand rule for evaluated values, or WH_NO_EXPAND
 //   placeholder    what its Slot says while it waits for content,
 //                  WH_PLACEHOLDER(name) for a WH_SLOT_PLACEHOLDER_FUNCTION_DEF,
 //                  or WH_NO_PLACEHOLDER for the Slot Host's generic words
@@ -63,77 +60,68 @@ enum
 // fixture input. A web View shows a page a Handler's program renders.
 #define WH_RENDERERS(X) \
   X(text, shell_text, WH_STATE(UIShell_TextViewState), WH_Content_File|WH_Content_Page|WH_Content_Embed, \
-    RD_ViewTrait_Content|RD_ViewTrait_LiveDragPreview|RD_ViewTrait_Visualizer|RD_ViewTrait_LegacyEval|RD_ViewTrait_VersionedSurface|RD_ViewTrait_Listed, \
-    0, WorkspaceRegion, WH_EXPAND(shell_text), WH_NO_PLACEHOLDER) \
+    RD_ViewTrait_Content|RD_ViewTrait_LiveDragPreview|RD_ViewTrait_Visualizer|RD_ViewTrait_VersionedSurface|RD_ViewTrait_Listed, \
+    0, WorkspaceRegion, WH_NO_PLACEHOLDER) \
   X(binary, binary, WH_STATE(UIShell_BinaryViewState), WH_Content_Page, \
-    RD_ViewTrait_Content|RD_ViewTrait_LiveDragPreview|RD_ViewTrait_Visualizer|RD_ViewTrait_ExpressionDrop|RD_ViewTrait_LegacyEval|RD_ViewTrait_Listed, \
-    0, WorkspaceRegion, WH_NO_EXPAND, WH_NO_PLACEHOLDER) \
+    RD_ViewTrait_Content|RD_ViewTrait_LiveDragPreview|RD_ViewTrait_Visualizer|RD_ViewTrait_ExpressionDrop|RD_ViewTrait_Listed, \
+    0, WorkspaceRegion, WH_NO_PLACEHOLDER) \
   X(terminal, terminal, WH_STATE(UIShell_TerminalViewState), WH_Content_Command|WH_Content_Facet|WH_Content_CleatSession|WH_Content_Page, \
     RD_ViewTrait_Content|RD_ViewTrait_Visualizer|RD_ViewTrait_ExpressionDrop|RD_ViewTrait_VersionedSurface|RD_ViewTrait_Listed, \
-    0, WorkspaceRegion, WH_NO_EXPAND, WH_PLACEHOLDER(terminal)) \
+    0, WorkspaceRegion, WH_PLACEHOLDER(terminal)) \
   X(terminal_fixture, terminal, WH_STATE(UIShell_TerminalViewState), WH_Content_Page, \
     RD_ViewTrait_Content|RD_ViewTrait_Visualizer|RD_ViewTrait_ExpressionDrop|RD_ViewTrait_VersionedSurface|RD_ViewTrait_Listed, \
-    0, WorkspaceRegion, WH_NO_EXPAND, WH_NO_PLACEHOLDER) \
+    0, WorkspaceRegion, WH_NO_PLACEHOLDER) \
   X(scroll_region_fixture, scroll_region_fixture, WH_STATE(UIShell_ScrollRegionFixtureState), WH_Content_Page, \
     RD_ViewTrait_Content|RD_ViewTrait_Visualizer|RD_ViewTrait_ExpressionDrop|RD_ViewTrait_Listed, \
-    128, WorkspaceRegion, WH_NO_EXPAND, WH_NO_PLACEHOLDER) \
+    128, WorkspaceRegion, WH_NO_PLACEHOLDER) \
   X(table, table, WH_STATE(UIShell_TableState), WH_Content_Page|WH_Content_Embed, \
     RD_ViewTrait_Content|RD_ViewTrait_Visualizer|RD_ViewTrait_ExpressionDrop|RD_ViewTrait_Listed, \
-    128, WorkspaceRegion, WH_NO_EXPAND, WH_NO_PLACEHOLDER) \
+    128, WorkspaceRegion, WH_NO_PLACEHOLDER) \
   X(rich_text, rich_text, WH_STATE(UIShell_RichTextState), WH_Content_File|WH_Content_AgentSession|WH_Content_Page, \
     RD_ViewTrait_Content|RD_ViewTrait_LiveDragPreview|RD_ViewTrait_Visualizer|RD_ViewTrait_VersionedSurface|RD_ViewTrait_Listed, \
-    0, WorkspaceRegion, WH_NO_EXPAND, WH_NO_PLACEHOLDER) \
+    0, WorkspaceRegion, WH_NO_PLACEHOLDER) \
   X(checklist, checklist, WH_STATE(UIShell_AgentDocumentState), WH_Content_HostDocument|WH_Content_AgentDocument|WH_Content_Page, \
     RD_ViewTrait_Content|RD_ViewTrait_Visualizer|RD_ViewTrait_Listed, \
-    0, WorkspaceRegion, WH_NO_EXPAND, WH_NO_PLACEHOLDER) \
+    0, WorkspaceRegion, WH_NO_PLACEHOLDER) \
   X(agent_tasks, agent_tasks, WH_STATE(UIShell_AgentDocumentState), WH_Content_HostDocument|WH_Content_AgentDocument|WH_Content_Page, \
     RD_ViewTrait_Content|RD_ViewTrait_Visualizer|RD_ViewTrait_Listed, \
-    0, WorkspaceRegion, WH_NO_EXPAND, WH_NO_PLACEHOLDER) \
+    0, WorkspaceRegion, WH_NO_PLACEHOLDER) \
   X(agent_output, agent_output, WH_STATE(UIShell_AgentDocumentState), WH_Content_Page, \
     RD_ViewTrait_Content|RD_ViewTrait_Visualizer|RD_ViewTrait_Listed, \
-    0, WorkspaceRegion, WH_NO_EXPAND, WH_NO_PLACEHOLDER) \
+    0, WorkspaceRegion, WH_NO_PLACEHOLDER) \
   X(jackstay, jackstay, WH_NO_STATE, WH_Content_Jackstay|WH_Content_Page, \
     RD_ViewTrait_Content|RD_ViewTrait_Visualizer|RD_ViewTrait_ExpressionDrop|RD_ViewTrait_VersionedSurface, \
-    0, WorkspaceRegion, WH_NO_EXPAND, WH_NO_PLACEHOLDER) \
+    0, WorkspaceRegion, WH_NO_PLACEHOLDER) \
   X(web, web, WH_NO_STATE, WH_Content_Url|WH_Content_Page, \
     RD_ViewTrait_Content|RD_ViewTrait_Visualizer|RD_ViewTrait_ExpressionDrop|RD_ViewTrait_VersionedSurface, \
-    0, WorkspaceRegion, WH_NO_EXPAND, WH_NO_PLACEHOLDER) \
+    0, WorkspaceRegion, WH_NO_PLACEHOLDER) \
   X(sessions, sessions, WH_NO_STATE, WH_Content_Page, \
     RD_ViewTrait_Content|RD_ViewTrait_Section|RD_ViewTrait_Visualizer|RD_ViewTrait_ExpressionDrop, \
-    0, WorkspaceRegion, WH_NO_EXPAND, WH_NO_PLACEHOLDER) \
-  X(bitmap, bitmap, WH_NO_STATE, WH_Content_Page, \
-    RD_ViewTrait_Content|RD_ViewTrait_Visualizer|RD_ViewTrait_ExpressionDrop|RD_ViewTrait_LegacyEval, \
-    0, WorkspaceRegion, WH_EXPAND(bitmap), WH_NO_PLACEHOLDER) \
-  X(color, color, WH_STATE(UIShell_ColorViewState), WH_Content_Page, \
-    RD_ViewTrait_Content|RD_ViewTrait_Visualizer|RD_ViewTrait_ExpressionDrop|RD_ViewTrait_LegacyEval, \
-    0, WorkspaceRegion, WH_EXPAND(color), WH_NO_PLACEHOLDER) \
-  X(geo3d, geo3d, WH_STATE(UIShell_Geo3DViewState), WH_Content_Page, \
-    RD_ViewTrait_Content|RD_ViewTrait_Visualizer|RD_ViewTrait_ExpressionDrop|RD_ViewTrait_LegacyEval, \
-    0, WorkspaceRegion, WH_EXPAND(geo3d), WH_NO_PLACEHOLDER) \
+    0, WorkspaceRegion, WH_NO_PLACEHOLDER) \
   X(placeholder, placeholder, WH_NO_STATE, WH_Content_Page|WH_Content_Unshown, \
     RD_ViewTrait_Content|RD_ViewTrait_Visualizer|RD_ViewTrait_ExpressionDrop, \
-    0, WorkspaceRegion, WH_NO_EXPAND, WH_NO_PLACEHOLDER) \
+    0, WorkspaceRegion, WH_NO_PLACEHOLDER) \
   X(getting_started, getting_started, WH_NO_STATE, WH_Content_Page, \
     RD_ViewTrait_Content|RD_ViewTrait_QueryFocus, \
-    0, WorkspaceRegion, WH_NO_EXPAND, WH_NO_PLACEHOLDER) \
+    0, WorkspaceRegion, WH_NO_PLACEHOLDER) \
   X(pending, pending, WH_STATE(UIShell_PendingViewState), WH_Content_Page, \
-    RD_ViewTrait_Content|RD_ViewTrait_QueryFocus|RD_ViewTrait_LegacyEval, \
-    0, WorkspaceRegion, WH_NO_EXPAND, WH_NO_PLACEHOLDER) \
+    RD_ViewTrait_Content|RD_ViewTrait_QueryFocus, \
+    0, WorkspaceRegion, WH_NO_PLACEHOLDER) \
   X(picker, picker, WH_STATE(UIShell_PickerViewState), WH_Content_Page, \
     RD_ViewTrait_Content|RD_ViewTrait_QueryFocus, \
-    0, WorkspaceRegion, WH_NO_EXPAND, WH_NO_PLACEHOLDER) \
-  X(watch, watch, WH_STATE(UIShell_WatchViewState), WH_Content_Page, \
+    0, WorkspaceRegion, WH_NO_PLACEHOLDER) \
+  X(watch, watch, WH_STATE(UIShell_List), WH_Content_Page, \
     RD_ViewTrait_Content|RD_ViewTrait_QueryFocus, \
-    0, WorkspaceRegion, WH_NO_EXPAND, WH_NO_PLACEHOLDER) \
+    0, WorkspaceRegion, WH_NO_PLACEHOLDER) \
   X(sidebar_section, sidebar_section, WH_NO_STATE, WH_Content_Dashboard, \
     RD_ViewTrait_Content|RD_ViewTrait_Section|RD_ViewTrait_ControlSplitScope|RD_ViewTrait_Visualizer|RD_ViewTrait_ExpressionDrop|RD_ViewTrait_Control, \
-    0, Sidebar, WH_NO_EXPAND, WH_NO_PLACEHOLDER) \
+    0, Sidebar, WH_NO_PLACEHOLDER) \
   X(pinned_cards, pinned_cards, WH_NO_STATE, WH_Content_Dashboard, \
     RD_ViewTrait_Content|RD_ViewTrait_Section|RD_ViewTrait_ControlSplitScope|RD_ViewTrait_Visualizer|RD_ViewTrait_ExpressionDrop|RD_ViewTrait_Control, \
-    0, Sidebar, WH_NO_EXPAND, WH_NO_PLACEHOLDER) \
+    0, Sidebar, WH_NO_PLACEHOLDER) \
   X(workspace_selector, null, WH_NO_STATE, WH_Content_Dashboard, \
     RD_ViewTrait_Content|RD_ViewTrait_Section|RD_ViewTrait_SelectsWorkspaces|RD_ViewTrait_Singleton|RD_ViewTrait_ControlSplitScope|RD_ViewTrait_Control, \
-    0, Sidebar, WH_NO_EXPAND, WH_NO_PLACEHOLDER)
+    0, Sidebar, WH_NO_PLACEHOLDER)
 
 // Wheelhouse's Handlers (CONTEXT.md, "Handler"): content another program
 // produces, and the Renderer that shows what it publishes. One entry each,
@@ -169,7 +157,7 @@ enum
 // Each Renderer's place in the list.
 typedef enum WH_RendererIndex
 {
-#define WH_RENDERER_INDEX(name, ui, state, content, traits, width, host, expand, placeholder) WH_RendererIndex_##name,
+#define WH_RENDERER_INDEX(name, ui, state, content, traits, width, host, placeholder) WH_RendererIndex_##name,
   WH_RENDERERS(WH_RENDERER_INDEX)
 #undef WH_RENDERER_INDEX
   WH_RendererIndex_COUNT,

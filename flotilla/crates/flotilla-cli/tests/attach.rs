@@ -288,6 +288,13 @@ async fn a_convoy_selects_its_entry_whichever_session_runs_first() {
         let daemon = TestDaemon::builder().host_direct(true).agent("stall_rate = 1.0").start().await;
         let convoy = daemon.dispatch(CrewMix::CoderSupervisor, &host_direct_kind(&daemon).await).await;
         let sessions = running_sessions(&daemon, 2).await;
+        daemon
+            .wait("both crews stalled", |convoy: &flotilla_resources::ResourceObject<flotilla_resources::Convoy>| {
+                let crews: Vec<_> =
+                    convoy.status.iter().flat_map(|status| status.crew_work.values().flat_map(|crew| crew.values())).collect();
+                crews.len() == 2 && crews.iter().all(|crew| crew.phase == flotilla_resources::CrewWorkPhase::Stalled)
+            })
+            .await;
         let other = sessions.into_iter().find(|row| text(row, "role") != first).expect("the other session");
         let lost = text(&other, "resource.name");
         assert!(daemon.lose_crew(&convoy, &text(&other, "role")), "its session vanishes from its pool");

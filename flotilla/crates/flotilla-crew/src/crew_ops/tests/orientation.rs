@@ -4,7 +4,6 @@ use flotilla_protocol::CrewCommandContext;
 use flotilla_provisioning_testkit::OtherHome;
 use flotilla_resources::{
     engine_records::KindRecords, ConvoySpec, CrewWorkPhase, InputMeta, Project, ProjectSpec, Repository, RepositoryKey,
-    TerminalSession as ResourceTerminalSession,
 };
 use flotilla_store::kind_ports::ApplyMeta;
 
@@ -158,38 +157,4 @@ async fn crew_list_is_independent_of_message_history() {
     let response = crew.crew_list_internal(&context).await.unwrap();
     assert_eq!(response, expected, "history must not affect crew state");
     assert!(serde_json::to_value(response).unwrap()["members"][0].get("messages").is_none(), "orientation has no inbox wire field");
-}
-
-/// Seats a vessel serves, answered from a fixed map, as the engine's port would.
-struct FixedSeats(BTreeMap<String, flotilla_resources::ReadResourceObject<ResourceTerminalSession>>);
-
-#[async_trait::async_trait]
-impl flotilla_resources::vessel_seats::VesselSeats for FixedSeats {
-    async fn seats(
-        &self,
-        _namespace: &str,
-        _vessel_ref: &str,
-    ) -> Result<BTreeMap<String, flotilla_resources::ReadResourceObject<ResourceTerminalSession>>, String> {
-        Ok(self.0.clone())
-    }
-}
-
-// Behaviour (#3629 layer 8): `crew list` asks which seats the vessel serves through one read port.
-#[tokio::test(start_paused = true)]
-async fn crew_list_reads_a_vessels_seats_through_one_port() {
-    let (mut crew, surface, _probe, held) = fixture(CrewWorkPhase::Working).await;
-    let context = CrewCommandContext::builder().convoy(held.launch.clone()).vessel_ref(held.vessel.clone()).role("coder".into()).build();
-
-    // The port's answer: another session serving the seat, stopped.
-    let mut session = surface.keyed::<ResourceTerminalSession>().get("flotilla", "session").await.expect("session");
-    session.metadata.name = "session-launch-2".into();
-    session.status =
-        Some(flotilla_resources::TerminalSessionStatus { phase: flotilla_resources::TerminalSessionPhase::Stopped, ..Default::default() });
-    let seats = BTreeMap::from([(
-        "coder".to_owned(),
-        flotilla_resources::ReadResourceObject { object: session, provenance: flotilla_resources::ResourceProvenance::Local },
-    )]);
-    Arc::get_mut(&mut crew).expect("unique service").vessel_seats = Arc::new(FixedSeats(seats));
-    let served = crew.crew_list_internal(&context).await.expect("crew state");
-    assert_eq!(served.members[0].state, "stopped", "the port's answer");
 }

@@ -124,7 +124,6 @@ uishell_terminal_clipboard_host_checks(Arena *arena, CFG_State *cfg)
   B32 *gates[] = {
     &ws->query_is_active,
     &ws->menu_bar_focused,
-    &ws->hover_eval_focused,
     &rd_state->popup_active,
     &ws->ui->ctx_menu_open,
     &ws->ui->next_ctx_menu_open,

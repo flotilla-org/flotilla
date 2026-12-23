@@ -41,7 +41,7 @@ move, split, drag feedback and restore consult the same checker. Nested
 subject-rooted providers supply their owning split bindings in #164.
 
 The registration list includes shell-dispatched `pending`, `watch` and
-`getting_started` Views as well as visualizer hooks. Adding a visualizer
+`getting_started` Views as well as Visualizers. Adding a Renderer
 through the shared list requires declaring traits; UI registration also
 asserts that the declaration exists.
 
@@ -80,8 +80,8 @@ alone uses unmeasured geometry;
 resizing a window does not relocate saved Views just because they currently
 have too little space. Unknown View types cannot be created, duplicated or
 docked without declared traits, but saved unknown content can always be closed
-for recovery. The registry covers all current visualizer hooks and
-shell-dispatched types; Rejected commands explain the named rule to the user.
+for recovery. The registry covers every Renderer.
+Rejected commands explain the named rule to the user.
 Drag feedback omits invalid targets without issuing a command. Expression
 drops are a separate content interaction.
 

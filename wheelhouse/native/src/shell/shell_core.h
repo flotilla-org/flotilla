@@ -6,19 +6,6 @@
 #define SHELL_CORE_H
 
 ////////////////////////////////
-//~ rjf: Evaluation Spaces
-
-typedef U64 RD_EvalSpaceKind;
-enum
-{
-  RD_EvalSpaceKind_MetaQuery = E_SpaceKind_FirstUserDefined,
-  RD_EvalSpaceKind_MetaCfg,
-  RD_EvalSpaceKind_MetaCmd,
-  RD_EvalSpaceKind_MetaTheme,
-  RD_EvalSpaceKind_MetaView,
-};
-
-////////////////////////////////
 //~ Renderers (uishell/uishell_renderers.h)
 
 #include "shell_workspace_id.h"
@@ -45,7 +32,7 @@ enum
   WH_SlotStatus_FollowsProvider = 1<<1,
   // Content this Wheelhouse can't show; the Slot keeps its View Spec.
   WH_SlotStatus_Placeholder = 1<<2,
-  // Built for an immediate tree: the palette, a query or a hover evaluation.
+  // Built for an immediate tree: the palette or a query.
   WH_SlotStatus_Floating = 1<<3,
   // The Slot has no instance yet and its content isn't resolved, so the Slot
   // Host draws a placeholder instead of the Renderer (wh_slot_host_ui).
@@ -86,7 +73,7 @@ struct WH_TargetResolution
 };
 
 // A View's presentation settings, read through wh_view_setting*: its own,
-// then its Renderer's schema defaults.
+// then its Renderer's defaults.
 typedef struct WH_ViewSettings WH_ViewSettings;
 struct WH_ViewSettings
 {
@@ -113,9 +100,6 @@ struct WH_ViewContext
   U64 state_size;
   WH_ViewSettings settings;
   Rng2F32 rect;
-  // The evaluator escape hatch until it is retired (#313): the View's
-  // expression, evaluated, for Renderers with RD_ViewTrait_LegacyEval.
-  E_Eval legacy_eval;
 };
 
 #define WH_VIEW_UI_FUNCTION_SIG(name) void name(WH_ViewContext *ctx)
@@ -148,7 +132,6 @@ struct WH_Renderer
   WH_ViewUIFunctionType *ui;
   U64 state_size;
   WH_ContentKinds content;
-  EV_ExpandRuleInfoHookFunctionType *expand;
   // Zero: the Slot Host's generic placeholder.
   WH_SlotPlaceholderFunctionType *placeholder;
   RD_ViewRegistration *registration;
@@ -232,7 +215,6 @@ typedef enum UIShell_AppRegSlot
   UIShell_AppRegSlot_RegSlot,
   UIShell_AppRegSlot_ForceConfirm,
   UIShell_AppRegSlot_ForceFocus,
-  UIShell_AppRegSlot_DoImplicitRoot,
   UIShell_AppRegSlot_DoLister,
   UIShell_AppRegSlot_DoBigRows,
   UIShell_AppRegSlot_NonGraphical,
@@ -248,16 +230,6 @@ UIShell_AppRegSlot;
 
 ////////////////////////////////
 //~ rjf: Autocompletion Cursor Info Type
-
-typedef struct RD_AutocompCursorInfo RD_AutocompCursorInfo;
-struct RD_AutocompCursorInfo
-{
-  String8 list_expr;
-  String8 filter;
-  Rng1U64 replaced_range;
-  String8 callee_expr;
-  MD_Node *arg_schema;
-};
 
 ////////////////////////////////
 //~ rjf: Shell Context Register Types
@@ -285,7 +257,6 @@ typedef enum UIShell_ContextRegSlot
   UIShell_ContextRegSlot_RegSlot,
   UIShell_ContextRegSlot_ForceConfirm,
   UIShell_ContextRegSlot_ForceFocus,
-  UIShell_ContextRegSlot_DoImplicitRoot,
   UIShell_ContextRegSlot_DoLister,
   UIShell_ContextRegSlot_DoBigRows,
   UIShell_ContextRegSlot_NonGraphical,
@@ -324,7 +295,6 @@ struct UIShell_Regs
   UIShell_ContextRegSlot reg_slot;
   B32 force_confirm;
   B32 force_focus;
-  B32 do_implicit_root;
   B32 do_lister;
   B32 do_big_rows;
   B32 non_graphical;
@@ -362,7 +332,6 @@ struct UIShell_Regs
 .reg_slot = uishell_regs()->reg_slot,\
 .force_confirm = uishell_regs()->force_confirm,\
 .force_focus = uishell_regs()->force_focus,\
-.do_implicit_root = uishell_regs()->do_implicit_root,\
 .do_lister = uishell_regs()->do_lister,\
 .do_big_rows = uishell_regs()->do_big_rows,\
 .non_graphical = uishell_regs()->non_graphical,\
@@ -431,7 +400,6 @@ struct RD_ViewState
   RD_ViewState *hash_next;
   RD_ViewState *hash_prev;
   RD_ViewAddress view;
-  U64 sub_key;
 
   // rjf: touch info
   U64 last_frame_index_touched;
@@ -445,9 +413,6 @@ struct RD_ViewState
 
   // rjf: scroll position
   UI_ScrollPt2 scroll_pos;
-
-  // rjf: eval visualization view state
-  EV_View *ev_view;
 
   // rjf: view-lifetime allocation & user data extensions
   Arena *arena;
@@ -872,19 +837,13 @@ struct RD_WindowState
   CFG_ID query_view_id;
   CFG_ID query_last_view_id;
 
-  // rjf: hover eval state
-  B32 hover_eval_focused;
-  Arena *hover_eval_arena;
-  Vec2F32 hover_eval_spawn_pos;
-  String8 hover_eval_string;
-  U64 hover_eval_firstt_us;
-  U64 hover_eval_lastt_us;
-
-  // rjf: autocompletion state
-  U64 autocomp_last_frame_index;
-  Arena *autocomp_arena;
-  UIShell_Regs *autocomp_regs;
-  RD_AutocompCursorInfo autocomp_cursor_info;
+  // The field being completed, last set in `completion_frame`: the names
+  // `completion_sources` lists for what is typed.
+  U64 completion_frame;
+  Arena *completion_arena;
+  UI_Key completion_field;
+  String8 completion_sources;
+  String8 completion_query;
 
   // rjf: error state
   U8 error_buffer[512];
@@ -956,12 +915,9 @@ struct RD_WindowStateSlot
 //~ rjf: Tweaks
 
 // a code-declared setting: rd_tweak_f32("name", default) is an ordinary
-// setting whose default (& metadata) come from the C call site instead of an
-// mdesk schema string. this registry is only the dynamic half of the schema
-// table — each frame it's projected into the `code_defaults` schema (which
-// the `user` schema @inherits), so the rows surface in the standard settings
-// UI with the standard editors/revert; values are ordinary cfg settings,
-// written wherever the hosting settings UI writes. the one extra affordance
+// setting whose default (& metadata) come from the C call site instead of the
+// core's table. The settings list shows them with the user's; values are
+// ordinary cfg settings, written wherever the list writes. the one extra affordance
 // is write-back: a diverged value can be written to the call site as the new
 // compiled default (the unique name string anchors the site)
 
@@ -969,11 +925,11 @@ typedef struct RD_TweakNode RD_TweakNode;
 struct RD_TweakNode
 {
   RD_TweakNode *hash_next;
-  RD_TweakNode *order_next;   // registration order; stable schema ordering
+  RD_TweakNode *order_next;   // registration order; the order lists show
   String8 name;
   String8 file;               // __FILE__ of the call site
   F32 default_value;          // the literal at the call site, as-compiled
-  B32 has_range;              // declared range -> @range in the schema -> slider editor
+  B32 has_range;              // a slider edits it
   F32 range_min;
   F32 range_max;
   U64 last_use_frame_index;   // stamped when the call site runs
@@ -1048,7 +1004,7 @@ struct RD_State
   Arena *arena;
   B32 quit;
   B32 quit_after_success;
-  // One-shot native diagnostics requiring the live frame evaluation context.
+  // One-shot native diagnostics that need a live frame.
   B32 (*frame_diagnostic)(RD_WindowState *ws);
   U32 frame_diagnostic_defer; // set by a diagnostic to run again that many frames on
   B32 palette_at_launch;
@@ -1067,7 +1023,6 @@ struct RD_State
   // generation every frame. One past the capacity keeps them all.
   CFG_ID hot_immediates[32];
   U64 hot_immediates_count;
-  U64 frame_eval_memread_endt_us;
 
   // rjf: config bucket paths
   Arena *user_path_arena;
@@ -1078,9 +1033,8 @@ struct RD_State
   String8 theme_path;
 
   // rjf: unpacked settings (cached, because they need to be used
-  // earlier than setting evaluation is legal in a frame)
+  // earlier in a frame than they are read)
   B32 alt_menu_bar_enabled;
-  EV_StringFlags eval_viz_base_string_flags;
 
   // rjf: animation rates
   F32 catchall_animation_rate;
@@ -1104,14 +1058,12 @@ struct RD_State
   // rjf: vocab table
   RD_VocabInfoMap vocab_info_map;
 
-  // rjf: code-declared settings registry (projected into the `code_defaults` schema)
+  // rjf: code-declared settings registry
   RD_TweakNode *tweak_slots[64];
   RD_TweakNode *first_tweak;
   RD_TweakNode *last_tweak;
-  Arena *tweak_schema_arena;
-  CFG_SchemaNode *tweak_schema_node;
-  U64 tweak_schema_gen;
-  U64 tweak_schema_built_gen;
+  // Counts what is declared, or has another default.
+  U64 tweak_gen;
 
   // rjf: log
   Log *log;
@@ -1141,8 +1093,6 @@ struct RD_State
   Access *frame_access;
   String8 last_window_title;
 
-  // rjf: evaluation cache
-  E_Cache *eval_cache;
   WheelhouseSettings *settings;
 
   // rjf: ambiguous path table (constructed from-scratch each frame)
@@ -1154,9 +1104,6 @@ struct RD_State
 
   // rjf: slot -> font tag map (constructed from-scratch each frame)
   FNT_Tag font_slot_table[RD_FontSlot_COUNT];
-
-  // rjf: meta name -> eval type key map (constructed from-scratch each frame)
-  E_String2TypeKeyMap *meta_name2type_map;
 
   // Tests that build panels without the renderer stack: Visualizers draw
   // nothing (native/src/shell/tests, native/src/uishell/tests), except sidebar sections
@@ -1222,7 +1169,6 @@ struct RD_State
 
   // rjf: cfg state
   CFG_State *cfg;
-  CFG_SchemaTable *cfg_schema_table;
 
   // rjf: window state cache
   U64 window_state_slots_count;
@@ -1282,7 +1228,7 @@ read_only global WH_Renderer wh_nil_renderer =
 {
   {0},
   WH_VIEW_UI_FUNCTION_NAME(null),
-  0, 0, 0, 0,
+  0, 0, 0,
   &rd_nil_view_registration,
 };
 
@@ -1381,7 +1327,7 @@ internal String8 wh_url_from_address(Arena *arena, String8 address);
 internal String8 wh_path_from_file_url(Arena *arena, String8 url);
 internal String8List wh_handler_arguments(Arena *arena, WH_Handler *handler, String8 (*values)[2], U64 count);
 internal WH_Renderer *wh_renderer_from_index(U64 idx);
-// The Visualizer for `name` (a Lens or expand rule's name), or
+// The Visualizer for `name`, or
 // &wh_nil_renderer; always nil in headless tests.
 internal WH_Renderer *wh_visualizer_from_name(String8 name);
 internal B32 wh_renderer_has_trait(WH_Renderer *renderer, RD_ViewTraits traits);
@@ -1398,11 +1344,10 @@ internal void wh_slot_host_ui(WH_Renderer *renderer, WH_ViewContext *ctx, RD_Vie
 // The ctx's state, checked to be a `size`-byte state: wh_view_state(ctx, T).
 internal void *wh_view_state_checked(WH_ViewContext *ctx, U64 size);
 #define wh_view_state(ctx, T) ((T *)wh_view_state_checked((ctx), sizeof(T)))
-// Presentation settings: the View's own, else its Renderer's schema default.
+// Presentation settings: the View's own, else its Renderer's default.
 internal String8 wh_view_setting(WH_ViewContext *ctx, String8 name);
 internal B32 wh_view_setting_b32(WH_ViewContext *ctx, String8 name);
 internal U64 wh_view_setting_u64(WH_ViewContext *ctx, String8 name);
-internal F32 wh_view_setting_f32(WH_ViewContext *ctx, String8 name);
 
 ////////////////////////////////
 //~ rjf: Global Cross-Window UI Interaction State Functions
@@ -1456,6 +1401,9 @@ internal String8 rd_path_from_cfg(CFG_Node *cfg);
 
 internal String8 rd_setting_from_name(String8 name);
 internal B32 rd_setting_b32_from_name(String8 name);
+internal WheelhouseText rd_setting_text(String8 string);
+internal WheelhouseSettingQuery rd_setting_query_from_cfg(String8 name, CFG_Node *cfg);
+internal WheelhouseSettingValue rd_setting_read(WheelhouseSettingQuery *query, U32 want);
 internal RD_GlassLevel rd_glass_level(UI_Theme *theme);
 internal void rd_glass_migrate_cfg(CFG_Node *root);
 internal U64 rd_setting_u64_from_name(String8 name);
@@ -1474,44 +1422,25 @@ internal CFG_Node *rd_immediate_cfg_from_keyf(char *fmt, ...);
 internal void rd_immediate_cfg_mark_hot(CFG_Node *immediate);
 
 ////////////////////////////////
-//~ rjf: Evaluation Spaces
+//~ View Sources (docs/design/view-sources.md)
 
-//- rjf: cfg <-> eval space
-internal CFG_Node *rd_cfg_from_eval_space(E_Space space);
-internal E_Space rd_eval_space_from_cfg(CFG_Node *cfg);
-
-//- rjf: command name <-> eval space
-internal String8 rd_cmd_name_from_eval(E_Eval eval);
-
-//- rjf: eval space reads/writes
-internal U64 rd_eval_space_gen(E_Space space);
-internal B32 rd_eval_space_read(E_Space space, void *out, E_SpaceRangeInfo *out_range_info, Rng1U64 range);
-internal B32 rd_eval_space_write(E_Space space, void *in, Rng1U64 range);
-
-//- rjf: asynchronous streamed reads -> hashes from spaces
-internal C_Key rd_key_from_eval_space_range(E_Space space, Rng1U64 range, B32 zero_terminated);
-
-//- rjf: space -> entire range
-internal Rng1U64 rd_whole_range_from_eval_space(E_Space space);
-
-////////////////////////////////
-//~ rjf: Evaluation Visualization
-
-//- rjf: writing values back to evaluation spaces
-internal B32 rd_commit_eval_value_string(E_Eval dst_eval, String8 string);
-
-//- rjf: eval <-> file path
-internal String8 rd_file_path_from_eval(Arena *arena, E_Eval eval);
-internal String8 rd_file_path_from_eval_string(Arena *arena, String8 string);
-internal String8 rd_eval_string_from_file_path(Arena *arena, String8 string);
-
-//- rjf: eval -> query
-internal String8 rd_query_from_eval_string(Arena *arena, String8 string);
+typedef struct RD_Source RD_Source;
+struct RD_Source
+{
+  // WHEELHOUSE_SOURCE_*
+  U32 kind;
+  // The path of a file or folder, or the name of a query.
+  String8 name;
+};
+internal RD_Source rd_source_from_expr(Arena *arena, String8 expr);
+internal String8 rd_file_path_from_expr(Arena *arena, String8 expr);
+internal String8 rd_expr_from_file_path(Arena *arena, String8 path);
+// The content of a source's `range`; the output log's is always all of it.
+internal C_Key rd_key_from_source_range(RD_Source source, Rng1U64 range);
 
 ////////////////////////////////
 //~ rjf: View Functions
 
-internal CFG_Node *rd_view_from_eval(CFG_Node *parent, E_Eval eval);
 //- View Addresses (shell_arrangement.h). A View's config node, which holds
 // its logical settings, is kept in its owner's namespace: a workspace's (or
 // a window's own panels') `views`, a window's `window_views`.
@@ -1553,7 +1482,7 @@ internal void rd_view_presentation_release(RD_ViewAddress view);
 // records whose View or panel is nowhere, before they are saved.
 internal void rd_presentation_sweep(CFG_Node *host);
 // `view`'s own setting `name` (its Presentation State's, then its node's),
-// else its Renderer's schema default.
+// else its Renderer's default.
 internal String8 rd_view_setting_from_view(RD_ViewAddress view, String8 name);
 internal B32 rd_view_setting_b32_from_view(RD_ViewAddress view, String8 name);
 internal U64 rd_view_setting_u64_from_view(RD_ViewAddress view, String8 name);
@@ -1567,9 +1496,8 @@ internal void rd_view_setting_clear(RD_ViewAddress view, String8 name);
 // View's presentation settings are its Presentation State's.
 internal CFG_Node *rd_cfg_setting_child(CFG_Node *cfg, String8 name);
 internal CFG_Node *rd_cfg_setting_home(CFG_Node *cfg, String8 name);
-// `view`'s state record under `sub_key`: 0 for the View itself, else a
-// Renderer it embeds (a watch cell's visualizer).
-internal RD_ViewState *rd_view_state_from_view(RD_ViewAddress view, U64 sub_key);
+internal void rd_cfg_setting_write(CFG_Node *cfg, String8 name, String8 value);
+internal RD_ViewState *rd_view_state_from_view(RD_ViewAddress view);
 // `vs`'s Renderer state, `size` bytes, allocated on first use and checked
 // against the size it was allocated with.
 internal void *rd_view_user_data(RD_ViewState *vs, U64 size);
@@ -1577,8 +1505,7 @@ internal void *rd_view_user_data(RD_ViewState *vs, U64 size);
 // not in a Kept Workspace.
 internal B32 rd_view_node_is_live(CFG_Node *view);
 internal void rd_view_state_release(RD_ViewState *vs);
-// Releases the states of Views that have left a live place, and of watch
-// rows' visualizers no longer built. Run once a frame, before Views build.
+// Releases the states of Views that have left a live place. Run once a frame, before Views build.
 internal void rd_view_states_release_unowned(void);
 // Keeps the states of the View at `from` under `to`.
 internal void rd_view_states_rekey(RD_ViewAddress from, RD_ViewAddress to);
@@ -1599,20 +1526,16 @@ internal void rd_drag_view_floater_ui(RD_WindowState *ws, RD_ViewAddress view);
 //- rjf: view info extraction
 internal Arena *rd_view_arena(void);
 internal UI_ScrollPt2 rd_view_scroll_pos(void);
-internal EV_View *rd_view_eval_view(void);
 internal String8 rd_view_query_cmd(void);
 internal String8 rd_view_query_input(void);
 internal String8 rd_view_setting_from_name(String8 string);
 internal B32 rd_setting_b32_from_string(String8 string);
 internal U64 rd_setting_u64_from_string(String8 string);
-internal F32 rd_setting_f32_from_string(String8 string);
 internal B32 rd_view_setting_b32_from_name(String8 string);
 internal U64 rd_view_setting_u64_from_name(String8 string);
-internal F32 rd_view_setting_f32_from_name(String8 string);
 
-//- rjf: evaluation & tag (a view's 'call') parameter extraction
-internal Rng1U64 rd_space_range_from_eval(E_Eval eval);
-internal TXT_LangKind rd_lang_kind_from_eval(E_Eval eval);
+// What `ctx`'s View shows.
+internal RD_Source wh_view_source(Arena *arena, WH_ViewContext *ctx);
 
 //- rjf: pushing/attaching view resources
 internal void *rd_view_state_by_size(U64 size);
@@ -1820,20 +1743,11 @@ internal Rng2F32 uishell_controlled_split_workspace_rect(UIShell_ControlledSplit
 internal void rd_window_frame(void);
 
 ////////////////////////////////
-//~ rjf: Eval Visualization
+//~ Completion
 
-internal String8 rd_value_string_from_eval(Arena *arena, String8 filter, EV_StringParams *params, FNT_Tag font, F32 font_size, F32 max_size, E_Eval eval);
-
-////////////////////////////////
-//~ rjf: Hover Eval
-
-internal void rd_set_hover_eval(Vec2F32 pos, String8 string);
-
-////////////////////////////////
-//~ rjf: Autocompletion Lister
-
-internal void rd_set_autocomp_regs_(E_Eval dst_eval, UIShell_Regs *regs);
-#define rd_set_autocomp_regs(dst_eval, ...) rd_set_autocomp_regs_((dst_eval), &(UIShell_Regs){UISHELL_REGS_LIT_INIT_TOP __VA_ARGS__})
+// Shows, under `field` from the next frame on, what `sources` lists for
+// `query`. Call it each frame it should stay.
+internal void rd_set_completion(UI_Key field, String8 sources, String8 query);
 
 ////////////////////////////////
 //~ rjf: Colors, Fonts, Config
@@ -1846,7 +1760,6 @@ internal UI_Theme *rd_theme_from_name_and_colors(Arena *scratch_arena, Access *a
 internal UI_Theme *rd_workspace_theme_from_cfg(Arena *scratch_arena, Access *access, CFG_Node *workspace_cfg, CFG_NodePtrList colors_cfgs, UI_Theme *fallback_theme);
 internal Vec4F32 rd_rgba_from_code_color_slot(RD_CodeColorSlot slot);
 internal RD_CodeColorSlot rd_code_color_slot_from_txt_token_kind(TXT_TokenKind kind);
-internal RD_CodeColorSlot rd_code_color_slot_from_txt_token_kind_lookup_string(TXT_TokenKind kind, String8 string, B32 allow_macros, B32 is_called);
 
 //- rjf: fonts
 internal F32 rd_font_size(void);
@@ -1857,7 +1770,6 @@ internal FNT_RasterFlags rd_raster_flags_from_slot(RD_FontSlot slot);
 
 internal RD_VocabInfo *rd_vocab_info_from_code_name(String8 code_name);
 internal RD_VocabInfo *rd_vocab_info_from_code_name_plural(String8 code_name_plural);
-#define rd_plural_from_code_name(code_name) (rd_vocab_info_from_code_name(code_name)->code_name_plural)
 #define rd_display_from_code_name(code_name) (rd_vocab_info_from_code_name(code_name)->display_name)
 #define rd_display_plural_from_code_name(code_name) (rd_vocab_info_from_code_name(code_name)->display_name_plural)
 #define rd_icon_kind_from_code_name(code_name) (rd_vocab_info_from_code_name(code_name)->icon_kind)

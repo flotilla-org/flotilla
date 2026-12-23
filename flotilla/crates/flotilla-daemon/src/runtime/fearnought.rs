@@ -35,8 +35,8 @@ use flotilla_provisioning::engine::{
     terminal_actuator::LaunchFailure,
 };
 use flotilla_resources::{
-    feeder_records::FeederRecord, terminal_records::AgentLaunch, vessel_records::VesselRecord, Artifact, ArtifactSpec, InputMeta,
-    ResourceError, TerminalBrief,
+    feeder_records::FeederRecord, terminal_records::AgentLaunch, vessel_reads, vessel_records::VesselRecord, Artifact, ArtifactSpec,
+    InputMeta, ResourceError, TerminalBrief,
 };
 use flotilla_store::kind_ports::KindKeyed;
 use reqwest::{Method, Request};
@@ -294,9 +294,7 @@ impl FearnoughtServers {
         place: &Place,
     ) -> Result<BTreeMap<String, String>, String> {
         let namespace = self.state.namespace.clone();
-        let cards = card_records(&self.state.daemon.resource_reads());
-        let requirement =
-            flotilla_crew::reconcilers::vessel::vessel_requirement(&*cards.vessels, &*cards.convoys, &namespace, &record.vessel).await?;
+        let requirement = vessel_reads::requirement(self.state.daemon.lifecycle_reads().as_ref(), &record.vessel)?;
         let mut env: Vec<(String, String)> = match &self.state.credential_store {
             Some(store) => {
                 store
@@ -538,9 +536,7 @@ impl FearnoughtServers {
         let (namespace, cards) = (self.state.namespace.clone(), card_records(&self.state.daemon.resource_reads()));
         if let Some(store) = &self.state.credential_store {
             let card = async {
-                let requirement =
-                    flotilla_crew::reconcilers::vessel::vessel_requirement(&*cards.vessels, &*cards.convoys, &namespace, &record.vessel)
-                        .await?;
+                let requirement = vessel_reads::requirement(self.state.daemon.lifecycle_reads().as_ref(), &record.vessel)?;
                 let credentials = store.credentials(&record.environment, &requirement.credential_refs).await?;
                 let endpoints =
                     RuntimeSessionCapabilities { state: Arc::downgrade(&self.state) }.endpoints(&record.environment, &record.name).await?;
@@ -567,7 +563,16 @@ impl FearnoughtServers {
                 Err(error) => warn!(feeder = %record.name, %error, "the feeder's brief carries no capability card"),
             }
         }
-        let kept = kept_promises(&cards, &self.state.daemon.convoy_engine_path(), &namespace, &vessel.convoy, &record.vessel, role).await;
+        let kept = kept_promises(
+            &cards,
+            &self.state.daemon.convoy_engine_path(),
+            self.state.daemon.lifecycle_reads().as_ref(),
+            &namespace,
+            &vessel.convoy,
+            &record.vessel,
+            role,
+        )
+        .await;
         match kept {
             Ok(Some(kept)) => {
                 brief.push_str("\n\n");

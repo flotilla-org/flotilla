@@ -24,7 +24,7 @@ use flotilla_address::{Address, Kind};
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_messaging::MessageReceiverSnapshot;
 use flotilla_protocol::{CallerCrew, CommandCaller};
-use flotilla_resources::{Convoy, Project, ReadResourceObject, StallSupervisor, TerminalSession, CONVOY_LABEL, VESSEL_LABEL};
+use flotilla_resources::{terminal_reads, Convoy, Project, ReadResourceObject, StallSupervisor};
 use flotilla_store::{CascadeDeclarations, ConvoyName};
 use flotilla_verbs::{CrewGrant, VerbDeclaration};
 
@@ -239,16 +239,17 @@ async fn binding(daemon: &InProcessDaemon, crew: &CallerCrew, target: Option<&st
     let convoy = reads.keyed::<Convoy>().get_read(&crew.namespace, &crew.convoy).await.map_err(|e| e.to_string())?.object;
     let project = convoy.spec.project_ref;
     let Some(terminal) = crew.terminal_session.as_ref() else { return Ok(None) };
-    let session = reads.keyed::<TerminalSession>().get_read(&crew.namespace, terminal).await.map_err(|e| e.to_string())?.object;
-    let label = |key: &str| session.metadata.labels.get(key).cloned();
-    let (Some(convoy_label), Some(vessel_label)) = (label(CONVOY_LABEL), label(VESSEL_LABEL)) else { return Ok(None) };
-    let seat = StallSupervisor { convoy: convoy_label, vessel: vessel_label, role: session.spec.role.clone() };
+    let session = terminal_reads::get(daemon.lifecycle_reads().as_ref(), terminal)?;
+    let session = session.ok_or_else(|| format!("terminal session {terminal} is not held here"))?;
+    let (Some(holder_convoy), Some(work)) = (session.convoy(), session.work()) else { return Ok(None) };
+    let seat = StallSupervisor { convoy: holder_convoy.into(), vessel: work.into(), role: session.role().into() };
     let projects = reads.listed::<Project>().listed(&crew.namespace).await.map_err(|e| e.to_string())?;
     let convoys = reads.listed::<Convoy>().listed(&crew.namespace).await.map_err(|e| e.to_string())?;
     let declarations =
         CascadeDeclarations::load(&crate::kind_reads::cascade_catalog(&reads), &crew.namespace).await.map_err(|e| e.to_string())?;
-    let receivers =
-        MessageReceiverSnapshot::load(&crate::kind_reads::receiver_catalog(&reads), &crew.namespace).await.map_err(|e| e.to_string())?;
+    let receivers = MessageReceiverSnapshot::load(&crate::kind_reads::receiver_catalog(&reads, daemon.lifecycle_reads()), &crew.namespace)
+        .await
+        .map_err(|e| e.to_string())?;
     let target = target.and_then(|name| convoys.iter().map(|source| &source.object).find(|convoy| convoy.metadata.name == name));
     let supervises = flotilla_crew::leaf_engine::supervises(&receivers, &declarations, &project, &projects, &convoys, target, &seat)?;
     Ok(supervises.then_some(project))

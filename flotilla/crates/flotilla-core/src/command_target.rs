@@ -1,6 +1,7 @@
 //! Domain decision for the host on which a command executes.
 
 use flotilla_protocol::{qualified_path::HostId, CommandAction, NodeId};
+use flotilla_resources::terminal_reads::{self, TerminalRead};
 use flotilla_store::off_frame;
 
 use crate::in_process::{ExistingConvoyTarget, InProcessDaemon};
@@ -61,6 +62,12 @@ impl std::fmt::Display for TargetError {
 impl std::error::Error for TargetError {}
 
 impl InProcessDaemon {
+    /// The other home that holds terminal session `name`; none where this one does, or none does.
+    pub(crate) fn session_origin(&self, name: &str) -> Result<Option<NodeId>, String> {
+        let session = terminal_reads::get(self.lifecycle_reads().as_ref(), name)?;
+        Ok(session.as_ref().and_then(TerminalRead::origin).map(NodeId::new))
+    }
+
     pub async fn resolve_command_target(
         &self,
         action: &CommandAction,
@@ -188,14 +195,7 @@ impl InProcessDaemon {
                 off_frame(|| self.crew_session_home(context)).await.map_err(TargetError::CrewSessionHome)?
             }
             A::ArchiveSession { session_id } => {
-                let session_action = A::ResourceReconcileNow {
-                    namespace: self.provisioning_namespace().await,
-                    kind: "TerminalSession".into(),
-                    name: session_id.clone(),
-                };
-                if let Some(origin) =
-                    off_frame(|| self.resource_mutation_origin(&session_action)).await.map_err(TargetError::CrewSessionHome)?
-                {
+                if let Some(origin) = self.session_origin(session_id).map_err(TargetError::CrewSessionHome)? {
                     TargetHost::Node(origin)
                 } else if let Some(node) = requested_node {
                     reason = TargetReason::Explicit;

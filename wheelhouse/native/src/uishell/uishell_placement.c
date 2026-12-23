@@ -175,7 +175,7 @@ uishell_placement_placeholder(WheelhouseIngressPlacementProps *props, RD_ViewAdd
   String8 name = rd_view_label_from_cfg(cfg);
   if(name.size == 0) { name = cfg_node_child_from_string(cfg, str8_lit("cwd"))->first->string; }
   String8 label = name.size ? push_str8f(arena, "%S \xc2\xb7 %S", cfg->string, name) : push_str8_copy(arena, cfg->string);
-  RD_ViewState *vs = rd_view_state_from_view(view, 0);
+  RD_ViewState *vs = rd_view_state_from_view(view);
   U32 cols = 0, rows = 0;
   if(str8_match(cfg->string, str8_lit("terminal"), 0) && uishell_terminal_view_size(vs, &cols, &rows))
   { label = push_str8f(arena, "%S \xc2\xb7 %u\xc3\x97%u", label, cols, rows); }
@@ -267,12 +267,11 @@ uishell_placement_annotate_overlay(UI_Box *box, RD_WindowState *ws, String8 name
 // list in it builds, and so shows, is one of its items.
 global WheelhouseIngressPlacementProps *uishell_placement_items;
 
-// The row `eval` as an item of the building overlay, by its key: the ID of
-// the command it runs, the file it opens, or else its expression, never
-// what it displays. Rust puts the key under the overlay's ID. What it
-// displays is its name, which only AccessKit reads.
+// A row as an item of the building overlay, by `key`: what it stands for,
+// never what it displays. Rust puts the key under the overlay's ID. `name`
+// is what it displays, which only AccessKit reads.
 internal void
-uishell_placement_item(E_Eval eval, B32 highlighted)
+uishell_placement_item(String8 key, String8 name, B32 highlighted)
 {
   WheelhouseIngressPlacementProps *props = uishell_placement_items;
   if(props == 0) { return; }
@@ -289,25 +288,9 @@ uishell_placement_item(E_Eval eval, B32 highlighted)
     props->items = grown;
     props->item_names = grown_names;
   }
-  String8 command = rd_cmd_name_from_eval(eval);
-  String8 key = {0}, name = {0};
-  if(command.size)
-  {
-    key = push_str8f(arena, "command/%S", command);
-    name = push_str8_copy(arena, uishell_app_cmd_info_from_string(command).display_name);
-  }
-  else if(eval.space.kind == E_SpaceKind_File || eval.space.kind == E_SpaceKind_FileSystem)
-  {
-    String8 path = rd_file_path_from_eval(arena, eval);
-    key = push_str8f(arena, "file/%S", path);
-    name = str8_skip_last_slash(path);
-  }
-  else { key = push_str8f(arena, "expr/%S", e_full_expr_string_from_key(arena, eval.key)); }
-  // Else what the key stands for: for `expr/…`, the expression as typed.
-  if(name.size == 0) { name = str8_skip(key, str8_find_needle(key, 0, str8_lit("/"), 0) + 1); }
   if(highlighted) { props->item_highlighted = props->item_count + 1; }
-  ((WheelhouseIngressText *)props->item_names)[props->item_count] = uishell_placement_text(name);
-  ((WheelhouseIngressText *)props->items)[props->item_count++] = uishell_placement_text(key);
+  ((WheelhouseIngressText *)props->item_names)[props->item_count] = uishell_placement_copy(name);
+  ((WheelhouseIngressText *)props->items)[props->item_count++] = uishell_placement_copy(key);
 }
 
 // A workspace in a window's overview: not durable, as the overview isn't.

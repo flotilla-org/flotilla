@@ -1,165 +1,9 @@
-use std::collections::BTreeMap;
-
 use chrono::{DateTime, Utc};
-use flotilla_protocol::ConfiguredResourceLimits;
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    resource::define_resource, status_patch::NoStatusPatch, InputMeta, OwnerReference, ReplicationClass, Resource, ResourceObject,
-    Selector, Vessel, CONVOY_LABEL, CREW_ORDINAL_LABEL, ROLE_LABEL, VESSEL_LABEL, VESSEL_ORDINAL_LABEL, VESSEL_REF_LABEL,
-};
-
-define_resource!(
-    TerminalSession,
-    "terminalsessions",
-    TerminalSessionSpec,
-    TerminalSessionStatus,
-    NoStatusPatch,
-    replication = ReplicationClass::HomeBoundRuntime,
-    queryable = &[
-        "metadata.name",
-        "status.phase",
-        "status.crew.id",
-        "spec.role",
-        "spec.env_ref",
-        "spec.source.context.convoy",
-        "spec.source.context.vessel_ref",
-        "metadata.labels.\"flotilla.work/convoy\"",
-        "metadata.annotations.\"flotilla.work/role-address\""
-    ]
-);
-
-#[derive(Debug, Clone, PartialEq, Eq, bon::Builder)]
-pub struct TerminalSessionIdentity {
-    /// The Vessel resource name (unique in the namespace, e.g. `conv-implement`).
-    pub vessel_ref: String,
-    pub convoy: String,
-    /// The within-convoy vessel name (the requirement / work key, e.g. `implement`).
-    pub vessel: String,
-    pub role: String,
-    pub vessel_index: usize,
-    pub crew_index: usize,
-    #[builder(default)]
-    pub labels: BTreeMap<String, String>,
-}
-
-impl TerminalSessionIdentity {
-    pub fn name(&self) -> String {
-        format!("terminal-{}-{}", self.vessel_ref, self.role)
-    }
-
-    pub fn input_meta(&self) -> InputMeta {
-        let mut labels = self.labels.clone();
-        labels.extend([
-            (CONVOY_LABEL.to_string(), self.convoy.clone()),
-            (VESSEL_LABEL.to_string(), self.vessel.clone()),
-            (VESSEL_REF_LABEL.to_string(), self.vessel_ref.clone()),
-            (ROLE_LABEL.to_string(), self.role.clone()),
-            (VESSEL_ORDINAL_LABEL.to_string(), format!("{:03}", self.vessel_index)),
-            (CREW_ORDINAL_LABEL.to_string(), format!("{:03}", self.crew_index)),
-        ]);
-        InputMeta::builder()
-            .name(self.name())
-            .labels(labels)
-            .owner_references(vec![OwnerReference {
-                api_version: format!("{}/{}", Vessel::API_PATHS.group, Vessel::API_PATHS.version),
-                kind: Vessel::API_PATHS.kind.to_string(),
-                name: self.vessel_ref.clone(),
-                controller: true,
-            }])
-            .build()
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct TerminalSessionAttachTarget<'a> {
-    pub session_id: &'a str,
-}
-
-pub fn terminal_session_attach_target(session: &ResourceObject<TerminalSession>) -> Result<TerminalSessionAttachTarget<'_>, String> {
-    if session.status.as_ref().is_none_or(|status| status.phase != TerminalSessionPhase::Running) {
-        return Err(format!("terminal session {} is not running and cannot be attached", session.metadata.name));
-    }
-    terminal_session_attach_target_with_stale_status(session)
-}
-
-/// Resolve the recorded endpoint without treating the observed phase as liveness.
-/// Attach callers verify the endpoint with the terminal pool itself.
-pub fn terminal_session_attach_target_with_stale_status(
-    session: &ResourceObject<TerminalSession>,
-) -> Result<TerminalSessionAttachTarget<'_>, String> {
-    let status = session.status.as_ref().ok_or_else(|| format!("terminal session {} has no recorded endpoint", session.metadata.name))?;
-    let session_id = status.session_id.as_deref().ok_or_else(|| format!("terminal session {} has no session id", session.metadata.name))?;
-    Ok(TerminalSessionAttachTarget { session_id })
-}
-
-/// Borrowed runtime input, retaining the vessel identity from session metadata.
-/// This view is never serialized; the stored session spec is unchanged.
-#[derive(Clone, Copy)]
-pub struct TerminalSessionTarget<'a> {
-    pub spec: &'a TerminalSessionSpec,
-    pub vessel_ref: Option<&'a str>,
-    /// Actual running harness, which can differ from a newly resolved selector.
-    pub harness: Option<&'a str>,
-    /// The AgentSession the read view's launch is the terminal of; absent for a bare spec.
-    pub agent_session: Option<&'a str>,
-}
-
-/// Spec-only conversion preserves agent context; tool sessions need the
-/// ResourceObject conversion to read their vessel label.
-impl<'a> From<&'a TerminalSessionSpec> for TerminalSessionTarget<'a> {
-    fn from(spec: &'a TerminalSessionSpec) -> Self {
-        let vessel_ref = match &spec.source {
-            TerminalSessionSource::Agent { context, .. } => Some(context.vessel_ref.as_str()),
-            TerminalSessionSource::Tool { .. } => None,
-        };
-        Self { spec, vessel_ref: vessel_ref.filter(|value| !value.is_empty()), harness: None, agent_session: None }
-    }
-}
-
-impl<'a> From<&'a ResourceObject<TerminalSession>> for TerminalSessionTarget<'a> {
-    fn from(session: &'a ResourceObject<TerminalSession>) -> Self {
-        let mut target = Self::from(&session.spec);
-        target.harness = session.status.as_ref().and_then(|status| status.crew.as_ref()).map(|crew| crew.adapter.as_str());
-        target.agent_session = crate::terminal_records::agent_session_of(session);
-        if matches!(session.spec.source, TerminalSessionSource::Tool { .. }) {
-            target.vessel_ref = session.metadata.labels.get(VESSEL_REF_LABEL).map(String::as_str).filter(|value| !value.is_empty());
-        }
-        target
-    }
-}
-
-impl std::ops::Deref for TerminalSessionTarget<'_> {
-    type Target = TerminalSessionSpec;
-
-    fn deref(&self) -> &Self::Target {
-        self.spec
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
-pub struct TerminalSessionSpec {
-    pub env_ref: String,
-    pub role: String,
-    pub source: TerminalSessionSource,
-    pub cwd: String,
-    pub pool: String,
-    /// Declared launch values; credentials and adapter requirements take precedence.
-    /// Default decodes the previous generation's sessions; remove after one roll.
-    #[serde(default)]
-    #[builder(default)]
-    pub env: BTreeMap<String, String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-// Sender attribution increased this pre-existing agent variant beyond the lint's
-// size threshold. Boxing its brief or message would churn controller and runtime
-// interfaces for a local layout optimization; the stored wire shape is unchanged.
-#[allow(clippy::large_enum_variant)]
-pub enum TerminalSessionSource {
-    Tool { command: String },
-    Agent { selector: Selector, brief: TerminalBrief, context: Box<TerminalCrewContext> },
+/// The session of `role` in vessel launch `vessel`: the name its launches are of.
+pub fn terminal_session_name(vessel: &str, role: &str) -> String {
+    format!("terminal-{vessel}-{role}")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,79 +26,6 @@ pub struct TerminalCrewContext {
     pub convoy: String,
     /// The Vessel resource name.
     pub vessel_ref: String,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum TerminalSessionPhase {
-    #[default]
-    Starting,
-    Running,
-    Lost,
-    Stopped,
-    Failed,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum InnerCommandStatus {
-    Running,
-    Exited,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TerminalSessionStatus {
-    /// Configured limits, not usage. Remove the decoder default one fleet roll
-    /// after this field lands (ADR 0047).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub configured_limits: Option<ConfiguredResourceLimits>,
-    pub phase: TerminalSessionPhase,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cleat_endpoint: Option<flotilla_protocol::result_set::CleatEndpoint>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub started_at: Option<DateTime<Utc>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stopped_at: Option<DateTime<Utc>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub inner_command_status: Option<InnerCommandStatus>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub message: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub crew: Option<CrewSessionStatus>,
-    /// A fresh observation of what the terminal's harness appears to be doing.
-    /// This deliberately does not participate in the session lifecycle phase.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub attention: Option<TerminalAttention>,
-    /// Why the last screen read an otherwise idle agent as unable to take a
-    /// turn (#3460). Absent on records written before it; the decoder default
-    /// stays because absence is also the steady state.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub screen_obstruction: Option<ScreenObstruction>,
-    /// Whether the principal currently occupies the terminal's controller
-    /// seat. Cleat's attachment state is authoritative for this observation.
-    #[serde(default)]
-    pub occupancy: TerminalOccupancy,
-    /// When the turn this home typed into the session and holds unconfirmed was submitted
-    /// (#3108): typed, but no busy signal followed, so it is never retyped until the agent's
-    /// record confirms it or the hold runs out. Observed at the delivering home, in memory.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub delivery_unconfirmed_since: Option<DateTime<Utc>>,
-    /// The turns this home offered the session in a row that its terminal refused untyped
-    /// (#4795): nothing was sent, and each is offered again after a wait. Observed at the
-    /// delivering home, in memory; absent once a turn goes through.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub delivery_refusals: Option<DeliveryRefusals>,
-    /// Why this session's crew cannot currently reach its controlling daemon,
-    /// observed by the actuator (an SSH host's forward is down, #3618).
-    /// The session itself keeps running. Remove the decoder default one fleet
-    /// roll after this field lands (ADR 0047).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub daemon_unreachable: Option<String>,
-    /// Why the environment this launch runs in, or waits on, cannot serve it: it ended (lost,
-    /// failed, given up or released), or it is not ready while the launch waits on it. Read from
-    /// the Environment's own record when the view is composed (#3108).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub environment_unavailable: Option<String>,
 }
 
 /// What keeps an agent that otherwise looks idle from taking a turn (#3460).
@@ -361,50 +132,6 @@ impl DeliveryRefusals {
     }
 }
 
-impl TerminalSessionStatus {
-    /// Why a turn cannot be typed into this running session now, for a person: the screen's
-    /// obstruction, else the refusals of the turns offered it (#4795). `session` is the name its
-    /// recovery commands use.
-    pub fn delivery_obstruction(&self, session: &str) -> Option<String> {
-        if self.phase != TerminalSessionPhase::Running {
-            return None;
-        }
-        self.attention_obstruction()
-            .map(|obstruction| obstruction.describe(session))
-            .or_else(|| self.delivery_refusals.as_ref().map(|refusals| refusals.describe(session)))
-    }
-
-    /// Why this running session needs a person: its terminal keeps refusing the turns offered it
-    /// (#4795). `name` is what its recovery commands use when the pool gave it no session.
-    pub fn refusals_needing_attention(&self, name: &str) -> Option<String> {
-        let refusals = self.delivery_refusals.as_ref().filter(|refusals| refusals.need_attention())?;
-        (self.phase == TerminalSessionPhase::Running).then(|| refusals.describe(self.session_id.as_deref().unwrap_or(name)))
-    }
-
-    /// The current screen obstruction that needs an operator, including input dialogs.
-    pub fn attention_obstruction(&self) -> Option<&ScreenObstruction> {
-        if self.attention.as_ref().is_some_and(|attention| {
-            attention.state == TerminalAttentionState::NeedsInput && attention.source == TerminalAttentionSource::Screen
-        }) && self.screen_obstruction == Some(ScreenObstruction::HookReview)
-        {
-            self.screen_obstruction.as_ref()
-        } else {
-            self.idle_obstruction()
-        }
-    }
-
-    /// The obstruction behind the current screen-read `Unobservable`
-    /// attention, if any: an idle agent that cannot take a turn (#3460).
-    pub fn idle_obstruction(&self) -> Option<&ScreenObstruction> {
-        self.attention
-            .as_ref()
-            .filter(|attention| {
-                attention.state == TerminalAttentionState::Unobservable && attention.source == TerminalAttentionSource::Screen
-            })
-            .and(self.screen_obstruction.as_ref())
-    }
-}
-
 /// Whether composer text has the shape of a terminal's reply to a query
 /// after its `ESC [` prefix was consumed: optional `?`/`>`/`[`, numeric
 /// parameters separated by `;`, and one final letter or `~`. Typed prose
@@ -492,21 +219,13 @@ impl TerminalAttention {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
-pub struct CrewSessionStatus {
-    pub id: String,
-    pub adapter: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    pub stance: String,
-}
-
 #[cfg(test)]
 mod tests {
     use chrono::{TimeZone, Utc};
 
     use super::*;
-    use crate::terminal_records::TerminalObservation;
+    use crate::{terminal_reads::sample, terminal_records::TerminalObservation};
+    use flotilla_protocol::LifecycleReading;
 
     // #3460: replies to terminal queries whose `ESC [` prefix was consumed are
     // recognised; prose, placeholders and bare numbers are not.
@@ -537,19 +256,15 @@ mod tests {
         let mut observation = TerminalObservation::default();
         let mut observe = |obstruction| {
             observation.observe(Some(unobservable.clone()), obstruction, TerminalOccupancy::Vacant);
-            // What the read view serves from a running launch's observation.
-            TerminalSessionStatus {
-                phase: TerminalSessionPhase::Running,
-                attention: observation.attention.clone(),
-                screen_obstruction: observation.screen_obstruction.clone(),
-                ..Default::default()
-            }
+            let mut session = sample(LifecycleReading::Ready { identity: "pool-1".into() });
+            session.observation = observation.clone();
+            session
         };
-        let status = observe(Some(Some(stray.clone())));
-        assert_eq!(status.idle_obstruction(), Some(&stray));
-        let mut status = observe(None);
-        assert_eq!(status.screen_obstruction.as_ref(), Some(&stray), "no screen read keeps it");
-        assert_eq!(crate::crew_attention(Some(&status), None), Some(flotilla_protocol::CrewAttention::IdleComposerText));
+        let session = observe(Some(Some(stray.clone())));
+        assert_eq!(session.observation.idle_obstruction(), Some(&stray));
+        let mut session = observe(None);
+        assert_eq!(session.observation.screen_obstruction.as_ref(), Some(&stray), "no screen read keeps it");
+        assert_eq!(crate::crew_attention(&session, None), Some(flotilla_protocol::CrewAttention::IdleComposerText));
         let described = stray.describe("crew-session");
         assert!(described.starts_with("idle, composer holds unsent text `6;24;9t` that looks like a stray terminal reply"), "{described}");
         assert!(described.contains("`cleat send-keys crew-session C-u`"), "{described}");
@@ -557,12 +272,12 @@ mod tests {
         let draft = ScreenObstruction::ComposerText { reply: None, chars: 26 }.describe("crew-session");
         assert!(draft.starts_with("idle, composer holds 26 characters of unsent text; if nobody is drafting there"), "{draft}");
         // Hook evidence of a working agent hides the stale screen obstruction.
-        status.attention =
+        session.observation.attention =
             Some(TerminalAttention { state: TerminalAttentionState::Working, as_of: at, source: TerminalAttentionSource::Hook });
-        assert_eq!(status.idle_obstruction(), None);
-        let status = observe(Some(None));
-        assert_eq!(status.idle_obstruction(), None, "a clear screen read clears it");
-        assert_eq!(crate::crew_attention(Some(&status), None), None, "nothing obstructs and no agent has reported");
+        assert_eq!(session.observation.idle_obstruction(), None);
+        let session = observe(Some(None));
+        assert_eq!(session.observation.idle_obstruction(), None, "a clear screen read clears it");
+        assert_eq!(crate::crew_attention(&session, None), None, "nothing obstructs and no agent has reported");
     }
 
     // Hook review is visible as NeedsInput; stale obstructions are hidden after
@@ -572,8 +287,7 @@ mod tests {
         let at = Utc.timestamp_opt(100, 0).single().expect("time");
         let obstruction = ScreenObstruction::HookReview;
         assert_eq!(serde_json::from_str::<ScreenObstruction>(&serde_json::to_string(&obstruction).unwrap()).unwrap(), obstruction);
-        let mut status = TerminalSessionStatus {
-            phase: TerminalSessionPhase::Running,
+        let mut status = TerminalObservation {
             attention: Some(TerminalAttention {
                 state: TerminalAttentionState::NeedsInput,
                 as_of: at,
@@ -643,59 +357,5 @@ mod tests {
 
         assert!(!first.should_replace_with(&too_soon));
         assert!(first.should_replace_with(&refresh));
-    }
-
-    // Composer drafts are held in memory now, and a crew completion is no longer queued for an
-    // unreachable home; a stored status that saved either still decodes.
-    #[test]
-    fn status_with_retired_stashed_drafts_and_pending_completion_still_decodes() {
-        let status: TerminalSessionStatus = serde_json::from_value(serde_json::json!({
-            "phase": "Running",
-            "stashed_drafts": ["half a thought"],
-            "completion_pending": {
-                "message": "https://github.com/flotilla-org/flotilla/pull/1300",
-                "attempted_at": "2026-08-01T12:00:00Z",
-                "authority": "kiwi",
-                "last_error": "authority unreachable for convoy-a"
-            }
-        }))
-        .expect("decodes");
-        assert_eq!(status.phase, TerminalSessionPhase::Running);
-    }
-
-    /// The old store's statuses and specs carry fields the engine view never sets; they decode
-    /// and are dropped (#3108).
-    #[test]
-    fn session_with_retired_delivery_fields_still_decodes() {
-        let status: TerminalSessionStatus = serde_json::from_value(serde_json::json!({
-            "phase": "Running",
-            "pid": 42,
-            "inner_command_status": "Exited",
-            "inner_exit_code": 1,
-            "retired_launches": ["terminal-a-coder#1"],
-            "delivered_message_id": "turn-1",
-            "turn_delivery_hold": {
-                "source": "turn-delivery",
-                "reason": "episode limit",
-                "raised_at": "2026-08-01T12:00:00Z"
-            },
-            "degraded": {
-                "reason": "DeliveryUnconfirmed",
-                "message": "held",
-                "consecutive_failures": 1,
-                "observed_at": "2026-08-01T12:00:00Z"
-            }
-        }))
-        .expect("status decodes");
-        assert_eq!(status.phase, TerminalSessionPhase::Running);
-        let source: TerminalSessionSource = serde_json::from_value(serde_json::json!({
-            "kind": "agent",
-            "selector": { "capability": "coding" },
-            "brief": { "path": "brief.md", "content": "work" },
-            "context": { "namespace": "flotilla", "convoy": "c", "vessel_ref": "v" },
-            "message": { "id": "turn-1", "text": "hello", "following": [], "acknowledged": [] }
-        }))
-        .expect("source decodes");
-        assert!(matches!(source, TerminalSessionSource::Agent { .. }));
     }
 }

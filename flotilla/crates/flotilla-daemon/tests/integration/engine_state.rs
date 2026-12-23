@@ -8,7 +8,7 @@ use flotilla_daemon::runtime::RuntimeOptions;
 use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE, OPERATOR};
 use flotilla_dummy_fleet::catalog::{self, CrewMix, DUMMY_FULFILMENT_KIND};
 use flotilla_protocol::{commands::CommandValue, AgentActivity, CommandAction, CrewCommandContext, QueryId, ResultSet, SubjectKind};
-use flotilla_resources::{Convoy, ConvoyPhase, FulfilmentKind, ResourceObject, Vessel};
+use flotilla_resources::{Convoy, ConvoyPhase, FulfilmentKind, ResourceObject};
 
 // Behaviour (#4662): a read that asks for a write's token sees that write, even where the views
 // are behind it. A FulfilmentKind written at a reaches b as a's log replicates; while b holds a's
@@ -50,12 +50,12 @@ async fn a_woken_controller_decides_from_what_woke_it() {
         TestDaemon::builder().resync(RuntimeOptions::default().controller_resync_interval).agent("turn_delay_ms = 86400000").start().await;
     let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     daemon.wait("a launched coder", |_: &ResourceObject<Convoy>| daemon.counts().sessions_launched == 1).await;
-    let vessel = daemon.list::<Vessel>().await.into_iter().find(|vessel| vessel.spec.convoy_ref == convoy).expect("the coder's vessel");
+    let vessel = daemon.rows("vessels", "").await.into_iter().find(crate::ready_vessel_of(&convoy)).expect("the coder's vessel");
     let fail = CommandAction::CrewFail {
         context: CrewCommandContext {
             namespace: Some(NAMESPACE.into()),
             convoy: Some(convoy.clone()),
-            vessel_ref: Some(vessel.metadata.name),
+            vessel_ref: Some(crate::text(&vessel, "metadata.name").to_owned()),
             role: Some("coder".into()),
             crew_id: None,
         },

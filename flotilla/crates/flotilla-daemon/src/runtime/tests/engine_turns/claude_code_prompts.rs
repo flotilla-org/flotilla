@@ -15,6 +15,9 @@ use flotilla_environment::environment::{
     EntryKind, EnvironmentTool, VesselAgent,
 };
 
+#[cfg(unix)]
+mod containers;
+
 const HOLD: Duration = Duration::from_secs(5 * 60);
 
 struct Event {
@@ -323,7 +326,7 @@ async fn a_message_to_an_idle_crew_is_received_at_once_by_its_own_prompt() {
         for name in ["first", "same-text-again"] {
             crew.send(name, "Idle message 1.").await;
             assert!(!crew.crew.delivered(name).await, "{name}: nothing is recorded of it yet");
-            assert_eq!(crew.crew.session_status().delivery_unconfirmed_since, None, "a turn just typed is not shown as unconfirmed");
+            assert_eq!(crew.crew.session().observation.delivery_unconfirmed_since, None, "a turn just typed is not shown as unconfirmed");
             crew.play_through("UserPromptSubmit").await;
             assert!(crew.crew.delivered(name).await, "{name} is received, its vessel's clock {behind} behind");
             crew.play_through("Stop").await;
@@ -507,7 +510,7 @@ async fn messages_whose_transcript_cannot_be_read_are_neither_received_nor_typed
         settled_passes(&crew, &mut delivery).await;
         assert!(!crew.crew.delivered("one").await && !crew.crew.delivered("another").await);
         assert_eq!(crew.typed().await.len(), 2, "version {version:?}");
-        assert!(crew.crew.session_status().delivery_unconfirmed_since.is_some(), "their hold is shown");
+        assert!(crew.crew.session().observation.delivery_unconfirmed_since.is_some(), "their hold is shown");
     }
 }
 
@@ -570,9 +573,9 @@ async fn an_unrecorded_version_whose_transcript_does_not_read_is_never_typed_a_m
         crew.nudge("nudge").await;
         tokio::time::sleep(2 * HOLD).await;
         assert_eq!(crew.typed().await.len(), 3, "{case}: not typed again while it runs");
-        let status = crew.crew.session_status();
-        assert!(status.delivery_unconfirmed_since.is_some(), "{case}");
-        assert!(status.message.is_some_and(|message| message.contains(UNRECORDED)), "{case}: the hold names the version");
+        let held = crew.crew.session().observation;
+        assert!(held.delivery_unconfirmed_since.is_some(), "{case}");
+        assert!(held.delivery_unconfirmable.is_some_and(|message| message.contains(UNRECORDED)), "{case}: the hold names the version");
         if roll {
             crew.stop_daemon().await;
         }
@@ -651,40 +654,6 @@ async fn a_vessel_whose_files_cannot_be_followed_is_never_typed_a_message_again(
         crew.settle().await;
         assert_eq!(crew.typed().await.len(), 2, "restart {restart}: neither is typed again");
         crew.assert_told(&crew.crew.launch, &["first", "second"], "cannot follow the files", &format!("restart {restart}")).await;
-    }
-}
-
-// A roll restarts the daemon before a container's agent answers, or before its session is identified;
-// or the agent goes away while the daemon runs.
-#[tokio::test(start_paused = true)]
-async fn messages_wait_for_a_vessels_agent_and_are_then_typed_once() {
-    for (restart, identified) in [(true, false), (true, true), (false, true)] {
-        let case = format!("restart {restart}, identified {identified}");
-        let mut crew = Playback::of("idle").await;
-        if identified {
-            crew.play_through("SessionStart").await;
-        }
-        let away = Arc::new(UnavailableAgent("the container's agent has not answered".into()));
-        let environment = crew.environment();
-        let state = if restart {
-            crew.stop_daemon().await;
-            crew.send_unseen(&["first", "second"]).await;
-            let delivery = crew.crew.restarted_delivery();
-            let state = Arc::clone(&delivery.state);
-            crew.vessel(&state, &environment, away).await;
-            crew.start(delivery).await;
-            state
-        } else {
-            let state = Arc::clone(&crew.crew.state);
-            crew.vessel(&state, &environment, away).await;
-            crew.send_unseen(&["first", "second"]).await;
-            state
-        };
-        tokio::time::sleep(HOLD).await;
-        crew.assert_waiting(&["first", "second"], &case).await;
-        crew.vessel(&state, &environment, Arc::new(HostVesselAgent::new(crew.runner()))).await;
-        tokio::time::sleep(HOLD).await;
-        crew.assert_taken_up(&["first", "second"], &case).await;
     }
 }
 

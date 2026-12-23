@@ -2,6 +2,10 @@ use flotilla_resources::*;
 
 use std::{collections::BTreeMap, sync::Arc};
 
+use flotilla_resources::{
+    lifecycle_reads::LifecycleReads,
+    terminal_reads::{self, TerminalRead},
+};
 use flotilla_store::kind_ports::{KindKeyed, KindListed, KindQueried};
 
 use crate::{ResourceError, ResourceObject};
@@ -11,7 +15,7 @@ use crate::{ResourceError, ResourceObject};
 #[derive(Clone)]
 pub struct ReceiverReads {
     pub convoys: Arc<dyn KindQueried<Convoy>>,
-    pub terminals: Arc<dyn KindQueried<TerminalSession>>,
+    pub sessions: Arc<dyn LifecycleReads>,
 }
 
 /// Every convoy and terminal session, for the readers that resolve every receiver at once: the
@@ -19,16 +23,13 @@ pub struct ReceiverReads {
 #[derive(Clone)]
 pub struct ReceiverCatalog {
     pub convoys: Arc<dyn KindListed<Convoy>>,
-    pub terminals: Arc<dyn KindListed<TerminalSession>>,
+    pub sessions: Arc<dyn LifecycleReads>,
 }
 
 impl ReceiverCatalog {
     /// Its reads of the receivers a request names.
     pub fn reads(&self) -> ReceiverReads {
-        ReceiverReads {
-            convoys: Arc::clone(&self.convoys) as Arc<dyn KindQueried<Convoy>>,
-            terminals: Arc::clone(&self.terminals) as Arc<dyn KindQueried<TerminalSession>>,
-        }
+        ReceiverReads { convoys: Arc::clone(&self.convoys) as Arc<dyn KindQueried<Convoy>>, sessions: Arc::clone(&self.sessions) }
     }
 }
 
@@ -49,7 +50,7 @@ fn standing_generations<'a>(
 #[derive(Debug)]
 pub struct MessageReceiverSnapshot {
     convoys: Arc<crate::ReadResourceList<Convoy>>,
-    terminals: Arc<crate::ReadResourceList<TerminalSession>>,
+    terminals: Arc<Vec<TerminalRead>>,
     /// Each standing role's current generations in this batch, by project and role: the newest
     /// live convoy of each ensure holding it. More than one is an ambiguous holder.
     standing: BTreeMap<(String, String), Vec<String>>,
@@ -61,22 +62,15 @@ impl MessageReceiverSnapshot {
         let mut convoy_names = std::collections::BTreeSet::new();
         let mut standing_queries = Vec::new();
         let mut standing_roles = std::collections::BTreeSet::new();
-        let mut holder_queries = Vec::new();
+        // The convoys whose crews hold the roles addressed.
+        let mut holders = std::collections::BTreeSet::new();
         for address in addresses {
             validate_message_address(address)?;
             let parts: Vec<_> = address.split('/').collect();
             match parts.as_slice() {
-                [_, segment, vessel, role] => {
+                [_, segment, _, _] => {
                     let convoy = flotilla_resources::convoy_of_segment(segment);
-                    holder_queries.push(crate::StoreQuery::labels(
-                        &BTreeMap::from([
-                            (CONVOY_LABEL.into(), convoy.clone()),
-                            (VESSEL_LABEL.into(), (*vessel).into()),
-                            (ROLE_LABEL.into(), (*role).into()),
-                        ]),
-                        false,
-                        true,
-                    ));
+                    holders.insert(convoy.clone());
                     convoy_names.insert(convoy);
                 }
                 [project, role] => {
@@ -109,50 +103,33 @@ impl MessageReceiverSnapshot {
         };
         // Only the requested roles' generations: a named convoy may itself be one, but a
         // four-part address needs no standing-role holders.
-        let standing_convoys = standing_generations(convoys.iter().map(|row| &row.object))
-            .into_iter()
-            .filter(|(key, _)| standing_roles.contains(key))
-            .flat_map(|(_, names)| names)
-            .collect::<std::collections::BTreeSet<_>>();
-        holder_queries.extend(
-            standing_convoys
+        holders.extend(
+            standing_generations(convoys.iter().map(|row| &row.object))
                 .into_iter()
-                .map(|name| crate::StoreQuery { labels: BTreeMap::from([(CONVOY_LABEL.into(), name)]), ..Default::default() }),
+                .filter(|(key, _)| standing_roles.contains(key))
+                .flat_map(|(_, names)| names),
         );
-        let terminals = if holder_queries.is_empty() {
-            Vec::new()
-        } else {
-            reads
-                .terminals
-                .query(namespace, &crate::StoreQuery { any_of: Some(holder_queries), include_replicas: true, ..Default::default() })
-                .await?
-        };
+        let mut terminals = Vec::new();
+        for convoy in holders {
+            terminals.extend(terminal_reads::of_convoy(reads.sessions.as_ref(), &convoy).map_err(ResourceError::other)?);
+        }
         Ok(Self::from_observations(convoys, terminals))
     }
 
     pub async fn load(catalog: &ReceiverCatalog, namespace: &str) -> Result<Self, ResourceError> {
         // Batch reconciliation needs every receiver holder in the namespace.
         let convoys = catalog.convoys.listed(namespace).await?;
-        let terminals = catalog.terminals.listed(namespace).await?;
+        let terminals = terminal_reads::listed(catalog.sessions.as_ref()).map_err(ResourceError::other)?;
         Ok(Self::from_observations(convoys, terminals))
     }
 
     /// Reuse receiver observations already taken by a larger projection.
-    pub fn from_observations(
-        convoys: Vec<crate::ReadResourceObject<Convoy>>,
-        terminals: Vec<crate::ReadResourceObject<TerminalSession>>,
-    ) -> Self {
-        Self::from_shared_observations(
-            Arc::new(crate::ReadResourceList { items: convoys }),
-            Arc::new(crate::ReadResourceList { items: terminals }),
-        )
+    pub fn from_observations(convoys: Vec<crate::ReadResourceObject<Convoy>>, terminals: Vec<TerminalRead>) -> Self {
+        Self::from_shared_observations(Arc::new(crate::ReadResourceList { items: convoys }), Arc::new(terminals))
     }
 
     /// Freeze a receiver batch using the caller's immutable watch generations.
-    pub fn from_shared_observations(
-        convoys: Arc<crate::ReadResourceList<Convoy>>,
-        terminals: Arc<crate::ReadResourceList<TerminalSession>>,
-    ) -> Self {
+    pub fn from_shared_observations(convoys: Arc<crate::ReadResourceList<Convoy>>, terminals: Arc<Vec<TerminalRead>>) -> Self {
         let standing = standing_generations(convoys.items.iter().map(|source| &source.object));
         Self { convoys, terminals, standing }
     }
@@ -174,18 +151,17 @@ impl MessageReceiverSnapshot {
     pub(crate) fn convoys(&self) -> &[crate::ReadResourceObject<Convoy>] {
         &self.convoys.items
     }
-    /// Terminal evidence from this batch, including replicas and local precedence.
-    pub fn terminals(&self) -> &[crate::ReadResourceObject<TerminalSession>] {
-        &self.terminals.items
+    /// The sessions of this batch, at every home.
+    pub fn terminals(&self) -> &[TerminalRead] {
+        &self.terminals
     }
 
-    pub fn resolve(&self, address: &str) -> Result<Option<crate::ReadResourceObject<TerminalSession>>, ResourceError> {
+    pub fn resolve(&self, address: &str) -> Result<Option<TerminalRead>, ResourceError> {
         validate_message_address(address)?;
         self.resolve_validated(address)
     }
 
-    fn resolve_validated(&self, address: &str) -> Result<Option<crate::ReadResourceObject<TerminalSession>>, ResourceError> {
-        use crate::{TerminalSessionSource, CONVOY_LABEL, ROLE_LABEL, VESSEL_LABEL};
+    fn resolve_validated(&self, address: &str) -> Result<Option<TerminalRead>, ResourceError> {
         let parts: Vec<_> = address.split('/').collect();
         let convoys = &self.convoys.items;
         let launch = match parts.as_slice() {
@@ -224,17 +200,15 @@ impl MessageReceiverSnapshot {
         if candidates.get(1).is_some_and(|other| other.object.spec.generation == convoy.object.spec.generation) {
             return Err(ResourceError::invalid("role address has multiple current convoy holders"));
         }
-        let terminals = &self.terminals.items;
-        let mut holders = terminals
+        let mut holders = self
+            .terminals
             .iter()
-            .filter(|source| {
-                let object = &source.object;
-                object.metadata.labels.get(CONVOY_LABEL) == Some(&convoy.object.metadata.name)
+            .filter(|session| {
+                session.convoy() == Some(convoy.object.metadata.name.as_str())
                 // Four-part addresses constrain both vessel and role. A project role
                 // names the declared standing convoy's unique agent holder.
-                && (vessel.is_none() || object.metadata.labels.get(ROLE_LABEL).is_some_and(|value| value == role))
-                && vessel.is_none_or(|vessel| object.metadata.labels.get(VESSEL_LABEL).is_some_and(|value| value == vessel))
-                && matches!(object.spec.source, TerminalSessionSource::Agent { .. })
+                && vessel.is_none_or(|vessel| session.seats(vessel, role))
+                && session.launch.is_agent()
             })
             .collect::<Vec<_>>();
         // Each vessel launch has its own session, and an ended one stays listed: a
@@ -243,26 +217,11 @@ impl MessageReceiverSnapshot {
         // vessel launch's session does, as the vessel's single session did before
         // launches, so a refusal can still name why it ended.
         if holders.len() > 1 {
-            let ended = |holder: &&crate::ReadResourceObject<TerminalSession>| {
-                holder.object.status.as_ref().is_some_and(|status| {
-                    matches!(
-                        status.phase,
-                        crate::TerminalSessionPhase::Lost | crate::TerminalSessionPhase::Stopped | crate::TerminalSessionPhase::Failed
-                    )
-                })
-            };
+            let ended = |session: &&TerminalRead| session.launch.reading.ended();
             if holders.iter().any(|holder| !ended(holder)) {
                 holders.retain(|holder| !ended(holder));
             } else {
-                let launch = |holder: &&crate::ReadResourceObject<TerminalSession>| {
-                    holder
-                        .object
-                        .metadata
-                        .labels
-                        .get(VESSEL_REF_LABEL)
-                        .and_then(|vessel| flotilla_resources::convoy::engine::split_launch(vessel))
-                        .map(|(_, number)| number)
-                };
+                let launch = |session: &&TerminalRead| session.holder.as_ref().map(|vessel| vessel.launch_number());
                 if let Some(newest) = holders.iter().map(launch).max().flatten() {
                     holders.retain(|holder| launch(holder) == Some(newest));
                 }
@@ -283,7 +242,7 @@ pub async fn resolve_message_receiver(
     reads: &ReceiverReads,
     namespace: &str,
     address: &str,
-) -> Result<Option<crate::ReadResourceObject<TerminalSession>>, ResourceError> {
+) -> Result<Option<TerminalRead>, ResourceError> {
     validate_message_address(address)?;
     MessageReceiverSnapshot::load_for_addresses(reads, namespace, &[address.to_string()]).await?.resolve_validated(address)
 }

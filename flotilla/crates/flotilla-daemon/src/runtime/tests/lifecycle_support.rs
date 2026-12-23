@@ -217,7 +217,8 @@ pub(super) async fn run_stage4a_flow_reaches_running_and_completes_convoy(
         }
         if tokio::time::Instant::now() >= run_deadline {
             let convoy = convoys.get(NAMESPACE, &convoy_name).await.expect("convoy should exist");
-            let workspace = surface.listed::<Vessel>().local(NAMESPACE).await.expect("workspace list should succeed");
+            let workspace =
+                flotilla_resources::vessel_reads::listed(daemon.lifecycle_reads().as_ref()).expect("workspace list should succeed");
             panic!("convoy did not reach running state: convoy={convoy:?} vessels={workspace:?}");
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
@@ -226,7 +227,6 @@ pub(super) async fn run_stage4a_flow_reaches_running_and_completes_convoy(
     let host = surface.keyed::<Host>().get(NAMESPACE, &host_id).await.expect("host should exist after startup");
     assert!(host.status.is_some(), "startup heartbeat should publish host status");
 
-    let workspaces = surface.listed::<Vessel>();
     // The work's vessel is its launch, named for it.
     let launch = daemon
         .lifecycle_reads()
@@ -240,8 +240,12 @@ pub(super) async fn run_stage4a_flow_reaches_running_and_completes_convoy(
     let idle_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     let mut previous_idle_sample = None;
     loop {
-        let workspace = workspaces.get(NAMESPACE, &launch).await.expect("steady workspace should remain");
-        let sample = (workspace.metadata.resource_version, workspace.status.expect("steady workspace status").ready_at);
+        let vessels = daemon.lifecycle_reads();
+        let sample = vessels
+            .vessels()
+            .and_then(|vessels| vessels.get(&launch, None))
+            .expect("read launches")
+            .expect("steady workspace should remain");
         if previous_idle_sample.as_ref() == Some(&sample) {
             break;
         }
@@ -283,7 +287,7 @@ pub(super) async fn run_stage4a_flow_reaches_running_and_completes_convoy(
         wait_until(|| {
             let convoys = convoys.clone();
             let convoy_name = convoy_name.clone();
-            let terminals = surface.listed::<TerminalSession>();
+            let sessions_stopped = sessions_here(&daemon).is_empty();
             let vessel_released = reads
                 .vessels()
                 .and_then(|vessels| vessels.get(&launch, None))
@@ -299,11 +303,6 @@ pub(super) async fn run_stage4a_flow_reaches_running_and_completes_convoy(
                     .ok()
                     .and_then(|convoy| convoy.status)
                     .is_some_and(|status| status.phase == ConvoyPhase::Abandoned);
-                let sessions_stopped = terminals.local(NAMESPACE).await.is_ok_and(|list| {
-                    list.iter().all(|session| {
-                        session.status.as_ref().is_some_and(|status| status.phase == flotilla_resources::TerminalSessionPhase::Stopped)
-                    })
-                });
                 abandoned && vessel_released && checkouts_released && sessions_stopped
             }
         })
@@ -402,15 +401,9 @@ pub(super) async fn run_stage4a_flow_reaches_running_and_completes_convoy(
 
     if matches!(completion_action, CompletionAction::Land) {
         wait_until(|| {
-            let terminals = surface.listed::<TerminalSession>();
             // Ended launches stay as history: each session's newest launch is released.
-            async move {
-                terminals.local(NAMESPACE).await.is_ok_and(|list| {
-                    list.iter().all(|session| {
-                        session.status.as_ref().is_some_and(|status| status.phase == flotilla_resources::TerminalSessionPhase::Stopped)
-                    })
-                })
-            }
+            let sessions_stopped = sessions_here(&daemon).is_empty();
+            async move { sessions_stopped }
         })
         .await;
     }

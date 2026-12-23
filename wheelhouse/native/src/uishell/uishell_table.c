@@ -745,7 +745,7 @@ internal void
 uishell_table_query_extras(void *user_data)
 {
   UIShell_TableState *state = (UIShell_TableState *)user_data;
-  if(state->table == 0 || !uishell_table_searching(rd_view_state_from_view(uishell_regs()->view, 0))) { return; }
+  if(state->table == 0 || !uishell_table_searching(rd_view_state_from_view(uishell_regs()->view))) { return; }
   Temp scratch = scratch_begin(0, 0);
   // The buttons are for the mouse: Enter and Escape stay the field's.
   UI_PrefWidth(ui_text_dim(10, 1)) RD_Font(RD_FontSlot_Main) UI_Focus(UI_FocusKind_Off)
@@ -1309,7 +1309,7 @@ WH_VIEW_UI_FUNCTION_DEF(table)
   {
     uishell_table_close(state);
   }
-  RD_ViewState *vs = rd_view_state_from_view(ctx->settings.view, 0);
+  RD_ViewState *vs = rd_view_state_from_view(ctx->settings.view);
   vs->release_user_data = uishell_table_release;
   vs->query_extras = uishell_table_query_extras;
   if(!state->table && name.size != 0 && name.size <= sizeof(state->name) &&

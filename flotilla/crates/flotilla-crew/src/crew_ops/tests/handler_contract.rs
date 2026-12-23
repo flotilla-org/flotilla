@@ -3,7 +3,7 @@ use crate::crew_operations::{ConvoySubjects, CrewOperations, Ruling};
 use flotilla_protocol::{CommandCaller, CommandValue, CrewCommandContext, PrincipalRef};
 
 /// The operations of `crew` over `surface`; these lifecycle scenarios make no subject edit.
-fn operations(crew: Arc<CrewService>, surface: &ResourceReads) -> CrewOperations {
+fn operations(crew: Arc<CrewService>, surface: &ResourceReads, held: &Held) -> CrewOperations {
     CrewOperations {
         subjects: ConvoySubjects {
             convoys: surface.keyed(),
@@ -13,7 +13,7 @@ fn operations(crew: Arc<CrewService>, surface: &ResourceReads) -> CrewOperations
             engine: Arc::clone(&crew.convoy_engine),
         },
         convoys: surface.queried(),
-        catalog: super::catalog(surface),
+        catalog: super::catalog(surface, held.engine.reads()),
         crew,
     }
 }
@@ -28,7 +28,7 @@ fn context(held: &Held) -> CrewCommandContext {
 #[tokio::test(start_paused = true)]
 async fn direct_crew_contract_caller_refusal_and_lifecycle_result() {
     let (crew, surface, _, held) = fixture(CrewWorkPhase::Working).await;
-    let crew = operations(crew, &surface);
+    let crew = operations(crew, &surface, &held);
     let operator = CommandCaller {
         principal_ref: PrincipalRef { namespace: "flotilla".into(), name: "operator".into() },
         process: None,
@@ -71,7 +71,7 @@ async fn direct_crew_contract_caller_refusal_and_lifecycle_result() {
 #[tokio::test(start_paused = true)]
 async fn direct_crew_contract_stall_errors_and_routing_refusal() {
     let (crew, surface, _, held) = fixture(CrewWorkPhase::Working).await;
-    let crew = operations(crew, &surface);
+    let crew = operations(crew, &surface, &held);
     for (context, message, expected) in [
         (context(&held), " ", Some("crew stall requires a non-empty message")),
         (
@@ -121,7 +121,7 @@ async fn an_escalation_with_no_receiver_is_refused() {
         })
         .await
         .status;
-    let crew = operations(crew, &surface);
+    let crew = operations(crew, &surface, &held);
     let ruling = Ruling::builder()
         .namespace("flotilla".into())
         .convoy(held.launch.clone())

@@ -1,12 +1,13 @@
 //! What a vessel gets from its host, whichever provider makes it: flotilla's own Docker provider,
 //! or a drydockd (#5159). Each behaviour is written once and run over both.
 
+use crate::text;
 use std::time::Duration;
 
 use flotilla_daemon_testkit::daemon::TestDaemon;
 use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_CLOUD_FULFILMENT_KIND, DUMMY_FULFILMENT_KIND};
 use flotilla_environment::environment::dummy::{DUMMY_MEMORY_BYTES, DUMMY_MEMORY_LIMIT_BYTES};
-use flotilla_protocol::{environment::EnvironmentRuntimeObservation, table::Row, CommandAction, CommandValue};
+use flotilla_protocol::{environment::EnvironmentRuntimeObservation, CommandAction, CommandValue};
 use flotilla_resources::{Convoy, ConvoyPhase, ResourceObject};
 
 /// Runs each behaviour, given the fulfilment kind its vessels are placed by, over both providers.
@@ -33,10 +34,6 @@ over_both_providers!(
     a_vessels_memory_and_its_kill_for_it_are_explained,
     a_crews_unpushed_work_is_kept_when_its_vessel_goes
 );
-
-fn text<'a>(row: &'a Row, column: &str) -> &'a str {
-    row.get(column).and_then(serde_json::Value::as_str).unwrap_or_default()
-}
 
 async fn realised(daemon: &TestDaemon) -> String {
     let row = daemon.wait_row("a Realised environment", "environment", "", |row| {

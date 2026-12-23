@@ -268,15 +268,11 @@ async fn a_crew_whose_terminal_keeps_refusing_is_told_to_a_person_with_the_reaso
     assert_eq!(told.len(), 1, "one attention for one row of refusals: {told:?}");
     assert!(told[0].body.contains("its terminal refused"), "{told:?}");
 
-    let sessions = fleet.list::<flotilla_resources::TerminalSession>().await;
-    let vessel = sessions.iter().find_map(|session| match &session.spec.source {
-        flotilla_resources::TerminalSessionSource::Agent { context, .. } if context.convoy == name => Some(context.vessel_ref.clone()),
-        _ => None,
-    });
+    let session = crate::crew_terminal(&fleet, &name, "coder").await;
     let context = flotilla_protocol::CrewCommandContext {
         namespace: Some(NAMESPACE.into()),
         convoy: Some(name.clone()),
-        vessel_ref: vessel,
+        vessel_ref: Some(crate::text(&session, "vessel").to_owned()),
         role: Some("coder".into()),
         ..Default::default()
     };

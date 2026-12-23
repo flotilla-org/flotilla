@@ -48,12 +48,10 @@ pub mod traits {
     pub const CONTROL_SPLIT_SCOPE: u32 = 1 << 6;
     /// Its drag floater shows it live rather than as a texture (#253).
     pub const LIVE_DRAG_PREVIEW: u32 = 1 << 7;
-    /// Draws a value: a Lens type of its name opens it.
+    /// Draws content, which headless tests draw as nothing.
     pub const VISUALIZER: u32 = 1 << 8;
     /// A dragged expression dropped on it becomes its expression.
     pub const EXPRESSION_DROP: u32 = 1 << 9;
-    /// Draws its evaluated expression from its context's `legacy_eval` (#313).
-    pub const LEGACY_EVAL: u32 = 1 << 10;
     /// Declares a producer version, so shape-only workspace preservation is
     /// safe for it.
     pub const VERSIONED_SURFACE: u32 = 1 << 11;

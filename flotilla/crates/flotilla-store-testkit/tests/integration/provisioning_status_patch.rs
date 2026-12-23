@@ -1,8 +1,6 @@
 use chrono::{TimeZone, Utc};
 use flotilla_protocol::SleepInhibitionHealth;
-use flotilla_resources::{
-    ConditionValue, FreeSpace, HostCondition, HostStatus, HostStatusPatch, StatusPatch, TerminalSessionStatus, VesselStatus,
-};
+use flotilla_resources::{ConditionValue, FreeSpace, HostCondition, HostStatus, HostStatusPatch, StatusPatch};
 
 #[test]
 fn host_status_patch_updates_heartbeat_snapshot() {
@@ -161,15 +159,4 @@ fn heartbeat_description_has_one_availability_authority(tc: hegel::TestCase) {
     assert!(previous.description.is_none());
     assert_eq!(previous.capabilities, status.capabilities);
     assert_eq!(previous.below_free_space_floor, status.below_free_space_floor);
-}
-
-// ADR 0047: previous-generation statuses lack configured limits and must decode
-// as unknown. Exercise each stored owner without changing the golden corpus.
-#[test]
-fn previous_generation_statuses_decode_without_configured_limits() {
-    let vessel: VesselStatus = serde_json::from_value(serde_json::json!({"phase": "Ready"})).expect("previous-generation status decodes");
-    let terminal: TerminalSessionStatus =
-        serde_json::from_value(serde_json::json!({"phase": "Running"})).expect("previous-generation status decodes");
-    assert_eq!(vessel.configured_limits, None);
-    assert_eq!(terminal.configured_limits, None);
 }

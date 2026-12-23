@@ -6,10 +6,9 @@ use flotilla_orchestration_testkit::InProcessDiscoveryExt;
 
 #[test]
 fn missing_tool_session_is_stopped_but_a_dead_generation_is_lost() {
-    let tool = TerminalSessionSource::Tool { command: "cargo test".into() };
-    assert_eq!(terminal_liveness_for_source(&tool, TerminalSessionLiveness::Absent), TerminalLiveness::Stopped);
+    assert_eq!(terminal_liveness(false, TerminalSessionLiveness::Absent), TerminalLiveness::Stopped);
     assert_eq!(
-        terminal_liveness_for_source(&tool, TerminalSessionLiveness::Lost("daemon generation is dead".into())),
+        terminal_liveness(false, TerminalSessionLiveness::Lost("daemon generation is dead".into())),
         TerminalLiveness::Lost("daemon generation is dead".into())
     );
 }
@@ -99,17 +98,19 @@ async fn contained_terminal_session_never_falls_back_from_the_requested_interior
             "host-direct-host-test".to_string(),
         )),
     };
-    let spec = flotilla_resources::TerminalSessionSpec {
-        env_ref: env_id.to_string(),
+    let spec = TerminalLaunchRequest {
+        session: "terminal-contained-work-coder".into(),
+        environment: env_id.to_string(),
+        vessel: None,
         role: "coder".to_string(),
-        source: TerminalSessionSource::Tool { command: "sleep infinity".to_string() },
+        pool: "cleat".to_string(),
         cwd: "/workspace".to_string(),
         env: Default::default(),
-        pool: "cleat".to_string(),
+        source: TerminalLaunchSource::Tool { command: "sleep infinity".to_string() },
     };
 
     let error = runtime
-        .ensure_session("terminal-contained-work-coder", &first_launch("terminal-contained-work-coder"), (&spec).into(), &[])
+        .ensure_session(&requested(&spec), &[])
         .await
         .expect_err("a missing interior cleat must fail instead of launching through passthrough");
 
@@ -175,33 +176,32 @@ async fn starting_agent_replaces_a_pool_session_left_by_a_previous_daemon_runtim
     for root in [&session_cwd, &durable_checkout] {
         assert!(ProcessCommand::new("git").args(["init", "-q"]).current_dir(root).status().expect("git init crew checkout").success());
     }
-    let spec = flotilla_resources::TerminalSessionSpec {
-        env_ref: profile.host_direct_environment_name(),
+    let (_, vessel) = freeze_crew(&daemon, "demo", "coder", "codex", Vec::new()).await;
+    let spec = TerminalLaunchRequest {
+        session: session_name.to_string(),
+        environment: profile.host_direct_environment_name(),
+        vessel: Some(vessel),
         role: "coder".to_string(),
-        source: TerminalSessionSource::Agent {
-            selector: Selector::for_capability("coding"),
+        pool: "fake-terminals".to_string(),
+        cwd: session_cwd.display().to_string(),
+        env: BTreeMap::from([
+            ("FLOTILLA_DAEMON_SOCKET".into(), "/unrelated-daemon.sock".into()),
+            ("DECLARED_VALUE".into(), "hello declared crew".into()),
+        ]),
+        source: TerminalLaunchSource::Agent {
+            capability: "coding".into(),
+            adapter: None,
+            model: None,
             brief: flotilla_resources::TerminalBrief {
                 artifact_digest: None,
                 path: ".flotilla/briefs/coder.md".to_string(),
                 content: "Implement the issue.".to_string(),
                 copies: vec![durable_checkout.display().to_string()],
             },
-            context: Box::new(flotilla_resources::TerminalCrewContext {
-                namespace: NAMESPACE.to_string(),
-                convoy: "demo".to_string(),
-                vessel_ref: "demo-implement".to_string(),
-            }),
         },
-        cwd: session_cwd.display().to_string(),
-        env: BTreeMap::from([
-            ("FLOTILLA_DAEMON_SOCKET".into(), "/unrelated-daemon.sock".into()),
-            ("DECLARED_VALUE".into(), "hello declared crew".into()),
-        ]),
-        pool: "fake-terminals".to_string(),
     };
 
-    let launched =
-        runtime.ensure_session(session_name, &first_launch(session_name), (&spec).into(), &[]).await.expect("replace stale session");
+    let launched = runtime.ensure_session(&requested(&spec), &[]).await.expect("replace stale session");
 
     assert_eq!(pool.killed.lock().await.as_slice(), &[session_name.to_string()]);
     assert_eq!(pool.ensured.lock().await.len(), 1, "the fresh agent command must actually be launched");
@@ -223,7 +223,7 @@ async fn starting_agent_replaces_a_pool_session_left_by_a_previous_daemon_runtim
         "Implement the issue."
     );
 
-    runtime.cleanup_session_artifacts((&spec).into()).await.expect("cleanup generated briefs");
+    runtime.cleanup_session_artifacts(&requested(&spec)).await.expect("cleanup generated briefs");
     assert!(!session_cwd.join(".flotilla/briefs/coder.md").exists(), "session brief should be removed");
     assert!(!durable_checkout.join(".flotilla/briefs/coder.md").exists(), "durable brief copy should be removed");
     assert!(!durable_checkout.join(".flotilla/briefs").exists(), "empty durable brief directory should be removed");
@@ -251,13 +251,15 @@ async fn terminal_teardown_kills_a_persisted_session_after_runtime_restart() {
         )),
     };
     let session_name = "terminal-demo-implement-coder";
-    let spec = flotilla_resources::TerminalSessionSpec {
-        env_ref: profile.host_direct_environment_name(),
+    let spec = TerminalLaunchRequest {
+        session: session_name.to_string(),
+        environment: profile.host_direct_environment_name(),
+        vessel: None,
         role: "coder".to_string(),
-        source: TerminalSessionSource::Tool { command: "cargo test".to_string() },
+        pool: "fake-terminals".to_string(),
         cwd: "/repo".to_string(),
         env: Default::default(),
-        pool: "fake-terminals".to_string(),
+        source: TerminalLaunchSource::Tool { command: "cargo test".to_string() },
     };
     pool.add_sessions(vec![flotilla_terminal::TerminalSession::builder()
         .session_name(session_name.to_string())
@@ -270,7 +272,7 @@ async fn terminal_teardown_kills_a_persisted_session_after_runtime_restart() {
     // Ending a running session is every convoy's routine teardown: nothing at WARN (d9).
     let (logging, logs) = flotilla_log_testkit::capture(tracing::Level::WARN);
     let _logging = tracing::dispatcher::set_default(&logging);
-    runtime.kill_session(session_name, (&spec).into()).await.expect("teardown should resolve the persisted session pool");
+    runtime.kill_session(session_name, &requested(&spec)).await.expect("teardown should resolve the persisted session pool");
 
     assert_eq!(pool.killed.lock().await.as_slice(), &[session_name.to_string()]);
     assert!(!logs.text().contains("terminal session"), "routine teardown warned: {}", logs.text());
@@ -329,26 +331,25 @@ async fn codex_interactive_prompt_is_observed_as_needing_input() {
         "  Trust this folder? Codex can read, edit, and run files here,\n  subject to your permission settings.\n\n› 1. Trust and continue\n  2. Quit\n\n  enter continue · esc quit",
     )
     .await;
-    let spec = flotilla_resources::TerminalSessionSpec {
-        env_ref: profile.host_direct_environment_name(),
+    let spec = TerminalLaunchRequest {
+        session: "terminal-demo-implement-coder".into(),
+        environment: profile.host_direct_environment_name(),
+        vessel: Some("demo-work".to_string()),
         role: "coder".to_string(),
-        source: TerminalSessionSource::Agent {
-            selector: Selector::for_capability("coding"),
+        pool: "fake-terminals".to_string(),
+        cwd: "/workspace".to_string(),
+        env: Default::default(),
+        source: TerminalLaunchSource::Agent {
+            capability: "coding".into(),
+            adapter: None,
+            model: None,
             brief: flotilla_resources::TerminalBrief {
                 artifact_digest: None,
                 path: ".flotilla/briefs/coder.md".to_string(),
                 content: "Implement the issue.".to_string(),
                 copies: Vec::new(),
             },
-            context: Box::new(flotilla_resources::TerminalCrewContext {
-                namespace: NAMESPACE.to_string(),
-                convoy: "demo".to_string(),
-                vessel_ref: "demo-work".to_string(),
-            }),
         },
-        cwd: "/workspace".to_string(),
-        env: Default::default(),
-        pool: "fake-terminals".to_string(),
     };
     // The adapter's screen reading is the agent's activity, recorded on the AgentSession the
     // session's launch names; the pool's screen motion is not.
@@ -364,11 +365,8 @@ async fn codex_interactive_prompt_is_observed_as_needing_input() {
             .and_then(|session| session.state().observation())
             .map(|observation| observation.activity)
     };
-    let target = || {
-        let mut target = flotilla_resources::TerminalSessionTarget::from(&spec);
-        target.agent_session = Some(record);
-        target
-    };
+    // As the actuator hands the launch over: named for its agent session.
+    let launch = TerminalRecord { agent_session: Some(record.to_owned()), ..requested(&spec) };
     // Crew attention reads the agent from its AgentSession (#3108): the screen read that
     // recorded it is what a reader of the running session sees.
     let reads = flotilla_core::in_process::DecidedAgentSessions::new(
@@ -378,44 +376,45 @@ async fn codex_interactive_prompt_is_observed_as_needing_input() {
     );
     let crew_attention = |observation: &flotilla_provisioning::engine::terminal_actuator::ScreenReading| {
         use flotilla_resources::agent_activity::AgentSessionReads as _;
-        let status = flotilla_resources::TerminalSessionStatus {
-            phase: flotilla_resources::TerminalSessionPhase::Running,
+        let observed = flotilla_resources::terminal_records::TerminalObservation {
             attention: observation.attention.clone(),
             screen_obstruction: observation.obstruction.clone(),
             ..Default::default()
         };
-        flotilla_resources::crew_attention(Some(&status), reads.read(record, None).expect("read AgentSession").as_ref())
+        let running = TerminalRecord { reading: LifecycleReading::Ready { identity: session_name.into() }, ..launch.clone() };
+        let session = TerminalRead { launch: running, here: true, holder: None, observation: observed, environment_unavailable: None };
+        flotilla_resources::crew_attention(&session, reads.read(record, None).expect("read AgentSession").as_ref())
     };
 
-    let observation = runtime.observe_attention(session_name, target()).await.expect("observe prompt").expect("attention observation");
+    let observation = runtime.observe_attention(session_name, &launch).await.expect("observe prompt").expect("attention observation");
     assert_eq!(agent_activity(), Some(Activity::NeedsInput));
     assert_eq!(crew_attention(&observation), Some(flotilla_protocol::CrewAttention::NeedsInput));
     assert_eq!(observation.attention.expect("attention").state, TerminalAttentionState::NeedsInput);
 
     // #3724: a hook review is a prompt too, and Codex's hooks never report it.
     pool.set_captured_screen(session_name, include_str!("../../../../flotilla-agent/src/fixtures/codex-3724/review-events.txt")).await;
-    let observation = runtime.observe_attention(session_name, target()).await.expect("observe hook review").expect("observation");
+    let observation = runtime.observe_attention(session_name, &launch).await.expect("observe hook review").expect("observation");
     assert_eq!(observation.obstruction, Some(flotilla_resources::ScreenObstruction::HookReview));
     assert_eq!(crew_attention(&observation), Some(flotilla_protocol::CrewAttention::NeedsInput));
 
     pool.set_captured_screen(session_name, "› Ask Codex to do anything\n\ngpt-5.6-sol high · /workspace").await;
     let observation =
-        runtime.observe_attention(session_name, target()).await.expect("observe normal composer").expect("attention observation");
+        runtime.observe_attention(session_name, &launch).await.expect("observe normal composer").expect("attention observation");
     assert_eq!(observation.attention.expect("attention").state, TerminalAttentionState::Idle);
     assert_eq!(agent_activity(), Some(Activity::Idle));
 
     // #2560: stable pixels alone do not end a Codex turn. An interrupt
     // returning to the composer is a boundary even without a notify hook.
     pool.set_captured_screen(session_name, "• Working (2h 12m • esc to interrupt)\n\n› Ask Codex to do anything").await;
-    let observation = runtime.observe_attention(session_name, target()).await.expect("observe quiet working turn").expect("observation");
+    let observation = runtime.observe_attention(session_name, &launch).await.expect("observe quiet working turn").expect("observation");
     assert_eq!(observation.attention.expect("attention").state, TerminalAttentionState::Working);
     assert_eq!(agent_activity(), Some(Activity::Working));
     pool.set_captured_screen(session_name, "■ Conversation interrupted\n\n› Ask Codex to do anything").await;
-    let observation = runtime.observe_attention(session_name, target()).await.expect("observe interrupted prompt").expect("observation");
+    let observation = runtime.observe_attention(session_name, &launch).await.expect("observe interrupted prompt").expect("observation");
     assert_eq!(observation.attention.expect("attention").state, TerminalAttentionState::Idle);
     assert_eq!(agent_activity(), Some(Activity::Idle));
     pool.set_captured_screen(session_name, "Loading unknown screen").await;
-    let observation = runtime.observe_attention(session_name, target()).await.expect("observe unknown screen").expect("observation");
+    let observation = runtime.observe_attention(session_name, &launch).await.expect("observe unknown screen").expect("observation");
     assert_eq!(observation.attention.expect("attention").state, TerminalAttentionState::Unobservable);
     assert_eq!(agent_activity(), Some(Activity::Idle), "an unreadable screen shows no activity, so the last reading stands");
 
@@ -424,7 +423,7 @@ async fn codex_interactive_prompt_is_observed_as_needing_input() {
         "codex_apps failed: HTTP 401 token_expired\nYour access token could not be refreshed. Please log out and sign in again.",
     )
     .await;
-    let failure = runtime.observe_failure(session_name, (&spec).into()).await.expect("observe auth failure").expect("fatal auth failure");
+    let failure = runtime.observe_failure(session_name, &launch).await.expect("observe auth failure").expect("fatal auth failure");
     assert!(failure.contains("token_expired"));
     assert!(failure.contains("selected credential"), "the refusal must not guess which account supplied the credential: {failure}");
     material
@@ -454,16 +453,18 @@ async fn terminal_teardown_skips_a_session_absent_from_the_pool() {
             profile.host_direct_environment_name(),
         )),
     };
-    let spec = flotilla_resources::TerminalSessionSpec {
-        env_ref: profile.host_direct_environment_name(),
+    let spec = TerminalLaunchRequest {
+        session: "terminal-demo-implement-coder".into(),
+        environment: profile.host_direct_environment_name(),
+        vessel: None,
         role: "coder".to_string(),
-        source: TerminalSessionSource::Tool { command: "cargo test".to_string() },
+        pool: "fake-terminals".to_string(),
         cwd: "/repo".to_string(),
         env: Default::default(),
-        pool: "fake-terminals".to_string(),
+        source: TerminalLaunchSource::Tool { command: "cargo test".to_string() },
     };
 
-    runtime.kill_session("terminal-demo-implement-coder", (&spec).into()).await.expect("missing sessions should be idempotent");
+    runtime.kill_session("terminal-demo-implement-coder", &requested(&spec)).await.expect("missing sessions should be idempotent");
 
     assert!(pool.killed.lock().await.is_empty(), "teardown must not invoke the pool for an already-gone session");
 }
@@ -493,22 +494,24 @@ async fn an_exit_receipt_whose_checkout_is_already_removed_is_removed() {
         )),
     };
     let checkout = temp.path().join("checkout");
-    let receipt = checkout.join(flotilla_agent::process::exit_receipt("crew#1"));
+    let receipt = checkout.join(flotilla_agent::process::exit_receipt("terminal-demo-implement-coder#1"));
     std::fs::create_dir_all(receipt.parent().expect("receipt directory")).expect("receipt directory");
     std::fs::write(&receipt, "0\n").expect("receipt");
-    let spec = flotilla_resources::TerminalSessionSpec {
-        env_ref: profile.host_direct_environment_name(),
+    let spec = TerminalLaunchRequest {
+        session: "terminal-demo-implement-coder".into(),
+        environment: profile.host_direct_environment_name(),
+        vessel: None,
         role: "coder".to_string(),
-        source: TerminalSessionSource::Tool { command: "cargo test".to_string() },
+        pool: "fake-terminals".to_string(),
         cwd: checkout.display().to_string(),
         env: Default::default(),
-        pool: "fake-terminals".to_string(),
+        source: TerminalLaunchSource::Tool { command: "cargo test".to_string() },
     };
 
-    runtime.remove_exit_receipt((&spec).into(), "crew#1").await.expect("a present receipt is removed");
+    runtime.remove_exit_receipt(&requested(&spec)).await.expect("a present receipt is removed");
     assert!(!receipt.exists());
     std::fs::remove_dir_all(&checkout).expect("the checkout's removal");
-    runtime.remove_exit_receipt((&spec).into(), "crew#1").await.expect("a receipt removed with its checkout is no error");
+    runtime.remove_exit_receipt(&requested(&spec)).await.expect("a receipt removed with its checkout is no error");
 }
 
 // #3894: teardown never strands a typed engine turn. Teardown stops a turn not
@@ -543,14 +546,16 @@ async fn terminal_teardown_lets_a_typed_engine_turn_settle_for_its_receipt() {
                 profile.host_direct_environment_name(),
             )),
         };
-        let session_name = "terminal-demo-implement-coder";
-        let spec = flotilla_resources::TerminalSessionSpec {
-            env_ref: profile.host_direct_environment_name(),
+        let session_name = "terminal-demo-work-coder";
+        let spec = TerminalLaunchRequest {
+            session: session_name.to_string(),
+            environment: profile.host_direct_environment_name(),
+            vessel: None,
             role: "coder".to_string(),
-            source: TerminalSessionSource::Tool { command: "cargo test".to_string() },
+            pool: "fake-terminals".to_string(),
             cwd: "/repo".to_string(),
             env: Default::default(),
-            pool: "fake-terminals".to_string(),
+            source: TerminalLaunchSource::Tool { command: "cargo test".to_string() },
         };
         pool.add_sessions(vec![flotilla_terminal::TerminalSession::builder()
             .session_name(session_name.to_string())
@@ -585,7 +590,7 @@ async fn terminal_teardown_lets_a_typed_engine_turn_settle_for_its_receipt() {
         while runtime.teardown_pending(session_name).await {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
-        runtime.kill_session(session_name, (&spec).into()).await.expect("teardown kills the session");
+        runtime.kill_session(session_name, &requested(&spec)).await.expect("teardown kills the session");
 
         assert!(stop.is_cancelled(), "{turn:?}: teardown stops a turn before it is typed");
         assert_eq!(pool.killed.lock().await.as_slice(), &[session_name.to_string()], "{turn:?}");
@@ -648,7 +653,8 @@ async fn host_direct_claude_code_launches_with_http_hooks_while_flotillad_listen
             )
             .await
             .expect("Claude credential declaration");
-        bind_account(&daemon, "demo", "coder", "claude-max", "test@example.com").await;
+        let (convoy, vessel) = freeze_crew(&daemon, "demo", "coder", "claude-code", Vec::new()).await;
+        bind_account(&daemon, &convoy, "coder", "claude-max", "test@example.com").await;
         let state_dir = config.state_dir().as_path().to_path_buf();
         // The daemon's login has a runtime directory, as a Linux host's does.
         let runtime_dir = temp.path().join("runtime");
@@ -680,35 +686,30 @@ async fn host_direct_claude_code_launches_with_http_hooks_while_flotillad_listen
         let session_cwd = temp.path().join("session-cwd");
         std::fs::create_dir_all(&session_cwd).expect("session cwd");
         assert!(ProcessCommand::new("git").args(["init", "-q"]).current_dir(&session_cwd).status().expect("git init").success());
-        let spec = flotilla_resources::TerminalSessionSpec {
-            env_ref: profile.host_direct_environment_name(),
+        let session_name = "terminal-demo-work-coder";
+        let spec = TerminalLaunchRequest {
+            session: session_name.to_string(),
+            environment: profile.host_direct_environment_name(),
+            vessel: Some(vessel),
             role: "coder".to_string(),
-            source: TerminalSessionSource::Agent {
-                selector: Selector { capability: "code".to_string(), adapter: Some("claude-code".to_string()), model: None, shape: None },
+            pool: "fake-terminals".to_string(),
+            cwd: session_cwd.display().to_string(),
+            // A declared environment claim never makes the daemon host's own session contained.
+            env: BTreeMap::from([("FLOTILLA_ENVIRONMENT_ID".to_string(), "declared-claim".to_string())]),
+            source: TerminalLaunchSource::Agent {
+                capability: "code".to_string(),
+                adapter: Some("claude-code".to_string()),
+                model: None,
                 brief: flotilla_resources::TerminalBrief {
                     artifact_digest: None,
                     path: ".flotilla/briefs/coder.md".to_string(),
                     content: "Implement the issue.".to_string(),
                     copies: Vec::new(),
                 },
-                context: Box::new(flotilla_resources::TerminalCrewContext {
-                    namespace: NAMESPACE.to_string(),
-                    convoy: "demo".to_string(),
-                    vessel_ref: "demo-work".to_string(),
-                }),
             },
-            cwd: session_cwd.display().to_string(),
-            // A declared environment claim never makes the daemon host's own session contained.
-            env: BTreeMap::from([("FLOTILLA_ENVIRONMENT_ID".to_string(), "declared-claim".to_string())]),
-            pool: "fake-terminals".to_string(),
         };
-        let session_name = "terminal-demo-work-coder";
-        let surface = daemon.resource_reads();
-        let launch = request_session(&daemon, session_name, &spec);
-        TerminalControllerRuntime { state }
-            .ensure_session(session_name, &launch, (&spec).into(), &[])
-            .await
-            .expect("launch host-direct Claude Code");
+        request_session(&daemon, &spec);
+        TerminalControllerRuntime { state }.ensure_session(&requested(&spec), &[]).await.expect("launch host-direct Claude Code");
 
         let ensured = pool.ensured.lock().await;
         let [launch] = ensured.as_slice() else { panic!("expected one launch") };
@@ -721,7 +722,7 @@ async fn host_direct_claude_code_launches_with_http_hooks_while_flotillad_listen
         match &endpoint {
             Some(endpoint) => {
                 let expected =
-                    endpoint.claude_code_launch(&*surface.keyed::<TerminalSession>(), NAMESPACE, session_name).await.expect("endpoint");
+                    endpoint.claude_code_launch(daemon.lifecycle_reads().as_ref(), NAMESPACE, session_name).await.expect("endpoint");
                 assert_eq!(value(flotilla_agent::CLAUDE_CODE_HOOK_TOKEN_ENV), Some(expected.token));
                 assert_eq!(stop["type"], "http");
                 assert_eq!(stop["url"], "http://127.0.0.1:7878/v1/hooks/claude-code/stop");
@@ -742,11 +743,15 @@ async fn host_direct_claude_code_launches_with_http_hooks_while_flotillad_listen
             assert_eq!(value(name), None, "{name}");
         }
         assert_eq!(value("DISABLE_AUTOUPDATER").as_deref(), Some("1"));
-        let bound_home = state_dir.join("agent-homes/requesters/demo/coder/claude");
+        let requester = flotilla_resources::account_access::path_component(&convoy);
+        let bound_home = state_dir.join(format!("agent-homes/requesters/{requester}/coder/claude"));
         assert_eq!(value("CLAUDE_CONFIG_DIR"), Some(bound_home.display().to_string()));
         assert!(bound_home.is_dir());
         let token = PathBuf::from(value(flotilla_agent::account_access::CLAUDE_OAUTH_TOKEN_FILE_ENV).expect("token file"));
-        assert!(token.starts_with(&runtime_dir) && token.ends_with("agent-material/requesters/demo/coder/claude/.flotilla-oauth-token"));
+        assert!(
+            token.starts_with(&runtime_dir)
+                && token.ends_with(format!("agent-material/requesters/{requester}/coder/claude/.flotilla-oauth-token"))
+        );
         assert_eq!(std::fs::read_to_string(token).expect("delivered token"), "oauth-secret-material");
         assert!(settings.get("attribution").is_none());
         assert!(!home.join(".claude.json").exists(), "host-direct launch wrote the host user's Claude state");

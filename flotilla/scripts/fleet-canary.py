@@ -240,16 +240,15 @@ def live_registry_spec(log):
     return None
 
 
-PROJECT_LABEL = 'flotilla.work/project'
 CREW_PROJECT = 'flotilla'
 
 
-def vessel_image(status):
+def vessel_image(facts):
     """The image a vessel runs, as a reference the canary can run: pinned in its registry, else local."""
-    registry = status.get('registry_digest')
+    registry = facts.get('registry_digest')
     if isinstance(registry, str) and re.fullmatch(r'[^\s@]+@sha256:[0-9a-f]{64}', registry):
         return registry
-    return status.get('local_image_id')
+    return facts.get('local_image_id')
 
 
 def live_canary_image(log):
@@ -260,18 +259,22 @@ def live_canary_image(log):
         return override
     commands = Commands({**os.environ, 'FLOTILLA_CONTAINED_HOST_DAEMON': '1'}, log)
     try:
-        def listed(kind):
-            return objects(json.loads(commands.run(['flotilla', '--json', 'resource', 'list', kind, '--local-only'])))
-        convoys = {item['metadata']['name'] for item in listed('convoys')
-                   if (item['metadata'].get('labels') or {}).get(PROJECT_LABEL) == CREW_PROJECT}
-        imaged = [item for item in listed('vessels')
-                  if item['spec']['convoy_ref'] in convoys and vessel_image(item.get('status') or {})]
+        def table(name):
+            return json.loads(commands.run(['flotilla', '--json', 'table', name]))
+        hosts = {item['metadata']['name'] for item in objects(json.loads(commands.run(
+            ['flotilla', '--json', 'resource', 'list', 'hosts', '--local-only'])))}
+        convoys = {row['resource.name'] for row in table('convoy') if row['project'] == CREW_PROJECT}
+        # A launch's image is its environment's, which names the vessel it is held for.
+        facts = {(row['resource.home'], row['resource.name']): row for row in table('environment_launch_facts')}
+        images = {(row['resource.home'], row['holder']): vessel_image(facts[key]) for row in table('environment')
+                  if row.get('holder') and (key := (row['resource.home'], row['resource.name'])) in facts}
+        # Vessels made on this host, whichever home admitted their convoy; a home numbers its launches in order.
+        imaged = [(row['launch'], image) for row in table('vessel') if row['host'] in hosts and row['convoy'] in convoys
+                  and (image := images.get((row['resource.home'], f'vessel:{row["resource.name"]}')))]
         if not imaged:
             raise CanaryFailure(f'canary image: no {CREW_PROJECT} crew image on this host: no vessel of project '
                                 f'{CREW_PROJECT} shows one; set FLEET_CANARY_IMAGE to a built digest')
-        # Records carry their creation time as creationTimestamp, on the old store and the engine alike.
-        selected = max(imaged, key=lambda item: (item['metadata'].get('creationTimestamp', ''), item['metadata']['name']))
-        image = vessel_image(selected['status'])
+        _, image = max(imaged)
         canary_image(image)
         return image
     except (AttributeError, KeyError, TypeError, ValueError) as error:

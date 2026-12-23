@@ -82,8 +82,6 @@ impl EngineHome {
         let reads = self.surface();
         CrewReads {
             convoys: reads.queried(),
-            terminals: reads.queried(),
-            vessels: reads.keyed(),
             projects: reads.keyed(),
             designations: reads.keyed(),
             crew_defaults: reads.queried(),
@@ -102,8 +100,7 @@ impl EngineHome {
         LeafReads {
             home: flotilla_protocol::NodeId::new(&self.host),
             convoys: reads.queried(),
-            vessels: reads.queried(),
-            terminals: reads.queried(),
+            sessions: self.reads(),
             change_requests: reads.queried(),
             issues: reads.queried(),
             artifacts: reads.queried(),
@@ -115,9 +112,7 @@ impl EngineHome {
                 designations: Followed::new(reads.listed()),
                 projects: Followed::new(reads.listed()),
                 convoys: Followed::new(reads.listed()),
-                terminals: Followed::new(reads.listed()),
                 change_requests: Followed::new(reads.listed()),
-                vessels: Followed::new(reads.listed()),
                 forges: Followed::new(reads.listed()),
             },
             attentions: self.attentions(),
@@ -127,7 +122,7 @@ impl EngineHome {
     /// The records a capability card reads.
     pub fn card_records(&self) -> CardRecords {
         let reads = self.surface();
-        CardRecords { convoys: reads.keyed(), vessels: reads.keyed(), fulfilment_kinds: reads.keyed(), terminals: reads.keyed() }
+        CardRecords { convoys: reads.keyed(), fulfilment_kinds: reads.keyed() }
     }
 
     /// Which forge sources this home observes, as the daemon judges them.
@@ -193,7 +188,7 @@ impl EngineHome {
     fn reads_with(&self, agents: Arc<AgentSessionsFixture>) -> Arc<dyn LifecycleReads> {
         let agents: Arc<dyn AgentSessionReads> = agents;
         let engine = self.fixture();
-        Arc::new(
+        self.convoys().serving(Arc::new(
             LifecycleReadPort::new(StoreReads::new(self.service().store()), self.host.clone())
                 .with_environments(Arc::clone(&engine.environments.environments) as _)
                 .with_clones(Arc::clone(&engine.clones.clones) as _)
@@ -201,7 +196,7 @@ impl EngineHome {
                 .with_terminals(Arc::clone(&engine.terminals.terminals) as _)
                 .with_vessels(Arc::clone(&engine.vessels.vessels) as _)
                 .with_agent_sessions(agents),
-        )
+        ))
     }
 
     /// Admits convoy `name` with `spec` and `status` as the next launch of `name`; returns the launch.

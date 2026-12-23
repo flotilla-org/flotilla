@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use flotilla_config::ConfigStore;
 use flotilla_protocol::HostName;
 use flotilla_read_surface::ResourceReads;
-use flotilla_resources::{Convoy as ResourceConvoy, ConvoySpec, ConvoyStatus, TerminalSession as ResourceTerminalSession};
+use flotilla_resources::{terminal_reads, Convoy as ResourceConvoy, ConvoySpec, ConvoyStatus};
 use futures::{FutureExt, StreamExt};
 
 use super::support::{crew_messages, designate_fleet, install_engine_messages, test_engine};
@@ -112,30 +112,27 @@ async fn assert_supervisor_turn_passes_are_idle(
     state: &str,
     passes: usize,
 ) {
-    let sessions = resources.listed::<ResourceTerminalSession>();
+    let reads = daemon.lifecycle_reads();
+    let sessions = || terminal_reads::listed(reads.as_ref()).expect("the sessions");
     let convoys = resources.listed::<ResourceConvoy>();
     // This namespace has no concurrent writers, so list-to-subscribe cannot miss a write.
-    let before_sessions =
-        serde_json::to_value(sessions.local(namespace).await.expect("terminal baseline")).expect("serialize terminal baseline");
+    let before_sessions = sessions();
     let before_convoys = serde_json::to_value(convoys.local(namespace).await.expect("convoy baseline")).expect("serialize convoy baseline");
-    let mut session_watch = sessions.watch(namespace).await.expect("terminal watch");
+    // Read from the log, so it holds every session written from now on and none written before.
+    let mut session_changes = reads.terminals().expect("the terminal sessions").cursor().expect("a cursor over the log");
     let mut convoy_watch = convoys.watch(namespace).await.expect("convoy watch");
     for pass in 0..passes {
         daemon.crew().reconcile_pending_supervisor_turns_once(namespace).await.expect("idle pass succeeds");
         // Resource objects and list versions expose even writes of unchanged values.
-        assert_eq!(
-            serde_json::to_value(sessions.local(namespace).await.expect("terminal after pass")).expect("serialize terminals"),
-            before_sessions,
-            "{state}, pass {pass}: terminal write"
-        );
+        assert_eq!(sessions(), before_sessions, "{state}, pass {pass}: terminal write");
         assert_eq!(
             serde_json::to_value(convoys.local(namespace).await.expect("convoy after pass")).expect("serialize convoys"),
             before_convoys,
             "{state}, pass {pass}: convoy write"
         );
-        // Both local backends publish before their write completes. Poll directly:
+        assert_eq!(session_changes.pass().expect("the sessions written"), Vec::new(), "{state}, pass {pass}: terminal watch activity");
+        // The convoy's backend publishes before its write completes. Poll directly:
         // an idle watch must be pending, never an event, error, or closed stream.
-        assert!(session_watch.next().now_or_never().is_none(), "{state}, pass {pass}: terminal watch activity");
         assert!(convoy_watch.next().now_or_never().is_none(), "{state}, pass {pass}: convoy watch activity");
     }
 }

@@ -12,8 +12,9 @@ use flotilla_resources::canonical_placement_host_ref_from_sources;
 use flotilla_resources::checkout_records::latest_launches;
 use flotilla_resources::LifecycleAuthority;
 use flotilla_resources::{
-    crew_attention, Host as ResourceHost, HostStatus as ResourceHostStatus, ReadResourceObject, ResourceProvenance,
-    TerminalSessionPhase as ResourceTerminalSessionPhase, CONVOY_LABEL, ROLE_LABEL, VESSEL_LABEL,
+    crew_attention,
+    terminal_reads::{TerminalRead, TerminalState},
+    Host as ResourceHost, HostStatus as ResourceHostStatus, ReadResourceObject, ResourceProvenance,
 };
 use tracing::debug;
 
@@ -237,10 +238,11 @@ impl FleetService {
     }
 
     /// Project an explicit request inventory. Selection and storage reads belong
-    /// to the caller; the same row/provenance logic serves scoped and full views.
+    /// to the caller, `sessions` among them; the same row/provenance logic serves scoped and full views.
     pub async fn rows(
         &self,
         reads: &crate::read_projections::ProjectionReads,
+        sessions: &[TerminalRead],
         namespace: &str,
         host_registry: &HostRegistry,
         lifecycles: &dyn crate::ports::LifecycleReads,
@@ -248,7 +250,6 @@ impl FleetService {
         let now = flotilla_resources::clock::now();
         let streams = self.change_streams(now);
 
-        let session_list = reads.terminals.listed(namespace).await.map_err(|err| err.to_string())?;
         let host_sources = reads.hosts.listed(namespace).await.map_err(|err| err.to_string())?;
         let result_sets = vec![self.aggregator_projection_state.result_set().await];
         let placement_by_convoy = result_sets
@@ -269,7 +270,7 @@ impl FleetService {
             .map(|convoy| ((convoy.resource.namespace.clone(), convoy.resource.name.clone()), convoy.surface_state))
             .collect::<HashMap<_, _>>();
         // The hosts the sessions' environments run on, from the engine's records.
-        let environment_map = environment_hosts(lifecycles, session_list.iter().map(|session| session.object.spec.env_ref.as_str()))?;
+        let environment_map = environment_hosts(lifecycles, sessions.iter().map(|session| session.launch.environment.as_str()))?;
         // The Aggregator maintains this catalog from watch events. Health polls
         // consume projected rows, never stored Convoy bodies or frozen workflows.
         let convoy_addresses = result_sets
@@ -284,13 +285,13 @@ impl FleetService {
             .collect::<HashMap<_, _>>();
         // A crewed convoy's checkout authority, from the checkouts the engine holds for it: adopted
         // when it holds an adopted one, else managed (#3108).
-        let crewed = session_list.iter().filter_map(|session| session.object.metadata.labels.get(CONVOY_LABEL)).collect::<HashSet<_>>();
+        let crewed = sessions.iter().filter_map(TerminalRead::convoy).collect::<HashSet<_>>();
         let mut authority_by_convoy = HashMap::new();
         if !crewed.is_empty() {
             let checkouts = lifecycles.checkouts()?;
             for source in reads.convoys.listed(namespace).await.map_err(|err| err.to_string())? {
                 let convoy = source.object;
-                if !crewed.contains(&convoy.metadata.name) {
+                if !crewed.contains(convoy.metadata.name.as_str()) {
                     continue;
                 }
                 let Some(holder) = flotilla_resources::convoy::engine::checkout_holder(&convoy) else { continue };
@@ -307,39 +308,32 @@ impl FleetService {
         }
 
         let mut rows = Vec::new();
-        for session_source in session_list {
-            let session = session_source.object;
-            let remote_origin = match &session_source.provenance {
-                ResourceProvenance::Local => None,
-                ResourceProvenance::Replica { origin_root, .. } => Some(origin_root),
+        for session in sessions {
+            let remote_origin = session.origin().map(NodeId::new);
+            let convoy = session.convoy().unwrap_or("-").to_owned();
+            let crew = match session.work() {
+                Some(task) => format!("{task}/{}", session.role()),
+                None => session.role().to_owned(),
             };
-            let labels = &session.metadata.labels;
-            let convoy = labels.get(CONVOY_LABEL).cloned().unwrap_or_else(|| "-".to_string());
-            let task = labels.get(VESSEL_LABEL).cloned();
-            let role = labels.get(ROLE_LABEL).cloned().unwrap_or_else(|| session.spec.role.clone());
-            let crew = match task.as_ref() {
-                Some(task) => format!("{task}/{role}"),
-                None => role.clone(),
-            };
-            let origin = remote_origin.map(NodeId::as_str);
-            let launch = flotilla_resources::terminal_records::agent_session_of(&session);
-            let agent = match launch.map(|launch| lifecycles.agent_sessions().and_then(|reads| reads.read(launch, origin))).transpose() {
+            let agent = session.agent_session();
+            let agent = agent.map(|(launch, origin)| lifecycles.agent_sessions().and_then(|reads| reads.read(&launch, origin.as_deref())));
+            let agent = match agent.transpose() {
                 Ok(agent) => agent.flatten(),
                 Err(error) => {
-                    debug!(session = %session.metadata.name, %error, "fleet row shows no agent activity");
+                    debug!(session = %session.name(), %error, "fleet row shows no agent activity");
                     None
                 }
             };
-            let attention = crew_attention(session.status.as_ref(), agent.as_ref());
-            let convoy_key = (session.metadata.namespace.clone(), convoy.clone());
-            let host = if let Some(origin_root) = remote_origin {
+            let attention = crew_attention(session, agent.as_ref());
+            let convoy_key = (namespace.to_owned(), convoy.clone());
+            let host = if let Some(origin_root) = &remote_origin {
                 // The origin may arrive before its host summary. Wait for the mapping instead of exposing a phantom host.
                 let Some(host) = host_registry.host_name_for_node(origin_root).await else {
-                    debug!(origin = %origin_root, session = %session.metadata.name, "omitting fleet row until host origin is mapped");
+                    debug!(origin = %origin_root, session = %session.name(), "omitting fleet row until host origin is mapped");
                     continue;
                 };
                 host
-            } else if let Some(host_ref) = environment_map.get(&session.spec.env_ref).map(String::as_str) {
+            } else if let Some(host_ref) = environment_map.get(&session.launch.environment).map(String::as_str) {
                 canonical_placement_host_ref_from_sources(&host_sources, host_ref).ok().flatten().map_or_else(
                     || {
                         if self.canonical_local_host_id.clone().is_some_and(|local| local.as_str() == host_ref) {
@@ -357,17 +351,17 @@ impl FleetService {
                 FleetListRow::builder()
                     .convoy(convoy_addresses.get(&convoy).cloned().unwrap_or_else(|| convoy.clone()))
                     .maybe_convoy_ref((convoy != "-").then_some(convoy.clone()))
-                    .vessel(session.spec.env_ref.clone())
+                    .vessel(session.launch.environment.clone())
                     .maybe_authority(authority_by_convoy.get(&convoy).cloned().flatten())
                     .crew(crew)
-                    .crew_state(session_status_label(session.status.as_ref().map(|status| status.phase)))
+                    .crew_state(session_status_label(session.state()))
                     .surface_state(surface_by_convoy.get(&convoy_key).copied().unwrap_or_default())
                     .maybe_attention(attention)
                     .host(host)
                     .maybe_placement_decision(placement_by_convoy.get(&convoy_key).cloned())
-                    .namespace(session.metadata.namespace.clone())
-                    .session(session.metadata.name.clone())
-                    .staleness(match remote_origin {
+                    .namespace(namespace.to_owned())
+                    .session(session.name().to_owned())
+                    .staleness(match &remote_origin {
                         Some(origin_root) => followed_staleness(streams.get(origin_root).and_then(|stream| stream.followed_at), now),
                         None => FleetStaleness::Local,
                     })
@@ -418,14 +412,15 @@ impl FleetService {
     }
 }
 
-pub fn session_status_label(phase: Option<ResourceTerminalSessionPhase>) -> String {
-    match phase {
-        Some(ResourceTerminalSessionPhase::Starting) | None => "starting".to_string(),
-        Some(ResourceTerminalSessionPhase::Running) => "running".to_string(),
-        Some(ResourceTerminalSessionPhase::Lost) => "lost".to_string(),
-        Some(ResourceTerminalSessionPhase::Stopped) => "stopped".to_string(),
-        Some(ResourceTerminalSessionPhase::Failed) => "failed".to_string(),
+pub fn session_status_label(state: TerminalState) -> String {
+    match state {
+        TerminalState::Starting => "starting",
+        TerminalState::Running => "running",
+        TerminalState::Lost => "lost",
+        TerminalState::Stopped => "stopped",
+        TerminalState::Failed => "failed",
     }
+    .to_string()
 }
 
 pub fn accumulate_fleet_health_counts(counts: &mut HashMap<HostName, (usize, HashSet<String>)>, rows: &[FleetListRow]) {
@@ -592,25 +587,9 @@ pub(crate) fn environment_hosts<'a>(
 
 #[cfg(test)]
 mod tests {
-    use flotilla_protocol::{ConvoyPhase, CrewAttention, ResourceRef};
-    use flotilla_resources::TerminalSessionStatus;
+    use flotilla_protocol::{ConvoyPhase, ResourceRef};
 
     use super::*;
-
-    // A held turn shows the crew as unconfirmed whether or not its agent has reported; a
-    // stopped session shows none.
-    #[test]
-    fn crew_attention_keeps_monitoring_distinct_from_lifecycle_state() {
-        let now = flotilla_store_testkit::fixed_now();
-        let mut status = TerminalSessionStatus { phase: ResourceTerminalSessionPhase::Running, ..Default::default() };
-        assert_eq!(crew_attention(Some(&status), None), None);
-
-        status.delivery_unconfirmed_since = Some(now);
-        assert_eq!(crew_attention(Some(&status), None), Some(CrewAttention::DeliveryUnconfirmed));
-
-        status.phase = ResourceTerminalSessionPhase::Stopped;
-        assert_eq!(crew_attention(Some(&status), None), None);
-    }
 
     #[test]
     fn crewless_convoy_rows_preserve_resource_host() {

@@ -50,12 +50,12 @@ use flotilla_engine_messages::{
 };
 use flotilla_inbox::{InboxBackend, Rules};
 use flotilla_messaging::TurnHeader;
-use flotilla_protocol::LifecycleReading;
+use flotilla_protocol::{EnvironmentId, LifecycleReading};
 use flotilla_resources::{
     attentions::{Attention, Attentions, Fact, Sender, Subject},
     lifecycle_reads::ChangeCursor,
     terminal_records::TerminalRecord,
-    DeliveryRefusals, TerminalSessionSource,
+    DeliveryRefusals,
 };
 use flotilla_schema::Timestamp;
 use flotilla_state_machines::{
@@ -245,6 +245,20 @@ async fn noted(notes: &mut Option<tokio::sync::broadcast::Receiver<String>>, ope
     std::future::pending().await
 }
 
+/// Resolves once the agent answers of an environment in `waiting`; its reference, or none where some
+/// answers were missed.
+async fn answered(answering: &mut tokio::sync::broadcast::Receiver<EnvironmentId>, waiting: &BTreeSet<String>) -> Option<EnvironmentId> {
+    use tokio::sync::broadcast::error::RecvError;
+    loop {
+        match answering.recv().await {
+            Ok(environment) if waiting.contains(environment.as_str()) => return Some(environment),
+            Ok(_) => {}
+            Err(RecvError::Lagged(_)) => return None,
+            Err(RecvError::Closed) => std::future::pending().await,
+        }
+    }
+}
+
 impl Default for Causes {
     fn default() -> Self {
         Self { all: true, kinds: BTreeSet::new(), heard: false, evidence: false, noted: false }
@@ -396,6 +410,7 @@ impl MessageDelivery {
         // A convoy's phases also follow notes held only in memory, which no commit tells of.
         let reads = self.state.daemon.lifecycle_reads();
         let mut notes = reads.convoys().ok().map(|convoys| convoys.memory().subscribe());
+        let mut answering = self.state.agents_answering.subscribe();
         loop {
             metrics.wakes.increment();
             metrics.woke("pass");
@@ -419,6 +434,7 @@ impl MessageDelivery {
                     (failures <= RETRY_LIMIT).then(|| RETRY.delay(failures))
                 }
             };
+            let waiting = self.deferred_environments();
             // A stop is taken before any other wake: no pass starts a turn after it.
             tokio::select! {
                 biased;
@@ -433,6 +449,7 @@ impl MessageDelivery {
                 () = noted(&mut notes, &self.open) => {
                     self.causes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).noted = true;
                 }
+                environment = answered(&mut answering, &waiting) => self.retry_now(environment.as_ref()),
                 () = async {
                     match next {
                         Some(wait) => tokio::time::sleep(wait).await,
@@ -511,6 +528,24 @@ impl MessageDelivery {
             let retry = retry.map(|at| at.saturating_duration_since(tokio::time::Instant::now()));
             [next, retry].into_iter().flatten().min()
         })
+    }
+
+    /// The environments the deferred sessions run in.
+    fn deferred_environments(&self) -> BTreeSet<String> {
+        let deferred = self.holders.values().filter(|holder| self.deferred.contains_key(holder.launch.delivery_key()));
+        deferred.map(|holder| holder.launch.environment().to_owned()).collect()
+    }
+
+    /// Ends the wait of each deferred session in `environment`, or of every one where it names none.
+    fn retry_now(&mut self, environment: Option<&EnvironmentId>) {
+        let now = tokio::time::Instant::now();
+        for holder in self.holders.values() {
+            if environment.is_none_or(|environment| environment.as_str() == holder.launch.environment()) {
+                if let Some(deferral) = self.deferred.get_mut(holder.launch.delivery_key()) {
+                    deferral.until = Some(now);
+                }
+            }
+        }
     }
 
     /// Marks each deferred session whose wait has passed as due its retry: whether any is.
@@ -613,10 +648,12 @@ impl MessageDelivery {
     /// The crew session typed into under delivery key `key`, and the convoy role it holds.
     fn seat(&self, key: &str) -> Option<(String, Subject)> {
         self.holders.values().filter(|holder| holder.launch.delivery_key() == key).find_map(|holder| {
-            let HeldLaunch::Terminal { terminal, .. } = &holder.launch else { return None };
-            let TerminalSessionSource::Agent { context, .. } = &terminal.spec.source else { return None };
-            let seat = Subject::ConvoyRole { convoy: context.convoy.clone(), role: terminal.spec.role.clone() };
-            Some((terminal.metadata.name.clone(), seat))
+            let HeldLaunch::Terminal { launch, holder, .. } = &holder.launch else { return None };
+            if !launch.is_agent() {
+                return None;
+            }
+            let seat = Subject::ConvoyRole { convoy: holder.convoy.clone(), role: launch.role.clone() };
+            Some((launch.session_name().to_owned(), seat))
         })
     }
 
@@ -1592,13 +1629,9 @@ impl MessageDelivery {
         }
         let channel = async {
             Ok::<_, String>(match &holder.launch {
-                HeldLaunch::Terminal { terminal, .. } => {
+                HeldLaunch::Terminal { launch, .. } => {
                     let runtime = TerminalControllerRuntime { state: Arc::clone(&self.state) };
-                    let terminal = terminal.as_ref();
-                    Channel::Keystroke {
-                        pool: runtime.pool_for_spec(terminal.into()).await?,
-                        adapter: runtime.adapter_for_spec(terminal.into()).await?,
-                    }
+                    Channel::Keystroke { pool: runtime.pool_for_launch(launch).await?, adapter: runtime.adapter_for_launch(launch).await? }
                 }
                 HeldLaunch::Feeder(launch) => super::fearnought::channel(&self.state, launch).await?,
             })

@@ -18,8 +18,8 @@ use flotilla_address::{Address, Condition, Kind};
 use flotilla_protocol::LeafAddress;
 use flotilla_resources::{
     convoy_records::ConvoyRecord, crew_role_address, evaluate_leaf, feeder_records::FeederRecord, lifecycle_reads::LifecycleReads,
-    terminal_records::TerminalRecord, ArtifactLeafSubject, ChangeRequestLeafSubject, Convoy, ConvoyLeafSubject, IssueLeafSubject,
-    LeafSubject, ResourceObject, TerminalSession, ThreeValue, WorkLeafSubject,
+    terminal_records::TerminalRecord, vessel_records::VesselRecord, ArtifactLeafSubject, ChangeRequestLeafSubject, Convoy,
+    ConvoyLeafSubject, IssueLeafSubject, LeafSubject, ResourceObject, ThreeValue, WorkLeafSubject,
 };
 use tracing::{info_span, Instrument};
 
@@ -44,8 +44,8 @@ pub enum HeldLaunch {
     Terminal {
         /// Its running launch, as the engine holds it.
         launch: Box<TerminalRecord>,
-        /// The launch in the shape the terminal runtime takes it.
-        terminal: Box<ResourceObject<TerminalSession>>,
+        /// The vessel launch it is held for.
+        holder: Box<VesselRecord>,
         session_id: String,
     },
     /// A feeder of its vessel's Fearnought server, given runs (`fearnought`).
@@ -56,7 +56,7 @@ impl HeldLaunch {
     /// The session's name, which its launches share.
     pub fn session(&self) -> &str {
         match self {
-            Self::Terminal { terminal, .. } => &terminal.metadata.name,
+            Self::Terminal { launch, .. } => launch.session_name(),
             Self::Feeder(launch) => flotilla_resources::feeder_records::launched(&launch.name),
         }
     }
@@ -66,6 +66,14 @@ impl HeldLaunch {
         match self {
             Self::Terminal { launch, .. } => &launch.name,
             Self::Feeder(launch) => &launch.name,
+        }
+    }
+
+    /// The environment it runs in.
+    pub fn environment(&self) -> &str {
+        match self {
+            Self::Terminal { launch, .. } => &launch.environment,
+            Self::Feeder(launch) => &launch.environment,
         }
     }
 
@@ -81,7 +89,7 @@ impl HeldLaunch {
     /// The AgentSession it runs, named as its launch.
     pub fn agent_session(&self) -> Option<&str> {
         match self {
-            Self::Terminal { terminal, .. } => flotilla_resources::terminal_records::agent_session_of(terminal),
+            Self::Terminal { launch, .. } => launch.agent_session.as_deref(),
             Self::Feeder(launch) => launch.agent_session.as_deref(),
         }
     }
@@ -140,12 +148,9 @@ pub struct RoleRouting {
 
 #[async_trait]
 impl RoleBindings for RoleRouting {
-    async fn route(&self, namespace: &str, roles: &FleetRoles, sessions: Option<&BTreeSet<String>>) -> Result<Routed, String> {
-        let (namespace, roles, sessions, homes) = (namespace.to_owned(), roles.clone(), sessions.cloned(), self.keyed.homes());
-        self.keyed
-            .blocking(move |reads| route_over(reads, &homes, &namespace, &roles, sessions))
-            .instrument(info_span!("role_routing.route"))
-            .await
+    async fn route(&self, _namespace: &str, roles: &FleetRoles, sessions: Option<&BTreeSet<String>>) -> Result<Routed, String> {
+        let (roles, sessions, homes) = (roles.clone(), sessions.cloned(), self.keyed.homes());
+        self.keyed.blocking(move |reads| route_over(reads, &homes, &roles, sessions)).instrument(info_span!("role_routing.route")).await
     }
 }
 
@@ -153,7 +158,6 @@ impl RoleBindings for RoleRouting {
 fn route_over(
     reads: &dyn LifecycleReads,
     homes: &BTreeSet<String>,
-    namespace: &str,
     roles: &FleetRoles,
     sessions: Option<BTreeSet<String>>,
 ) -> Result<Routed, String> {
@@ -206,9 +210,8 @@ fn route_over(
         }
         let launch = match launch {
             Session::Terminal(launch) => {
-                let terminal = Box::new(launch.read_view(namespace, Some(&holder.terminal_holder()), None, None));
                 let session_id = launch.session_id().unwrap_or_default().to_owned();
-                HeldLaunch::Terminal { launch, terminal, session_id }
+                HeldLaunch::Terminal { launch, holder: Box::new(holder), session_id }
             }
             Session::Feeder(launch) => HeldLaunch::Feeder(launch),
         };

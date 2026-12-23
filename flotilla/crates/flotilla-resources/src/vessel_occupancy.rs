@@ -10,7 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use flotilla_protocol::PlacementDecision;
 
 use crate::{
-    Convoy, ReadResourceObject, Resource, ResourceObject, ResourceProvenance, Vessel, VesselPlacementPin, VESSEL_PLACEMENTS_ANNOTATION,
+    vessel_records::VesselRecord, Convoy, ReadResourceObject, Resource, ResourceObject, ResourceProvenance, VesselPlacementPin,
+    VESSEL_PLACEMENTS_ANNOTATION,
 };
 
 /// The vessels one host holds, counted from the convoys and vessels that name it.
@@ -31,7 +32,7 @@ impl HostOccupancy {
     pub fn count<'a>(
         host: &str,
         convoys: impl IntoIterator<Item = &'a ResourceObject<Convoy>>,
-        vessels: impl IntoIterator<Item = &'a ResourceObject<Vessel>>,
+        vessels: impl IntoIterator<Item = &'a VesselRecord>,
         workflow_vessels: &BTreeMap<String, Vec<String>>,
     ) -> Self {
         let mut convoys_by_name = BTreeMap::new();
@@ -39,19 +40,17 @@ impl HostOccupancy {
             convoys_by_name.entry(convoy.metadata.name.as_str()).or_insert(convoy);
         }
         let mut seen = BTreeSet::new();
-        let vessels = vessels.into_iter().filter(|vessel| seen.insert(vessel.metadata.name.as_str())).collect::<Vec<_>>();
+        let vessels = vessels.into_iter().filter(|vessel| seen.insert(vessel.name.as_str())).collect::<Vec<_>>();
         let pins = convoys_by_name.iter().map(|(name, convoy)| (*name, placement_pins(convoy))).collect::<BTreeMap<_, _>>();
         let mut created = BTreeMap::<&str, BTreeSet<&str>>::new();
         let mut placed = 0;
         for vessel in &vessels {
-            created.entry(vessel.spec.convoy_ref.as_str()).or_default().insert(vessel.spec.vessel_name.as_str());
+            created.entry(vessel.convoy.as_str()).or_default().insert(vessel.work());
             // The vessel reconciler's own lookup: the vessel's pin, else the
-            // convoy's decision. A vessel whose convoy record is gone keeps
-            // the decision it recorded.
-            let decision = match convoys_by_name.get(vessel.spec.convoy_ref.as_str()) {
-                Some(convoy) => vessel_decision(convoy, &pins[vessel.spec.convoy_ref.as_str()], &vessel.spec.vessel_name),
-                None => vessel.status.as_ref().and_then(|status| status.placement_decision.as_ref()),
-            };
+            // convoy's decision. One whose convoy record is gone has none.
+            let decision = convoys_by_name
+                .get(vessel.convoy.as_str())
+                .and_then(|convoy| vessel_decision(convoy, &pins[vessel.convoy.as_str()], vessel.work()));
             if decision.is_some_and(|decision| targets(decision, host)) {
                 placed += 1;
             }
@@ -151,11 +150,11 @@ fn vessel_decision<'a>(
 #[cfg(test)]
 mod tests {
     use chrono::{TimeZone, Utc};
-    use flotilla_protocol::{CanonicalHostId, PlacementTargetHost};
+    use flotilla_protocol::{CanonicalHostId, LifecycleReading, PlacementTargetHost};
     use hegel::generators as gs;
 
     use super::*;
-    use crate::{ConvoyPhase, ConvoySpec, ConvoyStatus, ObjectMeta, VesselRequirement, VesselSpec, WorkflowSnapshot};
+    use crate::{ConvoyPhase, ConvoySpec, ConvoyStatus, ObjectMeta, VesselRequirement, WorkflowSnapshot};
 
     fn meta(name: &str, created: i64) -> ObjectMeta {
         ObjectMeta {
@@ -201,7 +200,7 @@ mod tests {
         terminal: bool,
     }
 
-    type Records = (Vec<ResourceObject<Convoy>>, Vec<ResourceObject<Vessel>>, BTreeMap<String, Vec<String>>);
+    type Records = (Vec<ResourceObject<Convoy>>, Vec<VesselRecord>, BTreeMap<String, Vec<String>>);
 
     fn records(model: &[Modelled]) -> Records {
         let mut convoys = Vec::new();
@@ -234,17 +233,23 @@ mod tests {
             convoys.push(convoy_record);
             for (vessel, state) in convoy.vessels.iter().enumerate() {
                 let Some(tearing_down) = state else { continue };
-                let mut metadata = meta(&format!("{name}-v{vessel}"), index as i64);
-                metadata.deletion_timestamp = tearing_down.then(crate::clock::now);
-                vessels.push(ResourceObject {
-                    metadata,
-                    spec: VesselSpec {
-                        convoy_ref: name.clone(),
-                        vessel_name: format!("v{vessel}"),
-                        fulfilment_kind_ref: format!("host-direct-{}", HOSTS[convoy.host]),
-                        adopted_checkout_refs: Default::default(),
-                    },
-                    status: None,
+                let since = Utc.timestamp_opt(1_700_000_000 + index as i64, 0).unwrap();
+                // One tearing down is held until its release is written, whatever it reads as.
+                let reading = match tearing_down {
+                    true => LifecycleReading::Lost { reason: None },
+                    false => LifecycleReading::InProgress,
+                };
+                vessels.push(VesselRecord {
+                    name: format!("{name}-v{vessel}#1"),
+                    home: HOSTS[convoy.host].into(),
+                    convoy: name.clone(),
+                    convoy_home: HOSTS[convoy.host].into(),
+                    launch_of: format!("{name}-v{vessel}"),
+                    host: HOSTS[convoy.host].into(),
+                    requested_at: since,
+                    since,
+                    reading,
+                    realisation: None,
                 });
             }
         }

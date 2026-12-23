@@ -47,7 +47,7 @@ read_only global UIShell_CmdInfo uishell_nil_cmd_info = {0};
 #define UISHELL_CMD_FLAG_UI  UIShell_CmdFlag_ListInUI
 #define UISHELL_CMD_FLAG_TAB (UIShell_CmdFlag_ListInUI|UIShell_CmdFlag_ListInTab)
 #define UISHELL_Q_NONE       {0, UIShell_RegSlot_Null, {0}, {0}}
-#define UISHELL_Q_FILE       {UIShell_QueryFlag_AllowFiles|UIShell_QueryFlag_Floating|UIShell_QueryFlag_Required, UIShell_RegSlot_FilePath, str8_lit_comp("folder:\"$input\""), {0}}
+#define UISHELL_Q_FILE       {UIShell_QueryFlag_AllowFiles|UIShell_QueryFlag_Floating|UIShell_QueryFlag_Required, UIShell_RegSlot_FilePath, str8_lit_comp("query:files"), {0}}
 #define UISHELL_Q_FILE_OPT   {UIShell_QueryFlag_AllowFiles|UIShell_QueryFlag_Floating, UIShell_RegSlot_Null, {0}, {0}}
 #define UISHELL_Q_RECENT     {UIShell_QueryFlag_Floating|UIShell_QueryFlag_Required, UIShell_RegSlot_Cfg, str8_lit_comp("query:recent_projects"), {0}}
 #define UISHELL_Q_STRING     {UIShell_QueryFlag_CodeInput|UIShell_QueryFlag_KeepOldInput|UIShell_QueryFlag_SelectOldInput|UIShell_QueryFlag_Required, UIShell_RegSlot_String, {0}, {0}}

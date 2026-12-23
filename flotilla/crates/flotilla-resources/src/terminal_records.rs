@@ -25,10 +25,12 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
-use flotilla_protocol::{result_set::CleatEndpoint, LifecycleReading};
+use flotilla_protocol::{result_set::CleatEndpoint, ConfiguredResourceLimits, LifecycleReading};
 
 pub use crate::clone_records::launched;
-use crate::{ScreenObstruction, TerminalAttention, TerminalBrief, TerminalOccupancy};
+use crate::{
+    ScreenObstruction, Selector, TerminalAttention, TerminalAttentionSource, TerminalAttentionState, TerminalBrief, TerminalOccupancy,
+};
 
 /// How the reason a launch was lost begins when its process exited, rather than its pool losing
 /// it: a crew's exited agent waits for a person to resume it, while a lost one is relaunched.
@@ -133,6 +135,24 @@ impl TerminalRecord {
             .then(|| format!("environment {}: {}", environment.name, environment.reading.reason().unwrap_or_else(|| "unavailable".into())))
     }
 
+    /// The harness and model its crew asked for; none for a tool's.
+    pub fn selector(&self) -> Option<Selector> {
+        match &self.source {
+            TerminalLaunchSource::Agent { capability, adapter, model, .. } => {
+                Some(Selector { capability: capability.clone(), adapter: adapter.clone(), model: model.clone(), shape: None })
+            }
+            TerminalLaunchSource::Tool { .. } => None,
+        }
+    }
+
+    /// The brief its agent starts with; none for a tool's.
+    pub fn brief(&self) -> Option<&TerminalBrief> {
+        match &self.source {
+            TerminalLaunchSource::Agent { brief, .. } => Some(brief),
+            TerminalLaunchSource::Tool { .. } => None,
+        }
+    }
+
     pub fn is_agent(&self) -> bool {
         matches!(self.source, TerminalLaunchSource::Agent { .. })
     }
@@ -180,148 +200,15 @@ impl TerminalRecord {
         self.facts.as_ref()?.agent.as_ref()
     }
 
+    /// The build parallelism it was given, as limits.
+    pub fn limits(&self) -> Option<ConfiguredResourceLimits> {
+        let jobs = self.facts.as_ref()?.build_jobs? as usize;
+        Some(ConfiguredResourceLimits { build_jobs: Some(jobs), linker_threads: Some(jobs), ..Default::default() })
+    }
+
     /// Its launch number, ordered within its home.
     pub fn launch_number(&self) -> u64 {
         crate::launch_name::LaunchName::number_of(&self.name)
-    }
-}
-
-/// The read view's annotation naming the launch it shows: one per launch, so a reader that holds
-/// it can tell a session's next launch from this one.
-pub const LAUNCH_ANNOTATION: &str = "flotilla.work/launch";
-
-/// The launch read view `session` shows; none for a view that was not read from a launch.
-pub fn launch_of(session: &crate::ResourceObject<crate::TerminalSession>) -> Option<&str> {
-    session.metadata.annotations.get(LAUNCH_ANNOTATION).map(String::as_str)
-}
-
-/// The read view's annotation naming the AgentSession its launch declares (#4438).
-pub const AGENT_SESSION_ANNOTATION: &str = "flotilla.work/agent-session";
-
-/// The AgentSession whose terminal read view `session` shows, at the launch's home; none for a
-/// tool's launch.
-pub fn agent_session_of(session: &crate::ResourceObject<crate::TerminalSession>) -> Option<&str> {
-    session.metadata.annotations.get(AGENT_SESSION_ANNOTATION).map(String::as_str)
-}
-
-/// What a launch's holder Vessel says about it, joined in for readers of the old shape.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct TerminalHolderView {
-    pub convoy: String,
-    /// The vessel's name within its convoy (its requirement key).
-    pub vessel_name: String,
-    /// The actuator annotations the vessel carries.
-    pub annotations: BTreeMap<String, String>,
-}
-
-impl TerminalRecord {
-    /// This launch in the old TerminalSession shape, for readers not yet converted to records: a
-    /// read view only, never written. It is named as its session, its resource version is the
-    /// launch, and its holder's convoy and labels come from `holder`; what its home observes of
-    /// it, from `observation`, which only its home has; its environment's health, from
-    /// `environment`, that environment's record.
-    pub fn read_view(
-        &self,
-        namespace: &str,
-        holder: Option<&TerminalHolderView>,
-        observation: Option<&TerminalObservation>,
-        environment: Option<&crate::environment_records::EnvironmentRecord>,
-    ) -> crate::ResourceObject<crate::TerminalSession> {
-        use crate::{
-            CrewSessionStatus, ObjectMeta, OwnerReference, Resource, TerminalCrewContext, TerminalSessionPhase, TerminalSessionSource,
-            TerminalSessionSpec, TerminalSessionStatus, Vessel, CONVOY_LABEL, ROLE_LABEL, VESSEL_LABEL, VESSEL_REF_LABEL,
-        };
-        let phase = match &self.reading {
-            LifecycleReading::Ready { .. } => TerminalSessionPhase::Running,
-            LifecycleReading::InProgress | LifecycleReading::Retrying { .. } | LifecycleReading::Exhausted { .. } => {
-                TerminalSessionPhase::Starting
-            }
-            LifecycleReading::Released => TerminalSessionPhase::Stopped,
-            LifecycleReading::Lost { .. } if self.exited() => TerminalSessionPhase::Stopped,
-            LifecycleReading::Lost { .. } => TerminalSessionPhase::Lost,
-            LifecycleReading::Failed { .. } | LifecycleReading::GaveUp { .. } => TerminalSessionPhase::Failed,
-        };
-        let mut labels = BTreeMap::from([(ROLE_LABEL.to_owned(), self.role.clone())]);
-        let mut annotations = BTreeMap::from([(LAUNCH_ANNOTATION.to_owned(), self.name.clone())]);
-        annotations.extend(self.agent_session.clone().map(|session| (AGENT_SESSION_ANNOTATION.to_owned(), session)));
-        let mut owner_references = Vec::new();
-        if let Some(vessel) = &self.vessel {
-            labels.insert(VESSEL_REF_LABEL.to_owned(), vessel.clone());
-            owner_references.push(OwnerReference {
-                api_version: format!("{}/{}", Vessel::API_PATHS.group, Vessel::API_PATHS.version),
-                kind: Vessel::API_PATHS.kind.to_owned(),
-                name: vessel.clone(),
-                controller: true,
-            });
-        }
-        if let Some(holder) = holder {
-            labels.insert(CONVOY_LABEL.to_owned(), holder.convoy.clone());
-            labels.insert(VESSEL_LABEL.to_owned(), holder.vessel_name.clone());
-            annotations.extend(holder.annotations.clone());
-        }
-        let source = match &self.source {
-            TerminalLaunchSource::Tool { command } => TerminalSessionSource::Tool { command: command.clone() },
-            TerminalLaunchSource::Agent { capability, adapter, model, brief } => TerminalSessionSource::Agent {
-                selector: crate::Selector { capability: capability.clone(), adapter: adapter.clone(), model: model.clone(), shape: None },
-                brief: brief.clone(),
-                context: Box::new(TerminalCrewContext {
-                    namespace: namespace.to_owned(),
-                    convoy: holder.map(|holder| holder.convoy.clone()).unwrap_or_default(),
-                    vessel_ref: self.vessel.clone().unwrap_or_default(),
-                }),
-            },
-        };
-        let observation = observation.cloned().unwrap_or_default();
-        let facts = self.facts.clone().unwrap_or_default();
-        crate::ResourceObject {
-            metadata: ObjectMeta {
-                name: self.session_name().to_owned(),
-                namespace: namespace.to_owned(),
-                resource_version: self.name.clone(),
-                labels,
-                annotations,
-                owner_references,
-                finalizers: Vec::new(),
-                deletion_timestamp: None,
-                creation_timestamp: self.requested_at,
-                merge: None,
-            },
-            spec: TerminalSessionSpec {
-                env_ref: self.environment.clone(),
-                role: self.role.clone(),
-                source,
-                cwd: self.cwd.clone(),
-                pool: self.pool.clone(),
-                env: self.env.clone(),
-            },
-            status: Some(TerminalSessionStatus {
-                configured_limits: facts.build_jobs.map(|jobs| flotilla_protocol::ConfiguredResourceLimits {
-                    build_jobs: Some(jobs as usize),
-                    linker_threads: Some(jobs as usize),
-                    ..Default::default()
-                }),
-                phase,
-                session_id: self.session_id().map(str::to_owned),
-                cleat_endpoint: self.cleat_endpoint(),
-                started_at: self.started_at(),
-                stopped_at: self.ended_at(),
-                inner_command_status: self.exited().then_some(crate::InnerCommandStatus::Exited),
-                message: if self.is_running() { observation.delivery_unconfirmable } else { self.reading.reason() },
-                crew: self.agent().map(|agent| CrewSessionStatus {
-                    id: self.name.clone(),
-                    adapter: agent.adapter.clone(),
-                    model: agent.model.clone(),
-                    stance: agent.stance.clone(),
-                }),
-                attention: observation.attention,
-                screen_obstruction: observation.screen_obstruction,
-                occupancy: observation.occupancy,
-                daemon_unreachable: observation.daemon_unreachable,
-                delivery_unconfirmed_since: observation.delivery_unconfirmed_since,
-                delivery_refusals: observation.delivery_refusals,
-                environment_unavailable: self.environment_unavailable(environment),
-            }),
-        }
     }
 }
 
@@ -451,7 +338,6 @@ impl TerminalObservation {
     /// `as_of` when they look, at their own deadline, so the confirmation wakes nobody. A hook
     /// reading is an event of its own, and always says something.
     fn says_more_than(&self, before: &TerminalObservation) -> bool {
-        use crate::TerminalAttentionSource;
         match (&self.attention, &before.attention) {
             (Some(now), Some(then))
                 if now.source == TerminalAttentionSource::Screen && now.source == then.source && now.state == then.state =>
@@ -460,6 +346,29 @@ impl TerminalObservation {
             }
             _ => self != before,
         }
+    }
+
+    /// The current screen obstruction that needs an operator, including input dialogs.
+    pub fn attention_obstruction(&self) -> Option<&ScreenObstruction> {
+        if self.attention.as_ref().is_some_and(|attention| {
+            attention.state == TerminalAttentionState::NeedsInput && attention.source == TerminalAttentionSource::Screen
+        }) && self.screen_obstruction == Some(ScreenObstruction::HookReview)
+        {
+            self.screen_obstruction.as_ref()
+        } else {
+            self.idle_obstruction()
+        }
+    }
+
+    /// The obstruction behind the current screen-read `Unobservable` attention, if any: an idle
+    /// agent that cannot take a turn (#3460).
+    pub fn idle_obstruction(&self) -> Option<&ScreenObstruction> {
+        self.attention
+            .as_ref()
+            .filter(|attention| {
+                attention.state == TerminalAttentionState::Unobservable && attention.source == TerminalAttentionSource::Screen
+            })
+            .and(self.screen_obstruction.as_ref())
     }
 
     /// Records a hook's or screen's `attention` if it adds to what is held.

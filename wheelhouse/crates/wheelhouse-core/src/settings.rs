@@ -8,14 +8,12 @@ use std::sync::OnceLock;
 use foldhash::fast::FixedState;
 
 mod number;
-mod schema;
 mod table;
 #[cfg(test)]
 mod tests;
 
 use crate::FastHashMap;
 use number::{read_amount, read_count, read_switch};
-pub use schema::schemas;
 use table::SCOPES;
 
 /// What a setting holds, with its default and the range a slider gives it.
@@ -58,30 +56,18 @@ pub enum Kind {
 pub struct Setting {
     pub name: &'static str,
     pub kind: Kind,
-    /// Its name in lists; empty: the host's display form of `name`.
+    /// Its name in lists.
     pub label: &'static str,
     pub description: &'static str,
     /// The switch beside it that must be on, or off, for lists to show it.
     pub shown_when: Option<(&'static str, bool)>,
     /// A View without a value of its own takes its window's.
     pub inherited: bool,
-    pub optional: bool,
-    pub argument: bool,
     pub revertible: bool,
 }
 
 const fn setting(name: &'static str, kind: Kind) -> Setting {
-    Setting {
-        name,
-        kind,
-        label: "",
-        description: "",
-        shown_when: None,
-        inherited: false,
-        optional: false,
-        argument: true,
-        revertible: true,
-    }
+    Setting { name, kind, label: "", description: "", shown_when: None, inherited: false, revertible: true }
 }
 const fn switch(name: &'static str, default: bool) -> Setting {
     setting(name, Kind::Switch { default })
@@ -138,26 +124,10 @@ impl Setting {
         self.inherited = true;
         self
     }
-    const fn optional(mut self) -> Self {
-        self.optional = true;
-        self
-    }
-    const fn not_an_argument(mut self) -> Self {
-        self.argument = false;
-        self
-    }
     const fn no_revert(mut self) -> Self {
         self.revertible = false;
         self
     }
-}
-
-/// A command lists offer on a row of this kind of thing.
-#[derive(Clone, Copy, Debug)]
-pub struct RowCommand {
-    pub name: &'static str,
-    /// Only where the thing shows a file.
-    pub file_only: bool,
 }
 
 /// What keeps a setting: the user, the project, a window, a workspace, or a
@@ -167,8 +137,13 @@ pub struct Scope {
     pub name: &'static str,
     /// The scope whose settings this one has too, listed before its own.
     pub inherits: Option<&'static str>,
-    pub row_commands: &'static [RowCommand],
     pub settings: &'static [Setting],
+}
+
+/// Whether `scope`'s `name` is a path, which a config file keeps relative to
+/// its own folder.
+pub fn is_path(scope: &str, name: &str) -> bool {
+    find(scope, name).is_some_and(|setting| setting.kind == Kind::Path)
 }
 
 /// `name` as `scope` or a scope it inherits has it.
@@ -278,20 +253,9 @@ impl Settings {
     /// The value of the first level that has one, else the default. A value
     /// that isn't of the setting's type gives the default too.
     pub fn read<'a>(&'a mut self, query: &Query<'a>) -> Result<Reading<'a>, WrongType> {
-        let mut query = *query;
-        if query.own && !setting_of(&query).is_some_and(|setting| setting.inherited) {
-            let first = query.levels.iter().position(Option::is_some);
-            query.levels.iter_mut().enumerate().filter(|(n, _)| Some(*n) != first).for_each(|(_, text)| *text = None);
-        }
-        let default = default_of(&query)?;
-        let saved = LEVELS.into_iter().zip(query.levels).find_map(|(level, text)| Some((level, text.filter(|text| !text.is_empty())?)));
-        let Some((level, text)) = saved else {
-            return Ok(Reading { value: default, level: None, message: None });
-        };
-        if let Some(value) = parse(query.want, text) {
-            return Ok(Reading { value, level: Some(level), message: None });
-        }
-        Ok(Reading { value: default, level: None, message: self.report(&query, level, text, default) })
+        let (value, level, unreadable) = resolve(query)?;
+        let message = unreadable.and_then(|(level, text)| self.report(query, level, text, value));
+        Ok(Reading { value, level, message })
     }
 
     fn report(&mut self, query: &Query, level: Level, text: &str, default: Value) -> Option<&str> {
@@ -321,7 +285,45 @@ impl Settings {
     }
 }
 
-/// The scopes whose schemas may name the query's setting, in order.
+/// A value, the level it came from, and what is saved when that can't be read.
+type Resolved<'a> = (Value<'a>, Option<Level>, Option<(Level, &'a str)>);
+
+fn resolve<'a>(query: &Query<'a>) -> Result<Resolved<'a>, WrongType> {
+    let mut query = *query;
+    if query.own && !setting_of(&query).is_some_and(|setting| setting.inherited) {
+        let first = query.levels.iter().position(Option::is_some);
+        query.levels.iter_mut().enumerate().filter(|(n, _)| Some(*n) != first).for_each(|(_, text)| *text = None);
+    }
+    let default = default_of(&query)?;
+    let saved = LEVELS.into_iter().zip(query.levels).find_map(|(level, text)| Some((level, text.filter(|text| !text.is_empty())?)));
+    let Some((level, text)) = saved else { return Ok((default, None, None)) };
+    Ok(match parse(query.want, text) {
+        Some(value) => (value, Some(level), None),
+        None => (default, None, Some((level, text))),
+    })
+}
+
+/// The value alone, with nothing reported; an empty text for a setting asked
+/// for as a type it isn't.
+pub fn value_of<'a>(query: &Query<'a>) -> Value<'a> {
+    resolve(query).map_or(Value::Text(""), |(value, ..)| value)
+}
+
+/// What the first level taking part has saved.
+pub fn own_saved<'a>(query: &Query<'a>) -> Option<&'a str> {
+    query.levels.into_iter().flatten().next().filter(|text| !text.is_empty())
+}
+
+/// The settings lists show for `scope`: those it inherits, then its own.
+pub fn listed(scope: &str) -> impl Iterator<Item = &'static Setting> {
+    let named = |name: &str| SCOPES.iter().find(|scope| scope.name == name);
+    let own = named(scope);
+    let parent = own.and_then(|scope| named(scope.inherits?));
+    let grandparent = parent.and_then(|scope| named(scope.inherits?));
+    [grandparent, parent, own].into_iter().flatten().flat_map(|scope| scope.settings).filter(|setting| setting.kind != Kind::Colors)
+}
+
+/// The scopes that may have the query's setting, in order.
 fn scopes<'a>(query: &Query<'a>) -> impl Iterator<Item = &'a str> {
     let kind = query.kind;
     LEVELS.into_iter().zip(query.levels).filter(|(_, text)| text.is_some()).filter_map(move |(level, _)| match level {
@@ -379,7 +381,7 @@ fn look_default(query: &Query) -> Option<Value<'static>> {
     parse(query.want, text)
 }
 
-fn parse(want: Want, text: &str) -> Option<Value<'_>> {
+pub fn parse(want: Want, text: &str) -> Option<Value<'_>> {
     match want {
         Want::Switch => read_switch(text).map(Value::Switch),
         Want::Count => read_count(text).map(Value::Count),

@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Robert Wittams
 // Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
 
-// Hosting settings diagnostics run against the production schema and view state.
+// Hosting settings diagnostics run against the production settings and view state.
 internal B32
 uishell_hosting_diagnostics(RD_WindowState *ws)
 {
@@ -82,15 +82,6 @@ uishell_hosting_diagnostics(RD_WindowState *ws)
                  cfg_node_child_from_string(view, str8_lit("show_hosting_overlay")) == &cfg_nil_node, "overlay can be enabled for this view");
     rd_view_setting_clear(uishell_regs()->view, str8_lit("show_hosting_overlay"));
     HostingCheck(!rd_view_setting_b32_from_name(str8_lit("show_hosting_overlay")), "removing override restores off");
-    // Runtime metadata/actions are schema rows and cannot enter text editing.
-    char *keys[] = {"hosting", "hosting_action"};
-    for(U64 i = 0; i < ArrayCount(keys); i++)
-    {
-      E_Eval eval = e_eval_from_stringf("config.$%I64x.%s", view->id, keys[i]);
-      MD_Node *schema = uishell_runtime_setting_schema(scratch.arena, eval.space);
-      HostingCheck(!md_node_is_nil(schema), "runtime row is exposed by the settings schema");
-      HostingCheck(!ev_type_key_is_editable(eval.irtree.type_key), "runtime row is read-only");
-    }
     // Before startup, the settings hook is safe and its action is disabled.
     UIShell_RuntimeSetting setting = uishell_runtime_setting(scratch.arena, view, str8_lit("terminal_hosting"));
     HostingCheck(setting.command.size == 0, "unstarted session has no action");
@@ -126,7 +117,7 @@ uishell_hosting_diagnostics(RD_WindowState *ws)
       HostingCheck((!ui_box_is_nil(pill) && pill->last_touched_build_index == ui_state->build_index) == (enabled == 1), "canvas pill follows off/on/off setting");
       ui_end_build();
     }
-    // Exercise the same schema-driven lister used by Selected Tab Settings.
+    // Exercise the same list used by Selected Tab Settings.
     CFG_Node *settings = rd_fixture_view(panel, str8_lit("watch"),
                                            push_str8f(scratch.arena, "query:config.$%I64x", view->id), 0);
     cfg_node_new(rd_state->cfg, settings, str8_lit("lister"));
@@ -164,7 +155,7 @@ uishell_hosting_diagnostics(RD_WindowState *ws)
     }
     HostingCheck(saw_value, "tab settings renders live read-only hosting");
     HostingCheck(saw_action, "tab settings renders hosting action button");
-    // Clicking the schema action must route to its terminal, not the lister.
+    // Clicking the action must route to its terminal, not the lister.
     B32 routed = 0;
     for(UIShell_CmdNode *n = before_action ? before_action->next : rd_state->cmds[0].first; n; n = n->next)
     {

@@ -8,9 +8,10 @@ use std::{
 
 use flotilla_protocol::{DaemonEvent, LeafAddress, LeafFire, LeafWaitFailure, WaitSubscriptionRequest};
 use flotilla_resources::{
-    admit_leaf, evaluate_leaf, Artifact, ArtifactLeafSubject, ChangeRequest, ChangeRequestLeafSubject, Convoy, ConvoyLeafSubject,
-    ForgeSpec, Issue, IssueLeafSubject, LeafMaker, ReadResourceList, ResourceError, ResourceObject, ThreeValue, Vessel, VesselLeafSubject,
-    WorkLeafSubject,
+    admit_leaf, evaluate_leaf,
+    vessel_reads::{self, VesselRead},
+    Artifact, ArtifactLeafSubject, ChangeRequest, ChangeRequestLeafSubject, Convoy, ConvoyLeafSubject, ForgeSpec, Issue, IssueLeafSubject,
+    LeafMaker, ReadResourceList, ResourceError, ResourceObject, ThreeValue, VesselLeafSubject, WorkLeafSubject,
 };
 
 use super::routing::{ObjectAddress, ObjectKind, RowDependencies};
@@ -267,7 +268,10 @@ impl LeafSubscriptionTable {
             }
             match address.kind {
                 ObjectKind::Convoy => load!(convoys, convoys),
-                ObjectKind::Vessel => load!(vessels, vessels),
+                ObjectKind::Vessel => {
+                    let vessel = vessel_reads::get(self.inner.lifecycle_reads.as_ref(), &address.name).map_err(ResourceError::other)?;
+                    subjects.vessels.extend(vessel.map(|vessel| (address.name.clone(), vessel)));
+                }
                 ObjectKind::Artifact => load!(artifacts, artifacts),
                 ObjectKind::ChangeRequest => {
                     let items = self.inner.reads.change_requests.get_all(namespace, &address.name).await?;
@@ -319,7 +323,7 @@ impl LeafSubscriptionTable {
 #[derive(Default)]
 pub(super) struct OwnedLeafSubjects {
     convoys: HashMap<String, ResourceObject<Convoy>>,
-    vessels: HashMap<String, ResourceObject<Vessel>>,
+    vessels: HashMap<String, VesselRead>,
     change_requests: HashMap<String, ResourceObject<ChangeRequest>>,
     issues: HashMap<String, ResourceObject<Issue>>,
     artifacts: HashMap<String, ResourceObject<Artifact>>,
@@ -339,7 +343,7 @@ impl OwnedLeafSubjects {
 
 pub(super) struct LeafSubjects<'a> {
     pub(super) convoys: &'a HashMap<String, ResourceObject<Convoy>>,
-    pub(super) vessels: &'a HashMap<String, ResourceObject<Vessel>>,
+    pub(super) vessels: &'a HashMap<String, VesselRead>,
     pub(super) change_requests: &'a HashMap<String, ResourceObject<ChangeRequest>>,
     pub(super) issues: &'a HashMap<String, ResourceObject<Issue>>,
     pub(super) artifacts: &'a HashMap<String, ResourceObject<Artifact>>,

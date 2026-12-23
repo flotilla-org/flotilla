@@ -13,13 +13,15 @@ use flotilla_engine_convoys_testkit::EngineHome;
 use flotilla_protocol::LifecycleReading;
 use flotilla_protocol::{CanonicalHostId, IssueRef, IssueSource, IssueState, PlacementDecision, PlacementTargetHost};
 use flotilla_resources::{
-    canonicalize_repo_url, clone_key, interactive_single_workflow_spec, Artifact, ArtifactSpec, BoundChangeRequest, CheckoutSpec,
-    CheckoutWorktreeSpec, ClaimExit, ConvoyIssue, ConvoyRepositorySpec, ConvoySpec, ConvoyStatus, CrewSource, CrewSpec,
-    DockerEnvironmentSpec, DockerImagePullPolicy, EnvironmentSpec, ExitDeclaration, FulfilmentKindSpec, FulfilmentRealisation,
-    IssueSnapshot, ObservedCheckoutSpec, Repository, RepositorySpec, Selector, Stance, Vessel, VesselRequirement, WorkflowSnapshot,
-    CONVOY_LABEL, CREW_ORDINAL_LABEL, ROLE_LABEL, VESSEL_LABEL, VESSEL_ORDINAL_LABEL, VESSEL_REF_LABEL,
+    canonicalize_repo_url, clone_key, interactive_single_workflow_spec,
+    vessel_reads::{self, VesselRead},
+    Artifact, ArtifactSpec, BoundChangeRequest, CheckoutSpec, CheckoutWorktreeSpec, ClaimExit, ConvoyIssue, ConvoyRepositorySpec,
+    ConvoySpec, ConvoyStatus, CrewSource, CrewSpec, DockerEnvironmentSpec, DockerImagePullPolicy, EnvironmentSpec, ExitDeclaration,
+    FulfilmentKindSpec, FulfilmentRealisation, IssueSnapshot, ObservedCheckoutSpec, Repository, RepositorySpec, Selector, Stance,
+    VesselRequirement, WorkflowSnapshot, CONVOY_LABEL, CREW_ORDINAL_LABEL, ROLE_LABEL, VESSEL_LABEL, VESSEL_ORDINAL_LABEL,
+    VESSEL_REF_LABEL,
 };
-use flotilla_resources::{ResourceObject, BRIEF_ARTIFACTS_ANNOTATION, PLACEMENT_SNAPSHOT_ANNOTATION};
+use flotilla_resources::{BRIEF_ARTIFACTS_ANNOTATION, PLACEMENT_SNAPSHOT_ANNOTATION};
 use flotilla_store::{ensure_repository, CascadeCatalog};
 use flotilla_vcs::vcs::WorktreeMetadata;
 use rstest::rstest;
@@ -156,14 +158,14 @@ fn launch_environment(launch: &str) -> String {
 
 /// Launch of `work` of convoy launch `convoy`, requested at `home`'s engine, read as the vessel
 /// the reconciler plans.
-async fn launch_workspace(home: &EngineHome, convoy: &str, work: &str) -> ResourceObject<Vessel> {
+async fn launch_workspace(home: &EngineHome, convoy: &str, work: &str) -> VesselRead {
     let launch = engine(home).vessels.request(convoy, work, HOST_REF);
-    read_vessel(home, &launch).await
+    read_vessel(home, &launch)
 }
 
 /// Launch `launch` read as a vessel, joined with its convoy and what the engine holds for it.
-async fn read_vessel(home: &EngineHome, launch: &str) -> ResourceObject<Vessel> {
-    home.keyed::<Vessel>().get(NAMESPACE, launch).await.expect("vessel view")
+fn read_vessel(home: &EngineHome, launch: &str) -> VesselRead {
+    vessel_reads::get(home.convoys.reads().as_ref(), launch).expect("vessel read").expect("vessel")
 }
 
 /// The cause of launch `launch`'s failure: a try it retries while what it needs may yet arrive, or
@@ -206,8 +208,8 @@ impl TestVessels<'_> {
     /// One pass over `vessel` as its home runs it: its plan, the edge its Vessel controller writes
     /// for that plan (whose writing the provisioning tests cover), and, once it is ready, the plan
     /// its realisation observes, which seats its crews.
-    async fn prepare(&self, vessel: &ResourceObject<Vessel>) -> Result<VesselPlan, String> {
-        let launch = &vessel.metadata.name;
+    async fn prepare(&self, vessel: &VesselRead) -> Result<VesselPlan, String> {
+        let launch = &vessel.launch.name;
         let plan = self.planning.plan(launch).await?;
         let ready = matches!(reading(self.engine, launch), LifecycleReading::Ready { .. });
         let step = match &plan {
@@ -232,12 +234,11 @@ impl TestVessels<'_> {
 /// What the planner at `home` reads, as the composition root hands it.
 fn planning_reads(home: &EngineHome) -> VesselPlanningReads {
     VesselPlanningReads {
-        vessels: home.keyed(),
         convoys: home.keyed(),
         repositories: home.keyed(),
         kinds: home.keyed(),
         artifacts: home.keyed(),
-        receivers: flotilla_messaging::ReceiverCatalog { convoys: home.listed(), terminals: home.listed() },
+        receivers: flotilla_messaging::ReceiverCatalog { convoys: home.listed(), sessions: Arc::clone(home.convoys.reads()) },
         cascade: CascadeCatalog { projects: home.listed(), designations: home.keyed(), crew_defaults: home.listed() },
     }
 }
@@ -252,8 +253,8 @@ fn test_vessel_reconciler(home: &EngineHome) -> TestVessels<'_> {
             flotilla_agent::account_access::AccountDeclarations::of(flotilla_agent::adapter::PROBED_HARNESSES),
             Arc::clone(&home.engine.ports.repositories),
         )
-        .with_worktree_metadata(Arc::new(TestWorktreeMetadata(home.engine.lifecycle())))
-        .with_lifecycle_reads(home.engine.lifecycle())
+        .with_worktree_metadata(Arc::new(TestWorktreeMetadata(Arc::clone(home.convoys.reads()))))
+        .with_lifecycle_reads(Arc::clone(home.convoys.reads()))
         .with_federated_dependencies(CanonicalHostId::resolved(HOST_REF)),
     );
     TestVessels { planning, engine: engine(home) }
@@ -293,7 +294,7 @@ async fn a_convoy_ending_during_provisioning_leaves_its_vessel_unfailed() {
     let reconciler = test_vessel_reconciler(home);
     reconciler.prepare(&vessel).await.expect("prepare");
     assert!(requested_checkouts(lease_engine).is_empty(), "an ended convoy holds no new checkout");
-    assert_eq!(reading(lease_engine, &vessel.metadata.name), LifecycleReading::InProgress, "the vessel waits for its release");
+    assert_eq!(reading(lease_engine, &vessel.launch.name), LifecycleReading::InProgress, "the vessel waits for its release");
 }
 
 #[tokio::test(start_paused = true)]
@@ -367,7 +368,7 @@ async fn host_direct_placement_is_not_refused_by_template_stance() {
     let reconciler = test_vessel_reconciler(home);
     reconciler.prepare(&workspace).await.expect("deps should load");
 
-    let reading = reading(lease_engine, &workspace.metadata.name);
+    let reading = reading(lease_engine, &workspace.launch.name);
     assert!(
         !matches!(reading, LifecycleReading::Retrying { .. } | LifecycleReading::Failed { .. } | LifecycleReading::GaveUp { .. }),
         "{reading:?}"
@@ -397,18 +398,15 @@ async fn ready_vessel_records_requested_and_effective_stance() {
             .build(),
     );
     let workspace = launch_workspace(home, &convoy, "implement").await;
-    create_running_terminal(lease_engine, &workspace.metadata.name, &host_direct_env_name(), "coder", "cargo test", checkout_path, "cleat")
+    create_running_terminal(lease_engine, &workspace.launch.name, &host_direct_env_name(), "coder", "cargo test", checkout_path, "cleat")
         .await;
 
     let reconciler = test_vessel_reconciler(home);
     reconciler.prepare(&workspace).await.expect("deps should load");
 
-    assert!(matches!(reading(lease_engine, &workspace.metadata.name), LifecycleReading::Ready { .. }));
-    let status = read_vessel(home, &workspace.metadata.name).await.status.expect("vessel status");
-    assert_eq!(
-        (status.configured_limits, status.requested_stance, status.effective_stance),
-        (None, Some(Stance::Trusted), Some(Stance::Trusted))
-    );
+    assert!(matches!(reading(lease_engine, &workspace.launch.name), LifecycleReading::Ready { .. }));
+    let status = read_vessel(home, &workspace.launch.name);
+    assert_eq!((status.limits.as_ref(), status.stance()), (None, Some(Stance::Trusted)));
 }
 
 #[tokio::test(start_paused = true)]
@@ -612,7 +610,7 @@ async fn multi_repository_vessel_provisions_every_checkout_and_runs_crew_at_work
         lease_engine.checkouts.ready(&record.name, None);
     }
 
-    let current = read_vessel(home, &vessel.metadata.name).await;
+    let current = read_vessel(home, &vessel.launch.name);
     reconciler.prepare(&current).await.expect("deps should reload");
     assert!(requested_terminals(lease_engine).iter().any(|terminal| {
         matches!(
@@ -633,11 +631,11 @@ async fn multi_repository_vessel_provisions_every_checkout_and_runs_crew_at_work
 
     let coder = requested_terminal(lease_engine, "coder").expect("coder requested");
     lease_engine.terminals.ready(&coder.name, "session-coder", &Default::default());
-    let current = read_vessel(home, &vessel.metadata.name).await;
+    let current = read_vessel(home, &vessel.launch.name);
     reconciler.prepare(&current).await.expect("deps should reload");
-    assert!(matches!(reading(lease_engine, &vessel.metadata.name), LifecycleReading::Ready { .. }));
-    let status = read_vessel(home, &vessel.metadata.name).await.status.expect("vessel status");
-    assert_eq!(status.checkout_refs.len(), 2);
+    assert!(matches!(reading(lease_engine, &vessel.launch.name), LifecycleReading::Ready { .. }));
+    let status = read_vessel(home, &vessel.launch.name);
+    assert_eq!(status.checkouts.len(), 2);
 }
 
 /// A convoy over the flotilla and cleat `repositories`, declared at `home`, adopting `adopted`,
@@ -782,7 +780,7 @@ async fn multi_repository_docker_mounts_the_workspace_and_each_git_common_dir() 
 
     let reconciler = test_vessel_reconciler(home);
     reconciler.prepare(&vessel).await.expect("deps should load");
-    let docker = requested_docker(lease_engine, &vessel.metadata.name).expect("docker environment should be created");
+    let docker = requested_docker(lease_engine, &vessel.launch.name).expect("docker environment should be created");
     let mounts = docker.mounts.as_slice();
     assert_eq!(mounts.len(), 11);
     assert_eq!(mounts[0].source_path, format!("/Users/alice/dev/flotilla-repos/{}/feature-multi", slug(&convoy)));
@@ -829,11 +827,11 @@ async fn multi_repository_docker_mounts_the_workspace_and_each_git_common_dir() 
     create_running_terminal(legacy_engine, &running, &environment.name, "coder", "codex", "/workspace", "cleat").await;
     let session = requested_terminal(legacy_engine, "coder").expect("running crew");
     let before = reading(legacy_engine, &running);
-    let running = read_vessel(legacy_home, &running).await;
+    let running = read_vessel(legacy_home, &running);
     reconciler.prepare(&running).await.expect("legacy rollout");
     assert_eq!(requested_terminals(legacy_engine), vec![session.clone()], "rollout must not interrupt or launch crews");
     // The recreation it waits for is no longer written to the vessel's status (#3108): the launch stays as it was.
-    assert_eq!(reading(legacy_engine, &running.metadata.name), before);
+    assert_eq!(reading(legacy_engine, &running.launch.name), before);
 
     let mut stale = docker.clone();
     stale.mounts.pop();
@@ -846,11 +844,11 @@ async fn multi_repository_docker_mounts_the_workspace_and_each_git_common_dir() 
     let reconciler = test_vessel_reconciler(stale_home);
     let stale_vessel = stale_engine.vessels.request(&convoy, "implement", HOST_REF);
     create_ready_docker_environment(&stale_engine.environments, &launch_environment(&stale_vessel), stale);
-    let stale_vessel = read_vessel(stale_home, &stale_vessel).await;
+    let stale_vessel = read_vessel(stale_home, &stale_vessel);
     reconciler.prepare(&stale_vessel).await.expect("stale environment");
     assert!(requested_terminals(stale_engine).is_empty(), "stale overlays must not launch crews");
     // Waiting to recreate the environment is no longer written to the vessel's status (#3108): it stays unrealised.
-    assert_eq!(reading(stale_engine, &stale_vessel.metadata.name), LifecycleReading::InProgress);
+    assert_eq!(reading(stale_engine, &stale_vessel.launch.name), LifecycleReading::InProgress);
     let mut reordered = docker;
     reordered.mounts.reverse();
     reordered.mounts.push(flotilla_resources::EnvironmentMount {
@@ -867,7 +865,7 @@ async fn multi_repository_docker_mounts_the_workspace_and_each_git_common_dir() 
     let reconciler = test_vessel_reconciler(reordered_home);
     let reordered_vessel = reordered_engine.vessels.request(&convoy, "implement", HOST_REF);
     create_ready_docker_environment(&reordered_engine.environments, &launch_environment(&reordered_vessel), reordered);
-    let reordered_vessel = read_vessel(reordered_home, &reordered_vessel).await;
+    let reordered_vessel = read_vessel(reordered_home, &reordered_vessel);
     reconciler.prepare(&reordered_vessel).await.expect("matching membership");
     assert!(!requested_terminals(reordered_engine).is_empty(), "matching overlays allow crew launch");
 
@@ -882,9 +880,9 @@ async fn multi_repository_docker_mounts_the_workspace_and_each_git_common_dir() 
     .await;
     let reconciler = test_vessel_reconciler(mixed_home);
     let mixed = mixed_engine.vessels.request(&convoy, "implement", HOST_REF);
-    let mixed = read_vessel(mixed_home, &mixed).await;
+    let mixed = read_vessel(mixed_home, &mixed);
     reconciler.prepare(&mixed).await.expect("mixed deps should load");
-    assert_eq!(failure(mixed_engine, &mixed.metadata.name), "adopted checkouts are not supported for multi-repository vessel workspaces");
+    assert_eq!(failure(mixed_engine, &mixed.launch.name), "adopted checkouts are not supported for multi-repository vessel workspaces");
 }
 
 #[tokio::test(start_paused = true)]
@@ -997,15 +995,15 @@ async fn vessel_repository_scope_narrows_a_multi_repository_convoy() {
     );
     let convoy = admit_at(adopted_home, (&flotilla, &cleat), BTreeMap::from([(cleat.key(), "adopted-cleat-scoped".to_string())])).await;
     let adopted_vessel = adopted_engine.vessels.request(&convoy, "implement", HOST_REF);
-    let adopted_vessel = read_vessel(adopted_home, &adopted_vessel).await;
-    assert_eq!(adopted_vessel.spec.adopted_checkout_refs, BTreeMap::from([(cleat.key(), "adopted-cleat-scoped".to_string())]));
+    let adopted_vessel = read_vessel(adopted_home, &adopted_vessel);
+    assert_eq!(adopted_vessel.adopted_checkouts().collect::<Vec<_>>(), [(&cleat.key(), &"adopted-cleat-scoped".to_string())]);
 
     let checkouts = requested_checkouts(adopted_engine);
     let reconciler = test_vessel_reconciler(adopted_home);
     reconciler.prepare(&adopted_vessel).await.expect("adopted deps should load");
     assert_eq!(requested_checkouts(adopted_engine), checkouts, "an adopted checkout requests no checkout");
     assert!(requested_clones(adopted_engine).is_empty(), "an adopted checkout requests no clone");
-    assert!(matches!(reading(adopted_engine, &adopted_vessel.metadata.name), LifecycleReading::Ready { .. }));
+    assert!(matches!(reading(adopted_engine, &adopted_vessel.launch.name), LifecycleReading::Ready { .. }));
 }
 
 #[tokio::test(start_paused = true)]
@@ -1025,7 +1023,7 @@ async fn contained_requirement_runs_in_contained_docker_placement() {
     )
     .await;
     let workspace = launch_workspace(home, &convoy, "implement").await;
-    let launch = workspace.metadata.name.clone();
+    let launch = workspace.launch.name.clone();
     create_ready_host_worktree(home, &convoy, &launch).await;
     let environment_ref = launch_environment(&launch);
     create_ready_docker_environment(&lease_engine.environments, &environment_ref, docker_worktree_environment(&launch, Default::default()));
@@ -1035,10 +1033,11 @@ async fn contained_requirement_runs_in_contained_docker_placement() {
     reconciler.prepare(&workspace).await.expect("deps should load");
 
     assert!(matches!(reading(lease_engine, &launch), LifecycleReading::Ready { .. }));
-    let status = read_vessel(home, &launch).await.status.expect("vessel status");
-    assert_eq!((status.requested_stance, status.effective_stance), (Some(Stance::Contained), Some(Stance::Contained)));
-    assert_eq!(status.image_ref.as_deref(), Some("ghcr.io/flotilla/dev:latest"));
-    assert_eq!(status.local_image_id.as_deref(), Some("sha256:test-image"));
+    let status = read_vessel(home, &launch);
+    assert_eq!(status.stance(), Some(Stance::Contained));
+    let image = status.environment.and_then(|environment| environment.launch).expect("its launch facts");
+    assert_eq!(image.image_ref.as_deref(), Some("ghcr.io/flotilla/dev:latest"));
+    assert_eq!(image.local_image_id.as_deref(), Some("sha256:test-image"));
 }
 
 // The created environment takes the constant pull policy and is pinned to the
@@ -1073,7 +1072,7 @@ async fn docker_kind_environment_uses_constant_pull_policy_and_decided_instance(
     )
     .await;
     let vessel = launch_workspace(home, &convoy, "implement").await;
-    create_ready_host_worktree(home, &convoy, &vessel.metadata.name).await;
+    create_ready_host_worktree(home, &convoy, &vessel.launch.name).await;
 
     let environment = created_docker_environment(home, &vessel).await;
     assert_eq!(environment, ("rootless".to_string(), "flotilla-dev-env:latest".to_string(), DockerImagePullPolicy::Always));
@@ -1125,7 +1124,7 @@ async fn a_cloud_vessel_clones_below_the_workspace_root_and_crews_run_at_the_rec
     )
     .await;
     let vessel = launch_workspace(home, &convoy, "implement").await;
-    let launch = vessel.metadata.name.clone();
+    let launch = vessel.launch.name.clone();
     lease_engine.environments.put_ready(
         &launch_environment(&launch),
         &EnvironmentSpec {
@@ -1204,12 +1203,7 @@ fn drydock_realisation(image: Option<flotilla_resources::PlacementImageSource>) 
 
 /// The vessel of convoy `convoy`, admitted with `spec` and `status` on a drydock kind whose
 /// provider stores on `storage_host`; an adopted checkout is [`ADOPTED_WORKTREE`], ready here.
-async fn drydock_vessel(
-    home: &EngineHome,
-    convoy: &str,
-    (spec, mut status): (ConvoySpec, ConvoyStatus),
-    storage_host: &str,
-) -> ResourceObject<Vessel> {
+async fn drydock_vessel(home: &EngineHome, convoy: &str, (spec, mut status): (ConvoySpec, ConvoyStatus), storage_host: &str) -> VesselRead {
     let lease_engine = engine(home);
     status.placement_decision = Some(PlacementDecision {
         provider_instance: Some("feta-docker".to_string()),
@@ -1253,8 +1247,8 @@ async fn drydock_vessel(
 }
 
 /// Plans `vessel` again, as its next wake does.
-async fn replan(home: &EngineHome, vessel: &ResourceObject<Vessel>) {
-    let current = read_vessel(home, &vessel.metadata.name).await;
+async fn replan(home: &EngineHome, vessel: &VesselRead) {
+    let current = read_vessel(home, &vessel.launch.name);
     test_vessel_reconciler(home).prepare(&current).await.expect("deps should load");
 }
 
@@ -1285,7 +1279,7 @@ async fn a_drydock_vessel_on_its_providers_storage_host_mounts_host_checkouts() 
     let convoy = multi_repository_convoy(home, &repositories, BTreeMap::new()).await;
     let vessel = drydock_vessel(home, "convoy-multi-drydock", convoy, HOST_REF).await;
     replan(home, &vessel).await;
-    let workspace = format!("/Users/alice/dev/flotilla-repos/{}/feature-multi", slug(&vessel.spec.convoy_ref));
+    let workspace = format!("/Users/alice/dev/flotilla-repos/{}/feature-multi", slug(&vessel.launch.convoy));
     let requested = requested_checkouts(lease_engine);
     let targets = requested
         .values()
@@ -1295,13 +1289,13 @@ async fn a_drydock_vessel_on_its_providers_storage_host_mounts_host_checkouts() 
         })
         .collect::<BTreeSet<_>>();
     assert_eq!(targets, BTreeSet::from([format!("{workspace}/cleat"), format!("{workspace}/flotilla")]));
-    assert!(requested_environment(lease_engine, &vessel.metadata.name).is_none(), "its checkouts come first");
+    assert!(requested_environment(lease_engine, &vessel.launch.name).is_none(), "its checkouts come first");
 
     for checkout in requested.values() {
         lease_engine.checkouts.ready(&checkout.name, None);
     }
     replan(home, &vessel).await;
-    let environment = requested_environment(lease_engine, &vessel.metadata.name).expect("a drydock environment");
+    let environment = requested_environment(lease_engine, &vessel.launch.name).expect("a drydock environment");
     let drydock = environment.spec.cloud_sandbox.expect("a drydock environment");
     let mut expected = vec![at_its_own_path(&workspace, Rw)];
     for clone in ["cleat", "flotilla"] {
@@ -1325,7 +1319,7 @@ async fn a_drydock_vessel_mounts_its_adopted_worktree_where_its_provider_stores_
     let adopted = BTreeMap::from([(repo_ref(), "adopted-checkout-convoy-mounted".to_string())]);
     let vessel = drydock_vessel(home, "convoy-mounted", adopting(home, "implement", adopted).await, HOST_REF).await;
     replan(home, &vessel).await;
-    let environment = requested_environment(engine(home), &vessel.metadata.name).expect("a drydock environment");
+    let environment = requested_environment(engine(home), &vessel.launch.name).expect("a drydock environment");
     let drydock = environment.spec.cloud_sandbox.expect("a drydock environment");
     let mut expected = vec![at_its_own_path(ADOPTED_WORKTREE, Rw), at_its_own_path(ADOPTED_MAIN_GIT, Rw)];
     expected.extend(["config", "hooks", "worktrees"].map(|name| at_its_own_path(&format!("{ADOPTED_MAIN_GIT}/{name}"), Ro)));
@@ -1337,8 +1331,8 @@ async fn a_drydock_vessel_mounts_its_adopted_worktree_where_its_provider_stores_
 }
 
 /// Marks `vessel`'s requested drydock environment ready, its provider having mounted `mounted`.
-fn drydock_environment_ready(engine: &EngineFixture, vessel: &ResourceObject<Vessel>, mounted: Vec<String>) {
-    let environment = requested_environment(engine, &vessel.metadata.name).expect("a drydock environment");
+fn drydock_environment_ready(engine: &EngineFixture, vessel: &VesselRead, mounted: Vec<String>) {
+    let environment = requested_environment(engine, &vessel.launch.name).expect("a drydock environment");
     let image = environment.spec.cloud_sandbox.as_ref().expect("a drydock environment").image.clone();
     let descriptor = flotilla_resources::EnvironmentProviderDescriptor {
         instance: "feta-docker".to_string(),
@@ -1370,12 +1364,12 @@ async fn a_drydock_vessel_whose_provider_stores_elsewhere_clones() {
     let adopted = BTreeMap::from([(repo_ref(), "adopted-checkout-convoy-cloned".to_string())]);
     let vessel = drydock_vessel(home, "convoy-cloned", adopting(home, "implement", adopted).await, "elsewhere").await;
     replan(home, &vessel).await;
-    let environment = requested_environment(engine(home), &vessel.metadata.name).expect("a drydock environment");
+    let environment = requested_environment(engine(home), &vessel.launch.name).expect("a drydock environment");
     let drydock = environment.spec.cloud_sandbox.clone().expect("a drydock environment");
     assert!(drydock.mounts.is_empty() && drydock.user.is_none(), "{drydock:?}");
     drydock_environment_ready(engine(home), &vessel, Vec::new());
     replan(home, &vessel).await;
-    assert_eq!(cloned_path(engine(home)), Some(format!("/workspace/{}", vessel.metadata.name.replace('#', "-"))));
+    assert_eq!(cloned_path(engine(home)), Some(format!("/workspace/{}", vessel.launch.name.replace('#', "-"))));
 }
 
 // A drydock vessel whose provider made its environment without the host checkouts it asked to
@@ -1390,11 +1384,11 @@ async fn a_drydock_vessel_whose_provider_did_not_mount_its_checkouts_clones() {
         lease_engine.checkouts.ready(&checkout.name, None);
     }
     replan(home, &vessel).await;
-    let environment = requested_environment(lease_engine, &vessel.metadata.name).expect("a drydock environment");
+    let environment = requested_environment(lease_engine, &vessel.launch.name).expect("a drydock environment");
     assert!(!environment.spec.cloud_sandbox.expect("a drydock environment").mounts.is_empty(), "it asks to mount its checkout");
     drydock_environment_ready(lease_engine, &vessel, Vec::new());
     replan(home, &vessel).await;
-    assert_eq!(cloned_path(lease_engine), Some(format!("/workspace/{}", vessel.metadata.name.replace('#', "-"))));
+    assert_eq!(cloned_path(lease_engine), Some(format!("/workspace/{}", vessel.launch.name.replace('#', "-"))));
 }
 
 // Discovery offers the canary adapter only where a vessel's environment enables it.
@@ -1427,21 +1421,21 @@ async fn docker_environment_enables_the_adapters_its_crew_requires(#[case] adapt
     )
     .await;
     let vessel = launch_workspace(home, &convoy, "implement").await;
-    create_ready_host_worktree(home, &convoy, &vessel.metadata.name).await;
+    create_ready_host_worktree(home, &convoy, &vessel.launch.name).await;
 
     let reconciler = test_vessel_reconciler(home);
     reconciler.prepare(&vessel).await.expect("deps should load");
-    let docker = requested_docker(lease_engine, &vessel.metadata.name).expect("docker environment should be created");
+    let docker = requested_docker(lease_engine, &vessel.launch.name).expect("docker environment should be created");
     assert_eq!(docker.required_agent_adapters, BTreeSet::from([adapter.to_string()]));
     assert_eq!(docker.env.get("FLOTILLA_FLEET_CANARY").map(String::as_str), enabled);
 }
 
 /// The provider instance, image and pull policy of the container environment `vessel` requests.
-async fn created_docker_environment(home: &EngineHome, vessel: &ResourceObject<Vessel>) -> (String, String, DockerImagePullPolicy) {
+async fn created_docker_environment(home: &EngineHome, vessel: &VesselRead) -> (String, String, DockerImagePullPolicy) {
     let lease_engine = engine(home);
     let reconciler = test_vessel_reconciler(home);
     reconciler.prepare(vessel).await.expect("deps should load");
-    let environment = requested_environment(lease_engine, &vessel.metadata.name).expect("docker environment should be created");
+    let environment = requested_environment(lease_engine, &vessel.launch.name).expect("docker environment should be created");
     // The provider instance is the provider its address names on the host.
     let instance = environment
         .spec
@@ -1463,7 +1457,7 @@ async fn missing_fulfilment_kind_marks_workspace_failed() {
     let reconciler = test_vessel_reconciler(home);
     reconciler.prepare(&workspace).await.expect("deps should load");
 
-    assert!(failure(lease_engine, &workspace.metadata.name).contains("fulfilment kind kind-missing not found"));
+    assert!(failure(lease_engine, &workspace.launch.name).contains("fulfilment kind kind-missing not found"));
 }
 
 #[tokio::test(start_paused = true)]
@@ -1519,7 +1513,7 @@ async fn docker_worktree_waits_for_checkout_before_creating_environment() {
     let requested = requested_checkouts(lease_engine);
     let checkout_name = managed_checkout(home, &convoy, None).await;
     assert!(requested.contains_key(&checkout_name), "the checkout is requested first");
-    assert!(requested_environment(lease_engine, &workspace.metadata.name).is_none());
+    assert!(requested_environment(lease_engine, &workspace.launch.name).is_none());
 
     // An earlier layout made it at another path: its launch is realised there.
     lease_engine.checkouts.finish(&requested[&checkout_name].name, Ending::Released);
@@ -1539,9 +1533,9 @@ async fn docker_worktree_waits_for_checkout_before_creating_environment() {
             )))
             .build(),
     );
-    let current = read_vessel(home, &workspace.metadata.name).await;
+    let current = read_vessel(home, &workspace.launch.name);
     reconciler.prepare(&current).await.expect("deps should reload");
-    let requested = requested_docker(lease_engine, &workspace.metadata.name);
+    let requested = requested_docker(lease_engine, &workspace.launch.name);
 
     assert!(matches!(
             &requested,
@@ -1709,7 +1703,7 @@ async fn docker_worktree_rejects_an_adopted_checkout_without_shared_clone_metada
     let reconciler = test_vessel_reconciler(home);
     reconciler.prepare(&workspace).await.expect("dependencies should resolve to a vessel failure");
 
-    assert!(failure(lease_engine, &workspace.metadata.name)
+    assert!(failure(lease_engine, &workspace.launch.name)
         .contains("requires checkout adopted-checkout-convoy-adopted-docker to be a managed worktree"));
 }
 
@@ -1752,7 +1746,7 @@ async fn docker_worktree_reports_missing_shared_clone_metadata_as_a_vessel_failu
     reconciler.prepare(&workspace).await.expect("dependencies should resolve to a vessel failure");
 
     let checkout = managed_checkout(home, &convoy, None).await;
-    assert!(failure(lease_engine, &workspace.metadata.name).contains(&format!("{checkout} refers to missing clone clone-missing")));
+    assert!(failure(lease_engine, &workspace.launch.name).contains(&format!("{checkout} refers to missing clone clone-missing")));
 }
 
 #[rstest]
@@ -1860,11 +1854,11 @@ async fn child_failure_propagates_to_workspace_failure() {
             .build(),
     );
     let workspace = launch_workspace(home, &convoy, "implement").await;
-    let session = format!("terminal-{}-coder", workspace.metadata.name);
+    let session = format!("terminal-{}-coder", workspace.launch.name);
     let stopped = lease_engine.terminals.request(&flotilla_resources::terminal_records::TerminalLaunchRequest {
         session: session.clone(),
         environment: host_direct_env_name(),
-        vessel: Some(workspace.metadata.name.clone()),
+        vessel: Some(workspace.launch.name.clone()),
         role: "coder".to_string(),
         pool: "cleat".to_string(),
         cwd: "/workspace".to_string(),
@@ -1877,7 +1871,7 @@ async fn child_failure_propagates_to_workspace_failure() {
     let reconciler = test_vessel_reconciler(home);
     reconciler.prepare(&workspace).await.expect("deps should load");
 
-    assert_eq!(failure(lease_engine, &workspace.metadata.name), "boom");
+    assert_eq!(failure(lease_engine, &workspace.launch.name), "boom");
 }
 
 #[tokio::test(start_paused = true)]
@@ -1903,7 +1897,7 @@ async fn adopted_checkout_ref_reuses_checkout_without_creating_clone_or_checkout
     let adopted = requested_checkouts(lease_engine).remove("adopted-checkout-convoy-adopted").expect("adopted checkout");
     lease_engine.checkouts.finish(&adopted.name, Ending::Lost(""));
     reconciler.prepare(&workspace).await.expect("gone checkout");
-    let reading = reading(lease_engine, &workspace.metadata.name);
+    let reading = reading(lease_engine, &workspace.launch.name);
     assert!(reading.reason().is_some_and(|reason| reason.contains("adopted checkout") && reason.contains("gone")), "{reading:?}");
 }
 
@@ -1959,7 +1953,7 @@ async fn first_agent_is_provisioned_with_a_durable_crew_brief_while_later_agents
     assert!(brief.content.contains(&format!("  - `github-app`:\n    - `{repo_ref}` — {REPO_URL}")));
     assert!(brief.content.contains("park the verified commit"));
     assert!(brief.content.contains("## Assignment\n\nImplement issue 668.\n"));
-    assert_eq!(coder.vessel.as_deref(), Some(workspace.metadata.name.as_str()));
+    assert_eq!(coder.vessel.as_deref(), Some(workspace.launch.name.as_str()));
     assert!(requested_terminal(lease_engine, "reviewer").is_none(), "a latent reviewer is not requested");
 }
 
@@ -2159,7 +2153,7 @@ async fn observed_checkout_at_managed_name_marks_workspace_failed() {
     let reconciler = test_vessel_reconciler(home);
     reconciler.prepare(&workspace).await.expect("deps should load");
 
-    assert_eq!(failure(lease_engine, &workspace.metadata.name), format!("checkout {checkout} is adopted"));
+    assert_eq!(failure(lease_engine, &workspace.launch.name), format!("checkout {checkout} is adopted"));
 }
 
 // Deleted run_finalizer_preserves_checkout, run_finalizer_preserves_adopted_checkout and
@@ -2196,7 +2190,7 @@ async fn terminal_session_request_names_its_vessel_and_credential_scopes() {
     let workspace = launch_workspace(home, &convoy, "review").await;
     create_running_terminal(
         lease_engine,
-        &workspace.metadata.name,
+        &workspace.launch.name,
         &host_direct_env_name(),
         "build",
         "cargo check",
@@ -2209,16 +2203,9 @@ async fn terminal_session_request_names_its_vessel_and_credential_scopes() {
     reconciler.prepare(&workspace).await.expect("deps should load");
 
     let terminal = requested_terminal(lease_engine, "test").expect("terminal session should be requested");
-    assert_eq!(terminal.vessel.as_deref(), Some(workspace.metadata.name.as_str()));
+    assert_eq!(terminal.vessel.as_deref(), Some(workspace.launch.name.as_str()));
     // Its credentials are delivered at launch from its vessel's requirement.
-    let requirement = flotilla_crew::reconcilers::vessel::vessel_requirement(
-        &*home.keyed::<Vessel>(),
-        &*home.keyed::<flotilla_resources::Convoy>(),
-        NAMESPACE,
-        &workspace.metadata.name,
-    )
-    .await
-    .expect("requirement");
+    let requirement = vessel_reads::requirement(home.convoys.reads().as_ref(), &workspace.launch.name).expect("requirement");
     assert_eq!(
         requirement.credential_scopes,
         BTreeMap::from([("github-app".to_string(), BTreeSet::from([RepositorySpec::remote(REPO_URL).expect("repository spec").key()]),)])
@@ -2259,7 +2246,7 @@ async fn assert_terminal_cwd_for_strategy(
     );
     let workspace = launch_workspace(home, &convoy, "implement").await;
     if let Some(docker) = docker_env {
-        create_ready_docker_environment(&lease_engine.environments, &launch_environment(&workspace.metadata.name), docker);
+        create_ready_docker_environment(&lease_engine.environments, &launch_environment(&workspace.launch.name), docker);
     }
 
     let reconciler = test_vessel_reconciler(home);
@@ -2443,11 +2430,11 @@ async fn composed_placement_names_its_image_build_then_reads_its_digest() {
     let vessel = launch_workspace(home, &convoy, "implement").await;
     let reconciler = test_vessel_reconciler(home);
     reconciler.prepare(&vessel).await.expect("deps should load");
-    let environment = requested_docker(lease_engine, &vessel.metadata.name).expect("composed placement creates its Environment");
+    let environment = requested_docker(lease_engine, &vessel.launch.name).expect("composed placement creates its Environment");
     assert_eq!(environment.image_build_ref.as_deref(), Some(image_build_ref.as_str()));
     assert!(environment.image.is_empty(), "the Environment reconciler supplies the build's digest");
     assert_eq!(environment.declared_agent_adapters, environment.required_agent_adapters);
-    assert_eq!(reading(lease_engine, &vessel.metadata.name), LifecycleReading::InProgress);
+    assert_eq!(reading(lease_engine, &vessel.launch.name), LifecycleReading::InProgress);
 
     let home = &open_home();
     let lease_engine = engine(home);
@@ -2457,18 +2444,19 @@ async fn composed_placement_names_its_image_build_then_reads_its_digest() {
     create_kind(home, NAMESPACE, "kind-composed", kind).await;
     create_ready_host_worktree(home, &convoy, "vessel-composed").await;
     let vessel = launch_workspace(home, &convoy, "implement").await;
-    let environment_ref = launch_environment(&vessel.metadata.name);
+    let environment_ref = launch_environment(&vessel.launch.name);
     create_ready_docker_environment(
         &lease_engine.environments,
         &environment_ref,
         DockerEnvironmentSpec { image: digest.clone(), image_build_ref: Some(image_build_ref), ..environment },
     );
-    create_running_terminal(lease_engine, &vessel.metadata.name, &environment_ref, "coder", "cargo test", "/workspace", "cleat").await;
+    create_running_terminal(lease_engine, &vessel.launch.name, &environment_ref, "coder", "cargo test", "/workspace", "cleat").await;
     let reconciler = test_vessel_reconciler(home);
     reconciler.prepare(&vessel).await.expect("deps should load");
-    assert!(matches!(reading(lease_engine, &vessel.metadata.name), LifecycleReading::Ready { .. }));
-    let status = read_vessel(home, &vessel.metadata.name).await.status.expect("vessel status");
-    assert_eq!(status.image_ref.as_deref(), Some(digest.as_str()));
+    assert!(matches!(reading(lease_engine, &vessel.launch.name), LifecycleReading::Ready { .. }));
+    let status = read_vessel(home, &vessel.launch.name);
+    let image = status.environment.and_then(|environment| environment.launch).expect("its launch facts");
+    assert_eq!(image.image_ref.as_deref(), Some(digest.as_str()));
 }
 
 // #3108 writer (b): with periodic resync off, a vessel reaches Ready from wakes alone, never
@@ -2521,14 +2509,14 @@ async fn a_vessel_reaches_ready_from_wakes_alone(#[case] remote: bool) {
             flotilla_agent::account_access::AccountDeclarations::of(flotilla_agent::adapter::PROBED_HARNESSES),
             Arc::clone(&home.engine.ports.repositories),
         )
-        .with_worktree_metadata(Arc::new(TestWorktreeMetadata(home.engine.lifecycle())))
-        .with_lifecycle_reads(home.engine.lifecycle())
+        .with_worktree_metadata(Arc::new(TestWorktreeMetadata(Arc::clone(home.convoys.reads()))))
+        .with_lifecycle_reads(Arc::clone(home.convoys.reads()))
         // A convoy homed elsewhere is read from its copy here, as the runtime's planner reads it.
         .with_federated_dependencies(CanonicalHostId::resolved(HOST_REF)),
     );
     let wake = flotilla_crew::reconcilers::vessel::ConvoyVesselWake::new(
         NAMESPACE,
-        home.engine.lifecycle(),
+        Arc::clone(home.convoys.reads()),
         Arc::new(flotilla_provisioning::engine::artifacts::EngineArtifactChanges::new(Arc::clone(service))),
         accounts,
     );

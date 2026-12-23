@@ -89,7 +89,7 @@ async fn apply_revision(home: &EngineHome, revision: &str) {
 
 /// One notification pass over what `home` holds, rendered by `renderer`.
 async fn pass(home: &EngineHome, notices: &EngineCharterNotices, renderer: &dyn CharterBriefRenderer) -> Result<(), ResourceError> {
-    let receivers = ReceiverCatalog { convoys: home.listed(), terminals: home.listed() };
+    let receivers = ReceiverCatalog { convoys: home.listed(), sessions: Arc::clone(home.convoys.reads()) };
     let receivers = MessageReceiverSnapshot::load(&receivers, NAMESPACE).await.expect("receivers");
     let projects = ReadResourceList { items: home.listed::<Project>().listed(NAMESPACE).await.expect("projects") };
     let sources = CascadeSources { projects: home.keyed(), designations: home.keyed(), crew_defaults: home.queried() };

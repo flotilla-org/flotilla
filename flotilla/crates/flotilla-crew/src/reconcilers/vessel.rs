@@ -5,7 +5,7 @@ use flotilla_resources::checkout_records::{CheckoutRecords, HOLDER_ENDED, HOLDER
 use flotilla_resources::environment_records::{EnvironmentRecord, EnvironmentRecords};
 use flotilla_resources::lifecycle_reads::{LifecycleReads, NoLifecycleReads};
 use flotilla_resources::vessel_planning::{Held, HeldKind, VesselPlan, VesselPlanner};
-use flotilla_resources::vessel_records::{engine_vessel, VesselRecord};
+use flotilla_resources::vessel_records::VesselRecord;
 use flotilla_store::PlacementImageSourceStoreExt;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -19,12 +19,12 @@ use flotilla_environment::environment::ENVIRONMENT_PROVIDER_INSTANCE_LABEL;
 use flotilla_protocol::{CanonicalHostId, LifecycleReading, PlacementDecision};
 use flotilla_resources::{
     canonicalize_repo_url, host_direct_environment_name, is_prepared_snapshot, repository_workspace_slugs,
-    terminal_records::{TerminalRecord, TerminalRecords},
+    terminal_records::TerminalRecords,
+    vessel_reads::{self, VesselRead},
     Artifact, CheckoutSpec, CheckoutWorktreeSpec, CloneSpec, Convoy, CrewSource, DockerEnvironmentSpec, EnvironmentMount,
     EnvironmentMountMode, EnvironmentSpec, FreshCloneCheckoutSpec, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation,
     ObservedCheckoutSpec, PlacementImageSource, Repository, RepositorySpec, Resource, ResourceError, ResourceObject, ResourceProvenance,
-    TerminalSession, Vessel, VesselImage, ACTUATOR_SOURCE_ROOT_ANNOTATION, CREDENTIAL_PERMISSIONS_ENV, CREDENTIAL_REFS_ENV,
-    CREDENTIAL_SCOPES_ENV, PLACEMENT_SNAPSHOT_KIND,
+    CREDENTIAL_PERMISSIONS_ENV, CREDENTIAL_REFS_ENV, CREDENTIAL_SCOPES_ENV, PLACEMENT_SNAPSHOT_KIND,
 };
 use flotilla_resources::{
     checkout_path::{checkout_name, checkout_placement_scope, vessel_launch_slug},
@@ -76,7 +76,6 @@ pub trait WorktreeMetadataResolver: Send + Sync {
 /// The records the Vessel controller reads and writes by name, and what a crew's brief reads.
 #[derive(Clone)]
 pub struct VesselPlanningReads {
-    pub vessels: Arc<dyn KindKeyed<Vessel>>,
     pub convoys: Arc<dyn KindKeyed<Convoy>>,
     /// The write path: a repository a convoy names that no record yet declares is created here.
     pub repositories: Arc<dyn KindKeyed<Repository>>,
@@ -195,38 +194,25 @@ impl VesselPlanning {
         self.lifecycle_reads.feeders().map_err(ResourceError::other)
     }
 
-    /// Session `name`'s newest launch at this home, the vessel's.
-    /// Terminal session `name`'s newest launch, and that launch as its readers see the session.
-    fn terminal_session(&self, name: &str) -> Result<(TerminalRecord, ResourceObject<TerminalSession>), ResourceError> {
-        let record = self.terminals()?.get(name, None).map_err(ResourceError::other)?.ok_or_else(|| ResourceError::not_found(name))?;
-        let view = record.read_view(&self.namespace, None, None, None);
-        Ok((record, view))
-    }
-
     /// The environment `name`, at whichever home holds it: environment names are fleet-unique.
     fn environment(&self, name: &str) -> Result<Option<EnvironmentRecord>, ResourceError> {
         self.environments()?.find(name).map_err(ResourceError::other)
     }
 
     /// The environment launch `obj` runs in: the one held for it, else the one it would request.
-    fn own_environment_name(&self, obj: &ResourceObject<Vessel>) -> Result<String, ResourceError> {
-        let held = self.environments()?.held(&obj.metadata.name).map_err(ResourceError::other)?;
+    fn own_environment_name(&self, obj: &VesselRead) -> Result<String, ResourceError> {
+        let held = self.environments()?.held(&obj.launch.name).map_err(ResourceError::other)?;
         Ok(held
             .into_iter()
             .find(|environment| !environment.reading.ended())
-            .map_or_else(|| environment_name(&obj.metadata.name), |held| held.name))
+            .map_or_else(|| environment_name(&obj.launch.name), |held| held.name))
     }
 
     /// Requests the vessel's environment, held for its lease: the environment's launch waits on
     /// the lease and ends with it. `Some` says what the request waits for first.
-    fn request_environment(
-        &self,
-        obj: &ResourceObject<Vessel>,
-        name: &str,
-        spec: &EnvironmentSpec,
-    ) -> Result<Option<String>, ResourceError> {
-        let vessel = &obj.metadata.name;
-        if engine_vessel(self.lifecycle_reads.as_ref(), obj, None).map_err(ResourceError::other)?.is_none() {
+    fn request_environment(&self, obj: &VesselRead, name: &str, spec: &EnvironmentSpec) -> Result<Option<String>, ResourceError> {
+        let vessel = &obj.launch.name;
+        if self.lifecycle_reads.vessels().and_then(|vessels| vessels.get(vessel, None)).map_err(ResourceError::other)?.is_none() {
             return Ok(Some(format!("vessel {vessel}'s lease, which holds environment {name}")));
         }
         self.environments()?.request(name, spec, Some(vessel)).map_err(ResourceError::other)?;
@@ -339,7 +325,7 @@ impl VesselPlanning {
 
     /// Whether `vessel`'s drydock environment was made without host mounts: it asked for none, as
     /// one made to clone in, or its provider could not mount them as their owner.
-    fn mounts_refused(&self, vessel: &ResourceObject<Vessel>) -> Result<bool, ResourceError> {
+    fn mounts_refused(&self, vessel: &VesselRead) -> Result<bool, ResourceError> {
         let Some(environment) = self.environment(&self.own_environment_name(vessel)?)? else {
             return Ok(false);
         };
@@ -363,12 +349,13 @@ impl VesselPlanning {
         records: &dyn KindKeyed<T>,
         namespace: &str,
         federated: bool,
-        vessel: &ResourceObject<Vessel>,
+        vessel: &VesselRead,
         name: &str,
     ) -> Result<ResourceObject<T>, ResourceError> {
-        let Some(origin) = vessel.metadata.annotations.get(ACTUATOR_SOURCE_ROOT_ANNOTATION) else {
+        if !vessel.launch.away_from_convoy() {
             return records.get(namespace, name).await;
-        };
+        }
+        let origin = vessel.launch.convoy_home.as_str();
         if !federated {
             return Err(ResourceError::not_found(name));
         }
@@ -392,7 +379,7 @@ impl VesselPlanning {
         records: &dyn KindKeyed<T>,
         namespace: &str,
         federated: bool,
-        vessel: &ResourceObject<Vessel>,
+        vessel: &VesselRead,
         name: &str,
     ) -> Result<ResourceObject<T>, ResourceError> {
         match Self::dependency(records, namespace, federated, vessel, name).await {
@@ -415,7 +402,7 @@ impl VesselPlanning {
     /// Admission freezes one for every placement but a host-direct one, which needs none.
     async fn placement_dependency(
         &self,
-        vessel: &ResourceObject<Vessel>,
+        vessel: &VesselRead,
         name: &str,
         decision: Option<&PlacementDecision>,
     ) -> Result<Placement, ResourceError> {
@@ -431,7 +418,7 @@ impl VesselPlanning {
     /// still present, where its work can be recovered.
     async fn environment_dependency(
         &self,
-        vessel: &ResourceObject<Vessel>,
+        vessel: &VesselRead,
         environment: &EnvironmentRecord,
     ) -> Result<EnvironmentDependency, ResourceError> {
         let retained = match environment.reading {
@@ -443,9 +430,9 @@ impl VesselPlanning {
 
     /// The paths of `vessel`'s checkouts that are still present, sorted: those of its checkout
     /// refs whose latest launch is ready.
-    async fn retained_checkout_paths(&self, vessel: &ResourceObject<Vessel>) -> Result<Vec<String>, ResourceError> {
+    async fn retained_checkout_paths(&self, vessel: &VesselRead) -> Result<Vec<String>, ResourceError> {
         let mut paths = Vec::new();
-        for checkout in vessel.status.iter().flat_map(|status| status.checkout_refs.values()) {
+        for checkout in vessel.checkouts.values() {
             if let Some(record) = self.checkouts()?.get(checkout, None).map_err(ResourceError::other)? {
                 paths.extend(record.ready_path().map(str::to_owned));
             }
@@ -543,15 +530,13 @@ enum PlannedPatch {
     },
 }
 
-/// The composed identity a placement froze at admission (ADR 0062).
-fn composed_image(placement: &Placement, digest: Option<String>) -> Option<VesselImage> {
-    match &placement.kind.spec.realisation {
-        FulfilmentRealisation::DockerPerVessel { image: Some(PlacementImageSource::Built { identity, .. }) }
-        | FulfilmentRealisation::Drydock { image: Some(PlacementImageSource::Built { identity, .. }), .. } => {
-            Some(VesselImage { identity: identity.clone(), digest })
-        }
-        _ => None,
-    }
+/// Whether `placement` runs an image composed at admission (ADR 0062).
+fn composed_image(placement: &Placement) -> bool {
+    matches!(
+        &placement.kind.spec.realisation,
+        FulfilmentRealisation::DockerPerVessel { image: Some(PlacementImageSource::Built { .. }) }
+            | FulfilmentRealisation::Drydock { image: Some(PlacementImageSource::Built { .. }), .. }
+    )
 }
 
 /// The Environment's image fields: a composed image names its per-identity
@@ -632,7 +617,6 @@ fn held_environment(environment: &EnvironmentRecord) -> Held {
 pub(crate) struct Seating {
     convoy: ResourceObject<Convoy>,
     requirement: flotilla_resources::VesselRequirement,
-    vessel_index: usize,
     environment: String,
     pool: String,
     terminal_cwd: String,
@@ -647,17 +631,17 @@ mod seats;
 pub(crate) use seats::{feeder_choice, feeder_name};
 
 impl VesselPlanning {
-    async fn prepare_plan(&self, obj: &ResourceObject<Vessel>) -> Result<VesselPrepared, ResourceError> {
+    async fn prepare_plan(&self, obj: &VesselRead) -> Result<VesselPrepared, ResourceError> {
         let federated = self.local_host_ref.is_some();
         // A placed vessel is realised away from its convoy's home, and reads a replica of it.
-        let placed = obj.metadata.annotations.contains_key(ACTUATOR_SOURCE_ROOT_ANNOTATION);
-        let convoy = match Self::dependency(&*self.reads.convoys, &self.namespace, federated, obj, &obj.spec.convoy_ref).await {
+        let placed = obj.launch.away_from_convoy();
+        let convoy = match Self::dependency(&*self.reads.convoys, &self.namespace, federated, obj, &obj.launch.convoy).await {
             Ok(convoy) => convoy,
             // A placed vessel's convoy replicates apart from the vessel, so it may not be here yet;
             // the convoy's changes wake the vessel. On the convoy's own host it is a failed try.
             Err(ResourceError::NotFound { .. }) if placed => return Ok(VesselPrepared::waiting_for("its convoy")),
             Err(ResourceError::NotFound { .. }) => {
-                return Ok(VesselPrepared::failed_try(format!("convoy {} not found", obj.spec.convoy_ref)))
+                return Ok(VesselPrepared::failed_try(format!("convoy {} not found", obj.launch.convoy)))
             }
             Err(err) => return Err(err),
         };
@@ -667,7 +651,7 @@ impl VesselPlanning {
         if convoy.status.as_ref().is_some_and(|status| status.phase.is_terminal()) {
             return Ok(VesselPrepared::none());
         }
-        let placement_decision = flotilla_resources::vessel_placement_decision(&convoy, &obj.spec.vessel_name);
+        let placement_decision = flotilla_resources::vessel_placement_decision(&convoy, obj.work());
         if self.local_host_ref.as_ref().zip(placement_decision.as_ref()).is_some_and(|(local_host_ref, decision)| {
             &decision.target_host.reference != local_host_ref && !self.additional_host_refs.contains(&decision.target_host.reference)
         }) {
@@ -675,7 +659,7 @@ impl VesselPlanning {
         }
         // Once backing is known, its failure takes precedence over planning
         // dependencies: retain the recorded death cause and recovery paths.
-        if let Some(environment_ref) = obj.status.as_ref().and_then(|status| status.environment_ref.as_ref()) {
+        if let Some(environment_ref) = obj.environment_name() {
             if let Some(environment) = self.environment(environment_ref)? {
                 if let Some(prepared) = self.environment_dependency(obj, &environment).await?.unavailable {
                     return Ok(prepared);
@@ -683,11 +667,10 @@ impl VesselPlanning {
             }
         }
 
-        let placement = match self.placement_dependency(obj, &obj.spec.fulfilment_kind_ref, placement_decision.as_ref()).await {
+        let kind_ref = flotilla_resources::convoy::vessel_fulfilment_kind(&convoy, obj.work());
+        let placement = match self.placement_dependency(obj, &kind_ref, placement_decision.as_ref()).await {
             Ok(placement) => placement,
-            Err(ResourceError::NotFound { .. }) => {
-                return Ok(VesselPrepared::failed_try(format!("fulfilment kind {} not found", obj.spec.fulfilment_kind_ref)))
-            }
+            Err(ResourceError::NotFound { .. }) => return Ok(VesselPrepared::failed_try(format!("fulfilment kind {kind_ref} not found"))),
             Err(err) => return Err(err),
         };
         let mut strategy = placement_strategy(&placement.kind.spec);
@@ -709,7 +692,7 @@ impl VesselPlanning {
             let Some(root) = placement_decision.as_ref().and_then(|decision| decision.provider_workspace_root.as_ref()) else {
                 return Ok(VesselPrepared::failed("cloud provider workspace root missing from frozen placement"));
             };
-            *clone_path = vessel_clone_path(root, &vessel_launch_slug(&obj.metadata.name));
+            *clone_path = vessel_clone_path(root, &vessel_launch_slug(&obj.launch.name));
         }
         if let Some(decision) = placement_decision.as_ref() {
             strategy.canonicalize_host_ref(decision.target_host.reference.as_str());
@@ -719,18 +702,16 @@ impl VesselPlanning {
         // A convoy read without its snapshot is not ready yet: admission has
         // not frozen it, or a replica briefly holds an older body (#4137).
         let Some(snapshot) = convoy.status.as_ref().and_then(|status| status.workflow_snapshot.as_ref()) else {
-            let waited = flotilla_resources::clock::now() - obj.metadata.creation_timestamp;
+            let waited = flotilla_resources::clock::now() - obj.launch.requested_at;
             if waited > VESSEL_SNAPSHOT_WAIT_WARN_AFTER {
-                warn!(vessel = %obj.metadata.name, convoy = %obj.spec.convoy_ref, %waited, "vessel still waiting for its convoy's workflow snapshot");
+                warn!(vessel = %obj.launch.name, convoy = %obj.launch.convoy, %waited, "vessel still waiting for its convoy's workflow snapshot");
             } else {
-                debug!(vessel = %obj.metadata.name, convoy = %obj.spec.convoy_ref, "vessel waiting for its convoy's workflow snapshot");
+                debug!(vessel = %obj.launch.name, convoy = %obj.launch.convoy, "vessel waiting for its convoy's workflow snapshot");
             }
             return Ok(VesselPrepared::waiting());
         };
-        let (vessel_index, requirement) = match snapshot.vessels.iter().enumerate().find(|(_, vessel)| vessel.name == obj.spec.vessel_name)
-        {
-            Some((vessel_index, requirement)) => (vessel_index, requirement),
-            None => return Ok(VesselPrepared::failed(format!("vessel {} missing from convoy snapshot", obj.spec.vessel_name))),
+        let Some(requirement) = snapshot.vessels.iter().find(|vessel| vessel.name == obj.work()) else {
+            return Ok(VesselPrepared::failed(format!("vessel {} missing from convoy snapshot", obj.work())));
         };
         let required_adapters = match required_agent_adapters(&requirement.crew) {
             Ok(adapters) => adapters,
@@ -738,7 +719,7 @@ impl VesselPlanning {
         };
         // A composed image installs exactly the harnesses its roles resolve
         // to; interior discovery verifies them.
-        if composed_image(&placement, None).is_some() {
+        if composed_image(&placement) {
             declared_agent_adapters.clone_from(&required_adapters);
         }
 
@@ -747,8 +728,10 @@ impl VesselPlanning {
             .clone()
             .unwrap_or_else(|| convoy.spec.repositories.iter().map(|repository| repository.repo_ref.clone()).collect());
         if repository_refs.is_empty() && requirement.repository_refs.is_some() {
-            return Ok(VesselPrepared::failed(format!("vessel {} has an empty repository scope", obj.spec.vessel_name)));
+            return Ok(VesselPrepared::failed(format!("vessel {} has an empty repository scope", obj.work())));
         }
+        let adopted_checkout_refs: BTreeMap<_, _> =
+            convoy.spec.adopted_checkout_refs.iter().filter(|(repo_ref, _)| repository_refs.contains(repo_ref)).collect();
         let git_ref = if repository_refs.is_empty() {
             None
         } else {
@@ -761,7 +744,7 @@ impl VesselPlanning {
         let convoy_checkout_slug = checkout_path_component(&convoy.metadata.name);
         // Only checkouts mounted each at its own path can sit apart from the vessel's workspace.
         if repository_refs.len() > 1
-            && !obj.spec.adopted_checkout_refs.is_empty()
+            && !adopted_checkout_refs.is_empty()
             && !matches!(strategy, PlacementStrategy::HostCheckoutAndMount { mount: CheckoutMount::Drydock, .. })
         {
             return Ok(VesselPrepared::failed("adopted checkouts are not supported for multi-repository vessel workspaces".to_string()));
@@ -769,16 +752,10 @@ impl VesselPlanning {
         let mut convoy_repositories = Vec::new();
         for repo_ref in &repository_refs {
             let Some(repository) = convoy.spec.repositories.iter().find(|repository| &repository.repo_ref == repo_ref) else {
-                return Ok(VesselPrepared::failed(format!(
-                    "vessel {} references repository {repo_ref} outside its convoy",
-                    obj.spec.vessel_name
-                )));
+                return Ok(VesselPrepared::failed(format!("vessel {} references repository {repo_ref} outside its convoy", obj.work())));
             };
             if convoy_repositories.iter().any(|existing: &&flotilla_resources::ConvoyRepositorySpec| existing.repo_ref == *repo_ref) {
-                return Ok(VesselPrepared::failed(format!(
-                    "vessel {} repository scope contains duplicate {repo_ref}",
-                    obj.spec.vessel_name
-                )));
+                return Ok(VesselPrepared::failed(format!("vessel {} repository scope contains duplicate {repo_ref}", obj.work())));
             }
             convoy_repositories.push(repository);
         }
@@ -918,7 +895,7 @@ impl VesselPlanning {
             // A vessel cloning in itself clones the repository its convoy adopted a checkout of.
             let adopted_checkout_ref = match &strategy {
                 PlacementStrategy::CloneInVessel { .. } => None,
-                _ => obj.spec.adopted_checkout_refs.get(&repository_key).cloned(),
+                _ => adopted_checkout_refs.get(&repository_key).map(|checkout| checkout.to_string()),
             };
             // The shared clone a worktree checkout is made from: its name and the spec a request
             // for it makes. The checkout names the launch serving that request when it is made.
@@ -965,7 +942,7 @@ impl VesselPlanning {
                     checkout_placement_scope(&convoy, self.local_host_ref.as_ref().map(|_| strategy.host_ref())).as_deref(),
                 ),
                 PlacementStrategy::CloneInVessel { .. } => checkout_name(
-                    &vessel_launch_slug(&obj.metadata.name),
+                    &vessel_launch_slug(&obj.launch.name),
                     &convoy_repository.workspace_slug,
                     multi_repository,
                     checkout_placement_scope(&convoy, self.local_host_ref.as_ref().map(|_| strategy.host_ref())).as_deref(),
@@ -1097,7 +1074,7 @@ impl VesselPlanning {
                 // The engine ended the convoy before its old record says so: the launch is
                 // released by its requester, never failed.
                 Err(error) if error.contains(HOLDER_ENDED) => {
-                    debug!(vessel = %obj.metadata.name, %error, "the vessel's convoy has ended; it waits for its release");
+                    debug!(vessel = %obj.launch.name, %error, "the vessel's convoy has ended; it waits for its release");
                     return Ok(VesselPrepared::none());
                 }
                 Err(error) => return Ok(VesselPrepared::failed(error)),
@@ -1315,7 +1292,6 @@ impl VesselPlanning {
         let seating = Seating {
             requirement: requirement.clone(),
             convoy,
-            vessel_index,
             environment: resolved_environment_ref.clone(),
             pool: strategy.pool().to_owned(),
             terminal_cwd,
@@ -1335,11 +1311,9 @@ impl VesselPlanner for VesselPlanning {
     /// in its environment. A ready launch is checked for a crew that cannot be seated, which breaks
     /// it; once realised, its crews are seated ([`seats`]), and their sessions are holdings too.
     async fn plan(&self, launch: &str) -> Result<VesselPlan, String> {
-        let obj = self.reads.vessels.get(&self.namespace, launch).await.map_err(|error| error.to_string())?;
-        let realised_in = match engine_vessel(self.lifecycle_reads.as_ref(), &obj, None)?.map(|record| record.reading) {
-            Some(LifecycleReading::Ready { identity }) => Some(identity),
-            _ => None,
-        };
+        let obj =
+            vessel_reads::get(self.lifecycle_reads.as_ref(), launch)?.ok_or_else(|| format!("vessel launch {launch} is not held here"))?;
+        let realised_in = obj.launch.environment().map(str::to_owned);
         let prepared = self.prepare_plan(&obj).await.map_err(|error| error.to_string())?;
         Ok(match prepared.patch {
             // Its convoy has ended, or placed it elsewhere: its requester releases it.
@@ -1447,36 +1421,8 @@ pub fn launch_env(requirement: &flotilla_resources::VesselRequirement) -> BTreeM
 
 /// The launch env of vessel `vessel`'s environment ([`launch_env`]), read from its convoy's
 /// frozen requirement.
-pub async fn vessel_launch_env(
-    vessels: &dyn KindKeyed<Vessel>,
-    convoys: &dyn KindKeyed<Convoy>,
-    namespace: &str,
-    vessel: &str,
-) -> Result<BTreeMap<String, String>, String> {
-    Ok(launch_env(&vessel_requirement(vessels, convoys, namespace, vessel).await?))
-}
-
-/// Vessel `vessel`'s requirement in its convoy's frozen workflow snapshot: what its crews run with,
-/// their credential grants among it.
-pub async fn vessel_requirement(
-    vessels: &dyn KindKeyed<Vessel>,
-    convoys: &dyn KindKeyed<Convoy>,
-    namespace: &str,
-    vessel: &str,
-) -> Result<flotilla_resources::VesselRequirement, String> {
-    let vessel = vessels.get(namespace, vessel).await.map_err(|error| format!("read vessel {vessel}: {error}"))?;
-    let convoy = convoys
-        .get_read(namespace, &vessel.spec.convoy_ref)
-        .await
-        .map_err(|error| format!("read convoy {}: {error}", vessel.spec.convoy_ref))?
-        .object;
-    convoy
-        .status
-        .as_ref()
-        .and_then(|status| status.workflow_snapshot.as_ref())
-        .and_then(|snapshot| snapshot.vessels.iter().find(|requirement| requirement.name == vessel.spec.vessel_name))
-        .cloned()
-        .ok_or_else(|| format!("vessel {} missing from convoy {}'s snapshot", vessel.spec.vessel_name, convoy.metadata.name))
+pub fn vessel_launch_env(reads: &dyn LifecycleReads, vessel: &str) -> Result<BTreeMap<String, String>, String> {
+    Ok(launch_env(&vessel_reads::requirement(reads, vessel)?))
 }
 
 fn environment_with_credentials(
@@ -1937,8 +1883,8 @@ mod tests {
     use flotilla_protocol::{PlacementDecision, PlacementTargetHost};
     use flotilla_provisioning_testkit::EngineReads;
     use flotilla_resources::{
-        Convoy, ConvoySpec, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, ResourceError, Vessel, VesselSpec,
-        ACTUATOR_SOURCE_ROOT_ANNOTATION, PLACEMENT_SNAPSHOT_KIND, PREPARED_SNAPSHOT_LABEL,
+        vessel_reads, vessel_records::VesselLaunchRequest, Convoy, ConvoySpec, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation,
+        ResourceError, PLACEMENT_SNAPSHOT_KIND, PREPARED_SNAPSHOT_LABEL,
     };
 
     use flotilla_resources::checkout_path::{checkout_name, checkout_placement_scope};
@@ -1951,12 +1897,11 @@ mod tests {
     /// A planner over `engine`'s kinds in `namespace`, as the composition root hands them.
     fn planning(engine: &EngineReads, namespace: &str) -> VesselPlanning {
         let reads = super::VesselPlanningReads {
-            vessels: engine.keyed(),
             convoys: engine.keyed(),
             repositories: engine.keyed(),
             kinds: engine.keyed(),
             artifacts: engine.keyed(),
-            receivers: flotilla_messaging::ReceiverCatalog { convoys: engine.listed(), terminals: engine.listed() },
+            receivers: flotilla_messaging::ReceiverCatalog { convoys: engine.listed(), sessions: engine.lifecycle() },
             cascade: flotilla_store::CascadeCatalog {
                 projects: engine.listed(),
                 designations: engine.keyed(),
@@ -2108,7 +2053,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn vessel_resolves_prepared_placement_snapshot_from_a_third_origin() {
         use flotilla_resources::engine_records::KindRecords;
-        let driver = EngineReads::open("driver");
+        let home = flotilla_engine_convoys_testkit::EngineHome::open("driver");
+        let driver = &home.engine;
         let author = driver.other_home("author");
         let kind_snapshot = "placement-snapshot-012345abcdef";
         let kind = |pool: &str| {
@@ -2126,22 +2072,20 @@ mod tests {
         author.kind("ordinary-kind", &kind("cleat")).await;
         driver.receive(&author);
         let reconciler =
-            planning(&driver, "flotilla").with_federated_dependencies(flotilla_protocol::CanonicalHostId::resolved("driver-host"));
-        for (name, origin) in [("local-vessel", None), ("remote-vessel", Some("convoy-origin"))] {
-            // The vessel is only the planner's input: which origin placed it.
-            let mut vessel = flotilla_provisioning_testkit::object::<Vessel>(
-                name,
-                VesselSpec {
-                    convoy_ref: "convoy".to_string(),
-                    vessel_name: "work".to_string(),
-                    fulfilment_kind_ref: kind_snapshot.to_string(),
-                    adopted_checkout_refs: BTreeMap::new(),
-                },
-                Default::default(),
-            );
-            if let Some(origin) = origin {
-                vessel.metadata.annotations.insert(ACTUATOR_SOURCE_ROOT_ANNOTATION.to_string(), origin.to_string());
-            }
+            planning(driver, "flotilla").with_federated_dependencies(flotilla_protocol::CanonicalHostId::resolved("driver-host"));
+        let engine_reads = home.convoys.reads();
+        for convoy_home in ["driver", "convoy-origin"] {
+            // The vessel is only the planner's input: which home its convoy is at.
+            let launch = driver.engine.vessels.request_for(&VesselLaunchRequest {
+                convoy: "convoy".into(),
+                convoy_home: convoy_home.into(),
+                work: "work".into(),
+                host: "driver-host".into(),
+                realisation: None,
+                cap: None,
+            });
+            let record = engine_reads.vessels().expect("vessels").get(&launch, None).expect("read").expect("held");
+            let vessel = vessel_reads::of_launches(engine_reads.as_ref(), vec![record]).expect("read").remove(0);
             let resolve = |name: &'static str, decision: Option<PlacementDecision>| {
                 let (reconciler, vessel) = (&reconciler, &vessel);
                 async move { reconciler.placement_dependency(vessel, name, decision.as_ref()).await }
@@ -2237,7 +2181,7 @@ mod tests {
         let placement = Placement { kind, instance: Some("daytona".into()), capture: None };
         let cloud = cloud_environment_spec(&placement, &Some(built), BTreeSet::new(), &BTreeSet::new()).unwrap().cloud_sandbox.unwrap();
         assert_eq!((cloud.image.as_str(), cloud.image_build_ref.as_deref()), ("", Some("image-identity-amd64-registry")));
-        assert_eq!(composed_image(&placement, None).map(|image| image.identity), Some("identity".to_string()));
+        assert!(composed_image(&placement));
         assert!(cloud_environment_spec(&placement, &None, BTreeSet::new(), &BTreeSet::new())
             .unwrap_err()
             .contains("not frozen at admission"));

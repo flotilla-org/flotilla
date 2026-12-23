@@ -1,6 +1,7 @@
 //! A crew agent run as a conversation of its vessel's Fearnought server (#4531): the real server
 //! and its test feeder on a host-direct vessel, through the daemon's production paths.
 
+use crate::text;
 use std::time::Duration;
 
 use flotilla_daemon_testkit::daemon::TestDaemon;
@@ -9,10 +10,6 @@ use flotilla_protocol::{commands::CommandValue, table::Row, CommandAction};
 use tender_types::{api::PublicationEntry, Availability};
 
 use crate::host_direct_kind;
-
-fn text<'a>(row: &'a Row, column: &str) -> &'a str {
-    row.get(column).and_then(serde_json::Value::as_str).unwrap_or_default()
-}
 
 /// Starts a convoy of the coder mix on `kind`, its coder chosen as `choice`.
 async fn start(daemon: &TestDaemon, name: &str, kind: &str, choice: &str) -> CommandValue {

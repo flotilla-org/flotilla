@@ -25,7 +25,9 @@ use flotilla_provisioning::engine::access_deliveries::HeldDelivery;
 use flotilla_resources::{
     access_delivery::convoy_of_access,
     account_access::{requester_home, requester_material, AccessName},
-    Convoy, PinUnpack, ResourceObject, Vessel,
+    vessel_reads,
+    vessel_records::VesselRecord,
+    Convoy, PinUnpack,
 };
 use flotilla_schema::Timestamp;
 use flotilla_vessel_delivery::{
@@ -296,11 +298,11 @@ struct FrozenCrew {
 
 async fn frozen_crew(state: &ControllerRuntimeState, launch: &AccountLaunch<'_>, vessel_ref: &str) -> Result<FrozenCrew, String> {
     let reads = state.daemon.resource_reads();
-    let vessel = reads
-        .keyed::<Vessel>()
-        .get_read(launch.namespace, vessel_ref)
-        .await
-        .map_err(|error| format!("read vessel `{vessel_ref}` for crew `{}`: {error}", launch.role))?;
+    let lifecycles = state.daemon.lifecycle_reads();
+    let vessel = lifecycles
+        .vessels()?
+        .find(vessel_ref)?
+        .ok_or_else(|| format!("vessel `{vessel_ref}` of crew `{}` is not held here", launch.role))?;
     let convoy = reads
         .keyed::<Convoy>()
         .get_read(launch.namespace, launch.convoy)
@@ -311,16 +313,12 @@ async fn frozen_crew(state: &ControllerRuntimeState, launch: &AccountLaunch<'_>,
         .status
         .as_ref()
         .and_then(|status| status.workflow_snapshot.as_ref())
-        .and_then(|snapshot| snapshot.vessels.iter().find(|vessel_requirement| vessel_requirement.name == vessel.object.spec.vessel_name))
+        .and_then(|snapshot| snapshot.vessels.iter().find(|vessel_requirement| vessel_requirement.name == vessel.work()))
         .and_then(|requirement| requirement.crew.iter().find(|crew| crew.role == launch.role))
         .ok_or_else(|| format!("crew `{}` is missing from convoy `{}`'s frozen vessel `{}`", launch.role, launch.convoy, vessel_ref))?;
     // The crew's Role Address, its access key until the #3108 cut-over.
-    let access = flotilla_resources::access_delivery::access_key(
-        &convoy.object.spec.project_ref,
-        launch.convoy,
-        &vessel.object.spec.vessel_name,
-        launch.role,
-    );
+    let access =
+        flotilla_resources::access_delivery::access_key(&convoy.object.spec.project_ref, launch.convoy, vessel.work(), launch.role);
     Ok(FrozenCrew { access, skills: crew.skills.selected.clone() })
 }
 
@@ -444,17 +442,12 @@ const LOGIN_PUSH_RETRY_LIMIT: u32 = 10;
 /// access's retry, which `convoy explain` shows. After a `rotated` login every stale home is
 /// pushed; otherwise only those whose retry fell due, at most [`LOGIN_PUSH_RETRY_LIMIT`] times
 /// in a row. Answers when the earliest pending retry falls due.
-pub(super) async fn redeliver_central_logins(
-    state: &Arc<ControllerRuntimeState>,
-    namespace: &str,
-    rotated: bool,
-) -> Result<Option<Timestamp>, String> {
+pub(super) async fn redeliver_central_logins(state: &Arc<ControllerRuntimeState>, rotated: bool) -> Result<Option<Timestamp>, String> {
     let Some(material) = state.agent_material.as_ref() else { return Ok(None) };
-    let vessel_records = state.daemon.resource_reads().listed::<Vessel>();
     let now = Timestamp::from_datetime(&state.daemon.clock().now());
     let records = state.access_deliveries().here()?;
     let mut login = None;
-    let vessels = tokio::sync::OnceCell::new();
+    let mut vessels = None;
     let mut next_retry: Option<Timestamp> = None;
     for record in records {
         let Some(landed) = record.spec.needs.get(LOGIN).filter(|landed| HarnessLogin::is_central(&landed.digest)) else { continue };
@@ -479,9 +472,10 @@ pub(super) async fn redeliver_central_logins(
         if landed.digest == digest && retry.is_none() {
             continue;
         }
-        let vessels = vessels
-            .get_or_try_init(|| async { vessel_records.local(namespace).await.map_err(|error| format!("list vessels: {error}")) })
-            .await?;
+        let vessels = match &vessels {
+            Some(vessels) => vessels,
+            None => vessels.insert(vessel_reads::listed_launches_here(state.daemon.lifecycle_reads().as_ref())?),
+        };
         // A record whose vessel is gone goes with its place or convoy.
         let Some(vessel) = record_vessel(vessels, &record) else {
             tracing::debug!(access = %record.spec.access, place = %record.spec.place, "no live vessel for a central Codex login copy");
@@ -489,7 +483,7 @@ pub(super) async fn redeliver_central_logins(
         };
         let push = async {
             let access = match state.ssh_host.get(record.spec.place.as_str()) {
-                Some(profile) => Some(state.vessel_access(profile, &vessel.metadata.name).await?),
+                Some(profile) => Some(state.vessel_access(profile, &vessel.name).await?),
                 None => None,
             };
             let agent = state.vessel_agent(&record.spec.place, access.as_deref()).await?;
@@ -518,14 +512,9 @@ pub(super) async fn redeliver_central_logins(
 }
 
 /// The live vessel an access record's crew is aboard, by the access key [`frozen_crew`] composes.
-fn record_vessel<'a>(vessels: &'a [ResourceObject<Vessel>], record: &HeldDelivery) -> Option<&'a ResourceObject<Vessel>> {
+fn record_vessel<'a>(vessels: &'a [VesselRecord], record: &HeldDelivery) -> Option<&'a VesselRecord> {
     let convoy = convoy_of_access(&record.spec.access)?;
-    let convoy = &convoy;
-    vessels.iter().find(|vessel| {
-        vessel.metadata.deletion_timestamp.is_none()
-            && &vessel.spec.convoy_ref == convoy
-            && access_names_vessel(&record.spec.access, convoy, &vessel.spec.vessel_name)
-    })
+    vessels.iter().find(|vessel| vessel.convoy == convoy && access_names_vessel(&record.spec.access, &convoy, vessel.work()))
 }
 
 /// Whether an access key `{project}/{convoy}/{vessel}/{role}` names this convoy's vessel,

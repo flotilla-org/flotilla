@@ -1,5 +1,6 @@
 //! The `inbox` table as a client reads it: what waits on a person or an agent, what they set aside
 //! and what is over. Every test drives a real daemon as an operator, on virtual time.
+use crate::text;
 use std::time::Duration;
 
 use flotilla_daemon_testkit::{
@@ -21,10 +22,6 @@ use crate::stalls_to_people::{fleet, resume, start, worker_in};
 const MINE: &str = r#"to == "operator""#;
 /// What of it waits.
 const WAITING: &str = r#"to == "operator" && state == "waiting""#;
-
-fn text<'a>(row: &'a Row, field: &str) -> &'a str {
-    row.get(field).and_then(Value::as_str).unwrap_or_default()
-}
 
 /// Invokes `verb` on `subject` as the operator; its result.
 pub(crate) async fn invoke(fleet: &TestDaemon, verb: &str, subject: &str, params: Value) -> Value {

@@ -46,97 +46,15 @@ cfg_node_ptr_list_push_front(Arena *arena, CFG_NodePtrList *list, CFG_Node *node
   n->v = node;
 }
 
-internal CFG_NodePtrArray
-cfg_node_ptr_array_from_list(Arena *arena, CFG_NodePtrList *list)
-{
-  CFG_NodePtrArray array = {0};
-  array.count = list->count;
-  array.v = push_array_no_zero(arena, CFG_Node *, array.count);
-  {
-    U64 idx = 0;
-    for EachNode(n, CFG_NodePtrNode, list->first)
-    {
-      array.v[idx] = n->v;
-      idx += 1;
-    }
-  }
-  return array;
-}
-
 ////////////////////////////////
-//~ rjf: Schema Data Structure Functions
+//~ Paths
 
-internal CFG_SchemaNode *
-cfg_schema_table_insert(Arena *arena, CFG_SchemaTable *table, String8 name, MD_Node *schema)
+// Whether `node`'s children are paths, by the setting it is.
+internal B32
+cfg_node_holds_path(CFG_Node *node)
 {
-  U64 hash = u64_hash_from_str8(name);
-  U64 slot_idx = hash%table->slots_count;
-  CFG_SchemaNode *node = 0;
-  for(CFG_SchemaNode *n = table->slots[slot_idx]; n != 0; n = n->next)
-  {
-    if(str8_match(n->name, name, 0))
-    {
-      node = n;
-      break;
-    }
-  }
-  if(node == 0)
-  {
-    node = push_array(arena, CFG_SchemaNode, 1);
-    node->name = str8_copy(arena, name);
-    node->schema = schema;
-    SLLStackPush(table->slots[slot_idx], node);
-  }
-  return node;
-}
-
-internal MD_Node *
-cfg_schema_from_name(CFG_SchemaTable *table, String8 name)
-{
-  MD_Node *result = &md_nil_node;
-  {
-    U64 hash = u64_hash_from_str8(name);
-    U64 slot_idx = hash%table->slots_count;
-    CFG_SchemaNode *node = 0;
-    for(CFG_SchemaNode *n = table->slots[slot_idx]; n != 0; n = n->next)
-    {
-      if(str8_match(n->name, name, 0))
-      {
-        result = n->schema;
-        break;
-      }
-    }
-  }
-  return result;
-}
-
-internal MD_NodePtrList
-cfg_schemas_from_name(Arena *arena, CFG_SchemaTable *table, String8 name)
-{
-  MD_NodePtrList result = {0};
-  {
-    Temp scratch = scratch_begin(&arena, 1);
-    String8List tasks = {0};
-    String8Node seed_task = {0, name};
-    str8_list_push_node(&tasks, &seed_task);
-    for EachNode(task, String8Node, tasks.first)
-    {
-      MD_Node *schema = cfg_schema_from_name(table, task->string);
-      if(!md_node_is_nil(schema))
-      {
-        md_node_ptr_list_push_front(arena, &result, schema);
-        for MD_EachNode(tag, schema->first_tag)
-        {
-          if(str8_match(tag->string, str8_lit("inherit"), 0))
-          {
-            str8_list_push(scratch.arena, &tasks, tag->first->string);
-          }
-        }
-      }
-    }
-    scratch_end(scratch);
-  }
-  return result;
+  String8 scope = node->parent->string, name = node->string;
+  return wheelhouse_setting_is_path((WheelhouseText){scope.str, scope.size}, (WheelhouseText){name.str, name.size});
 }
 
 ////////////////////////////////
@@ -296,7 +214,7 @@ cfg_node_rec__depth_first(CFG_Node *root, CFG_Node *node)
 //- rjf: serialization
 
 internal String8
-cfg_string_from_tree(Arena *arena, CFG_SchemaTable *schema_table, String8 root_path, CFG_Node *root)
+cfg_string_from_tree(Arena *arena, String8 root_path, CFG_Node *root)
 {
   Temp scratch = scratch_begin(&arena, 1);
   String8List strings = {0};
@@ -306,61 +224,29 @@ cfg_string_from_tree(Arena *arena, CFG_SchemaTable *schema_table, String8 root_p
     {
       NestTask *next;
       CFG_Node *cfg;
-      MD_Node *schema;
       B32 is_simple;
     };
     NestTask *top_nest_task = 0;
     CFG_NodeRec rec = {0};
     for(CFG_Node *c = root; c != &cfg_nil_node; c = rec.next)
     {
-      // rjf: look up parent's schemas
-      MD_NodePtrList schemas = {0};
-      if(top_nest_task != 0)
-      {
-        CFG_Node *parent = top_nest_task->cfg;
-        schemas = cfg_schemas_from_name(scratch.arena, schema_table, parent->string);
-      }
-      
-      // rjf: look up child schema
-      MD_Node *c_schema = &md_nil_node;
-      for(MD_NodePtrNode *n = schemas.first; n != 0 && c_schema == &md_nil_node; n = n->next)
-      {
-        c_schema = md_child_from_string(n->v, c->string, 0);
-      }
-      
       // rjf: push name of this node
       if(c->string.size != 0 || c->first == &cfg_nil_node)
       {
         // rjf: extract the textualized form for this string (we may need to escape / relativize)
         String8 c_serialized_string = c->string;
         {
-          MD_Node *c_schema = &md_nil_node;
-          if(top_nest_task != 0)
-          {
-            c_schema = top_nest_task->schema;
-          }
-          
           // rjf: paths -> relativize
-          if(!md_node_has_tag(c_schema->first, str8_lit("no_relativize"), 0))
+          if(c != root && c->parent != root && cfg_node_holds_path(c->parent))
           {
-            if(str8_match(c_schema->first->string, str8_lit("path"), 0))
+            String8 path_absolute = c->string;
+            String8 path_relative = path_relative_dst_from_absolute_dst_src(arena, path_absolute, root_path);
+            // Keep an explicit directory distinct from an unset path.
+            if(path_absolute.size != 0 && path_relative.size == 0)
             {
-              String8 path_absolute = c->string;
-              String8 path_relative = path_relative_dst_from_absolute_dst_src(arena, path_absolute, root_path);
-              // Keep an explicit directory distinct from an unset path.
-              if(path_absolute.size != 0 && path_relative.size == 0)
-              {
-                path_relative = str8_lit("./");
-              }
-              c_serialized_string = path_relative;
+              path_relative = str8_lit("./");
             }
-            else if(str8_match(c_schema->first->string, str8_lit("path_pt"), 0))
-            {
-              String8 value = c->string;
-              String8TxtPtPair parts = str8_txt_pt_pair_from_string(value);
-              String8 path_relative = path_relative_dst_from_absolute_dst_src(scratch.arena, parts.string, root_path);
-              c_serialized_string = push_str8f(arena, "%S:%I64d:%I64d", path_relative, parts.pt.line, parts.pt.column);
-            }
+            c_serialized_string = path_relative;
           }
           
           // rjf: all strings -> escape
@@ -419,7 +305,6 @@ cfg_string_from_tree(Arena *arena, CFG_SchemaTable *schema_table, String8 root_p
         }
         NestTask *task = push_array(scratch.arena, NestTask, 1);
         task->cfg = c;
-        task->schema = c_schema;
         task->is_simple = is_simple_children_list;
         SLLStackPush(top_nest_task, task);
       }
@@ -848,7 +733,7 @@ cfg_node_child_from_string_or_alloc(CFG_State *state, CFG_Node *parent, String8 
 //- rjf: deserialization
 
 internal CFG_NodePtrList
-cfg_node_ptr_list_from_string(Arena *arena, CFG_State *state, CFG_SchemaTable *schema_table, String8 root_path, String8 string)
+cfg_node_ptr_list_from_string(Arena *arena, CFG_State *state, String8 root_path, String8 string)
 {
   CFG_NodePtrList result = {0};
   Temp scratch = scratch_begin(&arena, 1);
@@ -864,33 +749,15 @@ cfg_node_ptr_list_from_string(Arena *arena, CFG_State *state, CFG_SchemaTable *s
     MD_NodeRec rec = {0};
     for(MD_Node *src_n = tln; !md_node_is_nil(src_n); src_n = rec.next)
     {
-      // rjf: lookup schema for this string
-      MD_Node *schema = &md_nil_node;
-      {
-        MD_NodePtrList schemas = cfg_schemas_from_name(scratch.arena, schema_table, dst_active_parent_n->parent->string);
-        for(MD_NodePtrNode *n = schemas.first; n != 0 && schema == &md_nil_node; n = n->next)
-        {
-          schema = md_child_from_string(n->v, dst_active_parent_n->string, 0);
-        }
-      }
-      
       // rjf: extract & transform metadesk node's string (it is raw textual data, so we need to
       // go escaped -> raw, and derelativize paths)
       String8 dst_n_string = {0};
       {
         String8 src_n_string = src_n->string;
         String8 src_n_string__raw = raw_from_escaped_str8(scratch.arena, src_n_string);
-        if(!md_node_has_tag(schema->first, str8_lit("no_relativize"), 0))
+        if(cfg_node_holds_path(dst_active_parent_n))
         {
-          if(str8_match(schema->first->string, str8_lit("path"), 0))
-          {
-            src_n_string__raw = path_absolute_dst_from_relative_dst_src(scratch.arena, src_n_string__raw, root_path);
-          }
-          else if(str8_match(schema->first->string, str8_lit("path_pt"), 0))
-          {
-            String8TxtPtPair parts = str8_txt_pt_pair_from_string(src_n_string__raw);
-            src_n_string__raw = push_str8f(scratch.arena, "%S:%I64d:%I64d", path_absolute_dst_from_relative_dst_src(scratch.arena, parts.string, root_path), parts.pt.line, parts.pt.column);
-          }
+          src_n_string__raw = path_absolute_dst_from_relative_dst_src(scratch.arena, src_n_string__raw, root_path);
         }
         dst_n_string = src_n_string__raw;
       }
