@@ -111,7 +111,9 @@ def load_commit(commit):
         # With an index of its own, as a contained checkout cannot add a worktree.
         env = os.environ | {"GIT_INDEX_FILE": os.path.join(tmp, "index")}
         git("read-tree", commit, cwd=root, env=env)
-        git("checkout-index", "--all", "--quiet", f"--prefix={tree.replace(os.sep, '/')}/", cwd=root, env=env)
+        # Forced, as CI's own checkout is: older commits hold katzensteg/BUCK and
+        # katzensteg/buck/, one name on a disk that ignores case.
+        git("checkout-index", "--all", "--force", "--quiet", f"--prefix={tree.replace(os.sep, '/')}/", cwd=root, env=env)
         # This checkout's own settings are not in Git, and change attributes.
         local = os.path.join(root, ".buckconfig.local")
         if os.path.exists(local):
