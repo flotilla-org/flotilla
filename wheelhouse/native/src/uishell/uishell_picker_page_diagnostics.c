@@ -12,7 +12,7 @@ struct UIShell_PickerDiag
   UI_Theme *theme;
   Vec2F32 dim, mouse;
   UI_AnimationInfo animation;
-  Arena *arena;
+  Arena *arena, *view_arena;
   WheelhouseCore *core;
   WheelhouseWorkspaceId workspace;
   UIShell_PickerViewState view;
@@ -26,6 +26,8 @@ global struct
   B32 unreachable;
   B32 project_names_agent;
   B32 needs_target;
+  // Each workflow asks for this many texts of its own.
+  U64 texts;
   Arena *arena;
 }
 uishell_picker_canned;
@@ -135,6 +137,11 @@ uishell_picker_canned_preview(const WheelhouseText *argv, size_t count, Wheelhou
       str8_lit("{'value':'macos'},{'value':'linux'},{'value':'windows'}")));
   }
   char *unset = "'source':{'kind':'unset'}";
+  for(U64 i = 0; i < uishell_picker_canned.texts; i += 1)
+  {
+    String8 name = push_str8f(arena, "inputs.%S-%llu", workflow, (unsigned long long)i);
+    str8_list_push(arena, &fields, uishell_picker_canned_field(arena, (char *)name.str, "Text", str8_zero(), unset, str8_zero()));
+  }
   str8_list_push(arena, &fields, uishell_picker_canned_field(arena, "needs", "Needs", str8_zero(), unset, str8_zero()));
   str8_list_push(arena, &fields, uishell_picker_canned_field(arena, "promises", "Promises", change ? str8_lit("pr:change") : str8_zero(),
                                                              change ? "'source':{'kind':'workflow'}" : unset, str8_zero()));
@@ -180,6 +187,8 @@ uishell_picker_diag_open(UIShell_PickerDiag *d, char *last_time)
   WheelhouseIntent intent = {.kind = WHEELHOUSE_INTENT_NEW_WORKSPACE, .workspace_id = d->workspace, .project = uishell_sidebar_text(str8_lit("flotilla"))};
   ok = ok && wheelhouse_apply_intent(d->core, &intent, 0, 0) == WHEELHOUSE_INTENT_ACCEPTED;
   MemoryZeroStruct(&d->view);
+  arena_clear(d->view_arena);
+  d->view.arena = d->view_arena;
   uishell_text_box_clear(&d->view.message);
   d->make = 0;
   d->starts = 0;
@@ -358,7 +367,7 @@ uishell_picker_page_diagnostics(RD_WindowState *ws)
   UI_State *saved_ui = ui_state, *saved_window_ui = ws->ui;
   ws->ui = ui_state_alloc();
   uishell_picker_canned.arena = arena_alloc();
-  UIShell_PickerDiag diag = {.ws = ws, .theme = ws->theme, .dim = v2f32(960, 700), .arena = arena, .animation = {.scroll_animation_rate = 1}}, *d = &diag;
+  UIShell_PickerDiag diag = {.ws = ws, .theme = ws->theme, .dim = v2f32(960, 700), .arena = arena, .view_arena = arena_alloc(), .animation = {.scroll_animation_rate = 1}}, *d = &diag;
   String8 start = str8_lit("###picker_start_button");
 
   PageCheck(uishell_picker_diag_state(d, UIShell_PickerShot_First) && uishell_picker_diag_shows(str8_lit("New in flotilla")) &&
@@ -389,6 +398,31 @@ uishell_picker_page_diagnostics(RD_WindowState *ws)
   uishell_picker_diag_click(d, str8_lit("###picker_changed_link"));
   PageCheck(uishell_parts_diag_same_color(uishell_parts_diag_box(str8_lit("###picker_harness=code_setting_value"))->text_color, uishell_parts_diag_text(str8_lit("Make a change"))->text_color) &&
             str8_match(ui_box_display_string(uishell_parts_diag_box(str8_lit("###picker_model=code_setting_value"))), str8_lit("opus"), 0), "Undo restores both choices");
+
+  uishell_picker_diag_state(d, UIShell_PickerShot_NothingChosen);
+  {
+    UIShell_EditClipboard clip = {0};
+    WM_ClipboardIO saved_clip = wm_clipboard_io;
+    wm_clipboard_io = (WM_ClipboardIO){&clip, uishell_edit_clip_write, uishell_edit_clip_read};
+    uishell_picker_diag_click(d, str8_lit("###picker_message_text"));
+    uishell_picker_diag_type(d, str8_lit("Fix the resize"));
+    uishell_picker_diag_click(d, str8_lit("###picker_copy_button"));
+    wm_clipboard_io = saved_clip;
+    PageCheck(str8_find_needle(str8(clip.bytes, clip.size), 0, str8_lit("Fix the resize"), 0) < clip.size, "Copy as command copies the start, with its message");
+  }
+
+  uishell_picker_canned.texts = 14;
+  uishell_picker_diag_click(d, str8_lit("###picker_work_0_tile"));
+  B32 every_text = 1;
+  for EachIndex(w, 2)
+  {
+    char *workflow = w == 0 ? "talk" : "change";
+    uishell_picker_diag_click(d, push_str8f(arena, "###picker_work_%llu_tile", (unsigned long long)w));
+    for(U64 i = 0; i < uishell_picker_canned.texts; i += 1)
+    { every_text &= !ui_box_is_nil(uishell_parts_diag_box(push_str8f(arena, "###picker_inputs.%s-%llu_setting_box", workflow, (unsigned long long)i))); }
+  }
+  PageCheck(every_text, "every text a workflow asks for has its box, however many, after another workflow's");
+  uishell_picker_canned.texts = 0;
 
   uishell_picker_diag_state(d, UIShell_PickerShot_Unreachable);
   PageCheck(!uishell_picker_diag_shows(str8_lit("Usually codex")) && uishell_picker_diag_shows(str8_lit("…")), "with flotilla unreachable no value is shown");
@@ -468,6 +502,7 @@ uishell_picker_page_diagnostics(RD_WindowState *ws)
   ws->ui = saved_window_ui;
   ui_select_state(saved_ui);
   arena_release(uishell_picker_canned.arena);
+  arena_release(diag.view_arena);
   arena_release(arena);
   return failures == 0;
 }

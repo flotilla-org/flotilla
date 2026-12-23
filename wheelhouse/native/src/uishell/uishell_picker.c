@@ -226,18 +226,25 @@ uishell_picker_said(UIShell_PickerPage *p, String8 text, Vec4F32 color, String8 
   return link.size && uishell_link(l, p->root, end, x0, p->x1, &p->y, link, id);
 }
 
-// The box a text row is typed in: read again when the core changed it.
+// The box a text row is typed in: read again when the core changed it. A row
+// no longer shown gives its box up.
 internal UIShell_TextBox *
 uishell_picker_field(UIShell_PickerViewState *v, WheelhousePicker *shown, WheelhousePickerRow *row)
 {
   U64 key = u64_hash_from_str8(uishell_sidebar_string(row->key));
   UIShell_PickerField *field = 0;
-  for EachElement(i, v->fields)
+  for(UIShell_PickerField *f = v->first_field; f; f = f->next)
   {
-    if(v->fields[i].row == key) { field = &v->fields[i]; break; }
-    if(!field && !v->fields[i].row) { field = &v->fields[i]; }
+    if(f->row == key) { field = f; break; }
+    B32 used = 0;
+    for(U64 i = 0; i < shown->row_count && !used; i += 1) { used = f->row == u64_hash_from_str8(uishell_sidebar_string(shown->rows[i].key)); }
+    if(!used) { field = f; }
   }
-  if(!field) { return 0; }
+  if(!field)
+  {
+    field = push_array(v->arena, UIShell_PickerField, 1);
+    SLLStackPush(v->first_field, field);
+  }
   if(field->row != key || field->texts != shown->texts)
   {
     field->row = key;
@@ -250,7 +257,7 @@ uishell_picker_field(UIShell_PickerViewState *v, WheelhousePicker *shown, Wheelh
 // The options' card: each value, where it comes from, and an open one's
 // choices.
 internal void
-uishell_picker_rows(UIShell_PickerPage *p, WheelhousePicker *shown, String8 command)
+uishell_picker_rows(UIShell_PickerPage *p, WheelhousePicker *shown)
 {
   UIShell_PickerViewState *v = p->v;
   UIShell_Look *l = &p->look;
@@ -275,7 +282,6 @@ uishell_picker_rows(UIShell_PickerPage *p, WheelhousePicker *shown, String8 comm
     if(row->kind == WHEELHOUSE_PICKER_TEXT)
     {
       UIShell_TextBox *box = uishell_picker_field(v, shown, row);
-      if(!box) { continue; }
       U64 before = u64_hash_from_str8(uishell_text_box_text(box));
       UIShell_TextBoxParams params = {
         .id = id,
@@ -329,15 +335,19 @@ uishell_picker_rows(UIShell_PickerPage *p, WheelhousePicker *shown, String8 comm
     { uishell_page_focus(&p->v->focus, ui_key_from_string(list->key, push_str8f(p->scratch, "###%S_setting", id))); }
     y += l->space_xs;
   }
-  if(shown->options && command.size)
+  if(shown->options)
   {
     String8 copy = v->copied ? str8_lit("Copied") : str8_lit("Copy as command");
     F32 copy_w = uishell_button_width(l, copy);
     y += l->space_xs;
     UI_Parent(list) if(uishell_button_quiet(l, r2f32p(l->space_xs, y, l->space_xs + copy_w, y + l->control_h), copy, str8_lit("picker_copy")))
     {
-      wm_set_clipboard_text(command);
-      v->copied = 1;
+      WheelhouseText command = {0};
+      if(wheelhouse_picker_command(p->core, p->workspace, uishell_sidebar_text(uishell_text_box_text(&v->message)), &command))
+      {
+        wm_set_clipboard_text(uishell_sidebar_string(command));
+        v->copied = 1;
+      }
     }
     y += l->control_h;
   }
@@ -486,12 +496,7 @@ uishell_picker_page(UIShell_PickerViewState *v, WheelhouseCore *core, Wheelhouse
     if(v->refusal_size) { uishell_picker_said(p, str8(v->refusal, v->refusal_size), l->refusal, str8_zero(), str8_lit("picker_refused")); }
     else if(wheelhouse_picker_start_refusal(core, workspace, &refused))
     { uishell_picker_said(p, push_str8f(scratch.arena, "flotilla refused the start: %S", uishell_sidebar_string(refused)), l->refusal, str8_zero(), str8_lit("picker_refused")); }
-    if(shown.row_count)
-    {
-      WheelhouseText command = {0};
-      if(shown.options) { wheelhouse_picker_command(core, workspace, uishell_sidebar_text(uishell_text_box_text(&v->message)), &command); }
-      uishell_picker_rows(p, &shown, uishell_sidebar_string(command));
-    }
+    if(shown.row_count) { uishell_picker_rows(p, &shown); }
   }
   uishell_page_end(l, p->root, &v->focus, p->y + l->space_l);
   scratch_end(scratch);
@@ -515,6 +520,7 @@ WH_VIEW_UI_FUNCTION_DEF(picker)
   if(!v->initialized)
   {
     v->initialized = 1;
+    v->arena = rd_push_view_arena();
     uishell_text_box_clear(&v->message);
     UIShell_PickerDraft *draft = uishell_picker_draft(window->id, 0);
     if(draft)

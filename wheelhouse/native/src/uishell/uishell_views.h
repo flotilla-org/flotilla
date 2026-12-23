@@ -69,7 +69,8 @@ struct UIShell_PendingViewState
 typedef struct UIShell_PickerField UIShell_PickerField;
 struct UIShell_PickerField
 {
-  // Its row's key, hashed; 0 when unused.
+  UIShell_PickerField *next;
+  // Its row's key, hashed.
   U64 row;
   // The core's count of texts it changed itself, when this one was read.
   U64 texts;
@@ -82,7 +83,9 @@ struct UIShell_PickerViewState
   B32 initialized;
   UIShell_PageFocus focus;
   UIShell_TextBox message;
-  UIShell_PickerField fields[12];
+  // Lasts as long as the view, and holds the text rows' boxes.
+  Arena *arena;
+  UIShell_PickerField *first_field;
   // Why the last Start could not be made.
   U8 refusal[256];
   U64 refusal_size;
