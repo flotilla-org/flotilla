@@ -23,6 +23,7 @@ use flotilla_state_machines::{
 
 use super::{
     attention::{convoy_of, Attention, Cause, Read},
+    keyed_reads::HeldConvoy,
     moot,
     roles::FleetRoles,
     sweep::already_ended,
@@ -273,16 +274,8 @@ impl MessagePrimitives {
             let inbox = self.person_inbox(namespace, roles, &principal, Some(project)).await?;
             return Ok((Cause::Refused { role: self.standing_role(namespace, ensure, project, role).await? }, inbox));
         };
-        let convoy = self
-            .keyed_reads()
-            .convoy(namespace, name)
-            .await
-            .map_err(|error| error.to_string())?
-            .ok_or_else(|| format!("convoy `{name}` is not in this home's records"))?;
-        let held = Read {
-            address: super::convoy_reference_address(name, &convoy.object.spec.project_ref)?,
-            revision: convoy.object.metadata.resource_version.clone(),
-        };
+        let (convoy, held) =
+            self.convoy_read(namespace, name).await?.ok_or_else(|| format!("convoy `{name}` is not in this home's records"))?;
         let principal = match fact {
             Fact::Stalled { person: Some(person), .. } => person.clone(),
             _ => format!("principal:{}", convoy.object.spec.dispatching_principal_ref.name),
@@ -332,6 +325,32 @@ impl MessagePrimitives {
             }
         };
         Ok((cause, inbox))
+    }
+
+    /// Convoy `name` as this home reads it, and its address at that revision.
+    pub(crate) async fn convoy_read(&self, namespace: &str, name: &str) -> Result<Option<(HeldConvoy, Read)>, String> {
+        let Some(convoy) = self.keyed_reads().convoy(namespace, name).await.map_err(|error| error.to_string())? else { return Ok(None) };
+        let read = Read {
+            address: super::convoy_reference_address(name, &convoy.object.spec.project_ref)?,
+            revision: convoy.object.metadata.resource_version.clone(),
+        };
+        Ok(Some((convoy, read)))
+    }
+
+    /// Sends attention `spec` in place of `replaced`, the open ones homed here that it says again.
+    pub(crate) async fn send_replacing(&self, mut spec: MessageSpec, replaced: &[Resource<Message>]) -> Result<(), String> {
+        if let Some(older) = replaced.first() {
+            // The supersede gate asks that the sender saw the message it replaces, at its version.
+            let reference = MessageRef::new(older.name(), self.home.clone());
+            self.world.update(|world| world.sent.put_at(&sent(&reference), (), Version(older.version().0)));
+            spec.supersedes = Some(reference);
+        }
+        let id = self.inbox.enqueue(spec).await.map_err(|error| error.to_string())?;
+        for older in replaced {
+            self.supersede(older.name(), &id, false).await;
+        }
+        let _ = self.attention_changes.send(());
+        Ok(())
     }
 
     /// The standing role `ensure` declares, read at its declaration's revision.
@@ -385,20 +404,9 @@ impl Attentions for MessagePrimitives {
         }
         let roles = self.roles(namespace).await?;
         let (cause, inbox) = self.cause(namespace, &roles, &attention.fact).await?;
-        let mut spec = Attention { cause, reason: attention.reason.clone() }.spec(&roles, inbox)?;
-        let replaced: Vec<&Held> = open.iter().filter(|held| held.home == self.home).collect();
-        if let Some(older) = replaced.first() {
-            // The supersede gate asks that the sender saw the message it replaces, at its version.
-            let reference = MessageRef::new(older.message.name(), older.home.clone());
-            self.world.update(|world| world.sent.put_at(&sent(&reference), (), Version(older.message.version().0)));
-            spec.supersedes = Some(reference);
-        }
-        let id = self.inbox.enqueue(spec).await.map_err(|error| error.to_string())?;
-        for older in replaced {
-            self.supersede(older.message.name(), &id, false).await;
-        }
-        let _ = self.attention_changes.send(());
-        Ok(())
+        let spec = Attention { cause, reason: attention.reason.clone() }.spec(&roles, inbox)?;
+        let replaced: Vec<_> = open.into_iter().filter(|held| held.home == self.home).map(|held| held.message).collect();
+        self.send_replacing(spec, &replaced).await
     }
 
     async fn clear(&self, namespace: &str, sender: Sender, subject: &Subject) -> Result<(), String> {

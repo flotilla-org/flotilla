@@ -155,7 +155,7 @@ const NOT_IDENTIFIED: Waiting = "waiting for the first hook: its AgentSession na
 const NO_CONVOY: Waiting = "its AgentSession names no convoy or role";
 const NO_HOME: Waiting = "its launch recorded no harness home";
 const NO_VERSION: Waiting = "its launch recorded no harness version";
-const NO_LOG: Waiting = "its launch's harness version has no recorded session log";
+pub(super) const NO_LOG: Waiting = "its launch's harness version has no recorded session log";
 
 impl CrewLaunch {
     /// A feeder's launch, when it is a crew's.

@@ -19,3 +19,4 @@ mod seat_starters;
 mod subject_supersession;
 #[path = "../../../../tests/support/integration_modules.rs"]
 mod test_module_registration;
+mod unconfirmed;

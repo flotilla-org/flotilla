@@ -8,7 +8,6 @@
 //! passes run on events, never on a timer.
 
 use flotilla_engine_messages::MessagePrimitives;
-use flotilla_engine_messages_testkit::agent_session_request;
 use flotilla_resources::{MessagePhase, MessageRelation};
 use flotilla_schema::Timestamp;
 use flotilla_state_machines::machines::agent_session::Activity;
@@ -143,7 +142,10 @@ fn request_crew_session_in(
 /// Marks crew launch `launch` running its agent under pool session `session`, with its AgentSession
 /// as its first hook creates it.
 fn run_crew_session(daemon: &Arc<InProcessDaemon>, agent: &flotilla_resources::terminal_records::AgentLaunch, launch: &str, session: &str) {
-    daemon.message_primitives().sessions().ensure(launch, agent_session_request(), Timestamp(0)).expect("the launch's session");
+    let reads = daemon.lifecycle_reads();
+    let vessel = reads.terminals().expect("terminals").get(launch, None).expect("read the launch").expect("the launch").vessel;
+    let request = flotilla_engine_messages::session_request(reads.vessels().expect("vessels"), vessel.as_deref(), "coder");
+    daemon.message_primitives().sessions().ensure(launch, request.expect("its seat"), Timestamp(0)).expect("the launch's session");
     engine(daemon).terminals.ready(
         launch,
         session,
