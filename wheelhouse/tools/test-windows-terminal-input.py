@@ -51,6 +51,19 @@ def terminal_ready(data):
             flags is not None and flags & 3 == 3)
 
 
+def button_events(data):
+    return [(int(button), int(x), int(y), action) for button, x, y, action in
+            re.findall(rb"\x1b\[<([012]);(\d+);(\d+)([Mm])", data)]
+
+
+def completed_clicks(data, count):
+    """The left button's presses, once `count` of them have been released too."""
+    events = [event for event in button_events(data) if event[0] == 0]
+    if sum(action == b"m" for *_, action in events) < count:
+        return None
+    return [(x, y) for _, x, y, action in events if action == b"M"]
+
+
 def capture_input(directory):
     kernel = C.WinDLL("kernel32", use_last_error=True)
     kernel.GetStdHandle.restype = W.HANDLE
@@ -227,11 +240,9 @@ def check(executable):
             wait(lambda: b"\x1b[<0;" in data(), "first mouse press")
             print(f"READY: first mouse input after {time.monotonic() - pressed:.3f}s")
             click(570, 240)
-            def left_presses():
-                return [(int(x), int(y)) for x, y in
-                        re.findall(rb"\x1b\[<0;(\d+);(\d+)M", data())]
-            mouse = wait(lambda: left_presses() if len(left_presses()) >= 2 else None,
-                         "two mouse presses")
+            # Both releases too: one that arrived later would be read as part of
+            # the batch below.
+            mouse = wait(lambda: completed_clicks(data(), 2), "two mouse clicks")
             if len(mouse) < 2 or (mouse[-1][0] - mouse[-2][0],
                                   mouse[-1][1] - mouse[-2][1]) != (120, 40):
                 failures.append(f"mouse presses lost message coordinates: {mouse!r}")
@@ -246,11 +257,10 @@ def check(executable):
                                           (0x204, 0x205, 2, 2)]:
                 post(down, flag, 450 | (260 << 16))
                 post(up, 0, 490 | (280 << 16))
-            def button_events():
-                return [(int(b), int(x), int(y), action) for b, x, y, action in
-                        re.findall(rb"\x1b\[<([012]);(\d+);(\d+)([Mm])", data()[start:])]
-            buttons = wait(lambda: button_events() if len(button_events()) >= 6 else None,
-                           "six ordered button events")
+            def batch():
+                events = button_events(data()[start:])
+                return events if len(events) >= 6 else None
+            buttons = wait(batch, "six ordered button events")
             if ([(b, a) for b, _, _, a in buttons] !=
                     [(b, a) for b in range(3) for a in (b"M", b"m")] or
                     any((buttons[i+1][1] - buttons[i][1],

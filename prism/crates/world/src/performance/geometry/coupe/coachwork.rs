@@ -1,7 +1,7 @@
 use super::*;
 
-const SEAL: Finish = Finish(v(0.005, 0.007, 0.011), 0.82, 0.);
-const SATIN: Finish = Finish(v(0.045, 0.059, 0.092), 0.34, 0.);
+const SEAL: Finish = Shading::Plain.finish(v(0.005, 0.007, 0.011), 0.82, 0.);
+const SATIN: Finish = Shading::Plain.finish(v(0.045, 0.059, 0.092), 0.34, 0.);
 
 fn ramp(x: f32) -> f32 {
     let t = x.clamp(0., 1.);
@@ -95,7 +95,7 @@ pub(super) fn door(m: &mut Model, s: f32, paint: Finish, trim: Finish) {
     }
     // Flush oval latch. Project its return edges onto the curved shoulder.
     let latch = |t: f32, r: f32, d: f32| {
-        let (a, b) = (t * TAU).sin_cos();
+        let (a, b) = surface::sin_cos(t * TAU);
         let z = -0.309 + 0.097 * r * b;
         point(z, 0.156 + 0.043 * r * a, d)
     };
@@ -125,7 +125,7 @@ pub(super) fn mirror(m: &mut Model, s: f32, paint: Finish) {
         ],
     );
     m.skin(16, 8, CARBON, |u, t| {
-        let (a, b) = (u * TAU).sin_cos();
+        let (a, b) = surface::sin_cos(u * TAU);
         base + v(s * 0.147 * t, (0.979 - base.y) * t, -0.071 * t)
             + v(0., 0.019 * a, 0.032 * b) * (1.5 - t)
     });
@@ -141,7 +141,7 @@ pub(super) fn mirror(m: &mut Model, s: f32, paint: Finish) {
         (0.84, -0.047, 0.002, -0.052, METAL),
     ] {
         m.skin(1, 40, mat, |u, t| {
-            let (a, b) = (t * TAU).sin_cos();
+            let (a, b) = surface::sin_cos(t * TAU);
             let r = r0 + (r1 - r0) * u;
             v(
                 s * (1.005 + 0.134 * b * r),

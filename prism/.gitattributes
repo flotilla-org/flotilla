@@ -1,0 +1,10 @@
+crates/fathom/src/shaders/*.wgsl linguist-generated=true
+crates/world/tests/rail/observer.wgsl linguist-generated=true
+crates/world/src/world.wgsl linguist-generated=true
+crates/world/src/plain.wgsl linguist-generated=true
+crates/world/src/display-*.wgsl linguist-generated=true
+crates/world/src/surfel-*.wgsl linguist-generated=true
+crates/world/src/guide.wgsl linguist-generated=true
+crates/world/src/spray.wgsl linguist-generated=true
+crates/world/src/rigid.wgsl linguist-generated=true
+crates/world/src/hdr.wgsl linguist-generated=true

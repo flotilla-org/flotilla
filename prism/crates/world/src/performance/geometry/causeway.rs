@@ -217,9 +217,9 @@ impl Causeway {
                 (std::f32::consts::PI * u).sin().max(0.)
             })
         });
-        let brass = Finish(v(0.93, 0.42, 0.11), 0.21, 0.08);
-        let ice = Finish(CYAN, 0.16, 2.4);
-        let amber = Finish(v(1., 0.23, 0.04), 0.19, 2.3);
+        let brass = Shading::Plain.finish(v(0.93, 0.42, 0.11), 0.21, 0.08);
+        let ice = Shading::Plain.finish(CYAN, 0.16, 2.4);
+        let amber = Shading::Plain.finish(v(1., 0.23, 0.04), 0.19, 2.3);
         let mut m = Model {
             mesh,
             origin: Vec3::ZERO,
@@ -335,7 +335,7 @@ impl Causeway {
         let mut car = crate::CoupePose::level(Vec3::ZERO, 0., 0.);
         car.spin = [distance / (scale * crate::tyre::RADIUS); 4];
         let from = m.mesh.rigid.len();
-        crate::Coupe::Rose.append(m.mesh, &car, None, false);
+        crate::Coupe::Rose.append_in(m.mesh, &car, None, coupe::Space::Course);
         // The miniature follows a separate scaled keyboard path.
         m.mesh.bake_from(from);
         let elevation = 0.015

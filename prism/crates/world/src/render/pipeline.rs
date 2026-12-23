@@ -2,6 +2,12 @@
 use super::*;
 use std::sync::{Arc, Weak};
 
+// Format before writing so concurrent native diagnostics cannot split a row.
+pub(super) fn trace(row: String) {
+    use std::io::Write;
+    let _ = std::io::stderr().write_all(row.as_bytes());
+}
+
 pub(super) enum Pipeline {
     Ready(RenderPipeline),
     Deferred(Arc<Deferred>),
@@ -12,15 +18,33 @@ pub(super) struct Deferred {
     recipe: Recipe,
     layout: PipelineLayout,
     compiled: std::sync::OnceLock<RenderPipeline>,
+    trace: bool,
 }
 
 impl Deferred {
-    fn get(&self) -> &RenderPipeline {
-        self.compiled.get_or_init(|| {
+    fn get(&self, source: &'static str) -> &RenderPipeline {
+        // Already resident draws do not sample the clock or format a trace.
+        if let Some(pipeline) = self.compiled.get() {
+            return pipeline;
+        }
+        let start = self.trace.then(std::time::Instant::now);
+        let mut built = false;
+        let pipeline = self.compiled.get_or_init(|| {
+            built = true;
             self.recipe
                 .compile(&self.device, Some(&self.layout), &[], false)
                 .0
-        })
+        });
+        if let Some(start) = start {
+            trace(format!(
+                "Prism effect vs={} fs={} source={source} built={built} elapsed_us={} thread={}\n",
+                self.recipe.vs,
+                self.recipe.fs.unwrap_or("none"),
+                start.elapsed().as_micros(),
+                std::thread::current().name().unwrap_or("unnamed")
+            ));
+        }
+        pipeline
     }
 }
 
@@ -30,7 +54,7 @@ impl std::ops::Deref for Pipeline {
     fn deref(&self) -> &RenderPipeline {
         match self {
             Self::Ready(pipeline) => pipeline,
-            Self::Deferred(job) => job.get(),
+            Self::Deferred(job) => job.get("draw"),
         }
     }
 }
@@ -58,7 +82,7 @@ impl PipelineWarmup {
         let Some(job) = self.0.upgrade() else {
             return false;
         };
-        job.get();
+        job.get("warmup");
         true
     }
 }
@@ -237,6 +261,7 @@ pub(super) struct Factory<'a> {
     pub spray: &'a ShaderModule,
     pub depth: depth::Policy,
     pub defer: bool,
+    pub trace: bool,
 }
 
 impl Factory<'_> {
@@ -249,6 +274,7 @@ impl Factory<'_> {
         samples: u32,
         output: TextureFormat,
     ) -> Pass {
+        let start = self.trace.then(std::time::Instant::now);
         let device = self.device;
         let shader = self.world;
         #[cfg(feature = "water")]
@@ -294,6 +320,7 @@ impl Factory<'_> {
                 recipe,
                 layout,
                 compiled: Default::default(),
+                trace: self.trace,
             };
             (Pipeline::Deferred(Arc::new(job)), None, lighting)
         } else {
@@ -311,6 +338,15 @@ impl Factory<'_> {
             self.shadow_layouts.push((layout, entries.len()));
             self.shadow_layouts.len() - 1
         });
+        if let Some(start) = start {
+            trace(format!(
+                "Prism pass vs={vs} fs={} deferred={} build_us={} thread={}\n",
+                fs.unwrap_or("none"),
+                matches!(pipeline, Pipeline::Deferred(_)),
+                start.elapsed().as_micros(),
+                std::thread::current().name().unwrap_or("unnamed")
+            ));
+        }
         Pass {
             reverse,
             pipeline,
@@ -325,14 +361,15 @@ impl Factory<'_> {
 fn first_use_with_updated_lighting() -> Result<(), Box<dyn std::error::Error>> {
     let adapter = crate::block_on(Instance::default().request_adapter(&Default::default()))?;
     let (device, _) = crate::block_on(adapter.request_device(&Default::default()))?;
-    let mut renderer = Renderer::with_options(
-        &device,
-        TextureFormat::Rgba8UnormSrgb,
-        RendererOptions {
+    let mut renderer = RendererStartup {
+        trace: true,
+        options: RendererOptions {
             defer_effects: true,
             ..Default::default()
         },
-    );
+        ..Default::default()
+    }
+    .build(&device, TextureFormat::Rgba8UnormSrgb);
     renderer.refresh_sampling(&device);
     for pass in [
         &renderer.guide,
@@ -361,14 +398,15 @@ fn first_use_with_updated_lighting() -> Result<(), Box<dyn std::error::Error>> {
 fn queued_work_follows_renderer_lifetime() -> Result<(), Box<dyn std::error::Error>> {
     let adapter = crate::block_on(Instance::default().request_adapter(&Default::default()))?;
     let (device, _) = crate::block_on(adapter.request_device(&Default::default()))?;
-    let mut renderer = Renderer::with_options(
-        &device,
-        TextureFormat::Rgba8UnormSrgb,
-        RendererOptions {
+    let mut renderer = RendererStartup {
+        trace: true,
+        options: RendererOptions {
             defer_effects: true,
             ..Default::default()
         },
-    );
+        ..Default::default()
+    }
+    .build(&device, TextureFormat::Rgba8UnormSrgb);
     let tickets: Vec<_> = renderer.pending_pipelines(Effect::Glass).collect();
     assert_eq!(tickets.len(), 2);
     let duplicate = renderer.pending_pipelines(Effect::Glass).next().unwrap();

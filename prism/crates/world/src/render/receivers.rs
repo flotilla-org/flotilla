@@ -6,13 +6,33 @@ use wgpu::{Buffer, Device, Queue};
 
 const STRIDE: usize = size_of::<PanelContacts>();
 
+// Local addresses start at zero in each mesh. Pack the root first, then
+// each mounted source in placement order. Parts carries the corresponding
+// offsets so a reorder never invalidates resident vertex buffers.
+pub(super) fn row_count(mesh: &Mesh) -> usize {
+    let local = mesh.surface_contacts.len()
+        + mesh
+            .assemblies
+            .iter()
+            .map(|m| m.source.surface_contacts.len())
+            .sum::<usize>();
+    assert!(local * crate::contact::WORDS < 1 << 24);
+    1 + mesh.assemblies.len() + local
+}
+
 pub(super) fn refresh(cache: &mut Vec<PanelContacts>, mesh: &Mesh) -> std::ops::Range<usize> {
-    let len = mesh.assemblies.len() + 1;
+    let len = row_count(mesh);
     let mut first = len;
     let mut end = 0;
     cache.truncate(len);
-    let rows =
-        std::iter::once(&mesh.panel_contacts).chain(mesh.assemblies.iter().map(|m| &m.contacts));
+    let rows = std::iter::once(&mesh.panel_contacts)
+        .chain(mesh.assemblies.iter().map(|m| &m.contacts))
+        .chain(&mesh.surface_contacts)
+        .chain(
+            mesh.assemblies
+                .iter()
+                .flat_map(|m| &m.source.surface_contacts),
+        );
     for (index, row) in rows.enumerate() {
         if let Some(old) = cache.get_mut(index) {
             if bytemuck::bytes_of(old) == bytemuck::bytes_of(row) {

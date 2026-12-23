@@ -21,7 +21,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::{
-    model::{FakeForge, ForgeError, IssueFilter, ItemEdit, ItemState, NewPull, PullFilter, Refusal, RepoRef, StateFilter},
+    model::{FakeForge, ForgeError, IssueFilter, ItemEdit, ItemState, NewIssue, NewPull, PullFilter, Refusal, RepoRef, StateFilter},
     render::{self, Urls},
 };
 
@@ -218,6 +218,12 @@ impl Call<'_> {
                 Ok(json_response(StatusCode::OK, &render::combined_status(&self.urls(&repo)?.as_urls(), sha, status)))
             }
             (Method::GET, Route::Issues(repo)) => self.list_issues(&repo, &query),
+            (Method::POST, Route::Issues(repo)) => {
+                query.only(&[])?;
+                let body: CreateIssueOption = self.json_body()?;
+                let item = self.forge.create_issue(&repo, NewIssue { title: body.title, body: body.body, ..NewIssue::default() })?;
+                Ok(json_response(StatusCode::CREATED, &render::issue(&self.urls(&repo)?.as_urls(), &item)))
+            }
             (Method::POST, Route::IssueComments(repo, number)) => {
                 query.only(&[])?;
                 let body: CreateIssueCommentOption = self.json_body()?;
@@ -496,6 +502,15 @@ struct MergePullOption {
     style: String,
     #[serde(default)]
     head_commit_id: Option<String>,
+}
+
+/// Forgejo's `CreateIssueOption`, limited to the fields the staging lane's driver sends.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CreateIssueOption {
+    title: String,
+    #[serde(default)]
+    body: String,
 }
 
 /// Forgejo's `CreateIssueCommentOption`.

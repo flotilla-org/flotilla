@@ -6,7 +6,7 @@ fn datum(h: f32, x: f32) -> Vec3 {
 }
 
 fn foil(h: f32, flap: bool, x: f32, angle: f32) -> Vec3 {
-    let (s, c) = angle.sin_cos();
+    let (s, c) = surface::sin_cos(angle);
     let t = 0.5 - 0.5 * c;
     // Round leading edge, narrowing trailing edge and upward exit ramp.
     let (z, y, depth) = if flap {
@@ -32,7 +32,7 @@ fn endplate(m: &mut Model, h: f32, s: f32, paint: Finish) {
     ];
     for pair in profile.windows(2) {
         m.skin(64, 1, pair[0].5, |u, t| {
-            let (sin, cos) = (-s * TAU * u).sin_cos();
+            let (sin, cos) = surface::sin_cos(-s * TAU * u);
             let k = (sin.powi(8) + cos.powi(8)).powf(-0.125);
             let ring =
                 |(x, w, r, y, z, _)| datum(h, s) + v(s * x, y + r * sin * k, z + w * cos * k);

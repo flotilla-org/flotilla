@@ -1,8 +1,8 @@
 use super::*;
 
-const GRAPHITE: Finish = Finish(v(0.062, 0.073, 0.103), 0.26, 0.);
-const BRONZE: Finish = Finish(v(0.49, 0.28, 0.12), 0.29, 0.);
-const TITANIUM: Finish = Finish(v(0.14, 0.22, 0.48), 0.17, 0.);
+const GRAPHITE: Finish = Shading::Plain.finish(v(0.062, 0.073, 0.103), 0.26, 0.);
+const BRONZE: Finish = Shading::Plain.finish(v(0.49, 0.28, 0.12), 0.29, 0.);
+const TITANIUM: Finish = Shading::Plain.finish(v(0.14, 0.22, 0.48), 0.17, 0.);
 
 pub(super) fn exhaust(m: &mut Model, p: Vec3, i: usize) {
     // Staggered double-wall outlets. The rolled lip curls into a second
@@ -33,7 +33,7 @@ pub(super) fn exhaust(m: &mut Model, p: Vec3, i: usize) {
         ],
     );
     for n in 0..24 {
-        let (s, c) = (TAU * n as f32 / 24.).sin_cos();
+        let (s, c) = surface::sin_cos(TAU * n as f32 / 24.);
         let radial = v(c, s, 0.);
         let root = p + radial * 0.066;
         m.blade(
@@ -57,7 +57,7 @@ pub(super) fn rear_aero(m: &mut Model, side: usize, trim: Finish) {
             let p = v(x, y, -2.069);
             let ring = |r| {
                 std::array::from_fn::<_, 6, _>(|i| {
-                    let (s, c) = (TAU * i as f32 / 6.).sin_cos();
+                    let (s, c) = surface::sin_cos(TAU * i as f32 / 6.);
                     p + v(s, c, 0.) * r
                 })
             };

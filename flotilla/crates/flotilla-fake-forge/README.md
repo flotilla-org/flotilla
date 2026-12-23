@@ -4,11 +4,12 @@ A fake Forgejo service shared by a multi-host rehearsal fleet (#3374). One
 process holds one forge for the whole fleet, so pull request and
 issue numbers are unique across hosts. Flotilla's Forgejo change-request and
 issue providers talk to it unchanged over HTTPS. It answers only the requests
-those providers make, and the two writes the staging lane's driver
-(`scripts/staging-lane/drive`) adds when it promotes a batch: a merge naming the
-head it tested (`head_commit_id`, refused with 409 once the head has moved) and
-a comment (`POST /repos/{owner}/{repo}/issues/{n}/comments`). It refuses, logs
-and counts every other request.
+those providers make, and the three writes the staging lane's driver
+(`scripts/staging-lane/drive`) adds: a merge naming the head a batch tested
+(`head_commit_id`, refused with 409 once the head has moved), a comment
+(`POST /repos/{owner}/{repo}/issues/{n}/comments`) and an issue for an
+unreliable test (`POST /repos/{owner}/{repo}/issues`, title and body). It
+refuses, logs and counts every other request.
 
 With `state_file`, the forge writes its repositories, pull requests, issues,
 comments and reviews to that file before answering each change, and restores

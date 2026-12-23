@@ -1,8 +1,8 @@
 use super::*;
 
-const LINER: Finish = Finish(v(0.006, 0.008, 0.011), 0.86, 0.);
-const SEAL: Finish = Finish(v(0.024, 0.026, 0.032), 0.58, 0.);
-const ENAMEL: Finish = Finish(v(0.71, 0.038, 0.014), 0.235, 0.);
+const LINER: Finish = Shading::Plain.finish(v(0.006, 0.008, 0.011), 0.86, 0.);
+const SEAL: Finish = Shading::Plain.finish(v(0.024, 0.026, 0.032), 0.58, 0.);
+const ENAMEL: Finish = Shading::Plain.finish(v(0.71, 0.038, 0.014), 0.235, 0.);
 
 pub(super) fn housing(m: &mut Model, s: f32, axle: f32, paint: Finish) {
     // The tub and folded returns close against both ends of the sill.
@@ -18,7 +18,7 @@ pub(super) fn housing(m: &mut Model, s: f32, axle: f32, paint: Finish) {
             )
         });
     }
-    let arc = |t: f32| (t * TAU * 0.5).sin_cos();
+    let arc = |t: f32| surface::sin_cos(t * TAU * 0.5);
     m.skin(6, 64, LINER, |u, t| {
         let (sin, cos) = arc(t);
         let z = axle + LINER_SPAN * cos;
@@ -86,7 +86,7 @@ pub(super) fn housing(m: &mut Model, s: f32, axle: f32, paint: Finish) {
 pub(super) fn caliper(m: &mut Model, s: f32) {
     // Fixed to the upright. Follow the drilled rotor inside the spokes.
     let section = |angle: f32| {
-        let (sn, cs) = angle.sin_cos();
+        let (sn, cs) = surface::sin_cos(angle);
         let radial = v(0., sn, -cs);
         let point = |x, r| X * (s * x) + radial * r;
         [
@@ -111,7 +111,7 @@ pub(super) fn caliper(m: &mut Model, s: f32) {
         m.face([c, d, e, f], ENAMEL);
     }
     for angle in [-0.32f32, 0., 0.32] {
-        let (sn, cs) = angle.sin_cos();
+        let (sn, cs) = surface::sin_cos(angle);
         let p = v(0.11 * s, 0.183 * sn, -0.183 * cs);
         m.lathe(
             p,

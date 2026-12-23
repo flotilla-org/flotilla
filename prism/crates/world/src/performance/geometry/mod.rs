@@ -8,15 +8,41 @@ use super::{CYAN, PINK};
 use crate::Ground;
 use crate::Mesh;
 use glam::{vec3 as v, Mat3, Vec3};
-#[derive(Clone, Copy, PartialEq)]
-struct Finish(Vec3, f32, f32);
-const RUBBER: Finish = Finish(v(0.012, 0.015, 0.022), 0.84, 0.);
-const CARBON: Finish = Finish(v(0.024, 0.033, 0.063), 0.34, 0.);
-const METAL: Finish = Finish(v(0.42, 0.50, 0.62), 0.22, 0.);
-const GLASS: Finish = Finish(v(0.026, 0.082, 0.16), 0.09, 0.12);
-const TAIL: Finish = Finish(v(1., 0.018, 0.042), 0.18, 5.);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Shading {
+    Plain,
+    Metal { flat_faces: bool },
+    Paint,
+    Glass,
+}
+
+#[derive(Clone, Copy)]
+struct Finish {
+    color: Vec3,
+    roughness: f32,
+    emission: f32,
+    shading: Shading,
+}
+
+impl Shading {
+    const fn finish(self, color: Vec3, roughness: f32, emission: f32) -> Finish {
+        Finish {
+            color,
+            roughness,
+            emission,
+            shading: self,
+        }
+    }
+}
+
+const RUBBER: Finish = Shading::Plain.finish(v(0.012, 0.015, 0.022), 0.84, 0.);
+const CARBON: Finish = Shading::Plain.finish(v(0.024, 0.033, 0.063), 0.34, 0.);
+const METAL: Finish = Shading::Metal { flat_faces: true }.finish(v(0.42, 0.50, 0.62), 0.22, 0.);
+const GLASS: Finish = Shading::Glass.finish(v(0.026, 0.082, 0.16), 0.09, 0.12);
+const TAIL: Finish = Shading::Plain.finish(v(1., 0.018, 0.042), 0.18, 5.);
 #[cfg(feature = "coupe")]
-const WHITE: Finish = Finish(v(0.74, 0.91, 1.), 0.18, 3.);
+const WHITE: Finish = Shading::Plain.finish(v(0.74, 0.91, 1.), 0.18, 3.);
+#[cfg(feature = "boats")]
 const AMBER: Vec3 = v(1., 0.35, 0.012);
 struct Model<'a> {
     mesh: &'a mut Mesh,
@@ -24,14 +50,24 @@ struct Model<'a> {
     axes: Mat3,
 }
 impl Model<'_> {
-    fn face<const N: usize>(&mut self, points: [Vec3; N], Finish(c, r, e): Finish) {
-        let kind = if Finish(c, r, e) == METAL { 3. } else { 0. };
+    fn face<const N: usize>(&mut self, points: [Vec3; N], finish: Finish) {
+        let kind = if matches!(finish.shading, Shading::Metal { flat_faces: true }) {
+            3.
+        } else {
+            0.
+        };
         let (a, b, d) = (points[0], points[1], points[N - 1]);
         let n = self.axes * (b - a).cross(d - a).normalize_or_zero();
         let i = self.mesh.vertices.len() as u32;
         for p in points {
-            self.mesh
-                .vertex(self.origin + self.axes * p, n, c, r, e, kind);
+            self.mesh.vertex(
+                self.origin + self.axes * p,
+                n,
+                finish.color,
+                finish.roughness,
+                finish.emission,
+                kind,
+            );
         }
         self.mesh.indices.extend_from_slice(&[i, i + 1, i + 2]);
         if N == 4 {
@@ -70,7 +106,7 @@ const LAMP_WIDTH: f32 = 3.18;
 const LAMP_DEPTH: f32 = 0.68;
 #[cfg(feature = "racing")]
 fn diffuser(light: Finish) -> Finish {
-    Finish(light.0.lerp(WHITE.0, 0.48), 0.27, 8.)
+    Shading::Plain.finish(light.color.lerp(WHITE.color, 0.48), 0.27, 8.)
 }
 // Each half of the gantry carries a translucent luminaire, two outer
 // chords and a diagonal web. Build in beam coordinates so the braces
@@ -183,7 +219,7 @@ pub(crate) fn course(mesh: &mut Mesh, g: &Ground, time: f32) {
     trackside::place(m.mesh, g, travel);
     let mut lamps = [crate::StripLight::default(); 6];
     for s in [-1., 1.] {
-        let light = Finish(if s < 0. { CYAN } else { PINK }, 0.25, 2.);
+        let light = Shading::Plain.finish(if s < 0. { CYAN } else { PINK }, 0.25, 2.);
         for i in 0..3 {
             let z = trackside::station(5. + 17. * i as f32, travel);
             let foot = v(5.45 * s, g.height(5.45 * s, z) - 0.18, z);
@@ -195,7 +231,7 @@ pub(crate) fn course(mesh: &mut Mesh, g: &Ground, time: f32) {
             lamps[slot] = crate::StripLight {
                 center: lens.extend(LAMP_WIDTH * 0.5).to_array(),
                 across: across.extend(LAMP_DEPTH * 0.5).to_array(),
-                radiance: (source.0 * source.2).extend(0.).to_array(),
+                radiance: (source.color * source.emission).extend(0.).to_array(),
             };
             m.axes = Mat3::IDENTITY;
         }

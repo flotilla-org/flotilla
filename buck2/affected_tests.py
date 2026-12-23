@@ -172,6 +172,31 @@ def changed_targets(before, after, paths, modes, imports):
     return changed
 
 
+def files_changed(base, head):
+    """Each file changed -> [old mode, new mode, old, new, status]."""
+    # Entries are `:<old mode> <new mode> <old> <new> <status>`, then the path.
+    fields = git("diff", "--raw", "-z", "--no-renames", f"{base}...{head}").split("\0")
+    return {path: entry[1:].split() for entry, path in zip(fields[::2], fields[1::2])}
+
+
+def above(entries, base_tree, head_tree, imports, used):
+    """The targets a change alters with all above them, and None; or None and
+    why that is every target. The trees are load_commit's or load_tree's."""
+    if base_tree is None or head_tree is None:
+        return None, "Buck cannot load both commits"
+    (base_config, before), (config, after) = base_tree, head_tree
+    if base_config != config:
+        return None, "Buck's configuration changed"
+    modes = {path for path, (old, new, *_) in entries.items() if old != new or new == "120000"}
+    changed = changed_targets(before, after, set(entries), modes, imports)
+    selected = reached(changed, used)
+    platform = config["root//build.execution_platforms"]
+    if platform in selected:
+        return None, f"{platform} is the execution platform"
+    print(f"affected_tests.py: {len(changed)} targets changed", file=sys.stderr)
+    return selected, None
+
+
 def main(base, head):
     return affected(base, head, TESTS)
 
@@ -182,9 +207,7 @@ def affected(base, head, template, drivers=()):
     caller runs those targets with: a change to one selects them all."""
     if git("rev-parse", f"{head}^{{commit}}") != git("rev-parse", "HEAD"):
         sys.exit(f"affected_tests.py: {head} is not checked out")
-    # Entries are `:<old mode> <new mode> <old> <new> <status>`, then the path.
-    fields = git("diff", "--raw", "-z", "--no-renames", f"{base}...{head}").split("\0")
-    entries = {path: entry[1:].split() for entry, path in zip(fields[::2], fields[1::2])}
+    entries = files_changed(base, head)
     if not entries:
         return set()
 
@@ -198,24 +221,33 @@ def affected(base, head, template, drivers=()):
     for path in drivers:
         if path in entries:
             return everything(f"{path} runs these targets")
-    modes = {path for path, (old, new, *_) in entries.items() if old != new or new == "120000"}
     with concurrent.futures.ThreadPoolExecutor() as pool:
         base_tree = pool.submit(load_commit, git("merge-base", base, head).strip())
-        config, after = load_tree(".")
+        head_tree = load_tree(".")
         imports = rule_files()
         base_tree = base_tree.result()
-    if base_tree is None:
-        return everything(f"Buck cannot load {base}")
-    base_config, before = base_tree
-    if base_config != config:
-        return everything("Buck's configuration changed")
-    changed = changed_targets(before, after, set(entries), modes, imports)
-    selected = reached(changed, users())
-    platform = config["root//build.execution_platforms"]
-    if platform in selected:
-        return everything(f"{platform} is the execution platform")
-    print(f"affected_tests.py: {len(changed)} targets changed", file=sys.stderr)
-    return selected & uquery(template.format("//..."))
+    selected, whole = above(entries, base_tree, head_tree, imports, users())
+    return everything(whole) if whole else selected & uquery(template.format("//..."))
+
+
+def affected_by_each(changes):
+    """For each (base, head) of `changes`, the targets of the checkout it can
+    affect. The checkout holds all of them, one on top of another: a staging
+    batch, whose failures linux_test.py puts down to its pull requests."""
+    imports, used, every = rule_files(), users(), uquery("//...")
+    commits = sorted({commit for change in changes for commit in change})
+    # Each has a daemon of its own while it loads.
+    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+        trees = dict(zip(commits, pool.map(load_commit, commits)))
+    found = []
+    for base, head in changes:
+        entries = files_changed(base, head)
+        whole = next((path for path in BUCK_ITSELF if path in entries), None)
+        selected = set()
+        if entries and not whole:
+            selected, whole = above(entries, trees[base], trees[head], imports, used)
+        found.append(every if whole else selected & every)
+    return found
 
 
 # Every first-party Rust target, for Clippy (buck2/lint.py).

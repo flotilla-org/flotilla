@@ -1,14 +1,18 @@
 //! Local-space tooling for the two Slipstream cars. Only pose and meter
 //! geometry change per tick, including on Causeway's scale model.
 mod aero;
-use super::surface::{ALLOY, ICE};
 use super::*;
+use crate::deformation::Deformation;
 use std::{f32::consts::TAU, sync::OnceLock};
 const X: Vec3 = Vec3::X;
 const Y: Vec3 = Vec3::Y;
 const Z: Vec3 = Vec3::Z;
-const BLACK: Finish = Finish(v(0.005, 0.008, 0.016), 0.38, 0.);
-const LENS: Finish = Finish(v(0.22, 0.003, 0.008), 0.14, 0.48);
+// Flat alloy fittings retain their base colour. Curved skins catch highlights.
+const ALLOY: Finish = Shading::Metal { flat_faces: false }.finish(v(0.27, 0.32, 0.39), 0.26, 0.);
+const ICE: Finish = Shading::Paint.finish(v(0.69, 0.87, 1.), 0.23, 0.1);
+
+const BLACK: Finish = Shading::Plain.finish(v(0.005, 0.008, 0.016), 0.38, 0.);
+const LENS: Finish = Shading::Plain.finish(v(0.22, 0.003, 0.008), 0.14, 0.48);
 pub(crate) const HALF_TRACK: f32 = 0.77;
 pub(crate) const AXLE: f32 = 1.15;
 // Elliptical inner surface shared by the housing and clearance checks.
@@ -56,11 +60,18 @@ impl CoupePose {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Space {
+    #[cfg(any(feature = "racing", test))]
+    Course,
+    World,
+}
+
 impl Coupe {
     /// Append in world coordinates, leaving any surrounding course unchanged.
     pub fn place(self, mesh: &mut Mesh, pose: &CoupePose, meter: Option<f32>) {
         Self::road_vehicle(mesh, pose);
-        self.append(mesh, pose, meter, true);
+        self.append_in(mesh, pose, meter, Space::World);
     }
 
     fn road_vehicle(mesh: &mut Mesh, car: &CoupePose) -> [f32; 4] {
@@ -75,14 +86,14 @@ impl Coupe {
     /// Two side-by-side cars with their own facing reflections. Supply
     /// left then right in the local frame of the pair.
     pub fn place_pair(mesh: &mut Mesh, poses: &[CoupePose; 2], meters: Option<[f32; 2]>) {
-        Self::append_pair(mesh, poses, meters, true);
+        Self::append_pair(mesh, poses, meters, Space::World);
     }
 
     pub(crate) fn append_pair(
         mesh: &mut Mesh,
         poses: &[CoupePose; 2],
         meters: Option<[f32; 2]>,
-        world_space: bool,
+        space: Space,
     ) {
         let mut pair = crate::FacingPair::default();
         pair.rigid[0] = mesh.rigid.len();
@@ -91,12 +102,7 @@ impl Coupe {
         for (index, car) in poses.iter().enumerate() {
             lateral += car.axes.x_axis;
             pair.centers[index] = Self::road_vehicle(mesh, car);
-            [Self::Cyan, Self::Rose][index].append(
-                mesh,
-                car,
-                meters.map(|f| f[index]),
-                world_space,
-            );
+            [Self::Cyan, Self::Rose][index].append_in(mesh, car, meters.map(|f| f[index]), space);
         }
         pair.lateral = lateral
             .with_y(0.)
@@ -109,16 +115,16 @@ impl Coupe {
         mesh.pairs.push(pair);
     }
 
-    pub(crate) fn append(
+    pub(crate) fn append_in(
         self,
         mesh: &mut Mesh,
         pose: &CoupePose,
         meter: Option<f32>,
-        world_space: bool,
+        space: Space,
     ) {
         let base = mesh.vertices.len();
-        car(mesh, pose, self as usize, meter, world_space);
-        if world_space {
+        car(mesh, pose, self as usize, meter, space);
+        if space == Space::World {
             for vertex in &mut mesh.vertices[base..] {
                 vertex.position[3] += 32.;
             }
@@ -143,12 +149,12 @@ fn local(build: impl FnOnce(&mut Model<'_>)) -> Mesh {
 }
 
 impl Model<'_> {
-    fn stamp(&mut self, source: &'static Mesh, world_space: bool) {
+    fn stamp(&mut self, source: &'static Mesh, space: Space) {
         self.mesh.rigid.push(crate::Rigid {
-            source,
+            source: crate::RigidSource::Static(source),
             origin: self.origin,
             axes: self.axes,
-            world_space,
+            world_space: space == Space::World,
         });
     }
 
@@ -156,7 +162,7 @@ impl Model<'_> {
         let start = self.mesh.indices.len();
         let base = self.mesh.vertices.len();
         self.skin(nu, 10, finish, point);
-        if finish == GLASS {
+        if finish.shading == Shading::Glass {
             for vert in &mut self.mesh.vertices[base..] {
                 for c in &mut vert.normal[..3] {
                     *c *= -side;
@@ -170,10 +176,11 @@ impl Model<'_> {
 fn wheel(m: &mut Model, side: usize, trim: Finish) {
     // Origin on the axle. Separate tyre shoulders, rain channels, stepped
     // forged rim, brake rotor, swept twin spokes and five recessed studs.
-    let start = m.mesh.vertices.len();
-    let flank = Finish(v(0.024, 0.029, 0.038), 0.56, 0.);
-    let ridge = Finish(v(0.053, 0.059, 0.072), 0.40, 0.);
-    m.lathe(
+    let tread = Deformation::LoadedTyre;
+    let flank = Shading::Plain.finish(v(0.024, 0.029, 0.038), 0.56, 0.);
+    let ridge = Shading::Plain.finish(v(0.053, 0.059, 0.072), 0.40, 0.);
+    m.lathe_with(
+        tread,
         Vec3::ZERO,
         X,
         96,
@@ -221,17 +228,18 @@ fn wheel(m: &mut Model, side: usize, trim: Finish) {
                 } else {
                     material
                 };
-                m.skin(if b - a > 0.5 { 3 } else { 1 }, 1, finish, |u, t| {
+                m.skin_with(tread, if b - a > 0.5 { 3 } else { 1 }, 1, finish, |u, t| {
                     let x: f32 = x0 + (x1 - x0) * t;
                     let phase = i as f32 + a + u * (b - a) + 5. * (0.114 - x.abs());
                     let r = r0 + t * (r1 - r0) - (d0 + t * (d1 - d0)) * (h + u * (k - h));
-                    let (s, c) = (TAU * phase / 48.).sin_cos();
+                    let (s, c) = surface::sin_cos(TAU * phase / 48.);
                     v(x, r * c, r * s)
                 });
             }
         }
     }
-    m.lathe(
+    m.lathe_with(
+        tread,
         Vec3::ZERO,
         X,
         96,
@@ -247,9 +255,6 @@ fn wheel(m: &mut Model, side: usize, trim: Finish) {
             (0.157, 0.269, RUBBER),
         ],
     );
-    for vertex in &mut m.mesh.vertices[start..] {
-        vertex.position[3] = crate::tyre::RUBBER;
-    }
     m.lathe(
         Vec3::ZERO,
         X,
@@ -306,7 +311,7 @@ fn wheel(m: &mut Model, side: usize, trim: Finish) {
         );
     }
     // Chamfered vent recesses and concentric swept brake tracks.
-    let steel = Finish(v(0.29, 0.32, 0.36), 0.44, 0.);
+    let steel = Shading::Plain.finish(v(0.29, 0.32, 0.36), 0.44, 0.);
     m.lathe(
         Vec3::ZERO,
         X,
@@ -442,18 +447,18 @@ fn shell(m: &mut Model, side: usize, paint: Finish, trim: Finish) {
             let lift = rise * (1.55 - 0.55 * rise);
             (0.785 - 0.167 * lift, deck(z) + (h - deck(z)) * lift)
         };
-        for (a, b, glass, sideglass) in [
-            (-1.47, -0.59, GLASS, paint),
-            (-0.59, -0.48, paint, BLACK),
-            (-0.48, 0.21, paint, GLASS),
-            (0.21, 1.06, GLASS, GLASS),
-            (1.06, 1.12, paint, paint),
+        for (a, b, roof, stripe, sideglass) in [
+            (-1.47, -0.59, GLASS, GLASS, paint),
+            (-0.59, -0.48, paint, ICE, BLACK),
+            (-0.48, 0.21, paint, ICE, GLASS),
+            (0.21, 1.06, GLASS, GLASS, GLASS),
+            (1.06, 1.12, paint, ICE, paint),
         ] {
             let z = |t: f32| a + t * (b - a);
             for (i, j, mat) in [
-                (0., 0.055, glass),
-                (0.055, 0.209, if glass == paint { ICE } else { glass }),
-                (0.209, 0.92, glass),
+                (0., 0.055, roof),
+                (0.055, 0.209, stripe),
+                (0.209, 0.92, roof),
                 (0.92, 1., paint),
             ] {
                 m.canopy(6, mat, s, |u, t| {
@@ -602,7 +607,7 @@ fn fascia(m: &mut Model, side: usize, paint: Finish, trim: Finish) {
                     ],
                 );
                 for i in 0..32 {
-                    let (sn, cs) = (TAU * i as f32 / 32.).sin_cos();
+                    let (sn, cs) = surface::sin_cos(TAU * i as f32 / 32.);
                     let radial = v(sn, cs, 0.);
                     m.blade(
                         p + radial * 0.047 - Z * 0.024,
@@ -678,15 +683,15 @@ fn fascia(m: &mut Model, side: usize, paint: Finish, trim: Finish) {
 
 fn model(side: usize) -> Kit {
     let color = if side == 0 { CYAN } else { PINK };
-    let paint = Finish(color, 0.23, 0.045);
-    let trim = Finish(color, 0.16, 1.45);
+    let paint = Shading::Paint.finish(color, 0.23, 0.045);
+    let trim = Shading::Paint.finish(color, 0.16, 1.45);
     Kit {
         shell: local(|m| shell(m, side, paint, trim)),
         wheel: local(|m| wheel(m, side, trim)),
     }
 }
 
-fn car(mesh: &mut Mesh, car: &CoupePose, side: usize, fader: Option<f32>, world_space: bool) {
+fn car(mesh: &mut Mesh, car: &CoupePose, side: usize, fader: Option<f32>, space: Space) {
     let color = if side == 0 { CYAN } else { PINK };
     let kit = KITS[side].get_or_init(|| {
         let Kit {
@@ -707,7 +712,7 @@ fn car(mesh: &mut Mesh, car: &CoupePose, side: usize, fader: Option<f32>, world_
         origin: car.origin,
         axes: car.axes,
     };
-    m.stamp(&kit.shell, world_space);
+    m.stamp(&kit.shell, space);
     // Four quarter-throw louvers, plus eighths on the rear wing.
     for row in 1..=4 {
         let t = row as f32 * 0.2;
@@ -725,7 +730,7 @@ fn car(mesh: &mut Mesh, car: &CoupePose, side: usize, fader: Option<f32>, world_
             v(1.38 - 0.23 * t, 0.019, 0.081),
             fader.map_or(CARBON, |level| {
                 let fill = (4. * level - (row - 1) as f32).clamp(0., 1.);
-                Finish(CARBON.0.lerp(color, fill), 0.24, 4. * fill)
+                Shading::Plain.finish(CARBON.color.lerp(color, fill), 0.24, 4. * fill)
             }),
         );
     }
@@ -736,7 +741,7 @@ fn car(mesh: &mut Mesh, car: &CoupePose, side: usize, fader: Option<f32>, world_
                 m.block(
                     aero::meter(side, i, s),
                     v(0.103, 0.036, 0.018),
-                    Finish(CARBON.0.lerp(color, fill), 0.22, 5. * fill),
+                    Shading::Plain.finish(CARBON.color.lerp(color, fill), 0.22, 5. * fill),
                 );
             }
         }
@@ -748,7 +753,7 @@ fn car(mesh: &mut Mesh, car: &CoupePose, side: usize, fader: Option<f32>, world_
         // The caliper stays with the knuckle while the rotor spins.
         archwork::caliper(&mut m, s);
         m.axes = m.axes * Mat3::from_rotation_x(car.spin[i]) * Mat3::from_diagonal(v(s, 1., 1.));
-        m.stamp(&kit.wheel, world_space);
+        m.stamp(&kit.wheel, space);
     }
 }
 
@@ -756,9 +761,9 @@ fn car(mesh: &mut Mesh, car: &CoupePose, side: usize, fader: Option<f32>, world_
 // controls while the headrests and cage follow the individual roof.
 fn cockpit(m: &mut Model, side: usize, trim: Finish) {
     let h = roof(side);
-    let suede = Finish(v(0.081, 0.091, 0.142), 0.86, 0.);
-    let belt = Finish(trim.0, 0.56, 0.52);
-    let stitch = Finish(trim.0, 0.34, 0.94);
+    let suede = Shading::Plain.finish(v(0.081, 0.091, 0.142), 0.86, 0.);
+    let belt = Shading::Paint.finish(trim.color, 0.56, 0.52);
+    let stitch = Shading::Paint.finish(trim.color, 0.34, 0.94);
     // Keep the seat bulkhead and dashboard inboard of the wheel tubs.
     m.block(v(0., 0.66, -1.06), v(1.186, 0.44, 0.71), CARBON);
     m.block(v(0., 0.57, 0.), v(0.156, 0.23, 1.6), BLACK);
@@ -853,12 +858,16 @@ fn cockpit(m: &mut Model, side: usize, trim: Finish) {
         );
     }
     let hub = v(x, 0.905, 0.033);
-    let ring = |a: f32, r: f32| X * a.cos() * r + (Y - Z * 0.25) * a.sin() * r;
+    let ring = |a: f32, r: f32| {
+        let (s, c) = surface::sin_cos(a);
+        X * c * r + (Y - Z * 0.25) * s * r
+    };
     for (i, material) in [(0, BLACK), (1, stitch), (2, BLACK)] {
         let cuts = [0., 0.242, 0.258, 1.];
         m.skin([20, 3, 60][i], 12, material, |u, t| {
             let a = TAU * (cuts[i] + u * (cuts[i + 1] - cuts[i]));
-            hub + ring(a, 0.155 + 0.016 * (t * TAU).cos()) + Z * 0.016 * (t * TAU).sin()
+            let (s, c) = surface::sin_cos(t * TAU);
+            hub + ring(a, 0.155 + 0.016 * c) + Z * 0.016 * s
         });
     }
     for a in [0., 0.5, 0.75] {
@@ -943,5 +952,58 @@ fn independent_pose_keeps_wheels_and_glass_in_world_space() {
             .iter()
             .any(|p| p.position[3] == crate::tyre::RUBBER + 32.
                 && (Vec3::from_slice(&p.position) - sole).length() < 0.04));
+    }
+}
+
+#[test]
+fn rubber_finish_only_flexes_on_a_loaded_tyre_in_either_space() {
+    static SOURCE: OnceLock<Mesh> = OnceLock::new();
+    let source = SOURCE.get_or_init(|| {
+        local(|m| {
+            for deformation in [Deformation::Rigid, Deformation::LoadedTyre] {
+                m.skin_with(deformation, 1, 1, RUBBER, |u, t| {
+                    v(u * 0.01, -crate::tyre::RADIUS, t * 0.01)
+                });
+            }
+        })
+    });
+    for (space, offset) in [(Space::Course, 0.), (Space::World, 32.)] {
+        let mut mesh = local(|m| m.stamp(source, space));
+        assert_eq!(mesh.rigid[0].world_space, offset != 0.);
+        mesh.bake_rigid();
+        let control = &mesh.vertices[0];
+        let tyre = &mesh.vertices[4];
+        assert_eq!(control.color, tyre.color);
+        assert_eq!(control.normal, tyre.normal);
+        assert_eq!(control.position, [0., -crate::tyre::RADIUS, 0., offset]);
+        assert_eq!(tyre.position, [0., -crate::tyre::LOADED, 0., 22. + offset]);
+    }
+}
+
+#[test]
+fn course_and_world_coupes_differ_only_by_placement_before_bending() {
+    let pose = CoupePose::level(v(2., 0.1, 6.), 0.35, 1.4);
+    let bake = |space| {
+        let mut mesh = Mesh::default();
+        Coupe::Rose.append_in(&mut mesh, &pose, Some(0.625), space);
+        assert_eq!(mesh.rigid.len(), 5);
+        assert!(mesh
+            .rigid
+            .iter()
+            .all(|part| part.world_space == (space == Space::World)));
+        mesh.bake_rigid();
+        mesh
+    };
+    let course = bake(Space::Course);
+    let world = bake(Space::World);
+    assert_eq!(course.indices, world.indices);
+    assert_eq!(course.glazing, world.glazing);
+    assert_eq!(course.vertices.len(), world.vertices.len());
+    for (local, fixed) in course.vertices.iter().zip(&world.vertices) {
+        let mut position = local.position;
+        position[3] += 32.;
+        assert_eq!(position, fixed.position);
+        assert_eq!(local.color, fixed.color);
+        assert_eq!(local.normal, fixed.normal);
     }
 }

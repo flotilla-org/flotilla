@@ -202,6 +202,18 @@ class AffectedTests(unittest.TestCase):
         self.commit()
         self.assertEqual(self.selected({"a/BUCK": TREE["a/BUCK"]}), EVERY)
 
+    def test_each_of_several_changes_selects_what_it_alters_itself(self):
+        base = affected_tests.git("rev-parse", "HEAD").strip()
+        self.addCleanup(affected_tests.git, "reset", "--quiet", "--hard", base)
+        commits = [base]
+        rule = {"own/helper.bzl": TREE["own/helper.bzl"] + "# new\n"}  # its files, not its hash, show it
+        for files in (rule, {"a/left/lib.rs": "new"}, {"docs/README.md": "new"}, {"a/right/lib.rs": "new"}, {"a/left/lib.rs": "newer"}, {".buckversion": "2\n"}):
+            self.write(files)
+            self.commit()
+            commits.append(affected_tests.git("rev-parse", "HEAD").strip())
+        found = affected_tests.affected_by_each(list(zip(commits, commits[1:])))
+        self.assertEqual([{label.removeprefix("root") for label in each} & EVERY for each in found], [{"//own:script"}, LEFT, set(), {"//a:right-test"}, LEFT, EVERY])
+
 
 if __name__ == "__main__":
     unittest.main()

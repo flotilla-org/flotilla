@@ -51,12 +51,55 @@ pub(super) fn uses_water(mesh: &Mesh) -> bool {
             .any(water_vertex)
 }
 
+// A resident upload can outlive its last placement. Only its active instances
+// can sample water. Mounted assemblies have their own placement and lifetime.
+fn frame_uses_water(
+    mesh: &Mesh,
+    resident_water: bool,
+    mut assemblies: impl Iterator<Item = bool>,
+) -> bool {
+    (resident_water && mesh.resident.is_some() && !mesh.placements.is_empty())
+        || uses_water(mesh)
+        || assemblies.any(|wet| wet)
+}
+
 impl Renderer {
     pub(super) fn needs_water(&self, mesh: &Mesh) -> bool {
-        uses_water(mesh)
-            || (mesh.resident.is_some() && self.resident.as_ref().is_some_and(|r| r.water))
-            || self.assemblies.iter().any(|a| a.uses_water())
+        frame_uses_water(
+            mesh,
+            self.resident.as_ref().is_some_and(|r| r.geometry.water),
+            self.assemblies.iter().map(|a| a.uses_water()),
+        )
     }
+}
+
+#[test]
+fn wet_resident_requests_water_only_while_placed() {
+    use Step::*;
+    let mut mesh = Mesh {
+        resident: Some(Default::default()),
+        ..Default::default()
+    };
+    let steps = |mesh: &Mesh| {
+        Needs {
+            water: frame_uses_water(mesh, true, std::iter::empty()),
+            ..Default::default()
+        }
+        .steps(false)
+    };
+    assert!(steps(&mesh).eq([World, Develop]));
+    mesh.placements.push([0.; 3]);
+    assert!(steps(&mesh).eq([Reflection, Refraction, World, Develop]));
+    mesh.placements.clear();
+    assert!(steps(&mesh).eq([World, Develop]));
+
+    assert!(frame_uses_water(&mesh, true, [false, true].into_iter()));
+    mesh.vertices.push(Vertex {
+        position: [0., 0., 0., 33.],
+        normal: [0.; 4],
+        color: [0.; 4],
+    });
+    assert!(steps(&mesh).eq([Reflection, Refraction, World, Develop]));
 }
 
 pub(super) struct WaterTargets {
@@ -153,11 +196,29 @@ fn dry_wet_dry_on_one_renderer() -> Result<(), Box<dyn std::error::Error>> {
         time: 0.,
         speed: 0.,
     };
-    for (i, wet) in [false, true, false, true].into_iter().enumerate() {
+    // Keep the same wet asset resident through the final three frames.
+    // Placement alone should determine whether its water passes run.
+    for (i, wet) in [false, true, false, true, false, true, false]
+        .into_iter()
+        .enumerate()
+    {
         let mut e = d.create_command_encoder(&Default::default());
-        mesh.vertices
-            .iter_mut()
-            .for_each(|v| v.position[3] = wet as u8 as f32);
+        if i == 4 {
+            mesh = Mesh {
+                resident: Some(std::sync::Arc::new(mesh)),
+                ..Default::default()
+            };
+        }
+        if i >= 4 {
+            mesh.placements.clear();
+            if wet {
+                mesh.placements.push([0.; 3]);
+            }
+        } else {
+            mesh.vertices
+                .iter_mut()
+                .for_each(|v| v.position[3] = wet as u8 as f32);
+        }
         if i == 1 {
             assert!(renderer.refresh_vertices(&q, 0, &mesh.vertices));
             assert!(renderer.redraw(&d, &q, &mut e, &target, [128, 80], camera(0), false));

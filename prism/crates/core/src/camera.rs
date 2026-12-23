@@ -12,18 +12,31 @@ pub enum Space {
 }
 
 impl Space {
+    /// Y-up view from distinct points. At either pole keep +X screen-right
+    /// and reflect the fallback up axis with the world's Z axis.
+    pub fn view(self, eye: Vec3, target: Vec3) -> Mat4 {
+        let up = if eye.x == target.x && eye.z == target.z {
+            let z = if eye.y > target.y { Vec3::Z } else { -Vec3::Z };
+            match self {
+                Self::Left => z,
+                Self::Right => -z,
+            }
+        } else {
+            Vec3::Y
+        };
+        match self {
+            Self::Right => rh::view::look_at_mat4(eye, target, up),
+            Self::Left => lh::view::look_at_mat4(eye, target, up),
+        }
+    }
+
     pub fn matrix(self, eye: Vec3, target: Vec3, fov: f32, aspect: f32, clip: [f32; 2]) -> Mat4 {
         let [near, far] = clip;
-        match self {
-            Self::Right => {
-                rh::proj::directx::perspective(fov, aspect, near, far)
-                    * rh::view::look_at_mat4(eye, target, Vec3::Y)
-            }
-            Self::Left => {
-                lh::proj::directx::perspective(fov, aspect, near, far)
-                    * lh::view::look_at_mat4(eye, target, Vec3::Y)
-            }
-        }
+        let projection = match self {
+            Self::Right => rh::proj::directx::perspective(fov, aspect, near, far),
+            Self::Left => lh::proj::directx::perspective(fov, aspect, near, far),
+        };
+        projection * self.view(eye, target)
     }
 
     pub fn orbit(self, offset: Vec3, radius: f32, yaw: f32, pitch: f32) -> Vec3 {
@@ -81,6 +94,34 @@ impl Inspection {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn polar_views_preserve_screen_right_and_reflection() {
+        for eye in [Vec3::Y, -Vec3::Y] {
+            let lens = |space: Space| space.matrix(eye, Vec3::ZERO, 1., 1., [0.04, 180.]);
+            let left = lens(Space::Left);
+            let right = lens(Space::Right);
+            assert!(left.inverse().is_finite() && right.inverse().is_finite());
+            let point = left.project_point3(Vec3::X + Vec3::Z);
+            assert!(point.x > 0.);
+            assert_eq!(point, right.project_point3(Vec3::X - Vec3::Z));
+        }
+    }
+
+    #[test]
+    fn nonpolar_views_keep_the_authored_up_axis() {
+        for eye in [Vec3::new(1., 4., 6.), Vec3::new(1e-6, 1., 0.)] {
+            assert_eq!(
+                Space::Left.view(eye, Vec3::ZERO),
+                lh::view::look_at_mat4(eye, Vec3::ZERO, Vec3::Y)
+            );
+            assert_eq!(
+                Space::Right.view(eye, Vec3::ZERO),
+                rh::view::look_at_mat4(eye, Vec3::ZERO, Vec3::Y)
+            );
+        }
+    }
+
     #[test]
     fn reflected_world_matches_drag_and_screen_coordinates() {
         let reflect = Vec3::new(1., 1., -1.);

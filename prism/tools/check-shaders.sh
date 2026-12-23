@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+compiler=$(command -v "${SLANGC:-slangc}") || { echo 'Set SLANGC to Slang 2026.24' >&2; exit 1; }
+[[ $compiler = /* ]] || compiler="$PWD/$compiler"
+export SLANGC="$compiler"
+version=$("$compiler" -version 2>&1)
+[[ $version == 2026.24 ]] || { echo "Expected Slang 2026.24, found $version" >&2; exit 1; }
+cd "$(dirname "$0")/../crates"
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+mkdir -p "$scratch/world/tests"
+cp -R world/src world/materials.py world/compile.sh "$scratch/world/"
+cp -R world/tests/rail "$scratch/world/tests/"
+(
+    cd "$scratch"
+    bash world/compile.sh
+    cd world
+    "$SLANGC" tests/rail/observer.slang -target wgsl -entry observe -line-directive-mode none -o tests/rail/observer.wgsl
+    perl -0777 -pi -e 's/\n+\z/\n/' tests/rail/observer.wgsl
+)
+# Comparing directories also catches newly generated files missing from Git.
+for tree in world/src world/tests/rail; do
+    diff -qr "$tree" "$scratch/$tree"
+done
+echo "Prism shaders match Slang $version"

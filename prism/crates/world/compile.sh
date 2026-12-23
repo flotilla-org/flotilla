@@ -1,6 +1,7 @@
 #!/bin/bash
 set -eu
 cd "$(dirname "$0")"
+python3 materials.py
 compiler=${SLANGC:-slangc}
 for variant in world plain display-world display-plain; do
   equipment=0
@@ -26,3 +27,14 @@ perl -0777 -pi -e 's/\n+\z/\n/' src/guide.wgsl
   -entry sprayView -entry sprayMirror -entry scatterSpray \
   -line-directive-mode none -o src/spray.wgsl
 perl -0777 -pi -e 's/\n+\z/\n/' src/spray.wgsl
+"$compiler" src/rigid.slang -DPRISM_EQUIPMENT=0 -DPRISM_DISPLAY=0 -target wgsl \
+  -entry projectRigid -entry shadeRigid -line-directive-mode none -o src/rigid.wgsl
+perl -0777 -pi -e 's/\n+\z/\n/' src/rigid.wgsl
+"$compiler" src/hdr.slang -target wgsl -entry cover -entry shrink -entry widen -entry expose \
+  -line-directive-mode none -o src/hdr.wgsl
+perl -0777 -pi -e 's/\n+\z/\n/' src/hdr.wgsl
+for samples in 1 4; do
+  "$compiler" src/axial.slang -DPRISM_SAMPLES=$samples -target wgsl \
+    -entry cover -entry forwardZ -entry reverseZ -line-directive-mode none -o "src/axial-$samples.wgsl"
+  perl -0777 -pi -e 's/\n+\z/\n/' "src/axial-$samples.wgsl"
+done

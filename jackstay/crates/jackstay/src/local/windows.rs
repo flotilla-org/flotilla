@@ -55,7 +55,7 @@ use windows_sys::Win32::{
     },
 };
 
-use super::{CONNECT_TIMEOUT, Connection, Endpoint, Error, PeerIdentity, Scope};
+use super::{Arrival, CONNECT_TIMEOUT, Connection, Endpoint, Error, PeerIdentity, Scope};
 
 /// Per-direction pipe buffer quota. Writers beyond it complete as the peer reads.
 const BUFFER: u32 = 64 * 1024;
@@ -422,42 +422,51 @@ impl PipeListener {
 
     pub(crate) fn accept(&self) -> Result<Connection, Error> {
         loop {
-            let instance = {
-                let mut pending = self.pending.lock().map_err(|_| io::Error::other("listener mutex poisoned"))?;
-                if signaled(&self.cancel) {
-                    return Err(Error::Cancelled);
-                }
-                let instance = match pending.take() {
-                    Some(instance) => instance,
-                    None => create_instance(&self.name, &self.descriptor, false, PIPE_UNLIMITED_INSTANCES)?,
-                };
-                let connected = connect_instance(&instance, &self.connected, Some(&self.cancel));
-                if matches!(connected, Ok(false)) {
-                    *pending = Some(instance);
-                    return Err(Error::Cancelled);
-                }
-                // Keep the address served before handing this instance out
-                // (or discarding it).
-                *pending = create_instance(&self.name, &self.descriptor, false, PIPE_UNLIMITED_INSTANCES).ok();
-                match connected {
-                    Ok(_) => instance,
-                    // A client that connected and left before we noticed: this
-                    // instance is spent. Wait for the next client, as on Unix.
-                    Err(error) if is_error(&error, ERROR_NO_DATA) => continue,
-                    Err(error) => return Err(Error::Io(error)),
-                }
-            };
-            let mut stream = PipeStream::new(instance, true)?;
-            let (peer, process) = match identify_client(&stream) {
-                Ok(identified) => identified,
-                // It left during identification; nothing to hand the host.
-                Err(_) if !stream.is_alive() => continue,
-                Err(error) => return Err(Error::RefusedPeer(format!("cannot identify peer: {error}"))),
-            };
-            self.policy.check(&peer)?;
-            stream.peer_process = Some(Arc::new(process));
-            return Ok(Connection { stream, peer });
+            if signaled(&self.cancel) {
+                return Err(Error::Cancelled);
+            }
+            // A client that already left has nothing to hand the host. Wait
+            // for the next one, as on Unix.
+            if let Arrival::Connected(connection) = self.accept_arrival()? {
+                return Ok(connection);
+            }
         }
+    }
+
+    pub(crate) fn accept_arrival(&self) -> Result<Arrival, Error> {
+        let (instance, left) = {
+            let mut pending = self.pending.lock().map_err(|_| io::Error::other("listener mutex poisoned"))?;
+            let instance = match pending.take() {
+                Some(instance) => instance,
+                None => create_instance(&self.name, &self.descriptor, false, PIPE_UNLIMITED_INSTANCES)?,
+            };
+            let connected = connect_instance(&instance, &self.connected, Some(&self.cancel));
+            if matches!(connected, Ok(false)) {
+                *pending = Some(instance);
+                return Err(Error::Cancelled);
+            }
+            // Keep the address served before handing this instance out
+            // (or discarding it).
+            *pending = create_instance(&self.name, &self.descriptor, false, PIPE_UNLIMITED_INSTANCES).ok();
+            match connected {
+                Ok(_) => (instance, false),
+                // A client that connected and left before we noticed.
+                Err(error) if is_error(&error, ERROR_NO_DATA) => (instance, true),
+                Err(error) => return Err(Error::Io(error)),
+            }
+        };
+        let mut stream = PipeStream::new(instance, true)?;
+        if left {
+            return Ok(Arrival::Left(stream));
+        }
+        let (peer, process) = match identify_client(&stream) {
+            Ok(identified) => identified,
+            Err(_) if !stream.is_alive() => return Ok(Arrival::Left(stream)),
+            Err(error) => return Err(Error::RefusedPeer(format!("cannot identify peer: {error}"))),
+        };
+        self.policy.check(&peer)?;
+        stream.peer_process = Some(Arc::new(process));
+        Ok(Arrival::Connected(Connection { stream, peer }))
     }
 
     pub(crate) fn cancel(&self) {
