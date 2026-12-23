@@ -12,6 +12,7 @@ use flotilla_commands::{
 #[cfg(unix)]
 use flotilla_protocol::CommandValue;
 use flotilla_protocol::{ConvoyPreview, PreviewField, PreviewOption};
+#[cfg(unix)]
 use serde_json::Value;
 
 use crate::cli::args::Cli;

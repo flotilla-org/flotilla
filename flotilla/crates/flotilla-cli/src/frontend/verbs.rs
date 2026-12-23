@@ -16,14 +16,18 @@ use flotilla_commands::commands::{
     dispatch::DispatchVerb,
     project::{ProjectNoun, ProjectVerb},
 };
-use flotilla_protocol::{output::OutputFormat, verbs::Invocation, CommandValue, CrewCommandContext};
+#[cfg(any(unix, test))]
+use flotilla_protocol::CommandValue;
+use flotilla_protocol::{output::OutputFormat, verbs::Invocation, CrewCommandContext};
 #[cfg(unix)]
 use flotilla_protocol::{table, verbs::Invoked, PersonInboxItem, PersonInboxResponse};
 #[cfg(any(unix, test))]
 use serde_json::json;
 use serde_json::{Map, Value};
 
-use crate::cli::args::{Cli, DomainCommand, MessageNoun, MessageVerb, VerbSubCommand};
+#[cfg(unix)]
+use crate::cli::args::MessageNoun;
+use crate::cli::args::{Cli, DomainCommand, MessageVerb, VerbSubCommand};
 
 /// Invokes `verb` with `invocation` through `POST /verbs/{verb}` on this host's daemon, starting
 /// the daemon first when it is not running, as the command route would.
@@ -392,7 +396,7 @@ fn report(invoked: &Invoked, format: OutputFormat) -> color_eyre::Result<()> {
 #[cfg(test)]
 mod tests {
     use clap::Parser;
-    use flotilla_protocol::verbs::Outcome;
+    use flotilla_protocol::verbs::{Invoked, Outcome};
 
     use super::*;
     use crate::cli::args::SubCommand;
