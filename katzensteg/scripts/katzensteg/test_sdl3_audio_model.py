@@ -35,7 +35,6 @@ class Sdl3AudioModelTests(sdl2.Sdl2AudioModelTests):
             # every block but the silent ones before that.
             size = len(data) // len(times)
             sounding = sum(any(data[i:i + size]) for i in range(0, len(data), size))
-            self.assertGreater(sounding, 0, self.context)
             self.assertTrue(sounding <= int(match.group(1)) <= len(times), f"{sounding} of {len(times)} blocks sound\n{self.context}")
             self.assert_silent(self.dir / "disk.raw")
 

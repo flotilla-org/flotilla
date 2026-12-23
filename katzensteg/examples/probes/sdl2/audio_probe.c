@@ -28,15 +28,19 @@
 static tone_state tone;
 static int use_f32;
 static int cb_calls;
-static SDL_atomic_t cb_frames; /* tone.frames, for the main thread */
+/* The callback posts `played` as tone.frames reaches `last_frame`, which the
+ * main thread sets while the device is paused. */
+static SDL_sem *played;
+static Uint64 last_frame;
 static int starved;
 
 static void SDLCALL app_callback(void *ud, Uint8 *stream, int len)
 {
     (void)ud;
     cb_calls++;
+    const Uint64 before = tone.frames;
     tone_fill(&tone, stream, len, use_f32, TONE_CHANNELS);
-    SDL_AtomicSet(&cb_frames, (int)tone.frames);
+    if (before < last_frame && tone.frames >= last_frame) SDL_SemPost(played);
 }
 
 static SDL_AudioDeviceID open_dev(const char *mode, int samples, SDL_AudioSpec *obtained)
@@ -69,7 +73,7 @@ static SDL_AudioDeviceID open_dev(const char *mode, int samples, SDL_AudioSpec *
 static int run_segment(const char *mode, SDL_AudioDeviceID id, double secs)
 {
     const Uint64 total = (Uint64)(secs * TONE_RATE);
-    const int first = SDL_AtomicGet(&cb_frames);
+    last_frame = tone.frames + total;
     starved = 0;
     if (strcmp(mode, "legacy") == 0) {
         SDL_PauseAudio(0);
@@ -77,9 +81,7 @@ static int run_segment(const char *mode, SDL_AudioDeviceID id, double secs)
         SDL_PauseAudioDevice(id, 0);
     }
     if (strcmp(mode, "queue") != 0) {
-        while ((Uint64)(SDL_AtomicGet(&cb_frames) - first) < total) {
-            SDL_Delay(1);
-        }
+        SDL_SemWait(played);
         return 0;
     }
     const int frame_bytes = TONE_CHANNELS * (use_f32 ? 4 : 2);
@@ -134,6 +136,12 @@ int main(int argc, char **argv)
     SDL_GetVersion(&linked);
     if (SDL_Init(SDL_INIT_AUDIO) < 0) {
         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
+        return 1;
+    }
+    played = SDL_CreateSemaphore(0);
+    if (!played) {
+        fprintf(stderr, "SDL_CreateSemaphore: %s\n", SDL_GetError());
+        SDL_Quit();
         return 1;
     }
     printf("audio-probe sdl2 mode=%s fmt=%s reopen=%d linked SDL %d.%d.%d driver=%s\n", mode, use_f32 ? "F32" : "S16",
