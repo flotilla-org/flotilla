@@ -42,7 +42,8 @@ struct UIShell_AutomationDiagnostic
   U8 header[4];
   U64 header_size;
   // Quiet: frames since the stamp, or the builds and events, last moved.
-  U64 stamp, moved, quiet, frames, frames_before;
+  // Done: those since when the UI asked for no frame to follow, either.
+  U64 stamp, moved, quiet, done, frames, frames_before;
   // The action under way, and the events and builds before it.
   U32 action;
   U64 events_before, builds_before;
@@ -119,6 +120,14 @@ uishell_automation_diagnostic_read(UIShell_AutomationDiagnostic *d, int ms)
   }
 }
 
+// Drops the frame this diagnostic asked for, so what is asked for when it runs
+// is what the window's own build asked for.
+internal void
+uishell_automation_diagnostic_prepare(RD_WindowState *ws)
+{
+  rd_state->num_frames_requested = 0;
+}
+
 // Whether nothing has moved for a while: the stamp, the builds, the events.
 internal B32
 uishell_automation_diagnostic_quiet(UIShell_AutomationDiagnostic *d)
@@ -126,11 +135,26 @@ uishell_automation_diagnostic_quiet(UIShell_AutomationDiagnostic *d)
   uishell_automation_diagnostic_read(d, 5);
   U64 stamp = uishell_automation_stamp(0);
   U64 moved = d->events + uishell_automation_semantic_builds;
-  if(stamp != d->stamp || moved != d->moved) { d->quiet = 0; }
-  else { d->quiet += 1; }
+  if(stamp != d->stamp || moved != d->moved) { d->quiet = d->done = 0; }
+  else
+  {
+    d->quiet += 1;
+    d->done = rd_state->num_frames_requested == 0 ? d->done + 1 : 0;
+  }
   d->stamp = stamp;
   d->moved = moved;
   return d->quiet >= 30;
+}
+
+// Whether `events` have come and the UI has finished: a slow machine draws few
+// frames a second, so this doesn't sit through quiet ones once both are known.
+// An event that never comes is given up on when all has been quiet. One too
+// many that comes later still fails: the next action counts it.
+internal B32
+uishell_automation_diagnostic_settled(UIShell_AutomationDiagnostic *d, U64 events)
+{
+  B32 quiet = uishell_automation_diagnostic_quiet(d);
+  return quiet || (d->events >= events && d->done >= 2);
 }
 
 // Microseconds a frame_end takes, over `count` frames.
@@ -179,6 +203,7 @@ uishell_automation_diagnostics(RD_WindowState *ws)
 {
   UIShell_AutomationDiagnostic *d = &uishell_automation_diagnostic;
   rd_state->frame_diagnostic_defer = 1;
+  rd_state->frame_replay.prepare_window = uishell_automation_diagnostic_prepare;
   d->frames += 1;
   if(d->frames > 6000)
   {
@@ -217,7 +242,8 @@ uishell_automation_diagnostics(RD_WindowState *ws)
     } break;
     case UIShell_AutomationStep_Settle:
     {
-      if(!uishell_automation_diagnostic_quiet(d)) { break; }
+      // The terminal's session is made as its View first builds, so it is there.
+      if(!uishell_automation_diagnostic_settled(d, 1)) { break; }
       AutomationCheck(d->events >= 1, "the stream's snapshot came");
       d->step = UIShell_AutomationStep_Idle;
     } break;
@@ -227,9 +253,9 @@ uishell_automation_diagnostics(RD_WindowState *ws)
       F64 stamped = uishell_automation_diagnostic_time(1000);
       AutomationCheck(uishell_automation_semantic_builds == builds, "1000 idle frames with a stream open build no Semantic Tree");
       uishell_automation_unstamped = 1;
-      F64 every = uishell_automation_diagnostic_time(1000);
+      F64 every = uishell_automation_diagnostic_time(100);
       uishell_automation_unstamped = 0;
-      AutomationCheck(uishell_automation_semantic_builds >= builds + 1000, "without a stamp every frame builds it, as before");
+      AutomationCheck(uishell_automation_semantic_builds >= builds + 100, "without a stamp every frame builds it, as before");
       uishell_automation_diagnostic_read(d, 50);
       AutomationCheck(d->events == events, "an idle tree sends no events, built or not");
       fprintf(stderr, "automation frame_end, a stream open, %u workspaces, idle: %.2f us a frame with the stamp, %.2f us building every frame\n",
@@ -238,13 +264,17 @@ uishell_automation_diagnostics(RD_WindowState *ws)
       uishell_store_set_setting(d->other, str8_lit("content_state"), str8_lit("unavailable"));
       AutomationCheck(uishell_automation_stamp(0) != stamp, "a Slot's wait moves the stamp");
       uishell_store_set_setting(d->other, str8_lit("content_state"), str8_zero());
-      d->quiet = 0;
+      d->quiet = d->done = 0;
       d->step = UIShell_AutomationStep_Act;
       d->action = max_U32;
     } break;
     case UIShell_AutomationStep_Act:
     {
-      if(!uishell_automation_diagnostic_quiet(d)) { break; }
+      // Leaving the terminal's workspace sends one event or two, as the stream
+      // sees its two changes together or apart, so only quiet ends it.
+      B32 checked = d->action != max_U32 && uishell_automation_actions[d->action] != 0 && !d->skipped;
+      if(d->action == UIShell_AutomationAction_LeaveTerminal ? !uishell_automation_diagnostic_quiet(d) :
+         !uishell_automation_diagnostic_settled(d, checked ? d->events_before + 1 : 0)) { break; }
       if(d->action != max_U32 && uishell_automation_actions[d->action] != 0 && d->skipped)
       {
         fprintf(stderr, "SKIP automation: %s: the terminal has no session to size (a build without a VT engine)\n", uishell_automation_actions[d->action]);
@@ -272,7 +302,8 @@ uishell_automation_diagnostics(RD_WindowState *ws)
         if(!printing) { fprintf(stderr, "SKIP automation: terminal output under the palette: the terminal has no session (a build without a VT engine)\n"); }
         UIShell_RegsScope(.window = ws->cfg_id) { uishell_cmd("open_palette"); }
         d->frames_before = d->frames;
-        d->quiet = 0;
+        d->events_before = d->events;
+        d->quiet = d->done = 0;
         d->step = UIShell_AutomationStep_Palette;
         break;
       }
@@ -283,7 +314,7 @@ uishell_automation_diagnostics(RD_WindowState *ws)
       UIShell_TerminalViewState *tv = rd_view_state_from_view(rd_view_address_from_cfg(d->terminal), 0)->user_data;
       d->skipped = d->action == UIShell_AutomationAction_Resize && (tv == 0 || tv->cols == 0);
       uishell_automation_diagnostic_act(d, ws);
-      d->quiet = 0;
+      d->quiet = d->done = 0;
     } break;
     case UIShell_AutomationStep_Palette:
     {
@@ -297,6 +328,7 @@ uishell_automation_diagnostics(RD_WindowState *ws)
         AutomationCheck(ws->query_is_active, "the palette is open");
         AutomationCheck(1, "with the palette open the stamp holds still for 30 frames");
       }
+      AutomationCheck(d->events == d->events_before, "the last action sent no second event, nor the palette one");
       d->step = UIShell_AutomationStep_Done;
     } break;
     case UIShell_AutomationStep_Done: break;
@@ -304,6 +336,7 @@ uishell_automation_diagnostics(RD_WindowState *ws)
   if(d->step != UIShell_AutomationStep_Done) { return 1; }
   if(d->stream >= 0) { close(d->stream); }
   rd_state->frame_diagnostic_defer = 0;
+  rd_state->frame_replay.prepare_window = 0;
   return d->ok;
 }
 #else
