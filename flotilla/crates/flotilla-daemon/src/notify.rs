@@ -29,6 +29,7 @@ use flotilla_engine_messages::{
 use flotilla_protocol::PrincipalRef;
 use flotilla_provider_runtime::{ChannelLabel, HttpClient};
 use flotilla_store::keyed_table::{KeyedChange, KeyedTable};
+use rigging_process::atomic_write::{write_atomic, Durability};
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast::error::RecvError;
 use tracing::warn;
@@ -137,9 +138,7 @@ impl SentFile {
         std::fs::create_dir_all(parent).map_err(|error| format!("create notify state directory: {error}"))?;
         let body = serde_json::to_vec(&Sent { url: config.url.clone(), topic: config.topic.clone(), messages: messages.clone() })
             .map_err(|error| format!("encode ntfy push record: {error}"))?;
-        let temporary = self.path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4()));
-        std::fs::write(&temporary, body).map_err(|error| format!("write ntfy push record: {error}"))?;
-        std::fs::rename(&temporary, &self.path).map_err(|error| format!("replace ntfy push record: {error}"))
+        write_atomic(&self.path, &body, None, Durability::Unsynced).map_err(|error| format!("write ntfy push record: {error}"))
     }
 }
 

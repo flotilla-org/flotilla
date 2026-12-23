@@ -9,6 +9,7 @@ license = "Apache-2.0 OR MIT"
 [dependencies]
 async-trait = {workspace = true}
 chrono = {workspace = true, features = ["clock", "serde"]}
+percent-encoding = {workspace = true}
 serde = {workspace = true, features = ["derive", "rc"]}
 
 [dev-dependencies]

@@ -9,6 +9,7 @@ use flotilla_address::{resolve, Address, BuiltinForges, Error as AddressError, K
 use flotilla_config::RelayConfig;
 use flotilla_core::in_process::InProcessDaemon;
 use futures::{SinkExt, StreamExt};
+use rigging_process::atomic_write::{write_atomic, Durability};
 use rigging_relay_protocol::{ConsumerFrame, StreamFrame};
 use serde::{Deserialize, Serialize};
 use tokio_tungstenite::{
@@ -91,11 +92,9 @@ impl CursorFile {
     fn save(&self, cursor: u64) -> Result<(), String> {
         let parent = self.path.parent().ok_or("relay cursor path has no parent")?;
         std::fs::create_dir_all(parent).map_err(|e| format!("create relay state directory: {e}"))?;
-        let temporary = self.path.with_extension(format!("tmp-{}", uuid::Uuid::new_v4()));
         let body = serde_json::to_vec(&SavedCursor { install_id: self.install_id.clone(), cursor })
             .map_err(|e| format!("encode relay cursor: {e}"))?;
-        std::fs::write(&temporary, body).map_err(|e| format!("write relay cursor: {e}"))?;
-        std::fs::rename(&temporary, &self.path).map_err(|e| format!("replace relay cursor: {e}"))
+        write_atomic(&self.path, &body, None, Durability::Unsynced).map_err(|e| format!("write relay cursor: {e}"))
     }
 }
 

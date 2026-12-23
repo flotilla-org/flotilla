@@ -8,6 +8,7 @@ description = "ADR 0066 addresses: typed segments, canonical encoding, normalisa
 # sibling projects can adopt it on its own.
 license = "Apache-2.0 OR MIT"
 [dependencies]
+percent-encoding = {workspace = true}
 serde = {workspace = true, features = ["derive", "rc"]}
 serde_json = {workspace = true}
 sha2 = {workspace = true}

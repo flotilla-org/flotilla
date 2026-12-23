@@ -169,7 +169,6 @@ TEST_RUN_ENV = {
         "DRYDOCKD_TEST_BIN": "$(location //drydock:drydock-bin-drydockd)",
         "DRYDOCK_TEST_HOST_BIN": "$(location //drydock:drydock-host-bin-drydock-host)",
     },
-    "flotilla-forge-github": {"RIGGING_PROCESS_SOURCE": "$(location //rigging:rigging-process-source)/crates/rigging-process/src/lib.rs"},
     "flotilla-schema": {"FLOTILLA_SCHEMA_UI_DIAGNOSTICS": "$(location :flotilla-schema-compile-fail)"},
     # portholed's end-to-end test drives the CLI Cargo leaves beside portholed.
     "portholed": {"PORTHOLE_TEST_CLI_BIN": "$(location //porthole:porthole-bin-porthole)"},
@@ -186,7 +185,6 @@ DOCUMENTED = {"binnacle"}
 EXPORTED_FILES = {
     "cleat": {"ghostty-terminfo-emitter": ["tools/emit-ghostty-terminfo.zig"]},
     "fearnought": {"feeders": ["feeders/**"]},
-    "rigging": {"rigging-process-source": ["crates/rigging-process/src/lib.rs"]},
 }
 # Programs a crate's tests expect to fail to compile, with rustc's diagnostics
 # in a directory of `<case>.txt` (buck2/defs.bzl): trybuild's cases under Cargo.

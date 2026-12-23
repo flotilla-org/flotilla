@@ -5,17 +5,12 @@
 //! REST/GraphQL budget. Other gh reads/writes are unclassified CLI attempts.
 use std::{
     collections::BTreeMap,
-    path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::Duration,
 };
 
 use async_trait::async_trait;
 use flotilla_protocol::ForgeBudgetRow;
-use flotilla_provider_runtime::ChannelLabel;
-use flotilla_provider_runtime::CommandOutput;
-use flotilla_provider_runtime::CommandRunner;
-use flotilla_provider_runtime::{CommandLines, CommandProcess};
+use flotilla_provider_runtime::{CommandAttempt, CommandRewrite, CommandRunner, RefusableCall};
 
 use crate::github::github_rate_limit;
 use crate::github::parse_gh_api_response;
@@ -220,14 +215,16 @@ impl BudgetAttempt<'_> {
             method = self.method, command_kind = %self.command_kind, status = %if response.status == 0 { outcome.to_string() } else { response.status.to_string() },
             charged_cost = %charged_cost.map(|cost| cost.to_string()).unwrap_or_else(|| "unknown".into()), cost_basis, not_modified = response.status == 304, "forge call");
     }
-    fn finish(mut self, raw: &str, outcome: &str) {
+}
+impl CommandAttempt for BudgetAttempt<'_> {
+    fn finish(mut self: Box<Self>, raw: &str, succeeded: bool) {
         let key = self.key.take();
         if let Some((identity, budget)) = key {
             self.budgets.after_for(identity, budget, raw);
         }
         if self.trace_pending {
             let (identity, budget) = key.unwrap_or(("host gh login", "CLI"));
-            self.emit(identity, budget, raw, outcome);
+            self.emit(identity, budget, raw, if succeeded { "success" } else { "error" });
             self.trace_pending = false;
         }
     }
@@ -249,118 +246,15 @@ pub struct BudgetedRunner {
     pub budgets: ForgeBudgets,
 }
 #[async_trait]
-impl CommandRunner for BudgetedRunner {
-    fn scratch_namespace(&self) -> &str {
-        self.inner.scratch_namespace()
+impl CommandRewrite for BudgetedRunner {
+    const REFUSED: &'static [RefusableCall] = &[];
+
+    fn inner(&self) -> &dyn CommandRunner {
+        &*self.inner
     }
 
-    async fn same_filesystem(&self, source: &Path, destination: &Path) -> Result<bool, String> {
-        self.inner.same_filesystem(source, destination).await
-    }
-
-    async fn writable_scratch_base(&self, preferred: Option<&Path>, fallback: &Path) -> Result<PathBuf, String> {
-        self.inner.writable_scratch_base(preferred, fallback).await
-    }
-    async fn writable_config_base(&self, preferred: Option<&Path>, fallback: &Path) -> Result<PathBuf, String> {
-        self.inner.writable_config_base(preferred, fallback).await
-    }
-    async fn ensure_file(&self, path: &Path, content: &str) -> Result<String, String> {
-        self.inner.ensure_file(path, content).await
-    }
-    async fn write_file(&self, path: &Path, content: &str) -> Result<(), String> {
-        self.inner.write_file(path, content).await
-    }
-    async fn write_file_with_mode(&self, path: &Path, content: &str, mode: u32) -> Result<(), String> {
-        self.inner.write_file_with_mode(path, content, mode).await
-    }
-    async fn exists(&self, cmd: &str, args: &[&str]) -> bool {
-        self.inner.exists(cmd, args).await
-    }
-    async fn read_file_to(&self, source: &Path, destination: &Path) -> Result<(), String> {
-        self.inner.read_file_to(source, destination).await
-    }
-    async fn write_file_from(&self, source: &Path, destination: &Path) -> Result<(), String> {
-        self.inner.write_file_from(source, destination).await
-    }
-    async fn path_exists(&self, path: &Path) -> Result<bool, String> {
-        self.inner.path_exists(path).await
-    }
-    async fn run(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<String, String> {
-        let attempt = BudgetAttempt::new(&self.budgets, cmd, args);
-        let result = self.inner.run(cmd, args, cwd, label).await;
-        attempt.finish(
-            result.as_ref().map(|value| value.as_str()).unwrap_or_else(|error| error.as_str()),
-            if result.is_ok() { "success" } else { "error" },
-        );
-        result
-    }
-    async fn run_output(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<CommandOutput, String> {
-        let attempt = BudgetAttempt::new(&self.budgets, cmd, args);
-        let result = self.inner.run_output(cmd, args, cwd, label).await;
-        attempt.finish(
-            match &result {
-                Ok(output) => &output.stdout,
-                Err(error) => error,
-            },
-            if result.as_ref().is_ok_and(|output| output.success()) { "success" } else { "error" },
-        );
-        result
-    }
-    async fn run_output_with_grace(
-        &self,
-        cmd: &str,
-        args: &[&str],
-        cwd: &Path,
-        label: &ChannelLabel,
-        grace: Duration,
-    ) -> Result<CommandOutput, String> {
-        let attempt = BudgetAttempt::new(&self.budgets, cmd, args);
-        let result = self.inner.run_output_with_grace(cmd, args, cwd, label, grace).await;
-        attempt.finish(
-            match &result {
-                Ok(output) => &output.stdout,
-                Err(error) => error,
-            },
-            if result.as_ref().is_ok_and(|output| output.success()) { "success" } else { "error" },
-        );
-        result
-    }
-    async fn run_with_timeout(
-        &self,
-        cmd: &str,
-        args: &[&str],
-        cwd: &Path,
-        label: &ChannelLabel,
-        timeout: Duration,
-    ) -> Result<String, String> {
-        let attempt = BudgetAttempt::new(&self.budgets, cmd, args);
-        let result = self.inner.run_with_timeout(cmd, args, cwd, label, timeout).await;
-        attempt.finish(
-            result.as_ref().map(|value| value.as_str()).unwrap_or_else(|error| error.as_str()),
-            if result.is_ok() { "success" } else { "error" },
-        );
-        result
-    }
-    async fn spawn_long_lived(
-        &self,
-        cmd: &str,
-        args: &[&str],
-        cwd: &Path,
-        label: &ChannelLabel,
-    ) -> Result<Box<dyn CommandProcess>, String> {
-        self.inner.spawn_long_lived(cmd, args, cwd, label).await
-    }
-    async fn stream_lines(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<Box<dyn CommandLines>, String> {
-        self.inner.stream_lines(cmd, args, cwd, label).await
-    }
-    async fn run_with_input(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel, input: &[u8]) -> Result<String, String> {
-        self.inner.run_with_input(cmd, args, cwd, label, input).await
-    }
-    async fn run_to_file(&self, cmd: &str, args: &[&str], cwd: &Path, destination: &Path) -> Result<(), String> {
-        self.inner.run_to_file(cmd, args, cwd, destination).await
-    }
-    async fn run_from_file(&self, cmd: &str, args: &[&str], cwd: &Path, source: &Path) -> Result<(), String> {
-        self.inner.run_from_file(cmd, args, cwd, source).await
+    fn attempt(&self, cmd: &str, args: &[&str]) -> Option<Box<dyn CommandAttempt + '_>> {
+        Some(Box::new(BudgetAttempt::new(&self.budgets, cmd, args)))
     }
 }
 
@@ -497,36 +391,5 @@ mod tests {
         assert_eq!(rows[0].calls, 2);
         assert_eq!(rows[0].reported_cost, 0);
         assert_eq!(rows[0].unreported_calls, 2);
-    }
-
-    // Wrappers must explicitly forward every runner operation, including future
-    // methods with defaults. Runtime provisioning tests cover forwarding semantics;
-    // this structural contract catches a newly added default silently bypassed here.
-    #[test]
-    fn runner_wrapper_covers_the_entire_trait() {
-        fn methods(source: &str) -> std::collections::BTreeSet<&str> {
-            source.split("fn ").skip(1).map(|method| method.split('(').next().unwrap().trim()).collect()
-        }
-        // Rigging's source in the tree: Buck names it in RIGGING_PROCESS_SOURCE for the test.
-        let source = std::env::var_os("RIGGING_PROCESS_SOURCE")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../rigging/crates/rigging-process/src/lib.rs"));
-        let runtime = std::fs::read_to_string(&source).expect("Rigging CommandRunner source");
-        let runner = runtime
-            .split("pub trait CommandRunner: Send + Sync {")
-            .nth(1)
-            .expect("Rigging bump may have changed CommandRunner's declaration; update the completeness-test parser")
-            .split("\n}\n")
-            .next()
-            .expect("CommandRunner trait body");
-        let budget = include_str!("forge_budget.rs");
-        let wrapper = budget
-            .split("impl CommandRunner for BudgetedRunner {")
-            .nth(1)
-            .expect("budget wrapper implementation")
-            .split("#[cfg(test)]")
-            .next()
-            .expect("production implementation");
-        assert_eq!(methods(wrapper), methods(runner), "every CommandRunner method needs explicit forwarding");
     }
 }

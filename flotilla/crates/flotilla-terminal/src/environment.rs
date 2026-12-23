@@ -4,16 +4,14 @@
 //! daemon process. Host-direct launches use an allowlist; provisioned launches
 //! use the vessel configuration, with session/adapter declarations on top.
 
-use std::{collections::BTreeMap, path::Path, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, path::Path, sync::Arc};
 
 use async_trait::async_trait;
 use flotilla_discovery_api::host_environment_keys;
 use flotilla_discovery_api::EnvironmentBag;
 
 use super::TerminalEnvVars;
-use flotilla_provider_runtime::ChannelLabel;
-use flotilla_provider_runtime::CommandOutput;
-use flotilla_provider_runtime::CommandRunner;
+use flotilla_provider_runtime::{ChannelLabel, CommandRewrite, CommandRunner, RefusableCall};
 
 const CLEAT_CLIENT_KEYS: &[&str] = &["CLEAT_RUNTIME_DIR", "CLEAT_DAEMON"];
 // Cleat sets these session coordinates itself and refuses them as launch
@@ -112,50 +110,24 @@ struct ControlledCommandRunner {
     environment: TerminalEnvVars,
 }
 
-impl ControlledCommandRunner {
-    fn arguments(&self, cmd: &str, args: &[&str]) -> Vec<String> {
+#[async_trait]
+impl CommandRewrite for ControlledCommandRunner {
+    const REFUSED: &'static [RefusableCall] = &[];
+
+    fn inner(&self) -> &dyn CommandRunner {
+        &*self.inner
+    }
+
+    async fn rewrite(&self, cmd: &str, args: &[&str]) -> Result<(String, Vec<String>), String> {
         let mut controlled = vec!["-i".to_string()];
         controlled.extend(self.environment.iter().map(|(key, value)| format!("{key}={value}")));
         controlled.push(cmd.to_string());
         controlled.extend(args.iter().map(|arg| (*arg).to_string()));
-        controlled
-    }
-}
-
-#[async_trait]
-impl CommandRunner for ControlledCommandRunner {
-    async fn same_filesystem(&self, source: &Path, destination: &Path) -> Result<bool, String> {
-        self.inner.same_filesystem(source, destination).await
+        Ok(("/usr/bin/env".to_string(), controlled))
     }
 
-    async fn run(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<String, String> {
-        let args = self.arguments(cmd, args);
-        self.inner.run("/usr/bin/env", &args.iter().map(String::as_str).collect::<Vec<_>>(), cwd, label).await
-    }
-
-    async fn run_with_timeout(
-        &self,
-        cmd: &str,
-        args: &[&str],
-        cwd: &Path,
-        label: &ChannelLabel,
-        timeout: Duration,
-    ) -> Result<String, String> {
-        let args = self.arguments(cmd, args);
-        self.inner.run_with_timeout("/usr/bin/env", &args.iter().map(String::as_str).collect::<Vec<_>>(), cwd, label, timeout).await
-    }
-
-    async fn run_output(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<CommandOutput, String> {
-        let args = self.arguments(cmd, args);
-        self.inner.run_output("/usr/bin/env", &args.iter().map(String::as_str).collect::<Vec<_>>(), cwd, label).await
-    }
-
-    async fn run_with_input(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel, input: &[u8]) -> Result<String, String> {
-        let args = self.arguments(cmd, args);
-        self.inner.run_with_input("/usr/bin/env", &args.iter().map(String::as_str).collect::<Vec<_>>(), cwd, label, input).await
-    }
-
-    async fn exists(&self, cmd: &str, args: &[&str]) -> bool {
+    // A command is looked for on the controlled `PATH`, not the inner runner's.
+    async fn available(&self, cmd: &str, args: &[&str]) -> bool {
         self.run_output(cmd, args, Path::new("/"), &ChannelLabel::Default).await.is_ok_and(|output| output.success())
     }
 }

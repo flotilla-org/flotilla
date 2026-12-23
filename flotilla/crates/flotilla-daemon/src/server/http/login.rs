@@ -153,7 +153,7 @@ fn digest(secret: &str) -> Digested {
 pub(in crate::server) fn random_secret() -> Result<String, String> {
     let mut bytes = [0_u8; 32];
     getrandom::getrandom(&mut bytes).map_err(|error| format!("generate login secret: {error}"))?;
-    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+    Ok(hex::encode(bytes))
 }
 
 #[cfg(test)]

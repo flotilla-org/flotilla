@@ -2092,6 +2092,7 @@ rust_library(
     ],
     deps = [
         "//third-party:async-trait",
+        "//third-party:tempfile",
         "//third-party:tokio",
         "//third-party:tracing",
         "//third-party:uuid",
@@ -4723,12 +4724,6 @@ rust_test(
         "TENDER_TEST_CLEAT": "$(location //cleat:cleat-bin-cleat)",
     },
     runtime_dependency_handling = "symlink",
-    visibility = ["PUBLIC"],
-)
-
-filegroup(
-    name = "rigging-process-source",
-    srcs = glob(["crates/rigging-process/src/lib.rs"]),
     visibility = ["PUBLIC"],
 )
 
