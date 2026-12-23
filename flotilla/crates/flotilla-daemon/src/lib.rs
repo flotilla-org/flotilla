@@ -29,6 +29,7 @@ mod stdlib_image_layers;
 #[cfg(unix)]
 pub mod stopped_store;
 pub mod supervisor;
+mod token_file;
 
 pub(crate) const DAEMON_SOCKET_DISCOVERY_RELATIVE_PATH: &str = "run/socket-path";
 

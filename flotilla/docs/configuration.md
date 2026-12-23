@@ -323,10 +323,11 @@ The readings are this host's own crews' (`/metrics`, #5045) and, when
 ```toml
 [admission]
 usage_query_url = "https://metrics.example/api/v1/query"   # absent by default
+usage_query_token_file = "~/.config/flotilla/metrics-token"   # only for a server that needs a token
 ```
 
 The URL is a Prometheus-compatible instant query endpoint. At decision time the
-draw asks it, for all candidates at once, for the last value over a week of
+draw asks it one query, for all candidates at once, for the last value over a week of
 `flotilla_account_usage_used_percent`, `_resets_at_seconds` and
 `_observed_at_seconds`, and of `flotilla_account_limit_resets_at_seconds`, the
 usage limits each host publishes beside its readings. It waits at most 2 seconds
@@ -334,7 +335,22 @@ and keeps an answer (or a failure) for 30 seconds. A limit any host published
 keeps every host from drawing that account. When the query cannot be answered
 the start goes ahead: limits this host's records hold still exclude an account,
 the rest are drawn as if they had no reading, and the working says the readings
-were unavailable. The setting carries no credential.
+were unavailable and why. The daemon logs that once when it starts and once when
+readings come back; the next draw after the 30 seconds asks again.
+
+`usage_query_token_file` names a file holding one bearer token, sent with the
+query; without it the query carries no credential. The path resolves as
+[`[[notify.ntfy]] token_file`](#pushes-to-a-person) does, and the file is read
+for each query, so replacing the token needs no restart. Keep it readable only by
+the daemon's account. A missing or unreadable file, or a token the server
+refuses, leaves the readings unavailable as above, and never stops the daemon
+from starting. The token should be able to read only these four series.
+
+A server may hold the token to that by ignoring the query it is sent and always
+answering one fixed query for the four series of every account: the draw tells
+each sample apart by its own `__name__` and `credential`, and ignores other
+metrics and accounts. Flotilla puts no `fleet` label on these series, so a fixed
+query may ask for `fleet=""` to leave out other fleets' readings.
 
 The working (`dispatch.draw`'s accounts, per harness) gives each account's pace
 and the readings it was judged from: window, used percent, source, the host that

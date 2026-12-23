@@ -409,11 +409,13 @@ host_name = "my-desktop"
 
 [admission]
 free_space_floor_gib = 50
+usage_query_token_file = "metrics-token"
 "#;
     let config: DaemonConfig = toml::from_str(toml).unwrap();
     assert_eq!(config.machine_id, Some("my-machine".into()));
     assert_eq!(config.host_name, Some("my-desktop".into()));
     assert_eq!(config.admission.free_space_floor_gib, 50);
+    assert_eq!(config.admission.usage_query_token_file, Some("metrics-token".into()));
     assert!(config.environments.is_empty());
 }
 

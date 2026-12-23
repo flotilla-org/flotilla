@@ -34,6 +34,8 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast::error::RecvError;
 use tracing::warn;
 
+use crate::token_file::TokenFile;
+
 /// Where the click link points: the fleet's link handler, which routes a Message's address to the
 /// client that opens it, or to the answer page.
 pub(crate) const LINK_HOST: &str = "https://flotilla.work";
@@ -142,30 +144,11 @@ impl SentFile {
     }
 }
 
-/// A token file's path: `~/.config/flotilla/...` under the daemon's config directory, `~/...` under
-/// the home directory, and a relative path under the config directory.
-fn token_path(config_dir: &Path, token_file: &Path) -> PathBuf {
-    let text = token_file.to_string_lossy();
-    if let Some(rest) = text.strip_prefix("~/.config/flotilla/") {
-        return config_dir.join(rest);
-    }
-    if let Some(rest) = text.strip_prefix("~/") {
-        if let Some(home) = std::env::var_os("HOME") {
-            return PathBuf::from(home).join(rest);
-        }
-    }
-    if token_file.is_absolute() {
-        token_file.to_path_buf()
-    } else {
-        config_dir.join(token_file)
-    }
-}
-
 /// One person's ntfy topic.
 struct Topic {
     config: NtfyConfig,
     person: String,
-    token_file: PathBuf,
+    token_file: TokenFile,
     sent_file: SentFile,
     sent: BTreeSet<String>,
 }
@@ -177,7 +160,7 @@ impl Topic {
         if config.topic.is_empty() || config.topic.contains('/') {
             return Err(format!("[[notify.ntfy]] topic `{}` must be one nonempty path segment", config.topic));
         }
-        let token_file = token_path(config_dir, &config.token_file);
+        let token_file = TokenFile::new(config_dir, &config.token_file);
         let sent_file = SentFile { path: state_dir.join("notify").join(format!("ntfy-{person}-{}.json", config.topic)) };
         let sent = sent_file.load(&config);
         Ok(Self { config, person, token_file, sent_file, sent })
@@ -193,14 +176,10 @@ impl Topic {
     }
 
     async fn publish(&self, http: &dyn HttpClient, notification: &Notification) -> Result<(), String> {
-        let token =
-            std::fs::read_to_string(&self.token_file).map_err(|error| format!("read ntfy token {}: {error}", self.token_file.display()))?;
-        let token = token.trim();
+        let authorization = self.token_file.authorization().await?;
         // Built without a client: the host's HTTP client sends it.
         let url = reqwest::Url::parse(&self.config.url).map_err(|error| format!("ntfy url `{}`: {error}", self.config.url))?;
         let mut request = reqwest::Request::new(reqwest::Method::POST, url);
-        let authorization = reqwest::header::HeaderValue::from_str(&format!("Bearer {token}"))
-            .map_err(|_| format!("ntfy token {} is not a header value", self.token_file.display()))?;
         request.headers_mut().insert(reqwest::header::AUTHORIZATION, authorization);
         request.headers_mut().insert(reqwest::header::CONTENT_TYPE, reqwest::header::HeaderValue::from_static("application/json"));
         let body = serde_json::to_vec(notification).map_err(|error| format!("encode ntfy publish: {error}"))?;
@@ -393,14 +372,6 @@ mod tests {
         assert!(holds("robert", Some("operator")));
         assert!(!holds("robert", Some("alice")));
         assert!(!holds("robert", None));
-    }
-
-    #[test]
-    fn token_paths_resolve_under_the_config_directory() {
-        let config = Path::new("/etc/flotilla");
-        assert_eq!(token_path(config, Path::new("~/.config/flotilla/ntfy-token")), config.join("ntfy-token"));
-        assert_eq!(token_path(config, Path::new("ntfy-token")), config.join("ntfy-token"));
-        assert_eq!(token_path(config, Path::new("/run/ntfy-token")), PathBuf::from("/run/ntfy-token"));
     }
 
     /// ntfy as its JSON publishing API answers: each publish recorded, or refused while `down`.
