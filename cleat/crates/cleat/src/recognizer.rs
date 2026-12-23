@@ -1160,6 +1160,8 @@ state='idle'"#,
             "crew-120x40",
             "crew-200x50",
             "crew-2.1.354-200x50",
+            "crew-queue-2.1.337-200x50",
+            "crew-queue-2.1.354-200x50",
         ] {
             let mut vt = crate::vt::ghostty::GhosttyVtEngine::new(80, 24);
             check_fixture(

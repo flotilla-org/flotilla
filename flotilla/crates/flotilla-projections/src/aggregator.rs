@@ -2499,9 +2499,10 @@ impl Aggregator {
             .filter_map(|session| {
                 let status = session.object.status.as_ref().filter(|status| status.phase == TerminalSessionPhase::Running)?;
                 let name = status.session_id.as_deref().unwrap_or(&session.object.metadata.name);
-                let described = status.attention_obstruction().map(|obstruction| obstruction.describe(name)).or_else(|| {
-                    status.delivery_refusals.as_ref().filter(|refusals| refusals.need_attention()).map(|refusals| refusals.describe(name))
-                })?;
+                let described = status
+                    .attention_obstruction()
+                    .map(|obstruction| obstruction.describe(name))
+                    .or_else(|| status.refusals_needing_attention(name))?;
                 Some(format!("{}: {described}", session.object.spec.role))
             })
             // Several blocked sessions on one vessel show one, chosen

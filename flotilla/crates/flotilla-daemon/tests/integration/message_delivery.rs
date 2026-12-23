@@ -238,3 +238,60 @@ async fn a_retry_due_while_delivery_waits_on_the_fleet_designation_does_not_spin
     .await
     .expect("the retry is offered once the designation returns");
 }
+
+/// The waiting person-inbox items that say a terminal refuses its turns.
+async fn told_of_refusals(fleet: &TestDaemon) -> Vec<flotilla_protocol::PersonInboxItem> {
+    crate::person_push::person_inbox(fleet).await.into_iter().filter(|item| item.body.contains("composer selector did not match")).collect()
+}
+
+// Behaviour (#5167): a crew whose terminal keeps refusing its turns reaches a person. A refusal or
+// two says nothing; a row of them is told once, naming the crew's seat and the refusal's reason,
+// and the crew's own listing gives the same reason beside its attention. Once the terminal takes a
+// turn the attention is withdrawn, by a daemon that restarted since it told it too.
+#[tokio::test(start_paused = true)]
+async fn a_crew_whose_terminal_keeps_refusing_is_told_to_a_person_with_the_reason() {
+    let fleet = TestDaemon::builder().agent("stall_rate = 1.0").terminal("refusal_rate = 1.0").resync(RESYNC).start().await;
+    let name = stalled_coder(&fleet).await;
+    let project = flotilla_address::Address::project("fleet").expect("the fleet project");
+    let inbox = flotilla_resources::convoy::engine::seat_address(&project, &name, "coder").expect("the coder's seat");
+    let applied = fleet
+        .execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document: operator_message("refused", &inbox.to_string()) })
+        .await;
+    assert!(!matches!(applied, CommandValue::Error { .. }), "the message is admitted: {applied:?}");
+
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert!(fleet.counts().submissions_refused >= 1, "the turn was refused: {:?}", fleet.counts());
+    assert!(told_of_refusals(&fleet).await.is_empty(), "a refusal or two is no person's business");
+
+    tokio::time::sleep(Duration::from_secs(10 * 60)).await;
+    let told = told_of_refusals(&fleet).await;
+    assert_eq!(told.len(), 1, "one attention for one row of refusals: {told:?}");
+    assert!(told[0].body.contains("its terminal refused"), "{told:?}");
+
+    let sessions = fleet.list::<flotilla_resources::TerminalSession>().await;
+    let vessel = sessions.iter().find_map(|session| match &session.spec.source {
+        flotilla_resources::TerminalSessionSource::Agent { context, .. } if context.convoy == name => Some(context.vessel_ref.clone()),
+        _ => None,
+    });
+    let context = flotilla_protocol::CrewCommandContext {
+        namespace: Some(NAMESPACE.into()),
+        convoy: Some(name.clone()),
+        vessel_ref: vessel,
+        role: Some("coder".into()),
+        ..Default::default()
+    };
+    let CommandValue::CrewList(list) = fleet.execute(CommandAction::QueryCrewList { context }).await else { panic!("a crew list") };
+    let coder = list.members.iter().find(|member| member.role == "coder").expect("the coder");
+    assert_eq!(coder.attention, Some(flotilla_protocol::CrewAttention::NeedsInput), "{coder:?}");
+    assert!(coder.reason.as_deref().is_some_and(|reason| reason.contains("composer selector did not match")), "{coder:?}");
+
+    let settings = fleet.config_dir().join("daemon.toml");
+    let refusing = std::fs::read_to_string(&settings).expect("the daemon's settings");
+    let taking = refusing.replace("refusal_rate = 1.0", "refusal_rate = 0.0");
+    assert_ne!(taking, refusing, "the terminal takes turns from now on");
+    std::fs::write(&settings, taking).expect("settings");
+    let fleet = fleet.restart_process().await;
+    tokio::time::sleep(Duration::from_secs(2 * 60)).await;
+    assert!(fleet.counts().turns_received >= 1, "the waiting turn is typed: {:?}", fleet.counts());
+    assert_eq!(told_of_refusals(&fleet).await, [], "nothing is left to tell a person");
+}
