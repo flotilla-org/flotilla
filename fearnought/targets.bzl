@@ -14,6 +14,8 @@ def targets():
             "CARGO_BIN_EXE_fearnought-test-feeder": "$(location :fearnought-bin-fearnought-test-feeder)",
             "FEEDERS_TEST": "$(location :fearnought-test-feeders)",
         },
+        # The server FEEDERS_TEST starts: it is compiled with its path alone.
+        deps = [":fearnought-bin-fearnought"],
         # The Codex feeder uses Node's own WebSocket client (Node 22 or later).
         path = ["$(location toolchains//node:node)/bin"],
         target_compatible_with = ["prelude//os:linux"],

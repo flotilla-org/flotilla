@@ -31,13 +31,15 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      pull-requests: read  # the ci:macos label, read live
+      pull-requests: read  # the ci:macos and ci:full labels, read live
+      actions: read  # the test times earlier runs recorded
     outputs:
       windows: ${{ steps.buck.outputs.windows }}
       macos: ${{ steps.buck.outputs.macos }}
       base: ${{ steps.base.outputs.base }}
       rust-macos: ${{ steps.platforms.outputs.macos }}
       rust-windows: ${{ steps.platforms.outputs.windows }}
+      shards: ${{ steps.shards.outputs.shards }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -123,6 +125,38 @@ jobs:
           fi
           echo "windows=$windows" | tee -a "$GITHUB_OUTPUT"
           echo "macos=$macos" | tee -a "$GITHUB_OUTPUT"
+      # The Linux tests and targets the change can affect, split into the test
+      # jobs by what each took in earlier runs (buck2/test_shards.py, #5292).
+      # With the ci:full label, a pull request's are all of them.
+      - name: Select the Linux tests and split them into jobs
+        id: shards
+        env:
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
+          BASE: ${{ steps.base.outputs.base }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          plan="$RUNNER_TEMP/linux-test-plan"
+          mkdir -p "$plan"
+          change=("$BASE" HEAD)
+          if [ "$EVENT" = pull_request ]; then
+            labels=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name') || labels=''
+            if grep -qx 'ci:full' <<< "$labels"; then change=(--all); fi
+          fi
+          buck2/affected_tests.py --build "${change[@]}" > "$plan/targets.txt" & targets=$!
+          buck2/affected_tests.py "${change[@]}" > "$plan/tests.txt"
+          wait "$targets"
+          echo "Linux: $(wc -l < "$plan/tests.txt") test targets and $(wc -l < "$plan/targets.txt") targets to build against $BASE" | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 buck2/test_shards.py times --out "$plan/times.json"
+          python3 buck2/test_shards.py plan --tests "$plan/tests.txt" --targets "$plan/targets.txt" \
+            --times "$plan/times.json" --out "$plan/plan.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-test-plan
+          path: ${{ runner.temp }}/linux-test-plan
+          overwrite: true
+          retention-days: 14
 
   fresh:
     name: 'Buck2: generated files'
@@ -153,7 +187,12 @@ jobs:
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
           python3 buck2/lint.py graph
-      - name: Test the timing report's reading of Buck's logs
+      # A system package is looked up by a target that needs it.
+      - name: The test jobs' system packages name targets the tree has
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          python3 buck2/test_shards.py packages --check
+      - name: Test the timing report and the split of the Linux tests
         run: python3 -m unittest discover -s buck2 -p 'test_*.py'
       # The tree's dependency rules, over Cargo's resolution (which Cargo
       # still makes): production graphs free of testkits, the C-free bases
@@ -203,7 +242,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      # As build-test: what the build scripts of the linted crates link.
+      # As the action-cache job: what the build scripts of the linted crates link.
       - name: Install system prerequisites
         run: |
           sudo apt-get update
@@ -220,8 +259,8 @@ jobs:
       # Clippy's own action cache: its dependencies' metadata, the proc macros
       # and the build scripts' output. Clippy's own actions are never cached. A
       # push to main saves the next one and a pull request reads main's. The
-      # Test job's is separate: several times the size, and read and saved only
-      # by the refs that run Test.
+      # test jobs' is separate: several times the size, and saved by its own job
+      # (action-cache).
       - uses: ./buck2/action-cache
         with:
           name: buck2-clippy-cache
@@ -267,42 +306,43 @@ jobs:
         if: ${{ !cancelled() }}
         run: buck2/cache.sh stop --dir /mnt/buck2-clippy-cache | tee -a "$GITHUB_STEP_SUMMARY"
 
-  build-test:
-    name: Test
+  # The Linux tests, side by side (#5292): the select job splits those the
+  # change can affect, by their recorded times, into as few jobs as end in good
+  # time, one for a small change (buck2/test_shards.py). Each builds what its
+  # own tests need, and the targets no test needs are dealt out among them.
+  tests:
+    name: 'Buck2: tests ${{ matrix.shard.id }} (${{ matrix.shard.name }})'
     needs: select
+    if: needs.select.outputs.shards != '[]'
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      actions: write  # drops the action caches a new one replaces
-    timeout-minutes: 120
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.select.outputs.shards) }}
     steps:
       - uses: actions/checkout@v4
         with:
-          # The merge base with main, or the commit a push follows, selects
-          # the tests.
           fetch-depth: 0
-      # Every target's outputs outgrow the runner's free disk with the
-      # toolchains it carries that no step here uses.
-      - name: Free disk space
-        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-      # jackstay's backend links PipeWire, SDL2 and libvpx found by pkg-config;
-      # the SSH contract tests (drydock, rigging, tender) start a loopback sshd,
-      # and Tender's SSH Cleat proof wants it the only one running;
-      # //wheelhouse:wheelhouse links X11, GL, EGL, Wayland and FreeType, and
-      # its UI diagnostics run under Xvfb; katzensteg's Zig build links libyuv
-      # and Vulkan's loader.
-      - name: Install system prerequisites
+      # Only what this job's targets need (test_shards.py's SYSTEM). The SSH
+      # contract tests (drydock, rigging, tender) start a loopback sshd, and
+      # Tender's SSH Cleat proof wants it the only one running.
+      - name: Install this job's system packages
+        env:
+          PACKAGES: ${{ matrix.shard.packages }}
         run: |
           sudo apt-get update
-          sudo apt-get install -y libpipewire-0.3-dev libsdl2-dev libvpx-dev cmake pkg-config openssh-client openssh-server \
-            libx11-dev libxext-dev libxrandr-dev libxrender-dev libgl1-mesa-dev libegl1-mesa-dev libwayland-dev wayland-protocols libfreetype6-dev xvfb xauth \
-            libyuv-dev libvulkan-dev
+          if [ -n "$PACKAGES" ]; then sudo apt-get install -y $PACKAGES; fi
           sudo mkdir -p /run/sshd
           sudo systemctl stop ssh.service ssh.socket || true
+          echo "SYSTEM_PACKAGES=$(python3 buck2/test_shards.py packages)" >> "$GITHUB_ENV"
       # The system libraries the pinned Playwright browsers load (the web
       # tests' browsers are Buck inputs, toolchains//node): Chromium. Firefox
       # and WebKit run in binnacle-ci.yml.
       - name: Install the browsers' system libraries
+        if: matrix.shard.browsers
         run: npx -y playwright@1.64.0 install-deps chromium
       - name: Install the pinned Rust toolchain
         run: rustc --version
@@ -312,117 +352,168 @@ jobs:
       - name: No incremental cache
         shell: bash
         run: printf '[flotilla]\nincremental = false\n' >> .buckconfig.local
-      # The action cache (buck2/cache.sh, #5069): main's, restored, so a runner
-      # takes what main last built instead of building every crate cold. Its
-      # salt names what an action's key does not: the runner's OS, C compiler
-      # and C library, the -dev packages the build scripts find, the
-      # checkout's path and the toolchain pin. Pushes to main and manual runs
-      # save the next one when the job passes (actions/cache's post step) and
-      # drop the older ones on their ref; a pull request reads main's and saves
-      # none, as the repository's caches share 10 GB.
-      - name: Name the action cache
-        id: cache-key
+      # What main's action cache job last built (#5069).
+      - uses: ./buck2/action-cache
+        with:
+          name: buck2-action-cache
+          max-size: 5
+          packages: ${{ env.SYSTEM_PACKAGES }}
+          save: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-test-plan
+          path: ${{ runner.temp }}/linux-test-plan
+      - name: Build this job's targets
         run: |
-          dpkg-query -W -f '${Package} ${Version}\n' | grep -E -- '-dev |^(gcc|g\+\+|cpp|binutils|libc6|libstdc\+\+6)(-[0-9]+)? ' \
-            > "$RUNNER_TEMP/cache-packages.txt"
-          salt=$(buck2/cache.sh salt --salt "$ImageOS" --salt-file rust-toolchain.toml --salt-file "$RUNNER_TEMP/cache-packages.txt")
-          echo "prefix=buck2-action-cache-$salt-" >> "$GITHUB_OUTPUT"
-          sudo mkdir -p /mnt/buck2-action-cache
-          sudo chown "$USER" /mnt/buck2-action-cache
-          df -h / /mnt
-      - name: Restore the action cache
-        if: github.event_name == 'pull_request'
-        uses: actions/cache/restore@v4
+          export PATH="$PWD/.tools/bin:$PATH"
+          python3 buck2/test_shards.py shard ${{ matrix.shard.id }} --plan "$RUNNER_TEMP/linux-test-plan/plan.json" --out "$RUNNER_TEMP/shard"
+          echo "BUCK2_SINCE=$(date +%s)" >> "$GITHUB_ENV"
+          start=$(date +%s)
+          buck2 build @"$RUNNER_TEMP/shard/targets.txt" --skip-incompatible-targets --keep-going
+          echo "Build: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
+      - name: Run this job's tests
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          if [ ! -s "$RUNNER_TEMP/shard/tests.txt" ]; then echo "No tests, only targets to build."; exit 0; fi
+          start=$(date +%s)
+          # Buck runs a test binary per core at once; two harness threads each
+          # keep a four-core runner near full without starving hegel's
+          # 30 s TooSlow health check. CI selects hegel's ci profile, a fixed
+          # seed per test, as under Cargo: Buck passes tests no variable itself.
+          buck2 test --skip-incompatible-targets @"$RUNNER_TEMP/shard/tests.txt" -- --env RUST_TEST_THREADS=2 --env "CI=$CI" --timeout 900
+          echo "Tests: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
+      - name: 'Timing: Buck2'
+        if: ${{ !cancelled() && env.BUCK2_SINCE != '' }}
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          python3 buck2/timing.py --since "$BUCK2_SINCE" --copy-to "$RUNNER_TEMP/buck2-logs" --summary "$GITHUB_STEP_SUMMARY"
+          python3 buck2/test_shards.py measure --log-dir "$RUNNER_TEMP/buck2-logs" --out "$RUNNER_TEMP/times/times-${{ matrix.shard.id }}.json"
+          df -h /
+      - name: Upload the Buck2 event logs
+        if: always()
+        uses: actions/upload-artifact@v4
         with:
-          path: /mnt/buck2-action-cache/cas
-          key: ${{ steps.cache-key.outputs.prefix }}${{ github.run_id }}
-          restore-keys: ${{ steps.cache-key.outputs.prefix }}
-      - name: Restore the action cache, and save it after the job
-        if: github.event_name != 'pull_request'
-        uses: actions/cache@v4
+          name: buck2-event-logs-linux-${{ matrix.shard.id }}
+          path: ${{ runner.temp }}/buck2-logs
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 14
+      - name: Upload what the tests and builds took
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
         with:
-          path: /mnt/buck2-action-cache/cas
-          key: ${{ steps.cache-key.outputs.prefix }}${{ github.run_id }}
-          restore-keys: ${{ steps.cache-key.outputs.prefix }}
-      # The newest of this salt's on the ref, which the restore took when it
-      # had one, stays until the job saves the next.
-      - name: Drop the older action caches
-        if: github.event_name != 'pull_request'
+          name: linux-test-times-${{ matrix.shard.id }}
+          path: ${{ runner.temp }}/times
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 3
+      - name: Stop the action cache
+        if: ${{ !cancelled() }}
+        run: buck2/cache.sh stop --dir /mnt/buck2-action-cache | tee -a "$GITHUB_STEP_SUMMARY"
+
+  # The required check: passes when the select job and every test job have. It
+  # always runs, as GitHub counts a skipped required check as passed.
+  build-test:
+    name: Test
+    needs: [select, tests]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    steps:
+      - name: Require every test job to have passed
         env:
-          GH_TOKEN: ${{ github.token }}
-          PREFIX: ${{ steps.cache-key.outputs.prefix }}
+          SELECT: ${{ needs.select.result }}
+          SHARDS: ${{ needs.select.outputs.shards }}
+          TESTS: ${{ needs.tests.result }}
         run: |
-          keep=$(gh cache list --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" --key "$PREFIX" --sort created_at --order desc \
-            --limit 1 --json key --jq '.[].key')
-          gh cache list --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" --key buck2-action-cache- --limit 100 --json key --jq '.[].key' \
-            | { grep -vxF "${keep:-none}" || true; } | while read -r key; do
-                gh cache delete "$key" --repo "$GITHUB_REPOSITORY" || true
-              done
+          echo "select: $SELECT; test jobs: $TESTS; split: $SHARDS"
+          [ "$SELECT" = success ]
+          if [ "$SHARDS" = '[]' ]; then
+            echo "The change can affect no Linux target." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            [ "$TESTS" = success ]
+          fi
+      # What this run measured, joined to the earlier times, for the next runs'
+      # splits (the `linux-test-times` artifact). Its trouble fails nothing.
+      - uses: actions/checkout@v4
+        if: always()
+        continue-on-error: true
+      - uses: actions/download-artifact@v4
+        if: always()
+        continue-on-error: true
+        with:
+          pattern: linux-test-*
+          path: ${{ runner.temp }}/measured
+      - name: Record the times
+        id: record
+        if: always()
+        continue-on-error: true
+        run: |
+          mkdir -p "$RUNNER_TEMP/times"
+          python3 buck2/test_shards.py record --times "$RUNNER_TEMP/measured/linux-test-plan/times.json" \
+            --out "$RUNNER_TEMP/times/times.json" "$RUNNER_TEMP"/measured/linux-test-times-*/times-*.json
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.record.outcome == 'success'
+        continue-on-error: true
+        with:
+          name: linux-test-times
+          path: ${{ runner.temp }}/times
+          overwrite: true
+          retention-days: 90
+
+  # The action cache the test jobs read (buck2/cache.sh, #5069): every target,
+  # built from the last one, on each push to main and manual run. One job
+  # saves it whole, as the test jobs each build a part and the repository's
+  # caches share 10 GB. Nothing waits for it.
+  action-cache:
+    name: 'Buck2: action cache'
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write  # drops the action caches a new one replaces
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      # Every target's outputs outgrow the runner's free disk with the
+      # toolchains it carries that no step here uses.
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - name: Install system prerequisites
+        run: |
+          sudo apt-get update
+          packages=$(python3 buck2/test_shards.py packages)
+          sudo apt-get install -y $packages
+          echo "SYSTEM_PACKAGES=$packages" >> "$GITHUB_ENV"
+      - name: Install the pinned Rust toolchain
+        run: rustc --version
+      - run: buck2/fetch-tools.sh
+      - name: No incremental cache
+        shell: bash
+        run: printf '[flotilla]\nincremental = false\n' >> .buckconfig.local
       # A //... build reads and writes about 3.7 GiB under the upload limit.
       # Each save carries the restored entries forward, so the cap is what a
       # saved cache comes to once main has moved: 5 GiB (4.6 GiB in the
       # Actions cache). bazel-remote evicts least recently used first, and
       # every entry this build looks up or writes is newer than any it does
       # not, so what it evicts is only what it never touched.
-      - name: Start the action cache
-        run: |
-          buck2/cache.sh start --dir /mnt/buck2-action-cache --max-size 5 --upload-limit 24 \
-            --salt "$ImageOS" --salt-file rust-toolchain.toml --salt-file "$RUNNER_TEMP/cache-packages.txt"
-      # The merge base with main, or the commit a push follows: what a pull
-      # request builds and tests is what the change between them can affect.
-      - name: Select the targets and tests the change can affect
-        id: select
-        env:
-          base: ${{ needs.select.outputs.base }}
-        run: |
-          export PATH="$PWD/.tools/bin:$PATH"
-          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
-            buck2/affected_tests.py --build "$base" HEAD > "$RUNNER_TEMP/targets.txt"
-            echo "build=$(wc -l < "$RUNNER_TEMP/targets.txt")" >> "$GITHUB_OUTPUT"
-            echo "Selected $(wc -l < "$RUNNER_TEMP/targets.txt") targets to build against $base" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "build=all" >> "$GITHUB_OUTPUT"
-          fi
-          buck2/affected_tests.py "$base" HEAD > "$RUNNER_TEMP/tests.txt"
-          echo "count=$(wc -l < "$RUNNER_TEMP/tests.txt")" >> "$GITHUB_OUTPUT"
-          echo "Selected $(wc -l < "$RUNNER_TEMP/tests.txt") test targets against $base" >> "$GITHUB_STEP_SUMMARY"
-      # Every target on a push to main or a manual run; on a pull request the
-      # targets the change can affect, as the tests are selected.
-      - name: Build the selected targets
-        id: build
-        if: steps.select.outputs.build != '0'
+      - uses: ./buck2/action-cache
+        with:
+          name: buck2-action-cache
+          max-size: 5
+          packages: ${{ env.SYSTEM_PACKAGES }}
+          save: true
+      - name: Build every target
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
           echo "BUCK2_SINCE=$(date +%s)" >> "$GITHUB_ENV"
           start=$(date +%s)
-          if [[ "${{ steps.select.outputs.build }}" == all ]]; then
-            buck2 build //... --keep-going
-          else
-            buck2 build @"$RUNNER_TEMP/targets.txt" --skip-incompatible-targets --keep-going
-          fi
+          buck2 build //... --keep-going
           echo "Build: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
-      - name: 'Timing: the build'
-        if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
-        run: |
-          export PATH="$PWD/.tools/bin:$PATH"
-          python3 buck2/timing.py --since "$BUCK2_SINCE" --copy-to "$RUNNER_TEMP/buck2-logs" --summary "$GITHUB_STEP_SUMMARY"
-      - name: Run the selected tests
-        id: test
-        if: steps.select.outputs.count != '0'
-        run: |
-          export PATH="$PWD/.tools/bin:$PATH"
-          echo "BUCK2_SINCE=$(date +%s)" >> "$GITHUB_ENV"
-          start=$(date +%s)
-          # Buck runs a test binary per core at once; two harness threads each
-          # keep a four-core runner near full without starving hegel's
-          # 30 s TooSlow health check. CI selects hegel's ci profile, a fixed
-          # seed per test, as under Cargo: Buck passes tests no variable itself.
-          # The selection names macOS- and Windows-only tests too; their own
-          # jobs run them.
-          buck2 test --skip-incompatible-targets @"$RUNNER_TEMP/tests.txt" -- --env RUST_TEST_THREADS=2 --env "CI=$CI" --timeout 900
-          echo "Tests: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
-      - name: 'Timing: the tests'
-        if: ${{ !cancelled() && steps.test.outcome != 'skipped' }}
+      - name: 'Timing: Buck2'
+        if: ${{ !cancelled() && env.BUCK2_SINCE != '' }}
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
           python3 buck2/timing.py --since "$BUCK2_SINCE" --copy-to "$RUNNER_TEMP/buck2-logs" --summary "$GITHUB_STEP_SUMMARY"
@@ -430,12 +521,12 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: buck2-event-logs-linux
+          name: buck2-event-logs-linux-action-cache
           path: ${{ runner.temp }}/buck2-logs
           if-no-files-found: ignore
+          overwrite: true
           retention-days: 14
-      # Before actions/cache's post step saves it: what it holds after the build
-      # and the tests.
+      # Before actions/cache's post step saves it.
       - name: Stop the action cache
         if: ${{ !cancelled() }}
         run: buck2/cache.sh stop --dir /mnt/buck2-action-cache | tee -a "$GITHUB_STEP_SUMMARY"
