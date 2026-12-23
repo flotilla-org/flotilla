@@ -66,22 +66,8 @@ impl Node {
         self.daemon.take().expect("running").shutdown().await;
     }
 
-    /// Start again once the stopped daemon has let go of its state.
     async fn restart(&mut self) {
-        let daemon = timeout(Duration::from_secs(5), async {
-            loop {
-                match Daemon::start(self.paths.clone()).await {
-                    Ok(daemon) => return daemon,
-                    Err(error) if ["would block", "WouldBlock", "in use"].iter().any(|text| error.to_string().contains(text)) => {
-                        sleep(Duration::from_millis(20)).await
-                    }
-                    Err(error) => panic!("restart: {error}"),
-                }
-            }
-        })
-        .await
-        .expect("the stopped daemon lets go");
-        self.daemon = Some(daemon);
+        self.daemon = Some(Daemon::start(self.paths.clone()).await.expect("restart"));
     }
 
     /// Trusts `other`, dialing its peer socket when `route`.

@@ -45,17 +45,9 @@ impl Tender {
         let daemon = Some(tender::daemon::Daemon::start(paths.clone()).await.unwrap());
         Self { paths, daemon, _dir: dir }
     }
-    /// A stopped daemon's aborted tasks hold its store's lock until they have
-    /// unwound, which `shutdown` does not wait for; a process's exit ends them.
     pub async fn restart(&mut self) {
         self.daemon.take().unwrap().shutdown().await;
-        let started = eventually("the stopped Tender lets go of its store", || async {
-            match tender::daemon::Daemon::start(self.paths.clone()).await {
-                Err(error) if error.get_ref().is_some_and(|e| matches!(e.downcast_ref(), Some(std::fs::TryLockError::WouldBlock))) => None,
-                started => Some(started.unwrap()),
-            }
-        });
-        self.daemon = Some(started.await);
+        self.daemon = Some(tender::daemon::Daemon::start(self.paths.clone()).await.unwrap());
     }
     pub fn instance(&self) -> tender::api::Instance {
         self.daemon.as_ref().unwrap().instance()
