@@ -305,14 +305,19 @@ impl MessagePrimitives {
                 Cause::Drift { role: self.standing_role(namespace, ensure, project, role).await?, convoy: held }
             }
             Fact::Refused { .. } => unreachable!("a refused admission names no convoy"),
-            Fact::CredentialRefresh { vessel, .. } => {
+            Fact::CredentialRefresh { vessel, .. } | Fact::VesselFailed { vessel, .. } => {
                 // A vessel's view is versioned by its launch, so its newest launch is its revision.
                 let launch = self
                     .keyed_reads()
                     .vessel(name, &convoy.home, vessel)
                     .await?
                     .ok_or_else(|| format!("convoy `{name}` has no vessel `{vessel}`"))?;
-                Cause::CredentialRefresh { vessel: Read { address: child(&held.address, Kind::Vessel, vessel)?, revision: launch.name } }
+                let vessel = Read { address: child(&held.address, Kind::Vessel, vessel)?, revision: launch.name };
+                if matches!(fact, Fact::VesselFailed { .. }) {
+                    Cause::VesselFailed { vessel }
+                } else {
+                    Cause::CredentialRefresh { vessel }
+                }
             }
             Fact::DeliveryHeld { role, .. } => {
                 Cause::DeliveryHeld { role: Read { address: child(&held.address, Kind::Role, role)?, revision: held.revision } }

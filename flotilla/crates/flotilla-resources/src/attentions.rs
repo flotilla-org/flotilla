@@ -106,6 +106,9 @@ pub enum Fact {
     /// A convoy role's account reached its usage limit and the crew stopped, under the fleet's
     /// `at_limit: ask` (#5046), or under `move` with no other account usable.
     AccountLimit { convoy: String, role: String },
+    /// A convoy failed because its vessel could not be made ready, or failed. It is told of a
+    /// convoy that ended, so the end does not withdraw it.
+    VesselFailed { convoy: String, vessel: String },
 }
 
 impl Fact {
@@ -115,7 +118,7 @@ impl Fact {
             Fact::ReclaimRefused { .. } => Sender::Teardown,
             Fact::CredentialRefresh { .. } | Fact::AccountLimit { .. } => Sender::Capabilities,
             Fact::DeliveryHeld { .. } => Sender::TurnRules,
-            Fact::Stalled { .. } => Sender::StallJudge,
+            Fact::Stalled { .. } | Fact::VesselFailed { .. } => Sender::StallJudge,
         }
     }
 
@@ -130,7 +133,9 @@ impl Fact {
             Fact::Drift { project, role, .. } | Fact::Refused { project, role, .. } => {
                 Subject::StandingRole { project: project.clone(), role: role.clone() }
             }
-            Fact::CredentialRefresh { convoy, vessel, .. } => Subject::Vessel { convoy: convoy.clone(), vessel: vessel.clone() },
+            Fact::CredentialRefresh { convoy, vessel, .. } | Fact::VesselFailed { convoy, vessel } => {
+                Subject::Vessel { convoy: convoy.clone(), vessel: vessel.clone() }
+            }
             Fact::Stalled { convoy, role: None, .. } => Subject::convoy(convoy.clone()),
             Fact::DeliveryHeld { convoy, role, .. }
             | Fact::Stalled { convoy, role: Some(role), .. }
@@ -148,7 +153,8 @@ impl Fact {
             | Fact::CredentialRefresh { convoy, .. }
             | Fact::DeliveryHeld { convoy, .. }
             | Fact::Stalled { convoy, .. }
-            | Fact::AccountLimit { convoy, .. } => Some(convoy),
+            | Fact::AccountLimit { convoy, .. }
+            | Fact::VesselFailed { convoy, .. } => Some(convoy),
             Fact::Refused { .. } => None,
         }
     }

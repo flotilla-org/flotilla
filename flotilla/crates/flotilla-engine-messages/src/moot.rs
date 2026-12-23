@@ -24,7 +24,7 @@ use super::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tells {
     /// The convoy it only makes sense while it runs. A message about what follows a convoy's end
-    /// (its reclaim), or about a standing role, outlives the convoy and has none.
+    /// (why it failed, its reclaim), or about a standing role, outlives the convoy and has none.
     pub while_running: Option<Address>,
     /// What it is about, and where or in which convoy: a later message about the same says it
     /// again.
@@ -73,6 +73,10 @@ impl Tells {
                 same: convoy.map(|convoy| (about, convoy)),
                 replaced: true,
             });
+        }
+        // A stall is about a seat or its convoy; about a vessel, the stall judge says why the convoy failed.
+        if role == Some(STALL_JUDGE.name) && subject.is_some_and(|subject| subject.kind() == Kind::Vessel) {
+            return None;
         }
         let runs = [CAPABILITIES, STALL_JUDGE, TURN_RULES].iter().any(|sender| role == Some(sender.name));
         let stall = subject.filter(|_| role == Some(STALL_JUDGE.name)).cloned();
