@@ -337,6 +337,13 @@ pub trait VesselAgent: Send + Sync {
         let _ = (tcp, controller);
         Err(format!("this vessel agent cannot serve {} from the controller", guest.display()))
     }
+    /// Serve the controller's Unix socket `controller` inside the vessel to clients that speak only
+    /// HTTP over TCP, such as Claude Code's hooks, answering the origin they reach it at; `None`
+    /// for a vessel with no network of its own to serve it on. Idempotent.
+    async fn serve_controller_http(&self, controller: &Path) -> Result<Option<String>, String> {
+        self.forward_controller_socket(Path::new(CONTAINED_DAEMON_FORWARD_SOCKET), Some(CONTAINED_DAEMON_FORWARD_TCP), controller).await?;
+        Ok(Some(format!("http://{CONTAINED_DAEMON_FORWARD_TCP}")))
+    }
     /// Add `environment` to what every command in the vessel runs with, over
     /// what its provider configured there.
     async fn extend_environment(&self, environment: std::collections::BTreeMap<String, String>) -> Result<(), String> {
@@ -561,6 +568,12 @@ pub trait EnvironmentProvider: Send + Sync {
                 Ok(EnvironmentBacking { environment_id: handle.id().clone(), backing_id })
             })
             .collect()
+    }
+    /// Whether [`list_backings`](Self::list_backings) can hold environments this daemon never made:
+    /// a drydockd answers a person's own sandboxes beside flotilla's, under labels of their choosing.
+    /// Only this home's record of an environment then shows the backing is the daemon's to reclaim.
+    fn inventory_is_shared(&self) -> bool {
+        false
     }
     /// Destroy an environment using only its stable provider identity.
     ///

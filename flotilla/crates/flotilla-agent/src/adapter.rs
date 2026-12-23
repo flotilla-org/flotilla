@@ -314,8 +314,8 @@ impl<'a> CrewAssignment<'a> {
     pub fn of_seat(prompt: Option<&'a str>, convoy: &ResourceObject<Convoy>) -> Self {
         match prompt {
             Some(prompt) => CrewAssignment::Prompt(prompt),
-            None if !convoy.spec.issues.is_empty() => CrewAssignment::CarriedIssue,
-            None if convoy.spec.change_request.is_some() => CrewAssignment::CarriedChangeRequest,
+            None if convoy.spec.issues().next().is_some() => CrewAssignment::CarriedIssue,
+            None if convoy.spec.change_request().is_some() => CrewAssignment::CarriedChangeRequest,
             None => CrewAssignment::Unassigned,
         }
     }
@@ -577,8 +577,7 @@ pub(crate) fn append_convoy_work_context(
         .collect::<Vec<_>>();
     let issues = convoy
         .spec
-        .issues
-        .iter()
+        .issues()
         .map(|issue| WorkContextIssue {
             service: issue.reference.source.service.to_string(),
             scope: &issue.reference.source.scope,
@@ -600,7 +599,7 @@ pub(crate) fn append_convoy_work_context(
             work_dir,
             common_parent => work_dir.filter(|_| !checkouts.is_empty()),
             credential_scopes,
-            change_request => convoy.spec.change_request.as_ref().map(|change_request| minijinja::context! {
+            change_request => convoy.spec.change_request().map(|change_request| minijinja::context! {
                 id => change_request.id,
                 title => change_request.title,
                 repository_ref => change_request.repository_ref.to_string(),
@@ -2297,7 +2296,7 @@ mod tests {
                 as_of: "2026-07-22T00:00:00Z".parse().expect("timestamp"),
             },
         };
-        let convoy = ResourceObject::<Convoy> {
+        let mut convoy = ResourceObject::<Convoy> {
             metadata: ObjectMeta {
                 name: "batch".to_string(),
                 namespace: "flotilla".to_string(),
@@ -2332,18 +2331,23 @@ mod tests {
                 project_ref: "flotilla".to_string(),
                 adopted_checkout_refs: BTreeMap::new(),
                 subjects: Vec::new(),
-                issues: vec![issue("809", "First issue", "First issue body."), issue("810", "Second issue", "Second issue body.")],
-                change_request: Some(flotilla_resources::BoundChangeRequest {
-                    id: "1071".to_string(),
-                    repository_ref: repo_ref.clone(),
-                    title: "Existing pull request".to_string(),
-                }),
                 instruction: None,
                 promises: Vec::new(),
                 features: Default::default(),
             },
             status: None,
         };
+        convoy
+            .spec
+            .declare_subjects(
+                vec![issue("809", "First issue", "First issue body."), issue("810", "Second issue", "Second issue body.")],
+                Some(flotilla_resources::BoundChangeRequest {
+                    id: "1071".to_string(),
+                    repository_ref: repo_ref.clone(),
+                    title: "Existing pull request".to_string(),
+                }),
+            )
+            .expect("subjects");
         (convoy, repo_ref)
     }
 
@@ -3260,7 +3264,7 @@ mod tests {
         let canonical_workspace = workspace.canonicalize().expect("canonical workspace").display().to_string();
         assert_eq!(parsed["model"].as_str(), Some("gpt-5.6-sol"));
         assert!(parsed.get("commit_attribution").is_none(), "host-direct Codex config should retain operator attribution");
-        assert!(parsed.get("notify").is_none(), "host-direct Codex should use an invocation-only notify override");
+        assert!(parsed.get("notify").is_none(), "host-direct Codex config holds no notify hook");
         assert_eq!(parsed["projects"]["/existing"]["trust_level"].as_str(), Some("trusted"));
         assert_eq!(parsed["projects"][&canonical_workspace]["trust_level"].as_str(), Some("trusted"));
     }
@@ -3339,7 +3343,7 @@ mod tests {
                 environment: vec![("CODEX_HOME".into(), "/launch-home".into())],
             })
             .expect("launch");
-        assert_eq!(plan.command.matches("'-c' 'notify=[]'").count(), 1);
+        assert!(!plan.command.contains("notify="), "{}", plan.command);
         assert!(plan.command.contains("flotilla hook codex stop"));
         assert!(plan.command.contains("--no-daemon"));
         // #4173: tool commands keep the launch environment.

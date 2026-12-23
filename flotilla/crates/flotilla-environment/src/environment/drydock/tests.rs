@@ -351,6 +351,65 @@ async fn the_lab_service_is_a_named_outward_exposure() {
     assert_eq!(fixture.api.outwards.lock().unwrap()[&key].error, Some(marker));
 }
 
+// Claude Code's hooks reach flotillad at an origin of its own in the vessel (#5159). A vessel on this machine's own
+// filesystem is offered none, as the name would be the machine's.
+#[tokio::test]
+async fn flotillad_is_served_over_http_at_a_name_in_the_vessel() {
+    let fixture = Fixture::new();
+    let provider = fixture.provider();
+    let prepared = provider.prepare(&spec(), &Default::default()).await.unwrap();
+    let handle = provider.provision(EnvironmentId::new("hooks"), &prepared, Default::default()).await.unwrap();
+    let agent = handle.agent();
+    let origin = agent.serve_controller_http(Path::new("/run/flotilla/hooks.sock")).await.unwrap().expect("an origin");
+    let standing = fixture.api.outward("memory", handle.backing_id(), "flotillad-http").await.unwrap();
+    let wire::Guest::Name { name, port } = &standing.guest else { panic!("a guest name: {standing:?}") };
+    assert_eq!(origin, format!("http://{name}:{port}"));
+    assert_eq!(standing.destination, wire::OutwardDestination::Unix("/run/flotilla/hooks.sock".into()));
+    fixture.api.declaration.lock().unwrap().capabilities.host_filesystem = true;
+    let provider = fixture.provider();
+    let prepared = provider.prepare(&spec(), &Default::default()).await.unwrap();
+    let local = provider.provision(EnvironmentId::new("local"), &prepared, Default::default()).await.unwrap();
+    assert_eq!(local.agent().serve_controller_http(Path::new("/run/flotilla/hooks.sock")).await.unwrap(), None);
+}
+
+// What the engine states of a vessel's resources reaches the observation, at each one, though its
+// state comes from events; a figure the engine does not state is absent, never derived (#5159).
+#[hegel::test]
+fn stated_resources_are_observed_and_unstated_ones_stay_absent(tc: hegel::TestCase) {
+    let stated = wire::Resources {
+        memory_bytes: tc.draw(gs::optional(gs::integers::<u64>())),
+        memory_limit_bytes: tc.draw(gs::optional(gs::integers::<u64>())),
+        swap_limit_bytes: tc.draw(gs::optional(gs::integers::<u64>())),
+        cpu_shares: tc.draw(gs::optional(gs::integers::<u64>())),
+        out_of_memory: tc.draw(gs::optional(gs::booleans())),
+        exit_code: tc.draw(gs::optional(gs::integers::<i64>())),
+    };
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let (observed, unreported) = runtime.block_on(async {
+        let fixture = Fixture::new();
+        let provider = fixture.provider();
+        let prepared = provider.prepare(&spec(), &Default::default()).await.unwrap();
+        let handle = provider.provision(EnvironmentId::new("resources"), &prepared, Default::default()).await.unwrap();
+        let mut backing = fixture.api.inspect("memory", handle.backing_id()).await.unwrap();
+        backing.resources = Some(stated.clone());
+        fixture.api.environments.lock().unwrap().insert(backing.id.clone(), backing.clone());
+        let handle = provider.handle(backing, spec().cloud_sandbox.unwrap().image, BTreeMap::new(), None).unwrap();
+        *handle.watch.state.write().unwrap() = Some(ObservationState::Running);
+        let observed = handle.observe().await.runtime.expect("a runtime observation");
+        // An engine that states none for a running vessel leaves none observed.
+        fixture.api.environments.lock().unwrap().values_mut().for_each(|backing| backing.resources = None);
+        (observed, handle.observe().await.runtime)
+    });
+    assert_eq!(unreported, None);
+    let limits = observed.memory_limits.as_ref();
+    assert_eq!(limits.map(|limits| limits.memory_bytes).or(observed.memory_limit_bytes), stated.memory_limit_bytes);
+    assert_eq!(limits.map(|limits| limits.swap_bytes), stated.memory_limit_bytes.and(stated.swap_limit_bytes));
+    assert_eq!(observed.memory_usage_bytes, stated.memory_bytes);
+    assert_eq!(observed.memory_observed_at.is_some(), stated.memory_bytes.is_some());
+    assert_eq!(observed.configured_limits.and_then(|limits| limits.cpu_shares), stated.cpu_shares.map(|shares| shares as usize));
+    assert_eq!((observed.out_of_memory, observed.exit_code, observed.termination), (stated.out_of_memory, stated.exit_code, None));
+}
+
 // Every terminal provider cause maps to Gone; a lifetime cap must never look
 // resumable. Generate all causes and arbitrary process exit codes.
 #[hegel::test]

@@ -47,8 +47,8 @@ use flotilla_agent::adapter::CrewBriefTemplateResolver;
 
 use crate::crew_capabilities::{credential_references, session_card, CapabilityCardTracker, CardRecords};
 use crate::leaf_engine::{
-    crew_role_address, supervision_message_source, turn_message_producer_key, CrewTurnAdmission, CrewTurnIntent, EscalationAdmission,
-    LeafSubscriptionTable, Party, ResourceIntentPublisher, TurnDeliveryActuator,
+    crew_role_address, turn_message_producer_key, CrewTurnAdmission, CrewTurnIntent, EscalationAdmission, LeafSubscriptionTable, Party,
+    ResourceIntentPublisher, TurnDeliveryActuator,
 };
 use flotilla_resources::{crew_attention, crew_attention_reason};
 
@@ -1312,7 +1312,7 @@ impl CrewService {
         let seat = Party::Seat { project: project.to_owned(), convoy: convoy_name.to_owned(), role: role.to_owned() };
         let parties =
             Parties { from: self.party_inbox(namespace, &party, project).await?, to: self.party_inbox(namespace, &seat, project).await? };
-        let in_reply_to = off_frame(|| self.supervision_reply_to(&convoy, stalled, &parties, actor_crew_id)).await?;
+        let in_reply_to = off_frame(|| self.supervision_reply_to(&convoy, stalled, &parties)).await?;
         let ruling = match action {
             flotilla_protocol::CrewSupervisionAction::Resume => SupervisorRuling::Resume,
             flotilla_protocol::CrewSupervisionAction::Fail => SupervisorRuling::Fail,
@@ -1486,7 +1486,6 @@ impl CrewService {
         convoy: &ResourceObject<ResourceConvoy>,
         stalled: &flotilla_resources::StalledCondition,
         parties: &Parties,
-        actor_crew_id: Option<&str>,
     ) -> Result<Option<String>, String> {
         if let Some(reference) = &stalled.supervision_message {
             // The stall recorded the escalation it sent; a real daemon always holds or reaches it.
@@ -1499,23 +1498,7 @@ impl CrewService {
         // The escalation runs the other way: from the crew to this ruling's sender, about the convoy.
         let about = flotilla_resources::convoy::engine::convoy_address(convoy)?;
         let found = self.awaited_reply_from(&parties.to, &parties.from, &[about]).await.map_err(|error| error.to_string())?;
-        if found.is_some() {
-            return Ok(found);
-        }
-        let Some(index) = stalled.supervision_index.filter(|_| actor_crew_id.is_some()) else { return Ok(None) };
-        // The escalation is receiver-homed and may not have replicated back to this authority. Use
-        // judge_stalls' immutable producer key, read at its home. A legacy cursor (one an import
-        // carried) may name an escalation that was never sent: the ruling then goes unlinked, as
-        // a supervisor's ruling never fails for want of its link.
-        let name = flotilla_resources::message_record_name(
-            parties.from.as_str(),
-            parties.to.as_str(),
-            &turn_message_producer_key(
-                &supervision_message_source(&convoy.metadata.name, stalled.seat(), index),
-                &stalled.began_at.timestamp_micros().to_string(),
-            ),
-        );
-        Ok(self.reply_link(parties, &name).await)
+        Ok(found)
     }
 
     /// `escalation` when a ruling between `parties` can reply to it, read as the ruling's

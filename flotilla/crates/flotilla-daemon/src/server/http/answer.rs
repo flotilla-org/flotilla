@@ -259,7 +259,7 @@ pub(super) async fn answer(
         );
     };
     let namespace = daemon.provisioning_namespace().await;
-    let caller = match command_caller(daemon, &namespace, Some(commands.socket_path()), &caller).await {
+    let caller = match command_caller(daemon, &namespace, &caller).await {
         Ok(resolved) => resolved.caller,
         Err((status, error)) => return super::auth::refusal(status, &error),
     };

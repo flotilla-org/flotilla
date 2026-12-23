@@ -74,6 +74,11 @@ impl DummyEnvironmentFactory {
         self.provider.vanish(environment)
     }
 
+    /// See [`DummyEnvironmentProvider::kill_for_memory`].
+    pub fn kill_for_memory(&self, environment: &str) -> bool {
+        self.provider.kill_for_memory(environment)
+    }
+
     /// Act as the vendor: see [`DummyEnvironmentProvider::stop`].
     pub fn stop(&self, environment: &str) -> bool {
         self.provider.stop(environment)

@@ -1288,7 +1288,7 @@ impl VesselPlanning {
             PlacementStrategy::CloneInVessel { .. } => precreated_environment.expect("a cloning strategy resolves its environment first"),
         };
         let terminal_cwd = strategy.terminal_cwd(&workspace_root, has_repositories);
-        let issue_repository_refs = convoy.spec.issues.iter().map(|issue| issue.repository_ref.as_ref()).collect::<Vec<_>>();
+        let issue_repository_refs = convoy.spec.issues().map(|issue| issue.repository_ref.as_ref()).collect::<Vec<_>>();
         let copy_to_all_repositories = issue_repository_refs.iter().any(|repository_ref| repository_ref.is_none());
         let brief_copies = checkout_paths
             .iter()

@@ -7,6 +7,8 @@ use std::net::SocketAddr;
 pub(super) struct DrydockVesselAgent {
     pub runner: Arc<AgentRunner>,
     pub exposures: exposures::Exposures,
+    /// The vessel shares this machine's filesystem and network.
+    pub host_filesystem: bool,
 }
 
 #[async_trait]
@@ -52,6 +54,20 @@ impl VesselAgent for DrydockVesselAgent {
         }
         let name = exposures::path_name("socket", guest);
         self.exposures.outward(&name, exposures::outward_unix(guest, self.runner.user(), controller)).await.map(drop)
+    }
+    /// An outward exposure at a name of flotillad's own, which drydock gives a loopback address in
+    /// the vessel. In a vessel on this machine's own filesystem that name would be the machine's.
+    async fn serve_controller_http(&self, controller: &Path) -> Result<Option<String>, String> {
+        if self.host_filesystem {
+            return Ok(None);
+        }
+        let port = CONTAINED_DAEMON_FORWARD_TCP.port();
+        let request = wire::OutwardRequest {
+            guest: wire::Guest::Name { name: CONTROLLER_HOSTNAME.into(), port },
+            destination: wire::OutwardDestination::Unix(exposures::unix(controller)),
+        };
+        self.exposures.outward("flotillad-http", request).await?;
+        Ok(Some(format!("http://{CONTROLLER_HOSTNAME}:{port}")))
     }
     async fn extend_environment(&self, environment: BTreeMap<String, String>) -> Result<(), String> {
         VesselAgent::extend_environment(&self.runner, environment).await

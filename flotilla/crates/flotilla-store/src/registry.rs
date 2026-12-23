@@ -504,7 +504,7 @@ mod tests {
     use crate::api_version;
 
     // Finite authoring contract: missing, null and string decisions are invalid;
-    // both boolean choices work. Stored legacy records remain readable.
+    // both boolean choices work.
     #[test]
     fn authored_host_conditions_require_observation_decisions() {
         let condition = flotilla_resources::HostCondition::builder()
@@ -528,11 +528,8 @@ mod tests {
                     condition.remove("blocks_forge_observation");
                 }
             }
-            let document = json!({"apiVersion": api_version(Host::API_PATHS), "kind": "Host", "metadata": {"name": "test"}, "spec": {}, "status": value});
+            let document = json!({"apiVersion": api_version(Host::API_PATHS), "kind": "Host", "metadata": {"name": "test"}, "spec": serde_json::to_value(flotilla_resources::HostSpec::default()).unwrap(), "status": value});
             assert_eq!(validate_resource_document(&document).is_ok(), valid);
-            if !document["status"]["conditions"][0].as_object().unwrap().contains_key("blocks_forge_observation") {
-                assert!(decode_stored_resource_document(&document).is_ok(), "legacy stored conditions must decode");
-            }
         }
     }
 

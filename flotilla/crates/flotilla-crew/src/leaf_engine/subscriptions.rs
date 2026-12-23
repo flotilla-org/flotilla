@@ -389,8 +389,6 @@ pub(super) fn evaluate_row(
                 });
                 evaluate_leaf(leaf, subject.as_ref().map(|subject| subject as &dyn flotilla_resources::LeafSubject), row.freshness_demand)?
             }
-            // Usage retired (#3824): a stored usage leaf still decodes, and admission refuses it.
-            LeafAddress::Usage { .. } => evaluate_leaf(leaf, None, row.freshness_demand)?,
             LeafAddress::Artifact { .. } => {
                 let subject = name(leaf).and_then(|name| artifacts.get(name)).map(ArtifactLeafSubject);
                 evaluate_leaf(leaf, subject.as_ref().map(|subject| subject as &dyn flotilla_resources::LeafSubject), row.freshness_demand)?

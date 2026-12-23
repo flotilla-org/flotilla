@@ -3828,7 +3828,7 @@ fn handle_http_request(
             #[cfg(unix)]
             {
                 let Some(hosted) = state.sessions.get_mut(&id) else {
-                    return write_http_not_found(stream);
+                    return write_missing_session(stream, &id);
                 };
                 if hosted.transferring || hosted.actor.observation().exited() || http_uds::request_hosting_epoch(request)?.is_none() {
                     return http_uds::write_error(
@@ -3853,7 +3853,7 @@ fn handle_http_request(
         }
         http_uds::Route::SessionTransfer { id } => 'transfer: {
             let Some(hosted) = state.sessions.get_mut(&id) else {
-                break 'transfer write_http_not_found(stream);
+                break 'transfer write_missing_session(stream, &id);
             };
             let body: http_uds::SessionTransferRequest =
                 serde_json::from_slice(request.body()).map_err(|err| format!("parse HTTP transfer request: {err}"))?;
@@ -4020,14 +4020,14 @@ fn handle_http_request(
         }
         http_uds::Route::SessionInspect { id } => {
             let Some(hosted) = state.sessions.get(&id) else {
-                return write_http_not_found(stream);
+                return write_missing_session(stream, &id);
             };
             let result = inspect_hosted_session(hosted, state.packet_clients)?;
             http_uds::write_json(stream, StatusCode::OK, &result).map_err(|err| format!("write HTTP inspect response: {err}"))
         }
         http_uds::Route::SessionDelete { id } => {
             let Some(hosted) = state.sessions.get_mut(&id) else {
-                return write_http_not_found(stream);
+                return write_missing_session(stream, &id);
             };
             hosted.delete_requested = true;
             if hosted.exit_finalized {
@@ -4045,7 +4045,7 @@ fn handle_http_request(
         }
         http_uds::Route::SessionAttach { id } => 'attach: {
             let Some(hosted) = state.sessions.get_mut(&id) else {
-                break 'attach write_http_not_found(stream);
+                break 'attach write_missing_session(stream, &id);
             };
             let body: http_uds::AttachRequest =
                 serde_json::from_slice(request.body()).map_err(|err| format!("parse HTTP attach request: {err}"))?;
@@ -4147,7 +4147,7 @@ fn handle_http_request(
         }
         http_uds::Route::SessionWatch { id } => {
             let Some(hosted) = state.sessions.get_mut(&id) else {
-                return write_http_not_found(stream);
+                return write_missing_session(stream, &id);
             };
             let body: http_uds::AttachRequest =
                 serde_json::from_slice(request.body()).map_err(|err| format!("parse HTTP watch request: {err}"))?;
@@ -4189,7 +4189,7 @@ fn handle_http_request(
         }
         http_uds::Route::SessionDetach { id } => {
             let Some(hosted) = state.sessions.get_mut(&id) else {
-                return write_http_not_found(stream);
+                return write_missing_session(stream, &id);
             };
             let _ = fs::remove_file(state.layout.foreground_path(&id));
             if hosted.active_client.is_some() {
@@ -4228,7 +4228,7 @@ fn handle_http_request(
         }
         http_uds::Route::SessionExpect { id } => 'expect: {
             let Some(hosted) = state.sessions.get_mut(&id) else {
-                break 'expect write_http_not_found(stream);
+                break 'expect write_missing_session(stream, &id);
             };
             let body: http_uds::ExpectRequest =
                 serde_json::from_slice(request.body()).map_err(|err| format!("parse HTTP expect request: {err}"))?;
@@ -4274,7 +4274,7 @@ fn handle_http_request(
         }
         http_uds::Route::SessionInput { id } => {
             let Some(hosted) = state.sessions.get_mut(&id) else {
-                return write_http_not_found(stream);
+                return write_missing_session(stream, &id);
             };
             let body: http_uds::InputRequest =
                 serde_json::from_slice(request.body()).map_err(|err| format!("parse HTTP input request: {err}"))?;
@@ -4379,7 +4379,7 @@ fn handle_http_request(
         }
         http_uds::Route::SessionKeys { id } => {
             let Some(hosted) = state.sessions.get(&id) else {
-                return write_http_not_found(stream);
+                return write_missing_session(stream, &id);
             };
             let body: http_uds::KeysRequest =
                 serde_json::from_slice(request.body()).map_err(|err| format!("parse HTTP keys request: {err}"))?;
@@ -4388,7 +4388,7 @@ fn handle_http_request(
         }
         http_uds::Route::SessionKeysWithMark { id } => {
             let Some(hosted) = state.sessions.get(&id) else {
-                return write_http_not_found(stream);
+                return write_missing_session(stream, &id);
             };
             let body: http_uds::KeysWithMarkRequest =
                 serde_json::from_slice(request.body()).map_err(|err| format!("parse HTTP keys-with-mark request: {err}"))?;
@@ -4398,7 +4398,7 @@ fn handle_http_request(
         }
         http_uds::Route::SessionPasteWithMark { id } => {
             let Some(hosted) = state.sessions.get(&id) else {
-                return write_http_not_found(stream);
+                return write_missing_session(stream, &id);
             };
             let body: http_uds::PasteWithMarkRequest =
                 serde_json::from_slice(request.body()).map_err(|err| format!("parse HTTP paste-with-mark request: {err}"))?;
@@ -4408,7 +4408,7 @@ fn handle_http_request(
         }
         http_uds::Route::SessionRecord { id } => {
             let Some(hosted) = state.sessions.get_mut(&id) else {
-                return write_http_not_found(stream);
+                return write_missing_session(stream, &id);
             };
             let body: http_uds::RecordRequest =
                 serde_json::from_slice(request.body()).map_err(|err| format!("parse HTTP record request: {err}"))?;
@@ -4418,7 +4418,7 @@ fn handle_http_request(
         }
         http_uds::Route::SessionTags { id } => {
             let Some(hosted) = state.sessions.get_mut(&id) else {
-                return write_http_not_found(stream);
+                return write_missing_session(stream, &id);
             };
             let body: http_uds::TagRequest =
                 serde_json::from_slice(request.body()).map_err(|err| format!("parse HTTP tag request: {err}"))?;
@@ -4430,7 +4430,7 @@ fn handle_http_request(
         }
         http_uds::Route::SessionRecognizer { id } => {
             let Some(hosted) = state.sessions.get_mut(&id) else {
-                return write_http_not_found(stream);
+                return write_missing_session(stream, &id);
             };
             let body: http_uds::RecognizerRequest =
                 serde_json::from_slice(request.body()).map_err(|err| format!("parse HTTP recognizer request: {err}"))?;
@@ -4448,7 +4448,7 @@ fn handle_http_request(
         }
         http_uds::Route::SessionMark { id } => {
             let Some(hosted) = state.sessions.get(&id) else {
-                return write_http_not_found(stream);
+                return write_missing_session(stream, &id);
             };
             let body: http_uds::MarkRequest =
                 serde_json::from_slice(request.body()).map_err(|err| format!("parse HTTP mark request: {err}"))?;
@@ -4458,7 +4458,7 @@ fn handle_http_request(
         }
         http_uds::Route::SessionResolveMarker { id } => {
             let Some(hosted) = state.sessions.get(&id) else {
-                return write_http_not_found(stream);
+                return write_missing_session(stream, &id);
             };
             let body: http_uds::ResolveMarkerRequest =
                 serde_json::from_slice(request.body()).map_err(|err| format!("parse HTTP resolve-marker request: {err}"))?;
@@ -4472,7 +4472,7 @@ fn handle_http_request(
         }
         http_uds::Route::SessionResolveNextMarker { id } => {
             let Some(hosted) = state.sessions.get(&id) else {
-                return write_http_not_found(stream);
+                return write_missing_session(stream, &id);
             };
             let body: http_uds::ResolveNextMarkerRequest =
                 serde_json::from_slice(request.body()).map_err(|err| format!("parse HTTP resolve-next-marker request: {err}"))?;
@@ -4482,7 +4482,7 @@ fn handle_http_request(
         }
         http_uds::Route::SessionResize { id } => {
             let Some(hosted) = state.sessions.get_mut(&id) else {
-                return write_http_not_found(stream);
+                return write_missing_session(stream, &id);
             };
             let body: http_uds::ResizeRequest =
                 serde_json::from_slice(request.body()).map_err(|err| format!("parse HTTP resize request: {err}"))?;
@@ -4494,7 +4494,7 @@ fn handle_http_request(
         }
         http_uds::Route::SessionScreen { id } => {
             let Some(hosted) = state.sessions.get(&id) else {
-                return write_http_not_found(stream);
+                return write_missing_session(stream, &id);
             };
             let params = match crate::screen_query::parameters(request.uri().query().unwrap_or("")) {
                 Ok(params) => params,
@@ -4536,7 +4536,7 @@ fn handle_http_request(
         }
         http_uds::Route::SessionSignal { id } => {
             let Some(hosted) = state.sessions.get(&id) else {
-                return write_http_not_found(stream);
+                return write_missing_session(stream, &id);
             };
             let body: http_uds::SignalRequest =
                 serde_json::from_slice(request.body()).map_err(|err| format!("parse HTTP signal request: {err}"))?;
@@ -4545,7 +4545,7 @@ fn handle_http_request(
         }
         http_uds::Route::SessionSnapshot { id } => {
             let Some(hosted) = state.sessions.get(&id) else {
-                return write_http_not_found(stream);
+                return write_missing_session(stream, &id);
             };
             match hosted.actor.full_snapshot() {
                 Ok(snapshot) => http_uds::write_json(stream, StatusCode::OK, &http_uds::snapshot_response(snapshot))
@@ -4557,7 +4557,7 @@ fn handle_http_request(
         }
         http_uds::Route::SessionWait { id } => 'wait: {
             let Some(hosted) = state.sessions.get_mut(&id) else {
-                break 'wait write_http_not_found(stream);
+                break 'wait write_missing_session(stream, &id);
             };
             let body: http_uds::WaitRequest =
                 serde_json::from_slice(request.body()).map_err(|err| format!("parse HTTP wait request: {err}"))?;
@@ -4781,8 +4781,11 @@ fn hello_for_subscription(virtual_placements: bool, program_status: bool, recogn
     }
 }
 
-fn write_http_not_found(stream: &mut SessionStream) -> Result<(), String> {
-    http_uds::write_error(stream, StatusCode::NOT_FOUND, "not found").map_err(|err| format!("write HTTP not found response: {err}"))
+/// The session is not hosted here. A client that saw its directory a moment ago, or finds one
+/// kept for its recording, reports this message, so it is the one clients give themselves.
+fn write_missing_session(stream: &mut SessionStream, id: &str) -> Result<(), String> {
+    http_uds::write_error(stream, StatusCode::NOT_FOUND, &format!("missing session {id}"))
+        .map_err(|err| format!("write HTTP missing session response: {err}"))
 }
 
 fn signal_target_from_http(target: http_uds::SignalTargetRequest) -> crate::protocol::SignalTarget {

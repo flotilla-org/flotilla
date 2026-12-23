@@ -204,14 +204,12 @@ fn a_previous_generations_ssh_host_and_missing_baseline_import() {
     assert_eq!(observation.agent_adapter_baseline, BTreeSet::from(["claude-code".into()]));
 }
 
-// Behaviour (ADR 0047, #3108): the frozen fleet still stores an SSH host under its pre-#4001
-// names, the `agentless_ssh` connection and the `agentless` key; the cut-over import reads it as
-// an SSH host, its marker dropped as the connection carries it.
+// Behaviour (ADR 0047, #3108): an SSH host's status may still carry the pre-#4001 `agentless`
+// key; the cut-over import reads it as an SSH host, its marker dropped as the connection carries
+// it.
 #[test]
-fn the_frozen_fleets_pre_4001_ssh_host_imports() {
-    let connection: HostConnection =
-        serde_json::from_value(json!({"kind": "agentless_ssh", "owning_daemon": "udder", "destination": "crew@b1"})).expect("decodes");
-    let spec = HostSpec { connection, ..ssh("udder") };
+fn a_pre_4001_agentless_capability_key_imports() {
+    let spec = ssh("udder");
     let status = HostStatus {
         capabilities: serde_json::from_value(json!({
             "agentless": true, "transport": "ssh", "placement": "host_direct_only", "owning_daemon": "udder"

@@ -325,33 +325,52 @@ async fn an_ended_convoys_crew_is_sent_no_card() {
     assert!(messages.is_empty(), "no card is sent to an ended convoy's crew: {messages:?}");
 }
 
-// Capability cards verify tools only once the engine has built the referenced image.
+// Capability cards verify tools only once the engine has built the referenced image, and name the
+// mounted paths and the vessel's own checkout, whichever provider makes the vessel (#5159).
 #[tokio::test(start_paused = true)]
 async fn image_capabilities_follow_engine_builds() {
+    use flotilla_resources::{CloudSandboxEnvironmentSpec, DockerEnvironmentSpec, EnvironmentMount, EnvironmentMountMode, EnvironmentSpec};
+    let mounts = vec![EnvironmentMount { source_path: "/host/notes".into(), target_path: "/notes".into(), mode: EnvironmentMountMode::Ro }];
+    let docker = |build: &str| EnvironmentSpec {
+        docker: Some(DockerEnvironmentSpec {
+            host_ref: "builder".into(),
+            image: "composed".into(),
+            image_build_ref: Some(build.into()),
+            declared_agent_adapters: Default::default(),
+            required_agent_adapters: Default::default(),
+            pull_policy: Default::default(),
+            mounts: mounts.clone(),
+            env: Default::default(),
+        }),
+        ..Default::default()
+    };
+    let drydock = |build: &str| EnvironmentSpec {
+        provider_address: Some("account:drydock/provider:drydock".parse().expect("a provider address")),
+        cloud_sandbox: Some(CloudSandboxEnvironmentSpec {
+            probe_needs: Default::default(),
+            image: String::new(),
+            image_build_ref: Some(build.into()),
+            size: flotilla_resources::CloudSandboxSize { cpus: 1, memory_bytes: 1 << 30, disk_bytes: None },
+            lifetime_cap_seconds: None,
+            env: Default::default(),
+            mounts: mounts.clone(),
+            user: None,
+            capture: None,
+        }),
+        ..Default::default()
+    };
+    image_capabilities_of(docker).await;
+    image_capabilities_of(drydock).await;
+}
+
+async fn image_capabilities_of(environment: impl Fn(&str) -> flotilla_resources::EnvironmentSpec) {
     use flotilla_provisioning_testkit::{image_build_spec, Ending, EngineFixture};
-    use flotilla_resources::{DockerEnvironmentSpec, EnvironmentSpec};
     let (_, surface, _, held) = fixture(CrewWorkPhase::Working).await;
     let cards = held.engine.card_records();
     let engine = EngineFixture::default();
     engine.image_builds.host("builder", "amd64");
     let build = engine.image_builds.demand(&image_build_spec());
-    engine.environments.request(
-        "resume-env",
-        &EnvironmentSpec {
-            docker: Some(DockerEnvironmentSpec {
-                host_ref: "builder".into(),
-                image: "composed".into(),
-                image_build_ref: Some(build.clone()),
-                declared_agent_adapters: Default::default(),
-                required_agent_adapters: Default::default(),
-                pull_policy: Default::default(),
-                mounts: vec![],
-                env: Default::default(),
-            }),
-            ..Default::default()
-        },
-        None,
-    );
+    engine.environments.request("resume-env", &environment(&build), None);
     let session = surface.keyed::<ResourceTerminalSession>().get("flotilla", "session").await.expect("session");
     // A command-source card exercises the same image reader without unrelated vessel-placement setup.
     let mut session_spec = session.spec;
@@ -361,7 +380,10 @@ async fn image_capabilities_follow_engine_builds() {
     let card = || {
         crate::crew_capabilities::session_card(&cards, "flotilla", &held.launch, &session_spec, &[], &endpoints, engine.reads(), &*accounts)
     };
-    assert!(!card().await.expect("not launched").contains("tool:verified"));
+    let unbuilt = card().await.expect("not launched");
+    assert!(!unbuilt.contains("tool:verified"));
+    let own = format!("- `{}` (read-write)", session_spec.cwd);
+    assert!(unbuilt.contains("- `/notes` (read-only)") && unbuilt.contains(&own), "{unbuilt}");
     engine.image_builds.launch(&build);
     assert!(!card().await.expect("launched").contains("tool:verified"));
     engine.image_builds.finish(&build, Ending::Ready("engine digest"));

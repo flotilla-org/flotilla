@@ -5,6 +5,7 @@ use std::{sync::Arc, time::Duration};
 use porthole::client::DaemonClient;
 use porthole_core::in_memory::InMemoryAdapter;
 use porthole_protocol::capture_sessions::{CaptureSessionResponse, CreateCaptureSessionResponse};
+use portholed::{agent_store::AgentPolicyStore, events::EventBus, server::serve_with_agent_policy};
 
 /// Synthetic process-boundary check; does not exercise desktop permissions,
 /// ScreenCaptureKit or GPU completion. Build Jackstay's SDL viewer first.
@@ -15,7 +16,10 @@ async fn cpu_reference_viewer_reads_host_session_and_disconnects_cleanly() {
     let directory = tempfile::tempdir_in("/tmp").unwrap();
     let socket = directory.path().join("control");
     let served_socket = socket.clone();
-    let server = tokio::spawn(async move { portholed::server::serve(Arc::new(InMemoryAdapter::new()), served_socket).await });
+    let agent_store = AgentPolicyStore::open_in_memory().await.unwrap();
+    let server = tokio::spawn(async move {
+        serve_with_agent_policy(Arc::new(InMemoryAdapter::new()), served_socket, agent_store, EventBus::new()).await
+    });
     for _ in 0..200 {
         if socket.exists() {
             break;

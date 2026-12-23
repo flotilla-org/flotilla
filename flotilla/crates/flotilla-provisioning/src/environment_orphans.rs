@@ -3,9 +3,13 @@
 //! An environment is homed at the host whose provider realises it, so only this home's engine
 //! records can prove absence: a backing whose environment is not live here (never requested,
 //! released, lost or given up) is reclaimed after a grace period. The Environment controller
-//! tears down every live one.
+//! tears down every live one. Each provider is swept on its own, by a sweep that lists only its
+//! inventory.
 //! The Docker endpoint must have one authoritative Flotilla daemon: legacy
 //! environment labels do not identify a config directory or daemon owner.
+//! A provider whose inventory is shared with other clients (a drydockd's, which also makes a
+//! person's own sandboxes) proves no more by a label, so there only a backing whose environment
+//! this home still records, ended, is reclaimed: the record is written before the backing is made.
 //! See docs/development.md for deployment isolation and recovery diagnostics.
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -68,7 +72,16 @@ impl EnvironmentOrphanSweep {
     ) -> Result<(), String> {
         let observations = async {
             let protected = protected_environments(environments)?;
-            let backings = provider.list_backings().await?.into_iter().collect::<BTreeSet<_>>();
+            let mut backings = provider.list_backings().await?.into_iter().collect::<BTreeSet<_>>();
+            if provider.inventory_is_shared() {
+                let mut ours = BTreeSet::new();
+                for backing in backings {
+                    if environments.get(backing.environment_id.as_str(), None)?.is_some() {
+                        ours.insert(backing);
+                    }
+                }
+                backings = ours;
+            }
             Ok::<_, String>((protected, backings))
         }
         .await;
@@ -170,17 +183,30 @@ mod tests {
 
     use super::*;
 
-    /// This home's live environments, by name: the sweep's whole authority.
+    /// This home's environments, by name, and whether each is live: the sweep's whole authority.
     #[derive(Default)]
-    struct Authority(Mutex<BTreeSet<String>>);
+    struct Authority(Mutex<BTreeMap<String, bool>>);
 
     impl Authority {
         fn create(&self, name: &str) {
-            self.0.lock().expect("authority").insert(name.to_owned());
+            self.0.lock().expect("authority").insert(name.to_owned(), true);
         }
 
         fn end(&self, name: &str) {
-            self.0.lock().expect("authority").remove(name);
+            self.0.lock().expect("authority").insert(name.to_owned(), false);
+        }
+
+        fn record(name: &str) -> EnvironmentRecord {
+            EnvironmentRecord {
+                name: name.to_owned(),
+                home: "home".into(),
+                spec: EnvironmentSpec::default(),
+                vessel: None,
+                requested_at: chrono::DateTime::UNIX_EPOCH,
+                reading: LifecycleReading::InProgress,
+                launch: None,
+                power: None,
+            }
         }
     }
 
@@ -189,8 +215,9 @@ mod tests {
             Vec::new()
         }
 
-        fn get(&self, _: &str, _: Option<&str>) -> Result<Option<EnvironmentRecord>, String> {
-            unreachable!("the sweep reads live environments only")
+        fn get(&self, name: &str, home: Option<&str>) -> Result<Option<EnvironmentRecord>, String> {
+            assert_eq!(home, None, "only this home's record shows a backing is its own");
+            Ok(self.0.lock().expect("authority").contains_key(name).then(|| Self::record(name)))
         }
 
         fn find(&self, _: &str) -> Result<Option<EnvironmentRecord>, String> {
@@ -206,17 +233,7 @@ mod tests {
         }
 
         fn live(&self) -> Result<Vec<EnvironmentRecord>, String> {
-            let record = |name: &String| EnvironmentRecord {
-                name: name.clone(),
-                home: "home".into(),
-                spec: EnvironmentSpec::default(),
-                vessel: None,
-                requested_at: chrono::DateTime::UNIX_EPOCH,
-                reading: LifecycleReading::InProgress,
-                launch: None,
-                power: None,
-            };
-            Ok(self.0.lock().expect("authority").iter().map(record).collect())
+            Ok(self.0.lock().expect("authority").iter().filter(|(_, live)| **live).map(|(name, _)| Self::record(name)).collect())
         }
 
         fn held(&self, _: &str) -> Result<Vec<EnvironmentRecord>, String> {
@@ -237,6 +254,8 @@ mod tests {
         create_on_list: Mutex<Option<Arc<Authority>>>,
         fail_cleanup: Mutex<bool>,
         cleaned: Mutex<Vec<String>>,
+        /// Its inventory holds other clients' environments, as a drydockd's does.
+        shared: Mutex<bool>,
     }
     #[async_trait]
     impl EnvironmentProvider for DockerBoundary {
@@ -256,6 +275,9 @@ mod tests {
             _: ProvisionOpts,
         ) -> Result<EnvironmentHandle, EnvironmentProvisionError> {
             unreachable!()
+        }
+        fn inventory_is_shared(&self) -> bool {
+            *self.shared.lock().expect("shared")
         }
         async fn list(&self) -> Result<Vec<EnvironmentHandle>, String> {
             unreachable!("recovery must not parse mount metadata")
@@ -382,22 +404,46 @@ mod tests {
         }
     }
 
+    // Another home drives vessels through the same drydockd (#5159): however long this home sweeps,
+    // it never reclaims one it has no record of, and it still reclaims its own beside it. Named
+    // because the property below runs few cases, and a miss here destroys a live crew's vessel.
+    #[tokio::test(start_paused = true)]
+    async fn a_shared_inventorys_other_backings_are_left_alone() {
+        let authority = Authority::default();
+        authority.create("ours");
+        authority.end("ours");
+        let boundary = DockerBoundary { shared: Mutex::new(true), ..Default::default() };
+        let held = ["ours", "theirs"].map(|name| EnvironmentBacking { environment_id: EnvironmentId::new(name), ..backing(name) });
+        *boundary.backings.lock().expect("backings") = held.to_vec();
+        let mut sweep = EnvironmentOrphanSweep::default();
+        sweep.mark_ready();
+        for passes in 0..4 {
+            sweep.sweep(&authority, &boundary, &boundary, Instant::now() + ORPHAN_GRACE * passes).await.expect("sweep");
+        }
+        assert_eq!(*boundary.destroyed.lock().expect("destroyed"), ["ours"]);
+    }
+
     // Generate create/delete, restore, Docker failures, container replacement,
     // and time advances crossing the grace boundary. No unsafe observation may
     // count toward uninterrupted absence; invariants are checked after each step.
+    // In an inventory shared with other clients (#5159) a backing is reclaimed on
+    // the same terms, but only once this home has recorded its environment: until
+    // then the label may be a stranger's.
     #[hegel::test]
     fn orphan_sweep_requires_uninterrupted_authoritative_absence(tc: hegel::TestCase) {
         let operations: Vec<_> = (0..tc.draw(gs::integers::<usize>().min_value(1).max_value(20)))
             .map(|_| tc.draw(gs::integers::<u8>().min_value(0).max_value(6)))
             .collect();
+        let shared = tc.draw(gs::booleans());
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("runtime");
         runtime.block_on(async {
             let backend = Authority::default();
-            let docker = DockerBoundary::default();
+            let docker = DockerBoundary { shared: Mutex::new(shared), ..Default::default() };
             docker.backings.lock().expect("backings").push(backing("id"));
             let mut sweep = EnvironmentOrphanSweep::default();
             let mut now = Instant::now();
             let mut exists = false;
+            let mut recorded = false;
             let mut generation = 0;
             let mut absent_since = None;
             for operation in operations {
@@ -406,6 +452,7 @@ mod tests {
                     0 if !exists => {
                         backend.create("env");
                         exists = true;
+                        recorded = true;
                     }
                     1 if exists => {
                         backend.end("env");
@@ -426,7 +473,8 @@ mod tests {
                 let failed = *docker.fail_listing.lock().expect("listing");
                 let has_backing = !docker.backings.lock().expect("backings").is_empty();
                 let before = docker.destroyed.lock().expect("destroyed").len();
-                let expected = if exists || failed || readiness == StoreReadiness::Restoring || !has_backing {
+                let strangers = shared && !recorded;
+                let expected = if exists || strangers || failed || readiness == StoreReadiness::Restoring || !has_backing {
                     absent_since = None;
                     false
                 } else {

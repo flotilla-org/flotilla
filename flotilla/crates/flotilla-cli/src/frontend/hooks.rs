@@ -6,16 +6,12 @@ use flotilla_protocol::AgentHookEvent;
 
 use crate::cli::args::{Cli, CompletionShell, HooksSubCommand};
 
-pub async fn run_hook(cli: &Cli, harness: &str, event_type: &str, argument_payload: Option<&str>) -> Result<()> {
+pub async fn run_hook(cli: &Cli, harness: &str, event_type: &str) -> Result<()> {
     use std::io::Read;
 
-    // 1. Read the native payload: Codex notify passes it as an argument, every other hook on stdin.
+    // 1. Read the native payload from stdin.
     let mut payload = Vec::new();
-    if harness == "codex" && event_type == "notify" {
-        payload = argument_payload.ok_or_else(|| color_eyre::eyre::eyre!("Codex notify requires a JSON argument"))?.as_bytes().to_vec();
-    } else {
-        std::io::stdin().read_to_end(&mut payload).map_err(|e| color_eyre::eyre::eyre!("failed to read stdin: {e}"))?;
-    }
+    std::io::stdin().read_to_end(&mut payload).map_err(|e| color_eyre::eyre::eyre!("failed to read stdin: {e}"))?;
 
     // 2. The managed terminal names the agent, so a Claude Code session's command hooks
     // (SessionStart) and HTTP hooks update one attachable.

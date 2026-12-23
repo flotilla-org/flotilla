@@ -1,10 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use color_eyre::Result;
-use flotilla_resources::{
-    builtin_workflow_templates, current_builtin_workflow_name, K8sResourceObject, Project, ResourceObject, WorkflowTemplate,
-    MANAGED_BY_LABEL,
-};
+use flotilla_resources::{builtin_workflow_templates, K8sResourceObject, Project, ResourceObject, WorkflowTemplate, MANAGED_BY_LABEL};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -76,18 +73,11 @@ pub(super) fn preview(templates: &[Value], projects: &[Value], designations: &[V
                 t.metadata.namespace == *namespace && t.metadata.name == *scoped && !retired.contains(&(namespace.clone(), scoped.clone()))
             })
         });
-        let replacement = current_builtin_workflow_name(name);
-        let resolution = if scoped.is_some() {
-            "project-scoped-definition"
-        } else if replacement != name {
-            "supported-retired-name-alias"
-        } else {
-            "no-longer-resolves"
-        };
+        let resolution = if scoped.is_some() { "project-scoped-definition" } else { "no-longer-resolves" };
         references.push(serde_json::json!({
             "namespace": namespace, "project": project.metadata.name,
             "default_workflow_ref": name, "resolution": resolution,
-            "replacement": scoped.or_else(|| (replacement != name).then(|| replacement.to_string())),
+            "replacement": scoped,
         }));
     }
     definitions.sort_by_key(Value::to_string);
@@ -126,7 +116,7 @@ mod tests {
         serde_json::to_value(object.to_k8s_object()).expect("document")
     }
 
-    // The live orphan and both aliases retire; current builtins and user-owned
+    // The live orphan and both retired names retire; current builtins and user-owned
     // definitions survive. Preview exports restorable specs.
     #[test]
     fn retirement_preview_exports_definitions() {
@@ -154,23 +144,9 @@ mod tests {
             ));
         }
         let report = preview(&documents, &projects, &[]).expect("preview");
-        // Reserved aliases still resolve when no retired record is stored;
-        // those references have no retirement effect to report.
-        let without_aliases: Vec<_> = documents
-            .iter()
-            .filter(|d| !matches!(d["metadata"]["name"].as_str(), Some("single-agent-contained" | "single-agent-trusted")))
-            .cloned()
-            .collect();
-        let no_alias_records = preview(&without_aliases, &projects, &[]).expect("missing alias records");
-        assert_eq!(no_alias_records.references.len(), 1);
-        for alias in ["single-agent-contained", "single-agent-trusted"] {
-            assert_eq!(current_builtin_workflow_name(alias), "single-agent");
-        }
-
         assert_eq!(report.definitions.len(), 3);
         assert_eq!(report.references.len(), 3);
-        assert_eq!(report.references.iter().filter(|r| r["resolution"] == "supported-retired-name-alias").count(), 2);
-        assert!(report.references.iter().any(|r| r["default_workflow_ref"] == "orphan" && r["resolution"] == "no-longer-resolves"));
+        assert!(report.references.iter().all(|r| r["resolution"] == "no-longer-resolves"), "{:?}", report.references);
         assert_eq!(
             serde_json::to_value(&report).expect("report"),
             serde_json::to_value(preview(&documents, &projects, &[]).expect("repeat preview")).expect("repeat report")

@@ -11,7 +11,7 @@ use std::{
 
 use async_trait::async_trait;
 use flotilla_environment::environment::VesselAgent;
-use flotilla_resources::{is_legacy_template, stdlib::stdlib_image_layers, ImageLayerSpec, PinUnpack};
+use flotilla_resources::{stdlib::stdlib_image_layers, ImageLayerSpec, PinUnpack};
 use flotilla_vessel_delivery::{
     ContentDigest, FetchBy, Mechanism, RelativePath, StepFailure, StoreDelivery, StoreEntry, TreeSources, Visibility,
 };
@@ -60,10 +60,6 @@ impl PinnedHarness {
         };
         let artifact =
             pin.artifact(architecture).ok_or_else(|| format!("harness pin `{name}` has no artifact for architecture `{architecture}`"))?;
-        // A previous-shape template names no fetchable bytes (shim `image-pin-url-sha256`).
-        if is_legacy_template(&artifact.url) {
-            return Err(format!("harness pin `{name}` still has an `{{arch}}` url template"));
-        }
         Ok(Some(Self { binary, sha256: artifact.sha256.clone(), url: artifact.url.clone(), unpack: artifact.unpack }))
     }
 

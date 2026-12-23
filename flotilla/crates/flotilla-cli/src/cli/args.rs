@@ -281,8 +281,6 @@ pub struct HookArgs {
     pub harness: String,
     /// Event type (e.g. session-start, stop, notification)
     pub event_type: String,
-    /// Codex notify supplies its JSON payload as one command argument.
-    pub payload: Option<String>,
 }
 
 #[derive(clap::Args)]

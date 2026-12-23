@@ -389,8 +389,6 @@ impl ConditionReads for RecordConditions {
                 let record = ports.artifacts.artifact(&named()?).await?.map(|record| record.into_object(namespace));
                 evaluate(record.as_ref().map(ArtifactLeafSubject).as_ref().map(|subject| subject as &dyn LeafSubject))
             }
-            // Usage retired (#3824): a stored usage condition still decodes, and admission refuses it.
-            LeafAddress::Usage { .. } => evaluate(None),
             LeafAddress::Vessel { .. } => Err(format!("`{address}` names no condition subject")),
         }
     }

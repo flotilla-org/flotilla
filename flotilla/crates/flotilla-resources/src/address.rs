@@ -163,7 +163,6 @@ pub fn leaf_address(leaf: &LeafAddress, forges: &[ForgeSpec]) -> Result<Address,
     match leaf {
         LeafAddress::ChangeRequest { service, scope, number } => stored_change_request_address(service, scope, *number, forges),
         LeafAddress::Issue { service, scope, number } => stored_issue_address(service, scope, *number, forges),
-        LeafAddress::Usage { provider, account } => Address::usage(provider, account).map_err(refused),
         LeafAddress::Artifact { convoy, producer, kind, subject } => artifact_address(convoy, producer, kind, subject),
         LeafAddress::Convoy { name } => Address::convoy(name).map_err(refused),
         LeafAddress::Vessel { .. } | LeafAddress::Work { .. } => Err(format!("leaf address {leaf:?} has no address")),

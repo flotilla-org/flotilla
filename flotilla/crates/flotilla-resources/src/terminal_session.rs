@@ -202,10 +202,6 @@ pub enum InnerCommandStatus {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSessionStatus {
-    /// False for terminals installed with Codex's notify hook (shim `codex-notify-payload`).
-    #[serde(default)]
-    pub codex_native_hooks: bool,
-
     /// Configured limits, not usage. Remove the decoder default one fleet roll
     /// after this field lands (ADR 0047).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -259,21 +255,6 @@ pub struct TerminalSessionStatus {
     /// the Environment's own record when the view is composed (#3108).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment_unavailable: Option<String>,
-}
-
-impl TerminalSessionStatus {
-    /// Shim `codex-notify-payload`: the notify-only fallback, disabled by the first native lifecycle
-    /// hook. Whether a Codex crew without native hooks finished a
-    /// turn submitted at `submitted_at`: its AgentSession went Idle after it, as its notify hook
-    /// reported (#3108). Screen Idle and other harnesses' Idle do not prove a submitted Codex
-    /// turn ended, and a launch begun after the submission cannot acknowledge it.
-    pub fn codex_completed_after(&self, agent: Option<&crate::agent_activity::AgentActivityView>, submitted_at: DateTime<Utc>) -> bool {
-        !self.codex_native_hooks
-            && self.phase == TerminalSessionPhase::Running
-            && self.crew.as_ref().is_some_and(|crew| crew.adapter == "codex")
-            && self.started_at.is_some_and(|started| submitted_at >= started)
-            && agent.is_some_and(|agent| agent.completed_after(submitted_at))
-    }
 }
 
 /// What keeps an agent that otherwise looks idle from taking a turn (#3460).
@@ -555,7 +536,7 @@ mod tests {
         let stray = ScreenObstruction::ComposerText { reply: Some("6;24;9t".into()), chars: 7 };
         let mut observation = TerminalObservation::default();
         let mut observe = |obstruction| {
-            observation.observe(Some(unobservable.clone()), obstruction, TerminalOccupancy::Vacant, None);
+            observation.observe(Some(unobservable.clone()), obstruction, TerminalOccupancy::Vacant);
             // What the read view serves from a running launch's observation.
             TerminalSessionStatus {
                 phase: TerminalSessionPhase::Running,
@@ -609,61 +590,6 @@ mod tests {
         status.attention.as_mut().unwrap().source = TerminalAttentionSource::Screen;
         status.attention.as_mut().unwrap().state = TerminalAttentionState::Idle;
         assert_eq!(status.attention_obstruction(), None);
-    }
-
-    // #3028: a notify-only Codex crew's turn is settled by its next hook Idle after the
-    // submission, and nothing else: not a screen Idle, another harness, a stopped or relaunched
-    // receiver, or a crew whose native lifecycle hooks report the turn themselves.
-    #[hegel::test]
-    fn codex_completion_needs_a_hook_idle_after_the_submission_on_its_launch(tc: hegel::TestCase) {
-        use flotilla_protocol::{AgentActivity, AgentSessionReading};
-        use hegel::generators as gs;
-
-        use crate::agent_activity::{AgentActivityView, SCREEN_CAUSE};
-        let start = Utc.with_ymd_and_hms(2026, 10, 11, 12, 0, 0).single().expect("time");
-        let status = TerminalSessionStatus {
-            phase: TerminalSessionPhase::Running,
-            started_at: Some(start),
-            crew: Some(CrewSessionStatus::builder().id("crew".into()).adapter("codex".into()).stance("trusted-implicit".into()).build()),
-            ..Default::default()
-        };
-        let submitted = start + chrono::Duration::milliseconds(tc.draw(gs::integers::<i64>().min_value(0).max_value(1000)));
-        let since = submitted + chrono::Duration::milliseconds(tc.draw(gs::integers::<i64>().min_value(1).max_value(1000)));
-        let view = |activity, since, cause: &str, current| AgentActivityView {
-            reading: AgentSessionReading {
-                ended: None,
-                activity: Some(activity),
-                activity_since: Some(since),
-                activity_cause: Some(cause.into()),
-                stop_notice: None,
-                stop_resets_at: None,
-                stale: false,
-            },
-            current,
-            stale_at: None,
-            progress: None,
-        };
-        let idle = view(AgentActivity::Idle, since, "agent-turn-complete", true);
-        assert!(status.codex_completed_after(Some(&idle), submitted), "a hook Idle after the submission settles it");
-        assert!(!status.codex_completed_after(Some(&view(AgentActivity::Idle, submitted, "agent-turn-complete", true)), submitted));
-        assert!(!status.codex_completed_after(Some(&view(AgentActivity::Idle, since, SCREEN_CAUSE, true)), submitted));
-        assert!(!status.codex_completed_after(Some(&view(AgentActivity::Idle, since, "agent-turn-complete", false)), submitted));
-        assert!(!status.codex_completed_after(None, submitted), "no AgentSession, no completion");
-        for activity in [AgentActivity::Working, AgentActivity::NeedsInput, AgentActivity::Interrupted] {
-            assert!(!status.codex_completed_after(Some(&view(activity, since, "agent-turn-complete", true)), submitted), "{activity:?}");
-        }
-        let mut other = status.clone();
-        other.crew.as_mut().expect("crew").adapter = "claude-code".into();
-        assert!(!other.codex_completed_after(Some(&idle), submitted), "Claude Idle keeps its own acceptance policy");
-        let mut stopped = status.clone();
-        stopped.phase = TerminalSessionPhase::Stopped;
-        assert!(!stopped.codex_completed_after(Some(&idle), submitted), "stopped receivers cannot settle holds");
-        let mut restarted = status.clone();
-        restarted.started_at = Some(submitted + chrono::Duration::milliseconds(1));
-        assert!(!restarted.codex_completed_after(Some(&idle), submitted), "a new launch cannot acknowledge old input");
-        let mut native = status.clone();
-        native.codex_native_hooks = true;
-        assert!(!native.codex_completed_after(Some(&idle), submitted), "native lifecycle hooks disable the notify shim");
     }
 
     fn attention(state: TerminalAttentionState, source: TerminalAttentionSource, second: u32) -> TerminalAttention {

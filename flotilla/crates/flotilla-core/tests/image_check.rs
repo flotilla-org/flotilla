@@ -97,7 +97,7 @@ async fn apply_layer(resources: &ResourceReads, layer: &ImageLayerSpec, labels: 
         .apply(
             NS,
             flotilla_store::kind_ports::ApplyMeta::of(&InputMeta::builder().name(layer.resource_name()).labels(labels).build()),
-            layer.clone().into(),
+            layer.clone(),
         )
         .await
         .expect("layer");
@@ -187,7 +187,7 @@ async fn fixture() -> (EngineReads, Arc<Branches>, Builder) {
                     ]))
                     .build(),
             ),
-            synced.clone().into(),
+            synced.clone(),
         )
         .await
         .expect("project layer");

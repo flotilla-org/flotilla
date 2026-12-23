@@ -202,9 +202,8 @@ impl HttpRouter {
         mut self,
         router: super::remote_commands::RemoteCommandRouter,
         shutdown: tokio::sync::mpsc::UnboundedSender<()>,
-        socket_path: std::path::PathBuf,
     ) -> Self {
-        self.commands = Some(Arc::new(commands::Commands::new(router, shutdown, socket_path)));
+        self.commands = Some(Arc::new(commands::Commands::new(router, shutdown)));
         self
     }
 

@@ -53,8 +53,7 @@ pub fn vessel_image_request(
 
 /// Every resolvable layer record visible to this namespace, replicas
 /// included. Records being deleted and definitions whose replicas disagree
-/// are not resolvable; retired records are kept here and dropped by
-/// [`ImageCatalogue::from_specs`].
+/// are not resolvable.
 ///
 /// Admission ([`read_image_catalogue`]) and `flotilla image check` both read
 /// the catalogue through this function, so a check of the default branch
@@ -81,7 +80,7 @@ pub async fn declared_image_layers(
 /// Every current layer definition visible to this namespace, replicas
 /// included (see [`declared_image_layers`]).
 pub async fn read_image_catalogue(layers: &dyn KindListed<ImageLayer>, namespace: &str) -> Result<ImageCatalogue, String> {
-    Ok(ImageCatalogue::from_specs(declared_image_layers(layers, namespace).await?.iter().map(|layer| &layer.spec)))
+    Ok(ImageCatalogue::new(declared_image_layers(layers, namespace).await?.into_iter().map(|layer| layer.spec)))
 }
 
 /// One record per host name, preferring the authoritative local copy.
@@ -382,7 +381,7 @@ mod tests {
     // "image layer `wheelhouse` version `1.1.0` is defined twice".
     #[tokio::test(start_paused = true)]
     async fn layer_stored_by_two_homes_reads_once() {
-        use flotilla_resources::{ImageLayerResourceSpec, ImageLayerSource, ImageLayerSpec, ImageLayerTier, InputMeta};
+        use flotilla_resources::{ImageLayerSource, ImageLayerSpec, ImageLayerTier, InputMeta};
         let engine = flotilla_provisioning_testkit::EngineReads::open("kiwi");
         let layer = ImageLayerSpec::builder()
             .name("wheelhouse".into())
@@ -395,7 +394,7 @@ mod tests {
             .probe("true".into())
             .build();
         let name = layer.resource_name();
-        let spec = ImageLayerResourceSpec::from(layer);
+        let spec = layer;
         engine
             .keyed::<ImageLayer>()
             .create("flotilla", &InputMeta::builder().name(name.clone()).build(), spec.clone())

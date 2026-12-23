@@ -6,36 +6,23 @@ use flotilla_charter::ops_entry::{
 };
 use flotilla_resources::{CapabilityNeed, CrewSource, CrewSpec, ProjectSpec, VesselRequirement};
 
-// #2701: Projects with either retired builtin reference admit using the
-// current rules even when the stale builtin still exists, or has been deleted.
+// The retired builtin names are not aliases of `single-agent` any more: a Project naming one
+// with no definition of that name stored is refused.
 #[tokio::test]
-async fn retired_project_workflow_admits_current_turn_rules() {
+async fn retired_builtin_workflow_names_no_longer_resolve() {
     let temp = tempfile::tempdir().expect("config");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"retired-workflow-test\"\n").expect("machine identity");
     let daemon =
         InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), fake_discovery(false), HostName::local()).await;
-    let templates = daemon.resource_reads().listed::<WorkflowTemplate>();
-    let current = flotilla_resources::single_agent_workflow_spec();
     for retired in ["single-agent-contained", "single-agent-trusted"] {
-        let mut stale = current.clone();
-        stale.turn_delivery.shift_remove("checks-settled");
-        templates.create("flotilla", &InputMeta::builder().name(retired.into()).build(), stale).await.expect("stale workflow");
         let project = ProjectSpec::builder().display_name("Flotilla".into()).default_workflow_ref(retired.into()).build();
         let intent = flotilla_protocol::ConvoyStartIntent::builder().project_ref("flotilla".into()).build();
-        for deleted in [false, true] {
-            if deleted {
-                templates.delete("flotilla", retired).await.expect("retire stored builtin");
-            }
-            let (name, frozen) = daemon
-                .admission
-                .resolve_workflow("flotilla", "flotilla", &project, &[], &intent)
-                .await
-                .expect("admit retired Project reference");
-            flotilla_resources::validate(&frozen).expect("admitted workflow must remain valid after resolution");
-            assert_eq!(name, "single-agent");
-            assert!(frozen.turn_delivery.contains_key("checks-settled"));
-            assert!(frozen.turn_delivery.contains_key("merged-unclaimed"));
-        }
+        let error = daemon
+            .admission
+            .resolve_workflow("flotilla", "flotilla", &project, &[], &intent)
+            .await
+            .expect_err("a retired builtin name is refused");
+        assert!(error.contains(retired), "{error}");
     }
 }
 

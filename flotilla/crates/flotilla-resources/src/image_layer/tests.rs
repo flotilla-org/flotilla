@@ -110,10 +110,6 @@ fn validation_refuses_each_rule_violation() {
         ),
         ("empty url", ImageLayerSpec { pins: BTreeMap::from([("rustup".into(), pin(&[("amd64", " ", &hex)]))]), ..shared() }),
         (
-            "template shared by every architecture",
-            ImageLayerSpec { pins: BTreeMap::from([("rustup".into(), pin(&[("any", "https://x.test/{arch}", &hex)]))]), ..shared() },
-        ),
-        (
             "upper-case sha256",
             ImageLayerSpec { pins: BTreeMap::from([("rustup".into(), pin(&[("any", "https://x.test/r", &"A".repeat(64))]))]), ..shared() },
         ),
@@ -212,43 +208,6 @@ fn fragment_from_contract() {
 }
 
 // ---- stored shapes ----
-
-// ADR 0047: an ADR 0053 record (every retired field present) decodes to an
-// inert Retired value, rewrites as the retired marker, and the marker decodes
-// back. Current specs round-trip and stay strict.
-#[test]
-fn retired_layers_decode_inert_and_never_reserialize_old_fields() {
-    let old = serde_json::json!({
-        "stage": "capability",
-        "parent": {"kind": "rebasable"},
-        "repository": "https://example.test/images",
-        "revision": "1".repeat(40),
-        "fragment": "image-layers/display/Dockerfile",
-        "args": {"A": "b"},
-        "pins": {"zig": {"value": "0.16.0", "source": "https://ziglang.org", "adoption": {"policy": "approve"}}},
-        "provides": ["display:x11"],
-        "requires": [],
-        "probes": {"display:x11": ["xdpyinfo"]},
-        "input_stability": "pinned"
-    });
-    let retired: ImageLayerResourceSpec = serde_json::from_value(old).expect("retired record decodes");
-    assert!(retired.is_retired());
-    assert!(retired.current().is_none());
-    ImageLayer::validate_spec(&InputMeta::builder().name("old".into()).build(), &retired).expect("retired manifests stay admissible");
-    let encoded = serde_json::to_value(&retired).expect("encode");
-    assert_eq!(encoded, serde_json::json!({"retired": true}));
-    assert!(serde_json::from_value::<ImageLayerResourceSpec>(encoded).expect("marker decodes").is_retired());
-    let minimal: ImageLayerResourceSpec =
-        serde_yml::from_str("stage: base\nparent: {kind: image, value: x}\nrepository: r\nrevision: v\nfragment: f\n")
-            .expect("yaml retired");
-    assert!(minimal.is_retired());
-
-    let current = ImageLayerResourceSpec::from(base());
-    let encoded = serde_json::to_value(&current).expect("encode current");
-    assert!(encoded.get("stage").is_none());
-    assert_eq!(serde_json::from_value::<ImageLayerResourceSpec>(encoded).expect("round-trip"), current);
-    assert!(serde_json::from_value::<ImageLayerResourceSpec>(serde_json::json!({"name": "x"})).is_err());
-}
 
 // ---- identity ----
 
@@ -642,8 +601,6 @@ fn catalogue_check_reports_definition_errors() {
         messages,
         ["duplicate providers for `display:x11`: display-x11, xvfb", "unresolvable image need `toolchain:go` (required by layer `xvfb`)"]
     );
-    let records = [ImageLayerResourceSpec::Retired, ImageLayerResourceSpec::from(base())];
-    assert_eq!(ImageCatalogue::from_specs(&records).layers().len(), 1, "retired records are dropped");
 }
 
 // ---- layer directories ----
@@ -665,8 +622,9 @@ provides: [display:x11]
 pins:
   mesa:
     version: "24.0"
-    url: https://example.test/mesa.tar.xz
-    sha256: {amd64: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", arm64: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+    artifacts:
+      amd64: {url: https://example.test/mesa.tar.xz, sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", unpack: tar.xz}
+      arm64: {url: https://example.test/mesa.tar.xz, sha256: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", unpack: tar.xz}
 probe: |
   command -v Xvfb
 context_files: [prelude.d/50-display-x11.sh]
@@ -685,7 +643,6 @@ fn layer_directory_parses_and_inlines_declared_files() {
     assert_eq!(spec.name, "display-x11");
     assert_eq!(spec.tier, ImageLayerTier::Shared);
     assert!(spec.fragment.starts_with("FROM ${BASE}"));
-    // The previous `url` + per-architecture `sha256` shape converts (ADR 0047).
     let mesa = spec.pins["mesa"].artifact("arm64").expect("arm64 artifact");
     assert_eq!(
         (mesa.url.as_str(), mesa.sha256.as_str(), mesa.unpack),
@@ -725,56 +682,25 @@ fn layer_directory_errors_name_the_problem() {
     assert!(project.resource_name().starts_with("project-wheelhouse-display-x11-1.0.0-"));
 }
 
-// Decision 3 on #3909 (ADR 0047): a stored or authored pin in the previous
-// shape decodes into explicit artifacts and is written back only as
-// `artifacts`; the two shapes cannot be mixed, and unknown fields still refuse.
+// Decision 3 on #3909: a pin names its explicit artifacts and writes them back unchanged; an
+// unknown unpack kind refuses.
 #[test]
-fn previous_pin_shapes_decode_and_only_artifacts_are_written() {
+fn pin_artifacts_round_trip() {
     let hex = |c: char| c.to_string().repeat(64);
     let decode = |value: serde_json::Value| serde_json::from_value::<ImageLayerPin>(value);
-    let current = decode(serde_json::json!({
+    let written = serde_json::json!({
         "version": "0.160.0",
         "artifacts": {
             "amd64": {"url": "https://x.test/codex-x86_64.tar.gz", "sha256": hex('a'), "unpack": "tar.gz"},
             "arm64": {"url": "https://x.test/codex-aarch64.tar.gz", "sha256": hex('b'), "unpack": "tar.gz"}
         }
-    }))
-    .expect("current shape");
+    });
+    let current = decode(written.clone()).expect("current shape");
     assert_eq!(current.artifact("arm64").map(|artifact| artifact.url.as_str()), Some("https://x.test/codex-aarch64.tar.gz"));
     assert_eq!(current.artifact("riscv64"), None);
-    let cases = [
-        (serde_json::json!({"version": "1"}), serde_json::json!({"version": "1"})),
-        (
-            serde_json::json!({"version": "1.7.4", "url": "https://x.test/tla2tools.jar", "sha256": hex('c')}),
-            serde_json::json!({"version": "1.7.4", "artifacts": {"any": {"url": "https://x.test/tla2tools.jar", "sha256": hex('c'), "unpack": "file"}}}),
-        ),
-        (
-            serde_json::json!({"version": "0.62.1", "url": "https://x.test/apalache.tgz", "sha256": hex('d')}),
-            serde_json::json!({"version": "0.62.1", "artifacts": {"any": {"url": "https://x.test/apalache.tgz", "sha256": hex('d'), "unpack": "tar.gz"}}}),
-        ),
-        (
-            serde_json::json!({"version": "0.16.0", "url": "https://x.test/zig-{arch}.tar.xz", "sha256": {"amd64": hex('a'), "arm64": hex('b')}}),
-            serde_json::json!({"version": "0.16.0", "artifacts": {
-                "amd64": {"url": "https://x.test/zig-{arch}.tar.xz", "sha256": hex('a'), "unpack": "tar.xz"},
-                "arm64": {"url": "https://x.test/zig-{arch}.tar.xz", "sha256": hex('b'), "unpack": "tar.xz"}
-            }}),
-        ),
-    ];
-    for (previous, written) in cases {
-        let pin = decode(previous.clone()).expect("previous shape decodes");
-        assert_eq!(serde_json::to_value(&pin).expect("encode"), written, "{previous}");
-        assert_eq!(decode(written).expect("written shape decodes"), pin);
-    }
-    let mixed = decode(serde_json::json!({"version": "1", "url": "https://x.test/r", "artifacts": {}})).expect_err("mixed shapes");
-    let mixed_digest = decode(serde_json::json!({"version": "1", "sha256": hex('a'), "artifacts": {}})).expect_err("mixed shapes");
-    for error in [mixed, mixed_digest] {
-        assert!(error.to_string().contains("together with the previous"), "{error}");
-    }
+    assert_eq!(serde_json::to_value(&current).expect("encode"), written);
     assert!(
         decode(serde_json::json!({"version": "1", "artifacts": {"any": {"url": "u", "sha256": hex('a'), "unpack": "zip"}}})).is_err(),
         "unknown unpack kind"
     );
-    let legacy =
-        decode(serde_json::json!({"version": "1", "url": "https://x.test/{arch}", "sha256": {"amd64": hex('a')}})).expect("legacy");
-    assert!(is_legacy_template(&legacy.artifacts["amd64"].url), "converted templates stay recognisable until the shim is removed");
 }

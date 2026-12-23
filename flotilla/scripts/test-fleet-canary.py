@@ -217,10 +217,7 @@ class Contract(unittest.TestCase):
         # Cover local/registry identities, absent/empty/mutable inputs, malformed
         # digests and whitespace; no previous baseline can be selected implicitly.
         for image in ['sha256:' + 'a' * 64, 'registry.example/crew@sha256:' + 'b' * 64]:
-            composition = canary.canary_image(image)['composition']
-            self.assertEqual(composition['literal_base'], image)
-            self.assertEqual(composition['layers'], [])
-            self.assertNotIn('baseline_image', composition)
+            self.assertEqual(canary.canary_image(image), image)
         for image in [None, '', 'crew:latest', 'sha256:' + 'a' * 63, 'sha256:' + 'g' * 64,
                       'registry.example/crew@sha256:' + 'a' * 65, ' sha256:' + 'a' * 64]:
             with self.subTest(image=image), self.assertRaisesRegex(canary.CanaryFailure, 'FLEET_CANARY_IMAGE'):
@@ -464,7 +461,7 @@ class Contract(unittest.TestCase):
         self.assertEqual(probe['promises'], [{'kind': 'decision-ledger', 'owner': 'probe'}])
         self.assertFalse(probe.get('deliverer', False))
         self.assertEqual(processes.manifests['FulfilmentKind']['spec'], {
-            'host_ref': 'canary-host', 'pool': 'cleat', 'realisation': 'docker_per_vessel',
+            'host_ref': 'canary-host', 'pool': 'cleat', 'cost_class': 'owned_idle', 'realisation': 'docker_per_vessel',
             'image': canary.canary_image('sha256:' + 'a' * 64)})
         self.assertNotIn('PlacementPolicy', processes.manifests, 'admission reads only FulfilmentKinds')
         self.assertNotIn('CrewImageBaseline', processes.manifests)

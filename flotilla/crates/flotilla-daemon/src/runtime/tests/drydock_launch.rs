@@ -215,6 +215,79 @@ async fn launch_through_the_provider_path(declared_path: Option<&str>, harness_i
     stand_in.clean_up();
 }
 
+// #5159: a Codex crew in a drydock vessel runs on the host's central login, as one in flotilla's
+// own Docker vessel does: its home holds a read-only copy, without the central refresh token, and
+// when the host's refresher rotates the login credential delivery replaces the copy in the running
+// vessel.
+#[tokio::test(start_paused = true)]
+async fn a_codex_crew_in_a_drydock_vessel_holds_the_central_login_and_follows_its_rotation() {
+    use std::os::unix::fs::PermissionsExt;
+    let stand_in = stand_in(None, true).await;
+    let root = stand_in.root().to_path_buf();
+    super::ssh_host_harness::write_central_login(&root.join("daemon-home"), "access-one");
+    let env_id = stand_in.env_id.clone();
+    let provisioning = DockerControllerRuntime { state: Arc::clone(&stand_in.state) };
+    let provisioned = held(provisioning.provision_environment(env_id.as_str(), &stand_in.spec)).await.expect("a drydock vessel");
+    let flotilla_provisioning::reconcilers::EnvironmentProvisioning::Cloud(cloud) = provisioned else { panic!("a cloud sandbox") };
+    engine_environments(&stand_in.state.daemon).ready(
+        env_id.as_str(),
+        &cloud.backing_id,
+        flotilla_resources::environment_records::LaunchFacts {
+            image_ref: Some(cloud.image_ref.clone()),
+            provider_descriptor: Some(*cloud.provider_descriptor.clone()),
+            ..Default::default()
+        },
+    );
+    let (convoy, vessel) = freeze_crew(&stand_in.state.daemon, "codex-crew", "coder", "codex", Vec::new()).await;
+    let session = flotilla_resources::TerminalSessionSpec {
+        env_ref: env_id.to_string(),
+        role: "coder".to_string(),
+        source: TerminalSessionSource::Agent {
+            selector: Selector { capability: "code".to_string(), adapter: Some("codex".to_string()), model: None, shape: None },
+            brief: flotilla_resources::TerminalBrief {
+                artifact_digest: None,
+                path: ".flotilla/briefs/coder.md".to_string(),
+                content: "Implement the issue.".to_string(),
+                copies: Vec::new(),
+            },
+            context: Box::new(flotilla_resources::TerminalCrewContext {
+                namespace: NAMESPACE.to_string(),
+                convoy: convoy.clone(),
+                vessel_ref: vessel,
+            }),
+        },
+        cwd: root.join("skill-source").display().to_string(),
+        env: BTreeMap::new(),
+        pool: "fake-terminals".to_string(),
+    };
+    let name = "terminal-codex-crew-work-coder";
+    let terminals = TerminalControllerRuntime { state: Arc::clone(&stand_in.state) };
+    held(terminals.ensure_session(name, &first_launch(name), (&session).into(), &[])).await.expect("launch");
+
+    let home = flotilla_resources::account_access::requester_home(
+        Path::new(flotilla_environment::environment::runner::CONTAINED_WRITABLE_CONFIG_BASE),
+        &convoy,
+        "coder",
+        "codex",
+    );
+    let launched = stand_in.pool.ensured.lock().await.iter().flat_map(|launch| launch.env_vars.clone()).collect::<BTreeMap<_, _>>();
+    assert_eq!(launched.get("CODEX_HOME").map(String::as_str), home.to_str(), "the crew runs in the home its login is in");
+    let held_login = || {
+        let copy = home.join("auth.json");
+        assert_eq!(fs::metadata(&copy).expect("its login").permissions().mode() & 0o777, 0o400, "a crew never rewrites it");
+        let login: serde_json::Value = serde_json::from_slice(&fs::read(copy).expect("its login")).expect("JSON");
+        assert_eq!(login["tokens"]["refresh_token"], "", "a crew copy never carries the central refresh token");
+        login["tokens"]["access_token"].as_str().expect("an access token").to_owned()
+    };
+    assert_eq!(held_login(), "access-one");
+    super::ssh_host_harness::write_central_login(&root.join("daemon-home"), "access-two");
+    let retry = held(super::super::access_layer::redeliver_central_logins(&stand_in.state, NAMESPACE, true)).await.expect("redelivery");
+    assert_eq!((held_login(), retry), ("access-two".to_owned(), None));
+    held(stand_in.handle().await.expect("its handle").destroy()).await.expect("destroy");
+    let _ = fs::remove_dir_all(home.parent().and_then(Path::parent).expect("convoy homes"));
+    stand_in.clean_up();
+}
+
 // A drydock kind's vessel is made by the provider it names, of the drydockd this flotillad
 // drives: the host advertises that provider under the drydockd's publication, admission places
 // the kind there, and drydock grants the vessel the kind's size and runs its digest image.
@@ -1494,10 +1567,10 @@ async fn stand_in_built(
         Arc::new(ReplayHttpClient::new(Session::replaying_from_str("interactions: []\n", Masks::new()))),
         config.state_dir().as_path().to_path_buf(),
     ));
-    let agent_material = Arc::new(test_agent_material_registry(Arc::new(TestEnvVars::new([(
-        FLOTILLA_SKILLS_DIR_ENV,
-        source.supply.display().to_string(),
-    )]))));
+    let agent_material = Arc::new(test_agent_material_registry(Arc::new(TestEnvVars::new([
+        (FLOTILLA_SKILLS_DIR_ENV, source.supply.display().to_string()),
+        ("HOME", root.join("daemon-home").display().to_string()),
+    ]))));
     let (accepted, crew_connections) = tokio::sync::mpsc::unbounded_channel();
     let sockets = EnvironmentSocketService::new(
         Arc::new(tokio::sync::Mutex::new(EnvironmentSocketRegistry::new())),
@@ -1546,7 +1619,7 @@ async fn stand_in_built(
     }
 }
 
-/// The vessel's image, as interior discovery finds it: with its harness, or without one.
+/// The vessel's image, as interior discovery finds it: with its harnesses, or without any.
 struct GuestHarness(bool);
 
 #[async_trait]
@@ -1555,6 +1628,7 @@ impl HostDetector for GuestHarness {
         let mut found = vec![EnvironmentAssertion::binary("git", "/usr/bin/git")];
         if self.0 {
             found.push(EnvironmentAssertion::binary("claude", "/usr/local/bin/claude"));
+            found.push(EnvironmentAssertion::binary("codex", "/usr/local/bin/codex"));
         }
         found
     }

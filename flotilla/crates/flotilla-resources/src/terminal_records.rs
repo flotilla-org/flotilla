@@ -295,7 +295,6 @@ impl TerminalRecord {
                 env: self.env.clone(),
             },
             status: Some(TerminalSessionStatus {
-                codex_native_hooks: observation.codex_native_hooks,
                 configured_limits: facts.build_jobs.map(|jobs| flotilla_protocol::ConfiguredResourceLimits {
                     build_jobs: Some(jobs as usize),
                     linker_threads: Some(jobs as usize),
@@ -432,8 +431,6 @@ pub struct TerminalObservation {
     pub occupancy: TerminalOccupancy,
     /// Why its crew cannot reach this daemon, when it cannot (#3618).
     pub daemon_unreachable: Option<String>,
-    /// Whether its Codex harness reports native lifecycle hooks.
-    pub codex_native_hooks: bool,
     /// When the turn this home typed and holds unconfirmed was submitted (#3108).
     pub delivery_unconfirmed_since: Option<DateTime<Utc>>,
     /// The turns this home offered in a row that the terminal refused untyped (#4795).
@@ -442,19 +439,9 @@ pub struct TerminalObservation {
 
 impl TerminalObservation {
     /// Whether `incoming` adds to what is held: fresh hook readings take precedence over the
-    /// screen, identical readings are rate-limited, and a Codex harness without native hooks has
-    /// every newer completion counted (its notify hook reports only turn completion). `adapter`
-    /// is the harness the launch resolved to.
-    pub fn should_record_attention(&self, incoming: &TerminalAttention, adapter: Option<&str>) -> bool {
-        use crate::{TerminalAttentionSource, TerminalAttentionState};
-        self.attention.as_ref().is_none_or(|previous| {
-            previous.should_replace_with(incoming)
-                || (!self.codex_native_hooks
-                    && adapter == Some("codex")
-                    && incoming.source == TerminalAttentionSource::Hook
-                    && incoming.state == TerminalAttentionState::Idle
-                    && incoming.as_of > previous.as_of)
-        })
+    /// screen, and identical readings are rate-limited.
+    pub fn should_record_attention(&self, incoming: &TerminalAttention) -> bool {
+        self.attention.as_ref().is_none_or(|previous| previous.should_replace_with(incoming))
     }
 
     /// Whether this says something `before` did not. A screen re-read that confirms the held
@@ -474,8 +461,8 @@ impl TerminalObservation {
     }
 
     /// Records a hook's or screen's `attention` if it adds to what is held.
-    pub fn observe_attention(&mut self, attention: TerminalAttention, adapter: Option<&str>) {
-        if self.should_record_attention(&attention, adapter) {
+    pub fn observe_attention(&mut self, attention: TerminalAttention) {
+        if self.should_record_attention(&attention) {
             self.attention = Some(attention);
         }
     }
@@ -487,14 +474,13 @@ impl TerminalObservation {
         attention: Option<TerminalAttention>,
         obstruction: Option<Option<ScreenObstruction>>,
         occupancy: TerminalOccupancy,
-        adapter: Option<&str>,
     ) {
         self.occupancy = occupancy;
         if let Some(obstruction) = obstruction {
             self.screen_obstruction = obstruction;
         }
         if let Some(attention) = attention {
-            self.observe_attention(attention, adapter);
+            self.observe_attention(attention);
         }
     }
 }
@@ -655,7 +641,7 @@ mod tests {
             source: TerminalAttentionSource::Screen,
         };
         let observe = |attention: TerminalAttention| {
-            observations.update("t#1", |observation| observation.observe(Some(attention), None, TerminalOccupancy::Vacant, Some("claude")))
+            observations.update("t#1", |observation| observation.observe(Some(attention), None, TerminalOccupancy::Vacant))
         };
         assert!(observe(read(TerminalAttentionState::Idle, 0)));
         assert_eq!(changes.try_recv().ok().as_deref(), Some("t#1"));
@@ -672,31 +658,8 @@ mod tests {
             as_of: DateTime::UNIX_EPOCH + chrono::Duration::seconds(310),
             source: TerminalAttentionSource::Hook,
         };
-        assert!(observations.update("t#1", |observation| observation.observe_attention(hook.clone(), Some("claude"))));
+        assert!(observations.update("t#1", |observation| observation.observe_attention(hook.clone())));
         let later = TerminalAttention { as_of: hook.as_of + chrono::Duration::seconds(10), ..hook };
-        assert!(observations.update("t#1", |observation| observation.observe_attention(later, Some("claude"))), "a hook is an event");
-    }
-
-    // Native lifecycle hooks mark the launch that reported them; the session's next launch starts
-    // without them, and an ended launch's observations are forgotten with it.
-    #[test]
-    fn native_codex_hooks_hold_until_the_next_launch() {
-        use crate::{TerminalAttention, TerminalAttentionSource, TerminalAttentionState};
-        let observations = TerminalObservations::default();
-        let working = TerminalAttention {
-            state: TerminalAttentionState::Working,
-            as_of: DateTime::UNIX_EPOCH,
-            source: TerminalAttentionSource::Hook,
-        };
-        observations.update("t#1", |observation| {
-            observation.codex_native_hooks |= true;
-            observation.observe_attention(working.clone(), Some("codex"));
-        });
-        let held = observations.get("t#1").expect("observed");
-        assert!(held.codex_native_hooks);
-        assert_eq!(held.attention, Some(working));
-        assert!(!observations.get("t#2").unwrap_or_default().codex_native_hooks);
-        observations.forget("t#1");
-        assert_eq!(observations.get("t#1"), None);
+        assert!(observations.update("t#1", |observation| observation.observe_attention(later)), "a hook is an event");
     }
 }

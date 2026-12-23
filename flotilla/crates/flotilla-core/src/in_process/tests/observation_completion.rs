@@ -203,8 +203,11 @@ async fn live_bound_observation_batches_two_repositories_and_caches_rate_limit()
                     subpaths: Vec::new(),
                 }])
                 .build();
-            spec.change_request =
-                Some(BoundChangeRequest { id: id.to_string(), repository_ref: repository_key.clone(), title: format!("PR {id}") });
+            spec.declare_subjects(
+                Vec::new(),
+                Some(BoundChangeRequest { id: id.to_string(), repository_ref: repository_key.clone(), title: format!("PR {id}") }),
+            )
+            .expect("subjects");
             super::support::admit(&daemon, &format!("convoy-{id}"), spec, flotilla_engine_convoys_testkit::single_agent("coder")).await;
             subjects.push(
                 ChangeRequestKey::new(
@@ -243,7 +246,8 @@ async fn live_bound_observation_batches_two_repositories_and_caches_rate_limit()
             subpaths: Vec::new(),
         }])
         .build();
-    spec.change_request = Some(BoundChangeRequest { id: "6".into(), repository_ref: repository_key, title: "PR 6".into() });
+    spec.declare_subjects(Vec::new(), Some(BoundChangeRequest { id: "6".into(), repository_ref: repository_key, title: "PR 6".into() }))
+        .expect("subjects");
     super::support::admit(&daemon, "convoy-6", spec, flotilla_engine_convoys_testkit::single_agent("coder")).await;
     daemon.change_request_observation_source.observe(first).await.expect("expanded batch");
     assert_eq!(runner.calls.lock().expect("calls").len(), 3, "a new bound CR invalidates its repository batch");
@@ -354,15 +358,15 @@ async fn pr_submission_observation_case(rate_limited: bool, missing_artifact: bo
     let repository = RepositorySpec::remote("https://github.com/flotilla-org/flotilla").expect("repository");
     let repository_key = repository.key();
     resources.keyed::<Repository>().create("flotilla", &test_meta(&repository_key.to_string()), repository).await.expect("repository");
-    let ready = flotilla_resources::CrewCompletionExpectation::Condition(flotilla_resources::CompletionCondition::ChangeRequest {
+    let ready = flotilla_resources::CompletionCondition::ChangeRequest {
         field_path: ".ready".to_string(),
         operator: flotilla_protocol::LeafOperator::Equal,
         literal: "true".to_string(),
         optional_when_absent: false,
-    });
+    };
     let mut conditions = vec![ready];
     if missing_artifact {
-        conditions.push(flotilla_resources::CrewCompletionExpectation::artifact_exists(
+        conditions.push(flotilla_resources::CompletionCondition::artifact_exists(
             "coder",
             "review-bundle",
             flotilla_resources::ArtifactSubjectBinding::Convoy,

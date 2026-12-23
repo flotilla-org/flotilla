@@ -2,14 +2,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
 use flotilla_protocol::{
+    provider::{ProviderAdvertisement, PublicationId},
     CanonicalHostId, EnvironmentInfo, HostProviderStatus, HostSummary, SleepInhibitionHealth, AGENT_ADAPTER_PROVIDER_CATEGORY,
     TERMINAL_POOL_PROVIDER_CATEGORY,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    checkout::ConditionValue, resource::define_resource, retention::ResourceStoreDiagnostics, status_patch::StatusPatch, EventHistory,
-    ReplicationClass,
+    checkout::ConditionValue, resource::define_resource, retention::ResourceStoreDiagnostics, status_patch::StatusPatch,
+    vessel_records::LeaseRealisation, EventHistory, ReplicationClass,
 };
 
 // Host status is a latest-value heartbeat observation (WORKLOAD.md
@@ -90,9 +91,6 @@ pub struct HostSpec {
     /// Number of Rust crews this host is sized for; does not divide CPU
     /// capacity or build parallelism. Currently no admission or memory budget
     /// consumes it.
-    /// Shim `host-rust-crews-default`: a Host record without it reads the default. Retires when
-    /// every stored Host record holds it.
-    #[serde(default = "default_expected_concurrent_rust_crews")]
     pub expected_concurrent_rust_crews: u32,
     /// ADR 0047: absent means placement-host builds; retain default for one roll.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -110,10 +108,6 @@ pub struct HostSpec {
     pub single_tenant: bool,
 }
 
-const fn default_expected_concurrent_rust_crews() -> u32 {
-    4
-}
-
 impl Default for HostSpec {
     fn default() -> Self {
         Self {
@@ -129,13 +123,14 @@ impl Default for HostSpec {
 
 impl HostSpec {
     /// The cap that bounds a placement of `realisation` here: every placement
-    /// on an SSH host (#3793), and Docker per-vessel placements on
-    /// a daemon's host (#4002). `None` is unbounded, or pin-only on an
-    /// SSH host.
+    /// on an SSH host (#3793), and placements with an environment of their
+    /// own, flotilla's Docker provider's or a drydockd's, on a daemon's host
+    /// (#4002, #5159). `None` is unbounded, or pin-only on an SSH host.
     pub fn vessel_cap(&self, realisation: &crate::FulfilmentRealisation) -> Option<u32> {
-        match (&self.connection, realisation) {
-            (HostConnection::SshHost { .. }, _) | (_, crate::FulfilmentRealisation::DockerPerVessel { .. }) => self.max_vessels,
-            _ => None,
+        let per_vessel = || LeaseRealisation::of(realisation).is_some_and(|of| LeaseRealisation::PER_VESSEL.contains(&of));
+        match self.connection {
+            HostConnection::SshHost { .. } => self.max_vessels,
+            HostConnection::Daemon => self.max_vessels.filter(|_| per_vessel()),
         }
     }
 
@@ -150,10 +145,10 @@ impl HostSpec {
 pub enum HostConnection {
     #[default]
     Daemon,
-    // Shim `host-agentless-ssh-alias`: reads the old name `agentless_ssh`, which the cut-over
-    // import meets in older stores. Retires when no stored Host holds it.
-    #[serde(alias = "agentless_ssh")]
-    SshHost { owning_daemon: String, destination: String },
+    SshHost {
+        owning_daemon: String,
+        destination: String,
+    },
 }
 
 impl HostConnection {
@@ -282,7 +277,7 @@ pub struct FulfilmentFacts {
     pub observed_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FulfilmentImage {
     pub image_ref: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -293,22 +288,6 @@ pub struct FulfilmentImage {
 impl From<String> for FulfilmentImage {
     fn from(image_ref: String) -> Self {
         Self { image_ref, local_image_id: None, registry_digest: None }
-    }
-}
-impl<'de> Deserialize<'de> for FulfilmentImage {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        // Shim `fulfilment-image-string`: reads the old bare image string. Retires when no stored
-        // record holds one.
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Record {
-            Legacy(String),
-            Current { image_ref: String, local_image_id: Option<String>, registry_digest: Option<String> },
-        }
-        Ok(match Record::deserialize(deserializer)? {
-            Record::Legacy(image_ref) => image_ref.into(),
-            Record::Current { image_ref, local_image_id, registry_digest } => Self { image_ref, local_image_id, registry_digest },
-        })
     }
 }
 
@@ -332,7 +311,27 @@ pub enum ModelFactSource {
     Declaration,
 }
 
+/// The one host whose flotillad drives `drydock`, by what each of `hosts` (its name and its
+/// status) advertises; unmet when none or several do. A drydock kind names no host: this is the
+/// one it places on.
+pub fn drydock_driver<'a>(hosts: impl IntoIterator<Item = (&'a str, &'a HostStatus)>, drydock: &PublicationId) -> Result<String, String> {
+    let drivers = hosts.into_iter().filter(|(_, status)| status.drives(drydock)).map(|(name, _)| name).collect::<BTreeSet<_>>();
+    match drivers.into_iter().collect::<Vec<_>>().as_slice() {
+        [driver] => Ok((*driver).to_owned()),
+        [] => Err(format!("drydockd `{drydock}` is driven by no flotillad")),
+        several => Err(format!("drydockd `{drydock}` is advertised by several hosts: {}", several.join(", "))),
+    }
+}
+
 impl HostStatus {
+    /// Whether an environment provider this host advertises is served by `drydock`.
+    fn drives(&self, drydock: &PublicationId) -> bool {
+        self.capabilities
+            .get(ENVIRONMENT_PROVIDERS_CAPABILITY)
+            .and_then(|providers| serde_json::from_value::<Vec<ProviderAdvertisement>>(providers.clone()).ok())
+            .is_some_and(|providers| providers.iter().any(|provider| provider.drydock.as_ref() == Some(drydock)))
+    }
+
     /// Join descriptive observations with authoritative placement availability.
     pub fn host_summary(&self) -> Option<HostSummary> {
         let mut summary = self.description.clone()?;
@@ -495,7 +494,8 @@ mod vessel_cap_tests {
     use crate::FulfilmentRealisation;
 
     // #3793, #4002: an SSH host's cap bounds every placement there; a
-    // daemon host's cap bounds only its Docker per-vessel placements.
+    // daemon host's cap bounds every placement with an environment of its own,
+    // whichever provider makes it (#5159).
     #[test]
     fn vessel_cap_by_connection_and_realisation() {
         let ssh_host = HostConnection::SshHost { owning_daemon: "owner".into(), destination: "crew@b1".into() };
@@ -512,7 +512,7 @@ mod vessel_cap_tests {
             (ssh_host, &docker, true),
             (HostConnection::Daemon, &docker, true),
             (HostConnection::Daemon, &direct, false),
-            (HostConnection::Daemon, &cloud, false),
+            (HostConnection::Daemon, &cloud, true),
         ] {
             let host = HostSpec { connection: connection.clone(), max_vessels: Some(3), ..HostSpec::default() };
             assert_eq!(host.vessel_cap(realisation), capped.then_some(3), "{connection:?} {realisation:?}");
@@ -543,12 +543,6 @@ mod build_parallelism_tests {
         assert_eq!(host.rust_build_jobs(4), 4);
         assert_eq!(host.rust_build_jobs(1), 1);
     }
-
-    #[test]
-    fn previous_generation_host_keeps_default_build_share() {
-        let host: HostSpec = serde_json::from_str(r#"{"display_name":"feta"}"#).expect("decode previous host");
-        assert_eq!(host.expected_concurrent_rust_crews, 4);
-    }
 }
 
 /// A daemon-owned liveness invariant published on its [`Host`] resource.
@@ -573,7 +567,6 @@ mod build_parallelism_tests {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
 #[builder(on(String, into))]
-#[serde(from = "StoredHostCondition")]
 pub struct HostCondition {
     #[serde(rename = "type")]
     pub condition_type: String,
@@ -600,37 +593,6 @@ impl HostCondition {
 
     pub fn blocks_readiness(&self) -> bool {
         self.blocks_readiness && self.value == ConditionValue::False
-    }
-}
-
-// Shim `host-condition-observation-default`: older Host conditions lack an observation decision;
-// they keep their old admission-blocking policy until their owner republishes an explicit
-// classification. Retires when no stored Host condition lacks one. Never default new builders.
-#[derive(Deserialize)]
-struct StoredHostCondition {
-    #[serde(rename = "type")]
-    condition_type: String,
-    value: ConditionValue,
-    reason: String,
-    message: String,
-    observed_at: DateTime<Utc>,
-    #[serde(default = "default_true")]
-    blocks_readiness: bool,
-    #[serde(default)]
-    blocks_forge_observation: Option<bool>,
-}
-
-impl From<StoredHostCondition> for HostCondition {
-    fn from(stored: StoredHostCondition) -> Self {
-        Self {
-            condition_type: stored.condition_type,
-            value: stored.value,
-            reason: stored.reason,
-            message: stored.message,
-            observed_at: stored.observed_at,
-            blocks_readiness: stored.blocks_readiness,
-            blocks_forge_observation: stored.blocks_forge_observation.unwrap_or(stored.blocks_readiness),
-        }
     }
 }
 
@@ -908,33 +870,6 @@ mod tests {
             serde_json::from_str(r#"{"ready":true,"tender_instance":"tender/abc"}"#).expect("decode previous host status");
         assert!(status.ready);
         assert!(!serde_json::to_string(&status).expect("encode").contains("tender_instance"));
-    }
-
-    // Stored N records lack the new decision. Decode conservatively, while
-    // every newly serialized record writes its explicit classification.
-    #[test]
-    fn previous_generation_condition_decodes_and_new_writes_are_explicit() {
-        let old = serde_json::json!({
-            "type": "CapabilityRegression", "value": "false",
-            "reason": "AgentAdaptersMissing", "message": "missing adapter",
-            "observed_at": "2026-10-17T00:00:00Z"
-        });
-        let legacy: HostCondition = serde_json::from_value(old.clone()).expect("previous condition");
-        assert!(legacy.blocks_forge_observation());
-        let mut advisory = old;
-        advisory["blocks_readiness"] = serde_json::json!(false);
-        assert!(!serde_json::from_value::<HostCondition>(advisory).expect("previous advisory").blocks_forge_observation());
-        let current = HostCondition::builder()
-            .condition_type("CapabilityRegression")
-            .value(ConditionValue::False)
-            .reason("AgentAdaptersMissing")
-            .message("missing adapter")
-            .observed_at(crate::clock::fixed())
-            .blocks_forge_observation(false)
-            .build();
-        let encoded = serde_json::to_value(&current).expect("new condition");
-        assert_eq!(encoded["blocks_forge_observation"], false);
-        assert!(!serde_json::from_value::<HostCondition>(encoded).expect("current round trip").blocks_forge_observation());
     }
 
     #[test]

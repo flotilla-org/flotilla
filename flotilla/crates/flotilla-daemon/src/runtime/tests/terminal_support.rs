@@ -204,9 +204,8 @@ pub(super) async fn refresh_message_test_attention(runtime: &TerminalControllerR
     if let Some(attention) = &mut observation.attention {
         attention.as_of = flotilla_resources::clock::now();
     }
-    let adapter = launch.agent().map(|agent| agent.adapter.clone());
     terminals.observations().update(&launch.name, |held| {
-        held.observe(observation.attention, None, observation.occupancy, adapter.as_deref());
+        held.observe(observation.attention, None, observation.occupancy);
     });
 }
 

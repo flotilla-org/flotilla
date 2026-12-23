@@ -453,6 +453,7 @@ kind: FulfilmentKind
 spec:
   host_ref: ""
   pool: cleat
+  cost_class: owned_idle
   realisation: drydock
   drydock: { scope: "drydock:lab", name: "drydock/api" }
   provider: feta-docker
@@ -758,17 +759,19 @@ launchd GUI domain). A headless host never claims one.
 
 #### Docker vessel cap
 
-A daemon's own host may cap its Docker per-vessel placements with the same
-field, in that host's `~/.config/flotilla/daemon.toml` (#4002):
+A daemon's own host may cap its Docker vessels with the same field, in that host's `~/.config/flotilla/daemon.toml` (#4002):
 
 ```toml
 max_vessels = 6
 ```
 
-Its Docker leases are then held to the cap as an SSH host's are, and its Docker
-kinds' free slots are counted the same way. Host-direct placements on the daemon's host
-are not capped, though its vessels count against the Docker cap. Without a cap
-Docker placement stays unbounded. The daemon reads `max_vessels` from
+The cap counts every vessel with an environment of its own, whether flotilla's
+own Docker provider or a drydockd this daemon drives makes it (#5159): with six
+slots, two Docker vessels and four drydock vessels fill the host. Their leases
+are held to the cap as an SSH host's are, and their kinds' free slots are
+counted the same way. Host-direct placements on the daemon's host are not
+capped, though their vessels count in the free-slot figure. Without a cap
+placement stays unbounded. The daemon reads `max_vessels` from
 `daemon.toml` at startup, so a changed cap takes effect after a restart.
 
 The free-space floor below is measured on the SSH host's
@@ -1665,21 +1668,12 @@ See [recovery](development.md#rehydrating-work-after-host-loss).
 
 ## Cleat submission guard
 
-Crew turns use cleat's atomic paste-and-Enter transaction. In `config.toml`,
-set the controller quiet window in milliseconds:
+Crew turns use cleat's atomic paste-and-Enter transaction, guarded by a fixed
+two-second controller quiet window (`--controller-idle 2s`); there is no setting
+for it. A controller input refusal keeps the turn queued for retry. Screen
+classification still decides readiness; a composer-empty guard will follow when
+cleat supports it.
 
-```toml
-[terminal_pool]
-controller_idle_ms = 1000
-```
-
-The default is 1000 ms, matching the existing screen quiet period. A controller
-input refusal keeps the turn queued for retry. Screen classification still
-decides readiness; a composer-empty guard will follow when cleat supports it.
-
-A zero window disables only the elapsed quiet-time requirement; cleat's
-controller-output fence still applies. An unreadable config prevents constructing
-the pool rather than silently shortening a configured guard to the default.
 This requires the fleet-pinned cleat with `--submit` and `--controller-idle`;
 unsupported flags remain visible transport errors, with no unguarded fallback.
 

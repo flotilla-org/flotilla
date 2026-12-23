@@ -43,7 +43,6 @@ impl Factory for CleatTerminalPoolFactory {
     ) -> Result<Arc<dyn TerminalPool>, Vec<UnmetRequirement>> {
         if let Some(binary) = env.find_binary("cleat") {
             config.load_config_for_probe().await.map_err(|error| vec![UnmetRequirement::MissingConfig(error)])?;
-            // The retired controller_idle_ms setting still decodes (shim `controller-idle-ms`).
             // Crew deliveries always use the owner's bounded two-second guard.
             // Cleat's VT engine chooses the child's terminal identity at launch.
             Ok(Arc::new(CleatTerminalPool::new(runner, binary.as_path().display().to_string(), env)))
@@ -110,24 +109,6 @@ mod tests {
             let env = calls[1].1.windows(2).filter(|args| args[0] == "--env").map(|args| args[1].as_str()).collect::<Vec<_>>();
             assert_eq!(env, vec!["HOME=/execution/home", "LANG=C.UTF-8", "PATH=/execution/bin:/usr/bin:/bin"]);
         }
-    }
-
-    // Glue: a legacy configuration cannot extend the bounded controller quiet period.
-    #[tokio::test]
-    async fn session_factory_ignores_legacy_controller_idle_window() {
-        use flotilla_replay_testkit::testing::MockRunner;
-        let bag = EnvironmentBag::new().with(EnvironmentAssertion::binary("cleat", "/tools/cleat"));
-        let mut config = ConfigStore::with_base("/config");
-        config.1.terminal_pool.controller_idle_ms = Some(600_000);
-        let runner = Arc::new(MockRunner::new(vec![Ok(String::new())]));
-        let pool = CleatTerminalPoolFactory
-            .probe(&bag, &config, &ExecutionEnvironmentPath::new("/repo"), runner.clone())
-            .await
-            .expect("configured cleat pool");
-        pool.deliver("agent", "turn").await.expect("atomic turn submission");
-        let calls = runner.calls();
-        assert_eq!(calls.len(), 1);
-        assert!(calls[0].1.windows(2).any(|args| args == ["--controller-idle", "2s"]));
     }
 
     #[tokio::test]

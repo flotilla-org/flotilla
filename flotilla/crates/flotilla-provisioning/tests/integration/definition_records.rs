@@ -145,24 +145,6 @@ async fn hold_root(service: &Arc<Service>) {
     roots.declare(NS, "manifest-0011223344556677", declaration).await.expect("declare");
 }
 
-// Behaviour (ADR 0053, ADR 0047): a previous generation's retired image layer still applies on the
-// engine, so its manifest is not refused during the roll, and it is inert: nothing reads it, and a
-// current layer of that name it replaces is removed, as the import drops retired layers.
-#[tokio::test(start_paused = true)]
-async fn on_the_engine_a_retired_layer_applies_and_holds_nothing() {
-    let directory = tempfile::tempdir().expect("temp dir");
-    let reads = engine_reads(&directory).await;
-    let layers = reads.keyed::<flotilla_resources::ImageLayer>();
-    let builtin = flotilla_resources::builtins::builtin_definitions("ImageLayer").expect("built-ins")[0].spec.clone();
-    let current: flotilla_resources::ImageLayerResourceSpec = serde_json::from_value(builtin).expect("layer");
-    let name = "retiring-layer";
-    layers.apply(NS, meta(name, &DefinitionOrigin::Operator), current).await.expect("current layer");
-    let retired: flotilla_resources::ImageLayerResourceSpec =
-        serde_json::from_value(serde_json::json!({"retired": true})).expect("retired");
-    layers.apply(NS, meta(name, &DefinitionOrigin::Operator), retired).await.expect("a retired layer applies");
-    assert!(layers.get(NS, name).await.is_err(), "a retired layer is inert");
-}
-
 #[tokio::test(start_paused = true)]
 async fn the_engine_keeps_the_definition_contract() {
     let directory = tempfile::tempdir().expect("temp dir");
