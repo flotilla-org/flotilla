@@ -7,9 +7,12 @@ publish = false
 
 [dependencies]
 prism-core = { features = ["resident"], path = "../core" }
-wgpu = { version = "=30.0.2", default-features = false, features = ["metal","std","parking_lot","wgsl"] }
+wgpu = { version = "=30.0.2", default-features = false, features = ["metal","vulkan","std","parking_lot","wgsl"] }
 glam = { version = "0.33", features = ["bytemuck"] }
 bytemuck = {version="1",features=["derive"]}
+
+[dev-dependencies]
+png.workspace = true
 
 [features]
 lakeside-shaders = ["opaque-terrain"]
@@ -53,3 +56,9 @@ required-features = ["soundstage"]
 name = "contact_cost"
 path = "examples/contact_cost.rs"
 required-features = ["racing", "boats"]
+
+[[example]]
+name = "visual"
+path = "examples/visual/main.rs"
+test = true
+required-features = ["performance"]
