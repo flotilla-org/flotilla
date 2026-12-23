@@ -9,6 +9,7 @@ Raw sink files carry no header, so `decode_raw` takes the SDL format code and
 """
 
 import array
+import itertools
 import math
 import sys
 
@@ -118,6 +119,50 @@ def tone_stats(channels):
             stats["dropouts"] += 1
         run = 0
     return stats
+
+
+def _tone():
+    """The probes' tone, sample by sample (audio_tone.h's tone_fill)."""
+    phase = 0.0
+    while True:
+        yield AMPLITUDE * math.sin(phase)
+        phase += 2.0 * math.pi * FREQ / RATE
+        if phase > 2.0 * math.pi:
+            phase -= 2.0 * math.pi
+
+
+def follow_tone(x, start):
+    """Match channel x sample by sample against the probes' tone from its frame `start`.
+
+    The probes keep one phase across reopens, so sample n of the tone is the
+    same however long the device took to ask for it. Silence between tone
+    samples is a queue that ran dry, which loses nothing. Returns the tone
+    frame that follows x, the (first, end) runs of silence, and the index of
+    the first sample that is neither the next tone sample nor silence (None if
+    every one is).
+    """
+    samples = itertools.islice(_tone(), start, None)
+    due, after = next(samples), next(samples)
+    frame, silences, index = start, [], 0
+    end = len(x)
+    while end > 0 and x[end - 1] == 0.0:
+        end -= 1
+    while index < end:
+        # The tone passes through zero itself: a zero there is the tone's only
+        # when the tone goes on after it.
+        if abs(x[index] - due) <= SILENCE and (x[index] != 0.0 or abs(x[index + 1] - after) <= SILENCE):
+            frame += 1
+            due, after = after, next(samples)
+        elif x[index] != 0.0:
+            return frame, silences, index
+        elif silences and silences[-1][1] == index:
+            silences[-1] = (silences[-1][0], index + 1)
+        else:
+            silences.append((index, index + 1))
+        index += 1
+    if end < len(x):
+        silences.append((end, len(x)))
+    return frame, silences, None
 
 
 def describe(stats):

@@ -11,6 +11,10 @@
  *             the second segment goes to $SDL_DISKAUDIOFILE.seg2, because
  *             reopening truncates the first file.
  *   --reopen-f32  as --reopen, reopening in F32 (a format change)
+ *   --secs    seconds of audio to play, however long the device takes
+ * Each segment ends with a `segN done starved=K` line: K is how many times the
+ * queue had run dry when the probe refilled it (always 0 with a callback), so
+ * the device can have played at most that many silences before the tone ended.
  * Default format S16 (AUDIO_S16SYS), --f32 for AUDIO_F32SYS.
  *
  * The tone constants live in examples/probes/common/audio_tone.h. */
@@ -24,12 +28,19 @@
 static tone_state tone;
 static int use_f32;
 static int cb_calls;
+/* The callback posts `played` as tone.frames reaches `last_frame`, which the
+ * main thread sets while the device is paused. */
+static SDL_sem *played;
+static Uint64 last_frame;
+static int starved;
 
 static void SDLCALL app_callback(void *ud, Uint8 *stream, int len)
 {
     (void)ud;
     cb_calls++;
+    const Uint64 before = tone.frames;
     tone_fill(&tone, stream, len, use_f32, TONE_CHANNELS);
+    if (before < last_frame && tone.frames >= last_frame) SDL_SemPost(played);
 }
 
 static SDL_AudioDeviceID open_dev(const char *mode, int samples, SDL_AudioSpec *obtained)
@@ -61,18 +72,20 @@ static SDL_AudioDeviceID open_dev(const char *mode, int samples, SDL_AudioSpec *
 
 static int run_segment(const char *mode, SDL_AudioDeviceID id, double secs)
 {
+    const Uint64 total = (Uint64)(secs * TONE_RATE);
+    last_frame = tone.frames + total;
+    starved = 0;
     if (strcmp(mode, "legacy") == 0) {
         SDL_PauseAudio(0);
     } else {
         SDL_PauseAudioDevice(id, 0);
     }
     if (strcmp(mode, "queue") != 0) {
-        SDL_Delay((Uint32)(secs * 1000));
+        SDL_SemWait(played);
         return 0;
     }
     const int frame_bytes = TONE_CHANNELS * (use_f32 ? 4 : 2);
     enum { CHUNK_FRAMES = 1024, QUEUED_CHUNKS = 8 };
-    const Uint64 total = (Uint64)(secs * TONE_RATE);
     Uint64 queued = 0;
     static Uint8 buf[CHUNK_FRAMES * TONE_CHANNELS * 4];
     while (queued < total) {
@@ -84,6 +97,8 @@ static int run_segment(const char *mode, SDL_AudioDeviceID id, double secs)
                 fprintf(stderr, "SDL_QueueAudio: %s\n", SDL_GetError());
                 return -1;
             }
+            /* No more than this push left: the queue had run dry before it. */
+            if (SDL_GetQueuedAudioSize(id) <= (Uint32)(n * frame_bytes)) starved++;
             queued += (Uint64)n;
         } else {
             SDL_Delay(1);
@@ -123,6 +138,12 @@ int main(int argc, char **argv)
         fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
         return 1;
     }
+    played = SDL_CreateSemaphore(0);
+    if (!played) {
+        fprintf(stderr, "SDL_CreateSemaphore: %s\n", SDL_GetError());
+        SDL_Quit();
+        return 1;
+    }
     printf("audio-probe sdl2 mode=%s fmt=%s reopen=%d linked SDL %d.%d.%d driver=%s\n", mode, use_f32 ? "F32" : "S16",
            reopen, linked.major, linked.minor, linked.patch, SDL_GetCurrentAudioDriver());
     const int segments = reopen ? 2 : 1;
@@ -150,6 +171,7 @@ int main(int argc, char **argv)
                have.channels, have.samples, have.size);
         fflush(stdout);
         const int rc = run_segment(mode, id, secs / segments);
+        printf("seg%d done starved=%d\n", seg, starved);
         if (strcmp(mode, "legacy") == 0) {
             SDL_CloseAudio();
         } else {

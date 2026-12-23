@@ -162,7 +162,7 @@ class PublishedAudio(unittest.TestCase):
         consumer.window = (started, time.monotonic_ns())
         return consumer
 
-    def check_published(self, consumer, segments, deadlines=True):
+    def check_published(self, consumer, segments):
         self.assertIsNotNone(consumer.track, "no playback track was offered")
         track_id, label, _ = consumer.track
         self.assertEqual(label, b"default")
@@ -183,12 +183,8 @@ class PublishedAudio(unittest.TestCase):
         for first, end in zip(starts, starts[1:] + [len(blocks)]):
             segment = blocks[first:end]
             self.assertTrue(start_ns <= segment[0][1] <= end_ns, "stamps are not host time")
-            times = [b[1] for b in segment]
-            if deadlines:  # the virtual device's deadlines, exactly
-                for block in segment:
-                    self.assertAlmostEqual(block[1], times[0] + (block[0] - segment[0][0]) * 10**9 // block[4], delta=1000)
-            else:  # stamped as the device runs
-                self.assertEqual(times, sorted(times))
+            for block in segment:  # the virtual device's deadlines, exactly
+                self.assertAlmostEqual(block[1], segment[0][1] + (block[0] - segment[0][0]) * 10**9 // block[4], delta=1000)
             fmt = tone.AUDIO_F32 if segment[0][3] == SAMPLE_F32 else tone.AUDIO_S16
             stats = tone.tone_stats(tone.decode_raw(b"".join(b[7] for b in segment), fmt))
             summary = tone.describe(stats)
@@ -211,11 +207,9 @@ class PublishedAudio(unittest.TestCase):
         self.assertEqual(blocks[starts[1]][6], blocks[0][6] + 1)
 
     def test_sdl3_probes(self):
-        # SDL3 has no virtual paced device yet (#176): SDL's dummy device
-        # paces it, and blocks are stamped when its postmix runs.
         for profile, segments in probes.SDL3_PROFILES.items():
             with self.subTest(profile=profile):
-                blocks, _ = self.check_published(self.publish(profile), segments, deadlines=False)
+                blocks, _ = self.check_published(self.publish(profile), segments)
                 self.assertEqual({b[3] for b in blocks}, {SAMPLE_F32})
 
     def test_opt_out_publishes_video_only(self):

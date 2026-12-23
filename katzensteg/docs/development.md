@@ -147,15 +147,21 @@ samples unchanged, so these checks hold with interception on.
 `test_sdl2_audio_model.py` checks the SDL2 pipeline itself on the same
 probes. It sets `KATZENSTEG_AUDIO_TAP_FILE` so the preload records the audio
 tap (`<base>.<sequence>.raw` and `.times`, written when each stream closes)
-and checks that the tap is the tone and appears byte for byte in the disk
-output at unity gain, that `KATZENSTEG_AUDIO_VOLUME=0` silences the disk file
-but not the tap, that the tap's block times follow the device period, and
-that a close and reopen produces a second tapped stream. It repeats the
+and checks that the tap holds every sample the probe produced, once and in
+order, and appears byte for byte in the disk output at unity gain, that
+`KATZENSTEG_AUDIO_VOLUME=0` silences the disk file but not the tap, that no
+block follows another sooner than SDL's device sleeps between them, and that a
+close and reopen produces a second tapped stream which carries the tone on from
+the first. It repeats the
 gain-0 and reopen checks through `SDL_DYNAMIC_API`. With
 `KATZENSTEG_AUDIO_DEVICE=virtual`, through preload and `SDL_DYNAMIC_API`, it
-checks that no disk file is written and that the tap's fitted block period is
-within 0.2% of nominal in each segment between discontinuities (the tap marks
-them in bit 63 of a block time); `test_sdl3_audio_model.py` repeats those checks on
+checks that no disk file is written and that every block is stamped with its
+exact deadline, counted from the last discontinuity (the tap marks
+them in bit 63 of a block time), with a new discontinuity only at a block more
+than two periods late. No check limits how late the machine may run a thread, so
+load cannot fail them: a probe plays a number of samples rather than for a time,
+and reports how often its queue ran dry, which bounds the silences in the tap.
+`test_sdl3_audio_model.py` repeats those checks on
 the SDL3 probes, where SDL's paused disk device writes only silence. To run
 the SDL2 checks on sdl2-compat as well, point `KS_SDL2_COMPAT_LIBRARY_PATH` at sdl2-compat and its SDL3, for
 example the research build from `docs/research/sdl-audio-probes.md`:

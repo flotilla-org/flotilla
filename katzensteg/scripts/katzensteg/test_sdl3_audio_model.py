@@ -29,9 +29,13 @@ class Sdl3AudioModelTests(sdl2.Sdl2AudioModelTests):
             self.run_profile(directory, "probe.audio.sdl3.app_postmix", KATZENSTEG_AUDIO_VOLUME="0")
             match = re.search(r"app_postmix_calls=(\d+)", self.probe_log)
             self.assertIsNotNone(match, self.context)
-            self.assertGreater(int(match.group(1)), 10, self.context)
-            data, fmt, _, _ = self.tap(1)
-            self.assert_tone(data, fmt, "tap", 1)
+            data, fmt, times, _ = self.tap(1)
+            self.assert_whole_tone((data, fmt))
+            # It is installed before the first sample is fed, so it ran on
+            # every block but the silent ones before that.
+            size = len(data) // len(times)
+            sounding = sum(any(data[i:i + size]) for i in range(0, len(data), size))
+            self.assertTrue(sounding <= int(match.group(1)) <= len(times), f"{sounding} of {len(times)} blocks sound\n{self.context}")
             self.assert_silent(self.dir / "disk.raw")
 
 
