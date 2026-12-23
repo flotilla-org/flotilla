@@ -1,4 +1,4 @@
-use std::{future::Future, path::Path, sync::Arc, time::Duration};
+use std::{collections::BTreeSet, future::Future, path::Path, sync::Arc, time::Duration};
 
 use flotilla_agent::{AgentEntry, SharedAgentStateStore};
 use flotilla_core::in_process::InProcessDaemon;
@@ -7,7 +7,7 @@ use flotilla_protocol::{
     AgentHookEvent, Command, CommandAction, CommandCaller, CommandValue, DaemonEvent, DispatcherError, DispatcherErrorClass, Message,
     RepoSelector, Request, Response,
 };
-use flotilla_resources::{Artifact, Convoy, TerminalSession};
+use flotilla_resources::{Artifact, Convoy, ResourceError, TerminalSession};
 use flotilla_store::load_metrics::{attributed, caller as reads_caller, inherit_or};
 use tracing::{debug, warn, Instrument};
 
@@ -180,24 +180,30 @@ impl<'a> RequestDispatcher<'a> {
         }
     }
 
-    /// The record names of the convoys of the calling crew's project, which its artifact reads
+    /// Which of the convoys `named` are of the calling crew's project, which its artifact reads
     /// are limited to; no other project's artifact is readable by a crew until principals exist
-    /// (#3457). An artifact whose convoy record is gone is in no project.
-    async fn crew_project_convoys(
+    /// (#3457). Each is read by name, wherever it is homed: a convoy that ended and retired is in
+    /// no listing, and its artifacts are read after it has landed (#5151). An artifact whose
+    /// convoy record is gone is in no project.
+    async fn in_crew_project(
         &self,
         caller: &flotilla_protocol::CallerCrew,
-    ) -> Result<std::collections::BTreeSet<String>, DispatcherError> {
-        let convoys = self.daemon.resource_reads().listed::<Convoy>().listed(&caller.namespace).await.map_err(|error| error.to_string())?;
-        let project = convoys
-            .iter()
-            .find(|convoy| convoy.object.metadata.name == caller.convoy)
-            .map(|convoy| convoy.object.spec.project_ref.clone())
-            .ok_or("the calling crew's convoy is not readable")?;
-        Ok(convoys
-            .into_iter()
-            .filter(|convoy| convoy.object.spec.project_ref == project)
-            .map(|convoy| convoy.object.metadata.name)
-            .collect())
+        named: BTreeSet<String>,
+    ) -> Result<BTreeSet<String>, DispatcherError> {
+        let convoys = self.daemon.resource_reads().keyed::<Convoy>();
+        let project_of = async |name: &str| match convoys.get_read(&caller.namespace, name).await {
+            Ok(convoy) => Ok(Some(convoy.object.spec.project_ref)),
+            Err(ResourceError::NotFound { .. }) => Ok(None),
+            Err(error) => Err(error.to_string()),
+        };
+        let project = project_of(&caller.convoy).await?.ok_or("the calling crew's convoy is not readable")?;
+        let mut within = BTreeSet::new();
+        for name in named {
+            if project_of(&name).await?.as_ref() == Some(&project) {
+                within.insert(name);
+            }
+        }
+        Ok(within)
     }
 
     async fn dispatch_request_artifact_put(&self, id: u64, request: Request) -> Message {
@@ -301,7 +307,7 @@ impl<'a> RequestDispatcher<'a> {
                 // by its digest is as before: the digest is the capability, and the artifact that
                 // holds it may not have reached this home yet.
                 if let Some(artifact) = artifact.as_ref() {
-                    if !self.crew_project_convoys(caller).await?.contains(&artifact.spec.convoy) {
+                    if self.in_crew_project(caller, BTreeSet::from([artifact.spec.convoy.clone()])).await?.is_empty() {
                         return Err(DispatcherError::new(
                             DispatcherErrorClass::Forbidden,
                             format!("artifact `{reference}` is outside this crew's project"),
@@ -360,7 +366,7 @@ impl<'a> RequestDispatcher<'a> {
             let service = ArtifactService { artifacts: &*artifacts, terminals: &*terminals, blobs: blobs.as_ref(), namespace: &namespace };
             let mut items = service.list(convoy.as_deref(), kind.as_deref(), subject.as_deref()).await?;
             if let Some(caller) = self.caller.crew.as_ref() {
-                let project = self.crew_project_convoys(caller).await?;
+                let project = self.in_crew_project(caller, items.iter().map(|item| item.spec.convoy.clone()).collect()).await?;
                 items.retain(|item| project.contains(&item.spec.convoy));
             }
             let stores = self.daemon.config_store().load_daemon_config()?.blob_stores;
