@@ -6,6 +6,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/fixtures.sh"
 status_home="$test_root/status-home"
 mkdir -p "$status_home/.config/flotilla"
 cp "$test_root/home/.config/flotilla/fleet-reader-token" "$status_home/.config/flotilla/fleet-reader-token"
+name_fleet "$status_home"
 HOME="$status_home" PATH="$status_home/.local/bin:$fake_bin:$PATH" FIXTURE_ROOT="$fixture_root" \
   FLEET_INSTALL_UNAME_S=Linux FLEET_INSTALL_UNAME_M=x86_64 \
   FLEET_INSTALL_API_URL=https://test.invalid/api/v1 FLEET_INSTALL_PACKAGE_URL=https://test.invalid/api/packages \
@@ -17,6 +18,7 @@ grep -Fq 'fleet:   unavailable (daemon not running)' "$test_root/fresh-status.ou
 login_path_home="$test_root/login-path-home"
 mkdir -p "$login_path_home/.config/flotilla"
 cp "$test_root/home/.config/flotilla/fleet-reader-token" "$login_path_home/.config/flotilla/fleet-reader-token"
+name_fleet "$login_path_home"
 if HOME="$login_path_home" PATH="$login_path_home/.local/bin:$fake_bin:$PATH" SHELL="$fake_bin/zsh" \
   LOGIN_SHELL_PATH="$fake_bin:/usr/bin:/bin" FIXTURE_ROOT="$fixture_root" \
   FLEET_INSTALL_UNAME_S=Linux FLEET_INSTALL_UNAME_M=x86_64 \
@@ -31,6 +33,21 @@ grep -Fq '~/.zshenv' "$test_root/login-path.out" || fail 'zsh PATH failure omitt
 first_install_home="$test_root/first-install-home"
 mkdir -p "$first_install_home/.config/flotilla"
 cp "$test_root/home/.config/flotilla/fleet-reader-token" "$first_install_home/.config/flotilla/fleet-reader-token"
+
+# A host that names no fleet is refused by the missing key and nothing is switched: the installer
+# does not know which fleet it is of. A key of the same name in a table is not it.
+for named in '' $'[relay]\nfleet = "lab"\n'; do
+  printf '%s' "$named" >"$first_install_home/.config/flotilla/daemon.toml"
+  if run_in_home "$first_install_home" "$generation_one" >"$test_root/unnamed-fleet.out" 2>&1; then
+    fail 'a host that names no fleet was installed'
+  fi
+  grep -Fq "$first_install_home/.config/flotilla/daemon.toml has no \`fleet\` key" "$test_root/unnamed-fleet.out" \
+    || fail 'the refusal did not name the missing key'
+  test "$(cat "$first_install_home/.config/flotilla/daemon.toml")" = "${named%$'\n'}" || fail 'the refusal changed daemon.toml'
+  test ! -e "$first_install_home/.local/opt/flotilla-fleet/current" || fail 'the refusal switched a generation'
+done
+
+name_fleet "$first_install_home"
 HOME="$first_install_home" PATH="$first_install_home/.local/bin:$fake_bin:$PATH" FIXTURE_ROOT="$fixture_root" \
   XDG_CONFIG_HOME="$first_install_home/.config" SHELL="$fake_bin/zsh" \
   LOGIN_SHELL_PATH="$first_install_home/.local/bin:$fake_bin:/usr/bin:/bin" \

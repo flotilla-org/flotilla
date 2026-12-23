@@ -6,6 +6,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/fixtures.sh"
 darwin_home="$test_root/darwin-home"
 mkdir -p "$darwin_home/.config/flotilla"
 cp "$test_root/home/.config/flotilla/fleet-reader-token" "$darwin_home/.config/flotilla/fleet-reader-token"
+name_fleet "$darwin_home"
 # A stable TCC client must be a regular copy at the same real path across
 # installs, automatic rollback, reinstall and explicit rollback. Compare exact
 # signed payload bytes, including the executable-relative dynamic library.
@@ -295,6 +296,7 @@ grep -Eq "^kickstart -k gui/[0-9]+/work\\.flotilla\\.flotillad\\|$darwin_previou
 darwin_fail_home="$test_root/darwin-fail-home"
 mkdir -p "$darwin_fail_home/.config/flotilla"
 cp "$test_root/home/.config/flotilla/fleet-reader-token" "$darwin_fail_home/.config/flotilla/fleet-reader-token"
+name_fleet "$darwin_fail_home"
 if FAIL_CODESIGN_FOR=bin/cleat run_darwin_installer "$darwin_fail_home" "$generation_two" \
   >"$test_root/darwin-signature-failure.out" 2>&1; then
   fail 'Darwin signature failure was accepted'
@@ -311,6 +313,7 @@ python3 "$repo_root/scripts/fleet_install_test_support.py" corrupt-outer-source 
 darwin_team_home="$test_root/darwin-team-home"
 mkdir -p "$darwin_team_home/.config/flotilla"
 cp "$test_root/home/.config/flotilla/fleet-reader-token" "$darwin_team_home/.config/flotilla/fleet-reader-token"
+name_fleet "$darwin_team_home"
 if run_darwin_installer "$darwin_team_home" "$generation_two" >"$test_root/darwin-team.out" 2>&1; then
   fail 'Darwin artifact from an untrusted Apple team was accepted'
 fi
