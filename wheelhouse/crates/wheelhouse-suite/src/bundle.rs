@@ -91,11 +91,12 @@ impl Bundle {
     }
 
     /// `path` with this bundle's programs first, so what Wheelhouse and its
-    /// terminals run as `flotilla` and `cleat` are the ones it was built with.
-    pub fn search_path(&self, path: Option<OsString>) -> OsString {
-        let programs = self.programs();
+    /// terminals run as `flotilla` and `cleat` are the ones it was built with,
+    /// then `home`'s Tender.app's: pairing is `tender`'s to do.
+    pub fn search_path(&self, path: Option<OsString>, home: &Path) -> OsString {
+        let first = [self.programs(), home.join("Applications/Tender.app/Contents/MacOS")];
         let rest = path.unwrap_or_default();
-        let others = env::split_paths(&rest).filter(|dir| *dir != programs && !dir.as_os_str().is_empty());
-        env::join_paths([programs.clone()].into_iter().chain(others)).unwrap_or(rest)
+        let others: Vec<_> = env::split_paths(&rest).filter(|dir| !first.contains(dir) && !dir.as_os_str().is_empty()).collect();
+        env::join_paths(first.into_iter().chain(others)).unwrap_or(rest)
     }
 }

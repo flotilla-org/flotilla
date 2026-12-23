@@ -154,7 +154,7 @@ fn inside() {
         let suite = wheelhouse_suite_start(text(&link), Some(wake));
         assert!(!suite.is_null());
         let programs = env::current_exe().unwrap().parent().unwrap().display().to_string();
-        assert_eq!(env::var("PATH").unwrap(), format!("{programs}:/usr/bin:/bin"));
+        assert_eq!(env::var("PATH").unwrap(), format!("{programs}:{home}/Applications/Tender.app/Contents/MacOS:/usr/bin:/bin"));
         assert_eq!(env::var("FLOTILLA_DAEMON_SOCKET").unwrap(), link);
         assert_eq!(env::current_dir().unwrap(), fs::canonicalize(&home).unwrap());
 
