@@ -1,4 +1,4 @@
-//! Island foundations for the native chart. See ../../SPATIAL-COMPOSITION.md.
+//! Island foundations for the native chart. See ../SPATIAL-COMPOSITION.md.
 use glam::{vec3 as v, Vec3};
 use prism_world::Mesh;
 use std::{f32::consts::TAU, sync::Arc};

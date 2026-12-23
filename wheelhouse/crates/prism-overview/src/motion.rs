@@ -1,6 +1,6 @@
 //! Retain the emitted hierarchy for one structural revision. Occurrence keys
 //! survive reordering, dense indices are private to this revision.
-use super::{HitBox, LensState};
+use crate::world::{HitBox, LensState};
 use glam::Vec3;
 use prism_world::{Articulation, Assembly, JointPose, Mesh};
 use std::{ops::Range, sync::Arc};
