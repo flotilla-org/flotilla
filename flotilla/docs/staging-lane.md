@@ -265,10 +265,17 @@ So stop the lane across the change:
 
 ```sh
 systemctl --user disable --now staging-lane-driver.timer
-systemctl --user is-active staging-lane-driver.service          # wait for "inactive": a pass still running can merge
+# A pass still running can merge: wait for it. Afterwards the unit is "inactive", or "failed".
+while [ "$(systemctl --user is-active staging-lane-driver.service)" = activating ]; do sleep 30; done
 # merge the pull request (or its revert), then from a checkout of the new main:
-scripts/staging-lane/setup-driver --config ~/.config/flotilla/staging-lane-driver.json
+scripts/staging-lane/setup-driver --config ~/.config/flotilla/staging-lane-driver.json \
+  --tested "$(git ls-remote https://github.com/flotilla-org/flotilla.git refs/heads/staging | cut -f1)"
 ```
+
+`--tested` passes over the last commit on `staging`. If the old driver could not publish it,
+it is still untested, and the new one would wait on every pass for a run that never starts.
+Its pull requests go into the next batch. The lane hosts need no step of their own:
+`publish` brings them the scripts of the installed copy.
 
 The driver runs on the build host rather than on a lab runner because that host
 already has what each step needs: the build toolchain and a warm target directory,
