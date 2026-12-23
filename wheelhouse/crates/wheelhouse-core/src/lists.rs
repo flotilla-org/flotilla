@@ -116,9 +116,6 @@ impl List {
         }
     }
 
-    pub fn query(&self) -> &str {
-        &self.query
-    }
     pub fn rows(&self) -> &[Row] {
         &self.rows
     }

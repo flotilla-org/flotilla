@@ -1127,7 +1127,13 @@ uishell_list_row_mark(UI_Box *box, DR_FStrList *texts, String8 query)
 {
   ui_box_equip_display_fstrs(box, texts);
   if(query.size == 0) { return; }
-  FuzzyMatchRangeList found = dr_fuzzy_match_find_from_fstrs(ui_build_arena(), texts, query);
+  // The ranges drawn don't count a leading icon.
+  FNT_Tag icons = rd_font_from_slot(RD_FontSlot_Icons);
+  String8List parts = {0};
+  for EachNode(n, DR_FStrNode, texts->first)
+  { if(!fnt_tag_match(n->v.params.font, icons)) { str8_list_push(ui_build_arena(), &parts, n->v.string); } }
+  String8 text = str8_list_join(ui_build_arena(), &parts, 0);
+  FuzzyMatchRangeList found = rd_match_ranges_from_string(ui_build_arena(), query, text);
   ui_box_equip_fuzzy_match_ranges(box, &found);
 }
 

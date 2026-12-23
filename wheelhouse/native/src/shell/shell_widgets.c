@@ -3,6 +3,26 @@
 // Licensed under the MIT license (https://opensource.org/license/mit/)
 
 ////////////////////////////////
+//~ Search Marks
+
+internal FuzzyMatchRangeList
+rd_match_ranges_from_string(Arena *arena, String8 query, String8 text)
+{
+  FuzzyMatchRangeList result = {0};
+  Rng1U64 places[16];
+  U64 count = wheelhouse_list_find(rd_setting_text(query), rd_setting_text(text), &places[0].min, ArrayCount(places));
+  for EachIndex(i, count)
+  {
+    FuzzyMatchRangeNode *n = push_array(arena, FuzzyMatchRangeNode, 1);
+    n->range = places[i];
+    SLLQueuePush(result.first, result.last, n);
+    result.total_dim += dim_1u64(n->range);
+  }
+  result.count = result.needle_part_count = count;
+  return result;
+}
+
+////////////////////////////////
 //~ rjf: UI Widgets: Fancy Title Strings
 
 // The icon a cfg's title starts with: by its kind, or by what its
@@ -581,7 +601,7 @@ rd_cmd_binding_buttons(String8 name, String8 filter, B32 add_new)
     FuzzyMatchRangeList matches = {0};
     if(filter.size != 0)
     {
-      matches = fuzzy_match_find(scratch.arena, filter, keybinding_str);
+      matches = rd_match_ranges_from_string(scratch.arena, filter, keybinding_str);
     }
     
     //- rjf: build box
