@@ -28,6 +28,9 @@ tokio = {workspace = true, features = ["full"]}
 chrono = {workspace = true, features = ["clock"]}
 tempfile = {workspace = true}
 serde_json = {workspace = true}
+# The stored-record corpus reads and writes stored CBOR documents as JSON.
+flotilla-cbor = {workspace = true}
+serde = {workspace = true}
 
 [dev-dependencies]
 tokio = {workspace = true, features = ["full", "test-util"]}

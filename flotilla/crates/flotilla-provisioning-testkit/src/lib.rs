@@ -9,6 +9,8 @@ pub mod image_build;
 mod memory_store;
 pub mod other_home;
 pub mod served;
+pub mod served_corpus;
+pub mod store_corpus;
 pub mod terminals;
 pub mod vessels;
 pub use agent_sessions::AgentSessionsFixture;

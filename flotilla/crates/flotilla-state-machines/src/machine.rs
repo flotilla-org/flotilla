@@ -42,7 +42,8 @@ pub trait Machine: Sized + 'static {
     type Spec: Clone;
     /// The current state: a label plus its data.
     type State: StateValue;
-    type Edge: Edge;
+    /// Its edges, each logged as an inline CBOR document (#3320).
+    type Edge: Edge + flotilla_schema::Cbor;
     /// A write to the spec's records an effect may make ([`Handle::write`]);
     /// [`NoRecords`] for a machine whose spec holds none.
     type Write: RecordWrite<Self::Spec>;

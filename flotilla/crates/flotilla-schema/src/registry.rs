@@ -5,7 +5,7 @@ use std::{any::Any, collections::BTreeMap, sync::Arc};
 use crate::{
     codec::{DecodeError, Decoder, EncodeError, Encoder},
     descriptor::{Described, DescriptorError, TableSet},
-    traits::Kind,
+    traits::{DecodeArguments, Kind},
     value::{KindCode, Rows},
 };
 
@@ -20,6 +20,9 @@ pub struct Typed {
     pub decode: fn(Rows, &str, u64) -> Result<AnyValue, DecodeError>,
     /// The rows a value of the kind lays out as.
     pub encode: fn(&(dyn Any + Send + Sync)) -> Result<Rows, EncodeError>,
+    /// Decodes an edge entry's arguments as the kind's edge ([`Kind::ARGUMENTS`]); `None` for a
+    /// kind without edges.
+    pub arguments: Option<DecodeArguments>,
 }
 
 impl std::fmt::Debug for Typed {
@@ -65,7 +68,7 @@ impl KindRegistry {
 
     pub fn register<K: Kind + Send + Sync + 'static>(&mut self) -> Result<(), RegistryError> {
         self.register_table_set(K::table_set())?;
-        self.typed.insert(K::CODE, Typed { decode: decode_as::<K>, encode: encode_as::<K> });
+        self.typed.insert(K::CODE, Typed { decode: decode_as::<K>, encode: encode_as::<K>, arguments: K::ARGUMENTS });
         Ok(())
     }
 

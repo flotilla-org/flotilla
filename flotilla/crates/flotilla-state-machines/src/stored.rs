@@ -125,6 +125,7 @@ where
 {
     const KIND: &'static str = <M::Spec as KindSpec>::KIND;
     const CODE: KindCode = <M::Spec as KindSpec>::CODE;
+    const ARGUMENTS: Option<flotilla_schema::DecodeArguments> = Some(flotilla_schema::decode_arguments::<M::Edge>);
 
     fn table_set() -> TableSet {
         let mut tables = holder_tables::<M::Spec, EdgeKind<M>>();
