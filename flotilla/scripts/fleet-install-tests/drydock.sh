@@ -12,6 +12,7 @@ drydock_config="$drydock_home/.config/drydock"
 legacy_drydock="$drydock_home/.config/flotilla/drydock.toml"
 mkdir -p "$drydock_home/.config/flotilla" "$drydock_home/.local/state/flotilla/drydock/keys/vessel-1"
 cp "$test_root/home/.config/flotilla/fleet-reader-token" "$drydock_home/.config/flotilla/fleet-reader-token"
+name_fleet "$drydock_home"
 cat >"$legacy_drydock" <<'TOML'
 [provider.feta-docker]
 module = "docker_engine"
@@ -59,7 +60,7 @@ lab = {"scope": "drydock:lab", "name": "drydock/api"}
 settings = {"feta-docker": {"capture": {"purser": "purser:lab"}}}
 assert tomllib.loads((home / ".config/drydock/drydock.toml").read_text()) == {"providers": {"feta-docker": {"module": "docker_engine"}}}
 daemon = tomllib.loads((home / ".config/flotilla/daemon.toml").read_text())
-assert daemon["fleet"] == "lab", daemon
+assert daemon["fleet"] == "fixtures", daemon
 assert daemon["drydock"] == {"drydockd": [{"socket": socket, "publication": lab}], "provider": settings}, daemon
 legacy = tomllib.loads((home / ".config/flotilla/drydock.toml").read_text())
 assert legacy == {"flotilla": {"drydockd": [{"publication": lab, "socket": socket}], "provider": settings}}, legacy

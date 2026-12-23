@@ -350,6 +350,7 @@ class Host:
         self.token_file = config / "fleet-relay-token"
         self.token_file.write_text(token + "\n")
         self.token_file.chmod(0o600)
+        (config / "daemon.toml").write_text('fleet = "fixtures"\n')
         (config / "fleet-follow.json").write_text(json.dumps({"source_url": f"{stand_in.url}/i/{install}"}))
         self.fleet_root = self.home / ".local/opt/flotilla-fleet"
         self.followers = []
