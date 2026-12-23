@@ -1,11 +1,12 @@
 mod common;
-use common::{Want, connect_tracks};
+use common::{Want, connect_tracks, json_lines as events};
 use jackstay::{
     acquisition::{arena::AcquireOutcome, socket::CpuSetupClient},
     affordances::{Presentation, Size},
     input::{Event, Mode},
 };
 use luchs::capture::{PRESENTATION_DEBOUNCE, PresentationDebounce, Viewport};
+use serde_json::json;
 use std::{
     io::{BufRead, BufReader},
     process::{Child, Command, Stdio},
@@ -26,12 +27,33 @@ fn wait(mut check: impl FnMut() -> bool) {
         std::thread::sleep(Duration::from_millis(5));
     }
 }
-fn events(path: &std::path::Path) -> Vec<serde_json::Value> {
-    std::fs::read_to_string(path)
-        .unwrap_or_default()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect()
+
+// A test polls a log its helper is still writing (#5367). A line counts once its
+// newline is there, wherever the write had got to; one that is there must parse.
+#[test]
+fn a_log_line_counts_once_it_is_complete() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    assert!(events(&log).is_empty(), "no log yet");
+    let (first, second) = (json!({"type": "draw"}), json!({"type": "é"}));
+    let (one, both) = (
+        format!("{first}\n"),
+        format!("{first}\n{{\"type\":\"é\"}}\n"),
+    );
+    for end in 0..=both.len() {
+        std::fs::write(&log, &both.as_bytes()[..end]).unwrap();
+        let whole = usize::from(end >= one.len()) + usize::from(end == both.len());
+        assert_eq!(
+            events(&log),
+            [first.clone(), second.clone()][..whole],
+            "{end} bytes written"
+        );
+    }
+    std::fs::write(&log, "{\"type\":\n").unwrap();
+    assert!(
+        std::panic::catch_unwind(|| events(&log)).is_err(),
+        "a complete line that does not parse fails"
+    );
 }
 #[test]
 fn sizes_round_clamp_at_scale_and_restore_cli_default() {

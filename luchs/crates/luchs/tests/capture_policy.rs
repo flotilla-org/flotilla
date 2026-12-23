@@ -1,6 +1,6 @@
 mod common;
 
-use common::{Want, connect_tracks};
+use common::{Want, connect_tracks, json_lines as events};
 use jackstay::{
     acquisition::{arena::AcquireOutcome, socket::CpuSetupClient},
     affordances::Presentation,
@@ -126,15 +126,6 @@ fn wait(mut check: impl FnMut() -> bool) {
         assert!(Instant::now() < deadline, "capture policy timed out");
         std::thread::sleep(Duration::from_millis(5));
     }
-}
-fn events(path: &std::path::Path) -> Vec<serde_json::Value> {
-    // The helper may be part way through a line.
-    std::fs::read_to_string(path)
-        .unwrap_or_default()
-        .split_inclusive('\n')
-        .filter(|line| line.ends_with('\n'))
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect()
 }
 
 /// luchs over a scripted renderer that logs the commands it gets.

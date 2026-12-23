@@ -56,6 +56,24 @@ pub fn raw_write(bytes: &[u8]) -> String {
     )
 }
 
+/// The complete lines of the file at `path`, empty until it exists. Another
+/// process may still be writing it: a last line without its newline, which can
+/// end inside a character, is not written yet.
+pub fn written(path: &Path) -> String {
+    let mut bytes = std::fs::read(path).unwrap_or_default();
+    let end = bytes.iter().rposition(|byte| *byte == b'\n');
+    bytes.truncate(end.map_or(0, |end| end + 1));
+    String::from_utf8(bytes).unwrap()
+}
+
+/// The JSON value on each of the [`written`] lines of the file at `path`.
+pub fn json_lines(path: &Path) -> Vec<Value> {
+    written(path)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap_or_else(|error| panic!("{error}: {line}")))
+        .collect()
+}
+
 /// Python statements recording this helper's PID in `path`.
 ///
 /// The PID is written to a sibling file and renamed into place, so `path`
