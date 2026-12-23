@@ -3,8 +3,8 @@
 //! and `Cancel`, seen through Snapshots and drained Effects.
 
 use binnacle_core::{
-    Action, Axis, DropTarget, FocusStep, HeaderClick, Key, Mode, Modifiers, PointerEvent,
-    SelectionUnit,
+    Action, Axis, AxisConfig, DropTarget, FocusStep, Grid, HeaderClick, Key, Mode, Modifiers,
+    PointerEvent, SelectionUnit, Viewport,
 };
 
 mod support;
@@ -237,4 +237,24 @@ fn cancel_restores_a_focus_saved_before_its_key_was_known_with_the_key_the_windo
     let snap = s.grid.snapshot();
     assert_eq!(snap.focus(Axis::Rows).and_then(|f| f.key), Some(Key(19)));
     assert!(snap.focus_rect().is_some());
+}
+
+/// A row scrolled to its last sliver, too thin to draw, is no longer the
+/// hovered header, and the Snapshot that stops showing it says so (#5313).
+#[test]
+fn a_hovered_header_too_thin_to_draw_is_reported() {
+    let mut g = Grid::new(
+        AxisConfig::new(8, 1.0).header(2.5).gap(0.5),
+        AxisConfig::new(1, 3.0).header(2.0),
+    );
+    let _ = g.begin_frame(Viewport::new(4.0, 3.0));
+    g.pointer(PointerEvent::moved(1.0, 2.5));
+    assert!(g.snapshot().hovered_header().is_some());
+    g.action(Action::Scroll {
+        dx: 0.0,
+        dy: 0.9999999,
+    });
+    let snap = g.snapshot();
+    assert!(snap.hovered_header().is_none());
+    assert!(snap.damage().selection);
 }

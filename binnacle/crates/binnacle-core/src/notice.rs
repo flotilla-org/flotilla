@@ -414,10 +414,15 @@ impl Grid {
 
     /// The content of the items at `range` on `axis` changed: any of them in
     /// the Window are fetched again, with their content sizes, and any drawn
-    /// pinned are drawn again.
+    /// pinned, or by the last Snapshot, are drawn again.
     fn content_changed(&mut self, axis: Axis, range: Range<Position>) {
         let st = self.axis(axis);
-        if (Edge::ALL.into_iter()).any(|e| st.drawn_pins(e).any(|(_, p)| range.contains(&p))) {
+        // An item on screen may since have left both the pins and the Window.
+        // The Strips' Positions are those of the last Snapshot: a notice that
+        // has moved items since has reported `positions` already.
+        let on_screen = st.drawn().map(|i| i.position);
+        let pinned = (Edge::ALL.into_iter()).flat_map(|e| st.drawn_pins(e).map(|(_, p)| p));
+        if on_screen.chain(pinned).any(|p| range.contains(&p)) {
             self.pending_damage.positions = true;
         }
         let m = self.axis(axis).measure();

@@ -1291,10 +1291,17 @@ impl Grid {
             self.band_edge_at(x, y)
                 .or_else(|| self.border_at(x, y).map(|(axis, ..)| axis))
         });
-        let hovered = self.pointer_at.and_then(|(x, y)| match self.hit(x, y) {
-            Hit::Header { axis, at } if !at.in_gap && border.is_none() => Some((axis, at.position)),
-            _ => None,
-        });
+        let hovered = self
+            .pointer_at
+            .and_then(|(x, y)| match self.hit(x, y) {
+                Hit::Header { axis, at } if !at.in_gap && border.is_none() => {
+                    Some((axis, at.position))
+                }
+                _ => None,
+            })
+            // The layout rounds to f32, and may leave out the last sliver of an
+            // item the pointer is still on.
+            .filter(|&(axis, p)| self.axis(axis).drawn().any(|i| i.position == p));
         if (hovered, border) != (self.hovered, self.hovered_border) {
             self.hovered = hovered;
             self.hovered_border = border;
