@@ -111,15 +111,7 @@ fn repository_stamped_alike(stored: &BTreeMap<String, String>, desired: &BTreeMa
 }
 
 fn normalize_project_name(name: &str) -> Result<String, String> {
-    let normalized = name
-        .trim()
-        .chars()
-        .map(|character| if character.is_ascii_alphanumeric() { character.to_ascii_lowercase() } else { '-' })
-        .collect::<String>()
-        .split('-')
-        .filter(|segment| !segment.is_empty())
-        .collect::<Vec<_>>()
-        .join("-");
+    let normalized = flotilla_resources::kebab_slug(name);
     if normalized.is_empty() {
         return Err("project name must contain an alphanumeric character".to_string());
     }
@@ -2392,26 +2384,5 @@ mod tests {
             assert_eq!(commands.keys().cloned().collect::<Vec<_>>(), members);
             assert_eq!(ensures.values().next().expect("ensure").1.repositories, members);
         }
-    }
-}
-
-// #5270: the shared helper answers what the copies here answer, over generated text and all of ASCII.
-#[cfg(test)]
-mod shared_helper_comparison {
-    use hegel::generators as gs;
-
-    fn text(tc: &hegel::TestCase) -> String {
-        if tc.draw(gs::booleans()) {
-            tc.draw(gs::text().max_size(90))
-        } else {
-            tc.draw(gs::text().alphabet("aZ09 -_./:~é").max_size(90))
-        }
-    }
-
-    #[hegel::test]
-    fn project_names(tc: hegel::TestCase) {
-        let text = text(&tc);
-        let slug = flotilla_resources::kebab_slug(&text);
-        assert_eq!(super::normalize_project_name(&text).ok(), (!slug.is_empty()).then_some(slug));
     }
 }

@@ -14,6 +14,8 @@ use flotilla_environment::environment::{
     registry_auth::{RegistryAuthMaterial, RegistryConfig},
     PreparedEnvironmentAuth, RegistryAuth,
 };
+use flotilla_protocol::arg::shell_quote;
+use flotilla_provider_runtime::atomic_write;
 use flotilla_provider_runtime::ChannelLabel;
 use flotilla_provider_runtime::CommandRunner;
 use flotilla_provider_runtime::EnvVars;
@@ -531,7 +533,7 @@ GH_TOKEN=$(cat "$token_file") || exit $?
 export GH_TOKEN
 exec {gh} "$@"
 "#,
-        gh = shell_single_quote(gh_path)
+        gh = shell_quote(gh_path)
     )
 }
 
@@ -2620,7 +2622,7 @@ impl CredentialStore {
                         .map_err(|error| format!("write token file: {error}"))?;
                     let helper = format!(
                         "#!/bin/sh\n[ \"$1\" = get ] || exit 0\nprotocol=\nhost=\nwhile IFS='=' read -r key value; do\n  case \"$key\" in\n    protocol) protocol=$value ;;\n    host) host=$value ;;\n  esac\ndone\n[ \"$protocol\" = https ] || exit 0\n[ \"$host\" = {} ] || exit 0\nprintf 'username=%s\\n' \"$FORGEJO_USERNAME\"\nprintf 'password='\ncat \"$FORGEJO_TOKEN_FILE\"\nprintf '\\n'\n",
-                        shell_single_quote(&match parsed_url.port() {
+                        shell_quote(&match parsed_url.port() {
                             Some(port) => format!("{host}:{port}"),
                             None => host.to_string(),
                         })
@@ -2673,9 +2675,9 @@ impl CredentialStore {
                         .map_err(|error| format!("write token file: {error}"))?;
                     let helper = format!(
                         "#!/bin/sh\n[ \"$1\" = get ] || exit 0\nprotocol=\nrequest_host=\nwhile IFS='=' read -r key value; do\n  case \"$key\" in\n    protocol) protocol=$value ;;\n    host) request_host=$value ;;\n  esac\ndone\n[ \"$protocol\" = https ] || exit 0\n[ \"$request_host\" = {} ] || exit 0\nprintf 'username=%s\\n' {}\nprintf 'password='\ncat {}\nprintf '\\n'\n",
-                        shell_single_quote(&host),
-                        shell_single_quote(username),
-                        shell_single_quote(&path),
+                        shell_quote(&host),
+                        shell_quote(username),
+                        shell_quote(&path),
                     );
                     runner
                         .write_file_with_mode(Path::new(&helper_path), &helper, 0o700)
@@ -2920,7 +2922,7 @@ fn forgejo_git_host(server_url: &str) -> Result<String, String> {
 /// exec'd: this daemon has just written it, and a concurrent fork may still hold the write
 /// descriptor, so exec would fail with ETXTBSY.
 fn sh_helper(path: &str) -> String {
-    format!("!/bin/sh {}", shell_single_quote(path))
+    format!("!/bin/sh {}", shell_quote(path))
 }
 
 fn git_credential_fragment(credential_name: &str, adapter: &str, credential_url: impl Into<String>, helper: impl Into<String>) -> Fragment {
@@ -2976,13 +2978,13 @@ async fn cleanup_stale_github_app_token_files_in_directory(directory: &Path) -> 
     let mut errors = Vec::new();
     while let Some(entry) = entries.next_entry().await.map_err(|error| format!("list credential staging files: {error}"))? {
         let name = entry.file_name();
-        let Some(suffix) = name
-            .to_str()
-            .and_then(|name| name.strip_prefix("token.tmp-").or_else(|| name.rsplit_once(".flotilla-tmp-").map(|(_, suffix)| suffix)))
-        else {
-            continue;
-        };
-        if uuid::Uuid::parse_str(suffix).is_err() {
+        let Some(name) = name.to_str() else { continue };
+        let written_here = name.starts_with(atomic_write::TEMPORARY_PREFIX) && name.ends_with(".tmp");
+        let staged = name
+            .strip_prefix("token.tmp-")
+            .or_else(|| name.rsplit_once(".flotilla-tmp-").map(|(_, suffix)| suffix))
+            .is_some_and(|suffix| uuid::Uuid::parse_str(suffix).is_ok());
+        if !written_here && !staged {
             continue;
         }
         match entry.file_type().await {
@@ -3069,10 +3071,6 @@ async fn write_executable(runner: &dyn CommandRunner, path: &Path, contents: &st
     runner.write_file_with_mode(path, contents, 0o700).await.map_err(|error| format!("write {context}: {error}"))
 }
 
-pub(crate) fn shell_single_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
-}
-
 fn expand_path(env: &dyn EnvVars, path: &str) -> PathBuf {
     path.strip_prefix("~/")
         .and_then(|relative| env.get("HOME").map(|home| PathBuf::from(home).join(relative)))
@@ -3152,12 +3150,7 @@ fn sanitize_curl_config(value: &str) -> String {
 }
 
 fn registry_environment_dir(environment_ref: &str) -> String {
-    let mut name = String::from("env-");
-    for byte in environment_ref.bytes() {
-        use std::fmt::Write;
-        write!(&mut name, "{byte:02x}").expect("writing to String cannot fail");
-    }
-    name
+    format!("env-{}", hex::encode(environment_ref))
 }
 
 fn image_registry_matches(image: &str, registry: &str) -> bool {
@@ -4379,9 +4372,10 @@ mod tests {
         let abandoned = credential_dir.join(format!("token.tmp-{}", uuid::Uuid::new_v4()));
         let current_abandoned = credential_dir.join(format!("token.flotilla-tmp-{}", uuid::Uuid::new_v4()));
         let helper_abandoned = credential_dir.join(format!("git-credential-github-app.flotilla-tmp-{}", uuid::Uuid::new_v4()));
+        let atomic_abandoned = credential_dir.join(format!("{}a1b2c3.tmp", atomic_write::TEMPORARY_PREFIX));
         let live = credential_dir.join("token");
         let unrelated = credential_dir.join("token.tmp-other");
-        for path in [&abandoned, &current_abandoned, &helper_abandoned, &live, &unrelated] {
+        for path in [&abandoned, &current_abandoned, &helper_abandoned, &atomic_abandoned, &live, &unrelated] {
             tokio::fs::write(path, "secret material").await.expect("write credential file");
         }
         cleanup_stale_github_app_token_files_in(state.path()).await.expect("clean staging files");
@@ -4389,6 +4383,7 @@ mod tests {
         assert!(!abandoned.exists());
         assert!(!current_abandoned.exists());
         assert!(!helper_abandoned.exists());
+        assert!(!atomic_abandoned.exists());
         assert!(unrelated.exists());
         assert!(live.exists());
     }
@@ -5725,9 +5720,9 @@ interactions:
                 let path = self
                     .commands
                     .as_ref()
-                    .map(|path| format!("PATH={}:$PATH; export PATH;\n", shell_single_quote(path.to_str().unwrap())))
+                    .map(|path| format!("PATH={}:$PATH; export PATH;\n", shell_quote(path.to_str().unwrap())))
                     .unwrap_or_default();
-                let script = format!("{path}tar() {{ command {} \"$@\"; }}\n{}", shell_single_quote(&self.tar), args[1]);
+                let script = format!("{path}tar() {{ command {} \"$@\"; }}\n{}", shell_quote(&self.tar), args[1]);
                 let mut args = args.to_vec();
                 args[1] = &script;
                 ProcessCommandRunner.run_output(cmd, &args, cwd, label).await
@@ -6931,6 +6926,12 @@ interactions:
         assert!(auth.validate("registry.example/crew:latest", flotilla_resources::HostImageAction::ImagePull).is_ok());
     }
 
+    // Startup finds a live environment's registry directory by this name (#5270).
+    #[test]
+    fn a_registry_directory_names_its_environment_in_hex() {
+        assert_eq!(super::registry_environment_dir("a/é"), "env-612fc3a9");
+    }
+
     #[tokio::test]
     async fn registry_sweep_removes_orphans_and_preserves_live_environment_directories() {
         let state = tempfile::tempdir().expect("state directory");
@@ -7081,28 +7082,5 @@ impl flotilla_capability_contract::SessionCapabilitySource for CredentialStore {
             }
         }
         Ok(capabilities)
-    }
-}
-
-// #5270: the shared helper answers what the copies here answer, over generated text and all of ASCII.
-#[cfg(test)]
-mod shared_helper_comparison {
-    use hegel::generators as gs;
-
-    fn text(tc: &hegel::TestCase) -> String {
-        if tc.draw(gs::booleans()) {
-            tc.draw(gs::text().max_size(90))
-        } else {
-            tc.draw(gs::text().alphabet("aZ09 -_./:~é").max_size(90))
-        }
-    }
-
-    #[hegel::test]
-    fn registry_directories_and_quoting(tc: hegel::TestCase) {
-        let text = format!("{}{}", text(&tc), tc.draw(gs::text().alphabet("a'\\\"$ ").max_size(9)));
-        assert_eq!(super::registry_environment_dir(&text), format!("env-{}", hex::encode(&text)));
-        let quoted = flotilla_protocol::arg::shell_quote(&text);
-        assert_eq!(super::shell_single_quote(&text), quoted);
-        assert_eq!(crate::vessel_config::shell_quote(&text), quoted);
     }
 }

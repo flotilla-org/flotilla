@@ -615,14 +615,7 @@ pub fn repository_workspace_slugs<'a>(
 }
 
 fn normalize_workspace_slug(candidate: &str) -> String {
-    let normalized = candidate
-        .chars()
-        .map(|character| if character.is_ascii_alphanumeric() { character.to_ascii_lowercase() } else { '-' })
-        .collect::<String>()
-        .split('-')
-        .filter(|segment| !segment.is_empty())
-        .collect::<Vec<_>>()
-        .join("-");
+    let normalized = crate::kebab_slug(candidate);
     let normalized = if normalized.is_empty() { "repository" } else { &normalized };
     normalized.chars().take(48).collect::<String>().trim_matches('-').to_string()
 }
@@ -995,27 +988,5 @@ mod mirror_remote_tests {
     fn a_remote_on_the_forge_naming_another_repository_is_refused() {
         let spec = RepositorySpec::remote("https://github.com/flotilla-org/flotilla").expect("remote").on_forge(&github()).expect("forge");
         assert!(spec.with_declared_remotes(["https://github.com/flotilla-org/flotilla", "https://github.com/other/flotilla"]).is_err());
-    }
-}
-
-// #5270: the shared helper answers what the copies here answer, over generated text and all of ASCII.
-#[cfg(test)]
-mod shared_helper_comparison {
-    use hegel::generators as gs;
-
-    fn text(tc: &hegel::TestCase) -> String {
-        if tc.draw(gs::booleans()) {
-            tc.draw(gs::text().max_size(90))
-        } else {
-            tc.draw(gs::text().alphabet("aZ09 -_./:~é").max_size(90))
-        }
-    }
-
-    #[hegel::test]
-    fn workspace_slugs(tc: hegel::TestCase) {
-        let text = text(&tc);
-        let slug = crate::kebab_slug(&text);
-        let slug = if slug.is_empty() { "repository" } else { &slug };
-        assert_eq!(super::normalize_workspace_slug(&text), slug.chars().take(48).collect::<String>().trim_matches('-'));
     }
 }

@@ -7,12 +7,13 @@
 use std::{path::Path, sync::Arc};
 
 use async_trait::async_trait;
+use flotilla_protocol::arg::shell_quote;
 use flotilla_provider_runtime::{ChannelLabel, CommandRewrite, CommandRunner, RefusableCall};
 use flotilla_resources::CloneCredentials;
 use futures::future::BoxFuture;
 use sha2::{Digest, Sha256};
 
-use crate::credential::{shell_single_quote, CredentialStore};
+use crate::credential::CredentialStore;
 
 /// Sources the delivered environment, then runs Git with the remaining
 /// arguments. Only Git's messages take the C locale, so its sign-in refusals
@@ -71,7 +72,7 @@ fn environment_file(env: &[(String, String)]) -> String {
             && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')),
         "delivered variable names are shell identifiers"
     );
-    env.iter().map(|(name, value)| format!("{name}={}\n", shell_single_quote(value))).collect()
+    env.iter().map(|(name, value)| format!("{name}={}\n", shell_quote(value))).collect()
 }
 
 /// A clone's delivered credentials: the runner its Git runs through, and the

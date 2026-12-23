@@ -1,5 +1,7 @@
 use std::{collections::BTreeMap, fmt};
 
+use flotilla_protocol::arg::shell_quote;
+
 pub mod order {
     #[cfg(test)]
     pub const FIRST: u16 = 0;
@@ -406,10 +408,6 @@ fn resolve_fragments(fragments: &[Fragment], append_supported: bool) -> Result<V
     rendered
         .sort_by(|left, right| (left.fragment.order, &left.fragment.provenance).cmp(&(right.fragment.order, &right.fragment.provenance)));
     Ok(rendered)
-}
-
-pub(crate) fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
 }
 
 struct RenderedEntry<'a> {

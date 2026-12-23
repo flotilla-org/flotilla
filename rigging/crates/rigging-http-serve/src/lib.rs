@@ -28,6 +28,8 @@ use axum::{
     serve::{IncomingStream, Listener},
 };
 use hyper::server::conn::http1;
+#[cfg(unix)]
+use rigging_process::atomic_write::{Durability, write_atomic};
 use sha2::{Digest, Sha256};
 #[cfg(unix)]
 use std::{
@@ -35,7 +37,6 @@ use std::{
     fmt,
     fs::{self, File, OpenOptions},
     future::ready,
-    io::Write,
     marker::PhantomData,
     net::SocketAddr,
     os::{
@@ -335,12 +336,8 @@ impl TcpServer {
         let authority = listener.local_addr()?.to_string();
         let mut bytes = [0u8; 32];
         getrandom::fill(&mut bytes).map_err(|e| io::Error::other(e.to_string()))?;
-        let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-        let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
-        file.as_file().set_permissions(fs::Permissions::from_mode(0o600))?;
-        file.write_all(token.as_bytes())?;
-        file.as_file().sync_all()?;
-        file.persist(path).map_err(|e| e.error)?;
+        let token = hex::encode(bytes);
+        write_atomic(path, token.as_bytes(), Some(0o600), Durability::File)?;
         Ok(Self { listener, token_hash: Sha256::digest(token.as_bytes()).into(), authority })
     }
     pub fn local_addr(&self) -> io::Result<SocketAddr> {

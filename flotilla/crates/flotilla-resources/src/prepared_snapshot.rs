@@ -12,7 +12,7 @@ pub const PLACEMENT_SNAPSHOT_KIND: &str = "placement";
 pub fn content_hash(value: &Value) -> Result<String, ResourceError> {
     let encoded = serde_json::to_vec(value).map_err(|error| ResourceError::decode(format!("encode content for digest: {error}")))?;
     let digest = Sha256::digest(encoded);
-    Ok(digest[..6].iter().map(|byte| format!("{byte:02x}")).collect())
+    Ok(hex::encode(&digest[..6]))
 }
 
 /// Whether `labels` mark a prepared snapshot of `kind`. Every writer labels its snapshots.
@@ -33,26 +33,10 @@ mod tests {
         assert!(!is_prepared_snapshot(&labelled, PLACEMENT_SNAPSHOT_KIND));
         assert!(!is_prepared_snapshot(&BTreeMap::new(), WORKFLOW_SNAPSHOT_KIND));
     }
-}
 
-// #5270: the shared helper answers what the copies here answer, over generated text and all of ASCII.
-#[cfg(test)]
-mod shared_helper_comparison {
-    use hegel::generators as gs;
-
-    fn text(tc: &hegel::TestCase) -> String {
-        if tc.draw(gs::booleans()) {
-            tc.draw(gs::text().max_size(90))
-        } else {
-            tc.draw(gs::text().alphabet("aZ09 -_./:~é").max_size(90))
-        }
-    }
-
-    #[hegel::test]
-    fn content_hashes(tc: hegel::TestCase) {
-        use sha2::Digest;
-        let value = serde_json::Value::String(text(&tc));
-        let digest = sha2::Sha256::digest(serde_json::to_vec(&value).unwrap());
-        assert_eq!(super::content_hash(&value).unwrap(), hex::encode(&digest[..6]));
+    // Prepared snapshots are named by this digest, so its spelling is fixed (#5270).
+    #[test]
+    fn a_content_hash_is_the_first_six_digest_bytes_in_hex() {
+        assert_eq!(super::content_hash(&serde_json::json!({"a": 1})).unwrap(), "015abd7f5cc5");
     }
 }

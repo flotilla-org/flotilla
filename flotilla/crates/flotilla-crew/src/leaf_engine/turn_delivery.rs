@@ -708,7 +708,7 @@ pub(super) fn change_request_turn_revision(leaf: &Leaf, cr: &flotilla_resources:
                 digest.update([0]);
             }
             let digest = digest.finalize();
-            format!("{head}@fail:{}", digest[..8].iter().map(|byte| format!("{byte:02x}")).collect::<String>())
+            format!("{head}@fail:{}", hex::encode(&digest[..8]))
         }
         ObservedChecks::Pending => format!("{head}@pending"),
     })

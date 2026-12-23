@@ -3197,6 +3197,7 @@ dependencies = [
  "flotilla-protocol",
  "flotilla-resources",
  "hegeltest 0.49.2",
+ "rigging-process",
  "serde",
  "serde_json",
  "tempfile",
@@ -3205,7 +3206,6 @@ dependencies = [
  "toml_edit 0.22.27",
  "tracing",
  "url",
- "uuid",
 ]
 
 [[package]]
@@ -3651,6 +3651,7 @@ dependencies = [
  "bon",
  "chrono",
  "fearnought",
+ "flotilla-address",
  "flotilla-agent",
  "flotilla-agent-connector",
  "flotilla-client",
@@ -9143,9 +9144,11 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "getrandom 0.3.4",
+ "hex",
  "hyper",
  "hyper-util",
  "libc",
+ "rigging-process",
  "rigging-stream",
  "sha2",
  "subtle",

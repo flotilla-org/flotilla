@@ -46,40 +46,16 @@ impl EnvironmentId {
     }
 
     pub(crate) fn qualified_path_component(&self) -> String {
-        fn encode(raw: &str) -> String {
-            let mut encoded = String::with_capacity(raw.len() * 2);
-            for byte in raw.as_bytes() {
-                use std::fmt::Write as _;
-                let _ = write!(&mut encoded, "{byte:02x}");
-            }
-            encoded
-        }
-
         match self {
-            Self::Host(host_id) => format!("host~{}", encode(host_id.as_str())),
-            Self::Provisioned(id) => format!("prov~{}", encode(id)),
+            Self::Host(host_id) => format!("host~{}", hex::encode(host_id.as_str())),
+            Self::Provisioned(id) => format!("prov~{}", hex::encode(id)),
         }
     }
 
     pub(crate) fn from_qualified_path_component(component: &str) -> Result<Self, String> {
-        fn decode(encoded: &str) -> Result<String, String> {
-            if !encoded.len().is_multiple_of(2) {
-                return Err(format!("invalid environment id encoding: expected an even number of hex digits, got '{encoded}'"));
-            }
-
-            let mut bytes = Vec::with_capacity(encoded.len() / 2);
-            for chunk in encoded.as_bytes().as_chunks::<2>().0 {
-                let pair = std::str::from_utf8(chunk).map_err(|err| format!("invalid environment id encoding: {err}"))?;
-                let byte = u8::from_str_radix(pair, 16)
-                    .map_err(|err| format!("invalid environment id encoding: failed to decode '{pair}': {err}"))?;
-                bytes.push(byte);
-            }
-
-            String::from_utf8(bytes).map_err(|err| format!("invalid environment id encoding: {err}"))
-        }
-
         if let Some((kind, encoded)) = component.split_once('~') {
-            let raw = decode(encoded)?;
+            let bytes = hex::decode(encoded).map_err(|err| format!("invalid environment id encoding '{encoded}': {err}"))?;
+            let raw = String::from_utf8(bytes).map_err(|err| format!("invalid environment id encoding: {err}"))?;
             match kind {
                 "host" => Ok(Self::Host(HostId::new(raw))),
                 "prov" => Ok(Self::Provisioned(raw)),
@@ -600,38 +576,16 @@ mod observation_incarnation_tests {
             assert_eq!(observation, replacement);
         }
     }
-}
 
-// #5270: the shared helper answers what the copies here answer, over generated text and all of ASCII.
-#[cfg(test)]
-mod shared_helper_comparison {
-    use hegel::generators as gs;
-
-    fn text(tc: &hegel::TestCase) -> String {
-        if tc.draw(gs::booleans()) {
-            tc.draw(gs::text().max_size(90))
-        } else {
-            tc.draw(gs::text().alphabet("aZ09 -_./:~é").max_size(90))
-        }
-    }
-
+    // A qualified path carries its environment in hex, so the spelling is fixed (#5270). Any id
+    // reads back, whatever separators or multi-byte characters it holds.
     #[hegel::test]
-    fn environment_path_components(tc: hegel::TestCase) {
-        use super::{EnvironmentId, HostId};
-        let text = text(&tc);
-        for (id, kind) in [(EnvironmentId::Provisioned(text.clone()), "prov"), (EnvironmentId::Host(HostId::new(text.clone())), "host")] {
-            let component = id.qualified_path_component();
-            assert_eq!(component, format!("{kind}~{}", hex::encode(&text)));
-            assert_eq!(String::from_utf8(hex::decode(component.split_once('~').unwrap().1).unwrap()).unwrap(), text);
+    fn environment_path_components_round_trip(tc: hegel::TestCase) {
+        let id = EnvironmentId::Provisioned(tc.draw(hegel::generators::text().max_size(40)));
+        assert_eq!(EnvironmentId::from_qualified_path_component(&id.qualified_path_component()), Ok(id));
+        assert_eq!(EnvironmentId::Provisioned("a~é".into()).qualified_path_component(), "prov~617ec3a9");
+        for malformed in ["prov~6", "prov~6g", "prov~ff", "other~61"] {
+            assert!(EnvironmentId::from_qualified_path_component(malformed).is_err(), "{malformed}");
         }
-    }
-
-    // `hex` takes what the decoder here took, but for a sign, which no encoder writes.
-    #[hegel::test]
-    fn environment_path_decoding(tc: hegel::TestCase) {
-        let digits: String = tc.draw(gs::text().alphabet("0123456789abcdefABCDEFgé").max_size(12));
-        let new = hex::decode(&digits).ok().and_then(|bytes| String::from_utf8(bytes).ok());
-        let old = super::EnvironmentId::from_qualified_path_component(&format!("prov~{digits}")).ok();
-        assert_eq!(old, new.map(super::EnvironmentId::Provisioned));
     }
 }

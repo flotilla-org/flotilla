@@ -34,6 +34,8 @@ use std::{
 
 use async_trait::async_trait;
 
+use atomic_write::{Durability, write_atomic};
+
 /// Identifies the logical channel an interaction belongs to.
 /// Within a replay round, interactions on the same channel are FIFO-ordered,
 /// while different channels can be consumed in any order.
@@ -855,6 +857,7 @@ impl<G: CommandGuard> CommandRunner for ProcessRunner<G> {
         tokio::fs::copy(source, destination).await.map(|_| ()).map_err(|error| error.to_string())
     }
 
+    /// Copies `source` rather than reading it whole for `write_atomic`; the copy keeps its mode.
     async fn write_file_from(&self, source: &Path, destination: &Path) -> Result<(), String> {
         let temporary = destination.with_extension(format!("rigging-tmp-{}", uuid::Uuid::new_v4()));
         tokio::fs::copy(source, &temporary).await.map_err(|error| error.to_string())?;
@@ -910,15 +913,11 @@ impl<G: CommandGuard> CommandRunner for ProcessRunner<G> {
         if let Some(parent) = path.parent() {
             tokio::fs::create_dir_all(parent).await.map_err(|e| format!("create_dir_all {}: {e}", parent.display()))?;
         }
-        let temporary = path.with_extension(format!("rigging-tmp-{}", uuid::Uuid::new_v4()));
-        tokio::fs::write(&temporary, content).await.map_err(|e| format!("write {}: {e}", temporary.display()))?;
-        tokio::fs::rename(&temporary, path).await.map_err(|e| format!("rename {} to {}: {e}", temporary.display(), path.display()))
+        replace_file(path, content, None, Durability::Unsynced).await
     }
 
     #[cfg(unix)]
     async fn write_file_with_mode(&self, path: &Path, content: &str, mode: u32) -> Result<(), String> {
-        use std::os::unix::fs::PermissionsExt;
-
         if mode > 0o777 {
             return Err("file mode must contain only permission bits".to_string());
         }
@@ -926,32 +925,7 @@ impl<G: CommandGuard> CommandRunner for ProcessRunner<G> {
         if let Some(parent) = path.parent() {
             tokio::fs::create_dir_all(parent).await.map_err(|e| format!("create_dir_all {}: {e}", parent.display()))?;
         }
-        let mut temporary = path.as_os_str().to_os_string();
-        temporary.push(format!(".rigging-tmp-{}", uuid::Uuid::new_v4()));
-        let temporary = PathBuf::from(temporary);
-        let result = async {
-            let mut file = tokio::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&temporary)
-                .await
-                .map_err(|e| format!("open {}: {e}", temporary.display()))?;
-            use tokio::io::AsyncWriteExt;
-            file.write_all(content.as_bytes()).await.map_err(|e| format!("write {}: {e}", temporary.display()))?;
-            file.flush().await.map_err(|e| format!("flush {}: {e}", temporary.display()))?;
-            file.set_permissions(std::fs::Permissions::from_mode(mode))
-                .await
-                .map_err(|e| format!("protect {}: {e}", temporary.display()))?;
-            file.sync_all().await.map_err(|e| format!("sync {}: {e}", temporary.display()))?;
-            drop(file);
-            tokio::fs::rename(&temporary, path).await.map_err(|e| format!("rename {} to {}: {e}", temporary.display(), path.display()))
-        }
-        .await;
-        if result.is_err() {
-            let _ = tokio::fs::remove_file(&temporary).await;
-        }
-        result
+        replace_file(path, content, Some(mode), Durability::File).await
     }
 
     #[cfg(not(unix))]
@@ -965,6 +939,15 @@ impl<G: CommandGuard> CommandRunner for ProcessRunner<G> {
         tracing::warn!(mode, path = %path.display(), "writing with inherited ACLs; requested POSIX file permissions are not enforced");
         self.write_file(path, content).await
     }
+}
+
+async fn replace_file(path: &Path, content: &str, mode: Option<u32>, durability: Durability) -> Result<(), String> {
+    let (destination, content) = (path.to_owned(), content.to_owned());
+    tokio::task::spawn_blocking(move || write_atomic(&destination, content.as_bytes(), mode, durability))
+        .await
+        .map_err(std::io::Error::from)
+        .flatten()
+        .map_err(|error| format!("write {}: {error}", path.display()))
 }
 
 #[macro_export]

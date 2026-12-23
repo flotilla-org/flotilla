@@ -86,15 +86,7 @@ pub fn kebab_slug(text: &str) -> String {
 
 pub fn descriptive_repo_slug(canonical_url: &str) -> String {
     let without_scheme = canonical_url.split_once("://").map(|(_, rest)| rest).unwrap_or(canonical_url);
-    without_scheme
-        .chars()
-        .map(|ch| if ch.is_ascii_alphanumeric() { ch.to_ascii_lowercase() } else { '-' })
-        .collect::<String>()
-        .trim_matches('-')
-        .split('-')
-        .filter(|segment| !segment.is_empty())
-        .collect::<Vec<_>>()
-        .join("-")
+    kebab_slug(without_scheme)
 }
 
 fn keyed_hash(prefix: &str, parts: &[&str]) -> String {
@@ -132,7 +124,7 @@ fn encode_base32hex(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{canonicalize_repo_url, clone_key, descriptive_repo_slug, remote_host, repo_key};
+    use super::{canonicalize_repo_url, clone_key, descriptive_repo_slug, kebab_slug, remote_host, repo_key};
 
     #[test]
     fn canonicalizes_supported_repo_url_forms() {
@@ -181,25 +173,13 @@ mod tests {
     fn descriptive_slug_is_stable_and_readable() {
         assert_eq!(descriptive_repo_slug("https://github.com/flotilla-org/flotilla"), "github-com-flotilla-org-flotilla");
     }
-}
 
-// #5270: the shared helper answers what the copies here answer, over generated text and all of ASCII.
-#[cfg(test)]
-mod shared_helper_comparison {
-    use hegel::generators as gs;
-
-    fn text(tc: &hegel::TestCase) -> String {
-        if tc.draw(gs::booleans()) {
-            tc.draw(gs::text().max_size(90))
-        } else {
-            tc.draw(gs::text().alphabet("aZ09 -_./:~é").max_size(90))
-        }
-    }
-
-    #[hegel::test]
-    fn repository_slugs(tc: hegel::TestCase) {
-        let text = format!("{}{}", tc.draw(gs::sampled_from(vec!["", "https://", "ssh://"])), text(&tc));
-        let bare = text.split_once("://").map_or(text.as_str(), |(_, rest)| rest);
-        assert_eq!(super::descriptive_repo_slug(&text), super::kebab_slug(bare));
+    // Repository, project and convoy names and workspace paths are stored slugs, so their spelling
+    // is fixed (#5270).
+    #[test]
+    fn a_slug_keeps_only_ascii_words() {
+        assert_eq!(kebab_slug("  Fix: the É-Thing__v2--"), "fix-the-thing-v2");
+        assert_eq!(kebab_slug("already-a-slug"), "already-a-slug");
+        assert_eq!(kebab_slug("-- é /"), "");
     }
 }

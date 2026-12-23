@@ -5644,20 +5644,7 @@ pub async fn placement_agent_adapters(
 }
 
 pub fn convoy_fallback_slug(title: &str, id: &str) -> String {
-    let slug = format!("{title}-{id}")
-        .chars()
-        .fold((String::new(), false), |(mut output, pending_separator), character| {
-            if character.is_ascii_alphanumeric() {
-                if pending_separator && !output.is_empty() {
-                    output.push('-');
-                }
-                output.push(character.to_ascii_lowercase());
-                (output, false)
-            } else {
-                (output, true)
-            }
-        })
-        .0;
+    let slug = flotilla_resources::kebab_slug(&format!("{title}-{id}"));
     let slug = if slug.is_empty() { "convoy".to_string() } else { slug };
     const MAX_CONVOY_NAME_LEN: usize = 63;
     if slug.len() <= MAX_CONVOY_NAME_LEN {
@@ -7685,35 +7672,5 @@ impl IssueQueryPort for FixtureQueries {
         _: &flotilla_protocol::IssueSource,
     ) -> Result<Arc<dyn flotilla_issue_tracker::IssueProvider>, String> {
         Ok(Arc::new(flotilla_discovery_testkit::FakeIssueProvider::default()))
-    }
-}
-
-// #5270: the shared helper answers what the copies here answer, over generated text and all of ASCII.
-#[cfg(test)]
-mod shared_helper_comparison {
-    use hegel::generators as gs;
-
-    fn text(tc: &hegel::TestCase) -> String {
-        if tc.draw(gs::booleans()) {
-            tc.draw(gs::text().max_size(90))
-        } else {
-            tc.draw(gs::text().alphabet("aZ09 -_./:~é").max_size(90))
-        }
-    }
-
-    #[hegel::test]
-    fn convoy_names(tc: hegel::TestCase) {
-        let (title, id) = (text(&tc), text(&tc));
-        let slug = flotilla_resources::kebab_slug(&format!("{title}-{id}"));
-        let old = super::convoy_fallback_slug(&title, &id);
-        match slug.len() {
-            0 => assert_eq!(old, "convoy"),
-            1..=63 => assert_eq!(old, slug),
-            _ => {
-                use sha2::Digest;
-                let digest = format!("{:x}", sha2::Sha256::digest(slug.as_bytes()));
-                assert_eq!(old, format!("{}-{}", slug[..54].trim_matches('-'), &digest[..8]));
-            }
-        }
     }
 }

@@ -18,6 +18,7 @@ use flotilla_environment::environment::{contained_daemon_socket_path, DAEMON_SOC
 use flotilla_paths::path_context::DaemonHostPath;
 use flotilla_provider_runtime::ChannelLabel;
 use flotilla_provider_runtime::CommandRunner;
+use rigging_process::atomic_write::{write_atomic, Durability};
 use tokio::sync::OnceCell;
 
 /// A registered provider key. The private representation keeps factory contracts
@@ -326,18 +327,12 @@ async fn ensure_flotilla_launcher(path: &Path) -> Result<(), String> {
                 .await
                 .map_err(|error| format!("create flotilla CLI launcher directory {}: {error}", parent.display()))?;
         }
-        let temporary_path = path.with_file_name(format!(".{FLOTILLA_LAUNCHER_NAME}-{}.tmp", uuid::Uuid::new_v4()));
-        tokio::fs::write(&temporary_path, FLOTILLA_LAUNCHER)
+        let destination = path.to_owned();
+        tokio::task::spawn_blocking(move || write_atomic(&destination, FLOTILLA_LAUNCHER.as_bytes(), Some(0o755), Durability::Unsynced))
             .await
-            .map_err(|error| format!("write flotilla CLI launcher {}: {error}", temporary_path.display()))?;
-        #[cfg(unix)]
-        tokio::fs::set_permissions(&temporary_path, std::fs::Permissions::from_mode(0o755))
-            .await
-            .map_err(|error| format!("make flotilla CLI launcher executable at {}: {error}", temporary_path.display()))?;
-        if let Err(error) = tokio::fs::rename(&temporary_path, path).await {
-            let _ = tokio::fs::remove_file(&temporary_path).await;
-            return Err(format!("publish flotilla CLI launcher at {}: {error}", path.display()));
-        }
+            .map_err(std::io::Error::from)
+            .flatten()
+            .map_err(|error| format!("publish flotilla CLI launcher at {}: {error}", path.display()))?;
     }
     #[cfg(unix)]
     if tokio::fs::metadata(path).await.map_err(|error| error.to_string())?.permissions().mode() & 0o7777 != 0o755 {
@@ -348,6 +343,7 @@ async fn ensure_flotilla_launcher(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Copies the binary rather than reading it whole for `write_atomic`; the copy keeps its mode.
 fn stage_flotilla_binary(binary_path: &DaemonHostPath, staging_directory: &Path) -> Result<DaemonHostPath, String> {
     std::fs::create_dir_all(staging_directory)
         .map_err(|error| format!("create flotilla CLI staging directory {}: {error}", staging_directory.display()))?;
@@ -649,15 +645,8 @@ fn stage_local_build_tool(state_dir: &Path, name: &str, contents: &str) -> Resul
     if std::fs::read_to_string(&path).ok().as_deref() == Some(contents) {
         return Ok(path);
     }
-    let staged = directory.join(format!("{name}-{}.tmp", uuid::Uuid::new_v4()));
-    std::fs::write(&staged, contents).map_err(|error| format!("stage build tool {name}: {error}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))
-            .map_err(|error| format!("mark build tool {name} executable: {error}"))?;
-    }
-    std::fs::rename(&staged, &path).map_err(|error| format!("install build tool {name}: {error}"))?;
+    write_atomic(&path, contents.as_bytes(), Some(0o755), Durability::Unsynced)
+        .map_err(|error| format!("install build tool {name}: {error}"))?;
     Ok(path)
 }
 
