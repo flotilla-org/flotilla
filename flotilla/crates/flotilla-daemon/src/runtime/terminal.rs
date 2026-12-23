@@ -377,6 +377,10 @@ impl TerminalControllerRuntime {
         };
 
         let cwd = ExecutionEnvironmentPath::new(&spec.cwd);
+        if spec.env_ref == self.state.host_direct_environment_name {
+            // cleat starts a session whose directory is missing in its own directory instead.
+            flotilla_provider_runtime::check_working_directory(cwd.as_path())?;
+        }
         let credential_refs =
             tags.iter().filter(|tag| tag.key == CREDENTIAL_REF_SESSION_TAG).map(|tag| tag.value.clone()).collect::<BTreeSet<_>>();
         let credential_scopes = tags

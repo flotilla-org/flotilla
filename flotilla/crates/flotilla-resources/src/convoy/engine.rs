@@ -78,7 +78,7 @@ pub enum Delivery {
 /// Why a standing convoy's crew was relaunched in place (#4957).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RelaunchCause {
-    /// `flotilla ensure roll` applied a changed configuration.
+    /// `flotilla ensure roll` applied a changed configuration, or started a failed crew again.
     Roll,
     /// Its current launch failed, and its backoff passed.
     Failure,
@@ -102,7 +102,8 @@ impl RelaunchCause {
 pub struct CrewRelaunch {
     pub at: chrono::DateTime<chrono::Utc>,
     pub cause: RelaunchCause,
-    /// What changed for a roll; the failure for a failure's.
+    /// What changed for a roll, and the failure it started the crew again after; the failure for a
+    /// failure's.
     pub reason: String,
     /// The crew launches it started: `<work>#<n>`.
     pub launches: Vec<String>,

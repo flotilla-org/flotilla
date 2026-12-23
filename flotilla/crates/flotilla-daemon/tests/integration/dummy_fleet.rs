@@ -1650,9 +1650,9 @@ async fn a_failing_standing_crew_relaunches_in_its_convoy_until_held_and_resumes
     let item = loop {
         let CommandValue::PersonInbox(listing) = fleet.execute(inbox.clone()).await else { panic!("a person inbox") };
         // The standing role may also report config drift on a generation; the hold is the one
-        // that gives the restart limit's reason.
-        let reason = flotilla_admission::reconcilers::convoy_ensure::restart_limit_reason(3);
-        if let Some(item) = listing.items.into_iter().find(|item| item.sender == "fleet:lab/role:standing" && item.body == reason) {
+        // that counts the failed launches.
+        let holds = |body: &str| body.contains("3 consecutive launches failed");
+        if let Some(item) = listing.items.into_iter().find(|item| item.sender == "fleet:lab/role:standing" && holds(&item.body)) {
             break item;
         }
         assert!(tokio::time::Instant::now() < deadline, "the hold never reached a person");
