@@ -642,7 +642,11 @@ elif args[:2] == ['artifact', 'put']:
     for field in ['## Decision ledger', '1. **Brief silence:**', '**Choice:**',
                   '**Alternative:**', '**If asking were free:**']:
         assert field in text, field
-    Path(os.environ['CANARY_COMPLETE_LOG']).write_text('ledger published after promise')
+    # Moved into place whole: the test reads it as soon as it exists.
+    published = Path(os.environ['CANARY_COMPLETE_LOG'])
+    whole = published.with_name(published.name + '.whole')
+    whole.write_text('ledger published after promise')
+    whole.replace(published)
 else:
     raise SystemExit('unexpected settlement command: ' + ' '.join(args))
 """)
