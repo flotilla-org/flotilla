@@ -79,7 +79,7 @@ PLATFORM_DEPS = {"cleat": {"windows": ["//cleat:conpty-runtime"]}}
 # package's targets, `<package>--<variant>...`, with features removed from or
 # added to every platform's, and the optional dependencies those enable.
 # `platforms` limits a variant to the hosts that have what it links; `tests`,
-# when given, names the only integration tests it has (no unit tests);
+# when given, names the only tests it has (`unittest` for the unit tests);
 # `buildscript_env` sets variables for its build script; `link_search` gives
 # its executables a platform's library directories, where its build script
 # finds a system library outside the tree (the prelude keeps a build script's
@@ -101,6 +101,9 @@ VARIANTS = {
         "buildscript_env": {"DRYDOCK_TOOLS_IMAGE": "registry.example/test/drydock-tools@sha256:" + "a" * 64},
         "tests": ["cli"],
     }},
+    # The overview's panels, which only the optional Prism client calls. The
+    # calls that hand it a Metal texture are the Mac's (ci/check-prism.sh).
+    "wheelhouse-ffi": {"prism": {"add": ["prism"], "platforms": ["linux"], "tests": ["unittest", "overview_allocations"]}},
 }
 # Crates whose build script's link directives Buck replaces with EXTRA_DEPS.
 BUILDSCRIPT_LINKS_BY_BUCK = {"cleat"}
@@ -841,7 +844,7 @@ buildscript_run(
             doctests += '\n    rustdoc_flags = ["-Dwarnings"],'
         target("rust_library", name, lt, plain, named, lib_srcs, dict(env, CARGO_CRATE_NAME=lt["name"].replace("-", "_")),
                ("\n    proc_macro = True," if proc else "") + doctests + incremental)
-        if lt.get("test", True) and "tests" not in spec:
+        if lt.get("test", True) and "unittest" in spec.get("tests", ["unittest"]):
             summary["tests"] += 1
             # A proc macro's unit tests are an ordinary crate that still uses `proc_macro`.
             target("rust_test", name + "-unittest", lt, tplain, tnamed, test_srcs, dict(env, CARGO_CRATE_NAME=lt["name"].replace("-", "_")), incremental,

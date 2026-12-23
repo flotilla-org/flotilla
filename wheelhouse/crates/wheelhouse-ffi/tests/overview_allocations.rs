@@ -182,19 +182,19 @@ fn nested_presentation_reads_are_idle() {
     }
 }
 
-#[cfg(all(target_os = "macos", feature = "prism"))]
+#[cfg(feature = "prism")]
 #[test]
 fn projected_workspace_targets_allocate_nothing_during_motion() {
     measure_projection(false);
 }
 
-#[cfg(all(target_os = "macos", feature = "prism"))]
+#[cfg(feature = "prism")]
 #[test]
 fn nested_workspace_targets_allocate_nothing_during_motion() {
     measure_projection(true);
 }
 
-#[cfg(all(target_os = "macos", feature = "prism"))]
+#[cfg(feature = "prism")]
 fn measure_projection(nested: bool) {
     use std::mem::MaybeUninit;
     unsafe {

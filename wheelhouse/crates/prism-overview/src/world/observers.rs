@@ -1,6 +1,10 @@
-//! Metal comparison for the linked observers.
+//! Several cameras on one posed hierarchy.
 use super::*;
-use crate::native::{MotionProvider, Targets};
+use crate::{
+    targets::Targets,
+    testing::{on_each_host, TestHost, PATIENCE},
+};
+use glam::Vec2;
 use prism_world::{Renderer, Sun};
 use std::time::Instant;
 use wgpu::*;
@@ -9,7 +13,7 @@ fn image(d: &Device, q: &Queue, renderer: &mut Renderer, frame: &Snapshot, targe
     let [width, height] = frame.extent;
     let size = Extent3d { width, height, depth_or_array_layers: 1 };
     let tex = targets
-        .acquire(frame.extent, || {
+        .take(frame.extent, || {
             d.create_texture(&TextureDescriptor {
                 label: None,
                 size,
@@ -101,7 +105,7 @@ fn focus_keeps_the_visible_occurrence_in_frame_between_endpoints() {
 }
 
 #[test]
-#[ignore = "requires local Metal"]
+#[ignore = "compares rendered pixels, so it needs a graphics card and Metal, the only GPU backend built here"]
 fn five_observers_share_one_moving_hierarchy() {
     let adapter = pollster::block_on(Instance::default().request_adapter(&Default::default())).unwrap();
     let (d, q) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
@@ -242,22 +246,21 @@ fn only_camera_and_window_identity_can_differ_on_a_shared_pose() {
     assert_eq!(shared.advances, 4);
 }
 
-#[test]
-#[ignore = "requires local Metal"]
-fn unread_or_closed_observer_does_not_block_the_other_window() {
-    use crate::{submit_flat, Layer, LayerOptions};
-    use std::{ptr, thread, time::Duration};
-    let mut a = Layer::open(LayerOptions { pooled: true, models: true }, None).unwrap();
-    let mut b = Layer::open(LayerOptions { pooled: true, models: false }, None).unwrap();
-    let tiles = [crate::FlatTile::default()];
-    let mut raw = ptr::null();
-    assert_eq!(submit_flat(&mut a, &tiles, 128, 128, &mut raw), 1);
+on_each_host!(unread_or_closed_observer_does_not_block_the_other_window);
+fn unread_or_closed_observer_does_not_block_the_other_window<H: TestHost>() {
+    use crate::{FlatTile, Layer, LayerOptions, Step};
+    use std::{thread, time::Duration};
+    let mut a = Layer::open(H::host(), LayerOptions { pooled: true, models: true }, None).unwrap();
+    let mut b = Layer::open(H::host(), LayerOptions { pooled: true, models: false }, None).unwrap();
+    let tiles = [FlatTile::default()];
+    let mut window = H::window();
+    assert_eq!(a.without_replies(|a| a.submit_flat(&tiles, 128, 128, &mut window)), Step::Waiting);
     let start = Instant::now();
     let mut render = |width| loop {
-        match submit_flat(&mut b, &tiles, width, 128, &mut raw) {
-            1 if start.elapsed() < Duration::from_secs(10) => thread::sleep(Duration::from_millis(2)),
-            2 => break,
-            status => panic!("peer presentation {status}"),
+        match b.submit_flat(&tiles, width, 128, &mut window) {
+            Step::Waiting if start.elapsed() < PATIENCE => thread::sleep(Duration::from_millis(2)),
+            Step::Current => break,
+            status => panic!("peer presentation {status:?}"),
         }
     };
     for width in 128..133 {
