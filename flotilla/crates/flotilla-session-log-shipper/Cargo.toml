@@ -24,6 +24,7 @@ tracing = {workspace = true, default-features = true}
 flotilla-connector-codex = {workspace = true}
 flotilla-environment = {workspace = true}
 flotilla-provider-runtime = {workspace = true}
+flotilla-relay-store-testkit = {workspace = true}
 flotilla-resources = {workspace = true}
 hegeltest = {workspace = true}
 tempfile = {workspace = true}

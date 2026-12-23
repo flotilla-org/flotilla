@@ -15,7 +15,6 @@ use std::{
 };
 
 use async_trait::async_trait;
-use flotilla_config::BlobStoreConfig;
 use flotilla_protocol::BlobSyncStatus;
 use flotilla_resources::artifact::{blob_digest_of, is_blob_digest, BLOB_DIGEST_RULE};
 use sha2::{Digest, Sha256};
@@ -409,16 +408,10 @@ impl TieredBlobStore {
         let inventory = self.inventory.lock().await;
         inventory.known.contains(digest) && !inventory.pending.contains_key(digest)
     }
-    pub fn from_config(state_dir: &Path, fleet: &[BlobStoreConfig]) -> Result<Self, String> {
-        let stores = fleet
-            .iter()
-            .map(|config| {
-                let identity = format!("{}\n{}\n{}\n{}", config.endpoint, config.bucket, config.prefix, config.region);
-                let id = format!("{:x}", Sha256::digest(identity.as_bytes()));
-                FleetStore::connect(config).map(|store| FleetTarget { id, store: Arc::new(store) })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(Self::with_targets(state_dir, stores))
+    /// Local blobs, replicated to the fleet's `stores`.
+    pub fn over(state_dir: &Path, stores: &[Arc<FleetStore>]) -> Self {
+        let target = |store: &Arc<FleetStore>| FleetTarget { id: store.id().to_owned(), store: Arc::clone(store) as Arc<dyn BlobStore> };
+        Self::with_targets(state_dir, stores.iter().map(target).collect())
     }
     fn marker(&self, id: &str, digest: &BlobDigest) -> PathBuf {
         self.markers.join(id).join(digest.as_str())
@@ -851,6 +844,7 @@ impl flotilla_core::in_process::HeldBlobs for TieredBlobStore {
 mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    use flotilla_relay_store_testkit::Relay;
     use object_store::{memory::InMemory, ObjectStore as _};
 
     use super::{s3_stand_in::S3StandIn, *};
@@ -963,6 +957,76 @@ mod tests {
     async fn fleet_contract() {
         contract(&FleetStore::new(Arc::new(InMemory::new()), &S3StandIn::config())).await;
         contract(&S3StandIn::new().store(s3_stand_in::SECRET_KEY)).await;
+        let relay = FleetStore::on_relay(flotilla_relay_store_testkit::store(), &Relay::stand_in().config());
+        contract(&relay).await;
+        let large = vec![7; flotilla_relay_store::PART_BYTES * 2 + 1];
+        let digest = relay.put(&large).await.expect("put in parts");
+        assert!(relay.get(&digest).await.expect("get") == Some(large), "a blob in parts reads back whole");
+    }
+
+    // A blob over a part's size reaches an install's bucket whole, its media type with it, in
+    // requests no larger than a part. One that fails part way leaves no upload behind, and the next
+    // pass sends it again.
+    #[tokio::test]
+    async fn a_large_blob_reaches_the_relay_in_parts() {
+        const PART: usize = flotilla_relay_store::PART_BYTES;
+        let relay = Relay::stand_in();
+        let state = tempfile::tempdir().expect("state dir");
+        let stores = [Arc::new(FleetStore::on_relay(relay.store(), &relay.config()))];
+        let tiered = TieredBlobStore::over(state.path(), &stores);
+        let bytes: Vec<u8> = (0..PART * 2 + 5).map(|index| (index / 7) as u8).collect();
+        let digest = tiered.put_with_media_type(&bytes, "video/mp4").await.expect("put");
+        relay.fail_part(Some(2));
+        assert_eq!(tiered.sync_once().await.expect("sync").pending_count, 1);
+        assert_eq!((relay.writes(), relay.uploads_under_way()), (vec![PART], 0));
+        assert!(!stores[0].has(&digest).await.expect("has"));
+        relay.fail_part(None);
+        assert_eq!(tiered.sync_once().await.expect("sync"), BlobSyncStatus::default());
+        assert_eq!(relay.writes()[1..], [PART, PART, 5]);
+        assert_eq!(relay.media_type(digest.as_str()).as_deref(), Some("video/mp4"));
+        assert_eq!(relay.uploads_under_way(), 0);
+        assert!(stores[0].get(&digest).await.expect("get") == Some(bytes), "the parts join as they were cut");
+    }
+
+    // While the relay is down or refuses this install, blobs wait here with the reason, and the
+    // next pass delivers them. A rotated token is used without a restart.
+    #[tokio::test]
+    async fn a_relay_outage_or_refusal_is_the_syncs_own_retry() {
+        let relay = Relay::stand_in();
+        let state = tempfile::tempdir().expect("state dir");
+        let tiered = TieredBlobStore::over(state.path(), &[Arc::new(FleetStore::on_relay(relay.store(), &relay.config()))]);
+        let digest = tiered.put(b"waits").await.expect("local-first put");
+        relay.set_down(true);
+        let waiting = |status: BlobSyncStatus, reason: &str| {
+            let error = status.last_error.expect("a sync error");
+            assert!(status.pending_count == 1 && error.contains(reason) && error.contains("/i/rehearsal/objects"), "{error}");
+        };
+        waiting(tiered.sync_once().await.expect("sync"), "the relay is down");
+        relay.set_down(false);
+        relay.accept("second-token");
+        waiting(tiered.sync_once().await.expect("sync"), "unauthorized");
+        relay.write_token("");
+        waiting(tiered.sync_once().await.expect("sync"), "is empty");
+        relay.write_token("second-token");
+        assert_eq!(tiered.sync_once().await.expect("sync"), BlobSyncStatus::default());
+        assert!(tiered.fleet[0].store.has(&digest).await.expect("the bucket has it"));
+        let unbound = "install rehearsal has no storage: this relay has no R2 bucket bound as STORE_rehearsal";
+        relay.refuse(http::StatusCode::FORBIDDEN, unbound);
+        tiered.put(b"second").await.expect("local-first put");
+        waiting(tiered.sync_once().await.expect("sync"), unbound);
+    }
+
+    // The relay's settings are `[relay]`'s: a store there is refused on a host without them, and
+    // over a transport that would show the token.
+    #[test]
+    fn a_relay_store_needs_a_relay_section() {
+        let config = |relay: &str| toml::from_str(&format!("{relay}\n[[blob_stores]]\nkind = \"flotilla-work\"")).expect("daemon.toml");
+        let relay = |endpoint: &str| format!("[relay]\nendpoint = \"{endpoint}\"\ninstall_id = \"rehearsal\"\nconsumer_token_file = \"t\"");
+        let refused = |text: &str| FleetStore::connect_all(&config(text)).err().expect("refused");
+        assert!(refused("").contains("[relay]"));
+        assert!(refused(&relay("http://relay.example.test")).contains("HTTPS"));
+        let stores = FleetStore::connect_all(&config(&relay("https://relay.example.test/"))).expect("connects");
+        assert_eq!(stores[0].location(), "https://relay.example.test/i/rehearsal/objects");
     }
 
     // An artifact's media type reaches its fleet copy, so the store serves it as that type.
