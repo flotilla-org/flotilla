@@ -10,14 +10,11 @@
 //! argv, a URL, a config file or the environment, and no Git operation on the checkout can leave it
 //! out.
 
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
-};
+use std::sync::Arc;
 
 use async_trait::async_trait;
-use flotilla_provider_runtime::{ChannelLabel, CommandOutput, CommandProcess, CommandRunner};
+use flotilla_protocol::arg::shell_quote;
+use flotilla_provider_runtime::{CommandRewrite, CommandRunner, RefusableCall};
 
 /// One forge identity: the forge's URL (its `https_url`), the account, and the file holding the
 /// account's token.
@@ -54,11 +51,6 @@ fn scope(url: &str) -> Result<String, String> {
     }
 }
 
-/// `value` in single quotes for the helper's shell.
-fn shell_quoted(value: &str) -> String {
-    format!("'{}'", value.replace('\'', r"'\''"))
-}
-
 impl GitHttpIdentity {
     /// The `-c` options that make this the only helper Git uses for its forge's URL.
     fn config_options(&self) -> Result<[String; 6], String> {
@@ -90,7 +82,7 @@ impl GitHttpIdentity {
             // Git stops at `quit`, consulting no other helper and never prompting, and fails with
             // the reason this helper wrote.
             Self::Unusable(refusal) => {
-                let reason = shell_quoted(&refusal.reason.replace(['\n', '\r', '\0'], " "));
+                let reason = shell_quote(&refusal.reason.replace(['\n', '\r', '\0'], " "));
                 format!("!f() {{ test \"$1\" = get || exit 0; printf '%s\\n' {reason} >&2; echo quit=1; }}; f")
             }
         };
@@ -151,103 +143,24 @@ impl ForgeCredentialRunner {
     }
 }
 
-fn borrowed(arguments: &[String]) -> Vec<&str> {
-    arguments.iter().map(String::as_str).collect()
-}
-
 #[async_trait]
-impl CommandRunner for ForgeCredentialRunner {
-    fn scratch_namespace(&self) -> &str {
-        self.inner.scratch_namespace()
+impl CommandRewrite for ForgeCredentialRunner {
+    // Nothing reads Git's output as an endless stream, so nothing needs the identities there.
+    const REFUSED: &'static [RefusableCall] = &[RefusableCall::StreamLines];
+
+    fn inner(&self) -> &dyn CommandRunner {
+        &*self.inner
     }
 
-    async fn same_filesystem(&self, source: &Path, destination: &Path) -> Result<bool, String> {
-        self.inner.same_filesystem(source, destination).await
-    }
-
-    async fn writable_scratch_base(&self, preferred: Option<&Path>, fallback: &Path) -> Result<PathBuf, String> {
-        self.inner.writable_scratch_base(preferred, fallback).await
-    }
-    async fn writable_config_base(&self, preferred: Option<&Path>, fallback: &Path) -> Result<PathBuf, String> {
-        self.inner.writable_config_base(preferred, fallback).await
-    }
-    async fn ensure_file(&self, path: &Path, content: &str) -> Result<String, String> {
-        self.inner.ensure_file(path, content).await
-    }
-    async fn write_file(&self, path: &Path, content: &str) -> Result<(), String> {
-        self.inner.write_file(path, content).await
-    }
-    async fn write_file_with_mode(&self, path: &Path, content: &str, mode: u32) -> Result<(), String> {
-        self.inner.write_file_with_mode(path, content, mode).await
-    }
-    async fn exists(&self, cmd: &str, args: &[&str]) -> bool {
-        self.inner.exists(cmd, args).await
-    }
-    async fn read_file_to(&self, source: &Path, destination: &Path) -> Result<(), String> {
-        self.inner.read_file_to(source, destination).await
-    }
-    async fn write_file_from(&self, source: &Path, destination: &Path) -> Result<(), String> {
-        self.inner.write_file_from(source, destination).await
-    }
-    async fn path_exists(&self, path: &Path) -> Result<bool, String> {
-        self.inner.path_exists(path).await
-    }
-    async fn run(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<String, String> {
-        let args = self.arguments(cmd, args).await?;
-        self.inner.run(cmd, &borrowed(&args), cwd, label).await
-    }
-    async fn run_output(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<CommandOutput, String> {
-        let args = self.arguments(cmd, args).await?;
-        self.inner.run_output(cmd, &borrowed(&args), cwd, label).await
-    }
-    async fn run_output_with_grace(
-        &self,
-        cmd: &str,
-        args: &[&str],
-        cwd: &Path,
-        label: &ChannelLabel,
-        grace: Duration,
-    ) -> Result<CommandOutput, String> {
-        let args = self.arguments(cmd, args).await?;
-        self.inner.run_output_with_grace(cmd, &borrowed(&args), cwd, label, grace).await
-    }
-    async fn run_with_timeout(
-        &self,
-        cmd: &str,
-        args: &[&str],
-        cwd: &Path,
-        label: &ChannelLabel,
-        timeout: Duration,
-    ) -> Result<String, String> {
-        let args = self.arguments(cmd, args).await?;
-        self.inner.run_with_timeout(cmd, &borrowed(&args), cwd, label, timeout).await
-    }
-    async fn spawn_long_lived(
-        &self,
-        cmd: &str,
-        args: &[&str],
-        cwd: &Path,
-        label: &ChannelLabel,
-    ) -> Result<Box<dyn CommandProcess>, String> {
-        let args = self.arguments(cmd, args).await?;
-        self.inner.spawn_long_lived(cmd, &borrowed(&args), cwd, label).await
-    }
-    async fn run_with_input(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel, input: &[u8]) -> Result<String, String> {
-        let args = self.arguments(cmd, args).await?;
-        self.inner.run_with_input(cmd, &borrowed(&args), cwd, label, input).await
-    }
-    async fn run_to_file(&self, cmd: &str, args: &[&str], cwd: &Path, destination: &Path) -> Result<(), String> {
-        let args = self.arguments(cmd, args).await?;
-        self.inner.run_to_file(cmd, &borrowed(&args), cwd, destination).await
-    }
-    async fn run_from_file(&self, cmd: &str, args: &[&str], cwd: &Path, source: &Path) -> Result<(), String> {
-        let args = self.arguments(cmd, args).await?;
-        self.inner.run_from_file(cmd, &borrowed(&args), cwd, source).await
+    async fn rewrite(&self, cmd: &str, args: &[&str]) -> Result<(String, Vec<String>), String> {
+        Ok((cmd.to_owned(), self.arguments(cmd, args).await?))
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use flotilla_provider_runtime::ProcessCommandRunner;
 
     use super::*;

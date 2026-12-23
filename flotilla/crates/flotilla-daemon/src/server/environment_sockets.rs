@@ -7,7 +7,7 @@ use tracing::info;
 
 pub(crate) fn directory_name(id: &EnvironmentId) -> String {
     let digest = Sha256::digest(id.as_str().as_bytes());
-    digest[..16].iter().map(|byte| format!("{byte:02x}")).collect()
+    hex::encode(&digest[..16])
 }
 
 /// One socket's identity: an environment's own, one of its vessels' on a host
@@ -38,11 +38,11 @@ impl SocketKey {
                     digest.update((part.len() as u64).to_le_bytes());
                     digest.update(part.as_bytes());
                 }
-                digest.finalize()[..16].iter().map(|byte| format!("{byte:02x}")).collect()
+                hex::encode(&digest.finalize()[..16])
             }
             SocketScope::AgentForward => {
                 let digest = Sha256::new().chain_update(b"agent-forward\0").chain_update(self.environment.as_str().as_bytes()).finalize();
-                digest[..16].iter().map(|byte| format!("{byte:02x}")).collect()
+                hex::encode(&digest[..16])
             }
         }
     }
@@ -70,7 +70,7 @@ fn effective_uid() -> u32 {
 
 fn alias_path(state_dir: &std::path::Path, uid: u32) -> std::path::PathBuf {
     let digest = Sha256::digest(state_dir.as_os_str().as_encoded_bytes());
-    let name: String = digest[..16].iter().map(|byte| format!("{byte:02x}")).collect();
+    let name = hex::encode(&digest[..16]);
     // Deliberately ignore TMPDIR: it can be as long as the state directory.
     // This fixed short prefix makes the pathname bound independent of both.
     std::path::Path::new("/tmp").join(format!("flt-e-{uid}-{name}"))

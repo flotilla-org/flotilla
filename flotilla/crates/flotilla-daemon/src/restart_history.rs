@@ -7,6 +7,7 @@ use std::{
 
 use chrono::{DateTime, Utc};
 use flotilla_daemon_api::DAEMON_LIFECYCLE_LOCK_FILE;
+use rigging_process::atomic_write::{write_atomic, Durability};
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
@@ -157,15 +158,9 @@ fn retain_window(history: &mut RestartHistory, now: DateTime<Utc>) {
 }
 
 fn atomic_write_json(path: &Path, value: &impl Serialize) -> Result<(), String> {
-    let parent = path.parent().ok_or_else(|| format!("daemon lifecycle path has no parent: {}", path.display()))?;
-    let temporary = parent.join(format!(".flotillad-lifecycle-{}.tmp", uuid::Uuid::new_v4()));
     let encoded = serde_json::to_vec(value).map_err(|error| format!("encode daemon lifecycle state {}: {error}", path.display()))?;
-    fs::write(&temporary, encoded).map_err(|error| format!("write daemon lifecycle state {}: {error}", temporary.display()))?;
-    if let Err(error) = fs::rename(&temporary, path) {
-        let _ = fs::remove_file(&temporary);
-        return Err(format!("publish daemon lifecycle state {}: {error}", path.display()));
-    }
-    Ok(())
+    write_atomic(path, &encoded, None, Durability::Unsynced)
+        .map_err(|error| format!("write daemon lifecycle state {}: {error}", path.display()))
 }
 
 #[cfg(test)]

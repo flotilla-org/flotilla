@@ -22,6 +22,7 @@ flotilla-vcs = {workspace = true}
 rusqlite = {workspace = true, default-features = true, features = ["bundled"]}
 async-trait = {workspace = true}
 futures = {workspace = true}
+hex = {workspace = true}
 reqwest = {workspace = true, features = ["rustls-no-provider", "charset", "http2", "json", "system-proxy"]}
 tokio = {workspace = true, features = ["full"]}
 

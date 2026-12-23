@@ -4,14 +4,10 @@
 //! clone takes the material the session later receives, through the same
 //! delivery path, and runs Git with the delivered environment.
 
-use std::{
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::Duration,
-};
+use std::{path::Path, sync::Arc};
 
 use async_trait::async_trait;
-use flotilla_provider_runtime::{ChannelLabel, CommandOutput, CommandRunner};
+use flotilla_provider_runtime::{ChannelLabel, CommandRewrite, CommandRunner, RefusableCall};
 use flotilla_resources::CloneCredentials;
 use futures::future::BoxFuture;
 use sha2::{Digest, Sha256};
@@ -51,7 +47,7 @@ impl CredentialStore {
                 return Ok(CloneDelivery { runner, env_file: None });
             }
             let contents = environment_file(&env);
-            let digest = Sha256::digest(target.as_bytes()).iter().take(12).map(|byte| format!("{byte:02x}")).collect::<String>();
+            let digest = hex::encode(&Sha256::digest(target.as_bytes())[..12]);
             let env_file = self.delivery_paths(&*runner).await?.base.join("credentials").join(format!("clone-{digest}.env"));
             let env_file =
                 env_file.into_os_string().into_string().map_err(|path| format!("clone credential path {path:?} is not UTF-8"))?;
@@ -106,86 +102,22 @@ struct CloneCredentialRunner {
     env_file: String,
 }
 
-impl CloneCredentialRunner {
-    fn command<'a>(&'a self, cmd: &'a str, args: &[&'a str]) -> (&'a str, Vec<&'a str>) {
-        if cmd != "git" {
-            return (cmd, args.to_vec());
-        }
-        ("sh", ["-c", GIT_WITH_ENVIRONMENT, self.env_file.as_str()].into_iter().chain(args.iter().copied()).collect())
-    }
-}
-
-// Every method that can run a command goes through `command`, so Git always
-// sees the delivered environment. Forward each method explicitly: a trait
-// method left to its default would run on this wrapper without that rewrite.
 #[async_trait]
-impl CommandRunner for CloneCredentialRunner {
-    fn scratch_namespace(&self) -> &str {
-        self.inner.scratch_namespace()
+impl CommandRewrite for CloneCredentialRunner {
+    // A clone runs its Git for output or with input. The other ways of running
+    // a command stay refused, so none of them reaches Git with the delivered
+    // credentials until a clone needs it to.
+    const REFUSED: &'static [RefusableCall] =
+        &[RefusableCall::SpawnLongLived, RefusableCall::StreamLines, RefusableCall::RunToFile, RefusableCall::RunFromFile];
+
+    fn inner(&self) -> &dyn CommandRunner {
+        &*self.inner
     }
-    async fn run(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<String, String> {
-        let (cmd, args) = self.command(cmd, args);
-        self.inner.run(cmd, &args, cwd, label).await
-    }
-    async fn run_with_timeout(
-        &self,
-        cmd: &str,
-        args: &[&str],
-        cwd: &Path,
-        label: &ChannelLabel,
-        timeout: Duration,
-    ) -> Result<String, String> {
-        let (cmd, args) = self.command(cmd, args);
-        self.inner.run_with_timeout(cmd, &args, cwd, label, timeout).await
-    }
-    async fn run_output(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<CommandOutput, String> {
-        let (cmd, args) = self.command(cmd, args);
-        self.inner.run_output(cmd, &args, cwd, label).await
-    }
-    async fn run_output_with_grace(
-        &self,
-        cmd: &str,
-        args: &[&str],
-        cwd: &Path,
-        label: &ChannelLabel,
-        grace: Duration,
-    ) -> Result<CommandOutput, String> {
-        let (cmd, args) = self.command(cmd, args);
-        self.inner.run_output_with_grace(cmd, &args, cwd, label, grace).await
-    }
-    async fn run_with_input(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel, input: &[u8]) -> Result<String, String> {
-        let (cmd, args) = self.command(cmd, args);
-        self.inner.run_with_input(cmd, &args, cwd, label, input).await
-    }
-    async fn exists(&self, cmd: &str, args: &[&str]) -> bool {
-        self.inner.exists(cmd, args).await
-    }
-    async fn path_exists(&self, path: &Path) -> Result<bool, String> {
-        self.inner.path_exists(path).await
-    }
-    async fn same_filesystem(&self, source: &Path, destination: &Path) -> Result<bool, String> {
-        self.inner.same_filesystem(source, destination).await
-    }
-    async fn writable_scratch_base(&self, preferred: Option<&Path>, fallback: &Path) -> Result<PathBuf, String> {
-        self.inner.writable_scratch_base(preferred, fallback).await
-    }
-    async fn writable_config_base(&self, preferred: Option<&Path>, fallback: &Path) -> Result<PathBuf, String> {
-        self.inner.writable_config_base(preferred, fallback).await
-    }
-    async fn ensure_file(&self, path: &Path, content: &str) -> Result<String, String> {
-        self.inner.ensure_file(path, content).await
-    }
-    async fn write_file(&self, path: &Path, content: &str) -> Result<(), String> {
-        self.inner.write_file(path, content).await
-    }
-    async fn write_file_with_mode(&self, path: &Path, content: &str, mode: u32) -> Result<(), String> {
-        self.inner.write_file_with_mode(path, content, mode).await
-    }
-    async fn read_file_to(&self, source: &Path, destination: &Path) -> Result<(), String> {
-        self.inner.read_file_to(source, destination).await
-    }
-    async fn write_file_from(&self, source: &Path, destination: &Path) -> Result<(), String> {
-        self.inner.write_file_from(source, destination).await
+
+    async fn rewrite(&self, cmd: &str, args: &[&str]) -> Result<(String, Vec<String>), String> {
+        let (cmd, delivered) =
+            if cmd == "git" { ("sh", vec!["-c", GIT_WITH_ENVIRONMENT, self.env_file.as_str()]) } else { (cmd, Vec::new()) };
+        Ok((cmd.to_owned(), delivered.iter().chain(args).map(|arg| (*arg).to_owned()).collect()))
     }
 }
 

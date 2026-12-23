@@ -277,7 +277,7 @@ impl Feeds<'_> {
             Value::Text(value) => text(value),
             Value::Str(value) => json!({"$str": text(value)}),
             Value::Blob(bytes) if matches!(ty, Some(ColumnType::Cbor)) => json!({"$cbor": document(bytes)?}),
-            Value::Blob(bytes) => json!({"$bytes": hex(bytes)}),
+            Value::Blob(bytes) => json!({"$bytes": hex::encode(bytes)}),
             Value::Ref(identity) => json!({"$ref": reference(identity)}),
             Value::Object(hash) => {
                 let bytes = match objects.get(hash) {
@@ -319,15 +319,8 @@ fn change(change: &ChangeHeader) -> Json {
     json!({"home": change.home, "seq": change.seq, "writer": change.writer, "at": change.at.0, "items": items})
 }
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
 fn unhex(text: &str) -> Result<Vec<u8>, String> {
-    if !text.len().is_multiple_of(2) {
-        return Err(format!("odd-length hex {text:?}"));
-    }
-    (0..text.len()).step_by(2).map(|at| u8::from_str_radix(&text[at..at + 2], 16).map_err(|error| error.to_string())).collect()
+    hex::decode(text).map_err(|error| format!("hex {text:?}: {error}"))
 }
 
 /// One CBOR data item of the ADR 0063 profile, as JSON.
@@ -369,7 +362,7 @@ impl<'de> Deserialize<'de> for Document {
                 Ok(Document(Json::String(value.to_owned())))
             }
             fn visit_bytes<E>(self, value: &[u8]) -> Result<Document, E> {
-                Ok(Document(json!({"$bytes": hex(value)})))
+                Ok(Document(json!({"$bytes": hex::encode(value)})))
             }
             fn visit_unit<E>(self) -> Result<Document, E> {
                 Ok(Document(Json::Null))

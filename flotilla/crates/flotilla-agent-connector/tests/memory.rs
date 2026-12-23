@@ -43,6 +43,21 @@ fn memory_keys_parse_back_and_stay_their_conversations(tc: hegel::TestCase) {
     assert_eq!(keys.iter().map(|stored| key.parse_version(stored).unwrap().1).collect::<Vec<_>>(), versions);
 }
 
+// Memory keys are stored, so what they escape is fixed: every ASCII character but letters,
+// digits, `.`, `_` and `-`, and all others.
+#[test]
+fn a_memory_key_escapes_the_same_characters_as_ever() {
+    let convoy: String = (0..=127_u8).map(char::from).chain("é漢🚀".chars()).collect();
+    assert_eq!(
+        MemoryKey::new("codex", &convoy, "coder").unwrap().prefix(),
+        "memory/codex/\
+         %00%01%02%03%04%05%06%07%08%09%0A%0B%0C%0D%0E%0F%10%11%12%13%14%15%16%17%18%19%1A%1B%1C%1D%1E%1F\
+         %20%21%22%23%24%25%26%27%28%29%2A%2B%2C-.%2F0123456789%3A%3B%3C%3D%3E%3F%40\
+         ABCDEFGHIJKLMNOPQRSTUVWXYZ%5B%5C%5D%5E_%60abcdefghijklmnopqrstuvwxyz%7B%7C%7D%7E%7F\
+         %C3%A9%E6%BC%A2%F0%9F%9A%80/coder/"
+    );
+}
+
 // A path that would leave the harness home is neither written to a key nor read from one.
 #[test]
 fn a_memory_key_names_no_file_outside_the_home() {

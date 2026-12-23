@@ -176,14 +176,14 @@ fn snapshot(home: &Path, before: Option<&BTreeMap<String, FileState>>) -> BTreeM
         let earlier = before.and_then(|before| before.get(relative));
         let kept_sha256 = earlier.and_then(|earlier| {
             let kept = usize::try_from(earlier.size).ok()?;
-            Some(hex(&Sha256::digest(bytes.get(..kept)?)))
+            Some(hex::encode(Sha256::digest(bytes.get(..kept)?)))
         });
         let first_line = (relative.ends_with(".jsonl") && earlier.is_none())
             .then(|| bytes.split(|b| *b == b'\n').next().map(|line| String::from_utf8_lossy(line).into_owned()))
             .flatten();
         let state = FileState {
             size: bytes.len() as u64,
-            sha256: hex(&Sha256::digest(&bytes)),
+            sha256: hex::encode(Sha256::digest(&bytes)),
             kept_sha256,
             ends_with_newline: bytes.last() == Some(&b'\n'),
             first_line,
@@ -209,10 +209,6 @@ fn walk(home: &Path, dir: &Path, visit: &mut dyn FnMut(&Path, &str)) {
             visit(&path, &relative);
         }
     }
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Copies `files` from one harness home into another, keeping their names.

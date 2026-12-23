@@ -17,6 +17,7 @@ use std::{
 use async_trait::async_trait;
 use flotilla_protocol::BlobSyncStatus;
 use flotilla_resources::artifact::{blob_digest_of, is_blob_digest, BLOB_DIGEST_RULE};
+use rigging_process::atomic_write::{write_atomic, Durability};
 use sha2::{Digest, Sha256};
 use tokio::sync::{broadcast, Mutex, Notify};
 
@@ -127,7 +128,6 @@ impl LocalBlobStore {
         self.root.join(&digest.0[..2]).join(&digest.0[2..])
     }
     async fn write_digest(&self, digest: &BlobDigest, bytes: &[u8]) -> Result<(), String> {
-        use tokio::io::AsyncWriteExt;
         let path = self.path(digest);
         let parent = path.parent().expect("blob path has parent");
         tokio::fs::create_dir_all(parent).await.map_err(|error| format!("create blob directory: {error}"))?;
@@ -137,20 +137,11 @@ impl LocalBlobStore {
         if self.get(digest).await.ok().flatten().is_some() && touch(&path).await.is_ok() {
             return Ok(());
         }
-        let temp = parent.join(format!(".{}-{}.tmp", digest.0, uuid::Uuid::new_v4()));
-        let result = async {
-            let mut file =
-                tokio::fs::OpenOptions::new().write(true).create_new(true).open(&temp).await.map_err(|error| error.to_string())?;
-            file.write_all(bytes).await.map_err(|error| error.to_string())?;
-            file.sync_all().await.map_err(|error| error.to_string())?;
-            tokio::fs::rename(&temp, &path).await.map_err(|error| error.to_string())?;
-            Ok::<(), String>(())
-        }
-        .await;
-        if result.is_err() {
-            let _ = tokio::fs::remove_file(&temp).await;
-        }
-        result
+        let bytes = bytes.to_vec();
+        tokio::task::spawn_blocking(move || write_atomic(&path, &bytes, None, Durability::File))
+            .await
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())
     }
 
     async fn verified_file_size(&self, digest: &BlobDigest) -> Result<Option<u64>, String> {
@@ -179,6 +170,8 @@ impl LocalBlobStore {
         }
     }
 
+    /// Copies `source` rather than reading it whole for `write_atomic`: a blob file may be large.
+    /// The copy keeps the source's mode.
     async fn write_file(&self, digest: &BlobDigest, source: &Path) -> Result<(), String> {
         let path = self.path(digest);
         let parent = path.parent().expect("blob path has parent");

@@ -21,6 +21,7 @@ use std::{
 use flotilla_environment::environment::dummy::DummyVendorChange;
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_protocol::commands::CommandValue;
+use flotilla_provider_runtime::atomic_write::{write_atomic, Durability};
 use serde::{Deserialize, Serialize};
 
 use crate::fleet::Counter;
@@ -203,15 +204,12 @@ impl Journal {
     /// Replace the state file with `events` and append to it from now on.
     pub(crate) fn open(&self, path: &Path, events: &[Event]) -> Result<(), String> {
         self.close();
-        let rewritten = path.with_extension("jsonl.new");
-        let mut file = File::create(&rewritten).map_err(|error| format!("create {}: {error}", rewritten.display()))?;
+        let mut lines = Vec::new();
         for event in events {
-            let mut line = serde_json::to_string(event).expect("a state event serializes");
-            line.push('\n');
-            file.write_all(line.as_bytes()).map_err(|error| format!("write {}: {error}", rewritten.display()))?;
+            serde_json::to_writer(&mut lines, event).expect("a state event serializes");
+            lines.push(b'\n');
         }
-        file.sync_all().map_err(|error| format!("sync {}: {error}", rewritten.display()))?;
-        std::fs::rename(&rewritten, path).map_err(|error| format!("replace {}: {error}", path.display()))?;
+        write_atomic(path, &lines, None, Durability::File).map_err(|error| format!("replace {}: {error}", path.display()))?;
         let mut file = std::fs::OpenOptions::new().append(true).open(path).map_err(|error| format!("open {}: {error}", path.display()))?;
         let buffer = Arc::new(JournalBuffer { pending: Mutex::default(), closed: AtomicBool::new(false) });
         let thread = std::thread::Builder::new()

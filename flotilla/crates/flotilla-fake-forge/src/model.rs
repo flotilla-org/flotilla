@@ -10,8 +10,6 @@
 use std::{
     collections::{BTreeMap, VecDeque},
     fmt,
-    fs::File,
-    io::Write,
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -19,6 +17,7 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
+use flotilla_provider_runtime::atomic_write::{write_atomic, Durability};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -970,8 +969,8 @@ impl Inner {
         }
     }
 
-    /// Replace the state file with the current contents: a temporary file
-    /// beside it, synced, then renamed over it.
+    /// Replace the state file with the current contents, on disk before this
+    /// returns.
     fn write_state(&mut self) -> std::io::Result<()> {
         let Some(path) = &self.state_file else { return Ok(()) };
         let saved = SavedRef {
@@ -979,16 +978,7 @@ impl Inner {
             forges: self.forges.iter().map(|(name, forge)| (name.as_str(), SavedForgeRef { repositories: &forge.repositories })).collect(),
         };
         let bytes = serde_json::to_vec(&saved).map_err(std::io::Error::other)?;
-        let mut temporary = path.clone().into_os_string();
-        temporary.push(".new");
-        let temporary = PathBuf::from(temporary);
-        let mut file = File::create(&temporary)?;
-        file.write_all(&bytes)?;
-        file.sync_all()?;
-        std::fs::rename(&temporary, path)?;
-        if let Some(directory) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
-            File::open(directory)?.sync_all()?;
-        }
+        write_atomic(path, &bytes, None, Durability::FileAndDirectory)?;
         self.unsaved = false;
         Ok(())
     }
@@ -1148,7 +1138,7 @@ fn commit_sha(parts: &[&str]) -> String {
         hasher.update(part.as_bytes());
         hasher.update([0]);
     }
-    hasher.finalize().iter().take(20).map(|byte| format!("{byte:02x}")).collect()
+    hex::encode(&hasher.finalize()[..20])
 }
 
 fn label_color(name: &str) -> String {
