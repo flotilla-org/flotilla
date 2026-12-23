@@ -577,7 +577,7 @@ WH_VIEW_UI_FUNCTION_DEF(watch)
     for(UI_Event *evt = 0; ui_next_event(&evt);)
     {
       B32 taken = 0;
-      U64 chosen = 0;
+      size_t chosen = 0;
       WheelhouseListRow row = {0};
       B32 editing = list->edit_count != 0;
       if(!editing && is_lister && evt->kind == UI_EventKind_Press && evt->slot == UI_EventActionSlot_Accept &&
