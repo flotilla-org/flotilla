@@ -8,6 +8,9 @@
 For each commit: the wall time from its first job's start to its last job's
 end, and the runner minutes of its jobs (each job's end less its start) by OS,
 for every workflow run of the commit, and for the Buck2 workflow alone.
+`test` is the Linux tests: the minutes from the Buck2 run's first job to the end
+of its required check `Test`, the runner minutes of `Test`, of the test jobs it
+waits for and of main's action cache job (#5292), and how many ran.
 Skipped jobs take no runner. Needs `gh`, authenticated; GH_REPO names the
 repository (default flotilla-org/flotilla). Use it before and after a CI change
 and report both.
@@ -20,6 +23,7 @@ import subprocess
 import sys
 
 REPO = os.environ.get("GH_REPO", "flotilla-org/flotilla")
+TEST_JOBS = ("Test", "Buck2: tests ", "Buck2: action cache")
 
 
 def gh(path):
@@ -55,6 +59,7 @@ def usage(sha, event=None):
     total = {"linux": 0.0, "macos": 0.0, "windows": 0.0}
     buck = dict(total)
     starts, ends, buck_starts, buck_ends, pending = [], [], [], [], 0
+    tests, test_end = [], None
     for run in runs:
         for doc in gh(f"repos/{REPO}/actions/runs/{run['id']}/jobs?per_page=100&filter=latest"):
             for job in doc["jobs"]:
@@ -72,11 +77,17 @@ def usage(sha, event=None):
                     buck[os_of(job)] += minutes
                     buck_starts.append(start)
                     buck_ends.append(end)
+                    if job["name"].startswith(TEST_JOBS):
+                        tests.append(minutes)
+                    if job["name"] == "Test":
+                        test_end = end
     wall = (max(ends) - min(starts)).total_seconds() / 60 if starts else 0
     buck_wall = (max(buck_ends) - min(buck_starts)).total_seconds() / 60 if buck_starts else 0
+    test_wall = (test_end - min(buck_starts)).total_seconds() / 60 if test_end else 0
     return {"sha": sha[:10], "runs": len(runs), "pending_jobs": pending, "wall_min": round(wall, 1),
             "runner_min": {k: round(v, 1) for k, v in total.items()},
-            "buck2_wall_min": round(buck_wall, 1), "buck2_runner_min": {k: round(v, 1) for k, v in buck.items()}}
+            "buck2_wall_min": round(buck_wall, 1), "buck2_runner_min": {k: round(v, 1) for k, v in buck.items()},
+            "test": {"wall_min": round(test_wall, 1), "runner_min": round(sum(tests), 1), "jobs": len(tests)}}
 
 
 def main():
