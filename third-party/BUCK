@@ -999,6 +999,53 @@ third_party.rust_library(
 )
 
 http_archive(
+    name = "ash-0.38.0+1.3.281.crate",
+    sha256 = "0bb44936d800fea8f016d7f2311c6a4f97aebd5dc86f09906139ec848cf3a46f",
+    size_bytes = 457775,
+    strip_prefix = "ash-0.38.0+1.3.281",
+    urls = ["https://static.crates.io/crates/ash/0.38.0+1.3.281/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "ash-0.38",
+    srcs = [":ash-0.38.0+1.3.281.crate"],
+    crate = "ash",
+    crate_root = "ash-0.38.0+1.3.281.crate/src/lib.rs",
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "ash",
+        "CARGO_CRATE_NAME": "ash",
+        "CARGO_MANIFEST_DIR": "ash-0.38.0+1.3.281.crate",
+        "CARGO_PKG_AUTHORS": "Maik Klein <maikklein@googlemail.com>:Benjamin Saunders <ben.e.saunders@gmail.com>:Marijn Suijten <marijn@traverseresearch.nl>",
+        "CARGO_PKG_DESCRIPTION": "Vulkan bindings for Rust",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "ash",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/ash-rs/ash",
+        "CARGO_PKG_RUST_VERSION": "1.69.0",
+        "CARGO_PKG_VERSION": "0.38.0+1.3.281",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "38",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = [
+        "debug",
+        "default",
+        "libloading",
+        "loaded",
+        "std",
+    ],
+    platform = {
+        "linux-x86_64": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [":libloading-0.8"],
+)
+
+http_archive(
     name = "asn1-rs-0.7.2.crate",
     sha256 = "b7f43a50ac4fdca5df8e885c21b835997f0a1cdee65494a6847694a98652d9d8",
     size_bytes = 93179,
@@ -10308,6 +10355,56 @@ third_party.rust_library(
 )
 
 http_archive(
+    name = "gpu-allocator-0.28.0.crate",
+    sha256 = "51255ea7cfaadb6c5f1528d43e92a82acb2b96c43365989a28b2d44ee38f8795",
+    size_bytes = 54791,
+    strip_prefix = "gpu-allocator-0.28.0",
+    urls = ["https://static.crates.io/crates/gpu-allocator/0.28.0/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "gpu-allocator-0.28",
+    srcs = [":gpu-allocator-0.28.0.crate"],
+    crate = "gpu_allocator",
+    crate_root = "gpu-allocator-0.28.0.crate/src/lib.rs",
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "gpu_allocator",
+        "CARGO_CRATE_NAME": "gpu_allocator",
+        "CARGO_MANIFEST_DIR": "gpu-allocator-0.28.0.crate",
+        "CARGO_PKG_AUTHORS": "Traverse Research <opensource@traverseresearch.nl>",
+        "CARGO_PKG_DESCRIPTION": "Memory allocator for GPU memory in Vulkan and DirectX 12",
+        "CARGO_PKG_HOMEPAGE": "https://github.com/Traverse-Research/gpu-allocator",
+        "CARGO_PKG_NAME": "gpu-allocator",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/Traverse-Research/gpu-allocator",
+        "CARGO_PKG_RUST_VERSION": "1.71",
+        "CARGO_PKG_VERSION": "0.28.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "28",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = [
+        "hashbrown",
+        "vulkan",
+    ],
+    platform = {
+        "linux-x86_64": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [
+        ":ash-0.38",
+        ":hashbrown-0.16",
+        ":log-0.4",
+        ":presser-0.3",
+        ":thiserror-2",
+    ],
+)
+
+http_archive(
     name = "group-0.13.0.crate",
     sha256 = "f0f9ef7462f7c099f518d754361858f86d8a07af53ba9af0fe635bbccb151a63",
     size_bytes = 16526,
@@ -16315,12 +16412,18 @@ third_party.rust_library(
         "wgsl-in",
     ],
     platform = {
-        "linux-x86_64": dict(),
+        "linux-x86_64": dict(
+            features = ["spv-out"],
+            deps = [":spirv-0.4"],
+        ),
         "macos-arm64": dict(
             features = ["msl-out"],
         ),
         "wasm32": dict(),
-        "windows-msvc": dict(),
+        "windows-msvc": dict(
+            features = ["spv-out"],
+            deps = [":spirv-0.4"],
+        ),
     },
     rustc_flags = ["@$(location :naga-30-build-script-run[rustc_flags])"],
     visibility = [],
@@ -16372,12 +16475,16 @@ third_party.rust_binary(
         "wgsl-in",
     ],
     platform = {
-        "linux-x86_64": dict(),
+        "linux-x86_64": dict(
+            features = ["spv-out"],
+        ),
         "macos-arm64": dict(
             features = ["msl-out"],
         ),
         "wasm32": dict(),
-        "windows-msvc": dict(),
+        "windows-msvc": dict(
+            features = ["spv-out"],
+        ),
     },
     visibility = [],
     deps = [":cfg_aliases-0.2"],
@@ -16404,12 +16511,16 @@ third_party.buildscript_run(
         "wgsl-in",
     ],
     platform = {
-        "linux-x86_64": dict(),
+        "linux-x86_64": dict(
+            features = ["spv-out"],
+        ),
         "macos-arm64": dict(
             features = ["msl-out"],
         ),
         "wasm32": dict(),
-        "windows-msvc": dict(),
+        "windows-msvc": dict(
+            features = ["spv-out"],
+        ),
     },
     version = "30.0.2",
 )
@@ -19351,6 +19462,46 @@ third_party.rust_library(
 )
 
 http_archive(
+    name = "ordered-float-4.6.0.crate",
+    sha256 = "7bb71e1b3fa6ca1c61f383464aaf2bb0e2f8e772a1f01d486832464de363b951",
+    size_bytes = 23633,
+    strip_prefix = "ordered-float-4.6.0",
+    urls = ["https://static.crates.io/crates/ordered-float/4.6.0/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "ordered-float-4",
+    srcs = [":ordered-float-4.6.0.crate"],
+    crate = "ordered_float",
+    crate_root = "ordered-float-4.6.0.crate/src/lib.rs",
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "ordered_float",
+        "CARGO_CRATE_NAME": "ordered_float",
+        "CARGO_MANIFEST_DIR": "ordered-float-4.6.0.crate",
+        "CARGO_PKG_AUTHORS": "Jonathan Reem <jonathan.reem@gmail.com>:Matt Brubeck <mbrubeck@limpet.net>",
+        "CARGO_PKG_DESCRIPTION": "Wrappers for total ordering on floats",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "ordered-float",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/reem/rust-ordered-float",
+        "CARGO_PKG_RUST_VERSION": "1.60",
+        "CARGO_PKG_VERSION": "4.6.0",
+        "CARGO_PKG_VERSION_MAJOR": "4",
+        "CARGO_PKG_VERSION_MINOR": "6",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    platform = {
+        "linux-x86_64": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [":num-traits-0.2"],
+)
+
+http_archive(
     name = "ordered-stream-0.2.0.crate",
     sha256 = "9aa2b01e1d916879f73a53d01d1d6cee68adbb31d6d9177a8cfce093cced1d50",
     size_bytes = 19077,
@@ -21365,6 +21516,45 @@ third_party.rust_library(
     },
     visibility = [],
     deps = [":zerocopy-0.8"],
+)
+
+http_archive(
+    name = "presser-0.3.1.crate",
+    sha256 = "e8cf8e6a8aa66ce33f63993ffc4ea4271eb5b0530a9002db8455ea6050c77bfa",
+    size_bytes = 20946,
+    strip_prefix = "presser-0.3.1",
+    urls = ["https://static.crates.io/crates/presser/0.3.1/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "presser-0.3",
+    srcs = [":presser-0.3.1.crate"],
+    crate = "presser",
+    crate_root = "presser-0.3.1.crate/src/lib.rs",
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "presser",
+        "CARGO_CRATE_NAME": "presser",
+        "CARGO_MANIFEST_DIR": "presser-0.3.1.crate",
+        "CARGO_PKG_AUTHORS": "Embark <opensource@embark-studios.com>:Gray Olson <gray@grayolson.com",
+        "CARGO_PKG_DESCRIPTION": "A crate to help you copy things into raw buffers without invoking spooky action at a distance (undefined behavior).",
+        "CARGO_PKG_HOMEPAGE": "https://github.com/EmbarkStudios/presser",
+        "CARGO_PKG_NAME": "presser",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/EmbarkStudios/presser",
+        "CARGO_PKG_RUST_VERSION": "1.64",
+        "CARGO_PKG_VERSION": "0.3.1",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "3",
+        "CARGO_PKG_VERSION_PATCH": "1",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    platform = {
+        "linux-x86_64": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
 )
 
 http_archive(
@@ -27877,12 +28067,16 @@ third_party.rust_library(
         "const_new",
     ],
     platform = {
-        "linux-x86_64": dict(),
+        "linux-x86_64": dict(
+            features = ["union"],
+        ),
         "macos-arm64": dict(
             features = ["union"],
         ),
         "wasm32": dict(),
-        "windows-msvc": dict(),
+        "windows-msvc": dict(
+            features = ["union"],
+        ),
     },
     visibility = [],
 )
@@ -28050,6 +28244,46 @@ third_party.rust_library(
         ),
     },
     visibility = [],
+)
+
+http_archive(
+    name = "spirv-0.4.0+sdk-1.4.341.0.crate",
+    sha256 = "d9571ea910ebd84c86af4b3ed27f9dbdc6ad06f17c5f96146b2b671e2976744f",
+    size_bytes = 41285,
+    strip_prefix = "spirv-0.4.0+sdk-1.4.341.0",
+    urls = ["https://static.crates.io/crates/spirv/0.4.0+sdk-1.4.341.0/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "spirv-0.4",
+    srcs = [":spirv-0.4.0+sdk-1.4.341.0.crate"],
+    crate = "spirv",
+    crate_root = "spirv-0.4.0+sdk-1.4.341.0.crate/lib.rs",
+    edition = "2018",
+    env = {
+        "CARGO_BIN_NAME": "spirv",
+        "CARGO_CRATE_NAME": "spirv",
+        "CARGO_MANIFEST_DIR": "spirv-0.4.0+sdk-1.4.341.0.crate",
+        "CARGO_PKG_AUTHORS": "Lei Zhang <antiagainst@gmail.com>",
+        "CARGO_PKG_DESCRIPTION": "Rust definition of SPIR-V structs and enums",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "spirv",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/gfx-rs/rspirv",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.4.0+sdk-1.4.341.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "4",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    platform = {
+        "linux-x86_64": dict(),
+        "windows-msvc": dict(),
+    },
+    visibility = [],
+    deps = [":bitflags-2"],
 )
 
 alias(
@@ -34282,6 +34516,7 @@ third_party.rust_library(
         "noop",
         "parking_lot",
         "std",
+        "vulkan",
         "wgpu-core",
         "wgsl",
     ],
@@ -34340,6 +34575,7 @@ third_party.rust_binary(
         "noop",
         "parking_lot",
         "std",
+        "vulkan",
         "wgpu-core",
         "wgsl",
     ],
@@ -34374,6 +34610,7 @@ third_party.buildscript_run(
         "noop",
         "parking_lot",
         "std",
+        "vulkan",
         "wgpu-core",
         "wgsl",
     ],
@@ -34424,6 +34661,7 @@ third_party.rust_library(
         "metal",
         "noop",
         "std",
+        "vulkan",
         "wgsl",
     ],
     platform = {
@@ -34508,6 +34746,7 @@ third_party.rust_binary(
         "metal",
         "noop",
         "std",
+        "vulkan",
         "wgsl",
     ],
     platform = {
@@ -34559,6 +34798,7 @@ third_party.buildscript_run(
         "metal",
         "noop",
         "std",
+        "vulkan",
         "wgsl",
     ],
     platform = {
@@ -34660,7 +34900,10 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PATCH": "1",
         "CARGO_PKG_VERSION_PRE": "",
     },
-    features = ["renderdoc"],
+    features = [
+        "renderdoc",
+        "vulkan",
+    ],
     platform = {
         "linux-x86_64": dict(),
         "windows-msvc": dict(),
@@ -34707,10 +34950,20 @@ third_party.rust_library(
             features = [
                 "portable-atomic",
                 "renderdoc",
+                "vulkan",
             ],
             deps = [
+                ":arrayvec-0.7",
+                ":ash-0.38",
+                ":bytemuck-1",
+                ":gpu-allocator-0.28",
+                ":libc-0.2",
                 ":libloading-0.8",
+                ":ordered-float-4",
+                ":parking_lot-0.12",
+                ":profiling-1",
                 ":renderdoc-sys-1",
+                ":smallvec-1",
             ],
         ),
         "macos-arm64": dict(
@@ -34740,10 +34993,20 @@ third_party.rust_library(
             features = [
                 "portable-atomic",
                 "renderdoc",
+                "vulkan",
             ],
             deps = [
+                ":arrayvec-0.7",
+                ":ash-0.38",
+                ":bytemuck-1",
+                ":gpu-allocator-0.28",
                 ":libloading-0.8",
+                ":ordered-float-4",
+                ":parking_lot-0.12",
+                ":profiling-1",
                 ":renderdoc-sys-1",
+                ":smallvec-1",
+                ":windows-0.62",
             ],
         ),
     },
@@ -34792,6 +35055,7 @@ third_party.rust_binary(
             features = [
                 "portable-atomic",
                 "renderdoc",
+                "vulkan",
             ],
         ),
         "macos-arm64": dict(
@@ -34805,6 +35069,7 @@ third_party.rust_binary(
             features = [
                 "portable-atomic",
                 "renderdoc",
+                "vulkan",
             ],
         ),
     },
@@ -34833,6 +35098,7 @@ third_party.buildscript_run(
             features = [
                 "portable-atomic",
                 "renderdoc",
+                "vulkan",
             ],
         ),
         "macos-arm64": dict(
@@ -34846,6 +35112,7 @@ third_party.buildscript_run(
             features = [
                 "portable-atomic",
                 "renderdoc",
+                "vulkan",
             ],
         ),
     },
@@ -35239,6 +35506,8 @@ third_party.rust_library(
         "Wdk_System_SystemServices",
         "Wdk_System_Threading",
         "Win32",
+        "Win32_Devices",
+        "Win32_Devices_Display",
         "Win32_Foundation",
         "Win32_Globalization",
         "Win32_Graphics",

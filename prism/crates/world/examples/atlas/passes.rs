@@ -4,10 +4,9 @@ use std::time::Instant;
 /// A spare, unindexed water vertex asks for both water passes without
 /// changing a single visible triangle. Compare the same moving cameras.
 #[test]
-#[ignore = "requires Metal, run with an idle GPU"]
+#[ignore = "requires a graphics adapter, run with an idle GPU"]
 fn dry_view_cost() -> Result<(), Box<dyn std::error::Error>> {
-    let adapter = block_on(Instance::default().request_adapter(&Default::default()))?;
-    let (device, queue) = block_on(adapter.request_device(&Default::default()))?;
+    let (device, queue) = gpu::open()?;
     let format = TextureFormat::Rgba8UnormSrgb;
     let mut renderers = [false, true].map(|_| Renderer::new(&device, format));
     let size = Extent3d {

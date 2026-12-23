@@ -1,0 +1,56 @@
+# Visual fixtures
+
+One command draws the views of the `coupe`, `workspace` and `atlas` examples
+and the clay and lattice studies, 83 in all, and compares them with a
+reference set. It needs a Metal or Vulkan adapter, and no window or display.
+From the repository root:
+
+```sh
+cargo run --release --locked -p prism-world --features performance --example visual -- /tmp/prism-visual
+```
+
+The directory must not already hold a run. It receives
+
+* `report.md`: the adapter and driver, those of the reference set, the limits
+  and the result for every view.
+* `images/`: every view at full size.
+* `comparison/`: for every view the reference, this run, and their difference
+  multiplied by eight, side by side.
+* `reduced/`: the views as they are compared, with the adapter's name. This is
+  a reference set for another run.
+
+The command fails when a view is over a limit, has no reference or was not
+drawn, and when there is no adapter. It uses the fastest adapter. Set
+`WGPU_ADAPTER_NAME` to part of another's name to use that one.
+
+`--only <group>` draws one group: stock, launch, spray, trackside, wing,
+arches, shore, workspace, atlas or studies.
+
+## Compare two machines
+
+Run the command on both, copy `reduced/` from the first to the second, and
+name it there:
+
+```sh
+cargo run --release --locked -p prism-world --features performance --example visual -- /tmp/prism-card --reference /tmp/from-the-mac/reduced
+```
+
+To replace the reference set in `reference/`, copy `reduced/` over it after
+looking at the images. `adapter.txt` in the set says what drew it.
+
+## The limits
+
+Each view is reduced to the mean of every 4 × 4 pixel cell. Then
+
+* the mean difference over all cells and channels may be at most 1 of 255, and
+* at most 0.5% of cells may have a channel more than 24 of 255 off.
+
+Drivers may round differently and place an edge a fraction of a pixel apart,
+so exact equality only holds for one driver. The limits lie between what two
+correct drivers were seen to differ by and the smallest errors tried:
+
+* TODO: measured again and filled in with the reference set, once #5328 is on main.
+
+The mean catches a small change over the whole view, such as a colour
+conversion or exposure. The share of cells catches a local one. A defect
+smaller than these limits passes, so look at `comparison/` as well.

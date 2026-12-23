@@ -1,6 +1,6 @@
 # Atlas · synthetic workspace replay
 
-From the repository root on macOS with Metal and the supplemental Arial fonts installed, allow 1.5 GB for intermediate frames.
+From the repository root allow 1.5 GB for intermediate frames.
 
 ```sh
 world=prism/crates/world
@@ -10,6 +10,8 @@ cargo run --release --locked --manifest-path "$world/Cargo.toml" --example atlas
 uv run --with pillow==13.0.0 --with imageio-ffmpeg==0.8.2 python "$world/examples/atlas/labels.py" "$out"
 ```
 
+The captures need a Metal or Vulkan adapter. The labels use the supplemental Arial fonts of macOS.
+
 Review `atlas.mp4` (12 seconds at 24 fps), `workspace.png`, `engine.png` and `scheduler.png`. Append `quick` to the Cargo run command for stills only. The raw 1600 × 900 sRGB RGBA8 captures are numbered by frame.
 
 Each island represents a project, each smaller disc a workstream, each tower a terminal. Packets move along six directed relationships. The gold terminal stays selected on the trip into Engine, Scheduler and back. Pulsing windows represent simulated traffic. Tower heights are illustrative. The Rust fixture builds one layout, then updates prebound vertex ranges and a scripted camera. Prism renders all geometry. Pillow adds screen-space captions from projected anchors during export. Only the selected branch has detailed labels.
@@ -18,7 +20,7 @@ This is an offline design study. It uses a fixed fixture, synchronous readback a
 
 ### Dry scene pass comparison
 
-On macOS, run from `prism/crates/world` with the GPU idle.
+Run from `prism/crates/world` with the GPU idle.
 
 ```sh
 cargo test --locked --offline --release --no-default-features --example atlas dry_view_cost -- --ignored --nocapture

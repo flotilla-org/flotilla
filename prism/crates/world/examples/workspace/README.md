@@ -1,6 +1,6 @@
 # Workspace replay
 
-Run from prism/crates/world on a Metal host.
+Run from prism/crates/world on a machine with a Metal or Vulkan adapter.
 
 ```sh
 cargo run --release --locked --example workspace -- /tmp/prism-workspace

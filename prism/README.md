@@ -1,6 +1,6 @@
 # Prism
 
-Prism provides reusable scene data and a Metal-backed renderer. This intake
+Prism provides reusable scene data and a renderer for Metal and Vulkan. This intake
 has no dependency on Wheelhouse or Orbit. The caller owns its data, camera,
 input and presentation targets.
 
@@ -30,11 +30,26 @@ their lifetime and the input clock. Build the optional scene families
 explicitly. The default feature set excludes them.
 
 The generated WGSL travels with the Slang sources. Run hardware-dependent
-checks separately on Metal, including the optional display and equipment
-bindings together.
+checks separately on a machine with a graphics adapter, including the
+optional display and equipment bindings together.
 
 ```sh
 cargo test --locked -p prism-world --features performance,surface-map,lakeside-shaders --lib -- render:: meter::gpu_meter --ignored --test-threads=1
+```
+
+They need no window or display server, and fail when there is no adapter. On
+Linux they use Vulkan. A machine without a graphics card can use Mesa's
+software driver, lavapipe (Debian and Ubuntu package `mesa-vulkan-drivers`).
+To choose lavapipe on a machine that also has a card, set `VK_DRIVER_FILES`
+to its `lvp_icd` file under `/usr/share/vulkan/icd.d`. Add `--release` there.
+Most checks then take under 30 seconds each. The two `render::race_test::`
+checks took 14 and 20 minutes on two threads each.
+
+To see what the renderer draws, and compare it with a reference set, run the
+[visual fixtures](crates/world/examples/visual/README.md).
+
+```sh
+cargo run --release --locked -p prism-world --features performance --example visual -- /tmp/prism-visual
 ```
 
 ## Host ownership
@@ -94,7 +109,7 @@ synchronously and subsequent accesses reuse it. Plan for this cost when
 choosing the policy. This doesn't change shader fidelity, resolution,
 or the passes a scene may use.
 
-On Metal, run the first-use and race image comparisons with
+Run the first-use and race image comparisons with
 
 ```sh
 cargo test --locked -p prism-world --features performance,surface-map --lib -- render::pipeline:: render::race_test:: --ignored --test-threads=1
@@ -124,7 +139,7 @@ requests share compilation with each other and with drawing. A draw
 that arrives before completion can still wait. Readiness covers the
 pipeline only, excluding textures, uploads and GPU execution.
 
-The Metal race test records which groups were first used during a
+The race test records which groups were first used during a
 visit, then requests those groups on a fresh renderer before replaying
 the same camera schedule. The host controls ordering and prediction.
 The separate Wheelhouse trial limits speculative scheduling to its replay.
@@ -143,5 +158,5 @@ The host joined the worker before the cut. These isolated timings
 show where the work ran. They do not measure concurrent playback,
 production latency or display intervals. Program and master captures
 on ticks 0, 12, 41 and 69 matched the eager reference byte for byte
-in both modes. Add `--nocapture` to the Metal command above to see
+in both modes. Add `--nocapture` to the race command above to see
 the first-frame and worker times.

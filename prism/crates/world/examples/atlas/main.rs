@@ -4,19 +4,37 @@ use glam::Vec3;
 use prism_world::{Renderer, Sun};
 use std::{fs, path::Path};
 use wgpu::*;
-#[path = "../../src/support.rs"]
-mod support;
-use support::block_on;
+#[path = "../visual/gpu.rs"]
+mod gpu;
+use gpu::{Check, Save};
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Check<()> {
     let output = std::env::args_os().nth(1).expect("output directory");
     let out = Path::new(&output);
     fs::create_dir_all(out)?;
-    let adapter = block_on(Instance::default().request_adapter(&Default::default()))?;
-    let (device, queue) = block_on(adapter.request_device(&Default::default()))?;
+    let (device, queue) = gpu::open()?;
+    let quick = std::env::args().nth(2).is_some();
+    let mut labels = std::io::BufWriter::new(fs::File::create(out.join("anchors"))?);
+    capture(
+        &device,
+        &queue,
+        quick,
+        &mut labels,
+        &mut gpu::raw(out.into()),
+    )
+}
+
+/// Draw the city's flight, or four frames of it when `quick`.
+pub fn capture(
+    device: &Device,
+    queue: &Queue,
+    quick: bool,
+    labels: &mut impl std::io::Write,
+    save: Save<'_>,
+) -> Check<()> {
     let format = TextureFormat::Rgba8UnormSrgb;
 
-    let mut renderer = Renderer::new(&device, format);
+    let mut renderer = Renderer::new(device, format);
     let size = Extent3d {
         width: 1600,
         height: 900,
@@ -50,29 +68,27 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     city.select(0);
     let full = std::env::var_os("ATLAS_FULL_UPLOADS").is_some();
     let mut frames = 0;
-    let quick = std::env::args().nth(2).is_some();
-    let mut labels = std::io::BufWriter::new(fs::File::create(out.join("anchors"))?);
     let topology = city.mesh.vertices.as_ptr();
     for frame in 0..288 {
         if quick && ![0, 120, 180, 260].contains(&frame) {
             continue;
         }
-        let camera = city.update(frame, &mut labels)?;
+        let camera = city.update(frame, labels)?;
         assert_eq!(city.mesh.vertices.as_ptr(), topology);
         let mut e = device.create_command_encoder(&Default::default());
         if frames == 0 || full {
-            renderer.prepare(&device, &queue, &mut e, &city.mesh, sun);
+            renderer.prepare(device, queue, &mut e, &city.mesh, sun);
         } else {
             assert!(renderer.refresh_vertices(
-                &queue,
+                queue,
                 city.first_dynamic,
                 &city.mesh.vertices[city.first_dynamic..]
             ));
         }
         frames += 1;
         assert!(renderer.redraw(
-            &device,
-            &queue,
+            device,
+            queue,
             &mut e,
             &view,
             [size.width, size.height],
@@ -94,9 +110,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         queue.submit([e.finish()]);
         buffer.slice(..).map_async(MapMode::Read, |r| r.unwrap());
         device.poll(PollType::wait_indefinitely())?;
-        fs::write(
-            out.join(format!("{frame}.rgba")),
-            &*buffer.slice(..).get_mapped_range()?,
+        save(
+            &frame.to_string(),
+            [size.width, size.height],
+            &buffer.slice(..).get_mapped_range()?,
         )?;
         buffer.unmap();
     }
