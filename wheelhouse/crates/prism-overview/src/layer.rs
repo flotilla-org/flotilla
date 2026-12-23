@@ -485,7 +485,7 @@ mod tests {
         let lease = a.lease.clone().unwrap();
         let shown = a.shown;
         assert!(a.replace_motion(initial, MotionProvider::Resident));
-        assert_eq!(tick(&mut a, 0.), Step::Waiting);
+        assert_eq!(a.without_replies(|a| tick(a, 0.)), Step::Waiting);
         let late = a.results.recv_timeout(PATIENCE).unwrap();
         assert!(matches!(&late, Delivery::Frame(rev, _, Some(snapshot)) if *rev == a.scene.rev && snapshot.compatible(&a.scene)));
         present(&mut b, 0.75);

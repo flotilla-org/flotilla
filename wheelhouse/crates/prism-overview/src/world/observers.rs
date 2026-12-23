@@ -254,7 +254,7 @@ fn unread_or_closed_observer_does_not_block_the_other_window<H: TestHost>() {
     let mut b = Layer::open(H::host(), LayerOptions { pooled: true, models: false }, None).unwrap();
     let tiles = [FlatTile::default()];
     let mut window = H::window();
-    assert_eq!(a.submit_flat(&tiles, 128, 128, &mut window), Step::Waiting);
+    assert_eq!(a.without_replies(|a| a.submit_flat(&tiles, 128, 128, &mut window)), Step::Waiting);
     let start = Instant::now();
     let mut render = |width| loop {
         match b.submit_flat(&tiles, width, 128, &mut window) {

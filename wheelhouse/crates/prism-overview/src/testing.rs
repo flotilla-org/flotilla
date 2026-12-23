@@ -1,9 +1,12 @@
 //! Counts each thread's allocations, and stands in for a window.
 use crate::host::{texture, Host};
+use crate::layer::Layer;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::error::Error;
 use std::fmt::Debug;
+use std::mem::swap;
+use std::sync::mpsc::sync_channel;
 use std::time::Duration;
 use wgpu::{Device, Queue, Texture, TextureView};
 
@@ -59,6 +62,18 @@ impl Host for Headless {
 /// How long a test waits for a worker. A loaded machine can take many
 /// seconds to compile the shaders, and only a failing test waits it out.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(60);
+
+impl<H: Host> Layer<H> {
+    /// Submit without collecting. The worker can answer within the call that
+    /// submits, so a test that wants the reply later has to keep it back.
+    pub(crate) fn without_replies<R>(&mut self, submit: impl FnOnce(&mut Self) -> R) -> R {
+        let (_open, mut empty) = sync_channel(1);
+        swap(&mut self.results, &mut empty);
+        let result = submit(self);
+        swap(&mut self.results, &mut empty);
+        result
+    }
+}
 
 /// A host the worker's tests run on.
 pub(crate) trait TestHost: Host<Window: Copy + PartialEq + Debug> {
