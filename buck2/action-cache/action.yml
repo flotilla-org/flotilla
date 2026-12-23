@@ -12,6 +12,12 @@ inputs:
   max-size:
     description: Its cap in GiB
     required: true
+  packages:
+    description: >-
+      Every system package a job sharing this cache can install, after
+      `apt-get update`. Jobs that install different ones of them then use one
+      cache, named by what all of them would install.
+    default: ''
   save:
     description: "'true' to save the next cache"
     required: true
@@ -26,8 +32,16 @@ runs:
       shell: bash
       env:
         NAME: ${{ inputs.name }}
+        PACKAGES: ${{ inputs.packages }}
       run: |
-        dpkg-query -W -f '${Package} ${Version}\n' | grep -E -- '-dev |^(gcc|g\+\+|cpp|binutils|libc6|libstdc\+\+6)(-[0-9]+)? ' \
+        # What is installed, and what installing PACKAGES would add or upgrade
+        # (`Inst name [old] (new ...)`), which comes first and so is kept.
+        {
+          if [ -n "$PACKAGES" ]; then
+            apt-get install --simulate $PACKAGES | sed -nE 's/^Inst ([^ ]+) (\[[^]]*\] )?\(([^ ]+) .*/\1 \3/p'
+          fi
+          dpkg-query -W -f '${Package} ${Version}\n'
+        } | LC_ALL=C sort -s -u -t ' ' -k 1,1 | grep -E -- '-dev |^(gcc|g\+\+|cpp|binutils|libc6|libstdc\+\+6)(-[0-9]+)? ' \
           > "$RUNNER_TEMP/$NAME-packages.txt"
         salt="--salt $ImageOS --salt-file rust-toolchain.toml --salt-file $RUNNER_TEMP/$NAME-packages.txt"
         echo "salt=$salt" >> "$GITHUB_OUTPUT"
