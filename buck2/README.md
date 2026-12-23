@@ -280,6 +280,9 @@ buck2/platform_tests.py macos --base origin/main   # what the macOS job would ru
 buck2/ci_usage.py --pr 5009                         # CI wall time and runner minutes per commit
 ```
 
+- **Test**: the select job splits the tests a change can affect into jobs that run side by
+  side, each building only what its own tests need, and `Test`, the required check, passes when
+  all of them have ("The Linux test jobs" below).
 - **Format**: `<pkg>-rustfmt`'s `[check]` runs the stable toolchain's rustfmt over the crate's
   target roots with its project's `rustfmt.toml`. Every project formats on stable (#5004).
 - **Clippy**: the prelude's `[clippy.txt]` of every library, binary and test target. Each
@@ -305,6 +308,49 @@ buck2/ci_usage.py --pr 5009                         # CI wall time and runner mi
   the change can affect. A `(target, [filters])` entry runs only the named tests.
 - **Repository checks**: the Git boundary (Format), and the build graph and rigging's
   project dependencies (generated files).
+
+## The Linux test jobs
+
+`buck2/test_shards.py plan` splits the selected tests by what each took in earlier runs (#5292).
+A job's expected time is its tests' plus the building they need, which its tests share, over four
+cores, so tests over one expensive library stay together. It takes the fewest jobs that each end
+within 15 minutes of building and testing (`GOAL`), at most 6 (`MAX_SHARDS`), so a small change
+runs in one. A pull request, a push to main and a manual run all split the same way. The select
+job's summary shows the split. With the `ci:full` label a pull request runs every Linux test,
+which a change to the split itself wants: it alters no target, so it selects none.
+
+- **A new test** needs no listing. Until a run has timed it, it counts as 20 seconds.
+- **A slow test** finds its place by itself: each run records the time of every test that passed
+  and of every target it built, as the mean of the earlier time and its own, so the next split
+  makes room for it. One test target cannot be split: when it alone passes 5 minutes, shard it
+  (`TEST_SHARDS`, above).
+- **The times** are the `linux-test-times` artifact each run's `Test` job uploads. A split reads
+  the newest five of any branch. Without them every test counts alike: the jobs are uneven, and
+  still run everything.
+- **System packages**: a job installs only those its tests need. `SYSTEM` in `test_shards.py`
+  names them by a target that needs them, so a test above that target gets them. A new
+  dependency on the host goes there, or the job that builds it fails.
+- **Targets no test needs** (examples, release variants) are built by one of the jobs.
+
+`Test` fails when a test job failed, was cancelled or never started. GitHub's "Re-run failed
+jobs" reruns those and `Test` alone, on the same split. The jobs are named
+`Buck2: tests <n> (<projects>)`, and `<n>`'s targets are in the run's `linux-test-plan` artifact.
+To list the ones that did not pass:
+
+```sh
+gh api --paginate "repos/flotilla-org/flotilla/actions/runs/$run/jobs?per_page=100" --jq \
+  '.jobs[] | select((.name | startswith("Buck2: tests ")) and .status == "completed" and .conclusion != "success" and .conclusion != "skipped") | .name'
+```
+
+To see a split without running it:
+
+```sh
+base=$(git merge-base origin/main HEAD)
+buck2/affected_tests.py "$base" HEAD > /tmp/tests.txt
+buck2/affected_tests.py --build "$base" HEAD > /tmp/targets.txt
+buck2/test_shards.py times --out /tmp/times.json      # needs gh
+buck2/test_shards.py plan --tests /tmp/tests.txt --targets /tmp/targets.txt --times /tmp/times.json --out /tmp/plan.json
+```
 
 ## Release builds
 
@@ -388,12 +434,14 @@ another toolchain misses instead of reusing a different compiler's output. Under
 rustc's incremental mode is off, as its actions are never cached.
 
 The staging lane (`flotilla/scripts/staging-lane/build-generation`) keeps the cache in its work
-directory, and its server runs in the build's container. CI's Linux Test job restores main's
-from GitHub's Actions cache (keyed by the salt) to `/mnt`; a push to main or a manual run saves
-the next one when the job passes and drops the older ones on its ref. Pull requests read main's
-and save none, as the repository's caches share 10 GB, and build only the targets their change
-can affect (`buck2/affected_tests.py --build`, by the rules that select their tests); a push to
-main builds `//...`. CI passes `--upload-limit 24`: an action whose outputs pass 24 MiB (most
+directory, and its server runs in the build's container. CI's Linux test jobs restore main's
+from GitHub's Actions cache (keyed by the salt) to `/mnt` and save none, as the repository's
+caches share 10 GB, and build only the targets the change can affect
+(`buck2/affected_tests.py --build`, by the rules that select the tests). On a push to main or a
+manual run the `Buck2: action cache` job, which nothing waits for, builds `//...`, saves the next
+one when it passes and drops the older ones on its ref. The test jobs install different system
+packages and share one cache, so its salt names what installing all of them would give
+(`packages` of `buck2/action-cache`). CI passes `--upload-limit 24`: an action whose outputs pass 24 MiB (most
 test binaries, the binaries' links, the staticlibs, the largest rlibs) is not written, which
 keeps what a `//...` build reads and writes to about 3.7 GiB. Each save carries the restored
 entries forward, so CI's `--max-size 5` is what a saved cache comes to once main has moved
