@@ -2,9 +2,10 @@
 //! holding its subject, so a verb's command runs here as the caller, whom the route checked
 //! against the subject (#4967), and answers with the value it came to. A verb about a subject homed elsewhere
 //! is called at that home through its front door, as a command is.
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use async_trait::async_trait;
+use flotilla_address::Address;
 use flotilla_core::{in_process::InProcessDaemon, owner_calls::Called};
 use flotilla_crew::verbs::{ConvoyCommands, MessageCall};
 use flotilla_protocol::{
@@ -12,6 +13,7 @@ use flotilla_protocol::{
     verbs::{Invocation, Invoked},
     Command, CommandAction, CommandCaller, CommandValue, Message, Request, Response, ResponseResult,
 };
+use serde_json::{Map, Value};
 
 use super::invoke::{Homes, NotRun};
 use crate::server::{remote_commands::RemoteCommandRouter, request_dispatch::RequestDispatcher};
@@ -78,8 +80,37 @@ impl ConvoyCommands for RoutedCommands {
         })
     }
 
+    /// `convoy.wait` at the convoys' home, whose call is held open until it answers, by its
+    /// own deadline.
+    async fn wait_at(
+        &self,
+        caller: &CommandCaller,
+        home: &str,
+        namespace: &str,
+        convoys: &[Address],
+        timeout: Duration,
+    ) -> Result<Vec<Value>, String> {
+        let request = Invocation {
+            invocation: uuid::Uuid::new_v4().to_string(),
+            subjects: convoys.iter().map(ToString::to_string).collect(),
+            params: Map::from_iter([("timeout".to_owned(), Value::String(timeout.as_secs().to_string()))]),
+        };
+        let homes = HomeCalls { daemon: Arc::clone(&self.daemon) };
+        let invoked = homes.invoke(home, caller, namespace, "convoy.wait", request).await.map_err(|not_run| match not_run {
+            NotRun::Refused(reason) | NotRun::Unreached(reason) => reason,
+        })?;
+        let outcome = invoked.outcomes.into_iter().next().ok_or("its home answered with no outcome")?;
+        match outcome.result {
+            Some(mut result) => match result["convoys"].take() {
+                Value::Array(convoys) => Ok(convoys),
+                _ => Err("its home answered no convoys".into()),
+            },
+            None => Err(outcome.reason.or(outcome.error).unwrap_or_else(|| "its home answered nothing".into())),
+        }
+    }
+
     /// A message verb, run here as the caller (#5002).
-    async fn message(&self, caller: &CommandCaller, call: MessageCall) -> Result<serde_json::Value, String> {
+    async fn message(&self, caller: &CommandCaller, call: MessageCall) -> Result<Value, String> {
         match call {
             MessageCall::Send(send) => {
                 let namespace = match &send.namespace {
@@ -89,9 +120,7 @@ impl ConvoyCommands for RoutedCommands {
                 let message = self.daemon.message_send(caller, &namespace, &send).await?;
                 Ok(flotilla_crew::verbs::sent(&message))
             }
-            MessageCall::Acknowledge { message } => {
-                self.daemon.message_acknowledge(caller, &message).await.map(|()| serde_json::Value::Null)
-            }
+            MessageCall::Acknowledge { message } => self.daemon.message_acknowledge(caller, &message).await.map(|()| Value::Null),
             MessageCall::Answer { message, text } => {
                 self.daemon.message_answer(caller, &message, &text).await.map(|reply| flotilla_crew::verbs::answered(&reply))
             }

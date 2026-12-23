@@ -12,7 +12,7 @@ use flotilla_engine_messages::{
     inbox_view::{waiting_on, INBOX},
     Taker, PERSON,
 };
-use flotilla_messaging::{Intent, IntentReference};
+use flotilla_messaging::{Intent, IntentReference, QuestionStanding};
 use flotilla_protocol::CommandCaller;
 use flotilla_protocol::{Command, CommandAction, CommandValue, PersonInboxItem, PersonInboxResponse};
 use flotilla_resources::{attentions::Attentions, Convoy, MessageRelation, ResourceObject};
@@ -199,9 +199,15 @@ struct QuestionsOnTheEngine(std::sync::Arc<flotilla_engine_messages::MessagePrim
 
 #[async_trait::async_trait]
 impl QuestionMessages for QuestionsOnTheEngine {
-    async fn address(&self, namespace: &str, convoy: &ResourceObject<Convoy>, question: &ChildQuestion) -> Result<Option<Address>, String> {
+    async fn standing(
+        &self,
+        namespace: &str,
+        convoy: &ResourceObject<Convoy>,
+        question: &ChildQuestion,
+    ) -> Result<QuestionStanding, String> {
         let supervisor = question.supervisor.as_ref().map(|supervisor| (supervisor.convoy.as_str(), supervisor.role.as_str()));
-        self.0.question_message(namespace, &convoy.metadata.name, &question.role, question.message.as_deref(), supervisor).await
+        let seat = (convoy.metadata.name.as_str(), question.role.as_str());
+        self.0.question_standing(namespace, seat, question.began_at, question.message.as_deref(), supervisor).await
     }
 
     /// The stall-judge's messages come and go without their convoy changing.

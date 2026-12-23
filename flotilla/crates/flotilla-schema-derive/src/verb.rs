@@ -4,7 +4,8 @@
 //! `invocation`, `idempotent`, `set`, `result = "kind"`, `crew(own, started, project, supervised)`,
 //! the ways a crew caller may reach the verb's subjects (#4967), and `here`, a verb run where the
 //! caller connects rather than at its subject's home (#4967); each
-//! named field is a parameter, typed by its Rust type through `Param`, and refined by
+//! named field is a parameter, described by its doc comment, typed by its Rust type through `Param`,
+//! and refined by
 //! `#[param(text)]`, `#[param(options("a", "b"))]`, `#[param(subject = "kind")]` and
 //! `#[param(default = "...")]`. A kind names its `flotilla_verbs::Kind` variant in snake case,
 //! so a kind that is none does not compile.
@@ -144,13 +145,31 @@ fn param(field: &syn::Field) -> syn::Result<TokenStream> {
         Some(default) => quote!(::core::option::Option::Some(#default)),
         None => quote!(::core::option::Option::None),
     };
+    let help = match doc(field) {
+        Some(help) => quote!(::core::option::Option::Some(#help)),
+        None => quote!(::core::option::Option::None),
+    };
     Ok(quote!(::flotilla_verbs::ParamDeclaration {
         name: #name,
+        help: #help,
         ty: #ty_tokens,
         required: #required,
         default: #default,
         options: ::std::vec![#(#options),*],
     }))
+}
+
+/// `field`'s doc comment, its lines joined and its paragraphs kept.
+fn doc(field: &syn::Field) -> Option<String> {
+    let lines = field.attrs.iter().filter(|attr| attr.path().is_ident("doc")).filter_map(|attr| match &attr.meta {
+        syn::Meta::NameValue(syn::MetaNameValue { value: syn::Expr::Lit(syn::ExprLit { lit: syn::Lit::Str(text), .. }), .. }) => {
+            Some(text.value().trim().to_owned())
+        }
+        _ => None,
+    });
+    let text = lines.collect::<Vec<_>>();
+    let paragraphs = text.split(String::is_empty).map(|lines| lines.join(" ")).filter(|paragraph| !paragraph.is_empty());
+    Some(paragraphs.collect::<Vec<_>>().join("\n")).filter(|text| !text.is_empty())
 }
 
 pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {

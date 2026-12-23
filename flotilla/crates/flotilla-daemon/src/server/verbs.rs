@@ -39,7 +39,7 @@ impl Verbs {
     pub(crate) fn listing(&self) -> serde_json::Value {
         const LISTED: [&str; 11] =
             ["name", "subject", "label", "help", "effect", "idempotent", "picks", "when", "crew", "result_subject", "broken"];
-        const PARAM: [&str; 5] = ["name", "type", "required", "default", "options"];
+        const PARAM: [&str; 6] = ["name", "help", "type", "required", "default", "options"];
         let (verbs, params) = self.catalog.rows();
         let pick = |row: &flotilla_protocol::table::Row, keys: &[&str]| -> serde_json::Map<String, serde_json::Value> {
             keys.iter()

@@ -3,6 +3,7 @@
 //! pushed and for `convoy.wait`, which an outside harness polls instead.
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use flotilla_messaging::QuestionStanding;
 use flotilla_resources::{
     promises::{artifact_reference_name, PromiseKind, PromiseState},
     Artifact, Convoy, ConvoyPhase, ResourceError, ResourceObject, StallCause, StallEvidenceSource, StallRung, StallSupervisor,
@@ -10,6 +11,8 @@ use flotilla_resources::{
 };
 use flotilla_store::kind_ports::KindKeyed;
 use serde::Serialize;
+
+use crate::convoy::failed_work_reason;
 
 /// The most of a report's text a turn or a wait carries inline (#4969); the rest is read from its
 /// artifact.
@@ -97,15 +100,15 @@ pub struct ChildQuestion {
 /// supervising seat answers with `message.answer`.
 #[async_trait]
 pub trait QuestionMessages: Send + Sync {
-    /// The address of the message `question` of `convoy` waits in: the escalation the stall
-    /// recorded, or the stall-judge's message about the asking seat. None while no such message
-    /// is in this home's replica.
-    async fn address(
+    /// Where `question` of `convoy` stands: waiting in the escalation the stall recorded, or in
+    /// the stall-judge's message about the asking seat; answered (#5152); or in no message this
+    /// home's replica holds.
+    async fn standing(
         &self,
         namespace: &str,
         convoy: &ResourceObject<Convoy>,
         question: &ChildQuestion,
-    ) -> Result<Option<flotilla_address::Address>, String>;
+    ) -> Result<QuestionStanding, String>;
 
     /// A signal when such a message may have come or gone without its convoy changing; none when
     /// the convoy's own changes say so.
@@ -178,7 +181,11 @@ impl ChildState {
             called,
             phase,
             ended: phase.is_terminal() && finished_at.is_some(),
-            message: status.and_then(|status| status.message.clone()),
+            message: status.and_then(|status| {
+                // Its end records why it failed, a moment after its work's failure shows it Failed.
+                let failed = || (phase == ConvoyPhase::Failed).then(|| failed_work_reason(status));
+                status.message.clone().or_else(failed)
+            }),
             finished_at,
             question: question.filter(|_| !phase.is_terminal()),
             judged: judged.filter(|_| !phase.is_terminal()),
@@ -194,7 +201,8 @@ impl ChildState {
 }
 
 /// `report`'s text, read from its artifact in `namespace`: inline up to `limit` bytes, cut at a
-/// character boundary. `Err` says why it could not be read.
+/// character boundary. The artifact's record is read here or, replicated from another home, as
+/// that home's copy. `Err` says why it could not be read.
 pub async fn report_text(
     artifacts: &dyn KindKeyed<Artifact>,
     bodies: &dyn ArtifactBodies,
@@ -203,12 +211,14 @@ pub async fn report_text(
     limit: usize,
 ) -> Result<ReportText, String> {
     let reference = format!("artifact/{}", report.artifact);
-    let artifact = match artifacts.get(namespace, &report.artifact).await {
-        Ok(artifact) => artifact,
-        Err(ResourceError::NotFound { .. }) => return Err(format!("report {reference} is no longer held")),
+    let artifact = match artifacts.get_read(namespace, &report.artifact).await {
+        Ok(artifact) => artifact.object,
+        // Absence here says nothing of the homes this one holds no copies of.
+        Err(ResourceError::NotFound { .. }) => return Err(format!("report {reference} has no record here, nor a copy of another home's")),
         Err(error) => return Err(format!("report {reference}: {error}")),
     };
-    let bytes = bodies.bytes(&artifact.spec.digest).await?.ok_or_else(|| format!("report {reference}'s body is not held here"))?;
+    let read = bodies.bytes(&artifact.spec.digest).await.map_err(|error| format!("report {reference}'s body was not read: {error}"))?;
+    let bytes = read.ok_or_else(|| format!("report {reference}'s body is not held here"))?;
     let (text, truncated) = inline(&bytes, limit);
     Ok(ReportText { artifact: reference, text, truncated })
 }
