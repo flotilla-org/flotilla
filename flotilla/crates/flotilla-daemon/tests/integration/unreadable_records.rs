@@ -3,14 +3,14 @@
 //! one convoy started by a session whose address is of a form no build has, written to a stopped
 //! home's store and log as the later build that has the form would have written it.
 
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 use flotilla_daemon_testkit::daemon::{StoppedDaemon, TestDaemon, NAMESPACE};
 use flotilla_dummy_fleet::catalog::{self, CrewMix, DUMMY_FULFILMENT_KIND};
 use flotilla_protocol::{commands::CommandValue, table::Row, CommandAction};
 use flotilla_resources::{labels::LAUNCH_OF_LABEL, unreadable::unreadable_reason, Convoy, ConvoyPhase, ResourceObject};
 use flotilla_schema::{Change, Effect, Value};
-use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 use crate::{
     host_direct_kind,
@@ -62,7 +62,8 @@ fn write(dir: &std::path::Path, name: &str, later: Later<'_>) {
         store.query_row("SELECT id FROM strings WHERE domain = ?1 AND s = ?2", [domain, text], |row| row.get(0)).expect("interned")
     }
     let mut store = Connection::open(find(dir).expect("the decided store")).expect("open the decided store");
-    let store = store.transaction().expect("begin");
+    // The stopped home's last write may still be under way: this one waits for it.
+    let store = store.transaction_with_behavior(TransactionBehavior::Immediate).expect("begin");
     let (record, at, seq): (i64, i64, i64) = store
         .query_row(
             "SELECT i.id, i.home, i.seq FROM resource_identity i JOIN strings n ON n.id = i.name JOIN convoy c ON c.id = i.id
@@ -185,8 +186,9 @@ async fn a_record_from_another_home_is_unreadable_until_an_entry_there_makes_it_
     let there = followed(&here, stopped, "rewritten").await;
     assert_eq!(unreadable(&here).await, [] as [[String; 4]; 0], "an entry it can read clears it");
     assert_eq!(listed(&here, &elder).await, Some(true));
-    let row = here.rows("convoy", &format!("resource.name=\"{elder}\"")).await;
-    assert_eq!(row.iter().map(|row| text(row, "started_by_session")).collect::<Vec<_>>(), [KNOWN_FORM], "it reads as last written");
+    let rows = here.rows("convoy", "").await;
+    let read = rows.iter().filter(|row| text(row, "resource.name") == elder).map(|row| text(row, "started_by_session"));
+    assert_eq!(read.collect::<Vec<_>>(), [KNOWN_FORM], "it reads as last written");
 
     let stopped = written(there, &elder, Later::StartedBy(LATER_FORM)).await;
     let there = followed(&here, stopped, "again").await;
@@ -233,24 +235,28 @@ async fn a_standing_role_whose_convoy_does_not_read_is_admitted_no_second() {
 // a reader that acts on what a seat does not hold waits for that seat; another seat's messages read.
 #[tokio::test(start_paused = true)]
 async fn an_unreadable_message_costs_its_own_seat() {
-    use flotilla_engine_messages_testkit::{intent, EngineMessagesHome};
+    use flotilla_engine_messages_testkit::{designate_fleet, intent, EngineMessagesHome};
+    use flotilla_provisioning::engine::decided::open_ports;
     use flotilla_schema_sqlite::stream::Service;
     let dir = tempfile::tempdir().expect("tempdir");
     let open = || {
         let kinds = flotilla_provisioning::stored::decided_registry().expect("kinds");
-        let service = Service::open(&dir.path().join("decided.sqlite"), "home", kinds).expect("store");
+        let service = Arc::new(Service::open(&dir.path().join("decided.sqlite"), "home", kinds).expect("store"));
         let reads = flotilla_read_surface::ResourceReads::new();
         reads.serve_in(NAMESPACE);
-        EngineMessagesHome::over(std::sync::Arc::new(service), NAMESPACE, &reads)
+        let ports = open_ports(&service, "home", Arc::new(flotilla_store_testkit::PausedClock::start())).expect("ports");
+        ports.records.iter().for_each(|records| flotilla_provisioning_testkit::serve(&reads, Arc::clone(records)));
+        (EngineMessagesHome::over(service, NAMESPACE, &reads), reads)
     };
     let [broken, whole] = ["broken", "whole"].map(|convoy| format!("fleet/{convoy}/work/coder"));
-    let home = open();
+    let (home, reads) = open();
+    designate_fleet(&reads, NAMESPACE).await;
     for (name, seat) in [("one", &broken), ("two", &whole)] {
         let inbox = flotilla_resources::convoy::engine::role_inbox(seat).expect("the seat's inbox");
         let sent = intent("project:fleet/role:turn-rules", inbox.as_str(), flotilla_resources::MessageRelation::System, name);
         home.primitives().admit(name, &sent).await.expect("admitted");
     }
-    drop(home);
+    drop((home, reads));
     let store = Connection::open(dir.path().join("decided.sqlite")).expect("open the store");
     let changed = store.execute(
         "UPDATE message SET admitted_seq = -1 WHERE id IN (SELECT i.id FROM resource_identity i JOIN strings n ON n.id = i.name
@@ -259,7 +265,7 @@ async fn an_unreadable_message_costs_its_own_seat() {
     );
     assert_eq!(changed.expect("rewrite"), 1);
 
-    let home = open();
+    let (home, _reads) = open();
     let seats = [broken.clone(), whole.clone()];
     let unread = home.primitives().unread_seats(NAMESPACE, &seats).await.expect("read");
     assert_eq!(unread.keys().collect::<Vec<_>>(), [&broken]);

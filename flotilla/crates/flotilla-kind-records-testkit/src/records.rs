@@ -26,8 +26,8 @@ pub struct MemoryRecords<R: Resource> {
 struct State<R: Resource> {
     /// Every home's records, by name and home.
     records: BTreeMap<(String, String), Record<R>>,
-    /// The records this build cannot read, by name and home: none of them is in `records`.
-    unread: BTreeSet<(String, String)>,
+    /// The version of each record this build cannot read, by name and home: none is in `records`.
+    unread: BTreeMap<(String, String), u64>,
     /// Each home's changes, in order: the name each touched.
     log: BTreeMap<String, Vec<String>>,
     subscribers: Vec<futures::channel::mpsc::UnboundedSender<()>>,
@@ -49,7 +49,7 @@ impl<R: Resource> MemoryRecords<R> {
         Self {
             home: home.to_owned(),
             profile,
-            state: Mutex::new(State { records: BTreeMap::new(), unread: BTreeSet::new(), log: BTreeMap::new(), subscribers: Vec::new() }),
+            state: Mutex::new(State { records: BTreeMap::new(), unread: BTreeMap::new(), log: BTreeMap::new(), subscribers: Vec::new() }),
         }
     }
 
@@ -62,12 +62,13 @@ impl<R: Resource> MemoryRecords<R> {
     pub fn hold(&self, home: &str, name: &str, spec: R::Spec, status: Option<R::Status>) -> Record<R> {
         let mut state = self.state();
         let key = (name.to_owned(), home.to_owned());
+        let unread = state.unread.remove(&key).unwrap_or_default();
         let record = match state.records.get(&key) {
             Some(held) => Record { version: held.version + 1, spec, status, ..held.clone() },
             None => Record {
                 name: name.to_owned(),
                 home: home.to_owned(),
-                version: 1,
+                version: unread + 1,
                 created_at: flotilla_resources::clock::now(),
                 labels: BTreeMap::new(),
                 annotations: BTreeMap::new(),
@@ -75,7 +76,6 @@ impl<R: Resource> MemoryRecords<R> {
                 status,
             },
         };
-        state.unread.remove(&key);
         state.records.insert(key, record.clone());
         Self::logged(&mut state, home, name);
         record
@@ -86,8 +86,11 @@ impl<R: Resource> MemoryRecords<R> {
     pub fn hold_unreadable(&self, home: &str, name: &str) {
         let mut state = self.state();
         let key = (name.to_owned(), home.to_owned());
-        state.records.remove(&key);
-        state.unread.insert(key);
+        let version = match state.records.remove(&key) {
+            Some(held) => held.version,
+            None => state.unread.get(&key).copied().unwrap_or_default(),
+        };
+        state.unread.insert(key, version + 1);
         Self::logged(&mut state, home, name);
     }
 
@@ -159,7 +162,7 @@ impl<R: Resource> KindRecords<R> for MemoryRecords<R> {
             texts: BTreeMap::new(),
             sets: BTreeMap::new(),
         };
-        Ok(self.state().unread.iter().map(unread).collect())
+        Ok(self.state().unread.keys().map(unread).collect())
     }
 
     async fn sources(&self) -> Result<Vec<Record<R>>, String> {
