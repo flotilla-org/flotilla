@@ -5747,6 +5747,7 @@ internal UI_BOX_CUSTOM_DRAW(rd_panel_corners_draw)
 #include "uishell/uishell_inbox.c"
 #include "uishell/uishell_inbox_summary.c"
 #include "uishell/uishell_arrange.c"
+#include "uishell/uishell_connect.c"
 
 // How `panel` stands in its area, whose size is `area`, given its share of it
 // there (`rect`): inside the gaps between panels, on whole pixels.
