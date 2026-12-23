@@ -62,6 +62,7 @@ pub(super) struct Mounted {
     #[cfg(feature = "opaque-terrain")]
     pub(super) terrain: bool,
     model: Resident,
+    last_pose: Vec<crate::JointPose>,
     origin: Vec3,
     bounds: Bounds,
 }
@@ -72,7 +73,9 @@ impl Mounted {
     }
 
     pub(super) fn unchanged_placement(&self, assembly: &crate::Assembly) -> bool {
-        self.origin == assembly.translation && self.matches_source(&assembly.source)
+        self.origin == assembly.translation
+            && self.matches_source(&assembly.source)
+            && self.last_pose == assembly.palette
     }
 
     pub(super) fn uses_water(&self) -> bool {
@@ -133,6 +136,12 @@ impl Renderer {
         self.assembly_upload_bytes
     }
 
+    /// Cumulative joint palette bytes written for mounted occurrences.
+    /// Excludes geometry and initial articulation buffers.
+    pub fn assembly_pose_bytes(&self) -> u64 {
+        self.assembly_pose_bytes
+    }
+
     pub(super) fn prepare_assemblies(
         &mut self,
         d: &Device,
@@ -187,6 +196,7 @@ impl Renderer {
                         #[cfg(feature = "opaque-terrain")]
                         terrain: model.controls.is_none() && pose.source.opaque_terrain(),
                         bounds: model.geometry.bounds,
+                        last_pose: Vec::new(),
                         model,
                         origin: pose.translation,
                     },
@@ -194,9 +204,15 @@ impl Renderer {
             }
             let mounted = &mut self.assemblies[i];
             mounted.origin = pose.translation;
-            mounted.bounds = mounted.model.geometry.bounds;
             if let Some(controls) = &mounted.model.controls {
-                mounted.bounds = controls.prepare(q, e, &pose.palette, mounted.bounds);
+                // Each occurrence owns its output buffer. A matching palette
+                // retains both the previous deformation and its local bounds.
+                if mounted.last_pose != pose.palette || mounted.last_pose.is_empty() {
+                    mounted.bounds =
+                        controls.prepare(q, e, &pose.palette, mounted.model.geometry.bounds);
+                    self.assembly_pose_bytes += size_of_val(pose.palette.as_slice()) as u64;
+                    mounted.last_pose.clone_from(&pose.palette);
+                }
             }
         }
         self.assemblies.truncate(mesh.assemblies.len());
@@ -316,6 +332,13 @@ fn two_renderers_share_static_geometry_only() -> Result<(), Box<dyn std::error::
     prepare(&mut b, 5.);
     assert_eq!(b.assembly_pool_hits(), 1);
     assert_eq!(b.assembly_upload_bytes(), 0);
+    let pose_size = size_of::<JointPose>() as u64;
+    assert_eq!(a.assembly_pose_bytes(), pose_size);
+    prepare(&mut a, 2.);
+    assert_eq!(a.assembly_pose_bytes(), pose_size);
+    prepare(&mut a, 3.);
+    assert_eq!(a.assembly_pose_bytes(), 2 * pose_size);
+    prepare(&mut a, 2.);
     let first = &a.assemblies[0];
     let second = &b.assemblies[0];
     assert!(Arc::ptr_eq(&first.model.geometry, &second.model.geometry));

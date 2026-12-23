@@ -11,6 +11,10 @@ input and presentation targets.
   equipment, racing, boats, bells, soundstage and clay. Keep feature checks
   in separate Cargo invocations so one client's requirements cannot silently
   supply another's.
+* [`prism-panels`](crates/panels/README.md) models controls and observations
+  independently of device access. Enable `render` for World geometry or
+  `study` for the example layout. The host validates a picked occurrence
+  against the current frame before routing any action.
 
 ## Verify from the repository root
 
@@ -19,6 +23,8 @@ cargo check --locked -p prism-core --target wasm32-unknown-unknown
 cargo test --locked -p prism-core -p prism-world
 cargo check --locked -p prism-world --all-targets --features performance
 cargo test --locked -p prism-world --features performance
+cargo test --locked -p prism-panels --features study --lib
+buck2 test //prism:panel-pick-allocations
 SLANGC=/path/to/slangc bash prism/crates/world/compile.sh
 git diff --exit-code -- prism/crates/world/src
 ```
