@@ -195,7 +195,7 @@ pub struct Damage {
     pub layout: bool,
     /// Focus or selection.
     pub selection: bool,
-    /// Which Key sits at which Position.
+    /// Which Key sits at which Position, or the content of an item drawn.
     pub positions: bool,
 }
 

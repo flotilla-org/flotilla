@@ -3,8 +3,8 @@
 //! Strip, which skips them.
 
 use binnacle_core::{
-    Action, Axis, AxisConfig, ChangeNotice, Edge, FocusStep, Grid, Key, Modifiers, PointerEvent,
-    SortColumn, SortSpec, ViewSpec, Viewport,
+    Action, Axis, AxisConfig, ChangeNotice, Edge, FocusStep, Grid, Key, Located, Modifiers,
+    PointerEvent, SortColumn, SortSpec, ViewSpec, Viewport,
 };
 use binnacle_testkit::{ColumnMajorTable, IdentityTable, KeyedTable, Scenario};
 use hegel::generators as gs;
@@ -1050,4 +1050,65 @@ fn focusing_a_pinned_row_the_window_has_scrolled_past_leaves_the_anchor() {
     s.input(|g| g.set_gap(Axis::Rows, 0.0));
     out += &s.step_waiting("set the Gap it already has: nothing moves", v);
     assert_eq!(s.grid.snapshot().scroll_anchor(Axis::Rows), anchor, "{out}");
+}
+
+/// The host redraws an item on screen whose content changed, even one the
+/// Grid no longer pins and whose Window a `Reordered` emptied: only the last
+/// Snapshot still says it is drawn (#5313).
+#[test]
+fn a_content_change_to_a_drawn_pin_just_unpinned_is_reported() {
+    let mut g = Grid::new(AxisConfig::new(14, 1.0), AxisConfig::new(0, 3.0));
+    let _ = g.begin_frame(V);
+    g.set_window(Axis::Rows, 0, &(0..14).map(Key).collect::<Vec<_>>());
+    g.pin(Axis::Rows, Edge::Leading, Key(0));
+    g.notify(Axis::Rows, ChangeNotice::Reordered);
+    let drawn = g.snapshot().pinned(Axis::Rows, Edge::Leading)[0];
+    assert_eq!((drawn.position, drawn.key), (0, Some(Key(0))));
+    g.unpin(Axis::Rows, Key(0));
+    g.notify(Axis::Rows, ChangeNotice::ContentChanged(0..1));
+    assert!(g.snapshot().damage().positions);
+}
+
+/// Unpinning a Key that is not pinned changes nothing, so a Snapshot after
+/// it draws what the last one did, even while a pin the Window has scrolled
+/// past, pinned again to the other edge, waits for `Locate` (#5313).
+#[test]
+fn a_pin_pinned_again_out_of_the_window_lays_out_at_once() {
+    let mut g = Grid::new(AxisConfig::new(14, 1.0), AxisConfig::new(0, 3.0));
+    g.pin(Axis::Rows, Edge::Leading, Key(0));
+    g.located(Axis::Rows, Key(0), Located::Found(0));
+    g.action(Action::Scroll { dx: 0.0, dy: 100.0 });
+    for (axis, range) in g.begin_frame(V) {
+        assert!(range.start > 0, "row 0 is out of the Window");
+        let keys: Vec<Key> = range.clone().map(Key).collect();
+        g.set_window(axis, range.start, &keys);
+    }
+    g.pin(Axis::Rows, Edge::Trailing, Key(0));
+    let thumb = g.snapshot().thumb(Axis::Rows);
+    g.unpin(Axis::Rows, Key(99));
+    let after = g.snapshot();
+    assert!(!after.damage().any());
+    assert_eq!(after.thumb(Axis::Rows), thumb);
+}
+
+/// A Window that holds a pinned Key says where it is as well as `located`
+/// does, so once the Window moves past it the scrolling Strip still skips it
+/// and the late answer changes nothing drawn (#5313).
+#[test]
+fn a_pin_the_window_has_shown_stays_placed_though_its_answer_is_due() {
+    let mut g = Grid::new(AxisConfig::new(14, 1.0), AxisConfig::new(0, 3.0));
+    let frame = |g: &mut Grid| {
+        for (axis, range) in g.begin_frame(V) {
+            let keys: Vec<Key> = range.clone().map(Key).collect();
+            g.set_window(axis, range.start, &keys);
+        }
+        let snap = g.snapshot();
+        (snap.thumb(Axis::Rows), snap.strip(Axis::Rows).to_vec())
+    };
+    g.pin(Axis::Rows, Edge::Leading, Key(0));
+    frame(&mut g);
+    g.action(Action::Scroll { dx: 0.0, dy: 100.0 });
+    let drawn = frame(&mut g);
+    g.located(Axis::Rows, Key(0), Located::Found(0));
+    assert_eq!(frame(&mut g), drawn);
 }
