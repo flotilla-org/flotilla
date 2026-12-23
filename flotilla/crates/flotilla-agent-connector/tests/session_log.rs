@@ -1,4 +1,4 @@
-use flotilla_agent_connector::{identify, log_set, LogFilePattern, LogRole, StreamKey, ThreadId};
+use flotilla_agent_connector::{identify, log_set, LogFilePattern, LogRole, PromptFate, PromptRecord, StreamKey, ThreadId};
 use hegel::generators as gs;
 
 fn thread_id() -> hegel::generators::RegexGenerator {
@@ -86,4 +86,23 @@ fn a_path_identifies_its_thread_and_role(tc: hegel::TestCase) {
         log_set(FILES, &thread, &paths),
         vec![(paths[0].clone(), LogRole::Transcript), (paths[1].clone(), LogRole::Transcript), (paths[2].clone(), LogRole::Sidecar)]
     );
+}
+
+// Whichever of some texts were typed joined as one prompt, a transcript's record of it names texts
+// that join, in order, to that prompt, though they repeat and prefix one another; and it names none
+// where the prompt holds anything more. The two letters make both collisions common.
+#[hegel::test]
+fn a_prompt_names_the_texts_it_joins(tc: hegel::TestCase) {
+    let texts: Vec<String> = tc.draw(gs::vecs(gs::from_regex("[ab]{1,3}").fullmatch(true)).min_size(1).max_size(6));
+    let picks: Vec<bool> = tc.draw(gs::vecs(gs::booleans()).min_size(6).max_size(6));
+    let typed: Vec<&str> = texts.iter().zip(&picks).filter(|(_, picked)| **picked).map(|(text, _)| text.as_str()).collect();
+    let record = |text: String| PromptRecord { fate: PromptFate::Queued, text, at: None };
+
+    let named = record(typed.join("\n\n")).joins(&texts);
+    assert_eq!(named.is_some(), !typed.is_empty());
+    if let Some(named) = named {
+        assert!(named.is_sorted_by(|a, b| a < b), "{named:?}");
+        assert_eq!(named.iter().map(|index| texts[*index].as_str()).collect::<String>(), typed.concat());
+    }
+    assert_eq!(record(format!("{}c", typed.concat())).joins(&texts), None);
 }

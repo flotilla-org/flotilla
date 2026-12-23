@@ -392,7 +392,7 @@ async fn derived_build_uses_a_registry_digest_reference_unchanged() {
 }
 
 // Only a vessel that is this host follows its files here: the adopted host's agent does, and an
-// agent over some other environment's runner, whose files this process cannot see, does not.
+// agent over some other environment's runner, whose files this process cannot see, cannot say.
 #[tokio::test]
 async fn only_this_hosts_vessel_follows_its_files_here() {
     use super::{host_direct::HostDirectEnvironmentProvider, vessel_ops::RunnerVesselAgent, VesselAgent};
@@ -406,8 +406,8 @@ async fn only_this_hosts_vessel_follows_its_files_here() {
     };
     let prepared = provider.prepare(&spec, &Default::default()).await.expect("prepare host");
     let host = provider.provision(EnvironmentId::new("host"), &prepared, Default::default()).await.expect("adopt");
-    assert!(host.agent().follows_files());
-    assert!(!RunnerVesselAgent(runner).follows_files());
+    assert_eq!(host.agent().follows_files(), Ok(cfg!(unix)));
+    assert!(RunnerVesselAgent(runner).follows_files().is_err());
 }
 
 // Host adoption returns the injected runner and never starts or stops the host.

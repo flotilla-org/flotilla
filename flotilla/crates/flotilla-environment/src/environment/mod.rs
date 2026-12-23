@@ -381,9 +381,10 @@ pub trait VesselAgent: Send + Sync {
         Err(format!("this vessel agent cannot rename {} to {}", from.display(), to.display()))
     }
     /// Whether this agent lists directories and follows files ([`Self::list_dir`],
-    /// [`Self::follow_file`]).
-    fn follows_files(&self) -> bool {
-        false
+    /// [`Self::follow_file`]). `false` is final: an agent of its kind never will. One that cannot
+    /// say, as while the vessel's own agent is not live, answers why instead.
+    fn follows_files(&self) -> Result<bool, String> {
+        Err("this vessel agent does not say whether it follows files".into())
     }
     /// The entries of the directory at `path`, or `None` when nothing is there.
     async fn list_dir(&self, path: &Path) -> Result<Option<Vec<DirEntry>>, String> {

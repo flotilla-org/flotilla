@@ -760,8 +760,8 @@ impl super::VesselAgent for DummyVesselAgent {
     async fn has_artifact(&self, sha256: &str) -> Result<bool, String> {
         Ok(self.runner.has_path(&Path::new(ARTIFACT_STORE).join(sha256)))
     }
-    fn follows_files(&self) -> bool {
-        true
+    fn follows_files(&self) -> Result<bool, String> {
+        Ok(true)
     }
     async fn list_dir(&self, path: &Path) -> Result<Option<Vec<super::DirEntry>>, String> {
         if !self.runner.directories().contains(path) {

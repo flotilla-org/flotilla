@@ -71,45 +71,55 @@ impl Follow {
         Self { files, home: home.into(), patterns, thread, following: Mutex::new(None) }
     }
 
-    /// The thread's transcript written last, from a listing of the declared trees, as deep as
-    /// a declared file can be. The home is there before its harness names a thread, so a home
-    /// that is not is an error, not a transcript yet to come.
+    /// The thread's transcript written last. The home is there before its harness names a thread, so
+    /// a home that is not is an error, not a transcript yet to come.
     async fn search(&self) -> io::Result<Option<SourceFile>> {
-        let depth = self.patterns.iter().map(|file| file.pattern.split('/').count()).max().unwrap_or(0);
-        let tops: Vec<&str> = self.patterns.iter().filter_map(|file| file.pattern.split('/').next()).collect();
-        let mut newest: Option<(i128, String, u64)> = None;
-        let mut pending = vec![(String::new(), 0)];
-        while let Some((relative, level)) = pending.pop() {
-            let Some(entries) = self.files.list(&self.home.join(&relative)).await? else {
-                if relative.is_empty() {
-                    return Err(io::Error::new(io::ErrorKind::NotFound, format!("{} does not exist", self.home.display())));
-                }
-                continue;
-            };
-            for entry in entries {
-                let path = if relative.is_empty() { entry.name.clone() } else { format!("{relative}/{}", entry.name) };
-                match entry.kind {
-                    ListedKind::Directory => {
-                        let declared = level > 0 || tops.iter().any(|top| top.contains(['*', '?', '{']) || *top == entry.name);
-                        if declared && level + 1 < depth {
-                            pending.push((path, level + 1));
-                        }
+        let Some(files) = transcripts(self.files.as_ref(), &self.home, self.patterns).await? else {
+            return Err(io::Error::new(io::ErrorKind::NotFound, format!("{} does not exist", self.home.display())));
+        };
+        let of_thread = files.into_iter().filter(|(thread, _, _)| *thread == self.thread);
+        let newest = of_thread.max_by(|(_, one, a), (_, other, b)| (one, &a.path).cmp(&(other, &b.path)));
+        Ok(newest.map(|(_, _, file)| file))
+    }
+}
+
+/// Every transcript under `home` now, with its thread and when it was written, from a listing of
+/// the trees `patterns` declares, as deep as a declared file can be; none while there is no home.
+pub async fn transcripts(
+    files: &dyn VesselFiles,
+    home: &Path,
+    patterns: &[LogFilePattern],
+) -> io::Result<Option<Vec<(ThreadId, i128, SourceFile)>>> {
+    let depth = patterns.iter().map(|file| file.pattern.split('/').count()).max().unwrap_or(0);
+    let tops: Vec<&str> = patterns.iter().filter_map(|file| file.pattern.split('/').next()).collect();
+    let mut found = Vec::new();
+    let mut pending = vec![(String::new(), 0)];
+    while let Some((relative, level)) = pending.pop() {
+        let Some(entries) = files.list(&home.join(&relative)).await? else {
+            if relative.is_empty() {
+                return Ok(None);
+            }
+            continue;
+        };
+        for entry in entries {
+            let path = if relative.is_empty() { entry.name.clone() } else { format!("{relative}/{}", entry.name) };
+            match entry.kind {
+                ListedKind::Directory => {
+                    let declared = level > 0 || tops.iter().any(|top| top.contains(['*', '?', '{']) || *top == entry.name);
+                    if declared && level + 1 < depth {
+                        pending.push((path, level + 1));
                     }
-                    ListedKind::File
-                        if identify(self.patterns, &path)
-                            .is_some_and(|(thread, role)| thread == self.thread && role == LogRole::Transcript) =>
-                    {
-                        let found = (entry.modified_ns, path, entry.size);
-                        if newest.as_ref().is_none_or(|newest| (found.0, &found.1) > (newest.0, &newest.1)) {
-                            newest = Some(found);
-                        }
-                    }
-                    _ => {}
                 }
+                ListedKind::File => {
+                    if let Some((thread, LogRole::Transcript)) = identify(patterns, &path) {
+                        found.push((thread, entry.modified_ns, SourceFile { path, len: entry.size }));
+                    }
+                }
+                ListedKind::Other => {}
             }
         }
-        Ok(newest.map(|(_, path, len)| SourceFile { path, len }))
     }
+    Ok(Some(found))
 }
 
 #[async_trait]

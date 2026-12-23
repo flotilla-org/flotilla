@@ -317,6 +317,26 @@ async fn a_message_dropped_undelivered_sends_a_dead_letter_to_its_senders_operat
     }
 }
 
+// Behaviour: a message typed to a crew that cannot confirm it is told of once it is closed, though
+// no sweep has run yet: to the person who sent it, or to its sender's operator.
+#[tokio::test(start_paused = true)]
+async fn a_message_closed_unconfirmed_is_told_to_the_person_who_can_send_it_again() {
+    for sender in ["fleet:lab/role:operator", "system:turn-rules"] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let primitives = primitives(&dir).await;
+        let record = flotilla_resources::message_record_name(CREW, sender, "typed");
+        primitives.admit(&record, &intent(sender, CREW)).await.expect("message");
+        let (typed, _) = located(&primitives, CREW, &record).await;
+        primitives.close_unconfirmed(NAMESPACE, &typed, "its log is not recorded").await.expect("closed");
+        let mut told = Vec::new();
+        for inbox in primitives.person_inboxes(NAMESPACE).await.expect("the persons' inboxes") {
+            told.extend(primitives.pending_in(&inbox).expect("a person's messages"));
+        }
+        assert_eq!(told.len(), 1, "{sender}");
+        assert_eq!(told[0].1.spec().subject().map(|subject| subject.address.as_str()), Some(typed.as_str()), "{sender}");
+    }
+}
+
 // Behaviour (#4869): a message waiting in a bound inbox is never undeliverable, so a sweep past the
 // unbound threshold does not try to drop it: nothing is dropped, no drop is refused, and the
 // messages stay pending for their consumer. The unbound case is the dead letter test above.
