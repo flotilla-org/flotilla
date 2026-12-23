@@ -247,10 +247,21 @@ buck2/affected_tests.py --all     # every test target Buck runs
 buck2/affected_tests.py --build "$(git merge-base origin/main HEAD)" HEAD   # every target, as buck2.yml builds
 ```
 
-prints the test targets that depend, directly or transitively, on a changed file (Buck's
-`rdeps` over `owner()` of each changed path). A change to
-Buck's own configuration, `.cargo/`, the toolchains, `buck2/` or `third-party/` selects every
-test; a changed `<project>/BUCK` selects every test above that project.
+prints the test targets the change can affect. Buck hashes every target of both commits
+(attributes and source contents, unconfigured, so for every platform); the tests above a target
+whose hash differs are selected. A crate that gains a dependency selects its own tests and those
+above it, a third-party bump what uses that library, and a file no target holds nothing. No list
+of paths is kept. The script adds what the hash leaves out: the code of a changed file that a
+rule loads, a source's mode, a `PACKAGE` file. Four things still select everything: the Buck2
+binary's pin, a different value in Buck's configuration (the prelude's pin included), the
+execution platform, and a base commit Buck cannot load. A change to `lint.py` selects every
+target Clippy checks, and one to `platform_tests.py` or `lint.py` all of macOS's and Windows'
+selection, since they run those targets.
+
+A run takes about ten seconds: it writes the base commit to a temporary directory and starts a
+Buck daemon there. A tool the build names by path rather than by target would be missed, so make
+it an input: `toolchains//:cxx` takes `wasm32/wasm-ld` that way, and `toolchains//:rust` carries
+`rust-toolchain.toml`'s channel.
 
 Inside a Cleat session, run Buck from an environment without the session's `CLEAT_*`
 variables (a new daemon inherits them), as `cleat/CLAUDE.md` says for Cargo:
@@ -398,7 +409,7 @@ metadata Clippy reads, the proc macros and the build scripts' output, and
 `//cleat/ghostty:ghostty-vt-install`, which Cleat's build script needs. It holds no Clippy
 result: the prelude never uploads one. A push writes what its own change affects, so a cache
 begun by a new salt (a new runner image, say) fills over the pushes that follow; a change to
-the toolchain or to `buck2/` lints every target and so fills it at once.
+the toolchain lints every target and so fills it at once.
 
 A genrule's output is uploaded only with a label that prefers local execution
 (`labels = ["large_copy"]` is the prelude's one), as `ghostty-vt-install` has.

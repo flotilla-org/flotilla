@@ -933,6 +933,31 @@ typedef struct BinnacleGrid BinnacleGrid;
 
 #define WHEELHOUSE_RICH_INPUT_TEXT 3
 
+// Where a setting's value comes from, most specific first: the first level
+// with one wins.
+#define WHEELHOUSE_SETTING_VIEW 0
+
+#define WHEELHOUSE_SETTING_PANEL 1
+
+#define WHEELHOUSE_SETTING_WORKSPACE 2
+
+#define WHEELHOUSE_SETTING_WINDOW 3
+
+#define WHEELHOUSE_SETTING_USER 4
+
+#define WHEELHOUSE_SETTING_PROJECT 5
+
+#define WHEELHOUSE_SETTING_LEVELS 6
+
+// The type a setting is read as.
+#define WHEELHOUSE_SETTING_SWITCH 0
+
+#define WHEELHOUSE_SETTING_COUNT 1
+
+#define WHEELHOUSE_SETTING_AMOUNT 2
+
+#define WHEELHOUSE_SETTING_TEXT 3
+
 // A View Spec's content: a local command (argv when argc is nonzero, else
 // the shell line in command; optional cwd).
 #define WHEELHOUSE_SLOT_COMMAND 0
@@ -1242,6 +1267,8 @@ typedef struct WheelhouseRichDelta WheelhouseRichDelta;
 // A markdown document and its subscribers. Calls on one are serialised by
 // the host.
 typedef struct WheelhouseRichText WheelhouseRichText;
+
+typedef struct WheelhouseSettings WheelhouseSettings;
 
 typedef struct WheelhouseSnapshot WheelhouseSnapshot;
 
@@ -2658,6 +2685,36 @@ typedef struct {
   uint32_t start;
   uint32_t end;
 } WheelhouseRichMatch;
+
+// A setting to read, and what each level has saved for it.
+typedef struct {
+  WheelhouseText name;
+  // The View's kind.
+  WheelhouseText kind;
+  // The user's `look`, as saved.
+  WheelhouseText look;
+  // By WHEELHOUSE_SETTING_VIEW to _PROJECT; empty where a level has none.
+  WheelhouseText saved[WHEELHOUSE_SETTING_LEVELS];
+  // The levels that take part, a bit each (1 << WHEELHOUSE_SETTING_VIEW).
+  uint32_t levels;
+  // Only the first level taking part counts, unless the setting is one a
+  // View inherits: what an editor of that level's settings shows.
+  uint32_t own;
+  // The default of an amount declared in code, or NULL.
+  const float *declared;
+} WheelhouseSettingQuery;
+
+// A setting's value, in the field of the type it was read as.
+typedef struct {
+  uint32_t on;
+  uint64_t count;
+  float amount;
+  // As saved, or a default, which lives as long as the library.
+  WheelhouseText text;
+  // Set the first time a saved value can't be read, when `value` is the
+  // default instead: what to tell the user. It lives until the next read.
+  WheelhouseText message;
+} WheelhouseSettingValue;
 
 // One named field of a portable Target Resolution.
 typedef struct {
@@ -4788,6 +4845,24 @@ uint32_t wheelhouse_rich_text_reveal(WheelhouseRichText *h,
                                      uint64_t key,
                                      uint32_t byte,
                                      char **error_out);
+
+// Reads settings, and remembers which saved values it has said it can't
+// read. Free it with wheelhouse_settings_free.
+WheelhouseSettings *wheelhouse_settings_new(void);
+
+void wheelhouse_settings_free(WheelhouseSettings *h);
+
+// Reads a setting as `want`, a WHEELHOUSE_SETTING_SWITCH to _TEXT. Returns
+// 0, with `out` zeroed, when the setting isn't of that type; a count may be
+// read as an amount, and any as text.
+uint32_t wheelhouse_setting_read(WheelhouseSettings *h,
+                                 const WheelhouseSettingQuery *query,
+                                 uint32_t want,
+                                 WheelhouseSettingValue *out);
+
+// The settings' schemas, as metadesk: each scope's name and text, which
+// live as long as the library. Returns 0 past the last.
+uint32_t wheelhouse_setting_schema(size_t index, WheelhouseText *name, WheelhouseText *schema);
 
 // A registered workspace's slots. Free them with wheelhouse_slots_free.
 WheelhouseSlots *wheelhouse_slots_get(WheelhouseCore *h,

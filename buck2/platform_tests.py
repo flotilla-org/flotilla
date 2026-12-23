@@ -14,9 +14,9 @@ every target and variant); a
 test entry may carry test-name filters, which run in an invocation of their
 own (libtest runs the tests whose names contain any filter).
 
-With --base, only the targets a change since REV can affect (Buck's rdeps of
-the changed files, as buck2/affected_tests.py selects tests) are kept; without
-it, everything is. Without --run it prints the selection, one line per
+With --base, only the targets a change since REV can affect (as
+buck2/affected_tests.py selects tests; every one if this script or
+buck2/lint.py changed) are kept; without it, everything is. Without --run it prints the selection, one line per
 command it would run, and exits 0; with --run it runs them and fails if any
 fails.
 
@@ -162,7 +162,8 @@ def select(os_name, base):
     members = packages()
     affected = None
     if base:
-        affected = {t for t in affected_tests.affected(base, "HEAD", RUST)}
+        # A change to what this OS runs, or to how it runs it, runs it all.
+        affected = affected_tests.affected(base, "HEAD", RUST, ("buck2/platform_tests.py", "buck2/lint.py"))
     def keep(targets):
         return sorted(t for t in targets if affected is None or t in affected)
     plain = lambda entries: [e for e in entries if isinstance(e, str)]

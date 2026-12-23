@@ -33,4 +33,4 @@ The frame above is the **Classic** look's. In the **Cards** look (the `look` set
 - **Only a workspace's panels are cards.** The sidebar's docked panels, and a View Dock's, sit flat on what holds them.
 - **Focus** is still the inactive panels' dimming, which never needed the frame.
 
-A look only sets defaults: `rd_look_values` lists them, and a person's own value for any of those settings wins. Classic lists none, so it keeps the schema's.
+A look only sets defaults: `LOOKS` (`crates/wheelhouse-core/src/settings/table.rs`) lists them, and a person's own value for any of those settings wins. Classic lists none, so it keeps the schema's.
