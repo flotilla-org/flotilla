@@ -13,7 +13,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use flotilla_config::BlobStoreConfig;
+use flotilla_config::S3StoreConfig;
 use hmac::{Hmac, Mac};
 use http_body_util::BodyExt;
 use object_store::{
@@ -75,8 +75,8 @@ impl S3StandIn {
         self.puts.load(Ordering::SeqCst)
     }
 
-    pub(crate) fn config() -> BlobStoreConfig {
-        BlobStoreConfig {
+    pub(crate) fn config() -> S3StoreConfig {
+        S3StoreConfig {
             endpoint: ENDPOINT.into(),
             bucket: BUCKET.into(),
             region: REGION.into(),

@@ -7,10 +7,10 @@ lane host ("local"); switching is a configuration change here and `setup-host --
 With Forgejo, each lane host follows `channels/staging.json` on `lab/fleet-channels` like any fleet
 host does (Forgejo for the channel and the packages, ntfy for the wake). Publishing does:
 
-1. refresh the lane's scripts on every lane host (`~/staging-lane/bin`, and the installer a
-   first install runs, `~/staging-lane/bin/installer`), from this checkout, run `setup-drydock`
-   there (each host's Docker Engine declared to drydockd, before the install starts drydockd),
-   and copy the generation's dummy catalog emitter, built beside it, to
+1. refresh the lane's scripts on every lane host (`~/staging-lane/bin`, and in its `installer/`
+   `setup-fleet-host` and the installer a first install runs), from this checkout, run
+   `setup-drydock` there (each host's Docker Engine checked and declared to drydockd, before the
+   install starts it), and copy the generation's dummy catalog emitter, built beside it, to
    `~/staging-lane/catalog/<generation>/`;
 2. copy the generation from the build host to the relay host's `~/staging-lane/upload/`;
 3. run `upload-generation` where the package write token is (`upload.via`), which fetches the
@@ -103,12 +103,13 @@ def refresh_scripts(hosts):
     for host in hosts:
         archive = subprocess.run(
             ["tar", *flags, "-C", str(FLOTILLA_ROOT), "-cf", "-", "scripts/staging-lane", "scripts/fleet-install",
-             "ci/fleet-candidates/generation_validation.py"], capture_output=True, check=True).stdout
+             "scripts/setup-fleet-host", "ci/fleet-candidates/generation_validation.py"], capture_output=True, check=True).stdout
         ssh(host, "mkdir -p ~/staging-lane/bin/installer && rm -rf ~/staging-lane/.bin && mkdir ~/staging-lane/.bin"
                   " && tar -C ~/staging-lane/.bin -xf -"
               # Files only: uploader/ is raclette's, not a lane host's.
               " && find ~/staging-lane/.bin/scripts/staging-lane -maxdepth 1 -type f -exec cp -t ~/staging-lane/bin/ {} +"
-                  " && cp ~/staging-lane/.bin/scripts/fleet-install ~/staging-lane/.bin/ci/fleet-candidates/generation_validation.py"
+                  " && cp ~/staging-lane/.bin/scripts/fleet-install ~/staging-lane/.bin/scripts/setup-fleet-host"
+                  " ~/staging-lane/.bin/ci/fleet-candidates/generation_validation.py"
                   " ~/staging-lane/bin/installer/ && rm -rf ~/staging-lane/.bin", input=archive, check=True)
 
 

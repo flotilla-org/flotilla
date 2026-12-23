@@ -86,6 +86,8 @@ members = [
     "flotilla/crates/flotilla-read-surface",
     "flotilla/crates/flotilla-replay-testkit",
     "flotilla/crates/flotilla-resources",
+    "flotilla/crates/flotilla-relay-store",
+    "flotilla/crates/flotilla-relay-store-testkit",
     "flotilla/crates/flotilla-review-bundle-object-store",
     "flotilla/crates/flotilla-schema",
     "flotilla/crates/flotilla-schema-derive",
@@ -284,6 +286,8 @@ flotilla-quint-testkit = {path = "flotilla/crates/flotilla-quint-testkit"}
 flotilla-read-surface = {path = "flotilla/crates/flotilla-read-surface"}
 flotilla-replay-testkit = {path = "flotilla/crates/flotilla-replay-testkit"}
 flotilla-resources = {path = "flotilla/crates/flotilla-resources"}
+flotilla-relay-store = {path = "flotilla/crates/flotilla-relay-store"}
+flotilla-relay-store-testkit = {path = "flotilla/crates/flotilla-relay-store-testkit"}
 flotilla-review-bundle-object-store = {path = "flotilla/crates/flotilla-review-bundle-object-store"}
 flotilla-schema = {path = "flotilla/crates/flotilla-schema"}
 flotilla-schema-derive = {path = "flotilla/crates/flotilla-schema-derive"}
