@@ -4,13 +4,14 @@
 //! processes. SSH authenticates the account; the signed handshake independently
 //! authenticates both Tender instances. ProxyJump and account selection remain
 //! in the operator's SSH configuration. The client reaches its first instance
-//! through a [`Dial`], so an OpenSSH forward is one route among others, and
+//! through a [`Dial`], so an SSH route is one among others, and
 //! authenticated relays carry a caller onward to hosts it cannot dial.
 
 #[cfg(unix)]
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::{
     collections::BTreeMap,
+    fmt::{self, Display, Formatter},
     io,
     path::{Path, PathBuf},
     sync::{
@@ -25,12 +26,12 @@ use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use rand_core::{OsRng, RngCore};
 #[cfg(unix)]
 use rigging_ssh::UnixForward;
-use rigging_ssh::{OpenSsh, SshSession, Target};
+use rigging_ssh::{OpenSsh, RemoteCommand, SshSession, Target, validate_host_key};
 use rigging_stream::local::{self, LocalListener};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader},
     sync::{Mutex as AsyncMutex, Semaphore, mpsc, watch},
     task::JoinHandle,
     time::{sleep, timeout},
@@ -41,6 +42,8 @@ use crate::paths::MAX_SOCKET_PATH;
 use crate::{
     Binding, BindingState, ByteStream, Dial, Error, Fingerprint, Incoming, Lease, PublicKey, Publication, PublicationId, PublishRequest,
     Published, Router, Session, Tender, UnavailableReason, Watch,
+    api::{PeerRoute, PinnedSsh},
+    bridge::{Bridge, BridgeError},
     links::Links,
     memory::MemoryTender,
     runtime::{Clock, FileStore},
@@ -50,6 +53,12 @@ use crate::{
 pub(crate) const OPEN_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_CONTROL: usize = 64 * 1024;
 const MAX_CHANNELS: usize = 256;
+/// How the far side's shell runs Tender when a route does not say. A command
+/// over SSH does not get a login shell's PATH, so this adds where
+/// `fleet-install` puts `tender`.
+pub(crate) const FAR_TENDER: &str = r#"env PATH="$PATH:$HOME/.local/bin" tender"#;
+/// `ssh`'s own exit status when it failed, rather than the command.
+const SSH_FAILED: i32 = 255;
 /// Bounds a relay chain, so a routing loop between relays fails promptly.
 pub(crate) const MAX_RELAY_HOPS: u8 = 8;
 /// A Binding listener's name, its number in hex.
@@ -706,68 +715,145 @@ async fn forward(
     }
 }
 
-/// A held SSH route: its own session and a stream-local forward to the remote
-/// Tender listener. The forward's socket is private and separate from every
-/// Binding's Local Endpoint, so an SSH outage cannot point a Binding at a
-/// different service.
-#[cfg(unix)]
-pub struct Forward {
-    // Fields drop in order: cancel the forward before its session closes.
-    route: Option<(Box<dyn UnixForward>, OpenSsh)>,
-    socket: PathBuf,
-}
-
-#[cfg(unix)]
-impl Forward {
-    /// The target is trusted operator configuration, not publisher input.
-    /// rigging-ssh refuses host-key prompts and never runs a remote command here.
-    pub async fn start(target: Target, remote: &Path) -> io::Result<Self> {
-        let session = OpenSsh::connect(target, OPEN_TIMEOUT).await?;
-        let forward = session.forward_unix(remote).await?;
-        let socket = forward.local_path().to_owned();
-        Ok(Self { route: Some((forward, session)), socket })
-    }
-
-    pub fn socket(&self) -> &Path {
-        &self.socket
-    }
-
-    /// Closes the session, ending every stream carried over this route. As with
-    /// any rigging-ssh session drop, the master is reaped asynchronously.
-    pub fn stop(&mut self) {
-        self.route = None;
+/// Whether a route can be dialed at all, before anything keeps it.
+pub fn check_route(route: &PeerRoute) -> Result<(), String> {
+    match (&route.ssh, &route.pinned, &route.socket) {
+        (Some(destination), pinned, _) => {
+            if let Some(pinned) = pinned {
+                validate_host_key(&pinned.host_key).map_err(|error| error.to_string())?;
+                // The daemon would read it against its own directory.
+                if pinned.identity_file.is_relative() {
+                    return Err("the route's SSH key must be an absolute path".into());
+                }
+            }
+            target(destination, pinned.as_ref()).map(|_| ())
+        }
+        (None, None, Some(_)) => Ok(()),
+        (None, Some(_), _) => Err("a route's SSH key needs an SSH destination".into()),
+        (None, None, None) => Err("a route names a socket or an SSH destination".into()),
     }
 }
 
-/// Dials the Tender listener on an SSH destination's machine, at `remote`
-/// there. On Unix it holds a [`Forward`] and dials its socket; on Windows,
-/// whose OpenSSH holds no master to forward through, each stream is its own
-/// `ssh -W`. Either way, losing SSH ends the streams it carries, which is how
-/// a link over it learns of the loss.
-pub struct SshDial {
-    #[cfg(unix)]
-    forward: Forward,
-    #[cfg(windows)]
-    session: OpenSsh,
-    #[cfg(windows)]
-    remote: PathBuf,
+/// What a route's SSH destination means: with a key of its own, a
+/// `user@host[:port]` that depends on nothing in the person's ssh_config;
+/// without, a destination that ssh_config may define.
+pub fn target(destination: &str, pinned: Option<&PinnedSsh>) -> Result<Target, String> {
+    let Some(PinnedSsh { identity_file, host_key }) = pinned else {
+        return Ok(Target::Ambient { destination: destination.to_owned() });
+    };
+    let invalid = || format!("{destination:?}: a route with its own key names its destination as user@host or user@host:port");
+    let (user, address) = destination.split_once('@').ok_or_else(invalid)?;
+    let (host, port) = match address.strip_prefix('[').and_then(|address| address.split_once(']')) {
+        Some((host, "")) => (host, "22"),
+        Some((host, port)) => (host, port.strip_prefix(':').ok_or_else(invalid)?),
+        // A bare IPv6 address is all host.
+        None if address.matches(':').count() > 1 => (address, "22"),
+        None => address.split_once(':').unwrap_or((address, "22")),
+    };
+    let port = port.parse().ok().filter(|port| *port != 0).ok_or_else(invalid)?;
+    if user.is_empty() || host.is_empty() {
+        return Err(invalid());
+    }
+    Ok(Target::Pinned {
+        host: host.to_owned(),
+        port,
+        user: user.to_owned(),
+        host_key: host_key.clone(),
+        identity_file: identity_file.clone(),
+    })
+}
+
+/// Dials the Tender instance on an SSH destination's machine: one `ssh`
+/// running `tender bridge` there carries every stream. An ordinary login runs
+/// the command; a restricted key forces its own, whatever is asked for. Losing
+/// SSH ends the streams it carries, which is how a link over it learns of the
+/// loss, and dropping this ends SSH.
+pub struct SshDial(Bridge);
+
+/// Why [`SshDial::start`] failed.
+#[derive(Debug)]
+pub enum SshDialError {
+    /// SSH reached the machine, and the command there was no `tender bridge`:
+    /// it is missing, or older than the bridge.
+    NoBridge(String),
+    Failed(String),
+}
+
+impl Display for SshDialError {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoBridge(reason) => write!(f, "`tender bridge` did not run there: {reason}"),
+            Self::Failed(reason) => f.write_str(reason),
+        }
+    }
 }
 
 impl SshDial {
-    /// The target is trusted operator configuration, not publisher input.
-    pub async fn start(target: Target, remote: &Path) -> io::Result<Self> {
-        #[cfg(unix)]
-        return Ok(Self { forward: Forward::start(target, remote).await? });
-        #[cfg(windows)]
-        return Ok(Self { session: OpenSsh::connect(target, OPEN_TIMEOUT).await?, remote: remote.to_owned() });
+    /// The target and `tender`, how the far side's shell runs it, are trusted
+    /// operator configuration, not publisher input. `None` is `tender` on the
+    /// far account's PATH, or where the fleet's installer puts it.
+    pub async fn start(target: Target, tender: Option<&str>) -> Result<Self, SshDialError> {
+        let failed = |error: io::Error| SshDialError::Failed(error.to_string());
+        let command = format!("{} bridge", tender.unwrap_or(FAR_TENDER));
+        let command = RemoteCommand::start(target, &command, OPEN_TIMEOUT).await.map_err(failed)?;
+        let mut command = BufReader::new(command);
+        // ssh bounds its own connecting; this also bounds a far side that
+        // accepts and then says nothing.
+        match timeout(OPEN_TIMEOUT * 2, Bridge::greeted(&mut command)).await {
+            Err(_) => Err(SshDialError::Failed("the far side did not answer in time".into())),
+            Ok(Ok(())) => Bridge::over(command).await.map(Self).map_err(failed),
+            Ok(Err(BridgeError::Refused(reason))) => Err(SshDialError::Failed(reason)),
+            Ok(Err(BridgeError::Io(error))) => Err(failed(error)),
+            Ok(Err(BridgeError::Silent)) => match timeout(OPEN_TIMEOUT, command.get_mut().ended()).await {
+                Ok(Ok((status, stderr))) if status.code().is_some_and(|code| code != SSH_FAILED) => {
+                    Err(SshDialError::NoBridge(if stderr.is_empty() { status.to_string() } else { stderr }))
+                }
+                Ok(Ok((status, stderr))) => Err(SshDialError::Failed(if stderr.is_empty() { status.to_string() } else { stderr })),
+                Ok(Err(error)) => Err(failed(error)),
+                Err(_) => Err(SshDialError::Failed("the far side closed its output and did not end".into())),
+            },
+        }
     }
 }
 
 #[async_trait]
 impl Dial for SshDial {
+    async fn dial(&self, instance: &Fingerprint) -> io::Result<ByteStream> {
+        self.0.dial(instance).await
+    }
+}
+
+/// SHIM: how instances older than `tender bridge` are reached, for the roll
+/// that brings it: a stream-local forward to the far peer socket, or on
+/// Windows, whose OpenSSH holds no master to forward through, an `ssh -W` for
+/// each stream. Its removal is
+/// flotilla-org/flotilla#5377.
+pub struct ForwardDial {
+    // Fields drop in order: cancel the forward before its session closes.
+    #[cfg(unix)]
+    forward: Box<dyn UnixForward>,
+    #[cfg(windows)]
+    remote: PathBuf,
+    #[cfg_attr(unix, allow(dead_code))]
+    session: OpenSsh,
+}
+
+impl ForwardDial {
+    /// The target is trusted operator configuration, not publisher input.
+    pub async fn start(target: Target, remote: &Path) -> io::Result<Self> {
+        let session = OpenSsh::connect(target, OPEN_TIMEOUT).await?;
+        #[cfg(unix)]
+        return Ok(Self { forward: session.forward_unix(remote).await?, session });
+        #[cfg(windows)]
+        return Ok(Self { remote: remote.to_owned(), session });
+    }
+}
+
+#[async_trait]
+impl Dial for ForwardDial {
     async fn dial(&self, _: &Fingerprint) -> io::Result<ByteStream> {
         #[cfg(unix)]
-        return local::connect(self.forward.socket()).await;
+        return local::connect(self.forward.local_path()).await;
         #[cfg(windows)]
         return self.session.open_unix(&self.remote).await;
     }
@@ -776,8 +862,8 @@ impl Dial for SshDial {
 type BindingMap = BTreeMap<(Fingerprint, PublicationId), Arc<LocalBinding>>;
 type Bindings = Arc<Mutex<BindingMap>>;
 
-/// Dials one Local Endpoint whichever instance is named, such as an OpenSSH
-/// stream-local forward or a host's own Tender listener. A single path cannot
+/// Dials one Local Endpoint whichever instance is named, such as a host's own
+/// Tender listener. A single path cannot
 /// reach a distinct relay: a session naming one in `via` fails as
 /// `IdentityMismatch` when the host answers instead.
 pub struct LocalDial(pub PathBuf);
@@ -789,7 +875,7 @@ impl Dial for LocalDial {
     }
 }
 
-/// Remote Tender operations over an established SSH forward. Credentials are
+/// Remote Tender operations over an established route. Credentials are
 /// explicit; accepting an arbitrary Session never lets a caller forge a key.
 #[derive(Clone)]
 pub struct SshTender {
@@ -1216,6 +1302,45 @@ mod tests {
 
     use super::*;
     use crate::{Availability, Grant, Label, Scope};
+
+    // A route with its own key names everything itself, and never falls back
+    // to what ssh_config might add.
+    #[test]
+    fn pinned_destinations() {
+        let pinned = PinnedSsh { identity_file: "/k".into(), host_key: "ssh-ed25519 AAAA".into() };
+        let parsed = |destination: &str| match target(destination, Some(&pinned)) {
+            Ok(Target::Pinned { host, port, user, .. }) => Some((user, host, port)),
+            _ => None,
+        };
+        for (destination, host, port) in [
+            ("f@b0.example", "b0.example", 22),
+            ("f@b0.example:2222", "b0.example", 2222),
+            ("f@2001:db8::1", "2001:db8::1", 22),
+            ("f@[2001:db8::1]", "2001:db8::1", 22),
+            ("f@[2001:db8::1]:2222", "2001:db8::1", 2222),
+        ] {
+            assert_eq!(parsed(destination), Some(("f".into(), host.into(), port)), "{destination}");
+        }
+        for destination in ["b0", "@b0", "f@", "f@b0:", "f@b0:0", "f@b0:x", "f@b0:70000", "f@[::1]2222"] {
+            assert_eq!(parsed(destination), None, "{destination}");
+        }
+        assert!(matches!(target("b0", None), Ok(Target::Ambient { destination }) if destination == "b0"));
+    }
+
+    // What could never be dialed is refused before the daemon keeps it.
+    #[cfg(unix)]
+    #[test]
+    fn routes_that_lead_nowhere_are_refused() {
+        let pinned = |identity: &str, host_key: &str| Some(PinnedSsh { identity_file: identity.into(), host_key: host_key.into() });
+        let ssh = |pinned| PeerRoute { pinned, ..PeerRoute::ssh("f@b0".into()) };
+        assert!(check_route(&PeerRoute::local("/peer".into())).is_ok());
+        assert!(check_route(&ssh(None)).is_ok());
+        assert!(check_route(&ssh(pinned("/k", "ssh-ed25519 AAAA"))).is_ok());
+        assert!(check_route(&PeerRoute::default()).is_err());
+        assert!(check_route(&PeerRoute { ssh: None, ..ssh(pinned("/k", "ssh-ed25519 AAAA")) }).is_err());
+        assert!(check_route(&ssh(pinned("k", "ssh-ed25519 AAAA"))).is_err(), "relative to the daemon");
+        assert!(check_route(&ssh(pinned("/k", "b0 ssh-ed25519 AAAA"))).is_err(), "a known_hosts line");
+    }
 
     /// A test's own Local Endpoint: a socket in a private directory, or a pipe
     /// named after the directory, which no other test shares.

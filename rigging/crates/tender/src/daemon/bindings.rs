@@ -18,7 +18,6 @@ use std::{
     process,
 };
 
-use rigging_ssh::Target as SshTarget;
 #[cfg(windows)]
 use rigging_stream::local;
 use rigging_stream::local::LocalListener;
@@ -39,7 +38,7 @@ use crate::{
     links::Links,
     memory::MemoryTender,
     paths,
-    ssh::{Identity, LocalDial, SshDial, SshTender},
+    ssh::{self, ForwardDial, Identity, LocalDial, SshDial, SshDialError, SshTender},
     until,
 };
 
@@ -602,6 +601,26 @@ async fn serve(mut listener: LocalListener, id: PublicationId, target: Arc<Mutex
     }
 }
 
+/// Open what a route says: a socket on this machine, or a fresh SSH route.
+async fn dialer(route: &PeerRoute) -> Result<Arc<dyn Dial>, String> {
+    let Some(destination) = &route.ssh else {
+        let socket = route.socket.clone().ok_or("the route names neither a socket nor an SSH destination")?;
+        return Ok(Arc::new(LocalDial(socket)));
+    };
+    let failed = |error: String| format!("ssh {destination}: {error}");
+    let target = ssh::target(destination, route.pinned.as_ref()).map_err(failed)?;
+    match (SshDial::start(target.clone(), route.tender.as_deref()).await, &route.socket) {
+        (Ok(dial), _) => Ok(Arc::new(dial)),
+        // SHIM (see `ForwardDial`, #5377): goes with it. A route with its own key is
+        // newer than the bridge, so the far side of one is too.
+        (Err(error @ SshDialError::NoBridge(_)), Some(socket)) if route.pinned.is_none() => {
+            tracing::warn!(%destination, %error, "reaching an older Tender by its socket; this will stop working");
+            Ok(Arc::new(ForwardDial::start(target, socket).await.map_err(|error| failed(error.to_string()))?))
+        }
+        (Err(error), _) => Err(failed(error.to_string())),
+    }
+}
+
 /// Hold a link to one member over its configured route, restoring it with
 /// backoff, through a fresh SSH route where it has one, whenever it fails.
 async fn link(fingerprint: Fingerprint, route: PeerRoute, links: Links, events: UnboundedSender<Event>) {
@@ -612,14 +631,7 @@ async fn link(fingerprint: Fingerprint, route: PeerRoute, links: Links, events: 
             return;
         }
         let attempt = async {
-            let dial: Arc<dyn Dial> = match &route.ssh {
-                None => Arc::new(LocalDial(route.socket.clone())),
-                Some(destination) => Arc::new(
-                    SshDial::start(SshTarget::Ambient { destination: destination.clone() }, &route.socket)
-                        .await
-                        .map_err(|error| format!("ssh {destination}: {error}"))?,
-                ),
-            };
+            let dial = dialer(&route).await?;
             links.connect(dial, &fingerprint).await.map_err(|error| format!("{error:?}"))
         }
         .await;

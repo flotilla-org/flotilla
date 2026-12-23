@@ -151,6 +151,7 @@ fn trust_refusal(encoding: Encoding, error: TrustError) -> Response {
     match error {
         TrustError::InvalidKey => encoding.error_code(StatusCode::BAD_REQUEST, "invalid_key", "key must be 32 bytes of lowercase hex"),
         TrustError::OwnKey => encoding.error_code(StatusCode::BAD_REQUEST, "own_key", "an instance cannot trust itself"),
+        TrustError::InvalidRoute(reason) => encoding.error_code(StatusCode::BAD_REQUEST, "invalid_route", reason),
         TrustError::NotMember => encoding.error_code(StatusCode::NOT_FOUND, "not_member", "no such Trusted Group member"),
         TrustError::Storage(error) => encoding.error_code(StatusCode::SERVICE_UNAVAILABLE, "storage", error.to_string()),
         TrustError::Tender(error) => refusal(encoding, error),

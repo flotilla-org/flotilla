@@ -10,8 +10,9 @@ runs it on a pull request or push whose change can reach Tender or Cleat
 (`buck2/affected_tests.py`), with OpenSSH installed and the system sshd
 stopped (#5004).
 
-Normal tests run the local Unix socket adapter contracts and one real-sshd
-Forward smoke test, which needs OpenSSH client and server as `rigging-ssh`'s
+Normal tests run the local Unix socket adapter contracts, and over a real sshd
+the adapter's contract and `ssh_bridge`: an ordinary login and a key that can
+only open Tender, what that key is refused, and an older far side. These need OpenSSH client and server as `rigging-ssh`'s
 contract suite does. Missing tools fail the test rather than silently skipping
 coverage.
 
@@ -20,7 +21,7 @@ To reproduce with OpenSSH client and server:
 ```sh
 # Use the default TMPDIR; do not point it at a long checkout-local directory.
 unset TMPDIR
-buck2 test //rigging:tender-test-ssh_adapter -- --test-arg forward_carries_contract_and_reclaims_after_route_replacement
+buck2 test //rigging:tender-test-ssh_adapter -- --test-arg ssh_carries_contract_and_reclaims_after_route_replacement
 buck2 test //rigging:tender--ssh-cleat-proof-test-ssh_cleat
 ```
 
@@ -50,7 +51,7 @@ line to a log. The test checks render after input, then loses only SSH: the
 wrapper refuses new connections and the near daemon's SSH session is ended. It
 observes the Binding's `RouteUnavailable` and refusal by a fresh cleat client,
 and captures the still-living service directly. Restoring SSH lets the daemon
-open a fresh forward, and fresh clients
+open a fresh connection, and fresh clients
 discover and render the same session, then deliver new input. The exact service
 log proves neither previous input nor reconnect input was replayed. Test
 subprocess deadlines, child guards and private-daemon teardown bound failures
@@ -68,8 +69,7 @@ administrator account, makes Git Bash sshd's shell, writes an ssh_config alias,
 `tender-peer`, for `localhost`, and names it to the tests in
 `TENDER_TEST_SSH=tender-peer`, with OpenSSH for Windows' `ssh` first on PATH.
 The pairing test pairs two daemons over the alias, which runs the far `tender`
-through sshd. No link is held over it: OpenSSH for Windows' sshd cannot carry a
-stream-local channel to a named pipe, since it checks the connection as if it
-were a socket. When a test fails, the job prints the tail of sshd's log. The
+through sshd, and binds what the far one publishes over the link it holds
+through `tender bridge` there. When a test fails, the job prints the tail of sshd's log. The
 script rewrites sshd's configuration and this account's ssh_config, so never
 run it on a machine you keep.

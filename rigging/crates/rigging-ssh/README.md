@@ -14,14 +14,20 @@ Linux the master also dies with its owning process, even one killed by SIGKILL;
 elsewhere a killed owner leaves the master running.
 
 On Windows, OpenSSH has no ControlMaster, so its `OpenSsh` holds no master:
-`connect` only checks an ambient destination (a pinned target is
-`Unsupported`), and each operation runs its own `ssh`, which authenticates
+`connect` only checks its target, and each operation runs its own `ssh`, which authenticates
 afresh. `exec` and `exec_with_input` behave as on Unix. `open_unix` carries one
 stream over `ssh -W <path>`, ending when the stream drops, with ssh's errors on
 this process's stderr; a Windows pipe name
 is written with forward slashes there, since OpenSSH reads a `-W` target as a
 path only when it holds one. `forward_unix` and `listen_unix` are
 `Unsupported`, and `closed` never completes.
+
+`RemoteCommand` is one remote command whose stdin and stdout are one byte
+stream, over an `ssh` of its own, on every platform. It holds no master and
+sets aside whatever an operator's ssh_config says about sharing one, about
+forwards, or about a command of its own. A failure to connect reads as end of
+stream; `ended` then gives the exit status and what `ssh` said. Dropping it
+closes the connection. Tender carries many streams over one.
 
 The backend is seeded from drydock-transport at
 `b076dbea24883af99356410c14cff40f44b9fd8a` (drydock#12). It retains its private
@@ -46,7 +52,7 @@ assert!(output.status.success());
 
 `Ambient` reads the operator's ssh_config, including ProxyJump, certificates and
 agents. `Pinned` requires an exact raw host public key and readable identity file;
-it sets `-F /dev/null`, `IdentitiesOnly=yes`, `IdentityAgent=none`, a private
+it sets `-F none`, `IdentitiesOnly=yes`, `IdentityAgent=none`, a private
 known-hosts file and strict host-key checking. It never prompts interactively.
 Host certificates and known-hosts markers are not pinned raw keys. The identity
 readability check is a fail-fast preflight, not a TOCTOU guarantee: OpenSSH
