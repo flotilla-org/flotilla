@@ -796,7 +796,7 @@ async fn messages_due_after_a_launch_whose_vessel_is_gone_go_to_the_next() {
 #[tokio::test(start_paused = true)]
 async fn a_message_stored_on_another_host_waits_while_this_vessel_cannot_follow_files() {
     let crew = Playback::of("idle").await;
-    crew.vessel(&crew.crew.state, &crew.environment(), Arc::new(BlindAgent(RunnerVesselAgent(crew.runner())))).await;
+    crew.vessel(&crew.crew.state, &crew.environment(), Arc::new(TestAgent::blind(RunnerVesselAgent(crew.runner())))).await;
     let away = flotilla_engine_convoys_testkit::EngineHome::open_in("away", NAMESPACE);
     let intent = crew.crew.intent_to(&crew.crew.convoy, "principal:operator", MessageRelation::Supervisor, "stored-away").await;
     away.messages.primitives().admit("stored-away", &intent).await.expect("admitted there");
