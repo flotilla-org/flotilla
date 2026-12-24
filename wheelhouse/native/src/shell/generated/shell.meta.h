@@ -84,8 +84,6 @@ RD_IconKind_WindowRestore,
 RD_IconKind_WindowMinimize,
 RD_IconKind_Duplicate,
 RD_IconKind_Conversation,
-RD_IconKind_Swap,
-RD_IconKind_Arrange,
 RD_IconKind_COUNT,
 } RD_IconKind;
 
@@ -125,7 +123,7 @@ RD_ThemePreset_COUNT,
 } RD_ThemePreset;
 
 C_LINKAGE_BEGIN
-extern String8 rd_icon_kind_text_table[78];
+extern String8 rd_icon_kind_text_table[76];
 extern String8 rd_code_color_slot_name_table[14];
 extern String8 rd_theme_preset_display_string_table[11];
 extern String8 rd_theme_preset_code_string_table[11];

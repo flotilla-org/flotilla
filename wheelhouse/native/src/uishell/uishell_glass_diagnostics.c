@@ -35,7 +35,7 @@ uishell_glass_set_user(String8 key, String8 value)
   }
 }
 
-// A panel that is built, to open its menu.
+// A panel with a ⋯ built, to open its menu.
 internal RD_PanelAddress
 uishell_glass_menu_panel(RD_WindowState *ws)
 {
@@ -46,7 +46,8 @@ uishell_glass_menu_panel(RD_WindowState *ws)
   RD_PanelTree tree = uishell_workspace_mount_from_window(scratch.arena, cfg_node_from_id(ws->cfg_id)).panel_tree;
   for(RD_PanelNode *p = tree.root; p != &rd_nil_panel_node && !rd_panel_exists(panel); p = rd_panel_node_rec__depth_first_pre(tree.root, p).next)
   {
-    if(!ui_box_is_nil(ui_box_from_key(ui_key_from_stringf(rd_panel_ui_key(p->address), "panel_box")))) { panel = p->address; }
+    UI_Box *more = ui_box_from_key(ui_key_from_stringf(rd_panel_menu_key(p->address), "button"));
+    if(!ui_box_is_nil(more)) { panel = p->address; }
   }
   scratch_end(scratch);
   ui_select_state(saved_ui);
@@ -124,7 +125,7 @@ uishell_glass_diagnostics(CmdLine *cmd_line)
   uishell_glass_set_user(str8_lit("popup_windows"), str8_lit("0"));
   uishell_glass_frames(10);
   RD_PanelAddress panel = uishell_glass_menu_panel(ws);
-  if(!rd_panel_exists(panel)) { fprintf(stderr, "glass: FAIL no panel is built\n"); scratch_end(scratch); return 0; }
+  if(!rd_panel_exists(panel)) { fprintf(stderr, "glass: FAIL no panel ⋯ is built\n"); scratch_end(scratch); return 0; }
   UIShell_RegsScope(.window = ws->cfg_id, .panel = panel) { uishell_dispatch_panel_command(str8_lit("panel_menu")); }
   struct
   {
@@ -142,14 +143,13 @@ uishell_glass_diagnostics(CmdLine *cmd_line)
     {"liquid, which draws as blur", str8_lit_comp("liquid"), 0, 1},
     {"tint", str8_lit_comp("tint"), 0, 0},
     {"off", str8_lit_comp("off"), 0, 0, 1},
-    {"blur on a software renderer", str8_lit_comp("blur"), RD_GlassCap_SoftwareRenderer, 0, 1},
-    {"tint on a software renderer", str8_lit_comp("tint"), RD_GlassCap_SoftwareRenderer, 0},
+    {"blur on a software renderer", str8_lit_comp("blur"), RD_GlassCap_SoftwareRenderer, 0},
     {"blur under reduce transparency", str8_lit_comp("blur"), RD_GlassCap_ReduceTransparency, 0},
     {"liquid under increase contrast", str8_lit_comp("liquid"), RD_GlassCap_IncreaseContrast, 0, 1, 1},
     {"off under every cap", str8_lit_comp("off"), RD_GlassCap_SoftwareRenderer|RD_GlassCap_ReduceTransparency|RD_GlassCap_IncreaseContrast, 0, 1, 1},
   };
   cases[0].blur = (detected.glass >= RD_Glass_Blur);
-  cases[0].opaque = (detected.glass == RD_Glass_Off || detected.opaque_menus);
+  cases[0].opaque = (detected.glass == RD_Glass_Off);
   cases[0].edged = detected.border;
   F32 tint_fill = 0;
   for EachElement(case_idx, cases)

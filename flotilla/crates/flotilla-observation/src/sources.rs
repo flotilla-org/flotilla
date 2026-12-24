@@ -18,8 +18,7 @@ use std::{
     time::Duration,
 };
 use tokio::sync::Mutex;
-/// Namespace, service, repository and the credential that reads it.
-type ObservationScope = (String, String, String, Option<String>);
+type ObservationScope = (String, String, String);
 const OBSERVATION_CACHE_FALLBACK_DELAY: Duration = Duration::from_secs(9);
 
 fn forge_service_matches(service_url: &str, service: &str) -> bool {
@@ -129,12 +128,6 @@ pub trait ChangeRequestQueryPort: Send + Sync {
         namespace: &str,
         repository: &RepositorySpec,
     ) -> Result<Arc<dyn ChangeRequestTracker>, String>;
-
-    /// The credential `scope` of `service` is read with, where it is not the host's login. An
-    /// answer, refusal or limit is that credential's alone.
-    async fn reading_credential(&self, _namespace: &str, _service: &str, _scope: &str) -> Result<Option<String>, String> {
-        Ok(None)
-    }
 
     /// Git's judgement of `repository`'s change requests' merges, made in this host's clone of
     /// it, for trackers whose forge leaves conflicts ambiguous. It finds the clone only when
@@ -267,8 +260,7 @@ impl ProviderChangeRequestObservationSource {
         fresh: bool,
     ) -> Result<flotilla_resources::ChangeRequestStatus, ObservationError> {
         let (service, scope) = subject.stored_service_scope();
-        let credential = self.query_port.reading_credential(subject.namespace(), &service, &scope).await?;
-        let key = (subject.namespace().to_string(), service.clone(), scope.clone(), credential);
+        let key = (subject.namespace().to_string(), service.clone(), scope.clone());
         let mut numbers = subjects.iter().map(ChangeRequestKey::number).collect::<BTreeSet<_>>();
         numbers.insert(subject.number());
         let records = self

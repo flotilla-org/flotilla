@@ -17,10 +17,6 @@ flotilla-protocol = {workspace = true}
 async-trait = {workspace = true}
 clap = {workspace = true, features = ["derive", "string"]}
 color-eyre = {workspace = true}
-# Unused here: `flotilla-client` reaches Tender with it, and this keeps its features those of the
-# other siblings, so they share one build of it.
-rigging-http-client = {workspace = true, default-features = true}
-rigging-stream = {workspace = true}
 serde_json = {workspace = true}
 tokio = {workspace = true, features = ["full"]}
 uuid = {workspace = true, features = ["v4"]}

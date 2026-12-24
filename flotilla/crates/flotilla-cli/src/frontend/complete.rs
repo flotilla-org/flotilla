@@ -50,10 +50,9 @@ async fn daemon_values(cli: &Cli, position: &ValuePosition) -> Option<Vec<Comple
 /// The projects the daemon holds, each with its display name.
 #[cfg(unix)]
 async fn projects(cli: &Cli) -> Option<Vec<CompletionItem>> {
-    let endpoint = cli.daemon_endpoint().ok()?;
-    let socket = endpoint.local_endpoint()?;
+    let socket = cli.client_paths().ok()?.socket_path;
     let method = super::daemon_http::Method::GET;
-    let messages = super::daemon_http::request_lines(socket, method, "/tables/projects/rows", "projects").await.ok()?;
+    let messages = super::daemon_http::request_lines(&socket, method, "/tables/projects/rows", "projects").await.ok()?;
     let rows: Vec<&Value> = messages.iter().filter_map(|message| message.get("rows")?.as_array()).flatten().collect();
     Some(
         rows.into_iter()
@@ -79,7 +78,7 @@ struct StartFlags {
 }
 
 /// The preview of the start the line asks for, less the flag being completed, through the
-/// `convoy.preview` verb: as the operator, or as the crew in its vessel.
+/// `convoy.preview` verb: as the operator on this host's daemon, or as the crew in its vessel.
 #[cfg(unix)]
 async fn preview(cli: &Cli, position: &ValuePosition) -> Option<ConvoyPreview> {
     let verb = position.before.iter().rposition(|token| token == "start" || token == "preview")?;
@@ -91,10 +90,9 @@ async fn preview(cli: &Cli, position: &ValuePosition) -> Option<ConvoyPreview> {
     let invoked = match super::verbs::crew_seat() {
         Some(_) => super::verbs::crew_invoke(cli, call.verb, &invocation).await.ok()?,
         None => {
-            let endpoint = cli.daemon_endpoint().ok()?;
-            let socket = endpoint.local_endpoint()?;
+            let socket = cli.client_paths().ok()?.socket_path;
             let body = serde_json::to_value(&invocation).ok()?;
-            let answer = super::daemon_http::post_json(socket, "/verbs/convoy.preview", &body, "convoy.preview").await.ok()?;
+            let answer = super::daemon_http::post_json(&socket, "/verbs/convoy.preview", &body, "convoy.preview").await.ok()?;
             serde_json::from_value(answer).ok()?
         }
     };

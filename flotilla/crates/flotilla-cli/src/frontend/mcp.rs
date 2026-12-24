@@ -5,43 +5,51 @@
 use std::ffi::OsString;
 
 use color_eyre::{eyre::eyre, Result};
-use flotilla_client::{
-    sibling::{hand_off, Sibling},
-    DaemonEndpoint,
-};
+use flotilla_client::sibling::{hand_off, Sibling};
 
-use super::table::endpoint_args;
-use crate::cli::args::{Cli, McpArgs};
+use crate::cli::args::{Cli, CliPaths, McpArgs};
 
-/// Runs flotilla-mcp with `args` after the daemon this CLI resolved, telling it this `build`. On
-/// Unix this replaces the process and returns only an error; elsewhere it returns the status the
-/// sibling exited with.
+/// Runs flotilla-mcp with `args` after this host's daemon socket and config directory, telling it
+/// this `build`. On Unix this replaces the process and returns only an error; elsewhere it returns
+/// the status the sibling exited with. It serves this host's daemon only, so a remote one is
+/// refused here, before the handoff.
 pub fn run_mcp(cli: &Cli, args: McpArgs, build: &str) -> Result<i32> {
-    let endpoint = cli.daemon_endpoint().map_err(|error| eyre!(error))?;
-    hand_off(Sibling::Mcp, handoff_args(&endpoint, args.args), build).map_err(|error| eyre!(error))
+    cli.require_local_daemon("flotilla mcp")?;
+    let paths = cli.client_paths().map_err(|error| eyre!(error))?;
+    hand_off(Sibling::Mcp, handoff_args(&paths, args.args), build).map_err(|error| eyre!(error))
 }
 
-/// flotilla-mcp's arguments: the daemon this CLI resolved, then `user`'s.
-fn handoff_args(endpoint: &DaemonEndpoint, user: Vec<OsString>) -> Vec<OsString> {
-    [endpoint_args(endpoint), user].concat()
+/// flotilla-mcp's arguments: the socket and config directory this CLI resolved, then `user`'s.
+fn handoff_args(paths: &CliPaths, user: Vec<OsString>) -> Vec<OsString> {
+    let mut args: Vec<OsString> =
+        vec!["--socket".into(), paths.socket_path.clone().into(), "--config-dir".into(), paths.config_dir.clone().into()];
+    args.extend(user);
+    args
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use clap::Parser;
 
     use super::*;
     use crate::cli::args::SubCommand;
 
     // Behaviour: `flotilla mcp` passes every argument through, its --help included, after the
-    // daemon it resolved.
+    // socket and config directory it resolved.
     #[test]
     fn mcp_passes_its_arguments_through_after_the_resolved_socket() {
         let cli = Cli::try_parse_from(["flotilla", "mcp", "--context", "project:flotilla", "--help"]).expect("mcp parses");
         let Some(SubCommand::Mcp(args)) = cli.command else { panic!("not the mcp command") };
+        let paths = CliPaths {
+            config_dir: PathBuf::from("/c"),
+            state_dir: PathBuf::from("/s"),
+            socket_path: PathBuf::from("/c/run/flotilla.sock"),
+        };
         assert_eq!(
-            handoff_args(&DaemonEndpoint::Local("/c/run/flotilla.sock".into()), args.args),
-            ["--socket", "/c/run/flotilla.sock", "--context", "project:flotilla", "--help"]
+            handoff_args(&paths, args.args),
+            ["--socket", "/c/run/flotilla.sock", "--config-dir", "/c", "--context", "project:flotilla", "--help"]
         );
     }
 }

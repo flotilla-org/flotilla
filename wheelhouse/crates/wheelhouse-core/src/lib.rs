@@ -18,7 +18,6 @@ use serde::{Deserialize, Serialize};
 #[cfg(test)]
 extern crate self as wheelhouse_core;
 
-pub mod arrange;
 pub mod arrangement;
 pub mod automation;
 pub mod detail;

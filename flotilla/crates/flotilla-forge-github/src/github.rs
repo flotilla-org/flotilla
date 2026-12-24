@@ -13,7 +13,6 @@ use flotilla_provider_runtime::CommandRunner;
 use flotilla_provider_runtime::ObservationError;
 
 use crate::cache_directory::CacheDirectory;
-use crate::forge_budget::HOST_IDENTITY;
 
 /// `gh`'s login and configuration home, and the variables that authenticate
 /// it directly.
@@ -197,7 +196,7 @@ pub fn rate_limit_error_for(budget: &str, reset: &str) -> String {
         .and_then(|seconds| Utc.timestamp_opt(seconds, 0).single())
         .map(|time| time.to_rfc3339())
         .unwrap_or_else(|| reset.to_string());
-    format!("github rate limited (budget={budget}, identity={HOST_IDENTITY}, reset_at={reset})")
+    format!("github rate limited (budget={budget}, identity=host gh login, reset_at={reset})")
 }
 
 pub fn rate_limit_error(reset: &str) -> String {
@@ -267,9 +266,9 @@ impl GithubRateLimit {
     /// The `kind=value,` and `retry_source=value,` fields are also the replay
     /// provenance contract consumed by `from_observation_error`. Preserve their
     /// spelling and delimiters; the round-trip and display tests pin this shape.
-    pub fn observation_error(&self, budget: String, identity: &str) -> ObservationError {
+    pub fn observation_error(&self, budget: String) -> ObservationError {
         let detail = format!(
-            "github rate limited (budget={budget}, identity={identity}, kind={}, retry_source={}, retry_at={})",
+            "github rate limited (budget={budget}, identity=host gh login, kind={}, retry_source={}, retry_at={})",
             self.kind.as_str(),
             self.retry_source,
             self.retry_at.map(|at| at.to_rfc3339()).unwrap_or_else(|| "unavailable".into())
@@ -357,11 +356,11 @@ pub fn github_rate_limit_from_document(
     Some(GithubRateLimit { kind, retry_at: Some(retry_at), retry_source })
 }
 
-pub fn rate_limit_error_from_response(raw: &str, budget: &str, identity: &str) -> Option<String> {
-    rate_limit_error_from_response_at(raw, budget, identity, Utc::now())
+pub fn rate_limit_error_from_response(raw: &str, budget: &str) -> Option<String> {
+    rate_limit_error_from_response_at(raw, budget, Utc::now())
 }
 
-fn rate_limit_error_from_response_at(raw: &str, budget: &str, identity: &str, received_at: DateTime<Utc>) -> Option<String> {
+fn rate_limit_error_from_response_at(raw: &str, budget: &str, received_at: DateTime<Utc>) -> Option<String> {
     let limit = github_rate_limit(raw, received_at)?;
     let budget = if budget == "REST core" {
         response_header(raw, "x-ratelimit-resource").map(|resource| format!("REST {resource}")).unwrap_or_else(|| budget.to_string())
@@ -369,7 +368,7 @@ fn rate_limit_error_from_response_at(raw: &str, budget: &str, identity: &str, re
         budget.to_string()
     };
     Some(format!(
-        "github rate limited (budget={budget}, identity={identity}, kind={}, retry_source={}, retry_at={})",
+        "github rate limited (budget={budget}, identity=host gh login, kind={}, retry_source={}, retry_at={})",
         limit.kind.as_str(),
         limit.retry_source,
         limit.retry_at.map(|at| at.to_rfc3339()).unwrap_or_else(|| "unavailable".into()),
@@ -427,16 +426,9 @@ pub struct GhApiClient {
     cache: Mutex<HashMap<String, Arc<CacheEntry>>>,
     runner: Arc<dyn CommandRunner>,
     persistence: Option<CacheDirectory>,
-    /// Whose calls `runner` makes, as rate-limit errors name it.
-    identity: Arc<str>,
 }
 
 impl GhApiClient {
-    pub fn with_identity(mut self, identity: Arc<str>) -> Self {
-        self.identity = identity;
-        self
-    }
-
     /// Per-endpoint files avoid losing another provider's conditional cache.
     pub fn with_persistence(mut self, directory: impl Into<CacheDirectory>) -> Self {
         self.persistence = Some(directory.into());
@@ -462,7 +454,7 @@ impl GhApiClient {
     }
 
     pub fn new(runner: Arc<dyn CommandRunner>) -> Self {
-        Self { cache: Mutex::new(HashMap::new()), runner, persistence: None, identity: HOST_IDENTITY.into() }
+        Self { cache: Mutex::new(HashMap::new()), runner, persistence: None }
     }
 }
 
@@ -557,15 +549,14 @@ impl GhApiClient {
 
         if !output.success() {
             let failed = failure_message(parsed.status, &parsed.body, &output.stderr);
-            let legacy_error =
-                rate_limit_error_from_response(&output.stdout, "REST core", &self.identity).unwrap_or_else(|| failed.clone());
+            let legacy_error = rate_limit_error_from_response(&output.stdout, "REST core").unwrap_or_else(|| failed.clone());
             let error = if matches!(error_mode, RestErrorMode::Classified) {
                 github_rate_limit(&output.stdout, Utc::now())
                     .map(|limit| {
                         let budget = response_header(&output.stdout, "x-ratelimit-resource")
                             .map(|resource| format!("REST {resource}"))
                             .unwrap_or_else(|| "REST core".into());
-                        limit.observation_error(budget, &self.identity)
+                        limit.observation_error(budget)
                     })
                     .unwrap_or_else(|| ObservationError::Failed(failed.clone()))
             } else {
@@ -621,7 +612,7 @@ mod tests {
                 for retry_at in [None, DateTime::from_timestamp(0, 0), DateTime::from_timestamp(1893456000, 0)] {
                     for budget in ["", "GraphQL", "REST core"] {
                         let limit = GithubRateLimit { kind, retry_at, retry_source };
-                        let error = limit.observation_error(budget.into(), HOST_IDENTITY);
+                        let error = limit.observation_error(budget.into());
                         assert_eq!(GithubRateLimit::from_observation_error(&error), Some(limit));
                         assert_eq!(error.retry_at(), retry_at);
                         let ObservationError::RateLimited { budget: actual_budget, .. } = error else { panic!("classified limit") };
@@ -641,11 +632,11 @@ mod tests {
             retry_source: GithubRetrySource::RetryAfter,
             retry_at: DateTime::from_timestamp(1893456000, 0),
         };
-        assert_eq!(limit.observation_error("GraphQL".into(), HOST_IDENTITY).to_string(),
+        assert_eq!(limit.observation_error("GraphQL".into()).to_string(),
             "github rate limited (budget=GraphQL, identity=host gh login, kind=secondary, retry_source=retry-after, retry_at=2030-01-01T00:00:00+00:00)");
         let untimed = GithubRateLimit { kind: GithubRateLimitKind::Primary, retry_source: GithubRetrySource::Unavailable, retry_at: None };
         assert_eq!(
-            untimed.observation_error("REST core".into(), HOST_IDENTITY).to_string(),
+            untimed.observation_error("REST core".into()).to_string(),
             "github rate limited (budget=REST core, identity=host gh login, kind=primary, retry_source=unavailable, retry_at=unavailable)"
         );
     }
@@ -734,7 +725,7 @@ mod tests {
             "HTTP/2 403 Forbidden\r\nX-RateLimit-Remaining: {remaining}\r\nX-RateLimit-Reset: {}\r\nRetry-After: {delay}\r\n\r\n{{\"message\":\"You have exceeded a secondary rate limit\"}}",
             now.timestamp() + 3600,
         );
-        let error = rate_limit_error_from_response_at(&raw, "GraphQL", HOST_IDENTITY, now).expect("secondary limit");
+        let error = rate_limit_error_from_response_at(&raw, "GraphQL", now).expect("secondary limit");
         assert!(error.contains("kind=secondary"), "{error}");
         let retry = rate_limit_reset(&error).expect("retry deadline");
         assert_eq!(retry, now + chrono::Duration::seconds(delay));
@@ -769,20 +760,20 @@ mod tests {
     #[test]
     fn forbidden_is_not_a_rate_limit_even_with_primary_reset() {
         let raw = "HTTP/2 403 Forbidden\r\nX-RateLimit-Remaining: 4989\r\nX-RateLimit-Reset: 1893456000\r\n\r\n{\"message\":\"Resource not accessible by integration\"}";
-        assert!(rate_limit_error_from_response(raw, "GraphQL", HOST_IDENTITY).is_none());
+        assert!(rate_limit_error_from_response(raw, "GraphQL").is_none());
     }
 
     #[test]
     fn extracts_rate_limit_reset_from_403_response() {
         let raw = "HTTP/2 403 Forbidden\r\nX-RateLimit-Reset: 1784736000\r\nX-RateLimit-Remaining: 0\r\n\r\n{\"message\":\"API rate limit exceeded\"}";
-        let error = rate_limit_error_from_response(raw, "REST core", HOST_IDENTITY).expect("rate limit error");
+        let error = rate_limit_error_from_response(raw, "REST core").expect("rate limit error");
         assert_eq!(rate_limit_reset(&error).expect("reset timestamp"), Utc.timestamp_opt(1784736000, 0).single().expect("valid timestamp"));
     }
 
     #[test]
     fn exhausted_search_budget_is_distinct_from_core_budget() {
         let raw = "HTTP/2 403 Forbidden\r\nX-RateLimit-Resource: search\r\nX-RateLimit-Remaining: 0\r\nX-RateLimit-Reset: 1784736000\r\n\r\n{\"message\":\"API rate limit exceeded\"}";
-        let error = rate_limit_error_from_response(raw, "REST core", HOST_IDENTITY).expect("rate limit error");
+        let error = rate_limit_error_from_response(raw, "REST core").expect("rate limit error");
         assert!(error.contains("budget=REST search"));
     }
 

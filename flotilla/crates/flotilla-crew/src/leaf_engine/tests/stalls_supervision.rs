@@ -1047,7 +1047,7 @@ async fn landing_observation_cooldown_waits_until_deadline_without_stalling() {
     let error = {
         let limit =
             GithubRateLimit { kind: GithubRateLimitKind::Secondary, retry_source: GithubRetrySource::RetryAfter, retry_at: Some(retry_at) };
-        limit.observation_error("GraphQL".into(), flotilla_forge_github::forge_budget::HOST_IDENTITY)
+        limit.observation_error("GraphQL".into())
     };
     let refresher = refresher_at(
         &home,

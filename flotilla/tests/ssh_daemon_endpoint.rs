@@ -169,7 +169,7 @@ async fn absent_remote_daemon_does_not_touch_local_daemon_state() {
         DaemonEndpoint::Ssh(SshEndpoint::parse("ssh://contract").expect("parse").with_ssh_program(ssh_bridge(directory.path(), &absent)));
     let config = directory.path().join("local-config");
     let state = directory.path().join("local-state");
-    let error = match flotilla_client::connect_client(
+    let error = match flotilla_client::connect_endpoint_or_spawn_with_surface(
         &endpoint,
         &config,
         &state,

@@ -1,14 +1,14 @@
 use color_eyre::Result;
-use flotilla_client::{DaemonEndpoint, SocketDaemon};
 use flotilla_daemon_api::daemon::DaemonHandle;
 use flotilla_protocol::{commands::CommandValue, output::OutputFormat, Command, CommandAction};
 
-use flotilla_cli::cli::args::Cli;
+use flotilla_cli::cli::args::{Cli, CliPaths};
 #[cfg(unix)]
 use flotilla_cli::frontend::verbs;
 #[cfg(unix)]
 use flotilla_client::crew_verbs::Ask;
 
+use super::daemon::connect_cli_socket;
 use super::resource::run_control_command;
 
 pub(crate) async fn run_fleet_list(cli: &Cli, format: OutputFormat, project: Option<String>, all: bool) -> Result<()> {
@@ -42,9 +42,10 @@ fn ls_crew_scope(project: Option<&str>, all: bool, env: impl Fn(&str) -> Option<
 
 pub(crate) async fn query_installer_health(cli: &Cli) -> Result<CommandValue, String> {
     cli.require_local_daemon("fleet health").map_err(|error| error.to_string())?;
-    // Readiness belongs to the daemon already running: its service is not asked to start one during
-    // install confirmation.
-    let daemon = SocketDaemon::connect_endpoint(&DaemonEndpoint::Local(cli.client_paths()?.socket_path)).await?;
+    let CliPaths { config_dir, state_dir, socket_path } = cli.client_paths()?;
+    // Readiness belongs to the daemon already running: never spawn or restart one during install
+    // confirmation.
+    let daemon = connect_cli_socket(None, &socket_path, &config_dir, &state_dir, true).await?;
     daemon
         .execute_query(
             Command { node_id: None, provisioning_target: None, context_repo: None, action: CommandAction::QueryFleetHealth {} },

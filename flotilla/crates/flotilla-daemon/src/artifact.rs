@@ -381,19 +381,6 @@ impl ArtifactService<'_> {
         }
     }
 
-    /// Where a browser views `artifact`, or the blob `reference` names when it is a digest.
-    pub fn view_url(
-        &self,
-        artifact: Option<&ResourceObject<Artifact>>,
-        reference: &str,
-        stores: &[flotilla_config::BlobStoreConfig],
-    ) -> Option<String> {
-        artifact.and_then(|artifact| flotilla_config::artifact_view_url(&artifact.spec, stores)).or_else(|| {
-            let digest = BlobDigest::parse(reference).ok()?;
-            flotilla_config::artifact_view_url_for_digest(digest.as_str(), stores)
-        })
-    }
-
     async fn resolve_digest(&self, reference: &str) -> Result<BlobDigest, String> {
         let digest = if let Ok(digest) = BlobDigest::parse(reference) {
             digest

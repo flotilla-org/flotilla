@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use std::path::PathBuf;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::Path,
@@ -9,7 +11,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-pub use endpoint::{DaemonEndpoint, SshEndpoint, TenderEndpoint};
+pub use endpoint::{DaemonEndpoint, SshEndpoint};
 use flotilla_daemon_api::daemon::DaemonHandle;
 use flotilla_protocol::versions::{Interface, VersionRange};
 use flotilla_protocol::{
@@ -18,10 +20,7 @@ use flotilla_protocol::{
 };
 #[cfg(unix)]
 use flotilla_transport::message::connect_unix_message_session;
-use flotilla_transport::{
-    message::{stream_message_session, MessageSession},
-    traffic::Tracked,
-};
+use flotilla_transport::message::MessageSession;
 use tokio::sync::{broadcast, oneshot, Mutex};
 use tracing::{debug, error, warn};
 
@@ -35,7 +34,6 @@ pub mod reconnect;
 pub mod resource;
 pub mod sibling;
 pub mod systemd;
-mod tender;
 pub use flotilla_daemon_api::build_info::build_id;
 
 /// The `--version` of `flotilla` and its siblings: `package_version (wire=<build>, client=<oldest>-<current>, ...)`,
@@ -69,6 +67,23 @@ type SeqMap = std::sync::RwLock<HashMap<StreamKey, u64>>;
 /// Named queries this client is currently subscribed to. Recovery replays
 /// selected queries without replacing the connection subscription.
 type QuerySet = std::sync::RwLock<HashSet<QueryId>>;
+
+/// RAII guard that holds the daemon spawn flock.
+///
+/// The lock file remains on disk after release so every contender opens the
+/// same inode. Unlinking it during a handoff would let a new client create and
+/// lock a replacement inode while an already-queued client owns the old one.
+#[cfg(unix)]
+struct SpawnLockGuard {
+    _file: std::fs::File,
+}
+
+#[cfg(unix)]
+impl SpawnLockGuard {
+    fn new(file: std::fs::File) -> Self {
+        Self { _file: file }
+    }
+}
 
 /// Perform the client-side Hello handshake on a `MessageSession`.
 ///
@@ -158,7 +173,7 @@ pub enum ShutdownOutcome {
     Requested,
 }
 
-/// Stop the daemon, if one runs. A daemon that owns its lifecycle lock but has not
+/// Stop without spawning. A daemon that owns its lifecycle lock but has not
 /// published a socket is still starting (or unreachable), not absent. Report
 /// that state distinctly so callers can retry within their own deadline.
 pub async fn shutdown_existing_or_absent(socket_path: &Path, state_dir: &Path) -> Result<ShutdownOutcome, String> {
@@ -280,14 +295,22 @@ impl SocketDaemon {
         from_session_stateful_bounded(socket_path, session, Some(&surface)).await
     }
 
-    /// Connect to a daemon that runs at `endpoint`.
+    /// Connect to an existing daemon at `endpoint`. Neither endpoint kind
+    /// spawns a daemon.
     pub async fn connect_endpoint(endpoint: &DaemonEndpoint) -> Result<Arc<Self>, String> {
-        connect_running(endpoint, None).await
+        match endpoint {
+            DaemonEndpoint::Local(socket_path) => Self::connect(socket_path).await,
+            DaemonEndpoint::Ssh(ssh) => connect_ssh(ssh, None).await,
+        }
     }
 
-    /// Connect to a daemon that runs at `endpoint`, and declare the client's surface in Hello.
+    /// Connect to an existing daemon and declare the client's surface in Hello.
+    /// Neither endpoint kind spawns a daemon.
     pub async fn connect_endpoint_with_surface(endpoint: &DaemonEndpoint, surface: SurfaceDeclaration) -> Result<Arc<Self>, String> {
-        connect_running(endpoint, Some(&surface)).await
+        match endpoint {
+            DaemonEndpoint::Local(socket_path) => Self::connect_with_surface(socket_path, surface).await,
+            DaemonEndpoint::Ssh(ssh) => connect_ssh(ssh, Some(&surface)).await,
+        }
     }
 
     /// Build a client from an existing `MessageSession`, performing a Hello
@@ -451,6 +474,99 @@ impl Drop for SocketDaemon {
     }
 }
 
+/// Acquire the daemon spawn lock (flock-based, like tmux).
+///
+/// Returns:
+/// - `Ok(Some(file))` — lock acquired, caller should spawn the daemon
+/// - `Ok(None)` — another process is spawning; we blocked until they released
+/// - `Err(_)` — lock file couldn't be opened
+#[cfg(unix)]
+fn acquire_spawn_lock(lock_path: &std::path::Path) -> Result<Option<std::fs::File>, String> {
+    use std::os::unix::io::AsRawFd;
+
+    // Ensure parent directory exists (e.g. first run with custom --config-dir).
+    if let Some(parent) = lock_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+
+    let file =
+        std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(lock_path).map_err(|e| format!("lock open: {e}"))?;
+
+    // Non-blocking try: are we the first?
+    let fd = file.as_raw_fd();
+    if unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+        // We got the lock — we're the spawner.
+        return Ok(Some(file));
+    }
+
+    // Another process holds the lock — block until they release it.
+    // The OS releases the lock automatically if the holder dies.
+    // Loop on EINTR like tmux does (client_get_lock).
+    loop {
+        let ret = unsafe { libc::flock(fd, libc::LOCK_EX) };
+        if ret == 0 {
+            break;
+        }
+        let err = std::io::Error::last_os_error();
+        if err.kind() != std::io::ErrorKind::Interrupted {
+            return Err(format!("flock: {err}"));
+        }
+    }
+    // Lock released — the other process's daemon should be running now.
+    // Drop the lock immediately; we won't spawn.
+    drop(file);
+    Ok(None)
+}
+
+#[cfg(unix)]
+fn resolve_flotillad_binary() -> Result<PathBuf, String> {
+    if let Ok(path) = std::env::var("FLOTILLAD_BIN") {
+        return Ok(PathBuf::from(path));
+    }
+
+    let current = std::env::current_exe().map_err(|e| format!("can't find self: {e}"))?;
+    let parent = current.parent().ok_or_else(|| "current executable has no parent directory".to_string())?;
+    let mut candidates = vec![parent.join("flotillad")];
+    if parent.file_name().is_some_and(|name| name == "deps") {
+        if let Some(grandparent) = parent.parent() {
+            candidates.push(grandparent.join("flotillad"));
+        }
+    }
+
+    candidates
+        .into_iter()
+        .find(|candidate| candidate.exists())
+        .ok_or_else(|| format!("failed to locate flotillad next to {}", current.display()))
+}
+
+#[cfg(unix)]
+fn spawn_daemon(socket_path: &Path, config_dir: &Path, state_dir: &Path) -> Result<(), String> {
+    let daemon_binary = resolve_flotillad_binary()?;
+    let mut cmd = std::process::Command::new(&daemon_binary);
+    cmd.arg("--config-dir").arg(config_dir);
+    cmd.arg("--state-dir").arg(state_dir);
+    cmd.arg("--socket").arg(socket_path);
+    // Detach: own session so Ctrl-C doesn't kill daemon with TUI
+    use std::os::unix::process::CommandExt;
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
+    }
+    // Redirect stdio. Structured logs go to
+    // {state_dir}/log/flotillad.jsonl via tracing;
+    // stderr catches only panics and pre-init errors.
+    cmd.stdin(std::process::Stdio::null());
+    cmd.stdout(std::process::Stdio::null());
+    let panic_log = config_dir.join("daemon-panic.log");
+    let _ = std::fs::create_dir_all(config_dir);
+    let stderr = std::fs::File::create(&panic_log).map(std::process::Stdio::from).unwrap_or_else(|_| std::process::Stdio::null());
+    cmd.stderr(stderr);
+    cmd.spawn().map_err(|e| format!("failed to spawn daemon: {e}"))?;
+    Ok(())
+}
+
 /// What [`wait_for_command`] reports while it waits.
 pub enum CommandProgress<'a> {
     /// One of the command's own events: started, a step update, or finished.
@@ -505,11 +621,13 @@ pub async fn wait_for_execution(
     }
 }
 
-/// Connect a command or viewer to the daemon at `endpoint`. None is ever started here: running a
-/// flotillad is this machine's owner's explicit act. Where its installed service owns this host's
-/// daemon, the service is asked to start it. A contained client (`require_host_daemon`) asks
-/// nothing: its daemon is the host's.
-pub async fn connect_client(
+pub async fn connect_or_spawn(socket_path: &Path, config_dir: &Path, state_dir: &Path) -> Result<Arc<SocketDaemon>, String> {
+    connect_or_spawn_with_optional_surface(socket_path, config_dir, state_dir, None).await
+}
+
+/// Viewer connection policy: SSH always requires an existing remote daemon;
+/// local callers can either require one or permit the usual supervised spawn.
+pub async fn connect_endpoint_or_spawn_with_surface(
     endpoint: &DaemonEndpoint,
     config_dir: &Path,
     state_dir: &Path,
@@ -517,88 +635,267 @@ pub async fn connect_client(
     surface: SurfaceDeclaration,
 ) -> Result<Arc<SocketDaemon>, String> {
     match endpoint {
-        DaemonEndpoint::Local(socket) if require_host_daemon => connect_existing_stateful(socket, Some(&surface)).await?.ok_or_else(|| {
-            format!("host daemon socket stale or unreachable at {}; this contained environment requires the host daemon", socket.display())
-        }),
-        #[cfg(unix)]
-        DaemonEndpoint::Local(socket) => connect_or_ask_service(socket, config_dir, state_dir, &surface, &ask_service).await,
-        #[cfg(not(unix))]
-        DaemonEndpoint::Local(_) => {
-            let _ = (config_dir, state_dir);
-            SocketDaemon::connect_endpoint_with_surface(endpoint, surface).await
-        }
-        DaemonEndpoint::Tender(_) | DaemonEndpoint::Ssh(_) => SocketDaemon::connect_endpoint_with_surface(endpoint, surface).await,
+        DaemonEndpoint::Ssh(_) => SocketDaemon::connect_endpoint_with_surface(endpoint, surface).await,
+        DaemonEndpoint::Local(socket_path) if require_host_daemon => connect_required_host_daemon_with_surface(socket_path, surface).await,
+        DaemonEndpoint::Local(socket_path) => connect_or_spawn_with_surface(socket_path, config_dir, state_dir, surface).await,
     }
 }
 
-// Shared with retry classification on every platform, so Unix tests exercise the same error
-// Windows returns.
+pub async fn connect_or_spawn_with_surface(
+    socket_path: &Path,
+    config_dir: &Path,
+    state_dir: &Path,
+    surface: SurfaceDeclaration,
+) -> Result<Arc<SocketDaemon>, String> {
+    connect_or_spawn_with_optional_surface(socket_path, config_dir, state_dir, Some(surface)).await
+}
+
+/// Connect to the host daemon exposed inside a contained environment.
+///
+/// Unlike [`connect_or_spawn`], this never acquires a spawn lock, removes a
+/// stale socket, or starts a daemon. A missing listener means the host-owned
+/// control-plane mount is stale or unreachable and must be repaired outside
+/// the contained environment.
+pub async fn connect_required_host_daemon(socket_path: &Path) -> Result<Arc<SocketDaemon>, String> {
+    connect_required_host_daemon_with_optional_surface(socket_path, None).await
+}
+
+pub async fn connect_required_host_daemon_with_surface(
+    socket_path: &Path,
+    surface: SurfaceDeclaration,
+) -> Result<Arc<SocketDaemon>, String> {
+    connect_required_host_daemon_with_optional_surface(socket_path, Some(surface)).await
+}
+
+async fn connect_required_host_daemon_with_optional_surface(
+    socket_path: &Path,
+    surface: Option<SurfaceDeclaration>,
+) -> Result<Arc<SocketDaemon>, String> {
+    connect_existing_stateful(socket_path, surface.as_ref()).await?.ok_or_else(|| {
+        format!(
+            "host daemon socket stale or unreachable at {}; this contained environment requires the host daemon, so a local daemon will not be spawned",
+            socket_path.display()
+        )
+    })
+}
+
+#[cfg(unix)]
+async fn connect_or_spawn_with_optional_surface(
+    socket_path: &Path,
+    config_dir: &Path,
+    state_dir: &Path,
+    surface: Option<SurfaceDeclaration>,
+) -> Result<Arc<SocketDaemon>, String> {
+    connect_or_spawn_with_optional_surface_using(socket_path, config_dir, state_dir, surface, &supervisor_startup_owner, &spawn_daemon)
+        .await
+}
+
+// Keep the producer's actionable refusal shared with retry classification on
+// every platform, so Unix tests exercise the same error Windows returns.
 #[doc(hidden)]
-pub const UNSUPPORTED_LOCAL_DAEMON_ERROR: &str = "flotillad does not run on this platform; name the daemon to connect to with --daemon or FLOTILLA_DAEMON: tender/<fingerprint>:flotilla/http/<fleet>/<home>, or ssh://HOST (no local daemon will be spawned)";
+pub const UNSUPPORTED_LOCAL_DAEMON_ERROR: &str = "local Unix daemon sockets are unsupported on this platform; connect to a remote daemon with --daemon ssh://HOST or FLOTILLA_DAEMON (no local daemon will be spawned)";
+
+// Windows clients never acquire daemon lifecycle authority or spawn a daemon.
+#[cfg(not(unix))]
+async fn connect_or_spawn_with_optional_surface(
+    socket_path: &Path,
+    _config_dir: &Path,
+    _state_dir: &Path,
+    surface: Option<SurfaceDeclaration>,
+) -> Result<Arc<SocketDaemon>, String> {
+    connect_required_host_daemon_with_optional_surface(socket_path, surface).await
+}
 
 #[cfg(not(unix))]
 async fn connect_unix_message_session(_socket_path: &Path) -> Result<MessageSession, String> {
     Err(UNSUPPORTED_LOCAL_DAEMON_ERROR.to_string())
 }
 
-/// What a client says when nothing listens at `socket`: that no flotillad runs here, and the two
-/// ways on.
-pub fn no_daemon_error(socket: &Path) -> String {
-    if cfg!(not(unix)) {
-        return UNSUPPORTED_LOCAL_DAEMON_ERROR.to_string();
-    }
-    format!(
-        "no flotillad runs on this machine (nothing listens at {}). Either run one here, with `flotilla daemon` or by installing its \
-         service, or name a fleet's daemon to connect to, with --daemon or FLOTILLA_DAEMON: \
-         tender/<fingerprint>:flotilla/http/<fleet>/<home>",
-        socket.display()
-    )
+#[cfg(unix)]
+type DaemonSpawner = dyn Fn(&Path, &Path, &Path) -> Result<(), String> + Send + Sync;
+#[cfg(unix)]
+type DaemonSupervisor = dyn Fn(&Path, &Path, &Path) -> Result<DaemonStartupOwner, String> + Send + Sync;
+
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DaemonStartupOwner {
+    Client,
+    #[cfg(any(test, target_os = "macos"))]
+    LaunchdAgent,
+    #[cfg(any(test, target_os = "linux"))]
+    SystemdUnit,
 }
 
-/// Asks the installed service that owns the daemon of these paths to start it, and names the
-/// service; none when no enabled service owns it.
 #[cfg(unix)]
-type AskService = dyn Fn(&Path, &Path, &Path) -> Result<Option<&'static str>, String> + Send + Sync;
-
-#[cfg(unix)]
-#[cfg_attr(not(any(target_os = "macos", target_os = "linux")), allow(unused_variables))]
-fn ask_service(socket_path: &Path, config_dir: &Path, state_dir: &Path) -> Result<Option<&'static str>, String> {
+fn supervisor_startup_owner(socket_path: &Path, config_dir: &Path, state_dir: &Path) -> Result<DaemonStartupOwner, String> {
     #[cfg(target_os = "macos")]
-    if launchd::agent_manages_daemon(socket_path, config_dir, state_dir)? {
-        launchd::kickstart_agent()?;
-        return Ok(Some("launchd agent"));
+    {
+        if launchd::agent_manages_daemon(socket_path, config_dir, state_dir)? {
+            launchd::kickstart_agent()?;
+            return Ok(DaemonStartupOwner::LaunchdAgent);
+        }
     }
     #[cfg(target_os = "linux")]
-    if systemd::unit_manages_daemon(socket_path, config_dir, state_dir)? {
-        systemd::start_unit()?;
-        return Ok(Some("systemd unit"));
+    {
+        if systemd::unit_manages_daemon(socket_path, config_dir, state_dir)? {
+            systemd::start_unit()?;
+            return Ok(DaemonStartupOwner::SystemdUnit);
+        }
     }
-    Ok(None)
+    Ok(DaemonStartupOwner::Client)
 }
 
 #[cfg(unix)]
-async fn connect_or_ask_service(
+async fn connect_or_spawn_with_optional_surface_using(
     socket_path: &Path,
     config_dir: &Path,
     state_dir: &Path,
-    surface: &SurfaceDeclaration,
-    ask_service: &AskService,
+    surface: Option<SurfaceDeclaration>,
+    supervisor: &DaemonSupervisor,
+    spawner: &DaemonSpawner,
 ) -> Result<Arc<SocketDaemon>, String> {
-    // A daemon that listens but fails the handshake is reported at once, not retried: the caller
-    // has to act on it.
-    if let Some(daemon) = connect_existing_stateful(socket_path, Some(surface)).await? {
+    // An existing socket must complete the stateful Hello handshake. A
+    // handshake failure means a daemon is listening but is incompatible or
+    // malformed; surface that error instead of treating the socket as stale
+    // and silently spawning a second daemon over the live process.
+    //
+    // Deliberately no retry at this probe, unlike the two probes below: those
+    // sit in windows where a *just-spawned* daemon is expected and an error is
+    // probably a startup race, while a steady-state daemon that fails a
+    // 5s-bounded handshake is a condition the caller should hear about
+    // immediately — this is the interactive path, and retries would only
+    // delay an error the user has to act on anyway.
+    if let Some(daemon) = connect_existing_stateful(socket_path, surface.as_ref()).await? {
         return Ok(daemon);
     }
+
     ensure_no_install_in_progress(config_dir)?;
-    if let Some(service) = ask_service(socket_path, config_dir, state_dir)? {
-        return wait_for_daemon(socket_path, Some(surface), service).await;
+
+    match supervisor(socket_path, config_dir, state_dir)? {
+        #[cfg(any(test, target_os = "macos"))]
+        DaemonStartupOwner::LaunchdAgent => return wait_for_daemon(socket_path, surface.as_ref(), "launchd agent").await,
+        #[cfg(any(test, target_os = "linux"))]
+        DaemonStartupOwner::SystemdUnit => return wait_for_daemon(socket_path, surface.as_ref(), "systemd unit").await,
+        DaemonStartupOwner::Client => {}
     }
+
+    // Config identity constrains daemon creation, not client connectivity. A
+    // client may deliberately inspect or drive an existing daemon through a
+    // socket owned by another root, but it must never create that daemon with
+    // its own mismatched config and state directories.
+    flotilla_paths::path_policy::ensure_daemon_socket_belongs_to_config(socket_path, config_dir)?;
+
     ensure_no_live_daemon_without_socket(state_dir, socket_path)?;
-    Err(no_daemon_error(socket_path))
+
+    // Acquire spawn lock (tmux-style flock). The loser blocks until the
+    // winner's daemon is ready, then retries connect.
+    // Append ".lock" to the full filename to avoid aliasing when the socket
+    // path already ends in ".lock" (with_extension would replace it).
+    let lock_path = PathBuf::from(format!("{}.lock", socket_path.display()));
+    const MAX_LOCK_RETRIES: u32 = 3;
+    let mut _lock_guard: Option<SpawnLockGuard> = None;
+    for attempt in 0..MAX_LOCK_RETRIES {
+        let lock_path_clone = lock_path.clone();
+        let lock_result =
+            tokio::task::spawn_blocking(move || acquire_spawn_lock(&lock_path_clone)).await.map_err(|e| format!("spawn_blocking: {e}"))?;
+        match lock_result {
+            Ok(Some(file)) => {
+                _lock_guard = Some(SpawnLockGuard::new(file));
+                break;
+            }
+            Ok(None) => {
+                // Another process spawned the daemon — retry connect. A
+                // handshake error here is most likely a race with that
+                // process's daemon still starting up, so it spends a retry
+                // attempt rather than aborting; but it must never fall
+                // through to the spawn path, which would delete the socket of
+                // a live (if unwell or incompatible) daemon.
+                let last_probe_error = match connect_existing_stateful(socket_path, surface.as_ref()).await {
+                    Ok(Some(daemon)) => return Ok(daemon),
+                    Ok(None) => None,
+                    Err(e) => {
+                        warn!(attempt = attempt + 1, error = %e, "handshake with peer-spawned daemon failed");
+                        Some(e)
+                    }
+                };
+                // Their daemon didn't come up — retry lock acquisition rather than
+                // falling through to spawn without mutual exclusion.
+                if attempt + 1 < MAX_LOCK_RETRIES {
+                    warn!(attempt = attempt + 1, "connect after lock wait failed, retrying lock");
+                    continue;
+                }
+                // Retries exhausted. Only spawn if the last probe found no
+                // listener at all; a live daemon that kept failing the
+                // handshake is a reportable condition, not a stale socket.
+                if let Some(e) = last_probe_error {
+                    return Err(format!("a daemon is listening but the handshake kept failing across {MAX_LOCK_RETRIES} lock-wait attempts; last error: {e}"));
+                }
+                // Exhausted retries — acquire lock ourselves before spawning
+                // so we never spawn without mutual exclusion.
+                warn!(attempts = MAX_LOCK_RETRIES, "connect after lock wait failed, acquiring lock to spawn");
+                let lock_path_clone = lock_path.clone();
+                let final_lock = tokio::task::spawn_blocking(move || acquire_spawn_lock(&lock_path_clone))
+                    .await
+                    .map_err(|e| format!("spawn_blocking: {e}"))?;
+                match final_lock {
+                    Ok(Some(file)) => {
+                        _lock_guard = Some(SpawnLockGuard::new(file));
+                        break;
+                    }
+                    Ok(None) => {
+                        // Someone else spawned while we waited — one last connect attempt.
+                        if let Some(daemon) = connect_existing_stateful(socket_path, surface.as_ref()).await? {
+                            return Ok(daemon);
+                        }
+                        return Err("daemon spawn failed: all lock attempts exhausted and connect still failing".into());
+                    }
+                    Err(e) => {
+                        return Err(format!("spawn lock failed: {e}"));
+                    }
+                }
+            }
+            Err(e) => {
+                return Err(format!("spawn lock failed: {e}"));
+            }
+        }
+    }
+
+    // Final probe under the exclusively-held spawn lock. A daemon may have
+    // appeared (or kept failing the handshake) while we contended for the
+    // lock — in particular, a `continue` after a handshake error re-enters
+    // lock acquisition, which the releasing winner has left uncontended, so
+    // winning the lock says nothing about the socket being free. The lock
+    // makes this check race-free: nothing else may spawn while we hold it.
+    match connect_existing_stateful(socket_path, surface.as_ref()).await {
+        Ok(Some(daemon)) => return Ok(daemon),
+        Ok(None) => {}
+        Err(e) => {
+            return Err(format!(
+                "won the spawn lock, but a live daemon is on the socket and failing the handshake — not spawning over it: {e}"
+            ));
+        }
+    }
+
+    ensure_no_install_in_progress(config_dir)?;
+    ensure_no_live_daemon_without_socket(state_dir, socket_path)?;
+
+    {
+        // Clean up stale socket
+        let _ = std::fs::remove_file(socket_path);
+
+        // Spawn daemon process
+        spawner(socket_path, config_dir, state_dir)?;
+    }
+
+    wait_for_daemon(socket_path, surface.as_ref(), "spawned daemon").await
 }
 
 #[cfg(unix)]
 fn ensure_no_install_in_progress(config_dir: &Path) -> Result<(), String> {
+    // Creation paths enforce daemon_socket_path(config_dir) before acquiring
+    // the spawn lock (ensure_daemon_socket_belongs_to_config). Thus the marker
+    // and installer/client flock share the same config identity. Custom sockets
+    // may connect to an existing daemon, but cannot create one for this root.
     let marker = config_dir.join("run").join(flotilla_daemon_api::DAEMON_INSTALL_MARKER_FILE);
     match marker.try_exists() {
         Ok(false) => Ok(()),
@@ -655,7 +952,7 @@ fn ensure_no_live_daemon_without_socket(state_dir: &Path, socket_path: &Path) ->
     let error = std::io::Error::last_os_error();
     if error.raw_os_error() == Some(libc::EWOULDBLOCK) || error.raw_os_error() == Some(libc::EAGAIN) {
         return Err(format!(
-            "daemon process is alive (lifecycle lock {} is held), but its socket is missing or unreachable at {}: it is still starting, or must be restarted",
+            "daemon process is alive (lifecycle lock {} is held), but its socket is missing or unreachable at {}; refusing to spawn a competing daemon — restart the existing daemon",
             lock_path.display(),
             socket_path.display()
         ));
@@ -670,11 +967,11 @@ const HELLO_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Connect to an existing socket and require the client Hello handshake.
 ///
 /// `Ok(None)` means no daemon accepted the Unix-socket connection, so the
-/// caller may ask its service to start one. Once connected, handshake failures are
+/// caller may use the spawn path. Once connected, handshake failures are
 /// returned verbatim: a live but incompatible daemon must not be mistaken for
 /// a stale socket. The handshake is bounded — a daemon that accepts the
 /// connection but never replies is reported as an error rather than hanging
-/// the caller.
+/// the caller (or, worse, being treated as absent and spawned over).
 #[cfg(unix)]
 async fn connect_existing_stateful(socket_path: &Path, surface: Option<&SurfaceDeclaration>) -> Result<Option<Arc<SocketDaemon>>, String> {
     let session = match connect_unix_message_session(socket_path).await {
@@ -715,28 +1012,15 @@ async fn hello_within(
     }
 }
 
-async fn connect_running(endpoint: &DaemonEndpoint, surface: Option<&SurfaceDeclaration>) -> Result<Arc<SocketDaemon>, String> {
-    match endpoint {
-        DaemonEndpoint::Local(socket) => connect_existing_stateful(socket, surface).await?.ok_or_else(|| no_daemon_error(socket)),
-        DaemonEndpoint::Tender(binding) => {
-            let (reader, writer) = tokio::io::split(binding.open().await?);
-            let session = stream_message_session(Tracked::new(reader), Tracked::new(writer));
-            hello_within(&binding.to_string(), REMOTE_HELLO_HANDSHAKE_TIMEOUT, session, Interface::ClientSocket, surface)
-                .await
-                .map_err(|error| format!("cannot reach daemon at {binding}: {error}"))
-        }
-        DaemonEndpoint::Ssh(ssh) => connect_ssh(ssh, surface).await,
-    }
-}
+/// Bound for the Hello handshake over SSH, which also covers connecting,
+/// authenticating and starting the remote bridge.
+const SSH_HELLO_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Bound for the Hello handshake with a daemon on another host. Over SSH it
-/// also covers connecting, authenticating and starting the remote bridge.
-const REMOTE_HELLO_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// Connect through an SSH bridge. A failure reports what ssh said.
+/// Connect through an SSH bridge. A failure reports what ssh said; nothing is
+/// spawned locally.
 async fn connect_ssh(endpoint: &SshEndpoint, surface: Option<&SurfaceDeclaration>) -> Result<Arc<SocketDaemon>, String> {
     let (session, stderr) = endpoint.open()?;
-    match hello_within(&endpoint.to_string(), REMOTE_HELLO_HANDSHAKE_TIMEOUT, session, Interface::ClientSocket, surface).await {
+    match hello_within(&endpoint.to_string(), SSH_HELLO_HANDSHAKE_TIMEOUT, session, Interface::ClientSocket, surface).await {
         Ok(daemon) => Ok(daemon),
         Err(error) => {
             // The failed handshake dropped the session, which kills ssh and
@@ -1093,23 +1377,318 @@ impl DaemonHandle for SocketDaemon {
 mod tests;
 
 #[cfg(all(test, unix))]
-#[path = "lib/connect_tests.rs"]
-mod connect_tests;
+mod spawn_lock_tests {
+    use std::{
+        fs,
+        sync::atomic::{AtomicUsize, Ordering},
+    };
+
+    use super::*;
+
+    fn spawn_socket_paths() -> (flotilla_test_support::TestSocketDir, PathBuf, PathBuf, PathBuf) {
+        let dir = flotilla_test_support::TestSocketDir::new();
+        let config = dir.path().to_path_buf();
+        let state = config.join("state");
+        fs::create_dir_all(config.join("run")).expect("socket parent");
+        fs::create_dir_all(&state).expect("state directory");
+        let socket = flotilla_paths::path_policy::daemon_socket_path(&config);
+        (dir, socket, config, state)
+    }
+
+    // Stand in for the daemon process boundary, retaining real Unix transport
+    // and the stateful protocol handshake. No flotillad process is launched.
+    fn start_listener(socket: &Path, clients: usize) -> tokio::task::JoinHandle<()> {
+        let listener = tokio::net::UnixListener::bind(socket).expect("bind test daemon");
+        tokio::spawn(async move {
+            let mut sessions = Vec::new();
+            for _ in 0..clients {
+                let (stream, _) = listener.accept().await.expect("accept client");
+                let session = flotilla_transport::message::unix_message_session(stream);
+                assert!(matches!(session.read().await.expect("client hello"), Some(Message::Hello { .. })));
+                session
+                    .write(Message::Hello {
+                        protocol_version: Interface::ClientSocket.range().current,
+                        oldest_version: None,
+                        node_id: NodeId::new("daemon"),
+                        display_name: flotilla_protocol::hello_display_name("daemon", build_id()),
+                        session_id: uuid::Uuid::nil(),
+                        connection_role: Some(ConnectionRole::Client),
+                        surface: None,
+                        crew_claims: Default::default(),
+                    })
+                    .await
+                    .expect("daemon hello");
+                sessions.push(session);
+            }
+            // Retain connections until the test aborts this listener task.
+            let _sessions = sessions;
+            std::future::pending::<()>().await;
+        })
+    }
+
+    // Two clients that both probe an absent socket must spawn exactly once,
+    // then both complete the stateful handshake with that daemon (#152).
+    // Real threads: the supervisor's blocking barrier needs both clients running at once.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_clients_spawn_once_and_both_connect() {
+        let (_dir, socket, config, state) = spawn_socket_paths();
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let supervisor: Arc<DaemonSupervisor> = Arc::new(move |_: &Path, _: &Path, _: &Path| {
+            barrier.wait(); // Both initial probes finished before either acquires the lock.
+            Ok(DaemonStartupOwner::Client)
+        });
+        let spawns = Arc::new(AtomicUsize::new(0));
+        let listener = Arc::new(std::sync::Mutex::new(None));
+        let counted_spawns = Arc::clone(&spawns);
+        let listener_handle = Arc::clone(&listener);
+        let spawner: Arc<DaemonSpawner> = Arc::new(move |socket: &Path, _: &Path, _: &Path| {
+            counted_spawns.fetch_add(1, Ordering::SeqCst);
+            *listener_handle.lock().expect("listener handle") = Some(start_listener(socket, 2));
+            Ok(())
+        });
+        let launch = || {
+            let (socket, config, state) = (socket.clone(), config.clone(), state.clone());
+            let (supervisor, spawner) = (Arc::clone(&supervisor), Arc::clone(&spawner));
+            tokio::spawn(async move {
+                connect_or_spawn_with_optional_surface_using(&socket, &config, &state, None, &*supervisor, &*spawner).await
+            })
+        };
+        let (first, second) = (launch(), launch());
+        let (first, second) =
+            tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(first, second) }).await.expect("race completes");
+        let (first, second) = (first.expect("first task"), second.expect("second task"));
+        assert!(first.is_ok(), "first client: {:?}", first.err());
+        assert!(second.is_ok(), "second client: {:?}", second.err());
+        assert_eq!(spawns.load(Ordering::SeqCst), 1);
+        listener.lock().expect("listener handle").take().expect("spawned listener").abort();
+    }
+
+    // A losing client must remain pending while the winner holds the lock,
+    // then connect to the winner's listener without invoking its spawner.
+    // Real time: the winner's lock is a file lock and the daemon a real socket, neither of which the runtime sees.
+    #[tokio::test]
+    async fn losing_client_waits_then_connects_without_spawning() {
+        let (_dir, socket, config, state) = spawn_socket_paths();
+        let lock =
+            SpawnLockGuard::new(acquire_spawn_lock(&PathBuf::from(format!("{}.lock", socket.display()))).expect("lock").expect("winner"));
+        let spawns = Arc::new(AtomicUsize::new(0));
+        let supervisor = |_: &Path, _: &Path, _: &Path| Ok(DaemonStartupOwner::Client);
+        let counted_spawns = Arc::clone(&spawns);
+        let spawner = move |_: &Path, _: &Path, _: &Path| {
+            counted_spawns.fetch_add(1, Ordering::SeqCst);
+            Err("loser must not spawn".into())
+        };
+        let client = connect_or_spawn_with_optional_surface_using(&socket, &config, &state, None, &supervisor, &spawner);
+        tokio::pin!(client);
+        assert!(tokio::time::timeout(Duration::from_millis(100), &mut client).await.is_err(), "loser must wait for the lock");
+        assert_eq!(spawns.load(Ordering::SeqCst), 0);
+        let listener = start_listener(&socket, 1);
+        drop(lock);
+        let result = tokio::time::timeout(Duration::from_secs(10), &mut client).await.expect("loser completes");
+        assert!(result.is_ok(), "loser: {:?}", result.err());
+        assert_eq!(spawns.load(Ordering::SeqCst), 0);
+        listener.abort();
+    }
+
+    // Lock-open errors must surface before the injected spawner is called.
+    #[tokio::test]
+    async fn unopenable_spawn_lock_never_spawns() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_dir, socket, config, state) = spawn_socket_paths();
+        let parent = socket.parent().expect("socket parent");
+        struct PermissionsGuard<'a> {
+            path: &'a Path,
+            original: fs::Permissions,
+        }
+        impl Drop for PermissionsGuard<'_> {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(self.path, self.original.clone());
+            }
+        }
+        // Restore before TestSocketDir cleans up, including during unwinding.
+        let _permissions = PermissionsGuard { path: parent, original: fs::metadata(parent).expect("parent metadata").permissions() };
+        // Root bypasses directory permissions; a directory at the lock path
+        // supplies the same lock-open failure on privileged test runners.
+        if unsafe { libc::geteuid() } == 0 {
+            fs::create_dir(format!("{}.lock", socket.display())).expect("unopenable lock");
+        }
+        fs::set_permissions(parent, fs::Permissions::from_mode(0o555)).expect("read-only parent");
+        let spawns = Arc::new(AtomicUsize::new(0));
+        let supervisor = |_: &Path, _: &Path, _: &Path| Ok(DaemonStartupOwner::Client);
+        let counted_spawns = Arc::clone(&spawns);
+        let spawner = move |_: &Path, _: &Path, _: &Path| {
+            counted_spawns.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        };
+        let result = connect_or_spawn_with_optional_surface_using(&socket, &config, &state, None, &supervisor, &spawner).await;
+        let Err(error) = result else { panic!("lock open must fail") };
+        assert!(error.contains("spawn lock failed"), "unexpected error: {error}");
+        assert_eq!(spawns.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn spawn_lock_guard_keeps_stable_lock_file_on_drop() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let lock_path = dir.path().join("test.lock");
+        fs::write(&lock_path, "").expect("create lock file");
+        let file = fs::File::open(&lock_path).expect("open lock file");
+        {
+            let _guard = SpawnLockGuard::new(file);
+            assert!(lock_path.exists(), "lock file should exist while guard is held");
+        }
+        assert!(lock_path.exists(), "lock file inode must remain stable across owners");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn launchd_owned_startup_never_calls_the_direct_spawner() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config_dir = dir.path().join("config");
+        let state_dir = dir.path().join("state");
+        let socket_path = config_dir.join("run/flotilla.sock");
+        let direct_spawns = Arc::new(AtomicUsize::new(0));
+        let counted_spawns = Arc::clone(&direct_spawns);
+        let supervisor = |_: &Path, _: &Path, _: &Path| Ok(DaemonStartupOwner::LaunchdAgent);
+        let spawner = move |_: &Path, _: &Path, _: &Path| {
+            counted_spawns.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        };
+
+        let result = connect_or_spawn_with_optional_surface_using(&socket_path, &config_dir, &state_dir, None, &supervisor, &spawner).await;
+        let Err(error) = result else { panic!("an absent fake launchd daemon should time out") };
+
+        assert!(error.contains("launchd agent"), "unexpected error: {error}");
+        assert_eq!(direct_spawns.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn systemd_owned_startup_never_calls_the_direct_spawner() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config_dir = dir.path().join("config");
+        let state_dir = dir.path().join("state");
+        let socket_path = config_dir.join("run/flotilla.sock");
+        let direct_spawns = Arc::new(AtomicUsize::new(0));
+        let counted_spawns = Arc::clone(&direct_spawns);
+        let supervisor = |_: &Path, _: &Path, _: &Path| Ok(DaemonStartupOwner::SystemdUnit);
+        let spawner = move |_: &Path, _: &Path, _: &Path| {
+            counted_spawns.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        };
+
+        let result = connect_or_spawn_with_optional_surface_using(&socket_path, &config_dir, &state_dir, None, &supervisor, &spawner).await;
+        let Err(error) = result else { panic!("an absent fake systemd daemon should time out") };
+
+        assert!(error.contains("systemd unit"), "unexpected error: {error}");
+        assert_eq!(direct_spawns.load(Ordering::Relaxed), 0);
+    }
+
+    // The marker inhibits creation only; clients may still connect to the
+    // daemon used for installer validation and health checks.
+    #[tokio::test]
+    async fn install_marker_allows_existing_daemon_connections() {
+        let (_dir, socket, config, state) = spawn_socket_paths();
+        fs::write(config.join("run/install-in-progress"), "installer").expect("marker");
+        let listener = start_listener(&socket, 1);
+        let supervisor = |_: &Path, _: &Path, _: &Path| panic!("connected client must not start service");
+        let spawner = |_: &Path, _: &Path, _: &Path| panic!("connected client must not spawn");
+        let result = connect_or_spawn_with_optional_surface_using(&socket, &config, &state, None, &supervisor, &spawner).await;
+        assert!(result.is_ok(), "existing daemon remains reachable: {:?}", result.err());
+        listener.abort();
+    }
+
+    // Startup holds lifecycle authority before it publishes a socket. Stop must
+    // distinguish that window from an absent daemon, then succeed once it exits.
+    #[tokio::test]
+    async fn stop_without_socket_reports_startup_until_lifecycle_released() {
+        use std::os::fd::AsRawFd;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let socket = dir.path().join("missing.sock");
+        let lock = fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(dir.path().join(flotilla_daemon_api::DAEMON_LIFECYCLE_LOCK_FILE))
+            .expect("lock file");
+        // SAFETY: the file owns the descriptor throughout this test.
+        assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) }, 0);
+        let error = shutdown_existing_or_absent(&socket, dir.path()).await.expect_err("startup must not report stopped");
+        assert!(error.contains("daemon is starting or unreachable; retry shutdown"), "{error}");
+        drop(lock);
+        assert_eq!(shutdown_existing_or_absent(&socket, dir.path()).await.expect("absent daemon"), ShutdownOutcome::NotRunning);
+    }
+
+    // A marker published while the client selects its startup owner must be
+    // rechecked under the spawn lock, before deleting sockets or spawning.
+    #[tokio::test]
+    async fn install_marker_published_after_initial_probe_refuses_spawn() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = dir.path().join("config");
+        let socket = config.join("run/flotilla.sock");
+        let supervisor = |_: &Path, config: &Path, _: &Path| {
+            fs::create_dir_all(config.join("run")).expect("mkdir");
+            fs::write(config.join("run/install-in-progress"), "installer").expect("marker");
+            Ok(DaemonStartupOwner::Client)
+        };
+        let spawner = |_: &Path, _: &Path, _: &Path| panic!("install must not spawn");
+        let result = connect_or_spawn_with_optional_surface_using(&socket, &config, dir.path(), None, &supervisor, &spawner).await;
+        let Err(error) = result else { panic!("install must refuse startup") };
+        assert!(error.contains("install in progress"), "{error}");
+    }
+
+    // During replacement, absent-daemon clients fail fast before asking launchd
+    // or the direct spawner to start the old generation.
+    #[tokio::test]
+    async fn install_marker_refuses_all_startup_owners() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config = dir.path().join("config");
+        let state = dir.path().join("state");
+        let socket = config.join("run/flotilla.sock");
+        fs::create_dir_all(socket.parent().expect("parent")).expect("mkdir");
+        fs::write(config.join("run/install-in-progress"), "installer").expect("marker");
+        let supervisor = |_: &Path, _: &Path, _: &Path| panic!("install must not invoke supervisor");
+        let spawner = |_: &Path, _: &Path, _: &Path| panic!("install must not spawn");
+        let result = connect_or_spawn_with_optional_surface_using(&socket, &config, &state, None, &supervisor, &spawner).await;
+        let Err(error) = result else { panic!("install must refuse startup") };
+        assert!(error.contains("install in progress"), "{error}");
+        assert!(error.contains("rerun fleet-install to recover its install window"), "{error}");
+        assert!(error.contains(&config.join("run/install-in-progress").display().to_string()), "{error}");
+    }
+
+    #[tokio::test]
+    async fn client_owned_startup_reaches_the_direct_spawner() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config_dir = dir.path().join("config");
+        let state_dir = dir.path().join("state");
+        let socket_path = config_dir.join("run/flotilla.sock");
+        fs::create_dir_all(socket_path.parent().expect("socket parent")).expect("create socket parent");
+        fs::create_dir_all(&state_dir).expect("create state dir");
+        let direct_spawns = Arc::new(AtomicUsize::new(0));
+        let counted_spawns = Arc::clone(&direct_spawns);
+        let supervisor = |_: &Path, _: &Path, _: &Path| Ok(DaemonStartupOwner::Client);
+        let spawner = move |_: &Path, _: &Path, _: &Path| {
+            counted_spawns.fetch_add(1, Ordering::Relaxed);
+            Err("direct spawner reached".to_string())
+        };
+
+        let result = connect_or_spawn_with_optional_surface_using(&socket_path, &config_dir, &state_dir, None, &supervisor, &spawner).await;
+        let Err(error) = result else { panic!("the fake direct spawner should fail") };
+
+        assert_eq!(error, "direct spawner reached");
+        assert_eq!(direct_spawns.load(Ordering::Relaxed), 1);
+    }
+}
 
 #[cfg(all(test, windows))]
 mod windows_tests {
     use super::*;
 
-    // Windows clients refuse local daemon access without deleting a stale
-    // socket or leaving anything on disk (#2468).
+    // Windows clients refuse local daemon access without creating locks,
+    // deleting a stale socket, or spawning a daemon (#2468).
     #[tokio::test]
-    async fn local_connection_is_refused_and_preserves_socket() {
+    async fn local_connection_refuses_spawn_and_preserves_socket() {
         let dir = tempfile::tempdir().expect("tempdir");
         let socket = dir.path().join("flotilla.sock");
         std::fs::write(&socket, "sentinel").expect("seed socket path");
-        let surface = SurfaceDeclaration::focal_for_namespace("test");
-        let refused = connect_client(&DaemonEndpoint::Local(socket.clone()), dir.path(), dir.path(), false, surface).await;
-        assert!(refused.is_err(), "local daemon connection must be refused");
+        assert!(connect_or_spawn(&socket, dir.path(), dir.path()).await.is_err(), "local daemon connection must be refused");
         assert_eq!(std::fs::read_to_string(&socket).expect("socket preserved"), "sentinel");
         assert_eq!(std::fs::read_dir(dir.path()).expect("entries").count(), 1);
     }

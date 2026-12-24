@@ -1,9 +1,9 @@
 //! `flotilla attach`: selects one existing terminal facet from the daemon's described tables,
 //! then views it with the client its recipe names, over this host's Tender Binding of the
 //! publication its endpoint names. It creates nothing and resolves no route: Tender reaches the
-//! publishing host. The tables are read from the daemon the command names.
+//! publishing host. The tables are read from this host's daemon, or another's through ssh.
 
-pub(crate) mod http;
+mod http;
 mod select;
 mod tables;
 mod view;
@@ -13,6 +13,7 @@ use flotilla_protocol::{commands::AttachMode, output::OutputFormat, AttachBindin
 use rigging_process::{EnvVars, ProcessEnvVars};
 use serde::Serialize;
 
+pub use http::Daemon;
 pub use select::{Facet, Match, Refusal};
 pub use view::{select_once, view, Attach, Cleat, Ended, Note, Reach, Seat, TerminalClient, RECONNECT_STATUS};
 
@@ -31,7 +32,7 @@ pub async fn run_attach(cli: &Cli, args: AttachArgs, format: OutputFormat) -> Re
     reset_sigpipe();
     let mode = attach_mode(args.watch, args.strict, args.take);
     if format == OutputFormat::Json {
-        let reach = answering(cli).await?;
+        let reach = started(cli).await?;
         match select_once(&reach, &args.reference).await.map_err(|error| eyre!(error))? {
             Ok(facet) => println!("{}", flotilla_protocol::output::json_pretty(&facet)),
             Err(refusal) => {
@@ -48,7 +49,7 @@ pub async fn run_attach(cli: &Cli, args: AttachArgs, format: OutputFormat) -> Re
 /// `wait`, selection waits while the session has yet to appear or start, as after
 /// creating it.
 pub async fn view_from_cli(cli: &Cli, reference: &str, mode: AttachMode, follow: bool, wait: bool) -> Result<()> {
-    let reach = answering(cli).await?;
+    let reach = started(cli).await?;
     let attach = Attach { reference: reference.to_owned(), mode, follow, wait };
     let mut waiting = None;
     let mut note = |note: Note<'_>| match note {
@@ -76,17 +77,23 @@ pub async fn view_from_cli(cli: &Cli, reference: &str, mode: AttachMode, follow:
     }
 }
 
-/// [`reach`] from this process's environment, once the daemon answers: this host's installed
-/// service is asked to start it when it does not.
-async fn answering(cli: &Cli) -> Result<Reach> {
-    drop(connect_daemon(cli).await?);
+/// [`reach`] from this process's environment, this host's daemon started first if the tables
+/// are its and it is not running.
+async fn started(cli: &Cli) -> Result<Reach> {
+    if cli.remote_daemon().map_err(|error| eyre!(error))?.is_none() {
+        drop(connect_daemon(cli).await?);
+    }
     reach(cli, &ProcessEnvVars).map_err(|error| eyre!(error))
 }
 
-/// Where `cli` reads the tables, and this host's Tender, each as `env` finds it. The Bindings
-/// are always this host's, whichever daemon the tables are read from.
+/// Where `cli` reads the tables, and this host's Tender as `env` finds it. The tables are the
+/// daemon's `--daemon` names, through ssh, or else this host's; the Bindings are always this
+/// host's.
 pub fn reach(cli: &Cli, env: &dyn EnvVars) -> Result<Reach, String> {
-    let daemon = cli.daemon_endpoint_in(env)?;
+    let daemon = match cli.remote_daemon()? {
+        Some(remote) => Daemon::Remote(remote),
+        None => Daemon::Local(cli.socket_path()),
+    };
     let tender = tender_types::paths::runtime_dir(env).map_err(|error| format!("this host's Tender: {error}"))?;
     Ok(Reach { daemon, tender })
 }

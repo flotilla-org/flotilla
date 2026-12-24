@@ -7,21 +7,20 @@ use std::{error, fmt, path::Path};
 
 use reqwest::{Method, Request, StatusCode, Url, header};
 use rigging_http_client::{HttpClient, ReqwestHttpClient, http_channel_label};
+use rigging_http_wire::Encoding;
 use rigging_process::busy;
 use serde::{Serialize, de::DeserializeOwned};
 use tender_types::{
     Publication, PublicationId,
     api::{
-        BINDINGS, BindingEntry, Caller, DIAGNOSTICS, Diagnostics, ErrorBody, IDENTITY, Instance, PUBLICATIONS, PUBLISH, PublicationList,
-        PublishEndpoint, TRUSTED, TrustedMember, WITHDRAW, caller_path,
+        BINDINGS, BindingEntry, Caller, ErrorBody, IDENTITY, Instance, PUBLICATIONS, PUBLISH, PublicationList, PublishEndpoint, TRUSTED,
+        TrustedMember, WITHDRAW, caller_path,
     },
     paths::control_socket,
 };
 
 mod watch;
 pub use watch::TenderWatch;
-
-const JSON: &str = "application/json";
 
 #[derive(Debug)]
 pub enum ControlError {
@@ -63,11 +62,6 @@ impl TenderControl {
         self.call(Method::GET, BINDINGS, None::<&()>).await
     }
 
-    /// This instance, and how its following of each Trusted Group member stands.
-    pub async fn diagnostics(&self) -> Result<Diagnostics, ControlError> {
-        self.call(Method::GET, DIAGNOSTICS, None::<&()>).await
-    }
-
     /// The members of this instance's Trusted Group, by the names it gave them.
     pub async fn trusted(&self) -> Result<Vec<TrustedMember>, ControlError> {
         self.call(Method::GET, TRUSTED, None::<&()>).await
@@ -91,12 +85,13 @@ impl TenderControl {
     }
 
     fn request(method: Method, path: &str, body: Option<&impl Serialize>, accept: &'static str) -> Result<Request, ControlError> {
+        let encoding = Encoding::Json;
         let url = Url::parse(&format!("http://tender{path}")).map_err(|error| ControlError::Unreachable(error.to_string()))?;
         let mut request = Request::new(method, url);
         request.headers_mut().insert(header::ACCEPT, header::HeaderValue::from_static(accept));
         if let Some(body) = body {
-            let bytes = serde_json::to_vec(body).map_err(|error| ControlError::Unreachable(error.to_string()))?;
-            request.headers_mut().insert(header::CONTENT_TYPE, header::HeaderValue::from_static(JSON));
+            let bytes = encoding.encode(body).map_err(ControlError::Unreachable)?;
+            request.headers_mut().insert(header::CONTENT_TYPE, header::HeaderValue::from_static(encoding.content_type()));
             *request.body_mut() = Some(bytes.into());
         }
         Ok(request)
@@ -107,7 +102,7 @@ impl TenderControl {
         // clock does not run past a deadline set around the call, such as a front-door call's
         // while it finds the home's Binding (flotilla#4861).
         let _busy = busy::busy();
-        let request = Self::request(method.clone(), path, body, JSON)?;
+        let request = Self::request(method.clone(), path, body, Encoding::Json.content_type())?;
         let response = self.0.execute(request, &http_channel_label(method.as_str(), path)).await.map_err(ControlError::Unreachable)?;
         let status = response.status();
         if status.is_success() {

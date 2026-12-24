@@ -15,10 +15,7 @@ use std::{
     sync::Arc,
 };
 
-use flotilla_client::{
-    crew_verbs::{self, Ask, Seat},
-    DaemonEndpoint,
-};
+use flotilla_client::crew_verbs::{self, Ask, Seat};
 use flotilla_protocol::commands::CrewPromiseOperation;
 use flotilla_protocol::{
     AgentEventType, AgentHarness, AgentHookEvent, AgentHookTerminalRef, AttachableId, Command, CommandAction, CommandValue,
@@ -524,14 +521,14 @@ async fn an_mcp_client_in_a_vessel_calls_verbs_as_its_crew() {
     let sibling = current_launch(&fixture.daemon, SECOND.convoy);
     let claims = BTreeMap::from([("FLOTILLA_CREW_ID".to_owned(), launch_of(&fixture.daemon, OWN.session))]);
     let claims_of_crew = claims.clone();
-    let verbs = SocketVerbs::new(DaemonEndpoint::Local(fixture.guest.clone()), claims);
+    let verbs = SocketVerbs::new(fixture.guest.clone(), claims);
     let caller = Caller::Crew { role: "coder".into(), convoy: launch.clone() };
     let context = resolve_context(&verbs, &caller, None).await.expect("the crew's context");
     assert_eq!(context.address, Some(crew_context(Some("flotilla"), &launch, "coder").unwrap()), "its own crew list names its project");
     let sessions = || fixture.daemon.message_primitives().sessions().live().1;
     let before = sessions();
     let conversation = || Some(Conversation { harness: "claude-code", id: "the-crews-own".into() });
-    let asking = SocketVerbs::new(DaemonEndpoint::Local(fixture.guest.clone()), claims_of_crew);
+    let asking = SocketVerbs::new(fixture.guest.clone(), claims_of_crew);
     let asking = Server::new(asking, context.clone(), Caller::User).in_conversation(conversation());
     let server = Server::new(verbs, context, caller).in_conversation(conversation());
     let mut id = 0;

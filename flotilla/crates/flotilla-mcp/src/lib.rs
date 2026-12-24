@@ -18,10 +18,10 @@ use std::{path::PathBuf, sync::Arc};
 
 use color_eyre::{eyre::eyre, Result};
 use flotilla_address::Address;
-use flotilla_client::{endpoint::daemon_endpoint, DaemonEndpoint};
+use flotilla_client::endpoint::client_socket_path;
 
-/// `flotilla-mcp`'s arguments. `flotilla mcp` passes the daemon it resolved, `--socket` or
-/// `--daemon`, ahead of the user's own.
+/// `flotilla-mcp`'s arguments. `flotilla mcp` refuses a remote daemon before handing off, then
+/// passes the socket and config directory it resolved ahead of the user's own.
 #[derive(clap::Parser, Debug)]
 // The version names the build id, as `flotilla --version` does, so a release can check its siblings.
 #[command(
@@ -35,10 +35,6 @@ pub struct Args {
     /// Config directory, whose daemon socket is read
     #[arg(long)]
     pub config_dir: Option<PathBuf>,
-    /// A home's front door through this machine's Tender,
-    /// tender/<fingerprint>:flotilla/http/<fleet>/<home>
-    #[arg(long, conflicts_with = "socket")]
-    pub daemon: Option<String>,
     /// The address partial subject addresses complete under, such as project:flotilla (default:
     /// a crew's own role in its convoy)
     #[arg(long)]
@@ -53,15 +49,11 @@ pub struct Args {
 pub async fn run(args: Args) -> Result<()> {
     let explicit =
         args.context.as_deref().map(|text| text.parse::<Address>().map_err(|error| eyre!("--context `{text}`: {error}"))).transpose()?;
-    let daemon =
-        daemon_endpoint(args.daemon.as_deref(), args.socket.as_deref(), args.config_dir.as_deref()).map_err(|error| eyre!(error))?;
-    if let DaemonEndpoint::Ssh(remote) = &daemon {
-        return Err(eyre!("flotilla-mcp cannot serve {remote} over ssh; name a home's front door through this machine's Tender"));
-    }
+    let socket = client_socket_path(args.socket.as_deref(), args.config_dir.as_deref());
     let caller = daemon::caller_from(|key| std::env::var(key).ok());
     let claims = flotilla_protocol::crew_claims_from(|key| std::env::var(key).ok());
     let conversation = daemon::conversation_from(|key| std::env::var(key).ok());
-    let verbs = daemon::SocketVerbs::new(daemon, claims).working_for(args.works_for);
+    let verbs = daemon::SocketVerbs::new(socket, claims).working_for(args.works_for);
     let context = daemon::resolve_context(&verbs, &caller, explicit).await.map_err(|error| eyre!(error))?;
     let server = Arc::new(server::Server::new(verbs, context, caller).in_conversation(conversation));
     server.serve(tokio::io::BufReader::new(tokio::io::stdin()), tokio::io::stdout()).await?;

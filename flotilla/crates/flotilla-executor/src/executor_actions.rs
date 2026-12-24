@@ -27,7 +27,6 @@ use flotilla_read_surface::DynamicResourceObject;
 use flotilla_resources::InputMeta;
 use flotilla_resources::Repository;
 use flotilla_resources::RepositoryKey;
-use flotilla_resources::RepositorySpec;
 use flotilla_resources::ResourceError;
 use flotilla_resources::ResourceObject;
 use tokio::sync::Mutex;
@@ -57,8 +56,6 @@ pub trait ExecutorActionPort: Send + Sync {
     async fn post_install_cleat(&self, incoming: &Path, generation: &str, diagnostics_dir: &Path) -> Result<PostInstallReport, String>;
     fn vcs_resolver(&self) -> Result<Arc<dyn flotilla_vcs::vcs::CheckoutVcsResolver>, String>;
     async fn resolve_repo_for_command(&self, command: &Command) -> Result<PathBuf, String>;
-    /// The runner `repository`'s `gh` reads are made on: the one of the credential that reads it.
-    async fn github_runner(&self, repository: &RepositorySpec) -> Result<Arc<dyn CommandRunner>, String>;
     async fn repository_registry(&self, repository: &ResourceObject<Repository>) -> Result<Arc<ProviderRegistry>, String>;
     async fn executor_provider_data(&self, repo_identity: &RepoIdentity, _repo_root: &Path, registry: &ProviderRegistry) -> ProviderData;
     async fn execution_registry(&self, repository: &ResourceObject<Repository>, path: &Path) -> Result<Arc<ProviderRegistry>, String>;
@@ -431,7 +428,6 @@ impl ExecutorActions<'_> {
         let local_node_id = self.events.node_id.clone();
         let local_host_id = self.environment_lifecycle.local_host_id().clone();
         let vcs_resolver = self.port.vcs_resolver()?;
-        let github_runner = self.port.github_runner(&repository.spec).await;
         tokio::spawn(flotilla_store::load_metrics::inherit(async move {
             let resolver_registry = Arc::clone(&registry);
             let resolver_providers_data = Arc::clone(&providers_data);
@@ -464,7 +460,6 @@ impl ExecutorActions<'_> {
                         registry: resolver_registry,
                         providers_data: resolver_providers_data,
                         runner: resolver_runner,
-                        github_runner,
                         local_host: resolver_local_host.clone(),
                         local_host_id,
                         vcs_resolver: Arc::clone(&vcs_resolver),

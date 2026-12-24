@@ -1,14 +1,14 @@
-//! HTTP/1.1 over a local endpoint (a Unix socket, or a named pipe on Windows) or a daemon's
-//! endpoint, a response's body read as it streams, whole or a line at a time. No
+//! HTTP/1.1 over a local endpoint (a Unix socket, or a named pipe on Windows) or a remote
+//! daemon's socket through ssh, a response's body read a line at a time as it streams. No
 //! request is timed out or retried: a refusal or a broken stream is the caller's to act on, and
 //! each says which it is.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use bytes::Bytes;
-use flotilla_client::DaemonEndpoint;
+use flotilla_client::endpoint::SshEndpoint;
 use http_body_util::{BodyExt, Empty};
-use hyper::{body::Incoming, HeaderMap};
+use hyper::body::Incoming;
 use hyper_util::rt::TokioIo;
 use rigging_stream::ByteStream;
 
@@ -37,14 +37,36 @@ impl From<Failure> for String {
     }
 }
 
-/// `GET target` from `daemon`'s HTTP router, accepting `accept`; a refusal is an error naming its
-/// message.
-pub async fn get_from(daemon: &DaemonEndpoint, target: &str, accept: &str) -> Result<Lines, Failure> {
-    let stream = daemon.open().await.map_err(Failure::Unreachable)?;
-    get(stream, "flotilla.local", target, accept).await.map_err(|failure| match failure {
-        Failure::Unreachable(why) => Failure::Unreachable(format!("{daemon}: {why}")),
-        Failure::Refused(why) => Failure::Refused(format!("{daemon}: {why}")),
-    })
+/// Where a daemon's HTTP router is reached.
+#[derive(Clone, Debug)]
+pub enum Daemon {
+    /// This host's daemon, at its main socket.
+    Local(PathBuf),
+    /// Another host's, through ssh.
+    Remote(SshEndpoint),
+}
+
+impl std::fmt::Display for Daemon {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Daemon::Local(socket) => write!(f, "{}", socket.display()),
+            Daemon::Remote(endpoint) => write!(f, "{endpoint}"),
+        }
+    }
+}
+
+impl Daemon {
+    /// `GET target` from the daemon, accepting NDJSON; a refusal is an error naming its message.
+    pub async fn get(&self, target: &str) -> Result<Lines, Failure> {
+        let stream: ByteStream = match self {
+            Daemon::Local(socket) => connect(socket).await?,
+            Daemon::Remote(endpoint) => Box::new(endpoint.bridge().map_err(Failure::Unreachable)?),
+        };
+        get(stream, "flotilla.local", target, "application/x-ndjson").await.map_err(|failure| match failure {
+            Failure::Unreachable(why) => Failure::Unreachable(format!("{self}: {why}")),
+            Failure::Refused(why) => Failure::Refused(format!("{self}: {why}")),
+        })
+    }
 }
 
 /// A stream to the local endpoint at `path`.
@@ -67,8 +89,7 @@ pub async fn get(stream: ByteStream, host: &str, target: &str, accept: &str) -> 
         .map_err(|error| Failure::Refused(format!("request {target}: {error}")))?;
     let response = sender.send_request(request).await.map_err(|error| Failure::Unreachable(format!("request {target}: {error}")))?;
     let status = response.status();
-    let headers = response.headers().clone();
-    let mut lines = Lines { headers, body: response.into_body(), buffer: Vec::new(), _driver: AbortOnDrop(driver) };
+    let mut lines = Lines { body: response.into_body(), buffer: Vec::new(), _driver: AbortOnDrop(driver) };
     if status.is_success() {
         return Ok(lines);
     }
@@ -85,9 +106,8 @@ impl Drop for AbortOnDrop {
     }
 }
 
-/// A response body read as it streams.
+/// A response body read a line at a time as it streams.
 pub struct Lines {
-    pub headers: HeaderMap,
     body: Incoming,
     buffer: Vec<u8>,
     _driver: AbortOnDrop,
@@ -115,16 +135,6 @@ impl Lines {
                 None => return Ok(Some(std::mem::take(&mut self.buffer))),
             }
         }
-    }
-
-    /// The body's next bytes, none at its end; `Err` when the stream broke.
-    pub async fn chunk(&mut self) -> Result<Option<Bytes>, String> {
-        while let Some(frame) = self.body.frame().await {
-            if let Ok(data) = frame.map_err(|error| format!("the stream broke: {error}"))?.into_data() {
-                return Ok(Some(data));
-            }
-        }
-        Ok(None)
     }
 
     /// The rest of the body, as far as it reads.

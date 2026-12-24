@@ -153,9 +153,9 @@ uishell_panel_header_diagnostics(RD_WindowState *ws)
     failures += found != 3;
     UI_Box *more = ui_box_from_key(more_key);
     more_before = more->rect;
-    B32 slot = !ui_box_is_nil(more) && ui_box_is_nil(ui_box_from_key(ui_key_from_stringf(rd_panel_menu_key(right), "button"))) &&
+    B32 slot = !ui_box_is_nil(more) && !ui_box_is_nil(ui_box_from_key(ui_key_from_stringf(rd_panel_menu_key(right), "button"))) &&
       more->rect.x0 >= before[5] && ui_box_is_nil(ui_box_from_key(ui_key_from_stringf(rd_panel_ui_key(left), "add_new_tab_button")));
-    fprintf(stderr, "%s panel header: a tab strip has a trailing ⋯ after its tabs and no + button, and a panel with no strip has neither\n", slot ? "PASS" : "FAIL");
+    fprintf(stderr, "%s panel header: each panel has a trailing ⋯ after its tabs, and no + button\n", slot ? "PASS" : "FAIL");
     failures += !slot;
     for(U32 s = 0; s < ArrayCount(steps); s++)
     {
@@ -203,8 +203,8 @@ uishell_panel_menu_offers(String8 name)
 }
 
 // A panel shows tabs only with a View to switch to, or one dragged over it.
-// With no tab bar nothing is over its content; its menu opens by command, and
-// a drop anywhere on it adds the View.
+// With no tab bar, its ⋯ is at its top right and opens by command, and a
+// drop anywhere on it adds the View.
 internal U32
 uishell_panel_bare_diagnostics(RD_WindowState *ws)
 {
@@ -225,8 +225,10 @@ uishell_panel_bare_diagnostics(RD_WindowState *ws)
     uishell_panel_header_settle(scratch, ws, window, owner, away);
     F32 edges[4];
     U32 tabs = uishell_panel_header_tab_edges(left, views, 1, edges);
-    B32 bare = tabs == 0 && ui_box_is_nil(ui_box_from_key(ui_key_from_stringf(rd_panel_menu_key(left), "button")));
-    fprintf(stderr, "%s bare panel: one View has no tab bar and no ⋯ (%u tabs)\n", bare ? "PASS" : "FAIL", tabs);
+    Rng2F32 more = ui_box_from_key(ui_key_from_stringf(rd_panel_menu_key(left), "button"))->rect;
+    B32 bare = tabs == 0 && more.x1 > 440 && more.x1 <= 500 && more.y0 < 30 && more.y1 > more.y0;
+    fprintf(stderr, "%s bare panel: one View has no tab bar, and its ⋯ is at the panel's top right (%u tabs, ⋯ %.0f,%.0f)\n",
+            bare ? "PASS" : "FAIL", tabs, more.x1, more.y0);
     failures += !bare;
 
     UIShell_RegsScope(.panel = left) { uishell_dispatch_panel_command(str8_lit("panel_menu")); }

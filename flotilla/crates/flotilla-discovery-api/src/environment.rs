@@ -42,10 +42,6 @@ pub enum EnvironmentAssertion {
     ForgeOverride {
         binding: flotilla_config::forge_override::ForgeOverride,
     },
-    /// The named credential the origin's GitHub is read with, in place of the host's `gh` login.
-    GithubReader {
-        credential: String,
-    },
     AuthFileExists {
         provider: String,
         path: ExecutionEnvironmentPath,
@@ -177,14 +173,6 @@ impl EnvironmentBag {
     pub fn forge_override(&self) -> Option<&flotilla_config::forge_override::ForgeOverride> {
         self.assertions.iter().find_map(|assertion| match assertion {
             EnvironmentAssertion::ForgeOverride { binding } => Some(binding),
-            _ => None,
-        })
-    }
-
-    /// The credential GitHub is read with; `None` is the host's `gh` login.
-    pub fn github_reader(&self) -> Option<&str> {
-        self.assertions.iter().find_map(|assertion| match assertion {
-            EnvironmentAssertion::GithubReader { credential } => Some(credential.as_str()),
             _ => None,
         })
     }

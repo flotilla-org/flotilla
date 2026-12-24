@@ -96,7 +96,7 @@ uishell_tool_strip_item(Rng2F32 rect, String8 text, B32 icon_font, B32 marked, B
 internal void
 uishell_tool_strip_tooltip(UI_Signal sig, String8 text)
 {
-  if(ui_hovering(sig) && !rd_drag_is_active() && !ui_any_ctx_menu_is_open()) UI_Tooltip RD_Font(RD_FontSlot_Main)
+  if(ui_hovering(sig) && !rd_drag_is_active()) UI_Tooltip RD_Font(RD_FontSlot_Main)
   {
     ui_state->tooltip_anchor_key = sig.box->key;
     ui_label(text);
@@ -322,20 +322,6 @@ uishell_tool_strip_ui(RD_WindowState *ws, Rng2F32 rect, UIShell_ControlledSplit 
   F32 pad = floor_f32(ui_top_font_size()*0.3f);
   Rng1F32 item_x = r1f32(rect.x0+pad, rect.x1-pad-border);
   F32 y = rect.y0 + pad;
-  // Arrange mode is the workspace's, so its button ends the workspace's strip.
-  F32 foot = rect.y1 - pad - item_h - divider_h;
-  if(foot > y)
-  {
-    UI_Rect(r2f32p(rect.x0+4, floor_f32(foot + divider_h/2), rect.x1-border-4, floor_f32(foot + divider_h/2)+1))
-      UI_BackgroundColor(ui_color_from_name(str8_lit("border")))
-    { ui_build_box_from_key(UI_BoxFlag_DrawBackground, ui_key_zero()); }
-    UI_Signal sig = uishell_tool_strip_item(r2f32p(item_x.min, foot+divider_h+1, item_x.max, foot+divider_h+item_h-1),
-                                            rd_icon_kind_text_table[uishell_app_cmd_info_from_string(str8_lit("toggle_arrange")).icon_kind], 1,
-                                            ws->arrange_state.arranging, 0, 0, ui_key_from_string(ui_key_zero(), str8_lit("###tool_strip_arrange")));
-    uishell_tool_strip_tooltip(sig, rd_display_from_code_name(str8_lit("toggle_arrange")));
-    if(ui_clicked(sig)) { uishell_cmd("toggle_arrange"); }
-  }
-  else { foot = rect.y1 - pad; }
   // Each section keeps its area, empty or not, so items stay put as Views
   // open and close and as the Visible Workspace changes.
   F32 sizes[UIShell_StripSection_COUNT] = {0};
@@ -352,7 +338,7 @@ uishell_tool_strip_ui(RD_WindowState *ws, Rng2F32 rect, UIShell_ControlledSplit 
       uishell_tool_strip_divider(r2f32p(rect.x0, y, rect.x1-border, y+divider_h), section-1, sizes[section-1], shown_above);
       y += divider_h;
     }
-    F32 height = Max(0.f, foot-y);
+    F32 height = Max(0.f, rect.y1-pad-y);
     if(!last) { height = Min(floor_f32(sizes[section]*item_h), height); }
     shown_above = height/item_h;
     Rng2F32 section_rect = r2f32p(rect.x0, y, rect.x1-border, y+height);
@@ -438,22 +424,6 @@ uishell_tool_strip_ui(RD_WindowState *ws, Rng2F32 rect, UIShell_ControlledSplit 
             String8 title = uishell_store_slot_title(view->key);
             uishell_tool_strip_tooltip(sig, placed ? title : push_str8f(scratch.arena, "%S (not shown: click to show)", title));
             uishell_tool_strip_view_drag(ws, sig, owner, view);
-            if(placed)
-            {
-              UI_Key menu = ui_key_from_stringf(key, "menu");
-              if(ui_right_clicked(sig)) { ui_ctx_menu_open(menu, sig.box->key, v2f32(dim_2f32(r).x, 0)); }
-              UI_CtxMenu(menu) RD_Font(RD_FontSlot_Main) UI_TagF("implicit") UI_PrefWidth(ui_em(28.f, 1)) UI_PrefHeight(ui_em(2.25f, 1))
-              {
-                RD_PanelAddress in = rd_panel_from_view(address);
-                UIShell_WorkspaceMount mount = uishell_workspace_mount_from_panel_owner(scratch.arena, in.owner);
-                RD_PanelNode *panel = rd_panel_node_from_id(mount.panel_tree.root, in.id);
-                if(panel != &rd_nil_panel_node)
-                {
-                  B32 has_strip = rd_dock_presentation(rd_dock_host_kind_from_panel_owner(in.owner), panel->tabs.count, 0) == RD_DockPresentation_Tabs;
-                  rd_panel_menu_items(panel, rd_panel_leaf_count(&mount.panel_tree), address, has_strip, sig.box->key);
-                }
-              }
-            }
             if(ui_clicked(sig))
             {
               if(placed)

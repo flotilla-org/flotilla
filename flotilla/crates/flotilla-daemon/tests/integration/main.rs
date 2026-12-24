@@ -20,7 +20,6 @@ mod environment_shell;
 mod fearnought;
 mod fleet_people;
 mod fleets;
-mod github_readers;
 mod gone_homes;
 mod host_cap;
 mod inbox_view;

@@ -1,7 +1,6 @@
-//! Hourly accounting at the gh subprocess boundary, a row per identity and budget.
-//! An identity is a credential slot: this host's `gh` login ([`HOST_IDENTITY`]) or a named
-//! credential ([`crate::credential_runner`]), not a resolved GitHub username. Account changes
-//! within an hour share that slot.
+//! Hourly host-identity accounting at the gh subprocess boundary.
+//! `host gh login` identifies this host's configured credential slot, not a
+//! resolved GitHub username. Account changes within an hour share that slot.
 //! CLI subcommands can use either API; only explicit `gh api` calls identify a
 //! REST/GraphQL budget. Other gh reads/writes are unclassified CLI attempts.
 use std::{
@@ -17,9 +16,6 @@ use crate::github::github_rate_limit;
 use crate::github::parse_gh_api_response;
 use crate::github::response_header;
 
-/// The identity of calls made with this host's own `gh` login.
-pub const HOST_IDENTITY: &str = "host gh login";
-
 #[derive(Clone, Default)]
 pub struct ForgeBudgets {
     state: Arc<Mutex<BudgetState>>,
@@ -30,20 +26,20 @@ struct BudgetState {
     totals: BTreeMap<String, ForgeBudgetRow>,
 }
 impl ForgeBudgets {
-    fn budget(cmd: &str, args: &[&str]) -> Option<&'static str> {
+    fn key(cmd: &str, args: &[&str]) -> Option<(&'static str, &'static str)> {
         if cmd != "gh" {
             return None;
         }
         match args.first().copied()? {
-            "api" => Some(if args.contains(&"graphql") { "GraphQL" } else { "REST" }),
-            "pr" | "issue" => Some("CLI"),
+            "api" => Some(("host gh login", if args.contains(&"graphql") { "GraphQL" } else { "REST" })),
+            "pr" | "issue" => Some(("host gh login", "CLI")),
             _ => None,
         }
     }
     #[cfg(test)]
     fn after(&self, cmd: &str, args: &[&str], raw: &str) {
-        let Some(budget) = Self::budget(cmd, args) else { return };
-        self.after_for(HOST_IDENTITY, budget, raw);
+        let Some((identity, budget)) = Self::key(cmd, args) else { return };
+        self.after_for(identity, budget, raw);
     }
     fn after_for(&self, identity: &str, budget: &str, raw: &str) {
         let now = flotilla_resources::clock::now();
@@ -126,7 +122,7 @@ impl ForgeBudgets {
 /// The HTTP method a `gh` invocation sends (#4853 D11), from its arguments alone: `gh api`'s
 /// `-X`/`--method`, else POST when it sends fields or a body and GET when it does not, as gh
 /// chooses. GraphQL, and gh's other commands, which speak GraphQL, are POST.
-pub(crate) fn gh_method(args: &[&str]) -> &'static str {
+fn gh_method(args: &[&str]) -> &'static str {
     if args.first() != Some(&"api") || args.contains(&"graphql") {
         return "POST";
     }
@@ -164,17 +160,16 @@ pub(crate) fn gh_method(args: &[&str]) -> &'static str {
 /// An interrupted subprocess may already have reached GitHub. Record the
 /// attempt without inventing a received response or GraphQL cost.
 #[derive(bon::Builder)]
-pub(crate) struct BudgetAttempt<'a> {
+struct BudgetAttempt<'a> {
     budgets: &'a ForgeBudgets,
-    identity: &'a str,
-    budget: Option<&'static str>,
+    key: Option<(&'static str, &'static str)>,
     caller: Arc<str>,
     command_kind: String,
     method: &'static str,
     trace_pending: bool,
 }
 impl BudgetAttempt<'_> {
-    pub(crate) fn new<'a>(budgets: &'a ForgeBudgets, identity: &'a str, cmd: &str, args: &[&str]) -> BudgetAttempt<'a> {
+    fn new<'a>(budgets: &'a ForgeBudgets, cmd: &str, args: &[&str]) -> BudgetAttempt<'a> {
         let caller = flotilla_provider_runtime::forge_caller();
         // Only static command categories are logged; arguments may contain secrets.
         let command_kind = match args.first().copied() {
@@ -187,15 +182,14 @@ impl BudgetAttempt<'_> {
         .to_string();
         BudgetAttempt::builder()
             .budgets(budgets)
-            .identity(identity)
-            .maybe_budget(ForgeBudgets::budget(cmd, args))
+            .maybe_key(ForgeBudgets::key(cmd, args))
             .caller(caller)
             .command_kind(command_kind)
             .method(gh_method(args))
             .trace_pending(cmd == "gh")
             .build()
     }
-    fn emit(&self, budget: &str, raw: &str, outcome: &str) {
+    fn emit(&self, identity: &str, budget: &str, raw: &str, outcome: &str) {
         let response = parse_gh_api_response(raw);
         // REST/CLI bodies may be large; only GraphQL exposes a cost in JSON.
         let graphql_cost = (budget == "GraphQL")
@@ -217,35 +211,36 @@ impl BudgetAttempt<'_> {
             ("GraphQL", _, Some(_)) => "reported",
             _ => "unreported",
         };
-        tracing::info!(target: "flotilla::forge_call", caller = &*self.caller, identity = self.identity, budget,
+        tracing::info!(target: "flotilla::forge_call", caller = &*self.caller, identity, budget,
             method = self.method, command_kind = %self.command_kind, status = %if response.status == 0 { outcome.to_string() } else { response.status.to_string() },
             charged_cost = %charged_cost.map(|cost| cost.to_string()).unwrap_or_else(|| "unknown".into()), cost_basis, not_modified = response.status == 304, "forge call");
     }
 }
 impl CommandAttempt for BudgetAttempt<'_> {
     fn finish(mut self: Box<Self>, raw: &str, succeeded: bool) {
-        let budget = self.budget.take();
-        if let Some(budget) = budget {
-            self.budgets.after_for(self.identity, budget, raw);
+        let key = self.key.take();
+        if let Some((identity, budget)) = key {
+            self.budgets.after_for(identity, budget, raw);
         }
         if self.trace_pending {
-            self.emit(budget.unwrap_or("CLI"), raw, if succeeded { "success" } else { "error" });
+            let (identity, budget) = key.unwrap_or(("host gh login", "CLI"));
+            self.emit(identity, budget, raw, if succeeded { "success" } else { "error" });
             self.trace_pending = false;
         }
     }
 }
 impl Drop for BudgetAttempt<'_> {
     fn drop(&mut self) {
-        if let Some(budget) = self.budget {
-            self.budgets.after_for(self.identity, budget, "cancelled before response");
+        if let Some((identity, budget)) = self.key {
+            self.budgets.after_for(identity, budget, "cancelled before response");
         }
         if self.trace_pending {
-            self.emit(self.budget.unwrap_or("CLI"), "", "cancelled");
+            let (identity, budget) = self.key.unwrap_or(("host gh login", "CLI"));
+            self.emit(identity, budget, "", "cancelled");
         }
     }
 }
 
-/// The host's runner: its `gh` calls are made with the host login and accounted to it.
 pub struct BudgetedRunner {
     pub inner: Arc<dyn CommandRunner>,
     pub budgets: ForgeBudgets,
@@ -259,7 +254,7 @@ impl CommandRewrite for BudgetedRunner {
     }
 
     fn attempt(&self, cmd: &str, args: &[&str]) -> Option<Box<dyn CommandAttempt + '_>> {
-        Some(Box::new(BudgetAttempt::new(&self.budgets, HOST_IDENTITY, cmd, args)))
+        Some(Box::new(BudgetAttempt::new(&self.budgets, cmd, args)))
     }
 }
 
@@ -355,7 +350,7 @@ mod tests {
         })
         .join()
         .is_err());
-        let attempt = BudgetAttempt::new(&budgets, HOST_IDENTITY, "gh", &["api", "graphql"]);
+        let attempt = BudgetAttempt::new(&budgets, "gh", &["api", "graphql"]);
         drop(attempt);
         let row = budgets.rows("host").pop().expect("cancelled attempt row");
         assert_eq!(row.calls, 1);

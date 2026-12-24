@@ -92,7 +92,6 @@ pub enum ArrangementIntent {
     CycleTab { owner: ArrangementOwner, panel: u64, forward: bool },
     ShiftTab { owner: ArrangementOwner, tab: String, forward: bool },
     RotateColumns { owner: ArrangementOwner, panel: u64 },
-    SwapPanel { owner: ArrangementOwner, panel: u64 },
     DropTab { owner: ArrangementOwner, tab: String, to: u64, dir: Option<EditDir>, after: Option<String> },
     SplitPanel { owner: ArrangementOwner, panel: u64, dir: EditDir },
     ClosePanel { owner: ArrangementOwner, panel: u64 },
@@ -286,7 +285,6 @@ impl ArrangementIntent {
             Self::CycleTab { owner: o, panel, forward } => Intent::CycleTab { owner: owner(&o)?, panel: p(panel), forward },
             Self::ShiftTab { owner: o, tab, forward } => Intent::ShiftTab { owner: owner(&o)?, tab, forward },
             Self::RotateColumns { owner: o, panel } => Intent::RotateColumns { owner: owner(&o)?, panel: p(panel) },
-            Self::SwapPanel { owner: o, panel } => Intent::SwapPanel { owner: owner(&o)?, panel: p(panel) },
             Self::DropTab { owner: o, tab, to, dir: d, after } => {
                 Intent::DropTab { owner: owner(&o)?, tab, to: p(to), dir: d.map(dir), after }
             }

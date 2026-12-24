@@ -12,6 +12,7 @@ repository = "https://github.com/flotilla-org/rigging"
 notify = {workspace = true, features = ["macos_kqueue"]}
 reqwest = {workspace = true}
 rigging-http-client = {workspace = true}
+rigging-http-wire = {workspace = true}
 rigging-process = {workspace = true}
 serde = {workspace = true, features = ["derive"]}
 serde_json = {workspace = true}

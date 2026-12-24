@@ -12,7 +12,7 @@ pub async fn fetch_checkout_status(
     change_request_id: Option<&str>,
     repo_root: &Path,
     vcs: &dyn Vcs,
-    github: Result<&dyn flotilla_provider_runtime::CommandRunner, &str>,
+    runner: &dyn flotilla_provider_runtime::CommandRunner,
 ) -> CheckoutStatus {
     let branch_owned = branch.to_string();
     let repo = repo_root.to_path_buf();
@@ -59,7 +59,7 @@ pub async fn fetch_checkout_status(
         },
         async {
             let Some(ref number) = cr_id else { return Ok(None) };
-            let json = run!(github?, "gh", &["pr", "view", number, "--json", "state,mergeCommit"], &repo2)?;
+            let json = run!(runner, "gh", &["pr", "view", number, "--json", "state,mergeCommit"], &repo2)?;
             serde_json::from_str::<serde_json::Value>(&json)
                 .map(Some)
                 .map_err(|err| format!("gh pr view {number} returned invalid JSON: {err}"))

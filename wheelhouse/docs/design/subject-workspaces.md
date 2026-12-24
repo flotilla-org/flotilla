@@ -193,8 +193,6 @@ Settled for #122 on 2026-10-23 (`native/src/uishell/uishell_tool_strip.c`):
   it in every window: it is the user setting `show_tool_strip`.
 - **Dragging a View** from the strip onto a panel puts it there, as dragging
   its tab does; a View not showing is shown where it lands.
-- **A View's menu**, on a right click of its icon, is its panel's. The button at
-  the strip's foot turns [Arrange mode](arrange-mode.md) on and off.
 - **Section sizes** are heights in items, fractions allowed, and global, in the
   user settings `tool_strip_subject_size`, `_layouts_size`, `_views_size` and
   `_related_size` (defaults 1, 2, 6 and 4). The linked items take the rest.

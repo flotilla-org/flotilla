@@ -320,7 +320,7 @@ The declarative visual parameter set the shell applies to what it draws — colo
 _Avoid_: Skin, metaphor view, layout
 
 **Glass**:
-The quality cap for floating surfaces (menus, hover cards, a **View**'s bars): `off < tint < blur < liquid`. The **Theme** sets the default and the user's `glass` setting replaces it either way; a software GL renderer, reduce transparency and increase contrast only lower it. A menu is opaque where the renderer cannot give it the blur it was to have. A blurred surface inside a **View Surface** blurs that surface's own content.
+The quality cap for floating surfaces (menus, hover cards, a **View**'s bars): `off < tint < blur < liquid`. The **Theme** sets the default and the user's `glass` setting replaces it either way; a software GL renderer, reduce transparency and increase contrast only lower it. A blurred surface inside a **View Surface** blurs that surface's own content.
 _Avoid_: Background blur, opaque backgrounds (the settings it replaced)
 
 **Metaphor View**:
@@ -459,10 +459,6 @@ _Avoid_: Suggested Layout (the provider's baseline), arrangement, preset
 **Tool Strip**:
 The thin strip at an edge of the **Workspace Region** that shows a **Workspace Subject**, its **Workspace Layouts**, its views, related workspaces and linked items.
 _Avoid_: Toolbar, workspace controls, tab strip
-
-**Arrange Mode**:
-A state of one window in which every **Panel** shows a temporary bar with its name and controls, and its **View** is drawn smaller below it without being resized. It is never saved.
-_Avoid_: Edit mode, layout mode
 
 **Detached Slot**:
 A **Slot** whose content the user has overridden in a **Workspace Overlay**, so it no longer follows the provider's **Suggested Layout**. Reattaching drops the override. Being detached is independent of whether the Slot's content is currently resolved.

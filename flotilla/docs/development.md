@@ -116,11 +116,8 @@ Detached daemons write their normal tracing output only to this JSON-lines
 log. A legacy `~/.local/state/flotilla/daemon.log`, when present, contains only
 whatever stdout or stderr the host's launch command redirected there, such as
 startup failures or panics; it is not the structured daemon log and may be
-stale.
-
-No client starts a daemon by itself. While developing, run one with `flotilla daemon`, in its own
-terminal or in the background, and stop it with `flotilla daemon stop`; on a fleet host turn the
-installed service off first with `flotilla daemon dev-mode enable`.
+stale. The current built-in launcher sends that same pre-tracing and panic tail
+to `~/.config/flotilla/daemon-panic.log` instead.
 
 ## Trial fleet
 

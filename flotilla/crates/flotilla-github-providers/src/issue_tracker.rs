@@ -2,7 +2,6 @@ use std::{path::Path, sync::Arc};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use flotilla_forge_github::forge_budget::HOST_IDENTITY;
 use flotilla_forge_github::gh_api_get;
 use flotilla_forge_github::gh_api_get_with_headers;
 use flotilla_forge_github::github::clamp_per_page;
@@ -35,16 +34,9 @@ pub struct GitHubIssueProvider {
     runner: Arc<dyn CommandRunner>,
     host_root: Box<Path>,
     poll: PollCache,
-    /// Whose calls `runner` makes, as rate-limit errors name it.
-    identity: Arc<str>,
 }
 
 impl GitHubIssueProvider {
-    pub fn with_identity(mut self, identity: Arc<str>) -> Self {
-        self.identity = identity;
-        self
-    }
-
     pub fn with_polls(mut self, polls: impl Into<PollCache>) -> Self {
         self.poll = polls.into();
         self
@@ -177,7 +169,7 @@ impl GitHubIssueProvider {
         call.finish(parsed.as_ref().ok());
         let parsed = parsed?;
         if let Some(limit) = &parsed.limit {
-            return Err(limit.observation_error("GraphQL".into(), &self.identity).to_string());
+            return Err(limit.observation_error("GraphQL".into()).to_string());
         }
         if !parsed.success || parsed.response.status != 200 {
             return Err(format!("GitHub board GraphQL HTTP {}: {}", parsed.response.status, parsed.stderr));
@@ -275,7 +267,7 @@ impl GitHubIssueProvider {
     }
 
     pub fn new(api: Arc<dyn GhApi>, runner: Arc<dyn CommandRunner>, host_root: impl Into<Box<Path>>) -> Self {
-        Self { api, runner, host_root: host_root.into(), poll: Default::default(), identity: HOST_IDENTITY.into() }
+        Self { api, runner, host_root: host_root.into(), poll: Default::default() }
     }
 }
 

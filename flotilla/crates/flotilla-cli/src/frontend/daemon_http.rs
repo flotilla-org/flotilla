@@ -1,5 +1,5 @@
-//! JSON requests to a daemon over a Unix socket: this host's own, or this machine's Binding of a
-//! home's front door. Either serves the HTTP router (ADR 0065). `flotilla web login` and `flotilla-table` share it.
+//! JSON requests to this host's daemon over its Unix socket, where its front door serves the HTTP
+//! router (ADR 0065). `flotilla web login` and `flotilla-table` share it.
 
 #[cfg(unix)]
 use std::{path::Path, time::Duration};

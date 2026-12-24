@@ -7,7 +7,6 @@ use std::{collections::HashMap, path::Path, sync::Arc};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
-use flotilla_forge_github::forge_budget::HOST_IDENTITY;
 use flotilla_forge_github::github::github_rate_limit;
 use flotilla_forge_github::github::rate_limit_error;
 use flotilla_forge_github::github::rate_limit_reset;
@@ -142,7 +141,7 @@ fn replay_classified_gh_error(status: u16, body: &str, headers: &HashMap<String,
                 retry_source,
                 retry_at: headers.get("observation-retry-at").map(|at| at.parse().expect("recorded retry deadline")),
             };
-            limit.observation_error(headers.get("observation-budget").expect("recorded budget").clone(), HOST_IDENTITY)
+            limit.observation_error(headers.get("observation-budget").expect("recorded budget").clone())
         };
     }
     let raw =
@@ -154,7 +153,7 @@ fn replay_classified_gh_error(status: u16, body: &str, headers: &HashMap<String,
             .iter()
             .find_map(|(name, value)| name.eq_ignore_ascii_case("x-ratelimit-resource").then(|| format!("REST {value}")))
             .unwrap_or_else(|| "REST core".into());
-        return limit.observation_error(budget, HOST_IDENTITY);
+        return limit.observation_error(budget);
     }
     ObservationError::Failed(replay_gh_error(status, body, headers))
 }

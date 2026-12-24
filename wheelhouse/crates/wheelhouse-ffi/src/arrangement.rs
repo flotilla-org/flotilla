@@ -469,8 +469,6 @@ pub const WHEELHOUSE_INTENT_SHIFT_TAB: u32 = 10;
 /// The nearest split above `panel` whose children sit side by side moves
 /// its first child after its last.
 pub const WHEELHOUSE_INTENT_ROTATE_COLUMNS: u32 = 11;
-/// `panel` and the panel after it, going round, trade places and sizes.
-pub const WHEELHOUSE_INTENT_SWAP_PANEL: u32 = 12;
 
 /// A Workspace's arrangement.
 pub const WHEELHOUSE_OWNER_WORKSPACE: u32 = 0;
@@ -528,7 +526,6 @@ pub(crate) fn read_intent(i: &WheelhouseArrangementIntent) -> Result<Intent<Whee
         WHEELHOUSE_INTENT_CYCLE_TAB => Intent::CycleTab { owner, panel: p, forward: forward(i.dir)? },
         WHEELHOUSE_INTENT_SHIFT_TAB => Intent::ShiftTab { owner, tab: need_tab()?, forward: forward(i.dir)? },
         WHEELHOUSE_INTENT_ROTATE_COLUMNS => Intent::RotateColumns { owner, panel: p },
-        WHEELHOUSE_INTENT_SWAP_PANEL => Intent::SwapPanel { owner, panel: p },
         other => return Err(format!("unknown intent {other}")),
     })
 }
@@ -581,7 +578,6 @@ pub extern "C" fn wheelhouse_arrangement_intent_name(kind: u32) -> Text {
         WHEELHOUSE_INTENT_CYCLE_TAB => Some(Intent::CycleTab { owner, panel: p, forward: true }),
         WHEELHOUSE_INTENT_SHIFT_TAB => Some(Intent::ShiftTab { owner, tab, forward: true }),
         WHEELHOUSE_INTENT_ROTATE_COLUMNS => Some(Intent::RotateColumns { owner, panel: p }),
-        WHEELHOUSE_INTENT_SWAP_PANEL => Some(Intent::SwapPanel { owner, panel: p }),
         _ => None,
     };
     Text::borrowed(intent.map_or("", |i| i.name()))

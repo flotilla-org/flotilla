@@ -918,7 +918,7 @@ pub async fn serve_main_http(
 /// starts, with the hook routes and with the command routes and the verbs they serve. A harness
 /// that composes a daemon without [`DaemonServer`] serves its main socket with this.
 #[derive(Clone)]
-pub struct MainHttp(axum::Router, RemoteCommandRouter);
+pub struct MainHttp(axum::Router);
 
 impl MainHttp {
     /// `daemon`'s router, serving hooks with `hooks`, and `/metrics` where its `[http] metrics` says
@@ -931,14 +931,9 @@ impl MainHttp {
         let router = http::HttpRouter::for_daemon(Arc::clone(daemon), logins, http::ListenerOrigin::default())
             .with_hooks(hooks)
             .with_load_metrics(Arc::default(), metrics)
-            .with_commands(commands.clone(), shutdown_requests)
+            .with_commands(commands, shutdown_requests)
             .into_router();
-        Self(router, commands)
-    }
-
-    /// Serves artifacts from `store`, once the daemon's runtime has opened it.
-    pub fn install_blob_store(&self, store: Arc<crate::blobs::TieredBlobStore>) -> Result<(), String> {
-        self.1.install_blob_store(store)
+        Self(router)
     }
 
     /// Serves one HTTP connection whose first byte, `first_byte`, has been read, to `caller`: another

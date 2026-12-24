@@ -6,7 +6,6 @@
 use std::{cell::RefCell, collections::BTreeMap, path::PathBuf, time::Duration};
 
 use async_trait::async_trait;
-use flotilla_client::DaemonEndpoint;
 use flotilla_protocol::{commands::AttachMode, result_set::front_door};
 use tender_types::{
     api::{Event, EVENTS},
@@ -15,7 +14,7 @@ use tender_types::{
 };
 
 use super::{
-    http::{connect, get, Failure},
+    http::{connect, get, Daemon, Failure},
     select::{ended, Facet, Refusal, Selection},
     tables::Tables,
 };
@@ -58,7 +57,7 @@ pub struct Attach {
 /// Where the tables are read and the Bindings held.
 #[derive(Clone, Debug)]
 pub struct Reach {
-    pub daemon: DaemonEndpoint,
+    pub daemon: Daemon,
     /// This host's Tender's runtime directory.
     pub tender: PathBuf,
 }

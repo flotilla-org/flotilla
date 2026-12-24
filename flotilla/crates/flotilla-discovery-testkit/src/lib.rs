@@ -431,8 +431,8 @@ pub fn git_process_discovery(_legacy_mode: bool) -> flotilla_discovery::Discover
 struct AvailableObservationCredential;
 #[async_trait]
 impl flotilla_discovery::observation_credentials::ObservationCredentialProbe for AvailableObservationCredential {
-    async fn check(&self, _: &dyn CommandRunner, _: &str) -> flotilla_discovery::observation_credentials::HostLogin {
-        flotilla_discovery::observation_credentials::HostLogin::Available
+    async fn available(&self, _: &dyn CommandRunner, _: &str) -> bool {
+        true
     }
 }
 

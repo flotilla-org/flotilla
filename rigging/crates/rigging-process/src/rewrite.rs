@@ -155,21 +155,6 @@ impl<R: CommandRewrite> CommandRunner for R {
         result
     }
 
-    async fn run_output_with_env(
-        &self,
-        cmd: &str,
-        args: &[&str],
-        cwd: &Path,
-        label: &ChannelLabel,
-        env: &[(&str, &str)],
-    ) -> Result<CommandOutput, String> {
-        let (command, arguments) = rewritten(self, None, cmd, args).await?;
-        let attempt = self.attempt(cmd, args);
-        let result = self.inner().run_output_with_env(&command, &borrowed(&arguments), cwd, label, env).await;
-        finish_output(attempt, &result);
-        result
-    }
-
     async fn spawn_long_lived(
         &self,
         cmd: &str,
@@ -292,17 +277,6 @@ mod tests {
         ) -> Result<CommandOutput, String> {
             self.command("run_output_with_grace", cmd, args)
         }
-        async fn run_output_with_env(
-            &self,
-            cmd: &str,
-            args: &[&str],
-            _: &Path,
-            _: &ChannelLabel,
-            env: &[(&str, &str)],
-        ) -> Result<CommandOutput, String> {
-            assert_eq!(env, [("NAME", "value")]);
-            self.command("run_output_with_env", cmd, args)
-        }
         async fn spawn_long_lived(&self, cmd: &str, args: &[&str], _: &Path, _: &ChannelLabel) -> Result<Box<dyn CommandProcess>, String> {
             self.command("spawn_long_lived", cmd, args)
         }
@@ -387,7 +361,6 @@ mod tests {
         runner.run_with_timeout("tool", args, root, label, wait).await.expect_err("run_with_timeout");
         assert!(runner.run_output("tool", args, root, label).await.is_err());
         assert!(runner.run_output_with_grace("tool", args, root, label, wait).await.is_err());
-        assert!(runner.run_output_with_env("tool", args, root, label, &[("NAME", "value")]).await.is_err());
         assert!(runner.spawn_long_lived("tool", args, root, label).await.is_err());
         assert!(runner.stream_lines("tool", args, root, label).await.is_err());
         runner.run_with_input("tool", args, root, label, b"").await.expect_err("run_with_input");
@@ -429,7 +402,7 @@ mod tests {
         let open = Wrapper::<false>::default();
         runtime.block_on(call_everything(&open, &args));
         assert_eq!(trimmed(record(&open.inner)), expected);
-        assert_eq!(*open.finished.lock().expect("finished"), vec![("not started".to_owned(), false); 5]);
+        assert_eq!(*open.finished.lock().expect("finished"), vec![("not started".to_owned(), false); 4]);
 
         let refusing = Wrapper::<true>::default();
         runtime.block_on(call_everything(&refusing, &args));

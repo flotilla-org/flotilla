@@ -368,20 +368,8 @@ impl HttpClient for ReadOnlyHttp {
 fn refuse_unsafe(request: &reqwest::Request) -> Result<(), String> {
     match *request.method() {
         reqwest::Method::GET | reqwest::Method::HEAD | reqwest::Method::OPTIONS => Ok(()),
-        reqwest::Method::POST if mints_a_reading_token(request) => Ok(()),
         ref method => Err(format!("{REFUSAL}: {method} {}", request.url().host_str().unwrap_or_default())),
     }
-}
-
-/// Whether the request asks flotilla.work for a GitHub token that can only read.
-fn mints_a_reading_token(request: &reqwest::Request) -> bool {
-    let body = request.body().and_then(reqwest::Body::as_bytes).unwrap_or_default();
-    request.url().path().ends_with("/github/tokens")
-        && serde_json::from_slice::<serde_json::Value>(body).is_ok_and(|body| {
-            body["permissions"]
-                .as_object()
-                .is_some_and(|permissions| !permissions.is_empty() && permissions.values().all(|access| access == "read"))
-        })
 }
 
 #[cfg(test)]

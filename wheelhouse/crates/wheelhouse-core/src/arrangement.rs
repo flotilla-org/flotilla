@@ -695,27 +695,6 @@ impl<T: Clone + PartialEq> Arrangement<T> {
         true
     }
 
-    /// The leaf after `id` in tree order, going round to the first.
-    fn next_leaf(&self, id: PanelId) -> Option<PanelId> {
-        let leaves: Vec<PanelId> = self.panels().filter(|p| p.children.is_empty()).map(|p| p.id).collect();
-        let i = leaves.iter().position(|leaf| *leaf == id)?;
-        (leaves.len() > 1).then(|| leaves[(i + 1) % leaves.len()])
-    }
-
-    /// Leaf `id` and the one after it trade places, each taking the space the
-    /// other had.
-    fn swap_with_next(&mut self, id: PanelId) -> bool {
-        let places = self.next_leaf(id).and_then(|next| Some((self.path(id.0)?, self.path(next.0)?)));
-        let Some((a, b)) = places else { return false };
-        let (weight_a, weight_b) = (self.at(&a).weight, self.at(&b).weight);
-        let mut first = std::mem::replace(self.at_mut(&a), Panel::new(PanelId(0)));
-        first.weight = weight_b;
-        let mut second = std::mem::replace(self.at_mut(&b), first);
-        second.weight = weight_a;
-        *self.at_mut(&a) = second;
-        true
-    }
-
     fn resize(&mut self, id: u64, delta: f32, floor: f32) -> bool {
         let Some(path) = self.path(id) else { return false };
         let Some((&i, parent_path)) = path.split_last() else { return false };
@@ -964,8 +943,6 @@ pub enum Intent<T> {
     /// The nearest split above `panel` whose children sit side by side
     /// moves its first child after its last.
     RotateColumns { owner: Owner, panel: PanelId },
-    /// `panel` and the leaf after it in tree order, going round, trade places.
-    SwapPanel { owner: Owner, panel: PanelId },
     /// A tab drag's drop: into `to`, or into the panel a split of `to`
     /// towards `dir` makes. The panel the tab left is settled in the same
     /// edit, in the arrangement it is in.
@@ -994,7 +971,6 @@ impl<T> Intent<T> {
             Intent::CycleTab { .. } => "cycle-tab",
             Intent::ShiftTab { .. } => "shift-tab",
             Intent::RotateColumns { .. } => "rotate-columns",
-            Intent::SwapPanel { .. } => "swap-panel",
             Intent::DropTab { .. } => "drop-tab",
             Intent::SplitPanel { .. } => "split-panel",
             Intent::ClosePanel { .. } => "close-panel",
@@ -1013,7 +989,6 @@ impl<T> Intent<T> {
             | Intent::CycleTab { owner, .. }
             | Intent::ShiftTab { owner, .. }
             | Intent::RotateColumns { owner, .. }
-            | Intent::SwapPanel { owner, .. }
             | Intent::DropTab { owner, .. }
             | Intent::SplitPanel { owner, .. }
             | Intent::ClosePanel { owner, .. }
@@ -1076,10 +1051,6 @@ pub fn apply_intent<T: Clone + PartialEq>(
             Some((first, last)) => Edit::Reorder { panel: first, after: Some(last) },
             None => return IntentOutcome { outcome: Outcome::default(), source: None },
         },
-        Intent::SwapPanel { panel, .. } => {
-            let applied = a.swap_with_next(*panel);
-            return IntentOutcome { outcome: Outcome { applied, ..Outcome::default() }, source: None };
-        }
         Intent::DropTab { tab, to, dir, after, .. } => {
             if let Some(source) = source {
                 let (outcome, settled) = drop_across(a, source, tab, *to, *dir, after.clone(), hidden);

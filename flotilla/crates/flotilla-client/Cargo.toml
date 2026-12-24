@@ -12,10 +12,6 @@ flotilla-protocol = {workspace = true}
 flotilla-resources = {workspace = true}
 flotilla-transport = {workspace = true}
 flotilla-tracing = {workspace = true}
-rigging-process = {workspace = true}
-rigging-stream = {workspace = true}
-tender-client = {workspace = true}
-tender-types = {workspace = true}
 tokio = {workspace = true, features = ["full"]}
 async-trait = {workspace = true}
 serde_json = {workspace = true}

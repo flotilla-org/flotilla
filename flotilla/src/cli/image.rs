@@ -1,12 +1,12 @@
 use color_eyre::Result;
-use flotilla_cli::{
-    cli::args::Cli,
-    frontend::connection::{connect_daemon, reset_sigpipe},
-};
+use flotilla_cli::cli::args::Cli;
 use flotilla_commands::commands::image::{ImageNoun, ImageVerb};
 use flotilla_protocol::{output::OutputFormat, Command, CommandAction};
 
-use super::resource::exit_command_error;
+use super::{
+    daemon::{connect_daemon, reset_sigpipe},
+    resource::exit_command_error,
+};
 
 /// `flotilla image check`: the daemon resolves and demands the build; this
 /// side waits for it and exits non-zero on a refusal, a failed build or a

@@ -54,7 +54,7 @@ Scope { name: "user", inherits: None, settings: &[
     amount("panel_gap", 0.0, 0.0, 1.0).label("Panel Gap").about("Space between adjacent panels, in ems. 0 = flush (panels share a single seam); a larger value separates them as cards."),
     amount("panel_border_px", 1.0, 0.0, 4.0).label("Panel Border").about("Thickness of panel frame borders, in pixels (rounded down to whole pixels; values below 1 hide the borders)."),
     amount("tab_gap", 0.4, 0.0, 1.0).label("Tab Gap").about("Space between adjacent tabs, in ems. 0 = flush; larger values expose the tab bar background between tabs."),
-    text("panel_actions", Some("auto")).label("Panel Actions").about("When the ⋯ menu button in a panel's tab strip shows: auto, while the panel has focus or the pointer is over its header; always."),
+    text("panel_actions", Some("auto")).label("Panel Actions").about("When a panel's ⋯ menu button shows: auto, while the panel has focus or the pointer is over its header; always."),
     text("tab_style", Some("body")).label("Tab Style").about("How workspace panels draw their tabs: body, the selected tab opens into the panel; line, uppercase labels over an accent underline; segmented, the selected tab raised like a segmented control; pill, a soft fill behind the selected tab."),
     text("sidebar_tab_style", Some("line")).label("Sidebar Tab Style").about("How sidebar section headers draw their tab lists: body, line or segmented."),
     switch("tabs_in_title_bar", false).label("Tabs In Title Bar").about("Renders the main workspace's top-row panel tabs in the window title bar, alongside whatever menu form is shown."),

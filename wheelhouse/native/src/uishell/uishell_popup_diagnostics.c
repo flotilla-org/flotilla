@@ -13,7 +13,7 @@ uishell_popup_frames(U64 count)
   for(U64 i = 0; i < count; i += 1) { rd_request_frame(); update(); }
 }
 
-// The rightmost panel.
+// The rightmost panel, by its ⋯.
 internal RD_PanelAddress
 uishell_popup_rightmost_panel(RD_WindowState *ws, CFG_Node *window)
 {
@@ -25,8 +25,8 @@ uishell_popup_rightmost_panel(RD_WindowState *ws, CFG_Node *window)
   RD_PanelTree tree = uishell_workspace_mount_from_window(scratch.arena, window).panel_tree;
   for(RD_PanelNode *p = tree.root; p != &rd_nil_panel_node; p = rd_panel_node_rec__depth_first_pre(tree.root, p).next)
   {
-    UI_Box *box = ui_box_from_key(ui_key_from_stringf(rd_panel_ui_key(p->address), "panel_box"));
-    if(!ui_box_is_nil(box) && box->rect.x1 > right) { right = box->rect.x1; panel = p->address; }
+    UI_Box *more = ui_box_from_key(ui_key_from_stringf(rd_panel_menu_key(p->address), "button"));
+    if(!ui_box_is_nil(more) && more->rect.x1 > right) { right = more->rect.x1; panel = p->address; }
   }
   scratch_end(scratch);
   ui_select_state(saved_ui);
@@ -110,7 +110,7 @@ uishell_popup_windows_diagnostics(void)
   if(ws == &rd_nil_window_state) { return 0; }
   CFG_Node *window = cfg_node_from_id(ws->cfg_id);
   HWND owner = w32_wm_window_from_handle(ws->os)->hwnd;
-  // Narrow enough that a menu at the rightmost panel's corner can't fit.
+  // Narrow enough that a menu at the rightmost panel's ⋯ can't fit.
   SetWindowPos(owner, 0, 100, 100, 640, 720, SWP_NOZORDER);
   SetForegroundWindow(owner);
   uishell_popup_frames(20);
@@ -118,7 +118,7 @@ uishell_popup_windows_diagnostics(void)
 
   RD_PanelAddress panel = uishell_popup_rightmost_panel(ws, window);
   if(!rd_panel_exists(panel))
-  { fprintf(stderr, "popup windows: FAIL no panel is built\n"); return 0; }
+  { fprintf(stderr, "popup windows: FAIL no panel ⋯ is built\n"); return 0; }
 
   UIShell_RegsScope(.window = ws->cfg_id, .panel = panel) { uishell_dispatch_panel_command(str8_lit("panel_menu")); }
   uishell_popup_frames(10);
@@ -175,7 +175,7 @@ uishell_popup_windows_diagnostics(void)
   if(ws == &rd_nil_window_state) { return 0; }
   CFG_Node *window = cfg_node_from_id(ws->cfg_id);
   MAC_WM_Window *owner = mac_wm_window_from_handle(ws->os);
-  // Narrow enough that a menu at the rightmost panel's corner can't fit.
+  // Narrow enough that a menu at the rightmost panel's ⋯ can't fit.
   NSRect frame = [owner->ns_window frame];
   frame.size = NSMakeSize(640, 720);
   [owner->ns_window setFrame:frame display:YES];
@@ -184,7 +184,7 @@ uishell_popup_windows_diagnostics(void)
 
   RD_PanelAddress panel = uishell_popup_rightmost_panel(ws, window);
   if(!rd_panel_exists(panel))
-  { fprintf(stderr, "popup windows: FAIL no panel is built\n"); return 0; }
+  { fprintf(stderr, "popup windows: FAIL no panel ⋯ is built\n"); return 0; }
   UIShell_RegsScope(.window = ws->cfg_id, .panel = panel) { uishell_dispatch_panel_command(str8_lit("panel_menu")); }
   U64 slot = ArrayCount(ws->popups);
   for(U64 i = 0; i < 60 && slot >= ArrayCount(ws->popups); i++) { uishell_popup_frames(1); slot = uishell_popup_menu_slot(ws); }

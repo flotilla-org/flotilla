@@ -1,10 +1,8 @@
-use super::{attach::http::get_from, connection::connect_socket};
-use crate::cli::args::{ArtifactSubCommand, Cli};
+use super::connection::{connect_cli_socket, host_daemon_socket_required};
+use crate::cli::args::{ArtifactSubCommand, Cli, CliPaths};
 use color_eyre::Result;
-use flotilla_client::DaemonEndpoint;
-use flotilla_protocol::{output::OutputFormat, Response, ARTIFACT_VIEW_HEADER};
-use std::path::{Path, PathBuf};
-use tokio::io::AsyncWriteExt;
+use flotilla_protocol::{output::OutputFormat, Response};
+use std::path::PathBuf;
 
 pub async fn run_artifact_command(cli: &Cli, command: ArtifactSubCommand, format: OutputFormat) -> Result<()> {
     // A crew in its vessel puts and lists its convoy's artifacts as verbs, as itself (#4967).
@@ -21,16 +19,17 @@ pub async fn run_artifact_command(cli: &Cli, command: ArtifactSubCommand, format
             return Ok(());
         }
     }
-    if let ArtifactSubCommand::Get { reference, output } = &command {
-        let endpoint = cli.daemon_endpoint().map_err(|error| color_eyre::eyre::eyre!(error))?;
-        if !matches!(endpoint, DaemonEndpoint::Local(_)) {
-            let path = output.clone().unwrap_or_else(|| default_output(reference));
-            let (size, view_url) = download(&endpoint, reference, &path).await.map_err(|error| color_eyre::eyre::eyre!(error))?;
-            print_get(&path, size, view_url, reference, format);
-            return Ok(());
-        }
-    }
-    let daemon = connect_socket(cli).await.map_err(|error| color_eyre::eyre::eyre!(error))?;
+    let CliPaths { config_dir, state_dir, socket_path } = cli.client_paths().map_err(|error| color_eyre::eyre::eyre!(error))?;
+    let remote = cli.remote_daemon().map_err(|error| color_eyre::eyre::eyre!(error))?;
+    let daemon = connect_cli_socket(
+        remote.as_ref(),
+        &socket_path,
+        &config_dir,
+        &state_dir,
+        host_daemon_socket_required(std::env::var_os("FLOTILLA_CONTAINED_HOST_DAEMON").as_deref()),
+    )
+    .await
+    .map_err(|error| color_eyre::eyre::eyre!(error))?;
     match command {
         ArtifactSubCommand::Put { kind, about, summary, file } => {
             if about.is_none() && kind != "decision-ledger" {
@@ -61,32 +60,6 @@ pub async fn run_artifact_command(cli: &Cli, command: ArtifactSubCommand, format
         }
     }
     Ok(())
-}
-
-/// Writes the artifact `reference` names at `daemon` to `path` here: a daemon on another machine
-/// cannot. `path` is replaced only by the whole artifact.
-pub async fn download(daemon: &DaemonEndpoint, reference: &str, path: &Path) -> Result<(u64, Option<String>), String> {
-    let url = reqwest::Url::parse_with_params("http://flotilla.local/v1/artifacts/content", [("reference", reference)])
-        .map_err(|error| error.to_string())?;
-    let target = format!("{}?{}", url.path(), url.query().unwrap_or_default());
-    let mut content = get_from(daemon, &target, "application/json").await?;
-    let failed = |error: std::io::Error| format!("{}: {error}", path.display());
-    let directory = path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let mut held = tempfile::Builder::new();
-    // As any file this command creates, not a temporary one's private mode.
-    #[cfg(unix)]
-    held.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
-    let held = held.tempfile_in(directory).map_err(failed)?;
-    let mut file = tokio::fs::File::from_std(held.reopen().map_err(failed)?);
-    let mut size = 0;
-    while let Some(chunk) = content.chunk().await.map_err(|error| format!("{daemon}: {error}"))? {
-        file.write_all(&chunk).await.map_err(failed)?;
-        size += chunk.len() as u64;
-    }
-    file.flush().await.map_err(failed)?;
-    held.persist(path).map_err(|error| failed(error.error))?;
-    let view_url = content.headers.get(ARTIFACT_VIEW_HEADER).and_then(|url| url.to_str().ok()).map(str::to_owned);
-    Ok((size, view_url))
 }
 
 fn default_output(reference: &str) -> PathBuf {

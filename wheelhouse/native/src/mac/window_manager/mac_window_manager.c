@@ -1865,12 +1865,7 @@ wm_get_events(Arena *arena, B32 wait)
         send_to_nsapp = mac_wm_event_type_should_send_to_nsapp_after_translation(type);
         B32 right_sided = 0;
         WM_Key key = mac_wm_key_from_key_code([event keyCode], &right_sided);
-        if([event keyCode] == 54 || [event keyCode] == 55)
-        {
-          WM_Event *wm_event = mac_wm_push_event(arena, &result, WM_EventKind_ModifiersChange, window);
-          wm_event->modifiers = mac_wm_modifiers_from_ns_flags([event modifierFlags]);
-        }
-        else if(key != WM_Key_Null)
+        if(key != WM_Key_Null)
         {
           WM_Modifiers modifiers = mac_wm_modifiers_from_ns_flags([event modifierFlags]);
           B32 is_down = 0;

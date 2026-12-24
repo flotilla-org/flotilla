@@ -12,9 +12,7 @@ use flotilla_resources::{
     ObservedChangeRequestState,
 };
 use flotilla_store::{kind_ports::KindQueried, StoreQuery};
-use flotilla_vcs::checkout_integration::{
-    inspect_recorded_checkout_integration, ChangeRequestIntegrationInput, GithubRepositoryReader, RecordedAssociation,
-};
+use flotilla_vcs::checkout_integration::{inspect_recorded_checkout_integration, ChangeRequestIntegrationInput, RecordedAssociation};
 use flotilla_vcs::providers::vessel_owned::VesselOwnedCheckout;
 use flotilla_vcs::vcs as core_vcs;
 use flotilla_vcs::vcs::Vcs;
@@ -68,7 +66,6 @@ pub struct CheckoutControllerRuntime {
     runner: Arc<dyn CommandRunner>,
     vcs: Option<Arc<dyn Vcs>>,
     change_requests: Option<ChangeRequestObservations>,
-    github: Option<(Arc<dyn CommandRunner>, String)>,
 }
 
 /// Where a checkout's inspection reads the change request its branch is associated with: the
@@ -233,11 +230,7 @@ impl CheckoutControllerRuntime {
             Path::new(path),
             spec,
             association,
-            ChangeRequestIntegrationInput {
-                status: observed.as_ref(),
-                landed_evidence,
-                github: self.github.as_ref().map(|(runner, repository)| GithubRepositoryReader { runner: &**runner, repository }),
-            },
+            ChangeRequestIntegrationInput { status: observed.as_ref(), landed_evidence },
         )
         .await)
     }
@@ -422,15 +415,8 @@ pub fn utf8_path(path: &str) -> Result<&str, String> {
     }
 }
 impl CheckoutControllerRuntime {
-    /// Read the checkout's GitHub `repository` (`owner/name`) on `runner`, this host's runner of
-    /// the credential granted to read it.
-    pub fn with_github(mut self, runner: Arc<dyn CommandRunner>, repository: String) -> Self {
-        self.github = Some((runner, repository));
-        self
-    }
-
     pub fn new(runner: Arc<dyn CommandRunner>, vcs: Option<Arc<dyn Vcs>>, change_requests: Option<ChangeRequestObservations>) -> Self {
-        Self { runner, vcs, change_requests, github: None }
+        Self { runner, vcs, change_requests }
     }
     pub fn vcs(&self, checkout: &str) -> Result<Arc<dyn Vcs>, String> {
         controller_vcs(&self.vcs, &self.runner, checkout)

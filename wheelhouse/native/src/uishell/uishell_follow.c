@@ -199,14 +199,11 @@ uishell_follow_child_toward(RD_PanelNode *ancestor, RD_PanelNode *panel)
   return &rd_nil_panel_node;
 }
 
-// Gives the room of `tree`'s pairs that don't fit in `area` to the one that
-// shows. `settles`: `tree` is what shows now, so the pair and the keys are
-// told of it.
 internal void
-uishell_follow_share_room(RD_PanelOwner owner, RD_PanelTree tree, Rng2F32 area, B32 settles)
+uishell_follow_make_room(UIShell_WorkspaceMount *mount, Rng2F32 area)
 {
-  if(owner.kind != RD_PanelOwnerKind_Workspace) { return; }
-  RD_PanelNode *root = tree.root;
+  if(mount->owner.kind != RD_PanelOwnerKind_Workspace) { return; }
+  RD_PanelNode *root = mount->panel_tree.root;
   for(RD_PanelNode *follower = root; follower != &rd_nil_panel_node; follower = rd_panel_node_rec__depth_first_pre(root, follower).next)
   {
     if(rd_view_address_is_nil(follower->selected_tab)) { continue; }
@@ -232,24 +229,18 @@ uishell_follow_share_room(RD_PanelOwner owner, RD_PanelTree tree, Rng2F32 area, 
     F32 room = dim_2f32(rd_target_rect_from_panel_node(area, root, a)).x + dim_2f32(rd_target_rect_from_panel_node(area, root, b)).x;
     U32 shows = wheelhouse_following_shows(slot.sidebar->core, slot.workspace, uishell_sidebar_text(slot.key), room, UISHELL_FOLLOW_LEAST_EM*ui_top_font_size());
     B32 was = uishell_store_setting(list, str8_lit("fills_room")).size != 0;
-    if(settles && was && shows == WHEELHOUSE_SHOWING_BOTH) { uishell_store_drop_setting(list, str8_lit("fills_room")); }
+    if(was && shows == WHEELHOUSE_SHOWING_BOTH) { uishell_store_drop_setting(list, str8_lit("fills_room")); }
     if(shows == WHEELHOUSE_SHOWING_BOTH) { continue; }
-    if(settles && !was) { uishell_store_set_setting(list, str8_lit("fills_room"), str8_lit("1")); }
+    if(!was) { uishell_store_set_setting(list, str8_lit("fills_room"), str8_lit("1")); }
     RD_PanelNode *shown = shows == WHEELHOUSE_SHOWING_FOLLOWED ? a : b, *hidden = shown == a ? b : a;
     shown->pct_of_parent += hidden->pct_of_parent;
     hidden->pct_of_parent = 0;
     // The keys go with what shows.
-    if(settles) for(RD_PanelNode *p = tree.focused; p != &rd_nil_panel_node; p = p->parent)
+    for(RD_PanelNode *p = mount->panel_tree.focused; p != &rd_nil_panel_node; p = p->parent)
     {
       if(p == hidden) { uishell_follow_focus((shown == a ? followed : follower)->selected_tab); break; }
     }
   }
-}
-
-internal void
-uishell_follow_make_room(UIShell_WorkspaceMount *mount, Rng2F32 area)
-{
-  uishell_follow_share_room(mount->owner, mount->panel_tree, area, 1);
 }
 
 ////////////////////////////////
@@ -298,6 +289,14 @@ uishell_follow_open(UIShell_FollowSlot *slot, WheelhouseFollowed *followed, RD_V
   scratch_end(scratch);
 }
 
+internal F32
+uishell_panel_menu_clear(RD_ViewAddress view, UI_Box *page)
+{
+  UI_Box *menu = ui_box_from_key(ui_key_from_stringf(rd_panel_menu_key(rd_panel_from_view(view)), "button"));
+  B32 over = !ui_box_is_nil(menu) && menu->rect.y1 > page->rect.y0;
+  return over ? menu->rect.x0 - page->rect.x0 : dim_2f32(page->rect).x;
+}
+
 // The title, "‹ List" where the list isn't beside it, and Open. Returns its
 // height.
 internal F32
@@ -307,6 +306,7 @@ uishell_follow_header(UIShell_FollowFrame *f, UIShell_Look *l, UIShell_FollowSlo
   CFG_Node *list = rd_cfg_from_view(uishell_store_slot_view(slot->owner, uishell_sidebar_string(followed->of), RD_ViewInstance_Current));
   B32 alone = uishell_store_setting(list, str8_lit("fills_room")).size != 0, back = 0, open = 0;
   if(f->empty && !alone) { return 0; }
+  x1 = Min(x1, uishell_panel_menu_clear(view, f->page) - l->space_xs);
   UI_Parent(f->page)
   {
     if(alone)

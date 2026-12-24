@@ -3,7 +3,6 @@
 //! reads the tables, on virtual time.
 use std::path::PathBuf;
 
-use flotilla_client::DaemonEndpoint;
 use flotilla_daemon_testkit::{
     daemon::{MainSocket, TestDaemon, NAMESPACE},
     front_door::invoke_verb,
@@ -53,8 +52,7 @@ impl Fleet {
 
     /// `flotilla mcp` as an agent's harness runs it, with `--for works_for`.
     fn agent(&self, works_for: Option<&str>) -> Agent {
-        let verbs =
-            SocketVerbs::new(DaemonEndpoint::Local(self.socket.clone()), Default::default()).working_for(works_for.map(str::to_owned));
+        let verbs = SocketVerbs::new(self.socket.clone(), Default::default()).working_for(works_for.map(str::to_owned));
         Agent(Server::new(verbs, Context::default(), Caller::User))
     }
 

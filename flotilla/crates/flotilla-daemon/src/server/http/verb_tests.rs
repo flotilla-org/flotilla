@@ -17,7 +17,6 @@ use axum::{
     Router,
 };
 use flotilla_address::{Address, Kind};
-use flotilla_client::DaemonEndpoint;
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_engine_store::watch::EngineWatch;
 use flotilla_protocol::{
@@ -1070,7 +1069,7 @@ async fn an_mcp_client_calls_verbs_as_the_agent() {
     let served = router.layer(axum::Extension(crew)).layer(axum::Extension(Arc::clone(&evidence)));
     let listener = tokio::net::UnixListener::bind(&socket).expect("bind the verb socket");
     let serving = tokio::spawn(async move { axum::serve(listener, served).await });
-    let verbs = SocketVerbs::new(DaemonEndpoint::Local(socket), evidence.claims.clone().into_iter().collect());
+    let verbs = SocketVerbs::new(socket, evidence.claims.clone().into_iter().collect());
     let context = Context::new(Some("project:flotilla/convoy:convoy-1/role:coder".parse().unwrap()));
     let server = Server::new(verbs, context, Caller::Crew { role: "coder".into(), convoy: "convoy-1".into() });
     let mut id = 0;
@@ -1171,7 +1170,7 @@ async fn an_mcp_wait_holds_up_no_other_call_and_ends_when_cancelled() {
     let sockets = flotilla_test_support::TestSocketDir::new();
     let socket = sockets.socket_path("verbs.sock");
     let listening = serve_main_socket(router, &socket);
-    let server = Arc::new(Server::new(SocketVerbs::new(DaemonEndpoint::Local(socket), BTreeMap::new()), Context::default(), Caller::User));
+    let server = Arc::new(Server::new(SocketVerbs::new(socket, BTreeMap::new()), Context::default(), Caller::User));
     let (client, stdio) = tokio::io::duplex(64 * 1024);
     let (stdin, stdout) = tokio::io::split(stdio);
     let session = tokio::spawn(server.serve(BufReader::new(stdin), stdout));
@@ -1229,7 +1228,7 @@ async fn a_long_table_reads_through_mcp_in_bounded_pages() {
     let sockets = flotilla_test_support::TestSocketDir::new();
     let socket = sockets.socket_path("tables.sock");
     let listening = serve_main_socket(routed(&daemon), &socket);
-    let server = Server::new(SocketVerbs::new(DaemonEndpoint::Local(socket), BTreeMap::new()), Context::default(), Caller::User);
+    let server = Server::new(SocketVerbs::new(socket, BTreeMap::new()), Context::default(), Caller::User);
     let read = async |arguments: Value| {
         let params = json!({"name": "table_read", "arguments": arguments});
         let line = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}).to_string();

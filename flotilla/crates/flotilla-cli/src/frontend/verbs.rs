@@ -1,6 +1,6 @@
 //! Commands that are native verbs. [`ask_of`] builds the verb call straight from a command's own
-//! arguments: an operator's is invoked through `POST /verbs/{name}` with a fresh invocation id,
-//! while a daemon reached over ssh keeps the command route, which it serves. A
+//! arguments: an operator's is invoked through `POST /verbs/{name}` on this host's daemon, with a
+//! fresh invocation id, while a daemon on another host keeps the command route, which it serves. A
 //! crew in its vessel calls every command it may run as a verb, as itself (#4967): its crew,
 //! convoy, project and artifact commands are posted with its claims. The verb's answer is printed
 //! as the command's value.
@@ -29,10 +29,12 @@ use serde_json::{Map, Value};
 use crate::cli::args::MessageNoun;
 use crate::cli::args::{Cli, DomainCommand, MessageVerb, VerbSubCommand};
 
-/// Invokes `verb` with `invocation` through `POST /verbs/{verb}` on the daemon `cli` names.
+/// Invokes `verb` with `invocation` through `POST /verbs/{verb}` on this host's daemon, starting
+/// the daemon first when it is not running, as the command route would.
 #[cfg(unix)]
 pub async fn invoke(cli: &Cli, verb: &str, invocation: &Invocation) -> Result<Invoked, String> {
-    invoke_at(&super::connection::answering(cli).await?, verb, invocation).await
+    super::connection::connect_daemon(cli).await.map_err(|error| error.to_string())?;
+    invoke_at(&cli.client_paths()?.socket_path, verb, invocation).await
 }
 
 /// Invokes `verb` with `invocation` on the daemon at `socket`.
@@ -79,7 +81,8 @@ pub async fn listing(cli: &Cli) -> Result<Value, String> {
     if crew_seat().is_some() {
         return crew_verbs::verbs(crew_stream(cli).await?, &claims()).await;
     }
-    let socket = super::connection::answering(cli).await?;
+    super::connection::connect_daemon(cli).await.map_err(|error| error.to_string())?;
+    let socket = cli.client_paths()?.socket_path;
     super::daemon_http::request_json(&socket, super::daemon_http::Method::GET, "/verbs", "verb list").await
 }
 
@@ -101,7 +104,7 @@ pub async fn crew_ask(cli: &Cli, ask: &Ask, seat: Seat) -> Result<CommandValue, 
 }
 
 /// The verb `command` asks for, of a crew in its vessel or, with `crew` false, of an operator on
-/// a daemon that serves verbs; none for a command only the command route serves. The outer error is
+/// this host's daemon; none for a command only the command route serves. The outer error is
 /// arguments that do not fit together, the inner one a subject no address names.
 pub fn ask_of(command: &DomainCommand, crew: bool) -> Result<Option<Result<Ask, String>>, String> {
     let named = |name: &str, ask: &dyn Fn(&str) -> Ask| convoy_reference(name).map(|name| ask(&name));
@@ -182,10 +185,10 @@ pub async fn run_domain_command(cli: &Cli, command: &DomainCommand, format: Outp
             Err(message) => Err(message),
         }
     } else {
-        let verbs_served = cli.daemon_endpoint().map_err(Report::msg)?.local_endpoint().is_some();
+        let remote = cli.remote_daemon().map_err(Report::msg)?.is_some();
         let crew_role = std::env::var("FLOTILLA_CREW_ROLE").ok();
         let environment_socket = std::env::var_os("FLOTILLA_DAEMON_SOCKET").is_some();
-        if !operator_calls_verbs(verbs_served, crew_role.as_deref(), environment_socket) {
+        if !operator_on_this_host(remote, crew_role.as_deref(), environment_socket) {
             return Ok(false);
         }
         if let DomainCommand::Message(MessageNoun { verb: MessageVerb::Inbox { namespace: None } }) = command {
@@ -218,7 +221,7 @@ pub fn print_answer(answer: Result<CommandValue, String>, format: OutputFormat) 
     }
 }
 
-/// What the daemon answers the operator that asks `ask`, who may name a message by its
+/// What this host's daemon answers the operator that asks `ask`, who may name a message by its
 /// record name, as `message inbox` lists it.
 #[cfg(unix)]
 async fn operator_ask(cli: &Cli, mut ask: Ask) -> Result<CommandValue, String> {
@@ -234,7 +237,8 @@ async fn operator_ask(cli: &Cli, mut ask: Ask) -> Result<CommandValue, String> {
 /// The messages waiting on this CLI's person, as the `inbox` table lists them.
 #[cfg(unix)]
 pub async fn person_inbox(cli: &Cli) -> Result<PersonInboxResponse, String> {
-    inbox_at(&super::connection::answering(cli).await?).await
+    super::connection::connect_daemon(cli).await.map_err(|error| error.to_string())?;
+    inbox_at(&cli.client_paths()?.socket_path).await
 }
 
 /// The waiting rows of the `inbox` table that the daemon at `socket` serves its caller.
@@ -269,10 +273,9 @@ fn address_among(waiting: &[PersonInboxItem], message: &str) -> Result<String, S
     }
 }
 
-/// Whether this CLI invokes verbs: an operator's, on a daemon that serves it them (`verbs_served`),
-/// which one reached over ssh does not.
-pub fn operator_calls_verbs(verbs_served: bool, crew_role: Option<&str>, environment_socket: bool) -> bool {
-    verbs_served && crew_role.is_none_or(|role| role.trim().is_empty()) && !environment_socket
+/// Whether this CLI invokes verbs: an operator's, on this host's daemon.
+pub fn operator_on_this_host(remote: bool, crew_role: Option<&str>, environment_socket: bool) -> bool {
+    !remote && crew_role.is_none_or(|role| role.trim().is_empty()) && !environment_socket
 }
 
 /// The parameters `flotilla verb run` was given, each `--name value` or `--name=value`, as text;
@@ -297,10 +300,13 @@ pub fn flag_params(flags: &[String]) -> Result<Map<String, Value>, String> {
 
 /// `flotilla verb run` and `flotilla verb list`: a verb invoked on its subjects through
 /// `POST /verbs/{name}`, each subject's outcome printed, or the verbs the daemon serves; as an
-/// operator, or as the crew in its vessel.
+/// operator on this host's daemon, or as the crew in its vessel.
 pub async fn run_verb_command(cli: &Cli, command: VerbSubCommand, format: OutputFormat) -> color_eyre::Result<()> {
     use color_eyre::eyre::eyre;
     let crew = crew_seat().is_some();
+    if !crew {
+        cli.require_local_daemon("verb")?;
+    }
     match command {
         VerbSubCommand::Run { verb, subjects, invocation, params } => {
             let params = flag_params(&params).map_err(|message| eyre!(message))?;
@@ -531,10 +537,10 @@ mod tests {
         {
             assert_eq!(called(line, false), None, "{line:?} is an operator's command");
         }
-        assert!(operator_calls_verbs(true, None, false));
-        assert!(!operator_calls_verbs(true, Some("governor"), false));
-        assert!(!operator_calls_verbs(true, None, true));
-        assert!(!operator_calls_verbs(false, None, false));
+        assert!(operator_on_this_host(false, None, false));
+        assert!(!operator_on_this_host(false, Some("governor"), false));
+        assert!(!operator_on_this_host(false, None, true));
+        assert!(!operator_on_this_host(true, None, false));
     }
 
     // Behaviour (#4967): a crew's commands are verbs on its own convoy and project where they name

@@ -4,20 +4,18 @@
 use color_eyre::Result;
 use flotilla_cli::{
     cli::args::{Cli, TableArgs},
-    frontend::{
-        connection::connect_daemon,
-        table::{asks_for_help, run_table},
-    },
+    frontend::table::{asks_for_help, run_table},
 };
-use flotilla_client::{build_id, DaemonEndpoint};
+use flotilla_client::build_id;
 
-use super::sibling::record_exit_status;
+use super::{daemon::connect_daemon, sibling::record_exit_status};
 
 pub(crate) async fn run_table_command(cli: &Cli, args: TableArgs) -> Result<()> {
-    // Reach the daemon first, as other commands do, asking this host's service for it if need be;
-    // the sibling only reads it. Not for help, nor over ssh, which the sibling refuses.
-    let ssh = matches!(cli.daemon_endpoint().map_err(|error| color_eyre::eyre::eyre!(error))?, DaemonEndpoint::Ssh(_));
-    if !ssh && cfg!(unix) && !asks_for_help(&args.args) {
+    // Start the daemon if none is running, as other commands do; the sibling only reads its
+    // socket. Not for a remote daemon or help, nor where there is no socket to read (the sibling
+    // says so).
+    let remote = cli.remote_daemon().map_err(|error| color_eyre::eyre::eyre!(error))?;
+    if remote.is_none() && cfg!(unix) && !asks_for_help(&args.args) {
         drop(connect_daemon(cli).await?);
     }
     record_exit_status(run_table(cli, args, build_id())?);

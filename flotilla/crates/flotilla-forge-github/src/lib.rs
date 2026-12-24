@@ -1,5 +1,4 @@
 pub mod cache_directory;
-pub mod credential_runner;
 pub mod discovery;
 pub mod forge_budget;
 pub mod github;

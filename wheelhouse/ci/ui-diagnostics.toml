@@ -258,13 +258,6 @@ flag = "glass"
 prefix = "glass"
 os = ["macos", "windows"]
 
-# Panel controls off the content, and Arrange mode, with real mouse and key
-# events. Terminal resizes are counted where Cleat has a VT engine.
-[[diagnostic]]
-flag = "arrange"
-prefix = "arrange"
-os = ["linux", "macos", "windows"]
-
 # Menus in popup windows past the window's edge: clicked there (#851), and
 # see-through with clicks on their shadow left to the app below (#875, #876).
 [[diagnostic]]

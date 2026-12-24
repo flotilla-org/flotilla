@@ -857,7 +857,6 @@ fn intents_have_stable_distinct_names() {
         Intent::CycleTab { owner: o, panel: p, forward: true },
         Intent::ShiftTab { owner: o, tab: "text#1".to_string(), forward: true },
         Intent::RotateColumns { owner: o, panel: p },
-        Intent::SwapPanel { owner: o, panel: p },
     ];
     let names: Vec<&str> = intents.iter().map(Intent::name).collect();
     assert_eq!(
@@ -874,8 +873,7 @@ fn intents_have_stable_distinct_names() {
             "equalize-panel",
             "cycle-tab",
             "shift-tab",
-            "rotate-columns",
-            "swap-panel"
+            "rotate-columns"
         ]
     );
     assert!(intents.iter().all(|i| i.owner() == o));
@@ -1022,27 +1020,4 @@ fn rotating_columns_reorders_what_the_c_did(tc: TestCase) {
     let out = apply_intent(&mut a, &Intent::RotateColumns { owner: owner(), panel }, None, &|_| false).outcome;
     assert_eq!(out.applied, applied);
     assert_eq!(a, expected);
-}
-
-/// Swapping a panel with the next one, going round, moves each to the other's
-/// place and size and touches nothing else; with only one it does nothing.
-#[hegel::test(test_cases = 300)]
-fn swapping_panels_trades_their_places_and_sizes(tc: TestCase) {
-    let mut next_tab = 1;
-    let mut a = valid_build(&tc, &mut next_tab);
-    let leaves = |a: &Arrangement<u64>| a.panels().filter(|p| p.children.is_empty()).cloned().collect::<Vec<_>>();
-    let before = leaves(&a);
-    let panel = draw_panel(&tc, &a);
-    let place = before.iter().position(|p| p.id == panel).filter(|_| before.len() > 1);
-    let out = apply_intent(&mut a, &Intent::SwapPanel { owner: owner(), panel }, None, &|_| false).outcome;
-    assert_eq!(out.applied, place.is_some());
-    let mut expected = before.clone();
-    if let Some(i) = place {
-        let next = (i + 1) % before.len();
-        expected.swap(i, next);
-        expected[i].weight = before[i].weight;
-        expected[next].weight = before[next].weight;
-    }
-    assert_eq!(leaves(&a), expected);
-    assert_eq!(problem(&a), None);
 }

@@ -57,7 +57,6 @@ read_only global UIShell_AppCmdInfo uishell_shell_window_cmd_info_table[] =
   UISHELL_SHELL_CMD("close_window", "Close Window", Window, "Closes the current window.", "", UISHELL_SHELL_CMD_FLAG_UI, UISHELL_SHELL_Q_NONE),
   UISHELL_SHELL_CMD("window_close_menu", "Window Close Menu", Null, "Closes the current window.", "", 0, UISHELL_SHELL_Q_NONE),
   UISHELL_SHELL_CMD("toggle_tool_strip", "Toggle Tool Strip", Window, "Shows or hides the strip of icons at the workspace's left edge.", "workspace,strip", UISHELL_SHELL_CMD_FLAG_UI, UISHELL_SHELL_Q_NONE),
-  UISHELL_SHELL_CMD("toggle_arrange", "Arrange Panels", Arrange, "Shows each panel's bar, to move, swap, fill and close panels, or leaves it.", "workspace,panel,layout", UISHELL_SHELL_CMD_FLAG_UI|UIShell_CmdFlag_GlobalShortcut|UIShell_CmdFlag_Automation, UISHELL_SHELL_Q_NONE),
   UISHELL_SHELL_CMD("toggle_fullscreen", "Toggle Fullscreen", Window, "Toggles fullscreen view.", "", UISHELL_SHELL_CMD_FLAG_UI, UISHELL_SHELL_Q_NONE),
   UISHELL_SHELL_CMD("toggle_dev_menu", "Toggle Developer Menu", Gear, "Toggles the developer menu, containing developer settings & toggles.", "", UISHELL_SHELL_CMD_FLAG_UI, UISHELL_SHELL_Q_NONE),
   UISHELL_SHELL_CMD("reset_to_default_bindings", "Reset To Default Bindings", Null, "Resets all keybindings to their defaults.", "", UISHELL_SHELL_CMD_FLAG_UI, UISHELL_SHELL_Q_NONE),
@@ -73,13 +72,6 @@ read_only global UIShell_AppCmdInfo uishell_shell_panel_cmd_info_table[] =
   UISHELL_SHELL_CMD_IN("panel", "new_panel_right", "Split Panel Right", XSplit, "Creates a new panel to the right.", "panel", UISHELL_SHELL_CMD_FLAG_UI, UISHELL_SHELL_Q_NONE),
   UISHELL_SHELL_CMD_IN("panel", "new_panel_down", "Split Panel Down", YSplit, "Creates a new panel below.", "panel", UISHELL_SHELL_CMD_FLAG_UI, UISHELL_SHELL_Q_NONE),
   UISHELL_SHELL_CMD_IN("panel", "split_panel", "Split Panel", Null, "Splits the current panel.", "panel", UISHELL_SHELL_CMD_FLAG_UI, UISHELL_SHELL_Q_NONE),
-  UISHELL_SHELL_CMD_IN("panel", "move_panel", "Move Panel", Null, "Moves the current panel's tabs into another panel, or beside it.", "panel", UISHELL_SHELL_CMD_FLAG_UI, UISHELL_SHELL_Q_NONE),
-  UISHELL_SHELL_CMD_IN("panel", "swap_panel", "Swap Panel", Swap, "Swaps the current panel with the next.", "panel", UISHELL_SHELL_CMD_FLAG_UI, UISHELL_SHELL_Q_NONE),
-  UISHELL_SHELL_CMD_IN("panel", "fill_workspace", "Fill Workspace", Window, "Fills the workspace with the current panel, or shows the others again.", "panel,maximize,zoom", UISHELL_SHELL_CMD_FLAG_UI, UISHELL_SHELL_Q_NONE),
-  UISHELL_SHELL_CMD_IN("view", "toggle_dock", "Toggle View Dock", XSplit, "Opens or closes the current View's dock.", "view,dock", UISHELL_SHELL_CMD_FLAG_UI, UISHELL_SHELL_Q_NONE),
-  UISHELL_SHELL_CMD_IN("view", "show_terminal", "Show Terminal", Machine, "Shows the current View's terminal.", "view,facet", UISHELL_SHELL_CMD_FLAG_UI, UISHELL_SHELL_Q_NONE),
-  UISHELL_SHELL_CMD_IN("view", "show_conversation", "Show Conversation", Conversation, "Shows the current View's conversation.", "view,facet", UISHELL_SHELL_CMD_FLAG_UI, UISHELL_SHELL_Q_NONE),
-  UISHELL_SHELL_CMD_IN("view", "show_page", "Show Page", Window, "Shows the current View's page.", "view,facet", UISHELL_SHELL_CMD_FLAG_UI, UISHELL_SHELL_Q_NONE),
   UISHELL_SHELL_CMD_IN("panel", "rotate_panel_columns", "Rotate Panel Columns", Null, "Rotates panel columns.", "panel", UISHELL_SHELL_CMD_FLAG_UI, UISHELL_SHELL_Q_NONE),
   UISHELL_SHELL_CMD("next_panel", "Focus Next Panel", RightArrow, "Focuses the next panel.", "panel", UISHELL_SHELL_CMD_FLAG_UI|UIShell_CmdFlag_GlobalShortcut|UIShell_CmdFlag_Focus, UISHELL_SHELL_Q_NONE),
   UISHELL_SHELL_CMD("prev_panel", "Focus Previous Panel", LeftArrow, "Focuses the previous panel.", "panel", UISHELL_SHELL_CMD_FLAG_UI|UIShell_CmdFlag_GlobalShortcut|UIShell_CmdFlag_Focus, UISHELL_SHELL_Q_NONE),
@@ -222,12 +214,6 @@ read_only global UIShell_DefaultBinding uishell_shell_window_default_binding_tab
 {
   UISHELL_BIND("toggle_fullscreen", Return, WM_Modifier_Accel),
   UISHELL_BIND("toggle_dev_menu", Tick, WM_Modifier_Accel|WM_Modifier_Shift),
-  // Ctrl+E is a terminal's end of line.
-#if OS_MAC
-  UISHELL_BIND("toggle_arrange", E, WM_Modifier_Accel),
-#else
-  UISHELL_BIND("toggle_arrange", E, WM_Modifier_Accel|WM_Modifier_Shift),
-#endif
 };
 
 read_only global UIShell_DefaultBinding uishell_shell_panel_default_binding_table[] =
@@ -243,9 +229,6 @@ read_only global UIShell_DefaultBinding uishell_shell_panel_default_binding_tabl
   UISHELL_BIND("focus_panel_down", Down, WM_Modifier_Accel|WM_Modifier_Alt),
   UISHELL_BIND("close_panel", P, WM_Modifier_Accel|WM_Modifier_Shift|WM_Modifier_Alt),
   UISHELL_BIND("panel_menu", Period, WM_Modifier_Accel|WM_Modifier_Alt),
-  UISHELL_BIND("swap_panel", Comma, WM_Modifier_Accel|WM_Modifier_Alt),
-  UISHELL_BIND("fill_workspace", Return, WM_Modifier_Accel|WM_Modifier_Alt),
-  UISHELL_BIND("toggle_dock", B, WM_Modifier_Accel|WM_Modifier_Alt),
 };
 
 read_only global UIShell_DefaultBinding uishell_shell_app_default_binding_table[] =

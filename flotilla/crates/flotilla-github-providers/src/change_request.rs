@@ -5,7 +5,6 @@ use std::{
 };
 
 use async_trait::async_trait;
-use flotilla_forge_github::forge_budget::HOST_IDENTITY;
 use flotilla_forge_github::gh_api_get;
 use flotilla_forge_github::github::clamp_per_page;
 use flotilla_forge_github::github::GhApi;
@@ -106,8 +105,6 @@ pub struct GitHubChangeRequest {
     repo_slug: String,
     api: Arc<dyn GhApi>,
     runner: Arc<dyn CommandRunner>,
-    /// Whose calls `runner` makes, as rate-limit errors name it.
-    identity: Arc<str>,
     review_bot_login: String,
     operator_login: Option<String>,
     poll: Option<PollCache>,
@@ -132,16 +129,10 @@ impl GitHubChangeRequest {
             repo_slug,
             api,
             runner,
-            identity: HOST_IDENTITY.into(),
             review_bot_login: DEFAULT_REVIEW_BOT_LOGIN.to_string(),
             operator_login: None,
             poll: None,
         }
-    }
-
-    pub fn with_identity(mut self, identity: Arc<str>) -> Self {
-        self.identity = identity;
-        self
     }
 
     pub fn with_polls(mut self, polls: impl Into<PollCache>) -> Self {
@@ -377,7 +368,7 @@ impl GitHubChangeRequest {
         call.finish(parsed.as_ref().ok());
         let parsed = parsed?;
         if let Some(limit) = &parsed.limit {
-            return Err(limit.observation_error("GraphQL".into(), &self.identity));
+            return Err(limit.observation_error("GraphQL".into()));
         }
         Ok(parsed)
     }

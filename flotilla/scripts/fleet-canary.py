@@ -221,7 +221,7 @@ def registry_credential(host_home, live_spec=None):
 
 def live_registry_spec(log):
     """Read the host declaration; command/decoding failures must not select defaults."""
-    # Use the installed client matching the live daemon, on this host's own daemon only.
+    # Use the installed client matching the live daemon, and forbid auto-spawn.
     commands = Commands({**os.environ, 'FLOTILLA_CONTAINED_HOST_DAEMON': '1'}, log)
     try:
         records = objects(json.loads(commands.run([
