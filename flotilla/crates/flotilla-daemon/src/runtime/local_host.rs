@@ -1,0 +1,108 @@
+//! This host's providers and profile, kept with what its detectors find while the daemon runs: a
+//! probe that gave no answer at startup, or a detection an operator asked for again, activates what
+//! it finds without a restart (#4378).
+
+use std::sync::Arc;
+
+use flotilla_config::ConfigStore;
+use flotilla_core::in_process::InProcessDaemon;
+use flotilla_credentials::CredentialStore;
+use flotilla_discovery::{registry::ProviderRegistry, status::provider_statuses_from_registries};
+use flotilla_resources::FulfilmentKind;
+use flotilla_schema::reads::{attributed, caller};
+use tokio::{sync::watch, task::JoinHandle};
+use tracing::info;
+
+use super::{
+    discovery::{build_local_profile, provider_probe_root, LocalProvisioningProfile},
+    health::RuntimeHealth,
+    seed::{ensure_default_kinds, own_kinds, past_unreadable},
+    tasks::pass_on_changes,
+};
+
+/// What this host can run now.
+pub(super) struct LocalHost {
+    pub(super) registry: Arc<ProviderRegistry>,
+    pub(super) profile: LocalProvisioningProfile,
+}
+
+/// The current [`LocalHost`], read by each pass that needs it.
+pub(super) type LocalHostReads = watch::Receiver<Arc<LocalHost>>;
+
+impl LocalHost {
+    /// The host as startup found it, with the end its follower publishes changes through.
+    pub(super) fn published(registry: Arc<ProviderRegistry>, profile: LocalProvisioningProfile) -> watch::Sender<Arc<LocalHost>> {
+        watch::Sender::new(Arc::new(Self { registry, profile }))
+    }
+
+    /// A host that does not change.
+    #[cfg(test)]
+    pub(super) fn fixed(registry: Arc<ProviderRegistry>, profile: LocalProvisioningProfile) -> LocalHostReads {
+        Self::published(registry, profile).subscribe()
+    }
+}
+
+/// Activates what this host's detectors find after startup.
+#[derive(bon::Builder)]
+pub(super) struct LocalHostFollower {
+    daemon: Arc<InProcessDaemon>,
+    config: Arc<ConfigStore>,
+    namespace: String,
+    credential_store: Arc<CredentialStore>,
+    runtime_health: RuntimeHealth,
+    host: watch::Sender<Arc<LocalHost>>,
+    /// The local environment's facts, followed since before the startup providers were built from
+    /// them, so no change between the two is lost.
+    facts: watch::Receiver<()>,
+}
+
+impl LocalHostFollower {
+    pub(super) fn spawn(mut self) -> JoinHandle<()> {
+        tokio::spawn(attributed(caller("local host facts"), async move {
+            // Startup has activated what was known by now. The changes end with the environment
+            // manager, which lives as long as the daemon.
+            if self.facts.changed().await.is_err() {
+                return;
+            }
+            let changes =
+                futures::stream::unfold(self.facts.clone(), |mut facts| async move { facts.changed().await.ok().map(|()| ((), facts)) });
+            let follower = Arc::new(self);
+            pass_on_changes("activate what this host's detectors found", Box::pin(changes), || {
+                let follower = Arc::clone(&follower);
+                async move { follower.activate().await }
+            })
+            .await;
+        }))
+    }
+
+    /// Add the providers the host's facts now allow, and publish them. A provider already active
+    /// stays: the crews it runs are not stopped by a probe.
+    async fn activate(&self) -> Result<(), String> {
+        let daemon = &self.daemon;
+        let before = Arc::clone(&self.host.borrow());
+        let bag = daemon.local_environment_bag().ok_or("local environment bag unavailable")?;
+        let runner = daemon.local_command_runner().ok_or("local command runner unavailable")?;
+        let root = provider_probe_root(daemon).await;
+        let mut registry = (*before.registry).clone();
+        daemon.discovery_runtime().factories.activate(&mut registry, &bag, self.config.as_ref(), &root, &runner).await;
+        let mut profile = build_local_profile(daemon, &registry).await?;
+        profile.max_vessels = before.profile.max_vessels;
+
+        self.credential_store.set_host_bag(bag);
+        daemon.set_local_placement_capabilities(&profile.available_agent_adapters, &profile.available_pools).await;
+        // The host-scoped providers that are no placement capability; what else it holds, startup
+        // does not report either.
+        let mut reported = ProviderRegistry::new();
+        reported.cloud_agents = registry.cloud_agents.clone();
+        reported.ai_utilities = registry.ai_utilities.clone();
+        daemon.add_local_providers(provider_statuses_from_registries([&reported])).await;
+        let lifecycles = daemon.lifecycle_reads();
+        let kinds = daemon.resource_reads().keyed::<FulfilmentKind>();
+        let seeded = ensure_default_kinds(&*kinds, &self.namespace, &profile, std::env::consts::OS).await;
+        past_unreadable(lifecycles.as_ref(), &own_kinds(lifecycles.as_ref()), "ensure_default_kinds", seeded)?;
+        info!(pools = ?profile.available_pools, adapters = ?profile.available_agent_adapters, "this host's detected tools changed");
+        self.host.send_replace(Arc::new(LocalHost { registry: Arc::new(registry), profile }));
+        self.runtime_health.heartbeat_now.notify_one();
+        Ok(())
+    }
+}

@@ -490,6 +490,16 @@ pub(crate) fn spawn_error(error: std::io::Error, cwd: &Path) -> String {
     check_working_directory(cwd).err().unwrap_or_else(|| error.to_string())
 }
 
+/// Whether `error`, from a [`CommandRunner`], says there is no such program to start: a definite
+/// answer, where any other failure to start one may pass.
+pub fn is_program_missing(error: &str) -> bool {
+    #[cfg(unix)]
+    return error == std::io::Error::from_raw_os_error(libc::ENOENT).to_string();
+    // The standard library looks programs up itself on Windows, and has no OS error to give.
+    #[cfg(not(unix))]
+    return error == "program not found";
+}
+
 impl<G: CommandGuard> ProcessRunner<G> {
     async fn checked_command(&self, cmd: &str, args: &[&str], cwd: &Path) -> Result<tokio::process::Command, String> {
         self.guard.check(cmd, args, cwd).await?;

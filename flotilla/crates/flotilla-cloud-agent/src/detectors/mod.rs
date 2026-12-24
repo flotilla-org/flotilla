@@ -23,15 +23,17 @@ impl HostDetector for BinaryPresenceDetector {
         format!("binary {}", self.0)
     }
 
+    fn binary(&self) -> Option<&str> {
+        Some(self.0)
+    }
+
     async fn detect(
         &self,
         runner: &dyn flotilla_provider_runtime::CommandRunner,
         _env: &dyn flotilla_provider_runtime::EnvVars,
-    ) -> Vec<flotilla_discovery_api::EnvironmentAssertion> {
-        resolve_binary_path(runner, self.0)
-            .await
-            .map(|path| vec![flotilla_discovery_api::EnvironmentAssertion::binary(self.0, path)])
-            .unwrap_or_default()
+    ) -> Result<Vec<flotilla_discovery_api::EnvironmentAssertion>, flotilla_discovery_api::NoAnswer> {
+        let path = resolve_binary_path(runner, self.0).await?;
+        Ok(path.map(|path| flotilla_discovery_api::EnvironmentAssertion::binary(self.0, path)).into_iter().collect())
     }
 }
 
@@ -50,7 +52,7 @@ mod tests {
             .on_run("sh", &["-c", "command -v \"$1\"", "flotilla-binary-discovery", "codex"], Ok("/tools/codex\n".into()))
             .build();
 
-        let assertions = codex_binary_detector().detect(&runner, &TestEnvVars::default()).await;
+        let assertions = codex_binary_detector().detect(&runner, &TestEnvVars::default()).await.expect("answered");
 
         assert_eq!(assertions, vec![EnvironmentAssertion::binary("codex", "/tools/codex")]);
     }
@@ -62,9 +64,12 @@ mod tests {
             .build();
         let env = TestEnvVars::new([("CURSOR_API_KEY", "cursor-secret")]);
 
-        assert_eq!(cursor::binary_detector().detect(&runner, &env).await, vec![EnvironmentAssertion::binary("agent", "/tools/agent")]);
         assert_eq!(
-            cursor::api_key_detector().detect(&runner, &env).await,
+            cursor::binary_detector().detect(&runner, &env).await.expect("answered"),
+            vec![EnvironmentAssertion::binary("agent", "/tools/agent")]
+        );
+        assert_eq!(
+            cursor::api_key_detector().detect(&runner, &env).await.expect("answered"),
             vec![EnvironmentAssertion::env_var("CURSOR_API_KEY", "cursor-secret")]
         );
     }
@@ -72,24 +77,25 @@ mod tests {
     struct PresenceRunner;
     #[async_trait::async_trait]
     impl flotilla_provider_runtime::CommandRunner for PresenceRunner {
-        async fn run(
+        async fn run_output(
             &self,
             cmd: &str,
             args: &[&str],
             _: &std::path::Path,
             _: &flotilla_provider_runtime::ChannelLabel,
-        ) -> Result<String, String> {
+        ) -> Result<flotilla_provider_runtime::CommandOutput, String> {
             assert_eq!(cmd, "sh", "generic discovery may only look up executables");
             assert_eq!(&args[..3], &["-c", "command -v \"$1\"", "flotilla-binary-discovery"]);
-            Ok(format!("/tools/{}", args[3]))
+            let stdout = format!("/tools/{}", args[3]);
+            Ok(flotilla_provider_runtime::CommandOutput { stdout, stderr: String::new(), exit_code: Some(0) })
         }
-        async fn run_output(
+        async fn run(
             &self,
             _: &str,
             _: &[&str],
             _: &std::path::Path,
             _: &flotilla_provider_runtime::ChannelLabel,
-        ) -> Result<flotilla_provider_runtime::CommandOutput, String> {
+        ) -> Result<String, String> {
             panic!("no harness invocation")
         }
         async fn exists(&self, _: &str, _: &[&str]) -> bool {
@@ -108,7 +114,7 @@ mod tests {
             Box::new(binary_presence_detector("gemini")),
         ];
         for detector in detectors {
-            let facts = detector.detect(&PresenceRunner, &TestEnvVars::default()).await;
+            let facts = detector.detect(&PresenceRunner, &TestEnvVars::default()).await.expect("answered");
             assert!(matches!(facts.as_slice(), [EnvironmentAssertion::BinaryAvailable { version: None, .. }]));
         }
     }

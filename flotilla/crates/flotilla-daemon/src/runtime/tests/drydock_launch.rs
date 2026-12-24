@@ -14,7 +14,7 @@ use ::drydock::{
     agent::stand_in::Gateway,
     daemon::{AgentBuilds, Daemon, HostOption, Seams},
 };
-use flotilla_discovery_api::HostDetector;
+use flotilla_discovery_api::{HostDetector, NoAnswer};
 use flotilla_environment::environment::{
     drydock::{api as dd, DrydockEnvironmentProvider, ProviderApi},
     EnvironmentProvisionError, EnvironmentTool, EnvironmentToolAsset, EnvironmentToolAssetAccess, EnvironmentToolAssetKind,
@@ -1590,13 +1590,13 @@ struct GuestHarness(bool);
 
 #[async_trait]
 impl HostDetector for GuestHarness {
-    async fn detect(&self, _: &dyn CommandRunner, _: &dyn EnvVars) -> Vec<EnvironmentAssertion> {
+    async fn detect(&self, _: &dyn CommandRunner, _: &dyn EnvVars) -> Result<Vec<EnvironmentAssertion>, NoAnswer> {
         let mut found = vec![EnvironmentAssertion::binary("git", "/usr/bin/git")];
         if self.0 {
             found.push(EnvironmentAssertion::binary("claude", "/usr/local/bin/claude"));
             found.push(EnvironmentAssertion::binary("codex", "/usr/local/bin/codex"));
         }
-        found
+        Ok(found)
     }
 }
 

@@ -3,9 +3,10 @@ use std::{
     path::Path,
     sync::{Arc, Mutex},
 };
+use tokio::{sync::watch, task::JoinHandle};
 
-use flotilla_discovery_api::EnvironmentBag;
 use flotilla_discovery_api::HostDetector;
+use flotilla_discovery_api::{EnvironmentAssertion, EnvironmentBag, NoAnswer};
 use flotilla_protocol::{
     qualified_path::{HostId, QualifiedPath},
     EnvironmentId, EnvironmentInfo, EnvironmentStatus,
@@ -20,7 +21,7 @@ use crate::environments::{CreateProvisionedEnvironmentRequest, EnvironmentLifecy
 use crate::registry::ProviderRegistry;
 use crate::DiscoveryRuntime;
 use crate::FactoryRegistry;
-use crate::{detect_until_answered, run_host_detectors_once};
+use crate::{detect_until_answered, run_host_detectors_once, unanswered_facts};
 use crate::{run_provisioned_host_detectors, ProvisionedDetection};
 use flotilla_environment::environment::contained_daemon_socket_path;
 use flotilla_environment::environment::CreateOpts;
@@ -48,6 +49,8 @@ pub enum ManagedEnvironmentKind {
 pub struct DirectEnvironmentState {
     pub runner: Arc<dyn CommandRunner>,
     pub env_bag: EnvironmentBag,
+    /// What each host detector found, by its index: the part of `env_bag` its next answer replaces.
+    detected: Vec<Option<Vec<EnvironmentAssertion>>>,
     pub host_id: Option<HostId>,
     pub display_name: Option<String>,
     pub registry: Option<Arc<ProviderRegistry>>,
@@ -82,48 +85,121 @@ pub struct EnvironmentManager {
     local_host_id: HostId,
     managed: Arc<Mutex<HashMap<EnvironmentId, ManagedEnvironmentKind>>>,
     host_detectors: Arc<Vec<Box<dyn HostDetector>>>,
+    /// The local environment's detectors that gave no answer, by index, each being asked again.
+    retries: Mutex<HashMap<usize, Retry>>,
+    /// Ticks when detection changes the local environment's facts after startup.
+    local_facts: watch::Sender<()>,
 }
 
-/// Merge late-detected facts into a direct environment's bag under one lock hold.
-fn extend_direct_environment_bag(
+/// A detector being asked until it answers; dropping it stops the asking.
+struct Retry(JoinHandle<()>);
+
+impl Drop for Retry {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl DirectEnvironmentState {
+    /// Hold `facts` as what the detector at `index` finds, in place of what it found before.
+    /// Answers whether that changed anything.
+    fn learn(&mut self, index: usize, facts: Vec<EnvironmentAssertion>) -> bool {
+        if self.detected.len() <= index {
+            self.detected.resize(index + 1, None);
+        }
+        let before = self.detected[index].replace(facts.clone()).unwrap_or_default();
+        if before == facts {
+            return false;
+        }
+        self.env_bag = std::mem::take(&mut self.env_bag).replace(&before, facts);
+        self.display_name = EnvironmentManager::display_name_for_bag(&self.env_bag);
+        true
+    }
+}
+
+/// Hold a local detector's facts and tell those following them, if they changed.
+fn learn_local_fact(
     managed: &Mutex<HashMap<EnvironmentId, ManagedEnvironmentKind>>,
-    env_id: &EnvironmentId,
-    assertions: Vec<flotilla_discovery_api::EnvironmentAssertion>,
+    local: &EnvironmentId,
+    changed: &watch::Sender<()>,
+    index: usize,
+    facts: Vec<EnvironmentAssertion>,
 ) {
-    if let Some(ManagedEnvironmentKind::Direct(state)) = managed.lock().expect("environment manager lock poisoned").get_mut(env_id) {
-        state.env_bag = std::mem::take(&mut state.env_bag).extend(assertions);
-        state.display_name = EnvironmentManager::display_name_for_bag(&state.env_bag);
+    let learned = match managed.lock().expect("environment manager lock poisoned").get_mut(local) {
+        Some(ManagedEnvironmentKind::Direct(state)) => state.learn(index, facts),
+        _ => false,
+    };
+    if learned {
+        changed.send_replace(());
     }
 }
 
 impl EnvironmentManager {
     pub async fn new_local(discovery: &DiscoveryRuntime, local_environment_id: EnvironmentId, local_host_id: HostId) -> Self {
-        let (env_bag, unanswered) = run_host_detectors_once(&discovery.host_detectors, &*discovery.runner, &*discovery.env).await;
+        let answers = run_host_detectors_once(&discovery.host_detectors, &*discovery.runner, &*discovery.env).await;
         let manager = Self::from_local_state(
             local_environment_id,
             local_host_id,
             Arc::clone(&discovery.runner),
-            env_bag,
+            EnvironmentBag::new(),
             Arc::clone(&discovery.host_detectors),
         );
-        manager.learn_late_local_facts(discovery, unanswered);
+        manager.learn_local(discovery, answers);
         manager
     }
 
-    /// Probes that missed the startup deadline keep retrying off the startup path; each
-    /// answer extends the local bag, so what they learn is read like any detected fact.
-    fn learn_late_local_facts(&self, discovery: &DiscoveryRuntime, pending: Vec<usize>) {
-        for index in pending {
-            let detectors = Arc::clone(&discovery.host_detectors);
-            let runner = Arc::clone(&discovery.runner);
-            let env = Arc::clone(&discovery.env);
-            let managed = Arc::clone(&self.managed);
-            let local = self.local_environment_id.clone();
-            tokio::spawn(async move {
-                let assertions = detect_until_answered(detectors[index].as_ref(), &*runner, &*env).await;
-                extend_direct_environment_bag(&managed, &local, assertions);
-            });
+    /// Run the local environment's detectors again, as `flotilla host NAME refresh` asks. Each
+    /// answer replaces what its detector found before; a detector that gives none leaves that as it
+    /// is, and is asked again.
+    pub async fn redetect_local(&self, discovery: &DiscoveryRuntime) {
+        let answers = run_host_detectors_once(&discovery.host_detectors, &*discovery.runner, &*discovery.env).await;
+        self.learn_local(discovery, answers);
+    }
+
+    /// Ticks when detection changes the local environment's facts, from here on.
+    pub fn local_facts(&self) -> watch::Receiver<()> {
+        self.local_facts.subscribe()
+    }
+
+    /// Hold each detector's answer. Those that gave none keep being asked off the caller's path, and
+    /// what they answer is held and announced as any detected fact.
+    fn learn_local(&self, discovery: &DiscoveryRuntime, answers: Vec<Result<Vec<EnvironmentAssertion>, NoAnswer>>) {
+        for (index, answer) in answers.into_iter().enumerate() {
+            self.retries.lock().expect("detector retries lock poisoned").remove(&index);
+            let facts = match answer {
+                Ok(facts) => Some(facts),
+                Err(_) => {
+                    self.retry_local(discovery, index);
+                    // What a detector found before stands until it answers again.
+                    (!self.has_detected(index)).then(|| unanswered_facts(discovery.host_detectors[index].as_ref()))
+                }
+            };
+            if let Some(facts) = facts {
+                learn_local_fact(&self.managed, &self.local_environment_id, &self.local_facts, index, facts);
+            }
         }
+    }
+
+    fn has_detected(&self, index: usize) -> bool {
+        self.managed_environment(&self.local_environment_id, |managed| match managed {
+            ManagedEnvironmentKind::Direct(state) => state.detected.get(index).is_some_and(Option::is_some),
+            ManagedEnvironmentKind::Provisioned(_) => false,
+        })
+        .unwrap_or(false)
+    }
+
+    fn retry_local(&self, discovery: &DiscoveryRuntime, index: usize) {
+        let detectors = Arc::clone(&discovery.host_detectors);
+        let runner = Arc::clone(&discovery.runner);
+        let env = Arc::clone(&discovery.env);
+        let managed = Arc::clone(&self.managed);
+        let local = self.local_environment_id.clone();
+        let changed = self.local_facts.clone();
+        let retry = Retry(tokio::spawn(async move {
+            let facts = detect_until_answered(detectors[index].as_ref(), &*runner, &*env).await;
+            learn_local_fact(&managed, &local, &changed, index, facts);
+        }));
+        self.retries.lock().expect("detector retries lock poisoned").insert(index, retry);
     }
 
     /// Register an already-detected local environment and retain its detector
@@ -144,6 +220,7 @@ impl EnvironmentManager {
             ManagedEnvironmentKind::Direct(DirectEnvironmentState {
                 runner: Arc::clone(&local_runner),
                 env_bag,
+                detected: Vec::new(),
                 host_id: Some(local_host_id.clone()),
                 display_name,
                 registry: None,
@@ -154,7 +231,14 @@ impl EnvironmentManager {
             }),
         );
 
-        Self { local_environment_id, local_host_id, managed: Arc::new(Mutex::new(managed)), host_detectors }
+        Self {
+            local_environment_id,
+            local_host_id,
+            managed: Arc::new(Mutex::new(managed)),
+            host_detectors,
+            retries: Mutex::default(),
+            local_facts: watch::Sender::new(()),
+        }
     }
 
     pub fn local_environment_id(&self) -> &EnvironmentId {
@@ -192,6 +276,7 @@ impl EnvironmentManager {
                 entry.insert(ManagedEnvironmentKind::Direct(DirectEnvironmentState {
                     runner,
                     env_bag,
+                    detected: Vec::new(),
                     host_id,
                     display_name,
                     registry: None,

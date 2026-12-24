@@ -38,7 +38,7 @@ impl Factory for GitVcsFactory {
         runner: Arc<dyn CommandRunner>,
     ) -> Result<Arc<dyn Vcs>, Vec<UnmetRequirement>> {
         if env.find_binary("git").is_none() {
-            return Err(vec![UnmetRequirement::MissingBinary("git".into())]);
+            return Err(vec![env.lacks_binary("git")]);
         }
 
         let reference_available = env.find_env_var("FLOTILLA_ENVIRONMENT_ID").is_some() && reference_clone_available(&*runner).await;

@@ -422,7 +422,7 @@ pub struct CredentialStore {
     reads: CredentialReads,
     namespace: String,
     env: Arc<dyn EnvVars>,
-    host_bag: EnvironmentBag,
+    host_bag: std::sync::Mutex<EnvironmentBag>,
     host_runner: Arc<dyn CommandRunner>,
     clock: Arc<dyn Clock>,
     github_app_minter: Arc<dyn GithubAppTokenMinter>,
@@ -912,6 +912,11 @@ impl GitCredentialPreflight {
 }
 
 impl CredentialStore {
+    /// The host's facts as detection has them now, in place of those the store was built with.
+    pub fn set_host_bag(&self, host_bag: EnvironmentBag) {
+        *self.host_bag.lock().expect("host facts lock poisoned") = host_bag;
+    }
+
     /// Remove staging files left by a previous daemon process. The current
     /// config base can differ from the previous one when XDG_RUNTIME_DIR
     /// becomes available, so inspect the state fallback as well.
@@ -983,7 +988,7 @@ impl CredentialStore {
             reads,
             namespace: namespace.to_string(),
             env,
-            host_bag,
+            host_bag: std::sync::Mutex::new(host_bag),
             host_runner,
             clock: github_app.clock,
             github_app_minter: github_app.minter,
@@ -2343,7 +2348,9 @@ impl CredentialStore {
                 tokio::fs::metadata(self.expand_path(path)).await.is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
             }
             CredentialSource::Env { name } => self.env.get(name).is_some_and(|value| !value.trim().is_empty()),
-            CredentialSource::IssueCommand { command, .. } => self.host_bag.find_binary(command).is_some(),
+            CredentialSource::IssueCommand { command, .. } => {
+                self.host_bag.lock().expect("host facts lock poisoned").find_binary(command).is_some()
+            }
             CredentialSource::GithubApp { app_id_path, private_key_path } => {
                 let app_id = tokio::fs::metadata(self.expand_path(app_id_path)).await;
                 let private_key = tokio::fs::metadata(self.expand_path(private_key_path)).await;

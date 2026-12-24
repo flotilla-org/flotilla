@@ -19,6 +19,10 @@ pub fn assertion_to_discovery_entry(assertion: &EnvironmentAssertion) -> Discove
             }
             "binary_available"
         }
+        EnvironmentAssertion::BinaryUnanswered { name } => {
+            detail.insert("name".into(), name.clone());
+            "binary_unanswered"
+        }
         EnvironmentAssertion::EnvVarSet { key, .. } => {
             detail.insert("key".into(), key.clone());
             detail.insert("value".into(), "<set>".into());
@@ -87,7 +91,8 @@ pub fn inventory_from_bag(bag: &EnvironmentBag) -> ToolInventory {
                 let detail = vec![("value".into(), "<set>".into())];
                 inventory.env_vars.push(DiscoveryFact { name: key.clone(), detail });
             }
-            EnvironmentAssertion::VcsCheckoutDetected { .. }
+            EnvironmentAssertion::BinaryUnanswered { .. }
+            | EnvironmentAssertion::VcsCheckoutDetected { .. }
             | EnvironmentAssertion::RemoteHost { .. }
             | EnvironmentAssertion::OriginForge { .. }
             | EnvironmentAssertion::ForgeOverride { .. }
@@ -106,6 +111,7 @@ pub fn inventory_from_bag(bag: &EnvironmentBag) -> ToolInventory {
 pub fn unmet_requirement_to_proto(factory: &str, requirement: &UnmetRequirement) -> UnmetRequirementInfo {
     let (kind, value) = match requirement {
         UnmetRequirement::MissingBinary(binary) => ("missing_binary", Some(binary.clone())),
+        UnmetRequirement::Unanswered(name) => ("unanswered", Some(name.clone())),
         UnmetRequirement::MissingEnvVar(key) => ("missing_env_var", Some(key.clone())),
         UnmetRequirement::MissingAuth(provider) => ("missing_auth", Some(provider.clone())),
         UnmetRequirement::MissingConfig(key) => ("missing_config", Some(key.clone())),

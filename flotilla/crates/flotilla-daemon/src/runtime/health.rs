@@ -33,6 +33,7 @@ use crate::{
 
 /// The condition type of a forge credential that could not be read or minted, before its service.
 const OBSERVATION_CREDENTIAL_CONDITION: &str = "ForgeObservationCredential/";
+const CAPABILITY_REGRESSION_CONDITION: &str = "CapabilityRegression";
 const FLEET_DESIGNATION_CONDITION_TYPE: &str = "Message/FleetDesignation";
 
 #[derive(Debug, Clone)]
@@ -123,6 +124,10 @@ impl HostObservations {
 impl RuntimeHealth {
     pub(super) fn report_capability_regression(&self, condition: HostCondition) {
         self.failures.lock().expect("runtime health lock poisoned").insert(condition.condition_type.clone(), condition);
+    }
+
+    pub(super) fn clear_capability_regression(&self) {
+        self.failures.lock().expect("runtime health lock poisoned").remove(CAPABILITY_REGRESSION_CONDITION);
     }
 
     pub(super) fn with_restart_history_dir(mut self, path: PathBuf) -> Self {
@@ -344,7 +349,7 @@ pub(super) fn assess_agent_adapter_capabilities(
     );
     let regression = Some(
         HostCondition::builder()
-            .condition_type("CapabilityRegression")
+            .condition_type(CAPABILITY_REGRESSION_CONDITION)
             .value(ConditionValue::False)
             .reason("AgentAdaptersMissing")
             .message(format!("agent adapters from the last non-regressed daemon generation are missing: {}", missing.join(", ")))
@@ -401,6 +406,9 @@ pub(super) async fn apply_host_heartbeat_with_credentials(
     let adapter_assessment = assess_agent_adapter_capabilities(host.status.as_ref(), &profile.available_agent_adapters, health);
     if let Some(condition) = adapter_assessment.regression {
         runtime_health.report_capability_regression(condition);
+    } else if !adapter_assessment.baseline.is_empty() && adapter_assessment.baseline.is_subset(&profile.available_agent_adapters) {
+        // Every adapter expected here is back: a probe answered late, or the tool was installed.
+        runtime_health.clear_capability_regression();
     }
     let summary = daemon.local_host_description().await;
     let (held_credentials, credential_expiry) = match credential_store {

@@ -229,6 +229,7 @@ pub(super) async fn remote_shared_clone_placement_reaches_running(docker: bool) 
         .await
         .expect("convoy create command should start");
     let created = wait_for_command_result(&mut rx, create_id).await;
+    assert!(matches!(created, CommandValue::ConvoyCreated { .. }), "{created:?}");
     let convoy_name = convoy_record_name(&kiwi.resource_reads(), "remote-placement").await;
     assert_eq!(created, created_launch("remote-placement", &convoy_name));
     let convoys = kiwi.resource_reads().listed::<Convoy>();
