@@ -199,7 +199,8 @@ impl SessionLog for Transcripts {
             _ => return None,
         };
         let text = text_of(content).map(|text| unpasted(&text));
-        if text.is_none() && !queue_operation {
+        // Without its text, a lone `remove` does not say which prompt left; `popAll` is of them all.
+        if text.is_none() && (!queue_operation || line["operation"] == "remove") {
             return None;
         }
         let sent = line["sentAtMs"].as_i64().and_then(DateTime::from_timestamp_millis);

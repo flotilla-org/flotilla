@@ -283,10 +283,8 @@ pub(super) struct TypedPrompt {
     /// Why, where its vessel's agent turns out not to follow a file.
     blind: Option<String>,
     text: String,
-    /// The turns with the same text typed into the launch before it and not seen taken up then.
-    earlier: Vec<Earlier>,
-    /// The one take-up in the transcript that is this prompt's, by its time.
-    taken: Arc<OnceLock<Option<DateTime<Utc>>>>,
+    /// The turns with the same text typed into the launch before it and not received then.
+    earlier: Vec<Weak<TypedPrompt>>,
     /// Wakes delivery as the prompt's standing changes, or its last reading ends.
     wake: Arc<dyn Fn() + Send + Sync>,
     reading: tokio::sync::Mutex<PromptReading>,
@@ -299,41 +297,110 @@ pub(super) struct TypedPrompt {
     last: Mutex<Option<bool>>,
 }
 
-/// An earlier turn with the same text. A take-up counts for one turn: the earliest it can be.
-struct Earlier {
-    prompt: Weak<TypedPrompt>,
-    taken: Arc<OnceLock<Option<DateTime<Utc>>>>,
-}
-
-impl Earlier {
-    /// Whether the take-up `at` is this turn's, which it is now where the turn has none yet and is
-    /// still held.
-    fn takes(&self, at: Option<DateTime<Utc>>) -> bool {
-        match (self.taken.get(), self.prompt.upgrade()) {
-            (Some(taken), _) => *taken == at,
-            (None, Some(prompt)) => prompt.take(at),
-            (None, None) => false,
-        }
-    }
-}
-
 #[derive(Default)]
 struct PromptReading {
     transcript: Reading,
-    seen: Seen,
+    judged: Judged,
 }
 
-/// What a transcript has shown so far that a prompt is judged by.
+/// A prompt as the transcript has it so far, and what it is told apart from.
 #[derive(Default)]
+struct Judged {
+    prompt: Seen,
+    /// The turns with the same text typed before it, in that order, each as its own reading has it.
+    /// Claude Code takes equal prompts up in the order they were typed, so each take-up counts for the
+    /// first that can have it.
+    earlier: Vec<Seen>,
+}
+
+/// What a transcript has shown so far of one prompt.
+#[derive(Clone, Default)]
 struct Seen {
     /// For a prompt an earlier daemon typed, when the pool took it, if it says: the transcript may
     /// hold an older one of the same text. Both times are the vessel's clock's.
     taken_at: Option<Option<DateTime<Utc>>>,
-    /// Whether the prompt was seen queued: one taken from the queue before that is another's.
-    queued: bool,
-    /// When each prompt was sent that was queued by a line without its text and is not seen taken up:
-    /// this may be one of them, which the line that takes it up tells.
-    untexted: BTreeSet<DateTime<Utc>>,
+    /// The lines still in the queue that may be this prompt's, by their times, and whether each has
+    /// its text: one taken from the queue without such a line is another's.
+    queued: BTreeMap<Option<DateTime<Utc>>, bool>,
+    taken: Option<TakeUp>,
+}
+
+/// The take-up that is a prompt's.
+#[derive(Clone, Copy)]
+struct TakeUp {
+    at: Option<DateTime<Utc>>,
+    /// The time of the line that queued it, where one did.
+    queued: Option<Option<DateTime<Utc>>>,
+}
+
+impl Seen {
+    /// Whether `record` is from before the prompt was typed.
+    fn typed_after(&self, record: &PromptRecord) -> bool {
+        self.taken_at.is_some_and(|taken_at| taken_at.is_none() || record.at < taken_at)
+    }
+
+    fn standing(&self) -> Standing {
+        match (&self.taken, self.queued.is_empty()) {
+            (Some(_), _) => Standing::TakenUp,
+            (None, false) => Standing::Queued,
+            (None, true) => Standing::Unseen,
+        }
+    }
+
+    /// The take-up `record` as this prompt's, where it can be: `record` has its text.
+    fn take(&mut self, record: &PromptRecord, from_queue: bool) -> Option<TakeUp> {
+        if let Some(taken) = self.taken {
+            // Its own reading may be further on than the one it is judged in.
+            return (taken.at == record.at).then_some(taken);
+        }
+        if self.typed_after(record) {
+            return None;
+        }
+        let untexted = (self.queued.get(&record.at) == Some(&false)).then_some(record.at);
+        let queued = untexted.or_else(|| self.queued.iter().find(|(_, texted)| **texted).map(|(at, _)| *at));
+        if from_queue && queued.is_none() {
+            return None;
+        }
+        self.taken = Some(TakeUp { at: record.at, queued: queued.filter(|_| from_queue) });
+        self.taken
+    }
+}
+
+impl Judged {
+    /// The prompts, in the order they were typed.
+    fn prompts(&mut self) -> impl Iterator<Item = &mut Seen> {
+        self.earlier.iter_mut().chain([&mut self.prompt])
+    }
+
+    /// Judges the prompt, whose text is `text`, and the equal ones before it by `record`.
+    fn see(&mut self, record: &PromptRecord, text: &str) {
+        let this = record.is(text);
+        match record.fate {
+            PromptFate::Queued if this || record.text.is_none() => {
+                for prompt in self.prompts().filter(|prompt| !prompt.typed_after(record)) {
+                    prompt.queued.insert(record.at, this);
+                }
+            }
+            PromptFate::Queued => {}
+            PromptFate::TakenUp { queued } => {
+                let taken = if this { self.prompts().find_map(|prompt| prompt.take(record, queued)) } else { None };
+                // The line that queued it is no other prompt's, and one without its text has its time.
+                let line = taken.map_or(queued.then_some(record.at), |taken| taken.queued);
+                if let Some(line) = line {
+                    for prompt in self.prompts().filter(|prompt| taken.is_some() || prompt.queued.get(&line) == Some(&false)) {
+                        prompt.queued.remove(&line);
+                    }
+                }
+            }
+            // All that is queued goes back to the composer at once, by a line for each.
+            PromptFate::Withdrawn if this || record.text.is_none() => {
+                for prompt in self.prompts().filter(|prompt| !prompt.typed_after(record)) {
+                    prompt.queued.retain(|_, texted| *texted != this);
+                }
+            }
+            PromptFate::Withdrawn => {}
+        }
+    }
 }
 
 impl TypedPrompt {
@@ -351,11 +418,7 @@ impl TypedPrompt {
             unconfirmable: unrecorded(launch).map(OnceLock::from).unwrap_or_default(),
             blind: cannot_confirm(launch, CANNOT_FOLLOW),
             text: text.to_owned(),
-            earlier: held
-                .filter(|earlier| earlier.text == text)
-                .map(|earlier| Earlier { prompt: Arc::downgrade(earlier), taken: Arc::clone(&earlier.taken) })
-                .collect(),
-            taken: Arc::default(),
+            earlier: held.filter(|earlier| earlier.text == text).map(Arc::downgrade).collect(),
             wake,
             reading: Default::default(),
             standing: Mutex::new(Standing::Unseen),
@@ -392,6 +455,14 @@ impl TypedPrompt {
         };
         let files = transcripts(source.files.as_ref(), &source.home, source.log.files()).await.map_err(|error| error.to_string())?;
         reading.transcript.from = files.into_iter().flatten().map(|(_, _, file)| (file.path, file.len)).collect();
+        // Each is read to at least there, so nothing falls between its reading and this one.
+        for earlier in self.earlier.iter().filter_map(Weak::upgrade) {
+            let mut before = earlier.reading.lock().await;
+            if let Err(error) = earlier.catch_up(&mut before).await {
+                debug!(%error, "whether an earlier turn with the same text was taken up could not be read");
+            }
+            reading.judged.earlier.push(before.judged.prompt.clone());
+        }
         Ok(())
     }
 
@@ -399,7 +470,14 @@ impl TypedPrompt {
     /// it lost: read to its end since then, it holds nothing of it.
     pub(super) async fn typed_before(&self, at: Option<DateTime<Utc>>) -> bool {
         let mut reading = self.reading.lock().await;
-        *reading = PromptReading { seen: Seen { taken_at: Some(at), ..Default::default() }, ..Default::default() };
+        *reading = PromptReading::default();
+        reading.judged.prompt.taken_at = Some(at);
+        // One typed since is not before this.
+        for earlier in self.earlier.iter().filter_map(Weak::upgrade) {
+            if let Some(taken_at) = earlier.reading.lock().await.judged.prompt.taken_at {
+                reading.judged.earlier.push(Seen { taken_at: Some(taken_at), ..Default::default() });
+            }
+        }
         match self.catch_up(&mut reading).await {
             Ok(read) => read && self.unconfirmable().is_none() && self.standing() == Standing::Unseen,
             Err(error) => {
@@ -455,8 +533,8 @@ impl TypedPrompt {
                 return;
             }
             debug!(session = %transcript.agent_session, ?live, "an ended launch's transcript is not in its vessel; reading its shipped log");
-            let PromptReading { transcript: read, seen } = &mut *reading;
-            if let Err(error) = transcript.shipped(read, &mut |record| prompt.see(&record, seen)).await {
+            let PromptReading { transcript: read, judged } = &mut *reading;
+            if let Err(error) = transcript.shipped(read, &mut |record| prompt.see(&record, judged)).await {
                 debug!(session = %transcript.agent_session, %error, "an ended launch's shipped log could not be read");
             }
         }));
@@ -465,63 +543,18 @@ impl TypedPrompt {
 
     async fn catch_up(&self, reading: &mut PromptReading) -> Result<bool, String> {
         let transcript = self.transcript.as_ref().map_err(|why| (*why).to_owned())?;
-        let PromptReading { transcript: read, seen } = reading;
-        transcript.catch_up(read, &mut |record| self.see(&record, seen)).await
+        let PromptReading { transcript: read, judged } = reading;
+        transcript.catch_up(read, &mut |record| self.see(&record, judged)).await
     }
 
     /// Judges the prompt by `record`, and wakes delivery where that changes its standing.
-    fn see(&self, record: &PromptRecord, seen: &mut Seen) {
-        let before = self.standing();
-        let older = seen.taken_at.is_some_and(|taken_at| taken_at.is_none() || record.at < taken_at);
-        if before == Standing::TakenUp || older {
-            return;
+    fn see(&self, record: &PromptRecord, judged: &mut Judged) {
+        judged.see(record, &self.text);
+        let standing = judged.prompt.standing();
+        let before = std::mem::replace(&mut *self.standing.lock().unwrap_or_else(PoisonError::into_inner), standing);
+        if standing != before {
+            (self.wake)();
         }
-        let this = record.is(&self.text);
-        let standing = match record.fate {
-            PromptFate::Queued if record.text.is_none() => {
-                seen.untexted.extend(record.at);
-                Standing::Queued
-            }
-            PromptFate::Queued if this => {
-                seen.queued = true;
-                Standing::Queued
-            }
-            PromptFate::TakenUp { queued } => {
-                let untexted = record.at.is_some_and(|at| seen.untexted.remove(&at));
-                let taken = this && (!queued || seen.queued || untexted);
-                if taken && !self.earlier.iter().any(|earlier| earlier.takes(record.at)) {
-                    self.take(record.at);
-                    return;
-                }
-                // The line without its text that this may have been was another prompt's.
-                if !untexted || seen.queued || !seen.untexted.is_empty() {
-                    return;
-                }
-                Standing::Unseen
-            }
-            PromptFate::Withdrawn if this || record.text.is_none() => Standing::Unseen,
-            PromptFate::Queued | PromptFate::Withdrawn => return,
-        };
-        self.stand(standing);
-    }
-
-    /// Whether the take-up `at` is this prompt's: it is, unless another was before.
-    fn take(&self, at: Option<DateTime<Utc>>) -> bool {
-        let taken = *self.taken.get_or_init(|| at) == at;
-        self.stand(Standing::TakenUp);
-        taken
-    }
-
-    /// Stands the prompt as `standing`, unless it is taken up: that a later equal prompt's reading may
-    /// have found meanwhile.
-    fn stand(&self, standing: Standing) {
-        let mut held = self.standing.lock().unwrap_or_else(PoisonError::into_inner);
-        if *held == Standing::TakenUp || *held == standing {
-            return;
-        }
-        *held = standing;
-        drop(held);
-        (self.wake)();
     }
 }
 
@@ -545,8 +578,8 @@ async fn followed(prompt: &Weak<TypedPrompt>) -> Result<(), String> {
         let Some(prompt) = prompt.upgrade() else { return Ok(()) };
         let Ok(transcript) = &prompt.transcript else { return Ok(()) };
         let mut reading = prompt.reading.lock().await;
-        let PromptReading { transcript: read, seen } = &mut *reading;
-        read.take(&transcript.launch, &path, at, &bytes, &mut |record| prompt.see(&record, seen));
+        let PromptReading { transcript: read, judged } = &mut *reading;
+        read.take(&transcript.launch, &path, at, &bytes, &mut |record| prompt.see(&record, judged));
         at += bytes.len() as u64;
         if prompt.standing() == Standing::TakenUp {
             return Ok(());

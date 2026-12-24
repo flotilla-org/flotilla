@@ -807,6 +807,43 @@ async fn a_message_is_not_received_by_anothers_prompt_queued_without_its_text() 
     assert_eq!(crew.typed().await.len(), 2);
 }
 
+// The message taken back is not still queued: once the prompt typed after it is taken up, nothing is.
+#[tokio::test(start_paused = true)]
+async fn a_message_taken_back_is_not_held_by_a_later_prompt_queued_without_its_text() {
+    let mut crew = Playback::of("taken_back_then_anothers_prompt").await;
+    crew.brief().await;
+    crew.send("taken-back", "Taken back 1.").await;
+    crew.play_through("popAll").await;
+    crew.play_through("queued").await;
+    assert_eq!(crew.typed().await.len(), 1, "held first");
+    tokio::time::sleep(HOLD + Duration::from_secs(1)).await;
+    assert!(!crew.crew.delivered("taken-back").await);
+    assert_eq!(crew.typed().await.len(), 2);
+}
+
+// Claude Code has one of two equal messages: the first is received, and the second typed again.
+#[tokio::test(start_paused = true)]
+async fn one_take_up_of_two_equal_messages_is_one_receipt() {
+    for restart in [false, true] {
+        let mut crew = Playback::of("taken_back_then_an_equal_prompt").await;
+        crew.play_through("PreToolUse").await;
+        crew.send("first", "Taken back 1.").await;
+        crew.play_through("popAll").await;
+        crew.send("second", "Taken back 1.").await;
+        crew.play_through("enqueue").await;
+        if restart {
+            crew.stop_daemon().await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            crew.start_daemon().await;
+        }
+        crew.play_through("attachment").await;
+        assert_eq!((crew.crew.delivered("first").await, crew.crew.delivered("second").await), (true, false), "restart {restart}");
+        assert_eq!(crew.typed().await.len(), 2, "restart {restart}: held first");
+        tokio::time::sleep(HOLD + Duration::from_secs(1)).await;
+        assert_eq!(crew.typed().await.len(), 3, "restart {restart}");
+    }
+}
+
 const UNRECORDED: &str = "2.99.0";
 
 #[tokio::test(start_paused = true)]

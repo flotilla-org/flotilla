@@ -268,7 +268,8 @@ pub enum PromptFate {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromptRecord {
     pub fate: PromptFate,
-    /// The prompt; none where the line does not say which prompt it is of.
+    /// The prompt; none where the line does not say which prompt it is of. One withdrawn without it is
+    /// each that was queued without it.
     pub text: Option<String>,
     /// When the line says the prompt was sent: a prompt queued by a line without its text is taken up
     /// by one with the same time. Else when the harness wrote the line, where that says.
