@@ -134,8 +134,8 @@ impl ActViews {
         }));
     }
 
-    /// What was filled from `from`, the last one run standing as `acting`.
-    fn view(&self, from: &Acts, acting: Acting<'_>) -> WheelhouseTableActs {
+    /// What was filled from `from`, the last one run standing as `acting` (stands).
+    fn view(&self, from: &Acts, (acting, reason): (u32, Text)) -> WheelhouseTableActs {
         WheelhouseTableActs {
             acts: nonnull(&self.acts),
             acts_len: self.acts.len(),
@@ -144,10 +144,15 @@ impl ActViews {
             more: from.more as u32,
             has_text: from.text.is_some() as u32,
             text: Text::borrowed(from.text.as_deref().unwrap_or("")),
-            acting: standing(acting),
-            reason: Text::borrowed(if let Acting::Failed(reason) = acting { reason } else { "" }),
+            acting,
+            reason,
         }
     }
+}
+
+/// How one run stands and, for one that failed, why.
+fn stands(acting: Acting<'_>) -> (u32, Text) {
+    (standing(acting), Text::borrowed(if let Acting::Failed(reason) = acting { reason } else { "" }))
 }
 
 /// Whether the table is laid out as a list: its row headers are each row's
@@ -203,9 +208,10 @@ pub unsafe extern "C" fn wheelhouse_table_acts(table: *mut WheelhouseTable, out:
     if t.table.selected_row().is_none() {
         return 0;
     }
+    let stands = stands(t.table.acting(grid));
     let acts = t.table.acts();
     t.acts.fill(acts);
-    let acts = t.acts.view(acts, t.table.acting(grid));
+    let acts = t.acts.view(acts, stands);
     // SAFETY: the caller's contract.
     unsafe { out.write(acts) };
     1
@@ -285,15 +291,13 @@ pub unsafe extern "C" fn wheelhouse_table_message(
     let (Some((t, _)), false) = (unsafe { table_and_grid(table) }, out.is_null() || address_out.is_null()) else {
         return 0;
     };
+    let stands = stands(t.table.sending());
     let Some((address, acts)) = t.table.message() else {
         return 0;
     };
     t.message.fill(acts);
-    let mut view = t.message.view(acts, Acting::Idle);
+    let view = t.message.view(acts, stands);
     let address = Text::borrowed(address);
-    let sending = t.table.sending();
-    view.acting = standing(sending);
-    view.reason = Text::borrowed(if let Acting::Failed(reason) = sending { reason } else { "" });
     // SAFETY: the caller's contract.
     unsafe {
         out.write(view);
