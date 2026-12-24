@@ -11,7 +11,8 @@ use std::{
 
 use bytes::Bytes;
 use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
-use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FEEDER_FULFILMENT_KIND, DUMMY_FULFILMENT_KIND};
+use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_CLOUD_FULFILMENT_KIND, DUMMY_FEEDER_FULFILMENT_KIND, DUMMY_FULFILMENT_KIND};
+use flotilla_environment::environment::dummy::AGENT_HELLO;
 use flotilla_protocol::{commands::CommandValue, table::Row, CommandAction};
 use flotilla_resources::{FleetDesignation, FleetDesignationSpec, FulfilmentKind, Host, Message, ResourceObject, FLEET_DESIGNATION_NAME};
 use futures::stream::BoxStream;
@@ -25,7 +26,7 @@ use crate::{
     message_delivery::operator_message,
     session_logs::shipped_log,
     standing_rolls::{Standing, FEEDER, TERMINAL},
-    unreadable_records::{rewrite, session_state},
+    unreadable_records::{ran_claude_code, rewrite, session_state, terminal_ended},
 };
 
 /// Longer than any wait here.
@@ -142,27 +143,7 @@ impl Move {
         agent: &str,
         before: impl AsyncFnOnce(TestDaemon, TestDaemon) -> (TestDaemon, TestDaemon),
     ) -> Self {
-        let store = Arc::new(InMemory::new());
-        let (old_uplink, new_uplink) = (Uplink::to(&store), Uplink::to(&store));
-        let host = |name: &str, uplink: &Uplink| {
-            let settings = format!("host_name = \"{name}\"\n");
-            let uplink: Arc<dyn ObjectStore> = Arc::new(uplink.clone());
-            let agent = agent.to_owned();
-            async move {
-                TestDaemon::builder()
-                    .settings(&settings)
-                    .agent(&agent)
-                    .resync(RESYNC)
-                    .tender(true)
-                    .session_logs_in(uplink)
-                    .archive_store(true)
-                    .start()
-                    .await
-            }
-        };
-        let old = host("old", &old_uplink).await;
-        tokio::time::advance(Duration::from_secs(1)).await;
-        let new = host("new", &new_uplink).await;
+        let (old, new, old_uplink, new_uplink) = Self::hosts(agent, Some(RESYNC)).await;
         let (old, new) = before(old, new).await;
         TestDaemon::trust(&new, &old).await;
         new.at_least(&old.written()).await;
@@ -175,6 +156,48 @@ impl Move {
             host.metadata.name == own.spec.host_ref && facts.is_some_and(|facts| !facts.harnesses.is_empty())
         })
         .await;
+        Self::declared(old, new, (old_uplink, new_uplink), kind, choice).await
+    }
+
+    /// The crew in a sandbox on `old`, which stays apart from `new`: both reach the one dummy drydockd.
+    /// Resyncs come due, as each is when a sandbox whose agent was silent is tried again.
+    async fn in_a_sandbox(agent: &str) -> Self {
+        let (old, new, old_uplink, new_uplink) = Self::hosts(agent, None).await;
+        Self::declared(old, new, (old_uplink, new_uplink), DUMMY_CLOUD_FULFILMENT_KIND, TERMINAL).await
+    }
+
+    async fn hosts(agent: &str, resync: Option<Duration>) -> (TestDaemon, TestDaemon, Uplink, Uplink) {
+        let store = Arc::new(InMemory::new());
+        let (old_uplink, new_uplink) = (Uplink::to(&store), Uplink::to(&store));
+        let host = |name: &str, uplink: &Uplink| {
+            let settings = format!("host_name = \"{name}\"\n");
+            let uplink: Arc<dyn ObjectStore> = Arc::new(uplink.clone());
+            let agent = agent.to_owned();
+            async move {
+                TestDaemon::builder()
+                    .settings(&settings)
+                    .agent(&agent)
+                    .maybe_resync(resync)
+                    .tender(true)
+                    .session_logs_in(uplink)
+                    .archive_store(true)
+                    .start()
+                    .await
+            }
+        };
+        let old = host("old", &old_uplink).await;
+        tokio::time::advance(Duration::from_secs(1)).await;
+        let new = host("new", &new_uplink).await;
+        (old, new, old_uplink, new_uplink)
+    }
+
+    async fn declared(
+        old: TestDaemon,
+        new: TestDaemon,
+        (old_uplink, new_uplink): (Uplink, Uplink),
+        kind: &str,
+        choice: &'static str,
+    ) -> Self {
         let old = Standing::over(old, kind.to_owned()).await;
         old.declare(vec![old.repository.key()], choice).await;
         let convoy = old.active_convoy().await;
@@ -271,6 +294,14 @@ impl Move {
         }
         // Long enough for one typed twice to be taken up twice.
         tokio::time::sleep(LONG_TURN * 3).await;
+        let log = self.shipped().await;
+        let at: Vec<Vec<usize>> = names.iter().map(|name| log.match_indices(&said(name)).map(|(at, _)| at).collect()).collect();
+        assert!(at.iter().all(|at| at.len() == 1), "each once: {names:?} at {at:?}");
+        assert!(at.is_sorted(), "in order: {names:?} at {at:?}");
+    }
+
+    /// The shipped logs of the crew's launches, one after another.
+    async fn shipped(&self) -> String {
         // Each host logs its own launches; one that caught up from a snapshot has no log of the other's.
         let mut entries = self.old.fleet.rows("agent_session.log", "").await;
         entries.extend(self.new.rows("agent_session.log", "").await);
@@ -282,9 +313,7 @@ impl Move {
                 log.push_str(&String::from_utf8_lossy(&generation.bytes));
             }
         }
-        let at: Vec<Vec<usize>> = names.iter().map(|name| log.match_indices(&said(name)).map(|(at, _)| at).collect()).collect();
-        assert!(at.iter().all(|at| at.len() == 1), "each once: {names:?} at {at:?}");
-        assert!(at.is_sorted(), "in order: {names:?} at {at:?}");
+        log
     }
 }
 
@@ -766,6 +795,78 @@ async fn a_message_waits_for_a_host_that_went_down_before_its_launch_was_seen_to
     role.old_uplink.now_serves(Serves::Promptly);
     role.old.fleet = old.start().await;
     role.received_once_by(&moved, &["sent-since", "waiting"]).await;
+}
+
+/// A crew whose launch at `old` took message `taken` up with no daemon running there, as the last
+/// thing it did: only its vessel's transcript says so. `old` then starts, knowing that the launch
+/// ended, beside its vessel, placed by `kind`, whose agent is silent. With the launch and its vessel's
+/// environment.
+async fn ended_in_a_silent_vessel(kind: &str) -> (Move, String, String) {
+    // A crew that stalls waits for its next turn, though the daemon is not there to be told.
+    let agent = format!("{LONG_TURNS}\nstall_rate = 1.0");
+    let mut role = if kind == DUMMY_CLOUD_FULFILMENT_KIND { Move::in_a_sandbox(&agent).await } else { Move::ready(TERMINAL, &agent).await };
+    let (first, thread) = role.launched(&role.old.fleet).await;
+    let environment = role.environment(&role.old.fleet, &first).await;
+    let (dir, stopped) = (role.old.fleet.config_dir(), role.old.fleet.stop().await);
+    ran_claude_code(&dir, &first);
+    role.old.fleet = stopped.start().await;
+    role.queue_behind_a_turn(&["taken"]).await;
+    assert!(role.old.fleet.vendor().silence_agent(&environment, true));
+    // What was shipping does not end with the daemon, as it would with its process.
+    role.old_uplink.now_serves(Serves::NoUpload);
+    let stopped = role.old.fleet.stop().await;
+    // Its turn ends, and it gives up on reaching the stopped daemon before it takes the next.
+    tokio::time::sleep(LONG_TURN * 8).await;
+    terminal_ended(&dir, &first);
+    role.old_uplink.now_serves(Serves::Promptly);
+    role.old.fleet = stopped.start().await;
+    let shipped = role.old.fleet.session_log("claude-code", &thread).await.expect("what was shipped");
+    let holds = |bytes: &[u8]| String::from_utf8_lossy(bytes).contains(&said("taken"));
+    assert!(!shipped.iter().any(|generation| holds(&generation.bytes)), "its end is not shipped");
+    (role, first, environment)
+}
+
+// Behaviour: what a launch took up is not known while its vessel is there and not taken back, so its
+// session has not ended, and its message waits, saying why. Other crews' messages do not. Once the
+// vessel is taken back the launch is seen to have taken the message up, and nobody is typed it again.
+#[tokio::test(start_paused = true)]
+async fn a_message_an_ended_launch_took_up_waits_for_its_silent_vessel_and_is_not_typed_again() {
+    // A container is taken back without its agent once that is given up on, and a dummy's files are
+    // then read; a sandbox is not taken back until its agent answers.
+    for (kind, silent) in [(DUMMY_FULFILMENT_KIND, AGENT_HELLO / 2), (DUMMY_CLOUD_FULFILMENT_KIND, Duration::from_secs(10 * 60))] {
+        let (role, first, environment) = ended_in_a_silent_vessel(kind).await;
+        let old = &role.old.fleet;
+        let started = tokio::time::Instant::now();
+        let other = old.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+        launched(old, &other, "").await;
+        let typed = old.counts().turns_received;
+        role.send_to(&other, "to-the-other").await;
+        typed_after(old, typed).await;
+        tokio::time::sleep_until(started + silent).await;
+        let (state, reason) = status(old, "taken").await;
+        assert_eq!(state, "Pending", "{kind}");
+        assert!(reason.contains(&environment), "{kind}: {reason}");
+        assert!(!logged_of(old, &first).await.contains(&"End".to_owned()), "{kind}: {:?}", logged_of(old, &first).await);
+
+        assert!(old.vendor().silence_agent(&environment, false));
+        assert_eq!(role.received("taken").await, first, "{kind}");
+        old.wait_logged("agent_session", &first, "Ended").await;
+        role.send("later").await;
+        assert_ne!(role.received("later").await, first, "{kind}");
+        // The launch's own end was never shipped: what is, is another launch's.
+        assert!(!role.shipped().await.contains(&said("taken")), "{kind}: typed again");
+    }
+}
+
+// Behaviour: once the silent vessel is known to be gone, what was shipped of its log is all there is: the
+// message it does not show taken up goes to the crew's next launch.
+#[tokio::test(start_paused = true)]
+async fn a_message_waiting_for_a_silent_vessel_goes_to_the_next_launch_once_that_is_gone() {
+    let (role, first, environment) = ended_in_a_silent_vessel(DUMMY_CLOUD_FULFILMENT_KIND).await;
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(status(&role.old.fleet, "taken").await.0, "Pending");
+    assert!(role.old.fleet.vendor().vanish(&environment));
+    assert_ne!(role.received("taken").await, first);
 }
 
 // Behaviour: a crew's earlier launch whose session a build can't read may have taken its messages up,

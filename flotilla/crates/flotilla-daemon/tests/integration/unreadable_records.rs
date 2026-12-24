@@ -135,6 +135,27 @@ pub(crate) fn session_state(dir: &std::path::Path, name: &str, state: &str) -> S
     was
 }
 
+/// Writes that terminal launch `name` ran Claude Code, whose transcripts the dummy crew writes, in the
+/// store of the stopped daemon under `dir`: flotilla then reads there what the crew takes up, as it
+/// does not of a dummy.
+pub(crate) fn ran_claude_code(dir: &std::path::Path, name: &str) {
+    let store = Connection::open(decided(dir).expect("the decided store")).expect("open the decided store");
+    store.execute("INSERT OR IGNORE INTO strings (domain, s) VALUES ('ad', 'claude-code')", []).expect("intern");
+    let ran = "UPDATE terminal_launch_facts SET agent_version = '2.1.354',
+         agent_adapter = (SELECT id FROM strings WHERE domain = 'ad' AND s = 'claude-code')
+         WHERE id IN (SELECT i.id FROM resource_identity i JOIN strings n ON n.id = i.name WHERE n.s = ?1)";
+    assert_eq!(store.execute(ran, [name]), Ok(1));
+}
+
+/// Writes that the process of terminal launch `name` was seen to end, in the store of the stopped
+/// daemon under `dir`, after everything else it wrote.
+pub(crate) fn terminal_ended(dir: &std::path::Path, name: &str) {
+    let store = Connection::open(decided(dir).expect("the decided store")).expect("open the decided store");
+    let ended = "UPDATE terminal_session SET state = 'go', ending = 'lo', identity = NULL, state_since = (SELECT max(at) FROM change)
+         WHERE state = 'rl' AND id IN (SELECT i.id FROM resource_identity i JOIN strings n ON n.id = i.name WHERE n.s = ?1)";
+    assert_eq!(store.execute(ended, [name]), Ok(1));
+}
+
 fn text<'a>(row: &'a Row, column: &str) -> &'a str {
     row.get(column).and_then(serde_json::Value::as_str).unwrap_or_default()
 }

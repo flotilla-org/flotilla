@@ -113,6 +113,14 @@ struct Deferral {
     told: Option<Subject>,
 }
 
+/// An ended launch whose transcript has yet to be read to its end.
+struct Unsettled {
+    /// The environment that has to be taken back first; none where only the look failed.
+    environment: Option<String>,
+    /// Whether to look again: its environment was taken back since the last look, or may be gone.
+    look: bool,
+}
+
 /// What collecting finished turns found.
 #[derive(Clone, Copy, Default)]
 struct Collected {
@@ -162,6 +170,9 @@ pub(super) struct MessageDelivery {
     /// earlier delivery, or a session no longer holding waits on its turn to end.
     rebind_due: bool,
     bound: BTreeSet<(Address, Receiver)>,
+    /// The ended launches here that may have taken up what an earlier daemon typed: their sessions end
+    /// once that is known.
+    unsettled: BTreeMap<String, Unsettled>,
     /// How many AgentSession records this home had created when the last rebind read the Live
     /// ones: a record created since, by a hook or a screen read, is looked at by the next rebind.
     sessions_seen: Option<u64>,
@@ -386,6 +397,7 @@ impl MessageDelivery {
             consumers: BTreeSet::new(),
             rebind_due: true,
             bound: BTreeSet::new(),
+            unsettled: BTreeMap::new(),
             sessions_seen: None,
             inflight: BTreeMap::new(),
             deferred: BTreeMap::new(),
@@ -451,7 +463,7 @@ impl MessageDelivery {
                     (failures <= RETRY_LIMIT).then(|| RETRY.delay(failures))
                 }
             };
-            let waiting = self.deferred_environments();
+            let waiting = self.awaited_environments();
             // A stop is taken before any other wake: no pass starts a turn after it.
             tokio::select! {
                 biased;
@@ -554,20 +566,34 @@ impl MessageDelivery {
         })
     }
 
-    /// The environments the deferred sessions run in.
-    fn deferred_environments(&self) -> BTreeSet<String> {
+    /// The environments the deferred sessions run in, and those the unsettled launches ran in.
+    fn awaited_environments(&self) -> BTreeSet<String> {
         let deferred = self.holders.values().filter(|holder| self.deferred.contains_key(holder.launch.delivery_key()));
-        deferred.map(|holder| holder.launch.environment().to_owned()).collect()
+        let unsettled = self.unsettled.values().filter_map(|launch| launch.environment.as_deref());
+        deferred.map(|holder| holder.launch.environment()).chain(unsettled).map(str::to_owned).collect()
     }
 
-    /// Ends the wait of each deferred session in `environment`, or of every one where it names none.
+    /// Ends the wait of each deferred session in `environment`, or of every one where it names none,
+    /// and has the launches that ran there looked at again.
     fn retry_now(&mut self, environment: Option<&EnvironmentId>) {
+        self.look_again(environment);
         let now = tokio::time::Instant::now();
         for holder in self.holders.values() {
             if environment.is_none_or(|environment| environment.as_str() == holder.launch.environment()) {
                 if let Some(deferral) = self.deferred.get_mut(holder.launch.delivery_key()) {
                     deferral.until = Some(now);
                 }
+            }
+        }
+    }
+
+    /// Has the next pass look again at the unsettled launches that ran in `environment`, or at every
+    /// one where it names none.
+    fn look_again(&mut self, environment: Option<&EnvironmentId>) {
+        for launch in self.unsettled.values_mut() {
+            if environment.is_none_or(|environment| launch.environment.as_deref() == Some(environment.as_str())) {
+                launch.look = true;
+                self.rebind_due = true;
             }
         }
     }
@@ -751,6 +777,9 @@ impl MessageDelivery {
         // settled (its session may wait on it to end), a session record created since the last
         // rebind (its terminal may already have ended), or a bind or end left for a later pass.
         let created = Some(self.primitives.sessions().created());
+        if touched(&self.kinds.environments) {
+            self.look_again(None);
+        }
         let rebinding = changed || collected || unheld || self.rebind_due || consumers != self.consumers || created != self.sessions_seen;
         let mut freed = false;
         if rebinding {
@@ -929,6 +958,9 @@ impl MessageDelivery {
             if self.inflight.values().any(|turn| turn.consumer.id == name) {
                 continue;
             }
+            if self.unsettled.get(&name).is_some_and(|launch| !launch.look) {
+                continue;
+            }
             let reads = self.state.daemon.lifecycle_reads();
             let launch = name.clone();
             // A store read: off the async workers. A session is a terminal's or a feeder's.
@@ -966,9 +998,11 @@ impl MessageDelivery {
                 continue;
             }
             match self.settle_forgotten(&name).await {
-                Ok(settled) => freed |= settled,
+                Ok(Some(settled)) => freed |= settled,
+                Ok(None) => continue,
                 Err(error) => {
                     warn!(session = %name, %error, "what an ended launch took up while no daemon ran could not be recorded; its session ends later");
+                    self.unsettled.insert(name, Unsettled { environment: None, look: true });
                     self.rebind_due = true;
                     continue;
                 }
@@ -981,6 +1015,8 @@ impl MessageDelivery {
                 .map_err(|error| error.to_string())??;
             self.state.daemon.crew_progress().forget(&name);
             self.untyped.remove(&name);
+            // What waited for it is due.
+            freed |= self.unsettled.remove(&name).is_some();
             self.primitives.hold_back(&name, BTreeMap::new());
             self.logs.forget(&name);
         }
@@ -1479,19 +1515,20 @@ impl MessageDelivery {
 
     /// Records what launch `launch`, now ended, took up of the messages an earlier daemon may have
     /// typed into it, before its session ends: the crew's next launch reads no transcript but its own.
-    /// One that cannot confirm them has them closed. Whether it settled any.
-    async fn settle_forgotten(&mut self, launch: &str) -> Result<bool, String> {
+    /// One that cannot confirm them has them closed. Whether it settled any; none while that is not
+    /// known, its vessel being there and not taken back yet: they wait until it is, or is gone.
+    async fn settle_forgotten(&mut self, launch: &str) -> Result<Option<bool>, String> {
         let reads = self.state.daemon.lifecycle_reads();
         let Some(record) = reads.terminals()?.get(launch, None)?.filter(|record| record.requested_at < self.started_at) else {
-            return Ok(false);
+            return Ok(Some(false));
         };
         if self.logs.end_of(launch) == LogEnd::Unclosed {
-            return Ok(false);
+            return Ok(Some(false));
         }
         let mut waiting = self.primitives.waiting_as_it_ends(launch)?;
         waiting.retain(|waiting| sent_at(waiting) < self.started_at && !self.held.is_held(&waiting.message.name));
         if waiting.is_empty() {
-            return Ok(false);
+            return Ok(Some(false));
         }
         let why = unconfirmable(&self.state, &record).await.unwrap_or_else(|error| {
             debug!(session = %launch, %error, "whether an ended launch could confirm a message is not known");
@@ -1506,7 +1543,7 @@ impl MessageDelivery {
                 .collect();
             let crew = Unconfirmable { session: launch.to_owned(), why, typed: TypedInto::BeforeRestart };
             self.primitives.close_unconfirmed(&self.namespace, &crew, &here).await?;
-            return Ok(!here.is_empty());
+            return Ok(Some(!here.is_empty()));
         }
         let mut records = flotilla_engine_messages::FramingRecords::empty(&self.namespace);
         let roles = self.primitives.roles(&self.namespace).await?;
@@ -1518,13 +1555,17 @@ impl MessageDelivery {
             .map(|(header, waiting)| (turn_text(waiting, header), sent_at(waiting)))
             .collect();
         let taken = match taken_up(&self.state, &record, &texts).await {
-            Ok(taken) => taken,
+            Ok(Some(taken)) => taken,
+            Ok(None) => {
+                self.wait_for_vessel(&record, &waiting);
+                return Ok(None);
+            }
             Err(error) => {
                 warn!(session = %launch, %error, "an ended launch's log could not be read; what it took up while no daemon ran may be typed again");
-                return Ok(false);
+                return Ok(Some(false));
             }
         };
-        let consumer = self.primitives.consumer(launch);
+        let consumer = self.primitives.register_recorded(launch).await?;
         for index in &taken {
             let message = &waiting[*index].message;
             info!(message_id = %message.name, session = %launch, "an ended launch's transcript confirms a turn typed before this daemon started");
@@ -1533,7 +1574,18 @@ impl MessageDelivery {
                 warn!(message_id = %message.name, %error, "a confirmed turn's deliver was refused; the sweep reconciles it");
             }
         }
-        Ok(!taken.is_empty())
+        Ok(Some(!taken.is_empty()))
+    }
+
+    /// Has ended launch `launch` wait for its vessel, and `waiting`, which it may have taken up, with it.
+    fn wait_for_vessel(&mut self, launch: &TerminalRecord, waiting: &[Waiting]) {
+        let (name, environment) = (&launch.name, &launch.environment);
+        let unsettled = Unsettled { environment: Some(environment.clone()), look: false };
+        if self.unsettled.insert(name.clone(), unsettled).is_none() {
+            info!(session = %name, %environment, messages = waiting.len(), "an ended launch may have taken messages up; they wait for its vessel to be taken back");
+        }
+        let why = format!("waiting for {environment}, where {name} ran and may have taken it up: its transcript cannot be read yet");
+        self.primitives.hold_back(name, waiting.iter().map(|waiting| (waiting.message.clone(), why.clone())).collect());
     }
 
     /// Closes the messages stored here that a crew session at another home, now ended, may have been
@@ -1728,7 +1780,7 @@ impl MessageDelivery {
             holder.inboxes.iter().filter(|inbox| self.bound.contains(&((*inbox).clone(), holder.consumer.clone()))).cloned().collect();
         let Due { mut turns, mut held } = self
             .primitives
-            .waiting_for(&holder.consumer, &inboxes, &delivery_rules(), &self.held.names())
+            .waiting_for(&holder.consumer, &inboxes, &delivery_rules(), &self.held.names(), |session| self.unsettled.contains_key(session))
             .instrument(info_span!("message_delivery.pending"))
             .await?;
         // A waiting turn is still to be taken up: nothing supersedes it.
@@ -2044,6 +2096,8 @@ struct DeliveryKinds {
     terminals: BTreeSet<flotilla_schema::KindCode>,
     /// The session, feeder, vessel and convoy launches role routing reads.
     routing: BTreeSet<flotilla_schema::KindCode>,
+    /// The environments, whose ends settle the launches that wait for them.
+    environments: BTreeSet<flotilla_schema::KindCode>,
     /// The convoys whose ends withdraw messages pending to their seats, and the records the
     /// conditions read, those a convoy's phases are composed from among them.
     conditions: BTreeSet<flotilla_schema::KindCode>,
@@ -2078,13 +2132,15 @@ impl DeliveryKinds {
             agents: BTreeSet::from([Resource::<AgentSession>::CODE]),
             terminals,
             routing,
+            environments: reads.environments().map(|environments| environments.codes()).unwrap_or_default().into_iter().collect(),
             conditions,
         }
     }
 
     /// Every kind delivery reads.
     fn read(&self) -> BTreeSet<flotilla_schema::KindCode> {
-        [&self.roles, &self.people, &self.open, &self.receipts, &self.routing, &self.conditions].into_iter().flatten().copied().collect()
+        let read = [&self.roles, &self.people, &self.open, &self.receipts, &self.routing, &self.environments, &self.conditions];
+        read.into_iter().flatten().copied().collect()
     }
 }
 

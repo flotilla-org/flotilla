@@ -298,7 +298,8 @@ impl Playback {
     async fn due(&self, messages: &MessagePrimitives, launch: &str) -> Vec<MessageRef> {
         let inbox = self.crew.intent_to(&self.crew.convoy, "principal:operator", MessageRelation::Supervisor, "").await.inbox;
         let (consumer, none) = (messages.consumer(launch), BTreeSet::new());
-        let due = messages.waiting_for(&consumer, &BTreeSet::from([inbox]), &delivery_rules(), &none).await.expect("what is due");
+        let due =
+            messages.waiting_for(&consumer, &BTreeSet::from([inbox]), &delivery_rules(), &none, |_| false).await.expect("what is due");
         due.turns.into_iter().map(|waiting| waiting.message).collect()
     }
 

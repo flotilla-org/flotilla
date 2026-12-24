@@ -217,13 +217,14 @@ pub(super) async fn typings(state: &Arc<ControllerRuntimeState>, launch: &Termin
 }
 
 /// Which of `messages`, each its text and when it was sent, ended launch `launch` took up, as its
-/// transcript says: its vessel's, or, once that is gone, the log shipped from it.
+/// transcript says: its vessel's, or, once that is gone, the log shipped from it. None while its
+/// vessel is there and cannot be read: the log shipped from it may lack its end.
 pub(super) async fn taken_up(
     state: &Arc<ControllerRuntimeState>,
     launch: &TerminalRecord,
     messages: &[(String, DateTime<Utc>)],
-) -> Result<BTreeSet<usize>, String> {
-    let Some(Ok(transcript)) = Transcript::of(state, launch) else { return Ok(BTreeSet::new()) };
+) -> Result<Option<BTreeSet<usize>>, String> {
+    let Some(Ok(transcript)) = Transcript::of(state, launch) else { return Ok(Some(BTreeSet::new())) };
     let mut taken = BTreeSet::new();
     let mut see = |record: PromptRecord| {
         if !matches!(record.fate, PromptFate::TakenUp { .. }) {
@@ -237,11 +238,24 @@ pub(super) async fn taken_up(
     };
     let mut reading = Reading::default();
     let live = transcript.catch_up(&mut reading, &mut see).await;
+    if live.is_err() && vessel_stands(state, launch).await? {
+        debug!(session = %transcript.agent_session, ?live, "an ended launch's vessel is there, and its transcript cannot be read yet");
+        return Ok(None);
+    }
     if !matches!(live, Ok(true)) {
         debug!(session = %transcript.agent_session, ?live, "an ended launch's transcript is not in its vessel; reading its shipped log");
         transcript.shipped(&mut reading, &mut see).await?;
     }
-    Ok(taken)
+    Ok(Some(taken))
+}
+
+/// Whether the environment `launch` ran in is one a provider made here, and is not known to be gone:
+/// after a restart its agent is reached only once it is taken back.
+async fn vessel_stands(state: &ControllerRuntimeState, launch: &TerminalRecord) -> Result<bool, String> {
+    let environment = state.environment(&launch.environment).await?;
+    Ok(environment.is_some_and(|environment| {
+        (environment.spec.docker.is_some() || environment.spec.cloud_sandbox.is_some()) && !environment.reading.ended()
+    }))
 }
 
 /// One turn typed into one launch, and what the launch's transcript has said of it since.

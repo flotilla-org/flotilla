@@ -1374,6 +1374,14 @@ impl MessagePrimitives {
         Ok(consumer)
     }
 
+    /// Registers a crew session whose record exists as a consumer, as one whose launch ended before
+    /// this daemon started is not when it was never held here.
+    pub async fn register_recorded(&self, session: &str) -> Result<Receiver, String> {
+        let consumer = self.consumer(session);
+        self.register_receipts(session, &consumer).await?;
+        Ok(consumer)
+    }
+
     /// Has the inbox write the receipts of `consumer`, session `session`, on that session's record.
     async fn register_receipts(&self, session: &str, consumer: &Receiver) -> Result<(), String> {
         if self.consumers.lock().expect("consumers").insert(consumer.clone()) {

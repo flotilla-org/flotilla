@@ -221,17 +221,19 @@ impl MessagePrimitives {
 
     /// The messages waiting in `inboxes` that crew session `consumer` here may be given now,
     /// whichever home stores them, in the order they were sent. While a session of its crew at
-    /// another home has not ended, that session may take what it was given: until then this one is
-    /// given only what this home admitted after it started, which reached the other home behind its
-    /// start, and none of that ahead of an earlier message while the other home is followed, as its
-    /// session's end is on the way. One that a newer session replaced is given nothing. Those `rules` only note are
-    /// received here, and those `held` are only named.
+    /// another home has not ended, that session may take what it was given, and one here that is
+    /// `unsettled` may have: until then this one is given only what this home admitted after it
+    /// started, which reached the other home behind its start, and none of that ahead of an earlier
+    /// message while the other home is followed, as its session's end is on the way. One that a newer
+    /// session replaced is given nothing. Those `rules` only note are received here, and those `held`
+    /// are only named.
     pub async fn waiting_for(
         &self,
         consumer: &Receiver,
         inboxes: &BTreeSet<Address>,
         rules: &Rules,
         held: &BTreeSet<String>,
+        unsettled: impl Fn(&str) -> bool,
     ) -> Result<Due, String> {
         let read = self.read().map_err(|error| error.to_string())?;
         let Some(own) = read.found::<Resource<AgentSession>>(&consumer.id, &self.home).map_err(|error| error.to_string())? else {
@@ -242,7 +244,8 @@ impl MessagePrimitives {
             _ => Vec::new(),
         };
         let mut due = Due::default();
-        let others: Vec<_> = crew.iter().filter(|session| session.home != self.home && session.ended.is_none()).collect();
+        let running = crew.iter().filter(|session| session.ended.is_none());
+        let others: Vec<_> = running.filter(|session| session.home != self.home || unsettled(&session.name)).collect();
         if others.iter().any(|session| session.created_at > own.created_at) {
             return Ok(due);
         }
