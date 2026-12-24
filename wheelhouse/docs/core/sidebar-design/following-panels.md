@@ -62,6 +62,11 @@ followed View shows until its item is entered (a click on a row, or Enter),
 then the follower does until it is left (**‹ List**, or Escape). The two
 panels keep their saved sizes, and both show again when there is room.
 
+The one that shows has the room of both, and the host names the pair with a
+resize of a boundary (`Arrangement::with_held_room`). So the boundary stays
+where it is let go, and the two share the new room as they shared the old.
+Which of them show is not decided again until the drag ends.
+
 ## Keys
 
 In the followed View the arrows move the selection and Enter goes into the

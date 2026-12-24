@@ -1108,6 +1108,28 @@ state_follow_phase(CmdLine *cmdline, UI_Theme *theme)
       FollowMount(wide);
       StateCheck(abs_f32(FollowShare(list_id) - 0.4f*expected) < 0.0001f && abs_f32(FollowShare(follower_id) - 0.6f*expected) < 0.0001f);
     }
+    // Both show until a drag that leaves room for one is let go.
+    {
+      RD_Arrangement *three = rd_arrangement_copy(scratch.arena, original);
+      RD_PanelID list_id = three->root->first->id, follower_id = three->root->first->next->id;
+      three->root->first->weight = 0.2f;
+      three->root->first->next->weight = 0.3f;
+      three->root->last->weight = 0.5f;
+      rd_arrangement_set(three);
+      wheelhouse_selection_enter(slot.sidebar->core, slot.workspace, uishell_sidebar_text(list_key), 0);
+      Rng2F32 area = r2f32p(0, 0, 2.4f*UISHELL_FOLLOW_LEAST_EM*ui_top_font_size(), 800);
+      UIShell_WorkspaceMount mount = {0};
+      FollowMount(area);
+      RD_PanelNode *min = rd_panel_node_from_id(mount.panel_tree.root, follower_id);
+      rd_boundary_resize_begin(ui_key_from_string(ui_key_zero(), str8_lit("state_behaviour_follow_drag")), &mount, min, min->next);
+      rd_state->frame_index += 1;
+      rd_boundary_resize_move(-0.2f, 0.05f, 1);
+      FollowMount(area);
+      StateCheck(abs_f32(FollowShare(list_id) - 0.2f) < 0.0001f && abs_f32(FollowShare(follower_id) - 0.1f) < 0.0001f);
+      rd_boundary_resize_commit();
+      FollowMount(area);
+      StateCheck(abs_f32(FollowShare(list_id) - 0.3f) < 0.0001f && FollowShare(follower_id) == 0);
+    }
     rd_arrangement_set(original);
   }
 
