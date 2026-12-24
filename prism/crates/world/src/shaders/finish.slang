@@ -1,4 +1,13 @@
 // Material-space inputs in millimetres. RGB is linear, alpha is roughness.
+// An integer hash of a lattice cell. WGSL defines u32 arithmetic exactly,
+// so every driver picks the same value, where fract(sin()) or a float
+// hash of a large coordinate depends on each driver's rounding.
+uint cellHash(int2 cell) {
+    uint h=(uint(cell.x)*0x9e3779b9u)^(uint(cell.y)*0x85ebca6bu);
+    h=(h^(h>>16))*0x7feb352du;
+    h=(h^(h>>15))*0x846ca68bu;
+    return h^(h>>16);
+}
 float hash2(float2 p) {
     float3 q = frac(p.xyx * float3(.1031,.1030,.0973));
     q += dot(q,q.yzx + 33.33);
