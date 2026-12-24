@@ -8,7 +8,7 @@ use tokio_util::task::AbortOnDropHandle;
 
 #[tokio::test(start_paused = true)]
 async fn credential_refresh_attention_appears_and_clears_on_recovery() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = TempDir::new().expect("tempdir");
     fs::write(temp.path().join("daemon.toml"), "machine_id = \"credential-refresh-test\"\n").expect("daemon config");
     let daemon = in_memory_daemon(Vec::new(), Arc::new(ConfigStore::with_base(temp.path()))).await;
     designate_fleet(&daemon).await;
@@ -283,7 +283,7 @@ fn docker_environment_metadata_decodes_non_empty_credential_scopes() {
 // credential failing there is told to that vessel's person.
 #[tokio::test(start_paused = true)]
 async fn credential_refresh_attention_reaches_a_vessel_on_a_shared_environment() {
-    let temp = tempfile::tempdir().expect("tempdir");
+    let temp = TempDir::new().expect("tempdir");
     fs::write(temp.path().join("daemon.toml"), "machine_id = \"credential-shared-test\"\n").expect("daemon config");
     let daemon = in_memory_daemon(Vec::new(), Arc::new(ConfigStore::with_base(temp.path()))).await;
     designate_fleet(&daemon).await;

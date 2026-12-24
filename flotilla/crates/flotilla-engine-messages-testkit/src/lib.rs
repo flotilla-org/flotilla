@@ -26,6 +26,7 @@ use flotilla_state_machines::{
     Resource, Transport,
 };
 use flotilla_store::kind_ports::ApplyMeta;
+use flotilla_test_support::TestDir;
 
 /// One home's engine Message path; the decided store lives as long as this value.
 pub struct EngineMessagesHome {
@@ -35,7 +36,7 @@ pub struct EngineMessagesHome {
     reads: ResourceReads,
     /// The engine reads its lifecycle records come through, when it opened its own.
     _engine: Option<Box<dyn std::any::Any + Send + Sync>>,
-    _dir: Option<tempfile::TempDir>,
+    _dir: Option<TestDir>,
 }
 
 /// One message sweep of `primitives` as of now, as the daemon's delivery pass runs it.
@@ -85,7 +86,7 @@ impl EngineMessagesHome {
     /// [`Self::open_with_clock`] with no lifecycle reads installed, for a caller that installs the
     /// ones it composes (its convoys', say).
     pub fn open_unread(home: &str, namespace: &str, reads: &ResourceReads, clock: Arc<dyn Clock>) -> Self {
-        let dir = tempfile::tempdir().expect("decided store directory");
+        let dir = TestDir::new().expect("decided store directory");
         let registry = flotilla_provisioning::stored::decided_registry().expect("decided kind registry");
         let service = Arc::new(Service::open(&dir.path().join("decided.sqlite"), home, registry).expect("decided store"));
         let mut opened = Self::over_with_clock(service, namespace, reads, clock);

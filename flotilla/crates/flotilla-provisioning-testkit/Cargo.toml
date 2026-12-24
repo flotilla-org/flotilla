@@ -27,6 +27,7 @@ reqwest = {workspace = true, features = ["rustls-no-provider", "charset", "http2
 tokio = {workspace = true, features = ["full"]}
 
 chrono = {workspace = true, features = ["clock"]}
+flotilla-test-support = {workspace = true}
 tempfile = {workspace = true}
 serde_json = {workspace = true}
 # The stored-record corpus reads and writes stored CBOR documents as JSON.

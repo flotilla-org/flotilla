@@ -1,6 +1,10 @@
 //! Shared harnesses for tests that cross crate boundaries.
 
+mod dir;
+
 use std::path::{Path, PathBuf};
+
+pub use dir::{remove_dir, TestDir};
 
 /// The maximum pathname length that is safe for a Unix-domain socket on every
 /// supported platform. macOS has a 104-byte `sun_path`, including its trailing
@@ -13,13 +17,13 @@ const MAX_UNIX_SOCKET_PATH_BYTES: usize = 103;
 /// This harness deliberately creates its directory directly beneath `/tmp` so
 /// socket tests remain independent of `TMPDIR` and `CARGO_TARGET_TMPDIR`.
 pub struct TestSocketDir {
-    dir: tempfile::TempDir,
+    dir: TestDir,
 }
 
 impl TestSocketDir {
     /// Create a dedicated short directory directly beneath `/tmp`.
     pub fn new() -> Self {
-        let dir = tempfile::Builder::new().prefix("flt-").tempdir_in("/tmp").expect("create short test socket directory under /tmp");
+        let dir = TestDir::short("flt-").expect("create short test socket directory under /tmp");
         Self { dir }
     }
 

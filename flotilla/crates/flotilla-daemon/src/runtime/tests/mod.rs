@@ -86,12 +86,13 @@ use flotilla_resources::{
     CREDENTIAL_REFS_ENV, CREDENTIAL_SCOPES_ENV, MANAGED_BY_LABEL,
 };
 use flotilla_store::kind_ports::{KindKeyed, KindListed};
+// Some of these leave socket aliases and read-only trees, which a `tempfile` directory would not remove.
 use flotilla_terminal::{
     ScreenActivity, TerminalEnvVars, TerminalPool, TerminalSession as ProviderTerminalSession, TerminalSessionLiveness, TerminalSessionTag,
 };
+use flotilla_test_support::TestDir as TempDir;
 use futures::StreamExt;
 use serde_json::json;
-use tempfile::TempDir;
 use tokio::sync::{Mutex, Notify, RwLock};
 
 use super::{

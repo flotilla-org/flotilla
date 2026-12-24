@@ -15,6 +15,7 @@ use flotilla_resources::{lifecycle_reads::LifecycleReads, Clock, HostSpec, HostS
 use flotilla_schema_sqlite::stream::Service;
 use flotilla_store::ServesKinds;
 use flotilla_store_testkit::PausedClock;
+use flotilla_test_support::TestDir;
 
 use crate::{other_home_for, put_host_at_its_home, EngineFixture, OtherHome};
 
@@ -28,7 +29,7 @@ pub struct EngineReads {
     pub ports: DecidedPorts,
     /// The lifecycle records, which a test drives.
     pub engine: EngineFixture,
-    _dir: tempfile::TempDir,
+    _dir: TestDir,
 }
 
 impl EngineReads {
@@ -44,7 +45,7 @@ impl EngineReads {
 
     /// The engine at `home`, serving its kinds in `namespace`, its records stamped by `clock`.
     pub fn open_with(home: &str, namespace: &str, clock: Arc<dyn Clock>) -> Self {
-        let dir = tempfile::tempdir().expect("decided store directory");
+        let dir = TestDir::new().expect("decided store directory");
         let registry = flotilla_provisioning::stored::decided_registry().expect("decided store kinds");
         let service = Arc::new(Service::open(&dir.path().join("decided.sqlite"), home, registry).expect("decided store"));
         let surface = ResourceReads::new();

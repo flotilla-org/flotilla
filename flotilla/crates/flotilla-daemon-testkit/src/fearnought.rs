@@ -75,12 +75,17 @@ impl HostDetector for OnPath {
 }
 
 /// Ends the Fearnought servers a test daemon's host left running under `state`, as their host
-/// going does: the directory each was started in records its process.
+/// going does, and returns once they have ended: the directory each was started in records its
+/// process, and holds the lock beside its socket, which it keeps until it stops serving.
 pub fn stop_servers(state: &Path) {
     let Ok(servers) = std::fs::read_dir(state.join("fearnought")) else { return };
     for server in servers.flatten() {
         if let Ok(pid) = std::fs::read_to_string(server.path().join("pid")) {
-            let _ = Command::new("kill").arg(pid.trim()).status();
+            let lock = std::fs::File::open(server.path().join("s.lock"));
+            let signalled = Command::new("kill").arg(pid.trim()).status().is_ok_and(|status| status.success());
+            if let (true, Ok(lock)) = (signalled, lock) {
+                let _ = lock.lock();
+            }
         }
     }
 }
