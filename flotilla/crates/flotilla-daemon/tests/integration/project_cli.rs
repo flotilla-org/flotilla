@@ -94,6 +94,25 @@ struct DeclarationInspector {
     commit: Arc<RwLock<String>>,
 }
 
+/// Records `main` as the default branch of the repository at `remote`, which the Repository
+/// controller, not running here, observes from its forge.
+async fn observe_default_branch(reads: &ResourceReads, remote: &str) {
+    let repositories = reads.keyed::<Repository>();
+    let repository = reads
+        .listed::<Repository>()
+        .local("flotilla")
+        .await
+        .expect("repositories")
+        .into_iter()
+        .find(|repository| repository.spec.declares_remote(remote))
+        .expect("a registered repository");
+    let status = RepositoryStatus { default_branch: Some("main".into()), ..Default::default() };
+    repositories
+        .set_status("flotilla", &repository.metadata.name, &repository.metadata.resource_version, &status)
+        .await
+        .expect("default branch");
+}
+
 #[async_trait]
 impl RepositoryInspector for DeclarationInspector {
     async fn inspect_path(&self, path: &Path, _remote: Option<&str>) -> Result<RepositoryInspection, String> {
@@ -371,6 +390,7 @@ async fn register_refuses_an_undeclared_project_yaml_field_and_refresh_reads_pas
 
     std::fs::write(tmp.path().join("project.yaml"), declaration).expect("write declaration");
     assert!(matches!(execute_project_command(&daemon, &mut rx, register).await, CommandValue::ProjectRegistered { .. }));
+    observe_default_branch(&backend, "https://github.com/example/bootstrap").await;
     std::fs::write(tmp.path().join("project.yaml"), format!("budget: 3\n{declaration}")).expect("a later build's field");
     let refreshed = execute_project_command(&daemon, &mut rx, CommandAction::ProjectRefresh { name: "flotilla".into() }).await;
     assert!(matches!(refreshed, CommandValue::ProjectRefreshed { .. }), "{refreshed:?}");
@@ -700,6 +720,9 @@ async fn project_refresh_accepts_every_declared_lab_forge_url_for_an_observed_ch
             execute_project_command(&daemon, &mut rx, CommandAction::ProjectRefresh { name: "ghostty".to_string() }).await
         };
         assert!(matches!(result, CommandValue::ProjectRegistered { .. } | CommandValue::ProjectRefreshed { .. }), "{result:?}");
+        if index == 0 {
+            observe_default_branch(&backend, url).await;
+        }
         // Each spelling describes the same physical main checkout, so refresh
         // must never see two bootstrap candidates for the aliased directory.
         let checkouts = daemon.discovered_checkouts().all();
@@ -733,6 +756,7 @@ async fn project_refresh_rebinds_alias_when_a_superseding_declaration_changes_it
     .expect("write declaration");
     let mut rx = daemon.subscribe();
     execute_project_command(&daemon, &mut rx, CommandAction::ProjectRegister { target: tmp.path().to_string_lossy().into_owned() }).await;
+    observe_default_branch(&backend, "https://github.com/example/bootstrap").await;
     let projects = backend.listed::<Project>();
     let original = projects.get("flotilla", "demo").await.expect("project");
     let old_app_key =
