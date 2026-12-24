@@ -1,6 +1,6 @@
 //! Issue-provider factory for GitHub issues.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use flotilla_discovery_api::provider_config::ProviderConfigView;
@@ -9,9 +9,11 @@ use flotilla_discovery_api::Factory;
 use flotilla_discovery_api::ProviderCategory;
 use flotilla_discovery_api::ProviderDescriptor;
 use flotilla_discovery_api::UnmetRequirement;
+use flotilla_forge_github::credential_runner::credential_identity;
+use flotilla_forge_github::forge_budget::HOST_IDENTITY;
 use flotilla_forge_github::github::GhApiClient;
 use flotilla_forge_github::github::GH_ACCOUNT_STATE;
-use flotilla_forge_github::github_poll::ForgeCache;
+use flotilla_forge_github::github_poll::ForgeCaches;
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_provider_runtime::execution_context::AccountState;
 use flotilla_provider_runtime::CommandRunner;
@@ -26,7 +28,7 @@ use flotilla_issue_tracker::IssueProvider;
 /// Holds the boards its providers read, across the times they are rebuilt.
 #[derive(Default)]
 pub struct GitHubIssueProviderFactory {
-    cache: OnceLock<ForgeCache>,
+    caches: ForgeCaches,
 }
 
 #[async_trait]
@@ -52,9 +54,12 @@ impl Factory for GitHubIssueProviderFactory {
         if env.find_binary("gh").is_none() {
             return Err(vec![UnmetRequirement::MissingBinary("gh".into())]);
         }
-        let cache = self.cache.get_or_init(|| ForgeCache::under(config.state_dir().as_path(), "boards"));
-        let api = Arc::new(GhApiClient::new(runner.clone()).with_persistence(cache.rest.clone()));
-        Ok(Arc::new(GitHubIssueProvider::new(api, runner, config.base_path().as_path()).with_polls(cache.polls.clone())))
+        let cache = self.caches.of(env.github_reader(), config.state_dir().as_path(), "boards");
+        let identity = env.github_reader().map_or_else(|| HOST_IDENTITY.into(), credential_identity);
+        let api = Arc::new(GhApiClient::new(runner.clone()).with_identity(Arc::clone(&identity)).with_persistence(cache.rest.clone()));
+        Ok(Arc::new(
+            GitHubIssueProvider::new(api, runner, config.base_path().as_path()).with_polls(cache.polls.clone()).with_identity(identity),
+        ))
     }
 }
 

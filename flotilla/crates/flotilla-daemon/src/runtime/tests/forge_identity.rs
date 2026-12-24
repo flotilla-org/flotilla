@@ -115,7 +115,7 @@ impl LabForge {
             is_main: true,
         });
         let association = RecordedAssociation { change_request_id: None, complete: true, observe_remote_ref: true };
-        let recorded = ChangeRequestIntegrationInput { status: None, landed_evidence: None };
+        let recorded = ChangeRequestIntegrationInput { status: None, landed_evidence: None, github: None };
         let status = inspect_recorded_checkout_integration(&HostGit, vcs.as_ref(), path, &spec, association, recorded).await;
         status.remote_refs.into_iter().map(|(reference, observed)| (reference, observed.digest)).collect()
     }

@@ -42,7 +42,7 @@ pub async fn inspect_checkout_integration(
     change_request_id: Option<&str>,
 ) -> CheckoutIntegrationStatus {
     inspect_checkout_integration_with_association(
-        IntegrationProviders { runner, vcs, vessel_clone_url: None },
+        IntegrationProviders { runner, vcs, vessel_clone_url: None, github: None },
         checkout_path,
         spec,
         change_request_id,
@@ -58,6 +58,16 @@ pub async fn inspect_checkout_integration(
 pub struct ChangeRequestIntegrationInput<'a> {
     pub status: Option<&'a ChangeRequestStatus>,
     pub landed_evidence: Option<&'a LandedEvidence>,
+    /// Reads the change request with a named credential; absent, the checkout's runner reads it
+    /// with its environment's own `gh` login.
+    pub github: Option<GithubRepositoryReader<'a>>,
+}
+
+/// A GitHub repository (`owner/name`) and this host's runner of the credential that reads it.
+#[derive(Clone, Copy)]
+pub struct GithubRepositoryReader<'a> {
+    pub runner: &'a dyn CommandRunner,
+    pub repository: &'a str,
 }
 
 /// Inspect a checkout for settlement after the caller has resolved the
@@ -110,7 +120,7 @@ pub async fn inspect_recorded_checkout_integration(
     recorded: ChangeRequestIntegrationInput<'_>,
 ) -> CheckoutIntegrationStatus {
     inspect_checkout_integration_with_association(
-        IntegrationProviders { runner, vcs, vessel_clone_url: None },
+        IntegrationProviders { runner, vcs, vessel_clone_url: None, github: None },
         checkout_path,
         spec,
         association.change_request_id,
@@ -127,6 +137,7 @@ struct IntegrationProviders<'a> {
     vcs: &'a dyn Vcs,
     /// The recorded URL of a host clone a vessel can write, which is never a working directory for gh.
     vessel_clone_url: Option<&'a str>,
+    github: Option<GithubRepositoryReader<'a>>,
 }
 
 impl IntegrationProviders<'_> {
@@ -134,6 +145,10 @@ impl IntegrationProviders<'_> {
     /// In a clone a vessel can write, host Git would run what its configuration
     /// names (#4567), so gh runs from `/` and is given the repository.
     async fn pr_view(&self, checkout_path: &Path, id: &str, fields: &str) -> Result<CommandOutput, String> {
+        if let Some(GithubRepositoryReader { runner, repository }) = self.github {
+            let args = ["pr", "view", id, "--repo", repository, "--json", fields];
+            return runner.run_output("gh", &args, Path::new("/"), &ChannelLabel::Default).await;
+        }
         match self.vessel_clone_url {
             Some(url) => {
                 self.runner
@@ -161,6 +176,7 @@ async fn inspect_checkout_integration_with_association(
             CheckoutSpec::FreshClone(spec) if spec.source_clone_ref.is_some() => Some(spec.url.as_str()),
             _ => None,
         },
+        github: recorded_landing.and_then(|recorded| recorded.github),
         ..providers
     };
     let clean = if providers.vessel_clone_url.is_some() {
@@ -670,7 +686,7 @@ mod tests {
             &spec,
             &convoy,
             Some("42"),
-            ChangeRequestIntegrationInput { status: Some(&status), landed_evidence: None },
+            ChangeRequestIntegrationInput { status: Some(&status), landed_evidence: None, github: None },
         )
         .await;
         assert_eq!(open.landed.value, ConditionValue::False);
@@ -685,7 +701,7 @@ mod tests {
             &spec,
             &convoy,
             Some("42"),
-            ChangeRequestIntegrationInput { status: Some(&status), landed_evidence: None },
+            ChangeRequestIntegrationInput { status: Some(&status), landed_evidence: None, github: None },
         )
         .await;
         assert_eq!(merged.landed.value, ConditionValue::True);
@@ -698,7 +714,7 @@ mod tests {
             &spec,
             &convoy,
             Some("42"),
-            ChangeRequestIntegrationInput { status: Some(&status), landed_evidence: merged.landed_evidence.as_ref() },
+            ChangeRequestIntegrationInput { status: Some(&status), landed_evidence: merged.landed_evidence.as_ref(), github: None },
         )
         .await;
         assert_eq!(again.landed.value, ConditionValue::True);
@@ -898,7 +914,7 @@ mod tests {
         let runner = Arc::new(MockRunner::new(responses));
         let vcs = test_vcs(runner.clone());
         let (landed, _, _) = inspect_landed(
-            IntegrationProviders { runner: &*runner, vcs: &vcs, vessel_clone_url: None },
+            IntegrationProviders { runner: &*runner, vcs: &vcs, vessel_clone_url: None, github: None },
             Path::new("/checkout"),
             Some("main"),
             Some("1162"),
@@ -914,7 +930,7 @@ mod tests {
         let runner = Arc::new(MockRunner::new(vec![Ok("0".into())]));
         let vcs = test_vcs(runner.clone());
         let (landed, _, _) = inspect_landed(
-            IntegrationProviders { runner: &*runner, vcs: &vcs, vessel_clone_url: None },
+            IntegrationProviders { runner: &*runner, vcs: &vcs, vessel_clone_url: None, github: None },
             Path::new("/checkout"),
             Some("main"),
             None,
@@ -935,7 +951,7 @@ mod tests {
         ]));
         let vcs = test_vcs(runner.clone());
         let (landed, _, change_request) = inspect_landed(
-            IntegrationProviders { runner: &*runner, vcs: &vcs, vessel_clone_url: None },
+            IntegrationProviders { runner: &*runner, vcs: &vcs, vessel_clone_url: None, github: None },
             Path::new("/checkout"),
             Some("main"),
             Some("1338"),
@@ -960,7 +976,7 @@ mod tests {
         let runner = Arc::new(MockRunner::new(vec![Ok("0".into())]));
         let vcs = test_vcs(runner.clone());
         let (landed, _, _) = inspect_landed(
-            IntegrationProviders { runner: &*runner, vcs: &vcs, vessel_clone_url: None },
+            IntegrationProviders { runner: &*runner, vcs: &vcs, vessel_clone_url: None, github: None },
             Path::new("/checkout"),
             Some("main"),
             None,
@@ -977,7 +993,7 @@ mod tests {
         let runner = Arc::new(MockRunner::new(vec![Ok("2".into())]));
         let vcs = test_vcs(runner.clone());
         let (landed, _, _) = inspect_landed(
-            IntegrationProviders { runner: &*runner, vcs: &vcs, vessel_clone_url: None },
+            IntegrationProviders { runner: &*runner, vcs: &vcs, vessel_clone_url: None, github: None },
             Path::new("/checkout"),
             Some("main"),
             None,
@@ -1010,7 +1026,7 @@ mod tests {
         ]));
         let vcs = test_vcs(runner.clone());
         let (landed, evidence, change_request) = inspect_landed(
-            IntegrationProviders { runner: &*runner, vcs: &vcs, vessel_clone_url: None },
+            IntegrationProviders { runner: &*runner, vcs: &vcs, vessel_clone_url: None, github: None },
             Path::new("/checkout"),
             Some("main"),
             Some("1071"),
@@ -1047,7 +1063,7 @@ mod tests {
         let vcs = test_vcs(runner.clone());
 
         let (_, _, change_request) = inspect_landed(
-            IntegrationProviders { runner: &*runner, vcs: &vcs, vessel_clone_url: None },
+            IntegrationProviders { runner: &*runner, vcs: &vcs, vessel_clone_url: None, github: None },
             Path::new("/checkout"),
             Some("main"),
             Some("1162"),
@@ -1068,7 +1084,7 @@ mod tests {
         ]));
         let vcs = test_vcs(runner.clone());
         let (landed, evidence, _) = inspect_landed(
-            IntegrationProviders { runner: &*runner, vcs: &vcs, vessel_clone_url: None },
+            IntegrationProviders { runner: &*runner, vcs: &vcs, vessel_clone_url: None, github: None },
             Path::new("/checkout"),
             Some("main"),
             Some("1162"),
@@ -1122,7 +1138,7 @@ mod tests {
         ]));
         let vcs = test_vcs(runner.clone());
         let (landed, evidence, _) = inspect_landed(
-            IntegrationProviders { runner: &*runner, vcs: &vcs, vessel_clone_url: None },
+            IntegrationProviders { runner: &*runner, vcs: &vcs, vessel_clone_url: None, github: None },
             Path::new("/checkout"),
             Some("main"),
             Some("1162"),
@@ -1140,7 +1156,7 @@ mod tests {
         let runner = Arc::new(MockRunner::new(vec![Err("fatal: ambiguous argument".into())]));
         let vcs = test_vcs(runner.clone());
         let (landed, _, _) = inspect_landed(
-            IntegrationProviders { runner: &*runner, vcs: &vcs, vessel_clone_url: None },
+            IntegrationProviders { runner: &*runner, vcs: &vcs, vessel_clone_url: None, github: None },
             Path::new("/checkout"),
             None,
             None,

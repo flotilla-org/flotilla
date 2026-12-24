@@ -26,7 +26,7 @@ const OPS: &str = "https://github.com/robert/ops";
 const FEARNOUGHT: &str = "https://github.com/flotilla-org/fearnought";
 const DRYDOCK: &str = "https://github.com/flotilla-org/drydock";
 
-/// The host's commands: Git runs, and `gh` answers only a repository's default branch, `main`,
+/// The host's commands: Git runs, and `gh` is signed in and answers only a repository's default branch, `main`,
 /// as GitHub does for each of these repositories. No other tool is installed.
 struct GitAndBranches(ProcessCommandRunner);
 
@@ -34,6 +34,7 @@ impl GitAndBranches {
     fn default_branch(args: &[&str]) -> Result<String, String> {
         match args {
             ["api", endpoint, "--jq", ".default_branch"] if endpoint.starts_with("repos/") => Ok("main\n".into()),
+            ["auth", "status", ..] => Ok(String::new()),
             _ => Err(format!("gh {} is not answered here", args.join(" "))),
         }
     }

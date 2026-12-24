@@ -38,6 +38,10 @@ pub fn assertion_to_discovery_entry(assertion: &EnvironmentAssertion) -> Discove
             "remote_host"
         }
         EnvironmentAssertion::ForgeOverride { .. } => "forge_override",
+        EnvironmentAssertion::GithubReader { credential } => {
+            detail.insert("credential".into(), credential.clone());
+            "github_reader"
+        }
         EnvironmentAssertion::OriginForge { spec } => {
             detail.insert("forge_id".into(), spec.forge_id.clone());
             detail.insert("kind".into(), format!("{:?}", spec.kind));
@@ -86,7 +90,8 @@ pub fn inventory_from_bag(bag: &EnvironmentBag) -> ToolInventory {
             EnvironmentAssertion::VcsCheckoutDetected { .. }
             | EnvironmentAssertion::RemoteHost { .. }
             | EnvironmentAssertion::OriginForge { .. }
-            | EnvironmentAssertion::ForgeOverride { .. } => {}
+            | EnvironmentAssertion::ForgeOverride { .. }
+            | EnvironmentAssertion::GithubReader { .. } => {}
         }
     }
 
