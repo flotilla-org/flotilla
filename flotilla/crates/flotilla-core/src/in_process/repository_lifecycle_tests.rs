@@ -194,6 +194,60 @@ async fn generic_checkout_executes_without_presentation_roots() {
     assert!(state.read().expect("fake VCS").checkouts.iter().any(|(_, checkout)| checkout.branch == "new-branch"));
 }
 
+// #4202: removing a checkout while the daemon runs removes this host's discovery of it, and of no
+// other checkout.
+#[tokio::test]
+async fn removing_a_checkout_forgets_its_discovery() {
+    let temp = tempfile::tempdir().expect("config dir");
+    std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"checkout-removal-test\"\n").expect("daemon config");
+    let (main, feature) = (Path::new("/checkouts/main"), Path::new("/checkouts/feature"));
+    // The fake answers only at its root, so each checkout has its own.
+    let vcs = [main, feature].map(|root| {
+        let state = FakeVcsState::builder(root).checkout("main").path(main).is_main(true).build();
+        FakeVcsFactory::new(state.checkout("feature").path(feature).build().build())
+    });
+    let mut discovery = fake_discovery(false);
+    discovery.factories.vcs = vcs.into_iter().map(|vcs| Box::new(vcs) as Box<_>).collect();
+    let daemon = InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), discovery, HostName::new("test")).await;
+    super::tests::test_engine(&daemon);
+    let spec = RepositorySpec::remote("https://github.com/acme/removal").expect("repository");
+    let key = spec.key();
+    daemon
+        .resource_reads()
+        .keyed::<Repository>()
+        .create("flotilla", &InputMeta::builder().name(key.to_string()).build(), spec)
+        .await
+        .expect("declare Repository");
+    observe(&daemon, "main", main, &key);
+    observe(&daemon, "feature", feature, &key);
+    let mut events = daemon.subscribe();
+    let id = daemon
+        .execute(
+            Command::builder()
+                .action(flotilla_protocol::CommandAction::RemoveCheckout {
+                    checkout: flotilla_protocol::CheckoutSelector::Path(feature.into()),
+                })
+                .context_repo(flotilla_protocol::RepoSelector::Repository(key))
+                .build(),
+        )
+        .await
+        .expect("removal admitted");
+    let result = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if let DaemonEvent::CommandFinished { command_id, result, .. } = events.recv().await.expect("command event") {
+                if command_id == id {
+                    break result;
+                }
+            }
+        }
+    })
+    .await
+    .expect("command completed");
+    assert!(matches!(result, CommandValue::CheckoutRemoved { ref branch } if branch == "feature"), "{result:?}");
+    let discovered = daemon.discovered_checkouts().all();
+    assert_eq!(discovered.iter().map(|checkout| checkout.spec.path.as_str()).collect::<Vec<_>>(), ["/checkouts/main"]);
+}
+
 // Subprocess/network boundary: host probes use canned responses; only GitHub
 // API requests go through the queued conditional-response runner.
 struct ConditionalIssueRunner {

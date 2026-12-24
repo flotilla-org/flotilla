@@ -96,6 +96,16 @@ pub fn removal_source_path(removal: &CheckoutRemoval) -> &str {
     }
 }
 
+/// Where the checkout `removal` removes stands.
+pub fn removal_target_path(removal: &CheckoutRemoval) -> &str {
+    match removal {
+        CheckoutRemoval::LocalClone { target_path }
+        | CheckoutRemoval::FreshClone { target_path }
+        | CheckoutRemoval::OrphanedWorktree { target_path, .. }
+        | CheckoutRemoval::Worktree { target_path, .. } => target_path,
+    }
+}
+
 impl CheckoutControllerRuntime {
     fn local_runner(&self) -> Result<Arc<dyn CommandRunner>, String> {
         Ok(Arc::clone(&self.runner))
@@ -280,13 +290,7 @@ impl CheckoutControllerRuntime {
                     .await?
             }
         };
-        let target_path = match removal {
-            CheckoutRemoval::LocalClone { target_path }
-            | CheckoutRemoval::FreshClone { target_path }
-            | CheckoutRemoval::OrphanedWorktree { target_path, .. }
-            | CheckoutRemoval::Worktree { target_path, .. } => target_path,
-        };
-        cleanup_convoy_checkout_parents(&*runner, Path::new(target_path)).await;
+        cleanup_convoy_checkout_parents(&*runner, Path::new(removal_target_path(removal))).await;
         Ok(match removed {
             core_vcs::CheckoutRemoval::Removed => CheckoutRemovalOutcome::Removed,
             core_vcs::CheckoutRemoval::SavedAndRemoved { reference } => CheckoutRemovalOutcome::Saved { reference },

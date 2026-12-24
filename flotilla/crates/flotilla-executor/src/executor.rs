@@ -15,7 +15,7 @@ use flotilla_protocol::{
 use tracing::{debug, error, info};
 
 use self::{
-    checkout::{checkout_is_local_owned, resolve_checkout_branch, CheckoutIntent, CheckoutService},
+    checkout::{checkout_is_local, checkout_is_local_owned, resolve_checkout_branch, CheckoutIntent, CheckoutService},
     session_actions::ReadOnlySessionActionService,
 };
 use crate::data;
@@ -29,6 +29,7 @@ use flotilla_discovery::registry::ProviderRegistry;
 use flotilla_issue_tracker::forge_issue_source;
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_provider_runtime::CommandRunner;
+use flotilla_resources::discovered_checkouts::DiscoveredCheckouts;
 use flotilla_vcs::providers::write_branch_issue_links;
 
 #[derive(Clone)]
@@ -269,6 +270,8 @@ pub struct ExecutorStepResolver {
     /// This host's id, which qualifies the checkouts it creates.
     pub local_host_id: flotilla_protocol::qualified_path::HostId,
     pub vcs_resolver: Arc<dyn flotilla_vcs::vcs::CheckoutVcsResolver>,
+    /// This host's discovered checkouts, which a checkout removed here leaves.
+    pub discovered_checkouts: DiscoveredCheckouts,
 }
 
 #[async_trait::async_trait]
@@ -302,6 +305,11 @@ impl StepResolver for ExecutorStepResolver {
                 let vcs = self.vcs_resolver.vcs_for(None, self.repo.root.as_path()).await?;
                 let checkout_service = CheckoutService::new(vcs.as_ref());
                 checkout_service.remove_checkout(&self.repo.root, &branch).await?;
+                for (path, checkout) in &self.providers_data.checkouts {
+                    if checkout.branch == branch && checkout_is_local(path, checkout, &self.local_host) {
+                        self.discovered_checkouts.forget_removed(&path.path);
+                    }
+                }
                 Ok(StepOutcome::CompletedWith(CommandValue::CheckoutRemoved { branch }))
             }
             StepAction::ArchiveSession { session_id } => {

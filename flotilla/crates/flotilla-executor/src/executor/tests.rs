@@ -875,6 +875,7 @@ async fn run_build_plan_to_completion_with(
                 vcs_resolver,
                 local_host: local_host.clone(),
                 local_host_id: local_host_id(),
+                discovered_checkouts: Default::default(),
             };
             run_step_plan(step_plan, 1, local_node_id(), repo_identity(), repo_root(), cancel, tx, &resolver).await
         }

@@ -1194,6 +1194,7 @@ impl InProcessDaemon {
             manifest_roots: &*self.manifest_roots,
             active_commands: &self.active_commands,
             observed_checkout_reconciliation: &self.observed_checkout_reconciliation,
+            discovered_checkouts: &self.discovered_checkouts,
             environment_lifecycle: Arc::clone(&self.environment_manager) as Arc<dyn EnvironmentLifecycle>,
             runner: &self.discovery.runner,
             host_name: &self.host_name,
