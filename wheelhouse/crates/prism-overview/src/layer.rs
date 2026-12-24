@@ -12,7 +12,7 @@ use std::{
     error::Error,
     sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError, TrySendError},
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, Weak,
     },
     thread,
@@ -26,6 +26,9 @@ pub type Wake = extern "C" fn();
 pub(crate) struct Signal {
     wake: Option<Wake>,
     waiting: AtomicBool,
+    // Two queued replies can share one host wake. Count before sending
+    // so even a receiver racing the send can account for its reply.
+    pending: AtomicUsize,
 }
 impl Signal {
     fn notify(&self) {
@@ -67,6 +70,9 @@ struct Output<T> {
 }
 impl<T> Output<T> {
     fn send(&self, event: Delivery<T>) -> Result<(), ()> {
+        if self.signal.wake.is_some() {
+            self.signal.pending.fetch_add(1, Ordering::Relaxed);
+        }
         self.replies.send(event).map_err(|_| ())?;
         self.signal.notify();
         Ok(())
@@ -250,16 +256,18 @@ impl<H: Host> Layer<H> {
         thread::Builder::new()
             .name("wheelhouse-prism".into())
             .spawn(move || {
-                struct Exit(Option<Wake>);
+                struct Exit(Arc<Signal>);
                 impl Drop for Exit {
                     fn drop(&mut self) {
-                        if let Some(wake) = self.0 {
-                            wake()
+                        if self.0.wake.is_some() {
+                            // Disconnection may also share the last image's wake.
+                            self.0.pending.fetch_add(1, Ordering::Relaxed);
+                            self.0.notify()
                         }
                     }
                 }
                 // The worker drops its reply sender before this guard wakes the host.
-                let _exit = Exit(wake);
+                let _exit = Exit(tx.signal.clone());
                 if let Err(e) = worker(host, rx, tx, options) {
                     eprintln!("Prism unavailable: {e}")
                 }
@@ -288,8 +296,21 @@ impl<H: Host> Layer<H> {
     pub fn submit(
         &mut self,
         inputs: &SpatialInputs,
-        [width, height]: [u32; 2],
+        size: [u32; 2],
         window: &mut H::Window,
+        camera: (LensState, Departure),
+        source_revision: u64,
+    ) -> Step {
+        self.submit_to(inputs, size, Some(window), camera, source_revision)
+    }
+
+    /// Without a drawable, update scene identity to reject obsolete picks.
+    /// Keep the displayed lease and any queued replies until admission.
+    pub fn submit_to(
+        &mut self,
+        inputs: &SpatialInputs,
+        [width, height]: [u32; 2],
+        window: Option<&mut H::Window>,
         (pose, departure): (LensState, Departure),
         source_revision: u64,
     ) -> Step {
@@ -315,7 +336,7 @@ impl<H: Host> Layer<H> {
             self.scene.branches = Arc::from(nodes);
             self.scene.rev += 1;
         }
-        self.step(Batch::Spatial(inputs.tiles()), width, height, window, pose)
+        self.step_to(Batch::Spatial(inputs.tiles()), width, height, window, pose)
     }
 
     /// Requested revision, retained revision and branch available for picking.
@@ -326,6 +347,10 @@ impl<H: Host> Layer<H> {
     }
 
     fn step(&mut self, tiles: Input<'_>, width: u32, height: u32, window: &mut H::Window, pose: LensState) -> Step {
+        self.step_to(tiles, width, height, Some(window), pose)
+    }
+
+    fn step_to(&mut self, tiles: Input<'_>, width: u32, height: u32, window: Option<&mut H::Window>, pose: LensState) -> Step {
         if !admissible(tiles.len(), width, height) || matches!(tiles, Batch::Flat(_)) != (pose.mode == 0) {
             return Step::Refused;
         }
@@ -334,6 +359,7 @@ impl<H: Host> Layer<H> {
             self.scene.rev += 1;
         }
         self.scene.publish(tiles, width, height, &mut self.spare);
+        let Some(window) = window else { return Step::Waiting };
         if self.sent != self.scene.rev && !self.signal.waiting.load(Ordering::Acquire) {
             match self.jobs.try_send(self.scene.clone()) {
                 Ok(()) => {
@@ -343,22 +369,19 @@ impl<H: Host> Layer<H> {
                 Err(TrySendError::Full(_)) => {}
             }
         }
-        if self.shown == self.scene.rev {
-            // A worker can disconnect while the displayed revision is still current.
-            // With no outstanding request the reply queue must be empty.
-            if matches!(self.results.try_recv(), Err(TryRecvError::Disconnected)) {
-                return Step::Lost;
-            }
-            return Step::Idle;
+        let reply = self.results.try_recv();
+        // Consume at most one image per drawable. If another is queued
+        // (or the worker has exited), guarantee another opportunity to poll.
+        if reply.is_ok() && self.signal.wake.is_some() && self.signal.pending.fetch_sub(1, Ordering::Relaxed) > 1 {
+            self.signal.notify();
         }
-        match self.results.try_recv() {
+        match reply {
+            Err(TryRecvError::Empty) if self.shown == self.scene.rev => Step::Idle,
             Ok(Delivery::Labels(_rev, snapshot)) => {
                 // No lease or shown revision changes until the actual image arrives.
                 if self.lease.is_none() && snapshot.compatible(&self.scene) {
                     self.startup_labels = Some(snapshot);
                 }
-                // The frame may already have arrived in the same wakeup.
-                self.signal.notify();
                 Step::Waiting
             }
             Ok(Delivery::Full(rev)) => {
@@ -399,6 +422,41 @@ mod tests {
     use super::*;
     use crate::testing::{on_each_host, Headless, TestHost, ALLOCS, PATIENCE};
     use wheelhouse_core::overview::spatial::{Branch, Tile};
+    on_each_host!(a_coalesced_wake_cannot_strand_the_final_image);
+    fn a_coalesced_wake_cannot_strand_the_final_image<H: TestHost>() {
+        use std::sync::Mutex;
+        static HOST: Mutex<Option<SyncSender<()>>> = Mutex::new(None);
+        extern "C" fn wake() {
+            if let Some(host) = HOST.lock().unwrap().as_ref() {
+                let _ = host.try_send(());
+            }
+        }
+        static SERIAL: Mutex<()> = Mutex::new(());
+        let _serial = SERIAL.lock().unwrap();
+        let (tx, events) = sync_channel(2);
+        *HOST.lock().unwrap() = Some(tx);
+        let mut layer = Layer::open(H::host(), LayerOptions { pooled: true, models: false }, Some(wake)).unwrap();
+        let step = |layer: &mut Layer<H>, group| {
+            let tile = FlatTile { group, ..Default::default() };
+            layer.submit_flat(&[tile], 128, 96, &mut H::window())
+        };
+        // The host services both notifications in one UI pass. Neither
+        // input nor a running animation will wake it after this point.
+        for group in [1, 2] {
+            assert_eq!(layer.without_replies(|l| step(l, group)), Step::Waiting);
+            events.recv_timeout(PATIENCE).unwrap();
+        }
+        assert_eq!(step(&mut layer, 2), Step::Waiting);
+        events.try_recv().expect("second reply stranded behind a stale frame");
+        assert_eq!(step(&mut layer, 2), Step::Current);
+        assert_eq!(layer.shown, layer.scene.rev);
+        assert!(events.try_recv().is_err(), "idle host kept awake");
+        // Finish the process-wide callback before installing the next host.
+        drop(layer);
+        events.recv_timeout(PATIENCE).unwrap();
+        *HOST.lock().unwrap() = None;
+    }
+
     on_each_host!(a_sleeping_host_only_steps_on_delivery_release_or_disconnect);
     fn a_sleeping_host_only_steps_on_delivery_release_or_disconnect<H: TestHost>() {
         use std::sync::Mutex;
@@ -488,15 +546,22 @@ mod tests {
         assert_eq!(a.without_replies(|a| tick(a, 0.)), Step::Waiting);
         let late = a.results.recv_timeout(PATIENCE).unwrap();
         assert!(matches!(&late, Delivery::Frame(rev, _, Some(snapshot)) if *rev == a.scene.rev && snapshot.compatible(&a.scene)));
+        let (tx, mut staged) = sync_channel(1);
+        tx.send(late).unwrap();
+        std::mem::swap(&mut a.results, &mut staged);
+        let pose = LensState { mode: 1, zoom: 1., ..Default::default() };
+        let tile = Tile { group: 1, cluster: 2, item: 3, ..Default::default() };
+        assert_eq!(a.step_to(Batch::Spatial(&[tile]), 160, 128, None, pose), Step::Waiting);
         present(&mut b, 0.75);
+        assert_eq!(a.shown, shown);
+        assert!(Arc::ptr_eq(a.lease.as_ref().unwrap(), &lease));
+        assert_eq!(a.pick_generation(0, 1), 0);
+        assert!(matches!(tx.try_send(Delivery::Full(0)), Err(TrySendError::Full(_))));
         assert_eq!(b.requested_motion(), peer);
         assert!(!a.replace_motion(peer.0, MotionProvider::Cpu));
         assert!(a.replace_motion(a.requested_motion().0, MotionProvider::Cpu));
 
-        // Deliver the old response first through the normal collection path.
-        let (tx, mut staged) = sync_channel(1);
-        tx.send(late).unwrap();
-        std::mem::swap(&mut a.results, &mut staged);
+        // The queued response predates the second replacement.
         assert_eq!(tick(&mut a, 0.), Step::Waiting);
         assert!(matches!(a.results.try_recv(), Err(TryRecvError::Empty)));
         std::mem::swap(&mut a.results, &mut staged);

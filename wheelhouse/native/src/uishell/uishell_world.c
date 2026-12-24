@@ -95,7 +95,9 @@ wh_world_ui(RD_WindowState *ws,UIShell_Overview *o,UI_Box *scene,UIShell_Overvie
   void *raw=0;
   F32 scale=Min(1.f,2048.f/Max(dim.x,dim.y));
   WheelhouseSpatialProgress progress={0};
-  int result=wheelhouse_spatial_render(s->core,s->prism,dim.x*scale,dim.y*scale,(const void **)&raw,s->prism_trace?&progress:0);
+  // A peer can wake the shell before this window has a drawable.
+  const void **output=ws->render_ready?(const void **)&raw:0;
+  int result=wheelhouse_spatial_render(s->core,s->prism,dim.x*scale,dim.y*scale,output,s->prism_trace?&progress:0);
   if(result==-3){wh_prism_lost(s);return 0;}
   if(result<0){return 0;}
   if(result>=2)
