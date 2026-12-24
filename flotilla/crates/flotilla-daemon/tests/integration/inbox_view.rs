@@ -17,7 +17,7 @@ use flotilla_resources::CrewWorkPhase;
 use serde_json::{json, Value};
 
 use crate::person_push::get_page;
-use crate::stalls_to_people::{end, fleet, resume, start, worker_in, End};
+use crate::stalls_to_people::{earlier_builds_message, end, fleet, resume, start, worker_in, End};
 
 /// The person's inbox.
 const MINE: &str = r#"to == "operator""#;
@@ -124,8 +124,7 @@ async fn a_stopped_crew_waits_is_set_aside_and_is_over() {
     counts(&mut waiting, 1).await;
     assert_eq!((text(&first, "kind"), text(&first, "waits_on")), ("stopped", "operator"), "{first:?}");
     assert!(text(&first, "subject").ends_with("/role:worker"), "it is about the crew: {first:?}");
-    let title = text(&first, "title");
-    assert!(title.starts_with("First?") && !title.contains('\n'), "it says why the crew stopped: {first:?}");
+    assert_eq!(text(&first, "title"), "First?", "it says what the crew asked, not that no governor took it: {first:?}");
     let place = text(&first, "place");
     assert!(!place.is_empty(), "a list names the crew that stopped: {first:?}");
     let evidence = first["evidence"].as_array().expect("evidence");
@@ -167,6 +166,54 @@ async fn a_stopped_crew_waits_is_set_aside_and_is_over() {
     assert_eq!(states[0], (text(&third, "address").to_owned(), "waiting".into()), "what waits comes first: {states:?}");
     assert_eq!(states.iter().filter(|(_, state)| state == "waiting").count(), 1, "{states:?}");
     assert!(states.contains(&(address, "over".into())), "the stop acknowledged before stays over: {states:?}");
+}
+
+// Behaviour: of the messages about different problems that wait together, no two have the same line,
+// and each says what is asked or why its crew stopped: an escalation neither who escalated it nor
+// that no supervisor took it, and an undelivered message to whom it was and what it said. The
+// message itself still says who it is from.
+#[tokio::test(start_paused = true)]
+async fn each_waiting_line_says_what_its_problem_is() {
+    // Its environment takes longer to come than a message waits for a session.
+    let environment = format!("realise_delay_ms = {}", 48 * 60 * 60 * 1000);
+    let resync = Duration::from_secs(7 * 24 * 60 * 60);
+    let fleet = TestDaemon::builder().environment(&environment).resync(resync).start().await;
+    let convoy = fleet.dispatch(catalog::CrewMix::Coder, catalog::DUMMY_FULFILMENT_KIND).await;
+    // What it was started as: its record's own name says nothing to a person.
+    let called = fleet.get::<flotilla_resources::Convoy>(&convoy).await.expect("the convoy").spec.role;
+    let project = flotilla_address::Address::project(catalog::FLEET_PROJECT).expect("project");
+    let seat = |role: &str| flotilla_resources::convoy::engine::seat_address(&project, &convoy, role).expect("the seat").to_string();
+    send(&fleet, "unread", ("fleet:lab/role:standing", &seat("coder")), "Read the second part.\nThen stop.", "nothing").await;
+    tokio::time::sleep(Duration::from_secs(25 * 60 * 60)).await;
+
+    let routing = "; no live governor for project flotilla (no matching convoy in replica view)";
+    let escalated = |evidence: &str| {
+        format!(
+            "Escalated from coder@work in {convoy}@flotilla:\n\nSupervise stalled crew coder@work in convoy {convoy}@flotilla \
+             (resource ref: {convoy}). Reason: inferred stall. Evidence: {evidence}{routing}. Resume it with guidance, convert it \
+             to failed, or escalate it."
+        )
+    };
+    let stops = [
+        ("asked", escalated("Which of the two readers stays?"), "Which of the two readers stays?".to_owned()),
+        ("idle", escalated("idle"), format!("Stopped without finishing {called}")),
+        ("input", format!("NeedsInput{routing}"), format!("Waiting for input in {called}")),
+        ("ended", escalated("session dead: exited with 1"), format!("Session ended in {called}: exited with 1")),
+    ];
+    for (role, body, _) in &stops {
+        earlier_builds_message(&fleet, role, &convoy, role, body).await;
+    }
+    let mut lines: Vec<_> = stops.iter().map(|(_, _, line)| line.clone()).collect();
+    lines.push(format!("Not delivered to coder in {called}: Read the second part."));
+    lines.sort();
+    let mut waiting = fleet.watch_table_as("inbox", &[("where", WAITING), ("count", "exact")]).await;
+    counts(&mut waiting, lines.len() as u64).await;
+    let rows = fleet.rows("inbox", WAITING).await;
+    let mut shown: Vec<_> = rows.iter().map(|row| text(row, "title").to_owned()).collect();
+    shown.sort();
+    assert_eq!(shown, lines);
+    let idle = rows.iter().find(|row| text(row, "body").contains("Evidence: idle")).expect("the idle crew's");
+    assert!(text(idle, "body").starts_with("Escalated from coder@work") && text(idle, "body").contains(routing), "{idle:?}");
 }
 
 // Behaviour: a question waits until it is answered, whoever has received it, in a person's inbox

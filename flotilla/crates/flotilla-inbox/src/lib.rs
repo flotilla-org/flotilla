@@ -244,7 +244,14 @@ fn dead_letter_text(message: &Resource<Message>) -> String {
             hours => format!("no session held that inbox for {hours} hours"),
         },
     };
-    format!("Message undeliverable.\nTo: {}\nFrom: {}\nWhy: {why}\nIt began: {}", spec.inbox, spec.sender, beginning(spec))
+    format!("Message undeliverable.\nTo: {}\nFrom: {}\nWhy: {why}\n{BEGAN}{}", spec.inbox, spec.sender, beginning(spec))
+}
+
+const BEGAN: &str = "It began: ";
+
+/// How the undelivered message began, as the text of the dead letter telling of it quotes it.
+pub fn quoted_beginning(dead_letter: &str) -> Option<&str> {
+    dead_letter.lines().find_map(|line| line.strip_prefix(BEGAN))
 }
 
 /// How a message begins, as a notice about it quotes it: its first line that says anything.

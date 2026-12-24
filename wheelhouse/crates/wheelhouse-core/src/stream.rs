@@ -23,7 +23,7 @@ pub use wheelhouse_stream::{ListOp, SubscriptionId, UnknownSubscription};
 use crate::lifecycle::CloseKind;
 use crate::presentation::{Content, PlacementNode, PresentationState, Role, Section};
 use crate::sidebar::{ActivationError, Snapshot};
-use crate::template_config::TemplateVariableDefinition;
+use crate::template_config::{SectionTable, TemplateVariableDefinition};
 use crate::{DisplayVariableValue, EntityRef, PlacementKey, PlacementLoopKey};
 
 /// What a frontend has of the sidebar: everything a delta can change.
@@ -75,6 +75,8 @@ pub struct SectionContent {
     pub order: Option<i64>,
     pub pinned: bool,
     pub role: Role,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table: Option<SectionTable>,
     pub content: Content,
 }
 
@@ -175,6 +177,7 @@ impl SectionContent {
             order: section.order,
             pinned: section.pinned,
             role: section.role,
+            table: section.table.clone(),
             content: section.content.clone(),
         }
     }
@@ -185,6 +188,7 @@ impl SectionContent {
             && self.order == section.order
             && self.pinned == section.pinned
             && self.role == section.role
+            && self.table == section.table
             && self.content == section.content
     }
 }

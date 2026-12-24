@@ -61,6 +61,10 @@ struct UIShell_SidebarNode
   // collapsed parent, where its siblings aren't (sidebar-rules.md, 6).
   uint32_t revealed;
   uint32_t open_line;
+  // The link of the table whose rows a section lists in place of nodes, and
+  // what choosing one opens (WHEELHOUSE_OPENS_*).
+  WheelhouseText table;
+  uint32_t opens;
 };
 
 // What a click asks of the core: an intent on a node's key or entity
@@ -237,6 +241,7 @@ struct UIShell_SectionTitle
 {
   String8 key, title;
   B32 hidden;
+  String8 table;                  // the link of the table it lists, if any
 };
 typedef struct UIShell_StoreEntry UIShell_StoreEntry;
 // A catalog card the core gave, and its summary, whose text it owns.
@@ -964,7 +969,7 @@ uishell_sidebar_node(UIShell_SidebarState *state, U64 i, UIShell_SidebarNode *ou
     .order = v.order, .field_count = v.field_count, .detail_count = v.detail_count, .control_count = v.control_count,
     .status = v.status, .attention = v.attention, .icon = v.icon, .short_label = v.short_label, .medium_label = v.medium_label,
     .role = v.role, .depth = v.depth, .indent = v.indent, .discloses = v.discloses, .reference = v.reference,
-    .revealed = v.revealed, .open_line = v.open_line,
+    .revealed = v.revealed, .open_line = v.open_line, .table = v.table, .opens = v.opens,
   };
   return 1;
 }
@@ -1014,6 +1019,11 @@ uishell_sidebar_copy_url_intent(UIShell_SidebarNode node)
   if(!node.has_url) { return (UIShell_SidebarIntent){0}; }
   return (UIShell_SidebarIntent){.some = 1, .kind = WHEELHOUSE_INTENT_COPY_SUBJECT_URL, .entity = node.entity};
 }
+
+// The tables sections list (uishell_section_table.c).
+internal WheelhouseTable *uishell_section_table(String8 link, U64 room);
+internal U64 uishell_section_table_total(String8 link);
+internal void uishell_section_table_open(CFG_Node *window, U32 opens, String8 address);
 
 // Inboxes (uishell_inbox.c).
 internal void uishell_inbox_open_of(UIShell_SidebarState *state, CFG_Node *window, WheelhouseEntity entity, String8 label);
@@ -3139,7 +3149,8 @@ uishell_sidebar_icon(String8 icon, String8 kind, B32 *icon_font)
   RD_IconKind fallback = str8_match(kind, str8_lit("project"), 0) ? RD_IconKind_FolderClosedOutline :
     str8_match(kind, str8_lit("convoy"), 0) || str8_match(kind, str8_lit("role"), 0) ? RD_IconKind_Threads :
     str8_match(kind, str8_lit("cr"), 0) ? RD_IconKind_Glasses :
-    str8_match(kind, str8_lit("issue"), 0) ? RD_IconKind_FileOutline : RD_IconKind_Machine;
+    str8_match(kind, str8_lit("issue"), 0) ? RD_IconKind_FileOutline :
+    str8_match(kind, str8_lit("message"), 0) ? RD_IconKind_Conversation : RD_IconKind_Machine;
   return rd_icon_kind_text_table[fallback];
 }
 
@@ -3978,6 +3989,9 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
   // A header/row click is dispatched by its own section. Card intent is
   // consumed after all Views finish rendering, including later pinned areas.
   UIShell_SidebarIntent action = {0};
+  // What choosing a table section or a row of it opens, and which row.
+  U32 opened = WHEELHOUSE_OPENS_NONE;
+  String8 opened_row = {0};
   Temp scratch = scratch_begin(0, 0);
   F32 em = ui_top_font_size(), row_height = uishell_sidebar_row_height();
   F32 minimum_name = fnt_dim_from_tag_size_string(ui_top_font(), em, 0, 0, str8_lit("abcdefghij…")).x+em;
@@ -4171,9 +4185,14 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
       { rows[n] = 1; content_heights[n] += row_height; }
     }
     if(rows[n]) { content_heights[n] += body_top_padding; }
+    if(nodes[sections[n]].table.len)
+    {
+      rows[n] = entries[n] = uishell_section_table_total(uishell_sidebar_string(nodes[sections[n]].table));
+      content_heights[n] = rows[n]*row_height;
+    }
     states[n]->content_height = content_heights[n];
     states[n]->has_controls = nodes[sections[n]].control_count != 0;
-    if(!section->collapsed && rows[n] && flexible == section_count) { flexible = n; }
+    if(!section->collapsed && rows[n] && !nodes[sections[n]].table.len && flexible == section_count) { flexible = n; }
   }
   if(uishell_sidebar_benchmark_active) { uishell_sidebar_analysis_us += now_time_us()-analysis_start; }
   // Secondary sections have a bounded body; the first expanded section fills
@@ -4305,9 +4324,10 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
             item->icon = (c != &cfg_nil_node) ? rd_icon_kind_from_cfg(c) : RD_IconKind_Null;
             item->lifecycle = RD_TabLifecycle_Live;
             item->closable = section_panel && rd_dock_can_close(rd_dock_view_from_address(item->view));
-            if(selected && states[n]->collapsed)
+            if(selected && (section_node->table.len ? entries[n] != 0 : states[n]->collapsed))
             {
-              // Collapsed, the section counts its entries beside its title.
+              // Collapsed, the section counts its entries beside its title; a
+              // table's section always does.
               item->signal.kind = RD_TabSignalKind_Count;
               item->signal.count = entries[n];
             }
@@ -4367,7 +4387,12 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
           if(list_sig.double_clicked == sel) { list_sig.double_clicked = tl->count; }
           if(list_sig.drag_started == sel) { list_sig.drag_started = tl->count; }
         }
-        if(list_sig.clicked == sel && !rd_drag_is_active()) { toggle = 1; }
+        // A table section's opens what it lists, and its indicator collapses it.
+        if(list_sig.clicked == sel && !rd_drag_is_active())
+        {
+          if(section_node->opens != WHEELHOUSE_OPENS_NONE) { opened = section_node->opens; }
+          else { toggle = 1; }
+        }
         else if(list_sig.clicked < tl->count && !rd_drag_is_active()) { uishell_sidebar_header_select(tabs.panel, tabs.v[list_sig.clicked]); }
         if(section_panel && list_sig.drag_started < tl->count)
         {
@@ -4544,6 +4569,16 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
           }
         }
       }
+      WheelhouseTableLine *lines = 0;
+      U64 line_count = 0, lines_more = 0;
+      if(section_node->table.len)
+      {
+        U64 room = (U64)(heights[n]/row_height), total = 0;
+        lines = push_array(scratch.arena, WheelhouseTableLine, room+1);
+        line_count = wheelhouse_table_lines(uishell_section_table(uishell_sidebar_string(section_node->table), room), lines, room, &total);
+        lines_more = room ? total-line_count : 0;
+        content_heights[n] = (line_count+(lines_more != 0))*row_height;
+      }
       // The section body's screen rect, from last frame's root.
       Rng2F32 section_body_rect = r2f32p(root->rect.x0, root->rect.y0+y, root->rect.x1, root->rect.y0+y+heights[n]);
       UI_ScrollRegionParams params = ui_scroll_region_params(r2f32p(0, y, dim.x, y+heights[n]),
@@ -4592,8 +4627,33 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
         // clip, where it starts, and its rows' full height.
         B32 fold_run = 0;
         F32 fold_y = 0, fold_extent = 0;
-        ui_spacer(ui_px(body_top_padding, 1));
-        F32 row_y = body_top_padding;
+        for(U64 i = 0; i < line_count+(lines_more != 0); i++)
+        {
+          B32 more = i == line_count;
+          UIShell_SidebarRow r = {.node = {.model = section_node->model, .role = WHEELHOUSE_ROLE_ROW}, .present = 1, .height = row_height,
+            .indent = 0.3f, .entry = 1, .clickable = 1, .background = ui_color_from_name(str8_lit("background"))};
+          if(more)
+          {
+            r.key = str8_lit("more");
+            r.text = push_str8f(ui_build_arena(), "%I64u more", lines_more);
+            r.node.icon = uishell_sidebar_text(str8_lit("…"));
+          }
+          else
+          {
+            r.key = push_str8_copy(ui_build_arena(), uishell_sidebar_string(lines[i].address));
+            r.text = push_str8_copy(ui_build_arena(), uishell_sidebar_string(lines[i].text));
+            r.node.entity = (WheelhouseEntity){.kind = uishell_sidebar_text(str8_lit("message")), .id = uishell_sidebar_text(r.key)};
+          }
+          r.node.key = uishell_sidebar_text(r.key);
+          uishell_sidebar_row_begin(state, &r);
+          uishell_sidebar_row_end(state, &r);
+          ui_spacer(ui_px(4.f+side_margin, 1));
+          ui_pop_parent();
+          if(ui_clicked(r.entry_sig) || ui_clicked(r.row_sig)) { opened = section_node->opens, opened_row = more ? str8_zero() : r.key; }
+        }
+        F32 body_top = section_node->table.len ? 0 : body_top_padding;
+        ui_spacer(ui_px(body_top, 1));
+        F32 row_y = body_top;
         // Make footers (sidebar-headers.md): a group's opens when the pointer
         // reaches its last row. In a section you made, the last group card's
         // also offers New group, below the card.
@@ -5151,6 +5211,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
   }
   state->placement_region = str8_zero();
   scratch_end(scratch);
+  uishell_section_table_open(split->owner_cfg, opened, opened_row);
   // Intents go after the rows are built, before topology mutations.
   if(state->core != 0)
   {
@@ -5248,7 +5309,8 @@ uishell_sidebar_section_titles(UIShell_SidebarState *state)
     if(node.field_count)
     { WheelhouseField field = {0}; field = uishell_sidebar_node_field(node, 0); title = uishell_sidebar_string(field.text); }
     titles[count++] = (UIShell_SectionTitle){push_str8_copy(arena, uishell_sidebar_string(node.key)), push_str8_copy(arena, title),
-                                             uishell_sidebar_leftover_hidden(state, i, node)};
+                                             uishell_sidebar_leftover_hidden(state, i, node),
+                                             push_str8_copy(arena, uishell_sidebar_string(node.table))};
   }
   state->titles_view = state->view_count;
   state->titles = titles;
@@ -5454,6 +5516,25 @@ uishell_sidebar_panel_absent(RD_PanelNode *panel)
   return hidden;
 }
 
+// How many rows the table `view`'s section lists has; max_U64 for a section
+// that lists none.
+internal U64
+uishell_sidebar_section_table_rows(CFG_Node *view)
+{
+  RD_WindowState *ws = rd_window_state_from_cfg__existing(rd_window_from_cfg(view));
+  if(ws == &rd_nil_window_state || !ws->sidebar || !uishell_sidebar_viewing(ws->sidebar)) { return max_U64; }
+  UIShell_SectionTitle *title = uishell_sidebar_section_title(ws->sidebar, uishell_sidebar_section_key(view));
+  return title && title->table.size ? uishell_section_table_total(title->table) : max_U64;
+}
+
+// Whether `view`'s section shows its heading alone: collapsed, or listing a
+// table with no rows.
+internal B32
+uishell_sidebar_section_folded(CFG_Node *view)
+{
+  return uishell_sidebar_section_collapsed(view) || uishell_sidebar_section_table_rows(view) == 0;
+}
+
 internal B32
 uishell_sidebar_panel_collapsed_inset(RD_PanelNode *panel, F32 header, F32 inset, F32 *height)
 {
@@ -5466,7 +5547,7 @@ uishell_sidebar_panel_collapsed_inset(RD_PanelNode *panel, F32 header, F32 inset
     if(panel->tabs.count == 0 || hidden) { *height = 0; return 1; }
     CFG_Node *view = rd_cfg_from_view(panel->selected_tab);
     *height = header + inset + (panel->tabs.count > 1 ? header : 0.f);
-    return str8_match(view->string, str8_lit("sidebar_section"), 0) && uishell_sidebar_section_collapsed(view);
+    return str8_match(view->string, str8_lit("sidebar_section"), 0) && uishell_sidebar_section_folded(view);
   }
   F32 most = 0, sum = 0;
   for(RD_PanelNode *child = panel->first; child != &rd_nil_panel_node; child = child->next)
@@ -5634,6 +5715,8 @@ uishell_sidebar_size_panels_saved(UIShell_ControlledSplit *split, UIShell_Worksp
   F32 *contents = push_array(scratch.arena, F32, count);
   F32 *headers = push_array(scratch.arena, F32, count);
   B32 *collapsed = push_array(scratch.arena, B32, count);
+  B32 *listed = push_array(scratch.arena, B32, count);
+  F32 inset = 2*rd_panel_area_inset_px((RD_PanelOwner){.kind = RD_PanelOwnerKind_Sidebar}, 0, ui_top_font_size());
   U64 flexible = count, n = 0;
   F32 available = dim_2f32(rect).y;
   for(RD_PanelNode *panel = root->first; panel != &rd_nil_panel_node; panel = panel->next)
@@ -5641,18 +5724,22 @@ uishell_sidebar_size_panels_saved(UIShell_ControlledSplit *split, UIShell_Worksp
     if(uishell_sidebar_panel_absent(panel)) { continue; }
     CFG_Node *view = rd_cfg_from_view(panel->tabs.first->v);
     String8 key = cfg_node_child_from_string(view, str8_lit("section"))->first->string;
-    collapsed[n] = uishell_sidebar_section_collapsed(view);
+    U64 table_rows = uishell_sidebar_section_table_rows(view);
+    listed[n] = table_rows != max_U64;
+    collapsed[n] = uishell_sidebar_section_folded(view);
     UIShell_SidebarSection *section = state->sections;
     for(; section; section = section->next)
     {
       if(str8_match(section->key, key, 0)) { break; }
     }
-    contents[n] = section ? section->content_height : 7*row_height;
+    contents[n] = listed[n] ? table_rows*row_height : section ? section->content_height : 7*row_height;
     // A placed section still needs its title, movement and close controls
     // when it has no content. Closing its View is the explicit way to hide it.
     headers[n] = row_height;
     available -= headers[n];
-    if(!collapsed[n] && contents[n] > 0 && flexible == count) { flexible = n; }
+    // A table's section takes what its rows need, and the rest of the
+    // sidebar only when nothing else would.
+    if(!collapsed[n] && contents[n] > 0 && (flexible == count || (listed[flexible] && !listed[n]))) { flexible = n; }
     n++;
   }
   F32 remaining = Max(0.f, available);
@@ -5660,6 +5747,8 @@ uishell_sidebar_size_panels_saved(UIShell_ControlledSplit *split, UIShell_Worksp
   {
     if(i == flexible || collapsed[i]) { continue; }
     heights[i] = Min(Min(contents[i], 7*row_height), remaining*0.4f);
+    // Whole rows: it fits its lines to its height, and doesn't scroll.
+    if(listed[i]) { heights[i] = floor_f32(heights[i]/row_height)*row_height + inset + 1.f; }
     remaining -= heights[i];
   }
   if(flexible < count) { heights[flexible] = remaining; }

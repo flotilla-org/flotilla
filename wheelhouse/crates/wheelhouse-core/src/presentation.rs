@@ -15,7 +15,7 @@ use crate::lifecycle::CloseKind;
 use crate::state::variables_census;
 use crate::state::{ControllerTab, EvaluatedPlacement, EvaluatedSection, LevelSummary, NodeVariables};
 use crate::template_config::{
-    AbbreviationTier, ChromeSpec, Presents, SurfaceRegionDefinition, TemplateConfigFieldClass, TemplateConfigMatchContext,
+    AbbreviationTier, ChromeSpec, Presents, SectionTable, SurfaceRegionDefinition, TemplateConfigFieldClass, TemplateConfigMatchContext,
     TemplateConfigNodeKind, TemplateConfigRenderReady, TemplateConfigRenderedField, TemplateConfigSlot, TemplateControlSpec,
     TemplateVariableDefinition,
 };
@@ -47,6 +47,9 @@ pub struct Section {
     /// those sections ([`Role::Container`]).
     #[serde(default, skip_serializing_if = "Role::is_section")]
     pub role: Role,
+    /// The table whose rows it lists, in place of nodes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table: Option<SectionTable>,
     pub content: Content,
     pub nodes: Vec<Rc<PlacementNode>>,
 }
@@ -670,6 +673,7 @@ impl SurfaceSnapshot {
             order: None,
             pinned: false,
             role: Role::Section,
+            table: None,
             content: Content {
                 fields: vec![TemplateConfigRenderedField {
                     class: TemplateConfigFieldClass::Required,
@@ -726,6 +730,7 @@ impl SurfaceSnapshot {
                 order: definition.order,
                 pinned: definition.pinned,
                 role,
+                table: definition.table.clone(),
                 content,
                 nodes: apply_sibling_orders(nodes, &resolver.orders),
             });

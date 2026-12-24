@@ -5808,7 +5808,7 @@ internal UI_BOX_CUSTOM_DRAW(rd_panel_corners_draw)
 #include "uishell/uishell_picker.c"
 #include "uishell/uishell_follow.c"
 #include "uishell/uishell_inbox.c"
-#include "uishell/uishell_inbox_summary.c"
+#include "uishell/uishell_section_table.c"
 #include "uishell/uishell_arrange.c"
 #include "uishell/uishell_connect.c"
 
@@ -7656,7 +7656,6 @@ uishell_control_surface_ui(Rng2F32 rect, UIShell_ControlledSplit *split)
   F32 footer_height = Min(dim_2f32(rect).y, uishell_sidebar_footer_height(ws));
   Rng2F32 panels_rect = rect;
   panels_rect.y1 -= footer_height;
-  panels_rect.y0 += uishell_inbox_summary_ui(panels_rect, split->owner_cfg);
   ws->sidebar->pin_before = 0;
   if(mount.arrangement->root != &rd_nil_arrangement_panel)
   {

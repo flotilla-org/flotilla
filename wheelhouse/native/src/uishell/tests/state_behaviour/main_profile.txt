@@ -8,6 +8,7 @@
 # session is under its convoy (hidden, as the convoy has landed), and the Sessions region is flagged.
 # Since #834's re-keying, rows are kept by subject, not by their path through the loops: the profile's
 # collapsed project and its order under Workspaces were saved under path keys, and are dropped.
+# The Inbox section is newer than the profile, which opens with it at the top.
 subscriptions none
 window 1
   workspaces
@@ -56,6 +57,7 @@ window 1
           tab text view=workspace:"u:2" expression="query:output" selected
   sidebar
     rows
+      region "Inbox"
       region "Projects"
         row project/p "Example project" openable
           row .workspace "Notes" live
@@ -97,6 +99,8 @@ window 1
   sidebar arrangement
     docked
       panel split=y
+        panel weight=1.00
+          section "Inbox" view=dashboard:"inbox" selected
         panel weight=0.23
           section "Projects" view=dashboard:"tree" selected
         panel weight=0.32

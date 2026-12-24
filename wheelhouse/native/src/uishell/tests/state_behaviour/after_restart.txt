@@ -49,6 +49,7 @@ window 1
   sidebar
     view convoy/project:p/convoy:build: Show issues=off, Show finished=off
     rows
+      region "Inbox"
       region "Projects"
         row project/project:p "Example project" openable collapsed
           row convoy/project:p/convoy:multi "Example workspace" live status="ended" collapsed
@@ -94,11 +95,13 @@ window 1
   sidebar arrangement
     docked
       panel split=y
-        panel weight=0.64
+        panel weight=0.04
+          section "Inbox" view=dashboard:"inbox" selected
+        panel weight=0.60
           section "Projects" view=dashboard:"tree" selected
         panel weight=0.32
           section "Workspaces" view=dashboard:".section" selected
-        panel weight=0.28
+        panel weight=0.22
           section "Other workspaces" view=dashboard:".unplaced" selected hidden
         panel weight=0.04
           section "Builds" view=dashboard:".section" selected collapsed
