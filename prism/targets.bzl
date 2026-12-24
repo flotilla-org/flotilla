@@ -1,6 +1,6 @@
 """Check the committed Prism shaders without changing Wheelhouse's compiler."""
 
-load("//buck2/script_test:defs.bzl", "script_test", "test_slots")
+load("//buck2/script_test:defs.bzl", "script_test")
 
 # Prism's WGSL is generated with Slang 2026.24. toolchains//:slang supplies
 # Wheelhouse's 2026.21. Keep the pins separate until both consumers agree.
@@ -42,10 +42,11 @@ def targets():
         cmd = ["$(exe :prism-panels-example-pick_cost)"],
     )
     # DX12 on WARP, for a Windows runner without a graphics card (#5404):
-    # naga's HLSL and wgpu's DX12 code, which Linux and macOS never run. One
-    # at a time: WARP draws on every core. CI runs dx12-visual
-    # (buck2/platform_tests.py's windows-prism table).
-    test_slots(name = "warp", count = 1)
+    # naga's HLSL and wgpu's DX12 code, which Linux and macOS never run. CI
+    # runs dx12-visual (buck2/platform_tests.py's windows-prism table). WARP
+    # draws on every core, so run dx12-gpu on its own (test_slots cannot
+    # set up on Windows: its setup runs `python -c`, which
+    # toolchains/share_delete.py takes for a script path).
     script_test(
         name = "dx12-visual",
         cmd = [
@@ -53,7 +54,6 @@ def targets():
             "--reference", "crates/world/examples/visual/reference",
         ],
         srcs = native.glob(["tools/check-dx12.sh", "crates/world/examples/visual/reference/**"]),
-        slots = ":warp",
         compatible_with = ["prelude//os:windows"],
     )
     # The GPU tests on WARP, to run by hand (`buck2 test //prism:dx12-gpu` on
@@ -66,6 +66,5 @@ def targets():
         name = "dx12-gpu",
         cmd = ["bash", "tools/check-dx12.sh", "gpu", "$(exe :prism-world--gpu-unittest)"],
         srcs = ["tools/check-dx12.sh"],
-        slots = ":warp",
         compatible_with = ["prelude//os:windows"],
     )
