@@ -1,0 +1,39 @@
+name: 'Temporary: skipped frames'
+on:
+  push:
+    branches: [tmp-skipped-frames-check]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: macos-15
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        variants: ['new:12', 'old-quiet:2 new-quiet:3', 'new-starved:2 new-early:2 new-quiet-once:2']
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - run: rustc --version
+      - run: buck2/fetch-tools.sh
+      - run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          for v in ${{ matrix.variants }}; do
+            python3 .github/tmp/variant.py "${v%:*}"
+            buck2 build //wheelhouse:wheelhouse --out "wheelhouse/build/${v%:*}" 2>&1 | tail -5
+          done
+          cd wheelhouse
+          for v in ${{ matrix.variants }}; do
+            for i in $(seq "${v#*:}"); do
+              d=$(mktemp -d)
+              set +e
+              "./build/${v%:*}" --user:$d/user --project:$d/project --skipped_frame_diagnostics > $d/log 2>&1 & p=$!
+              (sleep 90; kill $p) 2>/dev/null & 
+              wait $p; r=$?
+              set -e
+              grep "skipped frames" $d/log | sed "s/^/RESULT ${v%:*} $i: /"
+              echo "RESULT ${v%:*} $i: exit $r"
+            done
+          done
