@@ -1143,18 +1143,15 @@ async fn with_its_change_request_submitted(fleet: &TestDaemon) -> String {
     name
 }
 
-/// Waits until convoy `name`'s coder has submitted its change request.
+/// Waits until convoy `name`'s coder has submitted its change request and it is linked, which the
+/// submission writes second: a convoy ended between the two never links it.
 async fn change_request_submitted(fleet: &TestDaemon, name: &str) {
     use flotilla_resources::promises::{PromiseKind, PromiseState};
 
     let submitted = |status: &ConvoyRead| {
-        status
-            .launch
-            .promises
-            .values()
-            .flat_map(BTreeMap::values)
-            .flatten()
-            .any(|promise| promise.kind == PromiseKind::Pr && promise.state == PromiseState::Submitted)
+        let mut promises = status.launch.promises.values().flat_map(BTreeMap::values).flatten();
+        promises.any(|promise| promise.kind == PromiseKind::Pr && promise.state == PromiseState::Submitted)
+            && !status.launch.subjects.is_empty()
     };
     fleet.wait_convoy("the coder's change request submitted", convoy(name, submitted)).await;
 }
