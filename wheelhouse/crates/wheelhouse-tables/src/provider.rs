@@ -19,7 +19,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use binnacle_described::Listing;
+use binnacle_described::{Listing, Message};
 use binnacle_described_http::{Endpoint, Event, Options};
 use tender_types::api::{self, Event as TenderEvent};
 use tender_types::{paths, BindingState, PublicationId, UnavailableReason};
@@ -138,8 +138,9 @@ fn local(path: PathBuf) -> Endpoint {
 /// How a table's watch stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Watch {
-    /// Asked for, and nothing has come yet.
+    /// Asked for, and its rows haven't all come yet.
     Opening,
+    /// Its rows came, up to the server's `synced`.
     Open,
     /// Ended, or failing to open, and being opened again.
     Retrying,
@@ -299,7 +300,12 @@ impl Provider {
                     let Some((&table, watch)) = self.watches.iter_mut().find(|(&table, _)| self::slot(table) == slot) else { continue };
                     match event {
                         Event::Message(message) => {
-                            *watch = Watch::Open;
+                            // Its description comes before its rows.
+                            if matches!(message, Message::Synced { .. }) {
+                                *watch = Watch::Open;
+                            } else if *watch != Watch::Open {
+                                *watch = Watch::Opening;
+                            }
                             if std::mem::take(&mut self.lost) {
                                 self.watcher.read(LISTING, "/tables");
                             }
@@ -391,7 +397,7 @@ impl Provider {
         self.subjects.snapshot()
     }
 
-    /// The listing came, every listed table's watch is open, and the
+    /// The listing came, every listed table's rows have come, and the
     /// Binding, if read through one, is following. Until then what the
     /// provider gives isn't the whole fleet: a table not yet read, or one
     /// the server refused, is missing, and a Binding not following has
