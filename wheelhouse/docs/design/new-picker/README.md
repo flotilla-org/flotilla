@@ -9,6 +9,7 @@ browser and click. The names, machines and percentages in them are made up.
 | `start-and-chrome.html` | The first screen, and what each workspace shows around it |
 | `value-sources.html` | Where each value comes from, and a start that would be refused |
 | `clashing-choices.html` | Choices that do not go together |
+| `picked-or-default.html` | A pick set apart from a default, the harness that follows the model, and menus over the page. Its defaults that change as you type, and its table of machines and prices, are not built |
 
 To draw every state of the built page over canned answers, light and dark, at
 a narrow and a wide pane:
