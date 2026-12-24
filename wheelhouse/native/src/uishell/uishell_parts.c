@@ -898,15 +898,16 @@ uishell_text(UIShell_Look *l, UI_Box *parent, Vec2F32 at, F32 w, String8 text, V
 
 // A link: text that acts, after a line of text that ends at `end` when it
 // fits before `x1`, else under it from `x0`. Returns whether it was clicked,
-// and moves `y`, that text's foot, past it.
+// moves `y`, that text's foot, past it, and `end` to its own end, for another.
 internal B32
-uishell_link(UIShell_Look *l, UI_Box *parent, Vec2F32 end, F32 x0, F32 x1, F32 *y, String8 label, String8 id)
+uishell_link(UIShell_Look *l, UI_Box *parent, Vec2F32 *end, F32 x0, F32 x1, F32 *y, String8 label, String8 id)
 {
-  F32 w = floor_f32(fnt_dim_from_tag_size_string(l->font, l->size, 0, 0, label).x + 2*l->space_xs), x = end.x + l->space_xs;
-  if(x + w > x1) { x = x0 - l->space_xs; end.y = *y; }
-  *y = Max(*y, end.y + l->line);
+  F32 w = floor_f32(fnt_dim_from_tag_size_string(l->font, l->size, 0, 0, label).x + 2*l->space_xs), x = end->x + l->space_xs;
+  if(x + w > x1) { x = x0 - l->space_xs; end->y = *y; }
+  *y = Max(*y, end->y + l->line);
+  end->x = x + w;
   UI_Box *link = &ui_nil_box;
-  UI_Parent(parent) UI_Rect(r2f32p(x, end.y, x + w, end.y + l->line)) UI_CornerRadius(l->radius_small) UI_TextAlignment(UI_TextAlign_Center)
+  UI_Parent(parent) UI_Rect(r2f32p(x, end->y, x + w, end->y + l->line)) UI_CornerRadius(l->radius_small) UI_TextAlignment(UI_TextAlign_Center)
     UI_TextColor(l->text) UI_TextPadding(0)
   {
     ui_set_next_border_color(l->muted);

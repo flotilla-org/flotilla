@@ -26,6 +26,7 @@ global struct
   B32 unreachable;
   B32 project_names_agent;
   B32 needs_target;
+  B32 no_machine;
   // Each workflow asks for this many texts of its own.
   U64 texts;
   Arena *arena;
@@ -152,6 +153,12 @@ uishell_picker_canned_preview(const WheelhouseText *argv, size_t count, Wheelhou
   if(full) { str8_list_push(arena, &refusals, str8_lit("{'field':'placement','reason':'kiwi has no free space for another agent.'}")); }
   if(uishell_picker_canned.needs_target && change && !target.size)
   { str8_list_push(arena, &refusals, str8_lit("{'field':'inputs.target','reason':'This workflow needs a target platform.'}")); }
+  if(uishell_picker_canned.no_machine)
+  {
+    str8_list_push(arena, &refusals, str8_lit("{'field':'harness','role':'coder','reason':'no fulfilment kind covers role coder','summary':'No machine here has codex 0.160.0 or newer',"
+      "'details':['feta (docker): uncovered `harness:codex>=0.160.0` (observed codex 0.158.0)','feta (host-direct): uncovered `harness:codex>=0.160.0` (observed codex 0.158.0)',"
+      "'b3: uncovered `harness:codex>=0.160.0` (observed codex unknown)','kiwi: uncovered `harness:codex>=0.160.0` (observed codex 0.151.2)']}"));
+  }
   StringJoin commas = {.sep = str8_lit(",")};
   String8 text = push_str8f(arena, "{'ready':%s,'fields':[%S],'refusals':[%S]}", refusals.node_count ? "false" : "true",
                             str8_list_join(arena, &fields, &commas), str8_list_join(arena, &refusals, &commas));
@@ -309,6 +316,8 @@ typedef enum UIShell_PickerShot
   UIShell_PickerShot_Clashing,
   UIShell_PickerShot_Swapped,
   UIShell_PickerShot_NeedsInput,
+  UIShell_PickerShot_NoMachine,
+  UIShell_PickerShot_NoMachineWhy,
   UIShell_PickerShot_Unreachable,
   UIShell_PickerShot_COUNT,
 }
@@ -317,7 +326,7 @@ UIShell_PickerShot;
 global char *uishell_picker_shot_names[] =
 {
   "first-screen", "work-chosen", "more", "nothing-chosen", "project-says", "chose-last-time", "cannot-start", "chose-harness", "clashing-choice",
-  "clash-swapped", "needs-input", "unreachable",
+  "clash-swapped", "needs-input", "no-machine", "no-machine-why", "unreachable",
 };
 
 internal B32
@@ -327,6 +336,7 @@ uishell_picker_diag_state(UIShell_PickerDiag *d, UIShell_PickerShot shot)
   uishell_picker_canned.unreachable = 0;
   uishell_picker_canned.project_names_agent = shot == UIShell_PickerShot_ProjectSays;
   uishell_picker_canned.needs_target = shot == UIShell_PickerShot_NeedsInput;
+  uishell_picker_canned.no_machine = shot == UIShell_PickerShot_NoMachine || shot == UIShell_PickerShot_NoMachineWhy;
   char *last_time = shot == UIShell_PickerShot_LastTime ? "{\"harness=code\":[\"claude-code\"]}" :
                     shot == UIShell_PickerShot_CannotStart ? "{\"placement\":[\"kiwi\"]}" : 0;
   B32 ok = uishell_picker_diag_open(d, last_time);
@@ -334,7 +344,8 @@ uishell_picker_diag_state(UIShell_PickerDiag *d, UIShell_PickerShot shot)
   if(shot == UIShell_PickerShot_First) { return ok; }
   if(shot == UIShell_PickerShot_More) { return ok && uishell_picker_diag_click(d, str8_lit("###picker_more_chip")); }
   ok = ok && uishell_picker_diag_click(d, change);
-  if(shot == UIShell_PickerShot_Chosen || shot == UIShell_PickerShot_NeedsInput) { return ok; }
+  if(shot == UIShell_PickerShot_Chosen || shot == UIShell_PickerShot_NeedsInput || shot == UIShell_PickerShot_NoMachine) { return ok; }
+  if(shot == UIShell_PickerShot_NoMachineWhy) { return ok && uishell_picker_diag_click(d, str8_lit("###picker_trouble_0_why_link")); }
   if(shot == UIShell_PickerShot_Unreachable)
   {
     uishell_picker_canned.unreachable = 1;
@@ -392,6 +403,16 @@ uishell_picker_page_diagnostics(RD_WindowState *ws)
   uishell_picker_diag_click(d, str8_lit("###picker_trouble_0_link"));
   uishell_picker_diag_click(d, start);
   PageCheck(d->starts == 1, "its fix makes it one that can be");
+
+  {
+    String8 behind = str8_lit("kiwi: uncovered `harness:codex>=0.160.0` (observed codex 0.151.2)");
+    uishell_picker_diag_state(d, UIShell_PickerShot_NoMachine);
+    B32 brief = uishell_picker_diag_shows(str8_lit("No machine here has codex 0.160.0 or newer")) && !uishell_picker_diag_shows(behind);
+    uishell_picker_diag_click(d, str8_lit("###picker_trouble_0_why_link"));
+    B32 told = uishell_picker_diag_shows(behind);
+    uishell_picker_diag_click(d, str8_lit("###picker_trouble_0_why_link"));
+    PageCheck(brief && told && !uishell_picker_diag_shows(behind), "a refusal says what is missing in one line, and each machine's reason only when asked why");
+  }
 
   uishell_picker_diag_state(d, UIShell_PickerShot_Swapped);
   PageCheck(uishell_picker_diag_shows(str8_lit("Changed harness to codex: claude-code does not run astra.")), "a clashing choice is made, and says what it changed");

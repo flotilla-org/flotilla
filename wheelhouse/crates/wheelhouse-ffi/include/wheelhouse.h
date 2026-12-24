@@ -758,6 +758,9 @@ typedef struct BinnacleGrid BinnacleGrid;
 // Ask flotilla again.
 #define WHEELHOUSE_PICKER_RETRY 9
 
+// Show or hide what stands behind the trouble whose text is `value`.
+#define WHEELHOUSE_PICKER_TOGGLE_WHY 10
+
 // A node's content, new or changed: read it with wheelhouse_rich_delta_node.
 #define WHEELHOUSE_RICH_OP_UPSERT 0
 
@@ -2883,11 +2886,14 @@ typedef struct {
 } WheelhousePickerRow;
 
 // Something a start would be refused for; with `undo` a row's key, undoing
-// that row mends it, as `fix` says.
+// that row mends it, as `fix` says. `why` is what stands behind it, by line,
+// for WHEELHOUSE_PICKER_TOGGLE_WHY to show and hide; empty when that is all.
 typedef struct {
   WheelhouseText text;
   WheelhouseText undo;
   WheelhouseText fix;
+  WheelhouseText why;
+  uint32_t why_open;
 } WheelhousePickerTrouble;
 
 // What a picker shows: wheelhouse_core::picker::View. Borrowed until the
@@ -5325,7 +5331,7 @@ uint32_t wheelhouse_picker_show(WheelhouseCore *h,
                                 WheelhousePicker *out,
                                 char **error_out);
 
-// Do WHEELHOUSE_PICKER_CHOOSE_WORKFLOW to _RETRY in the picker in
+// Do WHEELHOUSE_PICKER_CHOOSE_WORKFLOW to _TOGGLE_WHY in the picker in
 // `workspace`; 0, and why, when it can't be done.
 uint32_t wheelhouse_picker_act(WheelhouseCore *h,
                                WheelhouseWorkspaceId workspace,

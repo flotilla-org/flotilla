@@ -1412,7 +1412,10 @@ fn format_convoy_preview(preview: &flotilla_protocol::ConvoyPreview) -> String {
             (Some(field), None) => format!(" {field}"),
             _ => String::new(),
         };
-        let _ = writeln!(output, "refused{at}: {}", refusal.reason);
+        let _ = writeln!(output, "refused{at}: {}", refusal.summary.as_ref().unwrap_or(&refusal.reason));
+        for detail in &refusal.details {
+            let _ = writeln!(output, "    {detail}");
+        }
     }
     for unchecked in &preview.unchecked {
         let _ = writeln!(output, "not checked: {unchecked}");

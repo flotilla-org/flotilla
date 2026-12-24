@@ -83,6 +83,16 @@ pub struct Refusal {
     pub field: Option<String>,
     pub role: Option<String>,
     pub reason: String,
+    /// The reason in one line, where flotilla has more than that to say; and the rest, by line.
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub details: Vec<String>,
+}
+
+impl Refusal {
+    pub fn said(&self) -> &str {
+        self.summary.as_deref().unwrap_or(&self.reason)
+    }
 }
 
 pub fn read(document: &str) -> Result<Preview, String> {

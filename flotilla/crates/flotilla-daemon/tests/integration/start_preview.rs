@@ -200,6 +200,8 @@ async fn a_harness_the_draw_may_settle_on_is_judged_where_it_would_run() {
     let [refusal] = preview.refusals.as_slice() else { panic!("one refusal: {preview:?}") };
     assert_eq!((refusal.field.as_deref(), refusal.role.as_deref()), (Some("harness"), Some("worker")), "{refusal:?}");
     assert!(refusal.reason.starts_with("if `codex` is drawn (25%): ") && refusal.reason.contains("harness:codex"), "{refusal:?}");
+    let summary = refusal.summary.as_deref().expect("a summary");
+    assert!(summary.starts_with("If codex is drawn (25%), ") && summary.ends_with(" lacks codex 0.160.0 or newer"), "{refusal:?}");
 }
 
 #[tokio::test(start_paused = true)]
@@ -374,8 +376,8 @@ async fn a_harness_and_a_machine_that_clash_each_say_so() {
     assert!(against(option(harnesses, DUMMY_AGENT_ADAPTER)).is_empty(), "{harnesses:?}");
 }
 
-// Behaviour: a harness no machine runs refuses the start as the harness's refusal, and the machines
-// are still offered.
+// Behaviour: a harness no machine runs refuses the start as the harness's refusal, in one line that
+// names what is missing with each machine's reason beside it, and the machines are still offered.
 #[tokio::test(start_paused = true)]
 async fn a_harness_no_machine_runs_is_what_is_refused() {
     let fleet = fleet().await;
@@ -393,7 +395,15 @@ async fn a_harness_no_machine_runs_is_what_is_refused() {
     let preview = fleet.preview(unplaced).await;
     let [refusal] = preview.refusals.as_slice() else { panic!("one refusal: {preview:?}") };
     assert_eq!((refusal.field.as_deref(), refusal.role.as_deref()), (Some("harness"), Some("worker")), "{refusal:?}");
-    assert_eq!(against(option(field(&preview, "placement"), DUMMY_FULFILMENT_KIND)), ["harness"]);
+    let placement = field(&preview, "placement");
+    assert_eq!(refusal.summary.as_deref(), Some("No machine here has codex 0.160.0 or newer"), "{refusal:?}");
+    let line = |option: &flotilla_protocol::PreviewOption| {
+        let reason = option.refused.as_ref().or(option.clashes.first().map(|clash| &clash.reason)).expect("a reason");
+        format!("{}: {reason}", option.label.as_deref().expect("a machine's name"))
+    };
+    let lines: Vec<String> = placement.options.iter().map(line).collect();
+    assert_eq!(refusal.details, lines);
+    assert_eq!(against(option(placement, DUMMY_FULFILMENT_KIND)), ["harness"]);
 }
 
 // Behaviour: a machine that cannot take the workflow is offered with why, clashing with nothing the
@@ -412,6 +422,8 @@ async fn a_machine_that_cannot_take_the_workflow_says_why() {
     assert!(refused.contains("network:scoped") && machine.clashes.is_empty(), "{machine:?}");
     let [refusal] = preview.refusals.as_slice() else { panic!("one refusal: {preview:?}") };
     assert!(refusal.field.as_deref() == Some("placement") && refusal.reason.ends_with(refused), "{refusal:?}");
+    assert!(refusal.summary.as_deref().is_some_and(|summary| summary.ends_with(" lacks scoped network access")), "{refusal:?}");
+    assert_eq!(refusal.details, [refused]);
     assert_eq!(option(field(&preview, "placement"), DUMMY_FULFILMENT_KIND).refused, None);
 }
 

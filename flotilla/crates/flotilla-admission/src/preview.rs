@@ -6,8 +6,8 @@ use flotilla_protocol::{
     ConvoyPreview, ConvoyStartIntent, PreviewClash, PreviewField, PreviewOdds, PreviewOption, PreviewRefusal, PreviewSource, SourceKind,
 };
 use flotilla_resources::{
-    CrewSource, DispatchSurface, DispatchWeightsSpec, InputRefusal, InputType, Project, ResolvedCascade, ResourceObject, WorkflowTemplate,
-    WorkflowTemplateSpec,
+    CapabilityNeed, CrewSource, DispatchSurface, DispatchWeightsSpec, InputRefusal, InputType, Project, ResolvedCascade, ResourceObject,
+    WorkflowTemplate, WorkflowTemplateSpec,
 };
 use flotilla_store::{kind_ports::KindListed, StoreQuery};
 use serde_json::Value;
@@ -229,7 +229,7 @@ pub struct Resolved<'a> {
 
 /// A preview refused before its resolution began.
 pub fn refused(reason: String) -> ConvoyPreview {
-    ConvoyPreview { ready: false, refusals: vec![PreviewRefusal { field: None, role: None, reason }], ..Default::default() }
+    ConvoyPreview { ready: false, refusals: vec![PreviewRefusal { reason, ..Default::default() }], ..Default::default() }
 }
 
 /// Where a cascade layer's value comes from.
@@ -273,7 +273,8 @@ pub async fn document(resolved: Resolved<'_>) -> ConvoyPreview {
     let Resolved { intent, project_source, projects, log, notes, prepared, accounts, templates, namespace, open, clashes } = resolved;
     let mut preview = ConvoyPreview { unchecked: log.unchecked.clone(), ..Default::default() };
     for refusal in &log.input_refusals {
-        preview.refusals.push(PreviewRefusal { field: Some(format!("inputs.{}", refusal.input)), role: None, reason: refusal.to_string() });
+        let field = Some(format!("inputs.{}", refusal.input));
+        preview.refusals.push(PreviewRefusal { field, reason: refusal.to_string(), ..Default::default() });
     }
     let machines = log.all_machines();
     let (account_fields, account_refusals) = account_fields(accounts);
@@ -308,11 +309,17 @@ pub async fn document(resolved: Resolved<'_>) -> ConvoyPreview {
             Ok(Some(elsewhere)) => {
                 placement.notes.push(format!("{} for role `{}`: placed on `{elsewhere}`", open.condition(), open.role));
             }
-            Err(reason) => preview.refusals.push(PreviewRefusal {
-                field: Some("harness".into()),
-                role: Some(open.role.clone()),
-                reason: format!("{}: {reason}", open.condition()),
-            }),
+            Err(reason) => {
+                let told = placement_told(intent, &refused_machines(reason, &machines), &machines, "no machine here");
+                let (summary, details) = told.unzip();
+                preview.refusals.push(PreviewRefusal {
+                    field: Some("harness".into()),
+                    role: Some(open.role.clone()),
+                    reason: format!("{}: {reason}", open.condition()),
+                    summary: summary.map(|summary| format!("If {} is drawn ({:.0}%), {summary}", open.harness, open.chance * 100.0)),
+                    details: details.unwrap_or_default(),
+                });
+            }
         }
     }
     preview.fields.push(placement);
@@ -374,6 +381,12 @@ fn resolution_refusal(
 ) -> PreviewRefusal {
     let mut role = reason.strip_prefix("role `").and_then(|rest| rest.split_once('`')).map(|(role, _)| role.to_owned());
     let mut reason = reason.to_owned();
+    let refused: Vec<(&str, &str)> = machines
+        .iter()
+        .filter_map(|(kind, machine)| Some((kind.as_str(), machine.refused.as_deref().or(machine.condition.as_deref())?)))
+        .collect();
+    let told = (log.stage == Stage::Placement && !log.escalates).then(|| placement_told(intent, &refused, machines, "No machine here"));
+    let (summary, details) = told.flatten().unzip();
     let field = match log.stage {
         Stage::Project => "project",
         Stage::Workflow => "workflow",
@@ -398,7 +411,89 @@ fn resolution_refusal(
             (None, None) => "placement",
         },
     };
-    PreviewRefusal { field: Some(field.to_owned()), role, reason }
+    PreviewRefusal { field: Some(field.to_owned()), role, reason, summary, details: details.unwrap_or_default() }
+}
+
+/// The needs a machine's refusal says it does not cover; none for one refused for another reason.
+fn uncovered(refused: &str) -> BTreeSet<CapabilityNeed> {
+    let needs = refused.strip_prefix("uncovered ").unwrap_or_default();
+    needs.split('`').skip(1).step_by(2).filter_map(|need| need.parse().ok()).collect()
+}
+
+/// Each machine a start's refusal tells of, with why that one does not take it.
+fn refused_machines<'a>(reason: &'a str, machines: &'a BTreeMap<String, Machine>) -> Vec<(&'a str, &'a str)> {
+    let Some((_, told)) = reason.split_once("; candidates: ") else { return Vec::new() };
+    let mut starts: Vec<(usize, &str)> = machines
+        .keys()
+        .filter_map(|kind| {
+            let named = format!("{kind}: ");
+            let at = told.match_indices(&named).map(|(at, _)| at).find(|at| *at == 0 || told[..*at].ends_with("; "))?;
+            Some((at, kind.as_str()))
+        })
+        .collect();
+    starts.sort_unstable();
+    let ends = starts.iter().skip(1).map(|(at, _)| at - "; ".len()).chain([told.len()]);
+    starts.iter().zip(ends).map(|((at, kind), end)| (*kind, &told[at + kind.len() + ": ".len()..end])).collect()
+}
+
+/// Why the machine `intent` chose, or with none chosen every machine, does not take the start: in
+/// one line that calls none of them `nobody`, and a line for each. None while one might.
+fn placement_told(
+    intent: &ConvoyStartIntent,
+    refused: &[(&str, &str)],
+    machines: &BTreeMap<String, Machine>,
+    nobody: &str,
+) -> Option<(String, Vec<String>)> {
+    let label = |kind: &str| machines.get(kind).and_then(|machine| machine_label(machines, machine)).unwrap_or_else(|| kind.to_owned());
+    if let Some(pinned) = &intent.placement_policy {
+        let (kind, reason) = refused.iter().find(|(kind, _)| kind == pinned)?;
+        let needs: Vec<String> = uncovered(reason).iter().map(in_words).collect();
+        return (!needs.is_empty()).then(|| (format!("{} lacks {}", label(kind), needs.join(" and ")), vec![(*reason).to_owned()]));
+    }
+    if refused.is_empty() || refused.len() < machines.len() {
+        return None;
+    }
+    let mut lacks: BTreeMap<CapabilityNeed, usize> = BTreeMap::new();
+    for need in refused.iter().flat_map(|(_, reason)| uncovered(reason)) {
+        *lacks.entry(need).or_default() += 1;
+    }
+    let most = lacks.values().copied().max().unwrap_or(0);
+    let needs: Vec<String> = lacks.iter().filter(|(_, count)| **count == most).map(|(need, _)| in_words(need)).collect();
+    let summary = match most {
+        0 => format!("{nobody} can take this"),
+        most if most == refused.len() => format!("{nobody} has {}", needs.join(" or ")),
+        most => format!(
+            "{nobody} can take this: {most} of {} {} {}",
+            refused.len(),
+            if most == 1 { "lacks" } else { "lack" },
+            needs.join(" and ")
+        ),
+    };
+    Some((summary, refused.iter().map(|(kind, reason)| format!("{}: {reason}", label(kind))).collect()))
+}
+
+fn in_words(need: &CapabilityNeed) -> String {
+    match need {
+        CapabilityNeed::Harness { adapter, minimum_version } => format!("{adapter} {minimum_version} or newer"),
+        CapabilityNeed::Capability(capability) => capability.strip_prefix("harness:").unwrap_or(capability).to_owned(),
+        CapabilityNeed::Platform(platform) => format!("the {platform} platform"),
+        CapabilityNeed::GuiSession => "a graphical session".to_owned(),
+        CapabilityNeed::Gpu => "a GPU".to_owned(),
+        CapabilityNeed::HostDevices => "access to its host's devices".to_owned(),
+        CapabilityNeed::Network(network) => format!("{network} network access"),
+        CapabilityNeed::HostAccountReach => "access to its host's account".to_owned(),
+        CapabilityNeed::ContainerRuntime => "a container runtime".to_owned(),
+        CapabilityNeed::Toolchain(toolchain) => format!("the {toolchain} toolchain"),
+    }
+}
+
+/// What people call `machine`: its host, and which of the host's ways it is where there are more.
+fn machine_label(machines: &BTreeMap<String, Machine>, machine: &Machine) -> Option<String> {
+    if machine.host.is_empty() {
+        return None;
+    }
+    let shared = machines.values().filter(|other| other.host == machine.host).count() > 1;
+    Some(if shared { format!("{} ({})", machine.host, machine.way) } else { machine.host.clone() })
 }
 
 /// The first role chosen for `capability`.
@@ -409,7 +504,8 @@ fn role_of(log: &PreviewLog, capability: &str) -> Option<String> {
 /// Each requester's account, and why the start would refuse it.
 fn account_fields(accounts: Option<Result<AccountAlternatives, String>>) -> (Vec<PreviewField>, Vec<PreviewRefusal>) {
     let (mut fields, mut refusals) = (Vec::new(), Vec::new());
-    let refusal = |role: Option<&String>, reason| PreviewRefusal { field: Some("account".into()), role: role.cloned(), reason };
+    let refusal =
+        |role: Option<&String>, reason| PreviewRefusal { field: Some("account".into()), role: role.cloned(), reason, ..Default::default() };
     let AccountAlternatives { alternatives, judged, pins } = match accounts {
         Some(Ok(accounts)) => accounts,
         Some(Err(reason)) => return (fields, vec![refusal(None, reason)]),
@@ -726,22 +822,13 @@ fn placement_field(
     clashes: &MachineClashes,
 ) -> PreviewField {
     let mut placement = field("placement", None, "Machine");
-    // A host that takes one kind is known by its name alone.
-    let label = |machine: &Machine| {
-        let shared = machines.values().filter(|other| other.host == machine.host).count() > 1;
-        match (machine.host.is_empty(), shared) {
-            (true, _) => None,
-            (false, true) => Some(format!("{} ({})", machine.host, machine.way)),
-            (false, false) => Some(machine.host.clone()),
-        }
-    };
     placement.options = machines
         .iter()
         .map(|(kind, machine)| {
             let clash = clashes.machines.get(kind);
             PreviewOption {
                 value: kind.clone(),
-                label: label(machine),
+                label: machine_label(machines, machine),
                 help: machine.condition.clone(),
                 clashes: clash
                     .iter()

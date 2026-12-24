@@ -228,6 +228,8 @@ pub struct Form {
     more: bool,
     options: bool,
     row: Option<String>,
+    /// The trouble whose reasons are shown, by its text.
+    why: Option<String>,
     /// Counts the times a text changed other than by its typing.
     texts: u64,
     answer: Option<(Request, Answer)>,
@@ -253,6 +255,7 @@ impl Form {
             chosen: Chosens::new(),
             set_aside: BTreeMap::new(),
             replaced: None,
+            why: None,
             more: false,
             options: false,
             row: None,
@@ -400,6 +403,11 @@ impl Form {
         self.row = (self.row.as_deref() != Some(key)).then(|| key.to_owned());
     }
 
+    /// Shows what stands behind the trouble that says `text`, or hides it again.
+    pub fn toggle_why(&mut self, text: &str) {
+        self.why = (self.why.as_deref() != Some(text)).then(|| text.to_owned());
+    }
+
     /// Opens row `key` among the options, as its chip does.
     pub fn open_row(&mut self, key: &str) {
         self.options = true;
@@ -411,7 +419,7 @@ impl Form {
     pub fn start(&self, message: &str) -> Result<ConvoyStart, String> {
         let preview = self.settled().ok_or("flotilla has not said yet what this would use")?;
         if !preview.ready {
-            return Err(preview.refusals.first().map_or("flotilla would refuse this", |refusal| &refusal.reason).to_owned());
+            return Err(preview.refusals.first().map_or("flotilla would refuse this", |refusal| refusal.said()).to_owned());
         }
         let start = self.written(message).ok_or("nothing is chosen to start")?;
         start.validate()?;

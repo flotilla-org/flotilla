@@ -224,7 +224,27 @@ uishell_picker_said(UIShell_PickerPage *p, String8 text, Vec4F32 color, String8 
   F32 x0 = p->x0 + l->space_xs;
   p->y += l->space_s;
   p->y += uishell_text(l, p->root, v2f32(x0, p->y), p->x1 - x0, text, color, id, &end);
-  return link.size && uishell_link(l, p->root, end, x0, p->x1, &p->y, link, id);
+  return link.size && uishell_link(l, p->root, &end, x0, p->x1, &p->y, link, id);
+}
+
+// Why a start would be refused: the line that says it, a link to what stands
+// behind that and one that mends it, and under them what stands behind it.
+internal void
+uishell_picker_trouble(UIShell_PickerPage *p, WheelhousePickerTrouble *trouble, B32 retry, String8 id)
+{
+  UIShell_Look *l = &p->look;
+  WheelhouseText none = {0};
+  Vec2F32 end = {0};
+  F32 x0 = p->x0 + l->space_xs;
+  String8 fix = retry ? str8_lit("Try again") : uishell_sidebar_string(trouble->fix);
+  p->y += l->space_s;
+  p->y += uishell_text(l, p->root, v2f32(x0, p->y), p->x1 - x0, uishell_sidebar_string(trouble->text), l->refusal, id, &end);
+  if(trouble->why.len && uishell_link(l, p->root, &end, x0, p->x1, &p->y, trouble->why_open ? str8_lit("Hide") : str8_lit("Why?"), push_str8f(p->scratch, "%S_why", id)))
+  { uishell_picker_act(p, WHEELHOUSE_PICKER_TOGGLE_WHY, none, trouble->text); }
+  if(fix.size && uishell_link(l, p->root, &end, x0, p->x1, &p->y, fix, id))
+  { uishell_picker_act(p, retry ? WHEELHOUSE_PICKER_RETRY : WHEELHOUSE_PICKER_UNDO, retry ? none : trouble->undo, none); }
+  if(trouble->why_open)
+  { p->y += uishell_text(l, p->root, v2f32(x0, p->y), p->x1 - x0, uishell_sidebar_string(trouble->why), l->muted, push_str8f(p->scratch, "%S_behind", id), 0); }
 }
 
 // The box a text row is typed in: read again when the core changed it. A row
@@ -487,11 +507,8 @@ uishell_picker_page(UIShell_PickerViewState *v, WheelhouseCore *core, Wheelhouse
     { uishell_picker_act(p, WHEELHOUSE_PICKER_RESTORE, none, none); }
     for(U64 i = 0; i < shown.trouble_count; i += 1)
     {
-      const WheelhousePickerTrouble *trouble = &shown.troubles[i];
-      B32 retry = shown.unreachable && i == 0;
-      if(uishell_picker_said(p, uishell_sidebar_string(trouble->text), l->refusal, retry ? str8_lit("Try again") : uishell_sidebar_string(trouble->fix),
-                             push_str8f(scratch.arena, "picker_trouble_%llu", (unsigned long long)i)))
-      { uishell_picker_act(p, retry ? WHEELHOUSE_PICKER_RETRY : WHEELHOUSE_PICKER_UNDO, retry ? none : trouble->undo, none); }
+      uishell_picker_trouble(p, (WheelhousePickerTrouble *)&shown.troubles[i], shown.unreachable && i == 0,
+                             push_str8f(scratch.arena, "picker_trouble_%llu", (unsigned long long)i));
     }
     WheelhouseText refused = {0};
     if(v->refusal_size) { uishell_picker_said(p, str8(v->refusal, v->refusal_size), l->refusal, str8_zero(), str8_lit("picker_refused")); }

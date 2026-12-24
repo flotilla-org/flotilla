@@ -256,6 +256,28 @@ fn a_start_that_would_be_refused_says_so_with_what_mends_it() {
 }
 
 #[test]
+fn a_refusal_with_more_to_say_keeps_it_until_asked_why() {
+    let mut form = on("talk", &Memory::default());
+    let request = form.request(None);
+    let mut document: Value = serde_json::from_str(&preview(&request)).unwrap();
+    let details = ["feta: astra 0.158", "kiwi: no astra"];
+    let summary = "No machine here has astra 0.160 or newer";
+    document["ready"] = json!(false);
+    document["refusals"] = json!([{ "field": "placement", "reason": "candidates: 11, 12", "summary": summary, "details": details }]);
+    form.answered(request, Ok(&document.to_string()));
+    let shown = |form: &Form| {
+        let trouble = form.view().troubles[0].clone();
+        (trouble.text, trouble.why, trouble.why_open)
+    };
+    assert_eq!(shown(&form), (summary.into(), details.join("\n"), false));
+    assert_eq!(form.start("Go").unwrap_err(), summary);
+    form.toggle_why(summary);
+    assert!(shown(&form).2);
+    form.toggle_why(summary);
+    assert!(!shown(&form).2);
+}
+
+#[test]
 fn undoing_a_choice_is_offered_only_when_it_mends_the_start() {
     let mut form = Form::new(&Origin::Project("harbour".into()), "harbour".into());
     answer(&mut form);

@@ -89,6 +89,9 @@ pub struct Trouble {
     pub text: String,
     pub undo: String,
     pub fix: String,
+    /// What stands behind `text`, by line, for a person who asks why; and whether one has.
+    pub why: String,
+    pub why_open: bool,
 }
 
 /// Shown in place of a value flotilla has yet to answer.
@@ -176,7 +179,8 @@ impl Form {
                     Some((key, fix))
                 });
                 let (undo, fix) = mended.unwrap_or_default();
-                Trouble { text: refusal.reason.clone(), undo, fix }
+                let text = refusal.said().to_owned();
+                Trouble { why: refusal.details.join("\n"), why_open: self.why.as_ref() == Some(&text), text, undo, fix }
             }));
         }
         view

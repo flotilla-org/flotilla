@@ -59,12 +59,15 @@ pub struct PickerRowView {
 }
 
 /// Something a start would be refused for; with `undo` a row's key, undoing
-/// that row mends it, as `fix` says.
+/// that row mends it, as `fix` says. `why` is what stands behind it, by line,
+/// for WHEELHOUSE_PICKER_TOGGLE_WHY to show and hide; empty when that is all.
 #[repr(C)]
 pub struct PickerTroubleView {
     pub text: Text,
     pub undo: Text,
     pub fix: Text,
+    pub why: Text,
+    pub why_open: u32,
 }
 
 /// What a picker shows: wheelhouse_core::picker::View. Borrowed until the
@@ -109,6 +112,8 @@ pub const WHEELHOUSE_PICKER_UNDO: u32 = 7;
 pub const WHEELHOUSE_PICKER_RESTORE: u32 = 8;
 /// Ask flotilla again.
 pub const WHEELHOUSE_PICKER_RETRY: u32 = 9;
+/// Show or hide what stands behind the trouble whose text is `value`.
+pub const WHEELHOUSE_PICKER_TOGGLE_WHY: u32 = 10;
 
 /// Answers a picker's `flotilla convoy preview` in place of running it: 1
 /// with the document in `answer`, or 0 with why there is none. Borrowed
@@ -178,6 +183,8 @@ impl Shown {
             text: Text::borrowed(&trouble.text),
             undo: Text::borrowed(&trouble.undo),
             fix: Text::borrowed(&trouble.fix),
+            why: Text::borrowed(&trouble.why),
+            why_open: trouble.why_open as u32,
         };
         let choices: Vec<Vec<_>> = view.rows.iter().map(|row| row.choices.iter().map(choice).collect()).collect();
         let row = |(row, choices): (&Row, &Vec<PickerChoiceView>)| PickerRowView {
@@ -356,7 +363,7 @@ pub unsafe extern "C" fn wheelhouse_picker_show(
     .is_some() as u32
 }
 
-/// Do WHEELHOUSE_PICKER_CHOOSE_WORKFLOW to _RETRY in the picker in
+/// Do WHEELHOUSE_PICKER_CHOOSE_WORKFLOW to _TOGGLE_WHY in the picker in
 /// `workspace`; 0, and why, when it can't be done.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_picker_act(
@@ -386,6 +393,7 @@ pub unsafe extern "C" fn wheelhouse_picker_act(
             WHEELHOUSE_PICKER_UNDO => form.undo(&key, memory),
             WHEELHOUSE_PICKER_RESTORE => form.restore(),
             WHEELHOUSE_PICKER_RETRY => form.retry(),
+            WHEELHOUSE_PICKER_TOGGLE_WHY => form.toggle_why(&value),
             _ => return Err(format!("no picker act {act}")),
         }
         picker.changed = true;

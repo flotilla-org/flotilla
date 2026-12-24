@@ -103,7 +103,7 @@ uishell_connect_page(UIShell_ConnectViewState *v, UIShell_ConnectShown *shown, V
     Vec2F32 end = {0};
     y += l->space_s;
     y += uishell_text(l, root, v2f32(x0, y), w, stands, color, str8_lit("connect_tender"), &end);
-    if(link.size && uishell_link(l, root, end, x0, x1, &y, link, str8_lit("connect_tender"))) { asked.act = UIShell_ConnectAct_TryAgain; }
+    if(link.size && uishell_link(l, root, &end, x0, x1, &y, link, str8_lit("connect_tender"))) { asked.act = UIShell_ConnectAct_TryAgain; }
   }
 
   //- Who this machine is.
