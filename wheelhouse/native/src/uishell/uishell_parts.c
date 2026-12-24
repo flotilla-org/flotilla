@@ -794,6 +794,83 @@ uishell_tab(UIShell_Look *l, Rng2F32 rect, String8 label, String8 id, B32 on)
   return ui_clicked(ui_signal_from_box(tab));
 }
 
+// What an icon button shows: its icon (none: only the text), and after it a
+// short text, such as the key that does the same.
+internal DR_FStrList
+uishell_button_icon_fstrs(Arena *arena, UIShell_Look *l, RD_IconKind icon, String8 text)
+{
+  DR_FStrList fstrs = {0};
+  DR_FStrParams params = {l->font, ui_top_text_raster_flags(), l->text, l->size};
+  if(icon != RD_IconKind_Null)
+  {
+    dr_fstrs_push_new(arena, &fstrs, &params, rd_icon_kind_text_table[icon], .font = rd_font_from_slot(RD_FontSlot_Icons),
+                      .raster_flags = rd_raster_flags_from_slot(RD_FontSlot_Icons));
+    if(text.size) { dr_fstrs_push_new(arena, &fstrs, &params, str8_lit(" ")); }
+  }
+  if(text.size) { dr_fstrs_push_new(arena, &fstrs, &params, text, .color = icon != RD_IconKind_Null ? l->muted : l->text); }
+  return fstrs;
+}
+
+internal F32
+uishell_button_icon_width(UIShell_Look *l, RD_IconKind icon, String8 text)
+{
+  if(icon == RD_IconKind_Null || !text.size) { return l->control_h; }
+  Temp scratch = scratch_begin(0, 0);
+  DR_FStrList fstrs = uishell_button_icon_fstrs(scratch.arena, l, icon, text);
+  F32 width = Max(l->control_h, ceil_f32(dr_dim_from_fstrs(0, &fstrs).x + l->space_s*2));
+  scratch_end(scratch);
+  return width;
+}
+
+// An icon button: an icon, or a sign the text font has (icon Null), with a
+// wash under the pointer or while `on`. `about` is its tooltip.
+internal UI_Signal
+uishell_button_icon(UIShell_Look *l, Rng2F32 rect, RD_IconKind icon, String8 text, String8 about, B32 on, UI_Key key)
+{
+  UI_Box *button = &ui_nil_box;
+  UI_Rect(rect) UI_CornerRadius(l->radius_small) UI_TextAlignment(UI_TextAlign_Center) UI_TextPadding(0) UI_BackgroundColor(l->hover)
+  {
+    button = ui_build_box_from_key(UI_BoxFlag_Clickable|UI_BoxFlag_DrawText|UI_BoxFlag_DrawHotEffects|UI_BoxFlag_DrawActiveEffects|
+                                   UI_BoxFlag_DisableTextTrunc|UI_BoxFlag_DisableFocusOverlay|UI_BoxFlag_DisableFocusBorder|
+                                   (on ? UI_BoxFlag_DrawBackground : 0), key);
+    DR_FStrList fstrs = uishell_button_icon_fstrs(ui_build_arena(), l, icon, text);
+    ui_box_equip_display_fstrs(button, &fstrs);
+  }
+  uishell_focus_ring(l, button);
+  UI_Signal sig = ui_signal_from_box(button);
+  if(ui_hovering(sig) && about.size && !rd_drag_is_active()) UI_Tooltip RD_Font(RD_FontSlot_Main)
+  {
+    ui_state->tooltip_anchor_key = button->key;
+    ui_label(about);
+  }
+  return sig;
+}
+
+// A handle: a grip, and after it the name of what it drags, cut short where
+// it has no room.
+internal UI_Signal
+uishell_handle(UIShell_Look *l, Rng2F32 rect, String8 name, UI_Key key)
+{
+  UI_Box *handle = &ui_nil_box;
+  UI_Rect(rect) UI_CornerRadius(l->radius_small) UI_TextAlignment(name.size ? UI_TextAlign_Left : UI_TextAlign_Center)
+    UI_TextPadding(name.size ? l->space_s : 0) UI_HoverCursor(WM_Cursor_HandPoint)
+  {
+    handle = ui_build_box_from_key(UI_BoxFlag_Clickable|UI_BoxFlag_DrawText|UI_BoxFlag_DrawHotEffects|UI_BoxFlag_DrawActiveEffects|
+                                   (name.size ? 0 : UI_BoxFlag_DisableTextTrunc)|UI_BoxFlag_DisableFocusOverlay|UI_BoxFlag_DisableFocusBorder, key);
+    DR_FStrList fstrs = {0};
+    DR_FStrParams params = {l->font, ui_top_text_raster_flags(), l->text, l->size};
+    dr_fstrs_push_new(ui_build_arena(), &fstrs, &params, str8_lit("⋮⋮"), .color = l->muted);
+    if(name.size)
+    {
+      dr_fstrs_push_new(ui_build_arena(), &fstrs, &params, str8_lit("  "));
+      dr_fstrs_push_new(ui_build_arena(), &fstrs, &params, push_str8_copy(ui_build_arena(), name));
+    }
+    ui_box_equip_display_fstrs(handle, &fstrs);
+  }
+  uishell_focus_ring(l, handle);
+  return ui_signal_from_box(handle);
+}
+
 // Wrapped text at `at`, `w` wide; returns its height, and where its last
 // line ends, for a link to follow it.
 internal F32

@@ -148,7 +148,7 @@ async fn distinct_cooldowns_block_all_observation_reads() {
     let expires_at = tokio::time::Instant::now()
         + observation_cache_delay(observation_rate_limit_error(&result).and_then(ObservationError::retry_at), now);
     source.cache.lock().await.insert(
-        ("flotilla".into(), "github.com".into(), "team/repo".into()),
+        ("flotilla".into(), "github.com".into(), "team/repo".into(), None),
         Arc::new(Mutex::new(Some(
             CachedObservation::builder()
                 .expires_at(expires_at)

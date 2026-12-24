@@ -583,17 +583,17 @@ internal UI_BOX_CUSTOM_DRAW(uishell_table_list_draw)
 
 // A list's tabs, in one row, or as many as they need. Returns their height.
 internal F32
-uishell_table_tabs(UIShell_TableState *state, RD_ViewAddress view, UI_Box *root, F32 width)
+uishell_table_tabs(UIShell_TableState *state, UI_Box *root, F32 width)
 {
   UIShell_Look look = uishell_look(), *l = &look;
   F32 x = l->space_xs, y = l->space_xs;
-  F32 x1 = Min(width - l->space_xs, uishell_panel_menu_clear(view, root));
+  F32 x1 = width - l->space_xs;
   U64 count = 0;
   for(WheelhouseText tab; (tab = wheelhouse_table_tab(state->table, count)).data != 0; count += 1)
   {
     String8 label = uishell_table_text(tab);
     F32 w = Min(uishell_button_width(l, label), width - 2*l->space_xs);
-    if(x > l->space_xs && x + w > x1) { x = l->space_xs; y += l->control_h + l->space_xs; x1 = width - l->space_xs; }
+    if(x > l->space_xs && x + w > x1) { x = l->space_xs; y += l->control_h + l->space_xs; }
     B32 on = wheelhouse_table_tab_is(state->table, count) != 0, clicked = 0;
     // Left and right go through them from the list.
     UI_Parent(root) UI_Focus(UI_FocusKind_Off)
@@ -1563,7 +1563,7 @@ WH_VIEW_UI_FUNCTION_DEF(table)
   if(row_focused) { state->filter_focused = 0; }
   F32 bar_h = 0;
   B32 list = wheelhouse_table_is_list(state->table) != 0;
-  if(list) { bar_h = uishell_table_tabs(state, ctx->settings.view, root, dim.x); }
+  if(list) { bar_h = uishell_table_tabs(state, root, dim.x); }
   else if(state->filter_support & BINNACLE_QUICK_FILTER)
   {
     bar_h = line;

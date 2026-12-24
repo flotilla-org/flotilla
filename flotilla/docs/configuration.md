@@ -27,6 +27,43 @@ its ManifestRoot names both fleets as its source failure, which the host reports
 degraded conditions until a revision names this host's fleet. A charter whose designation names
 no homes is refused in the same way.
 
+## The daemon a client uses
+
+`flotilla`, its TUI, `flotilla table` and `flotilla mcp` all act on one daemon, the first of these
+that is named:
+
+1. `--daemon`, or `--socket` for a socket on this machine.
+2. `FLOTILLA_DAEMON`, then `FLOTILLA_DAEMON_SOCKET`.
+3. This machine's own flotillad.
+
+`--daemon` and `FLOTILLA_DAEMON` take the same names:
+
+```sh
+# A home of a fleet, by the front door it publishes, through this machine's Tender.
+export FLOTILLA_DAEMON="tender/<fingerprint>:flotilla/http/<fleet>/<home>"
+# Or a daemon on another machine, over ssh.
+export FLOTILLA_DAEMON="ssh://robert@kiwi"
+```
+
+A machine needs only Tender and `flotilla` to use a fleet: pair its Tender with the home's
+(`tender trust pair`), list its fingerprint under a person in the fleet's designation (below), and
+name the home as above; `tender bindings` lists the doors this machine is offered. What is done then
+is done as that person. When the door cannot be used, the command says which it is: no Tender here,
+no Binding yet, no route to the home, or this machine not listed in the fleet, with its fingerprint.
+
+No client starts a flotillad. Where the fleet's service is installed, a client that finds none
+running asks launchd or systemd to start it. Otherwise it says that none runs here. To run one, use
+`flotilla daemon`.
+
+Commands that manage this machine's daemon (`flotilla daemon …`, `flotilla daemon-bridge`,
+`fleet check`, `fleet status`, `fleet post-install` and `web login`) refuse another daemon.
+
+On a machine that uses another's daemon, paths mean different things by command:
+
+- `artifact get` writes the file on this machine.
+- `repo add`, `convoy … create --adopt-checkout` and other paths in a command name files on the home's machine.
+- `[convoy] auto_attach`, key bindings and open views are read from this machine's configuration.
+
 ## The fleet's homes and people
 
 The charter's `FleetDesignation` lists who reaches the fleet's front doors, by Tender instance
@@ -942,6 +979,57 @@ than this one cannot read a `flotilla-work` declaration: author it only once eve
 host has rolled. The `github-app` source, with `app_id_path` and
 `private_key_path`, stays for an operator who runs their own App.
 
+### Which credential reads a project's GitHub
+
+`flotillad` itself reads GitHub: default branches, change requests with their
+checks and reviews, issues, the dispatch board, and the check that a credential
+is there before a convoy is admitted. One rule decides who makes each read:
+
+- **A project granted a `flotilla-work` credential** is read with a token minted
+  from it. The project's `CredentialGrant` is the switch; there is no other setting.
+- **Every other project** is read with this host's `gh` login. A `github-app`
+  credential changes how the crews work, not who reads.
+
+A grant with a `repositories` or `repository_trust` selector covers only the
+repositories it selects; the project's others stay with the host login. A grant's
+`roles` do not matter here. A tracker outside the project's repositories is read
+with the project's credential.
+
+A granted project is never read with the host login instead. A refusal, a missing
+permission or a flotilla.work that cannot be reached is reported naming the
+credential, and says "could not be checked" when that is all that is known.
+Budgets, rate limits and cached answers belong to one credential, so a limit on one
+leaves the other projects reading; `flotilla host list` shows a row for each.
+
+Two projects can name the same repository. Reads made for a known project, such as
+admission's credential check, use that project's grant. Reads of the repository
+itself are made once for all of them, with the credential of the earliest created
+project that is granted one, and with the host login only when none is.
+
+The tokens stay in the daemon's memory. Each is narrowed to the granted
+repositories of one owner and to these permissions, all at `read`:
+
+| Permission | What it reads |
+|---|---|
+| `metadata` | the repository and its default branch |
+| `contents` | the commits of a change request |
+| `pull_requests` | change requests, reviews, review threads and comments |
+| `issues` | issues, their fields, dependencies and comments |
+| `checks` | check runs |
+| `statuses` | commit statuses |
+
+The App must have all six, at `read` or `write`, and so must the declaration's own
+`permissions` where it lists any. A token is not minted without them, and the error
+names those that are missing. A grant's `permissions` limit its crews and not these
+reads.
+
+A read past half of a token's hour renews it. Removing the relay's binding therefore
+stops the reads within 30 minutes; revoking the token, or uninstalling the App,
+stops them at the next read. Removing the grant returns the project to the host
+login. `flotillad` closes, merges and edits change requests only as the host login,
+so those commands are refused for a granted project; its crews do them with their
+own tokens. The host needs the `gh` command, but not a login, for a granted project.
+
 ## Pushes to a person
 
 When a Message addressed to a person is admitted (a crew's question, an escalated
@@ -1617,8 +1705,8 @@ endpoint's fields as the `terminal_session` table describes them. A refusal prin
 and kind (`refusal`) with the structured `matches` (each `address`, `recipe` and, for one that
 has ended, `reason`), and exits 1.
 
-With `--daemon ssh://…` or `FLOTILLA_DAEMON`, the tables are read from that daemon through
-`ssh … flotilla daemon-bridge` and the Binding is still this host's Tender's, so the viewer is
+With [another daemon named](#the-daemon-a-client-uses), the tables are read from it, through this
+host's Tender or `ssh … flotilla daemon-bridge`, and the Binding is still this host's Tender's, so the viewer is
 the same on every platform.
 
 ### Windows viewers

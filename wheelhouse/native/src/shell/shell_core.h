@@ -803,6 +803,10 @@ struct RD_WindowState
   UIShell_ConsumedChord edit_chord_held[WM_Key_COUNT];
   B32 menu_bar_focused;
 
+  // Arrange mode, and what the core says of it for this frame.
+  WheelhouseArrange *arrange;
+  WheelhouseArrangeState arrange_state;
+
   // The panel menu (#827): the View it was opened for, and a request from
   // the `panel_menu` command for the frame to open it.
   RD_ViewAddress panel_menu_view;
@@ -1170,6 +1174,11 @@ struct RD_State
   // A side tab strip's divider being dragged: the width it shows, set in
   // the panel's Presentation State when the drag ends.
   struct { B32 active; RD_PanelAddress panel; F32 em; } tab_strip_drag;
+  // A dragged View brings the rest of its panel's tabs.
+  B32 drag_drop_whole_panel;
+  // A View Dock's seam dragged while arranging: the share it shows, set in
+  // the host's Presentation State when the drag ends.
+  struct { B32 active; RD_ViewAddress host; F32 share; } dock_seam_drag;
 
   // rjf: cfg state
   CFG_State *cfg;
@@ -1271,6 +1280,9 @@ struct UIShell_WorkspaceMount
   // Both show a boundary drag in flight, not the live arrangement
   // (rd_boundary_resize_show).
   B32 resizing;
+  // Where its panels are laid out while a drag shows them somewhere else.
+  // Empty: where they are shown.
+  Rng2F32 laid_out;
 };
 
 typedef struct UIShell_MaterializedWorkspace UIShell_MaterializedWorkspace;
@@ -1585,7 +1597,18 @@ internal RD_ViewAddress rd_dock_host_from_owner_id(RD_PanelOwner owner);
 internal B32 rd_dock_return(RD_ViewAddress view);
 internal B32 rd_dock_hosted_by(RD_PanelOwner owner, RD_ViewAddress view);
 internal B32 rd_view_has_dock(RD_ViewAddress view);
-internal Rng2F32 rd_view_dock_ui(RD_ViewAddress host, Rng2F32 rect);
+internal RD_ViewAddress rd_view_dock_host(RD_ViewAddress view);
+internal B32 rd_view_dock_collapsed(RD_ViewAddress host);
+internal void rd_view_dock_set_collapsed(RD_ViewAddress host, B32 collapsed);
+internal String8List rd_view_facets(Arena *arena, RD_ViewAddress host);
+internal B32 rd_view_dock_fits(RD_ViewAddress host, F32 width);
+internal F32 rd_view_dock_share(RD_ViewAddress host);
+internal F32 rd_view_dock_width(RD_ViewAddress host, F32 width, F32 share);
+internal void rd_view_dock_ui(RD_ViewAddress host, Rng2F32 laid_out, Rng2F32 shown);
+internal void rd_panel_menu_items(RD_PanelNode *panel, U64 panel_count, RD_ViewAddress view, B32 has_strip, UI_Key anchor);
+internal U64 rd_panel_leaf_count(RD_PanelTree *tree);
+internal void rd_view_dock_edge_drop_ui(RD_ViewAddress host, Rng2F32 rect);
+internal B32 uishell_route_command_activation(Arena *arena, RD_WindowState *ws, WM_Event *event, B32 terminal, B32 allow_text);
 internal void rd_arrangements_set(RD_Arrangement **arrangements, U64 count);
 // The owner's host: a window or a workspace node.
 internal CFG_Node *rd_cfg_from_panel_owner(RD_PanelOwner owner);

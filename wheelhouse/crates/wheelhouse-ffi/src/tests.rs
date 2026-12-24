@@ -1254,6 +1254,7 @@ mod arrangement_abi {
                 tabbed(WHEELHOUSE_INTENT_SHIFT_TAB, PanelId(0), Some(t), None, Some(if *forward { Dir::Right } else { Dir::Left }))
             }
             Intent::RotateColumns { panel, .. } => tabbed(WHEELHOUSE_INTENT_ROTATE_COLUMNS, *panel, None, None, None),
+            Intent::SwapPanel { panel, .. } => tabbed(WHEELHOUSE_INTENT_SWAP_PANEL, *panel, None, None, None),
         }
     }
 
@@ -1273,7 +1274,7 @@ mod arrangement_abi {
         let t = draw_tab(&tc, &a, next_tab);
         let after = tc.draw(gs::booleans()).then(|| draw_tab(&tc, &a, next_tab));
         let from_b = tc.draw(gs::booleans()) && !tabs(&b).is_empty();
-        let intent = match tc.draw(gs::integers::<u8>().max_value(11)) {
+        let intent = match tc.draw(gs::integers::<u8>().max_value(12)) {
             0 => Intent::SelectTab { owner, panel: p, tab: after },
             1 => Intent::MoveTab { owner, tab: t, to: p, after },
             2 => Intent::CloseTab { owner, tab: t },
@@ -1293,6 +1294,7 @@ mod arrangement_abi {
             8 => Intent::CycleTab { owner, panel: p, forward: tc.draw(gs::booleans()) },
             9 => Intent::ShiftTab { owner, tab: t, forward: tc.draw(gs::booleans()) },
             10 => Intent::RotateColumns { owner, panel: p },
+            11 => Intent::SwapPanel { owner, panel: p },
             _ => Intent::EqualizePanel { owner, panel: p },
         };
         let hidden: Vec<Tab> = vec![];

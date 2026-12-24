@@ -124,10 +124,11 @@ window's sidebar arrangement, the live copy of the Dashboard's sidebar
 arrangement that the core keeps (`native/src/uishell/uishell_sidebar_store.c`). The shared panel renderer gives every sidebar
 panel a section header, whose titles are its Views' tabs. Ordinary workspace
 content shows tabs once a panel has two Views, or while a View from another
-panel is dragged over it (`dock::presentation`). A panel of one View has no tab bar: its `⋯`
-floats at its top right while the pointer is over it or its menu is open
-(`panel_menu`, Ctrl+Alt+.), the `⋯` drags its View, and a drop anywhere on
-the panel adds the View. Placement creation, moves, drops and restore use the existing
+panel is dragged over it (`dock::presentation`). A panel of one View has no tab bar, and
+nothing over its content: its menu opens by `panel_menu` (Ctrl+Alt+.) or from
+its View's icon in the Tool Strip, it is dragged from there or in
+[Arrange mode](arrange-mode.md), and a drop anywhere on the panel adds the
+View. Placement creation, moves, drops and restore use the existing
 `rd_dock_check` rules. No placement hints were added to KDL.
 
 The human review clarified the level boundary: a View may dock only on its

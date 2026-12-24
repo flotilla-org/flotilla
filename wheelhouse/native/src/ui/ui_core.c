@@ -423,6 +423,22 @@ ui_box_is_nil(UI_Box *box)
   return box == 0 || box == &ui_nil_box;
 }
 
+internal B32
+ui_box_is_scaled(UI_Box *box)
+{
+  return box->shown_rect.x1 > box->shown_rect.x0 && box->shown_rect.y1 > box->shown_rect.y0;
+}
+
+// From where `box` is laid out to where it is shown.
+internal Mat3x3F32
+ui_xform_from_scaled_box(UI_Box *box)
+{
+  Vec2F32 from = dim_2f32(box->rect), to = dim_2f32(box->shown_rect);
+  Mat3x3F32 scale = make_scale_3x3f32(v2f32(to.x/Max(1.f, from.x), to.y/Max(1.f, from.y)));
+  Mat3x3F32 to_origin = make_translate_3x3f32(v2f32(-box->rect.x0, -box->rect.y0));
+  return mul_3x3f32(make_translate_3x3f32(box->shown_rect.p0), mul_3x3f32(scale, to_origin));
+}
+
 internal UI_BoxRec
 ui_box_rec_df_skip_children(UI_Box *box, UI_Box *root, U64 sib_member_off)
 {
@@ -2706,6 +2722,7 @@ ui_build_box_from_key(UI_BoxFlags flags, UI_Key key)
     MemoryZeroStruct(&box->draw_bucket);
     MemoryZeroStruct(&box->surface_effect); // set conditionally; a stale string would dangle into a dead arena
     MemoryZeroArray(box->surface_effect_params);
+    MemoryZeroStruct(&box->shown_rect);
     box->annotation = 0;
   }
   

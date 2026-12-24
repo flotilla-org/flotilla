@@ -912,7 +912,7 @@ fn classified_rest_outcomes(timestamp: i64, has_next_page: bool, total_count: u3
             for retry_at in [None, Some(chrono::DateTime::from_timestamp(timestamp, 0).expect("deadline"))] {
                 outcomes.push(Err({
                     let limit = GithubRateLimit { kind, retry_at, retry_source };
-                    limit.observation_error("REST core".into())
+                    limit.observation_error("REST core".into(), flotilla_forge_github::forge_budget::HOST_IDENTITY)
                 }));
             }
         }

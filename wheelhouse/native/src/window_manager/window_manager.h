@@ -136,6 +136,9 @@ typedef enum WM_EventKind
   // A pinch on a trackpad: `delta.x` is how much it grew (0.1 is a tenth
   // bigger), at `pos`. macOS only for now.
   WM_EventKind_Magnify,
+  // The modifiers held changed by a key that sends no press of its own
+  // (macOS's Command): `modifiers` is what is held now.
+  WM_EventKind_ModifiersChange,
   WM_EventKind_PopupDismissed, // the compositor dismissed the owner's popup menu
   WM_EventKind_COUNT
 }

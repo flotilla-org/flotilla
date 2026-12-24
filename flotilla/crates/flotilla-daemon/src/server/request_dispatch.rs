@@ -301,6 +301,11 @@ impl<'a> RequestDispatcher<'a> {
                 if name.split_once('/').is_some_and(|(namespace, _)| namespace != caller.namespace) {
                     return Err(DispatcherError::new(DispatcherErrorClass::Forbidden, "crew artifact reads cannot cross namespaces"));
                 }
+            } else if self.caller.via.is_some() {
+                return Err(DispatcherError::new(
+                    DispatcherErrorClass::Forbidden,
+                    "a path names a file on this home, not on the caller's machine; read the artifact's content instead",
+                ));
             }
             let blobs = self.remote_command_router.blob_store()?;
             let reads = self.daemon.resource_reads();
@@ -322,12 +327,7 @@ impl<'a> RequestDispatcher<'a> {
                     }
                 }
             }
-            let view_url =
-                artifact.as_ref().and_then(|artifact| flotilla_config::artifact_view_url(&artifact.spec, &stores)).or_else(|| {
-                    crate::blobs::BlobDigest::parse(&reference)
-                        .ok()
-                        .and_then(|digest| flotilla_config::artifact_view_url_for_digest(digest.as_str(), &stores))
-                });
+            let view_url = service.view_url(artifact.as_ref(), &reference, &stores);
             let (runner, destination_path) = if let Some(caller) = self.caller.crew.as_ref() {
                 let session = service.caller_session(crews.as_ref(), caller)?;
                 let runner = self

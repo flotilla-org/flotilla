@@ -62,6 +62,7 @@ uishell_shell_window_menu_specs(void)
     UIShell_MenuCmd("close_window", 'c'),
     UIShell_MenuCmd("toggle_fullscreen", 'f'),
     UIShell_MenuCmd("toggle_tool_strip", 't'),
+    UIShell_MenuCmd("toggle_arrange", 'a'),
     UIShell_MenuSep(),
     UIShell_MenuCmd("workspace_settings", 'p'),
     UIShell_MenuCmd("window_settings", 's'),
@@ -1154,6 +1155,80 @@ uishell_dispatch_panel_command(String8 name)
     intent.panel = panel.id;
     rd_arrangement_apply_intent(intent);
   }
+  else if(str8_match(name, str8_lit("swap_panel"), 0))
+  {
+    RD_PanelAddress panel = uishell_regs()->panel;
+    WheelhouseArrangementIntent intent = rd_arrangement_intent(WHEELHOUSE_INTENT_SWAP_PANEL, panel.owner);
+    intent.panel = panel.id;
+    rd_arrangement_apply_intent(intent);
+  }
+  else if(str8_match(name, str8_lit("move_panel"), 0))
+  {
+    // Its tabs go together: the first by the drop, the rest after it.
+    Temp scratch = scratch_begin(0, 0);
+    RD_PanelAddress from = uishell_regs()->panel, to = uishell_regs()->dst_panel;
+    Dir2 dir = uishell_regs()->dir2;
+    UIShell_WorkspaceMount mount = uishell_workspace_mount_from_panel_owner(scratch.arena, from.owner);
+    RD_PanelNode *panel = rd_panel_node_from_id(mount.panel_tree.root, from.id);
+    B32 allowed = rd_panel_exists(to) && !rd_panel_address_match(from, to);
+    for(RD_ViewAddressNode *n = panel->tabs.first; n != 0 && allowed; n = n->next)
+    { allowed = rd_dock_move_allowed(scratch.arena, "move", n->v, to, dir); }
+    RD_ViewAddress prev = uishell_regs()->prev_tab, selected = panel->selected_tab;
+    for(RD_ViewAddressNode *n = panel->tabs.first; n != 0 && allowed; n = n->next)
+    {
+      RD_ViewAddress moved = n->v;
+      RD_ArrangementDrop drop = uishell_drop_view(n->v, to, dir, prev, &moved);
+      if(drop.panel == 0) { break; }
+      if(rd_view_address_match(n->v, selected)) { selected = moved; }
+      to.id = drop.panel;
+      dir = Dir2_Invalid;
+      prev = moved;
+    }
+    if(allowed && panel->tabs.count != 0)
+    {
+      UIShell_RegsScope(.panel = to, .view = selected, .tab = selected)
+      {
+        uishell_push_cmd_current(str8_lit("focus_tab"));
+        uishell_push_cmd_current(str8_lit("focus_panel"));
+      }
+    }
+    scratch_end(scratch);
+  }
+  else if(str8_match(name, str8_lit("fill_workspace"), 0))
+  {
+    RD_WindowState *ws = rd_window_state_from_cfg(cfg_node_from_id(uishell_regs()->window));
+    RD_PanelAddress panel = uishell_regs()->panel;
+    // A dock's panel is inside its host's, which is what can fill.
+    if(panel.owner.kind == RD_PanelOwnerKind_Dock) { panel = rd_panel_from_view(rd_dock_host_from_owner_id(panel.owner)); }
+    if(ws->arrange && panel.owner.kind == RD_PanelOwnerKind_Workspace && rd_panel_exists(panel))
+    {
+      // Only the focused panel fills, so it is that before the next frame.
+      rd_panel_focus_mark(panel);
+      UIShell_RegsScope(.panel = panel) { uishell_push_cmd_current(str8_lit("focus_panel")); }
+      wheelhouse_arrange_fill(ws->arrange, rd_cfg_from_panel_owner(panel.owner)->id, panel.id);
+      rd_request_frame();
+    }
+  }
+  else if(str8_match(name, str8_lit("toggle_dock"), 0))
+  {
+    RD_ViewAddress host = rd_view_dock_host(uishell_regs()->view);
+    if(rd_view_address_is_nil(host)) { log_user_errorf("This view has no dock."); }
+    else { rd_view_dock_set_collapsed(host, !rd_view_dock_collapsed(host)); }
+  }
+  else if(str8_match(name, str8_lit("show_terminal"), 0) ||
+          str8_match(name, str8_lit("show_conversation"), 0) ||
+          str8_match(name, str8_lit("show_page"), 0))
+  {
+    Temp scratch = scratch_begin(0, 0);
+    String8 facet = str8_skip(name, str8_lit("show_").size);
+    RD_ViewAddress host = rd_view_dock_host(uishell_regs()->view);
+    B32 found = 0;
+    String8List facets = rd_view_facets(scratch.arena, host);
+    for(String8Node *n = facets.first; n != 0; n = n->next) { found |= str8_match(n->string, facet, 0); }
+    if(found) { uishell_store_switch_facet(rd_cfg_from_view(host), facet); }
+    else { log_user_errorf("This view has no %S to show.", facet); }
+    scratch_end(scratch);
+  }
   else if(str8_match(name, str8_lit("next_panel"), 0) ||
           str8_match(name, str8_lit("prev_panel"), 0))
   {
@@ -1536,6 +1611,15 @@ uishell_dispatch_window_command(String8 name)
     cfg_node_new_replace(rd_state->cfg, show, rd_setting_b32_from_name(str8_lit("show_tool_strip")) ? str8_lit("0") : str8_lit("1"));
     for(RD_WindowState *ws = rd_state->first_window_state; ws != &rd_nil_window_state; ws = ws->order_next)
     { ws->window_layout_reset = 1; }
+  }
+  else if(str8_match(name, str8_lit("toggle_arrange"), 0))
+  {
+    RD_WindowState *ws = rd_window_state_from_cfg(cfg_node_from_id(uishell_regs()->window));
+    if(ws->arrange)
+    {
+      wheelhouse_arrange_toggle(ws->arrange);
+      rd_request_frame();
+    }
   }
   else if(str8_match(name, str8_lit("toggle_fullscreen"), 0))
   {
