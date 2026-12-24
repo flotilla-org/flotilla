@@ -3535,6 +3535,30 @@ entry_point(CmdLine *cmdline)
     StateCheck(state_count_from(ws->sidebar, project, fleet, own_id, &stale) == 1 && !stale);
     state_write(dir, "subscriptions_fresh.txt");
 
+    //- Dismissing a failed convoy asks its own subscription's flotillad, and
+    // what that says comes back to the footer, until it is cleared or the
+    // convoy goes. The stand-in has no verbs, so it refuses.
+    {
+      String8 gone = str8_lit("project:fleet/convoy:gone");
+      String8 failed = str8_lit("{\"source_id\":\"flotilla-tables\",\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"convoy\",\"id\":\"project:fleet/convoy:gone\"}},"
+        "\"set\":{\"entity.kind\":{\"value\":{\"type\":\"text\",\"value\":\"convoy\"}},\"entity.id\":{\"value\":{\"type\":\"text\",\"value\":\"project:fleet/convoy:gone\"}},"
+        "\"subject.state\":{\"value\":{\"type\":\"text\",\"value\":\"Failed\"}}},\"unset\":[]}");
+      String8 left = str8_lit("{\"source_id\":\"flotilla-tables\",\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"convoy\",\"id\":\"project:fleet/convoy:gone\"}},"
+        "\"set\":{},\"unset\":[\"entity.kind\",\"entity.id\",\"subject.state\"]}");
+      String8 refused = str8_lit("convoy:project:fleet/convoy:gone: not dismissed: the fleet refused: HTTP ");
+      UIShell_SidebarIntent dismiss = {.some = 1, .kind = WHEELHOUSE_INTENT_DISMISS_CONVOY,
+        .entity = uishell_sidebar_entity(own_id, str8_lit("convoy"), gone)};
+      StateCheck(uishell_sidebar_apply_from(own, failed.str, failed.size) == 1);
+      state_click(ws, dismiss);
+      StateWaitFor(ws, str8_match(str8_prefix(uishell_sidebar_notice(scratch.arena, ws->sidebar), refused.size), refused, 0));
+      wheelhouse_clear_errors(ws->sidebar->core);
+      StateWaitFor(ws, ws->sidebar->model.error_count == 0);
+      state_click(ws, dismiss);
+      StateWaitFor(ws, ws->sidebar->model.error_count == 1);
+      StateCheck(uishell_sidebar_apply_from(own, left.str, left.size) == 1);
+      StateWaitFor(ws, ws->sidebar->model.error_count == 0);
+    }
+
     //- A subscription's entity has a hover card, as a local one does: its
     // row's card opens on the entity under the subscription's provider (the
     // same kind and ID from the host's provider is another entity) with its
