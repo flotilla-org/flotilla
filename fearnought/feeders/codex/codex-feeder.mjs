@@ -333,6 +333,13 @@ const say = (s) => process.stderr.write(s);
 
 // No outcome is success; Codex's interrupted turn is AG-UI's cancelled run.
 const outcome = (turn) => (turn.status === 'interrupted' ? { outcome: { type: 'cancelled' } } : {});
+// What failed a turn, in Codex's words, and its name for it: a bare name, or
+// one naming its details.
+function failure(turn) {
+  const info = turn.error?.codexErrorInfo;
+  const code = typeof info === 'string' ? info : Object.keys(info ?? {})[0];
+  return { message: turn.error?.message || 'the turn failed', ...(code ? { code } : {}) };
+}
 const TURN_ENDS = { completed: 'completed', interrupted: 'cancelled', failed: 'failed' };
 
 function onNotification(m, p) {
@@ -364,7 +371,8 @@ function onNotification(m, p) {
       // Codex holds each request open until it is answered, so each still gets one.
       if (thread.waits.size) resume_(thread, [...thread.waits.keys()].map((interruptId) => ({ interruptId, status: 'cancelled' })), false);
       if (!thread.runOpen) startRun(thread, {});
-      emit(thread, 'RunFinished', { runId: thread.runId, ...outcome(p.turn) });
+      if (p.turn.status === 'failed') emit(thread, 'RunError', failure(p.turn));
+      else emit(thread, 'RunFinished', { runId: thread.runId, ...outcome(p.turn) });
       thread.runOpen = false;
       thread.turnId = null;
       // Its terminals still running were left for later.
@@ -700,6 +708,7 @@ async function history(thread) {
       if (item.type === 'collabAgentToolCall' || item.type === 'subAgentActivity') agentItem(thread, item, item.startedAtMs ?? (t.startedAt ?? 0) * 1000);
     }
     if (t.status === 'inProgress') { thread.turnId = t.id; continue; }
+    // An error is news of a turn that just failed: one long over only ended.
     emit(thread, 'RunFinished', { runId: t.id, ...outcome(t) });
   }
   setStatus(thread, thread.turnId ? 'running' : 'idle');
@@ -720,7 +729,8 @@ ws.addEventListener('message', (e) => {
   onNotification(msg.method, msg.params);
 });
 ws.addEventListener('error', (e) => { console.error('websocket error', e.message ?? e); process.exit(1); });
-ws.addEventListener('close', () => { say('\n[app-server closed]\n'); process.exit(0); });
+// A feeder told to stop has exited before its connection closes: here the app-server went unasked.
+ws.addEventListener('close', () => { say('\n[app-server closed]\n'); process.exit(1); });
 
 ws.addEventListener('open', async () => {
   // Background terminals are stopped through an experimental method.

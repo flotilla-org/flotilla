@@ -37,7 +37,7 @@ use flotilla_provider_runtime::{
     execution_context::{BaseLayer, BoundLayer},
     ChannelLabel, CommandLines, CommandOutput, CommandProcess, CommandRunner,
 };
-use flotilla_resources::{lifecycle_reads::LifecycleReads, terminal_reads, terminal_records::TerminalRecord, unreadable};
+use flotilla_resources::{lifecycle_reads::LifecycleReads, terminal_reads, unreadable};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex, OnceCell};
@@ -859,7 +859,13 @@ impl<'a> VesselLiveness<'a> {
     pub(super) fn read(reads: &'a dyn LifecycleReads, environment: &str) -> Result<Self, String> {
         unreadable::none(unreadable::sessions_in(reads, Some(environment))?)?;
         let sessions = terminal_reads::listed(reads)?.into_iter().filter(|session| session.launch.environment == environment);
-        Ok(Self { reads, named: sessions.filter_map(|session| session.launch.vessel).collect() })
+        let mut named: BTreeSet<String> = sessions.filter_map(|session| session.launch.vessel).collect();
+        // A home that runs no feeders serves no feeder records.
+        if let Ok(feeders) = reads.feeders() {
+            let live = feeders.live()?.into_iter().filter(|launch| launch.environment == environment);
+            named.extend(live.map(|launch| launch.vessel));
+        }
+        Ok(Self { reads, named })
     }
 }
 
@@ -883,11 +889,11 @@ pub(super) struct VesselSessions {
 }
 
 impl VesselSessions {
-    async fn access(&self, launch: &TerminalRecord) -> Option<Result<Arc<VesselAccess>, String>> {
+    async fn access(&self, environment: &str, vessel: Option<&str>) -> Option<Result<Arc<VesselAccess>, String>> {
         let state = self.state.upgrade()?;
-        let profile = state.ssh_host.get(&launch.environment)?;
-        let Some(vessel) = launch.vessel.as_deref() else {
-            return Some(Err(format!("SSH host {} requires a session vessel identity", launch.environment)));
+        let profile = state.ssh_host.get(environment)?;
+        let Some(vessel) = vessel else {
+            return Some(Err(format!("SSH host {environment} requires a session vessel identity")));
         };
         Some(state.vessel_access(profile, vessel).await)
     }
@@ -895,8 +901,8 @@ impl VesselSessions {
 
 #[async_trait]
 impl flotilla_core::in_process::SshHostVesselAccess for VesselSessions {
-    async fn runner(&self, launch: &TerminalRecord) -> Option<Result<Arc<dyn CommandRunner>, String>> {
-        Some(self.access(launch).await?.map(|access| access.runner()))
+    async fn runner(&self, environment: &str, vessel: Option<&str>) -> Option<Result<Arc<dyn CommandRunner>, String>> {
+        Some(self.access(environment, vessel).await?.map(|access| access.runner()))
     }
 }
 

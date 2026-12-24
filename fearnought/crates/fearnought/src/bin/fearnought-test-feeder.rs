@@ -9,8 +9,10 @@
 //! `task`, which starts task `k1`; `hang`, which leaves its run open until
 //! it is stopped, so a prompt queued behind it waits, never to start, until
 //! it is withdrawn or the stop drops it;
-//! `spawn`, which declares a subagent's thread; `flood`, which writes
-//! thousands of events; and `exit`, which exits mid-run. An answer of `slow`
+//! `spawn`, which declares a subagent's thread; one with a line `fail JSON`,
+//! which ends its run in a `RunError` of those fields; one with a line
+//! `exit STATUS`, which exits with it mid-run; `flood`, which writes
+//! thousands of events; and `exit`, which exits mid-run with 3. An answer of `slow`
 //! is refused after a second, and task `cut`'s output fails after its first
 //! part.
 use std::collections::{HashMap, HashSet};
@@ -150,6 +152,17 @@ impl Feeder {
         emit(thread, "RunStarted", json!({"runId": run}));
         status(thread, "running");
         message(thread, prompt["id"].as_str().unwrap_or(&format!("{run}-u")), "user", text);
+        let failure = text.lines().find_map(|line| serde_json::from_str::<Value>(line.strip_prefix("fail ")?).ok());
+        if let Some(error) = failure.filter(Value::is_object) {
+            emit(thread, "RunError", error);
+            status(thread, "idle");
+            return Reply::ok(id, json!({}));
+        }
+        if let Some(code) = text.lines().find_map(|line| line.strip_prefix("exit ")?.parse().ok()) {
+            write(&Reply::ok(id, json!({})));
+            eprintln!("test feeder: told to exit {code}");
+            exit(code);
+        }
         match text {
             "ask" => {
                 let interrupt = format!("{run}-i");

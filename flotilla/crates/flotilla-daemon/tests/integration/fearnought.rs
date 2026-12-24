@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use flotilla_daemon_testkit::daemon::TestDaemon;
 use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FEEDER_FULFILMENT_KIND, FLEET_PROJECT};
-use flotilla_protocol::{commands::CommandValue, table::Row, CommandAction};
+use flotilla_protocol::{commands::CommandValue, table::Row, CommandAction, CrewCommandContext};
 use flotilla_resources::DispatchWeightsSpec;
 use tender_types::{api::PublicationEntry, Availability};
 
@@ -314,32 +314,6 @@ async fn a_tui_role_starts_no_server() {
     assert!(servers(&daemon).await.is_empty(), "no Fearnought server published");
 }
 
-// A feeder that ends on its own, its server's only one, is Lost with the reason, its server stops
-// and is withdrawn, and it is not started again.
-#[tokio::test(start_paused = true)]
-async fn a_feeder_that_exits_stops_its_idle_server_and_stays_stopped() {
-    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
-    let kind = host_direct_kind(&daemon).await;
-    let started = start(&daemon, "exits", &kind, "coding=dummy:feeder").await;
-    assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
-    let running = daemon.wait_row("the coder's feeder running", "process", "", |row| text(row, "state") == "Realised").await;
-    let socket =
-        servers_until(&daemon, "the vessel's server published", |listed| !listed.is_empty()).await[0].endpoint.clone().expect("a socket");
-
-    // Its feeder ends as a feeder's own exit does, through its server.
-    stop_feeder(&socket, text(&running, "identity")).await;
-    let ended = daemon
-        .wait_row("the feeder lost as it exited", "process", "", |row| {
-            text(row, "resource.name") == text(&running, "resource.name") && text(row, "state") == "Gone"
-        })
-        .await;
-    assert_eq!(text(&ended, "ending"), "Lost");
-    servers_until(&daemon, "the server withdrawn", |listed| listed.is_empty()).await;
-    socket_gone(&socket, "the server stopped").await;
-    tokio::time::sleep(Duration::from_secs(60)).await;
-    assert_eq!(daemon.rows("process", "").await.len(), 1, "no next launch");
-}
-
 /// Waits, in virtual time, until the server's socket is gone with its directory.
 async fn socket_gone(socket: &std::path::Path, what: &str) {
     for _ in 0..600 {
@@ -568,28 +542,6 @@ async fn a_running_feeder_is_no_launch_stall() {
     assert_eq!(launch_attention_after_the_bound(&daemon, "live").await, None);
 }
 
-// A feeder seat that ran is past its launch (#4622): once its feeder exits, it is no launch stall
-// however long the bound has passed, but a seat whose agent is gone, Stalled as a terminal seat's
-// is.
-#[tokio::test(start_paused = true)]
-async fn a_feeder_that_ran_and_exited_stalls_its_seat_and_is_no_launch_stall() {
-    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
-    let kind = host_direct_kind(&daemon).await;
-    let started = start(&daemon, "down", &kind, "coding=dummy:feeder").await;
-    assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
-    let running = daemon.wait_row("the coder's feeder running", "process", "", |row| text(row, "state") == "Realised").await;
-    let launch = text(&running, "resource.name").to_owned();
-    let socket =
-        servers_until(&daemon, "the vessel's server published", |listed| !listed.is_empty()).await[0].endpoint.clone().expect("a socket");
-    stop_feeder(&socket, text(&running, "identity")).await;
-    daemon
-        .wait_row("the feeder lost as it exited", "process", "", |row| text(row, "resource.name") == launch && text(row, "state") == "Gone")
-        .await;
-    assert_eq!(launch_attention_after_the_bound(&daemon, "down").await, None);
-    let convoy = daemon.list::<flotilla_resources::Convoy>().await.into_iter().find(|convoy| convoy.spec.role.starts_with("down"));
-    assert_eq!(convoy.as_ref().and_then(coder_phase), Some(flotilla_resources::CrewWorkPhase::Stalled), "{convoy:?}");
-}
-
 /// The phase of the coder's work in convoy `convoy`.
 fn coder_phase(convoy: &flotilla_resources::ResourceObject<flotilla_resources::Convoy>) -> Option<flotilla_resources::CrewWorkPhase> {
     let crew = convoy.status.as_ref()?.crew_work.values().find_map(|roles| roles.get("coder"))?;
@@ -625,37 +577,294 @@ async fn a_feeder_seat_reads_working_then_interrupted_when_its_server_is_lost() 
     tokio::join!(interrupted, kill_server(&socket));
 }
 
-// Behaviour (#4742): a feeder relaunched after its vessel's server is lost continues its crew's
-// conversation: the new launch resumes the thread its first launch ran, and its AgentSession is
-// identified with that thread.
+// Behaviour (#4742, #5410): a feeder whose vessel's server is lost, or that exits on its own, with
+// whatever status and however often, while its crew is wanted running, is relaunched as a
+// terminal's agent is, and continues its crew's conversation: the new launch resumes the thread its
+// first launch ran, its AgentSession is identified with that thread, and its seat reads Working
+// again.
 #[tokio::test(start_paused = true)]
-async fn a_feeder_relaunched_after_its_server_is_lost_continues_its_thread() {
+async fn a_feeder_that_ended_is_relaunched_and_continues_its_thread() {
+    use flotilla_resources::{Convoy, CrewWorkPhase};
     let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
     let kind = host_direct_kind(&daemon).await;
-    let started = start(&daemon, "continued", &kind, "coding=dummy:feeder").await;
+    let fed = Fed::start(&daemon, "continued", &kind).await;
+    let (mut launch, mut feeder) = (fed.session.clone(), fed.feeder.clone());
+    // The server is killed; the feeder is stopped; it crashes in a later turn. Its agent worked before
+    // each exit, so more of them in a row than an agent that does nothing is allowed end nothing.
+    for ending in ["server lost", "stopped", "crashed", "crashed", "crashed"] {
+        let relaunched = daemon.wait_row("the coder's feeder relaunched", "process", "", |row| {
+            text(row, "state") == "Realised" && !text(row, "resource.name").is_empty() && text(row, "resource.name") != launch
+        });
+        let end = async {
+            match ending {
+                "server lost" => kill_server(&fed.socket).await,
+                "stopped" => stop_feeder(&fed.socket, &feeder).await,
+                _ => drop(fed.resume(&daemon, "exit 1").await),
+            }
+        };
+        let (relaunched, ()) = tokio::join!(relaunched, end);
+        launch = text(&relaunched, "resource.name").to_owned();
+        feeder = text(&relaunched, "identity").to_owned();
+        let continued = daemon
+            .wait_row("the relaunch's thread identified", "agent_session", "", |row| {
+                text(row, "resource.name") == launch && !text(row, "thread_id").is_empty()
+            })
+            .await;
+        assert_eq!(text(&continued, "thread_id"), fed.thread, "the relaunch continues the thread ({ending})");
+        let working = |convoy: &flotilla_resources::ResourceObject<Convoy>| coder_phase(convoy) == Some(CrewWorkPhase::Working);
+        daemon.wait::<Convoy>("the coder Working again", |convoy| convoy.metadata.name == fed.convoy && working(convoy)).await;
+    }
+}
+
+// Behaviour (#5410, as #5155 for a terminal's agent): a feeder that exits at every launch before its
+// agent does anything, whatever its status, is launched three times and no more: its convoy fails
+// with the exit and what the feeder wrote last.
+#[tokio::test(start_paused = true)]
+async fn a_feeder_that_exits_at_every_launch_stops_and_says_why() {
+    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
+    let kind = host_direct_kind(&daemon).await;
+    for code in [0, 7] {
+        let name = format!("exits{code}");
+        let mut start = flotilla_dummy_fleet::catalog::dispatch(&name, CrewMix::Coder.workflow_name(), &kind);
+        let CommandAction::ConvoyStart { intent } = &mut start else { unreachable!("a convoy start") };
+        intent.agent_overrides = vec!["coding=dummy:feeder".parse().expect("the dummy harness declares it")];
+        // A line of its brief, which the test feeder does as told by.
+        intent.instruction = Some(format!("exit {code}"));
+        let started = daemon.execute(start).await;
+        assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
+        let convoy = convoy_named(&daemon, &name).await;
+        daemon
+            .wait::<flotilla_resources::Convoy>("the convoy failed, saying why", |found| {
+                let status = found.status.as_ref();
+                let message = status.and_then(|status| status.message.as_deref()).unwrap_or_default();
+                found.metadata.name == convoy
+                    && message.contains(&format!("exited with code {code} at launch, 3 times in a row"))
+                    && message.contains(&format!("test feeder: told to exit {code}"))
+            })
+            .await;
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+        let held = daemon.rows("process", "").await;
+        let vessel = convoy.split('#').next().expect("a name");
+        let mut launches: Vec<_> = held.iter().map(|row| text(row, "resource.name")).filter(|name| name.contains(vessel)).collect();
+        launches.sort_unstable();
+        launches.dedup();
+        assert_eq!(launches.len(), 3, "{launches:?}");
+    }
+}
+
+// A feeder launched while the probe for its program has given no answer waits, however long that
+// takes: the program is unknown, not missing. The wait is no launch that failed: once the probe
+// answers, the same launch runs, and only what then exits counts towards the limit.
+#[tokio::test(start_paused = true)]
+async fn a_feeder_waits_for_its_programs_probe_and_the_wait_is_no_failed_launch() {
+    let answers = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).test_feeder_answers(answers.clone()).tender(true).start().await;
+    let kind = host_direct_kind(&daemon).await;
+    let mut start = flotilla_dummy_fleet::catalog::dispatch("late", CrewMix::Coder.workflow_name(), &kind);
+    let CommandAction::ConvoyStart { intent } = &mut start else { unreachable!("a convoy start") };
+    intent.agent_overrides = vec!["coding=dummy:feeder".parse().expect("the dummy harness declares it")];
+    intent.instruction = Some("exit 7".to_owned());
+    let started = daemon.execute(start).await;
     assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
-    let first = daemon.wait_row("the coder's feeder running", "process", "", |row| text(row, "state") == "Realised").await;
-    let first = text(&first, "resource.name").to_owned();
-    let identified = daemon
-        .wait_row("the first launch's thread identified", "agent_session", "", |row| {
-            text(row, "resource.name") == first && !text(row, "thread_id").is_empty()
+    let convoy = convoy_named(&daemon, "late").await;
+    let vessel = convoy.split('#').next().expect("a name").to_owned();
+    let launches = || async {
+        let held = daemon.rows("process", "").await;
+        let mut launches: Vec<_> =
+            held.iter().map(|row| text(row, "resource.name").to_owned()).filter(|name| name.contains(&vessel)).collect();
+        launches.sort_unstable();
+        launches.dedup();
+        launches
+    };
+    let waiting = daemon.wait_row("the coder's feeder launched", "process", "", |row| text(row, "resource.name").contains(&vessel)).await;
+    tokio::time::sleep(Duration::from_secs(3600)).await;
+    assert_eq!(launches().await, [text(&waiting, "resource.name")], "one launch, waiting");
+
+    answers.store(true, std::sync::atomic::Ordering::SeqCst);
+    daemon
+        .wait::<flotilla_resources::Convoy>("the convoy failed after its feeder's exits", |found| {
+            let message = found.status.as_ref().and_then(|status| status.message.as_deref()).unwrap_or_default();
+            found.metadata.name == convoy && message.contains("exited with code 7 at launch, 3 times in a row")
         })
         .await;
-    let thread = text(&identified, "thread_id").to_owned();
-    let socket =
-        servers_until(&daemon, "the vessel's server published", |listed| !listed.is_empty()).await[0].endpoint.clone().expect("a socket");
+    let launches = launches().await;
+    assert!(launches.len() == 3 && launches.iter().any(|launch| launch == text(&waiting, "resource.name")), "{launches:?}");
+}
+
+/// A convoy whose coder runs as a feeder, idle after its brief.
+struct Fed {
+    convoy: String,
+    /// Its feeder's launch, which its AgentSession is named as.
+    session: String,
+    /// Its feeder's id on its server.
+    feeder: String,
+    thread: String,
+    socket: std::path::PathBuf,
+}
+
+impl Fed {
+    async fn start(daemon: &TestDaemon, name: &str, kind: &str) -> Self {
+        let started = start(daemon, name, kind, "coding=dummy:feeder").await;
+        assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
+        let convoy = convoy_named(daemon, name).await;
+        let running = daemon.wait_row("the coder's feeder running", "process", "", |row| text(row, "state") == "Realised").await;
+        let session = text(&running, "resource.name").to_owned();
+        let idle = daemon
+            .wait_row("the coder idle after its brief", "agent_session", "", |row| {
+                text(row, "resource.name") == session && text(row, "activity") == "Idle" && !text(row, "thread_id").is_empty()
+            })
+            .await;
+        let published = servers_until(daemon, "the vessel's server published", |listed| !listed.is_empty()).await;
+        let socket = published[0].endpoint.clone().expect("a socket");
+        Self { convoy, session, feeder: text(&running, "identity").to_owned(), thread: text(&idle, "thread_id").to_owned(), socket }
+    }
+
+    /// `flotilla convoy resume`, with `prompt`.
+    async fn resume(&self, daemon: &TestDaemon, prompt: &str) -> CommandValue {
+        let resume = CommandAction::ConvoyResume {
+            namespace: Some(flotilla_daemon_testkit::daemon::NAMESPACE.into()),
+            name: self.convoy.clone(),
+            prompt: prompt.into(),
+            vessel: None,
+            role: None,
+            reopen: false,
+            invocation: Some(uuid::Uuid::new_v4().to_string()),
+        };
+        daemon.execute(resume).await
+    }
+
+    /// What the agent said in its thread, once it said something `done` holds of.
+    async fn said(&self, what: &str, done: impl Fn(&str) -> bool) {
+        let path = format!("/threads/{}/events?before={}&limit=500", self.thread, u64::MAX);
+        let mut said = Vec::new();
+        for _ in 0..600 {
+            let page = ask(&self.socket, reqwest::Method::GET, &path, None).await;
+            let events = page["events"].as_array().cloned().unwrap_or_default();
+            said = events.iter().filter_map(|event| event["delta"].as_str().map(str::to_owned)).collect();
+            if said.iter().any(|delta| delta.starts_with("echo: ") && done(delta)) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        panic!("{what}: {said:?}");
+    }
+}
+
+// Behaviour (#4637, #5410): `flotilla convoy resume` gives a feeder crew another turn, as it does a
+// terminal crew: the prompt is a run of its thread, which its agent answers, each time it is resumed.
+#[tokio::test(start_paused = true)]
+async fn a_feeder_crew_takes_a_convoy_resume_as_another_turn() {
+    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
+    let kind = host_direct_kind(&daemon).await;
+    let fed = Fed::start(&daemon, "resumed", &kind).await;
+    for prompt in ["Now write the tests.", "And the documentation."] {
+        let resumed = fed.resume(&daemon, prompt).await;
+        assert!(!matches!(resumed, CommandValue::Error { .. }), "{resumed:?}");
+        fed.said(prompt, |answer| answer.contains(prompt)).await;
+    }
+    assert_eq!(daemon.rows("process", "").await.len(), 1, "the running feeder took both turns");
+}
+
+// Behaviour (#5410): a feeder crew's own commands find it by the crew id its launch gives it, as a
+// terminal crew's do: `flotilla crew capabilities` answers with its card.
+#[tokio::test(start_paused = true)]
+async fn a_feeder_crews_own_commands_find_it_by_its_crew_id() {
+    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
+    let kind = host_direct_kind(&daemon).await;
+    let fed = Fed::start(&daemon, "calling", &kind).await;
+    let asked = |crew_id: String| {
+        let context = CrewCommandContext { crew_id: Some(crew_id), namespace: None, convoy: None, vessel_ref: None, role: None };
+        daemon.execute(CommandAction::QueryCrewCapabilities { context })
+    };
+    let card = asked(fed.session.clone()).await;
+    assert!(matches!(&card, CommandValue::CrewCapabilities { card } if card.contains("coder")), "{card:?}");
+    let ended = asked(format!("{}9", fed.session)).await;
+    assert!(matches!(ended, CommandValue::Error { .. }), "no other launch's crew: {ended:?}");
+}
+
+// Behaviour (#5410, as #5140 for a terminal crew): a feeder crew stopped at its account's usage limit
+// is a crew at its account's limit: a person is told once, with the account and its reset. `convoy
+// rebind` ends its feeder and starts the next on the new account, which continues its conversation.
+#[tokio::test(start_paused = true)]
+async fn a_feeder_crew_at_its_accounts_limit_moves_to_another_account() {
+    use crate::dummy_accounts::{account, declare, rebind, told, weights, NOTICE};
+    let agent = "account_access = \"claude:subscription\"\n";
+    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).agent(agent).start().await;
+    declare(&daemon, weights(flotilla_resources::AtLimit::Ask)).await;
+    let kind = host_direct_kind(&daemon).await;
+    let fed = Fed::start(&daemon, "limited", &kind).await;
+    let before = account(&daemon, &fed.convoy).await;
+    let limit = serde_json::json!({ "message": NOTICE, "code": "usage_limit_reached", "resetsAt": 1_925_402_400_000_i64 });
+    fed.resume(&daemon, &format!("fail {limit}")).await;
+    told(&daemon, &before).await;
+    // A person answers later than the instant the binding was made in, which names it.
+    tokio::time::sleep(Duration::from_secs(1)).await;
 
     let relaunched = daemon.wait_row("the coder's feeder relaunched", "process", "", |row| {
-        text(row, "state") == "Realised" && !text(row, "resource.name").is_empty() && text(row, "resource.name") != first
+        text(row, "state") == "Realised" && !text(row, "resource.name").is_empty() && text(row, "resource.name") != fed.session
     });
-    let (relaunched, ()) = tokio::join!(relaunched, kill_server(&socket));
-    let relaunched = text(&relaunched, "resource.name").to_owned();
-    let continued = daemon
-        .wait_row("the relaunch's thread identified", "agent_session", "", |row| {
-            text(row, "resource.name") == relaunched && !text(row, "thread_id").is_empty()
+    let (relaunched, ()) = tokio::join!(relaunched, rebind(&daemon, &fed.convoy, None));
+    let launch = text(&relaunched, "resource.name").to_owned();
+    assert_ne!(account(&daemon, &fed.convoy).await, before, "the next launch runs on another account");
+    let idle = daemon
+        .wait_row("the next launch idle after its brief", "agent_session", "", |row| {
+            text(row, "resource.name") == launch && text(row, "activity") == "Idle" && !text(row, "thread_id").is_empty()
         })
         .await;
-    assert_eq!(text(&continued, "thread_id"), thread, "the relaunch continues the first launch's thread");
+    assert_eq!((text(&idle, "thread_id"), text(&idle, "stop_notice")), (fed.thread.as_str(), ""), "it carries on: {idle:?}");
+}
+
+// Behaviour (#5410, as #4906 for a terminal crew): a turn a feeder's harness stopped, at a usage limit or an API
+// error, reads as a stopped turn with the harness's own words and the reset it states, never as
+// plain idle, and stalls the seat at once with those words. The next turn, given by `convoy
+// resume`, clears it. The errors are as the Claude feeder writes them for turns recorded from
+// Claude Code (`record-turns.mjs`).
+#[tokio::test(start_paused = true)]
+async fn a_feeder_crews_failed_turn_stalls_at_once_with_the_harness_notice() {
+    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
+    let kind = host_direct_kind(&daemon).await;
+    let fed = Fed::start(&daemon, "failed", &kind).await;
+    let limit = "You've hit your weekly limit · resets Jan 5, 2031, 6pm (UTC)";
+    let error = "API Error: 500 Internal server error";
+    let failures = [
+        (
+            limit,
+            serde_json::json!({ "message": limit, "code": "usage_limit_reached", "resetsAt": 1_925_402_400_000_i64 }),
+            Some("2031-01-05T18:00:00Z"),
+        ),
+        (error, serde_json::json!({ "message": error, "code": "server_error" }), None),
+    ];
+    for (notice, failure, resets) in failures {
+        let failed = fed.resume(&daemon, &format!("fail {failure}")).await;
+        assert!(!matches!(failed, CommandValue::Error { .. }), "{failed:?}");
+        let stopped = daemon
+            .wait_row("the stopped turn", "agent_session", "", |row| {
+                text(row, "resource.name") == fed.session && text(row, "stop_notice") == notice
+            })
+            .await;
+        assert_eq!(text(&stopped, "activity"), "Idle", "{stopped:?}");
+        let states = (!text(&stopped, "stop_resets_at").is_empty())
+            .then(|| text(&stopped, "stop_resets_at").parse::<chrono::DateTime<chrono::Utc>>().expect("a time"));
+        assert_eq!(states, resets.map(|at| at.parse().expect("time")), "{stopped:?}");
+
+        let stopped_at = tokio::time::Instant::now();
+        daemon
+            .wait::<flotilla_resources::Convoy>("the stall", |convoy| {
+                let stalled = convoy.status.as_ref().and_then(|status| status.stalled.as_ref());
+                convoy.metadata.name == fed.convoy && stalled.is_some_and(|stall| stall.evidence.contains(notice))
+            })
+            .await;
+        // An inactive crew is judged after many minutes; a stopped one says so itself.
+        assert!(stopped_at.elapsed() < Duration::from_secs(60), "stalled at once: {:?}", stopped_at.elapsed());
+
+        let resumed = fed.resume(&daemon, "Carry on.").await;
+        assert!(!matches!(resumed, CommandValue::Error { .. }), "{resumed:?}");
+        daemon
+            .wait_row("the next turn's end", "agent_session", "", |row| {
+                text(row, "resource.name") == fed.session && text(row, "activity") == "Idle" && text(row, "stop_notice").is_empty()
+            })
+            .await;
+    }
 }
 
 /// `table`'s rows as a binnacle-described client holds them once the daemon's watch of it has

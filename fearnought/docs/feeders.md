@@ -54,9 +54,13 @@ Every line is one JSON object: a contract event, or a reply.
   lists. A feeder may send it again as they change.
 - **Events** are the contract's (`crates/conversation-events`), each naming
   its `threadId`: runs, messages, tool calls, interrupts, and state documents
-  (`status`, `checklist`, `tasks`, `commands`, and the Codex feeder's
-  `rate-limits`, the app-server's own report of the account's usage
-  windows). The server numbers each
+  (`status`, `checklist`, `tasks`, `commands`, and `rate-limits`, the
+  harness's own report of the account's usage windows: the app-server's from
+  the Codex feeder, the SDK's `rate_limit_info` from the Claude one). A run
+  that failed ends with a `RunError`, not a `RunFinished`: its `message` is
+  the harness's own words, its `code` the harness's name for the error, and
+  its `resetsAt`, when a usage limit ended it, when that resets, in
+  milliseconds since the epoch, if the harness says. The server numbers each
   thread's events itself, so a `seq` a feeder writes is replaced. A thread is
   served from its first event. Thread ids are one namespace across feeders:
   a thread's controls go to the feeder that wrote to it last.
@@ -140,7 +144,7 @@ latest of each state document. Pages back stop at the oldest kept event.
 | Feeder | Harness | Run it |
 |---|---|---|
 | [`feeders/codex`](../feeders/codex/codex-feeder.mjs) | Codex, through its app-server | `node feeders/codex/codex-feeder.mjs (--url ws://127.0.0.1:PORT \| --spawn [--codex PATH]) (--new [--cwd DIR] \| --thread ID) [--approval POLICY] [--model M]` |
-| [`feeders/claude-sdk`](../feeders/claude-sdk/claude-sdk-feeder.mjs) | Claude, through the Agent SDK, on the account's OAuth credentials (`claude login`, or `CLAUDE_CODE_OAUTH_TOKEN`); an `ANTHROPIC_API_KEY` in the environment is not passed on | `npm ci --prefix feeders/claude-sdk`, then `node feeders/claude-sdk/claude-sdk-feeder.mjs (--new [--session-id UUID] [--cwd DIR] \| --session ID) [--permission-mode MODE] [--model M]` |
+| [`feeders/claude-sdk`](../feeders/claude-sdk/claude-sdk-feeder.mjs) | Claude, through the Agent SDK, on the account's OAuth credentials (`claude login`, or `CLAUDE_CODE_OAUTH_TOKEN`); an `ANTHROPIC_API_KEY` in the environment is not passed on | `npm ci --prefix feeders/claude-sdk`, then `node feeders/claude-sdk/claude-sdk-feeder.mjs (--new [--session-id UUID] [--cwd DIR] \| --session ID) [--permission-mode MODE] [--model M] [--claude PATH] [--settings SOURCES] [--settings-file FILE]` |
 | [`feeders/claude-log`](../feeders/claude-log/claude-to-events.py) | Claude Code's session logs, watch-only | `python3 feeders/claude-log/claude-to-events.py TRANSCRIPT.jsonl --follow` |
 
 The Codex feeder needs Node 22 or later, for its WebSocket. With `--url` it
@@ -162,8 +166,22 @@ starts or resumes on, so its caller knows it rather than Codex's default.
 session with that id, so a caller knows the thread before launch. The id is
 refused with `--session`, which resumes a session under its own.
 
+The Claude SDK feeder's session is Claude Code's own, as in a terminal: it has
+Claude Code's system prompt, and loads the settings, `CLAUDE.md`, skills,
+agents and commands of its home and working directory. That includes a
+developer's allow rules, which answer approvals: `--settings ''` loads none of
+it, and `--settings user,project,local` names what to load. `--settings-file`
+lays a settings file over them, as `claude --settings` does.
+
+It runs the `claude` on its PATH, or the one `--claude` names, and the one the
+SDK bundles only where there is none, so a machine has one version to move.
+SDK 0.3.N is released with Claude Code 2.1.N; keep the two together.
+
 The Claude SDK feeder's test loads a scripted stand-in for the SDK, which
-`FEARNOUGHT_CLAUDE_SDK` names; unset, the feeder imports the SDK itself.
+`FEARNOUGHT_CLAUDE_SDK` names; unset, the feeder imports the SDK itself. What
+the stand-in sends for a turn that failed was recorded from the real SDK and
+Claude Code: `record-turns.mjs` runs them against an API on loopback that
+refuses every request, with no login, and writes `recordings/`.
 
 `ci/test-feeders.sh` (`buck2 test //fearnought:feeder-tests`) runs each feeder's tests, against a scripted stand-in
 for its harness, and then `fearnought-client` against the server running

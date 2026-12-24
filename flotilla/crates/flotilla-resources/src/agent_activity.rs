@@ -329,7 +329,11 @@ pub fn crew_attention(session: &TerminalRead, agent: Option<&AgentActivityView>)
         Some(ScreenObstruction::ScrolledBack) => return Some(CrewAttention::IdleScrolledBack),
         Some(ScreenObstruction::HookReview) | None => {}
     }
-    let agent = agent?;
+    agent_attention(agent?)
+}
+
+/// What a running agent's AgentSession says it is doing, as a person is shown it.
+pub(crate) fn agent_attention(agent: &AgentActivityView) -> Option<CrewAttention> {
     if agent.reading.ended.is_some() {
         return None;
     }

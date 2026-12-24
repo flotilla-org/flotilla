@@ -10,10 +10,13 @@ use crate::lifecycle_reads::RecordChange;
 use flotilla_protocol::LifecycleReading;
 
 pub use crate::clone_records::launched;
-use crate::TerminalBrief;
+use crate::{terminal_reads::TerminalState, TerminalBrief};
 
-/// The reason a launch ended when its feeder exited on its own.
+/// What the reason of a launch whose feeder exited on its own starts with.
 pub const FEEDER_EXITED: &str = "the feeder exited";
+
+/// What that reason starts with when its agent had done nothing since it was given its brief.
+pub const FEEDER_EXITED_UNUSED: &str = "the feeder exited before its agent did anything";
 
 /// The reason a launch ended when its vessel's server exited.
 pub const SERVER_EXITED: &str = "its Fearnought server exited";
@@ -69,15 +72,44 @@ impl FeederRecord {
         self.feeder_id().is_some()
     }
 
-    /// Whether it ended as its feeder exited cleanly, or as it was released: stopped.
-    pub fn stopped(&self) -> bool {
-        matches!(&self.reading, LifecycleReading::Released)
-            || matches!(&self.reading, LifecycleReading::Lost { reason: Some(reason) } if reason == FEEDER_EXITED)
+    /// What this launch is doing: a feeder that exited stopped, and one gone with its vessel's
+    /// server was lost.
+    pub fn state(&self) -> TerminalState {
+        match &self.reading {
+            LifecycleReading::Ready { .. } => TerminalState::Running,
+            LifecycleReading::InProgress | LifecycleReading::Retrying { .. } | LifecycleReading::Exhausted { .. } => {
+                TerminalState::Starting
+            }
+            LifecycleReading::Released => TerminalState::Stopped,
+            LifecycleReading::Lost { .. } if self.exited_with(FEEDER_EXITED) => TerminalState::Stopped,
+            LifecycleReading::Lost { .. } => TerminalState::Lost,
+            LifecycleReading::Failed { .. } | LifecycleReading::GaveUp { .. } => TerminalState::Failed,
+        }
     }
 
-    /// Whether it was lost with its vessel's server.
-    pub fn lost_with_its_server(&self) -> bool {
-        matches!(&self.reading, LifecycleReading::Lost { reason: Some(reason) } if reason == SERVER_EXITED)
+    /// Whether its feeder exited on its own before its agent did anything.
+    pub fn exited_unused(&self) -> bool {
+        self.exited_with(FEEDER_EXITED_UNUSED)
+    }
+
+    fn exited_with(&self, start: &str) -> bool {
+        matches!(&self.reading, LifecycleReading::Lost { reason: Some(reason) } if reason.starts_with(start))
+    }
+
+    /// The request its next launch is made with: this one's.
+    pub fn renewal(&self) -> Option<FeederLaunchRequest> {
+        Some(FeederLaunchRequest {
+            process: launched(&self.name).to_owned(),
+            environment: self.environment.clone(),
+            vessel: self.vessel.clone(),
+            role: self.role()?.to_owned(),
+            cwd: self.cwd.clone(),
+            harness: self.harness.clone(),
+            model: self.model.clone(),
+            shape: self.shape.clone(),
+            effort: None,
+            brief: self.brief.clone(),
+        })
     }
 
     /// The crew role it runs, from its process's name, `feeder-<vessel>-<role>`.

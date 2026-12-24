@@ -5,7 +5,7 @@
 //   node feeders/claude-sdk/test-claude-sdk-feeder.mjs
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 const FEEDER = fileURLToPath(new URL('./claude-sdk-feeder.mjs', import.meta.url));
 const FAKE = fileURLToPath(new URL('./fake-sdk.mjs', import.meta.url));
 const TRANSLATOR = fileURLToPath(new URL('../claude-log/claude-to-events.py', import.meta.url));
+const RECORDINGS = fileURLToPath(new URL('./recordings/claude-code-2.1.354/', import.meta.url));
 const FIXTURES = fileURLToPath(new URL('../../crates/conversation-events/fixtures/claude-code/', import.meta.url));
 
 const until = async (predicate, what) => {
@@ -29,12 +30,21 @@ const until = async (predicate, what) => {
 
 const dir = mkdtempSync(join(tmpdir(), 'claude-sdk-feeder-'));
 
+// The one `claude` on the feeders' PATH.
+const CLAUDE = join(dir, 'bin', 'claude');
+mkdirSync(join(dir, 'bin'));
+writeFileSync(CLAUDE, '');
+chmodSync(CLAUDE, 0o755);
+// What a session asks of the SDK to be Claude Code as a terminal runs it: its
+// prompt, its executable, and no word on setting sources, so all of them load.
+const CLAUDE_CODES_OWN = { systemPrompt: { type: 'preset', preset: 'claude_code' }, claude: CLAUDE };
+
 // The feeder as the server runs it, on the stand-in: lines out, of events and
 // replies; controls in. An API key in its environment must not reach the SDK.
 function startFeeder(args, env = {}) {
   const record = join(dir, `record-${Math.random().toString(36).slice(2)}.jsonl`);
   const child = spawn(process.execPath, [FEEDER, ...args], { stdio: ['pipe', 'pipe', 'pipe'],
-    env: { ...process.env, FEARNOUGHT_CLAUDE_SDK: FAKE, FAKE_SDK_RECORD: record, ANTHROPIC_API_KEY: 'synthetic-key', ...env } });
+    env: { ...process.env, PATH: `${join(dir, 'bin')}:/usr/bin:/bin`, FEARNOUGHT_CLAUDE_SDK: FAKE, FAKE_SDK_RECORD: record, ANTHROPIC_API_KEY: 'synthetic-key', ...env } });
   const feeder = { child, lines: [], replies: new Map(), stderr: '', next: 1 };
   createInterface({ input: child.stdout }).on('line', (line) => {
     const parsed = JSON.parse(line);
@@ -74,13 +84,23 @@ after(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+test('a feeder that asks for nothing gives the acknowledgement the SDK requires of it', async () => {
+  const unattended = startFeeder(['--new', '--cwd', '/w', '--permission-mode', 'bypassPermissions']);
+  try {
+    const opened = await until(() => unattended.recorded().find((r) => r.call === 'query' && r.permissionMode === 'bypassPermissions'), 'the query');
+    assert.equal(opened.skipPermissions, true);
+  } finally {
+    unattended.child.kill();
+  }
+});
+
 test('the feeder declares itself and its session, on OAuth credentials', async () => {
   assert.deepEqual(feeder.lines[0], { type: 'Hello', contract: 2, capabilities: { input: true } });
   const declared = await until(() => feeder.lines.findLast((e) => e.type === 'Hello' && e.title), 'the session title');
   assert.deepEqual(declared, { type: 'Hello', contract: 2, threadId: thread, cwd: '/w', title: 'Synthetic session',
     capabilities: { input: true, modes: ['steer', 'queue'], withdraw: true, commands: true, roots: [{ path: '/w', local: true }] } });
   const [opened] = feeder.recorded().filter((r) => r.call === 'query');
-  assert.deepEqual(opened, { call: 'query', cwd: '/w', sessionId: thread, permissionMode: 'default', apiKey: false });
+  assert.deepEqual(opened, { call: 'query', cwd: '/w', sessionId: thread, permissionMode: 'default', apiKey: false, ...CLAUDE_CODES_OWN });
   const commands = await latest('commands');
   assert.deepEqual(commands.find((c) => c.name === 'compact'), { name: 'compact', description: 'Compact the conversation', hint: '[instructions]',
     insert: '/compact ' });
@@ -210,6 +230,53 @@ test('stop interrupts the turn, which ends cancelled', async () => {
   assert.deepEqual((await feeder.ask({ control: 'stop', threadId: thread })).result, { stopped: false });
 });
 
+// What the SDK sent for real turns of Claude Code 2.1.354, against an API that
+// refused them (record-turns.mjs).
+const recorded = (name) => readFileSync(join(RECORDINGS, `${name}.jsonl`), 'utf-8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
+const REFUSED = { weekly: 'usage_limit_reached', today: 'usage_limit_reached', 'five-hour': 'usage_limit_reached', auth: 'authentication_failed',
+  'no-login': 'no_credential', 'bad-request': 'invalid_request_error', 'server-error': 'server_error' };
+for (const [name, code] of Object.entries(REFUSED)) {
+  test(`a turn refused (${name}) ends in an error in Claude Code's words, said once`, async () => {
+    const from = feeder.events().length;
+    await prompt(`recorded ${name}`);
+    await idle();
+    const turn = feeder.events().slice(from);
+    const result = recorded(name).at(-1);
+    const limit = recorded(name).find((m) => m.type === 'rate_limit_event')?.rate_limit_info;
+    assert.deepEqual(turn.filter((e) => e.type.startsWith('Run')).map(({ runId, timestamp, ...e }) => e), [
+      { type: 'RunStarted', threadId: thread },
+      { type: 'RunError', threadId: thread, message: result.result, code, ...(limit ? { resetsAt: limit.resetsAt * 1000 } : {}) },
+    ]);
+    assert.ok(!turn.some((e) => e.type === 'TextMessageStart' && e.role === 'assistant'), 'the error is not a message too');
+    assert.deepEqual((await feeder.ask({ control: 'stop', threadId: thread })).result, { stopped: false }, 'the turn is over');
+  });
+}
+
+test('a turn that ends well publishes the account\'s usage windows', async () => {
+  const from = feeder.events().length;
+  await prompt('recorded ok');
+  await idle();
+  assert.deepEqual(feeder.events().slice(from).filter((e) => e.type.startsWith('Run')).map((e) => e.type), ['RunStarted', 'RunFinished']);
+  assert.deepEqual(documents('rate-limits'), [recorded('ok').find((m) => m.type === 'rate_limit_event').rate_limit_info]);
+});
+
+test('a session takes the settings and the claude it is given', async () => {
+  const given = startFeeder(['--new', '--cwd', '/w', '--settings', 'user,project', '--settings-file', '/w/overlay.json', '--claude', '/opt/claude']);
+  const isolated = startFeeder(['--new', '--cwd', '/w', '--settings', ''], { PATH: '/usr/bin:/bin' });
+  try {
+    const asked = async (from) => {
+      await until(() => from.recorded().length, 'the session');
+      const { settingSources, settings, claude } = from.recorded()[0];
+      return { settingSources, settings, claude };
+    };
+    assert.deepEqual(await asked(given), { settingSources: ['user', 'project'], settings: '/w/overlay.json', claude: '/opt/claude' });
+    assert.deepEqual(await asked(isolated), { settingSources: [], settings: undefined, claude: undefined });
+  } finally {
+    given.child.kill();
+    isolated.child.kill();
+  }
+});
+
 test('a resumed session reads its history through the log translator', async () => {
   const config = join(dir, 'claude');
   const session = 'checklist';
@@ -226,7 +293,8 @@ test('a resumed session reads its history through the log translator', async () 
     const served = resumed.events().slice(0, replayed.length);
     assert.deepEqual(served, replayed);
     assert.match(resumed.stderr, new RegExp(`${replayed.filter((e) => e.type === 'RunStarted').length} turns of history`));
-    assert.deepEqual(resumed.recorded().find((r) => r.call === 'query').resume, id);
+    const { cwd, ...asked } = resumed.recorded().find((r) => r.call === 'query');
+    assert.deepEqual(asked, { call: 'query', resume: id, permissionMode: 'default', apiKey: false, ...CLAUDE_CODES_OWN });
   } finally {
     resumed.child.kill();
   }

@@ -66,6 +66,7 @@ pub use digest::{digest_bucket, DIGEST_FANOUT};
 pub mod clone_records;
 pub mod credential_records;
 pub mod crew_changes;
+pub mod crew_sessions;
 #[doc(hidden)]
 pub mod definition_provenance;
 pub mod definitions;

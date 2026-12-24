@@ -245,7 +245,7 @@ impl AccountProvisioner for ClaudeDirect {
 }
 
 /// What a launch prints, and all it prints, when its login file is missing or empty.
-pub(crate) const CLAUDE_LOGIN_MISSING: &str = "flotilla: the login file is missing or empty";
+pub const CLAUDE_LOGIN_MISSING: &str = "flotilla: the login file is missing or empty";
 
 /// `command`, handed the delivered token as it starts. A login file that is missing or empty ends
 /// the launch with [`CLAUDE_LOGIN_MISSING`]: `$(cat …)` alone would start Claude logged out.

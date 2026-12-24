@@ -1,5 +1,6 @@
 use super::*;
 use crate::environment_tools::EnvironmentToolProvisioner;
+use crate::runtime::fearnought::FearnoughtServers;
 use crate::runtime::purser::{testing::start_purser, Purser};
 use crate::testkits::engine::{admit_convoy, engine};
 use flotilla_provisioning::engine::controller::{Backing, BackingEvent};
@@ -662,6 +663,60 @@ async fn a_restored_agent_reconciles_its_environment_on_the_signal() {
     assert!(started.elapsed() < poll, "the environment waited for the poll");
     assert!(daemon.environment_registry_for_environment(&env_id).is_some());
     task.abort();
+}
+
+// A feeder of any harness launched aboard a vessel this daemon has yet to take up waits, which is no
+// launch that failed, and is tried again as the vessel is taken up.
+#[tokio::test(start_paused = true)]
+async fn a_feeder_of_any_harness_waits_for_its_vessel_to_be_taken_up() {
+    use flotilla_provisioning::engine::{feeder_actuator::FeederProvider as _, terminal_actuator::LaunchFailure};
+    let temp = TempDir::new().expect("tempdir");
+    let config = Arc::new(ConfigStore::with_base(temp.path()));
+    let daemon = in_memory_daemon(Vec::new(), Arc::clone(&config)).await;
+    let registry = Arc::new(ProviderRegistry::new());
+    let state = Arc::new(ControllerRuntimeState::new(daemon, config, registry, None, "local".into(), "host-direct-test".into()));
+    let servers = Arc::new(FearnoughtServers::new(Arc::clone(&state), Arc::new(DiscoveryMockRunner::builder().build())));
+    let (rechecks, mut rechecked) = tokio::sync::mpsc::channel(4);
+    let retry = tokio::spawn(Arc::clone(&servers).retry_on_take_up(rechecks));
+    let env_id = EnvironmentId::new("env-late");
+    let mut waiting = Vec::new();
+    for (harness, shape) in [("claude-code", "sdk"), ("codex", "app-server")] {
+        let feeder = flotilla_resources::feeder_records::FeederRecord {
+            name: format!("feeder-vessel-{harness}#1"),
+            home: "local".into(),
+            environment: env_id.as_str().into(),
+            vessel: "vessel".into(),
+            cwd: "/workspace".into(),
+            agent_session: None,
+            harness: harness.into(),
+            model: None,
+            shape: shape.into(),
+            brief: flotilla_resources::TerminalBrief {
+                path: "AGENTS.md".into(),
+                content: "the brief".into(),
+                artifact_digest: None,
+                copies: Vec::new(),
+            },
+            reading: flotilla_protocol::LifecycleReading::InProgress,
+            agent: None,
+        };
+        let refused = servers.launch(&feeder).await.expect_err("its vessel is not taken up");
+        assert!(matches!(refused, LaunchFailure { retryable: true, .. }), "{harness}: {refused:?}");
+        waiting.push(feeder.name);
+    }
+    tokio::task::yield_now().await;
+    let handle = Arc::new(TestInteriorEnvironment {
+        id: env_id.clone(),
+        image: ImageId::new("contained-image"),
+        runner: Arc::new(DiscoveryMockRunner::builder().build()),
+        env_vars: HashMap::new(),
+        destroyed: Arc::new(AtomicBool::new(false)),
+    }) as EnvironmentHandle;
+    state.register_provisioned_environment("backing".into(), handle).await;
+    for launch in waiting {
+        assert_eq!(rechecked.recv().await, Some(launch));
+    }
+    retry.abort();
 }
 
 // #3765 S1/S6: cloud Unknown must not abort a sibling's loss detection.

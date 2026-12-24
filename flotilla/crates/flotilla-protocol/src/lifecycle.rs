@@ -69,6 +69,17 @@ impl LifecycleReading {
         }
     }
 
+    /// Why it failed, for now or for good. One that was lost or released did not fail.
+    pub fn failure(&self) -> Option<&str> {
+        match self {
+            Self::Retrying { cause: reason, .. }
+            | Self::Exhausted { cause: reason }
+            | Self::GaveUp { cause: reason }
+            | Self::Failed { reason } => Some(reason.as_str()).filter(|reason| !reason.is_empty()),
+            _ => None,
+        }
+    }
+
     /// Whether it is realised.
     pub fn is_ready(&self) -> bool {
         matches!(self, Self::Ready { .. })

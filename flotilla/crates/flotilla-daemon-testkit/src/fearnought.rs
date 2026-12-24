@@ -4,7 +4,10 @@
 use std::{
     path::{Path, PathBuf},
     process::Command,
-    sync::OnceLock,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, OnceLock,
+    },
 };
 
 use async_trait::async_trait;
@@ -67,6 +70,8 @@ pub struct OnPath {
     /// Whether the feeders are there beside the server. The real harnesses' are stood in for by the
     /// test feeder, as no test runs one from the host's PATH.
     pub feeders: bool,
+    /// Whether the test feeder is looked for by a [`LateTestFeeder`] instead.
+    pub late: bool,
 }
 
 #[async_trait]
@@ -77,8 +82,27 @@ impl HostDetector for OnPath {
         Ok(FEARNOUGHT_PROGRAMS
             .into_iter()
             .filter(|name| self.feeders || *name == FEARNOUGHT)
+            .filter(|name| !self.late || *name != TEST_FEEDER)
             .map(|name| EnvironmentAssertion::binary(name, stand_in(name)))
             .collect())
+    }
+}
+
+/// The host's PATH probe for the test feeder, on a host too loaded to finish it until it is set.
+pub struct LateTestFeeder(pub Arc<AtomicBool>);
+
+#[async_trait]
+impl HostDetector for LateTestFeeder {
+    fn binary(&self) -> Option<&str> {
+        Some(TEST_FEEDER)
+    }
+
+    async fn detect(&self, _runner: &dyn CommandRunner, _env: &dyn EnvVars) -> Result<Vec<EnvironmentAssertion>, NoAnswer> {
+        if !self.0.load(Ordering::SeqCst) {
+            return Err(NoAnswer("the host is loaded".into()));
+        }
+        let (_, path) = binaries().iter().find(|(name, _)| name == TEST_FEEDER).expect("the test feeder is built");
+        Ok(vec![EnvironmentAssertion::binary(TEST_FEEDER, path.clone())])
     }
 }
 

@@ -54,6 +54,7 @@ use flotilla_protocol::{EnvironmentId, LifecycleReading};
 use flotilla_resources::{
     attentions::{Attention, Attentions, Fact, Sender, Subject},
     lifecycle_reads::ChangeCursor,
+    terminal_reads::TerminalState,
     terminal_records::TerminalRecord,
     DeliveryRefusals,
 };
@@ -918,7 +919,7 @@ impl MessageDelivery {
                 Ok(match reads.feeders()?.get(&launch)? {
                     // Its session is made with its request, so it lives from before the feeder runs.
                     Some(feeder) if !feeder.reading.ended() => None,
-                    Some(feeder) => Some(feeder.stopped()),
+                    Some(feeder) => Some(feeder.state() == TerminalState::Stopped),
                     None => Some(false),
                 })
             }))

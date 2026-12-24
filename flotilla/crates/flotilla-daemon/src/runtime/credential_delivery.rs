@@ -39,10 +39,11 @@ use flotilla_credentials::{CredentialStore, GithubAppRefreshWake, GithubAppScope
 use flotilla_crew::crew_capabilities::CardScope;
 use flotilla_resources::{
     account_access::AccountChange,
+    crew_sessions::{self, CrewSession},
     is_prepared_snapshot,
     lifecycle_reads::LifecycleReads,
     lifecycle_reads::RecordChange,
-    terminal_reads::{self, TerminalState},
+    terminal_reads::TerminalState,
     terminal_records::launched,
     vessel_records::{environment_vessels, EnvironmentVessel, EnvironmentVessels, VesselWithoutConvoy},
     CredentialGrant, CredentialGrantSpec, CredentialSpec, FulfilmentGrant, FulfilmentKind, Project, ReadWatchEvent, Repository,
@@ -856,6 +857,8 @@ async fn sleep_until(deadline: Option<tokio::time::Instant>) {
 /// Names the environment of each crew session at this home whose environment or phase changed.
 async fn watch_sessions(reads: Arc<dyn LifecycleReads>, events: Arc<CredentialEvents>) {
     let followed = reads.terminals().map(|terminals| (terminals.changes(), terminals.home().to_owned()));
+    // None where this home runs no feeders.
+    let mut feeders = reads.feeders().ok().map(|feeders| feeders.changes());
     let (mut changes, here) = match followed {
         Ok(followed) => followed,
         Err(error) => {
@@ -866,7 +869,11 @@ async fn watch_sessions(reads: Arc<dyn LifecycleReads>, events: Arc<CredentialEv
     let mut seen = BTreeMap::<String, (String, TerminalState)>::new();
     events.record(|pending| pending.all = true);
     loop {
-        let name = match changes.recv().await {
+        let change = match &mut feeders {
+            Some(feeders) => tokio::select! { change = changes.recv() => change, change = feeders.recv() => change },
+            None => changes.recv().await,
+        };
+        let name = match change {
             // Only this home's sessions are crews whose credentials it delivers.
             Ok(RecordChange::Changed { home, .. }) if home != here => continue,
             Ok(RecordChange::Changed { name, .. }) => launched(&name).to_owned(),
@@ -880,8 +887,8 @@ async fn watch_sessions(reads: Arc<dyn LifecycleReads>, events: Arc<CredentialEv
                 return;
             }
         };
-        let now = match terminal_reads::get(reads.as_ref(), &name) {
-            Ok(session) => session.filter(|session| session.here).map(|session| (session.launch.environment.clone(), session.state())),
+        let now = match crew_sessions::get(reads.as_ref(), &name) {
+            Ok(session) => session.filter(CrewSession::here).map(|session| (session.environment().to_owned(), session.state())),
             Err(error) => {
                 debug!(%error, session = %name, "credential delivery could not read a changed session");
                 events.record(|pending| pending.all = true);
