@@ -194,6 +194,56 @@ fn resizing_respects_the_floor_and_equalizing_evens(tc: TestCase) {
     }
 }
 
+/// Behaviour (#5390): where a panel shows with the room of hidden siblings, a
+/// boundary edit does to what is shown exactly what it would do if the hidden
+/// had no space, and the panels that share a room keep their shares of it.
+/// Any siblings, adjacent or not, hidden in any order.
+#[hegel::test(test_cases = 500)]
+fn a_boundary_edit_lands_as_shown_and_a_room_keeps_its_shares(tc: TestCase) {
+    let mut a = Arrangement::new();
+    apply(&mut a, &Edit::Clear, &|_| false);
+    let count = tc.draw(gs::integers::<usize>().min_value(2).max_value(6));
+    let root = a.panels().next().expect("a root").id;
+    for _ in 0..count {
+        let weight = tc.draw(gs::integers::<u32>().min_value(1).max_value(20)) as f32 / 20.0;
+        apply::<Tab>(&mut a, &Edit::Add { parent: Some(root), weight }, &|_| false);
+    }
+    let ids: Vec<PanelId> = a.root.as_ref().expect("a root").children.iter().map(|p| p.id).collect();
+    let held: Vec<HeldRoom> = (0..tc.draw(gs::integers::<usize>().max_value(3)))
+        .map(|_| HeldRoom { panel: tc.draw(gs::sampled_from(&ids)), by: tc.draw(gs::sampled_from(&ids)) })
+        .collect();
+    let weight = |a: &Arrangement<Tab>, id: PanelId| a.panel(id).expect("there").weight;
+    let shown = |a: &Arrangement<Tab>| a.clone().with_held_room(&held, |a| a.clone());
+
+    let same = a.clone();
+    a.with_held_room(&held, |_| ());
+    assert_eq!(a, same, "what an edit leaves alone is as it was");
+
+    let panel = tc.draw(gs::sampled_from(&ids));
+    let edit = if tc.draw(gs::booleans()) {
+        let delta = tc.draw(gs::floats::<f32>().min_value(-1.0).max_value(1.0).allow_nan(false).allow_infinity(false));
+        Edit::Resize { panel, delta, floor: 0.05 }
+    } else {
+        Edit::Equalize { panel }
+    };
+    let mut expected = shown(&a);
+    let before = expected.clone();
+    let applied = apply(&mut expected, &edit, &|_| false).applied;
+    assert_eq!(a.with_held_room(&held, |a| apply(a, &edit, &|_| false)).applied, applied);
+    let after = shown(&a);
+    for id in &ids {
+        let (w, e) = (weight(&after, *id), weight(&expected, *id));
+        assert!((w - e).abs() <= 1e-5, "{edit:?} with {held:?}: {id:?} shows {w}, not {e}");
+    }
+    // Where each hidden panel's room went, following one held by another.
+    for id in &ids {
+        let at = held.iter().fold(*id, |at, h| if at == h.panel && h.by != h.panel { h.by } else { at });
+        let grown = weight(&after, at) / weight(&before, at);
+        let (w, e) = (weight(&a, *id), weight(&same, *id) * grown);
+        assert!((w - e).abs() <= 1e-5, "{edit:?} with {held:?}: {id:?} is {w} of its room, not {e}");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Named cases. Fixtures are written as the config syntax wrote them: a
 // number is a panel of that weight, any other word a tab of that kind

@@ -1017,7 +1017,9 @@ mod arrangement_abi {
     use hegel::generators as gs;
     use hegel::TestCase;
     use std::ffi::c_void;
-    use wheelhouse_core::arrangement::{apply, apply_intent, Arrangement, Dir, Edit, Intent, Outcome, Owner, OwnerKind, Panel, PanelId};
+    use wheelhouse_core::arrangement::{
+        apply, apply_intent, Arrangement, Dir, Edit, HeldRoom, Intent, Outcome, Owner, OwnerKind, Panel, PanelId,
+    };
     use wheelhouse_core::WorkspaceId;
     use wheelhouse_testkit::arrangement::{draw_dir, draw_panel, draw_tab, edit_step, tabs, Step};
 
@@ -1084,6 +1086,8 @@ mod arrangement_abi {
             floor: 0.0,
             select: 0,
             may_close: 0,
+            held: ptr::null(),
+            held_count: 0,
         }
     }
 
@@ -1178,6 +1182,16 @@ mod arrangement_abi {
         map(&arrangement::read_edit_doc(doc).expect("a document the core wrote reads back"), &number)
     }
 
+    /// Rooms held by any panel for any other, as the core and the ABI name
+    /// them; often none.
+    fn draw_held(tc: &TestCase, a: &Arrangement<Tab>) -> (Vec<HeldRoom>, Vec<WheelhouseHeldRoom>) {
+        let held: Vec<HeldRoom> = (0..tc.draw(gs::integers::<usize>().max_value(2)))
+            .map(|_| HeldRoom { panel: draw_panel(tc, a), by: draw_panel(tc, a) })
+            .collect();
+        let abi = held.iter().map(|h| WheelhouseHeldRoom { panel: h.panel.0, by: h.by.0 }).collect();
+        (held, abi)
+    }
+
     #[hegel::test(test_cases = 300)]
     fn every_edit_crosses_the_abi_and_matches_the_core(tc: TestCase) {
         let (mut a, _, next_tab) = wheelhouse_testkit::arrangement::build(&tc, 20);
@@ -1192,10 +1206,11 @@ mod arrangement_abi {
                 assert_eq!(read(&doc.doc()), a, "a document crosses and comes back");
                 let mut error = ptr::null_mut();
                 let rule: WheelhouseTabRule = Some(hide);
-                let result =
-                    wheelhouse_arrangement_apply(&doc.doc(), &abi_edit(&edit), rule, &hidden as *const _ as *mut c_void, &mut error);
+                let (held, abi_held) = draw_held(&tc, &a);
+                let abi = WheelhouseEdit { held: abi_held.as_ptr(), held_count: abi_held.len(), ..abi_edit(&edit) };
+                let result = wheelhouse_arrangement_apply(&doc.doc(), &abi, rule, &hidden as *const _ as *mut c_void, &mut error);
                 assert!(!result.is_null(), "{edit:?}");
-                let expected = apply(&mut a, &edit, &|t| hidden.contains(t));
+                let expected = a.with_held_room(&held, |a| apply(a, &edit, &|t| hidden.contains(t)));
                 assert_eq!(read(&(*result).doc), a, "{edit:?}");
                 assert_eq!(outcome(&(*result).outcome), expected, "{edit:?}");
                 assert_eq!((*result).has_source, 0);
@@ -1218,6 +1233,8 @@ mod arrangement_abi {
             after: tab(0),
             delta: 0.0,
             floor: 0.0,
+            held: ptr::null(),
+            held_count: 0,
         }
     }
 
@@ -1304,16 +1321,18 @@ mod arrangement_abi {
         unsafe {
             let mut error = ptr::null_mut();
             let source_view = source_doc.doc();
+            let (held, abi_held) = draw_held(&tc, &a);
+            let abi = WheelhouseArrangementIntent { held: abi_held.as_ptr(), held_count: abi_held.len(), ..abi_intent(&intent) };
             let result = wheelhouse_arrangement_apply_intent(
                 &doc.doc(),
-                &abi_intent(&intent),
+                &abi,
                 if with_source { &source_view } else { ptr::null() },
                 None,
                 ptr::null_mut(),
                 &mut error,
             );
             assert!(!result.is_null(), "{intent:?}");
-            let expected = apply_intent(&mut a, &intent, with_source.then_some(&mut b), &|t| hidden.contains(t));
+            let expected = a.with_held_room(&held, |a| apply_intent(a, &intent, with_source.then_some(&mut b), &|t| hidden.contains(t)));
             assert_eq!(read(&(*result).doc), a, "{intent:?}");
             assert_eq!(outcome(&(*result).outcome), expected.outcome, "{intent:?}");
             assert_eq!((*result).has_source != 0, expected.source.is_some(), "{intent:?}");

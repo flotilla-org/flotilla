@@ -11,7 +11,7 @@
 use super::*;
 use std::ffi::c_void;
 use wheelhouse_core::arrangement::{
-    apply, apply_intent, problem, Arrangement, Dir, Edit, Intent, Outcome, Owner, OwnerKind, Panel, PanelId,
+    apply, apply_intent, problem, Arrangement, Dir, Edit, HeldRoom, Intent, Outcome, Owner, OwnerKind, Panel, PanelId,
 };
 use wheelhouse_core::suggested_layout::Axis;
 
@@ -120,6 +120,22 @@ pub const WHEELHOUSE_EDIT_CLOSE_TAB: u32 = 16;
 /// As WHEELHOUSE_EDIT_CLOSE_TAB, keeping its View.
 pub const WHEELHOUSE_EDIT_CLOSE_TAB_KEEPING_VIEW: u32 = 17;
 
+/// `panel` is hidden for want of space, and its sibling `by` shows with the
+/// room of both.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct WheelhouseHeldRoom {
+    pub panel: u64,
+    pub by: u64,
+}
+
+unsafe fn read_held(held: *const WheelhouseHeldRoom, count: usize) -> Vec<HeldRoom> {
+    if held.is_null() {
+        return Vec::new();
+    }
+    std::slice::from_raw_parts(held, count).iter().map(|h| HeldRoom { panel: panel(h.panel), by: panel(h.by) }).collect()
+}
+
 /// One edit: `kind` and the fields it reads.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -143,6 +159,11 @@ pub struct WheelhouseEdit {
     pub floor: f32,
     pub select: u32,
     pub may_close: u32,
+    /// The panels hidden for want of space, `held_count` of them (NULL:
+    /// none): the edit is of the arrangement as shown, and those that share a
+    /// room keep their shares of it (core: Arrangement::with_held_room).
+    pub held: *const WheelhouseHeldRoom,
+    pub held_count: usize,
 }
 
 /// What an edit or intent did (core: arrangement::Outcome).
@@ -402,9 +423,11 @@ pub unsafe extern "C" fn wheelhouse_arrangement_apply(
 ) -> *mut WheelhouseEditResult {
     pure(error_out, || {
         let mut a = read_edit_doc(doc.as_ref().ok_or("null document")?)?;
-        let edit = read_edit(edit.as_ref().ok_or("null edit")?)?;
+        let edit = edit.as_ref().ok_or("null edit")?;
+        let held = read_held(edit.held, edit.held_count);
+        let edit = read_edit(edit)?;
         let rule = hidden_rule(hidden, context);
-        let out = apply(&mut a, &edit, &rule);
+        let out = a.with_held_room(&held, |a| apply(a, &edit, &rule));
         Ok(result(a, out, None))
     })
     .unwrap_or(ptr::null_mut())
@@ -499,6 +522,9 @@ pub struct WheelhouseArrangementIntent {
     pub after: WheelhouseTab,
     pub delta: f32,
     pub floor: f32,
+    /// As an edit's.
+    pub held: *const WheelhouseHeldRoom,
+    pub held_count: usize,
 }
 
 pub(crate) fn read_intent(i: &WheelhouseArrangementIntent) -> Result<Intent<WheelhouseTab>, String> {
@@ -548,10 +574,12 @@ pub unsafe extern "C" fn wheelhouse_arrangement_apply_intent(
 ) -> *mut WheelhouseEditResult {
     pure(error_out, || {
         let mut a = read_edit_doc(doc.as_ref().ok_or("null document")?)?;
-        let intent = read_intent(intent.as_ref().ok_or("null intent")?)?;
+        let intent = intent.as_ref().ok_or("null intent")?;
+        let held = read_held(intent.held, intent.held_count);
+        let intent = read_intent(intent)?;
         let mut source = source.as_ref().map(|s| read_edit_doc(s)).transpose()?;
         let rule = hidden_rule(hidden, context);
-        let out = apply_intent(&mut a, &intent, source.as_mut(), &rule);
+        let out = a.with_held_room(&held, |a| apply_intent(a, &intent, source.as_mut(), &rule));
         let source = match (source, out.source) {
             (Some(s), Some(o)) => Some((s, o)),
             _ => None,
