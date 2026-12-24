@@ -103,11 +103,11 @@ and verification of the new hello. The host pushes configuration only afterwards
 Raw `Client::connect` is for tooling that explicitly manages this upgrade flow;
 its generation-specific methods remain gated until fingerprints match.
 
-After each successful publication the job's summary names the new address and the
-command that checks it in; the workflow opens no pull request. Someone runs the
-command and opens a pull request changing only
-`drydock/crates/drydock/tools-image.txt`. The address is also in the run's
-`drydock-with-tools-image` artifact, as `tools-image.txt`. A pin-only merge is
+The publish job's summary names the new address and the command that checks it in;
+the workflow opens no pull request. An older pin still works, at the cost of a push
+on first connect, so checking in each new address is optional. It is needed only
+when an agent that old can no longer be upgraded by the current host. A pin-only
+merge is
 excluded from the publication trigger, since it changes nothing the image holds.
 
 **The first GHCR push creates a private package. The anonymous pull check fails
