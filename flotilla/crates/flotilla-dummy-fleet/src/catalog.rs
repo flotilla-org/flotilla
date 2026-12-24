@@ -232,20 +232,32 @@ impl CatalogDocument {
     }
 }
 
+/// The home a designation lists for a daemon with no Tender beside it: a fingerprint that is no
+/// instance's, since every designation lists a home and nobody reaches this one.
+pub const NO_TENDER_HOME: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
 /// Everything a host needs before it admits a dummy convoy, in apply order:
 /// the Fleet project and its designation, the dummy forge at
 /// `forge_service_url` and its repository, the dummy fulfilment kind on
 /// `host_ref` (the local Host's name), and one workflow per crew mix. The
 /// designation names `fleet`, the host's `daemon.toml` fleet, which a host
-/// requires of the designation it holds (#4980).
-pub fn documents(forge_service_url: &str, host_ref: &str, long_runner_turns: u32, fleet: &str) -> Result<Vec<CatalogDocument>, String> {
+/// requires of the designation it holds (#4980), and lists `homes`, the Tender
+/// instance fingerprints of the fleet's homes, whose front doors serve one
+/// another (#5372).
+pub fn documents(
+    forge_service_url: &str,
+    host_ref: &str,
+    long_runner_turns: u32,
+    fleet: &str,
+    homes: &[String],
+) -> Result<Vec<CatalogDocument>, String> {
     // Fleet identity and charter Project are declared independently; the
     // engine path resolves fleet roles from the replicated fleet identity.
     let designation = FleetDesignationSpec {
         fleet: Some(fleet.into()),
         project: FLEET_PROJECT.into(),
         image_cache: None,
-        homes: Vec::new(),
+        homes: homes.to_vec(),
         people: Vec::new(),
     };
     let forge = forge(forge_service_url);
@@ -338,7 +350,7 @@ mod tests {
     #[test]
     fn written_documents_decode_as_their_typed_resources_in_apply_order() {
         let dir = tempfile::tempdir().expect("dir");
-        let documents = documents(DEFAULT_DUMMY_FORGE_SERVICE_URL, "host-a", 7, "lab").expect("catalog");
+        let documents = documents(DEFAULT_DUMMY_FORGE_SERVICE_URL, "host-a", 7, "lab", &[NO_TENDER_HOME.to_owned()]).expect("catalog");
         let paths = write_documents(dir.path(), &documents).expect("write");
         let mut sorted = paths.clone();
         sorted.sort();

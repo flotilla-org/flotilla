@@ -11,7 +11,7 @@ use flotilla_daemon_testkit::{daemon::TestDaemon, daemon::NAMESPACE, tender::Tes
 use flotilla_dummy_fleet::catalog::{self, CrewMix, DUMMY_FULFILMENT_KIND};
 use flotilla_protocol::{
     result_set::{front_door, front_door_publication_name},
-    Command, PrincipalRef,
+    Command, CommandAction, CommandValue, PrincipalRef,
 };
 use flotilla_resources::{
     Convoy, FleetDesignation, FleetDesignationSpec, FleetPerson, Host, ResourceObject, WorkflowTemplate, FLEET_DESIGNATION_NAME,
@@ -99,8 +99,8 @@ async fn refusal(socket: &std::path::Path) -> Option<String> {
 }
 
 // Two homes, a person's instance and a stranger's, all in the first home's Trusted Group. The
-// stranger, bound to the door while no designation listed the fleet's members, loses its Binding
-// once one does, and reaching the main socket another way it is refused, named. A person listed
+// stranger is never bound to the door, and reaching the main socket another way it is refused,
+// named. A person listed
 // before their instance is trusted is bound to the door once it is; the person starts a convoy through their own Binding and is recorded as its starter; the
 // homes follow each other as before. A person taken out of `people` loses their Binding, and is
 // refused when they call again.
@@ -136,13 +136,7 @@ async fn the_front_door_admits_the_fleets_homes_and_people_and_refuses_anyone_el
         home.fingerprint.0,
         front_door_publication_name("lab", &first.home())
     );
-    let homes = designation(&[&home, &other_home], &[]);
-    for daemon in [&first, &second] {
-        daemon.apply::<FleetDesignation>(FLEET_DESIGNATION_NAME, homes.clone()).await;
-    }
-    // Trusted before the designation listed anyone, the stranger was bound to the door; its
-    // Binding goes when the door is published to the fleet's members.
-    until_bound(&stranger, &home, false).await;
+    // Joining the hosts listed the second beside the first: the door was published again to both.
     republications(&logs, &republished, 1).await;
     // A person is listed first and paired after: the door is published to them while their
     // instance is not yet trusted, and they are bound to it once it is.
@@ -156,6 +150,7 @@ async fn the_front_door_admits_the_fleets_homes_and_people_and_refuses_anyone_el
     );
     assert!(refusal(&door).await.is_some(), "the stranger reached the door without a Binding");
     let side = bound_to(&stranger, &side_door).await;
+    assert_eq!(front_door_binding(&stranger, &home).await, None, "the stranger is bound to the door");
     let refused = refusal(&side).await.expect("the stranger is refused at the main socket");
     assert!(refused.contains(&outsider.fingerprint.0), "the refusal names the stranger's instance: {refused}");
 
@@ -196,9 +191,8 @@ async fn the_front_door_admits_the_fleets_homes_and_people_and_refuses_anyone_el
 }
 
 // Behaviour (#5116): a home follows only the homes its own designation lists. The first host's
-// designation lists only itself; the second, with none of its own, publishes its door to its
-// whole Trusted Group, so once the two Tenders trust each other the first holds a Binding of the
-// second's door. The first does not follow it, so it holds none of the second's records, until its
+// designation lists only itself; the second's lists both, so once the two Tenders trust each other
+// the first holds a Binding of the second's door. The first does not follow it, so it holds none of the second's records, until its
 // designation lists the second too.
 #[tokio::test(start_paused = true)]
 async fn a_home_follows_only_the_homes_its_designation_lists() {
@@ -208,7 +202,7 @@ async fn a_home_follows_only_the_homes_its_designation_lists() {
     tokio::time::advance(Duration::from_secs(1)).await;
     let second = TestDaemon::builder().settings("host_name = \"second\"\n").tender(true).start().await;
     let (home, unlisted) = (first.account_tender().identity().await, second.account_tender().identity().await);
-    first.apply::<FleetDesignation>(FLEET_DESIGNATION_NAME, designation(&[&home], &[])).await;
+    second.apply::<FleetDesignation>(FLEET_DESIGNATION_NAME, designation(&[&home, &unlisted], &[])).await;
     first.account_tender().trust(&unlisted, "second").await;
     second.account_tender().trust(&home, "first").await;
     until_bound(first.account_tender(), &unlisted, true).await;
@@ -218,4 +212,97 @@ async fn a_home_follows_only_the_homes_its_designation_lists() {
 
     first.apply::<FleetDesignation>(FLEET_DESIGNATION_NAME, designation(&[&home, &unlisted], &[])).await;
     first.wait("the home, once listed, followed", |host: &ResourceObject<Host>| host.spec.display_name == "second").await;
+}
+
+/// Deletes `daemon`'s designation: the fleet then lists no homes there, as on a host set up from
+/// nothing, before its first charter.
+async fn undesignate(daemon: &TestDaemon) {
+    let delete = CommandAction::ResourceDelete {
+        namespace: NAMESPACE.into(),
+        kind: "FleetDesignation".into(),
+        name: FLEET_DESIGNATION_NAME.into(),
+        replica_origin: None,
+    };
+    let deleted = daemon.execute(delete).await;
+    assert!(!matches!(deleted, CommandValue::Error { .. }), "delete the designation: {deleted:?}");
+}
+
+/// What `daemon`'s host says of a fleet that lists no homes, while it is degraded for it.
+fn homeless(host: &ResourceObject<Host>) -> Option<&str> {
+    let conditions = &host.status.as_ref()?.conditions;
+    conditions.iter().find(|condition| condition.condition_type == "FleetHomes").map(|condition| condition.message.as_str())
+}
+
+// Behaviour (#5372): while a host's fleet lists no homes, its front door is published to nobody. A
+// member of its Tender's Trusted Group that reaches the main socket another way is refused, and
+// the refusal and the host's degraded condition say that no homes are listed and what to do. A
+// caller on the machine is served, and applies the first charter, which opens the door to the
+// homes it lists.
+#[tokio::test(start_paused = true)]
+async fn a_host_whose_fleet_lists_no_homes_serves_only_its_own_machine() {
+    let host = TestDaemon::builder().tender(true).start().await;
+    let dir = tempfile::tempdir_in("/tmp").expect("instance's directory");
+    let member = TestTender::start(&dir.path().join("m"));
+    let (home, trusted) = (host.account_tender().identity().await, member.identity().await);
+    host.account_tender().trust(&trusted, "member").await;
+    member.trust(&home, "host").await;
+    host.apply::<FleetDesignation>(FLEET_DESIGNATION_NAME, designation(&[&home, &trusted], &[])).await;
+    until_bound(&member, &home, true).await;
+
+    undesignate(&host).await;
+    until_bound(&member, &home, false).await;
+    let side_door = PublicationId { scope: Scope::instance(&home.fingerprint), name: "side-door".into() };
+    let published = PublishEndpoint {
+        id: side_door.clone(),
+        label: Label("side-door".into()),
+        display: String::new(),
+        endpoint: host.main_socket(),
+        audience: None,
+    };
+    host.account_tender().publish(&published).await;
+    let refused = refusal(&bound_to(&member, &side_door).await).await.expect("the trusted member is refused");
+    let degraded = host.wait("the host degraded", |host: &ResourceObject<Host>| homeless(host).is_some()).await;
+    for said in [refused.as_str(), homeless(&degraded).expect("degraded")] {
+        assert!(said.contains("holds no FleetDesignation of fleet `lab`") && said.contains("`spec.homes`"), "{said}");
+    }
+
+    assert_eq!(refusal(&host.main_socket()).await, None, "a caller on the machine is served");
+    host.apply::<FleetDesignation>(FLEET_DESIGNATION_NAME, designation(&[&home, &trusted], &[])).await;
+    until_bound(&member, &home, true).await;
+    host.wait("the host no longer degraded", |host: &ResourceObject<Host>| homeless(host).is_none()).await;
+}
+
+// Behaviour (#5372): a second home, set up from nothing, joins through the first home's charter
+// alone. Listed there, it follows the first home's door while its own is shut, takes the
+// designation, and opens its door to the homes it lists. Each home then keeps the other through a
+// restart of either, as a roll restarts them, the second holding the designation as a replica.
+#[tokio::test(start_paused = true)]
+async fn a_second_home_joins_through_the_charter_alone_and_a_roll_keeps_both() {
+    let first = TestDaemon::builder().settings("host_name = \"first\"\n").tender(true).start().await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let second = TestDaemon::builder().settings("host_name = \"second\"\n").tender(true).start().await;
+    undesignate(&second).await;
+    let (home, joining) = (first.account_tender().identity().await, second.account_tender().identity().await);
+    first.account_tender().trust(&joining, "second").await;
+    second.account_tender().trust(&home, "first").await;
+
+    first.apply::<FleetDesignation>(FLEET_DESIGNATION_NAME, designation(&[&home, &joining], &[])).await;
+    first.wait("the second home followed", |host: &ResourceObject<Host>| host.spec.display_name == "second").await;
+    second
+        .wait("the second home's door open", |host: &ResourceObject<Host>| host.spec.display_name == "second" && homeless(host).is_none())
+        .await;
+
+    let first = first.restart().await;
+    written_at_each_reaches_the_other(&first, &second, "first-rolled").await;
+    let second = second.restart().await;
+    written_at_each_reaches_the_other(&first, &second, "second-rolled").await;
+    let host = second.every::<Host>().await;
+    assert!(host.iter().all(|host| homeless(host).is_none()), "{host:?}");
+}
+
+async fn written_at_each_reaches_the_other(first: &TestDaemon, second: &TestDaemon, after: &str) {
+    for (at, to, name) in [(first, second, format!("{after}-at-first")), (second, first, format!("{after}-at-second"))] {
+        at.apply::<WorkflowTemplate>(&name, CrewMix::Coder.workflow(0)).await;
+        to.wait(&name, |template: &ResourceObject<WorkflowTemplate>| template.metadata.name == name).await;
+    }
 }

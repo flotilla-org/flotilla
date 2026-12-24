@@ -315,7 +315,9 @@ Run it on one side; it trusts the far key and has the far side trust this one, a
 follow each other over the one connection this side dialled. Pairing sets up no return
 route: never pass `--return`, since everything works over one connection and a host the far
 side cannot dial still reaches it over that link. Nothing is trusted before the fingerprint
-is confirmed, which is why pairing is not part of the roll.
+is confirmed, which is why pairing is not part of the roll. Pairing alone opens no front door:
+each home's serves the homes and people its fleet's charter lists
+([The fleet's homes and people](configuration.md#the-fleets-homes-and-people)).
 
 Pairing this way needs an ordinary login. A person's machine that should reach the home and
 do nothing else there joins with a key that can only open Tender: see "Over SSH" in

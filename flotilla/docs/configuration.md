@@ -20,8 +20,8 @@ another fleet's door is ignored, with one `debug` line naming that fleet. Each h
 fleet on the requests it makes of another host's door (the `flotilla-fleet` header), and a home
 refuses replication and command calls from a host that names another fleet, naming both, so a
 door reached another way does not federate two fleets either. `flotilla resource apply` of a
-`FleetDesignation` naming another fleet than the host's is refused, so no home holds one for its
-fleet's other hosts to replicate. A charter whose
+`FleetDesignation` naming another fleet than the host's, or none, is refused, so no home holds one
+for its fleet's other hosts to replicate. A charter whose
 `FleetDesignation` names another fleet, or none, is refused whole before anything is applied:
 its ManifestRoot names both fleets as its source failure, which the host reports among its
 degraded conditions until a revision names this host's fleet. A charter whose designation names
@@ -66,10 +66,28 @@ inbox: any connected person lists them with `flotilla message inbox`, and the fi
 acknowledge one takes it.
 
 An instance is listed once, as one home or one person's, and a person once; each instance is 64
-lowercase hex digits. `flotilla resource apply` refuses a designation that breaks either rule.
+lowercase hex digits. `flotilla resource apply` refuses a designation that breaks either rule, and
+one that names no fleet or no homes, as a charter's is refused.
 
-Until a host holds a designation that lists homes, its door is published to the whole Trusted
-Group and every member is admitted as a host, as before (shim `undesignated-front-door`).
+A host whose fleet lists no homes, because it holds no designation yet or holds one without any,
+serves only callers on its own machine. Its door is published to nobody, any Tender caller is
+refused, and the host is degraded (`FleetHomes`). The refusal and the condition name the charter
+and say what to do. A charter that does not load, or is refused, leaves the last good designation
+in place.
+
+### Starting a fleet, and adding a home
+
+1. On the first host, bind the charter (`[manifests]`, [below](#resource-manifests)) or apply its
+   Project and `FleetDesignation` with `flotilla resource apply --file`. Its `homes` list that
+   host's own fingerprint.
+2. To add a home, pair its Tender with the first host's, and add its fingerprint to `homes` in the
+   charter. The first host's door is then published to it. A host that lists no homes follows each
+   door of its fleet published to it, so it takes the designation from there, and opens its own
+   door to the homes it lists. It needs no charter of its own.
+
+Until it holds its first designation, a new host takes the fleet's definitions from any instance in
+its Trusted Group that publishes a front door of its fleet. Pair a new host with its fleet's homes
+first, and with people's machines once `flotilla host list` shows it no longer degraded.
 
 ## Repo tracking
 

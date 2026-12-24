@@ -58,6 +58,7 @@ END_POINTS = ('provisioned', 'attached', 'landed')
 # served by the fake forge; git traffic goes to a local bare repository.
 FORGE_SERVICE = 'https://github.com'
 TRIAL_REPOSITORY = 'flotilla-trial/trial'
+TRIAL_FLEET = 'trial'
 TRIAL_PROJECT = 'trial'
 TRIAL_ISSUE_TITLE = 'Trial: make one change end to end'
 # The scripted crew is the credential-free managed agent stand-in: the
@@ -75,8 +76,28 @@ TRIAL_DAEMON_CREDENTIAL = 'trial-forge-daemon'
 TRIAL_CREW_CREDENTIAL = 'trial-forge-crew'
 
 
+# The home a designation lists on a machine without Tender: a fingerprint that is no instance's.
+NO_TENDER_HOME = '0' * 64
+
+
 class TrialFailure(RuntimeError):
     pass
+
+
+def trial_home():
+    """The trial fleet's one home, by the fingerprint of this account's Tender, which the trial's
+    front door is published through; NO_TENDER_HOME where none answers."""
+    tender = shutil.which('tender')
+    answer = subprocess.run([tender, '--json', 'identity'], text=True, capture_output=True, timeout=30) if tender else None
+    if answer is None or answer.returncode:
+        return NO_TENDER_HOME
+    return json.loads(answer.stdout)['fingerprint']
+
+
+def designation_spec(cache, home):
+    """The trial's FleetDesignation: its fleet, as daemon.toml names it, its one home and its image cache."""
+    return {'fleet': TRIAL_FLEET, 'project': TRIAL_PROJECT, 'homes': [home], 'image_cache': {
+        'repository': cache['repository'], 'pull_credential': 'trial-registry-pull', 'push_credential': 'trial-registry-push'}}
 
 
 class Interrupted(BaseException):
@@ -612,7 +633,7 @@ class Trial:
         (self.root / 'drydock/drydock.toml').write_text(text)
         # macOS has no /etc/machine-id; each trial is its own machine anyway.
         # The fleet's 20 GiB floor guards a host's own vessels; a trial vessel is throwaway.
-        daemon = f'fleet = "trial"\nmachine_id = "trial-fleet-{self.root.name}"\n[admission]\nfree_space_floor_gib = 2\n'
+        daemon = f'fleet = "{TRIAL_FLEET}"\nmachine_id = "trial-fleet-{self.root.name}"\n[admission]\nfree_space_floor_gib = 2\n'
         gitconfig = '[user]\n\tname = Trial\n\temail = trial@localhost\n[push]\n\tdefault = current\n'
         if self.real is not None:
             # The daemon reads the forge as the fleet's daemons do, with its own credential.
@@ -776,8 +797,7 @@ class Trial:
             self.apply('CredentialGrant', f'trial-registry-{action}', {
                 'selector': {'host_action': {'action': f'image-{action}', 'hosts': [self.host]}},
                 'credentials': [f'trial-registry-{action}']})
-        self.apply('FleetDesignation', 'fleet', {'project': TRIAL_PROJECT, 'image_cache': {
-            'repository': cache['repository'], 'pull_credential': 'trial-registry-pull', 'push_credential': 'trial-registry-push'}})
+        self.apply('FleetDesignation', 'fleet', designation_spec(cache, trial_home()))
         host, = [item for item in self.objects('hosts') if item['metadata']['name'] == self.host]
         self.apply('Host', self.host, {**host['spec'], 'image_build_capacity': {
             'kind': 'builder', 'architecture': 'amd64', 'slots': 1, 'reservation': {'cpu': 2, 'disk_bytes': 8 << 30}}})

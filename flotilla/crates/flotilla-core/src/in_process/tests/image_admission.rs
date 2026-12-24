@@ -307,7 +307,7 @@ async fn registry_delivery_uses_the_deterministic_builder() {
                     pull_credential: "pull".into(),
                     push_credential: "push".into(),
                 }),
-                homes: Vec::new(),
+                homes: vec!["0".repeat(64)],
                 people: Vec::new(),
             },
         )
@@ -368,7 +368,7 @@ async fn declare_image_cache(resources: &ResourceReads) {
                     pull_credential: "pull".into(),
                     push_credential: "push".into(),
                 }),
-                homes: Vec::new(),
+                homes: vec!["0".repeat(64)],
                 people: Vec::new(),
             },
         )

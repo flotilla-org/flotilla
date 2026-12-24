@@ -35,6 +35,7 @@ pub use flotilla_resources::definition_provenance::{
     IGNORED_FIELDS_ANNOTATION, MANIFEST_MANAGED_BY_VALUE, MANIFEST_PATH_ANNOTATION, MANIFEST_RECONCILER_ROOT_ANNOTATION,
     MANIFEST_REVISION_ANNOTATION, MANIFEST_SOURCE_ANNOTATION,
 };
+use flotilla_resources::designation_refusal;
 pub const LAST_APPLIED_HASH_ANNOTATION: &str = "flotilla.work/last-applied-hash";
 pub const MANIFEST_BASELINE_HASH_ANNOTATION: &str = "flotilla.work/manifest-baseline-hash";
 
@@ -194,14 +195,14 @@ impl ResourceManifestReconciler {
         }
     }
 
-    /// Refuses a revision whose FleetDesignation names a fleet other than `fleet`, or none, as the
-    /// root's source failure (#4980).
+    /// Refuses a revision whose FleetDesignation names a fleet other than `fleet`, or none, or
+    /// lists no homes, as the root's source failure (#4980).
     pub fn with_fleet(mut self, fleet: Option<String>) -> Self {
         self.fleet = fleet;
         self
     }
 
-    /// Whether every FleetDesignation document of `files` names this host's fleet.
+    /// Why a FleetDesignation document of `files` is not one this host's fleet takes.
     fn fleet_refusal(&self, files: &[LoadedManifestFile]) -> Option<String> {
         let fleet = self.fleet.as_ref()?;
         files.iter().find_map(|(path, parsed)| {
@@ -210,23 +211,8 @@ impl ResourceManifestReconciler {
                 .ok()?
                 .iter()
                 .filter(|document| document.get("kind").and_then(Value::as_str) == Some("FleetDesignation"))
-                .find_map(|document| match document.pointer("/spec/fleet").and_then(Value::as_str) {
-                    // A fleet's front door admits only its homes and people (#4981): a charter
-                    // naming no home would leave every host of the fleet unreachable.
-                    Some(named) if named == fleet => document
-                        .pointer("/spec/homes")
-                        .and_then(Value::as_array)
-                        .is_none_or(Vec::is_empty)
-                        .then(|| format!("{}: the charter's FleetDesignation for fleet `{fleet}` names no homes", path.display())),
-                    Some(named) => Some(format!(
-                        "{}: the charter's FleetDesignation names fleet `{named}`, and this host's fleet is `{fleet}`",
-                        path.display()
-                    )),
-                    None => Some(format!(
-                        "{}: the charter's FleetDesignation names no fleet, and this host's fleet is `{fleet}`",
-                        path.display()
-                    )),
-                })
+                .find_map(|document| designation_refusal(document, Some(fleet)))
+                .map(|refusal| format!("{}: the charter's FleetDesignation {refusal}", path.display()))
         })
     }
 
@@ -1742,11 +1728,21 @@ mod tests {
         }
 
         write(&dir.path().join("fleet.yaml"), &designation(&format!("  fleet: a\n{home}")));
-        // The designation itself names a Project this charter does not declare, which refuses that
-        // document alone; the rest of the revision applies.
+        write(
+            &dir.path().join("fleet-project.yaml"),
+            "apiVersion: flotilla.work/v1\nkind: Project\nmetadata:\n  name: fleet\nspec:\n  display_name: Fleet\n  default_workflow_ref: work\n  repositories: []\n",
+        );
         reconciler.reconcile_once_for_test().await.expect("this fleet's charter applies");
         assert_eq!(backend.keyed::<FulfilmentKind>().get(NAMESPACE, "beside").await.expect("applied").spec.pool, "one");
         assert_eq!(test_root(&backend).await.status.expect("status").source_error, None);
+
+        // A later revision that is refused, or does not load, keeps the last good designation (#5372).
+        for bad in [designation("  fleet: a\n"), designation(&home), "kind: [".to_owned()] {
+            write(&dir.path().join("fleet.yaml"), &bad);
+            let _refused = reconciler.reconcile_once_for_test().await;
+            let held = backend.keyed::<FleetDesignation>().get(NAMESPACE, FLEET_DESIGNATION_NAME).await.expect("the last good designation");
+            assert_eq!(held.spec.homes, ["a".repeat(64)], "{bad}");
+        }
     }
 
     #[tokio::test]

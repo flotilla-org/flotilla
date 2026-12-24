@@ -890,7 +890,7 @@ pub(super) async fn designate_fleet(daemon: &InProcessDaemon) {
                 fleet: Some("fleet".into()),
                 project: "fleet".into(),
                 image_cache: None,
-                homes: Vec::new(),
+                homes: vec!["0".repeat(64)],
                 people: Vec::new(),
             },
         )

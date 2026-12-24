@@ -636,7 +636,7 @@ async fn an_attention_raised_on_the_engine_marks_its_convoys_row() {
                 fleet: Some("lab".into()),
                 project: "fleet".into(),
                 image_cache: None,
-                homes: Vec::new(),
+                homes: vec!["0".repeat(64)],
                 people: Vec::new(),
             },
         )

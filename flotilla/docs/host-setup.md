@@ -10,6 +10,9 @@ scripts/setup-fleet-host host.toml                  # describe the host in TOML
 fleet-install channel <channel>                     # then the first install
 ```
 
+The host serves only callers on its own machine until its fleet's charter lists it as a home:
+see [Starting a fleet, and adding a home](configuration.md#starting-a-fleet-and-adding-a-home).
+
 The description's format, with every key, is in `scripts/setup-fleet-host --help`. A
 required key that is missing is refused by name. Tokens and keys are given as paths of
 files with mode 0600; the script never reads them.

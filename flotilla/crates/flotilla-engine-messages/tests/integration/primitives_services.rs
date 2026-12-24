@@ -60,7 +60,7 @@ async fn primitives_at(dir: &tempfile::TempDir, at: &str, clock: Arc<dyn flotill
                 fleet: Some("lab".into()),
                 project: "fleet".into(),
                 image_cache: None,
-                homes: Vec::new(),
+                homes: vec!["0".repeat(64)],
                 people: Vec::new(),
             },
         )

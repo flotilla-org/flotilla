@@ -67,10 +67,12 @@ pub fn observation(spec: &HostSpec, status: &HostStatus) -> Result<HostObservati
     let mut conditions = BTreeMap::new();
     for condition in &status.conditions {
         // A remote's reachability blocks neither, but the clones that reach it wait on it; a
-        // drydockd's says why its instances are not served here.
+        // drydockd's says why its instances are not served here, and a fleet's missing homes why
+        // this host's front door is shut.
         let kept = [flotilla_resources::REMOTE_CONDITION_PREFIX, flotilla_resources::DRYDOCKD_CONDITION_PREFIX]
             .iter()
-            .any(|prefix| condition.condition_type.starts_with(prefix));
+            .any(|prefix| condition.condition_type.starts_with(prefix))
+            || condition.condition_type == flotilla_resources::FLEET_HOMES_CONDITION_TYPE;
         if !condition.blocks_readiness && !condition.blocks_forge_observation && !kept {
             continue;
         }
