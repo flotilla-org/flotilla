@@ -467,9 +467,11 @@ longer admitting this machine). A subscription an older Dashboard saved with a d
 reached over ssh starts nothing, and says to subscribe to the host's publication
 instead.
 
-What a person does to a row (start, abandon, rename, attach) runs `flotilla` with the
-`--daemon` or `--socket` its subscription reads, so it happens in the row's own fleet and
-needs no default. A picker opened in no project uses the only subscription with projects;
+What a person does to a row happens in the row's own fleet and needs no default. Start,
+rename and attach run `flotilla` with the `--daemon` or `--socket` its subscription reads.
+Dismissing a failed convoy needs no `flotilla` here: it asks that fleet for
+`convoy.abandon` over the connection the subscription reads its tables on, and the
+sidebar's footer says so if the fleet refuses or the convoy is still failed. A picker opened in no project uses the only subscription with projects;
 with several it leaves the choice to `flotilla` (`flotilla fleet use`).
 
 Every row of a table the listing
