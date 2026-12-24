@@ -623,12 +623,12 @@ fn normalVariance_0( n_3 : vec3<f32>,  scale_0 : f32,  limit_0 : f32) -> f32
 
 struct Surface_0
 {
-    @location(0) clip_1 : vec4<f32>,
-    @location(0) point_1 : vec4<f32>,
-    @location(0) normal_0 : vec4<f32>,
-    @location(0) paint_1 : vec4<f32>,
-    @location(0) station_0 : vec2<f32>,
-    @location(0) transfer_0 : vec4<f32>,
+    clip_1 : vec4<f32>,
+    point_1 : vec4<f32>,
+    normal_0 : vec4<f32>,
+    paint_1 : vec4<f32>,
+    station_0 : vec2<f32>,
+    transfer_0 : vec4<f32>,
 };
 
 fn matter_0( s_1 : Surface_0,  n_4 : vec3<f32>,  v_0 : vec3<f32>,  l_0 : vec3<f32>,  shadow_0 : f32) -> vec3<f32>
