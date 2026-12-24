@@ -242,6 +242,7 @@ fn resource_chunks(snapshot: &Snapshot, send: &mut dyn FnMut(&[u8]) -> Result<()
                 created_at: snapshot.created_at,
                 // The first chunk is the one the follower assembles the rest into.
                 entries: if sent == 1 { snapshot.entries.clone() } else { Vec::new() },
+                receipts: if sent == 1 { snapshot.receipts.clone() } else { Vec::new() },
                 unread: snapshot.unread,
                 tables: snapshot.tables.clone(),
             };
@@ -684,7 +685,12 @@ impl Service {
     /// From now on each snapshot of a resource of `kind` this service sends or reads carries the
     /// newest entry of each edge `edges` names for it: see [`Store::carry`].
     pub fn carry(&self, kind: KindCode, edges: Arc<crate::store::CarriedEdges>) {
-        self.carriers.write().unwrap_or_else(std::sync::PoisonError::into_inner).insert(kind, edges);
+        self.carriers.write().unwrap_or_else(std::sync::PoisonError::into_inner).edges.insert(kind, edges);
+    }
+    /// From now on each snapshot of a resource of `kind` this service sends or reads carries the
+    /// receipts it wrote that a reader elsewhere may still need: see [`Store::carry_receipts`].
+    pub fn carry_receipts(&self, kind: KindCode, needed: Arc<crate::store::NeedsReceipts>) {
+        self.carriers.write().unwrap_or_else(std::sync::PoisonError::into_inner).receipts.insert(kind, needed);
     }
     /// A reader of this service's store, carrying in its snapshots what the store's do.
     fn reader(&self) -> Result<Store, StoreError> {
@@ -747,6 +753,7 @@ mod tests {
             cause: None,
             created_at: None,
             entries: Vec::new(),
+            receipts: Vec::new(),
             unread: false,
             tables: Vec::new(),
         }

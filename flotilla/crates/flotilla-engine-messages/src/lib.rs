@@ -538,6 +538,29 @@ impl Sessions {
         Ok(self.get(name)?.filter(|session| session.label() == AgentSessionLabel::Ended))
     }
 
+    /// The messages session `name` here has a receipt for, wherever each is stored, as `service`'s
+    /// log holds them.
+    pub fn received(&self, service: &Service, name: &str) -> Result<Vec<MessageRef>, StoreError> {
+        let written = service.with_reader(|store| {
+            let mut read = store.read()?;
+            let id = read.resolve(<Resource<AgentSession> as StoredKind>::CODE, name, self.home.log().home())?;
+            id.map(|id| read.written_about(id)).transpose()
+        })?;
+        let about = written.into_iter().flatten().filter_map(|event| event.about);
+        Ok(about
+            .filter(|about| about.kind == <Resource<Message> as StoredKind>::CODE)
+            .map(|about| MessageRef::new(about.name.as_str(), about.home.as_str()))
+            .collect())
+    }
+
+    /// The sessions here with a receipt for `message`, as `service`'s log holds them.
+    pub fn receivers_here(&self, service: &Service, message: &MessageRef) -> Result<Vec<String>, String> {
+        let home = self.home.log().home();
+        let received = crews::receivers(service, self.home.log(), message)?;
+        let here = received.into_iter().filter(|(receiver, _)| receiver.kind == ConsumerKind::AgentSession && *receiver.host == *home);
+        Ok(here.map(|(receiver, _)| receiver.id.to_string()).collect())
+    }
+
     /// Retires ended session `name` with the holds its home read: the log records why it retired,
     /// and the store keeps it.
     pub fn retire(&self, name: &str, holds: BTreeSet<String>, now: Timestamp) -> Result<SessionRetirement, String> {
@@ -975,6 +998,7 @@ impl MessagePrimitives {
         let dead_letters = Arc::new(DeadLetters::default());
         let inbox = SqliteInbox::open(home, log, world.clone(), Arc::clone(&dead_letters) as Arc<dyn Supervision>)
             .map_err(|error| error.to_string())?;
+        service.carry_receipts(<Resource<AgentSession> as StoredKind>::CODE, Arc::new(crews::needs_receipts));
         let sessions =
             Arc::new(Sessions::over(Home::with_log(home, receipts.clone()).map_err(|error| format!("AgentSession home: {error:?}"))?)?);
         let people = Arc::new(People { home: Home::with_log(home, receipts.clone()).map_err(|error| format!("Person home: {error:?}"))? });

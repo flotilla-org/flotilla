@@ -3,8 +3,8 @@
 //! A message stays at the home that admitted it, which alone closes it. The crew's newest session
 //! is given it wherever it is stored, once every earlier session is seen to have ended with no
 //! receipt for it: a home writes a session's end after the last receipt it can hold, so a replica
-//! that followed its log to the end has the receipts. One restored from a snapshot does not: a
-//! session's snapshot carries no receipts.
+//! that followed its log to the end has the receipts, and a session's snapshot carries those a
+//! reader elsewhere may still need ([`needs_receipts`]).
 
 use std::{collections::BTreeSet, sync::Arc};
 
@@ -17,7 +17,7 @@ use flotilla_engine_store::{
 use flotilla_inbox::{InboxBackend, Observations, Rules};
 use flotilla_resources::convoy::engine::{convoy_records, seat_address, standing_name};
 use flotilla_schema::{reads::carry, CreatedAt, Timestamp};
-use flotilla_schema_sqlite::{stream::Service, StoreError};
+use flotilla_schema_sqlite::{stream::Service, Snapshot, StoreError};
 use flotilla_state_machines::{
     machines::{
         agent_session::{AgentSession, AgentSessionSpec},
@@ -180,8 +180,14 @@ fn unreceived(service: &Service, receipts: &StoreLog, pending: Vec<Dated>) -> Re
     Ok(waiting)
 }
 
+/// Whether the message of which this is the snapshot still needs its receipts: a host given it as
+/// pending without them would type it again. One this build cannot read may be pending.
+pub(crate) fn needs_receipts(message: &Snapshot) -> bool {
+    message.decode::<Resource<Message>>().map_or(true, |message| *message.state() == MessageState::Pending)
+}
+
 /// Who has a receipt for `message`, at any home, and by which transport.
-fn receivers(service: &Service, receipts: &StoreLog, message: &MessageRef) -> Result<Vec<(Receiver, Transport)>, String> {
+pub(crate) fn receivers(service: &Service, receipts: &StoreLog, message: &MessageRef) -> Result<Vec<(Receiver, Transport)>, String> {
     service
         .with_reader(|store| {
             let mut read = store.read()?;
