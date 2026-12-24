@@ -75,7 +75,7 @@ def _script_test_impl(ctx: AnalysisContext) -> list[Provider]:
         ExternalRunnerTestInfo(
             type = "custom",
             command = [command],
-            labels = [],
+            labels = ctx.attrs.labels,
             contacts = [],
             run_from_project_root = True,
             use_project_relative_paths = True,
@@ -91,6 +91,7 @@ script_test = rule(
         "cwd": attrs.option(attrs.string(), default = None, doc = "Tree-relative directory to run in; the package by default."),
         "deps": attrs.list(attrs.dep(), default = [], doc = "Targets built before the test runs, beyond those `cmd` and `env` name."),
         "env": attrs.dict(attrs.string(), attrs.arg(), default = {}),
+        "labels": attrs.list(attrs.string(), default = [], doc = "`own-job`: a job of its own runs the test (buck2/platform_tests.py), and the Linux tests leave it out (buck2/affected_tests.py's TESTS)."),
         "path": attrs.list(attrs.arg(), default = [], doc = "Directories put first on PATH, such as a pinned tool's bin (`$(location toolchains//node:node)/bin`)."),
         "slots": attrs.option(attrs.dep(providers = [LocalResourceInfo]), default = None, doc = "The `test_slots` the test takes one of while it runs."),
         "srcs": attrs.list(attrs.source(), default = [], doc = "Tree files the command reads."),
