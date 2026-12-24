@@ -3,16 +3,20 @@
 //! A message stays at the home that admitted it, which alone closes it. The crew's newest session
 //! is given it wherever it is stored, once every earlier session is seen to have ended with no
 //! receipt for it: a home writes a session's end after the last receipt it can hold, so a replica
-//! that has the end has the receipts.
+//! that followed its log to the end has the receipts. One restored from a snapshot does not: a
+//! session's snapshot carries no receipts.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Arc};
 
 use flotilla_address::{Address, Kind as AddressKind};
-use flotilla_engine_store::views::{Found, ViewRead};
+use flotilla_engine_store::{
+    views::{Found, ViewRead},
+    StoreLog,
+};
 use flotilla_inbox::{InboxBackend, Observations, Rules};
 use flotilla_resources::convoy::engine::{convoy_records, seat_address, standing_name};
 use flotilla_schema::{reads::carry, CreatedAt, Timestamp};
-use flotilla_schema_sqlite::StoreError;
+use flotilla_schema_sqlite::{stream::Service, StoreError};
 use flotilla_state_machines::{
     machines::{
         agent_session::{AgentSession, AgentSessionSpec},
@@ -112,6 +116,77 @@ pub(crate) fn inboxes_of(read: &ViewRead, session: &Resource<AgentSession>) -> R
     Ok(inboxes)
 }
 
+/// The messages pending at every home in `inboxes` for `crew`, which `home` reads, but those `held`,
+/// which are not read: each with when it was sent, in that order, a home's own in the order it
+/// admitted them.
+fn pending_for(
+    read: &ViewRead,
+    own: &str,
+    inboxes: &BTreeSet<Address>,
+    crew: &[CrewSession],
+    held: &BTreeSet<String>,
+) -> Result<Vec<(CreatedAt, Found<Resource<Message>>)>, String> {
+    let first = crew.first().map(|session| session.created_at);
+    let mut pending = Vec::new();
+    for home in read.homes() {
+        for inbox in inboxes {
+            // Another crew may have held a project's role before this one, where this one never ran.
+            let seat = inbox.get(AddressKind::Convoy).is_some();
+            let ran_there = home == own || crew.iter().any(|session| session.home == home);
+            let names = read.names_at(&MessageSpec::by_inbox(inbox, &MessageLabel::Pending), home).map_err(|error| error.to_string())?;
+            let names = names.into_iter().filter(|name| !held.contains(*name));
+            pending.extend(names.filter_map(|name| read.found::<Resource<Message>>(name, home)).filter(|message| {
+                home == own || (!crew.is_empty() && (seat || ran_there || first.is_some_and(|first| message.created_at >= first)))
+            }));
+        }
+    }
+    pending.sort_by(|one, other| (&one.home, one.value.spec().admitted_seq).cmp(&(&other.home, other.value.spec().admitted_seq)));
+    // A clock set back does not put a home's later message before its earlier one.
+    let (mut home, mut latest) = (None, CreatedAt(i64::MIN));
+    let mut dated: Vec<_> = pending
+        .into_iter()
+        .map(|message| {
+            if home.as_ref() != Some(&message.home) {
+                (home, latest) = (Some(message.home.clone()), CreatedAt(i64::MIN));
+            }
+            latest = latest.max(message.created_at);
+            (latest, message)
+        })
+        .collect();
+    dated.sort_by_key(|(at, _)| *at);
+    Ok(dated)
+}
+
+/// Those of `pending` that no session has received.
+fn unreceived(
+    service: &Service,
+    receipts: &StoreLog,
+    pending: Vec<(CreatedAt, Found<Resource<Message>>)>,
+) -> Result<Vec<(CreatedAt, Waiting)>, String> {
+    let mut waiting = Vec::new();
+    for (at, found) in pending {
+        let message = MessageRef::new(found.name.as_str(), &*found.home);
+        if receivers(service, receipts, &message)?.is_empty() {
+            waiting.push((at, Waiting { message, resource: Resource::clone(&found.value) }));
+        }
+    }
+    Ok(waiting)
+}
+
+/// Who has a receipt for `message`, at any home, and by which transport.
+fn receivers(service: &Service, receipts: &StoreLog, message: &MessageRef) -> Result<Vec<(Receiver, Transport)>, String> {
+    service
+        .with_reader(|store| {
+            let mut read = store.read()?;
+            let log =
+                receipts.receipt_log(&mut read, &message.home, [&*message.name]).map_err(|error| StoreError::Stream(error.to_string()))?;
+            let received = log.lookup(&Ref::<Receipts>::new(&*message.name));
+            Ok(received.map(|(_, rows)| rows.iter().map(|(receiver, transport)| (receiver.clone(), *transport)).collect()))
+        })
+        .map(Option::unwrap_or_default)
+        .map_err(|error| error.to_string())
+}
+
 impl MessagePrimitives {
     /// The sessions, at every home, of the crew that session `name` here is of, itself among them,
     /// oldest first.
@@ -154,7 +229,12 @@ impl MessagePrimitives {
         if others.iter().any(|session| session.created_at > own.created_at) {
             return Ok(due);
         }
-        let mut waiting = self.waiting_at(&read, inboxes, &crew, held)?;
+        let pending = pending_for(&read, &self.home, inboxes, &crew, held)?;
+        let (service, receipts) = (Arc::clone(&self.service), self.receipts.clone());
+        // SQLite reads: off the async workers.
+        let mut waiting = tokio::task::spawn_blocking(carry(move || unreceived(&service, &receipts, pending)))
+            .await
+            .map_err(|error| error.to_string())??;
         for home in read.homes().filter(|_| !held.is_empty()) {
             for inbox in inboxes {
                 let pending =
@@ -207,71 +287,17 @@ impl MessagePrimitives {
             (Some(convoy), Some(role)) => sessions_of(&read, convoy, role)?,
             _ => Vec::new(),
         };
-        Ok(self.waiting_at(&read, &inboxes, &crew, &BTreeSet::new())?.into_iter().map(|(_, waiting)| waiting).collect())
+        Ok(self.waiting_at(&read, &inboxes, &crew)?.into_iter().map(|(_, waiting)| waiting).collect())
     }
 
-    /// The messages pending at every home in `inboxes` for `crew` that no session received, but those
-    /// `held`, which are not read, each with when it was sent, in that order: a home's own in the order it admitted them.
-    fn waiting_at(
-        &self,
-        read: &ViewRead,
-        inboxes: &BTreeSet<Address>,
-        crew: &[CrewSession],
-        held: &BTreeSet<String>,
-    ) -> Result<Vec<(CreatedAt, Waiting)>, String> {
-        let first = crew.first().map(|session| session.created_at);
-        let mut waiting = Vec::new();
-        for home in read.homes() {
-            for inbox in inboxes {
-                // Another crew may have held a project's role before this one, where this one never ran.
-                let seat = inbox.get(AddressKind::Convoy).is_some();
-                let ran_there = home == self.home || crew.iter().any(|session| session.home == home);
-                let pending =
-                    read.names_at(&MessageSpec::by_inbox(inbox, &MessageLabel::Pending), home).map_err(|error| error.to_string())?;
-                let pending = pending.into_iter().filter(|name| !held.contains(*name));
-                waiting.extend(pending.filter_map(|name| read.found::<Resource<Message>>(name, home)).filter(|message| {
-                    home == self.home || (!crew.is_empty() && (seat || ran_there || first.is_some_and(|first| message.created_at >= first)))
-                }));
-            }
-        }
-        waiting.sort_by(|one, other| (&one.home, one.value.spec().admitted_seq).cmp(&(&other.home, other.value.spec().admitted_seq)));
-        // A clock set back does not put a home's later message before its earlier one.
-        let (mut home, mut latest) = (None, CreatedAt(i64::MIN));
-        let mut dated: Vec<_> = waiting
-            .into_iter()
-            .map(|message| {
-                if home.as_ref() != Some(&message.home) {
-                    (home, latest) = (Some(message.home.clone()), CreatedAt(i64::MIN));
-                }
-                latest = latest.max(message.created_at);
-                (latest, message)
-            })
-            .collect();
-        dated.sort_by_key(|(at, _)| *at);
-        let mut out = Vec::new();
-        for (at, found) in dated {
-            let message = MessageRef::new(found.name.as_str(), &*found.home);
-            if self.receivers(&message)?.is_empty() {
-                out.push((at, Waiting { message, resource: Resource::clone(&found.value) }));
-            }
-        }
-        Ok(out)
+    /// The messages waiting at every home in `inboxes` for `crew`, in the order they were sent.
+    fn waiting_at(&self, read: &ViewRead, inboxes: &BTreeSet<Address>, crew: &[CrewSession]) -> Result<Vec<(CreatedAt, Waiting)>, String> {
+        unreceived(&self.service, &self.receipts, pending_for(read, &self.home, inboxes, crew, &BTreeSet::new())?)
     }
 
     /// Who has a receipt for `message`, at any home, and by which transport.
     pub(crate) fn receivers(&self, message: &MessageRef) -> Result<Vec<(Receiver, Transport)>, String> {
-        self.service
-            .with_reader(|store| {
-                let mut read = store.read()?;
-                let log = self
-                    .receipts
-                    .receipt_log(&mut read, &message.home, [&*message.name])
-                    .map_err(|error| StoreError::Stream(error.to_string()))?;
-                let receipts = log.lookup(&Ref::<Receipts>::new(&*message.name));
-                Ok(receipts.map(|(_, rows)| rows.iter().map(|(receiver, transport)| (receiver.clone(), *transport)).collect()))
-            })
-            .map(Option::unwrap_or_default)
-            .map_err(|error| error.to_string())
+        receivers(&self.service, &self.receipts, message)
     }
 
     /// Whether no session has received `message`.
@@ -300,8 +326,7 @@ impl MessagePrimitives {
             MessageState::Awaiting { .. } => return refused(MessageRefusal::WrongState),
             MessageState::Settled { .. } | MessageState::Dropped { .. } => return refused(MessageRefusal::Ended),
         }
-        let (sessions, name, message, now) =
-            (std::sync::Arc::clone(&self.sessions), consumer.id.to_string(), message.clone(), self.world.now());
+        let (sessions, name, message, now) = (Arc::clone(&self.sessions), consumer.id.to_string(), message.clone(), self.world.now());
         // A SQLite write: off the async workers.
         tokio::task::spawn_blocking(carry(move || sessions.receive_from(&name, &message, transport, now)))
             .await
@@ -343,7 +368,7 @@ impl MessagePrimitives {
         if ready(created, home) {
             let Some(last) = earlier.first().filter(|_| self.settling(earlier.iter().copied())) else { return Ok(None) };
             let inboxes = BTreeSet::from([resource.spec().inbox.clone()]);
-            let waiting = self.waiting_at(read, &inboxes, &sessions, &BTreeSet::new())?;
+            let waiting = self.waiting_at(read, &inboxes, &sessions)?;
             let behind = waiting.iter().any(|(at, waiting)| *at < created && !ready(*at, &waiting.message.home));
             return Ok(behind.then(|| {
                 let host = self.host_named(&last.home);
