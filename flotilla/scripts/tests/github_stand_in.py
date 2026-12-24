@@ -4,6 +4,7 @@
 Put on PATH as `gh` it answers the driver's calls; imported, it opens pull requests and links
 stacks. Its stacks behave as GitHub's did in the trial recorded in #5214's pull request:
 
+- `gh pr comment` refuses an issue, whose number is one of the same series as a pull request's;
 - `gh pr merge` refuses any pull request in a stack, also the last one left;
 - `merge-async` pins the top layer's head, takes the open layers below it, and merges all or none,
   one squashed commit each. It refuses a draft, a layer whose head does not descend from the head
@@ -30,7 +31,7 @@ class GitHub:
     def __init__(self, root):
         self.root, self.repository = Path(root), Path(root) / "origin.git"
         path = self.root / "github.json"
-        self.state = json.loads(path.read_text()) if path.exists() else {"pulls": {}, "checks": {}, "merges": {}, "comments": [], "calls": [], "pushes": []}
+        self.state = json.loads(path.read_text()) if path.exists() else {"pulls": {}, "issues": {}, "checks": {}, "merges": {}, "comments": [], "calls": [], "pushes": []}
 
     def save(self):
         (self.root / "github.json").write_text(json.dumps(self.state))
@@ -46,8 +47,11 @@ class GitHub:
 
     # What a person or a crew does.
 
+    def next_number(self):
+        return len(self.state["pulls"]) + len(self.state["issues"]) + 1
+
     def open(self, branch, base="main", draft=False):
-        number = len(self.state["pulls"]) + 1
+        number = self.next_number()
         self.state["pulls"][str(number)] = {"number": number, "title": f"change {branch}", "branch": branch, "base": base, "draft": draft,
                                             "state": "open", "merge_commit": None, "stack": None}
         self.pushed(branch)
@@ -71,7 +75,12 @@ class GitHub:
     # What GitHub does.
 
     def pull(self, number):
+        if str(number) not in self.state["pulls"]:
+            raise Refused(f"GraphQL: Could not resolve to a PullRequest with the number of {number}. (repository.pullRequest)")
         return self.state["pulls"][str(number)]
+
+    def comment(self, number, body):
+        self.state["comments"].append({"number": number, "body": body})
 
     def shown(self, pull):
         stack = pull["stack"] and {**pull["stack"], "base": {"ref": "main"}}
@@ -136,6 +145,10 @@ class GitHub:
             return [self.shown(p) for p in self.state["pulls"].values() if p["state"] == "open"]
         if found := re.fullmatch(r"pulls/(\d+)", path):
             return self.shown(self.pull(found[1]))
+        if (found := re.fullmatch(r"issues/(\d+)/comments", path)) and method == "POST":
+            if found[1] not in self.state["pulls"] and found[1] not in self.state["issues"]:
+                raise Refused("Not Found (HTTP 404)")
+            return self.comment(int(found[1]), json.load(sys.stdin)["body"])
         if found := re.fullmatch(r"commits/(\w+)/check-runs\?per_page=100", path):
             return {"check_runs": self.check_runs(found[1])}
         if found := re.fullmatch(r"check-suites/(\d+)/check-runs\?check_name=Buck2%3A%20select&filter=all&per_page=100", path):
@@ -175,11 +188,18 @@ class GitHub:
         if arguments[0] == "api":
             fields = dict(arguments[i + 1].split("=", 1) for i, a in enumerate(arguments) if a == "-f")
             words = [a for i, a in enumerate(arguments[1:], 1) if not a.startswith("-") and arguments[i - 1] not in ("-f", "-X")]
-            answer = self.api("PUT" if "PUT" in arguments else "GET", words[0], fields)
+            method = arguments[arguments.index("-X") + 1] if "-X" in arguments else "GET"
+            answer = self.api(method, words[0], fields)
             return json.dumps([answer] if "--slurp" in arguments else answer)
+        if arguments[:2] == ["issue", "list"]:
+            return json.dumps([{"number": issue["number"], "title": issue["title"]} for issue in self.state["issues"].values()])
+        if arguments[:2] == ["issue", "create"]:
+            number = self.next_number()
+            self.state["issues"][str(number)] = {"number": number, "title": arguments[arguments.index("--title") + 1], "body": sys.stdin.read()}
+            return f"https://github.com/flotilla-org/flotilla/issues/{number}"
         pull = self.pull(arguments[2])
         if arguments[:2] == ["pr", "comment"]:
-            self.state["comments"].append({"number": pull["number"], "body": sys.stdin.read()})
+            self.comment(pull["number"], sys.stdin.read())
             return ""
         assert arguments[:2] == ["pr", "merge"] and "--squash" in arguments, arguments
         if pull["stack"]:
