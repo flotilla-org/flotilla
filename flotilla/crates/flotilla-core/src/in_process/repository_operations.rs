@@ -101,7 +101,9 @@ impl InProcessDaemon {
             &repository.spec,
         )
         .await?;
-        let runner = self.environment_manager.environment_runner(&self.local_environment_id).ok_or("local runner unavailable")?;
+        let host_runner = self.environment_manager.environment_runner(&self.local_environment_id).ok_or("local runner unavailable")?;
+        let reader = self.discovery.observation_credentials.reader_for_bag(&namespace, &bag).await?;
+        let (bag, runner) = (reader.assert_in(bag), reader.runner(&host_runner));
         let host_config = self.config.load_config();
         let config = serde_json::to_value(&host_config).map_err(|error| error.to_string())?;
         let key = (namespace, repository.spec.key());
@@ -150,8 +152,7 @@ impl InProcessDaemon {
             }
         }
         let host_bag = self.environment_manager.local_environment_bag();
-        let host =
-            self.discovery.discover_host_scoped(&self.local_environment_id, &host_bag, &self.config, &probe_root, runner.clone()).await;
+        let host = self.discovery.discover_host_scoped(&self.local_environment_id, &host_bag, &self.config, &probe_root, host_runner).await;
         host.install(&mut registry, &mut unmet);
         let lease = Arc::new(
             RepositoryProviderLease::builder()
@@ -185,9 +186,10 @@ impl InProcessDaemon {
         let mut checkout_bag = self.environment_manager.local_environment_bag();
         let mut checkout_unmet = Vec::new();
         if let Some(path) = &path {
+            let runner = self.environment_manager.environment_runner(&self.local_environment_id).ok_or("local runner unavailable")?;
             let root = ExecutionEnvironmentPath::new(path);
             for detector in &self.discovery.repo_detectors {
-                checkout_bag = checkout_bag.extend(detector.detect(&root, lease.runner.as_ref(), self.discovery.env.as_ref()).await);
+                checkout_bag = checkout_bag.extend(detector.detect(&root, runner.as_ref(), self.discovery.env.as_ref()).await);
             }
             match self.checkout_provider(&self.local_environment_id, path).await {
                 Ok(checkout) => providers.push(ProviderInfo {

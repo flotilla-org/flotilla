@@ -281,6 +281,9 @@ impl Owners for DaemonOwners {
 pub struct ForgeReads {
     pub ownership: SourceOwnership,
     pub namespace: String,
+    /// The credential these reads are made with, where it is not the host's login: one credential's
+    /// answers, refusals and limits are never another's.
+    pub credential: Option<String>,
     pub allow_stale: bool,
     reads: Arc<Mutex<BTreeMap<String, ReadLock>>>,
     /// When each source last changed: reads started before it are out of date.
@@ -292,6 +295,7 @@ impl ForgeReads {
         Self {
             ownership,
             namespace,
+            credential: None,
             allow_stale: false,
             reads: Default::default(),
             changed: Default::default(),
@@ -372,7 +376,7 @@ impl ForgeReads {
         last.as_ref().and_then(|last| last.error.as_ref()).map(ToString::to_string)
     }
     async fn lock(&self, source: &IssueSource, request: &ForgeReadRequest) -> ReadLock {
-        let key = serde_json::json!([source, request]).to_string();
+        let key = serde_json::json!([self.credential, source, request]).to_string();
         self.reads.lock().await.entry(key).or_default().clone()
     }
 }
