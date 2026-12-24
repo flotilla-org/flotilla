@@ -119,6 +119,8 @@ struct Recipe {
     output: TextureFormat,
     vertex: ShaderModule,
     fragment: Option<ShaderModule>,
+    /// Names this pass's HLSL and DXIL, see [`super::dxil`].
+    key: String,
 }
 
 impl Recipe {
@@ -137,7 +139,40 @@ impl Recipe {
             output,
             ..
         } = *self;
-        let shader = &self.vertex;
+        let dx = dxil::mode(device);
+        // Precompiled code needs the layout it was generated against.
+        let explicit;
+        let layout = match (layout, dx) {
+            (None, dxil::Mode::Capture | dxil::Mode::Load(_)) => {
+                explicit = depth::shared_layout(device, Some(vs), entries, fs).1;
+                Some(&explicit)
+            }
+            (layout, _) => layout,
+        };
+        let loaded = match dx {
+            dxil::Mode::Load(dir) => (|| {
+                let v = dxil::load(device, dir, &self.key, vs, "Vertex")?;
+                let f = match fs {
+                    Some(e) => Some(dxil::load(device, dir, &self.key, e, "Fragment")?),
+                    None => None,
+                };
+                let far = match (paired, fs) {
+                    (true, Some("sky")) => {
+                        Some(dxil::load(device, dir, &self.key, "screenFar", "Vertex")?)
+                    }
+                    _ => None,
+                };
+                Some((v, f, far))
+            })(),
+            _ => None,
+        };
+        let shader = loaded.as_ref().map_or(&self.vertex, |l| &l.0);
+        let fragment = loaded
+            .as_ref()
+            .and_then(|l| l.1.as_ref())
+            .or(self.fragment.as_ref())
+            .unwrap_or(shader);
+        let far = loaded.as_ref().and_then(|l| l.2.as_ref());
         let sheets = [Some(VertexBufferLayout {
             array_stride: size_of::<crate::Sheet>() as u64,
             step_mode: VertexStepMode::Instance,
@@ -196,59 +231,66 @@ impl Recipe {
             target.blend = Some(blend);
         }
         let targets = [Some(target)];
-        depth::pipelines(
-            device,
-            &RenderPipelineDescriptor {
-                label: Some(vs),
-                layout,
-                vertex: VertexState {
-                    module: shader,
-                    entry_point: Some(vs),
-                    buffers: if sheet {
-                        &sheets
-                    } else if spray {
-                        &parcels
-                    } else if geometry {
-                        &layouts
-                    } else {
-                        &[]
-                    },
-                    compilation_options: Default::default(),
-                },
-                primitive: Default::default(),
-                depth_stencil: (geometry || matches!(fs, Some("sky" | "study"))).then_some(
-                    DepthStencilState {
-                        format: DEPTH,
-                        depth_write_enabled: Some(!spray && (geometry || fs == Some("study"))),
-                        depth_compare: Some(CompareFunction::LessEqual),
-                        stencil: Default::default(),
-                        bias: if fs.is_none() {
-                            DepthBiasState {
-                                constant: 2,
-                                slope_scale: 1.4,
-                                clamp: 0.,
-                            }
+        let build = || {
+            depth::pipelines(
+                device,
+                &RenderPipelineDescriptor {
+                    label: Some(vs),
+                    layout,
+                    vertex: VertexState {
+                        module: shader,
+                        entry_point: Some(vs),
+                        buffers: if sheet {
+                            &sheets
+                        } else if spray {
+                            &parcels
+                        } else if geometry {
+                            &layouts
                         } else {
-                            Default::default()
+                            &[]
                         },
+                        compilation_options: Default::default(),
                     },
-                ),
-                multisample: MultisampleState {
-                    count: samples,
-                    ..Default::default()
+                    primitive: Default::default(),
+                    depth_stencil: (geometry || matches!(fs, Some("sky" | "study"))).then_some(
+                        DepthStencilState {
+                            format: DEPTH,
+                            depth_write_enabled: Some(!spray && (geometry || fs == Some("study"))),
+                            depth_compare: Some(CompareFunction::LessEqual),
+                            stencil: Default::default(),
+                            bias: if fs.is_none() {
+                                DepthBiasState {
+                                    constant: 2,
+                                    slope_scale: 1.4,
+                                    clamp: 0.,
+                                }
+                            } else {
+                                Default::default()
+                            },
+                        },
+                    ),
+                    multisample: MultisampleState {
+                        count: samples,
+                        ..Default::default()
+                    },
+                    fragment: fs.map(|name| FragmentState {
+                        module: fragment,
+                        entry_point: Some(name),
+                        targets: &targets,
+                        compilation_options: Default::default(),
+                    }),
+                    multiview_mask: None,
+                    cache: None,
                 },
-                fragment: fs.map(|name| FragmentState {
-                    module: self.fragment.as_ref().unwrap_or(shader),
-                    entry_point: Some(name),
-                    targets: &targets,
-                    compilation_options: Default::default(),
-                }),
-                multiview_mask: None,
-                cache: None,
-            },
-            entries,
-            paired,
-        )
+                entries,
+                paired,
+                far,
+            )
+        };
+        match dx {
+            dxil::Mode::Capture => dxil::capturing(&self.key, build),
+            _ => build(),
+        }
     }
 }
 
@@ -256,9 +298,13 @@ pub(super) struct Factory<'a> {
     pub shadow_layouts: &'a mut Vec<(BindGroupLayout, usize)>,
     pub device: &'a Device,
     pub world: &'a ShaderModule,
+    pub world_source: &'static str,
     pub guide: &'a ShaderModule,
+    pub guide_source: &'static str,
     #[cfg(feature = "water")]
     pub spray: &'a ShaderModule,
+    #[cfg(feature = "water")]
+    pub spray_source: &'static str,
     pub depth: depth::Policy,
     pub defer: bool,
     pub trace: bool,
@@ -276,13 +322,24 @@ impl Factory<'_> {
     ) -> Pass {
         let start = self.trace.then(std::time::Instant::now);
         let device = self.device;
-        let shader = self.world;
+        let (shader, source) = (self.world, self.world_source);
         #[cfg(feature = "water")]
-        let shader = if matches!(fs, Some("scatterSheet" | "scatterSpray")) {
-            self.spray
+        let (shader, source) = if matches!(fs, Some("scatterSheet" | "scatterSpray")) {
+            (self.spray, self.spray_source)
         } else {
-            shader
+            (shader, source)
         };
+        let guide = (fs == Some("guide")).then_some(self.guide_source);
+        let bindings: Vec<u32> = entries.iter().map(|e| e.binding).collect();
+        let key = dxil::key(
+            &[Some(source), guide]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>(),
+            vs,
+            fs,
+            &bindings,
+        );
         let recipe = Recipe {
             vs,
             fs,
@@ -291,6 +348,7 @@ impl Factory<'_> {
             output,
             vertex: shader.clone(),
             fragment: (fs == Some("guide")).then(|| self.guide.clone()),
+            key,
         };
         let paired = self.depth != depth::Policy::Forward
             && fs.is_some()

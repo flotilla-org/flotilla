@@ -8542,6 +8542,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "glam",
+ "log",
  "png 0.18.1",
  "prism-core",
  "wgpu",

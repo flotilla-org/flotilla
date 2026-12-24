@@ -545,6 +545,8 @@ mod medium;
 pub use medium::MediumProfile;
 mod options;
 pub use options::{GeometryPolicy, LightColors, MeterScope, RendererOptions, RendererStartup};
+/// For `examples/dxil.rs`: the pass whose HLSL wgpu is generating on this thread.
+pub use render::dxil::capture_key as dxil_capture_key;
 pub use render::{DepthPolicy, SurfaceRequirements};
 mod render;
 #[cfg(feature = "pass-timing")]
