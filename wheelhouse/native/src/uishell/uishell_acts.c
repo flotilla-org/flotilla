@@ -4,7 +4,8 @@
 // What can be done with the item a View follows, at its foot
 // (docs/core/sidebar-design/inbox.md): a text box and the verbs that fit
 // under it, or one verb's form. The verbs and what they ask come from the
-// table (wheelhouse_table_acts); none is named here.
+// table (wheelhouse_table_acts); none is named here. Under it, in another's
+// inbox, is the box that sends them a message (wheelhouse_table_message).
 
 // A button as laid out in rows that end at the right.
 struct UIShell_ActPlace
@@ -108,10 +109,12 @@ uishell_acts_ran(UIShell_ActsState *s, String8 item, const WheelhouseAct *act)
 // Whether what ran is done, its drafts dropped then. One that failed keeps
 // them.
 internal B32
-uishell_acts_settle(UIShell_ActsState *s, WheelhouseCore *core, WheelhouseTable *table)
+uishell_acts_settle(UIShell_Acts *a)
 {
+  UIShell_ActsState *s = a->state;
+  WheelhouseCore *core = a->core;
   if(s->sent_size == 0) { return 0; }
-  U32 acting = wheelhouse_table_acting(table, uishell_sidebar_text(str8(s->sent, s->sent_item)));
+  U32 acting = a->message ? wheelhouse_table_message_sending(a->table) : wheelhouse_table_acting(a->table, uishell_sidebar_text(str8(s->sent, s->sent_item)));
   if(acting == WHEELHOUSE_ACTING_PENDING) { return 0; }
   B32 done = acting != WHEELHOUSE_ACTING_FAILED;
   if(done && !s->sent_form) { uishell_acts_draft_set(core, str8(s->sent, s->sent_item), str8_zero()); }
@@ -130,7 +133,7 @@ uishell_acts_field(UIShell_Acts *a, U64 index, F32 width, U64 max_lines, String8
 {
   UIShell_TextBox *box = &a->state->boxes[index];
   UIShell_TextBoxParams params = {
-    .id = push_str8f(arena, "acts_%llu", (unsigned long long)index),
+    .id = push_str8f(arena, "%S_%llu", a->id, (unsigned long long)index),
     .focus = a->page->key,
     .width = width,
     .max_lines = max_lines,
@@ -147,19 +150,16 @@ uishell_acts_field(UIShell_Acts *a, U64 index, F32 width, U64 max_lines, String8
   return field;
 }
 
-// Reads what can be done with `item`, takes its text boxes' keys, and
-// returns the height it needs at `width`; 0 for none.
+// Takes its text boxes' keys, and returns the height it needs at `width`.
+// `done` says what was typed was just sent.
 internal F32
-uishell_acts_begin(UIShell_Acts *a, UIShell_ActsState *s, UIShell_Look *l, UI_Box *page, UIShell_PageFocus *focus, WheelhouseCore *core,
-                   String8 item, WheelhouseTable *table, F32 width)
+uishell_acts_layout(UIShell_Acts *a, B32 done, F32 width)
 {
   Arena *arena = ui_build_arena();
-  a->state = s, a->look = l, a->page = page, a->focus = focus, a->core = core, a->item = item, a->table = table;
-  if(!table) { return 0; }
-  B32 done = uishell_acts_settle(s, core, table);
-  WheelhouseTableSelection row = {0};
-  if(!item.size || !wheelhouse_table_selection(table, &row) || !str8_match(uishell_sidebar_string(row.item), item, 0) ||
-     !wheelhouse_table_acts(table, &a->acts) || a->acts.acts_len == 0) { return 0; }
+  UIShell_ActsState *s = a->state;
+  UIShell_Look *l = a->look;
+  WheelhouseCore *core = a->core;
+  String8 item = a->item;
   for(U64 i = 0; s->form && i < a->acts.acts_len; i += 1)
   {
     if(u64_hash_from_str8(uishell_sidebar_string(a->acts.acts[i].verb)) == s->form) { a->form = &a->acts.acts[i]; a->form_index = i; }
@@ -232,7 +232,7 @@ uishell_acts_begin(UIShell_Acts *a, UIShell_ActsState *s, UIShell_Look *l, UI_Bo
       a->field_y[0] = y;
       y += Max(a->fields[0].height, 2*l->line) + l->space_s;
     }
-    U64 more = a->acts.more != 0;
+    U64 more = a->more != 0;
     a->places = push_array(arena, UIShell_ActPlace, a->acts.buttons_len + 1);
     if(more) { a->places[0].label = str8_lit("More…"); }
     for(U64 i = 0; i < a->acts.buttons_len; i += 1) { a->places[more + i].label = uishell_sidebar_string(a->acts.buttons[i].label); }
@@ -243,26 +243,64 @@ uishell_acts_begin(UIShell_Acts *a, UIShell_ActsState *s, UIShell_Look *l, UI_Bo
   return a->height + l->space_s;
 }
 
+// Reads what can be done with `item`, and returns the height it needs at
+// `width`; 0 for none.
+internal F32
+uishell_acts_begin(UIShell_Acts *a, UIShell_ActsState *s, UIShell_Look *l, UI_Box *page, UIShell_PageFocus *focus, WheelhouseCore *core,
+                   String8 item, WheelhouseTable *table, F32 width)
+{
+  a->state = s, a->look = l, a->page = page, a->focus = focus, a->core = core, a->item = item, a->table = table, a->id = str8_lit("acts");
+  if(!table) { return 0; }
+  B32 done = uishell_acts_settle(a);
+  WheelhouseTableSelection row = {0};
+  if(!item.size || !wheelhouse_table_selection(table, &row) || !str8_match(uishell_sidebar_string(row.item), item, 0) ||
+     !wheelhouse_table_acts(table, &a->acts) || a->acts.acts_len == 0) { return 0; }
+  a->more = a->acts.more ? a : 0;
+  return uishell_acts_layout(a, done, width);
+}
+
+// Reads what sends a message to whom the table's messages go to, whatever
+// `item`, begun before it, is about, and returns the height it needs; 0 for
+// none. An item that has only its More button leaves it to this.
+internal F32
+uishell_message_begin(UIShell_Acts *a, UIShell_ActsState *s, UIShell_Acts *item, F32 width)
+{
+  a->state = s, a->look = item->look, a->page = item->page, a->focus = item->focus, a->core = item->core, a->table = item->table;
+  a->message = 1, a->id = str8_lit("message");
+  if(!a->table) { return 0; }
+  B32 done = uishell_acts_settle(a);
+  WheelhouseText address = {0};
+  if(!wheelhouse_table_message(a->table, &a->acts, &address)) { return 0; }
+  a->item = push_str8f(ui_build_arena(), "message\n%S", uishell_sidebar_string(address));
+  if(item->more && !item->form && !item->said.size && !item->acts.has_text && item->acts.buttons_len == 0)
+  {
+    a->more = item;
+    item->height = 0;
+  }
+  return uishell_acts_layout(a, done, width);
+}
+
 // The verbs' menu over the More button.
 internal void
 uishell_acts_menu(UIShell_Acts *a, Rng2F32 card)
 {
   UIShell_Look *l = a->look;
+  UIShell_Acts *of = a->more;
   Rng2F32 more = shift_2f32(a->places[0].rect, card.p0);
-  F32 h = uishell_menu_height(l, a->acts.acts_len, 0), w = Min(l->px*26, a->width);
+  F32 h = uishell_menu_height(l, of->acts.acts_len, 0), w = Min(l->px*26, a->width);
   Rng2F32 rect = uishell_menu_rect(l, more, w, h, 1);
   if(rect.x1 > card.x1) { rect = shift_2f32(rect, v2f32(card.x1 - rect.x1, 0)); }
   a->menu = rect;
   UI_Box *menu = uishell_menu(l, a->page, rect, str8_lit("acts"));
   F32 y = l->space_xs;
-  if(a->state->enter_menu && a->acts.acts_len)
+  if(of->state->enter_menu && of->acts.acts_len)
   {
-    a->state->enter_menu = 0;
-    uishell_page_focus(a->focus, ui_key_from_string(menu->key, push_str8f(ui_build_arena(), "###acts_%S_row", uishell_sidebar_string(a->acts.acts[0].verb))));
+    of->state->enter_menu = 0;
+    uishell_page_focus(a->focus, ui_key_from_string(menu->key, push_str8f(ui_build_arena(), "###acts_%S_row", uishell_sidebar_string(of->acts.acts[0].verb))));
   }
-  for(U64 i = 0; i < a->acts.acts_len; i += 1)
+  for(U64 i = 0; i < of->acts.acts_len; i += 1)
   {
-    const WheelhouseAct *act = &a->acts.acts[i];
+    const WheelhouseAct *act = &of->acts.acts[i];
     UIShell_MenuRow row = {
       .label = uishell_sidebar_string(act->label),
       .detail = uishell_sidebar_string(act->unavailable.len ? act->unavailable : act->help),
@@ -270,8 +308,8 @@ uishell_acts_menu(UIShell_Acts *a, Rng2F32 card)
     };
     if(uishell_menu_row(l, menu, &y, &row, push_str8f(ui_build_arena(), "acts_%S", uishell_sidebar_string(act->verb))) && !row.dimmed)
     {
-      uishell_acts_open(a->state, a->core, a->item, act);
-      a->state->enter_form = 1;
+      uishell_acts_open(of->state, of->core, of->item, act);
+      of->state->enter_form = 1;
       rd_request_frame();
     }
   }
@@ -372,11 +410,16 @@ uishell_acts_box(UIShell_Acts *a, UI_Box *card)
   }
   UI_Parent(card)
   {
-    if(a->acts.more && uishell_button_quiet(l, a->places[0].rect, a->places[0].label, str8_lit("acts_more"))) { s->more = !s->more, s->enter_menu = s->more; rd_request_frame(); }
+    if(a->more && uishell_button_quiet(l, a->places[0].rect, a->places[0].label, str8_lit("acts_more")))
+    {
+      UIShell_ActsState *of = a->more->state;
+      of->more = !of->more, of->enter_menu = of->more;
+      rd_request_frame();
+    }
     for(U64 i = 0; i < count; i += 1)
     {
       const WheelhouseActButton *button = &a->acts.buttons[i];
-      UIShell_ActPlace *place = &a->places[(a->acts.more != 0) + i];
+      UIShell_ActPlace *place = &a->places[(a->more != 0) + i];
       String8 id = push_str8f(ui_build_arena(), "acts_%llu_%S", (unsigned long long)i, place->label);
       B32 muted = busy || (button->needs_text && !written);
       if(i + 1 == count ? uishell_button_primary(l, place->rect, place->label, id, muted) : uishell_button_plain(l, place->rect, place->label, id, 0, muted)) { pressed = i; }
@@ -387,7 +430,9 @@ uishell_acts_box(UIShell_Acts *a, UI_Box *card)
     char *error = 0;
     String8 text = a->acts.has_text ? uishell_text_box_text(&s->boxes[0]) : str8_zero();
     B32 takes = a->acts.buttons[pressed].takes_text != 0;
-    if(wheelhouse_table_act_press(a->table, pressed, uishell_sidebar_text(text), &error) && takes) { uishell_acts_ran(s, a->item, 0); }
+    B32 ran = a->message ? wheelhouse_table_message_send(a->table, pressed, uishell_sidebar_text(text), &error) :
+              wheelhouse_table_act_press(a->table, pressed, uishell_sidebar_text(text), &error);
+    if(ran && takes) { uishell_acts_ran(s, a->item, 0); }
     uishell_acts_say(s, error);
     rd_request_frame();
   }
@@ -413,8 +458,8 @@ uishell_acts_end(UIShell_Acts *a, Rng2F32 rect)
   if(a->height == 0) { return; }
   UIShell_Look *l = a->look;
   Rng2F32 at = r2f32p(rect.x0 + l->space_s, rect.y0, rect.x1 - l->space_s, rect.y0 + a->height);
-  if(a->form == 0 && a->state->more && a->acts.more) { uishell_acts_menu(a, at); }
-  UI_Box *card = uishell_card(l, a->page, at, l->surface, str8_lit("acts"), 0);
+  if(a->form == 0 && a->more && a->more->state->more) { uishell_acts_menu(a, at); }
+  UI_Box *card = uishell_card(l, a->page, at, l->surface, a->id, 0);
   if(a->said.size)
   {
     uishell_text(l, card, v2f32(l->space_m, l->space_m), a->width - 2*l->space_m, a->said,
@@ -433,9 +478,9 @@ uishell_acts_end(UIShell_Acts *a, Rng2F32 rect)
     a->state->enter_form = 0;
     uishell_page_focus(a->focus, a->first);
   }
-  if(a->state->leave_form && !a->form)
+  if(a->more && a->more->state->leave_form && !a->form)
   {
-    a->state->leave_form = 0;
+    a->more->state->leave_form = 0;
     uishell_page_focus(a->focus, ui_key_from_string(card->key, str8_lit("###acts_more_button")));
   }
 }

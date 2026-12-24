@@ -102,6 +102,16 @@ pub fn phases(reads: &dyn LifecycleReads, record: &ConvoyRecord) -> Result<Convo
     Ok(record.derive(&ConvoyJoins { works: &joined.works, working: &working, notes: notes.as_ref() }))
 }
 
+/// [`phases`], for a list of many convoys: `None` where a record of `record`'s crew cannot be read,
+/// so that it costs the other convoys nothing.
+pub fn phases_known(reads: &dyn LifecycleReads, record: &ConvoyRecord) -> Result<Option<ConvoyReading>, String> {
+    match phases(reads, record) {
+        Ok(phases) => Ok(Some(phases)),
+        Err(error) if refused_by(reads, &crew_codes(reads), &error).is_some() => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
 /// Each of `records`, the launches named `name`, with its home's notes and what it is joined with;
 /// they share one read of their joins.
 fn joined(reads: &dyn LifecycleReads, name: &str, records: &[&ConvoyRecord]) -> Result<Vec<(Option<ConvoyNotes>, Joined)>, String> {

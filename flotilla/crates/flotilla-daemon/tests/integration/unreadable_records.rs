@@ -246,6 +246,33 @@ async fn no_controller_tries_a_convoy_of_an_unreadable_vessel_again_on_time() {
     assert_eq!(tried_on_time(&logs, &elder).await, [] as [String; 0]);
 }
 
+// Behaviour: a convoy whose vessel does not read has no rows in `crew`, and the others keep theirs.
+#[tokio::test(start_paused = true)]
+async fn an_unreadable_vessel_costs_the_crew_table_its_own_convoy_alone() {
+    let daemon = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
+    let (elder, other) = (started(&daemon, "elder").await, started(&daemon, "other").await);
+    for name in [&elder, &other] {
+        daemon
+            .wait("the convoy under way", |convoy: &ResourceObject<Convoy>| {
+                convoy.metadata.name == *name && convoy.status.as_ref().is_some_and(|status| status.phase == ConvoyPhase::Active)
+            })
+            .await;
+    }
+    let id = |name: &str| name.split('#').next().expect("the convoy's name").to_owned();
+    let (elder, other) = (id(&elder), id(&other));
+    assert_eq!(daemon.rows("crew", "").await.len(), 2);
+    let dir = daemon.config_dir();
+    let stopped = daemon.stop().await;
+    let store = Connection::open(decided(&dir).expect("the decided store")).expect("open the decided store");
+    let one = "UPDATE vessel SET priority = -1 WHERE id = (SELECT i.id FROM resource_identity i JOIN strings n ON n.id = i.name
+               WHERE i.id IN (SELECT id FROM vessel) AND instr(n.s, ?1))";
+    assert_eq!(store.execute(one, [&elder]).expect("rewrite"), 1);
+    drop(store);
+    let daemon = stopped.start().await;
+    let rows = daemon.rows("crew", "").await;
+    assert!(rows.len() == 1 && text(&rows[0], "convoy").contains(&other), "{rows:?}");
+}
+
 // Behaviour (#5339 tests 2 and 3): the same record arriving from another home costs that record,
 // as it arrives and after a restart; a later entry there that this build can read, or that deletes
 // it, clears it here without a restart.

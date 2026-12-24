@@ -59,7 +59,9 @@ window lives. Choosing another item and coming back finds it.
 A host that hasn't room for both asks the core which to show
 (`wheelhouse_following_shows`), giving the room and the least it needs. The
 followed View shows until its item is entered (a click on a row, or Enter),
-then the follower does until it is left (**‹ List**, or Escape). The two
+then the follower does until it is left (**‹ List**, or Escape). A follower
+that has something of its own to show with nothing selected, such as a box to
+write in, can be entered then too (`wheelhouse_selection_stands`). The two
 panels keep their saved sizes, and both show again when there is room.
 
 The one that shows has the room of both, and the host names the pair with a

@@ -1170,6 +1170,55 @@ state_workspace_count(CFG_Node *window)
   return count;
 }
 
+// A window frame that `event` comes in.
+internal void
+state_event(RD_WindowState *ws, UI_Event event)
+{
+  UI_EventNode node = {.v = event};
+  ws->ui_events = (UI_EventList){&node, &node, 1};
+  state_window_frame(ws);
+  ws->ui_events = (UI_EventList){0};
+  state_window_frame(ws);
+}
+
+internal void
+state_type(RD_WindowState *ws, char *text)
+{
+  state_event(ws, (UI_Event){.kind = UI_EventKind_Text, .string = str8_cstring(text)});
+}
+
+internal void
+state_enter_key(RD_WindowState *ws)
+{
+  state_event(ws, (UI_Event){.kind = UI_EventKind_Press, .slot = UI_EventActionSlot_Accept, .key = WM_Key_Return});
+}
+
+// The inbox of the crew member `role`, open and read, and the View beside it.
+internal UIShell_TableState *
+state_inbox_of(RD_WindowState *ws, char *role, UIShell_FollowState **beside)
+{
+  Temp scratch = scratch_begin(0, 0);
+  CFG_Node *window = cfg_node_from_id(ws->cfg_id);
+  String8 address = push_str8f(scratch.arena, "project:fleet/convoy:c1%%231/role:%s", role), name = push_str8f(scratch.arena, "Inbox of %s", role);
+  uishell_inbox_open(window, address, name, str8_zero());
+  state_window_frame(ws);
+  char *link = wheelhouse_inbox_link(uishell_sidebar_text(address));
+  RD_ViewAddress list = uishell_inbox_list(state_workspace_labelled(window, name), str8_cstring(link));
+  wheelhouse_string_free(link);
+  UIShell_FollowSlot slot = uishell_follow_slot(list);
+  *beside = uishell_follow_state(uishell_follow_follower(&slot));
+  UIShell_TableState *shown = rd_view_state_from_view(list)->user_data;
+  FollowWaitFor((rd_state->frame_index += 1, shown->table != 0 && wheelhouse_table_list_empty(shown->table).len != 0));
+  scratch_end(scratch);
+  return shown;
+}
+
+internal String8
+state_written(UIShell_FollowState *beside)
+{
+  return beside->message.box_cap ? uishell_text_box_text(&beside->message.boxes[0]) : str8_zero();
+}
+
 internal void
 state_inbox_phase(CmdLine *cmdline, UI_Theme *theme)
 {
@@ -1246,6 +1295,51 @@ state_inbox_phase(CmdLine *cmdline, UI_Theme *theme)
   wheelhouse_table_select(shown->table, uishell_sidebar_text(str8_lit("message:charts")));
   InboxWaitFor(state_shows(theirs, key, "The rest of charts"));
   wheelhouse_string_free(made);
+
+  // A box there sends them a message, with nothing in the inbox and by the
+  // keys alone: Enter goes to it from the list, and sends what is written.
+  // The window is too narrow for both, so the box takes the list's place, at
+  // once rather than as frames go by.
+  wm_stub_focused = 1;
+  rd_state->menu_animation_rate = 1;
+  WheelhouseTableActs box = {0};
+  WheelhouseText to = {0};
+#define StateOffered(t) (wheelhouse_table_message((t)->table, &box, &to) != 0)
+  UIShell_FollowState *beside = 0;
+  shown = state_inbox_of(ws, "reviewer", &beside);
+  InboxWaitFor(StateOffered(shown));
+  StateCheck(str8_match(uishell_sidebar_string(box.text), str8_lit("Message reviewer"), 0));
+  state_enter_key(ws);
+  state_type(ws, "Heave to");
+  StateCheck(str8_match(state_written(beside), str8_lit("Heave to"), 0));
+  // Refused, it keeps the text and says why.
+  state_enter_key(ws);
+  InboxWaitFor((StateOffered(shown) && box.acting == WHEELHOUSE_ACTING_FAILED));
+  StateCheck(str8_match(uishell_sidebar_string(box.reason), str8_lit("nobody reads it"), 0));
+  state_window_frame(ws);
+  StateCheck(str8_match(state_written(beside), str8_lit("Heave to"), 0));
+
+  // Sent, the text goes. It is there with a letter chosen too.
+  beside = uishell_follow_state(uishell_follow_follower(&slot));
+  uishell_cmd("select_workspace", .window = window->id, .cfg = theirs->id);
+  state_window_frame(ws);
+  shown = rd_view_state_from_view(list)->user_data;
+  InboxWaitFor(StateOffered(shown));
+  uishell_follow_enter(list);
+  state_window_frame(ws);
+  state_window_frame(ws);
+  state_type(ws, "Mind the shoal");
+  StateCheck(str8_match(state_written(beside), str8_lit("Mind the shoal"), 0));
+  state_enter_key(ws);
+  InboxWaitFor(state_written(beside).size == 0);
+  StateCheck(StateOffered(shown) && box.acting != WHEELHOUSE_ACTING_FAILED);
+
+  // There is none where they take no messages, nor in one's own.
+  shown = state_inbox_of(ws, "pilot", &beside);
+  StateCheck(!StateOffered(shown));
+  shown = rd_view_state_from_view(uishell_inbox_list(workspace, link))->user_data;
+  StateCheck(shown->table != 0 && !StateOffered(shown));
+  wm_stub_focused = 0;
   state_check_committed(ws);
 
   state_flotillad_stop(daemon);
