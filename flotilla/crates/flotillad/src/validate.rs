@@ -1,49 +1,34 @@
-#[cfg(unix)]
-pub(crate) mod frozen;
-#[cfg(unix)]
+mod frozen;
 mod retirement;
 
-use std::path::{Path, PathBuf};
-#[cfg(unix)]
 use std::{
     collections::BTreeMap,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use color_eyre::{eyre::eyre, Result};
-#[cfg(unix)]
 use flotilla_admission::repository_inspection::{inspect_project_ops_entries, OperationalEntryInventory, RepositoryInspector};
-#[cfg(unix)]
 use flotilla_charter::ops_entry::{parse_operational_entry, OperationalEntryFile};
-#[cfg(unix)]
 use flotilla_config::ConfigStore;
-#[cfg(unix)]
-use flotilla_core::in_process::decided::ENGINE_STORE;
-use flotilla_core::in_process::DEFAULT_PROVISIONING_NAMESPACE;
-#[cfg(unix)]
-use flotilla_core::repository_inspection::GitRepositoryInspector;
-#[cfg(unix)]
+use flotilla_core::{
+    in_process::{decided::ENGINE_STORE, DEFAULT_PROVISIONING_NAMESPACE},
+    repository_inspection::GitRepositoryInspector,
+};
 use flotilla_daemon::stopped_store::StoppedStore;
-#[cfg(unix)]
 use flotilla_environment::environment::command_image_cache;
-#[cfg(unix)]
-use flotilla_paths::path_context::ExecutionEnvironmentPath;
-#[cfg(unix)]
+use flotilla_paths::path_context::{DaemonHostPath, ExecutionEnvironmentPath};
 use flotilla_protocol::NodeId;
-#[cfg(unix)]
 use flotilla_provider_runtime::ProcessCommandRunner;
-#[cfg(unix)]
 use flotilla_resources::{
     K8sResourceObject, Project, ReadResourceObject, ReplicationClass, ResourceError, ResourceObject, ResourceProvenance,
     ORIGIN_ROOT_ANNOTATION,
 };
-use flotilla_store::validate_resource_document;
-#[cfg(unix)]
 use flotilla_store::{
-    decode_stored_resource_document, replica::LAST_SYNCED_AT_ANNOTATION, retired_resource_kind, REGISTERED_RESOURCE_KINDS,
+    decode_stored_resource_document, replica::LAST_SYNCED_AT_ANNOTATION, retired_resource_kind, validate_resource_document,
+    REGISTERED_RESOURCE_KINDS,
 };
-#[cfg(unix)]
 use flotilla_vcs::{
     providers::git_worktree::GitWorktreeStrategy,
     vcs::{FixedVcsResolver, FlotillaVcs, GitCheckoutStrategy},
@@ -51,19 +36,83 @@ use flotilla_vcs::{
 use serde::Deserialize;
 use serde_json::Value;
 
-#[cfg(unix)]
 const VALIDATION_INSPECTION_HOST: &str = "candidate-validation";
 
+/// What `flotillad validate` reads and against what: the pre-roll gate of a candidate.
+#[derive(clap::Args)]
+pub struct ValidateArgs {
+    /// Resource document or directory containing JSON/YAML manifests
+    #[arg(required_unless_present_any = ["from_daemon", "from_store"], conflicts_with_all = ["from_daemon", "from_store"])]
+    path: Option<PathBuf>,
+    /// Validate the running daemon's stored records using this binary's schema
+    #[arg(long, group = "stored")]
+    from_daemon: bool,
+    /// Validate a stopped daemon's engine store on disk, in --state-dir, using this binary's
+    /// schema: the same checks as --from-daemon, over a copy of the store
+    #[arg(long, group = "stored", conflicts_with = "host")]
+    from_store: bool,
+    /// Resolve every CrewDefaults role and Project against this candidate skill catalog
+    #[arg(long)]
+    skill_catalog: Option<PathBuf>,
+    /// Candidate skill supply directory containing .flotilla-sources.json
+    #[arg(long, requires = "stored")]
+    skill_sources: Option<PathBuf>,
+    /// JSON map of declared credential names to operator-supplied probe token files
+    #[arg(long, requires = "stored")]
+    skill_probe_tokens: Option<PathBuf>,
+    /// Read a peer's forwarded resource socket instead of the local daemon
+    #[arg(long, requires = "from_daemon")]
+    host: Option<String>,
+    /// Seconds to keep retrying a daemon request refused because the daemon's store is busy (default 60)
+    #[arg(long, requires = "from_daemon", value_name = "SECONDS")]
+    busy_retry_secs: Option<u64>,
+}
+
+/// Validates what `args` names, for the daemon of these directories and this socket.
+pub async fn run(config_dir: &Path, state_dir: &Path, socket: &Path, args: ValidateArgs) -> Result<()> {
+    let catalog = args.skill_catalog.as_deref();
+    if let Some(path) = &args.path {
+        return validate_path(path, catalog);
+    }
+    let config = ConfigStore::new(DaemonHostPath::new(config_dir), DaemonHostPath::new(state_dir));
+    let observation_roots = || -> Result<Vec<PathBuf>> {
+        Ok(config.load_observation_roots().map_err(|error| eyre!(error))?.into_iter().map(|path| path.into_path_buf()).collect())
+    };
+    // The catalog ships in the supply directory it names.
+    let sources = args.skill_sources.clone().or_else(|| catalog.and_then(|path| path.parent().map(Path::to_path_buf)));
+    let options = ValidationOptions {
+        sources,
+        credential_tokens: frozen::load_tokens(args.skill_probe_tokens.as_deref())?,
+        busy_retry: args.busy_retry_secs.map(Duration::from_secs).unwrap_or(DEFAULT_BUSY_RETRY),
+    };
+    if args.from_store {
+        return validate_store_with_options(&config, &observation_roots()?, catalog, &options)
+            .await
+            .map(|_| ())
+            .map_err(|error| eyre!("stopped-store validation of {}: {error:#}", state_dir.display()));
+    }
+    // A peer's records are read alone: its observation roots are its own.
+    let (roots, socket) = match args.host.as_deref() {
+        None => (Some(observation_roots()?), socket.to_path_buf()),
+        Some(host) if host.is_empty() || host.contains(['/', '\\', '\0']) || host == "." || host == ".." => {
+            return Err(eyre!("invalid peer host name: {host}"));
+        }
+        Some(host) => (None, state_dir.join("peers").join(format!("{host}.sock"))),
+    };
+    validate_daemon_with_options(&socket, roots.as_deref(), catalog, &options)
+        .await
+        .map(|_| ())
+        .map_err(|error| eyre!("resource validation on {}: {error:#}", args.host.as_deref().unwrap_or("local host")))
+}
+
 /// Candidate host configuration and optional probes for pre-roll validation.
-#[cfg(unix)]
-pub(crate) struct ValidationOptions {
+struct ValidationOptions {
     pub sources: Option<PathBuf>,
     pub credential_tokens: BTreeMap<String, PathBuf>,
     /// How long a daemon request refused because the daemon's store is busy is retried.
     pub busy_retry: Duration,
 }
 
-#[cfg(unix)]
 impl Default for ValidationOptions {
     fn default() -> Self {
         Self { sources: None, credential_tokens: BTreeMap::new(), busy_retry: DEFAULT_BUSY_RETRY }
@@ -71,37 +120,30 @@ impl Default for ValidationOptions {
 }
 
 /// How long `--from-daemon` validation waits out a daemon whose store is busy, unless overridden.
-#[cfg(unix)]
-pub(crate) const DEFAULT_BUSY_RETRY: Duration = Duration::from_secs(60);
+const DEFAULT_BUSY_RETRY: Duration = Duration::from_secs(60);
 
-#[cfg(unix)]
 const BUSY_RETRY_FIRST_DELAY: Duration = Duration::from_millis(250);
 
-#[cfg(unix)]
 const BUSY_RETRY_MAX_DELAY: Duration = Duration::from_secs(5);
 
 /// The command path's refusal when its interactive deadline passes
 /// (`crates/flotilla-daemon/src/server/request_dispatch.rs`), which has no shared constant.
-#[cfg(unix)]
 const STORE_BUSY_INTERACTIVE_MESSAGE: &str = "resource store busy: interactive request deadline exceeded";
 
 /// The daemon's resource socket. Every request validation makes goes through [`Daemon::send`],
 /// which waits out a busy store's refusal for up to `busy_retry`.
-#[cfg(unix)]
 struct Daemon {
     client: reqwest::Client,
     busy_retry: Duration,
 }
 
 /// A daemon reply, read whole so that a busy refusal can be recognised before the caller sees it.
-#[cfg(unix)]
 struct DaemonReply {
     url: String,
     status: reqwest::StatusCode,
     body: Vec<u8>,
 }
 
-#[cfg(unix)]
 impl Daemon {
     async fn get(&self, url: String) -> Result<DaemonReply> {
         self.send(self.client.get(url)).await
@@ -138,7 +180,6 @@ impl Daemon {
     }
 }
 
-#[cfg(unix)]
 impl DaemonReply {
     fn status(&self) -> reqwest::StatusCode {
         self.status
@@ -177,21 +218,13 @@ impl DaemonReply {
     }
 }
 
-// Candidate validation, including import enforcement, requires the Unix resource
-// socket; non-Unix callers receive this unsupported-operation error.
-#[cfg(not(unix))]
-pub async fn validate_daemon(_socket: &Path, _local_roots: Option<&[PathBuf]>, _skill_catalog: Option<&Path>) -> Result<usize> {
-    Err(eyre!("daemon resource-socket validation is only supported on Unix"))
-}
-
 /// Query JSON directly over the daemon's resource socket.
-#[cfg(all(unix, test))]
-pub async fn validate_daemon(socket: &Path, local_roots: Option<&[PathBuf]>, skill_catalog: Option<&Path>) -> Result<usize> {
+#[cfg(test)]
+async fn validate_daemon(socket: &Path, local_roots: Option<&[PathBuf]>, skill_catalog: Option<&Path>) -> Result<usize> {
     validate_daemon_with_options(socket, local_roots, skill_catalog, &ValidationOptions::default()).await
 }
 
-#[cfg(unix)]
-pub async fn validate_daemon_with_options(
+async fn validate_daemon_with_options(
     socket: &Path,
     local_roots: Option<&[PathBuf]>,
     skill_catalog: Option<&Path>,
@@ -204,7 +237,6 @@ pub async fn validate_daemon_with_options(
     .await
 }
 
-#[cfg(unix)]
 async fn validate_daemon_with_preview(
     socket: &Path,
     local_roots: Option<&[PathBuf]>,
@@ -457,7 +489,6 @@ async fn validate_daemon_with_preview(
 
 /// The workflow-retirement preview, when its inventory is whole, then the frozen-reference check
 /// over `frozen_inventory`; whether either failed. Shared by the live and the stopped-store gates.
-#[cfg(unix)]
 async fn semantic_gates(
     retirement_inventory: Option<(Vec<Value>, Vec<Value>, Vec<Value>)>,
     frozen_inventory: &[Value],
@@ -510,7 +541,6 @@ async fn semantic_gates(
 }
 
 /// The live vessels of every home, from the tables the daemon's engine serves.
-#[cfg(unix)]
 async fn frozen_vessels(daemon: &Daemon, base: &str) -> Result<Vec<frozen::FrozenVessel>> {
     let vessels = table_rows(daemon, base, frozen::VESSEL_TABLE).await?;
     let environments = table_rows(daemon, base, frozen::ENVIRONMENT_TABLE).await?;
@@ -519,7 +549,6 @@ async fn frozen_vessels(daemon: &Daemon, base: &str) -> Result<Vec<frozen::Froze
 }
 
 /// Every row of the daemon's table `name`, read page by page.
-#[cfg(unix)]
 async fn table_rows(daemon: &Daemon, base: &str, name: &str) -> Result<Vec<Value>> {
     let mut rows = Vec::new();
     let mut cursor: Option<String> = None;
@@ -549,7 +578,6 @@ async fn table_rows(daemon: &Daemon, base: &str, name: &str) -> Result<Vec<Value
 }
 
 /// This host's checkouts under `roots`, inspected with the candidate's rules for the ops gate.
-#[cfg(unix)]
 async fn local_ops_inventory(roots: &[PathBuf]) -> (GitRepositoryInspector, BTreeMap<flotilla_resources::RepositoryKey, Vec<PathBuf>>) {
     let runner = Arc::new(ProcessCommandRunner);
     // Inspection only reads absolute repository paths. The checkout
@@ -572,8 +600,7 @@ async fn local_ops_inventory(roots: &[PathBuf]) -> (GitRepositoryInspector, BTre
 /// every registered Project's operational entries and the bound charter inputs of manifest roots.
 ///
 /// A state directory with no store has nothing to check.
-#[cfg(unix)]
-pub(crate) async fn validate_store_with_options(
+async fn validate_store_with_options(
     config: &ConfigStore,
     local_roots: &[PathBuf],
     skill_catalog: Option<&Path>,
@@ -589,7 +616,6 @@ pub(crate) async fn validate_store_with_options(
     validate_daemon_with_options(store.socket(), Some(local_roots), skill_catalog, probes).await
 }
 
-#[cfg(unix)]
 fn discovery_kind_namespaces(document: &Value) -> Result<Vec<(String, Vec<String>)>> {
     let kinds = document
         .get("kinds")
@@ -617,7 +643,6 @@ fn discovery_kind_namespaces(document: &Value) -> Result<Vec<(String, Vec<String
         .collect::<Result<Vec<_>>>()
 }
 
-#[cfg(unix)]
 fn validate_ops_files(files: &[OperationalEntryFile]) -> Result<usize> {
     let mut count = 0;
     let mut errors = Vec::new();
@@ -636,7 +661,6 @@ fn validate_ops_files(files: &[OperationalEntryFile]) -> Result<usize> {
     }
 }
 
-#[cfg(unix)]
 async fn inspect_validation_roots(
     roots: &[PathBuf],
     inspector: &dyn RepositoryInspector,
@@ -653,7 +677,6 @@ async fn inspect_validation_roots(
     paths
 }
 
-#[cfg(unix)]
 async fn validate_project_ops(
     projects: &[ResourceObject<Project>],
     paths: &BTreeMap<flotilla_resources::RepositoryKey, Vec<PathBuf>>,
@@ -665,7 +688,6 @@ async fn validate_project_ops(
 
 /// A listed Project with the provenance the daemon's read view annotated it with: another home's
 /// copy carries its origin root and when it was read, this host's own copy neither.
-#[cfg(unix)]
 fn listed_read(project: &ResourceObject<Project>) -> Result<ReadResourceObject<Project>> {
     let annotations = &project.metadata.annotations;
     let provenance = match annotations.get(ORIGIN_ROOT_ANNOTATION) {
@@ -683,7 +705,6 @@ fn listed_read(project: &ResourceObject<Project>) -> Result<ReadResourceObject<P
     Ok(ReadResourceObject { object: project.clone(), provenance })
 }
 
-#[cfg(unix)]
 fn validate_ops_inventory(inventory: &OperationalEntryInventory) -> Result<usize> {
     for unavailable in &inventory.unavailable {
         println!("{unavailable}; validated on the hosts that hold it");
@@ -691,7 +712,7 @@ fn validate_ops_inventory(inventory: &OperationalEntryInventory) -> Result<usize
     validate_ops_files(&inventory.entries)
 }
 
-pub fn validate_path(path: &Path, skill_catalog: Option<&Path>) -> Result<()> {
+fn validate_path(path: &Path, skill_catalog: Option<&Path>) -> Result<()> {
     let catalog = skill_catalog.map(load_catalog).transpose()?;
     let mut skill_documents = Vec::new();
     let mut grant_documents = Vec::new();
@@ -880,12 +901,11 @@ fn parse_documents(path: &Path, content: &str) -> Result<Vec<Value>> {
 
 /// Live-store records were written by the running generation, so the candidate
 /// checks that it can read them (N→N+1), not that they meet current authoring rules.
-#[cfg(unix)]
 fn validate_stored_record(item: &Value) -> Result<(), ResourceError> {
     decode_stored_resource_document(item).map(drop)
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     // HTTP audit (#1512): inventory/resource validation speaks the owned daemon
     // API over a local Unix socket. The socket integration tests below exercise
@@ -1760,7 +1780,6 @@ mod tests {
         server.abort();
     }
 
-    #[cfg(unix)]
     #[test]
     fn skips_symlinked_directories() {
         let root = std::env::temp_dir().join(format!("flotilla-validate-{}", uuid::Uuid::new_v4()));
@@ -1817,7 +1836,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod frozen_reference_regression {
     use flotilla_resources::{ConvoySpec, ConvoyStatus};
     use flotilla_test_support::TestSocketDir;
@@ -1884,7 +1903,7 @@ mod frozen_reference_regression {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod busy_daemon_retry {
     use std::{
         sync::{Arc, Mutex},
@@ -2106,12 +2125,17 @@ mod busy_daemon_retry {
     // (`--from-store`), because a stopped store is opened by the daemon the candidate composes
     // and read through the same resource API.
     #[tokio::test(start_paused = true)]
-    async fn a_running_and_a_stopped_engine_store_are_validated_alike_through_the_cli() {
+    async fn a_running_and_a_stopped_engine_store_are_validated_alike_through_the_command() {
         use clap::Parser;
-        use flotilla_cli::cli::args::{Cli, SubCommand};
         use flotilla_daemon_testkit::daemon::TestDaemon;
         use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FULFILMENT_KIND};
         use flotilla_resources::{Convoy, ConvoyPhase, CrewDefaults, CrewDefaultsSpec};
+
+        #[derive(Parser)]
+        struct Validate {
+            #[command(flatten)]
+            args: super::ValidateArgs,
+        }
 
         rigging_tls::install_default_provider();
         let skills = tempfile::tempdir().expect("skills directory");
@@ -2122,21 +2146,9 @@ mod busy_daemon_retry {
             let catalog = catalog.clone();
             let dir = dir.to_path_buf();
             async move {
-                let mut cli = Cli::try_parse_from([
-                    "flotilla",
-                    "--config-dir",
-                    dir.to_str().expect("utf-8 path"),
-                    "--state-dir",
-                    dir.to_str().expect("utf-8 path"),
-                    "resource",
-                    "validate",
-                    from,
-                    "--skill-catalog",
-                    catalog.to_str().expect("utf-8 path"),
-                ])
-                .expect("the validate command parses");
-                let Some(SubCommand::Resource { command }) = cli.command.take() else { panic!("a resource command") };
-                crate::cli::run_resource_command(&cli, command, flotilla_protocol::output::OutputFormat::Human).await
+                let args = Validate::try_parse_from(["validate", from, "--skill-catalog", catalog.to_str().expect("utf-8 path")])
+                    .expect("the validate command parses");
+                super::run(&dir, &dir, &flotilla_paths::path_policy::daemon_socket_path(&dir), args.args).await
             }
         };
 
@@ -2167,6 +2179,42 @@ mod busy_daemon_retry {
         let offline = validate(&dir, "--from-store").await.expect_err("the stopped broken record is refused");
         for error in [format!("{running:#}"), format!("{offline:#}")] {
             assert!(error.contains("missing-skill"), "{error}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod arguments {
+    use clap::Parser;
+
+    #[derive(Parser)]
+    struct Validate {
+        #[command(flatten)]
+        args: super::ValidateArgs,
+    }
+
+    // One source is read: a document, the running daemon or its stopped store. A peer is read
+    // through the running daemon's forwarded socket, and the frozen-reference checks need records.
+    #[test]
+    fn validation_reads_one_source() {
+        for accepted in [
+            &["resource.yaml"][..],
+            &["--from-daemon", "--host", "feta"],
+            &["--from-daemon", "--busy-retry-secs", "5"],
+            &["--from-store", "--skill-sources", "skills"],
+        ] {
+            assert!(Validate::try_parse_from([&["validate"], accepted].concat()).is_ok(), "{accepted:?}");
+        }
+        for refused in [
+            &[][..],
+            &["--host", "feta"],
+            &["--from-daemon", "resource.yaml"],
+            &["--from-store", "resource.yaml"],
+            &["--from-store", "--from-daemon"],
+            &["--from-store", "--host", "feta"],
+            &["--skill-sources", "skills", "resource.yaml"],
+        ] {
+            assert!(Validate::try_parse_from([&["validate"], refused].concat()).is_err(), "{refused:?}");
         }
     }
 }

@@ -133,7 +133,7 @@ def build(target, log, guest):
     guest_steps = [['cargo', 'build', '--locked', '-p', 'flotilla-cli', '--bin', 'flotilla-vessel'],
                    ['cargo', 'build', '--locked', '-p', 'drydock-agent', '--bin', 'drydock-agent']]
     steps = [
-        ['cargo', 'build', '--locked', '--bin', 'flotilla', '--bin', 'flotillad'],
+        ['cargo', 'build', '--locked', '-p', 'flotilla', '--bin', 'flotilla', '-p', 'flotillad', '--bin', 'flotillad'],
         ['cargo', 'build', '--locked', '-p', 'flotilla-table', '--bin', 'flotilla-table'],
         *(guest_steps if guest else []),
         ['cargo', 'build', '--locked', '-p', 'flotilla-fake-forge', '--bin', 'flotilla-fake-forge'],

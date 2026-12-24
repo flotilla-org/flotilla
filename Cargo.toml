@@ -107,6 +107,7 @@ members = [
     "flotilla/crates/flotilla-vcs",
     "flotilla/crates/flotilla-verbs",
     "flotilla/crates/flotilla-vessel-delivery",
+    "flotilla/crates/flotillad",
     "jackstay/crates/jackstay",
     "jackstay/crates/jackstay-graph",
     "jackstay/crates/jackstay-net",

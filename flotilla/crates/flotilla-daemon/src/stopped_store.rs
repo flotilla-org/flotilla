@@ -1,6 +1,6 @@
 //! A stopped daemon's engine store, served as its first start serves it, for pre-roll validation.
 //!
-//! `flotilla resource validate --from-store` runs the checks `--from-daemon` runs. They read
+//! `flotillad validate --from-store` runs the checks `--from-daemon` runs. They read
 //! through a daemon's resource socket, so a stopped host's store is opened by a daemon composed
 //! as the candidate composes one, over a copy of the store, with none of the controllers that
 //! make a running daemon act on the host. The copy keeps the real store as the roll finds it:

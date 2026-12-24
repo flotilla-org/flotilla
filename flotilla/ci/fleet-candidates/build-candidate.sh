@@ -345,7 +345,7 @@ if [[ "$builder" == buck ]]; then
   # Each output's Cargo name, beside the target that builds it.
   outputs=(
     flotilla=//flotilla:flotilla-bin-flotilla
-    flotillad=//flotilla:flotilla-bin-flotillad
+    flotillad=//flotilla:flotillad-bin-flotillad
     drydockd=//drydock:drydock-bin-drydockd
     drydock-host=//drydock:drydock-host-bin-drydock-host
     tender=//rigging:tender-bin-tender
@@ -383,7 +383,7 @@ elif [[ "$source_layout" == tree ]]; then
   # The checkout is one commit deep: the build names the tree commit it compiles (#4859), which
   # the stdlib fearnought layer fetches, rather than reading it from a history it does not have.
   export FLOTILLA_TREE_COMMIT="$flotilla_sha"
-  cargo build --locked --release -p flotilla --bin flotilla --bin flotillad
+  cargo build --locked --release -p flotilla --bin flotilla -p flotillad --bin flotillad
   # Built with the same build id, which `flotilla` hands each one and it checks.
   for sibling in ${siblings[@]+"${siblings[@]}"}; do
     cargo build --locked --release -p "flotilla-$sibling" --bin "flotilla-$sibling"
@@ -407,7 +407,7 @@ else
 (
   cd "$flotilla_root"
   export FLOTILLA_BUILD_ID="${flotilla_sha:0:12}"
-  cargo build --locked --release --bin flotilla --bin flotillad
+  cargo build --locked --release -p flotilla --bin flotilla -p flotillad --bin flotillad
   # Built with the same build id, which `flotilla` hands each one and it checks.
   for sibling in ${siblings[@]+"${siblings[@]}"}; do
     cargo build --locked --release -p "flotilla-$sibling" --bin "flotilla-$sibling"

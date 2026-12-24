@@ -50,7 +50,7 @@ class Rehearsal:
         self.fleet_root = fleet_root
         self.config_dir = config_dir
         self.release = fleet_root / "releases" / args.generation
-        self.cli = self.release / "bin/flotilla"
+        self.flotillad = self.release / "bin/flotillad"
 
     def old_installer(self):
         live = self.fleet_root / "current/install.sh"
@@ -61,16 +61,16 @@ class Rehearsal:
         return None
 
     def live_store(self):
-        if not self.cli.is_file():
+        if not self.flotillad.is_file():
             return f"{self.args.generation} is not staged; nothing to validate with"
         socket = self.config_dir / "run/flotilla.sock"
-        code = self.commands.run([self.cli, "--socket", socket, "resource", "validate", "--from-daemon",
+        code = self.commands.run([self.flotillad, "--socket", socket, "validate", "--from-daemon",
                                   "--skill-sources", self.release / SKILLS,
                                   "--skill-catalog", self.release / SKILLS / ".flotilla-skill-catalog.json"])
         return None if code == 0 else "the generation refuses this host's stored records"
 
     def project_map(self, scratch):
-        if not self.cli.is_file():
+        if not self.flotillad.is_file():
             return f"{self.args.generation} is not staged; nothing to validate with"
         checkout = scratch / "project-map"
         steps = [["git", "init", "--quiet", checkout],
@@ -80,7 +80,7 @@ class Rehearsal:
         for step in steps:
             if self.commands.run(step) != 0:
                 return f"cannot fetch {self.args.project_map_url} {self.args.project_map_ref}"
-        code = self.commands.run([self.cli, "resource", "validate", checkout / self.args.project_map_path,
+        code = self.commands.run([self.flotillad, "validate", checkout / self.args.project_map_path,
                                   "--skill-catalog", self.release / SKILLS / ".flotilla-skill-catalog.json"])
         return None if code == 0 else "the generation refuses the project-map's manifests"
 

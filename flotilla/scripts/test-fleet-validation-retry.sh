@@ -10,7 +10,7 @@ export VALIDATION_TEST_ROOT="$root"
 cat >"$root/candidate" <<'CANDIDATE'
 #!/usr/bin/env bash
 set -euo pipefail
-[[ "$1" == --socket && "$3" == resource && "$4" == validate && "$5" == --from-daemon ]]
+[[ "$1" == --socket && "$3" == validate && "$4" == --from-daemon ]]
 count=$(cat "$VALIDATION_TEST_ROOT/count" 2>/dev/null || echo 0)
 count=$((count + 1))
 echo "$count" >"$VALIDATION_TEST_ROOT/count"

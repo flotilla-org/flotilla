@@ -36,11 +36,14 @@ pub async fn resolve_host_target(cli: &Cli, subject: &HostName) -> Result<(Envir
     select_host_target(&response.hosts, subject)
 }
 
+/// The host `subject` names: by its name, or by the node id that a record's home is given as.
 fn select_host_target(
     hosts: &[flotilla_protocol::HostListEntry],
     subject: &HostName,
 ) -> Result<(EnvironmentId, flotilla_protocol::NodeId)> {
-    let mut matches: Vec<_> = hosts.iter().filter(|entry| entry.host_name == *subject).collect();
+    let is_home =
+        |entry: &flotilla_protocol::HostListEntry| entry.node.as_ref().is_some_and(|node| node.node_id.as_str() == subject.as_str());
+    let mut matches: Vec<_> = hosts.iter().filter(|entry| entry.host_name == *subject || is_home(entry)).collect();
     match matches.len() {
         0 => Err(color_eyre::eyre::eyre!("unknown host: {subject}")),
         1 => {
@@ -506,5 +509,7 @@ mod tests {
         assert!(message.contains("ambiguous host: desktop"), "unexpected error: {message}");
         assert!(message.contains("desktop-a"), "unexpected error: {message}");
         assert!(message.contains("desktop-b"), "unexpected error: {message}");
+        // A record's home names one of them, by its node id.
+        assert_eq!(select_host_target(&hosts, &HostName::new("node-b")).expect("one home").1, NodeId::new("node-b"));
     }
 }

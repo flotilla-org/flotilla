@@ -8,7 +8,7 @@ retires it.
 Shims go in batched cleanups, never piecemeal. A cleanup either raises an interface's oldest
 version in `crates/flotilla-protocol/src/versions.rs`, retiring the shims for the versions it
 drops, or removes shims for stored and authored shapes once no stored record or out-of-repo
-manifest holds the old shape (`flotilla resource validate --from-store` on every host shows
+manifest holds the old shape (`flotillad validate --from-store` on every host shows
 this for stored records).
 
 An optional field that an older record omits is not a shim: absent stays absent.
@@ -61,13 +61,14 @@ An optional field that an older record omits is not a shim: absent stays absent.
 | `explained-binding-candidates` | `crates/flotilla-protocol/src/commands.rs`, `ExplainedAccountBinding::candidates`; `crates/flotilla-cli/src/cli.rs`, the binding's candidates when `decisions` is absent | `candidates` kept for clients before #5047, which require it, filled from the launch's decision document; a daemon before #5047, which sends no `decisions`, shown with its binding's own candidates | The client socket's oldest version is past #5047 |
 | `retired-front-door-names` | `crates/flotilla-daemon/src/runtime/front_door_publication.rs`, `FrontDoorPublisher::pass` | The bare `flotilla/http` and `flotilla/http/<home>` publications of this instance's own door, withdrawn on sight | No Tender instance of the fleet holds either |
 | `fleetless-host-request` | `crates/flotilla-daemon/src/server/http/mod.rs`, `fleet_refusal` | A host's replication read or command call that names no fleet (no `flotilla-fleet` header), from a build before #4980, admitted as before | Every host of the fleet sends `flotilla-fleet`: the lab has rolled past #4980 |
-| `store-busy-message-sniff` | `src/resource_validate.rs`, `store_busy` | A busy store refusal recognised by its message text | The hosts interface carries a typed busy refusal and its oldest version reaches it |
+| `store-busy-message-sniff` | `crates/flotillad/src/validate.rs`, `store_busy` | A busy store refusal recognised by its message text | The hosts interface carries a typed busy refusal and its oldest version reaches it |
 
 ## Vessel, CLI and agent
 
 | Shim | Where | Accepts | Retires when |
 |---|---|---|---|
 | `claude-2-1-337-session-log` | `crates/flotilla-connector-claude-code/src/lib.rs`, `session_log` | Claude Code 2.1.337 session logs | No host runs a 2.1.337 image |
+| `resource-validate-handoff` | `src/cli/resource.rs`, `run_validate`; `crates/flotilla-client/src/sibling.rs`, `hand_off_to_daemon_binary` | `flotilla resource validate`, which runs the `flotillad validate` beside it, for scripts from before that command | Every host's installed generation, and every release tool an operator keeps outside one, calls `flotillad validate` |
 | `codex-0-174-session-log` | `crates/flotilla-connector-codex/src/lib.rs`, `session_log` | Codex 0.174.0 session logs | No host runs a 0.174.0 image |
 
 ## Host-local config

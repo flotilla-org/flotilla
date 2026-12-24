@@ -2,14 +2,14 @@
 # Run on each fleet host before installing the candidate. No daemon writes.
 set -euo pipefail
 if [[ $# -ne 2 ]]; then
-    echo "usage: $0 /absolute/path/to/candidate /absolute/path/to/new-output-directory" >&2
+    echo "usage: $0 /absolute/path/to/candidate/bin/flotillad /absolute/path/to/new-output-directory" >&2
     exit 2
 fi
 candidate=$1
 output=$2
 mkdir "$output"
 validation_status=0
-"$candidate" resource validate --from-daemon > "$output/validation.txt" || validation_status=$?
+"$candidate" validate --from-daemon > "$output/validation.txt" || validation_status=$?
 export_status=0
 python3 - "$output" <<'PY' || export_status=$?
 import json

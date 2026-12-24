@@ -101,7 +101,7 @@ For managed fleet installs, rollback, and macOS privacy grants, see
 [the fleet install guide](docs/fleet-install.md).
 
 ```
-cargo install --git https://github.com/flotilla-org/flotilla
+cargo install --git https://github.com/flotilla-org/flotilla flotilla flotillad flotilla-tui
 cd your-repo
 flotilla
 ```
@@ -111,7 +111,8 @@ Or from source:
 ```
 git clone https://github.com/flotilla-org/flotilla
 cd flotilla
-cargo run
+cargo build -p flotilla -p flotillad -p flotilla-tui
+cargo run -p flotilla
 ```
 
 Repo root is auto-detected from the current directory. Multiple repos can be managed as tabs.

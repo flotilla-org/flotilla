@@ -1,0 +1,71 @@
+[package]
+name = "flotillad"
+description = "flotilla's daemon binary, and `flotillad validate`: a candidate's check of a daemon's stored records before a roll"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0 OR MIT"
+
+[features]
+aws-lc-provider = ["flotilla-core/aws-lc-provider", "flotilla-daemon/aws-lc-provider"]
+
+# New external crates also belong in clippy.toml's absolute-paths-allowed-crates.
+[dependencies]
+flotilla-client = {workspace = true}
+flotilla-daemon-api = {workspace = true}
+
+[target.'cfg(unix)'.dependencies]
+flotilla-admission = {workspace = true}
+flotilla-charter = {workspace = true}
+flotilla-config = {workspace = true}
+flotilla-core = {workspace = true}
+flotilla-daemon = {workspace = true}
+flotilla-environment = {workspace = true}
+flotilla-paths = {workspace = true}
+flotilla-protocol = {workspace = true}
+flotilla-provider-runtime = {workspace = true}
+flotilla-provisioning = {workspace = true}
+flotilla-resources = {workspace = true}
+flotilla-store = {workspace = true}
+flotilla-vcs = {workspace = true}
+rigging-tls = {workspace = true}
+chrono = {workspace = true, features = ["clock"]}
+clap = {workspace = true, features = ["derive", "string"]}
+color-eyre = {workspace = true}
+reqwest = {workspace = true, features = ["rustls-no-provider", "json"]}
+serde = {workspace = true, features = ["derive", "rc"]}
+serde_json = {workspace = true}
+serde_yml = {workspace = true}
+# #3663: the pre-roll skill probe's private, per-run object cache.
+tempfile = {workspace = true}
+tokio = {workspace = true, features = ["full"]}
+uuid = {workspace = true, features = ["v4"]}
+
+[target.'cfg(unix)'.dev-dependencies]
+flotilla-daemon-testkit = {workspace = true}
+flotilla-discovery-testkit = {workspace = true}
+flotilla-dummy-fleet = {workspace = true}
+flotilla-engine-convoys-testkit = {workspace = true}
+flotilla-test-support = {workspace = true}
+async-trait = {workspace = true}
+hegeltest = {workspace = true}
+libc = {workspace = true, features = ["extra_traits"]}
+tokio = {workspace = true, features = ["full", "test-util"]}
+
+[lints.rust.unexpected_cfgs]
+level = "warn"
+check-cfg = ["cfg(coverage)"]
+
+[lints.clippy]
+absolute_paths = "warn"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+flotilla-build-features = {workspace = true}
+flotilla-build-features-async = {workspace = true}
+flotilla-build-features-base = {workspace = true}
+flotilla-build-features-hmac = {workspace = true}
+flotilla-build-features-http = {workspace = true}
+flotilla-build-features-logging = {workspace = true}
+flotilla-build-features-os = {workspace = true}
+flotilla-build-features-time = {workspace = true}
+flotilla-build-features-tracing = {workspace = true}
+flotilla-build-features-types = {workspace = true}

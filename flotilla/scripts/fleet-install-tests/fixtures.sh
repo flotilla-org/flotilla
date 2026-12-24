@@ -170,23 +170,19 @@ make_generation() {
   mkdir -p "$directory" "$bundle/bin" "$bundle/lib"
   for name in flotilla flotillad cleat tender; do
     printf '#!/usr/bin/env bash\nif [[ "${1:-}" == daemon && "${2:-}" == stop ]]; then echo "daemon stop requested"; exit "${STOP_FAIL:-0}"; fi\n' >"$bundle/bin/$name"
-    if [[ "$name" == flotilla ]]; then
+    if [[ "$name" == flotillad ]]; then
       cat >>"$bundle/bin/$name" <<EOF
-if [[ "\${1:-}" == --socket && "\${3:-}" == resource && "\${4:-}" == validate && -n "\${FLEET_VALIDATION_LOG:-}" ]]; then
+if [[ "\${1:-}" == --socket && "\${3:-}" == validate && -n "\${FLEET_VALIDATION_LOG:-}" ]]; then
   printf '%s\\n' "\$@" >>"\$FLEET_VALIDATION_LOG"
 fi
-if [[ "\${1:-}" == --socket && "\${3:-}" == resource && "\${4:-}" == validate && "\${5:-}" == --from-daemon && "\${FLEET_VALIDATE_FAIL_FOR:-}" == "$generation" ]]; then
+if [[ "\${1:-}" == --socket && "\${3:-}" == validate && "\${4:-}" == --from-daemon && "\${FLEET_VALIDATE_FAIL_FOR:-}" == "$generation" ]]; then
   exit 1
 fi
-if [[ "\${1:-}" == --config-dir && "\${3:-}" == --state-dir && "\${5:-}" == resource && "\${6:-}" == validate && "\${7:-}" == --from-store ]]; then
+if [[ "\${1:-}" == --config-dir && "\${3:-}" == --state-dir && "\${5:-}" == validate && "\${6:-}" == --from-store ]]; then
   if [[ -n "\${FLEET_VALIDATION_LOG:-}" ]]; then printf '%s\\n' "\$*" >>"\$FLEET_VALIDATION_LOG"; fi
   if [[ "\${FLEET_VALIDATE_FAIL_FOR:-}" == "$generation" ]]; then printf 'fixture stopped-store refusal\\n' >&2; exit 1; fi
   exit 0
 fi
-EOF
-    fi
-    if [[ "$name" == flotillad ]]; then
-      cat >>"$bundle/bin/$name" <<EOF
 if [[ "\${5:-}" == --check-config ]]; then
   [[ "\$1" == --config-dir && "\$3" == --state-dir ]] || exit 97
   if [[ "\${FLEET_CONFIG_REFUSED_FOR:-}" == "$generation" ]]; then
@@ -265,7 +261,11 @@ if [[ "${1:-}" == daemon && "${2:-}" == stop ]]; then
   fi
   rm -f "$LAUNCHCTL_STATE.running"
 fi
-if [[ "${1:-}" == --socket && "${3:-}" == resource && "${4:-}" == validate ]]; then
+SH
+    fi
+    if [[ "$name" == flotillad ]]; then
+      cat >>"$bundle/bin/$name" <<'SH'
+if [[ "${1:-}" == --socket && "${3:-}" == validate ]]; then
   [[ "${FLEET_VALIDATE_FAIL_FOR:-}" != "$(basename "$(dirname "$(dirname "$0")")")" ]] || exit 1
   if [[ -n "${WINDOW_STATE_LOG:-}" ]]; then
     {

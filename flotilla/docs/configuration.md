@@ -1582,7 +1582,7 @@ Every authored record carries its input revision as provenance. Run
 (or local revision). `flotilla manifest status` includes each source's last
 applied revision and refusal reason; source refusals also raise fleet-health
 attention. Fetch and parse failures retain the last applied revision and its
-records. Pre-roll `resource validate --from-daemon` reads the same bound heads,
+records. Pre-roll `flotillad validate --from-daemon` reads the same bound heads,
 using raw inputs and the candidate binary's parser.
 
 Reconciliation remains additive for fleet resource envelopes: removing a file
@@ -1617,7 +1617,7 @@ Validate the complete manifest directory before applying grant edits, so the
 check can compare grants across files:
 
 ```bash
-flotilla resource validate /path/to/project-map/flotilla-manifests
+flotillad validate /path/to/project-map/flotilla-manifests
 ```
 
 Permission maps are resolved at admission and retained in the convoy snapshot;
@@ -1757,7 +1757,7 @@ Before rolling a generation that retires Message adoption shims, run the candida
 on **every participating host**, against that host's old daemon:
 
 ```sh
-/path/to/candidate/flotilla --socket /path/to/daemon.sock resource validate --from-daemon
+/path/to/candidate/flotillad --socket /path/to/daemon.sock validate --from-daemon
 ```
 
 The raw-inventory gate reports the store, namespace, kind, and name of remaining

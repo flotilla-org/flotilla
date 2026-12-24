@@ -98,7 +98,7 @@ pub async fn run_resource_command(cli: &Cli, command: ResourceSubCommand, format
     reset_sigpipe();
     let explain = matches!(&command, ResourceSubCommand::Explain(_));
     match command {
-        ResourceSubCommand::Validate { .. } => Err(color_eyre::eyre::eyre!("resource validation requires the host CLI")),
+        ResourceSubCommand::Validate(_) => Err(color_eyre::eyre::eyre!("resource validation requires the host CLI")),
         ResourceSubCommand::List(args) => {
             let node_id = resolve_optional_host_node(cli, args.host.as_deref()).await?;
             let daemon = connect_daemon(cli).await?;
