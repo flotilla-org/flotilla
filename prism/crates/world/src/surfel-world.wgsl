@@ -623,12 +623,12 @@ fn normalVariance_0( n_3 : vec3<f32>,  scale_0 : f32,  limit_0 : f32) -> f32
 
 struct Surface_0
 {
-    clip_1 : vec4<f32>,
-    point_1 : vec4<f32>,
-    normal_0 : vec4<f32>,
-    paint_1 : vec4<f32>,
-    station_0 : vec2<f32>,
-    transfer_0 : vec4<f32>,
+    @location(0) clip_1 : vec4<f32>,
+    @location(0) point_1 : vec4<f32>,
+    @location(0) normal_0 : vec4<f32>,
+    @location(0) paint_1 : vec4<f32>,
+    @location(0) station_0 : vec2<f32>,
+    @location(0) transfer_0 : vec4<f32>,
 };
 
 fn matter_0( s_1 : Surface_0,  n_4 : vec3<f32>,  v_0 : vec3<f32>,  l_0 : vec3<f32>,  shadow_0 : f32) -> vec3<f32>
@@ -859,6 +859,14 @@ fn fittedPanel_0( p_11 : vec3<f32>,  r_2 : vec3<f32>,  light_3 : Panel_0,  blur_
     return vec3<f32>(_S139) * (panelFlux_0(light_3, club_2) / light_3.studio_0);
 }
 
+fn cellHash_0( cell_0 : vec2<i32>) -> u32
+{
+    var h_4 : u32 = ((u32(cell_0.x) * u32(2654435769)) ^ ((u32(cell_0.y) * u32(2246822507))));
+    var h_5 : u32 = ((h_4 ^ (((h_4 >> (u32(16))))))) * u32(2146121005);
+    var h_6 : u32 = ((h_5 ^ (((h_5 >> (u32(15))))))) * u32(2221713035);
+    return (h_6 ^ (((h_6 >> (u32(16))))));
+}
+
 fn hash2_0( p_12 : vec2<f32>) -> f32
 {
     var q_4 : vec3<f32> = fract(p_12.xyx * vec3<f32>(0.1031000018119812f, 0.10300000011920929f, 0.097300000488758087f));
@@ -1017,7 +1025,7 @@ fn equipment_0( s_2 : Surface_0,  r_4 : vec3<f32>,  shadow_1 : f32,  response_0 
             var _S155 : Panel_0 = Panel_0( _S153, _S154, vec3<f32>(3.2000000476837158f) * vec3<f32>(1.0f, 0.9100000262260437f, 0.75999999046325684f), vec3<f32>(0.51999998092651367f) * vec3<f32>(0.2800000011920929f, 0.31999999284744263f, 1.0f) );
             return vec3<f32>((_S146 * occlusion_0 * (0.2800000011920929f + 0.72000002861022949f * _S151))) * (_S150 + vec3<f32>(0.14000000059604645f) * fittedPanel_0(_S147, r_4, _S155, 0.54000002145767212f, _S152));
         }
-        var _S156 : f32 = fract(sin(floor(_S147.z * 4.0f) * 0.76999998092651367f) * 412.0f);
+        var _S156 : f32 = f32(((cellHash_0(vec2<i32>(i32(floor(_S147.z * 4.0f)), i32(0)))) >> (u32(8)))) / 1.6777216e+07f;
         var _S157 : f32 = smoothstep(0.079999998211860657f, 0.34999999403953552f, s_2.clip_1.w * 0.0010000000474974513f / frame_0.motion_0.w);
         var _S158 : vec2<f32> = frame_0.equipmentFinish_0.xy;
         var _S159 : f32 = _S158.x;
