@@ -5942,7 +5942,10 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
   RD_PanelTree laid_out_tree = panel_tree;
   Rng2F32 laid_out_area = mount->laid_out.x1 > mount->laid_out.x0 ? mount->laid_out : content_rect;
   if(arranging && mount->resizing)
-  { laid_out_tree = rd_panel_tree_from_arrangement(scratch.arena, mount->owner, rd_state->boundary_resize.base); }
+  {
+    laid_out_tree = rd_panel_tree_from_arrangement(scratch.arena, mount->owner, rd_state->boundary_resize.base);
+    uishell_follow_share_room(mount->owner, laid_out_tree, laid_out_area, 0);
+  }
   // One panel filling the workspace is shown as if it were the only one.
   if(!is_preview && ws->arrange_state.filled && mount->owner.kind == RD_PanelOwnerKind_Workspace)
   {

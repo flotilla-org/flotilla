@@ -199,11 +199,14 @@ uishell_follow_child_toward(RD_PanelNode *ancestor, RD_PanelNode *panel)
   return &rd_nil_panel_node;
 }
 
+// Gives the room of `tree`'s pairs that don't fit in `area` to the one that
+// shows. `settles`: `tree` is what shows now, so the pair and the keys are
+// told of it.
 internal void
-uishell_follow_make_room(UIShell_WorkspaceMount *mount, Rng2F32 area)
+uishell_follow_share_room(RD_PanelOwner owner, RD_PanelTree tree, Rng2F32 area, B32 settles)
 {
-  if(mount->owner.kind != RD_PanelOwnerKind_Workspace) { return; }
-  RD_PanelNode *root = mount->panel_tree.root;
+  if(owner.kind != RD_PanelOwnerKind_Workspace) { return; }
+  RD_PanelNode *root = tree.root;
   for(RD_PanelNode *follower = root; follower != &rd_nil_panel_node; follower = rd_panel_node_rec__depth_first_pre(root, follower).next)
   {
     if(rd_view_address_is_nil(follower->selected_tab)) { continue; }
@@ -229,18 +232,24 @@ uishell_follow_make_room(UIShell_WorkspaceMount *mount, Rng2F32 area)
     F32 room = dim_2f32(rd_target_rect_from_panel_node(area, root, a)).x + dim_2f32(rd_target_rect_from_panel_node(area, root, b)).x;
     U32 shows = wheelhouse_following_shows(slot.sidebar->core, slot.workspace, uishell_sidebar_text(slot.key), room, UISHELL_FOLLOW_LEAST_EM*ui_top_font_size());
     B32 was = uishell_store_setting(list, str8_lit("fills_room")).size != 0;
-    if(was && shows == WHEELHOUSE_SHOWING_BOTH) { uishell_store_drop_setting(list, str8_lit("fills_room")); }
+    if(settles && was && shows == WHEELHOUSE_SHOWING_BOTH) { uishell_store_drop_setting(list, str8_lit("fills_room")); }
     if(shows == WHEELHOUSE_SHOWING_BOTH) { continue; }
-    if(!was) { uishell_store_set_setting(list, str8_lit("fills_room"), str8_lit("1")); }
+    if(settles && !was) { uishell_store_set_setting(list, str8_lit("fills_room"), str8_lit("1")); }
     RD_PanelNode *shown = shows == WHEELHOUSE_SHOWING_FOLLOWED ? a : b, *hidden = shown == a ? b : a;
     shown->pct_of_parent += hidden->pct_of_parent;
     hidden->pct_of_parent = 0;
     // The keys go with what shows.
-    for(RD_PanelNode *p = mount->panel_tree.focused; p != &rd_nil_panel_node; p = p->parent)
+    if(settles) for(RD_PanelNode *p = tree.focused; p != &rd_nil_panel_node; p = p->parent)
     {
       if(p == hidden) { uishell_follow_focus((shown == a ? followed : follower)->selected_tab); break; }
     }
   }
+}
+
+internal void
+uishell_follow_make_room(UIShell_WorkspaceMount *mount, Rng2F32 area)
+{
+  uishell_follow_share_room(mount->owner, mount->panel_tree, area, 1);
 }
 
 ////////////////////////////////

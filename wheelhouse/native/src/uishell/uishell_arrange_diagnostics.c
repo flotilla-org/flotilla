@@ -357,6 +357,30 @@ uishell_arrange_diagnostics(void)
     ws->root_controlled_split_selected_workspace_id = other->id;
     uishell_arrange_diag_frames(d, 4);
     ArrangeCheck(!ws->arrange_state.arranging, "showing another workspace leaves");
+
+    //- Of a list and what follows it, the one with the room for both keeps
+    // its size while a boundary beside it is dragged.
+    RD_PanelAddress list = rd_fixture_leaf(rd_fixture_owner(other));
+    RD_PanelAddress follower = rd_fixture_split(list, Dir2_Right);
+    RD_PanelAddress beside = rd_fixture_split(follower, Dir2_Right);
+    CFG_Node *followed = rd_cfg_from_view(rd_arrangement_panel_from_id(rd_arrangement_live(list.owner), list.id)->first_tab->view);
+    CFG_Node *follows = rd_fixture_view(follower, str8_lit("text"), str8_zero(), 1);
+    rd_fixture_view(beside, str8_lit("text"), str8_zero(), 1);
+    // Enough panels that the pair has no room for both in any window.
+    for(U32 i = 0; i < 2; i += 1) { rd_fixture_view(rd_fixture_split(beside, Dir2_Right), str8_lit("text"), str8_zero(), 1); }
+    rd_panel_focus_mark(list);
+    uishell_arrange_diag_frames(d, 4);
+    uishell_store_set_setting(follows, str8_lit("follows"), push_str8_copy(scratch.arena, uishell_store_setting(followed, str8_lit("slot"))));
+    uishell_arrange_diag_command(d, "toggle_arrange", list, rd_view_address_from_cfg(followed));
+    B32 one = ui_box_is_nil(uishell_arrange_diag_panel(d, follower)) && ui_box_is_nil(uishell_arrange_diag_bar(d, follower, "arrange_bar"));
+    F32 laid_out = dim_2f32(uishell_arrange_diag_panel(d, list)->rect).x;
+    UI_Box *boundary = uishell_arrange_diag_box(d, rd_panel_ui_key(list), (char *)push_str8f(scratch.arena, "boundary_%I64u", beside.id).str);
+    Vec2F32 from = center_2f32(boundary->rect);
+    uishell_arrange_diag_drag(d, from, sub_2f32(from, v2f32(60, 0)));
+    F32 during = dim_2f32(uishell_arrange_diag_panel(d, list)->rect).x;
+    B32 dragging = rd_state->boundary_resize.moved && rd_state->boundary_resize.panel == list.id;
+    uishell_arrange_diag_drop(d);
+    ArrangeCheck(one && dragging && laid_out > 0 && during == laid_out, "a list with the room of what follows it keeps its size while a boundary is dragged (%.0f, %.0f)", laid_out, during);
   }
   else { ArrangeCheck(0, "the mode lasts until it is left"); }
 
