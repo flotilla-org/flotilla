@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variants: ['new:12', 'old-quiet:2 new-quiet:3', 'new-starved:2 new-early:2 new-quiet-once:2']
+        variants: ['new:12', 'old-quiet:2 new-quiet:2', 'new-starved:2 new-early:2 new-quiet-once:2']
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
