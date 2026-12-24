@@ -912,9 +912,9 @@ pub struct InProcessDaemon {
     convoy_wakes: tokio::sync::broadcast::Sender<String>,
     /// Sessions on SSH hosts run in their vessels' agents (#3792).
     ssh_host_vessels: std::sync::RwLock<Option<Arc<dyn SshHostVesselAccess>>>,
-    /// Process-lifetime host discovery, independent of tracked-root membership.
-    /// Heartbeats publish these observations into Host status.
-    local_provider_statuses: Vec<HostProviderStatus>,
+    /// The host's providers from startup and those activated since, independent of tracked-root
+    /// membership. Heartbeats publish these into Host status, and wait on no probe for them.
+    local_provider_statuses: RwLock<Vec<HostProviderStatus>>,
     local_placement_provider_statuses: RwLock<Vec<HostProviderStatus>>,
 }
 
@@ -1858,7 +1858,7 @@ impl InProcessDaemon {
             operator_reconciler: RwLock::new(None),
             convoy_wakes: tokio::sync::broadcast::channel(64).0,
             ssh_host_vessels: std::sync::RwLock::new(None),
-            local_provider_statuses,
+            local_provider_statuses: RwLock::new(local_provider_statuses),
             local_placement_provider_statuses: RwLock::new(Vec::new()),
         });
         daemon.observe_decided_store()?;
@@ -1987,6 +1987,16 @@ impl InProcessDaemon {
             .collect::<Vec<_>>();
         statuses.sort_by(|left, right| (&left.category, &left.implementation).cmp(&(&right.category, &right.implementation)));
         *self.local_placement_provider_statuses.write().await = statuses;
+    }
+
+    /// Report `providers`, activated since startup, among this host's.
+    pub async fn add_local_providers(&self, providers: Vec<HostProviderStatus>) {
+        let mut held = self.local_provider_statuses.write().await;
+        for provider in providers {
+            if !held.iter().any(|known| known.category == provider.category && known.implementation == provider.implementation) {
+                held.push(provider);
+            }
+        }
     }
 
     /// Use `path` as the canonical capacity source for both local and
@@ -5451,7 +5461,7 @@ impl InProcessDaemon {
     }
 
     async fn refresh_local_host_summary(&self) -> HostSummary {
-        let mut providers = self.local_provider_statuses.clone();
+        let mut providers = self.local_provider_statuses.read().await.clone();
         for advertised in self.local_placement_provider_statuses.read().await.iter() {
             if !providers
                 .iter()
@@ -5994,12 +6004,17 @@ impl InProcessDaemon {
             .observation_credentials
             .failures()
             .into_iter()
-            .map(|flotilla_discovery::observation_credentials::CredentialFailure { service, credential, error }| {
+            .map(|flotilla_discovery::observation_credentials::CredentialFailure { service, credential, error, unchecked }| {
+                let (value, reason) = if unchecked {
+                    (flotilla_resources::ConditionValue::Unknown, "ObservationCredentialUnchecked")
+                } else {
+                    (flotilla_resources::ConditionValue::False, "ObservationCredentialUnavailable")
+                };
                 let subject = credential.map_or_else(|| service.clone(), |credential| format!("{service}/{credential}"));
                 flotilla_resources::HostCondition::builder()
                     .condition_type(format!("ForgeObservationCredential/{subject}"))
-                    .value(flotilla_resources::ConditionValue::False)
-                    .reason("ObservationCredentialUnavailable")
+                    .value(value)
+                    .reason(reason)
                     .message(error)
                     .observed_at(self.clock.now())
                     .blocks_readiness(false)
@@ -6269,6 +6284,9 @@ impl executor_actions::ExecutorActionPort for InProcessDaemon {
     }
     async fn forget_home(&self, home: &NodeId) -> Result<(), String> {
         InProcessDaemon::forget_home(self, home).await
+    }
+    async fn redetect_host(&self) {
+        self.environment_manager.redetect_local(&self.discovery).await;
     }
     async fn refresh(&self, repo: &flotilla_protocol::RepoSelector) -> Result<Option<RepositoryIdentityChange>, String> {
         InProcessDaemon::refresh(self, repo).await

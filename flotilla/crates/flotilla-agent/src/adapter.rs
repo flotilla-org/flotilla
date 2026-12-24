@@ -1544,6 +1544,13 @@ impl AgentAdapterRegistry {
         &[CLAUDE_CODE_ACCOUNT_STATE, CODEX_ACCOUNT_STATE]
     }
 
+    /// Take each adapter of `found` this registry does not hold.
+    pub fn add_missing(&mut self, found: Self) {
+        for (id, adapter) in found.adapters {
+            self.adapters.entry(id).or_insert(adapter);
+        }
+    }
+
     /// Built-in detection plus every installed factory that accepts the bag.
     /// An installed adapter never replaces a built-in with the same id.
     pub fn discover_with(env: &EnvironmentBag, runner: Arc<dyn CommandRunner>, factories: &[Arc<dyn AgentAdapterFactory>]) -> Self {

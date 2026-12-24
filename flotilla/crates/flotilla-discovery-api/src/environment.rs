@@ -1,4 +1,5 @@
 //! Environment facts and typed queries shared by detectors and providers.
+use crate::UnmetRequirement;
 use flotilla_paths::path_context::{DaemonHostPath, ExecutionEnvironmentPath};
 use flotilla_resources::ForgeSpec;
 use std::{collections::HashMap, path::PathBuf};
@@ -19,6 +20,10 @@ pub enum EnvironmentAssertion {
         name: String,
         path: ExecutionEnvironmentPath,
         version: Option<String>,
+    },
+    /// The probe for this binary has given no answer: not known to be there, or to be absent.
+    BinaryUnanswered {
+        name: String,
     },
     EnvVarSet {
         key: String,
@@ -126,6 +131,30 @@ impl EnvironmentBag {
     pub fn extend<I: IntoIterator<Item = EnvironmentAssertion>>(mut self, assertions: I) -> Self {
         self.assertions.extend(assertions);
         self
+    }
+
+    /// This bag with the facts one probe gave before replaced by those it gives now.
+    pub fn replace(mut self, before: &[EnvironmentAssertion], now: Vec<EnvironmentAssertion>) -> Self {
+        for fact in before {
+            if let Some(position) = self.assertions.iter().position(|held| held == fact) {
+                self.assertions.remove(position);
+            }
+        }
+        self.extend(now)
+    }
+
+    /// Whether the probe for `binary` has given no answer.
+    pub fn is_unanswered(&self, binary: &str) -> bool {
+        self.assertions.iter().any(|fact| matches!(fact, EnvironmentAssertion::BinaryUnanswered { name } if name == binary))
+    }
+
+    /// What a provider that needs `binary`, which this bag does not hold, lacks.
+    pub fn lacks_binary(&self, binary: &str) -> UnmetRequirement {
+        if self.is_unanswered(binary) {
+            UnmetRequirement::Unanswered(binary.to_owned())
+        } else {
+            UnmetRequirement::MissingBinary(binary.to_owned())
+        }
     }
 
     pub fn find_binary(&self, name: &str) -> Option<&ExecutionEnvironmentPath> {

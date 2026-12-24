@@ -1,6 +1,6 @@
 //! Repository-scoped provider discovery supplied by core.
 use super::*;
-use flotilla_discovery_api::EnvironmentBag;
+use flotilla_discovery_api::{EnvironmentBag, UnmetRequirement};
 use flotilla_forge_forgejo::FORGEJO_AUTH_PROVIDER;
 use flotilla_observation::forge_observation::ForgeReads;
 use flotilla_vcs::{
@@ -52,7 +52,10 @@ pub(super) async fn discover_repository_change_request_with(
                     source: flotilla_protocol::IssueSource { service: identity.service_url.clone(), scope: identity.repository.clone() },
                 }))
             }
-            Err(requirements) => unmet.extend(requirements.into_iter().map(|requirement| format!("{requirement:?}"))),
+            Err(requirements) => unmet.extend(requirements.into_iter().map(|requirement| match requirement {
+                UnmetRequirement::Unanswered(_) => requirement.to_string(),
+                known => format!("{known:?}"),
+            })),
         }
     }
     Err(format!("change request provider unavailable for {} ({})", identity.service_url, unmet.join(", ")))

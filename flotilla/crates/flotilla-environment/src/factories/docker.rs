@@ -3,6 +3,7 @@
 use std::{path::Path, sync::Arc};
 
 use async_trait::async_trait;
+use flotilla_discovery_api::detectors::ask;
 use flotilla_discovery_api::provider_config::ProviderConfigView;
 use flotilla_discovery_api::EnvironmentBag;
 use flotilla_discovery_api::Factory;
@@ -16,7 +17,6 @@ use crate::environment::EnvironmentProvider;
 #[cfg(unix)]
 use crate::environment::{agent::client::AgentLink, docker::DockerAgentSettings};
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
-use flotilla_provider_runtime::ChannelLabel;
 use flotilla_provider_runtime::CommandRunner;
 
 #[derive(Default)]
@@ -80,9 +80,10 @@ impl Factory for DockerEnvironmentFactory {
         if env.find_binary("docker").is_some() {
             return Ok(build());
         }
-        match runner.run("docker", &["--version"], Path::new("/"), &ChannelLabel::Default).await {
-            Ok(_) => Ok(build()),
-            Err(_) => Err(vec![UnmetRequirement::MissingBinary("docker".into())]),
+        match ask(runner.as_ref(), "docker", &["--version"]).await {
+            Ok(Some(_)) => Ok(build()),
+            Ok(None) => Err(vec![UnmetRequirement::MissingBinary("docker".into())]),
+            Err(_) => Err(vec![UnmetRequirement::Unanswered("docker".into())]),
         }
     }
 }

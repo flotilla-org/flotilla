@@ -34,6 +34,7 @@ const HOST: &str = "host gh login";
 /// GitHub, and flotilla.work minting for it.
 #[derive(Default)]
 struct World {
+    host_gh: Mutex<HostGh>,
     /// Whether the host's `gh` is signed in.
     signed_in: bool,
     /// Every `gh` call that reaches GitHub: the identity GitHub sees, and its arguments.
@@ -46,6 +47,19 @@ struct World {
     relay: Mutex<Relay>,
     /// The identity whose requests GitHub answers with its rate limit.
     limited: Mutex<Option<String>>,
+}
+
+/// How the host's own `gh` behaves as a program.
+#[derive(Default, Clone, Copy, PartialEq)]
+enum HostGh {
+    #[default]
+    Answers,
+    /// Its version probe alone does not finish, as on a host too loaded to run it in time.
+    StallsOnVersion,
+    /// Its login check alone does not finish.
+    StallsOnLogin,
+    /// It is not installed.
+    Absent,
 }
 
 #[derive(Default, Clone)]
@@ -61,6 +75,10 @@ enum Relay {
 impl World {
     fn set_relay(&self, relay: Relay) {
         *self.relay.lock().expect("relay") = relay;
+    }
+
+    fn set_host_gh(&self, host_gh: HostGh) {
+        *self.host_gh.lock().expect("host gh") = host_gh;
     }
 
     fn revoke_minted(&self) {
@@ -176,6 +194,13 @@ impl CommandRunner for HostCommands {
 
     async fn run_output(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<CommandOutput, String> {
         if cmd == "gh" {
+            let host_gh = *self.world.host_gh.lock().expect("host gh");
+            match host_gh {
+                HostGh::StallsOnVersion if args == ["--version"] => return std::future::pending().await,
+                HostGh::StallsOnLogin if args.starts_with(&["auth", "status"]) => return std::future::pending().await,
+                HostGh::Absent => return Err(std::io::Error::from_raw_os_error(libc::ENOENT).to_string()),
+                _ => {}
+            }
             return self.world.gh(args, None);
         }
         let upstream = self.upstream.display();
@@ -237,6 +262,10 @@ struct Projects {
 
 impl Projects {
     async fn start(signed_in: bool, relay: Relay) -> Self {
+        Self::start_with_gh(signed_in, relay, HostGh::Answers).await
+    }
+
+    async fn start_with_gh(signed_in: bool, relay: Relay, host_gh: HostGh) -> Self {
         // The daemon's event relay builds a TLS client of its own, as flotillad's `main` prepares.
         rigging_tls::install_default_provider();
         let dir = tempfile::tempdir().expect("tempdir");
@@ -244,7 +273,7 @@ impl Projects {
         std::fs::write(&consumer, "consumer\n").expect("consumer token");
         let upstream = dir.path().join("upstream");
         init_git_repo_with_remote(&upstream, "https://github.com/acme/app");
-        let world = Arc::new(World { signed_in, relay: Mutex::new(relay), ..World::default() });
+        let world = Arc::new(World { signed_in, relay: Mutex::new(relay), host_gh: Mutex::new(host_gh), ..World::default() });
         let settings = format!(
             "host_name = \"reader\"\n\n[relay]\nendpoint = \"{RELAY}\"\ninstall_id = \"lab\"\nconsumer_token_file = \"{}\"\n",
             consumer.display()
@@ -449,4 +478,48 @@ async fn a_rate_limited_credential_leaves_the_host_login_reading() {
     };
     assert!(limited.contains(&format!("identity=credential `{CREDENTIAL}`")), "{limited}");
     projects.started("hosted-work", "hosted").await;
+}
+
+// Behaviour (#4378): a `gh` whose startup probe never finished is unknown, not missing: a start on a
+// change request, which needs it, is refused saying so, and goes ahead once it answers, with no
+// restart.
+#[tokio::test(start_paused = true)]
+async fn a_gh_that_answers_late_is_used_without_a_restart() {
+    let projects = Projects::start_with_gh(true, Relay::Mints, HostGh::StallsOnVersion).await;
+    projects.default_branch(HOSTED).await;
+    let CommandValue::Error { message: refused } = projects.convoy("early", "hosted", Some("7")).await else {
+        panic!("a change request is not read without gh")
+    };
+    assert!(refused.contains("no answer yet from the probe for gh") && !refused.contains("MissingBinary"), "{refused}");
+    projects.world.set_host_gh(HostGh::Answers);
+    // Past the longest wait between two probes.
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let started = projects.convoy("late", "hosted", Some("7")).await;
+    assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
+}
+
+// Behaviour (#4181): a check of the host's login that does not finish is no evidence that the login
+// is missing, so it refuses no start.
+#[tokio::test(start_paused = true)]
+async fn a_login_check_that_does_not_finish_refuses_no_start() {
+    let projects = Projects::start_with_gh(true, Relay::Mints, HostGh::StallsOnLogin).await;
+    projects.started("unchecked", "hosted").await;
+}
+
+// Behaviour (#4378): a tool installed while the daemon runs is found by refreshing the host.
+#[tokio::test(start_paused = true)]
+async fn refreshing_the_host_finds_a_tool_installed_since_the_start() {
+    let projects = Projects::start_with_gh(true, Relay::Mints, HostGh::Absent).await;
+    projects.default_branch(HOSTED).await;
+    projects.world.set_host_gh(HostGh::Answers);
+    // Nothing looks again on its own: absent was an answer.
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    let CommandValue::Error { message: refused } = projects.convoy("early", "hosted", Some("7")).await else {
+        panic!("a change request is not read without gh")
+    };
+    assert!(refused.contains("MissingBinary(\"gh\")"), "{refused}");
+    let refreshed = projects.daemon.execute(CommandAction::Refresh { repo: None }).await;
+    assert!(matches!(refreshed, CommandValue::Refreshed { .. }), "{refreshed:?}");
+    let started = projects.convoy("late", "hosted", Some("7")).await;
+    assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
 }

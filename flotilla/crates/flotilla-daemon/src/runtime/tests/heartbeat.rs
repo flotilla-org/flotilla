@@ -1,5 +1,6 @@
 use super::*;
 use crate::runtime::health::{HeartbeatPublish, HostStatusPublish};
+use crate::runtime::local_host::LocalHost;
 use crate::runtime::tasks::LocalFulfilmentProbe;
 use crate::testkits::engine::{admit_convoy, engine};
 use flotilla_provisioning_testkit::EngineReads;
@@ -115,8 +116,7 @@ async fn spawned_fulfilment_probe_task_publishes_facts_after_heartbeat() {
     let task = spawn_local_fulfilment_probe_task(
         Arc::clone(&daemon),
         NAMESPACE.to_string(),
-        profile,
-        detection_registry(daemon.discovery_runtime().runner.clone()),
+        LocalHost::fixed(detection_registry(daemon.discovery_runtime().runner.clone()), profile),
         None,
         temp.path().join("probe-cwd"),
         runtime_health.host_observations.clone(),
@@ -428,7 +428,7 @@ async fn heartbeat_task_updates_host_status_without_socket_server() {
     let heartbeat = spawn_heartbeat_task_with_credentials(
         Arc::clone(&daemon),
         NAMESPACE.to_string(),
-        profile,
+        LocalHost::fixed(Arc::default(), profile),
         Arc::new(None),
         test_health_identity(),
         RuntimeHealth::default(),
@@ -490,7 +490,7 @@ async fn a_credential_declared_after_a_heartbeat_is_held_without_waiting_for_the
     let heartbeat = spawn_heartbeat_task_with_credentials(
         Arc::clone(&daemon),
         NAMESPACE.to_string(),
-        profile,
+        LocalHost::fixed(Arc::default(), profile),
         Arc::new(Some(credential_store)),
         test_health_identity(),
         RuntimeHealth::default(),
@@ -1137,8 +1137,7 @@ async fn an_idle_fulfilment_probe_reads_the_hosts_once_and_writes_nothing() {
     let probe = LocalFulfilmentProbe::new(
         Arc::clone(&daemon),
         NAMESPACE.to_string(),
-        profile,
-        detection_registry(daemon.discovery_runtime().runner.clone()),
+        LocalHost::fixed(detection_registry(daemon.discovery_runtime().runner.clone()), profile),
         None,
         temp.path().join("probe-cwd"),
         runtime_health.host_observations.clone(),

@@ -1607,8 +1607,8 @@ mod tests {
         // Discovery's binary lookup now resolves the crew harness and finds no other harness,
         // rather than taking an empty success for a relative path.
         use flotilla_discovery_api::detectors::resolve_binary_path;
-        assert_eq!(resolve_binary_path(&runner, "claude").await, None);
-        assert_eq!(resolve_binary_path(&runner, DUMMY_CREW_BINARY).await, Some(PathBuf::from("/usr/local/bin/flotilla-dummy-crew")));
+        assert_eq!(resolve_binary_path(&runner, "claude").await, Ok(None));
+        assert_eq!(resolve_binary_path(&runner, DUMMY_CREW_BINARY).await, Ok(Some(PathBuf::from("/usr/local/bin/flotilla-dummy-crew"))));
     }
 
     // A dummy vessel's agent answers as a resident agent does: it is ready, serves the

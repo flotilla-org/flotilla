@@ -94,7 +94,7 @@ impl Factory for ClaudeCliAiUtilityFactory {
             let claude_bin = path.as_path().to_string_lossy().to_string();
             Ok(Arc::new(ClaudeCliAiUtility::new(claude_bin, runner, naming_model(config).await?)))
         } else {
-            Err(vec![UnmetRequirement::MissingBinary("claude".into())])
+            Err(vec![env.lacks_binary("claude")])
         }
     }
 }
