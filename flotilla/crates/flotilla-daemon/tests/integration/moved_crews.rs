@@ -575,9 +575,7 @@ async fn a_message_waits_for_a_host_that_went_down_before_its_launch_was_seen_to
 // so they wait, and no other crew's do. Once the session reads they are taken up, once.
 #[tokio::test(start_paused = true)]
 async fn an_earlier_launch_that_cannot_be_read_holds_up_its_own_crews_messages_alone() {
-    let mut role = Move::ready(TERMINAL, "").await;
-    let other = role.old.fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    launched(&role.old.fleet, &other, "").await;
+    let mut role = Move::ready(TERMINAL, LONG_TURNS).await;
     let (first, _) = role.launched(&role.old.fleet).await;
     role.roll().await;
     let (moved, _) = role.launched(&role.new).await;
@@ -588,6 +586,8 @@ async fn an_earlier_launch_that_cannot_be_read_holds_up_its_own_crews_messages_a
     (role.old.fleet, ended) = with_session_state(role.old.fleet, &first, "zz").await;
     (role.new, _) = with_session_state(role.new, &first, "zz").await;
     role.tell_from(&role.new, "to-the-moved").await;
+    let other = role.old.fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    launched(&role.old.fleet, &other, "").await;
     role.send_to(&other, "to-the-other").await;
     role.received("to-the-other").await;
     tokio::time::sleep(LONG_TURN * 3).await;
