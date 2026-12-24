@@ -46,6 +46,11 @@ pub(super) struct EngineCheckoutProvider {
 
 #[async_trait]
 impl CheckoutProvider for EngineCheckoutProvider {
+    fn waits_for(&self, environment: &str) -> Option<String> {
+        let registered = self.routing.state.daemon.resolve_environment_ref(environment).is_some();
+        (!registered).then(|| format!("environment {environment} is not registered on this host yet"))
+    }
+
     async fn path_exists(&self, environment: &str, path: &str) -> Result<Option<bool>, String> {
         self.routing.checkout_path_exists_in(environment, path).await
     }

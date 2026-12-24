@@ -685,13 +685,12 @@ impl FearnoughtServers {
 #[async_trait]
 impl FeederProvider for FearnoughtServers {
     async fn launch(&self, record: &FeederRecord) -> Result<FeederLaunched, LaunchFailure> {
-        // Waiting before it looks: one taken up while this try runs finds it.
-        self.waiting().entry(record.environment.clone()).or_default().insert(record.name.clone());
         if !self.taken_up(&record.environment).await {
-            return Err(LaunchFailure::waits(format!("environment {} is not registered on this host yet", record.environment)));
-        }
-        if let Some(launches) = self.waiting().get_mut(&record.environment) {
-            launches.remove(&record.name);
+            self.waiting().entry(record.environment.clone()).or_default().insert(record.name.clone());
+            // Taken up meanwhile, it may have been missed by the retry: this try goes on.
+            if !self.taken_up(&record.environment).await {
+                return Err(LaunchFailure::waits(format!("environment {} is not registered on this host yet", record.environment)));
+            }
         }
         let started = self.start_continued(record).await;
         if started.is_err() {

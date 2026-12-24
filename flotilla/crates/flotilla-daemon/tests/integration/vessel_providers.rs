@@ -36,6 +36,7 @@ over_both_providers!(
     a_crew_whose_vessel_cannot_be_looked_at_keeps_its_session_until_it_can,
     a_silent_agent_holds_up_no_other_crew_at_a_daemon_start,
     a_tool_that_hangs_as_the_daemon_restarts_costs_a_crew_nothing,
+    a_crew_still_being_seated_as_the_daemon_restarts_waits_for_its_silent_vessel,
     a_vessels_memory_and_its_kill_for_it_are_explained,
     a_crews_unpushed_work_is_kept_when_its_vessel_goes
 );
@@ -241,6 +242,23 @@ async fn a_tool_that_hangs_as_the_daemon_restarts_costs_a_crew_nothing(kind: &st
     crew.received().await;
     assert!(started.elapsed() < PROBE_TIMEOUT * 2, "typed {:?} after the start", started.elapsed());
     crew.assert_takes_the_message_once("a tool that hangs").await;
+}
+
+// A daemon that restarts while a crew's vessel is up and its crew is not in it yet, and finds the
+// vessel's agent silent, waits: the crew starts there once the agent answers.
+async fn a_crew_still_being_seated_as_the_daemon_restarts_waits_for_its_silent_vessel(kind: &str) {
+    let daemon = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
+    daemon.dispatch(CrewMix::Coder, kind).await;
+    let environment = realised(&daemon).await;
+    assert_eq!(daemon.counts().sessions_launched, 0, "its crew is not seated yet");
+    assert!(daemon.vendor().silence_agent(&environment, true));
+    let daemon = daemon.restart().await;
+    tokio::time::sleep(AGENT_HELLO / 2).await;
+    assert_eq!(daemon.counts().sessions_launched, 0, "nothing starts in it yet");
+    assert!(daemon.vendor().silence_agent(&environment, false));
+    daemon.wait_row("its crew started", "agent_session", "", |row| text(row, "activity") == "Idle").await;
+    let counts = daemon.counts();
+    assert_eq!((counts.sessions_launched, counts.environments_provisioned), (1, 1), "in the vessel it had: {counts:?}");
 }
 
 // A vessel whose variables cannot be read while it runs is never counted as ended: after an hour of
