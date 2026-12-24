@@ -1,7 +1,7 @@
 //! Provisioned-environment readoption and durable observation updates.
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -93,18 +93,23 @@ async fn reconcile_environments(state: &Arc<ControllerRuntimeState>, namespace: 
     // barrier below is not published: its backing evidence would be incomplete. The others are adopted.
     let (cloud, candidates): (Vec<_>, Vec<_>) = candidates.into_iter().partition(|environment| environment.spec.cloud_sandbox.is_some());
     let mut cloud_jobs = Vec::new();
+    let mut running = BTreeSet::new();
     for environment in cloud {
         if !environment.spec.provider_address.as_ref().is_some_and(|address| state.environment_providers.get(address).is_ok())
             || !environment_readiness(&environment).is_ready()
         {
             continue;
         }
+        running.insert(environment.name.clone());
         let state = Arc::clone(state);
         cloud_jobs.push((environment.name.clone(), async move {
             let look = state.environment_look(&EnvironmentId::new(&environment.name));
             let _looking = look.lock().await;
             reconcile_cloud_environment(&state, &environment).await
         }));
+    }
+    if only.is_none() {
+        state.unadopted.retain(&running);
     }
     // Start cloud work before any Docker inventory/SSH awaits. Dropping this
     // JoinSet aborts its coordinator, which in turn aborts its active jobs.
@@ -385,15 +390,42 @@ pub(super) async fn register_running_environment(
 /// daemon holds no handle to is adopted, never provisioned again. A sandbox
 /// present but unhealthy is logged, never recorded: only its absence ends the launch.
 async fn reconcile_cloud_environment(state: &Arc<ControllerRuntimeState>, environment: &EnvironmentRecord) -> Result<(), String> {
-    use flotilla_environment::environment::ObservationState;
     let provider = state.provider_for_environment(&environment.name).await?;
     let id = EnvironmentId::new(&environment.name);
     let cached =
         state.provisioned_environments.lock().await.values().find(|active| active.handle.id() == &id).map(|active| active.handle.clone());
-    let handle = match cached.clone() {
-        Some(handle) => Some(handle),
-        None => provider.inspect(&id).await?,
+    let Some(cached) = cached else {
+        state.unadopted.adopting(&environment.name);
+        let adopted = match provider.inspect(&id).await {
+            Ok(handle) => judge_cloud_environment(state, environment, handle, Held::No).await,
+            Err(error) => Err(error),
+        };
+        match &adopted {
+            Ok(()) => state.unadopted.settled(&environment.name),
+            Err(error) => state.unadopted.failed(&environment.name, error.clone()),
+        }
+        return adopted;
     };
+    judge_cloud_environment(state, environment, Some(cached), Held::Yes).await
+}
+
+/// Whether this daemon holds an environment's own handle, or only its provider's inventory of it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Held {
+    Yes,
+    No,
+}
+
+/// Observes `handle` and acts on what its backing is: loses one that ended, and adopts one that
+/// runs and is not `held`.
+async fn judge_cloud_environment(
+    state: &Arc<ControllerRuntimeState>,
+    environment: &EnvironmentRecord,
+    handle: Option<EnvironmentHandle>,
+    held: Held,
+) -> Result<(), String> {
+    use flotilla_environment::environment::ObservationState;
+    let id = EnvironmentId::new(&environment.name);
     let observed = match &handle {
         Some(handle) => Some(handle.observe().await),
         None => None,
@@ -408,7 +440,7 @@ async fn reconcile_cloud_environment(state: &Arc<ControllerRuntimeState>, enviro
             // Suspended while its crew waits: a delivery resumes it.
             observed if super::suspension::suspended(handle.as_ref(), &observed) => Ok(()),
             ObservationState::Running => {
-                if cached.is_some() {
+                if held == Held::Yes {
                     find_unanswered_tools(state, &id).await;
                 } else {
                     if let Err(error) = super::provider_path::adopt(state, environment).await {

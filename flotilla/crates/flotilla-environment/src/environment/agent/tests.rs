@@ -23,6 +23,90 @@ fn layer_identity_cache_skips_reads_and_detects_atomic_replacement() {
     std::fs::rename(replacement, &source).unwrap();
     let changed = snapshot_layer(entries, vec![], Some(&first.sources), read).unwrap().unwrap();
     assert_eq!(reads.load(Ordering::SeqCst), 2);
-    assert_eq!(changed.files[0].2, b"new");
+    assert_eq!(changed.files[Path::new("/opt/flotilla/cli")], b"new");
     assert_ne!(changed.sources, first.sources);
+}
+
+/// A layer's files, by name, and the generation its `current` link selects.
+#[derive(Clone, Debug)]
+struct Generation {
+    files: BTreeMap<String, Vec<u8>>,
+    current: String,
+}
+
+impl Generation {
+    fn draw(tc: &hegel::TestCase) -> Self {
+        use hegel::generators as gs;
+        let names = gs::sampled_from(vec!["cli".to_string(), "cleat".to_string(), "lib".to_string()]);
+        let bytes = gs::sampled_from(vec![b"old".to_vec(), b"new".to_vec()]);
+        let files = tc.draw(gs::vecs(gs::tuples!(names, bytes)).min_size(1).max_size(3)).into_iter().collect();
+        Self { files, current: tc.draw(gs::sampled_from(vec!["1".repeat(64), "2".repeat(64)])) }
+    }
+    /// The tool that installs it below `vessel`, its files laid out afresh below `host`.
+    fn tool(&self, host: &Path, vessel: &Path) -> EnvironmentTool {
+        use crate::environment::{EnvironmentToolAssetAccess::ReadOnly, EnvironmentToolAssetKind::Directory};
+        let _ = std::fs::remove_dir_all(host);
+        std::fs::create_dir_all(host.join("bin")).unwrap();
+        std::fs::create_dir_all(host.join("tools")).unwrap();
+        for (name, bytes) in &self.files {
+            std::fs::write(host.join("bin").join(name), bytes).unwrap();
+        }
+        std::fs::create_dir_all(host.join("tools").join(&self.current)).unwrap();
+        std::fs::write(host.join("tools").join(&self.current).join("cli"), &self.current).unwrap();
+        std::os::unix::fs::symlink(&self.current, host.join("tools/current")).unwrap();
+        ["bin", "tools"].into_iter().fold(EnvironmentTool::new("tools", vessel.join("bin/cli")), |tool, directory| {
+            tool.with_asset(EnvironmentToolAsset::new(host.join(directory), vessel.join(directory), Directory, ReadOnly, "tools"))
+        })
+    }
+    fn installed(&self, vessel: &Path) -> bool {
+        self.files.iter().all(|(name, bytes)| std::fs::read(vessel.join("bin").join(name)).is_ok_and(|held| held == *bytes))
+            && std::fs::read_link(vessel.join("tools/current")).is_ok_and(|held| held == Path::new(&self.current))
+    }
+}
+
+/// Each path's inode below `vessel`: a file or link sent again is a new one.
+fn inodes(vessel: &Path) -> BTreeMap<PathBuf, u64> {
+    use std::os::unix::fs::MetadataExt;
+    let entries = ["bin", "tools"].into_iter().flat_map(|directory| std::fs::read_dir(vessel.join(directory)).unwrap());
+    entries.map(|entry| entry.unwrap().path()).map(|path| (path.clone(), std::fs::symlink_metadata(&path).unwrap().ino())).collect()
+}
+
+// Whatever layers a vessel was given before, through this handle or an earlier daemon's, and
+// whichever of those pushes broke off part way, a push that succeeds leaves the vessel with its
+// whole layer; and a daemon that restarts and pushes that layer again sends nothing.
+#[hegel::test]
+fn a_push_brings_any_vessel_to_its_layer_and_repeats_nothing(tc: hegel::TestCase) {
+    use hegel::generators as gs;
+    let directory = tempfile::tempdir().unwrap();
+    let (host, vessel) = (directory.path().join("host"), directory.path().join("vessel"));
+    let agent = memory::MemoryAgent::new();
+    let handle = || AgentRunner::without_attach_forwards(agent.clone());
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    runtime.block_on(async {
+        let mut runner = handle();
+        for _ in 0..tc.draw(gs::integers::<usize>().min_value(1).max_value(5)) {
+            if tc.draw(gs::booleans()) {
+                runner = handle();
+            }
+            let generation = Generation::draw(&tc);
+            let tool = generation.tool(&host, &vessel);
+            let blocked = tc.draw(gs::booleans()).then(|| vessel.join("bin").join(generation.files.keys().next_back().unwrap()));
+            // A directory in a file's place refuses that file, after those before it were sent.
+            if let Some(blocked) = &blocked {
+                let _ = std::fs::remove_file(blocked);
+                std::fs::create_dir_all(blocked.join("occupied")).unwrap();
+            }
+            let pushed = runner.push_tools(std::slice::from_ref(&tool)).await;
+            if let Some(blocked) = &blocked {
+                std::fs::remove_dir_all(blocked).unwrap();
+            }
+            if blocked.is_none() {
+                pushed.unwrap();
+                assert!(generation.installed(&vessel), "{generation:?}");
+                let before = inodes(&vessel);
+                handle().push_tools(std::slice::from_ref(&generation.tool(&host, &vessel))).await.unwrap();
+                assert_eq!(inodes(&vessel), before, "a restarted daemon sends an unchanged layer again");
+            }
+        }
+    });
 }

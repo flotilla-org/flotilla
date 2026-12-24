@@ -1583,7 +1583,7 @@ mod tests {
         assert!(provider.prepare(&docker_spec("dummy/crew:latest"), &PrepareOpts::default()).await.is_err());
         let spec = EnvironmentSpec {
             cloud_sandbox: Some(flotilla_resources::CloudSandboxEnvironmentSpec {
-                image: "dummy/crew:latest".into(),
+                image: format!("dummy/crew@sha256:{}", "a".repeat(64)),
                 image_build_ref: None,
                 size: flotilla_resources::CloudSandboxSize { cpus: 1, memory_bytes: 1, disk_bytes: Some(1) },
                 lifetime_cap_seconds: None,

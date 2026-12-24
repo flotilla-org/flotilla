@@ -63,6 +63,7 @@ pub async fn view_from_cli(cli: &Cli, reference: &str, mode: AttachMode, follow:
                 waiting = Some(said);
             }
         }
+        Note::Unadopted(why) => eprintln!("flotilla: waiting: {why}"),
         Note::Reconnecting(facet) => eprintln!("flotilla: the connection to {} dropped; reconnecting", facet.address),
         Note::Followed(why) => eprintln!("flotilla: {why}; selecting {reference} again"),
         Note::Lost(why) => eprintln!("flotilla: {why}; reaching it again"),

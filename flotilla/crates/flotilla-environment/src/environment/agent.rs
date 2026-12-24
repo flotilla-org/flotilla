@@ -26,7 +26,7 @@ use tokio::{
 
 #[cfg(test)]
 use super::host_direct::HostVesselAgent;
-use super::{DirEntry, EntryKind, EnvironmentTool, FileFollow, VesselAgent};
+use super::{DirEntry, EntryKind, EnvironmentTool, EnvironmentToolAsset, FileFollow, VesselAgent};
 use crate::composition::role;
 
 pub mod client;
@@ -195,11 +195,15 @@ enum LayerEntry {
     Link { target: PathBuf },
 }
 
-/// Where the layer whose first asset is at `first` is recorded: beside that asset, so the record
-/// goes when the vessel's own prefix does.
-fn layer_record_path(first: &Path) -> Result<PathBuf, String> {
-    let name = first.file_name().ok_or_else(|| format!("tool asset {} has no name", first.display()))?;
-    Ok(first.with_file_name(format!(".{}.layer.json", name.to_string_lossy())))
+/// Where the layer of `assets` is recorded: in the directory that holds them all, whatever their
+/// order, so every push of a layer there reads the last one's record; none for no assets.
+fn layer_record_path(assets: &[EnvironmentToolAsset]) -> Option<PathBuf> {
+    let mut directories = assets.iter().filter_map(|asset| asset.environment_path.as_path().parent());
+    let first = directories.next()?.to_path_buf();
+    let common = directories.fold(first, |common, directory| {
+        common.components().zip(directory.components()).take_while(|(held, other)| held == other).map(|(held, _)| held).collect()
+    });
+    Some(common.join(".layer.json"))
 }
 
 // The content digest is cached by file identity, including replacement, length,
@@ -524,14 +528,12 @@ impl AgentRunner {
     /// records it has: files first, then the links that select them. Never follow a link on the
     /// source host while traversing a tree.
     pub async fn push_tools(&self, tools: &[EnvironmentTool]) -> Result<(), String> {
-        let mut assets = tools.iter().flat_map(|tool| &tool.assets).filter(|asset| !asset.requires_mount());
-        let Some(first) = assets.next() else { return Ok(()) };
-        let record_path = layer_record_path(first.environment_path.as_path())?;
+        let assets = tools.iter().flat_map(|tool| &tool.assets).filter(|asset| !asset.requires_mount()).cloned().collect::<Vec<_>>();
+        let Some(record_path) = layer_record_path(&assets) else { return Ok(()) };
         let mut layer = self.layer.lock().await;
         let previous_sources = layer.as_ref().map(|layer| layer.sources.clone());
         // Snapshot once off the async executor: identity and publication use
         // exactly the same bytes even if a mutable source changes meanwhile.
-        let assets = std::iter::once(first).chain(assets).cloned().collect::<Vec<_>>();
         let snapshot = tokio::task::spawn_blocking(move || {
             let mut entries = Vec::new();
             let mut links = Vec::new();

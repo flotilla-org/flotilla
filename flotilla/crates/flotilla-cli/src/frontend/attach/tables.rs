@@ -12,6 +12,9 @@ use super::http::{get_from, Failure, Lines};
 pub const TERMINALS: &str = "terminal_session";
 pub const AGENTS: &str = "agent_session";
 pub const CONVOYS: &str = "convoys";
+/// The running environments the daemon has not taken back since it started. An older daemon has no
+/// such table.
+pub const UNADOPTED: &str = "unadopted_environment";
 const NAMESPACE: &str = "flotilla";
 
 /// One table: its source, the watch feeding it, and a request for it not yet served. Every await
@@ -36,6 +39,15 @@ impl Watched {
             self.lines = None;
             self.lines = Some(get_from(daemon, &watch.target(), "application/x-ndjson").await?);
             self.pending = None;
+        }
+        Ok(())
+    }
+
+    /// Opens the watch and takes its rows.
+    async fn read(&mut self, daemon: &DaemonEndpoint) -> Result<(), Failure> {
+        self.serve(daemon).await?;
+        while !self.source.status().synced {
+            self.next(daemon).await?;
         }
         Ok(())
     }
@@ -75,28 +87,41 @@ pub struct Tables {
     terminals: Watched,
     agents: Watched,
     convoys: Watched,
+    unadopted: Option<Watched>,
 }
 
 impl Tables {
-    /// Opens the three watches on `daemon` and takes each one's rows.
+    /// Opens the watches on `daemon` and takes each one's rows.
     pub async fn open(daemon: DaemonEndpoint) -> Result<Tables, Failure> {
-        let mut tables =
-            Tables { daemon, terminals: Watched::new(TERMINALS), agents: Watched::new(AGENTS), convoys: Watched::new(CONVOYS) };
+        let mut tables = Tables {
+            daemon,
+            terminals: Watched::new(TERMINALS),
+            agents: Watched::new(AGENTS),
+            convoys: Watched::new(CONVOYS),
+            unadopted: None,
+        };
         for watched in [&mut tables.terminals, &mut tables.agents, &mut tables.convoys] {
-            watched.serve(&tables.daemon).await?;
-            while !watched.source.status().synced {
-                watched.next(&tables.daemon).await?;
-            }
+            watched.read(&tables.daemon).await?;
         }
+        let mut unadopted = Watched::new(UNADOPTED);
+        tables.unadopted = match unadopted.read(&tables.daemon).await {
+            Ok(()) => Some(unadopted),
+            Err(Failure::Refused(_)) => None,
+            Err(unreachable) => return Err(unreachable),
+        };
         Ok(tables)
     }
 
     /// Tables with no daemon behind them, whose rows a test gives through [`Tables::receive`].
     #[cfg(test)]
     pub fn fed() -> Tables {
-        let daemon = DaemonEndpoint::Local(std::path::PathBuf::new());
-        let mut tables =
-            Tables { daemon, terminals: Watched::new(TERMINALS), agents: Watched::new(AGENTS), convoys: Watched::new(CONVOYS) };
+        let mut tables = Tables {
+            daemon: DaemonEndpoint::Local(std::path::PathBuf::new()),
+            terminals: Watched::new(TERMINALS),
+            agents: Watched::new(AGENTS),
+            convoys: Watched::new(CONVOYS),
+            unadopted: None,
+        };
         for watched in [&mut tables.terminals, &mut tables.agents, &mut tables.convoys] {
             assert!(matches!(watched.source.poll_request(), Some(HostRequest::OpenWatch(_))));
         }
@@ -116,10 +141,17 @@ impl Tables {
     pub async fn changed(&mut self) -> Result<(), Failure> {
         loop {
             let daemon = &self.daemon;
+            let unadopted = async {
+                match &mut self.unadopted {
+                    Some(unadopted) => unadopted.next(daemon).await,
+                    None => std::future::pending().await,
+                }
+            };
             let changed = tokio::select! {
                 changed = self.terminals.next(daemon) => changed?,
                 changed = self.agents.next(daemon) => changed?,
                 changed = self.convoys.next(daemon) => changed?,
+                changed = unadopted => changed?,
             };
             if changed {
                 return Ok(());
@@ -138,6 +170,11 @@ impl Tables {
 
     pub fn agents(&self) -> &DescribedSource {
         &self.agents.source
+    }
+
+    /// The environments not taken back, where the daemon lists them.
+    pub fn unadopted(&self) -> Option<&DescribedSource> {
+        self.unadopted.as_ref().map(|unadopted| &unadopted.source)
     }
 
     pub fn convoys(&self) -> &DescribedSource {
