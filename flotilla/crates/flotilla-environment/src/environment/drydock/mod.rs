@@ -154,7 +154,7 @@ impl DrydockEnvironmentProvider {
         Ok(declaration)
     }
     /// A handle for `environment`. A provisioned handle, which says what it `mounted`, gets an
-    /// agent; an inventory handle has none until provision adopts it.
+    /// agent; an inventory handle has none.
     fn handle(
         &self,
         environment: wire::Environment,
@@ -273,9 +273,34 @@ impl DrydockEnvironmentProvider {
         Ok(())
     }
 
+    /// The lab service, reachable in the vessel where this instance reaches one.
+    async fn expose_lab(&self, handle: &DrydockEnvironment) -> Result<(), String> {
+        if let Some((hostname, port)) = &self.lab_reach {
+            handle.exposures.outward("lab", lab_request(hostname, *port, self.guest.lab_port)?).await?;
+        }
+        Ok(())
+    }
+
+    /// Held through the complete guest setup of `id`. Different sandboxes must not wait for
+    /// another guest's SSH readiness.
+    fn set_up_lock(&self, id: &EnvironmentId) -> Arc<tokio::sync::Mutex<()>> {
+        let mut locks = self.provision_locks.lock().expect("provision locks");
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        let lock = locks.get(id).and_then(std::sync::Weak::upgrade).unwrap_or_else(|| Arc::new(tokio::sync::Mutex::new(())));
+        locks.insert(id.clone(), Arc::downgrade(&lock));
+        lock
+    }
+
+    /// Keeps `handle` as `id`'s, so a destroy by backing closes its agent.
+    async fn hold(&self, id: EnvironmentId, handle: &Arc<DrydockEnvironment>) {
+        let mut active = self.active.lock().await;
+        active.retain(|_, handle| handle.strong_count() > 0);
+        active.insert(id, Arc::downgrade(handle));
+    }
+
     /// Bring the vessel to what this provision asks: its user, its environment, through
-    /// the agent, and the lab service reachable. Each step is idempotent, so
-    /// re-adoption runs it again; a lab exposure already standing is left as
+    /// the agent, and the lab service reachable. Each step is idempotent, so a
+    /// retried provision runs it again; a lab exposure already standing is left as
     /// drydock keeps it. Tools and sockets are the vessel layer's.
     async fn set_up(
         &self,
@@ -287,9 +312,7 @@ impl DrydockEnvironmentProvider {
         self.give_user(handle, agent, owner, image_user).await?;
         let environment = handle.env.read().expect("environment").clone();
         agent.configure_environment(environment).await?;
-        if let Some((hostname, port)) = &self.lab_reach {
-            handle.exposures.outward("lab", lab_request(hostname, *port, self.guest.lab_port)?).await?;
-        }
+        self.expose_lab(handle).await?;
         own_dir(agent, &handle.capabilities.workspace_root, handle.capabilities.host_filesystem).await
     }
 }
@@ -324,6 +347,15 @@ async fn ensure_directory(agent: &Arc<AgentRunner>, path: &Path) -> Result<(), S
         Some(_) => Err(format!("{} is not a directory", path.display())),
     }
 }
+/// `mount` as drydock takes it.
+fn mount(mount: &flotilla_resources::EnvironmentMount) -> wire::Mount {
+    wire::Mount {
+        storage: wire::Storage::HostPath { path: mount.source_path.clone() },
+        target: mount.target_path.clone(),
+        read_only: mount.mode == flotilla_resources::EnvironmentMountMode::Ro,
+    }
+}
+
 struct Prepared {
     prepared: wire::Prepared,
     spec: flotilla_resources::CloudSandboxEnvironmentSpec,
@@ -408,15 +440,7 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
         opts: ProvisionOpts,
     ) -> Result<EnvironmentHandle, EnvironmentProvisionError> {
         let prepared = prepared.get::<Prepared>(&self.owner)?;
-        // Only retries for this label serialize through complete guest setup.
-        // Different sandboxes must not wait for another guest's SSH readiness.
-        let lock = {
-            let mut locks = self.provision_locks.lock().expect("provision locks");
-            locks.retain(|_, lock| lock.strong_count() > 0);
-            let lock = locks.get(&id).and_then(std::sync::Weak::upgrade).unwrap_or_else(|| Arc::new(tokio::sync::Mutex::new(())));
-            locks.insert(id.clone(), Arc::downgrade(&lock));
-            lock
-        };
+        let lock = self.set_up_lock(&id);
         let _provision_guard = lock.lock().await;
         if !opts.provisioned_mounts.is_empty() {
             return Err("cloud sandbox does not support Shared material".into());
@@ -436,16 +460,7 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
             egress: wire::EgressRequest::Open,
             // Drydock makes and holds the vessel's key under this label.
             ssh_public_key: None,
-            mounts: prepared
-                .spec
-                .mounts
-                .iter()
-                .map(|mount| wire::Mount {
-                    storage: wire::Storage::HostPath { path: mount.source_path.clone() },
-                    target: mount.target_path.clone(),
-                    read_only: mount.mode == flotilla_resources::EnvironmentMountMode::Ro,
-                })
-                .collect(),
+            mounts: prepared.spec.mounts.iter().map(mount).collect(),
         };
         let (mut created, mut environment) = self.provision_backing(&id, &request).await?;
         let owner = match crew_user::mounts_owner(remaps_users, prepared.spec.user, &request.mounts, &environment) {
@@ -492,9 +507,35 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
                 Err(cleanup) => Err(format!("{cause}; destroy failed: {cleanup}").into()),
             };
         }
-        let mut active = self.active.lock().await;
-        active.retain(|_, handle| handle.strong_count() > 0);
-        active.insert(id, Arc::downgrade(&handle));
+        self.hold(id, &handle).await;
+        Ok(handle)
+    }
+    async fn adopt(
+        &self,
+        id: &EnvironmentId,
+        spec: &flotilla_resources::EnvironmentSpec,
+        launched: &flotilla_resources::environment_records::LaunchFacts,
+    ) -> Result<EnvironmentHandle, String> {
+        let lock = self.set_up_lock(id);
+        let _guard = lock.lock().await;
+        let spec = spec.cloud_sandbox.as_ref().ok_or("missing cloud sandbox input")?;
+        let remaps_users = self.declaration().await?.capabilities.remaps_users;
+        let listed = self.api.list(&self.instance).await.map_err(api_error)?;
+        let environment =
+            listed.into_iter().find(|listed| listed.label.as_deref() == Some(id.as_str())).ok_or("drydock holds no such environment")?;
+        // The mounts it was made with, which may be none of those it asked for.
+        let mounted = launched.provider_descriptor.as_ref().map(|descriptor| descriptor.mounted.clone()).unwrap_or_default();
+        let mounts = spec.mounts.iter().filter(|mount| mounted.contains(&mount.target_path)).map(mount).collect::<Vec<_>>();
+        let asked = spec.user.filter(|_| spec.mounts.is_empty() || !mounts.is_empty());
+        let owner = crew_user::mounts_owner(remaps_users, asked, &mounts, &environment)?;
+        let image_user = environment.image_user.clone();
+        let image = launched.image_ref.clone().unwrap_or_default();
+        let handle = self.handle(environment, image, spec.env.clone(), Some(mounted))?;
+        let agent = handle.agent.as_ref().ok_or("an adopted environment has a vessel agent")?;
+        self.give_user(&handle, agent, owner, image_user).await?;
+        agent.restore_environment(spec.env.clone()).await?;
+        self.expose_lab(&handle).await?;
+        self.hold(id.clone(), &handle).await;
         Ok(handle)
     }
     async fn list(&self) -> Result<Vec<EnvironmentHandle>, String> {
@@ -614,7 +655,7 @@ struct DrydockEnvironment {
     created_for_setup: std::sync::atomic::AtomicBool,
     /// The vessel's connections drydock keeps.
     exposures: exposures::Exposures,
-    /// The vessel's agent, for a handle provision adopted.
+    /// The vessel's agent, for a handle provisioned or adopted.
     agent: Option<Arc<AgentRunner>>,
     /// Suspend and resume, where the module keeps memory.
     power: Option<Arc<DrydockPower>>,
@@ -728,7 +769,7 @@ impl ProvisionedEnvironment for DrydockEnvironment {
                 exposures: self.exposures.clone(),
                 host_filesystem: self.capabilities.host_filesystem,
             }),
-            None => Arc::new(UnavailableAgent("inventory handle requires provision before guest access".into())),
+            None => Arc::new(UnavailableAgent("inventory handle requires adoption before guest access".into())),
         }
     }
     async fn capture_egress(&self, capture: &EgressCapture) -> Result<(), String> {
@@ -793,13 +834,13 @@ fn observation(o: wire::Observation) -> ObservationState {
 #[cfg(test)]
 mod tests;
 
-// Inventory handles report observations without opening guest transports. Restart
-// adoption re-enters idempotent provision before registering a runnable handle.
+// Inventory handles report observations without opening guest transports: adoption
+// makes the runnable handle.
 struct InventoryRunner;
 #[async_trait]
 impl CommandRunner for InventoryRunner {
     async fn run(&self, _: &str, _: &[&str], _: &Path, _: &flotilla_provider_runtime::ChannelLabel) -> Result<String, String> {
-        Err("inventory handle requires provision before guest execution".into())
+        Err("inventory handle requires adoption before guest execution".into())
     }
     async fn run_output(
         &self,
@@ -808,7 +849,7 @@ impl CommandRunner for InventoryRunner {
         _: &Path,
         _: &flotilla_provider_runtime::ChannelLabel,
     ) -> Result<flotilla_provider_runtime::CommandOutput, String> {
-        Err("inventory handle requires provision before guest execution".into())
+        Err("inventory handle requires adoption before guest execution".into())
     }
     async fn same_filesystem(&self, _: &Path, _: &Path) -> Result<bool, String> {
         Err("cloud sandbox has no Shared material".into())

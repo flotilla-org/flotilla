@@ -563,6 +563,17 @@ pub trait EnvironmentProvider: Send + Sync {
         prepared: &PreparedEnvironment,
         opts: ProvisionOpts,
     ) -> Result<EnvironmentHandle, EnvironmentProvisionError>;
+    /// A working handle to `id`'s backing, which runs and was launched from `spec` with the facts
+    /// `launched`: what a daemon that did not provision it reaches it by. It changes nothing fixed
+    /// at launch, reads no image and never costs the backing its life.
+    async fn adopt(
+        &self,
+        id: &EnvironmentId,
+        _spec: &flotilla_resources::EnvironmentSpec,
+        _launched: &flotilla_resources::environment_records::LaunchFacts,
+    ) -> Result<EnvironmentHandle, String> {
+        Err(format!("this provider does not adopt environment {id}"))
+    }
     async fn inspect(&self, id: &EnvironmentId) -> Result<Option<EnvironmentHandle>, String> {
         Ok(self.list().await?.into_iter().find(|handle| handle.id() == id))
     }

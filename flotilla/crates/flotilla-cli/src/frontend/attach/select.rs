@@ -29,6 +29,9 @@ pub struct Facet {
     /// changes, as when an agent session comes to hold the terminal.
     #[serde(skip)]
     terminal: Vec<u8>,
+    /// The environment its terminal runs in.
+    #[serde(skip)]
+    environment: Option<String>,
 }
 
 impl Facet {
@@ -249,6 +252,7 @@ impl Candidate {
                     recipe: offered.facet.recipe.clone(),
                     endpoint,
                     terminal: terminals.row_identity(row).unwrap_or_default().to_vec(),
+                    environment: text(terminals, row, "environment"),
                 },
                 reachable: offered.reachable,
                 starting: !offered.reachable && matches!(text(terminals, row, "state").as_deref(), Some("Requested" | "Realised")),
@@ -414,6 +418,15 @@ pub fn ended(tables: &Tables, facet: &mut Facet) -> Option<String> {
         }
         Some(_) => None,
     }
+}
+
+/// Why the environment `facet` runs in serves no session here yet, though it runs: the daemon has
+/// not taken it back since it started.
+pub fn unadopted(tables: &Tables, facet: &Facet) -> Option<String> {
+    let (environment, table) = (facet.environment.as_ref()?, tables.unadopted()?);
+    let row = table.row_keys().iter().copied().find(|&row| text(table, row, "environment").as_ref() == Some(environment))?;
+    let reason = text(table, row, "reason").unwrap_or_default();
+    Some(format!("the live handle of environment {environment} is not adopted on this host: {reason}"))
 }
 
 fn convoys(tables: &Tables) -> Vec<Convoy> {

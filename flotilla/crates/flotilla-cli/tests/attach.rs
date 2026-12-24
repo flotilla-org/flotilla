@@ -381,6 +381,51 @@ async fn a_facet_ending_stops_the_viewer_and_names_why() {
     assert!(why.contains("/role:coder/session:") && why.contains("ended: "), "{why}");
 }
 
+// A daemon that restarts beside a running cloud vessel whose agent does not answer cannot take it
+// back yet. Attaching to its crew says so, naming the environment and why, rather than waiting in
+// silence; the client opens nothing meanwhile.
+#[tokio::test(start_paused = true)]
+async fn attaching_to_a_vessel_not_taken_back_says_why_it_waits() {
+    let cleat = socket_dir();
+    let daemon = TestDaemon::builder()
+        .tender(true)
+        .agent("turn_delay_ms = 86400000")
+        .terminal(&format!("runtime_root = \"{}\"", cleat.path().display()))
+        .start()
+        .await;
+    let convoy = daemon.dispatch(CrewMix::Coder, catalog::DUMMY_CLOUD_FULFILMENT_KIND).await;
+    let environment = text(&running_sessions(&daemon, 1).await[0], "environment");
+    assert!(daemon.vendor().silence_agent(&environment, true), "the vendor holds {environment}");
+    let daemon = daemon.restart().await;
+    let sockets = socket_dir();
+    let (reach, _socket) = reached(&daemon, sockets.path(), true);
+
+    let client = stand_in_client(sockets.path(), false);
+    let attach = Attach { reference: convoy, mode: AttachMode::Shared, follow: false, wait: false };
+    let (said, mut says) = tokio::sync::mpsc::unbounded_channel();
+    let clients: [&dyn flotilla_cli::frontend::attach::TerminalClient; 1] = [&client];
+    let mut note = |note: Note<'_>| {
+        if let Note::Unadopted(why) = note {
+            said.send(why.to_owned()).expect("the test listens");
+        }
+    };
+    let failed = async {
+        loop {
+            let why = says.recv().await.expect("the viewer says why");
+            if why.contains("no hello from the vessel agent") {
+                return why;
+            }
+        }
+    };
+    let why = tokio::select! {
+        ended = view(&attach, &reach, &clients, &mut note) => panic!("the viewer waits: {ended:?}"),
+        why = tokio::time::timeout(std::time::Duration::from_secs(600), failed) => why.expect("a failed adoption"),
+    };
+
+    assert!(why.contains(&environment) && why.contains("not adopted on this host"), "{why}");
+    assert!(recorded_argv(sockets.path()).is_none(), "no client opened");
+}
+
 // Neither Tender being out of reach nor the daemon restarting ends the viewer: each is reached
 // again, the client opens once Tender is there, and the facet's end is still seen after the
 // daemon's restart.

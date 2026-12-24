@@ -24,7 +24,6 @@ use tokio::sync::OnceCell;
 use tracing::{info, warn};
 
 use super::credentials::stage_agent_environment;
-use super::provider_path::Occasion;
 use super::session_logs;
 use super::state::ControllerRuntimeState;
 use crate::environment_tools::{EnvironmentToolContext, DOCKER_PROVIDER_KIND};
@@ -116,17 +115,20 @@ impl DockerControllerRuntime {
 /// A composed image built for registry delivery is pulled as `repository@digest`
 /// with the fleet image cache's pull credential, admitted by an `image-pull`
 /// host-action grant for this host. The crew's work credentials never carry it.
-/// Local builds (an image ID) and other images return `None`.
+/// Local builds (an image ID) and images nobody composed return `None`.
 pub(super) async fn composed_image_pull_auth(
     state: &ControllerRuntimeState,
     store: &CredentialStore,
     image: &str,
     image_build_ref: Option<&str>,
 ) -> Result<Option<flotilla_environment::environment::RegistryAuth>, String> {
-    if image_build_ref.is_none() {
+    let Some(build) = image_build_ref else { return Ok(None) };
+    if flotilla_resources::is_image_digest(image) {
         return Ok(None);
     }
-    let Some((repository, _)) = image.split_once('@') else { return Ok(None) };
+    let Some((repository, _)) = image.split_once('@') else {
+        return Err(format!("the image composed by {build} is not resolved to its digest (`{image}`), so its pull credential is unknown"));
+    };
     let fleet = match state
         .daemon
         .resource_reads()
@@ -593,7 +595,7 @@ impl EnvironmentRuntime for DockerControllerRuntime {
         // as a cloud backing and refuses any other environment input beside it.
         match &spec.docker {
             Some(docker) if spec.cloud_sandbox.is_none() => self.provision_docker(name, docker).await,
-            _ => super::provider_path::provision(&self.state, name, spec, Occasion::First).await,
+            _ => super::provider_path::provision(&self.state, name, spec).await,
         }
     }
 

@@ -78,6 +78,8 @@ pub(super) struct ControllerRuntimeState {
     pub(super) environments_taken_up: tokio::sync::broadcast::Sender<EnvironmentId>,
     /// The looks at each environment run one at a time, under its lock while some look holds it.
     pub(super) environment_looks: StdMutex<HashMap<EnvironmentId, Weak<Mutex<()>>>>,
+    /// The running cloud environments not taken back here yet, and why.
+    pub(super) unadopted: Arc<super::unadopted::UnadoptedEnvironments>,
     /// Each environment a reconcile found with its agent answering: what waited on it is tried again.
     pub(super) agents_answering: tokio::sync::broadcast::Sender<EnvironmentId>,
     /// Latched after one complete post-startup local Docker adoption pass.
@@ -478,6 +480,7 @@ impl ControllerRuntimeState {
             environment_registered: tokio::sync::watch::Sender::new(()),
             environments_taken_up: tokio::sync::broadcast::Sender::new(64),
             environment_looks: StdMutex::default(),
+            unadopted: Arc::default(),
             agents_answering: tokio::sync::broadcast::Sender::new(64),
             local_backing_observed: tokio::sync::watch::Sender::new(false),
             clone_flights: Arc::new(CloneFlights::default()),
