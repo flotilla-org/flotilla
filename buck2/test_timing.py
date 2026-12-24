@@ -2,7 +2,9 @@
 
     python3 -m unittest discover -s buck2 -p test_timing.py
 """
+import json
 import unittest
+from unittest import mock
 
 import timing
 
@@ -54,6 +56,36 @@ class CacheRow(unittest.TestCase):
 
     def test_what_buck_leaves_out_is_none(self):
         self.assertEqual(timing.cache_row("test", "- Duration: 3.0s\n"), "| test | 0 | 0 | 0 |  | 3.0s |")
+
+
+def ran(category, result, *, allows=True, kind=1, failed=False):
+    action = {"name": {"category": category}, "execution_kind": kind, "failed": failed, "allows_cache_upload": allows,
+              "cache_upload_result": result}
+    return json.dumps({"Event": {"data": {"SpanEnd": {"data": {"ActionExecution": action}}}}}, separators=(",", ":"))
+
+
+class Stored(unittest.TestCase):
+    def test_what_the_cache_takes_and_what_it_was_given(self):
+        lines = [
+            '{"Event":{"data":{"Instant":{}}}}',
+            ran("rustc", 1), ran("genrule", 1), ran("deps", 14),
+            ran("rustc", 6, allows=False),  # after cache_guard.py left the cache
+            ran("clippy", 6, allows=False),  # never stored
+            ran("rustc", 2, kind=3),  # not run here
+            ran("rustc", 4, failed=True),
+        ]
+        self.assertEqual(timing.stored(lines), (4, 2))
+
+    def test_only_a_job_that_could_store_and_did_not_is_warned_of(self):
+        cases = {
+            "nothing stored": ([ran("rustc", 6, allows=False)], True),
+            "something stored": ([ran("rustc", 6, allows=False), ran("deps", 1)], False),
+            "only what is never stored": ([ran("clippy", 6, allows=False)], False),
+            "all from the cache": ([], False),
+        }
+        for name, (lines, warned) in cases.items():
+            with self.subTest(name), mock.patch.object(timing, "run", return_value="\n".join(lines)):
+                self.assertEqual(timing.stored_line(["log"])[1], warned)
 
 
 if __name__ == "__main__":

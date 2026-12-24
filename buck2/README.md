@@ -475,11 +475,20 @@ none. The secret is the authorization header's whole value (`Basic ` and the bas
 inherit its environment, so on main they could read it.
 
 Without the secret, or when the server doesn't answer the first question put to it, the jobs use
-GitHub's Actions cache as above, and the job summary says so. No run saves that cache while the
+GitHub's Actions cache as above, and the job summary says so. The question is asked again for up
+to 30 seconds, and the warning says how far the last try came (name lookup, connecting, TLS). No run saves that cache while the
 shared one is in use, so GitHub's copy ages, and goes after a week unread. After the first
 question `buck2/cache_guard.py` watches: Buck2 fails a build whose found output it cannot fetch,
 and nothing in it ends the wait for a server that hangs. The guard then runs the command from the
 start without a cache.
+
+The server must answer writes quickly, since a build sends a thousand at once. bazel-remote checks
+the password on every write, so its hash must be a cheap one: at bcrypt's cost 14, which
+`caddy hash-password` uses by default, a check takes about a second, no write of a build is answered
+for minutes, and the guard leaves the cache with nothing stored (#5380). Use cost 5
+(`htpasswd -nB -C 5 writer`) and a long random password. `cache.sh remote` times a write first
+and only reads when one takes over 200 ms longer than a lookup. A job that may write, ran actions
+the cache takes and stored none ends with a warning (`buck2/timing.py --cache`).
 
 There is no upload limit, and builds do not fetch what nothing here reads
 (`materializations = deferred_skip_final_artifacts`): a test's binary is fetched when the test
