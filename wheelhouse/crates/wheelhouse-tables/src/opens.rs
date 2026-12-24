@@ -40,14 +40,23 @@ fn field(facet: &RowFacet<'_>, name: &str) -> Option<String> {
     }
 }
 
+/// A home's command, run here: its `flotilla` against `daemon`, since the
+/// home can't know how it is reached from this machine. Any other program's
+/// is as the home wrote it.
+fn at_daemon<'a>(argv: &'a [String], daemon: &'a [String]) -> impl Iterator<Item = &'a str> {
+    let (program, args) = argv.split_at(argv.len().min(1));
+    let daemon = if program == ["flotilla"] { daemon } else { &[] };
+    program.iter().chain(daemon).chain(args).map(String::as_str)
+}
+
 /// A route Wheelhouse can open, as the primary's facts.
-fn route(facet: &RowFacet<'_>) -> Option<Vec<(&'static str, String)>> {
+fn route(facet: &RowFacet<'_>, daemon: &[String]) -> Option<Vec<(&'static str, String)>> {
     if !facet.reachable {
         return None;
     }
     match (facet.facet.recipe.as_str(), &facet.opening) {
         ("command", Opening::Command(argv)) if !argv.is_empty() => {
-            Some(vec![(KEY_RECIPE, argv.iter().map(|word| posix_word(word)).collect::<Vec<_>>().join(" "))])
+            Some(vec![(KEY_RECIPE, at_daemon(argv, daemon).map(posix_word).collect::<Vec<_>>().join(" "))])
         }
         // Opened through the Tender publication of the Cleat daemon serving
         // it; a session in no vessel has only its host's paths, which open
@@ -68,7 +77,7 @@ fn route(facet: &RowFacet<'_>) -> Option<Vec<(&'static str, String)>> {
 }
 
 /// A route Wheelhouse can open, as a layout slot's recipe fields.
-fn slot_route(facet: &RowFacet<'_>) -> Option<Vec<(String, String)>> {
+fn slot_route(facet: &RowFacet<'_>, daemon: &[String]) -> Option<Vec<(String, String)>> {
     if !facet.reachable {
         return None;
     }
@@ -81,7 +90,7 @@ fn slot_route(facet: &RowFacet<'_>) -> Option<Vec<(String, String)>> {
     };
     match (facet.facet.recipe.as_str(), &facet.opening) {
         ("command", Opening::Command(argv)) if !argv.is_empty() => {
-            let argv = argv.iter().enumerate().map(|(n, word)| (format!("argv.{n}"), word.clone()));
+            let argv = at_daemon(argv, daemon).enumerate().map(|(n, word)| (format!("argv.{n}"), word.to_owned()));
             Some(std::iter::once(("kind".to_owned(), "command".to_owned())).chain(argv).collect())
         }
         ("cleat-session", Opening::Endpoint(_)) if field(facet, "label").as_deref() == Some(CLEAT_PUBLICATION_LABEL) => {
@@ -101,10 +110,16 @@ fn known(facet: &RowFacet<'_>) -> bool {
 
 /// A subject's opens as its facts, from its `facets` in described order:
 /// its own, then those of the rows that are its Facets; then a slot for
-/// each of its `members`.
-pub(crate) fn publish_opens<'a>(subject: &Subject, facets: impl IntoIterator<Item = RowFacet<'a>>, members: &[Subject], facts: &mut Facts) {
+/// each of its `members`. `daemon` is where `flotilla` finds them.
+pub(crate) fn publish_opens<'a>(
+    subject: &Subject,
+    facets: impl IntoIterator<Item = RowFacet<'a>>,
+    members: &[Subject],
+    daemon: &[String],
+    facts: &mut Facts,
+) {
     let groups = group_by_presentation(facets);
-    publish_primary(&groups, facts);
+    publish_primary(&groups, daemon, facts);
     let mut keys: Vec<String> = Vec::new();
     for group in &groups {
         let Some(key) = group.presentation.filter(|key| is_slot_key(key) && !keys.iter().any(|k| k == key)) else { continue };
@@ -114,8 +129,9 @@ pub(crate) fn publish_opens<'a>(subject: &Subject, facets: impl IntoIterator<Ite
         let at = |field: &str| format!("layout.slot.{key}.{field}");
         facts.insert(at("entity"), MetadataValue::EntityRefs(vec![subject.entity()]));
         facts.insert(at("facet"), text(key));
-        let endpoint = group.routes.iter().filter(|facet| !matches!(facet.opening, Opening::Command(_))).find_map(slot_route);
-        match endpoint.or_else(|| group.routes.iter().find_map(slot_route)) {
+        let endpoint =
+            group.routes.iter().filter(|facet| !matches!(facet.opening, Opening::Command(_))).find_map(|facet| slot_route(facet, daemon));
+        match endpoint.or_else(|| group.routes.iter().find_map(|facet| slot_route(facet, daemon))) {
             Some(route) => {
                 facts.insert(at("state"), text("ready"));
                 facts.insert(at("target"), text(&subject.address));
@@ -167,13 +183,13 @@ fn member_key(member: &Subject) -> String {
 
 /// The primary: the first presentation with a command or Cleat route. Of
 /// each kind of route, the presentation's first is the one it opens through.
-fn publish_primary(groups: &[PresentationRoutes<'_>], facts: &mut Facts) {
-    let Some(opened) = groups.iter().find(|group| group.routes.iter().any(|facet| route(facet).is_some())) else { return };
+fn publish_primary(groups: &[PresentationRoutes<'_>], daemon: &[String], facts: &mut Facts) {
+    let Some(opened) = groups.iter().find(|group| group.routes.iter().any(|facet| route(facet, daemon).is_some())) else { return };
     if let Some(key) = opened.presentation {
         facts.insert(KEY_PRIMARY_OPENS.into(), text(key));
     }
     for facet in &opened.routes {
-        let Some(route) = route(facet) else { continue };
+        let Some(route) = route(facet, daemon) else { continue };
         if let Some(label) = &facet.facet.label {
             facts.entry(KEY_PRIMARY_LABEL.into()).or_insert_with(|| text(label));
         }

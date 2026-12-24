@@ -14,7 +14,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use binnacle_core::Key;
 use binnacle_described::{decoded, deterministic_cbor, DescribedSource, HostRequest, Listing, Message, Related, Scope, Wire};
 use binnacle_format::Value;
-use wheelhouse_core::presentation::{KEY_CONVOY_HOME, KEY_CONVOY_NAME, KEY_CONVOY_PROJECT_REF, KEY_SUBJECT_NUMBER, KEY_SUBJECT_REPOSITORY};
+use wheelhouse_core::presentation::{
+    KEY_CONVOY_HOME, KEY_CONVOY_NAME, KEY_CONVOY_PROJECT_REF, KEY_FLOTILLA_DAEMON, KEY_SUBJECT_NUMBER, KEY_SUBJECT_REPOSITORY,
+};
 use wheelhouse_core::suggested_layout::default_primary_role;
 use wheelhouse_core::{EntityRef, MetadataPatch, MetadataTarget, MetadataValue, MetadataValueUpdate};
 
@@ -46,6 +48,7 @@ const KEY_LABEL: &str = "display.label";
 /// A convoy's row fields and the facts that carry them: where its record
 /// lives and what names it there, which the verbs that change it need.
 const CONVOY_KIND: &str = "convoy";
+const PROJECT_KIND: &str = "project";
 const CONVOY_FIELDS: [(&str, &str); 3] =
     [("resource.home", KEY_CONVOY_HOME), ("metadata.name", KEY_CONVOY_NAME), ("spec.project_ref", KEY_CONVOY_PROJECT_REF)];
 
@@ -124,6 +127,9 @@ pub struct Subjects {
     changed: BTreeSet<RowId>,
     touched: BTreeSet<Subject>,
     published: BTreeMap<Subject, Facts>,
+    /// The daemon they are read from, as `flotilla`'s arguments; empty when
+    /// not known.
+    daemon: Vec<String>,
 }
 
 impl Subjects {
@@ -140,9 +146,17 @@ impl Subjects {
             changed: BTreeSet::new(),
             touched: BTreeSet::new(),
             published: BTreeMap::new(),
+            daemon: Vec::new(),
         };
         subjects.relist(listing);
         subjects
+    }
+
+    /// These, read from `daemon`: what a person does to one of them runs
+    /// `flotilla` against it.
+    pub fn read_from(mut self, daemon: Vec<String>) -> Subjects {
+        self.daemon = daemon;
+        self
     }
 
     /// Takes a listing in place of the one before: a table it still marks
@@ -426,6 +440,9 @@ impl Subjects {
         let mut facts = Facts::new();
         facts.insert(KEY_KIND.into(), text(&subject.kind));
         facts.insert(KEY_ID.into(), text(&subject.address));
+        if !self.daemon.is_empty() && matches!(subject.kind.as_str(), CONVOY_KIND | PROJECT_KIND) {
+            facts.insert(KEY_FLOTILLA_DAEMON.into(), MetadataValue::StringList(self.daemon.clone()));
+        }
         if let Some(repository) = repository(&subject.address) {
             facts.insert(KEY_SUBJECT_REPOSITORY.into(), text(&repository));
         }
@@ -476,7 +493,7 @@ impl Subjects {
                 }
             }
         }
-        publish_opens(subject, own.into_iter().chain(of), &self.members(subject), &mut facts);
+        publish_opens(subject, own.into_iter().chain(of), &self.members(subject), &self.daemon, &mut facts);
         Some(facts)
     }
 

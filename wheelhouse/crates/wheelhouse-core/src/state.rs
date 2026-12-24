@@ -234,7 +234,8 @@ const KEY_FLOTILLA_PROJECT: &str = "flotilla.project";
 /// A project's kind: what a local workspace's `flotilla.project` names.
 const KIND_PROJECT: &str = "project";
 const KEY_CONVOY_SUPERSEDED: &str = "flotilla.convoy.superseded";
-use crate::presentation::{KEY_CONVOY_HOME, KEY_CONVOY_NAME, KEY_CONVOY_PROJECT_REF};
+use crate::picker::flotilla;
+use crate::presentation::{KEY_CONVOY_HOME, KEY_CONVOY_NAME, KEY_CONVOY_PROJECT_REF, KEY_FLOTILLA_DAEMON};
 const FOCUSED_CWD_PRECEDENCE: i64 = 100;
 const NORMAL_CWD_PRECEDENCE: i64 = 0;
 // Opener-owned identity must outrank observational discovery such as cwd-derived associations.
@@ -5009,11 +5010,8 @@ impl ControllerState {
         }
         let text = |key| metadata_entry_text(&facts, key).filter(|text| !text.is_empty());
         let (home, name, project) = (text(KEY_CONVOY_HOME)?, text(KEY_CONVOY_NAME)?, text(KEY_CONVOY_PROJECT_REF)?);
-        Some(
-            ["flotilla", "host", home, "convoy", "abandon", &format!("{name}@{project}"), "--reason", "Dismissed from Wheelhouse"]
-                .map(str::to_owned)
-                .to_vec(),
-        )
+        let convoy = format!("{name}@{project}");
+        Some(flotilla(named_daemon(&facts), ["host", home, "convoy", "abandon", &convoy, "--reason", "Dismissed from Wheelhouse"]))
     }
 
     /// The command that renames a convoy at its home (`convoy.rename`,
@@ -5026,7 +5024,33 @@ impl ControllerState {
         let facts = self.metadata.resolved(&EntityId::Entity(subject.clone()), self.now());
         let text = |key| metadata_entry_text(&facts, key).filter(|text| !text.is_empty());
         let (home, name, project) = (text(KEY_CONVOY_HOME)?, text(KEY_CONVOY_NAME)?, text(KEY_CONVOY_PROJECT_REF)?);
-        Some(["flotilla", "host", home, "convoy", "rename", &format!("{name}@{project}"), title].map(str::to_owned).to_vec())
+        Some(flotilla(named_daemon(&facts), ["host", home, "convoy", "rename", &format!("{name}@{project}"), title]))
+    }
+
+    /// The daemon a picker's commands go to, as `flotilla` names it. With
+    /// `provider`, the one its row was read from. Else the only one with
+    /// `project`, or with any project when it was opened in none. Empty
+    /// leaves it to `flotilla`, which asks when it can use several fleets.
+    pub fn picker_daemon(&self, provider: Option<&str>, project: Option<&str>) -> Result<Vec<String>, String> {
+        let mut daemons: BTreeSet<Vec<String>> = BTreeSet::new();
+        for target in self.metadata.targets() {
+            let EntityId::Entity(entity) = target else { continue };
+            if entity.kind != KIND_PROJECT {
+                continue;
+            }
+            let named = named_daemon(&self.metadata.resolved(target, self.now())).to_vec();
+            if provider == Some(entity.provider.as_str()) {
+                return Ok(named);
+            }
+            if project.is_none_or(|project| entity.id.strip_prefix("project:") == Some(project)) {
+                daemons.insert(named);
+            }
+        }
+        match (daemons.len(), project) {
+            (1, _) => Ok(daemons.pop_first().unwrap_or_default()),
+            (2.., Some(project)) => Err(format!("more than one subscription has a project {project}: press + on the one to start in")),
+            _ => Ok(Vec::new()),
+        }
     }
 
     /// The entity some provider publishes as `kind` `id`.
@@ -5506,6 +5530,15 @@ fn desired_primary(values: &impl Entries, subject_target: Option<&str>, direct: 
         Some("ready") => ready(text("workspace.primary.target")),
         Some(_) => None,
         None => subject_target.and_then(|fallback| ready(text(KEY_ACTION_TARGET).or_else(|| Some(fallback.to_owned())))),
+    }
+}
+
+/// The daemon a subject's `facts` name, as `flotilla`'s arguments; none
+/// where its provider said nothing of it.
+fn named_daemon(facts: &impl Entries) -> &[String] {
+    match facts.entry_at(KEY_FLOTILLA_DAEMON).map(|entry| &entry.value) {
+        Some(MetadataValue::StringList(named)) => named,
+        _ => &[],
     }
 }
 

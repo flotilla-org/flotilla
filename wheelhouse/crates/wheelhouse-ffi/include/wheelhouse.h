@@ -5199,6 +5199,12 @@ uint32_t wheelhouse_panel_targets(const WheelhouseOverviewFrame *frame,
                                   size_t capacity);
 #endif
 
+// The picker in `workspace` was opened from a row of `provider`'s (its
+// entity's), so it asks and starts in that row's fleet.
+void wheelhouse_picker_opened_from(WheelhouseCore *h,
+                                   WheelhouseWorkspaceId workspace,
+                                   WheelhouseText provider);
+
 // What the picker in `workspace` shows, asking flotilla for a preview when
 // its choices changed; `wake` (if not NULL) is called from another thread
 // when an answer comes, so the host asks again. Asked each frame: one with

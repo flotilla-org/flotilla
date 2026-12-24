@@ -245,6 +245,7 @@ impl Provider {
     /// Tender's change feed for how the Binding stands.
     pub fn through(binding: Binding, wake: Wake) -> std::io::Result<Provider> {
         let mut provider = Provider::start(binding.endpoint, wake)?;
+        provider.subjects = provider.subjects.read_from(vec!["--daemon".to_owned(), binding.publication.to_string()]);
         provider.watcher.follow(FEED, binding.control, api::EVENTS);
         provider.binding = Some(Following { publication: binding.publication, lost: None, current: false, state: None });
         Ok(provider)
@@ -259,7 +260,17 @@ impl Provider {
     /// Reads the flotillad `route` names.
     pub fn on(route: Route, wake: Wake) -> std::io::Result<Provider> {
         match route {
-            Route::Local(endpoint) => Provider::start(endpoint, wake),
+            Route::Local(endpoint) => {
+                let socket = match &endpoint {
+                    Endpoint::Unix(socket) => socket.to_str().map(str::to_owned),
+                    _ => None,
+                };
+                let mut provider = Provider::start(endpoint, wake)?;
+                if let Some(socket) = socket {
+                    provider.subjects = provider.subjects.read_from(vec!["--socket".to_owned(), socket]);
+                }
+                Ok(provider)
+            }
             Route::Binding(binding) => Provider::through(binding, wake),
         }
     }

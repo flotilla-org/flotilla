@@ -933,6 +933,10 @@ pub const KEY_SUBJECT_REPOSITORY: &str = "subject.repository";
 pub const KEY_CONVOY_HOME: &str = "flotilla.convoy.home";
 pub const KEY_CONVOY_NAME: &str = "flotilla.convoy.name";
 pub const KEY_CONVOY_PROJECT_REF: &str = "flotilla.convoy.project_ref";
+/// How `flotilla` names the daemon a subject was read from, as the arguments
+/// that go before its subcommand: a command about a row goes to the row's own
+/// fleet, whatever others this machine can use.
+pub const KEY_FLOTILLA_DAEMON: &str = "flotilla.daemon";
 pub const KEY_SUBJECT_NUMBER: &str = "subject.number";
 
 /// A change request's short reference marks it `!`, an issue's `#`.
