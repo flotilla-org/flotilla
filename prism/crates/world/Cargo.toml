@@ -7,7 +7,7 @@ publish = false
 
 [dependencies]
 prism-core = { features = ["resident"], path = "../core" }
-wgpu = { version = "=30.0.2", default-features = false, features = ["metal","vulkan","std","parking_lot","wgsl"] }
+wgpu = { version = "=31.0.1", default-features = false, features = ["metal","vulkan","dx12","std","wgsl"] }
 glam = { version = "0.33", features = ["bytemuck"] }
 bytemuck = {version="1",features=["derive"]}
 

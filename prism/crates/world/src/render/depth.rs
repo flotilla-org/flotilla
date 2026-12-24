@@ -281,7 +281,10 @@ mod tests {
     #[ignore = "requires Metal"]
     fn millimetre_overlap() -> Result<(), Box<dyn std::error::Error>> {
         use crate::block_on;
-        let adapter = block_on(Instance::default().request_adapter(&Default::default()))?;
+        let adapter = block_on(
+            Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+                .request_adapter(&Default::default()),
+        )?;
         let (d, q) = block_on(adapter.request_device(&Default::default()))?;
         let format = TextureFormat::Rgba8UnormSrgb;
         for cel in [false, true] {
@@ -334,6 +337,7 @@ mod tests {
             format,
             usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = target.create_view(&Default::default());
         let mut mesh = Mesh::default();
