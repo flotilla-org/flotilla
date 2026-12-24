@@ -9,6 +9,7 @@ use crate::{
         egress::{Resolver, SystemResolver, ipv6, normal_cidr, normal_host, private_registry},
         guest::{Guest, GuestOutput},
         image::{check_prepare, content_name},
+        image_user::{self, ImageUsers},
     },
     module::*,
     oci::{ImageRef, Registry},
@@ -321,6 +322,7 @@ impl Module for E2bModule {
         let api = Api::new(E2B, &settings.api_url, Auth::Header(HeaderName::from_static("x-api-key")), http)?.classify(classify);
         Ok(Arc::new(E2b {
             name: name.to_owned(),
+            image_users: ImageUsers::new(api.http().clone()),
             ownership: config.ownership,
             settings,
             api,
@@ -350,6 +352,7 @@ pub struct E2b {
     ownership: Ownership,
     settings: Settings,
     api: Api,
+    image_users: ImageUsers,
     resolver: Arc<dyn Resolver>,
     /// The tokens E2B hands out at create and connect. A detail read gives
     /// the envd token again; only connect gives the traffic token again.
@@ -482,6 +485,7 @@ impl E2b {
             resources: None,
             label: v.metadata.as_ref().and_then(|m| m.get(LABEL_TAG).cloned()),
             caller: Caller::tagged(v.metadata.as_ref()),
+            image_user: image_user::tagged(v.metadata.as_ref()),
             id: v.id.to_string(),
             provider: self.name.clone(),
             state,
@@ -494,7 +498,6 @@ impl E2b {
             timestamp: None,
             vendor: v.state.map(|state| VendorState { state: state.into(), reason, tags: v.metadata }),
             mounts: None,
-            image_user: None,
         })
     }
     /// What a listed paused row's pause kept: held from an earlier detail
@@ -819,6 +822,7 @@ impl Provider for E2b {
         if !template.as_ref().is_some_and(|t| t.builds.iter().any(|b| &*b.status == "ready")) {
             self.build(&r, &base, &name, template.as_ref(), c).await?;
         }
+        self.image_users.read(&r.image_digest, &platform, r.image_pull.as_ref()).await;
         Ok(Prepared { provider: self.name.clone(), id: name, platform, image_digest: r.image_digest, tools_digest: r.tools_digest })
     }
     /// One create, answered with the row E2B returns: its id and tokens, and
@@ -829,6 +833,8 @@ impl Provider for E2b {
         if self.ownership == Ownership::SharedAccount {
             metadata.insert(PROVIDER_TAG.to_owned(), self.name.clone());
         }
+        let image_user = self.image_users.read(&r.prepared.image_digest, &r.prepared.platform, None).await;
+        metadata.extend(image_user::tag(image_user.as_deref(), usize::MAX).map(|user| (image_user::TAG.to_owned(), user)));
         let body = NewSandbox {
             template: &r.prepared.id,
             timeout: self.settings.lifetime_seconds,
@@ -843,6 +849,7 @@ impl Provider for E2b {
         let mut environment = self.environment(created, None).map_err(|e| ProvisionFailure::made(e, &self.name, &id))?;
         environment.label = Some(r.label);
         environment.caller = r.caller;
+        environment.image_user = image_user;
         Ok(Provisioned::Created(environment))
     }
     /// Every sandbox E2B lists for the team, in one paged list, and the
@@ -1064,10 +1071,15 @@ mod tests {
         answers: Mutex<Vec<(u16, &'static str)>>,
         asked: Mutex<Vec<(String, String, serde_json::Value)>>,
         envd_tokens: Mutex<Vec<Option<String>>>,
+        /// The registry images are read from.
+        registry: image_user::testing::Content,
     }
     #[async_trait]
     impl HttpClient for Script {
-        async fn execute(&self, request: reqwest::Request, _: &ChannelLabel) -> std::result::Result<http::Response<Bytes>, String> {
+        async fn execute(&self, request: reqwest::Request, label: &ChannelLabel) -> std::result::Result<http::Response<Bytes>, String> {
+            if request.url().host_str() == Some("registry.test") {
+                return self.registry.execute(request, label).await;
+            }
             let body = request.body().and_then(|b| b.as_bytes()).and_then(|b| serde_json::from_slice(b).ok()).unwrap_or_default();
             if let Some(breach) = contract_breach(request.method().as_str(), request.url().path(), &body) {
                 panic!("{breach}");
@@ -1107,16 +1119,20 @@ mod tests {
         r#"{"templateID":"t","sandboxID":"sbx1","clientID":"c","envdVersion":"0.2","envdAccessToken":"e","trafficAccessToken":"x"}"#;
 
     // Provision is one create. The owner tag goes on only on a shared
-    // account; the answer is E2B's create row, which carries no state.
+    // account; the answer is E2B's create row, which carries no state. The
+    // user the image declares is reported and recorded with the sandbox.
     #[tokio::test]
     async fn provision_is_one_create_tagged_by_ownership() {
-        for (ownership, tags) in [(Ownership::SharedAccount, 2), (Ownership::OwnedAccount, 1)] {
-            let (e2b, script) = e2b(ownership, vec![(201, CREATED)]).await;
+        for (ownership, tags) in [(Ownership::SharedAccount, 3), (Ownership::OwnedAccount, 2)] {
+            let mut script = Script { answers: Mutex::new(vec![(201, CREATED)]), ..Script::default() };
+            let image = script.registry.index(&[("amd64", serde_json::json!({"config": {"User": "crew"}}))]);
+            let script = Arc::new(script);
+            let e2b = configure(ownership, serde_json::json!({"team_id": "team"}), script.clone()).await.unwrap();
             let prepared = Prepared {
                 provider: "e2b-a".into(),
                 id: "drydock-tmpl".into(),
                 platform: platform(),
-                image_digest: "img".into(),
+                image_digest: image,
                 tools_digest: "tools".into(),
             };
             let size = Size { cpus: 1.0, memory_bytes: 1 << 30, disk_bytes: Some(1 << 30) };
@@ -1143,6 +1159,7 @@ mod tests {
             assert_eq!(metadata[LABEL_TAG], "crew-1");
             assert_eq!(metadata.get(OWNER_TAG).is_some(), ownership == Ownership::SharedAccount);
             assert_eq!((&body["autoPause"], &body["autoPauseMemory"]), (&serde_json::json!(true), &serde_json::json!(true)));
+            assert_eq!((e.image_user.as_deref(), &metadata[image_user::TAG]), (Some("crew"), &serde_json::json!("crew")));
             assert_eq!(e.vendor, None);
         }
     }
@@ -1154,7 +1171,7 @@ mod tests {
     #[tokio::test]
     async fn list_reports_every_row_as_e2b_gives_it() {
         let rows = r#"[
-            {"sandboxID":"sbx1","state":"running","cpuCount":1,"memoryMB":1024,"diskSizeMB":1024,"metadata":{"drydock.provider":"e2b-a","flotilla.label":"l"}},
+            {"sandboxID":"sbx1","state":"running","cpuCount":1,"memoryMB":1024,"diskSizeMB":1024,"metadata":{"drydock.provider":"e2b-a","flotilla.label":"l","drydock.image-user":"_"}},
             {"sandboxID":"sbx2","state":"paused","cpuCount":2,"memoryMB":2048,"diskSizeMB":1024,"metadata":{"drydock.provider":"other"}},
             {"sandboxID":"sbx3","state":"running","cpuCount":1,"memoryMB":1024,"diskSizeMB":1024}
         ]"#;
@@ -1171,6 +1188,7 @@ mod tests {
                 ("sbx3", None, Observation::Running)
             ]
         );
+        assert_eq!(listed.iter().map(|e| e.image_user.as_deref()).collect::<Vec<_>>(), [Some(""), None, None]);
         let vendor = listed[1].vendor.as_ref().unwrap();
         assert_eq!((vendor.state.as_str(), vendor.tags.as_ref().unwrap()[OWNER_TAG].as_str()), ("paused", "other"));
         assert_eq!(listed[2].vendor.as_ref().unwrap().tags, None);

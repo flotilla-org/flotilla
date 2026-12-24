@@ -179,33 +179,10 @@ impl AgentReach {
         let masker = Mutex::new(DiagnosticMasker::default());
         let choice = Mutex::new(None);
         let open = || async {
-            let reach = api.reach(vessel.provider, vessel.environment).await.map_err(|e| io::Error::other(format!("agent reach: {e}")))?;
-            // Whether the server accepts remote forwards does not matter: the
-            // agent never opens a connection towards drydock.
-            match reach {
-                Reach::Ssh { endpoint, user, host_key, .. } => {
-                    masker.lock().unwrap().remember(user.expose());
-                    let (stream, reached) = self.ssh(&endpoint, user.expose(), host_key, vessel.identity, socket).await?;
-                    // The endpoint of the last dial that succeeded, which carries the agent returned.
-                    *choice.lock().unwrap() = Some(reached);
-                    Ok(stream)
-                }
-                // The provider's host carries the connection to the agent's
-                // socket itself, as Namespace's does over an SSH exec channel.
-                Reach::Relay { .. } => {
-                    let stream =
-                        api.relay(vessel.provider, vessel.environment).await.map_err(|e| io::Error::other(format!("agent relay: {e}")))?;
-                    *choice.lock().unwrap() = Some(RELAY.to_owned());
-                    Ok(Box::new(stream) as ByteStream)
-                }
-                // The agent's TCP listener behind the provider's edge, which
-                // takes its own credential from the URL's query or a header.
-                Reach::Dial { url, token, headers, .. } => {
-                    let stream = self.dial(&url, &token, &headers, &masker).await?;
-                    *choice.lock().unwrap() = Some(url.split(['?', '#']).next().unwrap_or_default().to_owned());
-                    Ok(stream)
-                }
-            }
+            let (stream, reached) = self.open(api, vessel.provider, vessel.environment, vessel.identity, socket, &masker).await?;
+            // The endpoint of the last dial that succeeded, which carries the agent returned.
+            *choice.lock().unwrap() = Some(reached);
+            Ok(stream)
         };
         let client = wait_for_agent(open, vessel.platform, vessel.build, self.timeout, |text| masker.lock().unwrap().text(text))
             .await
@@ -228,6 +205,40 @@ impl AgentReach {
 }
 
 impl AgentReach {
+    /// One connection to the agent through a fresh reach of the environment,
+    /// whichever kind it is, and what it was reached through, to report.
+    /// `masker` learns the credentials the reach carries.
+    pub(crate) async fn open(
+        &self,
+        api: &dyn ProviderApi,
+        provider: &str,
+        environment: &str,
+        identity: &Path,
+        socket: &Path,
+        masker: &Mutex<DiagnosticMasker>,
+    ) -> io::Result<(ByteStream, String)> {
+        let reach = api.reach(provider, environment).await.map_err(|e| io::Error::other(format!("agent reach: {e}")))?;
+        // Whether the server accepts remote forwards does not matter: the
+        // agent never opens a connection towards drydock.
+        match reach {
+            Reach::Ssh { endpoint, user, host_key, .. } => {
+                masker.lock().unwrap().remember(user.expose());
+                self.ssh(&endpoint, user.expose(), host_key, identity, socket).await
+            }
+            // The provider's host carries the connection to the agent's
+            // socket itself, as Namespace's does over an SSH exec channel.
+            Reach::Relay { .. } => {
+                let stream = api.relay(provider, environment).await.map_err(|e| io::Error::other(format!("agent relay: {e}")))?;
+                Ok((Box::new(stream) as ByteStream, RELAY.to_owned()))
+            }
+            // The agent's TCP listener behind the provider's edge, which
+            // takes its own credential from the URL's query or a header.
+            Reach::Dial { url, token, headers, .. } => {
+                let stream = self.dial(&url, &token, &headers, masker).await?;
+                Ok((stream, url.split(['?', '#']).next().unwrap_or_default().to_owned()))
+            }
+        }
+    }
     /// One connection to the agent's `socket` through an SSH reach's local
     /// forward, and the endpoint dialled, host and port only, to report.
     #[cfg(unix)]

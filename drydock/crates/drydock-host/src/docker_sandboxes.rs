@@ -11,6 +11,7 @@ use crate::{
         api::{Api, Auth, Body, EXPLANATION_CHARS, Failure, Next, Paging, Text, cut, operation},
         guest::{Guest, GuestOutput},
         image::{check_prepare, check_prepared},
+        image_user::{self, ImageUsers},
         relay::{Frame, Framing, relay},
     },
     module::*,
@@ -32,6 +33,8 @@ use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 const DOCKER: Vendor = Vendor("Docker Sandboxes");
+/// The longest label value Docker holds, as its v0 API states it.
+const LABEL_BYTES: usize = 256;
 const DOCKER_HUB: Vendor = Vendor("Docker Hub");
 const AGENT: &str = "/opt/drydock/drydock-agent";
 const SUBPROTOCOL: &str = "sandboxes.v1";
@@ -224,6 +227,7 @@ impl Module for DockerSandboxesModule {
             _ => f.standard(f.reason(&f.message())),
         });
         Ok(Arc::new(DockerSandboxes {
+            image_users: ImageUsers::new(api.http().clone()),
             name: name.to_owned(),
             ownership: config.ownership,
             settings,
@@ -241,6 +245,7 @@ pub struct DockerSandboxes {
     settings: Settings,
     api: Api,
     hub: Api,
+    image_users: ImageUsers,
     dialer: Arc<dyn WebSocketDialer>,
     /// The access token last exchanged, for the credential it came from.
     held: kit::exchange::Exchanged,
@@ -331,6 +336,7 @@ impl DockerSandboxes {
             provider: self.name.clone(),
             label: core.labels.as_ref().and_then(|l| l.get(LABEL_TAG)).cloned(),
             caller: Caller::tagged(core.labels.as_ref()),
+            image_user: image_user::tagged(core.labels.as_ref()),
             state: kit::observe(STATES, &core.status),
             // Docker states CPUs and memory but no disk, and a size has all three.
             granted_size: None,
@@ -346,7 +352,6 @@ impl DockerSandboxes {
                 tags: core.labels,
             }),
             mounts: None,
-            image_user: None,
         }
     }
 }
@@ -433,6 +438,7 @@ impl Provider for DockerSandboxes {
         if r.image_pull.is_some() {
             return Err(refused("Docker Sandboxes pulls public images only: its API takes no registry credential"));
         }
+        self.image_users.read(&r.image_digest, &platform, None).await;
         Ok(Prepared {
             provider: self.name.clone(),
             id: r.image_digest.clone(),
@@ -452,6 +458,9 @@ impl Provider for DockerSandboxes {
         if self.ownership == Ownership::SharedAccount {
             labels.insert(OWNER_TAG, &self.name);
         }
+        let image_user = self.image_users.read(&r.prepared.image_digest, &r.prepared.platform, None).await;
+        let image_user_tag = image_user::tag(image_user.as_deref(), LABEL_BYTES);
+        labels.extend(image_user_tag.as_deref().map(|user| (image_user::TAG, user)));
         let body = json!({
             "imageRef": r.prepared.image_digest,
             "platform": {"os": r.prepared.platform.os, "architecture": r.prepared.platform.architecture},
@@ -464,7 +473,7 @@ impl Provider for DockerSandboxes {
             .call(Method::POST, self.api.url(&["v1", "sandboxes"])?, Body::json(&body)?, c)
             .await
             .map_err(ProvisionFailure::creating)?;
-        Ok(Provisioned::Created(self.environment(created)))
+        Ok(Provisioned::Created(Environment { image_user, ..self.environment(created) }))
     }
     /// Every sandbox the credential's owner has, every page: Docker filters by
     /// no label, so drydockd applies ownership to the tags.

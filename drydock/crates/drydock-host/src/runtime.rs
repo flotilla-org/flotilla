@@ -9,6 +9,7 @@ use crate::{
         api::{Api, Auth, Body, EXPLANATION_CHARS, Failure, IntText, Next, Paging, Text, absent_on_not_found, cut, sensitive},
         guest::{Guest, GuestOutput},
         image::{check_prepare, check_prepared, content_name, platform_dockerfile},
+        image_user::{self, ImageUsers},
     },
     module::*,
 };
@@ -212,7 +213,8 @@ impl Module for RuntimeModule {
             return Err(refused("a Runtime provider's name becomes a label value: no ':' and at most 256 characters"));
         }
         let api = Api::new(RUNTIME, &settings.api_url, Auth::Bearer, http)?.classify(classify);
-        Ok(Arc::new(Runtime { name: name.to_owned(), ownership: config.ownership, settings, api }))
+        let image_users = ImageUsers::new(api.http().clone());
+        Ok(Arc::new(Runtime { name: name.to_owned(), ownership: config.ownership, settings, api, image_users }))
     }
 }
 
@@ -221,6 +223,7 @@ pub struct Runtime {
     ownership: Ownership,
     settings: Settings,
     api: Api,
+    image_users: ImageUsers,
 }
 
 // Runtime marks a refusal that may succeed when sent again (`retryable` with
@@ -291,6 +294,7 @@ impl Runtime {
             id: v.id.to_string(),
             provider: self.name.clone(),
             label: v.labels.as_ref().and_then(|l| l.get(LABEL_TAG)).cloned(),
+            image_user: image_user::tagged(v.labels.as_ref()),
             caller: Caller::tagged(v.labels.as_ref()),
             state: kit::observe(STATES, &v.state),
             granted_size: kit::granted(RUNTIME, v.vcpu, v.memory, MIB, v.disk, MIB)?,
@@ -302,7 +306,6 @@ impl Runtime {
             timestamp: timestamp.map(Into::into),
             vendor: Some(VendorState { state: v.state.into(), reason: v.stop_reason, tags: v.labels }),
             mounts: None,
-            image_user: None,
         })
     }
     async fn image(&self, name: &str, c: &Credentials) -> Result<Option<Image>> {
@@ -499,6 +502,7 @@ impl Provider for Runtime {
             let image: Image = self.api.call(Method::POST, self.api.url(&["images"])?, Body::json(&body)?, c).await?;
             self.await_build(&image.id, c).await?;
         }
+        self.image_users.read(&r.image_digest, &platform, r.image_pull.as_ref()).await;
         Ok(Prepared { provider: self.name.clone(), id: name, platform, image_digest: r.image_digest, tools_digest: r.tools_digest })
     }
     /// One create, answered with Runtime's row. The owner tag goes on only on
@@ -516,6 +520,9 @@ impl Provider for Runtime {
         if self.ownership == Ownership::SharedAccount {
             labels.insert(OWNER_TAG, &self.name);
         }
+        let image_user = self.image_users.read(&r.prepared.image_digest, &r.prepared.platform, None).await;
+        let image_user_tag = image_user::tag(image_user.as_deref(), LABEL_LIMIT);
+        labels.extend(image_user_tag.as_deref().map(|user| (image_user::TAG, user)));
         let body = json!({
             "name": sandbox_name(&self.name, &r.holder()),
             "labels": labels,
@@ -534,7 +541,8 @@ impl Provider for Runtime {
             .await
             .map_err(ProvisionFailure::creating)?;
         let id = created.id.to_string();
-        Ok(Provisioned::Created(self.environment(created).map_err(|e| ProvisionFailure::made(e, &self.name, &id))?))
+        let environment = self.environment(created).map_err(|e| ProvisionFailure::made(e, &self.name, &id))?;
+        Ok(Provisioned::Created(Environment { image_user, ..environment }))
     }
     /// Every sandbox Runtime lists, stopped ones included: on a shared
     /// account, those carrying this instance's owner tag, as Runtime filters.
@@ -694,10 +702,15 @@ mod tests {
         answers: Mutex<Vec<(u16, &'static str)>>,
         asked: Mutex<Vec<(String, String, serde_json::Value)>>,
         deadlines: Mutex<Vec<Option<Duration>>>,
+        /// The registry images are read from.
+        registry: image_user::testing::Content,
     }
     #[async_trait]
     impl HttpClient for Script {
-        async fn execute(&self, request: reqwest::Request, _: &ChannelLabel) -> std::result::Result<http::Response<Bytes>, String> {
+        async fn execute(&self, request: reqwest::Request, label: &ChannelLabel) -> std::result::Result<http::Response<Bytes>, String> {
+            if request.url().host_str() == Some("registry.test") {
+                return self.registry.execute(request, label).await;
+            }
             let body = request.body().and_then(|b| b.as_bytes()).and_then(|b| serde_json::from_slice(b).ok()).unwrap_or_default();
             let url = request.url();
             let target = url.query().map_or_else(|| url.path().to_owned(), |q| format!("{}?{q}", url.path()));
@@ -734,16 +747,19 @@ mod tests {
 
     // Provision is one create, answered with Runtime's row as it stands. The
     // owner tag goes on only on a shared account; persistence is the setting.
+    // The user the image declares is reported and recorded with the sandbox.
     #[tokio::test]
     async fn provision_is_one_create_tagged_by_ownership() {
-        for (ownership, tags) in [(Ownership::SharedAccount, 2), (Ownership::OwnedAccount, 1)] {
-            let (runtime, script) = runtime(ownership, vec![(201, STARTING)]).await;
-            let digest = "registry.example/base@sha256:0000000000000000000000000000000000000000000000000000000000000000";
+        for (ownership, tags) in [(Ownership::SharedAccount, 3), (Ownership::OwnedAccount, 2)] {
+            let mut script = Script { answers: Mutex::new(vec![(201, STARTING)]), ..Script::default() };
+            let digest = &script.registry.index(&[("amd64", json!({"config": {"User": "1000:1000"}}))]);
+            let script = Arc::new(script);
+            let runtime = configure(ownership, json!({}), script.clone()).await.unwrap();
             let prepared = Prepared {
                 provider: "rt".into(),
                 id: image_name(digest, &platform()),
                 platform: platform(),
-                image_digest: digest.into(),
+                image_digest: digest.clone(),
                 tools_digest: "tools".into(),
             };
             let size = Size { cpus: 1.0, memory_bytes: GIB, disk_bytes: Some(4 * GIB) };
@@ -758,7 +774,7 @@ mod tests {
             };
             let Provisioned::Created(e) = runtime.provision(request, &key()).await.unwrap() else { panic!("not created") };
             assert_eq!((e.id.as_str(), e.label.as_deref(), &e.state), (ID, Some("crew-1"), &kit::starting()));
-            assert_eq!(e.vendor.unwrap().state, "starting");
+            assert_eq!((e.image_user.as_deref(), e.vendor.unwrap().state.as_str()), (Some("1000:1000"), "starting"));
             let asked = script.asked.lock().unwrap();
             assert_eq!(asked.len(), 1);
             let (method, target, body) = &asked[0];
@@ -766,6 +782,7 @@ mod tests {
             let labels = body["labels"].as_object().unwrap();
             assert_eq!((labels.len(), labels[LABEL_TAG].as_str()), (tags, Some("crew-1")));
             assert_eq!(labels.get(OWNER_TAG).is_some(), ownership == Ownership::SharedAccount);
+            assert_eq!(labels[image_user::TAG], "1000_3a1000");
             assert_eq!((&body["persistent"], &body["network"]), (&json!(true), &json!({"internet": true})));
         }
     }
@@ -776,7 +793,7 @@ mod tests {
     #[tokio::test]
     async fn list_reports_rows_as_runtime_gives_them() {
         let rows = r#"{"data":[
-            {"id":"7f3a2c10-58d4-4b9e-9c61-0a2b3c4d5e6f","state":"paused","stopReason":"idle","labels":{"drydock.provider":"rt","flotilla.label":"l"}},
+            {"id":"7f3a2c10-58d4-4b9e-9c61-0a2b3c4d5e6f","state":"paused","stopReason":"idle","labels":{"drydock.provider":"rt","flotilla.label":"l","drydock.image-user":"_"}},
             {"id":"7f3a2c10-58d4-4b9e-9c61-0a2b3c4d5e70","state":"stopped","endedAt":"2026-11-01T00:00:00Z"}
         ],"nextCursor":null}"#;
         let (shared, script) = runtime(Ownership::SharedAccount, vec![(200, rows)]).await;
@@ -790,6 +807,8 @@ mod tests {
                 (None, Observation::Stopped { cause: None, kept: None }, true)
             ]
         );
+        // An image that declares no user is told from one whose user is not recorded.
+        assert_eq!(listed.iter().map(|e| e.image_user.as_deref()).collect::<Vec<_>>(), [Some(""), None]);
         let vendor = listed[0].vendor.as_ref().unwrap();
         assert_eq!(
             (vendor.state.as_str(), vendor.reason.as_deref(), vendor.tags.as_ref().unwrap()[OWNER_TAG].as_str()),

@@ -8,6 +8,7 @@ use crate::{
         api::{Amount, Api, Auth, Body, Failure, Next, Paging, Text, https_base, join},
         guest::{Guest, GuestOutput},
         image::{check_prepare, content_name, platform_dockerfile},
+        image_user::{self, ImageUsers},
     },
     module::*,
     oci,
@@ -248,8 +249,9 @@ impl Module for DaytonaModule {
             }
         }
         let api = Api::new(DAYTONA, &settings.api_url, Auth::Bearer, http.clone())?.classify(classify).retry_after(retry_delay);
+        let image_users = ImageUsers::new(http.clone());
         let analytics = Api::new(DAYTONA, &settings.analytics_url, Auth::Bearer, http)?.classify(classify).retry_after(retry_delay);
-        Ok(Arc::new(Daytona { name: name.to_owned(), ownership: config.ownership, settings, api, analytics }))
+        Ok(Arc::new(Daytona { name: name.to_owned(), ownership: config.ownership, settings, api, analytics, image_users }))
     }
 }
 pub struct Daytona {
@@ -258,6 +260,7 @@ pub struct Daytona {
     settings: Settings,
     api: Api,
     analytics: Api,
+    image_users: ImageUsers,
 }
 /// Daytona's statuses, its whole body kept as the explanation (the host
 /// masks credential echoes before limiting it). Daytona answers 409 while a
@@ -287,6 +290,7 @@ impl Daytona {
             id: v.id.to_string(),
             provider: self.name.clone(),
             label: v.labels.as_ref().and_then(|l| l.get(LABEL_TAG)).cloned(),
+            image_user: image_user::tagged(v.labels.as_ref()),
             caller: Caller::tagged(v.labels.as_ref()),
             state,
             granted_size: kit::granted(DAYTONA, v.cpu, v.memory, GIB, v.disk, GIB)?,
@@ -298,7 +302,6 @@ impl Daytona {
             timestamp: v.updated_at.or(v.created_at).map(Into::into),
             vendor: Some(VendorState { state: v.state.into(), reason: v.error_reason, tags: v.labels }),
             mounts: None,
-            image_user: None,
         })
     }
     /// A route on the region's toolbox.
@@ -540,10 +543,9 @@ impl Provider for Daytona {
         // CreateSnapshot labels memory/disk "GB", but the resource guide and
         // default snapshot table specify GiB for the resulting sandbox:
         // https://www.daytona.io/docs/en/sandboxes/#resources (checked 2026-10-21).
-        // Both routes produce the same filesystem, the base's, so the route
-        // is not part of the key; nor is the tools image, which no snapshot
-        // holds: drydock uploads the agent to each sandbox.
-        let snapshot_name = snapshot_name(&r.image_digest, &platform, &r.size, disk);
+        // The tools image is not part of the key, as no snapshot holds it:
+        // drydock uploads the agent to each sandbox.
+        let snapshot_name = snapshot_name(&r.image_digest, &platform, &r.size, disk, route);
         let snapshot = match self.api.find::<Snapshot>(self.api.url(&["snapshots", &snapshot_name])?, c).await? {
             Some(v) => v,
             None => {
@@ -562,7 +564,7 @@ impl Provider for Daytona {
                     // multi-arch base in the build so the snapshot
                     // matches the prepared form.
                     ImageRouteKind::RegistryPull => {
-                        body["buildInfo"] = json!({"dockerfileContent": platform_dockerfile(&r.image_digest, &platform)})
+                        body["buildInfo"] = json!({"dockerfileContent": dockerfile(&r.image_digest, &platform)})
                     }
                     ImageRouteKind::RemoteBuild => unreachable!("check_prepare admits declared routes only"),
                 }
@@ -570,13 +572,24 @@ impl Provider for Daytona {
             }
         };
         match &*snapshot.state {
-            "active" => Ok(Prepared {
-                provider: self.name.clone(),
-                id: snapshot_name,
-                platform,
-                image_digest: r.image_digest,
-                tools_digest: r.tools_digest,
-            }),
+            "active" => {
+                // A pushed image is in Daytona's registry, which only its
+                // minted login reads.
+                let minted = match route {
+                    ImageRouteKind::ProviderPush if !self.image_users.knows(&r.image_digest, &platform) => {
+                        self.push_access(c).await.ok().map(|access| access.credential)
+                    }
+                    _ => None,
+                };
+                self.image_users.read(&r.image_digest, &platform, minted.as_ref().or(r.image_pull.as_ref())).await;
+                Ok(Prepared {
+                    provider: self.name.clone(),
+                    id: snapshot_name,
+                    platform,
+                    image_digest: r.image_digest,
+                    tools_digest: r.tools_digest,
+                })
+            }
             "error" | "build_failed" => Err(refused(format!(
                 "Daytona snapshot {snapshot_name} is {}: {}",
                 &*snapshot.state,
@@ -599,6 +612,9 @@ impl Provider for Daytona {
         if self.ownership == Ownership::SharedAccount {
             labels.insert(OWNER_TAG, &self.name);
         }
+        let image_user = self.image_users.read(&r.prepared.image_digest, &r.prepared.platform, None).await;
+        let image_user_tag = image_user::tag(image_user.as_deref(), usize::MAX);
+        labels.extend(image_user_tag.as_deref().map(|user| (image_user::TAG, user)));
         let mut body = json!({
             "snapshot": r.prepared.id,
             "labels": labels,
@@ -614,7 +630,8 @@ impl Provider for Daytona {
         let v: Sandbox =
             self.api.call(Method::POST, self.api.url(&["sandbox"])?, Body::json(&body)?, c).await.map_err(ProvisionFailure::creating)?;
         let id = v.id.to_string();
-        Ok(Provisioned::Created(self.environment(v).map_err(|e| ProvisionFailure::made(e, &self.name, &id))?))
+        let environment = self.environment(v).map_err(|e| ProvisionFailure::made(e, &self.name, &id))?;
+        Ok(Provisioned::Created(Environment { image_user, ..environment }))
     }
     /// Every sandbox Daytona lists, in whatever state it reports.
     async fn list(&self, c: &Credentials) -> Result<Vec<Environment>> {
@@ -771,8 +788,18 @@ fn retry_delay(headers: &reqwest::header::HeaderMap) -> Option<u64> {
 /// a Daytona snapshot fixes. "base-only" sets apart snapshots of the base
 /// alone from older ones carrying a baked agent. Call after the size check:
 /// whole positive CPUs make the integer cast lossless.
-fn snapshot_name(image: &str, platform: &Platform, size: &Size, disk: u64) -> String {
-    name("snapshot", &format!("base-only\0{image}\0{platform}\0{}\0{}\0{disk}", size.cpus as u64, size.memory_bytes))
+/// The snapshot's content: a pushed image is the base alone, and a built one
+/// is [`dockerfile`]'s.
+fn snapshot_name(image: &str, platform: &Platform, size: &Size, disk: u64, route: ImageRouteKind) -> String {
+    let content = if route == ImageRouteKind::RegistryPull { "base-as-root" } else { "base-only" };
+    name("snapshot", &format!("{content}\0{image}\0{platform}\0{}\0{}\0{disk}", size.cpus as u64, size.memory_bytes))
+}
+/// The base, its processes started as root: Daytona's toolbox, which starts
+/// drydock's agent and writes its files, runs as the image's `USER`
+/// (`apps/runner/pkg/docker/container_configs.go`, v0.190.0), and takes no
+/// user for either.
+fn dockerfile(image: &str, platform: &Platform) -> String {
+    format!("{}USER root\n", platform_dockerfile(image, platform))
 }
 /// Daytona runs x86_64 sandboxes only: "Daytona expects the local image to be
 /// built for AMD64 architecture" (docs, per the sandbox survey, 2026-10).
@@ -787,9 +814,9 @@ mod tests {
     #[test]
     fn snapshot_name_includes_platform() {
         let size = Size { cpus: 2.0, memory_bytes: 4 << 30, disk_bytes: None };
-        let amd = snapshot_name("image", &Platform::new("linux", "amd64"), &size, 10 << 30);
-        assert_eq!(amd, snapshot_name("image", &platform(), &size, 10 << 30));
-        assert_ne!(amd, snapshot_name("image", &Platform::new("linux", "arm64"), &size, 10 << 30));
+        let named = |platform| snapshot_name("image", &platform, &size, 10 << 30, ImageRouteKind::RegistryPull);
+        assert_eq!(named(Platform::new("linux", "amd64")), named(platform()));
+        assert_ne!(named(platform()), named(Platform::new("linux", "arm64")));
     }
     // One Daytona control per request: domains, addresses, or block-all.
     #[test]

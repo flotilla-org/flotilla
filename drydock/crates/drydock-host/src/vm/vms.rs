@@ -5,6 +5,7 @@
 use crate::{
     kit::{
         self, SizeLimits, Vendor,
+        image_user::ImageUsers,
         vessels::{self, not_found},
     },
     module::{Result, refused},
@@ -101,6 +102,25 @@ impl Vms {
     pub async fn hold(&self, key: &str) -> tokio::sync::OwnedMutexGuard<()> {
         let lock = self.holds.lock().unwrap_or_else(PoisonError::into_inner).entry(key.to_owned()).or_default().clone();
         lock.lock_owned().await
+    }
+    fn image_user_path(&self, base: &str) -> PathBuf {
+        self.cache.join("bases").join(format!("{base}.user.json"))
+    }
+    /// Keeps the user the image of base `base` declares beside the base, when
+    /// it is not there yet, so that a VM's record states it without a read.
+    pub async fn keep_image_user(&self, base: &str, users: &ImageUsers, r: &PrepareRequest, platform: &Platform) {
+        if self.image_user(base).await.is_some() {
+            return;
+        }
+        let Some(user) = users.read(&r.image_digest, platform, r.image_pull.as_ref()).await else { return };
+        // As JSON, a file written in part does not read as another user.
+        if let Err(error) = tokio::fs::write(self.image_user_path(base), serde_json::json!(user).to_string()).await {
+            tracing::warn!(%base, %error, "cannot keep the user the image declares; it is not reported");
+        }
+    }
+    /// The user the image of base `base` declares, when it is known.
+    pub async fn image_user(&self, base: &str) -> Option<String> {
+        serde_json::from_slice(&tokio::fs::read(self.image_user_path(base)).await.ok()?).ok()
     }
     pub fn dir(&self, id: &str) -> PathBuf {
         self.cache.join("vms").join(id)
@@ -224,7 +244,37 @@ pub async fn kernel_unchanged(setting: &super::KernelSetting, identity: &str) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kit::image_user::testing;
     use hegel::generators as gs;
+
+    // A base's image is read once: its user is kept beside the base, where a
+    // later host finds it with the registry out of reach, and a file cut short
+    // is read as no user, never another.
+    #[tokio::test]
+    async fn a_bases_image_user_is_kept_beside_it() {
+        let cache = tempfile::tempdir().unwrap();
+        std::fs::create_dir(cache.path().join("bases")).unwrap();
+        let vms = Vms::new(Vendor("Test"), "t", cache.path().to_owned());
+        let mut registry = testing::Content::default();
+        let request = |image_digest| PrepareRequest {
+            size: Size { cpus: 1.0, memory_bytes: 1 << 30, disk_bytes: None },
+            platform: None,
+            route: None,
+            image_pull: None,
+            image_digest,
+            tools_digest: "tools".into(),
+        };
+        let r = request(registry.index(&[("amd64", serde_json::json!({"config": {"User": "crew"}}))]));
+        let (online, offline) = (ImageUsers::new(Arc::new(registry)), ImageUsers::new(Arc::new(testing::Content::default())));
+        vms.keep_image_user("base", &offline, &r, &platform()).await;
+        assert_eq!(vms.image_user("base").await, None);
+        for users in [&online, &offline] {
+            vms.keep_image_user("base", users, &r, &platform()).await;
+            assert_eq!(vms.image_user("base").await.as_deref(), Some("crew"));
+        }
+        std::fs::write(vms.image_user_path("base"), "\"cr").unwrap();
+        assert_eq!(vms.image_user("base").await, None);
+    }
 
     // A VM's row says gone only when this process is not provisioning it:
     // while it is, a gone row is starting, and every other row stands as

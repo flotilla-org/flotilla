@@ -140,8 +140,9 @@ export type Composed = {
 
 /**
  * Appends the tools image's layers to the base image's manifest. The base's
- * entrypoint, command, environment and user are untouched: only the root
- * filesystem and history grow. Output is a function of the inputs alone, so
+ * entrypoint, command and environment are untouched: the root filesystem and
+ * history grow, and the user becomes root, since the vendor takes the user its
+ * services run as, drydock's agent among them, from the image. Output is a function of the inputs alone, so
  * the composed digest is stable across hosts and retries.
  */
 export function compose(
@@ -194,6 +195,7 @@ export function compose(
       { ...layer, mediaType: docker ? DOCKER_LAYER_GZIP : OCI_LAYER_GZIP },
     ]);
   }
+  config.config = { ...config.config, User: "root" };
   const added: unknown[] = toolsImage.rootfs.diff_ids;
   config.rootfs.diff_ids.push(...added);
   // History is optional and also lists empty layers, so its length need not

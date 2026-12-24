@@ -108,10 +108,16 @@ Register the module in two places: `pub mod` in
   three of CPU, memory and disk, `timestamp: None` when it gives no time for
   the state. A stop cause goes on only when the vendor says who stopped the
   sandbox. Docker does not, so `stopped` has no cause.
-- **The image's declared user, in `image_user`**, when the vendor or engine
-  states it: as the image writes it, empty when the image declares none, and
-  absent when the module cannot tell. A client that runs its processes as that
-  user has none to use where the field is absent.
+- **The image's declared user, in `image_user`**: as the image writes it, empty
+  when the image declares none, and absent when the module cannot tell, never a
+  guess. A client that runs its processes as that user has none to use where the
+  field is absent. Where the vendor or engine does not state it,
+  `kit::image_user` reads the image's config from its registry (`ImageUsers`)
+  and makes a tag value of it to keep with the environment, which `list` and
+  `inspect` read back. The TypeScript host's `image-user.ts` does the same.
+- **The agent as root, whatever user the image declares.** Check what the
+  vendor runs a command as when none is named: often the image's own user. Name
+  root in each command, or make the prepared image's user root.
 - **Refusals in the vendor's terms**, before any call, for what the vendor
   cannot express. For example: *"Docker Sandboxes installs a sandbox's own
   network policy beside the account's default layer, which allows every

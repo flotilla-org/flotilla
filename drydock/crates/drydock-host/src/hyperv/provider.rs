@@ -8,6 +8,7 @@ use crate::{
     kit::{
         self, MIB, SizeLimits, Vendor,
         image::{check_prepare, content_name},
+        image_user::ImageUsers,
         vessels::{not_found, unavailable},
     },
     module::*,
@@ -96,6 +97,7 @@ impl Module for HyperVModule {
             kernel: kernel.path,
             kernel_identity,
             settings,
+            image_users: ImageUsers::new(http.clone()),
             http,
             live: Arc::new(Mutex::new(HashMap::new())),
             generation: AtomicU64::new(0),
@@ -121,6 +123,10 @@ struct Record {
     kernel: String,
     /// The shared files the VM was granted: its kernel, initramfs and parents.
     shared: Vec<PathBuf>,
+    /// The user its image declares; absent when it is not known, as for a VM
+    /// made before it was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    image_user: Option<String>,
 }
 
 /// A compute system this process holds a handle to, and what HCS last said of it.
@@ -166,6 +172,7 @@ pub struct HyperV {
     kernel_identity: String,
     settings: Settings,
     http: Arc<dyn HttpClient>,
+    image_users: ImageUsers,
     live: LiveMap,
     generation: AtomicU64,
     events: mpsc::UnboundedSender<hcs::Event>,
@@ -402,7 +409,7 @@ impl HyperV {
             vendor: Some(VendorState { state: vendor, reason: words, tags: Some(tags) }),
             mounts: None,
             resources: None,
-            image_user: None,
+            image_user: record.image_user,
         }
     }
     async fn find(&self, id: &str) -> Result<Environment> {
@@ -747,6 +754,7 @@ impl Provider for HyperV {
             tools_digest: r.tools_digest.clone(),
         };
         let _building = self.vms.hold(&prepared.id).await;
+        self.vms.keep_image_user(&prepared.id, &self.image_users, &r, &platform).await;
         if base.exists() {
             return Ok(prepared);
         }
@@ -792,6 +800,7 @@ impl Provider for HyperV {
             platform: platform(),
             prepared: prepared.id.clone(),
             kernel: self.kernel_identity.clone(),
+            image_user: self.vms.image_user(&prepared.id).await,
             shared: shared.clone(),
         };
         // Made in `work/` and moved into `vms/` whole, record included: a
