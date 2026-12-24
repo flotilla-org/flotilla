@@ -41,6 +41,8 @@ struct Playback {
     shift: TimeDelta,
     /// How far the vessel's clock is behind the daemon's.
     behind: TimeDelta,
+    /// When each prompt was queued, as recorded and as written: the line that takes it up repeats it.
+    queued: BTreeMap<i64, i64>,
     /// Whether the lines are written as no version recorded writes them.
     reshaped: bool,
     /// The text of the next prompt Claude Code takes, where the recording's is another.
@@ -58,9 +60,14 @@ impl Playback {
 
     /// Plays `scenario` as Claude Code `version` would, or the version it was recorded from.
     async fn of_version(scenario: &str, version: Option<&str>) -> Self {
-        let fixture: Value =
-            serde_json::from_str(include_str!("../../../../../flotilla-connector-claude-code/tests/fixtures/prompts-2.1.354.json"))
-                .expect("the recording");
+        let fixture = [
+            include_str!("../../../../../flotilla-connector-claude-code/tests/fixtures/prompts-2.1.354.json"),
+            include_str!("../../../../../flotilla-connector-claude-code/tests/fixtures/untexted-prompts-2.1.354.json"),
+        ]
+        .into_iter()
+        .map(|recording| serde_json::from_str::<Value>(recording).expect("a recording"))
+        .find(|recording| recording["scenarios"].get(scenario).is_some())
+        .expect("a recorded scenario");
         let events: VecDeque<Event> = fixture["scenarios"][scenario]
             .as_array()
             .expect("a recorded scenario")
@@ -106,6 +113,7 @@ impl Playback {
             events,
             shift,
             behind: TimeDelta::zero(),
+            queued: BTreeMap::new(),
             reshaped: false,
             prompt: None,
             session: "agent",
@@ -143,8 +151,17 @@ impl Playback {
     }
 
     /// Appends `line` to its session's transcript, its times moved to virtual time.
-    fn write(&self, line: &Value) {
+    fn write(&mut self, line: &Value) {
         let mut line = line.clone();
+        let moved = |at: DateTime<Utc>| at + self.shift - self.behind;
+        if let Some(sent) = line["sentAtMs"].as_i64() {
+            let at = || moved(DateTime::from_timestamp_millis(sent).expect("a time")).timestamp_millis();
+            line["sentAtMs"] = self.queued.get(&sent).copied().unwrap_or_else(at).into();
+        }
+        if line["operation"] == "enqueue" {
+            let at: DateTime<Utc> = line["timestamp"].as_str().expect("a time").parse().expect("a time");
+            self.queued.insert(at.timestamp_millis(), moved(at).timestamp_millis());
+        }
         for time in ["/timestamp", "/attachment/timestamp"] {
             if let Some(at) = line.pointer_mut(time) {
                 let recorded: DateTime<Utc> = at.as_str().expect("a time").parse().expect("a time");
@@ -162,6 +179,15 @@ impl Playback {
         let transcript = project.join(format!("{}.jsonl", line["sessionId"].as_str().expect("a session")));
         let mut transcript = fs::File::options().create(true).append(true).open(transcript).expect("the transcript");
         writeln!(transcript, "{line}").expect("a transcript line");
+    }
+
+    /// Plays on through the prompt that has the crew read its brief, whose hook has yet to answer: a
+    /// prompt typed now is queued by a line without its text.
+    async fn brief(&mut self) {
+        let before_queued = self.events.iter().take_while(|event| event.what != "enqueue");
+        for _ in 0..before_queued.filter(|event| event.what == "UserPromptSubmit").count() {
+            self.play_through("UserPromptSubmit").await;
+        }
     }
 
     /// Lets what was just played reach delivery.
@@ -423,10 +449,18 @@ async fn a_message_queued_until_the_turn_ends_is_received_as_it_gets_a_turn() {
 // stops the daemon.
 #[tokio::test(start_paused = true)]
 async fn a_message_never_taken_up_goes_to_the_next_launch() {
-    for roll in [false, true] {
-        let mut crew = Playback::of("killed_while_queued_then_resumed").await;
-        crew.play_through("PreToolUse").await;
-        crew.send("lost", "Waiting message 8.").await;
+    for (roll, untexted) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut crew = if untexted {
+            let mut crew = Playback::of("killed_before_its_hooks_then_resumed").await;
+            crew.brief().await;
+            crew.send("lost", "Waiting message 1.").await;
+            crew
+        } else {
+            let mut crew = Playback::of("killed_while_queued_then_resumed").await;
+            crew.play_through("PreToolUse").await;
+            crew.send("lost", "Waiting message 8.").await;
+            crew
+        };
         crew.play_through("enqueue").await;
         if roll {
             crew.stop_daemon().await;
@@ -446,6 +480,27 @@ async fn a_message_never_taken_up_goes_to_the_next_launch() {
         assert_eq!(crew.received_by("lost").await, Some(next), "roll {roll}");
         assert_eq!(crew.typed().await.len(), 2, "roll {roll}");
     }
+}
+
+// The transcript still holds the line that queued the first without its text in the launch before.
+#[tokio::test(start_paused = true)]
+async fn messages_typed_together_to_a_next_launch_are_typed_once_across_a_daemon_restart() {
+    let mut crew = Playback::of("killed_before_its_hooks_then_resumed").await;
+    crew.brief().await;
+    crew.send("first", "first").await;
+    crew.play_through("enqueue").await;
+    crew.end(&crew.crew.launch).await;
+    crew.send_unseen(&["second"]).await;
+    crew.relaunch();
+    crew.play_through("SessionStart").await;
+    crew.stop_daemon().await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    crew.start_daemon().await;
+    let typed = crew.typed().await;
+    assert_eq!(typed.len(), 2, "{typed:?}");
+    crew.prompt = Some(typed[1].clone());
+    crew.play_through("typed").await;
+    assert!(crew.crew.delivered("first").await && crew.crew.delivered("second").await);
 }
 
 // Each was typed as a turn of its own, which the next daemon must not take for one turn unseen.
@@ -543,16 +598,22 @@ async fn a_message_taken_up_as_its_vessel_went_is_received_from_the_shipped_log(
 
 #[tokio::test(start_paused = true)]
 async fn a_message_taken_back_from_the_queue_is_typed_again_once_its_hold_runs_out() {
-    let mut crew = Playback::of("taken_back").await;
-    crew.play_through("PreToolUse").await;
-    crew.send("taken-back", "Taken back 1.").await;
-    crew.play_through("popAll").await;
-    crew.play_through("Stop").await;
-    tokio::time::sleep(HOLD / 2).await;
-    assert!(!crew.crew.delivered("taken-back").await);
-    assert_eq!(crew.typed().await.len(), 1, "held first");
-    tokio::time::sleep(HOLD).await;
-    assert_eq!(crew.typed().await.len(), 2);
+    for scenario in ["taken_back", "taken_back_before_its_hooks"] {
+        let mut crew = Playback::of(scenario).await;
+        if scenario == "taken_back" {
+            crew.play_through("PreToolUse").await;
+        } else {
+            crew.brief().await;
+        }
+        crew.send("taken-back", "Taken back 1.").await;
+        crew.play_through("popAll").await;
+        crew.play_through("Stop").await;
+        tokio::time::sleep(HOLD / 2).await;
+        assert!(!crew.crew.delivered("taken-back").await, "{scenario}");
+        assert_eq!(crew.typed().await.len(), 1, "{scenario}: held first");
+        tokio::time::sleep(HOLD).await;
+        assert_eq!(crew.typed().await.len(), 2, "{scenario}");
+    }
 }
 
 // Their holds run out in one pass, which must not type them again as one turn, whether the
@@ -600,13 +661,187 @@ async fn a_message_is_not_received_by_an_earlier_ones_equal_prompt() {
     assert!(crew.crew.delivered("again").await);
     assert_eq!(crew.typed().await.len(), 1);
 
-    let mut crew = Playback::of("absorbed_mid_turn").await;
-    crew.play_through("PreToolUse").await;
-    crew.send("first", "Waiting message 1.").await;
-    crew.play_through("enqueue").await;
-    crew.send("again", "Waiting message 1.").await;
-    crew.play_through("attachment").await;
-    assert_eq!((crew.crew.delivered("first").await, crew.crew.delivered("again").await), (true, false));
+    // The earlier one is flotilla's own, or one this daemon knows nothing of.
+    for known in [true, false] {
+        let mut crew = Playback::of("absorbed_mid_turn").await;
+        crew.play_through("PreToolUse").await;
+        if known {
+            crew.send("first", "Waiting message 1.").await;
+        }
+        crew.play_through("enqueue").await;
+        crew.send("again", "Waiting message 1.").await;
+        crew.play_through("attachment").await;
+        assert!(!crew.crew.delivered("again").await, "known {known}");
+        assert_eq!(crew.crew.delivered("first").await, known);
+    }
+}
+
+// Behaviour (#5477): typed while the prompt before it had hooks still running, each is queued by a
+// line without its text. It is held past its hold while its turn is to come, and received as it gets it.
+#[tokio::test(start_paused = true)]
+async fn a_message_queued_without_its_text_is_received_as_it_gets_a_turn() {
+    let mut crew = Playback::of("queued_before_its_hooks").await;
+    crew.brief().await;
+    for (name, body) in [("first", "Waiting message 1."), ("second", "Waiting message 2.")] {
+        crew.send(name, body).await;
+        crew.play_through("enqueue").await;
+    }
+    tokio::time::sleep(2 * HOLD).await;
+    crew.play_through("Stop").await;
+    assert!(!crew.crew.delivered("first").await && !crew.crew.delivered("second").await, "both are still queued");
+    crew.play_through("queued").await;
+    assert_eq!((crew.crew.delivered("first").await, crew.crew.delivered("second").await), (true, false));
+    crew.play_through("queued").await;
+    assert!(crew.crew.delivered("second").await);
+    assert_eq!(crew.typed().await.len(), 2);
+}
+
+/// When the daemon or the launch of [`a_message_queued_without_its_text_is_received_across_an_end`] goes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ends {
+    /// The daemon restarts while both are queued.
+    DaemonWhileQueued,
+    /// The daemon is down while both are taken up.
+    DaemonAsTakenUp,
+    /// The launch ends after that, before the next daemon starts.
+    Both,
+    /// The launch ends before its daemon reads the lines that take them up.
+    Launch,
+}
+
+// Each was typed as a turn of its own, which the next daemon must not take for one turn unseen.
+#[tokio::test(start_paused = true)]
+async fn a_message_queued_without_its_text_is_received_across_an_end() {
+    for ends in [Ends::DaemonWhileQueued, Ends::DaemonAsTakenUp, Ends::Both, Ends::Launch] {
+        let mut crew = Playback::of("queued_before_its_hooks").await;
+        crew.brief().await;
+        for (name, body) in [("first", "Waiting message 1."), ("second", "Waiting message 2.")] {
+            crew.send(name, body).await;
+            crew.play_through("enqueue").await;
+        }
+        let first = crew.crew.launch.clone();
+        if ends == Ends::Launch {
+            for event in std::mem::take(&mut crew.events) {
+                event.line.iter().for_each(|line| crew.write(line));
+            }
+            crew.end(&first).await;
+        } else {
+            crew.stop_daemon().await;
+            if ends == Ends::DaemonWhileQueued {
+                tokio::time::sleep(2 * HOLD).await;
+                crew.start_daemon().await;
+                assert_eq!(crew.typed().await.len(), 2, "{ends:?}: neither is typed again");
+                assert!(!crew.crew.delivered("first").await && !crew.crew.delivered("second").await, "{ends:?}");
+            }
+            crew.play_through("queued").await;
+            crew.play_through("queued").await;
+            if ends == Ends::Both {
+                engine(&crew.crew.daemon).terminals.exited(&first, "rolled");
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            if ends != Ends::DaemonWhileQueued {
+                crew.start_daemon().await;
+            }
+        }
+        crew.settle().await;
+        for name in ["first", "second"] {
+            assert_eq!(crew.received_by(name).await, Some(first.clone()), "{ends:?}: {name}");
+        }
+        if matches!(ends, Ends::Both | Ends::Launch) {
+            crew.relaunch();
+            crew.settle().await;
+        }
+        assert_eq!(crew.typed().await.len(), 2, "{ends:?}: each is typed once");
+    }
+}
+
+// The first is queued without its text and the second with it, or, in a new session, both without it
+// by lines written only after both were typed.
+#[tokio::test(start_paused = true)]
+async fn equal_messages_queued_together_are_each_received_by_their_own_turn() {
+    for (scenario, restart) in [
+        ("equal_prompts", false),
+        ("equal_prompts", true),
+        ("equal_prompts_in_a_new_session", false),
+        ("equal_prompts_in_a_new_session", true),
+    ] {
+        let case = format!("{scenario}, restart {restart}");
+        let mut crew = Playback::of(scenario).await;
+        crew.brief().await;
+        crew.send("first", "Waiting message 1.").await;
+        if scenario == "equal_prompts" {
+            crew.play_through("PreToolUse").await;
+        } else {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        crew.send("second", "Waiting message 1.").await;
+        crew.play_through("enqueue").await;
+        if restart {
+            crew.stop_daemon().await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            crew.start_daemon().await;
+        }
+        crew.play_through("queued").await;
+        assert_eq!((crew.crew.delivered("first").await, crew.crew.delivered("second").await), (true, false), "{case}");
+        crew.play_through("queued").await;
+        assert!(crew.crew.delivered("second").await, "{case}");
+        assert_eq!(crew.typed().await.len(), 2, "{case}");
+    }
+}
+
+// Both lines without a text are of prompts a person typed: this message may be one of them until the
+// second is taken up, and is then held as one Claude Code has nothing of.
+#[tokio::test(start_paused = true)]
+async fn a_message_is_not_received_by_anothers_prompt_queued_without_its_text() {
+    let mut crew = Playback::of("queued_before_its_hooks").await;
+    crew.brief().await;
+    crew.send("lost", "A message Claude Code never had.").await;
+    crew.play_through("Stop").await;
+    tokio::time::sleep(2 * HOLD).await;
+    assert_eq!(crew.typed().await.len(), 1, "it may be queued");
+    crew.play_through("queued").await;
+    crew.play_through("queued").await;
+    assert!(!crew.crew.delivered("lost").await);
+    assert_eq!(crew.typed().await.len(), 1, "held first");
+    tokio::time::sleep(HOLD).await;
+    assert_eq!(crew.typed().await.len(), 2);
+}
+
+// The message taken back is not still queued: once the prompt typed after it is taken up, nothing is.
+#[tokio::test(start_paused = true)]
+async fn a_message_taken_back_is_not_held_by_a_later_prompt_queued_without_its_text() {
+    let mut crew = Playback::of("taken_back_then_anothers_prompt").await;
+    crew.brief().await;
+    crew.send("taken-back", "Taken back 1.").await;
+    crew.play_through("popAll").await;
+    crew.play_through("queued").await;
+    assert_eq!(crew.typed().await.len(), 1, "held first");
+    tokio::time::sleep(HOLD + Duration::from_secs(1)).await;
+    assert!(!crew.crew.delivered("taken-back").await);
+    assert_eq!(crew.typed().await.len(), 2);
+}
+
+// The second's own take-up is its receipt. It is the first's too: a person who took that back and sent
+// it again leaves the same lines.
+#[tokio::test(start_paused = true)]
+async fn a_message_is_received_though_an_equal_one_was_taken_back_before_it() {
+    for restart in [false, true] {
+        let mut crew = Playback::of("taken_back_then_an_equal_prompt").await;
+        crew.play_through("PreToolUse").await;
+        crew.send("first", "Taken back 1.").await;
+        crew.play_through("popAll").await;
+        crew.send("second", "Taken back 1.").await;
+        crew.play_through("enqueue").await;
+        if restart {
+            crew.stop_daemon().await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            crew.start_daemon().await;
+        }
+        crew.play_through("attachment").await;
+        assert!(crew.crew.delivered("first").await && crew.crew.delivered("second").await, "restart {restart}");
+        tokio::time::sleep(2 * HOLD).await;
+        assert_eq!(crew.typed().await.len(), 2, "restart {restart}");
+    }
 }
 
 const UNRECORDED: &str = "2.99.0";

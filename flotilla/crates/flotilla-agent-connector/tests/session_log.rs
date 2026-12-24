@@ -96,7 +96,7 @@ fn a_prompt_names_the_texts_it_joins(tc: hegel::TestCase) {
     let texts: Vec<String> = tc.draw(gs::vecs(gs::from_regex("[ab]{1,3}").fullmatch(true)).min_size(1).max_size(6));
     let picks: Vec<bool> = tc.draw(gs::vecs(gs::booleans()).min_size(6).max_size(6));
     let typed: Vec<&str> = texts.iter().zip(&picks).filter(|(_, picked)| **picked).map(|(text, _)| text.as_str()).collect();
-    let record = |text: String| PromptRecord { fate: PromptFate::Queued, text, at: None };
+    let record = |text: String| PromptRecord { fate: PromptFate::Queued, text: Some(text), at: None };
 
     let named = record(typed.join("\n\n")).joins(&texts);
     assert_eq!(named.is_some(), !typed.is_empty());
