@@ -259,10 +259,7 @@ class StacksTest(Lane):
         one, two, three = self.stack(*self.THREE)
         self.git("checkout", "-q", "layer-2")
         self.commit("later", {"later": "x\n"})
-        moved = self.git("rev-parse", "HEAD")
-        (self.root / "during-trial").write_text(
-            f"git -C {self.work} push -q origin layer-2\n"
-            f"sed -i 's/{self.github.pull(two)['head']}/{moved}/' {self.root}/github.json\n")
+        (self.root / "during-trial").write_text(f"git -C {self.work} push -q origin layer-2\ngh pushed layer-2\n")
         self.drive()
         self.assertEqual(self.batches(), [[one, two, three]])
         self.assertEqual(self.states(one, two, three), ["merged", "open", "open"])
