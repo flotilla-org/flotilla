@@ -23,7 +23,7 @@ struct Body {
 pub struct SubjectPass {
     pipelines: [RenderPipeline; 2],
     layout: BindGroupLayout,
-    images: Option<([u32; 2], TextureView, TextureView)>,
+    images: gpu::LensScratch<(TextureView, TextureView)>,
     bodies: Vec<Body>,
 }
 
@@ -74,7 +74,7 @@ impl SubjectPass {
         Self {
             pipelines,
             layout,
-            images: None,
+            images: Default::default(),
             bodies: Vec::new(),
         }
     }
@@ -94,7 +94,7 @@ impl SubjectPass {
         }
         let size = lens.size;
         let d = lens.device;
-        if self.images.as_ref().is_none_or(|(old, ..)| *old != size) {
+        let (color, depth) = self.images.get(lens.first, size, || {
             let color = gpu::image(
                 d,
                 "Subject motion",
@@ -117,9 +117,8 @@ impl SubjectPass {
                     texture_binding_view_dimension: None,
                 })
                 .create_view(&Default::default());
-            self.images = Some((size, color, depth));
-        }
-        let (_, color, depth) = self.images.as_ref().unwrap();
+            (color, depth)
+        });
         self.bodies.clear();
         self.bodies.extend(subjects.iter().map(|s| {
             Body {

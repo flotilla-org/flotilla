@@ -38,7 +38,7 @@ pub struct MotionField {
     layout: BindGroupLayout,
     pipeline: RenderPipeline,
     uniform: Buffer,
-    image: Option<([u32; 2], TextureView)>,
+    image: gpu::LensScratch<TextureView>,
 }
 
 impl MotionField {
@@ -62,7 +62,7 @@ impl MotionField {
         Self {
             layout,
             pipeline,
-            image: None,
+            image: Default::default(),
             uniform: gpu::buffer(
                 d,
                 "Velocity",
@@ -89,14 +89,10 @@ impl MotionField {
         overrides: Option<&TextureView>,
     ) -> &TextureView {
         let size = lens.size;
-        if self.image.as_ref().is_none_or(|(old, _)| *old != size) {
+        let view = self.image.get(lens.first, size, || {
             let usage = TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC;
-            self.image = Some((
-                size,
-                gpu::image(lens.device, "Velocity", size, 1, 1, usage).view,
-            ));
-        }
-        let view = &self.image.as_ref().unwrap().1;
+            gpu::image(lens.device, "Velocity", size, 1, 1, usage).view
+        });
         let depth = lens.samples.axial.expect("MotionField needs axial_depth");
         let matrix = previous.map_or(Mat4::IDENTITY, |before| {
             reprojection(lens.view_projection, before)
@@ -139,7 +135,7 @@ pub struct MotionBlur {
     longest: RenderPipeline,
     spread: RenderPipeline,
     gather: RenderPipeline,
-    tiles: Option<([u32; 2], [TextureView; 2])>,
+    tiles: gpu::LensScratch<[TextureView; 2]>,
 }
 
 impl MotionBlur {
@@ -177,7 +173,7 @@ impl MotionBlur {
                 ..Default::default()
             }),
             layout,
-            tiles: None,
+            tiles: Default::default(),
         }
     }
 
@@ -193,8 +189,8 @@ impl MotionBlur {
         target: &TextureView,
     ) {
         let size = lens.size.map(|n| n.div_ceil(16));
-        if self.tiles.as_ref().is_none_or(|(old, _)| *old != size) {
-            let views = std::array::from_fn(|_| {
+        let [longest, around] = self.tiles.get(lens.first, size, || {
+            std::array::from_fn(|_| {
                 gpu::image(
                     lens.device,
                     "Motion tiles",
@@ -204,10 +200,8 @@ impl MotionBlur {
                     TextureUsages::RENDER_ATTACHMENT,
                 )
                 .view
-            });
-            self.tiles = Some((size, views));
-        }
-        let [longest, around] = &self.tiles.as_ref().unwrap().1;
+            })
+        });
         for (label, pipeline, tiles, to) in [
             ("Motion tiles", &self.longest, field, longest),
             ("Motion reach", &self.spread, longest, around),

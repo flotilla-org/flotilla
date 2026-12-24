@@ -170,6 +170,15 @@ on ticks 0, 12, 41 and 69 matched the eager reference byte for byte
 in both modes. Add `--nocapture` to the race command above to see
 the first-frame and worker times.
 
+## Mixed camera sizes
+
+Use `gpu::LensScratch<T>` for transient images that a pass fully overwrites.
+Key each access by `lens.first` and the exact extent. A single view that
+resizes keeps one allocation. A second size in the same frame gets another
+slot. Once the pass observes a full primary-only frame, the next first
+access releases its spare. Drop the owner to release inactive effects.
+Use distinct storage for history or any result consumed by a later lens.
+
 ## Optional motion
 
 A perspective layer can supply a velocity field, consume it as HDR blur,
@@ -201,7 +210,7 @@ self.blur.apply(lens, encoder, source, moves, target);
   poses between views. The pass uses pixel centres and two-sided triangles.
   It adds one RGBA16Float and one Depth32Float attachment per active extent
   (23.7 MiB at 1080p), plus one pose upload per nonempty view. The scratch
-  images persist until resize or drop. Use a custom writer for coverage,
+  images can retain two extents for mixed-size views. Use a custom writer for coverage,
   displaced vertices or skinning. See `independent_meshes_cross_behind_a_post`.
 * When one shader knows the visible subject at each pixel, use
   [reprojection](crates/world/src/motion.rs) and

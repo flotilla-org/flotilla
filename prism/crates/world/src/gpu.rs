@@ -469,3 +469,74 @@ fn grid_preserves_row_stride_and_provoking_vertices() {
     assert_eq!(a.len(), 36);
     assert_eq!(&b[30..], &[7, 8, 10, 10, 8, 11]);
 }
+
+/// Reusable per-extent scratch, shared sequentially across lenses. This is
+/// transient storage, not camera history. Overwrite before every read.
+/// With two different sizes, preserve the first while drawing the second.
+/// The second slot expires after a prepared frame with no other size.
+pub struct LensScratch<T> {
+    primary: Option<([u32; 2], T)>,
+    other: Option<([u32; 2], T)>,
+    used_other: bool,
+}
+
+impl<T> Default for LensScratch<T> {
+    fn default() -> Self {
+        Self {
+            primary: None,
+            other: None,
+            used_other: false,
+        }
+    }
+}
+
+impl<T> LensScratch<T> {
+    /// Pass Lens::first and the actual attachment extent. Use a separate
+    /// cache per device and format. Drop the cache to release both slots.
+    pub fn get(&mut self, first: bool, size: [u32; 2], create: impl FnOnce() -> T) -> &T {
+        let matches = |v: &([u32; 2], T)| v.0 == size;
+        if first {
+            if self.other.as_ref().is_some_and(matches) {
+                std::mem::swap(&mut self.primary, &mut self.other);
+            }
+            if !std::mem::take(&mut self.used_other) {
+                self.other = None;
+            }
+        }
+        let slot = if first || self.primary.is_none() || self.primary.as_ref().is_some_and(matches)
+        {
+            &mut self.primary
+        } else {
+            self.used_other = true;
+            &mut self.other
+        };
+        if !slot.as_ref().is_some_and(matches) {
+            *slot = Some((size, create()));
+        }
+        &slot.as_ref().unwrap().1
+    }
+}
+
+#[test]
+fn mixed_extents_keep_two_slots_then_release_the_unused_one() {
+    let mut scratch = LensScratch::default();
+    let mut allocations = 0;
+    let a = [1920, 1080];
+    let b = [640, 360];
+    for sizes in [[a, b], [b, a], [a, b], [a, a]] {
+        for (i, size) in sizes.into_iter().enumerate() {
+            assert_eq!(
+                *scratch.get(i == 0, size, || {
+                    allocations += 1;
+                    size
+                }),
+                size
+            );
+        }
+    }
+    assert_eq!(allocations, 2);
+    scratch.get(true, a, || panic!());
+    assert!(scratch.other.is_none());
+    scratch.get(true, b, || b);
+    assert!(scratch.other.is_none());
+}
