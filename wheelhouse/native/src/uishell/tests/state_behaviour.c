@@ -3545,7 +3545,7 @@ entry_point(CmdLine *cmdline)
         "\"subject.state\":{\"value\":{\"type\":\"text\",\"value\":\"Failed\"}}},\"unset\":[]}");
       String8 left = str8_lit("{\"source_id\":\"flotilla-tables\",\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"convoy\",\"id\":\"project:fleet/convoy:gone\"}},"
         "\"set\":{},\"unset\":[\"entity.kind\",\"entity.id\",\"subject.state\"]}");
-      String8 refused = str8_lit("convoy:project:fleet/convoy:gone: not dismissed: the fleet refused: HTTP ");
+      String8 refused = str8_lit("convoy:project:fleet/convoy:gone: not dismissed: the server answered ");
       UIShell_SidebarIntent dismiss = {.some = 1, .kind = WHEELHOUSE_INTENT_DISMISS_CONVOY,
         .entity = uishell_sidebar_entity(own_id, str8_lit("convoy"), gone)};
       StateCheck(uishell_sidebar_apply_from(own, failed.str, failed.size) == 1);

@@ -32,7 +32,7 @@ pub struct VerbAnswerView {
     /// As given to wheelhouse_tables_provider_run.
     pub window: u64,
     pub request: u64,
-    /// The fleet did it, and its row shows as much.
+    /// The fleet says it did it.
     pub done: u32,
     /// Why not, when not `done`.
     pub why: Text,

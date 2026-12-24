@@ -421,9 +421,7 @@ impl Provider {
             self.relisting = true;
             self.watcher.read_after(LISTING, "/tables", RELIST);
         }
-        let changes = self.subjects.changes();
-        self.runs.settle(&self.subjects);
-        changes
+        self.subjects.changes()
     }
 
     /// Runs the fleet's `verb` on `subject`, `reason` its one parameter,
@@ -433,7 +431,7 @@ impl Provider {
     pub fn run(&mut self, ticket: Ticket, verb: &str, subject: Subject, reason: &str) {
         match self.binding.as_ref().and_then(Following::status) {
             Some(status) => self.runs.refuse(ticket, format!("the fleet can't be reached ({status})")),
-            None => self.runs.start(ticket, verb, subject, reason, &self.subjects, &self.watcher),
+            None => self.runs.start(ticket, verb, subject, reason, &self.watcher),
         }
     }
 

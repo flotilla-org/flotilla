@@ -2805,12 +2805,16 @@ impl Sidebar {
                     self.fail(entity, error, false);
                 }
             }
-            // One that has left meanwhile is dismissed, whoever did it.
+            // One that has left meanwhile is dismissed, whoever did it. The
+            // fleet may say so of one it left as it was, or whose row is yet
+            // to come: that is said until the convoy leaves.
             Pending::Dismiss(entity) => {
-                if let Err(error) = result {
-                    if self.state.convoy_dismissible(&entity) {
-                        self.fail(entity, format!("not dismissed: {error}"), true);
-                    }
+                if self.state.convoy_dismissible(&entity) {
+                    let said = match result {
+                        Ok(_) => "the fleet says it is dismissed, but it is still failed".to_owned(),
+                        Err(error) => format!("not dismissed: {error}"),
+                    };
+                    self.fail(entity, said, true);
                 }
             }
             Pending::Materialize(entity, request) => match result {

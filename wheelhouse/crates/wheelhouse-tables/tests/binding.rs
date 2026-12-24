@@ -577,21 +577,22 @@ fn a_dismissal_reaches_the_fleet_over_the_binding() {
     remote.until("the request", |r| !r.asked().is_empty());
     remote.fake.push(convoys("Abandoned"));
     assert_eq!(remote.answer(), Ok(()));
+    remote.until("it leaves", |r| !r.fleet());
     let asked = remote.asked();
     assert_eq!(asked.len(), 1);
     assert_eq!((&asked[0]["subjects"], &asked[0]["params"]), (&json!([FAILED]), &json!({"reason": "Dismissed from Wheelhouse"})));
-    assert!(!remote.fleet() && remote.said().is_empty());
+    assert!(remote.said().is_empty());
 }
 
 /// A fleet that says it is done and leaves the convoy Failed, as flotillad
-/// does with a run that has already ended, is not taken at its word. What
-/// it says goes if the convoy does leave later.
+/// does with a run that has already ended, is not taken at its word, until
+/// the convoy does leave.
 #[test]
 fn a_dismissal_that_changes_nothing_says_so_until_the_convoy_leaves() {
     let mut remote = Remote::failed("unmoved", || outcome(json!({"status": "done"})));
     remote.dismiss();
-    remote.answer().unwrap_err();
-    assert_eq!(remote.said(), ["not dismissed: the fleet answered that it was done, but it is still Failed"]);
+    assert_eq!(remote.answer(), Ok(()));
+    assert_eq!(remote.said(), ["the fleet says it is dismissed, but it is still failed"]);
     remote.fake.push(convoys("Abandoned"));
     remote.until("it leaves", |r| !r.fleet());
     assert!(remote.said().is_empty());
@@ -602,13 +603,13 @@ fn a_dismissal_that_changes_nothing_says_so_until_the_convoy_leaves() {
 fn a_dismissal_the_fleet_does_not_do_says_why() {
     let refusal = serde_json::to_vec(&json!({"code": "forbidden", "message": "robin may not abandon it"})).unwrap();
     let cases = [
-        (outcome(json!({"status": "refused", "reason": "not yours"})), "the fleet refused: not yours"),
-        (outcome(json!({"status": "failed", "error": "its home is down"})), "the fleet couldn't: its home is down"),
-        (outcome(json!({"status": "not_applicable", "condition": ".status.phase != Landed"})), "it doesn't apply: .status.phase != Landed"),
-        ((403, refusal), "the fleet refused: HTTP 403: robin may not abandon it"),
-        ((404, b"no".to_vec()), "the fleet refused: HTTP 404"),
-        ((200, br#"{"invocation":"i","outcomes":[]}"#.to_vec()), "the fleet's answer says nothing of it"),
-        ((200, b"<html>".to_vec()), "the fleet's answer couldn't be read (HTTP 200)"),
+        (outcome(json!({"status": "refused", "reason": "not yours"})), "not yours"),
+        (outcome(json!({"status": "failed", "error": "its home is down"})), "its home is down"),
+        (outcome(json!({"status": "not_applicable", "condition": ".status.phase != Landed"})), ".status.phase != Landed"),
+        ((403, refusal), "the server answered 403: robin may not abandon it"),
+        ((404, b"no".to_vec()), "the server answered 404"),
+        ((200, br#"{"invocation":"i","outcomes":[]}"#.to_vec()), "no outcome"),
+        ((200, b"<html>".to_vec()), "the server answered 200"),
     ];
     let next = Arc::new(Mutex::new(cases[0].0.clone()));
     let answer = next.clone();
@@ -644,7 +645,7 @@ fn a_dismissal_carried_on_as_a_command_is_followed() {
     remote.fake.push(convoys("Failed"));
     remote.until("the failure", |r| find(&r.sidebar, "convoy", "coder").is_some_and(|node| node.dismissible));
     remote.dismiss();
-    assert_eq!(remote.answer(), Err("the fleet couldn't: it was held".to_owned()));
+    assert_eq!(remote.answer(), Err("it was held".to_owned()));
 }
 
 /// With no way to the fleet, the person hears so at once, and nothing is

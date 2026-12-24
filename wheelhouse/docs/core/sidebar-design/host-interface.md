@@ -88,9 +88,8 @@ An INVOKE_VERB runs a verb of the fleet its entity was read from: Dismiss runs
 (`wheelhouse_tables_provider_run`), which sends it over the connection the
 tables are read on, so this machine needs no `flotilla`. The answer comes back
 from `wheelhouse_tables_provider_answer`, and the host completes the request
-with it. A fleet that answers that it is done has five seconds to change the
-entity's state; after that the verb is taken to have changed nothing. Why a
-dismissal failed is one of the sidebar's errors, the newest first, until the
+with it. A dismissal that failed, or that the fleet says is done while the
+convoy is still failed, is one of the sidebar's errors, the newest first, until the
 convoy goes, it is dismissed again, or `wheelhouse_clear_errors`.
 
 ## Records

@@ -3628,7 +3628,7 @@ typedef struct {
   // As given to wheelhouse_tables_provider_run.
   uint64_t window;
   uint64_t request;
-  // The fleet did it, and its row shows as much.
+  // The fleet says it did it.
   uint32_t done;
   // Why not, when not `done`.
   WheelhouseText why;
