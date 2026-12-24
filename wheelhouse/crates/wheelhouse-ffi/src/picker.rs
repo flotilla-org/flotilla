@@ -94,9 +94,9 @@ pub struct PickerView {
     pub options: u32,
     pub rows: *const PickerRowView,
     pub row_count: usize,
-    /// The row whose menu is open, from its chip when `at_chip`; NULL for none.
+    /// The row whose menu is open, at the chip or the row that is `open`; NULL
+    /// for none.
     pub menu: *const PickerRowView,
-    pub at_chip: u32,
     pub changed: Text,
     pub troubles: *const PickerTroubleView,
     pub trouble_count: usize,
@@ -259,7 +259,6 @@ impl Shown {
             rows: self.rows.as_ptr(),
             row_count: self.rows.len(),
             menu: self.menu.as_ref().map_or(ptr::null(), ptr::from_ref),
-            at_chip: view.at_chip as u32,
             changed: Text::borrowed(&view.changed),
             troubles: self.troubles.as_ptr(),
             trouble_count: self.troubles.len(),

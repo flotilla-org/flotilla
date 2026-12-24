@@ -74,6 +74,7 @@ fn a_pickers_frames_allocate_nothing_before_a_start_or_while_it_waits() {
         workflow: "conversation".into(),
         brief: "Let's go over the picker".into(),
         choices: Choices::default(),
+        ..ConvoyStart::default()
     };
     let started = allocations(|| drop(fleet.sidebar.dispatch(Action::StartConvoy { workspace, start }).unwrap()));
     eprintln!("Start: {started} allocations");

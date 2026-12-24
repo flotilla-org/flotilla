@@ -7,7 +7,7 @@ mod support;
 use binnacle_described::Listing;
 use support::*;
 use wheelhouse_core::lifecycle::Home;
-use wheelhouse_core::picker::{Choices, ConvoyStart};
+use wheelhouse_core::picker::ConvoyStart;
 use wheelhouse_core::sidebar::{Action, HostEffect, Workspace};
 use wheelhouse_core::{tab_workspace_id, EntityRef, Sidebar, WorkspaceId};
 use wheelhouse_tables::Subjects;
@@ -47,8 +47,7 @@ fn picker(sidebar: &mut Sidebar, tab: u64, provider: Option<&str>) -> WorkspaceI
 }
 
 fn start(sidebar: &mut Sidebar, workspace: WorkspaceId) -> Result<Vec<HostEffect>, String> {
-    let start =
-        ConvoyStart { project: "wheelhouse".into(), workflow: "task".into(), brief: "Go".into(), choices: Choices::new(Vec::new()) };
+    let start = ConvoyStart { project: "wheelhouse".into(), workflow: "task".into(), brief: "Go".into(), ..ConvoyStart::default() };
     sidebar.dispatch(Action::StartConvoy { workspace, start })
 }
 

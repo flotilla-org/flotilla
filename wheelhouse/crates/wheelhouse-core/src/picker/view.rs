@@ -19,9 +19,8 @@ pub struct View {
     pub options: bool,
     /// The rows under the message box: all of them with Options open, else those a workflow needs.
     pub rows: Vec<Row>,
-    /// The row whose menu is open, and whether from its chip.
+    /// The row whose menu is open.
     pub menu: Option<Row>,
-    pub at_chip: bool,
     /// What the last choice changed, with the choices it dropped to restore.
     pub changed: String,
     pub troubles: Vec<Trouble>,
@@ -170,7 +169,6 @@ impl Form {
             }
             if open && view.menu.is_none() {
                 view.menu = Some(row.clone());
-                view.at_chip = self.at_chip;
             }
             let empty = row.kind == RowKind::Many && row.choices.is_empty();
             if (self.options && !empty) || field.required() {

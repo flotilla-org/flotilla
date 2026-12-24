@@ -47,8 +47,8 @@ Terminal and Empty workspace are Wheelhouse's own, and need no answer.
 - A model picked with no harness brings the harness that goes with it, which
   flotilla names in the model's option. It is sent with the model, so the start
   uses the one shown. It is no pick: it has no Undo, changes with the model, and
-  the models it does not run are not said to clash. Remembered with its model,
-  it is still the model's.
+  the models it does not run are not said to clash. It is not remembered:
+  the next picker has it from the model again.
 - A draw shows as "Usually codex", or "Either main or second" when none is
   likelier, until the start settles it.
 - One preview runs at a time. While an answer is due, each value stays as it

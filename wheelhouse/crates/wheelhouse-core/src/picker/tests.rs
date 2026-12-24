@@ -226,11 +226,17 @@ fn a_model_picked_alone_brings_the_harness_that_goes_with_it() {
     answer(&mut form);
     assert_eq!((says(&form, "Harness"), form.view().changed), (pair("codex", "goes with astra"), String::new()));
 
-    // Remembered, it is still the model's harness and no pick.
-    let mut memory = Memory::default();
-    memory.started(&form.start("Go").unwrap());
-    let form = on("talk", &memory);
-    assert_eq!((says(&form, "Model"), says(&form, "Harness")), (pair("astra", "from last time"), pair("codex", "goes with astra")));
+    // The next picker has it from the model again; a harness that was picked is a pick there too.
+    let next = |form: &Form| {
+        let mut memory = Memory::default();
+        memory.started(&form.start("Go").unwrap());
+        let form = on("talk", &memory);
+        (says(&form, "Model"), says(&form, "Harness"))
+    };
+    assert_eq!(next(&form), (pair("astra", "from last time"), pair("codex", "goes with astra")));
+    form.choose("harness=code", "codex", &Memory::default()).unwrap();
+    answer(&mut form);
+    assert_eq!(next(&form), (pair("astra", "from last time"), pair("codex", "from last time")));
 }
 
 #[test]
@@ -238,28 +244,22 @@ fn a_menu_opens_from_a_row_or_its_chip_and_closes_on_a_choice() {
     let mut form = on("talk", &Memory::default());
     let shown = |form: &Form| {
         let view = form.view();
-        (
-            view.menu.map(|menu| menu.key),
-            view.at_chip,
-            view.more,
-            view.chips.iter().any(|chip| chip.open),
-            view.rows.iter().any(|row| row.open),
-        )
+        (view.menu.map(|menu| menu.key), view.more, view.chips.iter().any(|chip| chip.open), view.rows.iter().any(|row| row.open))
     };
     let model = || Some("model=code".to_owned());
     form.toggle_chip("model=code");
-    assert_eq!(shown(&form), (model(), true, false, true, false));
+    assert_eq!(shown(&form), (model(), false, true, false));
     form.toggle_row("model=code");
-    assert_eq!(shown(&form), (model(), false, false, false, true));
+    assert_eq!(shown(&form), (model(), false, false, true));
     form.toggle_more();
-    assert_eq!(shown(&form), (None, false, true, false, false), "one at a time");
+    assert_eq!(shown(&form), (None, true, false, false), "one at a time");
     form.toggle_chip("model=code");
-    assert_eq!(shown(&form), (model(), true, false, true, false), "nor More with a chip's");
+    assert_eq!(shown(&form), (model(), false, true, false), "nor More with a chip's");
     form.close_menu();
-    assert_eq!(shown(&form), (None, false, false, false, false));
+    assert_eq!(shown(&form), (None, false, false, false));
     form.toggle_chip("model=code");
     form.choose("model=code", "opus", &Memory::default()).unwrap();
-    assert_eq!(shown(&form), (None, false, false, false, false));
+    assert_eq!(shown(&form), (None, false, false, false));
 }
 
 #[test]
@@ -433,10 +433,7 @@ fn choices_are_remembered_per_project_and_workflow_without_the_title() {
     let mut memory = Memory::default();
     memory.started(&form.start("Go").unwrap());
     let memory: Memory = serde_json::from_str(&serde_json::to_string(&memory).unwrap()).unwrap();
-    assert_eq!(
-        memory.choices("flotilla", "talk"),
-        Choices::new([("harness=code".into(), vec![CLAUDE.into()]), ("model=code".into(), vec!["sonnet".into()])])
-    );
+    assert_eq!(memory.choices("flotilla", "talk"), Choices::new([("model=code".into(), vec!["sonnet".into()])]));
     assert_eq!(memory.choices("flotilla", "build"), Choices::default());
     assert_eq!(memory.choices("fleet", "talk"), Choices::default());
 

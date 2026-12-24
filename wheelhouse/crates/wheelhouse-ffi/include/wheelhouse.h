@@ -2922,9 +2922,9 @@ typedef struct {
   uint32_t options;
   const WheelhousePickerRow *rows;
   size_t row_count;
-  // The row whose menu is open, from its chip when `at_chip`; NULL for none.
+  // The row whose menu is open, at the chip or the row that is `open`; NULL
+  // for none.
   const WheelhousePickerRow *menu;
-  uint32_t at_chip;
   WheelhouseText changed;
   const WheelhousePickerTrouble *troubles;
   size_t trouble_count;

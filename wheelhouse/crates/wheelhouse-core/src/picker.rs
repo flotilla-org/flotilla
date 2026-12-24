@@ -70,6 +70,10 @@ impl Choices {
         flags
     }
 
+    fn with(&self, more: &Self) -> Self {
+        Self(self.0.iter().chain(&more.0).map(|(key, values)| (key.clone(), values.clone())).collect())
+    }
+
     fn without(&self, key: &str) -> Self {
         Self(self.0.iter().filter(|(held, _)| *held != key).map(|(key, values)| (key.clone(), values.clone())).collect())
     }
@@ -103,6 +107,10 @@ pub struct ConvoyStart {
     pub brief: String,
     #[serde(default)]
     pub choices: Choices,
+    /// The harness that goes with each model chosen without one: sent with it, and no choice to
+    /// remember.
+    #[serde(skip)]
+    pub harnesses: Choices,
 }
 
 impl ConvoyStart {
@@ -162,7 +170,7 @@ impl ConvoyStart {
         let mut argv = flotilla(daemon, ["convoy", "start"]);
         argv.extend([format!("--project={}", self.project), format!("--workflow={}", self.workflow)]);
         argv.push(format!("--instruction={}", self.brief));
-        argv.extend(self.choices.flags());
+        argv.extend(self.choices.with(&self.harnesses).flags());
         argv
     }
 }
@@ -299,7 +307,6 @@ impl Form {
             }
             self.undone.clear();
             self.answer = Some((request, answer));
-            self.leave_harnesses();
         } else if self.settled().is_some_and(|preview| self.undoable(preview).iter().any(|key| request == self.request(Some(key)))) {
             self.undone.insert(request, answer);
         }
@@ -352,7 +359,6 @@ impl Form {
             clashes.into_iter().next().filter(|_| !dropped.is_empty()).map(|clash| Replaced { before, dropped, reason: clash.reason });
         self.row = None;
         self.texts += 1;
-        self.leave_harnesses();
         Ok(())
     }
 
@@ -363,15 +369,6 @@ impl Form {
         let chosen = self.chosen.get(&model)?.values.first()?;
         let offer = self.known.as_ref()?.field(&model)?.options.iter().find(|offer| offer.value == *chosen)?;
         Some((chosen, offer.harness.as_deref()?))
-    }
-
-    /// A last start's harness that only went with its model goes with this one's.
-    fn leave_harnesses(&mut self) {
-        let goes = |key: &String, chosen: &Chosen| {
-            chosen.last_time && self.goes_with(key).is_some_and(|(_, harness)| chosen.values.first().is_some_and(|held| held == harness))
-        };
-        let left: Vec<String> = self.chosen.iter().filter(|(key, chosen)| goes(key, chosen)).map(|(key, _)| key.clone()).collect();
-        self.chosen.retain(|key, _| !left.contains(key));
     }
 
     /// The person's own choices `clash` is about.
@@ -464,11 +461,13 @@ impl Form {
 
     /// The start as chosen so far, whether or not flotilla would take it.
     fn written(&self, message: &str) -> Option<ConvoyStart> {
+        let choices = self.choices(None);
         Some(ConvoyStart {
+            harnesses: self.harnesses(&choices),
             project: self.project_name()?,
             workflow: self.workflow.clone()?,
             brief: message.to_owned(),
-            choices: self.choices(None),
+            choices,
         })
     }
 
@@ -498,7 +497,6 @@ impl Form {
             }
             _ => Chosens::new(),
         };
-        self.leave_harnesses();
     }
 
     /// The project the start goes to: the one chosen, or `+` was pressed in, or flotilla's own.
@@ -507,18 +505,19 @@ impl Form {
         self.project.clone().or_else(|| self.origin.clone()).or_else(flotillas)
     }
 
-    /// The person's choices, less `without`'s, and the harness that goes with each model chosen
-    /// without one.
+    /// The person's choices, less `without`'s.
     fn choices(&self, without: Option<&str>) -> Choices {
         let own = self.chosen.iter().filter(|(key, _)| without != Some(key.as_str()));
-        let mut choices: BTreeMap<_, _> = own.map(|(key, chosen)| (key.clone(), chosen.values.clone())).collect();
-        let harnesses: Vec<String> = choices.keys().filter_map(|key| Some(format!("harness={}", key.strip_prefix("model=")?))).collect();
-        for key in harnesses {
-            if let Some((_, harness)) = self.goes_with(&key) {
-                choices.entry(key).or_insert_with(|| vec![harness.to_owned()]);
-            }
-        }
-        Choices(choices)
+        Choices(own.map(|(key, chosen)| (key.clone(), chosen.values.clone())).collect())
+    }
+
+    /// The harness that goes with each model in `choices` that has none there.
+    fn harnesses(&self, choices: &Choices) -> Choices {
+        let keys = choices.0.keys().filter_map(|key| Some(format!("harness={}", key.strip_prefix("model=")?)));
+        let bare = keys.filter(|key| !choices.0.contains_key(key));
+        Choices(
+            bare.filter_map(|key| self.goes_with(&key).map(|(_, harness)| vec![harness.to_owned()]).map(|values| (key, values))).collect(),
+        )
     }
 
     fn request(&self, without: Option<&str>) -> Request {
@@ -527,7 +526,8 @@ impl Form {
         request.extend(project.map(|project| format!("--project={project}")));
         request.extend(self.workflow.as_ref().map(|workflow| format!("--workflow={workflow}")));
         // The title changes nothing else, so typing one asks nothing.
-        request.extend(self.choices(without).without(TITLE).flags());
+        let choices = self.choices(without).without(TITLE);
+        request.extend(choices.with(&self.harnesses(&choices)).flags());
         request
     }
 
