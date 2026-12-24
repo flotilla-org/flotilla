@@ -25,6 +25,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
+        atomic::AtomicBool,
         atomic::{AtomicU64, Ordering},
         Arc, Mutex,
     },
@@ -49,7 +50,7 @@ use tender_types::api::{Instance, PublicationEntry};
 
 use super::{
     dummy_crew::DummyCrewInstalled,
-    fearnought::{ClaudeOnPath, OnPath},
+    fearnought::{ClaudeOnPath, LateTestFeeder, OnPath},
     tender::TestTender,
 };
 use flotilla_dummy_fleet::{
@@ -118,6 +119,7 @@ struct Composition {
     host_direct: bool,
     fearnought: bool,
     feeders: bool,
+    test_feeder_answers: Option<Arc<AtomicBool>>,
     claude_code: bool,
     tender: Option<Arc<TestTender>>,
     /// The store session logs ship to, kept across restarts as a fleet store outlives a daemon.
@@ -193,6 +195,8 @@ impl TestDaemon {
         /// With `fearnought`, put its feeders there too; the fleet release installs the server alone.
         #[builder(default = true)]
         feeders: bool,
+        /// With `fearnought`, the probe for the test feeder gives no answer until this is set.
+        test_feeder_answers: Option<Arc<AtomicBool>>,
         /// Put Claude Code on the host's PATH, so its roles can be placed there; nothing runs it.
         #[builder(default)]
         claude_code: bool,
@@ -229,6 +233,7 @@ impl TestDaemon {
             host_direct,
             fearnought,
             feeders,
+            test_feeder_answers,
             claude_code,
             tender: match tender_of {
                 Some(daemon) => Some(Arc::clone(daemon.composition.tender.as_ref().expect("a TestDaemon started with Tender"))),
@@ -337,7 +342,10 @@ fn skill_supply(dir: &HostDir) -> std::path::PathBuf {
 fn discovery(dir: &HostDir, composition: &Composition) -> flotilla_discovery::DiscoveryRuntime {
     let mut discovery = fake_discovery_with_host_directories(dir.path());
     if composition.fearnought {
-        Arc::get_mut(&mut discovery.host_detectors).expect("unshared detectors").push(Box::new(OnPath { feeders: composition.feeders }));
+        let detectors = Arc::get_mut(&mut discovery.host_detectors).expect("unshared detectors");
+        let late = composition.test_feeder_answers.clone();
+        detectors.push(Box::new(OnPath { feeders: composition.feeders, late: late.is_some() }));
+        detectors.extend(late.map(|answers| Box::new(LateTestFeeder(answers)) as _));
     }
     if composition.claude_code {
         Arc::get_mut(&mut discovery.host_detectors).expect("unshared detectors").push(Box::new(ClaudeOnPath));

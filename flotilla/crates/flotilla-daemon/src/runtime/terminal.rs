@@ -10,7 +10,6 @@ use flotilla_agent::adapter::AgentLaunchRequest;
 use flotilla_agent::adapter::AgentRequirement;
 use flotilla_agent::{CLAUDE_CODE_HOOK_TOKEN_ENV, CLAUDE_CODE_HOOK_URL_ENV};
 use flotilla_agent_connector::TUI_SHAPE;
-use flotilla_capability_contract::SessionCapabilitySource;
 use flotilla_credentials::crew_git_identity_environment;
 use flotilla_discovery::registry::ProviderRegistry;
 use flotilla_environment::environment::VesselAgent;
@@ -23,10 +22,9 @@ use flotilla_provisioning::engine::terminal_actuator::{
 };
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
-    terminal_reads,
     terminal_records::{AgentLaunch, TerminalLaunchFacts, TerminalLaunchSource, TerminalRecord},
     vessel_reads,
-    vessel_records::{launched, work_of},
+    vessel_records::{launched, work_of, VesselRecord},
     FulfilmentKind, Host, ResourceObject, TerminalAttentionSource, TerminalAttentionState, TerminalCrewContext, TerminalOccupancy,
     CREDENTIAL_PERMISSIONS_SESSION_TAG, CREDENTIAL_REF_SESSION_TAG, CREDENTIAL_SCOPES_SESSION_TAG,
 };
@@ -38,18 +36,19 @@ use tracing::{debug, info, warn};
 
 use super::access_layer::{deliver_access, deliver_host_account, AccessDelivered, AccessLaunch};
 use super::account_access::AccountLaunch;
-use super::credentials::RuntimeSessionCapabilities;
+use super::agent_exit::{exited_at_every_launch, gave_up};
+use super::crew_launch::{brief_body, build_environment, complete_brief, crew_environment, place_adapter, place_environment, BriefedCrew};
 use super::environments::backing_gone_now;
 use super::last_output::last_output;
 use super::restore::{rebuild_home, Launching};
-use super::ssh_host_vessels::{apply_reach_environment, compose_session_environment, vessel_base, VesselAccess};
+use super::ssh_host_vessels::{compose_session_environment, vessel_base, VesselAccess};
 use super::state::ControllerRuntimeState;
 use crate::blobs::BlobDigest;
 use crate::blobs::BlobStore;
 use crate::kind_reads::card_records;
 use crate::server::HookLaunch;
-use flotilla_agent::adapter::{CLAUDE_CODE_SHELL_ENV, FLOTILLA_ENVIRONMENT_ID_ENV};
-use flotilla_crew::crew_capabilities::CardRecords;
+use flotilla_agent::adapter::CLAUDE_CODE_SHELL_ENV;
+use flotilla_crew::crew_capabilities::{CardRecords, CardSeat};
 
 /// What one turn's typing into a crew's terminal came to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -436,42 +435,14 @@ impl TerminalControllerRuntime {
         bound_material.extend(launch.env.get("PATH").map(|path| ("PATH".to_string(), path.clone())));
         let mut declared_env = launch.env.clone();
         declared_env.extend(credential_env);
-        if launch.environment == self.state.host_direct_environment_name {
-            if let Some(socket) = self.state.daemon.daemon_socket_path().await {
-                declared_env.insert("FLOTILLA_DAEMON_SOCKET".into(), socket.display().to_string());
-            }
-        }
         credential_env = declared_env.into_iter().collect();
-        // #3655: containment is a property of the session. A session in a
-        // flotilla environment names it, and its harness takes the contained
-        // path; the daemon host's own host-direct session does not.
-        if let Some(access) = &vessel {
-            // #3618, #3792: an SSH host's crews reach the daemon through
-            // their vessel agent's forward, with the generation's CLI on PATH.
-            apply_reach_environment(&mut credential_env, &launch.environment, &access.paths);
-        } else if launch.environment != self.state.host_direct_environment_name {
-            // A provisioned vessel's container already names its environment;
-            // the session states it too, so the harness sees what it runs in.
-            credential_env.retain(|(key, _)| key != FLOTILLA_ENVIRONMENT_ID_ENV);
-            credential_env.push((FLOTILLA_ENVIRONMENT_ID_ENV.to_string(), launch.environment.clone()));
-        } else {
-            // The daemon host's own session is never contained, whatever a
-            // declared or delivered environment claims.
-            credential_env.retain(|(key, _)| key != FLOTILLA_ENVIRONMENT_ID_ENV);
-        }
+        place_environment(&self.state, &launch.environment, vessel.as_deref(), &mut credential_env).await;
         let (command, mut env, crew) = match &launch.source {
             TerminalLaunchSource::Tool { command } => (command.clone(), credential_env.clone(), None),
             TerminalLaunchSource::Agent { brief, .. } => {
                 let context = &self.crew_context(launch)?;
                 let mut materialized_brief = brief.clone();
-                if let Some(digest) = &brief.artifact_digest {
-                    let store = self.state.blob_store.as_ref().ok_or("brief blob store unavailable")?;
-                    let digest = BlobDigest::parse(digest)?;
-                    let body =
-                        store.get(&digest).await?.ok_or_else(|| format!("brief artifact blob {} is unavailable", digest.as_str()))?;
-                    materialized_brief.content =
-                        String::from_utf8(body).map_err(|error| format!("brief artifact is not UTF-8: {error}"))?;
-                }
+                materialized_brief.content = brief_body(&self.state, brief).await?;
                 let requirement = requirement_of(launch)?;
                 let declarations = self.state.daemon.discovery_runtime().account_declarations();
                 let access = declarations.access(&requirement.adapter);
@@ -523,57 +494,14 @@ impl TerminalControllerRuntime {
                 bound_material.retain(|(key, _)| !accessed.iter().any(|(name, _)| name == key));
                 bound_material.extend(accessed.iter().cloned());
                 credential_env.extend(accessed);
-                if let Some(store) = &self.state.credential_store {
-                    store.record_capability_endpoints(&launch.environment, name, &credential_env).await;
-                    let card = async {
-                        let credentials = store.credentials(&launch.environment, &credential_refs).await?;
-                        flotilla_crew::crew_capabilities::session_card(
-                            &card_records(&self.state.daemon.resource_reads()),
-                            &context.namespace,
-                            &context.convoy,
-                            &terminal_reads::of_launch(self.state.daemon.lifecycle_reads().as_ref(), launch.clone())?,
-                            &credentials,
-                            &RuntimeSessionCapabilities { state: Arc::downgrade(&self.state) }.endpoints(&launch.environment, name).await?,
-                            self.state.daemon.lifecycle_reads(),
-                            &*self.state.daemon.account_records(),
-                        )
-                        .await
-                    }
-                    .await;
-                    let card = match card {
-                        Ok(card) => card,
-                        Err(error) => {
-                            warn!(session = %name, %error, "failed to construct advisory launch capability card");
-                            self.state.daemon.retry_capability_card(&context.namespace, name);
-                            format!("{}\n\nCapabilities are currently unavailable. Run `flotilla crew capabilities` when unsure or after the service recovers.\n", flotilla_agent::adapter::CAPABILITIES_HEADING.trim_start())
-                        }
-                    };
-                    if let Err(error) = self.state.daemon.observe_launch_capability_card(&context.namespace, name, &card).await {
-                        warn!(session = %name, %error, "failed to persist launch capability observation");
-                    }
-                    materialized_brief.content.push_str("\n\n");
-                    materialized_brief.content.push_str(&card);
-                }
-                // A crew relaunched into a role that has kept promises is told what it delivered,
-                // so it does not deliver them again.
-                let kept = flotilla_crew::crew_capabilities::kept_promises(
-                    &card_records(&self.state.daemon.resource_reads()),
-                    &self.state.daemon.convoy_engine_path(),
-                    self.state.daemon.lifecycle_reads().as_ref(),
-                    &context.namespace,
-                    &context.convoy,
-                    &context.vessel_ref,
-                    &launch.role,
-                )
-                .await;
-                match kept {
-                    Ok(Some(kept)) => {
-                        materialized_brief.content.push_str("\n\n");
-                        materialized_brief.content.push_str(&kept);
-                    }
-                    Ok(None) => {}
-                    Err(error) => warn!(session = %name, %error, "failed to read the promises this crew's role has kept"),
-                }
+                let holder = self.holder(launch)?;
+                let briefed = BriefedCrew {
+                    session: name,
+                    vessel: &holder,
+                    seat: CardSeat { role: &launch.role, cwd: &launch.cwd, env_ref: &launch.environment },
+                    credential_refs: &credential_refs,
+                };
+                complete_brief(&self.state, &briefed, &credential_env, &mut materialized_brief.content).await;
                 // Claude Code delivers hooks over HTTP: host-direct while flotillad listens on
                 // loopback TCP, and in a vessel with an environment of its own where its agent
                 // serves flotillad. SSH host vessels keep command hooks. The token binds the hooks to this terminal.
@@ -606,11 +534,8 @@ impl TerminalControllerRuntime {
                 let reads = self.state.daemon.resource_reads();
                 let cards = card_records(&reads);
                 let fulfilment_grants = fulfilment_grants_for_terminal(&cards, context).await;
-                // A crew's id is its launch name, unique and ordered within this home; a lookup
-                // of the crew by it also takes the home (owner's ruling, #3108).
-                let crew_id = launch.name.clone();
-                credential_env.retain(|(key, _)| key != "FLOTILLA_CREW_ID");
-                credential_env.push(("FLOTILLA_CREW_ID".to_string(), crew_id));
+                let named = (context.namespace.as_str(), context.convoy.as_str(), context.vessel_ref.as_str(), launch.role.as_str());
+                crew_environment(&mut credential_env, &launch.name, git_identity, named);
                 let vessel_name = Some(work_of(&context.convoy, launched(&context.vessel_ref)));
                 let version = placed_harness_version(&reads, &context.namespace, &context.convoy, vessel_name, &requirement.adapter).await;
                 let home = self.state.launched_home(&launch.environment, &credential_env, |environment| adapter.harness_home(environment));
@@ -637,44 +562,13 @@ impl TerminalControllerRuntime {
                 })?;
                 let crew = AgentLaunch { adapter: requirement.adapter, model: requirement.model, stance: plan.stance, home: None, version };
                 let mut env = plan.env;
-                env.retain(|(key, _)| !git_identity.iter().any(|(identity_key, _)| identity_key == key));
-                env.extend(git_identity);
-                env.extend([
-                    ("FLOTILLA_CONVOY".to_string(), context.convoy.clone()),
-                    ("FLOTILLA_VESSEL".to_string(), context.vessel_ref.clone()),
-                    ("FLOTILLA_CREW_ROLE".to_string(), launch.role.clone()),
-                    ("FLOTILLA_NAMESPACE".to_string(), context.namespace.clone()),
-                    ("FLOTILLA_TERMINAL_SESSION".to_string(), name.to_string()),
-                ]);
+                env.push(("FLOTILLA_TERMINAL_SESSION".to_string(), name.to_string()));
                 (flotilla_agent::process::monitored_command(&plan.command, &launch.name), env, Some((crew, adapter)))
             }
         };
-        // Crews rebuild one checkout across edits, rebases and review fixes. Set this explicitly: Cargo turns
-        // incremental compilation off by default when `CI` is set, and harness shells may set it.
-        env.push(("CARGO_INCREMENTAL".to_string(), "1".to_string()));
-
         let is_agent_session = launch.is_agent();
-        let host_ref = if launch.environment == self.state.host_direct_environment_name {
-            Some(self.state.local_host_ref.as_str())
-        } else {
-            self.state.ssh_host.get(&launch.environment).map(|profile| profile.provisioning.host_id.as_str())
-        };
-        let mut build_jobs = None;
-        if let Some(host_ref) = host_ref {
-            let vessel_runner = vessel.as_ref().map(|access| access.runner());
-            let jobs = self.state.rust_build_jobs_through(host_ref, vessel_runner.as_deref()).await?;
-            build_jobs = Some(jobs as u64);
-            let wrapper = self.state.rustc_wrapper_for_environment(&launch.environment, vessel_runner.as_deref()).await?;
-            // The fulfilment cap owns the workspace wrapper for host-direct
-            // terminals, including Tool sessions that can run Cargo. It
-            // replaces any wrapper supplied in the terminal environment.
-            env.retain(|(name, _)| !matches!(name.as_str(), "CARGO_BUILD_JOBS" | "FLOTILLA_LINKER_THREADS" | "RUSTC_WORKSPACE_WRAPPER"));
-            env.extend([
-                ("CARGO_BUILD_JOBS".to_string(), jobs.to_string()),
-                ("FLOTILLA_LINKER_THREADS".to_string(), jobs.to_string()),
-                ("RUSTC_WORKSPACE_WRAPPER".to_string(), wrapper.display().to_string()),
-            ]);
-        }
+        let vessel_runner = vessel.as_ref().map(|access| access.runner());
+        let build_jobs = build_environment(&self.state, &launch.environment, vessel_runner.as_deref(), &mut env).await?;
         if let (Some(profile), Some(access)) = (ssh_host, &vessel) {
             // Rendered last, so nothing after it adds to PATH or sets a base
             // variable. Every SSH host launch reaches here with its vessel:
@@ -797,8 +691,7 @@ impl TerminalControllerRuntime {
     }
 
     /// Why the agent of `launch`, which exited with `exit_code`, is not launched again: its harness
-    /// says it cannot work, or it is the last of [`LAUNCH_EXIT_LIMIT`] launches in a row whose
-    /// harness exited before it did anything.
+    /// says it cannot work, or it exited at every launch (see [`super::agent_exit`]).
     async fn agent_exit_failure(&self, launch: &TerminalRecord, session_id: &str, exit_code: i32) -> Result<Option<String>, String> {
         let gives_up = self.exited_at_every_launch(launch)?;
         if exit_code == 0 && !gives_up {
@@ -832,12 +725,8 @@ impl TerminalControllerRuntime {
             Some(store) => store.ledger_delivery_environment(&launch.environment).await?,
             None => Default::default(),
         };
-        let output = last_output(&screen, usize::from(CREW_SESSION_SIZE.columns), delivered.values().map(String::as_str))
-            .map_or_else(|| "it left no output".to_owned(), |output| format!("its last output:\n{output}"));
-        Ok(Some(format!(
-            "{} exited with code {exit_code} at launch, {LAUNCH_EXIT_LIMIT} times in a row, and is not launched again; {output}",
-            requirement.adapter
-        )))
+        let output = last_output(&screen, usize::from(CREW_SESSION_SIZE.columns), delivered.values().map(String::as_str));
+        Ok(Some(gave_up(&requirement.adapter, &format!("exited with code {exit_code}"), output)))
     }
 
     /// Makes the AgentSession of an agent's `launch` before its harness starts, as a feeder's is
@@ -854,32 +743,24 @@ impl TerminalControllerRuntime {
     }
 
     /// Whether `launch`, which exited, and the launches of its session before it each exited before
-    /// their harness did anything, [`LAUNCH_EXIT_LIMIT`] in a row. A launch with no AgentSession is not
-    /// counted: its record was archived, or an older build started it, so what it did is not known.
+    /// their harness did anything: before any activity was read of it.
     fn exited_at_every_launch(&self, launch: &TerminalRecord) -> Result<bool, String> {
         let Some(vessel) = &launch.vessel else { return Ok(false) };
         let reads = self.state.daemon.lifecycle_reads();
         let sessions = reads.agent_sessions()?;
-        let mut launches: Vec<TerminalRecord> = reads
+        let launches = reads
             .terminals()?
             .of_vessel(vessel)?
             .into_iter()
             .filter(|record| record.home == launch.home && record.session_name() == launch.session_name())
             .filter(|record| record.launch_number() <= launch.launch_number())
+            .map(|record| (record.launch_number(), record))
             .collect();
-        launches.sort_by_key(|record| std::cmp::Reverse(record.launch_number()));
-        launches.truncate(LAUNCH_EXIT_LIMIT);
-        if launches.len() < LAUNCH_EXIT_LIMIT {
-            return Ok(false);
-        }
-        for record in &launches {
+        exited_at_every_launch(launches, |record| {
             let session = record.crew_id().map(|crew| sessions.read(crew, None)).transpose()?.flatten();
-            let did_nothing = session.is_some_and(|session| session.reading.activity.is_none());
-            if !did_nothing || (record.name != launch.name && !record.exited()) {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+            let exited = record.name == launch.name || record.exited();
+            Ok(session.map(|session| exited && session.reading.activity.is_none()))
+        })
     }
 
     pub(super) async fn observe_failure(&self, session_id: &str, launch: &TerminalRecord) -> Result<Option<String>, String> {
@@ -1046,18 +927,10 @@ impl TerminalControllerRuntime {
     /// place whose discovery found none), the built-in adapter for it. Observation and
     /// cleanup never run its binary; launch uses the executable delivery returns.
     async fn session_adapter(&self, launch: &TerminalRecord, adapter: &str) -> Result<Arc<dyn AgentAdapter>, String> {
-        let unavailable = || format!("agent adapter {adapter} unavailable for environment {}", launch.environment);
-        if let Some(found) = self.registry_for_launch(launch).await?.agent_adapters.get(adapter) {
-            return Ok(Arc::clone(found));
-        }
-        // A provisioned place without one ran the harness the access layer delivered too.
-        let runner = match self.vessel_for_launch(launch).await? {
-            Some(vessel) => vessel.runner(),
-            None if launch.environment != self.state.host_direct_environment_name => self.runner_for_env(&launch.environment)?,
-            None => return Err(unavailable()),
-        };
-        let name = flotilla_agent::adapter::harness_binary(adapter).ok_or_else(unavailable)?;
-        AgentAdapterRegistry::delivered(adapter, Path::new(name), &[], runner).ok_or_else(unavailable)
+        let vessel = self.vessel_for_launch(launch).await?;
+        place_adapter(&self.state, &launch.environment, vessel.as_deref(), adapter)
+            .await?
+            .ok_or_else(|| format!("agent adapter {adapter} unavailable for environment {}", launch.environment))
     }
 
     pub(super) async fn pool_for_launch(&self, launch: &TerminalRecord) -> Result<Arc<dyn TerminalPool>, String> {
@@ -1069,9 +942,6 @@ impl TerminalControllerRuntime {
             .ok_or_else(|| format!("terminal pool {} unavailable for environment {}", launch.pool, launch.environment))
     }
 }
-
-/// How many launches in a row an agent's harness may exit from before it does anything.
-const LAUNCH_EXIT_LIMIT: usize = 3;
 
 pub(super) const CREW_SESSION_SIZE: TerminalSize = TerminalSize::new(200, 50);
 
@@ -1103,11 +973,16 @@ async fn place_bash(runner: &dyn CommandRunner, environment: &[(String, String)]
 }
 
 impl TerminalControllerRuntime {
-    /// Whom `launch`'s crew works for: its vessel launch and that launch's convoy.
-    fn crew_context(&self, launch: &TerminalRecord) -> Result<TerminalCrewContext, String> {
+    /// The vessel launch `launch`'s crew is aboard.
+    fn holder(&self, launch: &TerminalRecord) -> Result<VesselRecord, String> {
         let vessel = launch.vessel.as_deref().ok_or_else(|| format!("agent launch {} is held for no vessel", launch.name))?;
         let reads = self.state.daemon.lifecycle_reads();
-        let holder = reads.vessels()?.find(vessel)?.ok_or_else(|| format!("no vessel launch {vessel} is held here"))?;
+        reads.vessels()?.find(vessel)?.ok_or_else(|| format!("no vessel launch {vessel} is held here"))
+    }
+
+    /// Whom `launch`'s crew works for: its vessel launch and that launch's convoy.
+    fn crew_context(&self, launch: &TerminalRecord) -> Result<TerminalCrewContext, String> {
+        let holder = self.holder(launch)?;
         Ok(TerminalCrewContext { namespace: self.state.namespace.clone(), convoy: holder.convoy, vessel_ref: holder.name })
     }
 

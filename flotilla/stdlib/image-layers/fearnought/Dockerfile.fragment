@@ -1,7 +1,9 @@
 # Fearnought (requires toolchain:node and toolchain:rust). The build stage
 # fetches the pinned commit of fearnought's repository (its own, or the tree's,
 # with fearnought under fearnought/), which git checks against its object ids, compiles
-# the server and installs the feeders with their Node dependencies, and the
+# the server and installs the feeders with their Node dependencies, less the
+# Claude Code the SDK bundles (its optional packages), as the feeder runs the
+# image's own `claude`, and the
 # Claude session log translator the SDK feeder replays a resumed session's
 # history through; the output stage copies only the result with COPY --link. A feeder is a Node script, started by a wrapper on PATH so the
 # server's argv names it as the connectors do. The rust layer leaves RUSTUP_HOME
@@ -20,7 +22,7 @@ RUN set -eu; \
     install -m 0755 /tmp/fearnought-target/release/fearnought "${dest}/bin/fearnought"; \
     feeders="${src}/{source-directory:fearnought}feeders"; \
     cp -R "${feeders}/claude-sdk" "${feeders}/claude-log" "${feeders}/codex" "${dest}/feeders/"; \
-    npm_config_cache=/tmp/npm-cache npm ci --prefix "${dest}/feeders/claude-sdk" --omit=dev --no-audit --no-fund; \
+    npm_config_cache=/tmp/npm-cache npm ci --prefix "${dest}/feeders/claude-sdk" --omit=dev --omit=optional --no-audit --no-fund; \
     printf '#!/bin/sh\nexec node /opt/flotilla/fearnought/feeders/claude-sdk/claude-sdk-feeder.mjs "$@"\n' > "${dest}/bin/fearnought-claude-sdk-feeder"; \
     printf '#!/bin/sh\nexec node /opt/flotilla/fearnought/feeders/codex/codex-feeder.mjs "$@"\n' > "${dest}/bin/fearnought-codex-feeder"; \
     chmod 0755 "${dest}/bin/fearnought-claude-sdk-feeder" "${dest}/bin/fearnought-codex-feeder"; \

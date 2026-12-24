@@ -323,8 +323,12 @@ pub struct RunError {
     pub seq: u64,
     #[serde(default)]
     pub message: String,
+    /// The harness's own name for the error, or `feeder_exited`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
+    /// When the usage limit that ended the run resets, in milliseconds since the epoch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
