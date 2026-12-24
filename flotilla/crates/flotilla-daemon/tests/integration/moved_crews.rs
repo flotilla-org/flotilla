@@ -542,6 +542,8 @@ async fn messages_sent_from_either_host_during_a_move_reach_the_new_launch() {
     role.old.fleet.wait_logged("terminal_session", &first, "Gone").await;
     let next = |row: &Row| text(row, "resource.name") != text(&vessel, "resource.name");
     role.new.wait_row("the crew's next vessel", "vessel", "", next).await;
+    // Until it hears that the crew's session at `old` is gone, `new` places the crew there.
+    role.new.wait_logged("terminal_session", &first, "Gone").await;
     role.tell_from(&role.old.fleet, "from-the-old-host").await;
     // Paused time gives both the same instant otherwise, and neither is the earlier.
     tokio::time::sleep(Duration::from_millis(1)).await;
