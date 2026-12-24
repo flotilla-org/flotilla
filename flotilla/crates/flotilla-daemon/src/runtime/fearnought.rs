@@ -136,8 +136,8 @@ fn exit_code(why: &str) -> Option<i32> {
 struct Did {
     /// It wrote something, called a tool or finished a turn.
     worked: bool,
-    /// The harness's own words where its last turn failed.
-    failure: Option<String>,
+    /// How the last turn it shows stands: begun, or failed in the harness's own words.
+    last_turn: Option<Result<(), String>>,
 }
 
 /// How many of a thread's events its server keeps: fewer than this read back to its start.
@@ -149,8 +149,10 @@ impl Did {
         let mut did = Self::default();
         for event in events {
             match event {
-                Event::RunStarted(_) => did.failure = None,
-                Event::RunError(error) if error.code.as_deref() != Some(FEEDER_EXITED_CODE) => did.failure = Some(error.message.clone()),
+                Event::RunStarted(_) => did.last_turn = Some(Ok(())),
+                Event::RunError(error) if error.code.as_deref() != Some(FEEDER_EXITED_CODE) => {
+                    did.last_turn = Some(Err(error.message.clone()));
+                }
                 Event::TextMessageStart(start) => did.worked |= start.role == Role::Assistant,
                 Event::ReasoningMessageStart(_) | Event::ToolCallStart(_) => did.worked = true,
                 event => did.worked |= turn_ended(event),
@@ -161,14 +163,15 @@ impl Did {
 
     /// What a thread's agent did since its user message `brief`; `page` reads the page of its events
     /// before a sequence number. A thread that never shows its brief shows only what earlier launches
-    /// did, unless so much was done since that its server no longer keeps it.
+    /// did, unless so much was done since that its server no longer keeps it: so work on a newer page
+    /// is this launch's only once an older one shows the brief.
     async fn since<F: Future<Output = Result<Page, String>>>(brief: &str, page: impl Fn(u64) -> F) -> Result<Self, String> {
         let (mut did, mut before, mut read) = (Self::default(), u64::MAX, 0);
         loop {
             let page = page(before).await?;
             let given = page.events.iter().position(|event| matches!(event, Event::TextMessageStart(start) if start.message_id == brief));
             let earlier = Self::read(&page.events[given.unwrap_or(0)..]);
-            did = Self { worked: did.worked || earlier.worked, failure: did.failure.or(earlier.failure) };
+            did = Self { worked: did.worked || earlier.worked, last_turn: did.last_turn.or(earlier.last_turn) };
             read += page.events.len();
             if given.is_some() {
                 return Ok(did);
@@ -677,7 +680,7 @@ impl FearnoughtServers {
             None => Did::default(),
         };
         let code = exit_code(why);
-        if let (Some(code), Some(failure)) = (code, &did.failure) {
+        if let (Some(code), Some(Err(failure))) = (code, &did.last_turn) {
             if let Some(reason) = self.adapter(record).await?.and_then(|adapter| adapter.classify_exit_failure(code, failure)) {
                 return Ok(FeederLiveness::Failed(reason));
             }
@@ -1019,23 +1022,29 @@ mod tests {
 
     // Behaviour (#5410): a feeder's agent did something only where its thread shows work after its
     // own launch's brief: what a resumed thread replays from before it, and a turn that failed or
-    // was cancelled, are not work. The answer does not depend on how the thread is paged.
-    // Covers threads with and without the brief, empty ones, and pages from one event to all.
-    #[hegel::test]
+    // was cancelled, are not work. Its failure is its last turn's: one that a later turn followed
+    // is over, and its feeder's exit is not one. Neither depends on how the thread is paged.
+    // Covers threads with and without the brief, empty ones, failed turns with and without a turn
+    // after them, and pages from one event to all.
+    #[hegel::test(test_cases = 1000)]
     fn only_what_follows_its_own_brief_is_a_launchs_work(tc: hegel::TestCase) {
+        // Each event, whether it is work, and how it leaves the last turn, if it says.
         let kinds = [
-            (json!({ "type": "TextMessageStart", "messageId": "other", "role": "user" }), false),
-            (json!({ "type": "StateSnapshot", "key": "status", "snapshot": "running" }), false),
-            (json!({ "type": "RunError", "message": "stopped" }), false),
-            (json!({ "type": "RunFinished", "runId": "r", "outcome": { "type": "cancelled" } }), false),
-            (json!({ "type": "TextMessageStart", "messageId": "a", "role": "assistant" }), true),
-            (json!({ "type": "ToolCallStart", "toolCallId": "c", "toolCallName": "Bash" }), true),
-            (json!({ "type": "RunFinished", "runId": "r" }), true),
+            (json!({ "type": "TextMessageStart", "messageId": "other", "role": "user" }), false, None),
+            (json!({ "type": "StateSnapshot", "key": "status", "snapshot": "running" }), false, None),
+            (json!({ "type": "RunStarted", "runId": "r" }), false, Some(Ok(()))),
+            (json!({ "type": "RunError", "message": "stopped" }), false, Some(Err("stopped"))),
+            (json!({ "type": "RunError", "message": "logged out" }), false, Some(Err("logged out"))),
+            (json!({ "type": "RunError", "message": "exited", "code": FEEDER_EXITED_CODE }), false, None),
+            (json!({ "type": "RunFinished", "runId": "r", "outcome": { "type": "cancelled" } }), false, None),
+            (json!({ "type": "TextMessageStart", "messageId": "a", "role": "assistant" }), true, None),
+            (json!({ "type": "ToolCallStart", "toolCallId": "c", "toolCallName": "Bash" }), true, None),
+            (json!({ "type": "RunFinished", "runId": "r" }), true, None),
         ];
         let some = |most: usize| -> Vec<usize> {
             tc.draw(generators::vecs(generators::integers::<usize>().min_value(0).max_value(kinds.len() - 1)).max_size(most))
         };
-        let (replayed, since) = (some(6), some(3));
+        let (replayed, since) = (some(12), some(12));
         let briefed = tc.draw(generators::booleans());
         let mut written: Vec<Value> = replayed.iter().map(|kind| kinds[*kind].0.clone()).collect();
         if briefed {
@@ -1052,6 +1061,10 @@ mod tests {
         };
         let runtime = tokio::runtime::Builder::new_current_thread().build().expect("a runtime");
         let did = runtime.block_on(Did::since("brief", page)).expect("the pages are read");
-        assert_eq!(did.worked, briefed && since.iter().any(|kind| kinds[*kind].1));
+        let since = if briefed { since } else { Vec::new() };
+        let last_turn = since.iter().rev().find_map(|kind| kinds[*kind].2);
+        let expected =
+            Did { worked: since.iter().any(|kind| kinds[*kind].1), last_turn: last_turn.map(|turn| turn.map_err(str::to_owned)) };
+        assert_eq!(did, expected);
     }
 }
