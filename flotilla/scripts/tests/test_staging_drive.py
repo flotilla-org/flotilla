@@ -170,6 +170,19 @@ class HoldingAndResuming(Rehearsed):
         batch = self.lane.lane()
         self.assertEqual((batch["tests"]["state"], self.lane.merged, self.lane.holds()["narrow"]["pulls"]), ("passed", set(), [1]))
 
+    # The one pull request a failure was narrowed to is no longer ready (#5412). Though main moved, so
+    # that even a batch of nothing would be new, the same pass tests everything that is ready instead.
+    def test_a_narrowed_batch_left_empty_is_made_again_from_everything_ready(self):
+        self.pull("alpha")
+        self.lane.open_pull("breaks the trial", {"trial-breaks": "\n"})
+        self.lane.lane()
+        self.assertEqual(self.lane.holds()["narrow"]["pulls"], [1])
+        self.pull("beta")
+        self.lane.on_forge("PUT", "/pulls/1/checks", {"state": "failure"})
+        self.lane.push_main("main moves", {"words": "more\n"})
+        self.assertEqual([p["number"] for p in self.lane.lane()["pulls"]], [2, 3])
+        self.assertEqual([[p["number"] for p in r["pulls"]] for r in self.lane.records() if r["kind"] == "batch"], [[1, 2], [2, 3]])
+
     # A runner that is lost says nothing about a test: the whole job runs once more. No test is
     # called unreliable for it. Lost twice, the failure is the batch's.
     def test_a_lost_runner_is_worth_one_more_run(self):
