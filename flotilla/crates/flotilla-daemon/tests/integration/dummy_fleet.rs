@@ -1441,13 +1441,16 @@ async fn retracting_an_ended_convoys_submitted_promise_retires_it() {
 // deliver after it without a refused command.
 #[tokio::test(start_paused = true)]
 async fn a_long_runner_exchange_survives_a_daemon_restart() {
-    let fleet = TestDaemon::builder().settings("host_name = \"restart-proof\"\n").start().await;
+    let fleet = TestDaemon::builder().agent("turn_delay_ms = 3000").settings("host_name = \"restart-proof\"\n").start().await;
     let name = fleet.dispatch(CrewMix::LongRunner, DUMMY_FULFILMENT_KIND).await;
     fleet
         .wait_row("both crews launched and exchanging turns", "terminal_session", "", |row| {
             text(row, "role") == "aide" && fleet.counts().sessions_launched == 2 && fleet.counts().turns_received >= 2
         })
         .await;
+    // A turn can be typed before the command that sent it is answered: let that end, within the delay
+    // before the next.
+    tokio::time::sleep(Duration::from_secs(1)).await;
     let fleet = fleet.restart().await;
     fleet.wait("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
     let counts = fleet.counts();
