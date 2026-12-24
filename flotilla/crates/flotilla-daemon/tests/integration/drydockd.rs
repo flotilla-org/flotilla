@@ -139,6 +139,31 @@ async fn a_running_drydockds_instances_are_this_hosts_providers() {
     drydockd.process.kill().await.expect("drydockd ends");
 }
 
+// #5445: a publication `daemon.toml` gives no scope is this host's Tender instance's own, which is
+// how drydockd publishes it and so how the fleet's drydock kinds name it.
+#[tokio::test(start_paused = true)]
+async fn a_publication_without_a_scope_is_advertised_under_this_hosts_own() {
+    let drydockd = Drydockd::start().await;
+    let settings = format!("{}publication = {{ name = \"drydock/api\" }}\n", naming(&drydockd.socket()));
+    let daemon = TestDaemon::builder().settings(&settings).tender(true).start().await;
+    let own = format!("tender/{}", daemon.account_tender().identity().await.fingerprint.0);
+    let host = daemon.wait("the drydockd's instance advertised", |host: &ResourceObject<Host>| advertised(host, "sandbox").is_some()).await;
+    assert_eq!(
+        advertised(&host, "sandbox").expect("advertised").get("drydock"),
+        Some(&serde_json::json!({ "scope": own, "name": "drydock/api" }))
+    );
+    assert!(host.status.as_ref().is_some_and(|status| status.conditions.iter().all(|c| !c.condition_type.starts_with("Drydockd/"))));
+    drop(daemon);
+
+    // Without a Tender nothing knows the scope: the instance is served and the host says what is missing.
+    let daemon = TestDaemon::builder().settings(&settings).start().await;
+    let host = daemon.wait("the drydockd's instance advertised", |host: &ResourceObject<Host>| advertised(host, "sandbox").is_some()).await;
+    assert_eq!(advertised(&host, "sandbox").expect("advertised").get("drydock"), None);
+    let conditions = &host.status.as_ref().expect("host status").conditions;
+    let condition = conditions.iter().find(|c| c.condition_type == "Drydockd/Publication").expect("the condition");
+    assert_eq!((condition.value, condition.blocks_readiness), (ConditionValue::False, false));
+}
+
 // Where no drydockd answers at the socket `daemon.toml` names, the host says so, naming the socket,
 // and serves none of its instances: nothing stands in for them.
 #[tokio::test(start_paused = true)]

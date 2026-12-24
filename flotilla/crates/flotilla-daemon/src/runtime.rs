@@ -13,6 +13,7 @@ mod daemon_http;
 mod decisions;
 mod discovery;
 mod docker;
+mod drydock_publication;
 mod environments;
 mod fearnought;
 mod feeder_activity;
@@ -240,7 +241,7 @@ impl DaemonRuntime {
         let fleet = named_fleet.clone().unwrap_or_default();
         daemon.install_owner_calls(Arc::new(front_door_call::FrontDoorCalls::new(
             &daemon,
-            Arc::new(front_door_call::TenderDoors::new(&daemon, tender, fleet.clone())),
+            Arc::new(front_door_call::TenderDoors::new(&daemon, tender.clone(), fleet.clone())),
         )))?;
         phase("set_provisioning_namespace", daemon.set_provisioning_namespace(options.namespace.clone())).await;
         let aggregator_projection_state = phase("aggregator_projection_state", daemon.aggregator_projection_state()).await;
@@ -309,9 +310,14 @@ impl DaemonRuntime {
             }
         }
         let local_facts = daemon.environment_manager().local_facts();
-        let (local_registry, drydock_conditions) =
-            result_phase("probe_local_provider_registry", probe_local_provider_registry(&daemon, &config, daemon_config.drydock.as_ref()))
-                .await?;
+        let mut drydock = daemon_config.drydock.clone();
+        let unscoped = match &mut drydock {
+            Some(drydock) => phase("resolve_drydock_publications", drydock_publication::resolve_scopes(drydock, &tender)).await,
+            None => None,
+        };
+        let (local_registry, mut drydock_conditions) =
+            result_phase("probe_local_provider_registry", probe_local_provider_registry(&daemon, &config, drydock.as_ref())).await?;
+        drydock_conditions.extend(unscoped);
         let mut profile = result_phase("build_local_profile", build_local_profile(&daemon, &local_registry)).await?;
         profile.max_vessels = daemon_config.max_vessels;
         let host_direct_environment_name = host_direct_environment_name(&profile.host_id);
@@ -2015,6 +2021,10 @@ async fn compose_drydock(drydock: Option<&flotilla_config::drydock::DrydockConfi
                 continue;
             }
         };
+        // One still without a scope could not be resolved, and its host condition says so.
+        let publication = drydockd.publication.as_ref().and_then(|named| {
+            named.scope.clone().map(|scope| flotilla_protocol::provider::PublicationId { scope, name: named.name.clone() })
+        });
         for declaration in declarations {
             let name = declaration.provider;
             if registry.environment_providers.contains_key(&name) {
@@ -2022,7 +2032,7 @@ async fn compose_drydock(drydock: Option<&flotilla_config::drydock::DrydockConfi
                 clashes.push(format!("{name} (from {named})"));
                 continue;
             }
-            register_drydock_provider(registry, Arc::clone(&api), name, declaration.module, drydockd.publication.clone(), drydock).await;
+            register_drydock_provider(registry, Arc::clone(&api), name, declaration.module, publication.clone(), drydock).await;
         }
     }
     let condition = |name: &str, reason: &str, message: String| {
