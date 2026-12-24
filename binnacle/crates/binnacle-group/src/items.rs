@@ -13,7 +13,7 @@ use std::ops::Range;
 
 use binnacle_core::{AggregateValue, Condition, Key, Scalar, SortColumn, SortDirection, Value};
 
-pub use crate::engine::{Predicate, answer, membership};
+pub use crate::engine::{GroupWalk, Predicate, answer, membership};
 pub use crate::memory::Figure;
 pub use crate::store::{ItemStore, JOURNAL, Journal};
 
