@@ -24,6 +24,7 @@ struct UIShell_FollowState
   // A text box had the keys, as of the last frame.
   B32 writing;
   UIShell_ActsState acts;
+  UIShell_ActsState message;
 };
 
 // A following View's frame: its header, and the content's place under it.
@@ -37,6 +38,7 @@ struct UIShell_FollowFrame
   UI_Key stop;
   UIShell_Look look;
   UIShell_Acts acts;
+  UIShell_Acts message;
   B32 content_has_keys;
   // Nothing is selected: the content isn't drawn.
   B32 empty;

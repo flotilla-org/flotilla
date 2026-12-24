@@ -43,6 +43,8 @@ use flotilla_daemon_api::action_events;
 use flotilla_daemon_api::action_namespace;
 mod checkout_providers;
 mod composed_attentions;
+mod crew_changes_count;
+mod crew_table;
 pub mod decided;
 pub mod github_readers;
 pub mod local_host;
@@ -837,7 +839,8 @@ pub struct InProcessDaemon {
     local_host_identity: std::sync::OnceLock<local_host::LocalHostIdentity>,
     /// The tables the daemon runtime serves from this host's memory.
     memory_tables: std::sync::Mutex<Vec<Arc<dyn memory_tables::MemoryTable>>>,
-    vessel_table: Arc<vessel_table::VesselTable>,
+    /// The changes the vessel and crew tables count.
+    crew_changes: Arc<crew_changes_count::CrewChangesCount>,
     keyed_tables: std::sync::Mutex<Vec<Arc<dyn KeyedTable>>>,
     dispatch_board_cache: dispatch_board::DispatchBoardCache,
     /// VCS capabilities are selected once for each checkout in its execution environment.
@@ -1652,9 +1655,12 @@ impl InProcessDaemon {
             cascade_catalog(&resource_reads),
             Arc::clone(&config),
         )));
-        let vessel_table = Arc::new(vessel_table::VesselTable::new(
-            lifecycle_reads.clone() as Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>
-        ));
+        let crew_changes = Arc::<crew_changes_count::CrewChangesCount>::default();
+        let table_reads = lifecycle_reads.clone() as Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>;
+        let memory_tables: Vec<Arc<dyn memory_tables::MemoryTable>> = vec![
+            Arc::new(vessel_table::VesselTable::new(Arc::clone(&table_reads), Arc::clone(&crew_changes))),
+            Arc::new(crew_table::CrewTable::new(table_reads, Arc::clone(&crew_changes))),
+        ];
         let admission_free_space_path = config.state_dir().as_path().to_path_buf();
         let aggregator_projection_state = AggregatorProjectionState::new();
         let repository_change_requests = Arc::new(RwLock::new(HashMap::new()));
@@ -1759,8 +1765,8 @@ impl InProcessDaemon {
             forge_budgets,
             github_tokens,
             local_host_identity: std::sync::OnceLock::new(),
-            memory_tables: std::sync::Mutex::new(vec![Arc::clone(&vessel_table) as Arc<dyn memory_tables::MemoryTable>]),
-            vessel_table,
+            memory_tables: std::sync::Mutex::new(memory_tables),
+            crew_changes,
             keyed_tables: std::sync::Mutex::default(),
             checkout_providers: Arc::clone(&checkout_providers),
             checkout_namespace_changes: tokio::sync::watch::channel(()).0,
@@ -2714,7 +2720,7 @@ impl InProcessDaemon {
         let convoys = flotilla_store::ConvoyViews::new(DEFAULT_PROVISIONING_NAMESPACE, Arc::clone(&reads));
         install_engine_port(&self.resource_reads, Arc::new(convoys))?;
         if tokio::runtime::Handle::try_current().is_ok() {
-            self.vessel_table.follow();
+            self.crew_changes.follow(Arc::clone(&reads));
         }
         // A port serving no checkouts holds no checkout lifetimes to follow; the follower runs on
         // the runtime composing this daemon.

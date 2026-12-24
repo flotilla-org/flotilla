@@ -53,6 +53,8 @@ pub struct WheelhouseTable {
     about: Vec<WheelhouseTableSubject>,
     /// What the last wheelhouse_table_acts read.
     pub(crate) acts: ActViews,
+    /// What the last wheelhouse_table_message read.
+    pub(crate) message: ActViews,
 }
 
 /// A subject a row names: its kind and its address.
@@ -242,6 +244,7 @@ pub(crate) fn handle(opened: Option<(Table, Grid)>) -> *mut WheelhouseTable {
         window: Window::default(),
         about: Vec::new(),
         acts: ActViews::default(),
+        message: ActViews::default(),
     }))
 }
 

@@ -123,6 +123,32 @@ def inbox_schema():
     return schema
 
 
+def crew_schema():
+    return {'fields': [{'name': 'address', 'type': 'string', 'whereOperators': ['==']}, {'name': 'role', 'type': 'string', 'roles': ['caption']},
+                       {'name': 'convoy', 'type': 'string'}, {'name': 'message_verb', 'type': 'string', 'roles': ['message']}],
+            'primaryKey': ['address'],
+            'about': [{'kind': 'convoy', 'field': 'convoy', 'fills': {'role': {'field': 'address', 'segment': 'role'}}}]}
+
+
+def crew_row(role, verb):
+    return {'address': f'project:fleet/convoy:c1%231/role:{role}', 'role': role, 'convoy': 'project:fleet/convoy:c1%231', 'message_verb': verb}
+
+
+def rows_of(rows, keys):
+    kinds = {bool: 'boolean', list: 'array', str: 'string'}
+    return ({'fields': [{'name': name, 'type': kinds[type(value)]} | ({'items': {'type': 'string'}} if type(value) is list else {})
+                        for name, value in rows[0].items()], 'primaryKey': keys}, rows)
+
+
+def verb(name, label):
+    return {'name': name, 'subject': 'convoy', 'label': label, 'default': False, 'effect': 'write', 'idempotent': True, 'picks': 'one',
+            'when': [], 'reads': [], 'source': 'builtin', 'crew_only': False}
+
+
+def parameter(verb, name, kind, required):
+    return {'verb': verb, 'name': name, 'label': name, 'type': kind, 'required': required, 'options': []}
+
+
 def inbox_row(name, to, state, title, at):
     return {'address': f'message:{name}', 'to': to, 'state': state, 'title': title, 'kind': 'question',
             'body': f'{title}\n\nThe rest of {name}.', 'at': at}
@@ -152,6 +178,11 @@ FLOTILLAD_TABLES = {
                                inbox_row('paint', 'person:me', 'waiting', 'Blue or green?', '2020-01-01T00:00:00Z'),
                                inbox_row('charts', 'project:fleet/convoy:c1%231/role:coder', 'waiting', 'Which chart?', '2020-01-01T00:00:00Z'),
                                inbox_row('flags', 'person:me', 'over', 'Which flag?', '2020-01-04T00:00:00Z')]),
+    # Whom those are, and what sends each a message: one is refused, and one takes none.
+    'crew': (crew_schema(), [crew_row('coder', 'crew.tell'), crew_row('reviewer', 'crew.refuse'), crew_row('pilot', None)]),
+    'verbs': rows_of([verb('crew.tell', 'Tell'), verb('crew.refuse', 'Refuse')], ['name']),
+    'verbs_params': rows_of([parameter(name, *field) for name in ('crew.tell', 'crew.refuse')
+                             for field in (('role', 'string', False), ('text', 'text', True))], ['verb', 'name']),
 }
 fake_tables = args.fake_tables.resolve() if args.fake_tables else build_fake_tables()
 
@@ -177,7 +208,8 @@ with socket.socket(socket.AF_UNIX) as listener:
 os.unlink(sys.argv[1])
 ''')
 flotillad.write_text('#!/bin/sh\n' + shlex.join([sys.executable, str(hang_up)]) + ' "$1" || exit\n' +
-                     'exec ' + shlex.join([str(fake_tables), '--person', 'person:me', '--socket']) + ' "$1" ' +
+                     'exec ' + shlex.join([str(fake_tables), '--person', 'person:me', '--answer', 'crew.tell:',
+                                          '--answer', 'crew.refuse:nobody reads it', '--socket']) + ' "$1" ' +
                      ' '.join('--fixture ' + shlex.quote(str(path)) for path in sorted(fixtures.iterdir())) + '\n')
 flotillad.chmod(0o755)
 # Unix socket paths are short; a private directory of its own holds the

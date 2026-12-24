@@ -8,7 +8,7 @@ use flotilla_daemon_testkit::{
     daemon::{TableWatch, TestDaemon, NAMESPACE},
     front_door::invoke_verb,
 };
-use flotilla_dummy_fleet::catalog;
+use flotilla_dummy_fleet::catalog::{self, CrewMix, DUMMY_FULFILMENT_KIND};
 use flotilla_protocol::{
     table::{Message as TableMessage, Row},
     CommandAction, CommandValue,
@@ -17,7 +17,7 @@ use flotilla_resources::CrewWorkPhase;
 use serde_json::{json, Value};
 
 use crate::person_push::get_page;
-use crate::stalls_to_people::{fleet, resume, start, worker_in};
+use crate::stalls_to_people::{end, fleet, resume, start, worker_in, End};
 
 /// The person's inbox.
 const MINE: &str = r#"to == "operator""#;
@@ -39,9 +39,9 @@ async fn done(fleet: &TestDaemon, verb: &str, subject: &str, params: Value) -> V
     outcome["result"].clone()
 }
 
-/// What a client reading `inbox` and the verbs catalogue by their descriptions runs `verb` on for
-/// `row`, and what the row gives it.
-async fn verb_target(fleet: &TestDaemon, row: &Row, verb: &str) -> Option<VerbTarget> {
+/// What a client reading `table` and the verbs catalogue by their descriptions runs `verb` on for
+/// its `row`, and what the row gives it.
+async fn verb_target(fleet: &TestDaemon, table: &str, row: &Row, verb: &str) -> Option<VerbTarget> {
     let sockets = tempfile::Builder::new().prefix("iv-").tempdir_in("/tmp").expect("socket directory");
     let socket = sockets.path().join("main.sock");
     let _serving = fleet.serve_socket(&socket);
@@ -59,10 +59,10 @@ async fn verb_target(fleet: &TestDaemon, row: &Row, verb: &str) -> Option<VerbTa
     for table in ["verbs", "verbs_params"] {
         read(table, "").await.into_iter().for_each(|message| verbs.receive(table, message));
     }
-    let mut source = DescribedSource::new("inbox", Scope::new(NAMESPACE)).verbs(verbs);
+    let mut source = DescribedSource::new(table, Scope::new(NAMESPACE)).verbs(verbs);
     let its = url::form_urlencoded::byte_serialize(format!("address == {}", row["address"]).as_bytes()).collect::<String>();
     while source.poll_request().is_some() {}
-    for message in read("inbox", &format!("&where={its}")).await {
+    for message in read(table, &format!("&where={its}")).await {
         source.receive(message);
         while source.poll_request().is_some() {}
     }
@@ -141,7 +141,7 @@ async fn a_stopped_crew_waits_is_set_aside_and_is_over() {
             fleet.wait_row(state, "inbox", &its, |row| text(row, "state") == state).await
         }
     };
-    let target = verb_target(&fleet, &first, "convoy.supervise").await.expect("the row offers the ruling");
+    let target = verb_target(&fleet, "inbox", &first, "convoy.supervise").await.expect("the row offers the ruling");
     let mut ruling = json!({ "operation": "resume", "message": "Carry on." });
     ruling.as_object_mut().expect("params").extend(target.fills.into_iter().map(|(name, value)| (name, value.into())));
     done(&fleet, "convoy.supervise", &target.address, ruling).await;
@@ -289,4 +289,48 @@ async fn a_read_that_names_no_key_is_refused() {
         assert_eq!(status, hyper::StatusCode::BAD_REQUEST, "{refused}: {body}");
         assert!(body.contains("unsupported_filter") && body.contains("in_reply_to"), "{refused}: {body}");
     }
+}
+
+// Behaviour: a crew member's row in `crew` names a verb exactly while flotilla takes a message for
+// it, and what the row gives that verb reaches that member's inbox and no other's.
+#[tokio::test(start_paused = true)]
+async fn each_crew_member_is_sent_messages_by_its_own_row_while_it_takes_them() {
+    let fleet = fleet().await;
+    let convoy = fleet.dispatch(CrewMix::CoderReviewer, DUMMY_FULFILMENT_KIND).await;
+    let (coder, reviewer) = (|row: &Row| text(row, "role") == "coder", |row: &Row| text(row, "role") == "reviewer");
+    let row = fleet.wait_row("the coder at work", "crew", "", |row| coder(row) && row["message_verb"].is_string()).await;
+    let idle = fleet.wait_row("the reviewer's row", "crew", "", reviewer).await;
+    assert_eq!((text(&idle, "phase"), &idle["message_verb"]), ("Pending", &Value::Null), "{idle:?}");
+    let verb = text(&row, "message_verb").to_owned();
+    let convoy_address = text(&row, "convoy").to_owned();
+    let to = |role: &str| json!({ "text": "Hello.", "role": role });
+    let refused = invoke(&fleet, &verb, &convoy_address, to("reviewer")).await;
+    assert!(refused.to_string().contains("no active or completed crew work"), "{refused}");
+
+    let begun = fleet.wait_row("the reviewer at work", "crew", "", |row| reviewer(row) && row["message_verb"].is_string()).await;
+    let sent = |row: Row, words: &'static str| {
+        let (fleet, verb) = (&fleet, verb.clone());
+        async move {
+            let target = verb_target(fleet, "crew", &row, &verb).await.expect("the row gives the verb what it needs");
+            let mut params = json!({ "text": words });
+            params.as_object_mut().expect("params").extend(target.fills.into_iter().map(|(name, value)| (name, value.into())));
+            done(fleet, &verb, &target.address, params).await;
+            let its = format!("to == {}", row["address"]);
+            fleet.wait_row("the message", "inbox", &its, |message| text(message, "body") == words).await
+        }
+    };
+    let sessions = fleet.rows("agent_session", "").await;
+    for (row, words, other) in [(&row, "For the coder.", &begun), (&begun, "For the reviewer.", &row)] {
+        assert!(sessions.iter().any(|session| session["inbox"] == row["address"]), "its session says the same inbox: {row:?}");
+        let message = sent(row.clone(), words).await;
+        assert_eq!(text(&message, "from"), "operator");
+        let theirs = fleet.rows("inbox", &format!("to == {}", other["address"])).await;
+        assert!(theirs.iter().all(|message| text(message, "body") != words), "{theirs:?}");
+    }
+
+    end(&fleet, &convoy, End::Abandoned).await;
+    let left = fleet.rows("crew", "").await;
+    assert!(left.is_empty(), "an ended convoy's crew takes no messages: {left:?}");
+    let refused = invoke(&fleet, &verb, &convoy_address, to("coder")).await;
+    assert!(refused.to_string().contains("terminal phase"), "{refused}");
 }
