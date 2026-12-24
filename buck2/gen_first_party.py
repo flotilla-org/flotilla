@@ -168,6 +168,10 @@ TEST_RUN_ENV = {
     "binnacle-described-http": WORKSPACE_GRAPH,
     "binnacle-ffi": {"BINNACLE_FFI_STATICLIB": "$(location :binnacle-ffi[staticlib])"},
     "binnacle-integration-tests": {"BINNACLE_TABLES_EXAMPLE": "$(location :binnacle-integration-tests-example-binnacle-tables)"},
+    # cleat's vt test looks in this directory at the path it was compiled with,
+    # so the shared action cache must bring it here (cache.sh, materializations).
+    "cleat": {"CLEAT_GHOSTTY_PREFIX": "$(location //cleat/ghostty:ghostty-vt-install)"},
+    "cleat--no-vt": {},
     "drydock": DRYDOCK_AGENT | {"DRYDOCK_TEST_HOST_BIN": "$(location :drydock-host-bin-drydock-host)"},
     "drydock-host": DRYDOCK_AGENT,
     "flotilla": WORKSPACE_GRAPH,
