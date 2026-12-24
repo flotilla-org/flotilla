@@ -178,6 +178,10 @@ impl flotilla_resources::lifecycle_reads::LifecycleReads for DecidedReads {
         self.reads.try_reading(kind, name, origin)
     }
 
+    fn unreadable(&self, kinds: &[flotilla_schema::KindCode]) -> Result<Vec<flotilla_resources::unreadable::UnreadableRecord>, String> {
+        self.reads.unreadable(kinds)
+    }
+
     fn environments(&self) -> Result<&dyn flotilla_resources::environment_records::EnvironmentRecords, String> {
         self.reads.environments()
     }
@@ -232,7 +236,7 @@ mod agent_sessions {
         home_current, home_stale_at, AgentActivityView, AgentSessionChange, AgentSessionReads, ProgressFacts,
     };
     use flotilla_schema::Kind as StoredKind;
-    use flotilla_schema_sqlite::stream::Service;
+    use flotilla_schema_sqlite::{stream::Service, StoreError};
     use flotilla_state_machines::{
         machines::agent_session::{Activity, AgentSession, EndReason},
         Resource,
@@ -321,7 +325,7 @@ mod agent_sessions {
             let home = origin.unwrap_or(own);
             let read =
                 Views::of(&self.service.store()).and_then(|views| views.read()).map_err(|error| format!("AgentSession/{name}: {error}"))?;
-            let reading = load(&read, name, home);
+            let reading = load(&read, name, home).map_err(|error| error.to_string())?;
             let (current, stale_at) = if home == own {
                 (true, None)
             } else {
@@ -379,7 +383,8 @@ mod agent_sessions {
         for followed in followed {
             match followed {
                 Followed::Changed(identity) => {
-                    let reading = load(read, &identity.name, &identity.home);
+                    // One this build cannot decode has no reading to show; a reader by name is refused.
+                    let reading = load(read, &identity.name, &identity.home).ok().flatten();
                     changed.push((AgentSessionKey { home: NodeId::new(&identity.home), name: identity.name }, reading));
                 }
                 Followed::Rescan(home) => {
@@ -397,12 +402,12 @@ mod agent_sessions {
         updates
     }
 
-    fn load(read: &ViewRead, name: &str, home: &str) -> Option<AgentSessionReading> {
-        read.get::<Resource<AgentSession>>(name, home).map(|session| reading(&session))
+    fn load(read: &ViewRead, name: &str, home: &str) -> Result<Option<AgentSessionReading>, StoreError> {
+        Ok(read.get::<Resource<AgentSession>>(name, home)?.map(|session| reading(&session)))
     }
 
     fn scan(read: &ViewRead, home: &str) -> Vec<(String, AgentSessionReading)> {
-        read.every::<Resource<AgentSession>>(home).into_iter().map(|session| (session.name, reading(&session.value))).collect()
+        read.every::<Resource<AgentSession>>(home).found.into_iter().map(|session| (session.name, reading(&session.value))).collect()
     }
 
     fn reading(session: &Resource<AgentSession>) -> AgentSessionReading {

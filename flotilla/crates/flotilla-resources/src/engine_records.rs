@@ -337,6 +337,10 @@ pub trait KindRecords<R: crate::Resource>: Send + Sync + std::fmt::Debug {
     async fn get(&self, name: &str) -> Result<Option<Record<R>>, String>;
     /// Every name, each resolved as [`KindRecords::get`].
     async fn list(&self) -> Result<Vec<Record<R>>, String>;
+    /// The kind's records held here, at any home, that this build cannot decode, which
+    /// [`KindRecords::list`] and [`KindRecords::sources`] leave out: a reader that decides on what
+    /// those do not hold reads this too.
+    async fn unreadable(&self) -> Result<Vec<crate::unreadable::UnreadableRecord>, String>;
     /// Every home's record of every name.
     async fn sources(&self) -> Result<Vec<Record<R>>, String>;
     /// [`KindRecords::sources`] and the position they were read at, in one read.

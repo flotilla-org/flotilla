@@ -145,6 +145,8 @@ pub struct UnreadableLaunch {
     pub launch: u64,
     /// The project it belongs to, by name.
     pub project: String,
+    /// The role it holds, where its admission reads.
+    pub role: Option<String>,
     pub workflow_ref: String,
     /// When it was created: its record's creation time.
     pub created_at: DateTime<Utc>,
@@ -181,12 +183,13 @@ impl ConvoyListing {
 }
 
 impl UnreadableLaunch {
-    /// The launch as an old Convoy object in `namespace`: its name, project and workflow, the
+    /// The launch as an old Convoy object in `namespace`: its name, project, role and workflow, the
     /// reason under [`crate::CONVOY_UNREADABLE_ANNOTATION`], and no status.
     pub fn read_view(&self, namespace: &str) -> ResourceObject<Convoy> {
         let mut labels = BTreeMap::from([
             (PROJECT_LABEL.to_owned(), self.project.clone()),
             (crate::labels::LAUNCH_OF_LABEL.to_owned(), self.launch_of.clone()),
+            (ROLE_LABEL.to_owned(), self.role.clone().unwrap_or_default()),
         ]);
         labels.retain(|_, value| !value.is_empty());
         ResourceObject {
@@ -371,6 +374,23 @@ impl ConvoyRecord {
         match self.ended.as_ref()?.held()? {
             (ConvoyEnd::Failed { reason }, _) => Some(reason),
             _ => None,
+        }
+    }
+
+    /// The launch as one that cannot be read, for `reason`: a record its view is composed from does
+    /// not decode, so its state is not known.
+    pub fn unread(&self, reason: String) -> UnreadableLaunch {
+        UnreadableLaunch {
+            name: self.name.clone(),
+            home: self.home.clone(),
+            version: self.version,
+            launch_of: self.launch_of.clone(),
+            launch: self.launch,
+            project: self.project.clone(),
+            role: Some(self.role().to_owned()),
+            workflow_ref: self.workflow_ref.clone(),
+            created_at: self.admitted_at,
+            reason,
         }
     }
 

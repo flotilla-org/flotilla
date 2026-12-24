@@ -8,15 +8,50 @@ use std::{
 
 use flotilla_core::in_process::InProcessDaemon;
 
-use flotilla_resources::{
-    canonical_host_id, definition_provenance::SEEDING_MANAGER, CloneSpec, EnvironmentSpec, FulfilmentGrant, FulfilmentKind,
-    FulfilmentKindSpec, FulfilmentRealisation, Host, HostDirectEnvironmentSpec, HostSpec, InputMeta, PlacementImageSource, Platform,
-    Repository, ResourceError, ResourceObject, MANAGED_BY_LABEL,
+use flotilla_provisioning::stored::{
+    host::{HostObservation, HostRecord},
+    placement::FulfilmentKindDefinition,
 };
+use flotilla_resources::{
+    canonical_host_id,
+    definition_provenance::SEEDING_MANAGER,
+    lifecycle_reads::{record_codes, LifecycleReads, RecordSet},
+    unreadable::refused_by,
+    CloneSpec, EnvironmentSpec, FulfilmentGrant, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, Host,
+    HostDirectEnvironmentSpec, HostSpec, InputMeta, PlacementImageSource, Platform, Repository, ResourceError, ResourceObject,
+    MANAGED_BY_LABEL,
+};
+use flotilla_schema::{Kind, KindCode};
 use flotilla_store::kind_ports::KindKeyed;
 use tracing::warn;
 
 use super::discovery::{LocalProvisioningProfile, DEFAULT_DOCKER_IMAGE};
+
+/// Whether `error` is a refusal for one of this host's own records that does not read. The store
+/// says so once, as it finds one; the tasks that publish on a tick do not say it again at each.
+pub(super) fn own_unreadable(reads: &dyn LifecycleReads, error: &str) -> bool {
+    refused_by(reads, &own_kinds(reads), error).is_some()
+}
+
+/// The kinds of this host's own records, which the start seeds.
+pub(super) fn own_kinds(reads: &dyn LifecycleReads) -> Vec<KindCode> {
+    let mut kinds = record_codes(reads, &[RecordSet::Environments]);
+    kinds.extend([HostRecord::CODE, HostObservation::CODE, FulfilmentKindDefinition::CODE]);
+    kinds
+}
+
+/// Start `step`'s result, past a record of `kinds` that is held here but does not read: it is left
+/// as it is and does not stop the start. This host runs without what it says, and each reader that
+/// needs it is refused by name. Any other error stops the start.
+pub(super) fn past_unreadable(reads: &dyn LifecycleReads, kinds: &[KindCode], step: &str, done: Result<(), String>) -> Result<(), String> {
+    match done {
+        Err(error) if refused_by(reads, kinds, &error).is_some() => {
+            warn!(%error, step, "a record this step needs does not read; it is left as it is");
+            Ok(())
+        }
+        done => done,
+    }
+}
 
 pub(super) async fn register_startup_resources(
     daemon: &Arc<InProcessDaemon>,
@@ -24,19 +59,16 @@ pub(super) async fn register_startup_resources(
     profile: &LocalProvisioningProfile,
 ) -> Result<(), String> {
     let reads = daemon.resource_reads();
-    ensure_host_exists(&*reads.keyed::<Host>(), namespace, &profile.host_id, &profile.display_name, profile.max_vessels)
-        .await
-        .map_err(|error| format!("ensure_host_exists: {error}"))?;
-    ensure_host_direct_environment_exists(daemon.lifecycle_reads(), profile)
-        .await
-        .map_err(|error| format!("ensure_host_direct_environment_exists: {error}"))?;
+    let lifecycles = daemon.lifecycle_reads();
+    let own = own_kinds(lifecycles.as_ref());
+    let held = |step: &str, seeded| past_unreadable(lifecycles.as_ref(), &own, step, seeded).map_err(|error| format!("{step}: {error}"));
+    let host = ensure_host_exists(&*reads.keyed::<Host>(), namespace, &profile.host_id, &profile.display_name, profile.max_vessels).await;
+    held("ensure_host_exists", host)?;
+    held("ensure_host_direct_environment_exists", ensure_host_direct_environment_exists(daemon.lifecycle_reads(), profile).await)?;
     discover_local_clones(daemon, &*reads.keyed::<Repository>(), namespace, profile)
         .await
         .map_err(|error| format!("discover_local_clones: {error}"))?;
-    ensure_default_kinds(&*reads.keyed::<FulfilmentKind>(), namespace, profile, std::env::consts::OS)
-        .await
-        .map_err(|error| format!("ensure_default_kinds: {error}"))?;
-    Ok(())
+    held("ensure_default_kinds", ensure_default_kinds(&*reads.keyed::<FulfilmentKind>(), namespace, profile, std::env::consts::OS).await)
 }
 
 pub(super) async fn ensure_host_exists(
@@ -191,6 +223,8 @@ pub(super) async fn ensure_default_kinds(
     profile: &LocalProvisioningProfile,
     platform: &str,
 ) -> Result<(), String> {
+    // One that does not seed leaves the other seeded.
+    let mut seeded = Ok(());
     if let Some(pool) = &profile.host_direct_pool {
         let host_direct = FulfilmentKindSpec {
             host_ref: profile.host_id.clone(),
@@ -207,7 +241,7 @@ pub(super) async fn ensure_default_kinds(
             idle_suspend_grace_seconds: None,
             realisation: FulfilmentRealisation::HostDirect,
         };
-        seed_kind(kinds, namespace, &profile.host_direct_policy_name(), host_direct).await?;
+        seeded = seed_kind(kinds, namespace, &profile.host_direct_policy_name(), host_direct).await;
     }
     if profile.docker_available {
         let docker = FulfilmentKindSpec {
@@ -218,9 +252,9 @@ pub(super) async fn ensure_default_kinds(
             idle_suspend_grace_seconds: None,
             realisation: FulfilmentRealisation::DockerPerVessel { image: Some(PlacementImageSource::Literal(DEFAULT_DOCKER_IMAGE.into())) },
         };
-        seed_kind(kinds, namespace, &profile.docker_policy_name(), docker).await?;
+        seeded = seeded.and(seed_kind(kinds, namespace, &profile.docker_policy_name(), docker).await);
     }
-    Ok(())
+    seeded
 }
 
 async fn seed_kind(kinds: &dyn KindKeyed<FulfilmentKind>, namespace: &str, name: &str, desired: FulfilmentKindSpec) -> Result<(), String> {

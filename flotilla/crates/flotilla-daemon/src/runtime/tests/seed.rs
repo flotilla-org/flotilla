@@ -1,6 +1,14 @@
+use super::seed::{own_kinds, past_unreadable};
 use super::*;
-use flotilla_provisioning_testkit::EngineReads;
-use flotilla_resources::{definition_provenance::SEEDING_MANAGER, FulfilmentGrant, PlacementImageSource};
+use flotilla_provisioning::engine::manifest_root;
+use flotilla_provisioning_testkit::{
+    unreadable::{unreadable, WithUnreadable},
+    EngineReads,
+};
+use flotilla_resources::{
+    definition_provenance::SEEDING_MANAGER, lifecycle_reads::NoLifecycleReads, FulfilmentGrant, PlacementImageSource,
+};
+use flotilla_schema::KindCode;
 
 // A kind whose host ref is this host's display name is this host's: it receives the host's facts.
 // One whose display name is shared by two hosts is neither's, and does not block the others.
@@ -345,4 +353,18 @@ async fn seeding_grants_fearnought_while_the_host_has_it() {
     ensure_default_kinds(&*kinds, NAMESPACE, &without, "linux").await.expect("seed kinds again");
     let direct = kinds.get(NAMESPACE, &without.host_direct_policy_name()).await.expect("host-direct kind");
     assert!(!direct.spec.grants.contains(&grant), "{:?}", direct.spec.grants);
+}
+
+// Behaviour (#5339): the start goes on past a record its step needs that does not read, and stops
+// at every other failure of that step.
+#[test]
+fn the_start_goes_on_only_past_an_unreadable_record_of_the_steps_own_kinds() {
+    let kind = manifest_root::code();
+    let root = unreadable(kind, "manifest-old", "home", &[]);
+    let refusal = format!("retire: {root}");
+    let reads = WithUnreadable { reads: Arc::new(NoLifecycleReads), unreadable: vec![root] };
+    let after = |kinds: &[KindCode], error: &str| past_unreadable(&reads, kinds, "retire", Err(error.to_owned()));
+    assert_eq!(after(&[kind], &refusal), Ok(()));
+    assert_eq!(after(&own_kinds(&reads), &refusal), Err(refusal.clone()), "a kind the step may not go on without");
+    assert_eq!(after(&[kind], "the store is full"), Err("the store is full".to_owned()));
 }

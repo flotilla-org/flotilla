@@ -16,12 +16,15 @@ use std::{
 };
 
 use flotilla_address::Address;
-use flotilla_engine_store::views::{ViewRead, Views};
+use flotilla_engine_store::{
+    unreadable::Unreadable,
+    views::{ViewRead, Views},
+};
 use flotilla_resources::{
     convoy::engine::{convoy_records, launch_address, seat_address},
     lifecycle_reads::LifecycleReads,
 };
-use flotilla_schema::{reads::carry, Identity, Kind, Timestamp};
+use flotilla_schema::{reads::carry, Identity, Kind, Timestamp, Value};
 use flotilla_state_machines::{
     machines::{
         agent_session::AgentSession,
@@ -325,18 +328,27 @@ impl OpenMessages {
         }
         let reloaded = !seeded.is_empty();
         for home in seeded {
-            for message in read.every::<Resource<Message>>(home) {
+            let messages = read.every::<Resource<Message>>(home);
+            for message in messages.found {
                 self.observe_message(primitives, &own, home, Resource::clone(&message.value))?;
+            }
+            for message in messages.unreadable {
+                self.observe_unreadable(&own, &message);
             }
         }
         for identity in changed {
             if identity.kind == Resource::<Message>::CODE {
-                match read.get::<Resource<Message>>(&identity.name, &identity.home) {
+                if let Some(message) = read.unreadable(identity.kind, &identity.name, &identity.home) {
+                    self.observe_unreadable(&own, message);
+                    continue;
+                }
+                match read.get::<Resource<Message>>(&identity.name, &identity.home).map_err(|error| error.to_string())? {
                     Some(message) => self.observe_message(primitives, &own, &identity.home, Resource::clone(&message))?,
                     None => self.observe(&own, &identity.home, identity.name, None),
                 }
             } else if identity.kind == Resource::<AwaitingReply>::CODE {
-                let Some(record) = read.get::<Resource<AwaitingReply>>(&identity.name, &identity.home) else { continue };
+                // One that cannot be read says nothing of its message yet.
+                let Ok(Some(record)) = read.get::<Resource<AwaitingReply>>(&identity.name, &identity.home) else { continue };
                 if matches!(record.state(), AwaitingReplyState::Withdrawn { .. }) && record.spec().message.home == own {
                     self.withdrawn.insert(record.spec().message.name.to_string(), record.spec().sender.clone());
                     self.due.insert(record.spec().message.name.to_string());
@@ -345,7 +357,9 @@ impl OpenMessages {
                 let since = self.cursors.get(&identity.home).copied().unwrap_or(0);
                 self.receipts(&views, &own, &identity, since)?;
             } else if identity.kind == Resource::<Convoy>::CODE {
-                if read.get::<Resource<Convoy>>(&identity.name, &identity.home).is_none_or(|convoy| ended(convoy.label())) {
+                // One that cannot be read is not known to have ended.
+                let convoy = read.get::<Resource<Convoy>>(&identity.name, &identity.home);
+                if convoy.is_ok_and(|convoy| convoy.is_none_or(|convoy| ended(convoy.label()))) {
                     self.due.extend(self.until_ended.named(&identity.name).cloned());
                 }
             } else {
@@ -396,6 +410,19 @@ impl OpenMessages {
         primitives.awaiting.observe_drop(home, &message, primitives.world.now())?;
         self.observe(own, home, message.name().to_owned(), Some(message));
         Ok(())
+    }
+
+    /// A message this build cannot decode: it is still open here if it was, and what it answers or
+    /// supersedes, which its rows name, is still answered or superseded.
+    fn observe_unreadable(&mut self, own: &str, message: &Unreadable) {
+        if let Some(original) = named_message(message, "in_reply_to").filter(|original| original.home == own) {
+            self.replied.insert(original.name.clone());
+            self.due.insert(original.name);
+        }
+        if let Some(older) = named_message(message, "supersedes").filter(|older| older.home == own) {
+            self.due.insert(older.name.clone());
+            self.superseded.insert(older.name, message.identity.name.clone());
+        }
     }
 
     /// One message at `home` as it now stands; `None` once it is gone.
@@ -818,7 +845,12 @@ impl MessagePrimitives {
         let read = Views::of(&self.service().store()).and_then(|views| views.read()).map_err(|error| error.to_string())?;
         let mut by = None;
         for name in &names {
-            for launch in read.named::<Resource<Convoy>>(name) {
+            let launches = read.named::<Resource<Convoy>>(name);
+            // One that cannot be read may hold the seat, and is not known to have ended.
+            if !launches.unreadable.is_empty() {
+                return Ok(None);
+            }
+            for launch in launches.found {
                 let spec = launch.value.spec();
                 let seat = |role: &str| seat_address(&spec.project, &launch.name, role).is_ok_and(|seat| &seat == inbox);
                 if !spec.seats.iter().any(|row| seat(&row.record.role)) {
@@ -834,9 +866,34 @@ impl MessagePrimitives {
     }
 }
 
-/// Whether the convoy at `convoy` ended: one no longer held here ended and was archived.
+/// The message `message`'s column `column` names, where that column reads.
+pub(crate) fn named_message(message: &Unreadable, column: &str) -> Option<Identity> {
+    match message.column::<Resource<Message>>(column)? {
+        Value::Ref(named) => Some(named.clone()),
+        _ => None,
+    }
+}
+
+/// The message that message `name` homed at `home` replies to, whether or not `name` can be read.
+pub(crate) fn replies_to(read: &ViewRead, name: &str, home: &str) -> Option<Identity> {
+    if let Some(message) = read.unreadable(Resource::<Message>::CODE, name, home) {
+        return named_message(message, "in_reply_to");
+    }
+    let reply = read.get::<Resource<Message>>(name, home).ok().flatten()?;
+    reply.spec().in_reply_to.as_ref().map(|original| Identity {
+        kind: Resource::<Message>::CODE,
+        name: original.name.to_string(),
+        home: original.home.to_string(),
+    })
+}
+
+/// Whether the convoy at `convoy` ended: one no longer held here ended and was archived, and one
+/// that cannot be read is not known to have ended.
 pub(crate) fn ended_convoy(read: &ViewRead, convoy: &Address) -> bool {
-    convoy_records(convoy).iter().flat_map(|name| read.named::<Resource<Convoy>>(name)).all(|launch| ended(launch.value.label()))
+    convoy_records(convoy)
+        .iter()
+        .map(|name| read.named::<Resource<Convoy>>(name))
+        .all(|launches| launches.unreadable.is_empty() && launches.found.iter().all(|launch| ended(launch.value.label())))
 }
 
 fn ended(convoy: ConvoyLabel) -> bool {

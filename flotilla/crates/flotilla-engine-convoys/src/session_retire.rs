@@ -268,12 +268,15 @@ fn candidates(read: &ViewRead, followed: Vec<Followed>, home: &str, held: &BTree
     found
 }
 
-/// The held sessions dependent `identity` names; `None` when it is gone.
+/// The held sessions dependent `identity` names; `None` when it is gone or cannot be read.
 fn named(read: &ViewRead, identity: &Identity, home: &str, held: &BTreeMap<String, Option<Seat>>) -> Option<Vec<String>> {
     let (kind, name, at) = (identity.kind, identity.name.as_str(), identity.home.as_str());
     if kind == <Resource<Convoy> as Kind>::CODE {
-        let written = held.values().flatten().any(|seat| matches!(seat, Seat::Outside(_))).then(|| read.get::<Resource<Convoy>>(name, at));
-        let written = written.flatten();
+        // Who started one that does not read is not known: every held session is tried.
+        let written = match held.values().flatten().any(|seat| matches!(seat, Seat::Outside(_))) {
+            true => read.get::<Resource<Convoy>>(name, at).ok()?,
+            false => None,
+        };
         let seated = |seat: &Seat| match seat {
             Seat::Crew { convoy, .. } => convoy.name == identity.name && convoy.home == identity.home,
             Seat::Outside(address) => written.as_ref().is_some_and(|convoy| started_by(convoy, address)),
@@ -287,7 +290,7 @@ fn named(read: &ViewRead, identity: &Identity, home: &str, held: &BTreeMap<Strin
             .collect()
     };
     if kind == <Resource<Message> as Kind>::CODE {
-        read.get::<Resource<Message>>(name, at).map(|message| {
+        read.get::<Resource<Message>>(name, at).ok().flatten().map(|message| {
             let receiver = message.state().receiver();
             let receiver = receiver
                 .filter(|receiver| {
@@ -300,14 +303,20 @@ fn named(read: &ViewRead, identity: &Identity, home: &str, held: &BTreeMap<Strin
             receiver.into_iter().chain(addressed.map(|(name, _)| name.clone())).collect()
         })
     } else if kind == <Resource<AwaitingReply> as Kind>::CODE {
-        read.get::<Resource<AwaitingReply>>(name, at).map(|record| {
+        read.get::<Resource<AwaitingReply>>(name, at).ok().flatten().map(|record| {
             let spec = record.spec();
             by_seat([Some(&spec.sender), spec.subject.as_ref()].into_iter().flatten().collect())
         })
     } else if kind == <Resource<TerminalSession> as Kind>::CODE {
-        read.get::<Resource<TerminalSession>>(name, at).map(|terminal| launched_for(terminal.spec().agent_session.as_ref(), home, held))
+        read.get::<Resource<TerminalSession>>(name, at)
+            .ok()
+            .flatten()
+            .map(|terminal| launched_for(terminal.spec().agent_session.as_ref(), home, held))
     } else if kind == <Resource<Process> as Kind>::CODE {
-        read.get::<Resource<Process>>(name, at).map(|process| launched_for(process.spec().agent_session.as_ref(), home, held))
+        read.get::<Resource<Process>>(name, at)
+            .ok()
+            .flatten()
+            .map(|process| launched_for(process.spec().agent_session.as_ref(), home, held))
     } else {
         Some(Vec::new())
     }

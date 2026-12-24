@@ -15,7 +15,9 @@ use std::{
 
 use async_trait::async_trait;
 use flotilla_protocol::result_set::{CleatEndpoint, AGENT_VIEW_PUBLICATION_LABEL, CLEAT_PUBLICATION_LABEL, FEARNOUGHT_PUBLICATION_NAME};
-use flotilla_resources::{feeder_records::FeederRecord, lifecycle_reads::RecordChange, terminal_records::TerminalRecord};
+use flotilla_resources::{
+    feeder_records::FeederRecord, lifecycle_reads::RecordChange, terminal_records::TerminalRecord, unreadable::UnreadableRecord,
+};
 use flotilla_store::load_metrics::{attributed, caller};
 use tender_types::{
     api::{PublicationEntry, PublishEndpoint},
@@ -157,8 +159,9 @@ impl CleatPublisher {
     }
 
     /// Publish every daemon in `carried` and withdraw this instance's other Cleat and Agent View
-    /// publications.
-    pub(super) async fn pass(&self, carried: &[CarriedDaemon], sockets: &dyn CleatSockets) {
+    /// publications, unless `unread`, a launch here that does not read, may be carried by one
+    /// (#5339).
+    pub(super) async fn pass(&self, carried: &[CarriedDaemon], unread: Option<&UnreadableRecord>, sockets: &dyn CleatSockets) {
         let (control, instance, listing) = match self.tender.listing().await {
             Ok(found) => found,
             Err(reason) => return self.tender.unreachable(reason),
@@ -168,6 +171,10 @@ impl CleatPublisher {
         let carried = carried.iter().map(|daemon| (daemon.id(&instance), daemon)).collect::<Vec<_>>();
         let wanted = carried.iter().map(|(id, _)| id).collect::<BTreeSet<_>>();
         for id in held.keys().filter(|id| !wanted.contains(id)) {
+            if let Some(unread) = unread {
+                info!(publication = %id, %unread, "a publication no launch here is read to run is kept");
+                continue;
+            }
             match control.withdraw(id).await {
                 Ok(()) => info!(publication = %id, "withdrew a Cleat daemon no launch here runs"),
                 Err(ControlError::Refused { code, .. }) if matches!(code.as_str(), "denied" | "unknown_publication" | "withdrawn") => {
@@ -241,8 +248,11 @@ pub(super) fn spawn_cleat_publisher(state: Arc<ControllerRuntimeState>, publishe
         let home = reads.terminals().map(|terminals| terminals.home().to_owned()).unwrap_or_default();
         let launches = || {
             let terminals = reads.terminals()?;
-            let daemons = carried(terminals.at(terminals.home())?.into_iter().filter(TerminalRecord::is_running), &publisher.home);
-            Ok(daemons.into_iter().chain(carried_servers(reads.feeders()?.live()?)).collect())
+            let feeders = reads.feeders()?;
+            let codes = terminals.codes().into_iter().chain(feeders.codes()).collect::<Vec<_>>();
+            let unread = reads.unreadable(&codes)?.into_iter().find(|record| record.home == terminals.home());
+            let daemons = carried(terminals.live()?.into_iter().filter(TerminalRecord::is_running), &publisher.home);
+            Ok((daemons.into_iter().chain(carried_servers(feeders.live()?)).collect(), unread))
         };
         let registered = state.environment_registered.subscribe();
         follow(&publisher, &home, launches, changes, feeder_changes, registered, &state).await
@@ -256,7 +266,7 @@ pub(super) fn spawn_cleat_publisher(state: Arc<ControllerRuntimeState>, publishe
 pub(super) async fn follow(
     publisher: &CleatPublisher,
     home: &str,
-    launches: impl Fn() -> Result<Vec<CarriedDaemon>, String>,
+    launches: impl Fn() -> Result<(Vec<CarriedDaemon>, Option<UnreadableRecord>), String>,
     mut changes: broadcast::Receiver<RecordChange>,
     mut feeder_changes: broadcast::Receiver<RecordChange>,
     mut registered: watch::Receiver<()>,
@@ -297,7 +307,7 @@ pub(super) async fn follow(
             tender.arm();
         }
         match launches() {
-            Ok(carried) => publisher.pass(&carried, sockets).await,
+            Ok((carried, unread)) => publisher.pass(&carried, unread.as_ref(), sockets).await,
             Err(error) => warn!(%error, "the launches here could not be read; publications wait for the next change"),
         }
         if woken.recv().await.is_none() {

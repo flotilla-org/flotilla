@@ -25,6 +25,7 @@ use flotilla_resources::{
     definitions::{origin, stamp, DefinitionOrigin},
     engine_records::{KindRecords, LogPosition, Record, Since, Ticks, WriteError},
     repository::forge_service_url_key,
+    unreadable::UnreadableRecord,
     ConvoyEnsure, CredentialGrant, CredentialSpec, CrewDefaults, DispatchWeights, FleetDesignation, Forge, ImageLayer, ImageLayerSpec,
     Resource, WorkflowTemplate,
 };
@@ -35,7 +36,7 @@ use futures::stream::BoxStream;
 use chrono::{DateTime, Utc};
 
 use super::provenance;
-use super::reads::{by_name, resolved, written_since, StoreReads};
+use super::reads::{by_name, names_at, resolvable, resolved, written_since, StoreReads};
 use super::watch::SharedChanges;
 use crate::stored::definition::{
     ConvoyEnsureDefinition, CredentialGrantDefinition, CredentialSpecDefinition, CrewDefaultsDefinition, DispatchWeightsDefinition,
@@ -156,8 +157,20 @@ type Held<R> = BTreeMap<(String, String), Record<R>>;
 
 /// Every name of kind `K` as several homes' declarations resolve from `home`.
 fn resolved_at<K: Definition>(read: &ViewRead, home: &str) -> BTreeMap<String, Record<K::Resource>> {
-    let held = records::<K>(read);
+    let roots = &mut provenance::Roots::default();
+    let held: Held<K::Resource> = resolvable::<K>(read, home).into_iter().map(|(key, found)| (key, record(read, roots, &found))).collect();
     resolved(&held, home).into_iter().map(|(name, _, record)| (name.to_owned(), record.clone())).collect()
+}
+
+/// Keeps in `now` what `before` last read of a record of `K` that is held and no longer reads: it was
+/// not withdrawn.
+fn keep_unreadable<K: Definition, V: Clone>(read: &ViewRead, before: &BTreeMap<String, V>, now: &mut BTreeMap<String, V>) {
+    for held in read.every_unreadable(K::CODE) {
+        let name = &held.identity.name;
+        if let (false, Some(last)) = (now.contains_key(name), before.get(name)) {
+            now.insert(name.clone(), last.clone());
+        }
+    }
 }
 
 /// The forges that differ from `before`: each declared or changed forge as it now reads, and each
@@ -191,7 +204,7 @@ fn object<K: Definition>(
 
 /// `found` as the resource, with the stamps its last change says.
 fn record<K: Definition>(read: &ViewRead, roots: &mut provenance::Roots, found: &Found<K>) -> Record<K::Resource> {
-    let change = read.held(K::CODE, &found.name, &found.home).and_then(|held| held.cause.clone());
+    let change = read.cause(K::CODE, &found.name, &found.home);
     let origin = provenance::origin_of(read, roots, K::NAME, &found.name, change.as_deref(), found.value.project());
     object(found.name.clone(), found.home.to_string(), found.version, found.created_at.to_datetime(), &*found.value, &origin)
 }
@@ -203,10 +216,12 @@ fn records<K: Definition>(read: &ViewRead) -> Held<K::Resource> {
     by_name::<K>(read).into_iter().map(|(key, found)| (key, record(read, roots, &found))).collect()
 }
 
-/// Every home's record `name` of kind `K`, in its homes' order.
-fn named<K: Definition>(read: &ViewRead, name: &str) -> Vec<Record<K::Resource>> {
+/// Every home's record `name` of kind `K`, in its homes' order, as read at `home`
+/// ([`Selected::resolving`](flotilla_engine_store::unreadable::Selected::resolving)).
+fn named<K: Definition>(read: &ViewRead, name: &str, home: &str) -> Result<Vec<Record<K::Resource>>, String> {
     let roots = &mut provenance::Roots::default();
-    read.named::<K>(name).iter().map(|found| record(read, roots, found)).collect()
+    let copies = read.named::<K>(name).resolving(home).map_err(|error| error.to_string())?;
+    Ok(copies.iter().map(|found| record(read, roots, found)).collect())
 }
 
 /// Record `name` as several homes' resolve at `home` from its `copies`, in their homes' order: its
@@ -335,11 +350,15 @@ impl<R: Defined> KindRecords<R> for EngineDefinitions {
     }
 
     async fn get(&self, name: &str) -> Result<Option<Record<R>>, String> {
-        Ok(prefer(named::<R::Stored>(&self.reads.viewed()?, name), &self.home))
+        Ok(prefer(named::<R::Stored>(&self.reads.viewed()?, name, &self.home)?, &self.home))
     }
 
     async fn list(&self) -> Result<Vec<Record<R>>, String> {
         Ok(resolved_at::<R::Stored>(&self.reads.viewed()?, &self.home).into_values().collect())
+    }
+
+    async fn unreadable(&self) -> Result<Vec<UnreadableRecord>, String> {
+        self.reads.unreadable(&[R::Stored::CODE])
     }
 
     async fn sources(&self) -> Result<Vec<Record<R>>, String> {
@@ -365,7 +384,7 @@ impl<R: Defined> KindRecords<R> for EngineDefinitions {
         let mut names = BTreeSet::new();
         for identity in changed {
             if identity.kind == ROOT {
-                names.extend(read.every::<R::Stored>(&identity.home).into_iter().map(|held| held.name));
+                names.extend(names_at::<R::Stored>(&read, &identity.home));
             } else {
                 names.insert(identity.name);
             }
@@ -375,7 +394,7 @@ impl<R: Defined> KindRecords<R> for EngineDefinitions {
 
     /// Every home's record `name`.
     async fn copies(&self, name: &str) -> Result<Vec<Record<R>>, String> {
-        Ok(named::<R::Stored>(&self.reads.viewed()?, name))
+        named::<R::Stored>(&self.reads.viewed()?, name, &self.home)
     }
 
     async fn apply(
@@ -407,7 +426,7 @@ impl<R: Defined> KindRecords<R> for EngineDefinitions {
 #[async_trait::async_trait]
 impl flotilla_resources::forge_records::ForgeRecords for EngineDefinitions {
     async fn forge(&self, name: &str) -> Result<Option<flotilla_resources::ForgeSpec>, String> {
-        Ok(prefer(named::<ForgeDefinition>(&self.reads.viewed()?, name), &self.home).map(|record| record.spec))
+        Ok(prefer(named::<ForgeDefinition>(&self.reads.viewed()?, name, &self.home)?, &self.home).map(|record| record.spec))
     }
 
     /// Of two forges at one service URL, the last by name.
@@ -424,7 +443,11 @@ impl flotilla_resources::forge_records::ForgeRecords for EngineDefinitions {
             loop {
                 ticks.next().await?;
                 let now = match self.reads.viewed() {
-                    Ok(read) => forges(&read, &self.home),
+                    Ok(read) => {
+                        let mut now = forges(&read, &self.home);
+                        keep_unreadable::<ForgeDefinition, _>(&read, &known, &mut now);
+                        now
+                    }
                     // The next tick reads again.
                     Err(error) => return Some((futures::stream::iter(vec![Err(error)]), (ticks, known))),
                 };
@@ -485,7 +508,12 @@ impl flotilla_resources::credential_records::CredentialRecords for EngineDefinit
             loop {
                 ticks.next().await?;
                 let now = match self.reads.viewed() {
-                    Ok(read) => CredentialView::of(&read, &self.home),
+                    Ok(read) => {
+                        let mut now = CredentialView::of(&read, &self.home);
+                        keep_unreadable::<CredentialSpecDefinition, _>(&read, &known.specs, &mut now.specs);
+                        keep_unreadable::<CredentialGrantDefinition, _>(&read, &known.grants, &mut now.grants);
+                        now
+                    }
                     // The next tick reads again.
                     Err(error) => return Some((futures::stream::iter(vec![Err(error)]), (ticks, known))),
                 };

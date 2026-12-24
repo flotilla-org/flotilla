@@ -14,8 +14,10 @@ use flotilla_resources::{
     forge_records::ForgeRecords,
     lifecycle_reads::LifecycleReads,
     repository_records::{RepositoryObservations, RepositoryRecords},
-    resolve_default_branch, CheckoutSpec, CredentialConsumer, DefaultBranchObservation, DefaultBranchProvenance, ForgeIdentity,
-    LifecycleAuthority, RepositoryCheckoutRef, RepositoryKey, RepositorySpec, RepositoryStatus, ResourceError,
+    resolve_default_branch,
+    unreadable::refused_by,
+    CheckoutSpec, CredentialConsumer, DefaultBranchObservation, DefaultBranchProvenance, ForgeIdentity, LifecycleAuthority,
+    RepositoryCheckoutRef, RepositoryKey, RepositorySpec, RepositoryStatus, ResourceError,
 };
 use flotilla_schema::{reads::carry, Identity, Kind, KindCode, Timestamp};
 use flotilla_state_machines::Resource;
@@ -329,6 +331,16 @@ impl Policy for RepositoryPolicy {
                 self.failures.remove(&name);
             }
             Err(error) => {
+                // One refused for an unreadable record waits for that record's next entry.
+                let kinds: Vec<KindCode> = std::iter::once(Self::code()).chain(Self::followed()).collect();
+                if let Some(unreadable) = refused_by(self.reads.as_ref(), &kinds, &error) {
+                    self.failures.remove(&name);
+                    runner.when_record_changes(&name, unreadable);
+                    if self.again.remove(&name) {
+                        self.observe(runner, [name]);
+                    }
+                    return;
+                }
                 let failures = self.failures.entry(name.clone()).or_default();
                 *failures += 1;
                 warn!(repository = %name, failures = *failures, %error, "repository observation failed");

@@ -6,7 +6,7 @@
 
 use std::{collections::BTreeMap, marker::PhantomData, sync::Arc};
 
-use super::reads::{by_name, logged_since, resolved, StoreReads};
+use super::reads::{by_name, logged_since, resolvable, resolved, StoreReads};
 use super::watch::SharedChanges;
 use chrono::{DateTime, Utc};
 use flotilla_engine_store::{
@@ -15,6 +15,7 @@ use flotilla_engine_store::{
 };
 use flotilla_resources::{
     engine_records::{KindRecords, LogPosition, Record, Since, Ticks, WriteError},
+    unreadable::UnreadableRecord,
     Resource,
 };
 use flotilla_schema::{Kind, NewChange, Timestamp};
@@ -149,14 +150,18 @@ impl<K: PlainKind> KindRecords<K::Resource> for PlainRecords<K> {
     }
 
     async fn get(&self, name: &str) -> Result<Option<Record<K::Resource>>, String> {
-        let copies = self.reads.viewed()?.named::<K>(name);
+        let copies = self.reads.viewed()?.named::<K>(name).resolving(&self.home).map_err(|error| error.to_string())?;
         let held = copies.iter().find(|copy| *copy.home == self.home).or(copies.first());
         held.map(found::<K>).transpose()
     }
 
     async fn list(&self) -> Result<Vec<Record<K::Resource>>, String> {
-        let held = by_name::<K>(&self.reads.viewed()?);
+        let held = resolvable::<K>(&self.reads.viewed()?, &self.home);
         Ok(resolved(&held, &self.home).into_iter().filter_map(|(_, _, held)| encoded::<K>(found(held))).collect())
+    }
+
+    async fn unreadable(&self) -> Result<Vec<UnreadableRecord>, String> {
+        self.reads.unreadable(&[K::CODE])
     }
 
     async fn sources(&self) -> Result<Vec<Record<K::Resource>>, String> {
@@ -179,7 +184,8 @@ impl<K: PlainKind> KindRecords<K::Resource> for PlainRecords<K> {
 
     /// Every home's record `name`.
     async fn copies(&self, name: &str) -> Result<Vec<Record<K::Resource>>, String> {
-        Ok(self.reads.viewed()?.named::<K>(name).iter().filter_map(|held| encoded::<K>(found(held))).collect())
+        let copies = self.reads.viewed()?.named::<K>(name).resolving(&self.home).map_err(|error| error.to_string())?;
+        Ok(copies.iter().filter_map(|held| encoded::<K>(found(held))).collect())
     }
 
     async fn apply(

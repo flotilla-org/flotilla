@@ -16,7 +16,10 @@ use flotilla_state_machines::{
     EdgeEventOf, EdgePayload, InputRead, Label, Log, LogError, Machine, Resource, StoredState, StoredWrite, Version,
 };
 
-use crate::StoreLog;
+use crate::{
+    unreadable::{kept, Kept},
+    StoreLog,
+};
 
 /// A rule a create of `M` is armed with, decided in that create's write.
 pub trait Decide<M: Machine>: Clone + Send + Sync {
@@ -168,7 +171,8 @@ where
     }
 }
 
-/// Visits `home`'s records in `query`'s rows, in index order, until `visit` breaks.
+/// Visits `home`'s records in `query`'s rows, in index order, until `visit` breaks. One this build
+/// cannot decode refuses the walk.
 pub fn walk<S, M>(
     write: &mut Write<'_>,
     home: &str,
@@ -179,15 +183,24 @@ where
     M: Machine,
     Resource<M>: Kind,
 {
-    walk_every(write, query, |held: &str, resource| if held == home { visit(resource) } else { ControlFlow::Continue(()) })
+    let mut refused = None;
+    walk_every(write, query, |kept| match kept {
+        Kept::Read(loaded) if loaded.home == home => visit(loaded.value),
+        Kept::Unreadable(held) if held.identity.home == home => {
+            refused = Some(held.error());
+            ControlFlow::Break(())
+        }
+        _ => ControlFlow::Continue(()),
+    })?;
+    refused.map_or(Ok(()), Err)
 }
 
-/// Visits every home's records in `query`'s rows, each with its home, in index order, until
-/// `visit` breaks.
+/// Visits every home's records in `query`'s rows, in index order, until `visit` breaks; one this
+/// build cannot decode is visited as its rows.
 pub fn walk_every<S, M>(
     write: &mut Write<'_>,
     query: &IndexQuery<S>,
-    mut visit: impl FnMut(&str, Resource<M>) -> ControlFlow<()>,
+    mut visit: impl FnMut(Kept<Resource<M>>) -> ControlFlow<()>,
 ) -> Result<(), StoreError>
 where
     M: Machine,
@@ -197,8 +210,8 @@ where
     loop {
         let page = write.page(query, after.as_ref(), 64)?;
         for id in page.ids {
-            let Some(loaded) = write.load::<Resource<M>>(id)? else { continue };
-            if visit(&loaded.home, loaded.value).is_break() {
+            let Some(kept) = kept::<Resource<M>>(write, id)? else { continue };
+            if visit(kept).is_break() {
                 return Ok(());
             }
         }

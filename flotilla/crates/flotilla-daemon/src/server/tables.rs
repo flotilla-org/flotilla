@@ -1065,7 +1065,9 @@ impl TableSource {
             }
             Self::Decided { service, name, subject } => {
                 let mut set = decided::kind_of(service, name)?.ok_or_else(|| bad("not_found", "unknown table"))?;
-                set.tables.push(set.log_projection());
+                if name != decided::UNREADABLE {
+                    set.tables.push(set.log_projection());
+                }
                 let markdown = flotilla_schema::render_view([&set]);
                 let mut table = set.tables.iter().find(|table| table.name == *name).expect("described table").clone();
                 if !name.ends_with(".log") {

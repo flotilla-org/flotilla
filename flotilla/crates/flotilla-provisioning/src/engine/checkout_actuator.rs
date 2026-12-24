@@ -247,7 +247,7 @@ pub fn convoy_holding(read: &Reading, name: &str, home: &str) -> Result<Holding,
         warn!(checkout = name, convoy = %record.name, revision = ?item.revision, "a checkout's holder has no version read; it is held open");
         return Ok(Holding::followed(false, record));
     };
-    let held = read.views().held(CONVOY, &record.name, &record.home);
+    let held = read.views().held(CONVOY, &record.name, &record.home)?;
     let ended = read.history(&record, |log| ended_since(log, held, read_at))?;
     Ok(Holding::followed(ended, record))
 }
@@ -255,9 +255,9 @@ pub fn convoy_holding(read: &Reading, name: &str, home: &str) -> Result<Holding,
 /// The live terminal sessions held for engine Convoy `convoy`'s vessels: those of each work its
 /// admission names.
 fn crew_sessions(read: &Reading, convoy: &Identity) -> Result<Vec<Identity>, ReadError> {
-    let Some(found) = read.get::<Resource<EngineConvoy>>(&convoy.name, &convoy.home) else { return Ok(Vec::new()) };
+    let Some(found) = read.get::<Resource<EngineConvoy>>(&convoy.name, &convoy.home)? else { return Ok(Vec::new()) };
     let admission = AdmissionDocument::decode(&convoy.name, found.value.spec().admission.value().bytes())
-        .map_err(|error| ReadError(format!("convoy {}'s admission: {error}", convoy.name)))?;
+        .map_err(|error| ReadError::new(format!("convoy {}'s admission: {error}", convoy.name)))?;
     let of = ConvoyId::new(convoy.name.as_str(), convoy.home.as_str());
     let mut sessions = Vec::new();
     for work in &admission.workflow_snapshot.vessels {
@@ -341,7 +341,7 @@ pub fn removal_for(request: &CheckoutRequest, clone_path: Option<String>) -> Opt
 /// `home` (its `by_launch` index).
 fn clone_launch(read: &Reading, name: &str, home: &str) -> Result<Option<(String, LifecycleState, CloneRequest)>, ReadError> {
     let found = if launched(name) != name {
-        read.get::<Resource<Lifecycle<CloneKind>>>(name, home)
+        read.get::<Resource<Lifecycle<CloneKind>>>(name, home)?
     } else {
         read.query_at::<_, Resource<Lifecycle<CloneKind>>>(&CloneKind::by_launch(name), home)?.pop()
     };
@@ -475,7 +475,7 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
         let (found, host) = self
             .reads
             .read(|read| {
-                let host = environment_host_name(read, &request.environment.name, &request.environment.home);
+                let host = environment_host_name(read, &request.environment.name, &request.environment.home)?;
                 Ok((clone_launch(read, &clone.name, &clone.home)?, host.unwrap_or_else(|| clone.home.to_string())))
             })
             .map_err(|error| transient(format!("read clone {}: {error}", clone.name)))?;
@@ -930,7 +930,7 @@ where
 
     /// The older checkouts of its holder checkout `changed` supersedes, which it ends.
     fn touched_by(&self, read: &Reading, changed: &Identity) -> Result<Vec<String>, ReadError> {
-        let Some(found) = read.get::<Resource<Lifecycle<CheckoutKind>>>(&changed.name, &changed.home) else { return Ok(Vec::new()) };
+        let Some(found) = read.get::<Resource<Lifecycle<CheckoutKind>>>(&changed.name, &changed.home)? else { return Ok(Vec::new()) };
         let request = found.value.spec();
         if request.holder.is_none() || !found.value.state().live() {
             return Ok(Vec::new());
@@ -963,7 +963,7 @@ where
     fn usability(&self, read: &Reading, request: &CheckoutRequest) -> Result<Vec<Usability>, ReadError> {
         let environment = &request.environment;
         let realised =
-            matches!(state_of::<EnvironmentKind>(read, &environment.name, &environment.home), Some(LifecycleState::Realised { .. }));
+            matches!(state_of::<EnvironmentKind>(read, &environment.name, &environment.home)?, Some(LifecycleState::Realised { .. }));
         let mut facts = vec![Usability {
             fact: Identity { kind: ENVIRONMENT, name: environment.name.to_string(), home: environment.home.to_string() },
             usable: realised,

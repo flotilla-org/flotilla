@@ -97,7 +97,7 @@ where
     K: flotilla_state_machines::machines::lifecycle::LifecycleKind,
     Resource<Lifecycle<K>>: Kind + Send + Sync + 'static,
 {
-    match state_of::<K>(read, name, home) {
+    match state_of::<K>(read, name, home)? {
         Some(state) => Ok(!state.live()),
         None => read.archived(&Identity { kind: Resource::<Lifecycle<K>>::CODE, name: name.to_owned(), home: home.to_owned() }),
     }
@@ -143,12 +143,12 @@ pub(crate) fn host_provider(provider: &Address) -> Option<(&str, &str)> {
 }
 
 /// The lifecycle state of the `K` resource `name` at `home`.
-pub(crate) fn state_of<K>(read: &Reading, name: &str, home: &str) -> Option<LifecycleState>
+pub(crate) fn state_of<K>(read: &Reading, name: &str, home: &str) -> Result<Option<LifecycleState>, ReadError>
 where
     K: flotilla_state_machines::machines::lifecycle::LifecycleKind,
     Resource<Lifecycle<K>>: Kind + Send + Sync + 'static,
 {
-    read.get::<Resource<Lifecycle<K>>>(name, home).map(|found| found.value.state().clone())
+    Ok(read.get::<Resource<Lifecycle<K>>>(name, home)?.map(|found| found.value.state().clone()))
 }
 
 impl<R> EnvironmentActuator<R> {
@@ -250,7 +250,7 @@ where
         // one is realised again, which adopts a backing that is already there.
         let state = self
             .reads
-            .read(|read| Ok(read.get::<Resource<Lifecycle<EnvironmentKind>>>(name, &self.home).map(|found| found.value.state().clone())))
+            .read(|read| Ok(read.get::<Resource<Lifecycle<EnvironmentKind>>>(name, &self.home)?.map(|found| found.value.state().clone())))
             .map_err(|error| Cause::new(CauseCategory::Transient, format!("read environment {name}: {error}")))?;
         Ok(match state {
             Some(LifecycleState::Realised { identity }) => Backing::Present { identity: identity.into() },
@@ -322,7 +322,7 @@ where
     fn usability(&self, read: &Reading, request: &EnvironmentRequest) -> Result<Vec<Usability>, ReadError> {
         let mut facts = Vec::new();
         if let Some((host, instance)) = host_provider(&request.provider) {
-            if let Some(observation) = read.get::<HostObservation>(host, &self.home) {
+            if let Some(observation) = read.get::<HostObservation>(host, &self.home)? {
                 // A provider the host has not reported is not judged here: provisioning reports it.
                 if let Some(provider) = observation.value.providers.get(instance) {
                     facts.push(Usability {

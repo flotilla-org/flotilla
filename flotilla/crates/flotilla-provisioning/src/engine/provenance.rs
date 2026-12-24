@@ -182,7 +182,7 @@ pub(crate) fn declared_elsewhere(root: &str, homes: &[&str]) -> String {
 pub(crate) fn resolve_stamped_root(reads: &StoreReads, home: &str, origin: DefinitionOrigin) -> Result<DefinitionOrigin, String> {
     let Some(root) = stamped_root(&origin) else { return Ok(origin) };
     let read = reads.viewed()?;
-    let held = read.named::<Resource<ManifestRoot>>(root);
+    let held = read.named::<Resource<ManifestRoot>>(root).resolving(home).map_err(|error| error.to_string())?;
     if held.iter().any(|held| *held.home == *home) {
         return Ok(origin);
     }
@@ -191,6 +191,8 @@ pub(crate) fn resolve_stamped_root(reads: &StoreReads, home: &str, origin: Defin
     }
     let here: Vec<DeclaringRoot> = read
         .every::<Resource<ManifestRoot>>(home)
+        .whole()
+        .map_err(|error| error.to_string())?
         .into_iter()
         .filter(|held| matches!(held.value.state(), RootState::Bound { .. }))
         .map(|held| {
@@ -308,10 +310,11 @@ fn load_root(read: &ViewRead, root: &Identity) -> Option<Root> {
 /// The generation of `root` that reads for it at its home: a change names a root by the name it
 /// was declared under, and a root declared again after it retired is that name's next generation.
 /// The newest bound generation, else the newest. Generations are numbered from the declared name
-/// up and none is deleted, so each is a keyed read.
+/// up and none is deleted, so each is a keyed read. None while one of them is unreadable: which
+/// generation reads for the root is not known.
 fn live_generation(read: &ViewRead, root: &Identity) -> Option<Arc<Resource<ManifestRoot>>> {
     let mut generations = Vec::new();
-    while let Some(held) = read.get::<Resource<ManifestRoot>>(&generation_name(&root.name, generations.len() as u64), &root.home) {
+    while let Some(held) = read.get::<Resource<ManifestRoot>>(&generation_name(&root.name, generations.len() as u64), &root.home).ok()? {
         generations.push(held);
     }
     let newest = generations.last().cloned();

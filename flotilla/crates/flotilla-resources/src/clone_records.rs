@@ -101,9 +101,9 @@ pub trait CloneRecords: Send + Sync {
     fn get(&self, name: &str, home: Option<&str>) -> Result<Option<CloneRecord>, String>;
     /// Every launch of every clone of `repository`, across homes.
     fn of_repository(&self, repository: &RepositoryKey) -> Result<Vec<CloneRecord>, String>;
-    /// Every launch held at this home, ended or not.
+    /// Every launch held at this home, ended or not; refused while one of them cannot be read.
     fn here(&self) -> Result<Vec<CloneRecord>, String>;
-    /// Every launch at every home this one follows.
+    /// Every launch at every home this one follows that can be read.
     fn every(&self) -> Result<Vec<CloneRecord>, String>;
     /// The launch that serves a request for `spec`, a clone of `repository`, at this home: the
     /// latest launch of [`clone_name`] when that has not ended, else its next launch, requested
