@@ -33,7 +33,7 @@ class Registry:
     The network is the boundary faked; the client under test speaks real HTTP to it."""
 
     def __init__(self, test):
-        self.objects, self.tags, self.requests, self.failures = {}, {}, [], 0
+        self.objects, self.tags = {}, {}
         self.token = "anyone"
         blobs = self.serve(test, self.blob)
         self.host = self.serve(test, self.answer)
@@ -67,12 +67,8 @@ class Registry:
     def answer(self, request):
         if request.path.startswith("/token?"):
             return (200, {}, json.dumps({"token": self.token}).encode()) if self.token else (403, {}, b"")
-        if self.failures:
-            self.failures -= 1
-            return 503, {}, b""
         if request.headers.get("Authorization") != "Bearer anyone":
             return 401, {"WWW-Authenticate": f'Bearer realm="http://{self.host}/token",service="s",scope="repository:team/tools:pull"'}, b""
-        self.requests.append(request.path)
         kind, reference = request.path.removeprefix("/v2/team/tools/").split("/")
         reference = self.tags.get(reference, reference)
         if reference not in self.objects:
@@ -110,7 +106,6 @@ class ReleaseAgentTests(unittest.TestCase):
     def setUp(self):
         self.registry = Registry(self)
         self.scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(mock.patch.object(validation.time, "sleep"))
         self.enterContext(contextlib.redirect_stderr(io.StringIO()))
         self.repository = self.scratch / "origin"
         self.git("init", "-q", "-b", "main", str(self.repository), cwd=self.scratch)
@@ -137,10 +132,10 @@ class ReleaseAgentTests(unittest.TestCase):
         (drydock / "crates/drydock/tools-image.txt").write_text(f"{self.registry.repository}@sha256:{'0' * 64}\n")
         return self.scratch / "tree"
 
-    def run_tool(self, commit, named=None, wait=0, tree=None):
+    def run_tool(self, commit, named=None, tree=None):
         output, printed = self.scratch / "output", io.StringIO()
         arguments = ["release_agent.py", "--tree", str(tree or self.tree()), "--commit", commit, "--repository", self.repository.as_uri(),
-                     "--output", str(output), "--wait", str(wait)]
+                     "--output", str(output)]
         with mock.patch("sys.argv", arguments), mock.patch.dict("os.environ", {"FLEET_TOOLS_IMAGE": named or ""}), \
                 contextlib.redirect_stdout(printed):
             status = release_agent.main()
@@ -156,13 +151,6 @@ class ReleaseAgentTests(unittest.TestCase):
     def test_without_an_image_main_is_refused_and_any_other_commit_builds_its_own(self):
         self.assertEqual(self.run_tool(self.on_main), (1, "", None))
         self.assertEqual(self.run_tool(self.off_main), (0, "", None))
-
-    def test_main_waits_for_an_image_still_being_published(self):
-        published = []
-        def publish(_seconds):
-            published.append(self.registry.publish(tag=f"inputs-{KEY}"))
-        with mock.patch.object(release_agent.time, "sleep", side_effect=publish):
-            self.assertEqual(self.run_tool(self.on_main, wait=600), (0, published[0], AGENT))
 
     def test_a_named_image_is_for_commits_off_main(self):
         self.registry.publish(tag=f"inputs-{KEY}")
@@ -201,13 +189,8 @@ class ReleaseAgentTests(unittest.TestCase):
                 validation.pull_tools_agent(good)
             self.registry.objects[name] = original
 
-    def test_a_private_image_is_refused_and_a_brief_outage_is_not(self):
+    def test_a_private_image_is_refused(self):
         image = self.registry.publish()
-        self.registry.failures = 2
-        self.assertEqual(validation.pull_tools_agent(image), AGENT)
-        self.registry.failures = 3
-        with self.assertRaisesRegex(validation.ValidationError, "HTTP 503"):
-            validation.pull_tools_agent(image)
         self.registry.token = None
         with self.assertRaisesRegex(validation.ValidationError, "without a login: HTTP 403"):
             validation.pull_tools_agent(image)

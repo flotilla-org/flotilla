@@ -1717,6 +1717,7 @@ def http_open(request, timeout):
 # What `/opt/drydock/drydock-agent` is called in the tools image's layer.
 TOOLS_IMAGE_AGENT = "opt/drydock/drydock-agent"
 TOOLS_IMAGE_PLATFORMS = ("linux/amd64", "linux/arm64")
+# The bound `gunzip_bounded` asks for.
 MAX_TOOLS_LAYER_BYTES = 256 * 1024 * 1024
 MANIFEST_TYPES = ", ".join((
     "application/vnd.oci.image.index.v1+json", "application/vnd.oci.image.manifest.v1+json",
@@ -1735,11 +1736,11 @@ class _DropTokenOnRedirect(urllib.request.HTTPRedirectHandler):
 class AnonymousRegistry:
     """Reads one repository of an OCI registry without a login, as a cloud provider does."""
 
-    def __init__(self, registry, name, attempts=3, pause=2):
+    def __init__(self, registry, name):
         # Plain HTTP only for a registry on this machine, as Docker does.
         local = registry.split(":")[0] in ("localhost", "127.0.0.1")
         self.root = f"{'http' if local else 'https'}://{registry}/v2/{name}"
-        self.attempts, self.pause, self.token = attempts, pause, None
+        self.token = None
 
     def open(self, url, headers):
         request = urllib.request.Request(url, headers={"User-Agent": "fleet-candidates", **headers})
@@ -1752,45 +1753,38 @@ class AnonymousRegistry:
             raise ValidationError(f"{self.root} offers no anonymous access")
         query = urllib.parse.urlencode({key: fields[key] for key in ("service", "scope") if key in fields})
         with self.open(f"{fields['realm']}?{query}", {}) as response:
-            document = json.loads(response.read(1024 * 1024))
+            document = json.loads(response.read())
         self.token = document.get("token") or document.get("access_token")
         if not self.token:
             raise ValidationError(f"{self.root} gave no anonymous token")
 
-    def get(self, path, limit):
+    def get(self, path):
         """The bytes at `path`, or None when the registry holds nothing there."""
-        for attempt in range(1, self.attempts + 1):
+        try:
             try:
-                try:
-                    return self.read(path, limit)
-                except urllib.error.HTTPError as error:
-                    if error.code != 401 or self.token is not None:
-                        raise
-                    self.sign_in(error.headers.get("WWW-Authenticate"))
-                    return self.read(path, limit)
+                return self.read(path)
             except urllib.error.HTTPError as error:
-                if error.code == 404:
-                    return None
-                if error.code < 500 and error.code != 429 or attempt == self.attempts:
-                    raise ValidationError(f"cannot read {self.root}/{path} without a login: HTTP {error.code}") from error
-            # A dropped connection ends a read early or raises one of these.
-            except (OSError, http.client.HTTPException) as error:
-                if attempt == self.attempts:
-                    raise ValidationError(f"cannot read {self.root}/{path}: {error}") from error
-            time.sleep(self.pause * attempt)
+                if error.code != 401 or self.token is not None:
+                    raise
+                self.sign_in(error.headers.get("WWW-Authenticate"))
+                return self.read(path)
+        except urllib.error.HTTPError as error:
+            if error.code == 404:
+                return None
+            raise ValidationError(f"cannot read {self.root}/{path} without a login: HTTP {error.code}") from error
+        # A dropped connection ends a read early or raises one of these.
+        except (OSError, http.client.HTTPException) as error:
+            raise ValidationError(f"cannot read {self.root}/{path}: {error}") from error
 
-    def read(self, path, limit):
+    def read(self, path):
         headers = {"Accept": MANIFEST_TYPES if path.startswith("manifests/") else "*/*"}
         if self.token is not None:
             headers["Authorization"] = f"Bearer {self.token}"
         with self.open(f"{self.root}/{path}", headers) as response:
-            content = response.read(limit + 1)
-        if len(content) > limit:
-            raise ValidationError(f"{self.root}/{path} exceeds {limit} bytes")
-        return content
+            return response.read()
 
-    def pinned(self, kind, digest, limit=4 * 1024 * 1024):
-        content = self.get(f"{kind}/{digest}", limit)
+    def pinned(self, kind, digest):
+        content = self.get(f"{kind}/{digest}")
         if content is None:
             raise ValidationError(f"{self.root} does not hold {digest}")
         if "sha256:" + hashlib.sha256(content).hexdigest() != digest:
@@ -1801,7 +1795,7 @@ class AnonymousRegistry:
 def resolve_tools_image(repository, tag):
     """The immutable address `repository:tag` names now, or None when there is no such tag."""
     registry, name = repository.split("/", 1)
-    content = AnonymousRegistry(registry, name).get(f"manifests/{tag}", 4 * 1024 * 1024)
+    content = AnonymousRegistry(registry, name).get(f"manifests/{tag}")
     return None if content is None else f"{repository}@sha256:{hashlib.sha256(content).hexdigest()}"
 
 
@@ -1819,7 +1813,7 @@ def pull_tools_agent(reference):
         platforms = {f"{entry['platform']['os']}/{entry['platform']['architecture']}": entry["digest"] for entry in index["manifests"]}
         manifests = {platform: json.loads(registry.pinned("manifests", platforms[platform])) for platform in TOOLS_IMAGE_PLATFORMS}
         layer, = manifests[GUEST_TARGET]["layers"]
-        content = gunzip_bounded(registry.pinned("blobs", layer["digest"], MAX_TOOLS_LAYER_BYTES), MAX_TOOLS_LAYER_BYTES)
+        content = gunzip_bounded(registry.pinned("blobs", layer["digest"]), MAX_TOOLS_LAYER_BYTES)
         with tarfile.open(fileobj=io.BytesIO(content), mode="r:") as archive:
             return archive.extractfile(TOOLS_IMAGE_AGENT).read()
     except (KeyError, TypeError, ValueError, AttributeError, tarfile.TarError) as error:

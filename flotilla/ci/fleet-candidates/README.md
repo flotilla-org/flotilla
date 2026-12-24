@@ -818,7 +818,7 @@ image by that address. `release_agent.py` finds it, without a login:
 
 | Commit | Its image is published | It is not |
 | --- | --- | --- |
-| on main | used | waits up to 30 minutes, then the build fails |
+| on main | used | the build fails: let the publish workflow finish, or run it, then build again |
 | not on main (a staging batch, a branch) | used | builds its own agent; the catalog has no `tools_image` and hosts use the address compiled into the release |
 | from before images were named by their inputs | - | builds its own agent, as it did then |
 

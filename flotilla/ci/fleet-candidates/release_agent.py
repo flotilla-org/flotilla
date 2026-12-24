@@ -5,8 +5,7 @@ The publish workflow names each image by a key of what the agent is built from
 (`inputs-<key>`, drydock/ci/tools_inputs.py), so a commit finds its image without history,
 and commits with the same agent share one.
 
-- A commit on main must have its image: one still being published is waited for, and
-  without it the candidate is refused.
+- A commit on main must have its image: without it the candidate is refused.
 - Any other commit (a staging batch, a branch) uses the image when there is one. When there
   is none it builds its own agent, and its hosts use the address compiled into the release.
   FLEET_TOOLS_IMAGE names an image for such a commit; main refuses it.
@@ -20,12 +19,9 @@ import os
 import subprocess
 import sys
 import tempfile
-import time
 from pathlib import Path
 
 import generation_validation as validation
-
-POLL_SECONDS = 30
 
 
 def on_main(repository, commit):
@@ -38,7 +34,7 @@ def on_main(repository, commit):
         return commit in git("rev-list", "FETCH_HEAD").split()
 
 
-def tools_image(tree, commit, repository, named, wait):
+def tools_image(tree, commit, repository, named):
     """The address of the image to take the agent from, or None to build one."""
     drydock = Path(tree).resolve() / "drydock"
     script = drydock / "ci/tools_inputs.py"
@@ -54,17 +50,12 @@ def tools_image(tree, commit, repository, named, wait):
     # The repository the workflow publishes to is the one the checked-in address names.
     published = (drydock / "crates/drydock/tools-image.txt").read_text().strip().split("@")[0]
     key = subprocess.check_output([sys.executable, str(script), "--key", "--head", commit], cwd=drydock, text=True).strip()
-    deadline = time.monotonic() + wait
-    while True:
-        reference = validation.resolve_tools_image(published, f"inputs-{key}")
-        if reference is not None or not main:
-            return reference
-        if time.monotonic() >= deadline:
-            raise validation.ValidationError(
-                f"{commit} is on main but {published}:inputs-{key} does not exist. Its publish run failed or was "
-                "skipped: run the 'drydock: Vessel tools image' workflow on main, then build this candidate again")
-        print(f"waiting for {published}:inputs-{key} to be published", file=sys.stderr, flush=True)
-        time.sleep(min(POLL_SECONDS, max(0, deadline - time.monotonic())))
+    reference = validation.resolve_tools_image(published, f"inputs-{key}")
+    if reference is None and main:
+        raise validation.ValidationError(
+            f"{commit} is on main but {published}:inputs-{key} does not exist. If the 'drydock: Vessel tools image' "
+            "workflow is still running for it, let it finish; if not, run it on main. Then build this candidate again")
+    return reference
 
 
 def main():
@@ -73,10 +64,9 @@ def main():
     parser.add_argument("--commit", required=True)
     parser.add_argument("--repository", required=True, help="where main is read from")
     parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--wait", type=float, default=1800, help="seconds to wait for main's image")
     args = parser.parse_args()
     try:
-        reference = tools_image(args.tree, args.commit, args.repository, os.environ.get("FLEET_TOOLS_IMAGE"), args.wait)
+        reference = tools_image(args.tree, args.commit, args.repository, os.environ.get("FLEET_TOOLS_IMAGE"))
         if reference is None:
             print("no published tools image: this candidate builds its own agent", file=sys.stderr)
             return 0
