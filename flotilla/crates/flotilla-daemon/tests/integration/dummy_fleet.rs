@@ -539,7 +539,7 @@ async fn a_missing_fleet_designation_waits_and_delivery_resumes_when_it_arrives(
         fleet: Some("lab".into()),
         project: "fleet".into(),
         image_cache: None,
-        homes: Vec::new(),
+        homes: vec!["0".repeat(64)],
         people: Vec::new(),
     };
     fleet.apply::<FleetDesignation>(FLEET_DESIGNATION_NAME, designation).await;

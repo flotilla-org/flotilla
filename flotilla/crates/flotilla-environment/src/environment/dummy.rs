@@ -18,7 +18,8 @@
 //! backing, as every cloud backing must.
 //!
 //! Tests act as the vendor through [`DummyEnvironmentProvider::vanish`],
-//! [`DummyEnvironmentProvider::stop`] and
+//! [`DummyEnvironmentProvider::stop`],
+//! [`DummyEnvironmentProvider::fail_commands`] and
 //! [`DummyEnvironmentProvider::refuse_provisioning`]: the provider then reports
 //! only what the vendor did, and no stored record is touched.
 //!
@@ -43,7 +44,7 @@ mod fearnought;
 
 use async_trait::async_trait;
 use flotilla_protocol::{EnvironmentId, ImageId};
-use flotilla_provider_runtime::{ChannelLabel, CommandOutput, CommandRunner};
+use flotilla_provider_runtime::{ChannelLabel, CommandOutput, CommandRewrite, CommandRunner, RefusableCall};
 use flotilla_resources::PlacedImageIdentity;
 
 use super::{
@@ -266,20 +267,22 @@ impl DummyEnvironmentProvider {
         let workspace = (self.class == DummyEnvironmentClass::CloudSandbox).then(|| self.class.capabilities().workspace_root);
         let made = mounts.iter().map(|mount| mount.environment_path.as_path()).chain(workspace.as_deref());
         let directories = made.chain(IMAGE_DIRECTORIES.iter().map(Path::new)).flat_map(Path::ancestors).map(Path::to_path_buf).collect();
+        let runner = Arc::new_cyclic(|this| DummyCommandRunner {
+            journal,
+            environment: environment.clone(),
+            this: this.clone(),
+            image: true,
+            directories: Mutex::new(directories),
+            ..DummyCommandRunner::default()
+        });
         DummyEnvironment {
+            commands: Arc::new(DaemonCommands { inner: Arc::clone(&runner), failing: Mutex::default() }),
+            runner,
             container_name: format!("flotilla-dummy-{id}"),
             local_image_id: dummy_image_id(&image),
             descriptor: self.descriptor(&image),
             image: ImageId::new(image),
             mounts,
-            runner: Arc::new_cyclic(|this| DummyCommandRunner {
-                journal,
-                environment: environment.clone(),
-                this: this.clone(),
-                image: true,
-                directories: Mutex::new(directories),
-                ..DummyCommandRunner::default()
-            }),
             environment,
             agent: Arc::default(),
             id,
@@ -434,6 +437,15 @@ impl DummyEnvironmentProvider {
             self.record(change(handle.id.to_string()));
         }
         ended
+    }
+
+    /// The daemon's next `times` commands in `environment`'s backing that contain `naming` do not
+    /// run, as when `docker exec` fails to start one; the backing and the processes in it carry on.
+    /// It replaces what an earlier call asked for. False when the vendor holds no such backing.
+    pub fn fail_commands(&self, environment: &str, naming: &str, times: u64) -> bool {
+        let Some(handle) = self.backing(environment) else { return false };
+        *handle.commands.failing.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = (naming.to_owned(), times);
+        true
     }
 
     /// While set, the vendor refuses to realise any new backing.
@@ -644,7 +656,41 @@ struct DummyEnvironment {
     mounts: Vec<ProvisionedMount>,
     environment: HashMap<String, String>,
     runner: Arc<DummyCommandRunner>,
+    commands: Arc<DaemonCommands>,
     agent: Arc<DummyAgentState>,
+}
+
+/// The way the daemon's commands reach a backing, which fails them as the vendor
+/// [asks](DummyEnvironmentProvider::fail_commands).
+struct DaemonCommands {
+    inner: Arc<DummyCommandRunner>,
+    /// What a failing command contains, and how many more fail.
+    failing: Mutex<(String, u64)>,
+}
+
+impl DaemonCommands {
+    fn reach(&self, command: &str) -> Result<(), String> {
+        let mut failing = self.failing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if failing.1 == 0 || !command.contains(&failing.0) {
+            return Ok(());
+        }
+        failing.1 -= 1;
+        Err(format!("`{command}` exited with code 128: DeadlineExceeded: failed to start io pipe copy"))
+    }
+}
+
+#[async_trait]
+impl CommandRewrite for DaemonCommands {
+    const REFUSED: &'static [RefusableCall] = &[];
+
+    fn inner(&self) -> &dyn CommandRunner {
+        self.inner.as_ref()
+    }
+
+    async fn rewrite(&self, cmd: &str, args: &[&str]) -> Result<(String, Vec<String>), String> {
+        self.reach(&format!("{cmd} {}", args.join(" ")))?;
+        Ok((cmd.to_owned(), args.iter().map(|arg| (*arg).to_owned()).collect()))
+    }
 }
 
 /// What a dummy vessel's resident agent holds beyond its file tree. A real agent's forward
@@ -665,6 +711,7 @@ struct DummyAgentState {
 /// the artifacts of its store ([`ARTIFACT_STORE`]).
 struct DummyVesselAgent {
     runner: Arc<DummyCommandRunner>,
+    commands: Arc<DaemonCommands>,
     state: Arc<DummyAgentState>,
 }
 
@@ -701,7 +748,7 @@ impl super::VesselAgent for DummyVesselAgent {
         Ok(())
     }
     fn commands(&self) -> Arc<dyn CommandRunner> {
-        Arc::clone(&self.runner) as Arc<dyn CommandRunner>
+        Arc::clone(&self.commands) as Arc<dyn CommandRunner>
     }
     async fn writable_base(&self) -> Result<PathBuf, String> {
         self.runner.writable_config_base(None, Path::new(super::runner::CONTAINED_WRITABLE_CONFIG_BASE)).await
@@ -928,13 +975,18 @@ impl ProvisionedEnvironment for DummyEnvironment {
     }
 
     async fn env_vars(&self) -> Result<HashMap<String, String>, String> {
+        self.commands.reach("printf HOME")?;
         Ok(self.environment.clone())
     }
     fn runner(&self) -> Arc<dyn CommandRunner> {
-        Arc::clone(&self.runner) as Arc<dyn CommandRunner>
+        Arc::clone(&self.commands) as Arc<dyn CommandRunner>
     }
     fn agent(&self) -> Arc<dyn super::VesselAgent> {
-        Arc::new(DummyVesselAgent { runner: Arc::clone(&self.runner), state: Arc::clone(&self.agent) })
+        Arc::new(DummyVesselAgent {
+            runner: Arc::clone(&self.runner),
+            commands: Arc::clone(&self.commands),
+            state: Arc::clone(&self.agent),
+        })
     }
     async fn destroy(&self) -> Result<(), String> {
         #[cfg(unix)]
@@ -1167,7 +1219,7 @@ impl DummyCommandRunner {
             };
         }
         if script.contains("kill -0") {
-            return if self.fearnought.running(dir) { succeeded("") } else { failed("") };
+            return succeeded(if self.fearnought.running(dir) { "running\n" } else { "gone\n" });
         }
         if script.contains("tail -n") {
             return succeeded(self.files().get(&dir.join("log")).cloned().unwrap_or_default());

@@ -13,6 +13,7 @@ import pytest
 from conftest import (
     compose,
     daemon_log,
+    designate_fleet,
     docker_exec,
     flotilla_json,
     pair_tender,
@@ -191,6 +192,8 @@ def hub_spoke_topology():
                 timeout=30,
                 interval=0.5,
             )
+
+        designate_fleet("workstation", NODES, compose_file=HUB_SPOKE_COMPOSE)
 
         for node in NODES:
             result = hub_exec(node, f"flotilla repo add {REPO_PATH}")

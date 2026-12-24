@@ -35,6 +35,7 @@ pub mod registry;
 
 use std::{
     collections::HashMap,
+    path::Path,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -51,7 +52,7 @@ use flotilla_cloud_agent::CloudAgentService;
 use flotilla_issue_tracker::IssueProvider;
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_provider_runtime::available_space::{system_available_space_probe, AvailableSpaceProbe};
-use flotilla_provider_runtime::CommandRunner;
+use flotilla_provider_runtime::{command_timeout_message, ChannelLabel, CommandOutput, CommandRunner};
 use flotilla_terminal::{scan_cache::SharedTerminalPool, TerminalPool};
 use flotilla_vcs::vcs::Vcs;
 
@@ -514,13 +515,21 @@ pub async fn run_host_detectors(detectors: &[Box<dyn HostDetector>], runner: &dy
     run_host_detectors_once(detectors, runner, env).await.0
 }
 
+/// What detection found in a provisioned environment.
+pub struct ProvisionedDetection {
+    pub bag: EnvironmentBag,
+    /// The commands that gave no answer, each with its error. What they look for is unknown: the
+    /// bag's lack of it is no evidence that it is missing.
+    pub unanswered: Vec<String>,
+}
+
 /// Build a provisioned environment's host bag from its complete environment,
 /// then add assertions detected through its interior command runner.
 pub async fn run_provisioned_host_detectors(
     detectors: &[Box<dyn HostDetector>],
     runner: &dyn CommandRunner,
     env_vars: &HashMap<String, String>,
-) -> EnvironmentBag {
+) -> ProvisionedDetection {
     struct ProvisionedEnvVars<'a> {
         values: &'a HashMap<String, String>,
     }
@@ -534,8 +543,48 @@ pub async fn run_provisioned_host_detectors(
     let bag = env_vars.iter().fold(EnvironmentBag::provisioned(env_vars.clone()), |bag, (key, value)| {
         bag.with(EnvironmentAssertion::env_var(key.clone(), value.clone()))
     });
-    let detected = run_host_detectors(detectors, runner, &ProvisionedEnvVars { values: env_vars }).await;
-    bag.extend(detected.assertions().iter().filter(|assertion| !matches!(assertion, EnvironmentAssertion::EnvVarSet { .. })).cloned())
+    let runner = AnswerRecorder { inner: runner, unanswered: Mutex::default() };
+    let (detected, timed_out) = run_host_detectors_once(detectors, &runner, &ProvisionedEnvVars { values: env_vars }).await;
+    let bag =
+        bag.extend(detected.assertions().iter().filter(|assertion| !matches!(assertion, EnvironmentAssertion::EnvVarSet { .. })).cloned());
+    let mut unanswered = runner.unanswered.into_inner().expect("unanswered commands lock poisoned");
+    let timeout = flotilla_provider_runtime::probe::PROBE_TIMEOUT;
+    unanswered.extend(timed_out.into_iter().map(|index| command_timeout_message(&format!("`{}`", detectors[index].describe()), timeout)));
+    ProvisionedDetection { bag, unanswered }
+}
+
+/// Keeps the commands that never answered, since a detector reports them as nothing found. A
+/// command that ran and failed is an answer.
+struct AnswerRecorder<'a> {
+    inner: &'a dyn CommandRunner,
+    unanswered: Mutex<Vec<String>>,
+}
+
+#[async_trait::async_trait]
+impl CommandRunner for AnswerRecorder<'_> {
+    async fn run(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<String, String> {
+        self.run_output(cmd, args, cwd, label).await?.into_result(cmd)
+    }
+
+    async fn run_output(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<CommandOutput, String> {
+        let command = std::iter::once(cmd).chain(args.iter().copied()).collect::<Vec<_>>().join(" ");
+        let answered = match self.inner.run_output(cmd, args, cwd, label).await {
+            Ok(output) if output.ran_to_its_end() => return Ok(output),
+            Ok(output) => output.into_result(&command).map(drop),
+            Err(error) => Err(format!("`{command}`: {error}")),
+        };
+        let error = answered.expect_err("a command that did not run to its end failed");
+        self.unanswered.lock().expect("unanswered commands lock poisoned").push(error.clone());
+        Err(error)
+    }
+
+    async fn exists(&self, cmd: &str, args: &[&str]) -> bool {
+        self.run(cmd, args, Path::new("/"), &ChannelLabel::Default).await.is_ok()
+    }
+
+    async fn same_filesystem(&self, source: &Path, destination: &Path) -> Result<bool, String> {
+        self.inner.same_filesystem(source, destination).await
+    }
 }
 
 pub async fn discover_providers(
@@ -958,7 +1007,7 @@ mod orchestrator_tests {
             ("FLOTILLA_ENVIRONMENT_ID".to_string(), "contained-work".to_string()),
         ]);
 
-        let bag = run_provisioned_host_detectors(&detectors::default_host_detectors(), &runner, &env_vars).await;
+        let bag = run_provisioned_host_detectors(&detectors::default_host_detectors(), &runner, &env_vars).await.bag;
 
         assert_eq!(bag.find_env_var("FLOTILLA_ENVIRONMENT_ID"), Some("contained-work"));
         assert_eq!(bag.find_env_var("HOME"), Some("/home/crew"));

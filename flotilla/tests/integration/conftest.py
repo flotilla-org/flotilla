@@ -187,12 +187,39 @@ def start_tender(service: str, compose_file: str = COMPOSE_FILE):
     )
 
 
+def tender_fingerprint(service: str, compose_file: str = COMPOSE_FILE) -> str:
+    """The fingerprint of the node's Tender instance, as its fleet's designation lists it."""
+    identity = docker_exec(service, "tender --json identity", compose_file=compose_file)
+    assert identity.returncode == 0, f"tender identity failed on {service}: {identity.stderr}"
+    return json.loads(identity.stdout)["fingerprint"]
+
+
+def designate_fleet(service: str, homes: tuple[str, ...], compose_file: str = COMPOSE_FILE):
+    """Apply the fleet's designation at `service`, listing every node of `homes`. A node serves only
+    the homes its designation lists (#5372); the others have theirs by following `service`."""
+    documents = {
+        "Project": {"name": "fleet", "spec": {
+            "display_name": "Fleet", "default_workflow_ref": "none", "repositories": []}},
+        "FleetDesignation": {"name": "fleet", "spec": {
+            "fleet": "integration", "project": "fleet",
+            "homes": [tender_fingerprint(home, compose_file) for home in homes]}},
+    }
+    for kind, document in documents.items():
+        envelope = json.dumps({"apiVersion": "flotilla.work/v1", "kind": kind,
+                               "metadata": {"name": document["name"], "namespace": "flotilla"}, "spec": document["spec"]})
+        path = f"/tmp/{kind}.json"
+        result = docker_exec(
+            service,
+            f"printf %s {shlex.quote(envelope)} >{path} && flotilla resource apply --file {path}",
+            compose_file=compose_file,
+        )
+        assert result.returncode == 0, f"applying {kind} failed on {service}:\n{result.stdout}\n{result.stderr}"
+
+
 def pair_tender(service: str, other: str, compose_file: str = COMPOSE_FILE):
     """Pair `service`'s Tender with `other`'s over SSH, as an operator joins two hosts: each
     trusts the other, and `service` holds the link both follow."""
-    identity = docker_exec(other, "tender --json identity", compose_file=compose_file)
-    assert identity.returncode == 0, f"tender identity failed on {other}: {identity.stderr}"
-    fingerprint = json.loads(identity.stdout)["fingerprint"]
+    fingerprint = tender_fingerprint(other, compose_file)
     result = docker_exec(
         service,
         f"tender trust pair {shlex.quote(other)} --name {shlex.quote(other)} "
@@ -312,6 +339,8 @@ def topology():
                 f"daemon ready on {node}",
                 timeout=30,
             )
+
+        designate_fleet("node-a", ("node-a", "node-b"))
 
         # Add repos via CLI
         for node in ("node-a", "node-b"):

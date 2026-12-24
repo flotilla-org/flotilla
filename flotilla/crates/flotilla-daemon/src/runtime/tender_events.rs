@@ -4,7 +4,9 @@
 //! daemon, read again when Tender's control socket comes back; what it says is held only for the
 //! feed that says it. A home is followed only through a door its fleet's designation lists the
 //! publisher of among its homes (#5116), and the doors are weighed again when the designation
-//! changes.
+//! changes. A host whose designation lists no home follows each of its fleet's doors that is
+//! published to it: a home joining a fleet has its first designation from the home that lists it
+//! (#5372), and is itself reached by nobody until then.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -68,8 +70,8 @@ struct Doors {
     doors: BTreeMap<PublicationId, (String, Option<PathBuf>)>,
     /// Another fleet's doors, told of once each.
     ignored: BTreeSet<PublicationId>,
-    /// The Tender instances the fleet's designation lists as its homes; `None` while it lists none
-    /// (shim `undesignated-front-door`, `fleet_members`), when every door of the fleet is followed.
+    /// The Tender instances the fleet's designation lists as its homes; `None` while it lists none,
+    /// when every door of the fleet published to this host is followed, for the first designation.
     homes: Option<BTreeSet<String>>,
     /// Doors of the fleet whose publisher the designation does not list, told of once each.
     unlisted: BTreeSet<PublicationId>,
@@ -90,7 +92,8 @@ impl Doors {
         self.doors.values().map(|(home, _)| home.clone()).collect()
     }
 
-    /// Whether the designation lists the publisher of `publication` among the fleet's homes.
+    /// Whether the designation lists the publisher of `publication` among the fleet's homes, or
+    /// lists none yet.
     fn listed(&self, publication: &PublicationId) -> bool {
         match &self.homes {
             None => true,
@@ -204,7 +207,7 @@ async fn read(runtime: &Path, fleet: &str, members: &FleetMembers, doors: &DoorC
 /// An unreadable designation keeps `previous`.
 async fn designated_homes(members: &FleetMembers, previous: Option<BTreeSet<String>>) -> Option<BTreeSet<String>> {
     match members.designation().await {
-        Ok(designation) => designation.map(|spec| spec.homes.into_iter().collect()),
+        Ok(designation) => designation.ok().map(|spec| spec.homes.into_iter().collect()),
         Err(reason) => {
             warn!(%reason, "keeping the fleet's homes as last read");
             previous

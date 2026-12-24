@@ -26,7 +26,7 @@ use std::{
 
 use async_trait::async_trait;
 use flotilla_config::ConfigStore;
-use flotilla_discovery::{registry::ProviderRegistry, DiscoveryRuntime};
+use flotilla_discovery::{registry::ProviderRegistry, run_provisioned_host_detectors, DiscoveryRuntime, ProvisionedDetection};
 use flotilla_discovery_api::EnvironmentBag;
 use flotilla_drydock::host::{platform_from_uname, retire_host_agent, HostAgentConnector, SharedStore, SshAgentTransport};
 use flotilla_environment::environment::agent::{AgentRunner, WritableBases};
@@ -535,7 +535,12 @@ impl VesselAgents for SshVesselAgents {
     ) -> Result<Arc<ProviderRegistry>, String> {
         let runner = handle.runner();
         let variables = environment.iter().map(|(key, value)| (key.clone(), value.clone())).collect::<HashMap<_, _>>();
-        let bag = flotilla_discovery::run_provisioned_host_detectors(&discovery.host_detectors, runner.as_ref(), &variables).await;
+        let ProvisionedDetection { bag, unanswered } =
+            run_provisioned_host_detectors(&discovery.host_detectors, runner.as_ref(), &variables).await;
+        // An error here would refuse the launch that asked for the vessel.
+        if !unanswered.is_empty() {
+            warn!(host = %profile.environment_id, unanswered = %unanswered.join("; "), "commands gave no answer while a vessel's tools were detected");
+        }
         let root = ExecutionEnvironmentPath::new(&profile.provisioning.repo_default_dir);
         Ok(Arc::new(discovery.factories.probe_all(&bag, config, &root, runner).await))
     }

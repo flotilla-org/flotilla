@@ -8,11 +8,12 @@ followed by a watch from its cursor, and each has a deadline. Steps:
 1. this daemon answers and names its local Host;
    drydockd answers on its socket here, and a vessel is launched through one of its Docker Engine
    instances and destroyed again;
-2. the peer's Host is replicated here, and this Host there (replication both ways);
-3. the dummy fleet is seeded once, by the seed host: the dummy catalog without its standing
-   governor; each host whose crews run on itself (with a shared forge, every host) applies the
-   catalog's plain FulfilmentKind as `dummy-crews-<host>`; the FleetDesignation stored here
-   names the fleet this host's `daemon.toml` does;
+2. the dummy fleet is seeded once, by the seed host: the dummy catalog without its standing
+   governor, its FleetDesignation listing both hosts as the fleet's homes; each host whose crews
+   run on itself (with a shared forge, every host) applies the catalog's plain FulfilmentKind as
+   `dummy-crews-<host>`; the FleetDesignation stored here names the fleet this host's
+   `daemon.toml` does, and lists homes, without which no host serves another;
+3. the peer's Host is replicated here, and this Host there (replication both ways);
 4. a `dummy-coder` convoy is dispatched on the Fleet project onto the crews' FulfilmentKind;
 5. its crew opens a change request on the forge and the convoy lands (phase Landed, disposition
    merged, its `pr` promise kept by an accepted change request), the Forge's home observes that
@@ -43,6 +44,8 @@ from urllib.parse import quote
 
 LANE = Path.home() / "staging-lane"
 FLOTILLA = str(Path.home() / ".local/bin/flotilla")
+# Under the home directory, as fleet-install lays it out on every lane host.
+TENDER = ".local/bin/tender"
 FLEET_PROJECT = "fleet"
 TEMPLATE = "dummy-coder"
 # The catalog's plain per-vessel kind; the lane applies it under a per-host name.
@@ -82,6 +85,15 @@ class Daemon:
         result = subprocess.run(self.argv(args, limit), capture_output=True, text=True, timeout=limit + 15,
                                 stdin=subprocess.DEVNULL, env=ENV)
         return result.returncode, result.stdout, result.stderr
+
+    def tender_fingerprint(self):
+        """The fingerprint of the account's Tender on this daemon's host."""
+        command = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", self.peer, f"~/{TENDER} --json identity"] if self.peer \
+            else [str(Path.home() / TENDER), "--json", "identity"]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL, env=ENV)
+        if result.returncode:
+            raise StepFailed(f"tender identity{self.where()}: {result.stderr.strip()[-400:]}")
+        return json.loads(result.stdout)["fingerprint"]
 
     def listed(self, kind):
         """Every record of `kind` this daemon holds (its own and replicas), and the list's cursor."""
@@ -285,7 +297,8 @@ class Scenario:
         if seeding or own_kind:
             with tempfile.TemporaryDirectory(prefix="lane-catalog.") as directory:
                 result = subprocess.run([self.catalog_emitter(), "--host-ref", self.host, "--out-dir", directory,
-                                         "--fleet", "staging"],
+                                         "--fleet", "staging",
+                                         *(part for home in self.homes() for part in ("--home", home))],
                                         capture_output=True, text=True, timeout=60)
                 if result.returncode:
                     raise StepFailed(f"dummy-fleet-catalog failed: {result.stderr.strip()}")
@@ -314,10 +327,17 @@ class Scenario:
         # The daemon starts with a designation of another fleet in its store, and runs its fleet's
         # roles under that name.
         fleet = tomllib.loads(DAEMON_TOML.read_text()).get("fleet")
-        stored = self.here.await_record("FleetDesignation", named("fleet"), self.deadline, "the FleetDesignation")["spec"].get("fleet")
+        designation = self.here.await_record("FleetDesignation", named("fleet"), self.deadline, "the FleetDesignation")["spec"]
+        stored = designation.get("fleet")
         if stored != fleet:
             raise StepFailed(f"the stored FleetDesignation names fleet {stored}, and {DAEMON_TOML} names {fleet}")
+        if not designation.get("homes"):
+            raise StepFailed("the stored FleetDesignation lists no homes, so no host serves another")
         return f"applied {', '.join(applied) or 'nothing (already seeded)'}; fleet {fleet}"
+
+    def homes(self):
+        """The Tender instance fingerprints of this host and its peer, the fleet's homes."""
+        return [daemon.tender_fingerprint() for daemon in (self.here, self.there)]
 
     def catalog_emitter(self):
         # `publish` copies each generation's catalog emitter, built beside it, to ~/staging-lane/catalog.
@@ -428,7 +448,7 @@ class Scenario:
         passed = False
         diagnosis = None
         try:
-            for name, function in (("daemon", self.daemon), ("drydockd", self.drydockd), ("replication", self.replication), ("seed", self.seed),
+            for name, function in (("daemon", self.daemon), ("drydockd", self.drydockd), ("seed", self.seed), ("replication", self.replication),
                                    ("dispatch", self.dispatch), ("lands", self.lands), ("peer-replica", self.peer_replica)):
                 self.step(name, function)
             passed = True

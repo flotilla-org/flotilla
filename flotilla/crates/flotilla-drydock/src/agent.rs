@@ -197,6 +197,14 @@ fn deadline_error(last: Option<io::Error>) -> io::Error {
     }
 }
 
+/// The answer of an agent that found no program to spawn, as a shell gives it: exit code 127. Any
+/// other failure says nothing about the program.
+fn no_such_program(error: &io::Error) -> Option<Output> {
+    let refusal = drydock_agent::AgentError::of(error)?;
+    (refusal.operation == "process.spawn" && refusal.kind == drydock_agent::ErrorKind::NotFound)
+        .then(|| (Vec::new(), refusal.to_string().into_bytes(), flotilla::ExitStatus { code: Some(127) }))
+}
+
 /// One connection to a vessel's drydock agent.
 pub struct DrydockClient(pub drydock_agent::Client);
 
@@ -264,7 +272,10 @@ impl AgentClient for DrydockClient {
         self.0.environment().await.map(|current| current.etag)
     }
     async fn run(&self, request: flotilla::Exec, limit: usize) -> io::Result<Output> {
-        self.0.run(exec(request), limit).await.map(collected)
+        match self.0.run(exec(request), limit).await {
+            Ok(output) => Ok(collected(output)),
+            Err(error) => no_such_program(&error).ok_or(error),
+        }
     }
     async fn run_with_input(&self, request: flotilla::Exec, input: Vec<u8>, limit: usize) -> io::Result<Output> {
         let process = self.0.spawn(drydock_agent::Exec { stdin: true, ..exec(request) }).await?;

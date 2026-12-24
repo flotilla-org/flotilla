@@ -456,7 +456,7 @@ impl AgentRunner {
 
     async fn bytes(&self, cmd: &str, args: &[&str], cwd: &Path) -> Result<(Vec<u8>, Vec<u8>, ExitStatus), String> {
         let exec = self.exec(cmd, args, cwd)?;
-        self.client().await?.run(exec, OUTPUT_LIMIT).await.map_err(|e| e.to_string())
+        self.client().await?.run(exec, OUTPUT_LIMIT).await.map_err(|error| format!("`{cmd}`: {error}"))
     }
 
     async fn shell(&self, script: &str, args: &[&str]) -> Result<String, String> {
@@ -782,12 +782,8 @@ impl CommandRunner for AgentRunner {
         Err("host clone filesystem comparison must run before container provisioning".into())
     }
     async fn run(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<String, String> {
-        let output = self.run_output(cmd, args, cwd, label).await?;
-        if output.success() {
-            Ok(output.stdout)
-        } else {
-            Err(output.stderr)
-        }
+        // Its arguments may hold secrets, so the error names the program alone.
+        self.run_output(cmd, args, cwd, label).await?.into_result(cmd)
     }
     async fn run_output(&self, cmd: &str, args: &[&str], cwd: &Path, _: &ChannelLabel) -> Result<CommandOutput, String> {
         let (stdout, stderr, status) = self.bytes(cmd, args, cwd).await?;

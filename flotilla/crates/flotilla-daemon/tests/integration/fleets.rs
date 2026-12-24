@@ -91,17 +91,26 @@ async fn hosts_whose_tenders_trust_each_other_follow_only_their_own_fleets_doors
     }
     logged(&logs, &["refusing a host of another fleet", "fleet=b", "own=a"]).await;
 
-    // A designation of fleet `b` applied at a home of fleet `a` is refused there, naming both, so
-    // none reaches the fleet's other host.
-    let designation = serde_json::json!({
-        "apiVersion": "flotilla.work/v1",
-        "kind": "FleetDesignation",
-        "metadata": { "name": FLEET_DESIGNATION_NAME, "namespace": NAMESPACE },
-        "spec": { "fleet": "b", "project": "fleet" },
-    });
-    let refused = also.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document: designation }).await;
-    let CommandValue::Error { message } = refused else { panic!("another fleet's designation applied: {refused:?}") };
-    assert!(message.contains("names fleet `b`") && message.contains("this host's fleet is `a`"), "{message}");
+    // A designation of fleet `b` applied at a home of fleet `a` is refused there, naming both, and
+    // so is one naming no fleet, or no homes (#5372), as a charter's is: none reaches the fleet's
+    // other host.
+    let homes = vec!["a".repeat(64)];
+    for (spec, reason) in [
+        (serde_json::json!({ "fleet": "b", "project": "fleet", "homes": homes }), "names fleet `b`, and this host's fleet is `a`"),
+        (serde_json::json!({ "project": "fleet", "homes": homes }), "names no fleet, and this host's fleet is `a`"),
+        (serde_json::json!({ "fleet": "a", "project": "fleet" }), "for fleet `a` names no homes"),
+        (serde_json::json!({ "fleet": "a", "project": "fleet", "homes": [] }), "for fleet `a` names no homes"),
+    ] {
+        let document = serde_json::json!({
+            "apiVersion": "flotilla.work/v1",
+            "kind": "FleetDesignation",
+            "metadata": { "name": FLEET_DESIGNATION_NAME, "namespace": NAMESPACE },
+            "spec": spec,
+        });
+        let refused = also.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document }).await;
+        let CommandValue::Error { message } = refused else { panic!("applied, though it {reason}: {refused:?}") };
+        assert!(message.contains(reason), "{message}");
+    }
     // Written after the refused apply, at the same home: once alpha holds it, it would hold the
     // refused designation too, had it been written.
     also.apply::<WorkflowTemplate>("after-the-refusal", CrewMix::Coder.workflow(0)).await;
@@ -110,7 +119,7 @@ async fn hosts_whose_tenders_trust_each_other_follow_only_their_own_fleets_doors
         .await;
     let held = alpha.every::<FleetDesignation>().await;
     assert!(
-        held.iter().all(|designation| designation.spec.fleet.as_deref() == Some("a")),
-        "another fleet's designation replicated: {held:?}"
+        held.iter().all(|designation| designation.spec.fleet.as_deref() == Some("a") && !designation.spec.homes.is_empty()),
+        "a refused designation replicated: {held:?}"
     );
 }

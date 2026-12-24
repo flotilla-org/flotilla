@@ -893,7 +893,7 @@ async fn ops_entries_materialization_scenario() {
                 fleet: Some("lab".into()),
                 project: "demo".into(),
                 image_cache: None,
-                homes: Vec::new(),
+                homes: vec!["0".repeat(64)],
                 people: Vec::new(),
             },
         )
@@ -2594,7 +2594,7 @@ async fn moved_project_scenario() {
                 fleet: Some("lab".into()),
                 project: "demo".into(),
                 image_cache: None,
-                homes: Vec::new(),
+                homes: vec!["0".repeat(64)],
                 people: Vec::new(),
             },
         )

@@ -457,11 +457,12 @@ it. Each step has a deadline (the whole run defaults to 15 minutes):
    vessel is launched through drydockd's API with a `docker_engine` instance's launch
    defaults, then destroyed (the result records its id and provider). A lane host without
    drydockd fails here;
-2. the peer's Host is replicated here, and this one there;
-3. the seed host (b3) applies the dummy catalog once (the `fleet` Project, the
-   dummy forge and repository, the workflows; not its standing governor); each
-   host applies the catalog's plain FulfilmentKind as `dummy-crews-<host>`. The
-   FleetDesignation each host holds must name the fleet its `daemon.toml` does;
+2. the seed host (b3) applies the dummy catalog once (the `fleet` Project, the
+   FleetDesignation listing both hosts' Tender instances as homes, the dummy forge
+   and repository, the workflows; not its standing governor); each host applies the
+   catalog's plain FulfilmentKind as `dummy-crews-<host>`. The FleetDesignation each
+   host holds must name the fleet its `daemon.toml` does, and list homes;
+3. the peer's Host is replicated here, and this one there;
 4. a `dummy-coder` convoy is dispatched on `fleet` onto this host's crews;
 5. its crew opens a pull request on the shared forge, the pull request merges, and
    the convoy reaches phase `Landed` with disposition `merged` and a kept `pr`

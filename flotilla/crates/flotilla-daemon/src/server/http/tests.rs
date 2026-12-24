@@ -1022,7 +1022,7 @@ async fn designate_fleet(daemon: &Incarnation, fleet: &str) {
                 fleet: Some(fleet.into()),
                 project: "project-map".into(),
                 image_cache: None,
-                homes: Vec::new(),
+                homes: vec!["0".repeat(64)],
                 people: Vec::new(),
             },
         )
