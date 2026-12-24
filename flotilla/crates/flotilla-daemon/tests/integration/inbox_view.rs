@@ -206,19 +206,14 @@ async fn each_waiting_line_says_what_its_problem_is() {
     let mut lines: Vec<_> = stops.iter().map(|(_, _, line)| line.clone()).collect();
     lines.push(format!("Not delivered to coder in {called}: Read the second part."));
     lines.sort();
-    let mut shown = Vec::new();
-    for _ in 0..600 {
-        let rows = fleet.rows("inbox", WAITING).await;
-        shown = rows.iter().map(|row| text(row, "title").to_owned()).collect();
-        shown.sort();
-        if shown.len() == lines.len() {
-            let idle = rows.iter().find(|row| text(row, "body").contains("Evidence: idle")).expect("the idle crew's");
-            assert!(text(idle, "body").starts_with("Escalated from coder@work") && text(idle, "body").contains(routing), "{idle:?}");
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
+    let mut waiting = fleet.watch_table_as("inbox", &[("where", WAITING), ("count", "exact")]).await;
+    counts(&mut waiting, lines.len() as u64).await;
+    let rows = fleet.rows("inbox", WAITING).await;
+    let mut shown: Vec<_> = rows.iter().map(|row| text(row, "title").to_owned()).collect();
+    shown.sort();
     assert_eq!(shown, lines);
+    let idle = rows.iter().find(|row| text(row, "body").contains("Evidence: idle")).expect("the idle crew's");
+    assert!(text(idle, "body").starts_with("Escalated from coder@work") && text(idle, "body").contains(routing), "{idle:?}");
 }
 
 // Behaviour: a question waits until it is answered, whoever has received it, in a person's inbox
