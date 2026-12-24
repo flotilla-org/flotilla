@@ -604,17 +604,18 @@ async fn a_tool_that_had_not_answered_is_added_by_the_pass_after_it_does() {
     ));
     let held = || {
         let registry = daemon.environment_registry_for_environment(&env_id).expect("taken up");
-        (registry.terminal_pools.len(), registry.vcs.len())
+        let known = daemon.environment_manager().provisioned_environment(&env_id).expect("taken up");
+        (registry.terminal_pools.len(), registry.vcs.len(), known.env_bag.is_unanswered("git"))
     };
 
     // Each pass reports only that the vessel's agent is not ready.
     for _ in 0..2 {
         let _ = reconcile_provisioned_environments(&state, NAMESPACE).await;
-        assert_eq!(held(), (1, 0), "its sessions, and no git yet");
+        assert_eq!(held(), (1, 0, true), "its sessions, and git not known yet");
     }
     git.hangs.store(false, Ordering::SeqCst);
     let _ = reconcile_provisioned_environments(&state, NAMESPACE).await;
-    assert_eq!(held(), (1, 1), "git beside its sessions");
+    assert_eq!(held(), (1, 1, false), "git beside its sessions");
 }
 
 // An agent its provider's supervision restores is reconciled at once: its environment is taken up
