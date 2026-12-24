@@ -9,6 +9,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use flotilla_address::{Address, Kind as AddressKind};
 use flotilla_core::in_process::InProcessDaemon;
+use flotilla_discovery::observation_credentials::GithubReader;
 use flotilla_engine_messages::roles;
 use flotilla_inbox::Pending;
 use flotilla_projections::ports::LifecycleReads;
@@ -22,7 +23,7 @@ use flotilla_provisioning::{
 use flotilla_resources::{
     checkout_integration::convoy_change_request_id,
     checkout_records::{CheckoutHolder, Inspection},
-    vessel_reads, CheckoutSpec, CloneCredentials, Convoy, Forge, LandedEvidence, ResourceError,
+    vessel_reads, CheckoutSpec, CloneCredentials, Convoy, Forge, LandedEvidence, RepositorySpec, ResourceError,
 };
 use flotilla_state_machines::machines::message::{MessageBody, RequestBody};
 use flotilla_store::kind_ports::{KindKeyed, KindQueried};
@@ -111,6 +112,13 @@ impl CheckoutProvider for EngineCheckoutProvider {
         let runtime = match spec {
             CheckoutSpec::FreshClone(clone) if clone.source_clone_ref.is_some() => self.routing.vessel_owned_runtime(environment)?,
             _ => self.routing.runtime_for(environment, path).await?,
+        };
+        let runtime = match against.repository_url.and_then(|url| RepositorySpec::remote(url).ok()?.forge().cloned()) {
+            Some(forge) => match self.routing.state.daemon.github_reader(&forge.service_url, &forge.repository).await? {
+                GithubReader::Credential(reader) => runtime.with_github(reader.runner(), forge.repository.clone()),
+                GithubReader::HostLogin => runtime,
+            },
+            None => runtime,
         };
         let status = runtime.inspect_at(path, spec, against.repository_url, association, held.as_ref()).await?;
         Ok(Inspection::of_status(&status))

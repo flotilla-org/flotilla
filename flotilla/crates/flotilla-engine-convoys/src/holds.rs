@@ -116,7 +116,7 @@ pub fn holds(read: &ViewRead, convoy: &Resource<Convoy>, home: &str) -> Result<B
     // A standing generation's end is its role's next strike or reset: it holds until the role's
     // record at its home has counted it.
     if let Some(ensure) = admission.ensure_admission.as_ref().and(admission.provenance.get(ENSURED_FROM_ANNOTATION)) {
-        let counted = read.get::<StandingRoleRecord>(ensure, home).and_then(|role| role.counted);
+        let counted = read.get::<StandingRoleRecord>(ensure, home)?.and_then(|role| role.counted);
         if counted.is_none_or(|counted| counted < spec.launch) {
             holds.insert(format!("standing-role:{ensure}"));
         }

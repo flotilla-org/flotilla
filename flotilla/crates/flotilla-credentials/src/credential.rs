@@ -21,6 +21,7 @@ use flotilla_provider_runtime::CommandRunner;
 use flotilla_provider_runtime::EnvVars;
 use flotilla_provider_runtime::HttpClient;
 use flotilla_provider_runtime::ReqwestHttpClient;
+use flotilla_resources::unreadable;
 use flotilla_resources::{
     capped_github_app_permissions, Clock, CredentialConsumer, CredentialExpiry, CredentialGrant, CredentialLifecycle, CredentialSource,
     CredentialSpec, CredentialSpecSpec, Forge, ForgeKind, Host, Project, Repository, RepositoryIdentity, RepositoryKey, ResourceError,
@@ -43,6 +44,8 @@ use crate::vessel_config::Merge;
 use crate::vessel_config::Provenance;
 use crate::vessel_config::TargetId;
 use crate::vessel_config::TargetKey;
+
+mod github_reads;
 
 /// Shared, side-effect-free authority check for skill staging and the candidate
 /// pre-roll probe. Returns the repository name used to narrow the App token.
@@ -148,20 +151,23 @@ struct GithubAppInstallationRequest {
 #[derive(Debug)]
 enum GithubAppMintError {
     InstallationNotFound(String),
+    /// flotilla.work answered that this token may not be minted.
+    Refused(String),
+    /// Anything else, an answer that could not be had among them.
     Other(String),
 }
 
 impl std::fmt::Display for GithubAppMintError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::InstallationNotFound(message) | Self::Other(message) => formatter.write_str(message),
+            Self::InstallationNotFound(message) | Self::Refused(message) | Self::Other(message) => formatter.write_str(message),
         }
     }
 }
 
 #[async_trait]
 trait GithubAppTokenMinter: Send + Sync {
-    async fn resolve_installation(&self, request: &GithubAppInstallationRequest) -> Result<u64, String>;
+    async fn resolve_installation(&self, request: &GithubAppInstallationRequest) -> Result<u64, GithubAppMintError>;
     async fn mint(&self, request: &GithubAppMintRequest) -> Result<GithubAppToken, GithubAppMintError>;
 }
 
@@ -178,40 +184,13 @@ struct GithubAppMinting {
 
 #[async_trait]
 impl GithubAppTokenMinter for RealGithubAppTokenMinter {
-    async fn resolve_installation(&self, request: &GithubAppInstallationRequest) -> Result<u64, String> {
-        let (app_id_path, private_key_path) = match &request.signer {
-            GithubAppSigner::LocalKey { app_id_path, private_key_path } => (app_id_path, private_key_path),
-            GithubAppSigner::FlotillaWork(relay) => return self.flotilla_work_installation(relay, &request.repository).await,
-        };
-        let jwt = self.jwt(app_id_path, private_key_path).await?;
-        let url = format!("https://api.github.com/repos/{}/installation", request.repository);
-        let http_request = rigging_tls::client()
-            .get(&url)
-            .header(reqwest::header::ACCEPT, "application/vnd.github+json")
-            .header(reqwest::header::AUTHORIZATION, format!("Bearer {jwt}"))
-            .header("X-GitHub-Api-Version", "2022-11-28")
-            .build()
-            .map_err(|error| format!("build installation resolution request: {error}"))?;
-        let label = ChannelLabel::http_from_url(&url);
-        let response = self.http.execute(http_request, &label).await.map_err(|error| format!("resolve installation: {error}"))?;
-        if !response.status().is_success() {
-            let detail = String::from_utf8_lossy(response.body());
-            if response.status() == reqwest::StatusCode::NOT_FOUND {
-                return Err(format!(
-                    "GitHub App is not installed on repository `{}` (HTTP {}): {detail}",
-                    request.repository,
-                    response.status()
-                ));
+    async fn resolve_installation(&self, request: &GithubAppInstallationRequest) -> Result<u64, GithubAppMintError> {
+        match &request.signer {
+            GithubAppSigner::LocalKey { app_id_path, private_key_path } => {
+                self.local_installation(app_id_path, private_key_path, request).await.map_err(GithubAppMintError::Other)
             }
-            return Err(format!(
-                "failed to resolve GitHub App installation for repository `{}` (HTTP {}): {detail}",
-                request.repository,
-                response.status()
-            ));
+            GithubAppSigner::FlotillaWork(relay) => self.flotilla_work_installation(relay, &request.repository).await,
         }
-        serde_json::from_slice::<GithubAppInstallationResponse>(response.body())
-            .map(|response| response.id)
-            .map_err(|error| format!("decode installation resolution response for `{}`: {error}", request.repository))
     }
 
     async fn mint(&self, request: &GithubAppMintRequest) -> Result<GithubAppToken, GithubAppMintError> {
@@ -258,12 +237,58 @@ impl GithubAppTokenMinter for RealGithubAppTokenMinter {
     }
 }
 
+/// An answer of flotilla.work's that is no token: its refusal, or a failure or limit of its own.
+fn flotilla_work_refusal(status: reqwest::StatusCode, message: String) -> GithubAppMintError {
+    if status.is_client_error() && !matches!(status, reqwest::StatusCode::REQUEST_TIMEOUT | reqwest::StatusCode::TOO_MANY_REQUESTS) {
+        GithubAppMintError::Refused(message)
+    } else {
+        GithubAppMintError::Other(message)
+    }
+}
+
 /// The base of this host's install on flotilla.work: `<endpoint>/i/<install>`.
 fn flotilla_work_install_url(relay: &RelayConfig) -> String {
     format!("{}/i/{}", relay.endpoint.trim_end_matches('/'), relay.install_id)
 }
 
 impl RealGithubAppTokenMinter {
+    async fn local_installation(
+        &self,
+        app_id_path: &str,
+        private_key_path: &str,
+        request: &GithubAppInstallationRequest,
+    ) -> Result<u64, String> {
+        let jwt = self.jwt(app_id_path, private_key_path).await?;
+        let url = format!("https://api.github.com/repos/{}/installation", request.repository);
+        let http_request = rigging_tls::client()
+            .get(&url)
+            .header(reqwest::header::ACCEPT, "application/vnd.github+json")
+            .header(reqwest::header::AUTHORIZATION, format!("Bearer {jwt}"))
+            .header("X-GitHub-Api-Version", "2022-11-28")
+            .build()
+            .map_err(|error| format!("build installation resolution request: {error}"))?;
+        let label = ChannelLabel::http_from_url(&url);
+        let response = self.http.execute(http_request, &label).await.map_err(|error| format!("resolve installation: {error}"))?;
+        if !response.status().is_success() {
+            let detail = String::from_utf8_lossy(response.body());
+            if response.status() == reqwest::StatusCode::NOT_FOUND {
+                return Err(format!(
+                    "GitHub App is not installed on repository `{}` (HTTP {}): {detail}",
+                    request.repository,
+                    response.status()
+                ));
+            }
+            return Err(format!(
+                "failed to resolve GitHub App installation for repository `{}` (HTTP {}): {detail}",
+                request.repository,
+                response.status()
+            ));
+        }
+        serde_json::from_slice::<GithubAppInstallationResponse>(response.body())
+            .map(|response| response.id)
+            .map_err(|error| format!("decode installation resolution response for `{}`: {error}", request.repository))
+    }
+
     /// The install's consumer token, read on every request so a rotation takes effect at once.
     async fn flotilla_work_send(&self, relay: &RelayConfig, request: reqwest::Request) -> Result<(reqwest::StatusCode, Vec<u8>), String> {
         let label = ChannelLabel::http_from_url(request.url().as_str());
@@ -277,28 +302,29 @@ impl RealGithubAppTokenMinter {
 
     /// The installation the relay install is bound to for `repository`'s owner; the relay answers
     /// from its operator's bindings, without the App key.
-    async fn flotilla_work_installation(&self, relay: &RelayConfig, repository: &str) -> Result<u64, String> {
-        let token = relay.consumer_token().await?;
+    async fn flotilla_work_installation(&self, relay: &RelayConfig, repository: &str) -> Result<u64, GithubAppMintError> {
+        let token = relay.consumer_token().await.map_err(GithubAppMintError::Other)?;
         let mut url = Url::parse(&format!("{}/github/installation", flotilla_work_install_url(relay)))
-            .map_err(|error| format!("invalid relay endpoint `{}`: {error}", relay.endpoint))?;
+            .map_err(|error| GithubAppMintError::Other(format!("invalid relay endpoint `{}`: {error}", relay.endpoint)))?;
         url.query_pairs_mut().append_pair("repository", repository);
         let request = rigging_tls::client()
             .get(url)
             .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
             .timeout(FLOTILLA_WORK_TIMEOUT)
             .build()
-            .map_err(|error| format!("build installation lookup request: {error}"))?;
-        let (status, body) = self.flotilla_work_send(relay, request).await?;
+            .map_err(|error| GithubAppMintError::Other(format!("build installation lookup request: {error}")))?;
+        let (status, body) = self.flotilla_work_send(relay, request).await.map_err(GithubAppMintError::Other)?;
         if !status.is_success() {
-            return Err(format!(
+            let refused = format!(
                 "flotilla.work at {} found no installation for repository `{repository}` (HTTP {status}): {}",
                 relay.endpoint,
                 String::from_utf8_lossy(&body)
-            ));
+            );
+            return Err(flotilla_work_refusal(status, refused));
         }
         serde_json::from_slice::<rigging_relay_protocol::github::Installation>(&body)
             .map(|installation| installation.installation_id)
-            .map_err(|error| format!("decode flotilla.work installation for `{repository}`: {error}"))
+            .map_err(|error| GithubAppMintError::Other(format!("decode flotilla.work installation for `{repository}`: {error}")))
     }
 
     /// An installation token minted by flotilla.work, narrowed to the request's repositories and
@@ -330,7 +356,7 @@ impl RealGithubAppTokenMinter {
             return Err(GithubAppMintError::InstallationNotFound(refused()));
         }
         if !status.is_success() {
-            return Err(GithubAppMintError::Other(refused()));
+            return Err(flotilla_work_refusal(status, refused()));
         }
         let minted: rigging_relay_protocol::github::Token = serde_json::from_slice(&body)
             .map_err(|error| GithubAppMintError::Other(format!("decode flotilla.work token response: {error}")))?;
@@ -419,6 +445,8 @@ pub struct CredentialStore {
     captured_egress: std::sync::OnceLock<Arc<dyn CapturedEgress>>,
     /// This host's relay install, from `[relay]`: where `flotilla-work` sources mint their tokens.
     flotilla_work: std::sync::OnceLock<RelayConfig>,
+    /// The tokens this daemon's own GitHub reads are made with, by what each reads.
+    read_tokens: github_reads::ReadTokens,
 }
 
 #[derive(Clone)]
@@ -975,6 +1003,7 @@ impl CredentialStore {
             cleaned_delivery_environments: Mutex::new(BTreeMap::new()),
             captured_egress: std::sync::OnceLock::new(),
             flotilla_work: std::sync::OnceLock::new(),
+            read_tokens: Default::default(),
         }
     }
 
@@ -1532,6 +1561,12 @@ impl CredentialStore {
         }
     }
 
+    /// Refuses, naming it, while a grant that may give `credential` is unreadable (#5339).
+    async fn no_unread_grant(&self, credential: &str) -> Result<(), String> {
+        let unread = self.reads.credential_grants.unreadable().await.map_err(|error| error.to_string())?;
+        unreadable::none(unread.into_iter().filter(|grant| grant.may_select("credentials", credential)))
+    }
+
     /// Mint an opaque in-memory handle after host-action grant admission.
     pub fn registry_auth<'a>(
         &'a self,
@@ -1550,6 +1585,7 @@ impl CredentialStore {
             if !grants.iter().any(|grant| {
                 grant.spec.credentials.contains(credential) && grant.spec.selector.matches_host_action(host, action, declared_builder)
             }) {
+                self.no_unread_grant(credential).await?;
                 return Err(format!("host {host} has no {action:?} grant for credential {credential}"));
             }
             let spec = self.spec(credential).await?;
@@ -1588,6 +1624,7 @@ impl CredentialStore {
                 grant.spec.credentials.contains(credential)
                     && grant.spec.selector.matches_host_action(host, HostImageAction::ImageBuildSecret, false)
             }) {
+                self.no_unread_grant(credential).await.map_err(BuildSecretError::Unavailable)?;
                 return Err(BuildSecretError::Refused(format!("build secret `{credential}` is not granted to host {host}")));
             }
             let spec = match self.reads.credential_specs.get(&self.namespace, credential).await {
@@ -1663,7 +1700,9 @@ impl CredentialStore {
                 self.github_app_signer(&spec.source).map_err(|error| bounded_adapter_error(credential_name, "github-app", &error))?;
             let installation_id = match (installation_id, installation_repository) {
                 (Some(id), None) => *id,
-                (None, Some(installation_repository)) => self.resolve_github_app_installation(installation_repository, &signer).await?,
+                (None, Some(installation_repository)) => {
+                    self.resolve_github_app_installation(installation_repository, &signer).await.map_err(|error| error.to_string())?
+                }
                 (Some(_), Some(_)) => return Err("declare either `installation_id` or `installation_repository`, not both".to_string()),
                 (None, None) => return Err("declare either `installation_id` or `installation_repository`".to_string()),
             };
@@ -1903,7 +1942,7 @@ impl CredentialStore {
                     let repositories = match resolved {
                         Ok(repositories) => repositories,
                         Err(error) => {
-                            errors.extend(self.record_refresh_failure(&key, &delivery, &error).await);
+                            errors.extend(self.record_refresh_failure(&key, &delivery, &error.to_string()).await);
                             continue;
                         }
                     };
@@ -1911,7 +1950,7 @@ impl CredentialStore {
                         if repositories.is_empty() {
                             // The code token reaches every tracker: no issues-only token stands.
                             if let Err(error) = self.quiesce_issue_tracker(&key, &delivery).await {
-                                errors.extend(self.record_refresh_failure(&key, &delivery, &error).await);
+                                errors.extend(self.record_refresh_failure(&key, &delivery, &error.to_string()).await);
                             }
                             reminted.insert(key.0.clone());
                             continue;
@@ -1932,12 +1971,12 @@ impl CredentialStore {
                 let token = match self.mint_github_app(&mut request, delivery.installation_repository.as_deref()).await {
                     Ok(token) => token,
                     Err(error) => {
-                        errors.extend(self.record_refresh_failure(&key, &delivery, &error).await);
+                        errors.extend(self.record_refresh_failure(&key, &delivery, &error.to_string()).await);
                         continue;
                     }
                 };
                 if let Err(error) = validate_scalar_material(&key.1, "github-app", token.value.trim_end()) {
-                    errors.extend(self.record_refresh_failure(&key, &delivery, &error).await);
+                    errors.extend(self.record_refresh_failure(&key, &delivery, &error.to_string()).await);
                     continue;
                 }
                 let _delivery_guard = self.github_app_delivery_lock(&key).await.lock_owned().await;
@@ -2371,7 +2410,9 @@ impl CredentialStore {
                 let signer = self.github_app_signer(source)?;
                 let installation_id = match (installation_id, installation_repository) {
                     (Some(id), None) => *id,
-                    (None, Some(repository)) => self.resolve_github_app_installation(repository, &signer).await?,
+                    (None, Some(repository)) => {
+                        self.resolve_github_app_installation(repository, &signer).await.map_err(|error| error.to_string())?
+                    }
                     (Some(_), Some(_)) => return Err("declare either `installation_id` or `installation_repository`, not both".to_string()),
                     (None, None) => return Err("declare either `installation_id` or `installation_repository`".to_string()),
                 };
@@ -2383,6 +2424,7 @@ impl CredentialStore {
                 };
                 self.mint_github_app(&mut request, installation_repository.as_deref())
                     .await
+                    .map_err(|error| error.to_string())
                     .map(|token| ResolvedMaterial { value: token.value, github_app: Some((request, token.expires_at, token.permissions)) })
             }
             (CredentialConsumer::GithubApp { .. }, _) => Err("github-app consumer requires a github-app source".to_string()),
@@ -2408,7 +2450,7 @@ impl CredentialStore {
         }
     }
 
-    async fn resolve_github_app_installation(&self, repository: &str, signer: &GithubAppSigner) -> Result<u64, String> {
+    async fn resolve_github_app_installation(&self, repository: &str, signer: &GithubAppSigner) -> Result<u64, GithubAppMintError> {
         let request = GithubAppInstallationRequest { repository: repository.to_string(), signer: signer.clone() };
         if let Some(id) = self.github_app_installations.lock().await.get(&request).copied() {
             return Ok(id);
@@ -2422,7 +2464,7 @@ impl CredentialStore {
         &self,
         request: &mut GithubAppMintRequest,
         installation_repository: Option<&str>,
-    ) -> Result<GithubAppToken, String> {
+    ) -> Result<GithubAppToken, GithubAppMintError> {
         match self.github_app_minter.mint(request).await {
             Ok(token) => Ok(token),
             Err(GithubAppMintError::InstallationNotFound(_)) if installation_repository.is_some() => {
@@ -2432,9 +2474,9 @@ impl CredentialStore {
                     .await
                     .remove(&GithubAppInstallationRequest { repository: repository.to_string(), signer: request.signer.clone() });
                 request.installation_id = self.resolve_github_app_installation(repository, &request.signer).await?;
-                self.github_app_minter.mint(request).await.map_err(|error| error.to_string())
+                self.github_app_minter.mint(request).await
             }
-            Err(error) => Err(error.to_string()),
+            Err(error) => Err(error),
         }
     }
 
@@ -3242,7 +3284,7 @@ mod tests {
     }
 
     /// The credential reads a daemon composes, over `engine`'s ports.
-    fn reads(engine: &EngineReads) -> CredentialReads {
+    pub(super) fn reads(engine: &EngineReads) -> CredentialReads {
         CredentialReads {
             credential_specs: engine.listed(),
             credential_grants: engine.listed(),
@@ -3336,8 +3378,8 @@ mod tests {
 
     #[async_trait]
     impl GithubAppTokenMinter for BlockingGithubAppTokenMinter {
-        async fn resolve_installation(&self, _request: &GithubAppInstallationRequest) -> Result<u64, String> {
-            Err("unexpected installation resolution".to_string())
+        async fn resolve_installation(&self, _request: &GithubAppInstallationRequest) -> Result<u64, GithubAppMintError> {
+            Err(GithubAppMintError::Other("unexpected installation resolution".to_string()))
         }
 
         async fn mint(&self, _request: &GithubAppMintRequest) -> Result<GithubAppToken, GithubAppMintError> {
@@ -3366,8 +3408,8 @@ mod tests {
 
     #[async_trait]
     impl GithubAppTokenMinter for FakeGithubAppTokenMinter {
-        async fn resolve_installation(&self, _request: &GithubAppInstallationRequest) -> Result<u64, String> {
-            Err("unexpected installation resolution".to_string())
+        async fn resolve_installation(&self, _request: &GithubAppInstallationRequest) -> Result<u64, GithubAppMintError> {
+            Err(GithubAppMintError::Other("unexpected installation resolution".to_string()))
         }
 
         async fn mint(&self, request: &GithubAppMintRequest) -> Result<GithubAppToken, GithubAppMintError> {
@@ -3524,7 +3566,7 @@ mod tests {
             }
             #[async_trait]
             impl GithubAppTokenMinter for Minter {
-                async fn resolve_installation(&self, _: &GithubAppInstallationRequest) -> Result<u64, String> {
+                async fn resolve_installation(&self, _: &GithubAppInstallationRequest) -> Result<u64, GithubAppMintError> {
                     Ok(1)
                 }
                 async fn mint(&self, request: &GithubAppMintRequest) -> Result<GithubAppToken, GithubAppMintError> {
@@ -4909,7 +4951,7 @@ interactions:
             })
             .await
             .expect_err("missing installation must fail");
-        assert!(error.contains("example/missing"), "error must name the repository: {error}");
+        assert!(error.to_string().contains("example/missing"), "error must name the repository: {error}");
         session.assert_complete();
     }
 

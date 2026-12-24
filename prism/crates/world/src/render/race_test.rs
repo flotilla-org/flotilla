@@ -19,7 +19,10 @@ fn interleaved_race() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn compare(two_cameras: bool) -> Result<(), Box<dyn std::error::Error>> {
-    let adapter = wait(Instance::default().request_adapter(&Default::default()))?;
+    let adapter = wait(
+        Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+            .request_adapter(&Default::default()),
+    )?;
     let (d, q) = wait(adapter.request_device(&Default::default()))?;
     let format = TextureFormat::Rgba8UnormSrgb;
     let mut renderer = Renderer::new(&d, format);
@@ -126,6 +129,7 @@ fn run(
             format,
             usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
     };
     let master = texture("operator");

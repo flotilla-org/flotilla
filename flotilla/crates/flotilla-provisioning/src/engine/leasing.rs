@@ -9,7 +9,10 @@
 
 use std::{ops::ControlFlow, sync::Arc};
 
-use flotilla_engine_store::deciding::{walk, Decide, DecidingLog, Rules};
+use flotilla_engine_store::{
+    deciding::{walk_every, Decide, DecidingLog, Rules},
+    unreadable::Kept,
+};
 use flotilla_resources::vessel_records::{HostCap, LeaseRealisation};
 use flotilla_schema::{Kind, NewChange, Timestamp};
 use flotilla_schema_sqlite::{StoreError, StoreHandle, Write};
@@ -80,8 +83,12 @@ impl Decide<Vessel> for Leasing {
         };
         let mut live = 0;
         for of in counted {
-            walk(write, home, &VesselSpec::live_on(host, of), |vessel: Resource<Vessel>| {
-                live += u32::from(vessel.state().live());
+            // The rows are live leases, so one this build cannot decode holds its slot.
+            walk_every(write, &VesselSpec::live_on(host, of), |kept: Kept<Resource<Vessel>>| {
+                live += u32::from(match kept {
+                    Kept::Read(vessel) => vessel.home == home && vessel.value.state().live(),
+                    Kept::Unreadable(held) => held.identity.home == home,
+                });
                 if live >= cap.limit {
                     ControlFlow::Break(())
                 } else {

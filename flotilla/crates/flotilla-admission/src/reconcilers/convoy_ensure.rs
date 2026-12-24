@@ -21,6 +21,7 @@ use flotilla_resources::attentions::{Attention, Attentions, Fact, OpenAttention,
 use flotilla_resources::convoy::engine::{launch_of, standing_name, RelaunchCause};
 use flotilla_resources::relaunches::{CrewLaunch, CrewLaunchState};
 use flotilla_resources::standing_roles::{RunningValues, StandingRoles};
+use flotilla_resources::unreadable;
 use flotilla_resources::{
     ensure_roll_command, generation_changes, Clock, ControllerRetry, ControllerRetryDisposition, Convoy as ResourceConvoy, ConvoyEnsure,
     ConvoyEnsureSpec, ConvoyPhase, FulfilmentKind, Host as ResourceHost, Project, ReadResourceObject, Repository, ResourceError,
@@ -346,7 +347,11 @@ impl EnsureReconciler {
             ..Default::default()
         };
         let ensures = selected_definitions(&*self.reads.ensures, namespace, declaring).await.map_err(|e| e.to_string())?;
-        let Some(ensure) = ensures.into_iter().next() else { return Ok(None) };
+        let Some(ensure) = ensures.into_iter().next() else {
+            let unread = self.reads.ensures.unreadable().await.map_err(|error| error.to_string())?;
+            unreadable::none(unread.into_iter().filter(|ensure| ensure.may_hold("project", project) && ensure.may_hold("role", role)))?;
+            return Ok(None);
+        };
         self.role_of(namespace, &ensure).await.map(Some)
     }
 }
@@ -1269,6 +1274,9 @@ async fn role_convoy(
 /// the role index of open launches by its project and role. The ensure annotation tells both
 /// apart from an ad hoc convoy of the role. A role keeps one open convoy, so the second read is
 /// made only when no launch of its standing name is open.
+///
+/// Refused, naming it, while a launch that may hold the role is unreadable (#5339): whether the
+/// role has an open convoy is not known.
 async fn ensured_rows(
     convoys: &dyn KindQueried<ResourceConvoy>,
     namespace: &str,
@@ -1279,15 +1287,17 @@ async fn ensured_rows(
     let ensured = (format!("metadata.annotations.\"{ENSURED_FROM_ANNOTATION}\""), ensure.metadata.name.clone());
     let project = ensure.spec.project_ref.clone();
     let standing = standing_name(&project, &ensure.spec.role)?;
-    // Add the ensure selector without replacing any predicates `base` holds.
+    // A launch that does not read says nothing of its ensure: the selection is made after the read.
     let mut admitted = base.clone();
-    admitted.fields.insert(ensured.0.clone(), ensured.1.clone());
     admitted.labels = BTreeMap::from([(PROJECT_LABEL.to_owned(), project.clone()), (LAUNCH_OF_LABEL.to_owned(), standing.clone())]);
     let mut rows = convoys.query(namespace, &admitted).await.map_err(|error| error.to_string())?;
+    unreadable::no_convoy(rows.iter().map(|row| &row.object))?;
+    rows.retain(|row| row.object.metadata.annotations.get(ENSURED_FROM_ANNOTATION) == Some(&ensure.metadata.name));
     // A role keeps one open convoy (#4957): with one among its launches, it adopted none.
     if rows.iter().any(|row| !ended(&row.object)) {
         return Ok(rows);
     }
+    no_unreadable_holder(convoys, namespace, ensure, base.include_replicas).await?;
     let mut adopted = flotilla_store::live_convoys_query();
     adopted.fields.insert(ensured.0, ensured.1);
     adopted.labels = BTreeMap::from([(PROJECT_LABEL.to_owned(), project), (ROLE_LABEL.to_owned(), ensure.spec.role.clone())]);
@@ -1295,6 +1305,31 @@ async fn ensured_rows(
     let other_launch = |row: &ReadResourceObject<ResourceConvoy>| row.object.metadata.labels.get(LAUNCH_OF_LABEL) != Some(&standing);
     rows.extend(convoys.query(namespace, &adopted).await.map_err(|error| error.to_string())?.into_iter().filter(other_launch));
     Ok(rows)
+}
+
+/// Refuses while an unreadable launch, held here or at any home with `everywhere`, may hold
+/// `ensure`'s role: one its record puts in another project or role does not.
+async fn no_unreadable_holder(
+    convoys: &dyn KindQueried<ResourceConvoy>,
+    namespace: &str,
+    ensure: &ResourceObject<ConvoyEnsure>,
+    everywhere: bool,
+) -> Result<(), String> {
+    use flotilla_resources::labels::{PROJECT_LABEL, ROLE_LABEL};
+    let names: BTreeSet<_> = convoys.unreadable().await.map_err(|error| error.to_string())?.into_iter().map(|launch| launch.name).collect();
+    for name in names {
+        let copies = convoys.get_all(namespace, &name).await.map_err(|error| error.to_string())?;
+        let may_be = |labels: &BTreeMap<String, String>, label: &str, value: &str| labels.get(label).is_none_or(|held| held == value);
+        unreadable::no_convoy(
+            copies.iter().filter(|copy| everywhere || copy.provenance == ResourceProvenance::Local).map(|copy| &copy.object).filter(
+                |convoy| {
+                    let labels = &convoy.metadata.labels;
+                    may_be(labels, PROJECT_LABEL, &ensure.spec.project_ref) && may_be(labels, ROLE_LABEL, &ensure.spec.role)
+                },
+            ),
+        )?;
+    }
+    Ok(())
 }
 
 /// The role's strike run and decision ([`standing::derive`]) from its running `values`, whether

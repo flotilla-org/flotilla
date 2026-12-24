@@ -23,6 +23,7 @@ fn image(d: &Device, q: &Queue, renderer: &mut Renderer, frame: &Snapshot, targe
                 format: TextureFormat::Rgba8UnormSrgb,
                 usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         })
         .unwrap();

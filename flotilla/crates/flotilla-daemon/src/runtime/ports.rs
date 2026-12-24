@@ -8,9 +8,13 @@ use std::{
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use flotilla_core::in_process::{InProcessDaemon, OperatorReconciler};
-use flotilla_credentials::CloneDelivery;
+use flotilla_core::in_process::{
+    github_readers::{reader_identity, GithubTokenSource},
+    InProcessDaemon, OperatorReconciler,
+};
+use flotilla_credentials::{CloneDelivery, CredentialStore};
 use flotilla_crew::reconcilers::vessel::WorktreeMetadataResolver;
+use flotilla_discovery::observation_credentials::GithubReader;
 use flotilla_protocol::RepoSelector;
 use flotilla_provider_runtime::ChannelLabel;
 use flotilla_provider_runtime::CommandRunner;
@@ -106,17 +110,33 @@ impl OperatorReconciler for RuntimeOperatorReconciler {
     }
 }
 
+/// Granted projects' GitHub is read with tokens the credential store mints and renews.
+pub(super) struct StoreReadTokens(pub(super) Arc<CredentialStore>);
+
+#[async_trait]
+impl GithubTokenSource for StoreReadTokens {
+    async fn read_token(&self, credential: &str, repositories: &BTreeSet<String>) -> Result<String, String> {
+        self.0.github_read_token(credential, repositories).await
+    }
+    async fn rejected(&self, credential: &str, repositories: &BTreeSet<String>, token: &str) {
+        self.0.github_read_token_rejected(credential, repositories, token).await
+    }
+}
+
 /// Process-local six-hour successes, keyed by service/repository. Per-key locks
 /// coalesce concurrent prepares without blocking unrelated repositories.
 /// [Workload note](https://github.com/flotilla-org/flotilla/blob/main/docs/implementation-choices/forge-budget-bleed.md).
 pub(super) struct GhForgeDefaultBranchResolver {
     runner: Arc<dyn CommandRunner>,
+    /// Says which credential reads a repository; without it the host login does.
+    readers: Option<Arc<InProcessDaemon>>,
     cache: StdMutex<DefaultBranchCache>,
 }
 #[derive(Default)]
 struct DefaultBranchCache {
     last_prune: Option<tokio::time::Instant>,
-    entries: HashMap<(String, String), Arc<tokio::sync::Mutex<BranchLookup>>>,
+    /// By service, repository and the credential that read it.
+    entries: HashMap<(String, String, Option<String>), Arc<tokio::sync::Mutex<BranchLookup>>>,
 }
 #[derive(Default)]
 struct BranchLookup {
@@ -125,7 +145,12 @@ struct BranchLookup {
 }
 impl GhForgeDefaultBranchResolver {
     pub(super) fn new(runner: Arc<dyn CommandRunner>) -> Self {
-        Self { runner, cache: Default::default() }
+        Self { runner, readers: None, cache: Default::default() }
+    }
+
+    pub(super) fn with_readers(mut self, daemon: Arc<InProcessDaemon>) -> Self {
+        self.readers = Some(daemon);
+        self
     }
 }
 #[async_trait]
@@ -135,7 +160,12 @@ impl ForgeDefaultBranchResolver for GhForgeDefaultBranchResolver {
         if forge.service_url.trim_end_matches('/') != "https://github.com" {
             return Ok(None);
         }
-        let key = (forge.service_url.trim_end_matches('/').to_string(), forge.repository.clone());
+        let reader = match &self.readers {
+            Some(daemon) => daemon.github_reader(&forge.service_url, &forge.repository).await?,
+            None => GithubReader::HostLogin,
+        };
+        let identity = reader_identity(&reader);
+        let key = (forge.service_url.trim_end_matches('/').to_string(), forge.repository.clone(), reader.credential().map(str::to_owned));
         let lookup = {
             let mut cache = self.cache.lock().expect("default branch cache lock");
             let now = tokio::time::Instant::now();
@@ -159,22 +189,25 @@ impl ForgeDefaultBranchResolver for GhForgeDefaultBranchResolver {
         }
         lookup.success = None;
         if let Some(retry_at) = lookup.retry_at.filter(|at| *at > flotilla_resources::clock::now()) {
-            return Err(format!("github rate limited (budget=REST core, identity=host gh login, retry_at={})", retry_at.to_rfc3339()));
+            return Err(format!("github rate limited (budget=REST core, identity={identity}, retry_at={})", retry_at.to_rfc3339()));
         }
         lookup.retry_at = None;
         let endpoint = format!("repos/{}", forge.repository);
-        let output =
-            match self.runner.run("gh", &["api", &endpoint, "--jq", ".default_branch"], Path::new("/"), &ChannelLabel::Default).await {
-                Ok(output) => output,
-                Err(error) => {
-                    lookup.retry_at = error
-                        .strip_prefix("github rate limited (")
-                        .and_then(|fields| fields.strip_suffix(')'))
-                        .and_then(|fields| fields.rsplit_once("retry_at="))
-                        .and_then(|(_, deadline)| deadline.parse().ok());
-                    return Err(error);
-                }
-            };
+        let output = match reader
+            .runner(&self.runner)
+            .run("gh", &["api", &endpoint, "--jq", ".default_branch"], Path::new("/"), &ChannelLabel::Default)
+            .await
+        {
+            Ok(output) => output,
+            Err(error) => {
+                lookup.retry_at = error
+                    .strip_prefix("github rate limited (")
+                    .and_then(|fields| fields.strip_suffix(')'))
+                    .and_then(|fields| fields.rsplit_once("retry_at="))
+                    .and_then(|(_, deadline)| deadline.parse().ok());
+                return Err(error);
+            }
+        };
         let branch = output.trim();
         if branch.is_empty() {
             return Ok(None);
@@ -213,6 +246,10 @@ impl ForgeDefaultBranchResolver for GitForgeDefaultBranchResolver {
             if let Some((_, branch)) = resolved.get(&url) {
                 return Ok(Some(branch.clone()));
             }
+        }
+        // Git here signs in as this host, which never reads for a granted project.
+        if self.daemon.github_reader(&forge.service_url, &forge.repository).await?.credential().is_some() {
+            return Ok(None);
         }
         let runner = self.daemon.local_forge_git_runner().ok_or("the local environment has no command runner")?;
         let branch = flotilla_vcs::vcs::remote_default_branch(runner.as_ref(), &url).await?;
@@ -682,7 +719,7 @@ mod chained_default_branch_tests {
         use flotilla_forge_github::github::{rate_limit_error_from_response, rate_limit_reset};
         use std::sync::atomic::Ordering;
         let raw = "HTTP/2 429 Too Many Requests\r\nRetry-After: 600\r\n\r\n{\"message\":\"secondary rate limit\"}";
-        let error = rate_limit_error_from_response(raw, "REST core").expect("HTTP producer");
+        let error = rate_limit_error_from_response(raw, "REST core", "host gh login").expect("HTTP producer");
         assert!(error.contains("retry_at="));
         let expected_retry = rate_limit_reset(&error).expect("producer retry date");
         let runner = Arc::new(DefaultBranchRunner { calls: 0.into(), failures: 2.into(), error: Some(error) });

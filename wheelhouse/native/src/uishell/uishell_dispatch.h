@@ -75,10 +75,18 @@ uishell_dispatch_config_command(String8 name)
     String8 publication = str8_skip_chop_whitespace(uishell_regs()->string);
     if(str8_match(publication, str8_lit("default"), 0)) { publication = str8_zero(); }
     if(str8_find_needle(publication, 0, str8_lit("://"), 0) < publication.size)
-    { log_user_errorf("Wheelhouse no longer reads a daemon over ssh: subscribe to its host's Tender publication, tender/<fingerprint>:flotilla/http, instead."); }
+    { log_user_errorf("Wheelhouse no longer reads a daemon over ssh: subscribe to its host's Tender publication, tender/<fingerprint>:flotilla/http/<fleet>/<home>, instead."); }
     else if(uishell_subscription_from_text(publication.size ? publication : str8_lit("default")))
     { log_user_errorf("The Dashboard already subscribes to %S.", publication.size ? publication : str8_lit("Flotilla's own daemon")); }
     else { uishell_subscription_add(str8_lit("flotilla"), publication); }
+  }
+  else if(str8_match(name, str8_lit("connect"), 0))
+  {
+    uishell_connect_open();
+  }
+  else if(str8_match(name, str8_lit("install_command_line_tools"), 0))
+  {
+    uishell_suite_link_tools();
   }
   else if(str8_match(name, str8_lit("retry_subscriptions"), 0))
   {
@@ -608,10 +616,12 @@ uishell_register_app_cmd_packs(void)
   uishell_push_cmd_current(str8_lit("write_project_data")); \
 } while(0)
 
+// Writes at once, not by commands: a command asks for frames, and nothing
+// drawn changes as the files are written (#5391).
 #define UISHELL_APP_AUTOSAVE() do \
 { \
-  uishell_cmd("write_user_data"); \
-  uishell_cmd("write_project_data"); \
+  uishell_dispatch_config_command(str8_lit("write_user_data")); \
+  uishell_dispatch_config_command(str8_lit("write_project_data")); \
 } while(0)
 
 #define UISHELL_APP_OPEN_DASHBOARD(cmd_line) uishell_dashboard_open_from_cmd_line(cmd_line)

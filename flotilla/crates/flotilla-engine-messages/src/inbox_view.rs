@@ -27,6 +27,7 @@ use flotilla_resources::{
     lifecycle_reads::LifecycleReads,
 };
 use flotilla_schema::{CreatedAt, Describe, Described, Kind, KindCode, RowWriter, TableSet};
+use flotilla_schema_sqlite::StoreError;
 use flotilla_state_machines::{
     machines::{
         agent_session::{AgentSession, AgentSessionSpec},
@@ -44,7 +45,7 @@ use crate::{
     moot,
     roles::{FleetRoles, TURN_RULES},
     session_address,
-    sweep::ended_convoy,
+    sweep::{ended_convoy, replies_to},
     MessagePrimitives, PERSON,
 };
 
@@ -302,7 +303,8 @@ impl Judge<'_> {
     fn state(&self, message: &Resource<Message>, home: &str, tells: Option<&moot::Tells>) -> Result<State, String> {
         let answerable = !matches!(message.spec().expectation, Expectation::Outcome { .. });
         let original = MessageRef::new(message.name(), home);
-        let replies = || self.read.query::<_, Resource<Message>>(&MessageSpec::by_reply(&original)).map_err(|error| error.to_string());
+        // A reply that cannot be read is still the reply.
+        let replies = || self.read.select::<_, Resource<Message>>(&MessageSpec::by_reply(&original)).map_err(|error| error.to_string());
         if matches!(message.state(), MessageState::Dropped { .. }) || (answerable && !replies()?.is_empty()) {
             return Ok(State::Over);
         }
@@ -315,7 +317,7 @@ impl Judge<'_> {
                 running.zip(self.notes).is_some_and(|(convoy, (notes, here))| {
                     convoy_records(convoy)
                         .iter()
-                        .filter(|name| self.read.get::<Resource<Convoy>>(name, here).is_some())
+                        .filter(|name| self.read.version(Resource::<Convoy>::CODE, name, here).is_some())
                         .any(|name| tells.still_holds(&notes.get(name).stalls, at))
                 })
             });
@@ -340,10 +342,10 @@ impl Judge<'_> {
         }
     }
 
-    /// The newest launch of `convoy` any home holds.
+    /// The newest launch of `convoy` any home holds, of those that read.
     fn launch(&self, convoy: &Address) -> Option<Found<Resource<Convoy>>> {
         let names = convoy_records(convoy);
-        names.iter().flat_map(|name| self.read.named::<Resource<Convoy>>(name)).max_by_key(|launch| launch.created_at)
+        names.iter().flat_map(|name| self.read.named::<Resource<Convoy>>(name).found).max_by_key(|launch| launch.created_at)
     }
 
     fn called(&self, subject: Option<&Address>, convoy: Option<&Address>) -> Option<String> {
@@ -366,8 +368,9 @@ impl Judge<'_> {
         if stall.kind() == AddressKind::Role {
             let convoy = ConvoyId::new(launch.name.as_str(), launch.home.as_ref());
             let sessions =
-                self.read.query::<_, Resource<AgentSession>>(&AgentSessionSpec::by_convoy(&convoy)).map_err(|error| error.to_string())?;
+                self.read.select::<_, Resource<AgentSession>>(&AgentSessionSpec::by_convoy(&convoy)).map_err(|error| error.to_string())?;
             let session = sessions
+                .found
                 .into_iter()
                 .filter(|session| session.value.spec().role.as_deref() == Some(stall.name()))
                 .max_by_key(|session| session.created_at);
@@ -579,9 +582,8 @@ impl InboxView {
                 Some(Ok(changed)) => {
                     for identity in changed {
                         if identity.kind == Resource::<Message>::CODE {
-                            let answered =
-                                read.get::<Resource<Message>>(&identity.name, &home).and_then(|reply| reply.spec().in_reply_to.clone());
-                            due.extend(answered.map(|original| (original.home.to_string(), original.name.to_string())));
+                            let answered = replies_to(&read, &identity.name, &home);
+                            due.extend(answered.map(|original| (original.home, original.name)));
                             due.insert((home.clone(), identity.name));
                         } else {
                             launches.insert(identity.name);
@@ -614,7 +616,8 @@ impl InboxView {
             let gone: Vec<Id> =
                 index.entries.range((home.clone(), String::new())..).map(|(id, _)| id).take_while(|id| id.0 == *home).cloned().collect();
             gone.iter().for_each(|id| drop(index.remove(id)));
-            for found in read.every::<Resource<Message>>(home) {
+            // One that cannot be read is in no inbox, as the listing leaves it out.
+            for found in read.every::<Resource<Message>>(home).found {
                 if let Some(entry) = judge.entry(found)? {
                     index.insert(entry);
                 }
@@ -622,8 +625,9 @@ impl InboxView {
         }
         for id in due {
             let next = match read.found::<Resource<Message>>(&id.1, &id.0) {
-                Some(found) => judge.entry(found)?,
-                None => None,
+                Ok(Some(found)) => judge.entry(found)?,
+                Ok(None) | Err(StoreError::Unreadable { .. }) => None,
+                Err(error) => return Err(error.to_string()),
             };
             let before = index.remove(&id);
             let same = match (&before, &next) {

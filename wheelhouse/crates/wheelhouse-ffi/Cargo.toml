@@ -22,6 +22,7 @@ fearnought-client.workspace = true
 conversation-events.workspace = true
 wheelhouse-rich-text.workspace = true
 wheelhouse-tables.workspace = true
+wheelhouse-suite.workspace = true
 binnacle-core.workspace = true
 binnacle-group.workspace = true
 binnacle-memory.workspace = true
@@ -34,6 +35,7 @@ prism-overview = { path = "../prism-overview", optional = true }
 
 [dev-dependencies]
 wheelhouse-testkit.workspace = true
+tempfile.workspace = true
 hegeltest = {workspace = true}
 fearnought.workspace = true
 tokio = {workspace = true, features = ["rt", "macros", "sync"]}

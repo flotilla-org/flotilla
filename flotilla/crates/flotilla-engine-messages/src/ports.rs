@@ -17,9 +17,14 @@ use async_trait::async_trait;
 use flotilla_address::{Address, Condition, Kind};
 use flotilla_protocol::LeafAddress;
 use flotilla_resources::{
-    convoy_records::ConvoyRecord, crew_role_address, evaluate_leaf, feeder_records::FeederRecord, lifecycle_reads::LifecycleReads,
-    terminal_records::TerminalRecord, vessel_records::VesselRecord, ArtifactLeafSubject, ChangeRequestLeafSubject, Convoy,
-    ConvoyLeafSubject, IssueLeafSubject, LeafSubject, ResourceObject, ThreeValue, WorkLeafSubject,
+    convoy_records::ConvoyRecord,
+    crew_role_address, evaluate_leaf,
+    feeder_records::FeederRecord,
+    lifecycle_reads::{record_codes, LifecycleReads, RecordSet},
+    terminal_records::TerminalRecord,
+    vessel_records::VesselRecord,
+    ArtifactLeafSubject, ChangeRequestLeafSubject, Convoy, ConvoyLeafSubject, IssueLeafSubject, LeafSubject, ResourceObject, ThreeValue,
+    WorkLeafSubject,
 };
 use tracing::{info_span, Instrument};
 
@@ -154,7 +159,9 @@ impl RoleBindings for RoleRouting {
     }
 }
 
-/// Role routing over `reads`, with `homes` the homes this store holds.
+/// Role routing over `reads`, with `homes` the homes this store holds. A session is held to seat no
+/// role while a record its routing reads does not read (#5339): its messages wait, and the others
+/// are routed.
 fn route_over(
     reads: &dyn LifecycleReads,
     homes: &BTreeSet<String>,
@@ -162,6 +169,7 @@ fn route_over(
     sessions: Option<BTreeSet<String>>,
 ) -> Result<Routed, String> {
     let (terminals, feeders) = (reads.terminals()?, reads.feeders().ok());
+    let unread = Unread(reads);
     let mut launches = Vec::new();
     match sessions {
         None => {
@@ -172,9 +180,11 @@ fn route_over(
         }
         Some(sessions) => {
             for session in sessions {
-                launches.extend(terminals.get(&session, None)?.map(|launch| Session::Terminal(Box::new(launch))));
+                let terminal = terminals.get(&session, None);
+                launches.extend(unread.passed(&session, terminal)?.flatten().map(|launch| Session::Terminal(Box::new(launch))));
                 if let Some(feeders) = feeders {
-                    launches.extend(feeders.get(&session)?.map(|launch| Session::Feeder(Box::new(launch))));
+                    let feeder = feeders.get(&session);
+                    launches.extend(unread.passed(&session, feeder)?.flatten().map(|launch| Session::Feeder(Box::new(launch))));
                 }
             }
         }
@@ -188,16 +198,7 @@ fn route_over(
             convoy: holder.convoy.clone(),
             role: running.role.clone(),
         });
-        let Some(convoy) = reads.convoys()?.get(&holder.convoy, Some(&holder.convoy_home))? else { continue };
-        let mut addresses = Vec::new();
-        let work = holder.work();
-        if convoy.ended.is_none() && sole_live(&seat_launches(reads, homes, &convoy.name, &convoy.home, work, &running.role)?, &running) {
-            // A standing generation's record name holds `/`; the address escapes it.
-            addresses.push(crew_role_address(&convoy.project, &convoy.name, work, &running.role));
-        }
-        if standing_holder(reads, homes, &convoy, &running)? {
-            addresses.push(format!("{}/{}", convoy.project, running.role));
-        }
+        let Some(addresses) = unread.passed(&running.session, addresses(reads, homes, &holder, &running))? else { continue };
         let mut inboxes = BTreeSet::new();
         for address in addresses {
             match roles.inbox(&address) {
@@ -218,6 +219,45 @@ fn route_over(
         routed.holders.push(RoleHolder { launch, inboxes });
     }
     Ok(routed)
+}
+
+/// Whether a failed read is of what does not read here, which costs one session its routing.
+struct Unread<'a>(&'a dyn LifecycleReads);
+
+impl Unread<'_> {
+    /// What `read` for `session` found; none, told in the log, where a record it needs does not read.
+    fn passed<T>(&self, session: &str, read: Result<T, String>) -> Result<Option<T>, String> {
+        let error = match read {
+            Ok(found) => return Ok(Some(found)),
+            Err(error) => error,
+        };
+        let sets = [RecordSet::Convoys, RecordSet::Vessels, RecordSet::Terminals, RecordSet::Feeders];
+        if self.0.unreadable(&record_codes(self.0, &sets))?.is_empty() {
+            return Err(error);
+        }
+        tracing::debug!(session, %error, "a session seats no role while a record of it does not read");
+        Ok(None)
+    }
+}
+
+/// The roles `running`, a session of `holder`'s crew, holds, by old address.
+fn addresses(
+    reads: &dyn LifecycleReads,
+    homes: &BTreeSet<String>,
+    holder: &VesselRecord,
+    running: &SeatLaunch,
+) -> Result<Vec<String>, String> {
+    let Some(convoy) = reads.convoys()?.get(&holder.convoy, Some(&holder.convoy_home))? else { return Ok(Vec::new()) };
+    let mut addresses = Vec::new();
+    let work = holder.work();
+    if convoy.ended.is_none() && sole_live(&seat_launches(reads, homes, &convoy.name, &convoy.home, work, &running.role)?, running) {
+        // A standing generation's record name holds `/`; the address escapes it.
+        addresses.push(crew_role_address(&convoy.project, &convoy.name, work, &running.role));
+    }
+    if standing_holder(reads, homes, &convoy, running)? {
+        addresses.push(format!("{}/{}", convoy.project, running.role));
+    }
+    Ok(addresses)
 }
 
 /// A crew session's launch at this home, as routing reads it.

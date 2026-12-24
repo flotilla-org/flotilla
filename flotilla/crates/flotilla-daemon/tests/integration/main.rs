@@ -20,6 +20,7 @@ mod environment_shell;
 mod fearnought;
 mod fleet_people;
 mod fleets;
+mod github_readers;
 mod gone_homes;
 mod host_cap;
 mod inbox_view;
@@ -48,6 +49,7 @@ mod stored_corpus;
 mod test_daemon;
 #[path = "../../../../tests/support/integration_modules.rs"]
 mod test_module_registration;
+mod unreadable_records;
 mod vessel_providers;
 
 use flotilla_daemon_testkit::engine::{admit_convoy, engine, engine_environments};

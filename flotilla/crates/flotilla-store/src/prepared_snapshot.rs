@@ -34,7 +34,8 @@ impl PreparedSnapshotGarbageCollector {
     /// Release `releasing`'s own prepared snapshots, workflow and placement, that no other convoy
     /// references. A snapshot is its convoy's, by its label, to release: admission writes it before
     /// it admits the convoy, so no other convoy's release may judge it unreferenced. One with no
-    /// owner's label is never released here.
+    /// owner's label is never released here. Refused, naming it, while another convoy that does not
+    /// read (#5339) may reference one to be released.
     ///
     /// The releasing convoy may still be listed: a refused admission's launch or an ended convoy
     /// retains no claim on its snapshots.
@@ -42,11 +43,16 @@ impl PreparedSnapshotGarbageCollector {
         let convoys = self.convoys.sources(&self.namespace).await?;
         let mut workflow_refs = BTreeSet::new();
         let mut placement_refs = BTreeSet::new();
+        let mut unread = Vec::new();
         for source in convoys {
             if matches!(source.provenance, ResourceProvenance::Local) && source.object.metadata.name == releasing {
                 continue;
             }
             let convoy = source.object;
+            if unreadable::unreadable_reason(&convoy).is_some() {
+                unread.push(convoy);
+                continue;
+            }
             workflow_refs.insert(convoy.spec.workflow_ref);
             if let Some(snapshot) = convoy.metadata.annotations.get(WORKFLOW_SNAPSHOT_ANNOTATION) {
                 workflow_refs.insert(snapshot.clone());
@@ -64,8 +70,8 @@ impl PreparedSnapshotGarbageCollector {
             }
         }
         Ok(PreparedSnapshotGcResult {
-            workflows_deleted: self.release(&*self.workflows, WORKFLOW_SNAPSHOT_KIND, &workflow_refs, releasing).await?,
-            placements_deleted: self.release(&*self.placements, PLACEMENT_SNAPSHOT_KIND, &placement_refs, releasing).await?,
+            workflows_deleted: self.release(&*self.workflows, WORKFLOW_SNAPSHOT_KIND, &workflow_refs, &unread, releasing).await?,
+            placements_deleted: self.release(&*self.placements, PLACEMENT_SNAPSHOT_KIND, &placement_refs, &unread, releasing).await?,
         })
     }
 
@@ -75,6 +81,7 @@ impl PreparedSnapshotGarbageCollector {
         snapshots: &dyn KindListed<R>,
         kind: &str,
         referenced: &BTreeSet<String>,
+        unread: &[ResourceObject<Convoy>],
         releasing: &str,
     ) -> Result<usize, ResourceError> {
         let mut deleted = 0;
@@ -83,6 +90,7 @@ impl PreparedSnapshotGarbageCollector {
                 && snapshot.metadata.labels.get(CONVOY_LABEL).is_some_and(|owner| owner == releasing)
                 && !referenced.contains(&snapshot.metadata.name)
             {
+                unreadable::no_convoy(unread).map_err(ResourceError::other)?;
                 match snapshots.delete(&self.namespace, &snapshot.metadata.name).await {
                     Ok(_) => deleted += 1,
                     Err(ResourceError::NotFound { .. }) => {}

@@ -359,7 +359,10 @@ impl Factory<'_> {
 #[test]
 #[ignore = "requires Metal"]
 fn first_use_with_updated_lighting() -> Result<(), Box<dyn std::error::Error>> {
-    let adapter = crate::block_on(Instance::default().request_adapter(&Default::default()))?;
+    let adapter = crate::block_on(
+        Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+            .request_adapter(&Default::default()),
+    )?;
     let (device, _) = crate::block_on(adapter.request_device(&Default::default()))?;
     let mut renderer = RendererStartup {
         trace: true,
@@ -396,7 +399,10 @@ fn first_use_with_updated_lighting() -> Result<(), Box<dyn std::error::Error>> {
 #[test]
 #[ignore = "requires Metal"]
 fn queued_work_follows_renderer_lifetime() -> Result<(), Box<dyn std::error::Error>> {
-    let adapter = crate::block_on(Instance::default().request_adapter(&Default::default()))?;
+    let adapter = crate::block_on(
+        Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+            .request_adapter(&Default::default()),
+    )?;
     let (device, _) = crate::block_on(adapter.request_device(&Default::default()))?;
     let mut renderer = RendererStartup {
         trace: true,

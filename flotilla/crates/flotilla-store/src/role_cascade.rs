@@ -4,6 +4,7 @@ use std::{
 };
 
 use flotilla_resources::role_cascade::project_charter_revision;
+use flotilla_resources::unreadable::{self, UnreadableRecord};
 
 use crate::{
     kind_ports::{KindKeyed, KindListed, KindQueried},
@@ -62,7 +63,8 @@ impl CascadeSources {
             ..Default::default()
         };
         let defaults = selected_definitions(&*self.crew_defaults, namespace, bound).await?;
-        Ok(CascadeDeclarations::new(projects, fleet, defaults))
+        let unread = UnreadableLayers::read(&*self.projects, &*self.crew_defaults).await?;
+        Ok(CascadeDeclarations::new(projects, fleet, defaults, unread))
     }
 }
 
@@ -141,6 +143,40 @@ pub struct CascadeDeclarations {
     specs: BTreeMap<String, ProjectSpec>,
     hierarchy: ProjectHierarchy,
     defaults: Vec<(String, CrewDefaultsSpec)>,
+    unread: UnreadableLayers,
+}
+
+/// The Projects and CrewDefaults this build cannot read (#5339), which a cascade they may be a
+/// layer of is refused for.
+#[derive(Default)]
+pub struct UnreadableLayers {
+    projects: Vec<UnreadableRecord>,
+    defaults: Vec<UnreadableRecord>,
+}
+
+impl UnreadableLayers {
+    pub async fn read(projects: &dyn KindKeyed<Project>, defaults: &dyn KindKeyed<CrewDefaults>) -> Result<Self, ResourceError> {
+        Ok(Self { projects: projects.unreadable().await?, defaults: defaults.unreadable().await? })
+    }
+
+    /// Refuses the cascade of `project_name`, declared as `project`, while one of its layers in
+    /// `hierarchy` is unreadable: a Project it descends from, or defaults bound to one of them or,
+    /// as far as they read, to the fleet.
+    pub fn refuse(&self, hierarchy: &ProjectHierarchy, project_name: &str, project: &ProjectSpec) -> Result<(), String> {
+        let mut layers = BTreeSet::new();
+        let mut next = Some(project_name.to_owned());
+        while let Some(name) = next.take().filter(|name| !layers.contains(name)) {
+            let parent = match name == project_name {
+                true => project.parent.clone().or_else(|| hierarchy.fleet().filter(|fleet| *fleet != name).map(str::to_owned)),
+                false => hierarchy.parent(&name).ok().flatten().map(str::to_owned),
+            };
+            layers.insert(name);
+            next = parent;
+        }
+        let projects = self.projects.iter().filter(|project| layers.contains(&project.name));
+        let bound = |defaults: &&UnreadableRecord| defaults.texts.get("project_ref").is_none_or(|project| layers.contains(project));
+        unreadable::none(projects.chain(self.defaults.iter().filter(bound)).cloned())
+    }
 }
 
 impl CascadeDeclarations {
@@ -149,15 +185,21 @@ impl CascadeDeclarations {
         let projects = catalog.projects.definitions(namespace).await?;
         let fleet = fleet_project(&*catalog.designations, namespace).await?;
         let defaults = catalog.crew_defaults.definitions(namespace).await?;
-        Ok(Self::new(projects, fleet, defaults))
+        let unread = UnreadableLayers::read(&*catalog.projects, &*catalog.crew_defaults).await?;
+        Ok(Self::new(projects, fleet, defaults, unread))
     }
 
-    fn new(projects: Vec<ResourceObject<Project>>, fleet: Option<String>, defaults: Vec<ResourceObject<CrewDefaults>>) -> Self {
+    fn new(
+        projects: Vec<ResourceObject<Project>>,
+        fleet: Option<String>,
+        defaults: Vec<ResourceObject<CrewDefaults>>,
+        unread: UnreadableLayers,
+    ) -> Self {
         let specs: BTreeMap<_, _> = projects.iter().map(|object| (object.metadata.name.clone(), object.spec.clone())).collect();
         let hierarchy =
             ProjectHierarchy::from_declared(specs.iter().map(|(name, spec)| (name.clone(), spec.parent.clone())).collect(), fleet);
         let defaults = defaults.into_iter().map(|defaults| (defaults.metadata.name, defaults.spec)).collect();
-        Self { projects, specs, hierarchy, defaults }
+        Self { projects, specs, hierarchy, defaults, unread }
     }
 
     /// The declared Projects.
@@ -175,6 +217,7 @@ impl CascadeDeclarations {
     pub fn resolve(&self, project_name: &str, project: &ProjectSpec) -> Result<ResolvedCascade, ResourceError> {
         let charter_commit = self.projects.iter().find(|object| object.metadata.name == project_name).and_then(project_charter_revision);
         let local = self.specs.get(project_name).unwrap_or(project);
+        self.unread.refuse(&self.hierarchy, project_name, local).map_err(ResourceError::other)?;
         let mut resolved = ResolvedCascade::from_specs(&self.hierarchy, &self.specs, &self.defaults, project_name, local)?;
         resolved.charter_commit = charter_commit;
         Ok(resolved)

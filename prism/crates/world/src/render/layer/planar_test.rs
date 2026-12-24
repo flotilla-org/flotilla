@@ -125,8 +125,11 @@ fn pipeline(d: &Device, reversed: bool) -> RenderPipeline {
 #[test]
 #[ignore = "requires Metal"]
 fn custom_panel_in_stock_water() {
-    let adapter =
-        crate::block_on(Instance::default().request_adapter(&Default::default())).unwrap();
+    let adapter = crate::block_on(
+        Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+            .request_adapter(&Default::default()),
+    )
+    .unwrap();
     let (d, q) = crate::block_on(adapter.request_device(&Default::default())).unwrap();
     let format = TextureFormat::Rgba8UnormSrgb;
     let target = target_view(&d, 256, 144, format, 1, TextureUsages::COPY_SRC);

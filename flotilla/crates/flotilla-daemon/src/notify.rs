@@ -225,7 +225,7 @@ fn conversation_title(daemon: &InProcessDaemon, sender: &Address) -> String {
     use flotilla_state_machines::{machines::convoy::Convoy, Resource};
     let Some(convoy) = sender.get(Kind::Convoy) else { return sender.to_string() };
     let title = match daemon.views().read() {
-        Ok(read) => read.named::<Resource<Convoy>>(convoy).into_iter().find_map(|found| found.value.spec().title.clone()),
+        Ok(read) => read.named::<Resource<Convoy>>(convoy).found.into_iter().find_map(|found| found.value.spec().title.clone()),
         Err(error) => {
             warn!(%error, %convoy, "the convoy's title is unreadable; the push is titled with its name");
             None

@@ -43,8 +43,11 @@ fn moving_custom_flank() {
         }
     }
 
-    let adapter =
-        crate::block_on(Instance::default().request_adapter(&Default::default())).unwrap();
+    let adapter = crate::block_on(
+        Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+            .request_adapter(&Default::default()),
+    )
+    .unwrap();
     let (d, q) = crate::block_on(adapter.request_device(&Default::default())).unwrap();
     let shader = d.create_shader_module(ShaderModuleDescriptor {
         label: None,

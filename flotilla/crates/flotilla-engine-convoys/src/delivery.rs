@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use flotilla_engine_store::{
     follow::{self, Resumed},
+    unreadable::{kept, Kept},
     StoreLog,
 };
 use flotilla_provisioning::stored::{
@@ -131,8 +132,14 @@ fn written(write: &mut Write<'_>, identity: &Identity, evidence: &SettlementEvid
         }
         MESSAGE if !evidence.inboxes.is_empty() => {
             let Some(id) = write.resolve(MESSAGE, &identity.name, &identity.home)? else { return Ok(None) };
-            let Some(message) = write.load::<Resource<Message>>(id)? else { return Ok(None) };
-            let inbox = message.value.spec().inbox.to_string();
+            let inbox = match kept::<Resource<Message>>(write, id)? {
+                None => return Ok(None),
+                Some(Kept::Read(message)) => message.value.spec().inbox.to_string(),
+                Some(Kept::Unreadable(held)) => match held.text::<Resource<Message>>("inbox") {
+                    Some(inbox) => inbox.to_owned(),
+                    None => return Ok(Some(held.error().to_string())),
+                },
+            };
             evidence.inboxes.contains(&inbox).then(|| format!("a message in {inbox} was written"))
         }
         _ => None,

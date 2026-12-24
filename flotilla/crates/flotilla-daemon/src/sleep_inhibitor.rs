@@ -21,7 +21,7 @@ use tokio::{
     process::{Child, Command},
     sync::broadcast::error::RecvError,
 };
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 const HEALTHY_RECHECK_INTERVAL: Duration = Duration::from_secs(30);
 const ACQUISITION_RETRY_INTERVAL: Duration = Duration::from_secs(5);
@@ -176,9 +176,12 @@ async fn run_with_inhibitor<I: SleepInhibitor, P: SleepCapabilityProbe>(
     }
 }
 
-/// Whether this home holds a vessel: only its own hold its host awake.
+/// Whether this home holds a vessel: only its own hold its host awake. One that does not read
+/// counts (#5339): it is there, and its crew may be at work.
 fn holds_vessels(lifecycles: &dyn LifecycleReads) -> Result<bool, String> {
-    Ok(!vessel_reads::listed_launches_here(lifecycles)?.is_empty())
+    let home = lifecycles.home()?;
+    let unread = lifecycles.unreadable(&lifecycles.vessels()?.codes())?;
+    Ok(unread.iter().any(|vessel| vessel.home == home) || !vessel_reads::listed_launches_here(lifecycles)?.is_empty())
 }
 
 /// The Host record the inhibitor reports its health on.
@@ -208,13 +211,16 @@ async fn maintain_and_publish(
         ),
     }
     if let Some(health) = observation.changed {
-        apply_status_patch(
-            &*host.hosts,
-            &host.namespace,
-            &host.host_id,
-            &HostStatusPatch::SleepInhibition { health, observed_at: flotilla_resources::clock::now() },
-        )
-        .await?;
+        let patch = HostStatusPatch::SleepInhibition { health, observed_at: flotilla_resources::clock::now() };
+        if let Err(error) = apply_status_patch(&*host.hosts, &host.namespace, &host.host_id, &patch).await {
+            // A Host record that does not read costs the report, never the inhibition: it is
+            // reported again at each check until it can be.
+            if !host.hosts.unreadable().await?.iter().any(|record| record.name == host.host_id) {
+                return Err(error);
+            }
+            debug!(%error, "sleep inhibition health is not reported while this host's record does not read");
+            tracker.published = None;
+        }
     }
     Ok(())
 }

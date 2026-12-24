@@ -46,6 +46,8 @@ pub enum Error {
     Message(WriteError<Message>),
     Consumer(String),
     Storage(String),
+    /// A stored message this build cannot decode, named with why.
+    Unreadable(String),
     /// The authoritative log can no longer bridge this cursor; take a new baseline.
     CursorExpired,
     CursorAhead,
@@ -59,6 +61,7 @@ impl std::fmt::Display for Error {
             Self::Message(error) => write!(f, "Message write refused: {error:?}"),
             Self::Consumer(error) => write!(f, "consumer receipt: {error}"),
             Self::Storage(error) => write!(f, "inbox storage: {error}"),
+            Self::Unreadable(error) => f.write_str(error),
             Self::CursorExpired => f.write_str("watch cursor expired; obtain a new pending baseline"),
             Self::CursorAhead => f.write_str("watch cursor is ahead of this home"),
             Self::DifferentIntent(name) => write!(f, "message `{name}` already holds a different intent"),
@@ -755,14 +758,17 @@ impl<L: InboxLog + 'static> EngineInbox<L> {
     // the caller trims. Never trim between returning its name and the last use.
     fn next_pending(state: &mut State<L>, inbox: &Address, query: &mut PendingRead) -> Result<Option<String>, Error> {
         use std::ops::Bound::{Excluded, Unbounded};
-        if let Some(rows) = state.inboxes.get(inbox) {
+        while let Some(rows) = state.inboxes.get(inbox) {
             let next = rows.range((Excluded(query.after), Unbounded)).next().map(|(seq, name)| (*seq, name.clone()));
             let Some((seq, name)) = next else { return Ok(None) };
             query.after = seq;
-            if !Self::load(state, &name)? {
-                return Err(Error::Storage("cached Pending key missing from store".into()));
-            }
-            return Ok(Some(name));
+            return match Self::load(state, &name) {
+                // It waits for a build that can read it; those after it are delivered.
+                Err(Error::Unreadable(_)) => continue,
+                Ok(false) => Err(Error::Storage("cached Pending key missing from store".into())),
+                Ok(true) => Ok(Some(name)),
+                Err(error) => Err(error),
+            };
         }
         let Some(resource) = state.home.log_mut().pending(inbox, query.after)? else { return Ok(None) };
         Self::validate_admission(&resource)?;

@@ -362,7 +362,9 @@ pub trait LiveLog<K: LifecycleKind>: Log<Lifecycle<K>> {
     fn live(&self) -> Result<Vec<Arc<Resource<Lifecycle<K>>>>, LogError>;
 }
 
-/// The store's views read through the kind's `live` index at the log's home.
+/// The store's views read through the kind's `live` index at the log's home. One this build cannot
+/// decode is left out: a controller judges each it is given, and that one at the entry that makes
+/// it readable.
 impl<K> LiveLog<K> for StoreLog
 where
     K: LiveKind,
@@ -371,8 +373,8 @@ where
 {
     fn live(&self) -> Result<Vec<Arc<Resource<Lifecycle<K>>>>, LogError> {
         let read = Views::of(self.store()).and_then(|views| views.read()).map_err(LogError::new)?;
-        let live = read.query_at::<_, Resource<Lifecycle<K>>>(&K::live(), self.home()).map_err(LogError::new)?;
-        Ok(live.into_iter().map(|found| found.value).collect())
+        let live = read.select_at::<_, Resource<Lifecycle<K>>>(&K::live(), self.home()).map_err(LogError::new)?;
+        Ok(live.found.into_iter().map(|found| found.value).collect())
     }
 }
 

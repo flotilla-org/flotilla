@@ -102,6 +102,12 @@ pub trait LifecycleReads: Send + Sync {
         origin: Option<&str>,
     ) -> Result<Option<flotilla_protocol::LifecycleReading>, String>;
 
+    /// Every record of `kinds` held here, at any home, that this build cannot decode: what a
+    /// listing of them leaves out. None where no engine is installed.
+    fn unreadable(&self, _kinds: &[flotilla_schema::KindCode]) -> Result<Vec<crate::unreadable::UnreadableRecord>, String> {
+        Ok(Vec::new())
+    }
+
     /// The engine's environments (#3108): every environment reader and requester goes through
     /// them. Unavailable where no engine is installed.
     fn environments(&self) -> Result<&dyn crate::environment_records::EnvironmentRecords, String> {
@@ -246,6 +252,10 @@ impl LateLifecycleReads {
 impl LifecycleReads for LateLifecycleReads {
     fn home(&self) -> Result<&str, String> {
         self.installed.get().ok_or_else(|| "provisioning lifecycle reads are not installed".to_owned())?.home()
+    }
+
+    fn unreadable(&self, kinds: &[flotilla_schema::KindCode]) -> Result<Vec<crate::unreadable::UnreadableRecord>, String> {
+        self.installed.get().ok_or_else(|| "provisioning lifecycle reads are not installed".to_owned())?.unreadable(kinds)
     }
 
     fn environments(&self) -> Result<&dyn crate::environment_records::EnvironmentRecords, String> {

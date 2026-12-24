@@ -271,9 +271,9 @@ pub trait VesselRecords: Send + Sync {
         }
         Ok(newest.into_values().collect())
     }
-    /// Every launch held at `home`, ended or not.
+    /// Every launch held at `home`, ended or not; refused while one of them cannot be read.
     fn at(&self, home: &str) -> Result<Vec<VesselRecord>, String>;
-    /// Every launch at every home this store holds.
+    /// Every launch at every home this store holds that can be read.
     fn every(&self) -> Result<Vec<VesselRecord>, String>;
     /// Launch `name` at this home, else at whichever home holds it.
     fn find(&self, name: &str) -> Result<Option<VesselRecord>, String> {
@@ -332,6 +332,18 @@ pub struct EnvironmentVessel {
 pub struct EnvironmentVessels {
     pub vessels: Vec<EnvironmentVessel>,
     pub without_convoy: Vec<VesselWithoutConvoy>,
+    /// Why what stands in an environment is not wholly known, by environment: a record of what
+    /// does is held here and does not read (#5339).
+    pub unread: BTreeMap<String, String>,
+    /// Such a record that names no environment: it may stand in any.
+    pub unread_anywhere: Option<String>,
+}
+
+impl EnvironmentVessels {
+    /// Why what stands in `environment` is not wholly known, if it is not.
+    pub fn unread_in(&self, environment: &str) -> Option<&String> {
+        self.unread.get(environment).or(self.unread_anywhere.as_ref())
+    }
 }
 
 /// A vessel launch whose convoy's record is not held: nothing says what its work requires.
@@ -355,7 +367,8 @@ pub struct VesselWithoutConvoy {
 /// name it.
 ///
 /// A vessel whose convoy's record is missing is left out and named in
-/// [`EnvironmentVessels::without_convoy`]; the others are still read.
+/// [`EnvironmentVessels::without_convoy`]; the others are still read. One that does not read, or
+/// whose convoy does not, is left out too, and [`EnvironmentVessels::unread_in`] says so.
 pub fn environment_vessels(
     reads: &dyn crate::lifecycle_reads::LifecycleReads,
     environments: Option<&BTreeSet<String>>,
@@ -374,6 +387,7 @@ pub fn environment_vessels(
                     | LifecycleReading::Exhausted { .. }
             )
     };
+    let mut found = EnvironmentVessels::default();
     // A session's earlier launches have all ended, so a live launch is its newest.
     let mut live = BTreeSet::new();
     let mut newest = BTreeMap::<(String, String, String), VesselRecord>::new();
@@ -385,15 +399,18 @@ pub fn environment_vessels(
     };
     match environments {
         None => {
-            for terminal in terminals.at(&here)?.into_iter().filter(live_launch) {
+            for terminal in terminals.every()?.into_iter().filter(|terminal| terminal.home == here && live_launch(terminal)) {
                 live.extend(terminal.vessel.map(|vessel| (vessel, terminal.environment)));
             }
-            vessels.at(&here)?.into_iter().for_each(&mut keep);
+            vessels.every()?.into_iter().filter(|vessel| vessel.home == here).for_each(&mut keep);
         }
         Some(environments) => {
             let mut held = BTreeSet::new();
             for environment in environments {
-                held.extend(environment_records.get(environment, None)?.and_then(|record| record.vessel));
+                match environment_records.get(environment, None) {
+                    Ok(record) => held.extend(record.and_then(|record| record.vessel)),
+                    Err(error) => drop(found.unread.insert(environment.clone(), error)),
+                }
                 for terminal in terminals.of_environment(environment, &here)? {
                     if live_launch(&terminal) {
                         live.extend(terminal.vessel.clone().map(|vessel| (vessel, terminal.environment.clone())));
@@ -402,15 +419,28 @@ pub fn environment_vessels(
                 }
             }
             for name in held {
-                let Some(record) = vessels.get(&name, None)? else { continue };
-                let newer = vessels.newest(&record.convoy, &record.convoy_home, &record.launch_of, None)?;
+                // One that does not read is told below, with where it stands.
+                let Ok(Some(record)) = vessels.get(&name, None) else { continue };
+                let newer = vessels.newest(&record.convoy, &record.convoy_home, &record.launch_of, None).unwrap_or_default();
                 keep(newer.unwrap_or(record));
             }
         }
     }
+    for unread in reads.unreadable(&[vessels.codes(), terminals.codes()].concat())?.into_iter().filter(|unread| unread.home == here) {
+        let mut standing: BTreeSet<String> = unread.texts.get("environment").cloned().into_iter().collect();
+        if vessels.codes().contains(&unread.code) {
+            standing.extend(environment_records.held(&unread.name).unwrap_or_default().into_iter().map(|held| held.name));
+            standing.extend(terminals.of_vessel(&unread.name).unwrap_or_default().into_iter().map(|terminal| terminal.environment));
+        }
+        let reason = unread.to_string();
+        if standing.is_empty() {
+            found.unread_anywhere.get_or_insert(reason);
+        } else {
+            found.unread.extend(standing.into_iter().map(|environment| (environment, reason.clone())));
+        }
+    }
     let convoys = reads.convoys()?;
     let mut convoy_records = BTreeMap::new();
-    let mut found = EnvironmentVessels::default();
     for record in newest.into_values() {
         if record.reading == LifecycleReading::Released {
             continue;
@@ -426,14 +456,27 @@ pub fn environment_vessels(
         };
         let key = (record.convoy.clone(), record.convoy_home.clone());
         if !convoy_records.contains_key(&key) {
-            convoy_records.insert(key.clone(), convoys.get(&record.convoy, Some(&record.convoy_home))?);
+            match convoys.get(&record.convoy, Some(&record.convoy_home)) {
+                Ok(convoy) => drop(convoy_records.insert(key.clone(), convoy)),
+                Err(error) => {
+                    found.unread.insert(environment, error);
+                    continue;
+                }
+            }
         }
         let Some(convoy) = &convoy_records[&key] else {
             found.without_convoy.push(VesselWithoutConvoy { vessel: record.name, convoy: record.convoy, convoy_home: record.convoy_home });
             continue;
         };
-        if record.reading.ended() && convoy.is_terminal(&vessels.of_convoy(&convoy.name)?) {
-            continue;
+        if record.reading.ended() {
+            match vessels.of_convoy(&convoy.name) {
+                Ok(vessels) if convoy.is_terminal(&vessels) => continue,
+                Ok(_) => {}
+                Err(error) => {
+                    found.unread.insert(environment, error);
+                    continue;
+                }
+            }
         }
         let Some(requirement) = convoy.admission.workflow_snapshot.vessels.iter().find(|requirement| requirement.name == record.work())
         else {

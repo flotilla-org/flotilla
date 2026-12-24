@@ -224,7 +224,10 @@ impl Renderer {
 fn replacing_either_neighbour_retains_large_buffers() -> Result<(), Box<dyn std::error::Error>> {
     use crate::{Assembly, Vertex};
     use bytemuck::Zeroable;
-    let adapter = crate::block_on(Instance::default().request_adapter(&Default::default()))?;
+    let adapter = crate::block_on(
+        Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+            .request_adapter(&Default::default()),
+    )?;
     let (device, queue) = crate::block_on(adapter.request_device(&Default::default()))?;
     let mut renderer = Renderer::new(&device, TextureFormat::Rgba8UnormSrgb);
     let prepare = |renderer: &mut Renderer, scene: &Mesh| {
@@ -278,7 +281,7 @@ fn replacing_either_neighbour_retains_large_buffers() -> Result<(), Box<dyn std:
 #[ignore = "requires Metal"]
 fn two_renderers_share_static_geometry_only() -> Result<(), Box<dyn std::error::Error>> {
     use crate::{Articulation, Assembly, JointPose};
-    let instance = Instance::default();
+    let instance = Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let adapter = crate::block_on(instance.request_adapter(&Default::default()))?;
     let (device, queue) = crate::block_on(adapter.request_device(&Default::default()))?;
     let pool = AssemblyPool::new(&device);

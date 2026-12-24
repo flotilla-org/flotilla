@@ -28,6 +28,7 @@ use flotilla_resources::{
     AccessDeliverySpec,
 };
 use flotilla_schema::{Identity, Kind, KindCode, Timestamp};
+use flotilla_schema_sqlite::StoreError;
 use flotilla_state_machines::{
     machines::convoy::{Convoy as EngineConvoy, ConvoyLabel},
     Cause, CauseCategory, Resource as EngineResource, StateValue,
@@ -204,21 +205,37 @@ struct Ending {
 }
 
 impl Ending {
+    /// Holds the delivery on `what`, which is not found, or was not read as `error` says: looked at
+    /// again when the record that did not read is written, or one `here` is.
+    fn hold_on(&mut self, error: Option<StoreError>, what: String, here: Identity) {
+        let Some(error) = error else {
+            self.unresolved.push(format!("{what} is not found"));
+            self.followed.push(here);
+            return;
+        };
+        self.unresolved.push(format!("{what} is not read: {error}"));
+        self.followed.push(match error {
+            StoreError::Unreadable { identity, .. } => *identity,
+            _ => here,
+        });
+    }
+
     fn ended(&self) -> bool {
         self.place_gone || self.convoy_gone
     }
 }
 
-/// The record of kind `K` named `name`: this home's, else the first other home's.
-fn find<K: Kind + Send + Sync + 'static>(read: &Reading, name: &str, home: &str) -> Option<Found<K>> {
-    let named = read.views().named::<K>(name);
+/// The record of kind `K` named `name`: this home's, else the first other home's. Refused while
+/// one that is unreadable may be it.
+fn find<K: Kind + Send + Sync + 'static>(read: &Reading, name: &str, home: &str) -> Result<Option<Found<K>>, StoreError> {
+    let named = read.views().named::<K>(name).resolving(home)?;
     let here = named.iter().position(|found| *found.home == *home);
-    named.into_iter().nth(here.unwrap_or(0))
+    Ok(named.into_iter().nth(here.unwrap_or(0)))
 }
 
 /// Judges `delivery` against its place and its convoy, as `read` holds them. A place that ended is
 /// gone: its environment is not launched again. A convoy that ended is gone too: a launch is ended,
-/// never deleted, and holds no access. Not finding either is no record that it ended: the delivery
+/// never deleted, and holds no access. Not finding either is no record that it ended, nor is one that does not read: the delivery
 /// is held, and its requester state stays. Imported ended convoys rely on the start pass (#3108
 /// ruling (x)): one held only by an access delivery the old fleet had not yet removed retires once
 /// this removes it.
@@ -230,25 +247,25 @@ fn ending(read: &Reading, delivery: &AccessDeliverySpec, home: &str, host_direct
     // The host-direct place never ends.
     if place != host_direct {
         match find::<EngineResource<Environment>>(read, place, home) {
-            Some(found) => {
+            Ok(Some(found)) => {
                 ending.place_gone = !found.value.state().live();
                 ending.followed.push(Identity { kind: environment, name: found.name, home: found.home.to_string() });
             }
-            None => {
-                ending.unresolved.push(format!("its place `{place}` is not found"));
-                ending.followed.push(Identity { kind: environment, name: place.to_string(), home: home.to_owned() });
+            missing => {
+                let here = Identity { kind: environment, name: place.to_string(), home: home.to_owned() };
+                ending.hold_on(missing.err(), format!("its place `{place}`"), here);
             }
         }
     }
     if let Some(convoy) = convoy_of_access(&delivery.access) {
         match find::<EngineResource<EngineConvoy>>(read, &convoy, home) {
-            Some(found) => {
+            Ok(Some(found)) => {
                 ending.convoy_gone = found.value.state().label() != ConvoyLabel::Open;
                 ending.followed.push(Identity { kind: convoy_code, name: found.name, home: found.home.to_string() });
             }
-            None => {
-                ending.unresolved.push(format!("its convoy `{convoy}` is not found"));
-                ending.followed.push(Identity { kind: convoy_code, name: convoy, home: home.to_owned() });
+            missing => {
+                let here = Identity { kind: convoy_code, name: convoy.clone(), home: home.to_owned() };
+                ending.hold_on(missing.err(), format!("its convoy `{convoy}`"), here);
             }
         }
     }

@@ -83,6 +83,9 @@ impl EngineMessages for CountedMessages {
         self.count("latest_guidance");
         self.inner.latest_guidance(namespace, seat, after).await
     }
+    async fn unread_seats(&self, namespace: &str, receivers: &[String]) -> Result<BTreeMap<String, String>, ResourceError> {
+        self.inner.unread_seats(namespace, receivers).await
+    }
     async fn seat_standings(
         &self,
         namespace: &str,

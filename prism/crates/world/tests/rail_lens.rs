@@ -35,7 +35,10 @@ impl Layer for Observer {
 #[test]
 #[ignore = "requires Metal"]
 fn compact_lens_follows_gpu_rail_aim() -> Result<(), Box<dyn std::error::Error>> {
-    let adapter = support::block_on(Instance::default().request_adapter(&Default::default()))?;
+    let adapter = support::block_on(
+        Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+            .request_adapter(&Default::default()),
+    )?;
     let (d, q) = support::block_on(adapter.request_device(&Default::default()))?;
     let frame = LayerLayouts::new(&d).frame;
     let storage = d.create_bind_group_layout(&BindGroupLayoutDescriptor {
@@ -128,6 +131,7 @@ fn compact_lens_follows_gpu_rail_aim() -> Result<(), Box<dyn std::error::Error>>
         format,
         usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let pixels = d.create_buffer(&BufferDescriptor {
         label: None,

@@ -17,7 +17,7 @@ use flotilla_resources::{
 };
 use flotilla_schema::Timestamp;
 use flotilla_state_machines::{
-    machines::message::{sent, DropReason, Message, MessageBody, MessageRef, MessageSpec, MessageState},
+    machines::message::{sent, DropReason, Message, MessageBody, MessageLabel, MessageRef, MessageSpec, MessageState},
     Resource, Version,
 };
 
@@ -96,7 +96,7 @@ impl MessagePrimitives {
         let Ok(roles) = self.roles_or_wait(namespace).await? else { return Ok(Vec::new()) };
         let mut messages = Vec::new();
         for inbox in self.person_inboxes(namespace).await? {
-            messages.extend(self.pending_in(&inbox)?);
+            messages.extend(self.readable_in(&inbox, MessageLabel::Pending)?);
             if let Some(since) = answered_since {
                 messages.extend(self.settled_since(&inbox, Timestamp::from_datetime(&since))?);
             }
@@ -158,7 +158,7 @@ impl MessagePrimitives {
     fn answered(&self, id: &str, home: String) -> Result<bool, String> {
         let replies = self
             .read()
-            .and_then(|read| read.query::<_, Resource<Message>>(&MessageSpec::by_reply(&MessageRef::new(id, home))))
+            .and_then(|read| read.select::<_, Resource<Message>>(&MessageSpec::by_reply(&MessageRef::new(id, home))))
             .map_err(|error| error.to_string())?;
         Ok(!replies.is_empty())
     }

@@ -32,7 +32,7 @@ async fn checkout_runtime_creates_convoy_branch_from_snapshotted_base() {
     let temp = TempDir::new().expect("tempdir");
     let clone = TestGitRepo::init(temp.path().join("clone")).with_initial_commit();
     let target = temp.path().join("workspace/flotilla");
-    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None };
+    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None, github: None };
 
     runtime
         .create_worktree(
@@ -75,7 +75,7 @@ async fn checkout_runtime_branches_convoy_off_fetched_origin_tip_when_local_base
     let origin_tip = String::from_utf8(origin_tip.stdout).expect("utf-8 rev").trim().to_string();
 
     let target = temp.path().join("workspace/flotilla");
-    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None };
+    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None, github: None };
 
     runtime
         .create_worktree(clone_path, "feature/fresh-from-origin", Some("main"), target.to_str().expect("utf-8 target path"))
@@ -119,7 +119,7 @@ async fn checkout_runtime_branches_off_a_force_pushed_origin_base_ref() {
     assert_ne!(origin_tip, cached_tip, "the rewrite should actually diverge from what the clone cached");
 
     let target = temp.path().join("workspace/flotilla");
-    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None };
+    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None, github: None };
 
     runtime
         .create_worktree(clone_path, "feature/onto-rewritten-base", Some("main"), target.to_str().expect("utf-8 target path"))
@@ -148,7 +148,7 @@ async fn checkout_runtime_falls_back_to_local_base_ref_when_fetch_fails() {
     let clone =
         TestGitRepo::init(temp.path().join("clone")).with_initial_commit().with_origin(origin.path().to_str().expect("utf-8 origin path"));
     let target = temp.path().join("workspace/flotilla");
-    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None };
+    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None, github: None };
 
     runtime
         .create_worktree(
@@ -172,7 +172,7 @@ async fn checkout_runtime_recovers_a_worktree_after_its_completion_is_lost() {
     let temp = TempDir::new().expect("tempdir");
     let clone = TestGitRepo::init(temp.path().join("clone")).with_initial_commit();
     let target = temp.path().join("workspace/flotilla");
-    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None };
+    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None, github: None };
 
     let first = runtime
         .create_worktree(
@@ -205,7 +205,7 @@ async fn convoy_parent_cleanup_contract() {
         let parent = temp.path().join("convoy-contract");
         let target = parent.join("branch/repository");
         let clone = TestGitRepo::init(temp.path().join("clone")).with_initial_commit();
-        let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None };
+        let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None, github: None };
         assert!(!parent.exists(), "materialisation must recreate missing convoy parents");
         runtime
             .create_worktree(
@@ -509,7 +509,7 @@ async fn checkout_runtime_removes_zero_commit_worktree_without_git_or_directory_
     let clone = TestGitRepo::init(temp.path().join("clone")).with_initial_commit().published();
     let convoy_dir = temp.path().join("checkout-root/convoy-a");
     let target = convoy_dir.join("flotilla.feature-cleanup");
-    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None };
+    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None, github: None };
 
     let prepared = runtime
         .create_worktree(
@@ -549,7 +549,7 @@ async fn checkout_runtime_treats_a_never_created_worktree_as_removed() {
     let temp = TempDir::new().expect("tempdir");
     let clone = temp.path().join("clone-that-failed-auth");
     let target = temp.path().join("workspace/never-created");
-    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None };
+    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None, github: None };
     let removal = CheckoutRemoval::Worktree {
         clone_path: clone.to_str().expect("utf-8 clone path").to_string(),
         branch: "feature/never-created".to_string(),
@@ -569,7 +569,7 @@ async fn checkout_runtime_cleans_git_state_when_only_the_worktree_directory_is_m
     let temp = TempDir::new().expect("tempdir");
     let clone = TestGitRepo::init(temp.path().join("clone")).with_initial_commit();
     let target = temp.path().join("workspace/removed-out-of-band");
-    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None };
+    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None, github: None };
     runtime
         .create_worktree(
             clone.path().to_str().expect("utf-8 clone path"),
@@ -646,6 +646,7 @@ async fn checkout_runtime_prunes_base_clone_after_removing_worktree() {
         vcs: None,
         runner: Arc::new(RecordingProcessRunner { commands: Arc::clone(&commands) }),
         change_requests: None,
+        github: None,
     };
 
     runtime
@@ -781,7 +782,7 @@ async fn checkout_runtime_removes_unregistered_worktree_path_with_embedded_repos
     let clone = TestGitRepo::init(temp.path().join("clone")).with_initial_commit();
     let target = temp.path().join("checkout-root/convoy-a/flotilla.feature-cleanup");
     TestGitRepo::init(target.join("embedded")).with_initial_commit();
-    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None };
+    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None, github: None };
     let removal = CheckoutRemoval::Worktree {
         clone_path: clone.path().to_str().expect("utf-8 clone path").to_string(),
         branch: "feature/cleanup".to_string(),
@@ -802,7 +803,7 @@ async fn checkout_runtime_keeps_a_branch_with_commits() {
     let clone = TestGitRepo::init(temp.path().join("clone")).with_initial_commit();
     let convoy_dir = temp.path().join("checkout-root/convoy-a");
     let target = convoy_dir.join("feature-work/flotilla");
-    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None };
+    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None, github: None };
 
     let prepared = runtime
         .create_worktree(
@@ -876,7 +877,7 @@ async fn a_checkout_on_another_published_branch_is_removed_with_nothing_saved() 
             .expect("add origin")
             .success());
         let target = temp.path().join("checkout-root/convoy-a/work");
-        let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None };
+        let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None, github: None };
         runtime
             .create_worktree(
                 clone.path().to_str().expect("clone path"),
@@ -917,7 +918,7 @@ async fn a_checkout_on_another_published_branch_is_removed_with_nothing_saved() 
 async fn checkout_runtime_removes_a_shared_bootstrap_branch_in_either_teardown_order() {
     let temp = TempDir::new().expect("tempdir");
     let clone = TestGitRepo::init(temp.path().join("clone")).with_initial_commit();
-    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None };
+    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None, github: None };
 
     for reverse_teardown in [false, true] {
         let case = if reverse_teardown { "reverse" } else { "forward" };
@@ -973,7 +974,7 @@ async fn checkout_runtime_refuses_unverified_base_and_recovers_existing_target()
     let clone =
         TestGitRepo::init(temp.path().join("clone")).with_initial_commit().with_origin(missing_origin.to_str().expect("utf-8 origin path"));
     let target = temp.path().join("workspace/flotilla");
-    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None };
+    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None, github: None };
 
     // #3340: refuse adoption when the configured origin cannot verify the base.
     let error = runtime
@@ -1045,7 +1046,7 @@ async fn checkout_runtime_resolves_a_remote_only_snapshotted_base() {
         .expect("git clone should run")
         .success());
     let target = temp.path().join("workspace/flotilla");
-    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None };
+    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None, github: None };
 
     runtime
         .create_worktree(
@@ -1090,7 +1091,7 @@ async fn checkout_runtime_refuses_an_existing_remote_convoy_branch() {
         .expect("git clone should run")
         .success());
     let target = temp.path().join("workspace/flotilla");
-    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None };
+    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None, github: None };
 
     // #2698: even a branch visible only on the remote is a name conflict.
     let error = runtime
@@ -1131,7 +1132,7 @@ async fn checkout_runtime_refuses_a_remote_branch_created_after_the_clone() {
         .success());
 
     let target = temp.path().join("workspace/flotilla");
-    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None };
+    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None, github: None };
     // #2698: even a branch visible only on the remote is a name conflict.
     let error = runtime
         .create_worktree(clone_path.to_str().expect("clone"), "feature/created-later", Some("main"), target.to_str().expect("target"))
@@ -1146,7 +1147,7 @@ async fn fresh_clone_checkout_creates_convoy_branch_from_snapshotted_base() {
     let temp = TempDir::new().expect("tempdir");
     let source = TestGitRepo::init(temp.path().join("source")).with_initial_commit();
     let target = temp.path().join("fresh-clone");
-    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None };
+    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None, github: None };
 
     runtime
         .create_fresh_clone(
@@ -1171,7 +1172,7 @@ async fn checkout_runtime_recovers_a_fresh_clone_after_its_completion_is_lost() 
     let temp = TempDir::new().expect("tempdir");
     let source = TestGitRepo::init(temp.path().join("source")).with_initial_commit();
     let target = temp.path().join("fresh-clone");
-    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None };
+    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None, github: None };
 
     let first = runtime
         .create_fresh_clone(
@@ -1204,6 +1205,7 @@ async fn checkout_runtime_retries_after_an_interrupted_fresh_clone() {
         vcs: None,
         runner: Arc::new(FailFirstCloneProcessRunner { failed: AtomicBool::new(false) }),
         change_requests: None,
+        github: None,
     };
 
     runtime
@@ -1253,7 +1255,7 @@ async fn checkout_runtime_removes_an_interrupted_fresh_clone() {
     let staging_path = clone_staging_path(target);
     fs::create_dir_all(&staging_path).expect("create partial clone directory");
     fs::write(Path::new(&staging_path).join("partial"), "incomplete clone").expect("write partial clone content");
-    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None };
+    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None, github: None };
 
     let outcome = runtime
         .remove_checkout(&CheckoutRemoval::FreshClone { target_path: target.to_string() }, &owner())
@@ -1356,7 +1358,7 @@ async fn a_fresh_clone_holding_unpublished_commits_stays_without_a_clone_to_hold
     };
     git(&["clone", origin.path().to_str().expect("utf-8 origin path"), target]);
     git(&["-C", target, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "unpushed"]);
-    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None };
+    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None, github: None };
 
     runtime.remove_checkout(&CheckoutRemoval::FreshClone { target_path: target.to_string() }, &owner()).await.expect_err("it stays");
     assert!(Path::new(target).join(".git").exists());
@@ -1367,7 +1369,7 @@ async fn pruned_worktree_registration_keeps_the_checkout_and_says_why() {
     let temp = TempDir::new().expect("tempdir");
     let source = TestGitRepo::init(temp.path().join("source")).with_initial_commit();
     let target = temp.path().join("orphan");
-    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None };
+    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None, github: None };
     let path = target.to_str().expect("target");
     runtime.create_worktree(source.path().to_str().expect("source"), "convoy/work", Some("main"), path).await.expect("create");
     fs::remove_dir_all(source.path().join(".git/worktrees/orphan")).expect("prune admin directory");
@@ -1390,7 +1392,7 @@ async fn pruned_worktree_registration_keeps_the_checkout_and_says_why() {
             ProcessCommandRunner.exists(cmd, args).await
         }
     }
-    let failing = CheckoutControllerRuntime { vcs: None, runner: Arc::new(FailOrphanProbeRunner), change_requests: None };
+    let failing = CheckoutControllerRuntime { vcs: None, runner: Arc::new(FailOrphanProbeRunner), change_requests: None, github: None };
     let orphaned = CheckoutRemoval::OrphanedWorktree { branch: "convoy/work".into(), target_path: path.into() };
     let error = failing.remove_checkout(&orphaned, &owner()).await.expect_err("both probes fail");
     // Git words a dangling gitdir pointer differently across versions; its failure leads.
@@ -1424,7 +1426,7 @@ async fn orphaned_worktree_teardown_releases_registration_before_deleting_path()
     let temp = TempDir::new().expect("tempdir");
     let source = TestGitRepo::init(temp.path().join("source")).with_initial_commit();
     let target = temp.path().join("orphan");
-    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None };
+    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None, github: None };
     runtime
         .create_worktree(source.path().to_str().expect("source"), "convoy/work", Some("main"), target.to_str().expect("target"))
         .await
@@ -1448,7 +1450,7 @@ async fn orphaned_worktree_teardown_releases_registration_before_deleting_path()
 async fn checkout_runtime_treats_an_already_missing_orphaned_worktree_as_removed() {
     let temp = TempDir::new().expect("tempdir");
     let target = temp.path().join("already-removed-worktree");
-    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None };
+    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None, github: None };
 
     let outcome = runtime
         .remove_checkout(
@@ -1469,7 +1471,7 @@ async fn fresh_clone_checkout_treats_head_as_the_remote_default() {
     let temp = TempDir::new().expect("tempdir");
     let source = TestGitRepo::init(temp.path().join("source")).with_initial_commit();
     let target = temp.path().join("fresh-clone");
-    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None };
+    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None, github: None };
 
     runtime
         .create_fresh_clone(
@@ -1506,7 +1508,7 @@ async fn fresh_clone_checkout_refuses_an_existing_convoy_branch() {
         .expect("git commit should run")
         .success());
     let target = temp.path().join("fresh-clone");
-    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None };
+    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None, github: None };
 
     // #2698: a new convoy branch must not silently adopt an existing remote tip.
     let error = runtime
@@ -1533,7 +1535,7 @@ async fn clone_teardown_saves_subagent_work_and_removes_the_clone() {
         .unwrap()
         .success());
     let target = temp.path().join("convoy-local/work");
-    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None };
+    let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None, github: None };
     runtime
         .create_local_clone(core_vcs::LocalCloneRequest {
             source: source.path().to_str().unwrap(),
@@ -1591,7 +1593,7 @@ async fn vessel_writable_local_clone_is_never_inspected_with_host_git() {
         .unwrap()
         .success());
     let target = temp.path().join("convoy-local/work");
-    let maker = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None };
+    let maker = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None, github: None };
     maker
         .create_local_clone(core_vcs::LocalCloneRequest {
             source: source.path().to_str().unwrap(),

@@ -773,6 +773,7 @@ fn target_view(
         format,
         usage: TextureUsages::RENDER_ATTACHMENT | usage,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
     .create_view(&Default::default())
 }
@@ -1310,7 +1311,7 @@ impl Renderer {
             ),
             indices: buffer(device, 4, BufferUsages::INDEX),
             study_coverage_alpha: false,
-            srgb: format.is_srgb(),
+            srgb: format.has_srgb_suffix(),
         }
     }
 
@@ -2729,7 +2730,10 @@ impl Renderer {
 #[ignore = "requires Metal"]
 fn five_lenses_match_individual_submissions() -> Result<(), Box<dyn std::error::Error>> {
     use crate::{block_on, Ground, Input, Sun, World, RACE};
-    let adapter = block_on(Instance::default().request_adapter(&Default::default()))?;
+    let adapter = block_on(
+        Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+            .request_adapter(&Default::default()),
+    )?;
     let (device, queue) = block_on(adapter.request_device(&Default::default()))?;
     let format = TextureFormat::Rgba8UnormSrgb;
     let mut renderer = Renderer::new(&device, format);
@@ -2747,6 +2751,7 @@ fn five_lenses_match_individual_submissions() -> Result<(), Box<dyn std::error::
         format,
         usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = target.create_view(&Default::default());
     let bytes = u64::from(size.width * size.height * 4);

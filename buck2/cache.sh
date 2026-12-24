@@ -27,14 +27,17 @@
 #       buck2/README.md)
 #   buck2/cache.sh remote --address grpcs://HOST:PORT [--authorization-env NAME] [--upload-limit MIB] [--salt TEXT]... [--salt-file FILE]...
 #       write that config for the Remote Execution API cache at HOST:PORT, over
-#       TLS (grpc:// without). It is asked one lookup first, and nothing is
-#       written, with status 1, when it gives no answer. The build reads only,
-#       unless --authorization-env names an environment variable holding an
+#       TLS (grpc:// without). It is asked one lookup first, for up to 30
+#       seconds (BUCK2_CACHE_WAIT), and nothing is written, with status 1 and
+#       the reason, when it gives no answer. The build reads only, unless
+#       --authorization-env names an environment variable holding an
 #       authorization header's value ("Basic dXNlcjpwYXNz") the server takes a
-#       write with. The config names the variable and never holds its value:
+#       write with, and quickly. The config names the variable and never holds its value:
 #       Buck2's daemon reads it from its own environment, so the first buck2
 #       command must have it too. A build that uses the server runs under
 #       buck2/cache_guard.py, which goes on without it when it fails
+#   buck2/cache.sh fetch
+#       fetch the pinned server and print its path
 #   buck2/cache.sh stop [--dir DIR]
 #       stop the server, flushing DIR, print what it holds, and remove the config
 #
@@ -105,17 +108,53 @@ bazel_remote() {
 status() { curl --fail --silent --max-time 2 "http://127.0.0.1:$((port + 1))/status"; }
 
 # One Remote Execution API call by hand, so that asking needs no client: METHOD's
-# answer to MESSAGE (a protobuf, as printf escapes) as its gRPC status, empty
-# when there was none within five seconds. The header goes through a file
-# descriptor, not the command line.
+# answer to MESSAGE (a protobuf, as printf escapes). Sets `answer` to its gRPC
+# status, empty when there was none within five seconds, `took` to the
+# milliseconds from the request to the reply, and `why` to what curl says of a
+# call without a status and how far it came. The header goes through a file
+# descriptor, not the command line, and curl's messages never hold it.
 call() {
-  local url="${address/#grpc/http}/build.bazel.remote.execution.v2.$1" version=--http2
+  local url="${address/#grpc/http}/build.bazel.remote.execution.v2.$1" version=--http2 head said times code=0
   [[ $address == grpcs://* ]] || version=--http2-prior-knowledge
+  head="$(mktemp)" said="$(mktemp)"
   # shellcheck disable=SC2059
-  printf "$2" | curl --silent $version --max-time 5 --output /dev/null --dump-header - \
+  times="$(printf "$2" | curl --silent --show-error $version --max-time 5 --output /dev/null --dump-header "$head" \
+    --write-out '%{http_code} %{time_namelookup} %{time_connect} %{time_appconnect} %{time_pretransfer} %{time_starttransfer}' \
     --header 'content-type: application/grpc' --header 'te: trailers' \
-    --header @<([[ -z ${3:-} ]] || printf 'authorization: %s\n' "$3") --data-binary @- "$url" \
-    | tr -d '\r' | sed -n 's/^grpc-status: *//p' | tail -n 1
+    --header @<([[ -z ${3:-} ]] || printf 'authorization: %s\n' "$3") --data-binary @- "$url" 2>"$said")" || code=$?
+  answer="$(tr -d '\r' <"$head" | sed -n 's/^grpc-status: *//p' | tail -n 1)"
+  took="$(awk '{ printf "%d", ($6 - $5) * 1000 }' <<<"$times")"
+  why="curl exit $code: $(head -n 1 "$said" | sed 's/^curl: ([0-9]*) //'); $(awk -v tls="$([[ $address != grpcs://* ]] || echo 1)" '
+    function part(name, from, to) { return name (to > 0 ? sprintf(" %d ms", (to - from) * 1000) : " not done") }
+    { print part("name lookup", 0, $2) ", " part("connecting", $2, $3) (tls ? ", " part("TLS", $3, $4) : "") \
+        ($1 + 0 ? ", HTTP status " $1 : "") }' <<<"$times")"
+  rm -f "$head" "$said"
+}
+
+# `call`, again until the server gives a gRPC status or BUCK2_CACHE_WAIT
+# seconds have gone: a runner's first try can fail where the next one works
+# (#5379). Any status is an answer, a refusal too, and is not asked again.
+ask() {
+  local start=$SECONDS tries=0 wait="${BUCK2_CACHE_WAIT:-30}"
+  while true; do
+    call "$@"
+    tries=$((tries + 1))
+    if [[ -n $answer ]]; then return 0; fi
+    if ((SECONDS - start + 2 >= wait)); then break; fi
+    sleep 2
+  done
+  why="no answer in $tries tries over $((SECONDS - start)) s; the last: $why"
+  return 1
+}
+
+# The least of three calls' `took`, so that one slow packet is not the server's time.
+quickest() {
+  local least=""
+  for _ in 1 2 3; do
+    call "$@"
+    if [[ -n $answer ]] && { [[ -z $least ]] || ((took < least)); }; then least=$took; fi
+  done
+  echo "${least:-5000}"
 }
 
 # The blob "flotilla": its digest message, a lookup of it as an action
@@ -124,18 +163,18 @@ probe_digest='\x0a\x4003c71b9d5c64fb1b7407d616220c4dad0dcd6d1304d6f00ab5f48a695b
 probe_lookup="\\0\\0\\0\\0\\x46\\x12\\x44$probe_digest"
 probe_write="\\0\\0\\0\\0\\x52\\x12\\x50\\x0a\\x44$probe_digest\\x12\\x08flotilla"
 
-# Whether the cache answers a lookup: found (0) or not found (5).
-answers() {
-  local status
-  status="$(call ActionCache/GetActionResult "$probe_lookup" || true)"
-  if [[ $status == 0 || $status == 5 ]]; then return 0; fi
-  echo "buck2/cache.sh: no answer from $address (${status:+gRPC status }${status:-no response})" >&2
-  return 1
-}
+# How many milliseconds longer than a lookup a write may take. The server
+# answers a build's writes, a thousand at once, no faster than its cores or its
+# disk do one: at a second each Buck2 waits for minutes with none answered,
+# and buck2/cache_guard.py leaves the cache with nothing stored (#5380).
+SLOW_WRITE_MS=200
 
 case "$command" in
   salt)
     salt
+    ;;
+  fetch)
+    bazel_remote
     ;;
   start)
     [[ -n $dir ]] || die "start needs --dir"
@@ -182,14 +221,23 @@ case "$command" in
     [[ -z $upload_limit || $upload_limit =~ ^[1-9][0-9]*$ ]] || die "--upload-limit takes whole MiB"
     [[ -z $authorization_env || $authorization_env =~ ^[A-Za-z_][A-Za-z_0-9]*$ ]] || die "--authorization-env takes a variable's name"
     key="$(salt)"
-    answers || exit 1
+    ask ActionCache/GetActionResult "$probe_lookup" || { echo "buck2/cache.sh: $address: $why" >&2; exit 1; }
+    # Found (0) or not found (5).
+    [[ $answer == 0 || $answer == 5 ]] || { echo "buck2/cache.sh: $address refused a lookup (gRPC status $answer)" >&2; exit 1; }
     access="reads only"
     if [[ -n $authorization_env && -n ${!authorization_env:-} ]]; then
-      status="$(call ContentAddressableStorage/BatchUpdateBlobs "$probe_write" "${!authorization_env}" || true)"
-      if [[ $status == 0 ]]; then
-        access="reads and writes"
+      if ! ask ContentAddressableStorage/BatchUpdateBlobs "$probe_write" "${!authorization_env}"; then
+        access="reads only (a write with \$$authorization_env: $why)"
+      elif [[ $answer != 0 ]]; then
+        access="reads only (it refused a write with \$$authorization_env, gRPC status $answer)"
       else
-        access="reads only: it refused a write with \$$authorization_env (${status:+gRPC status }${status:-no response})"
+        lookup="$(quickest ActionCache/GetActionResult "$probe_lookup")"
+        write="$(quickest ContentAddressableStorage/BatchUpdateBlobs "$probe_write" "${!authorization_env}")"
+        if ((write - lookup > SLOW_WRITE_MS)); then
+          access="reads only (a write of 8 bytes takes it $write ms and a lookup $lookup ms, too slow for a build's: is the password's hash a costly one?)"
+        else
+          access="reads and writes"
+        fi
       fi
     fi
     tls=false

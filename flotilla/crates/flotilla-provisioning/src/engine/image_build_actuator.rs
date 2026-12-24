@@ -257,17 +257,17 @@ impl ImageBuildActuator {
     }
 
     /// The slots this host offers for `architecture`, as its records say now.
-    fn host_slots(&self, read: &Reading, architecture: &str) -> Option<u32> {
-        let host = read.get::<HostRecord>(&self.host, &self.home).map(|found| found.value);
-        let observed = read.get::<HostObservation>(&self.host, &self.home).and_then(|found| found.value.architecture.clone());
-        slots(host.as_deref(), observed.as_deref(), architecture)
+    fn host_slots(&self, read: &Reading, architecture: &str) -> Result<Option<u32>, ReadError> {
+        let host = read.get::<HostRecord>(&self.host, &self.home)?.map(|found| found.value);
+        let observed = read.get::<HostObservation>(&self.host, &self.home)?.and_then(|found| found.value.architecture.clone());
+        Ok(slots(host.as_deref(), observed.as_deref(), architecture))
     }
 
     /// The try `name` runs next: one past its failed tries.
     fn attempt(&self, name: &str) -> u32 {
         let state = self
             .reads
-            .read(|read| Ok(read.get::<Resource<Lifecycle<ImageBuildKind>>>(name, &self.home).map(|found| found.value.state().clone())));
+            .read(|read| Ok(read.get::<Resource<Lifecycle<ImageBuildKind>>>(name, &self.home)?.map(|found| found.value.state().clone())));
         match state {
             Ok(Some(LifecycleState::Requested { failures, .. })) => failures + 1,
             _ => 1,
@@ -292,7 +292,7 @@ impl Actuator<ImageBuildKind> for ImageBuildActuator {
         // A built image is kept where it was delivered; a requested build is built again.
         let state = self
             .reads
-            .read(|read| Ok(read.get::<Resource<Lifecycle<ImageBuildKind>>>(name, &self.home).map(|found| found.value.state().clone())))
+            .read(|read| Ok(read.get::<Resource<Lifecycle<ImageBuildKind>>>(name, &self.home)?.map(|found| found.value.state().clone())))
             .map_err(|error| Cause::new(CauseCategory::Transient, format!("read image build {name}: {error}")))?;
         Ok(match state {
             Some(LifecycleState::Realised { identity }) => Backing::Present { identity: identity.into() },
@@ -305,8 +305,8 @@ impl Actuator<ImageBuildKind> for ImageBuildActuator {
         let slots = self
             .reads
             .read(|read| {
-                let host = read.get::<HostRecord>(&self.host, &self.home);
-                let observed = read.get::<HostObservation>(&self.host, &self.home).and_then(|found| found.value.architecture.clone());
+                let host = read.get::<HostRecord>(&self.host, &self.home)?;
+                let observed = read.get::<HostObservation>(&self.host, &self.home)?.and_then(|found| found.value.architecture.clone());
                 Ok(slots(host.as_ref().map(|found| &*found.value), observed.as_deref(), &spec.architecture))
             })
             .map_err(|error| infrastructure(format!("read this host's build slots: {error}")))?
@@ -363,7 +363,7 @@ impl Actuator<ImageBuildKind> for ImageBuildActuator {
 
     fn usability(&self, read: &Reading, request: &ImageBuildRequest) -> Result<Vec<Usability>, ReadError> {
         let spec = spec_of(request, &self.host);
-        let builds = self.host_slots(read, &spec.architecture).is_some();
+        let builds = self.host_slots(read, &spec.architecture)?.is_some();
         let mut facts = vec![
             Usability { fact: Identity { kind: HOST, name: self.host.clone(), home: self.home.clone() }, usable: builds },
             Usability { fact: Identity { kind: OBSERVATION, name: self.host.clone(), home: self.home.clone() }, usable: builds },

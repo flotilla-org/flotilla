@@ -20,7 +20,10 @@ fn capture(
     height: u32,
     coverage: bool,
 ) -> Check<impl FnMut(&Mesh, crate::Camera, Sun, bool) -> Check<Vec<u8>>> {
-    let adapter = block_on(Instance::default().request_adapter(&Default::default()))?;
+    let adapter = block_on(
+        Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+            .request_adapter(&Default::default()),
+    )?;
     let (device, queue) = block_on(adapter.request_device(&Default::default()))?;
     let format = TextureFormat::Rgba8UnormSrgb;
 
@@ -41,6 +44,7 @@ fn capture(
         format,
         usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = tex.create_view(&Default::default());
     let buffer = device.create_buffer(&BufferDescriptor {

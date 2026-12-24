@@ -108,6 +108,10 @@ impl KindRecords<Repository> for RacingRepositories {
     async fn list(&self) -> Result<Vec<Record<Repository>>, String> {
         self.inner.list().await
     }
+    async fn unreadable(&self) -> Result<Vec<flotilla_resources::unreadable::UnreadableRecord>, String> {
+        self.inner.unreadable().await
+    }
+
     async fn sources(&self) -> Result<Vec<Record<Repository>>, String> {
         self.inner.sources().await
     }

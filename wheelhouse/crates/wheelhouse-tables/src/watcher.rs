@@ -55,11 +55,40 @@ pub(crate) enum Came {
     Event(Event),
     /// A read's body, once it was served.
     Read(Vec<u8>),
+    /// The server refused a read, and why; it is asked again.
+    Refused(Refused),
     /// A line of a followed feed.
     Line(Vec<u8>),
     /// A followed feed couldn't be read, or ended, and why; it is read
     /// again from its start.
     Lost(String),
+}
+
+/// An answer that wasn't 2xx.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Refused {
+    pub(crate) status: u16,
+    pub(crate) why: String,
+}
+
+/// Why a request got no body.
+enum Unserved {
+    Unreachable(String),
+    Refused(Refused),
+}
+
+impl From<String> for Unserved {
+    fn from(why: String) -> Unserved {
+        Unserved::Unreachable(why)
+    }
+}
+
+impl Unserved {
+    fn why(self) -> String {
+        match self {
+            Unserved::Unreachable(why) | Unserved::Refused(Refused { why, .. }) => why,
+        }
+    }
 }
 
 enum Ask {
@@ -115,7 +144,7 @@ impl Watcher {
                         }),
                         Ask::Read(path, wait) => spawn_local(async move {
                             tokio::time::sleep(wait).await;
-                            let body = read_until_served(&endpoint, &path).await;
+                            let body = read_until_served(&endpoint, &path, |refused| send(slot, number, Came::Refused(refused))).await;
                             send(slot, number, Came::Read(body));
                         }),
                         Ask::Follow(feed, path) => spawn_local(async move {
@@ -195,11 +224,13 @@ impl Drop for Watcher {
     }
 }
 
-async fn read_until_served(endpoint: &Endpoint, path: &str) -> Vec<u8> {
+async fn read_until_served(endpoint: &Endpoint, path: &str, refused: impl Fn(Refused)) -> Vec<u8> {
     let mut wait = FIRST_WAIT;
     loop {
-        if let Ok(Ok(body)) = tokio::time::timeout(READ_TIMEOUT, read(endpoint, path)).await {
-            return body;
+        match tokio::time::timeout(READ_TIMEOUT, read(endpoint, path)).await {
+            Ok(Ok(body)) => return body,
+            Ok(Err(Unserved::Refused(answer))) => refused(answer),
+            Ok(Err(Unserved::Unreachable(_))) | Err(_) => {}
         }
         tokio::time::sleep(wait).await;
         wait = (wait * 2).min(MOST_WAIT);
@@ -208,7 +239,7 @@ async fn read_until_served(endpoint: &Endpoint, path: &str) -> Vec<u8> {
 
 /// `GET path`'s body, if the server answers 2xx. binnacle's transport asks
 /// only for watches.
-async fn read(endpoint: &Endpoint, path: &str) -> Result<Vec<u8>, String> {
+async fn read(endpoint: &Endpoint, path: &str) -> Result<Vec<u8>, Unserved> {
     let (response, _connection) = get(endpoint, path, "application/json").await?;
     let body = Limited::new(response.into_body(), MOST_READ).collect().await.map_err(|e| e.to_string())?.to_bytes();
     Ok(body.to_vec())
@@ -245,7 +276,7 @@ async fn follow(endpoint: &Endpoint, path: &str, came: impl Fn(Came)) {
                 }
                 why
             }
-            Ok(Err(why)) => why,
+            Ok(Err(why)) => why.why(),
             Err(_) => format!("no answer within {READ_TIMEOUT:?}"),
         };
         came(Came::Lost(why));
@@ -296,7 +327,7 @@ const FEED_FORMAT: &str = "application/jsonl";
 /// `GET path` at a local endpoint as `accept`, asked with `Host: localhost`
 /// as binnacle asks it; the response, if the server answers 2xx, and its
 /// connection.
-async fn get(endpoint: &Endpoint, path: &str, accept: &str) -> Result<(Response<Incoming>, Connection), String> {
+async fn get(endpoint: &Endpoint, path: &str, accept: &str) -> Result<(Response<Incoming>, Connection), Unserved> {
     let request = Request::get(path)
         .header(header::HOST, "localhost")
         .header(header::ACCEPT, accept)
@@ -307,14 +338,14 @@ async fn get(endpoint: &Endpoint, path: &str, accept: &str) -> Result<(Response<
         Endpoint::Unix(socket) => send(UnixStream::connect(socket).await, request).await?,
         #[cfg(windows)]
         Endpoint::Pipe(pipe) => send(open_pipe(pipe).await, request).await?,
-        _ => return Err("reads only a Local Endpoint: a Unix socket, or a named pipe on Windows".into()),
+        _ => return Err("reads only a Local Endpoint: a Unix socket, or a named pipe on Windows".to_owned().into()),
     };
     match response.0.status() {
         status if status.is_success() => Ok(response),
         status => {
             let (response, _connection) = response;
             let body = Limited::new(response.into_body(), 4 << 10).collect().await.map(|b| b.to_bytes()).unwrap_or_default();
-            Err(refusal(Some(status.as_u16()), &body))
+            Err(Unserved::Refused(Refused { status: status.as_u16(), why: refusal(Some(status.as_u16()), &body) }))
         }
     }
 }

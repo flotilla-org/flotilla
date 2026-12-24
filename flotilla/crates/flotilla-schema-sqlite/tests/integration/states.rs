@@ -427,7 +427,10 @@ fn a_label_and_its_data_change_in_one_statement() {
     conn.execute(&format!("INSERT INTO ticket_assignees (ticket, value) VALUES ({}, 'x')", draft.id.0), []).expect("no table CHECK");
     let mut store = Store::open(conn, LOCAL, registry()).expect("reopen");
     let refused = store.read().expect("read").load::<Ticket>(draft.id);
-    assert!(matches!(refused, Err(StoreError::Decode(flotilla_schema::DecodeError::AbsentRows { .. }))), "{refused:?}");
+    assert!(
+        matches!(refused, Err(StoreError::Unreadable { ref reason, .. }) if matches!(**reason, flotilla_schema::DecodeError::AbsentRows { .. })),
+        "{refused:?}"
+    );
 }
 
 // Behaviour (coordinator addition, flattened data, #3392 G5): a flattened datum is one field of the

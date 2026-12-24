@@ -574,8 +574,11 @@ mod runtime {
     #[test]
     #[ignore = "requires Metal"]
     fn glazing_tracks_selected_detail_and_empty_frames() {
-        let adapter =
-            crate::block_on(Instance::default().request_adapter(&Default::default())).unwrap();
+        let adapter = crate::block_on(
+            Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+                .request_adapter(&Default::default()),
+        )
+        .unwrap();
         let (d, q) = crate::block_on(adapter.request_device(&Default::default())).unwrap();
         let mut offsets = super::super::buffer(&d, STRIDE, BufferUsages::VERTEX);
         let mut parts = Parts::default();
@@ -600,8 +603,11 @@ mod runtime {
     #[test]
     #[ignore = "requires Metal"]
     fn uploads_follow_allocation_across_reordered_and_skipped_batches() {
-        let adapter =
-            crate::block_on(Instance::default().request_adapter(&Default::default())).unwrap();
+        let adapter = crate::block_on(
+            Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+                .request_adapter(&Default::default()),
+        )
+        .unwrap();
         let (d, q) = crate::block_on(adapter.request_device(&Default::default())).unwrap();
         let mut offsets = super::super::buffer(&d, STRIDE, BufferUsages::VERTEX);
         let mut parts = Parts::default();

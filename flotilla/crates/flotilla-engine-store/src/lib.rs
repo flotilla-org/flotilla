@@ -11,15 +11,16 @@ pub mod deciding;
 pub mod follow;
 pub mod plain;
 pub mod tail;
+pub mod unreadable;
 pub mod views;
 pub mod watch;
 
 use std::sync::Arc;
 
 use flotilla_schema::{
-    Cbor, ChangeItem, Event, Identity, Kind, KindRegistry, KindSpec, Labelled, NewChange, RegistryError, StateData, Timestamp,
+    Cbor, ChangeItem, Event, Identity, Kind, KindRegistry, KindSpec, Labelled, NewChange, RegistryError, Row, StateData, Timestamp, Value,
 };
-use flotilla_schema_sqlite::{AboutCursor, ChangeId, Read, Stamp, StoreError, StoreGuard, StoreHandle, Write};
+use flotilla_schema_sqlite::{AboutCursor, ChangeId, Loaded, Read, ResourceId, Stamp, StoreError, StoreGuard, StoreHandle, Write};
 use flotilla_state_machines::{
     machines::{
         agent_session::AgentSession,
@@ -32,6 +33,8 @@ use flotilla_state_machines::{
     },
     EdgeEventOf, EdgePayload, InputRead, Label, Log, LogError, Machine, ReadMoved, Resource, StoredState, StoredWrite, Version,
 };
+
+use crate::unreadable::{kept, Kept, Unreadable};
 
 /// The kinds the engine's first layers moved: Message, and the minimal
 /// AgentSession and the Person its receipts are written on. Codes are the production
@@ -386,22 +389,32 @@ impl StoreLog {
         M: Machine,
         Resource<M>: Kind + Send + Sync,
     {
-        Ok(self.viewed()?.get::<Resource<M>>(name, &self.home))
+        self.viewed()?.get::<Resource<M>>(name, &self.home).map_err(refused)
     }
 
     /// The newest launch of `of` of `M` at this home, below `before` when given: the launches of
-    /// `of` are the names it prefixes, each numbered as [`Machine::launch`] reads it.
+    /// `of` are the names it prefixes, each numbered as [`Machine::launch`] reads it. Refused while
+    /// a newer one is unreadable: its number is its name's.
     pub fn newest_launch<M>(&self, of: &str, before: Option<u64>) -> Result<Option<Arc<Resource<M>>>, LogError>
     where
         M: Machine,
         Resource<M>: Kind + Send + Sync,
     {
         let launches = self.viewed()?.prefixed::<Resource<M>>(&format!("{of}#"), &self.home);
-        let numbered = launches.into_iter().filter_map(|launch| match M::launch(launch.value.spec()) {
+        let numbered = launches.found.into_iter().filter_map(|launch| match M::launch(launch.value.spec()) {
             Some((launched, n)) if launched == of && before.is_none_or(|before| n < before) => Some((n, launch.value)),
             _ => None,
         });
-        Ok(numbered.max_by_key(|(n, _)| *n).map(|(_, launch)| launch))
+        let newest = numbered.max_by_key(|(n, _)| *n);
+        for held in &launches.unreadable {
+            let n = held.identity.name[of.len() + 1..].parse::<u64>().ok();
+            let past =
+                n.is_some_and(|n| before.is_some_and(|before| n >= before) || newest.as_ref().is_some_and(|(newest, _)| n < *newest));
+            if !past {
+                return Err(refused(held.error()));
+            }
+        }
+        Ok(newest.map(|(_, launch)| launch))
     }
 
     /// The resources of `M` at this home whose names begin with `prefix`, in name order.
@@ -410,16 +423,34 @@ impl StoreLog {
         M: Machine,
         Resource<M>: Kind + Send + Sync,
     {
-        Ok(self.viewed()?.prefixed::<Resource<M>>(prefix, &self.home).into_iter().map(|found| found.value).collect())
+        Ok(self
+            .viewed()?
+            .prefixed::<Resource<M>>(prefix, &self.home)
+            .whole()
+            .map_err(refused)?
+            .into_iter()
+            .map(|found| found.value)
+            .collect())
     }
 
-    /// Every resource of `M` at this home.
+    /// Every resource of `M` at this home; refused while one of them is unreadable.
     pub fn resources<M>(&self) -> Result<Vec<Arc<Resource<M>>>, LogError>
     where
         M: Machine,
         Resource<M>: Kind + Send + Sync,
     {
-        Ok(self.viewed()?.every::<Resource<M>>(&self.home).into_iter().map(|found| found.value).collect())
+        self.resources_unless::<M>(|_| true)
+    }
+
+    /// Every resource of `M` at this home that reads; refused while one that does not `concerns`
+    /// the reader.
+    pub fn resources_unless<M>(&self, concerns: impl Fn(&Unreadable) -> bool) -> Result<Vec<Arc<Resource<M>>>, LogError>
+    where
+        M: Machine,
+        Resource<M>: Kind + Send + Sync,
+    {
+        let held = self.viewed()?.every::<Resource<M>>(&self.home).unless(concerns).map_err(refused)?;
+        Ok(held.into_iter().map(|found| found.value).collect())
     }
 }
 
@@ -734,6 +765,27 @@ impl Log<Message> for MessageLog {
     }
 }
 
+/// Message `id`, as a check of what `spec`'s inbox holds about its subject from its sender reads it.
+/// One this build cannot decode is refused by name, unless its rows name another sender or subject.
+fn about_same(write: &mut Write<'_>, id: ResourceId, spec: &MessageSpec) -> Result<Option<Loaded<Resource<Message>>>, LogError> {
+    match kept::<Resource<Message>>(write, id).map_err(refused)? {
+        None => Ok(None),
+        Some(Kept::Read(message)) => Ok(Some(message)),
+        Some(Kept::Unreadable(held)) => {
+            let other = held.text::<Resource<Message>>("sender").is_some_and(|sender| sender != spec.sender.as_str());
+            let names = |row: &Row, address: &str| {
+                row.key.iter().chain(&row.values).any(|value| matches!(value, Value::Text(text) | Value::Str(text) if text == address))
+            };
+            let references = held.children::<Resource<Message>>("references");
+            let about = spec.subject().is_none_or(|subject| references.iter().any(|row| names(row, subject.address.as_str())));
+            match other || !about {
+                true => Ok(None),
+                false => Err(refused(held.error())),
+            }
+        }
+    }
+}
+
 /// What `spec` meets in its inbox about its subject revision from its sender, read in the write's
 /// transaction: refused when a delivered message awaits its answer (at any home this store holds),
 /// and otherwise the newest undelivered message admitted here, which it replaces. The newest: one
@@ -751,7 +803,7 @@ fn same_subject(write: &mut Write<'_>, spec: &MessageSpec, home: &str) -> Result
         loop {
             let page = write.page(&query, after.as_ref(), 64).map_err(refused)?;
             for id in page.ids {
-                let Some(message) = write.load::<Resource<Message>>(id).map_err(refused)? else { continue };
+                let Some(message) = about_same(write, id, spec)? else { continue };
                 if !same(message.value.spec()) {
                     continue;
                 }
@@ -785,7 +837,7 @@ fn newest_about(write: &mut Write<'_>, spec: &MessageSpec, home: &str) -> Result
         loop {
             let page = write.page(&query, after.as_ref(), 64).map_err(refused)?;
             for id in page.ids {
-                let Some(message) = write.load::<Resource<Message>>(id).map_err(refused)? else { continue };
+                let Some(message) = about_same(write, id, spec)? else { continue };
                 let older = message.value.spec();
                 if message.home == home
                     && older.sender == spec.sender

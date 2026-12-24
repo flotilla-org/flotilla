@@ -58,7 +58,7 @@ use tokio::sync::{Mutex as AsyncMutex, Notify};
 use tracing::{debug, info, info_span, warn, Instrument};
 
 use super::access_layer::redeliver_central_logins;
-use super::credentials::{github_app_scope_from_grants, reconcile_credential_refresh_attention_in, redeliver_codex_credentials};
+use super::credentials::{github_app_scope_from_grants, reconcile_credential_refresh_attention_in, redeliver_codex_credentials, Grants};
 use super::state::ControllerRuntimeState;
 
 /// The kind the loop's metrics are registered under, as the runtime starts it.
@@ -597,23 +597,25 @@ impl Deliveries {
         let repositories = self.state.daemon.resource_reads().keyed::<Repository>();
         let reads = self.state.daemon.lifecycle_reads();
         let named = environments.cloned();
-        let EnvironmentVessels { vessels, without_convoy } =
-            tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || environment_vessels(reads.as_ref(), named.as_ref())))
-                .await
-                .map_err(|error| format!("read credential vessels: {error}"))?
-                .map_err(|error| format!("read credential vessels: {error}"))?;
+        let found = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || environment_vessels(reads.as_ref(), named.as_ref())))
+            .await
+            .map_err(|error| format!("read credential vessels: {error}"))?
+            .map_err(|error| format!("read credential vessels: {error}"))?;
+        let EnvironmentVessels { vessels, without_convoy, .. } = &found;
         // The other vessels' credentials are still delivered.
-        for VesselWithoutConvoy { vessel, convoy, convoy_home } in &without_convoy {
+        for VesselWithoutConvoy { vessel, convoy, convoy_home } in without_convoy {
             warn!(%vessel, %convoy, %convoy_home, "credential delivery: the vessel's convoy record is missing; its credentials are left out");
             self.metrics.skipped.increment();
         }
         // The repositories the crews' scopes name, each read by its key, and the grants as held.
         let scoped =
             vessels.iter().flat_map(|vessel| vessel.requirement.credential_scopes.values().flatten()).collect::<BTreeSet<&RepositoryKey>>();
-        let (grants, repository_trust) = if vessels.iter().all(|vessel| vessel.requirement.credential_scopes.is_empty()) {
-            (Vec::new(), BTreeMap::new())
+        let (grants, unread, repository_trust) = if vessels.iter().all(|vessel| vessel.requirement.credential_scopes.is_empty()) {
+            (Vec::new(), Vec::new(), BTreeMap::new())
         } else {
             let grants = self.grants().await?;
+            let unread = self.state.daemon.resource_reads().keyed::<CredentialGrant>().unreadable().await;
+            let unread = unread.map_err(|error| format!("read credential grants: {error}"))?;
             let mut repository_trust = BTreeMap::new();
             for key in scoped {
                 match repositories.get_read(namespace, &key.0).await {
@@ -625,10 +627,10 @@ impl Deliveries {
                     Err(error) => return Err(format!("read repository `{}` for credential grants: {error}", key.0)),
                 }
             }
-            (grants, repository_trust)
+            (grants, unread, repository_trust)
         };
         let mut wanted = BTreeMap::<String, Wanted>::new();
-        for EnvironmentVessel { environment, requirement, project, live, issue_sources, .. } in &vessels {
+        for EnvironmentVessel { environment, requirement, project, live, issue_sources, .. } in vessels {
             let entry = wanted.entry(environment.clone()).or_default();
             entry.granted.extend(requirement.credential_refs.iter().cloned());
             if !*live {
@@ -650,15 +652,24 @@ impl Deliveries {
             }
             for (name, repositories) in &requirement.credential_scopes {
                 entry.scopes.entry(name.clone()).or_default().extend(repositories.iter().cloned());
-                let mut scope = github_app_scope_from_grants(
+                let scope = github_app_scope_from_grants(
                     name,
                     repositories,
                     project.as_deref(),
                     &requirement.crew.iter().map(|crew| crew.role.clone()).collect(),
                     &repository_trust,
                     requirement.repository_refs.is_some(),
-                    &grants,
+                    Grants { read: &grants, unread: &unread },
                 );
+                // Only this environment's delivery waits for the grant.
+                let mut scope = match scope {
+                    Ok(scope) => scope,
+                    Err(refused) => {
+                        entry.conflict =
+                            Some(format!("the repositories `{name}` reaches in environment `{environment}` are not known: {refused}"));
+                        continue;
+                    }
+                };
                 scope.permissions = requirement.credential_permissions.get(name).cloned();
                 let live_scope = entry.live_scopes.entry(name.clone()).or_default();
                 live_scope.fixed_repositories.extend(scope.fixed_repositories);
@@ -687,6 +698,12 @@ impl Deliveries {
         // An environment named but wanting nothing still answers, as delivered.
         for environment in environments.into_iter().flatten() {
             wanted.entry(environment.clone()).or_default();
+        }
+        // Nothing is delivered or withdrawn where not every vessel standing there reads (#5339).
+        for (environment, wanted) in &mut wanted {
+            if let Some(unread) = found.unread_in(environment) {
+                wanted.conflict = Some(format!("the vessels in environment `{environment}` are not all known: {unread}"));
+            }
         }
         Ok(wanted)
     }

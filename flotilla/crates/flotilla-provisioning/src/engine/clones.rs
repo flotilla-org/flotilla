@@ -17,7 +17,7 @@ use flotilla_schema_sqlite::StoreHandle;
 use flotilla_state_machines::{machines::lifecycle::LifecycleState, CauseCategory, Resource};
 
 use super::{
-    reads::{indexed, keyed, latest, view, ReadError, Reading, StoreReads, View},
+    reads::{indexed, keyed, latest, scan, ReadError, Reading, Scan, StoreReads, View},
     record_feed::RecordFeed,
     EngineError, Lifecycles,
 };
@@ -48,7 +48,7 @@ pub fn spec_of(request: &CloneRequest) -> CloneSpec {
 
 /// `view` as a reader sees it, with the default branch its launch found.
 fn record(read: &Reading, view: View<CloneKind>) -> Result<CloneRecord, ReadError> {
-    let default_branch = read.get::<CloneFacts>(&view.name, &view.home).and_then(|found| found.value.default_branch.clone());
+    let default_branch = read.get::<CloneFacts>(&view.name, &view.home)?.and_then(|found| found.value.default_branch.clone());
     Ok(CloneRecord {
         reading: view.judgement.reading(),
         refused: matches!(&view.state, LifecycleState::GaveUp { cause } if cause.category == CauseCategory::Refused),
@@ -92,13 +92,6 @@ impl EngineClones {
     pub fn over(lifecycles: Arc<dyn Lifecycles<CloneKind>>, service: Arc<flotilla_schema_sqlite::stream::Service>) -> Self {
         let store = service.store();
         Self::new(lifecycles, store, move || service.homes())
-    }
-
-    /// Every launch `home` holds.
-    fn scan(read: &Reading, home: &str) -> Result<Vec<CloneRecord>, ReadError> {
-        let mut found = read.every::<Resource<Clone>>(home);
-        found.sort_by_key(|found| found.arrival);
-        found.into_iter().map(|found| record(read, view::<CloneKind>(read, found)?)).collect()
     }
 
     /// Follows the clones' records in `service`'s log, at every home, telling
@@ -165,7 +158,9 @@ impl CloneRecords for EngineClones {
 
     fn here(&self) -> Result<Vec<CloneRecord>, String> {
         let home = self.home().to_owned();
-        self.reads.read(|read| Self::scan(read, &home)).map_err(|error| format!("engine clones at {home}: {error}"))
+        self.reads
+            .read(|read| scan(read, &home, Scan::Whole, |view| record(read, view)))
+            .map_err(|error| format!("engine clones at {home}: {error}"))
     }
 
     fn every(&self) -> Result<Vec<CloneRecord>, String> {
@@ -174,7 +169,7 @@ impl CloneRecords for EngineClones {
             .read(|read| {
                 let mut records = Vec::new();
                 for home in &homes {
-                    records.extend(Self::scan(read, home)?);
+                    records.extend(scan(read, home, Scan::Listing, |view| record(read, view))?);
                 }
                 Ok(records)
             })

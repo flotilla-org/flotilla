@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use flotilla_resources::engine_records::PatchStatus;
+use flotilla_resources::{engine_records::PatchStatus, unreadable::UnreadableRecord};
 use futures::stream::BoxStream;
 
 use flotilla_resources::{InputMeta, ObjectMeta, ReadResourceObject, ReadWatchEvent, Resource, ResourceError, ResourceObject};
@@ -33,6 +33,12 @@ pub trait KindKeyed<R: Resource>: Send + Sync {
 
     /// Every visible copy of `name`: a definition's one resolved read, any other kind every home's.
     async fn get_all(&self, namespace: &str, name: &str) -> Result<Vec<ReadResourceObject<R>>, ResourceError>;
+
+    /// The kind's records held here, at any home, that this build cannot decode. A listing or a
+    /// query leaves them out (a convoy's shows it, as the view that says why), and a read by name
+    /// is refused: one that decides on what a listing or
+    /// a query does not hold reads this first ([`flotilla_resources::unreadable::none`]).
+    async fn unreadable(&self) -> Result<Vec<UnreadableRecord>, ResourceError>;
 
     /// Writes `spec` under `meta` at this home: a record another home holds is that home's to
     /// write.

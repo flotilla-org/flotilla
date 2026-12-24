@@ -14,7 +14,11 @@ use flotilla_credentials::{compose_agent_environment, AgentMaterialRegistry, Cre
 use flotilla_crew::ports::WorkCredentialReconciler;
 use flotilla_provider_runtime::CommandRunner;
 use flotilla_resources::attentions::{Attention, Attentions, Sender, Subject};
-use flotilla_resources::{lifecycle_reads::LifecycleReads, vessel_reads, Convoy, RepositoryTrust, ResourceError};
+use flotilla_resources::{
+    lifecycle_reads::LifecycleReads,
+    unreadable::{self, UnreadableRecord},
+    vessel_reads, Convoy, RepositoryTrust, ResourceError,
+};
 use flotilla_store::kind_ports::KindKeyed;
 use tracing::{info, warn};
 
@@ -110,6 +114,13 @@ impl WorkCredentialReconciler for RuntimeWorkCredentialReconciler {
     }
 }
 
+/// The credential grants held: those that read, and those that do not.
+#[derive(Clone, Copy)]
+pub(super) struct Grants<'a> {
+    pub(super) read: &'a [flotilla_resources::CredentialGrantSpec],
+    pub(super) unread: &'a [UnreadableRecord],
+}
+
 pub(super) fn github_app_scope_from_grants(
     credential: &str,
     repositories: &BTreeSet<flotilla_resources::RepositoryKey>,
@@ -117,11 +128,11 @@ pub(super) fn github_app_scope_from_grants(
     roles: &BTreeSet<String>,
     repository_trust: &BTreeMap<flotilla_resources::RepositoryKey, RepositoryTrust>,
     vessel_repositories_pinned: bool,
-    grants: &[flotilla_resources::CredentialGrantSpec],
-) -> GithubAppScope {
+    grants: Grants<'_>,
+) -> Result<GithubAppScope, String> {
     let mut scope = GithubAppScope::default();
     let mut matched = false;
-    for grant in grants {
+    for grant in grants.read {
         let selected = repositories.iter().filter_map(|key| repository_trust.get(key).map(|trust| (key.clone(), *trust))).collect();
         let matches = (roles.is_empty() && grant.selector.roles.is_empty() && grant.selector.matches(project, &selected, ""))
             || roles.iter().any(|role| grant.selector.matches(project, &selected, role));
@@ -143,10 +154,19 @@ pub(super) fn github_app_scope_from_grants(
             scope.fixed_repositories.extend(grant.selector.repositories.intersection(repositories).cloned());
         }
     }
+    // A grant that does not read (#5339) could only add what the others leave out, or limit what
+    // is given where none matches.
+    let whole = matched && (!scope.projects.is_empty() || repositories.is_subset(&scope.fixed_repositories));
+    if !whole {
+        let concerns = |grant: &&UnreadableRecord| {
+            grant.may_select("credentials", credential) && project.is_none_or(|project| grant.may_select("projects", project))
+        };
+        unreadable::none(grants.unread.iter().filter(concerns).cloned())?;
+    }
     if !matched {
         scope.fixed_repositories.extend(repositories.iter().cloned());
     }
-    scope
+    Ok(scope)
 }
 
 /// The credentials an open attention names, one per line of its reason.
@@ -226,9 +246,13 @@ pub(super) async fn reconcile_credential_refresh_attention_in(
         }
     }
     // An open attention's vessel that still holds credentials and is no longer failing has none
-    // to tell.
+    // to tell; one of a vessel that does not read stays as it is.
+    let unread = if open.is_empty() { Vec::new() } else { lifecycles.unreadable(&lifecycles.vessels()?.codes())? };
     for subject in open.keys() {
         let Subject::Vessel { convoy, vessel } = subject else { continue };
+        if unread.iter().any(|unread| unread.may_hold("convoy", convoy)) {
+            continue;
+        }
         if holds_credentials(convoy, vessel).is_some() {
             held.entry((convoy.clone(), vessel.clone())).or_default();
         }
@@ -274,7 +298,8 @@ pub(super) async fn redeliver_codex_credentials(state: &ControllerRuntimeState) 
         return Ok(());
     };
     let mut failed = Vec::new();
-    for environment in state.live_environments().await? {
+    // One this build cannot read keeps the copy it has: what it takes is not known.
+    for environment in state.readable_environments().await?.0 {
         let Some(spec) = environment.spec.docker.as_ref() else {
             continue;
         };
