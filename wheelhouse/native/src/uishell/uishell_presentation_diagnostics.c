@@ -187,6 +187,14 @@ uishell_skipped_frame_diagnostics(void)
       presented = steps > 0 && unpresented == 0;
       if(!presented)
       {
+        // A link the wakes kept from firing fires again once it is replaced.
+        U64 replaced_by_us = now_time_us()+R_MTL_DISPLAY_RELINK_INTERVAL_US*3/2;
+        for(B32 fired = 0; !fired && now_time_us() < replaced_by_us;)
+        {
+          U64 builds = uishell_skipped_frame_step, missed = uishell_skipped_frame_unpresented;
+          update();
+          fired = uishell_skipped_frame_step-builds > uishell_skipped_frame_unpresented-missed;
+        }
         U64 quiet = 0;
         U64 quiet_steps = uishell_skipped_frame_run(0, &quiet);
         blamed += quiet == 0;
