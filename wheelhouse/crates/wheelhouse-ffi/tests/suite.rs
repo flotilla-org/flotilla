@@ -75,10 +75,6 @@ extern "C" fn wake() {
     }
 }
 
-fn text(s: &str) -> Text {
-    Text { data: s.as_ptr(), len: s.len() }
-}
-
 unsafe fn read(text: Text) -> String {
     String::from_utf8(std::slice::from_raw_parts(text.data, text.len).to_vec()).unwrap()
 }
@@ -113,8 +109,8 @@ fn request(stream: &UnixStream) -> String {
 #[test]
 fn a_bare_build_sets_nothing_up() {
     let path = env::var_os("PATH");
-    // SAFETY: no command link and no wake.
-    assert!(unsafe { wheelhouse_suite_start(text(""), None) }.is_null());
+    // SAFETY: a build without a bundle changes nothing.
+    assert!(unsafe { wheelhouse_suite_start(None) }.is_null());
     assert_eq!(env::var_os("PATH"), path);
 }
 
@@ -152,16 +148,16 @@ fn a_bundle_sets_itself_up_from_a_bare_environment_and_idle_frames_allocate_noth
 
 fn inside() {
     let home = env::var("HOME").unwrap();
-    let link = format!("{home}/flotilla.sock");
     let (wake_sender, woken) = channel();
     *WAKE.lock().unwrap() = Some(wake_sender);
     // SAFETY: the texts live through each call, and the handle is dropped once.
     unsafe {
-        let suite = wheelhouse_suite_start(text(&link), Some(wake));
+        let suite = wheelhouse_suite_start(Some(wake));
         assert!(!suite.is_null());
         let programs = env::current_exe().unwrap().parent().unwrap().display().to_string();
         assert_eq!(env::var("PATH").unwrap(), format!("{programs}:{home}/Applications/Tender.app/Contents/MacOS:/usr/bin:/bin"));
-        assert_eq!(env::var("FLOTILLA_DAEMON_SOCKET").unwrap(), link);
+        // `flotilla` finds the fleet itself, and wouldn't if one were named to it.
+        assert!(["FLOTILLA_DAEMON", "FLOTILLA_DAEMON_SOCKET"].iter().all(|name| env::var_os(name).is_none()));
         assert_eq!(env::current_dir().unwrap(), fs::canonicalize(&home).unwrap());
 
         let mut view: WheelhouseSuiteView = std::mem::zeroed();
@@ -182,11 +178,6 @@ fn inside() {
         println!("the busy frames until it is ready: {busy} allocations; 1000 idle frames: {idle}");
         assert_eq!(idle, 0);
 
-        let publication = "tender/ab12:flotilla/http/lab/home";
-        wheelhouse_suite_route(suite, text(publication));
-        assert!(fs::read_link(&link).unwrap().starts_with(tender_types::paths::runtime_dir_from_env().unwrap()));
-        wheelhouse_suite_route(suite, text(""));
-        assert!(fs::read_link(&link).is_err());
         wheelhouse_suite_stop(suite);
         wheelhouse_suite_stop(ptr::null_mut());
     }

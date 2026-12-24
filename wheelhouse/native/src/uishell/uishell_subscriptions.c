@@ -197,7 +197,6 @@ uishell_subscriptions_load(void)
     if(!str8_match(n->string, str8_lit("subscription"), 0) || !uishell_dashboard_id_is_valid(fields[0])) { continue; }
     uishell_subscription_push(fields[0], fields[1].size ? fields[1] : str8_lit("flotilla"), fields[2], fields[3]);
   }
-  uishell_suite_route();
   for(UIShell_Subscription *s = uishell_subscriptions.first; s; s = s->next) { uishell_subscription_connect(s); }
   scratch_end(scratch);
 }
@@ -240,7 +239,6 @@ uishell_subscription_add(String8 kind, String8 publication)
     uishell_subscription_push(uishell_string_from_workspace_id(scratch.arena, uishell_workspace_id_make()), kind, publication, str8_zero());
   scratch_end(scratch);
   uishell_subscriptions_save();
-  uishell_suite_route();
   uishell_subscription_connect(s);
   return s;
 }
@@ -300,7 +298,6 @@ uishell_subscription_remove(UIShell_Subscription *s)
   arena_release(s->status_arena);
   arena_release(s->arena);
   uishell_subscriptions_save();
-  uishell_suite_route();
   rd_request_frame();
 }
 

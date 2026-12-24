@@ -5,14 +5,13 @@
 
 use std::fs;
 use std::os::unix::fs::{symlink, PermissionsExt};
-use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::channel;
 use std::time::Duration;
 
 use tempfile::TempDir;
-use wheelhouse_suite::{link_tool, link_tools, point, Bundle, Linked, TenderSetup, TenderState, Worker, PROGRAMS, TENDER_PAYLOAD};
+use wheelhouse_suite::{link_tool, link_tools, Bundle, Linked, TenderSetup, TenderState, Worker, PROGRAMS, TENDER_PAYLOAD};
 
 const APPROVE: &str = "Tender agent: waiting for approval in Login Items";
 
@@ -288,25 +287,6 @@ fn only_a_link_into_an_app_bundle_is_repointed() {
     fs::write(&link, "mine").unwrap();
     assert!(matches!(link_tool(&link, &target).unwrap(), Linked::Refused(_)));
     assert_eq!(fs::read_to_string(&link).unwrap(), "mine");
-}
-
-/// Programs already running follow the fleet the person connects to next.
-#[test]
-fn the_command_socket_leads_to_the_fleet_last_pointed_at() {
-    // Short, as sockets go in it.
-    let dir = TempDir::new_in("/tmp").unwrap();
-    let link = dir.path().join("dashboard/flotilla.sock");
-    let serve = |name: &str| (UnixListener::bind(dir.path().join(name)).unwrap(), dir.path().join(name));
-    let ((first, first_at), (second, second_at)) = (serve("first"), serve("second"));
-    for (listener, at) in [(&first, &first_at), (&second, &second_at)] {
-        point(&link, Some(at)).unwrap();
-        let _caller = UnixStream::connect(&link).unwrap();
-        listener.set_nonblocking(true).unwrap();
-        listener.accept().expect("the connection came here");
-    }
-    point(&link, None).unwrap();
-    point(&link, None).unwrap();
-    assert!(UnixStream::connect(&link).is_err());
 }
 
 /// macOS runs a download that wasn't moved from a path that goes away.

@@ -1,10 +1,10 @@
 //! Wheelhouse.app as a person's Mac opens it (docs/mac-app.md): Tender's
-//! setup, this machine's identity, and where terminals reach the fleet.
+//! setup, this machine's identity, and the command-line links.
 use super::*;
 use std::env;
 use std::path::{Path, PathBuf};
-use wheelhouse_suite::{is_socket_path, link_tools, point, Bundle, TenderSetup, TenderState, Worker};
-use wheelhouse_tables::{Binding, Tender};
+use wheelhouse_suite::{link_tools, Bundle, TenderSetup, TenderState, Worker};
+use wheelhouse_tables::Tender;
 
 /// Being installed or registered.
 pub const WHEELHOUSE_TENDER_PREPARING: u32 = 0;
@@ -14,10 +14,6 @@ pub const WHEELHOUSE_TENDER_AWAITING_APPROVAL: u32 = 1;
 pub const WHEELHOUSE_TENDER_READY: u32 = 2;
 /// `trouble` says why.
 pub const WHEELHOUSE_TENDER_FAILED: u32 = 3;
-
-/// The daemon socket `flotilla` uses, and its own setting for one.
-const DAEMON_SOCKET: &str = "FLOTILLA_DAEMON_SOCKET";
-const DAEMON: &str = "FLOTILLA_DAEMON";
 
 /// How setting up stands; its texts are good until the next call with the
 /// handle.
@@ -43,24 +39,20 @@ pub struct WheelhouseSuite {
     worker: Worker,
     /// The account's Tender; none where it has no runtime directory.
     tender: Option<Tender>,
-    /// The socket path `flotilla` was given, when Wheelhouse gave it one.
-    command_link: Option<PathBuf>,
 }
 
 /// Starts setting up what Wheelhouse.app carries, when this executable is in
 /// a bundle that carries it; NULL when it isn't. This process's PATH then
 /// starts with the bundle's programs, and what else Finder leaves out of an
-/// app's environment is filled in. With `command_link` (else empty), a
-/// path beside the Dashboard, programs find the fleet's flotillad there
-/// (wheelhouse_suite_route), unless the environment names one already.
+/// app's environment is filled in.
 /// Call it once, before any thread reads the environment and before a
 /// terminal opens. `wake` is called from another thread whenever
 /// wheelhouse_suite_show has something new.
 ///
 /// # Safety
-/// `command_link` is valid text for the call.
+/// No other thread reads or writes the environment during the call.
 #[no_mangle]
-pub unsafe extern "C" fn wheelhouse_suite_start(command_link: Text, wake: Option<extern "C" fn()>) -> *mut WheelhouseSuite {
+pub unsafe extern "C" fn wheelhouse_suite_start(wake: Option<extern "C" fn()>) -> *mut WheelhouseSuite {
     let Some(bundle) = env::current_exe().ok().and_then(|executable| Bundle::of(&executable)) else {
         return ptr::null_mut();
     };
@@ -79,18 +71,6 @@ pub unsafe extern "C" fn wheelhouse_suite_start(command_link: Text, wake: Option
     if cfg!(target_os = "macos") && ["LANG", "LC_ALL", "LC_CTYPE"].iter().all(|name| env::var_os(name).is_none()) {
         env::set_var("LANG", "en_US.UTF-8");
     }
-    // SAFETY: the caller's contract.
-    let link = unsafe { command_link.read() }.unwrap_or_default();
-    let command_link = Some(PathBuf::from(link)).filter(|link| !link.as_os_str().is_empty()).filter(|link| {
-        let fits = is_socket_path(link);
-        if !fits {
-            eprintln!("{} is too long for a socket: terminals aren't told where the fleet is", link.display());
-        }
-        fits && env::var_os(DAEMON_SOCKET).is_none() && env::var_os(DAEMON).is_none()
-    });
-    if let Some(link) = &command_link {
-        env::set_var(DAEMON_SOCKET, link);
-    }
     let wake = move || wake.map_or((), |wake| wake());
     let worker = match Worker::start(TenderSetup::new(bundle.clone(), home.clone()), wake) {
         Ok(worker) => worker,
@@ -103,7 +83,7 @@ pub unsafe extern "C" fn wheelhouse_suite_start(command_link: Text, wake: Option
         .and_then(|runtime| Tender::follow(&runtime, Box::new(wake)).map_err(|error| error.to_string()))
         .map_err(|error| eprintln!("Tender's identity can't be read: {error}"))
         .ok();
-    Box::into_raw(Box::new(WheelhouseSuite { bundle, home, worker, tender, command_link }))
+    Box::into_raw(Box::new(WheelhouseSuite { bundle, home, worker, tender }))
 }
 
 /// Takes what came since the last call and says how things stand. Allocates
@@ -148,24 +128,6 @@ pub unsafe extern "C" fn wheelhouse_suite_show(suite: *mut WheelhouseSuite, out:
 pub unsafe extern "C" fn wheelhouse_suite_retry(suite: *const WheelhouseSuite) {
     // SAFETY: the caller's contract.
     unsafe { &*suite }.worker.retry();
-}
-
-/// Programs that ask for the fleet's flotillad from now on, in terminals open
-/// already too, reach the one `publication` names; with an empty one, none.
-///
-/// # Safety
-/// `suite` is NULL or a live handle; `publication` is valid text for the call.
-#[no_mangle]
-pub unsafe extern "C" fn wheelhouse_suite_route(suite: *const WheelhouseSuite, publication: Text) {
-    // SAFETY: the caller's contract.
-    let Some(link) = unsafe { suite.as_ref() }.and_then(|suite| suite.command_link.as_deref()) else { return };
-    // SAFETY: the caller's contract.
-    let named = unsafe { publication.read() };
-    let binding = named.and_then(|named| Binding::new(&named, &tender_types::paths::runtime_dir_from_env()?)).ok();
-    let target = binding.as_ref().and_then(Binding::socket);
-    if let Err(error) = point(link, target) {
-        eprintln!("{} can't lead to the fleet ({error}): `flotilla` in terminals won't reach it", link.display());
-    }
 }
 
 /// Links the command-line tools into ~/.local/bin, never replacing what

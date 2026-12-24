@@ -81,27 +81,6 @@ pub fn link_tools(bundle: &Bundle, home: &Path) -> (bool, String) {
     (all, lines.join("\n"))
 }
 
-/// The longest Unix socket path macOS takes, without its terminating NUL.
-const MOST_SOCKET_PATH: usize = 103;
-
-/// Whether a socket can be reached at `path`.
-pub fn is_socket_path(path: &Path) -> bool {
-    path.is_absolute() && path.as_os_str().len() <= MOST_SOCKET_PATH
-}
-
-/// Makes `link`, the socket path Wheelhouse's terminals and commands were
-/// given when it started, lead to `target`, or nowhere. A client connecting
-/// finds either the old place or the new one.
-pub fn point(link: &Path, target: Option<&Path>) -> Result<(), Error> {
-    match target {
-        Some(target) => replace_link(link, target),
-        None => match fs::remove_file(link) {
-            Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
-        },
-    }
-}
-
 fn replace_link(link: &Path, target: &Path) -> Result<(), Error> {
     let mut beside = link.as_os_str().to_owned();
     beside.push(".wheelhouse-new");

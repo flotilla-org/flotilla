@@ -20,7 +20,6 @@ uishell_suite;
 internal void uishell_suite_start(void);
 internal void uishell_suite_stop(void);
 internal void uishell_suite_poll(void);
-internal void uishell_suite_route(void);
 internal void uishell_suite_link_tools(void);
 internal void uishell_connect_open(void);
 

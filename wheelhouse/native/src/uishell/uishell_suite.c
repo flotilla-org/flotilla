@@ -7,14 +7,7 @@
 internal void
 uishell_suite_start(void)
 {
-  Temp scratch = scratch_begin(0, 0);
-  // A Dashboard that reads this machine's flotillad leaves `flotilla` to
-  // find it as it does without Wheelhouse.
-  UIShell_Subscription *own = uishell_subscription_from_text(str8_lit("default"));
-  String8 link = own || !uishell_dashboard.dir.size ? str8_zero() : push_str8f(scratch.arena, "%S/flotilla.sock", uishell_dashboard.dir);
-  uishell_suite.handle = wheelhouse_suite_start(uishell_sidebar_text(link), wm_send_wakeup_event);
-  uishell_suite_route();
-  scratch_end(scratch);
+  uishell_suite.handle = wheelhouse_suite_start(wm_send_wakeup_event);
 }
 
 internal void
@@ -22,19 +15,6 @@ uishell_suite_stop(void)
 {
   wheelhouse_suite_stop(uishell_suite.handle);
   MemoryZeroStruct(&uishell_suite);
-}
-
-// Terminals' `flotilla` reaches the one fleet the Dashboard subscribes to. With
-// several it reaches none: which one to act on is the person's to say.
-internal void
-uishell_suite_route(void)
-{
-  if(!uishell_suite.handle) { return; }
-  String8 publication = str8_zero();
-  U64 fleets = 0;
-  for(UIShell_Subscription *s = uishell_subscriptions.first; s; s = s->next)
-  { if(s->publication.size) { publication = s->publication; fleets += 1; } }
-  wheelhouse_suite_route(uishell_suite.handle, uishell_sidebar_text(fleets == 1 ? publication : str8_zero()));
 }
 
 // Between frames. What only the person can put right opens the connecting

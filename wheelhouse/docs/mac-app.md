@@ -58,20 +58,16 @@ which `tender publications` lists on the fleet's host.
 - **No permission yet**: they are, and the publication isn't offered to this
   machine, or flotillad refused it. The owner admits the identity the screen shows.
 
-`flotilla` in Wheelhouse's terminals reaches the fleet subscribed to, when there is
-exactly one; with several it reaches none, rather than one nobody chose. It is
-given `FLOTILLA_DAEMON_SOCKET`, a link beside the Dashboard that Wheelhouse points
-at that fleet's Binding. Setting that variable, or `FLOTILLA_DAEMON`, before opening
-Wheelhouse overrides it.
+`flotilla` finds the fleet through this machine's Tender, in Wheelhouse's terminals
+and in any other. Among several, `--fleet` chooses one and `flotilla fleet use` sets
+the default. Wheelhouse sets none of `flotilla`'s variables.
 
 **File > Install Command-Line Tools** links `flotilla`, `cleat` and `tender` into
 `~/.local/bin` for other terminals. It moves its own links and never replaces
-another file or link. macOS doesn't have `~/.local/bin` on `PATH`, and outside
-Wheelhouse `flotilla` has to be told where the fleet is:
+another file or link. macOS doesn't have `~/.local/bin` on `PATH`:
 
 ```sh
 export PATH="$HOME/.local/bin:$PATH"
-export FLOTILLA_DAEMON_SOCKET="$(tender path tender/<fingerprint> flotilla/http/<fleet>/<home>)"
 ```
 
 ## Build, sign and notarize

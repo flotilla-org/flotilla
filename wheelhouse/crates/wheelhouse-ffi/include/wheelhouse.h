@@ -6029,16 +6029,14 @@ uint32_t wheelhouse_strip_shown(WheelhouseCore *h,
 // Starts setting up what Wheelhouse.app carries, when this executable is in
 // a bundle that carries it; NULL when it isn't. This process's PATH then
 // starts with the bundle's programs, and what else Finder leaves out of an
-// app's environment is filled in. With `command_link` (else empty), a
-// path beside the Dashboard, programs find the fleet's flotillad there
-// (wheelhouse_suite_route), unless the environment names one already.
+// app's environment is filled in.
 // Call it once, before any thread reads the environment and before a
 // terminal opens. `wake` is called from another thread whenever
 // wheelhouse_suite_show has something new.
 //
 // # Safety
-// `command_link` is valid text for the call.
-WheelhouseSuite *wheelhouse_suite_start(WheelhouseText command_link, void (*wake)(void));
+// No other thread reads or writes the environment during the call.
+WheelhouseSuite *wheelhouse_suite_start(void (*wake)(void));
 
 // Takes what came since the last call and says how things stand. Allocates
 // nothing while nothing came.
@@ -6053,13 +6051,6 @@ void wheelhouse_suite_show(WheelhouseSuite *suite, WheelhouseSuiteView *out);
 // # Safety
 // `suite` is a live handle.
 void wheelhouse_suite_retry(const WheelhouseSuite *suite);
-
-// Programs that ask for the fleet's flotillad from now on, in terminals open
-// already too, reach the one `publication` names; with an empty one, none.
-//
-// # Safety
-// `suite` is NULL or a live handle; `publication` is valid text for the call.
-void wheelhouse_suite_route(const WheelhouseSuite *suite, WheelhouseText publication);
 
 // Links the command-line tools into ~/.local/bin, never replacing what
 // isn't Wheelhouse's. Returns what it did, for a person (free it with
