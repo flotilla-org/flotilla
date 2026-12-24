@@ -105,6 +105,7 @@ pub struct ExecutorActions<'a> {
     pub manifest_roots: &'a dyn flotilla_resources::manifest_roots::ManifestRoots,
     pub active_commands: &'a Arc<Mutex<HashMap<u64, CancellationToken>>>,
     pub observed_checkout_reconciliation: &'a Arc<Mutex<()>>,
+    pub discovered_checkouts: &'a flotilla_resources::discovered_checkouts::DiscoveredCheckouts,
     pub environment_lifecycle: Arc<dyn EnvironmentLifecycle>,
     pub runner: &'a Arc<dyn CommandRunner>,
     pub host_name: &'a HostName,
@@ -432,6 +433,7 @@ impl ExecutorActions<'_> {
         let local_host_id = self.environment_lifecycle.local_host_id().clone();
         let vcs_resolver = self.port.vcs_resolver()?;
         let github_runner = self.port.github_runner(&repository.spec).await;
+        let discovered_checkouts = self.discovered_checkouts.clone();
         tokio::spawn(flotilla_store::load_metrics::inherit(async move {
             let resolver_registry = Arc::clone(&registry);
             let resolver_providers_data = Arc::clone(&providers_data);
@@ -468,6 +470,7 @@ impl ExecutorActions<'_> {
                         local_host: resolver_local_host.clone(),
                         local_host_id,
                         vcs_resolver: Arc::clone(&vcs_resolver),
+                        discovered_checkouts,
                     };
                     let result = run_step_plan(
                         step_plan,

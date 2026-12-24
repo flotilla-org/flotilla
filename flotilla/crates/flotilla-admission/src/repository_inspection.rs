@@ -177,9 +177,10 @@ pub trait RepositoryInspector: Send + Sync {
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct OperationalEntryInventory {
     pub entries: Vec<OperationalEntryFile>,
-    /// Ops members with no checkout on this host. The daemon refuses to load
-    /// these sources here, so their entries cannot change this host's behaviour;
-    /// they are validated on the hosts that hold a checkout.
+    /// Ops members with no checkout on this host, and checkouts that cannot be
+    /// inspected here, with the reason. The daemon refuses to load these sources
+    /// here, so their entries cannot change this host's behaviour; they are
+    /// validated on the hosts that hold a checkout.
     #[serde(default)]
     pub unavailable: Vec<String>,
 }
@@ -219,6 +220,14 @@ pub async fn inspect_project_ops_entries(
                 ));
                 continue;
             }
+            let uninspectable = |path: &Path, error: String| {
+                format!(
+                    "Project/{}: ops member {} checkout {} cannot be inspected: {error}",
+                    project.metadata.name,
+                    member.alias.as_deref().unwrap_or(&member.repo.0),
+                    path.display()
+                )
+            };
             let mut candidates = paths.get(&member.repo).cloned().unwrap_or_default();
             candidates.sort();
             candidates.dedup();
@@ -235,8 +244,10 @@ pub async fn inspect_project_ops_entries(
                 _ => {
                     let mut main_paths = Vec::new();
                     for path in candidates {
-                        if inspector.inspect_path(&path, None).await?.checkout.is_main {
-                            main_paths.push(path);
+                        match inspector.inspect_path(&path, None).await {
+                            Ok(inspection) if inspection.checkout.is_main => main_paths.push(path),
+                            Ok(_) => {}
+                            Err(error) => inventory.unavailable.push(uninspectable(&path, error)),
                         }
                     }
                     match main_paths.as_slice() {
@@ -263,10 +274,13 @@ pub async fn inspect_project_ops_entries(
             // The member's identity already selected this checkout, so read its
             // committed entries without re-deriving identity, which refuses a
             // checkout whose remotes are ambiguous without a tracked branch.
-            let (_, source) = inspector
-                .operational_entry_files_at(&path)
-                .await
-                .map_err(|error| format!("Project/{} ops member {}: {error}", project.metadata.name, member.repo))?;
+            let source = match inspector.operational_entry_files_at(&path).await {
+                Ok((_, source)) => source,
+                Err(error) => {
+                    inventory.unavailable.push(uninspectable(&path, error));
+                    continue;
+                }
+            };
             let directory = crate::project_ops::charter_directory(project, &member.repo)?;
             for mut file in source.into_iter().filter(|file| in_declaration_directory(directory.as_deref(), &file.path)) {
                 file.path = format!(
@@ -396,5 +410,41 @@ mod tests {
             inspect_project_ops_entries(&[ops_project("elsewhere", replica)], &paths, &CheckoutInspector).await.expect("replica inventory");
         assert!(elsewhere.entries.is_empty(), "{:?}", elsewhere.entries);
         assert_eq!(elsewhere.unavailable, ["Project/elsewhere: ops member ops is materialized only at the project's home home"]);
+    }
+
+    // An ops member's checkout whose path is gone (#4202) is reported unavailable with the reason,
+    // and the rest of the inventory is still read: whether the member has another checkout, whose
+    // entries are then its own, or none.
+    #[tokio::test]
+    async fn an_inventory_reports_a_missing_checkout_and_carries_on() {
+        /// Refuses a path that is not there, as real inspection does.
+        struct PresentCheckouts;
+
+        #[async_trait]
+        impl RepositoryInspector for PresentCheckouts {
+            async fn inspect_path(&self, path: &Path, remote: Option<&str>) -> Result<RepositoryInspection, String> {
+                std::fs::canonicalize(path).map_err(|error| format!("resolve {}: {error}", path.display()))?;
+                CheckoutInspector.inspect_path(path, remote).await
+            }
+        }
+
+        let root = tempfile::tempdir().expect("checkouts");
+        let (present, gone) = (root.path().join("present"), root.path().join("gone"));
+        std::fs::create_dir(&present).expect("checkout");
+        std::fs::write(present.join("governor.md"), "---\nkind: workflow_template\nname: governor\n---\n").expect("ops entry");
+        let mut elsewhere = ops_project("elsewhere", ResourceProvenance::Local);
+        elsewhere.object.spec.repositories[0].repo = RepositoryKey("other".into());
+        let projects = [elsewhere, ops_project("homed", ResourceProvenance::Local)];
+        let paths = BTreeMap::from([
+            (RepositoryKey("ops".into()), vec![present.clone(), gone.clone()]),
+            (RepositoryKey("other".into()), vec![gone.clone()]),
+        ]);
+
+        let inventory = inspect_project_ops_entries(&projects, &paths, &PresentCheckouts).await.expect("inventory");
+        assert_eq!(inventory.entries.iter().map(|file| file.path.as_str()).collect::<Vec<_>>(), ["flotilla/homed/ops/governor.md"]);
+        assert_eq!(inventory.unavailable.len(), 2, "{:?}", inventory.unavailable);
+        for (project, unavailable) in ["elsewhere", "homed"].into_iter().zip(&inventory.unavailable) {
+            assert!(unavailable.contains(project) && unavailable.contains(&format!("resolve {}", gone.display())), "{unavailable}");
+        }
     }
 }

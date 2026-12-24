@@ -21,7 +21,7 @@ pub(crate) fn checkout_is_local_owned(host_path: &QualifiedPath, local_host: &Ho
     host_path.host_name() == Some(local_host) || host_path.host_id().is_some()
 }
 
-fn checkout_is_local(checkout_path: &QualifiedPath, checkout: &Checkout, local_host: &HostName) -> bool {
+pub(super) fn checkout_is_local(checkout_path: &QualifiedPath, checkout: &Checkout, local_host: &HostName) -> bool {
     match checkout.host_name.as_ref().or_else(|| checkout_path.host_name()) {
         Some(host_name) => host_name == local_host,
         None => checkout_is_local_owned(checkout_path, local_host),

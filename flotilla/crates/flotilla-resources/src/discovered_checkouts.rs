@@ -2,7 +2,7 @@
 //! or replicated. Another host's checkouts reach this one only as the engine's adopted checkouts.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::Path,
     sync::{Arc, PoisonError, RwLock},
 };
@@ -104,6 +104,16 @@ impl DiscoveredCheckouts {
     /// Forgets `repository`'s checkout discovered at `path`.
     pub fn forget_path(&self, repository: &RepositoryKey, path: &Path) {
         self.forget(repository, |spec| Path::new(&spec.path) == path);
+    }
+
+    /// Forgets the checkout discovered at `path`, whichever repository it is of: whoever removes a
+    /// checkout from this host records it here (#4202), since the refresh lists checkouts only at
+    /// the start and when a repository is tracked or refreshed.
+    pub fn forget_removed(&self, path: &Path) {
+        let repositories = self.read().values().map(|held| held.checkout.spec.repo_ref.clone()).collect::<BTreeSet<_>>();
+        for repository in repositories {
+            self.forget_path(&repository, path);
+        }
     }
 
     /// The repositories whose discovered checkouts change, from now on. A lagged receiver has
