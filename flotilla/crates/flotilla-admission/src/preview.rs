@@ -290,7 +290,7 @@ pub async fn document(resolved: Resolved<'_>) -> ConvoyPreview {
     let workflow = prepared.map(|prepared| &prepared.workflow).or(log.drawing.as_ref().map(|drawing| &drawing.workflow));
 
     preview.fields.push(project_field(intent, project_source, projects));
-    preview.fields.push(workflow_field(intent, prepared, cascade, templates, namespace).await);
+    preview.fields.push(workflow_field(intent, prepared, cascade, projects, templates, namespace).await);
     if let Some(drawing) = &log.drawing {
         for role in agent_roles(workflow.unwrap_or(&drawing.workflow)) {
             preview.fields.extend(role_fields(intent, drawing, &log.workings, cascade, &role, &notes, &clashes));
@@ -496,6 +496,7 @@ async fn workflow_field(
     intent: &ConvoyStartIntent,
     prepared: Option<&PreparedConvoyAdmission>,
     cascade: Option<&ResolvedCascade>,
+    projects: &[ResourceObject<Project>],
     templates: &dyn KindListed<WorkflowTemplate>,
     namespace: &str,
 ) -> PreviewField {
@@ -528,25 +529,46 @@ async fn workflow_field(
     });
     let mut options: BTreeMap<String, (usize, PreviewOption)> = BTreeMap::new();
     for (value, owner, spec) in builtins.chain(found) {
-        let start = spec.start.as_ref();
-        let option = PreviewOption {
-            value: value.clone(),
-            label: start.map(|start| start.label.clone()),
-            help: start.and_then(|start| start.help.clone()),
-            prompt: start.and_then(|start| start.prompt.clone()),
-            offered: Some(start.is_some()),
-            clashes: capability_clashes(intent, &spec),
-            refused: None,
-        };
         // A project's own workflow wins over a builtin of its name, and the nearest project's (the
         // chain's last) over a farther one's, as a start finds it.
         let rank = owner.map_or(0, |owner| 1 + chain.iter().position(|held| *held == owner).unwrap_or(0));
         if options.get(&value).is_none_or(|(held, _)| *held < rank) {
+            let option = workflow_option(intent, &value, &spec);
             options.insert(value, (rank, option));
+        }
+    }
+    // What a start would use, and what it would use were none chosen, may be the fleet's own
+    // workflow: no project's, and no builtin.
+    let nearest_default = chain.iter().rev().find_map(|name| {
+        let project = projects.iter().find(|project| project.metadata.name == *name)?;
+        Some(project.spec.default_workflow_ref.clone()).filter(|default| !default.is_empty())
+    });
+    for value in workflow.value.as_str().map(str::to_owned).into_iter().chain(nearest_default) {
+        if options.contains_key(&value) {
+            continue;
+        }
+        if let Ok(template) = templates.get(namespace, &value).await {
+            if !template.metadata.annotations.contains_key(MATERIALIZED_PROJECT_ANNOTATION) {
+                let option = workflow_option(intent, &value, &template.spec);
+                options.insert(value, (0, option));
+            }
         }
     }
     workflow.options = options.into_values().map(|(_, option)| option).collect();
     workflow
+}
+
+fn workflow_option(intent: &ConvoyStartIntent, value: &str, spec: &WorkflowTemplateSpec) -> PreviewOption {
+    let start = spec.start.as_ref();
+    PreviewOption {
+        value: value.to_owned(),
+        label: start.map(|start| start.label.clone()),
+        help: start.and_then(|start| start.help.clone()),
+        prompt: start.and_then(|start| start.prompt.clone()),
+        offered: Some(start.is_some()),
+        clashes: capability_clashes(intent, spec),
+        refused: None,
+    }
 }
 
 /// A workflow without an agent of each capability the request pins clashes with that pin.

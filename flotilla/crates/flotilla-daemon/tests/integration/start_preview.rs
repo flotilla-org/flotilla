@@ -274,7 +274,7 @@ async fn a_project_workflow_describes_itself_and_its_inputs() {
 }
 
 // Behaviour: a start that names no workflow takes the project's default, and its preview says the
-// project chose it.
+// project chose it and offers it, whichever workflow is chosen instead.
 #[tokio::test(start_paused = true)]
 async fn a_start_naming_no_workflow_takes_the_projects_default() {
     let fleet = fleet().await;
@@ -283,6 +283,10 @@ async fn a_start_naming_no_workflow_takes_the_projects_default() {
     let workflow = field(&preview, "workflow");
     let default = catalog::CrewMix::Coder.workflow_name();
     assert_eq!((&workflow.value, workflow.source.kind), (&json!(default), SourceKind::Project), "{workflow:?}");
+    let other = fleet.preview(task(None)).await;
+    for workflow in [workflow, field(&other, "workflow")] {
+        assert_eq!(workflow.options.iter().filter(|option| option.value == default).count(), 1, "{workflow:?}");
+    }
 
     let outcome = fleet.on_project("convoy.start", params).await;
     assert_eq!(outcome["status"], json!("done"), "{outcome}");
