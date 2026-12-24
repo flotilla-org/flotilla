@@ -111,6 +111,8 @@ impl Ops {
         }
         git(&self.0, &["add", "--all"]);
         git(&self.0, &["commit", "--quiet", "-m", "declare"]);
+        // Refresh reads the default branch as last fetched (#4293): here, this commit.
+        git(&self.0, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
     }
 
     fn target(&self, directory: &str) -> String {

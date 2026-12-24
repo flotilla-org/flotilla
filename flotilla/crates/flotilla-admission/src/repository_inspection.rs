@@ -145,6 +145,28 @@ pub trait RepositoryInspector: Send + Sync {
         Ok(ProjectDeclarationInspection { commit: repository.checkout.git_ref.clone(), repository, yaml, directory })
     }
 
+    /// The commit of `branch` as `checkout` last fetched it from the remote that names its
+    /// repository, or of its own `branch` where it has no remote. Nothing is fetched, and the
+    /// checkout's `HEAD` and working tree play no part (#4293).
+    ///
+    /// An inspector without Git knows one revision of a checkout.
+    async fn fetched_head(&self, checkout: &Path, _branch: &str) -> Result<String, String> {
+        Ok(self.inspect_path(checkout, None).await?.checkout.git_ref)
+    }
+
+    /// The `project.yaml` in `directory` of the checkout's repository (its root for none), as
+    /// `commit` holds it.
+    ///
+    /// An inspector without Git knows one revision of a checkout.
+    async fn project_declaration_at(
+        &self,
+        checkout: &Path,
+        directory: Option<&str>,
+        _commit: &str,
+    ) -> Result<ProjectDeclarationInspection, String> {
+        self.inspect_project_declaration(&checkout.join(directory.unwrap_or_default())).await
+    }
+
     async fn inspect_operational_entries(&self, path: &Path) -> Result<OperationalEntriesInspection, String> {
         let repository = self.inspect_path(path, None).await?;
         let (commit, files) = self.operational_entry_files_at(&repository.checkout.path).await?;
@@ -169,6 +191,13 @@ pub trait RepositoryInspector: Send + Sync {
             .await?;
         files.sort_by(|left, right| left.path.cmp(&right.path));
         Ok((repository.checkout.git_ref, files))
+    }
+
+    /// [`Self::operational_entry_files_at`], as `commit` holds them.
+    ///
+    /// An inspector without Git knows one revision of a checkout.
+    async fn operational_entry_files_of(&self, checkout: &Path, _commit: &str) -> Result<Vec<OperationalEntryFile>, String> {
+        Ok(self.operational_entry_files_at(checkout).await?.1)
     }
 }
 

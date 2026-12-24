@@ -19,6 +19,15 @@ use flotilla_admission::repository_inspection::{
     declaration_directory_in, LocalCheckoutInspection, ProjectDeclarationInspection, RepositoryContinuity, RepositoryInspection,
     RepositoryInspector,
 };
+
+/// The remote that names a checkout's repository.
+struct SelectedRemote {
+    /// The configured remote; none when the caller gave a URL.
+    name: Option<String>,
+    configured: String,
+    effective: String,
+}
+
 pub struct GitRepositoryInspector {
     runner: Arc<dyn CommandRunner>,
     vcs: Arc<dyn CheckoutVcsResolver>,
@@ -90,16 +99,41 @@ impl GitRepositoryInspector {
             .ok_or_else(|| format!("remote `{remote}` has no configured URL"))
     }
 
-    async fn remote_urls(&self, cwd: &Path, remote: &str) -> Result<(String, String), String> {
+    async fn remote_urls(&self, cwd: &Path, remote: &str) -> Result<SelectedRemote, String> {
         let configured = self.configured_remote_url(cwd, remote).await?;
         let effective = self.read(cwd, RepositoryRead::EffectiveRemoteUrl(remote)).await?;
-        Ok((configured, effective))
+        Ok(SelectedRemote { name: Some(remote.to_string()), configured, effective })
     }
 
-    async fn selected_remote(&self, cwd: &Path, branch: &str, requested: Option<&str>) -> Result<Option<(String, String)>, String> {
+    /// The checked-out branch, or `HEAD` when detached. `rev-parse HEAD` can fail before the first
+    /// commit, while the symbolic ref still exposes the initial branch name.
+    async fn checked_out_branch(&self, checkout: &Path) -> Result<String, String> {
+        match self.read(checkout, RepositoryRead::CurrentBranch).await {
+            Ok(branch) => Ok(branch),
+            Err(_) => self.read(checkout, RepositoryRead::SymbolicBranch).await,
+        }
+    }
+
+    /// The `project.yaml` in `directory` of `repository`'s checkout, as `commit` holds it.
+    async fn declaration_of(
+        &self,
+        repository: RepositoryInspection,
+        directory: Option<String>,
+        commit: String,
+    ) -> Result<ProjectDeclarationInspection, String> {
+        let checkout = &repository.checkout.path;
+        let file = flotilla_charter::project_declaration::declaration_file(directory.as_deref());
+        let yaml = self
+            .read(checkout, RepositoryRead::FileAtRevision(&format!("{commit}:{file}")))
+            .await
+            .map_err(|error| format!("read {} from bootstrap commit {commit}: {error}", checkout.join(&file).display()))?;
+        Ok(ProjectDeclarationInspection { repository, yaml, commit, directory })
+    }
+
+    async fn selected_remote(&self, cwd: &Path, branch: &str, requested: Option<&str>) -> Result<Option<SelectedRemote>, String> {
         if let Some(requested) = requested {
             if looks_like_remote_url(requested) {
-                return Ok(Some((requested.to_string(), requested.to_string())));
+                return Ok(Some(SelectedRemote { name: None, configured: requested.to_string(), effective: requested.to_string() }));
             }
             return self
                 .remote_urls(cwd, requested)
@@ -144,7 +178,7 @@ impl GitRepositoryInspector {
                         if identities.len() == 1 {
                             let (remote, configured) = identities.into_values().next().expect("one identity has one remote");
                             let effective = self.read(cwd, RepositoryRead::EffectiveRemoteUrl(&remote)).await?;
-                            Ok(Some((configured, effective)))
+                            Ok(Some(SelectedRemote { name: Some(remote), configured, effective }))
                         } else {
                             Err(format!(
                                 "repository {} has multiple distinct remotes ({}); select one with --remote",
@@ -226,16 +260,11 @@ impl RepositoryInspector for GitRepositoryInspector {
         let top_level = self.probe.canonicalize(&top_level).await?;
         let provider = self.provider(&path).await?;
         self.vcs_cache.lock().await.insert(top_level.clone(), provider);
-        // `rev-parse HEAD` can fail before the first commit, while the symbolic
-        // ref still exposes the initial branch name.
-        let branch = match self.read(&top_level, RepositoryRead::CurrentBranch).await {
-            Ok(branch) => branch,
-            Err(_) => self.read(&top_level, RepositoryRead::SymbolicBranch).await?,
-        };
+        let branch = self.checked_out_branch(&top_level).await?;
         let git_ref = if branch == "HEAD" { self.read(&top_level, RepositoryRead::HeadRevision).await? } else { branch.clone() };
         let selected_remote = self.selected_remote(&top_level, &branch, remote).await?;
         let (spec, transport_url) = match selected_remote {
-            Some((configured, effective)) => {
+            Some(SelectedRemote { configured, effective, .. }) => {
                 let identity_remote = self.canonical_remote(&top_level, &configured).await?;
                 let live_remote =
                     if configured == effective { identity_remote.clone() } else { self.canonical_remote(&top_level, &effective).await? };
@@ -268,18 +297,39 @@ impl RepositoryInspector for GitRepositoryInspector {
         // `inspect_path` reads the checkout's root as a physical path; so is the target's.
         let target = self.probe.canonicalize(path).await?;
         let directory = declaration_directory_in(&repository.checkout.path, &target)?;
-        let file = flotilla_charter::project_declaration::declaration_file(directory.as_deref());
         let commit = self.read(&repository.checkout.path, RepositoryRead::HeadRevision).await?;
-        let declaration_ref = format!("{commit}:{file}");
-        let yaml = self
-            .read(&repository.checkout.path, RepositoryRead::FileAtRevision(&declaration_ref))
+        self.declaration_of(repository, directory, commit).await
+    }
+
+    async fn project_declaration_at(
+        &self,
+        checkout: &Path,
+        directory: Option<&str>,
+        commit: &str,
+    ) -> Result<ProjectDeclarationInspection, String> {
+        let repository = self.inspect_path(checkout, None).await?;
+        self.declaration_of(repository, directory.map(str::to_owned), commit.to_owned()).await
+    }
+
+    async fn fetched_head(&self, checkout: &Path, branch: &str) -> Result<String, String> {
+        let checked_out = self.checked_out_branch(checkout).await?;
+        let remote = self.selected_remote(checkout, &checked_out, None).await?.and_then(|remote| remote.name);
+        let reference = match remote {
+            Some(remote) => format!("refs/remotes/{remote}/{branch}"),
+            None => format!("refs/heads/{branch}"),
+        };
+        self.read(checkout, RepositoryRead::RefRevision(&reference))
             .await
-            .map_err(|error| format!("read {} from bootstrap commit {commit}: {error}", repository.checkout.path.join(&file).display()))?;
-        Ok(ProjectDeclarationInspection { repository, yaml, commit, directory })
+            .map_err(|error| format!("clone {} holds no fetched `{branch}` ({reference}): {error}", checkout.display()))
     }
 
     async fn operational_entry_files_at(&self, checkout: &Path) -> Result<(String, Vec<OperationalEntryFile>), String> {
         let commit = self.read(checkout, RepositoryRead::HeadRevision).await?;
+        let files = self.operational_entry_files_of(checkout, &commit).await?;
+        Ok((commit, files))
+    }
+
+    async fn operational_entry_files_of(&self, checkout: &Path, commit: &str) -> Result<Vec<OperationalEntryFile>, String> {
         // Use one tree-wide grep to find content candidates. Operational entry
         // kind and scope remain content-authoritative; this only avoids one
         // `git show` subprocess for every unrelated file in a large ops+code
@@ -287,7 +337,7 @@ impl RepositoryInspector for GitRepositoryInspector {
         let grep = self
             .provider(checkout)
             .await?
-            .operational_entry_paths(checkout, &commit)
+            .operational_entry_paths(checkout, commit)
             .await
             .map_err(|error| format!("git grep operational entries in {}: {error}", checkout.display()))?;
         let paths = if grep.success() || grep.stderr.trim().is_empty() {
@@ -305,7 +355,7 @@ impl RepositoryInspector for GitRepositoryInspector {
                 .map_err(|error| format!("read operational entry {entry_path}: {error}"))?;
             files.push(OperationalEntryFile { path: entry_path.to_string(), contents });
         }
-        Ok((commit, files))
+        Ok(files)
     }
 
     async fn resolve_remote(&self, remote: &str) -> Result<RepositorySpec, String> {

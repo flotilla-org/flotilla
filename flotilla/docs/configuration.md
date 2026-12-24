@@ -1550,10 +1550,18 @@ issue_source_bindings:
 
 A Project follows the clone it was registered from. The host records it in
 `project-bootstraps.toml`, beside `observation-roots.toml`, and `flotilla
-project refresh` reads the committed declaration at that clone's `HEAD` and
-nowhere else: other clones of the same repository on the host, and how their
-paths sort, never change what a refresh reads, before or after a restart. The
-file is written by the daemon and rejects unknown fields:
+project refresh` reads the declaration and its operational entries at the
+repository's default branch as that clone last fetched it, and nowhere else.
+The clone's `HEAD`, its working tree and its unmerged commits never change what
+a refresh reads, and neither do other clones of the same repository on the
+host, before or after a restart. Refresh does not fetch: run `git fetch` in the
+clone first if a merge has not reached it. A clone with no remote is read at its
+own default branch. While the default branch, or the clone's fetched copy of
+it, is unknown, refresh refuses, names the repository and changes nothing. The
+Project's `flotilla.work/project-bootstrap-commit` annotation is the commit
+read. Registering still reads the clone's `HEAD`.
+
+The daemon writes `project-bootstraps.toml`, which rejects unknown fields:
 
 ```toml
 [[projects]]
