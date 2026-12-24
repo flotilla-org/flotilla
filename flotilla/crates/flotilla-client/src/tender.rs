@@ -1,7 +1,7 @@
 //! A home's front door as a client's daemon: the publication flotillad makes of it, reached at this
 //! machine's Binding. When the Binding cannot be used, this account's Tender says why.
 
-use std::{fmt, path::Path, time::Duration};
+use std::{fmt, path::Path};
 
 use flotilla_protocol::result_set::front_door;
 use rigging_stream::{local, ByteStream};
@@ -11,9 +11,6 @@ use tender_types::{
     paths::control_socket,
     Binding, BindingState, Fingerprint, PublicationId, UnavailableReason,
 };
-
-/// How long this account's Tender may take to say how a Binding stands.
-const TENDER_ANSWERS: Duration = Duration::from_secs(5);
 
 /// The front door of a home of a fleet, `tender/<fingerprint>:flotilla/http/<fleet>/<home>`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,6 +46,14 @@ impl TenderEndpoint {
 
     /// Why the Binding cannot be used now; `None` when it can.
     async fn refusal(&self) -> Option<String> {
+        let socket = control_socket(&self.0.runtime);
+        if let Err(error) = local::connect(&socket).await {
+            return Some(format!(
+                "no Tender runs on this machine, and {self} is reached only through this account's own ({}: {error}). Start it with \
+                 `tender serve`, or its service, and pair it with the home's",
+                socket.display()
+            ));
+        }
         let asked = async {
             let control = TenderControl::open(&self.0.runtime)?;
             // The Bindings last: a home already followed by then has its Binding.
@@ -56,14 +61,9 @@ impl TenderEndpoint {
             let bindings = control.bindings().await.map_err(|error| error.to_string())?;
             Ok::<_, String>((diagnostics, bindings))
         };
-        let answer = tokio::time::timeout(TENDER_ANSWERS, asked).await;
-        match answer.unwrap_or_else(|_| Err(format!("no answer within {}s", TENDER_ANSWERS.as_secs()))) {
+        match asked.await {
             Ok((diagnostics, bindings)) => standing(&self.0.publication, &diagnostics, &bindings),
-            Err(error) => Some(format!(
-                "no Tender runs on this machine, and {self} is reached only through this account's own ({}: {error}). Start it with \
-                 `tender serve`, or its service, and pair it with the home's",
-                control_socket(&self.0.runtime).display()
-            )),
+            Err(error) => Some(format!("this machine's Tender did not say how {self} stands: {error}")),
         }
     }
 }

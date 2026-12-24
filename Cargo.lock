@@ -3077,7 +3077,6 @@ dependencies = [
  "flotilla-paths",
  "flotilla-protocol",
  "flotilla-resources",
- "flotilla-test-support",
  "futures",
  "http-body-util",
  "humantime",
