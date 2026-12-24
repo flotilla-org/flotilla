@@ -32,7 +32,7 @@ pub async fn run_attach(cli: &Cli, args: AttachArgs, format: OutputFormat) -> Re
     let mode = attach_mode(args.watch, args.strict, args.take);
     if format == OutputFormat::Json {
         let reach = answering(cli).await?;
-        match select_once(&reach, &args.reference).await.map_err(|error| eyre!(error))? {
+        match Box::pin(select_once(&reach, &args.reference)).await.map_err(|error| eyre!(error))? {
             Ok(facet) => println!("{}", flotilla_protocol::output::json_pretty(&facet)),
             Err(refusal) => {
                 println!("{}", flotilla_protocol::output::json_pretty(&Refused { message: refusal.to_string(), refusal: &refusal }));
@@ -68,7 +68,8 @@ pub async fn view_from_cli(cli: &Cli, reference: &str, mode: AttachMode, follow:
         Note::Followed(why) => eprintln!("flotilla: {why}; selecting {reference} again"),
         Note::Lost(why) => eprintln!("flotilla: {why}; reaching it again"),
     };
-    match view(&attach, &reach, &[&Cleat::default()], &mut note).await {
+    // Boxed, so no other command's stack holds the viewer's state: Windows' main thread has 1 MiB.
+    match Box::pin(view(&attach, &reach, &[&Cleat::default()], &mut note)).await {
         Ok(Ended::Exited(status)) => std::process::exit(status.unwrap_or(1)),
         Ok(Ended::Facet(why)) | Err(why) => {
             eprintln!("flotilla: {why}");
