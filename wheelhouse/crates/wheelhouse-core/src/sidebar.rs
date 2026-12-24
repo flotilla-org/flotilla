@@ -1922,6 +1922,12 @@ impl Sidebar {
         self.following.selected(workspace, of)?.opens(&self.managed).map(|(entity, _)| entity)
     }
 
+    /// Say whether the follower of slot `of` has something of its own to show
+    /// with nothing selected, so that it can be entered then too.
+    pub fn stand_selection(&mut self, workspace: WorkspaceId, of: &str, stands: bool) -> bool {
+        self.following.stand(workspace, of, stands)
+    }
+
     /// Bring the follower of slot `of` in front, or the followed View again,
     /// where only one fits.
     pub fn enter_selection(&mut self, workspace: WorkspaceId, of: &str, entered: bool) -> bool {

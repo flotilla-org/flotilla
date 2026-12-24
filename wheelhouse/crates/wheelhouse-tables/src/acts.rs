@@ -104,9 +104,35 @@ impl Table {
 
     /// Runs button `button` of [`Table::acts`] with `text`.
     pub fn press(&mut self, grid: &mut Grid, button: usize, text: &str) -> Result<(), String> {
-        let acts = self.acts();
-        let button = acts.buttons.get(button).ok_or("no such button")?.clone();
-        let act = &acts.acts[button.act];
+        let (act, given) = self.acts().pressed(button, text)?;
+        self.run_act(grid, act, &given)
+    }
+
+    /// Runs act `act` with a text for each of its fields, in order: an error
+    /// says which one can't be sent as it is.
+    pub fn run_act(&mut self, grid: &mut Grid, act: usize, given: &[impl AsRef<str>]) -> Result<(), String> {
+        let act = self.acts().acts.get(act).ok_or("no such act")?;
+        let (verb, values) = (act.verb.clone(), act.values(given)?);
+        self.act(&verb, &values, grid).then_some(()).ok_or_else(|| "its server no longer offers it".to_owned())
+    }
+
+    /// How the last act on the selected item stands, by its row's mark.
+    pub fn acting<'a>(&self, grid: &'a mut Grid) -> Acting<'a> {
+        self.selected_row().map_or(Acting::Idle, |row| acting(grid, row))
+    }
+
+    /// As [`Table::acting`], of the item at `address`; `None` once it left.
+    pub fn acting_on<'a>(&self, grid: &'a mut Grid, address: &str) -> Option<Acting<'a>> {
+        self.row_of(address).map(|row| acting(grid, row))
+    }
+}
+
+impl Acts {
+    /// What pressing button `button` with `text` runs: an act, with a text for
+    /// each of its fields.
+    pub(crate) fn pressed(&self, button: usize, text: &str) -> Result<(usize, Vec<String>), String> {
+        let button = self.buttons.get(button).ok_or("no such button")?;
+        let act = &self.acts[button.act];
         let mut given = vec![String::new(); act.fields.len()];
         if let Some((field, option)) = button.option {
             given[field].clone_from(&act.fields[field].options[option]);
@@ -114,18 +140,19 @@ impl Table {
         if let Some(field) = button.text {
             given[field] = text.to_owned();
         }
-        self.run_act(grid, button.act, &given)
+        Ok((button.act, given))
     }
+}
 
-    /// Runs act `act` with a text for each of its fields, in order: an error
-    /// says which one can't be sent as it is.
-    pub fn run_act(&mut self, grid: &mut Grid, act: usize, given: &[impl AsRef<str>]) -> Result<(), String> {
-        let act = self.acts().acts.get(act).ok_or("no such act")?;
-        if !act.unavailable.is_empty() {
-            return Err(act.unavailable.clone());
+impl Act {
+    /// Its parameters, from a text for each of its fields: an error says which
+    /// one can't be sent as it is.
+    pub(crate) fn values(&self, given: &[impl AsRef<str>]) -> Result<Vec<(String, ParamValue)>, String> {
+        if !self.unavailable.is_empty() {
+            return Err(self.unavailable.clone());
         }
         let mut values = Vec::new();
-        for (at, field) in act.fields.iter().enumerate() {
+        for (at, field) in self.fields.iter().enumerate() {
             let text = given.get(at).map_or("", |text| text.as_ref());
             if text.trim().is_empty() {
                 if field.required {
@@ -143,22 +170,11 @@ impl Table {
             };
             values.push((field.name.clone(), value));
         }
-        let verb = act.verb.clone();
-        self.act(&verb, &values, grid).then_some(()).ok_or_else(|| "its server no longer offers it".to_owned())
-    }
-
-    /// How the last act on the selected item stands, by its row's mark.
-    pub fn acting<'a>(&self, grid: &'a mut Grid) -> Acting<'a> {
-        self.selected_row().map_or(Acting::Idle, |row| acting(grid, row))
-    }
-
-    /// As [`Table::acting`], of the item at `address`; `None` once it left.
-    pub fn acting_on<'a>(&self, grid: &'a mut Grid, address: &str) -> Option<Acting<'a>> {
-        self.row_of(address).map(|row| acting(grid, row))
+        Ok(values)
     }
 }
 
-fn acting(grid: &mut Grid, row: Key) -> Acting<'_> {
+pub(crate) fn acting(grid: &mut Grid, row: Key) -> Acting<'_> {
     match grid.snapshot().action_mark(row) {
         Some(ActionMark::Pending { .. }) => Acting::Pending,
         Some(ActionMark::Failed { reason }) => Acting::Failed(reason),
@@ -218,7 +234,7 @@ impl Described {
 /// its subject's table, so a row only *about* that subject holds none of them,
 /// or its own of the same name: there the address gives the name, and a
 /// template naming anything else gives way to a plain question.
-fn confirm(verb: &Verb, target: &VerbTarget, row: &Fields) -> String {
+pub(crate) fn confirm(verb: &Verb, target: &VerbTarget, row: &Fields) -> String {
     if !target.about {
         return confirm_text(verb, row).unwrap_or_default();
     }
@@ -233,7 +249,7 @@ fn confirm(verb: &Verb, target: &VerbTarget, row: &Fields) -> String {
     asks
 }
 
-fn act(catalogue: &Catalogue, verb: &Verb, availability: &Availability, confirm: String, given: impl Fn(&Param) -> bool) -> Act {
+pub(crate) fn act(catalogue: &Catalogue, verb: &Verb, availability: &Availability, confirm: String, given: impl Fn(&Param) -> bool) -> Act {
     Act {
         verb: verb.name.clone(),
         label: verb.label.clone(),
@@ -271,7 +287,7 @@ fn field(param: &Param) -> Field {
 
 /// `act` as buttons under a text box, where that is all it needs: one, or
 /// one for each option of the choice it needs, its first last.
-fn buttons(at: usize, act: &Act) -> Vec<Button> {
+pub(crate) fn buttons(at: usize, act: &Act) -> Vec<Button> {
     let of = |kind: FieldKind| act.fields.iter().enumerate().filter(move |(_, field)| field.kind == kind);
     let mut choices = of(FieldKind::Choice).filter(|(_, field)| field.required);
     let mut texts = of(FieldKind::Text);

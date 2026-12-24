@@ -133,6 +133,21 @@ impl ActViews {
             needs_text: button.needs_text as u32,
         }));
     }
+
+    /// What was filled from `from`, the last one run standing as `acting`.
+    fn view(&self, from: &Acts, acting: Acting<'_>) -> WheelhouseTableActs {
+        WheelhouseTableActs {
+            acts: nonnull(&self.acts),
+            acts_len: self.acts.len(),
+            buttons: nonnull(&self.buttons),
+            buttons_len: self.buttons.len(),
+            more: from.more as u32,
+            has_text: from.text.is_some() as u32,
+            text: Text::borrowed(from.text.as_deref().unwrap_or("")),
+            acting: standing(acting),
+            reason: Text::borrowed(if let Acting::Failed(reason) = acting { reason } else { "" }),
+        }
+    }
 }
 
 /// Whether the table is laid out as a list: its row headers are each row's
@@ -190,23 +205,7 @@ pub unsafe extern "C" fn wheelhouse_table_acts(table: *mut WheelhouseTable, out:
     }
     let acts = t.table.acts();
     t.acts.fill(acts);
-    let (has_text, text) = (acts.text.is_some() as u32, Text::borrowed(acts.text.as_deref().unwrap_or("")));
-    let has_more = acts.more as u32;
-    let acting = t.table.acting(grid);
-    let reason = if let Acting::Failed(reason) = acting { reason } else { "" };
-    let acting = standing(acting);
-    let views = &t.acts;
-    let acts = WheelhouseTableActs {
-        acts: nonnull(&views.acts),
-        acts_len: views.acts.len(),
-        buttons: nonnull(&views.buttons),
-        buttons_len: views.buttons.len(),
-        more: has_more,
-        has_text,
-        text,
-        acting,
-        reason: Text::borrowed(reason),
-    };
+    let acts = t.acts.view(acts, t.table.acting(grid));
     // SAFETY: the caller's contract.
     unsafe { out.write(acts) };
     1
@@ -269,6 +268,59 @@ pub unsafe extern "C" fn wheelhouse_table_act_run(
         })
     };
     ran.is_some() as u32
+}
+
+/// What sends a message to whom an inbox's messages go to, whatever is
+/// selected in it, and in address_out where those are: as
+/// wheelhouse_table_acts, borrowed until the next wheelhouse_table_message. Its
+/// text says whom it is to. 0, writing nothing, for any other table, one's own
+/// inbox, and while they take none.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_table_message(
+    table: *mut WheelhouseTable,
+    out: *mut WheelhouseTableActs,
+    address_out: *mut Text,
+) -> u32 {
+    // SAFETY: the caller's contract.
+    let (Some((t, _)), false) = (unsafe { table_and_grid(table) }, out.is_null() || address_out.is_null()) else {
+        return 0;
+    };
+    let Some((address, acts)) = t.table.message() else {
+        return 0;
+    };
+    t.message.fill(acts);
+    let mut view = t.message.view(acts, Acting::Idle);
+    let address = Text::borrowed(address);
+    let sending = t.table.sending();
+    view.acting = standing(sending);
+    view.reason = Text::borrowed(if let Acting::Failed(reason) = sending { reason } else { "" });
+    // SAFETY: the caller's contract.
+    unsafe {
+        out.write(view);
+        address_out.write(address);
+    }
+    1
+}
+
+/// Sends text by button index of wheelhouse_table_message.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_table_message_send(
+    table: *mut WheelhouseTable,
+    index: usize,
+    text: Text,
+    error_out: *mut *mut c_char,
+) -> u32 {
+    // SAFETY: the caller's contract.
+    let sent = unsafe { pure(error_out, || table_and_grid(table).ok_or("no table")?.0.table.send(index, text.borrow()?)) };
+    sent.is_some() as u32
+}
+
+/// WHEELHOUSE_ACTING_*: how the last message sent stands, though its box is no
+/// longer offered.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_table_message_sending(table: *mut WheelhouseTable) -> u32 {
+    // SAFETY: the caller's contract.
+    unsafe { table_and_grid(table) }.map_or(WHEELHOUSE_ACTING_GONE, |(t, _)| standing(t.table.sending()))
 }
 
 /// A row as one line, for a summary.

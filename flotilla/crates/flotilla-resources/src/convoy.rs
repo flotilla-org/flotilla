@@ -1727,6 +1727,12 @@ impl CrewWorkPhase {
     pub fn is_terminal(self) -> bool {
         matches!(self, Self::Done | Self::HandedBack | Self::Failed | Self::Ended)
     }
+
+    /// Whether a crew member of a live convoy can be sent a message: its work began, and it neither
+    /// failed nor handed it back.
+    pub fn takes_messages(self) -> bool {
+        matches!(self, Self::Working | Self::Interrupted | Self::Stalled | Self::Done)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

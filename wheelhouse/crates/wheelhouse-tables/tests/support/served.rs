@@ -7,9 +7,10 @@ use std::time::{Duration, Instant};
 
 use binnacle_core::{Action, Axis, Edge, Effect, Grid, Key, Viewport};
 use binnacle_described::{Row, Schema, Wire};
+use binnacle_described_http::Endpoint;
 use binnacle_testkit::fake_tables::{FakeTable, FakeTables, Request, Running, Step};
 use serde_json::json;
-use wheelhouse_tables::{Link, Metrics, Table};
+use wheelhouse_tables::{inbox, Link, Metrics, Table};
 
 const METRICS: Metrics = Metrics { line: 20.0, digit: 8.0 };
 const WAIT: Duration = Duration::from_secs(10);
@@ -134,6 +135,20 @@ pub fn verbs_params() -> FakeTable {
     FakeTable::new("verbs_params", schema)
 }
 
+/// A row of `verbs_params`.
+pub fn param(verb: &str, name: &str, label: &str, ty: &str, required: bool, options: Option<&[&str]>) -> Row {
+    [
+        ("verb", text(verb)),
+        ("name", text(name)),
+        ("label", text(label)),
+        ("type", text(ty)),
+        ("required", Wire::Bool(required)),
+        ("options", options.map_or(Wire::Null, |options| Wire::Array(options.iter().map(|option| text(option)).collect()))),
+    ]
+    .map(|(name, value)| (name.to_owned(), value))
+    .into()
+}
+
 /// A server holding `table` and the verbs; a run of `convoy.look` is done.
 pub fn server(table: FakeTable) -> Running {
     FakeTables::new()
@@ -151,6 +166,55 @@ pub fn server(table: FakeTable) -> Running {
         })
         .start()
         .expect("the fake starts")
+}
+
+pub fn hand(name: &str, message: Option<&str>) -> Row {
+    [
+        ("address", text(&format!("fleet:f/ship:s/hand:{name}"))),
+        ("name", text(name)),
+        ("ship", text("fleet:f/ship:s")),
+        ("hails", message.map_or(Wire::Null, text)),
+    ]
+    .map(|(name, value)| (name.to_owned(), value))
+    .into()
+}
+
+/// The hands of a ship, by the inbox of each, beside `inbox`.
+pub fn crewed(inbox: FakeTable, hands: Vec<Row>) -> Running {
+    let schema = Schema::from_json(&json!({
+        "fields": [
+            {"name": "address", "type": "string", "whereOperators": ["=="]},
+            {"name": "name", "type": "string", "roles": ["caption"]},
+            {"name": "ship", "type": "string"},
+            {"name": "hails", "type": "string", "roles": ["message"]},
+        ],
+        "primaryKey": ["address"],
+        "about": [{"kind": "ship", "field": "ship", "fills": {"hand": {"field": "address", "segment": "hand"}}}],
+    }))
+    .unwrap();
+    let mut secret = verb("ship.secret", "ship", "Whisper", "write");
+    secret.insert("crew_only".into(), Wire::Bool(true));
+    let verbs = verbs().with_rows(vec![verb("ship.hail", "ship", "Hail", "write"), verb("letter.bin", "letter", "Bin", "write"), secret]);
+    let params = verbs_params().with_rows(vec![
+        param("ship.hail", "hand", "Hand", "string", false, None),
+        param("ship.hail", "words", "Words", "text", true, None),
+        param("ship.secret", "words", "Words", "text", true, None),
+    ]);
+    let hail = |request: &Request| {
+        let run: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+        let outcome = match run["params"]["words"].as_str() {
+            Some("Mutiny") => json!({"subject": run["subjects"][0], "status": "refused", "reason": "not on this ship"}),
+            _ => json!({"subject": run["subjects"][0], "status": "done"}),
+        };
+        (200, serde_json::to_vec(&json!({"invocation": run["invocation"], "outcomes": [outcome]})).unwrap())
+    };
+    let fake = FakeTables::new().table(inbox).table(FakeTable::new("crew", schema).with_rows(hands)).table(verbs).table(params);
+    fake.heartbeat(Duration::from_secs(3600)).route("POST", "/verbs/ship.hail", hail).start().expect("the fake starts")
+}
+
+pub fn inbox_of(fake: &Running, name: &str) -> Host {
+    let endpoint = Endpoint::Tcp(fake.url().unwrap());
+    Host::open_link(&Link::subscribed(&inbox::link(&format!("fleet:f/ship:s/hand:{name}")), &endpoint, "person:me").unwrap())
 }
 
 /// A table open on one of `fake`'s tables, and every Effect its pump handed

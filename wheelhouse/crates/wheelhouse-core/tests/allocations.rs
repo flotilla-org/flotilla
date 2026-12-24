@@ -245,12 +245,14 @@ fn an_idle_frame_of_a_following_view_allocates_nothing() {
     let selection = |item| Selection { item, title: "Which file?", about: &about, text: "Which file is it in?" };
     sidebar.select(desk, "u:0", Some(&selection(&items[0])));
     sidebar.set_draft(&items[0], "the first");
+    sidebar.stand_selection(desk, "u:0", true);
     let idle = allocations(|| {
         for _ in 0..1000 {
             assert!(!sidebar.select(desk, "u:0", Some(&selection(&items[0]))));
             let (_, of, selected) = sidebar.followed(desk, &panel).unwrap();
             black_box((sidebar.draft(&selected.unwrap().item), sidebar.selection_opens(desk, of)));
             black_box(sidebar.following_shows(desk, of, 900.0, 700.0));
+            sidebar.stand_selection(desk, "u:0", true);
             black_box(sidebar.content_revision());
         }
     });

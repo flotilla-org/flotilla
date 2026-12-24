@@ -1,28 +1,20 @@
 //! The `vessels` table: each work's newest vessel launch as [`vessel_reads`] reads it, at every
 //! home. Its rows are read from the engine's records as they are asked for, and nothing is kept.
 
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, OnceLock},
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 use flotilla_protocol::table::Row;
 use flotilla_resources::{
-    crew_changes,
     lifecycle_reads::LifecycleReads,
     vessel_reads::{self, VesselRead},
     Convoy, Resource,
 };
-use flotilla_schema::{
-    reads::{attributed, caller},
-    ColumnType, Described, Layout, TableSet,
-};
+use flotilla_schema::{ColumnType, Described, Layout, TableSet};
 use flotilla_store::{ConvoyIdentity, VESSELS};
-use futures::StreamExt;
 use serde_json::json;
-use tokio::{sync::watch, task::AbortHandle};
+use tokio::sync::watch;
 
-use super::memory_tables::MemoryTable;
+use super::{crew_changes_count::CrewChangesCount, memory_tables::MemoryTable};
 
 const NAME: &str = "metadata.name";
 const CONVOY: &str = "convoy";
@@ -47,38 +39,15 @@ const COLUMNS: &[(&str, ColumnType, bool, &str)] = &[
     (CREATED, ColumnType::Timestamp, true, "Created"),
 ];
 
-/// The vessels `reads` hold, as a table. It counts their changes once followed.
+/// The vessels `reads` hold, as a table.
 pub(super) struct VesselTable {
     reads: Arc<dyn LifecycleReads>,
-    changes: Arc<watch::Sender<u64>>,
-    following: OnceLock<AbortHandle>,
+    changes: Arc<CrewChangesCount>,
 }
 
 impl VesselTable {
-    pub(super) fn new(reads: Arc<dyn LifecycleReads>) -> Self {
-        Self { reads, changes: Arc::default(), following: OnceLock::new() }
-    }
-
-    /// Counts each change to what a vessel reads from now on, until this table is dropped.
-    pub(super) fn follow(&self) {
-        self.following.get_or_init(|| {
-            let mut followed = crew_changes::changes(Arc::clone(&self.reads)).ready_chunks(256);
-            let changes = Arc::clone(&self.changes);
-            tokio::spawn(attributed(caller("vessels table"), async move {
-                while followed.next().await.is_some() {
-                    changes.send_modify(|changes| *changes += 1);
-                }
-            }))
-            .abort_handle()
-        });
-    }
-}
-
-impl Drop for VesselTable {
-    fn drop(&mut self) {
-        if let Some(following) = self.following.get() {
-            following.abort();
-        }
+    pub(super) fn new(reads: Arc<dyn LifecycleReads>, changes: Arc<CrewChangesCount>) -> Self {
+        Self { reads, changes }
     }
 }
 
@@ -110,7 +79,7 @@ impl MemoryTable for VesselTable {
     /// One row of each name: this home's launch, else another's.
     fn rows(&self) -> Result<(Vec<Row>, u64), String> {
         // Counted before the read, so a change during it is counted after these rows.
-        let counted = *self.changes.borrow();
+        let counted = self.changes.now();
         let mut rows = BTreeMap::new();
         for vessel in vessel_reads::listed(self.reads.as_ref())? {
             let here = vessel.here;

@@ -6,6 +6,7 @@
 //! cells draw; the Grid over it is the host's, which pumps it each frame.
 
 mod acts;
+mod addressee;
 mod described;
 pub mod inbox;
 mod items;

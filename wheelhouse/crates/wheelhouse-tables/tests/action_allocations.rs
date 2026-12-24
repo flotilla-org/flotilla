@@ -11,8 +11,10 @@ use std::cell::Cell;
 use std::time::Duration;
 
 use binnacle_core::{Action, Viewport};
-use binnacle_testkit::fake_tables::Step;
-use served::{convoy, convoys, server, Host};
+use binnacle_described::Schema;
+use binnacle_testkit::fake_tables::{FakeTable, Step};
+use serde_json::json;
+use served::{convoy, convoys, crewed, hand, inbox_of, server, Host};
 use wheelhouse_tables::Link;
 
 struct Counting;
@@ -161,4 +163,38 @@ fn an_idle_frame_of_a_list_and_what_can_be_done_with_its_item_allocates_nothing(
     eprintln!("a list: idle frames 0 allocations, one that took in a row {busy}");
     let after = (0..20).map(|_| allocations(|| list_frame(&mut host))).max();
     assert_eq!(after, Some(0), "a changed row costs one frame");
+}
+
+#[test]
+fn an_idle_frame_of_a_message_box_allocates_nothing() {
+    let schema = json!({"fields": [
+        {"name": "address", "type": "string"},
+        {"name": "to", "type": "string", "whereOperators": ["=="]},
+        {"name": "state", "type": "string", "whereOperators": ["=="], "sortable": true},
+        {"name": "at", "type": "datetime", "sortable": true},
+    ], "primaryKey": ["address"]});
+    let empty = FakeTable::new("inbox", Schema::from_json(&schema).unwrap());
+    let fake = crewed(empty, vec![hand("ann", Some("ship.hail"))]);
+    let mut host = inbox_of(&fake, "ann");
+    let message_frame = |host: &mut Host| {
+        list_frame(host);
+        let _ = (host.table.message().is_some(), host.table.sending());
+    };
+    let offered = |host: &mut Host, offered: bool| host.until("the box", |h| h.table.message().is_some() == offered);
+    offered(&mut host, true);
+    // What came with the opening is taken in once its row's change is.
+    let hail = |message| Step::Upsert { table: "crew".into(), row: hand("ann", message) };
+    fake.push(hail(None));
+    offered(&mut host, false);
+    fake.push(hail(Some("ship.hail")));
+    let busy = loop {
+        host.wait();
+        let cost = allocations(|| message_frame(&mut host));
+        if host.table.message().is_some() {
+            break cost;
+        }
+    };
+    let idle = (0..200).map(|_| allocations(|| message_frame(&mut host))).max();
+    eprintln!("a message box: idle frames {idle:?} allocations, one that took in whom it is for {busy}");
+    assert_eq!(idle, Some(0));
 }

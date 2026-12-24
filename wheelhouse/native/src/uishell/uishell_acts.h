@@ -47,6 +47,14 @@ struct UIShell_Acts
   WheelhouseTable *table;
   String8 item;
   WheelhouseTableActs acts;
+  // It sends a message to whom the inbox's messages go to, whatever is
+  // selected.
+  B32 message;
+  // Names its boxes, apart from the other's on the page.
+  String8 id;
+  // Whose More button it has: its own, or the selected item's where that is
+  // all the item has.
+  UIShell_Acts *more;
   const WheelhouseAct *form;
   U64 form_index;
   F32 width;
@@ -67,6 +75,7 @@ struct UIShell_Acts
 
 internal F32 uishell_acts_begin(UIShell_Acts *a, UIShell_ActsState *s, UIShell_Look *l, UI_Box *page, UIShell_PageFocus *focus, WheelhouseCore *core,
                                 String8 item, WheelhouseTable *table, F32 width);
+internal F32 uishell_message_begin(UIShell_Acts *a, UIShell_ActsState *s, UIShell_Acts *item, F32 width);
 internal void uishell_acts_end(UIShell_Acts *a, Rng2F32 rect);
 internal B32 uishell_acts_back(UIShell_Acts *a);
 

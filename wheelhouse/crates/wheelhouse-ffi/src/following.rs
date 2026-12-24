@@ -145,6 +145,14 @@ pub unsafe extern "C" fn wheelhouse_draft_set(h: *mut WheelhouseCore, item: Text
     .is_some() as u32
 }
 
+/// Say whether slot `of`'s follower has something of its own to show with
+/// nothing selected in `of`, so that it can be entered then too. Returns whether
+/// it changed; the same again allocates nothing.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_selection_stands(h: *mut WheelhouseCore, workspace: WorkspaceIdView, of: Text, stands: u32) -> u32 {
+    run(h, ptr::null_mut(), |h| Ok(h.sidebar.stand_selection(workspace.into(), of.borrow()?, stands != 0))).unwrap_or(false) as u32
+}
+
 /// Bring slot `of`'s follower in front (`entered`), or `of` itself again,
 /// where only one of them fits. Returns whether it changed.
 #[no_mangle]

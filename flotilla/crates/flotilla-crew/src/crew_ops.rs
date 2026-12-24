@@ -2137,13 +2137,8 @@ impl CrewService {
             .iter()
             .flat_map(|(vessel, crew)| crew.iter().map(move |(role, state)| (vessel, role, state)))
             .filter(|(vessel, role, state)| {
-                matches!(
-                    state.phase,
-                    flotilla_resources::CrewWorkPhase::Working
-                        | flotilla_resources::CrewWorkPhase::Interrupted
-                        | flotilla_resources::CrewWorkPhase::Stalled
-                        | flotilla_resources::CrewWorkPhase::Done
-                ) && requested_vessel.is_none_or(|requested| requested == vessel.as_str())
+                state.phase.takes_messages()
+                    && requested_vessel.is_none_or(|requested| requested == vessel.as_str())
                     && requested_role.is_none_or(|requested| requested == role.as_str())
             })
             .map(|(vessel, role, _)| (vessel.clone(), role.clone()))

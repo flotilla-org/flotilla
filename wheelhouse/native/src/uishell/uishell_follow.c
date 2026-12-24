@@ -112,6 +112,9 @@ uishell_follow_report(RD_ViewAddress view, WheelhouseTable *table)
   // Until it has its Slot, what is selected waits in the table.
   UIShell_FollowSlot slot = uishell_follow_slot(view);
   if(!slot.sidebar) { return; }
+  WheelhouseTableActs message = {0};
+  WheelhouseText address = {0};
+  wheelhouse_selection_stands(slot.sidebar->core, slot.workspace, uishell_sidebar_text(slot.key), wheelhouse_table_message(table, &message, &address));
   B32 changed = wheelhouse_table_poll_selection(table);
   WheelhouseTableSelection row = {0};
   B32 some = wheelhouse_table_selection(table, &row);
@@ -369,7 +372,9 @@ uishell_follow_begin(UIShell_FollowFrame *f, WH_ViewContext *ctx)
   F32 top = uishell_follow_header(f, l, &slot, &followed, view);
   F32 acts_h = uishell_acts_begin(&f->acts, &f->state->acts, l, f->page, &f->state->focus, slot.sidebar->core, uishell_sidebar_string(followed.item),
                                   uishell_table_from_view(list), dim.x);
-  F32 bottom = Max(top + 1, dim.y - acts_h);
+  F32 message_h = uishell_message_begin(&f->message, &f->state->message, &f->acts, dim.x);
+  if(f->acts.height == 0) { acts_h = 0; }
+  F32 bottom = Max(top + 1, dim.y - acts_h - message_h);
   Rng2F32 content = r2f32p(0, top, dim.x, bottom);
   UI_Parent(f->page) UI_Rect(content)
   {
@@ -381,18 +386,21 @@ uishell_follow_begin(UIShell_FollowFrame *f, WH_ViewContext *ctx)
                                followed.state == WHEELHOUSE_FOLLOW_CLOSED ? str8_lit("The panel this followed is closed.") : str8_lit("Choose something from the list."));
     }
   }
-  uishell_acts_end(&f->acts, r2f32p(0, bottom, dim.x, dim.y));
+  uishell_acts_end(&f->acts, r2f32p(0, bottom, dim.x, bottom + acts_h));
+  uishell_acts_end(&f->message, r2f32p(0, bottom + acts_h, dim.x, dim.y));
+  UI_Key first = ui_key_match(f->acts.first, ui_key_zero()) ? f->message.first : f->acts.first;
   if(f->state->entered)
   {
     f->state->entered = 0;
     // To what one writes in, as a terminal's content keeps every key once in it.
-    uishell_page_focus(&f->state->focus, ui_key_match(f->acts.first, ui_key_zero()) ? f->stop : f->acts.first);
+    uishell_page_focus(&f->state->focus, ui_key_match(first, ui_key_zero()) ? f->stop : first);
   }
   // A press in the content takes the keys there; it stays the content's.
   for(UI_Event *evt = 0; ui_next_event(&evt);)
   {
     Vec2F32 at = sub_2f32(evt->pos, f->page->rect.p0);
-    if(evt->kind == UI_EventKind_Press && evt->key == WM_Key_LeftMouseButton && contains_2f32(content, at) && !contains_2f32(f->acts.menu, at))
+    if(evt->kind == UI_EventKind_Press && evt->key == WM_Key_LeftMouseButton && contains_2f32(content, at) &&
+       !contains_2f32(f->acts.menu, at) && !contains_2f32(f->message.menu, at))
     {
       f->state->acts.more = 0;
       uishell_page_focus(&f->state->focus, f->stop);

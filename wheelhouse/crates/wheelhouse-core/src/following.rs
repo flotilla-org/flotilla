@@ -85,6 +85,14 @@ struct Followed {
     selected: Option<Selected>,
     /// Where only one of the two fits, the follower is the one in front.
     entered: bool,
+    /// The follower has something of its own to show with nothing selected.
+    stands: bool,
+}
+
+impl Followed {
+    fn enterable(&self) -> bool {
+        self.selected.is_some() || self.stands
+    }
 }
 
 #[derive(Debug, Default)]
@@ -114,7 +122,7 @@ impl Following {
             Some(selection) => followed.selected.get_or_insert_with(Selected::default).set(selection),
             None => {
                 followed.selected = None;
-                followed.entered = false;
+                followed.entered &= followed.stands;
             }
         }
         true
@@ -124,12 +132,26 @@ impl Following {
         self.followed.get(&workspace)?.get(slot)?.selected.as_ref()
     }
 
-    /// Returns whether it changed. Only an item can be entered.
+    /// Returns whether it changed; the same again allocates nothing.
+    pub(crate) fn stand(&mut self, workspace: WorkspaceId, slot: &str, stands: bool) -> bool {
+        let kept = self.followed.get_mut(&workspace).and_then(|slots| slots.get_mut(slot));
+        let followed = match kept {
+            Some(followed) => followed,
+            None if !stands => return false,
+            None => self.followed.entry(workspace).or_default().entry(slot.to_owned()).or_default(),
+        };
+        let changed = std::mem::replace(&mut followed.stands, stands) != stands;
+        followed.entered &= followed.enterable();
+        changed
+    }
+
+    /// Returns whether it changed. Only an item, or a follower that has
+    /// something to show without one, can be entered.
     pub(crate) fn enter(&mut self, workspace: WorkspaceId, slot: &str, entered: bool) -> bool {
         let Some(followed) = self.followed.get_mut(&workspace).and_then(|slots| slots.get_mut(slot)) else {
             return false;
         };
-        let entered = entered && followed.selected.is_some();
+        let entered = entered && followed.enterable();
         std::mem::replace(&mut followed.entered, entered) != entered
     }
 
