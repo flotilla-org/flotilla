@@ -1,0 +1,78 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Picker: picked or default</title><style>
+:root{--bg:#1b1b1b;--card:#262626;--hover:#333;--menu:#2d2d2d;--edge:#454545;--ink:#ececec;--mute:#a8a8a8;--faint:#858585;--accent:#d97757}
+*{box-sizing:border-box}body{margin:0;background:#0f0f0f;color:var(--ink);font:14px/1.5 -apple-system,system-ui,sans-serif;min-height:100vh;display:flex;flex-direction:column}
+button,textarea,input{font:inherit;color:inherit;background:none;border:0;padding:0}button{cursor:pointer;text-align:left}
+:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.sw{display:flex;gap:4px;padding:10px 14px 4px;align-items:center;flex-wrap:wrap;color:var(--mute)}.sw button{padding:5px 12px;border-radius:99px}.sw button[aria-pressed=true]{background:var(--hover);color:var(--ink)}
+.note{padding:0 18px 12px;color:var(--mute);font-size:13px}
+.win{flex:1;background:var(--bg);margin:0 14px 14px;border-radius:12px;padding:28px 24px}.col{max-width:700px;margin:auto}
+h1{font-size:22px;font-weight:600;margin:0 0 18px}h2{font-size:12px;font-weight:500;color:var(--mute);margin:20px 0 8px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:10px}
+.t{background:var(--card);border-radius:14px;padding:12px 16px}.t:hover,.t.sel{background:var(--hover)}.t.sel{box-shadow:inset 0 0 0 1.5px var(--accent)}.t strong{font-weight:550;display:block}.t span{color:var(--mute);font-size:13px}
+.comp{background:var(--card);border-radius:18px;padding:14px 14px 10px 16px;margin-top:14px}.comp textarea{display:block;width:100%;resize:none;outline:0;height:52px}::placeholder{color:var(--faint)}
+.row{display:flex;gap:2px;align-items:center;font-size:13px;flex-wrap:wrap;margin-left:-8px}.chip{padding:3px 8px;border-radius:7px;white-space:nowrap}.chip:hover,.chip[aria-expanded=true]{background:var(--hover)}.chip i,.set i{font-style:normal;color:var(--mute);margin-left:5px}
+.go{margin-left:auto;width:32px;height:32px;border-radius:99px;background:var(--ink);color:#111;font-size:16px;text-align:center}.go:disabled{background:#444;color:#999;cursor:default}
+.opts{background:var(--card);border-radius:14px;margin-top:8px;padding:6px}.set{display:grid;grid-template-columns:90px minmax(0,1fr) minmax(0,1.3fr);gap:10px;width:100%;padding:5px 10px;border-radius:8px;font-size:13px}.set:hover,.set[aria-expanded=true]{background:var(--hover)}.set span:first-child,.set span:last-child{color:var(--mute)}
+.said{min-height:44px;margin-top:10px;color:var(--mute);font-size:13px}
+.menu{position:fixed;z-index:9;background:var(--menu);border:1px solid var(--edge);border-radius:12px;padding:5px;box-shadow:0 10px 30px #0009;font-size:13px;overflow:auto;max-width:calc(100vw - 16px)}
+.menu input{width:100%;padding:6px 10px;margin-bottom:4px;border-bottom:1px solid var(--edge);outline:0}
+.m{display:block;width:100%;padding:5px 10px;border-radius:7px}.m:hover,.m:focus{background:#404040;outline:0}.m b{font-weight:400;display:block}.m small{color:var(--mute);font-size:12px;display:block}.m.on b::after{content:" ✓";color:var(--accent)}.m[aria-disabled=true]{opacity:.6;cursor:default}
+.tb{display:grid;grid-template-columns:minmax(120px,1.4fr) 72px 96px minmax(120px,1.6fr);gap:10px;align-items:baseline}.tb small{display:inline}.hd{padding:3px 10px;color:var(--mute);font-size:12px}.num{text-align:right;font-variant-numeric:tabular-nums}
+.rule{border-top:1px solid var(--edge);margin:5px 4px}
+@media(max-width:600px){.tb{grid-template-columns:minmax(0,1fr) 62px 84px}.tb>:nth-child(4){display:none}.set{grid-template-columns:80px 1fr}.set span:last-child{display:none}}
+.line .t:not(.sel){box-shadow:inset 0 0 0 1px #3d3d3d}.line .comp,.line .opts{box-shadow:inset 0 0 0 1px #3d3d3d}
+.chip{color:var(--mute)}.chip.own{color:var(--ink);font-weight:550}
+.line2{display:flex;align-items:center;border-radius:8px}.line2 .set{flex:1;min-width:0}.set>span:nth-child(2){color:var(--mute)}.own .set>span:nth-child(2){color:var(--ink);font-weight:550}
+.undo{width:52px;padding:4px 0;border-radius:7px;color:var(--mute);font-size:13px;text-align:center;visibility:hidden}.undo:hover{background:var(--hover);color:var(--ink)}.own .undo{visibility:visible}
+</style>
+<div class="sw"><button id="line" aria-pressed="true">Subtle borders</button>Try typing: <button data-ex="Why does the resize get lost?">a question</button><button data-ex="Fix the typo in the README">a small fix</button><button data-ex="">nothing</button></div>
+<div class="note">Grey is a default and can still change. White is your pick and never changes by itself. The guesses here are a few fixed words, not a real model; cloud rows, prices and opencode are made up.</div>
+<div class="win line" id="win"><div class="col"><h1>New in <span id="title"></span></h1><h2>Give an agent work</h2><div class="grid" id="tiles"></div>
+<div class="comp"><textarea id="msg" aria-label="Message"></textarea><div class="row" id="chips"></div></div>
+<div class="opts" id="opts"></div><div class="said" id="said" role="status"></div></div></div>
+<script>
+const $=i=>document.getElementById(i),q=x=>document.querySelector(x),esc=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
+const work=[['Talk it through','One agent, open until you end it','What do you want to talk about?'],['Make a change','One agent takes it to a pull request','What should change?'],['Make a change, reviewed','A second agent reviews the first','What should change?'],['Do a job, report back','One agent, no pull request','What do you need done?']];
+const machines=[['b2','1 of 1','paid for','dedicated crew box'],['b1','1 of 1','paid for','dedicated crew box'],['b3','1 of 1','paid for','dedicated crew box'],['feta, in Docker','13 of 20','paid for','20 GB of memory each'],['Cloud sandbox, 4 cores','any','$0.20/hour','starts in seconds'],['Cloud sandbox, 16 cores','any','$0.80/hour','for heavy builds'],['udder, in Docker','0 of 2','paid for','full now',1],['kiwi','','paid for','cannot run crews in Docker',1]];
+const s={project:'flotilla',model:'',harness:'',machine:''};let sel=1,menu=null,from=null;
+const fam=m=>m.startsWith('claude')?'claude':'codex',runs={'claude-code':['claude'],codex:['codex'],opencode:['claude','codex']};
+// What each setting is when nobody picks it, and why.
+const usual={project:()=>['flotilla','where you opened this'],
+ model:()=>{const t=$('msg').value.toLowerCase();
+  if(s.harness&&s.harness==='codex')return['codex-default','what codex runs'];
+  if(/why|design|plan|how should|investigate/.test(t))return['claude-opus','looks like a question to think through'];
+  if(/typo|rename|bump|small/.test(t)&&s.harness!=='claude-code')return['codex-default','looks like a small fix'];
+  return['claude-sonnet','the usual one, from your weights']},
+ harness:()=>{const m=val('model');return fam(m)==='claude'?['claude-code','goes with '+m]:['codex','goes with '+m]},
+ machine:()=>['Cheapest that fits','b2 now: free, and already paid for']};
+const val=k=>s[k]||usual[k]()[0];
+const lists={project:()=>['flotilla','ghostty','katzensteg','porthole'].map(v=>({v})),
+ model:()=>[{v:''},...['claude-sonnet','claude-opus','claude-fable','codex-default'].map(v=>({v}))],
+ harness:()=>[{v:''},...Object.keys(runs).map(v=>{const no=!runs[v].includes(fam(val('model')));return{v,off:no,n:no?'does not run '+val('model'):''}})],
+ machine:()=>[{v:'',row:['Cheapest that fits','','','b2 now']},...machines.map(m=>({v:m[0],off:m[4],row:m}))]};
+$('tiles').innerHTML=work.map((t,i)=>`<button class="t" data-t="${i}"><strong>${t[0]}</strong><span>${t[1]}</span></button>`).join('');
+const pop='aria-haspopup="menu" aria-expanded="false"';
+$('chips').innerHTML=['project','model'].map(k=>`<button class="chip" data-m="${k}" ${pop}></button>`).join('')+'<button class="go" id="go" aria-label="Start">↑</button>';
+$('opts').innerHTML=['model','harness','machine'].map(k=>`<div class="line2" data-r="${k}"><button class="set" data-m="${k}" ${pop}></button><button class="undo" data-u="${k}" aria-label="Undo your ${k}">Undo</button></div>`).join('');
+function draw(){
+ $('title').textContent=s.project;document.querySelectorAll('.t').forEach((t,i)=>t.classList.toggle('sel',i===sel));
+ ['project','model'].forEach(k=>{const c=q(`.chip[data-m=${k}]`),own=k==='project'||!!s[k];c.innerHTML=esc(val(k))+'<i>⌄</i>';c.classList.toggle('own',own);c.setAttribute('aria-label',`${k}: ${val(k)}, ${own?'your pick':'default'}`)});
+ ['model','harness','machine'].forEach(k=>{const r=q(`[data-r=${k}]`);r.classList.toggle('own',!!s[k]);r.firstChild.innerHTML=`<span>${k[0].toUpperCase()+k.slice(1)}</span><span>${esc(val(k))}<i>⌄</i></span><span>${esc(s[k]?'your pick':usual[k]()[1])}</span>`});
+ $('msg').placeholder=work[sel][2];$('go').disabled=!$('msg').value.trim();
+}
+function close(back){if(!menu)return;menu.remove();menu=null;from.setAttribute('aria-expanded',false);if(back)from.focus()}
+function rows(k){const table=k==='machine';
+ return (table?'<div class="tb hd"><span>Machine</span><span class="num">Free</span><span class="num">Cost</span><span></span></div>':'')+lists[k]().map(o=>{const on=s[k]===o.v,at=`class="m ${table?'tb ':''}${on?'on':''}" data-o="${esc(o.v)}" role="menuitemradio" aria-checked="${on}" ${o.off?'aria-disabled="true"':''}`,r=o.row;
+ if(table)return `<button ${at}><b>${esc(r[0])}</b><span class="num">${r[1]}</span><span class="num">${r[2]}</span><small>${esc(r[3])}</small></button>`+(o.v?'':'<div class="rule"></div>');
+ if(o.v==='')return `<button ${at}><b>${k==='model'?'Suit the task':'Go with the model'}</b><small>${esc((()=>{const h=s[k];s[k]='';const u=usual[k]();s[k]=h;return u[0]+' now'})())}</small></button><div class="rule"></div>`;
+ return `<button ${at}><b>${esc(o.v)}</b>${o.n?`<small>${esc(o.n)}</small>`:''}</button>`}).join('')}
+function open(b){close();from=b;const k=b.dataset.m;menu=document.createElement('div');menu.className='menu';menu.dataset.k=k;menu.setAttribute('role','menu');menu.style.width=(k==='machine'?580:230)+'px';menu.innerHTML=rows(k);document.body.append(menu);b.setAttribute('aria-expanded',true);
+ const r=(b.classList.contains('set')?b.children[1]:b).getBoundingClientRect(),w=menu.offsetWidth,below=innerHeight-r.bottom-14,above=r.top-14,h=menu.scrollHeight+2,up=h>below&&above>below;
+ menu.style.maxHeight=Math.min(420,up?above:below)+'px';menu.style.left=Math.max(8,Math.min(r.left,innerWidth-w-8))+'px';if(up)menu.style.bottom=innerHeight-r.top+6+'px';else menu.style.top=r.bottom+6+'px';
+ (menu.querySelector('.on')||menu.querySelector('.m')).focus()}
+function set(k,v){s[k]=v;if(k==='model'&&s.harness&&!runs[s.harness].includes(fam(val('model'))))s.harness='';$('said').textContent='';draw()}
+document.onclick=e=>{const b=e.target.closest('button');if(menu&&menu.contains(e.target)){if(!b||b.getAttribute('aria-disabled'))return;const k=menu.dataset.k;close(true);set(k,b.dataset.o);return}
+ const same=menu&&b===from;close();if(!b)return;const d=b.dataset;if(d.m){if(!same)open(b)}else if(d.u)set(d.u,'');else if(d.t){sel=+d.t;draw();$('msg').focus()}else if('ex' in d){$('msg').value=d.ex;draw()}else if(b.id==='line'){const on=$('win').classList.toggle('line');b.setAttribute('aria-pressed',on)}else if(b.id==='go')$('said').textContent=`Would start "${work[sel][0]}" in ${s.project}, with ${val('model')} in ${val('harness')}, on ${s.machine||'the cheapest that fits (b2 now)'}.`};
+document.onkeydown=e=>{if(!menu)return;if(e.key==='Escape'){e.preventDefault();close(true)}else if(e.key==='Tab')close(true);else if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();const m=[...menu.querySelectorAll('.m')],i=m.indexOf(document.activeElement);m[(i+(e.key==='ArrowDown'?1:-1)+m.length)%m.length].focus()}};
+$('msg').oninput=draw;onresize=()=>close();draw();
+</script></html>
