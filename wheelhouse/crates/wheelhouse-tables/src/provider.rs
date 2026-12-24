@@ -430,7 +430,7 @@ impl Provider {
     /// following, nothing is sent and the answer says so at once.
     pub fn run(&mut self, ticket: Ticket, verb: &str, subject: Subject, reason: &str) {
         match self.binding.as_ref().and_then(Following::status) {
-            Some(status) => self.runs.refuse(ticket, format!("the fleet can't be reached ({status})")),
+            Some((_, says)) => self.runs.refuse(ticket, format!("the fleet can't be reached ({says})")),
             None => self.runs.start(ticket, verb, subject, reason, &self.watcher),
         }
     }
