@@ -5017,7 +5017,9 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
               {
                 String8 home = uishell_sidebar_string(node.entity.id);
                 UIShell_LocalGroup *group = local_header ? uishell_sidebar_local_group(split->owner_cfg, home) : 0;
-                uishell_picker_open(split->owner_cfg, group ? group->id : str8_zero(), project_header ? home : str8_zero());
+                CFG_Node *picker = uishell_picker_open(split->owner_cfg, group ? group->id : str8_zero(), project_header ? home : str8_zero());
+                if(project_header && picker != &cfg_nil_node)
+                { wheelhouse_picker_opened_from(state->core, uishell_sidebar_workspace(uishell_workspace_id_from_cfg(picker)), node.entity.provider); }
                 if(node.collapsed) { action = uishell_sidebar_toggle_intent(node); }
               }
             }

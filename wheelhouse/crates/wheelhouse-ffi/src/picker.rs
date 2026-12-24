@@ -131,6 +131,10 @@ struct Picker {
     /// The answer to the one request in flight, from the thread that waits for it.
     answer: Arc<Mutex<Option<Answer>>>,
     asking: bool,
+    /// Why no daemon can be asked, while there is a choice to make.
+    unasked: Option<String>,
+    /// The core's revision its daemon was found at.
+    seen: Option<u64>,
     /// The form changed since `shown` was made of it.
     changed: bool,
     shown: Shown,
@@ -244,6 +248,10 @@ impl Picker {
         }
         while self.changed && !self.asking {
             let Some(request) = self.form.wants() else { break };
+            if let Some(reason) = &self.unasked {
+                self.form.answered(request, Err(reason.clone()));
+                continue;
+            }
             if let Some(previews) = previews {
                 let answer = ask(previews, &request);
                 self.form.answered(request, answer.as_deref().map_err(String::clone));
@@ -290,10 +298,38 @@ fn picker(h: &mut WheelhouseCore, workspace: WorkspaceId) -> Result<&mut Picker,
     if !h.pickers.open.contains_key(&workspace) {
         let origin = h.sidebar.picker_origin(workspace)?;
         let form = Form::new(&origin, h.sidebar.picker_place(&origin));
-        let picker = Picker { form, answer: Default::default(), asking: false, changed: true, shown: Shown::default() };
+        let picker =
+            Picker { form, answer: Default::default(), asking: false, unasked: None, seen: None, changed: true, shown: Shown::default() };
         h.pickers.open.insert(workspace, picker);
     }
-    h.pickers.open.get_mut(&workspace).ok_or_else(|| "no picker".into())
+    // What is published says which fleet the picker's commands go to.
+    let revision = h.sidebar.revision();
+    let picker = h.pickers.open.get_mut(&workspace).ok_or("no picker")?;
+    if picker.seen != Some(revision) {
+        picker.seen = Some(revision);
+        let (daemon, unasked) = match h.sidebar.picker_daemon(workspace) {
+            Ok(daemon) => (daemon, None),
+            Err(reason) => (Vec::new(), Some(reason)),
+        };
+        let moved = picker.form.ask_at(daemon);
+        if moved || picker.unasked != unasked {
+            picker.form.retry();
+            picker.changed = true;
+        }
+        picker.unasked = unasked;
+    }
+    Ok(picker)
+}
+
+/// The picker in `workspace` was opened from a row of `provider`'s (its
+/// entity's), so it asks and starts in that row's fleet.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_picker_opened_from(h: *mut WheelhouseCore, workspace: WorkspaceIdView, provider: Text) {
+    run(h, ptr::null_mut(), |h| {
+        let provider = provider.read()?;
+        h.sidebar.picker_opened_from(workspace.into(), provider);
+        Ok(())
+    });
 }
 
 /// What the picker in `workspace` shows, asking flotilla for a preview when
