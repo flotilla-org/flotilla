@@ -237,7 +237,9 @@ batch's pull requests:
 
 - with more than one, the next batch is narrowed to the first half of them; if
   that passes it promotes, and the rest come back in the batch after; if it fails,
-  it narrows again;
+  it narrows again; if none of them can be tested any more (all closed, back in
+  draft, no longer green), the same pass drops the narrowing and batches everything
+  that is ready;
 - a failing batch of one names that pull request the suspect: it gets a comment
   and stays out of batches until its head changes;
 - a failing batch of none is `main` itself failing.
