@@ -8,14 +8,29 @@ here="$(cd "$(dirname "$0")/.." && pwd)"
 # Short, as sockets go under it.
 work="$(mktemp -d /tmp/wh.XXXXXX)"
 opened=""
+# The app and what it started, which share its process group. Told to end, it
+# saves its Dashboard first, making folders that are gone, so $work goes only
+# once they have all exited.
 finish() {
-  [ -z "$opened" ] || kill "$opened" 2>/dev/null || true
+  if [ -n "$opened" ]; then
+    kill "$opened" 2>/dev/null || true
+    for _ in $(seq 600); do
+      kill -0 -- "-$opened" 2>/dev/null || break
+      sleep 0.1
+    done
+    if kill -0 -- "-$opened" 2>/dev/null; then
+      echo "FAIL: still running 60 s after the app was told to end, so $work is left:" >&2
+      ps -axo pid,ppid,pgid,command | awk -v group="$opened" '$3 == group' >&2
+      exit 1
+    fi
+  fi
   rm -rf "$work"
 }
 trap finish EXIT
 fail() { echo "FAIL: $1" >&2; [ ! -f "$work/said" ] || cat "$work/said" >&2; exit 1; }
 user="$(id -un)"
-bare() { env -i HOME="$work/home" USER="$user" LOGNAME="$user" SHELL=/bin/zsh TMPDIR="$work/tmp" PATH=/usr/bin:/bin:/usr/sbin:/sbin "$@"; }
+bare_env=(env -i HOME="$work/home" USER="$user" LOGNAME="$user" SHELL=/bin/zsh TMPDIR="$work/tmp" PATH=/usr/bin:/bin:/usr/sbin:/sbin)
+bare() { "${bare_env[@]}" "$@"; }
 mkdir -p "$work/home" "$work/tmp" "$work/tender" "$work/apps"
 
 "$here/../rigging/apps/macos/Tender/build.sh" --adhoc --daemon "$daemon" --out "$work/tender"
@@ -48,8 +63,12 @@ chmod +x "$stand_in/Contents/MacOS/tenderctl"
 "$here/native/package-mac.sh" --adhoc --app "$app" --tender "$stand_in" --out "$work/stood-in" >/dev/null
 ditto -x -k "$work/stood-in/Wheelhouse.zip" "$work/apps"
 cd /
-bare "$work/apps/Wheelhouse.app/Contents/MacOS/wheelhouse" >"$work/said" 2>&1 &
+# Not through `bare`: $! would be the shell running the function, not the app.
+# `set -m` gives it a process group of its own.
+set -m
+"${bare_env[@]}" "$work/apps/Wheelhouse.app/Contents/MacOS/wheelhouse" >"$work/said" 2>&1 &
 opened=$!
+set +m
 # Opening the FIFO waits for tenderctl; it is held open, so `read` has the limit.
 exec 3<>"$work/asked"
 read -r -t 90 asked <&3 || fail "the app never set Tender up"
