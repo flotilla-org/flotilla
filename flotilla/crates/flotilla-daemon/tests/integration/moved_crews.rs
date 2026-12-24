@@ -339,7 +339,7 @@ fn thread_of(launch: &str) -> String {
 }
 
 /// Sends the crew of `convoy` message `name`, as its operator at `from`.
-async fn tell(from: &TestDaemon, convoy: &str, name: &str, body: &str) {
+pub(crate) async fn tell(from: &TestDaemon, convoy: &str, name: &str, body: &str) {
     let applied = from.execute(message_to(convoy, name, body)).await;
     assert!(matches!(applied, CommandValue::ResourceObject(_)), "{name} is admitted: {applied:?}");
 }
