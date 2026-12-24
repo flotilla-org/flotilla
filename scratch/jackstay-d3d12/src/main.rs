@@ -21,53 +21,101 @@ use windows::core::{Interface, PCWSTR};
 
 type R<T> = Result<T, String>;
 
-// Agility SDK 1.621.0 (NuGet Microsoft.Direct3D.D3D12), for its debug layer:
-// this machine has no Graphics Tools, so no system d3d12SDKLayers.dll.
-#[unsafe(no_mangle)]
-pub static D3D12SDKVersion: u32 = 621;
-#[repr(transparent)]
-pub struct Path(*const u8);
-unsafe impl Sync for Path {}
-#[unsafe(no_mangle)]
-pub static D3D12SDKPath: Path = Path(b".\\D3D12\\\0".as_ptr());
-
-thread_local! {
-    static DEVICE_FACTORY: std::cell::RefCell<Option<ID3D12DeviceFactory>> = const { std::cell::RefCell::new(None) };
-}
-
 fn debug() -> bool {
     std::env::var_os("INTEROP_DEBUG").is_some()
 }
 
-/// Turn the D3D12 debug layer on before any device exists.
+/// Turn the D3D12 debug layer on before any device exists (the in-box
+/// runtime and Graphics Tools' d3d12SDKLayers.dll), with GPU-based
+/// validation if INTEROP_GBV is set.
 fn enable_debug_layer() -> R<()> {
     if !debug() {
         return Ok(());
     }
     let mut d: Option<ID3D12Debug> = None;
-    match unsafe { D3D12GetDebugInterface(&mut d) } {
-        Ok(()) => {
-            unsafe { d.unwrap().EnableDebugLayer() };
-            eprintln!("[debug layer on, process-wide]");
-            return Ok(());
-        }
-        Err(e) => eprintln!("[D3D12GetDebugInterface: {:#010x}; trying a device factory]", e.code().0 as u32),
+    ctx("D3D12GetDebugInterface", unsafe { D3D12GetDebugInterface(&mut d) })?;
+    let d = d.unwrap();
+    unsafe { d.EnableDebugLayer() };
+    let gbv = std::env::var_os("INTEROP_GBV").is_some();
+    if gbv {
+        let d1: ID3D12Debug1 = ctx("ID3D12Debug1", d.cast())?;
+        unsafe { d1.SetEnableGPUBasedValidation(true) };
     }
     unsafe {
-        let config: ID3D12SDKConfiguration1 = ctx("D3D12GetInterface(SDKConfiguration)", {
-            let mut c: Option<ID3D12SDKConfiguration1> = None;
-            D3D12GetInterface(&CLSID_D3D12SDKConfiguration, &mut c).map(|()| c.unwrap())
-        })?;
-        let dir = std::env::current_exe().unwrap().parent().unwrap().join("D3D12\\");
-        let dir = std::ffi::CString::new(dir.to_str().unwrap()).unwrap();
-        let factory: ID3D12DeviceFactory =
-            ctx("CreateDeviceFactory", config.CreateDeviceFactory(D3D12SDKVersion, windows::core::PCSTR(dir.as_ptr() as *const u8)))?;
-        let debug: ID3D12Debug = ctx("GetConfigurationInterface(D3D12Debug)", factory.GetConfigurationInterface(&CLSID_D3D12Debug))?;
-        debug.EnableDebugLayer();
-        DEVICE_FACTORY.with(|f| *f.borrow_mut() = Some(factory));
+        use windows::Win32::System::LibraryLoader::*;
+        for name in [windows::core::w!("D3D12Core.dll"), windows::core::w!("d3d12SDKLayers.dll")] {
+            if let Ok(m) = GetModuleHandleW(name) {
+                let mut buf = [0u16; 260];
+                let n = GetModuleFileNameW(Some(m), &mut buf);
+                eprintln!("[loaded {}]", String::from_utf16_lossy(&buf[..n as usize]));
+            }
+        }
     }
-    eprintln!("[debug layer on, through a device factory]");
+    eprintln!("[D3D12 debug layer on{}]", if gbv { ", GPU-based validation on" } else { "" });
     Ok(())
+}
+
+/// One deliberately invalid call per device, so a count of zero later
+/// means the layers were recording and found nothing.
+fn provoke(d11: &D11, d12: &ID3D12Device, label: &str) {
+    if !debug() {
+        return;
+    }
+    unsafe {
+        // D3D12: a buffer cannot be zero bytes wide.
+        let mut buffer: Option<ID3D12Resource> = None;
+        let _ = d12.CreateCommittedResource(
+            &D3D12_HEAP_PROPERTIES { Type: D3D12_HEAP_TYPE_READBACK, ..Default::default() },
+            D3D12_HEAP_FLAG_NONE,
+            &D3D12_RESOURCE_DESC {
+                Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                Width: 0,
+                Height: 1,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                ..Default::default()
+            },
+            D3D12_RESOURCE_STATE_COMMON,
+            None,
+            &mut buffer,
+        );
+        // D3D11: a copy onto itself.
+        if let Ok((t, h)) = d11.shared_texture() {
+            d11.context.CopyResource(&t, &t);
+            let _ = CloseHandle(h);
+        }
+    }
+    drain(d12, &format!("{label}, provoked"));
+    drain11(&d11.device, &format!("{label}, provoked"));
+}
+
+/// Print and clear what the D3D11 debug layer stored.
+fn drain11(device: &ID3D11Device5, label: &str) {
+    if !debug() {
+        return;
+    }
+    let Ok(queue) = device.cast::<ID3D11InfoQueue>() else {
+        eprintln!("[{label}: no D3D11 info queue]");
+        return;
+    };
+    unsafe {
+        let n = queue.GetNumStoredMessages();
+        eprintln!("[{label}: D3D11 debug layer stored {n} messages]");
+        for i in 0..n {
+            let mut len = 0usize;
+            let _ = queue.GetMessage(i, None, &mut len);
+            let mut bytes = vec![0u8; len];
+            let message = bytes.as_mut_ptr() as *mut D3D11_MESSAGE;
+            if queue.GetMessage(i, Some(message), &mut len).is_ok() {
+                let m = &*message;
+                let text = std::ffi::CStr::from_ptr(m.pDescription as *const i8).to_string_lossy();
+                eprintln!("  {:?} {:?} id {:?}: {text}", m.Severity, m.Category, m.ID);
+            }
+        }
+        queue.ClearStoredMessages();
+    }
 }
 
 /// Print and clear what the debug layer stored for this device.
@@ -81,7 +129,7 @@ fn drain(device: &ID3D12Device, label: &str) {
     };
     unsafe {
         let n = queue.GetNumStoredMessages();
-        eprintln!("[{label}: debug layer stored {n} messages]");
+        eprintln!("[{label}: D3D12 debug layer stored {n} messages]");
         for i in 0..n {
             let mut len = 0usize;
             let _ = queue.GetMessage(i, None, &mut len);
@@ -167,7 +215,7 @@ impl D11 {
                 adapter,
                 D3D_DRIVER_TYPE_UNKNOWN,
                 HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                if debug() { D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_DEBUG } else { D3D11_CREATE_DEVICE_BGRA_SUPPORT },
                 Some(&[D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0]),
                 D3D11_SDK_VERSION,
                 Some(&mut device),
@@ -282,11 +330,7 @@ fn transition(resource: &ID3D12Resource, before: D3D12_RESOURCE_STATES, after: D
 impl D12 {
     fn new(adapter: &IDXGIAdapter1) -> R<Self> {
         let mut device: Option<ID3D12Device> = None;
-        if let Some(factory) = DEVICE_FACTORY.with(|f| f.borrow().clone()) {
-            ctx("ID3D12DeviceFactory::CreateDevice", unsafe { factory.CreateDevice(adapter, D3D_FEATURE_LEVEL_11_0, &mut device) })?;
-        } else {
-            ctx("D3D12CreateDevice", unsafe { D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_11_0, &mut device) })?;
-        }
+        ctx("D3D12CreateDevice", unsafe { D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_11_0, &mut device) })?;
         let device = device.unwrap();
         Self::on(device)
     }
@@ -531,19 +575,14 @@ fn local() -> R<()> {
     let adapter = hardware_adapter()?;
     let d11 = D11::new(&adapter)?;
     let d12 = D12::new(&adapter)?;
-    unsafe {
-        use windows::Win32::System::LibraryLoader::*;
-        if let Ok(m) = GetModuleHandleW(windows::core::w!("D3D12Core.dll")) {
-            let mut buf = [0u16; 260];
-            let n = GetModuleFileNameW(Some(m), &mut buf);
-            println!("D3D12Core loaded from {}", String::from_utf16_lossy(&buf[..n as usize]));
-        }
-    }
+    provoke(&d11, &d12.device, "probe");
     let r = step1(&d11, &d12);
     drain(&d12.device, "after step 1");
+    drain11(&d11.device, "after step 1");
     r?;
     let r = step2(&d11, &d12);
     drain(&d12.device, "after step 2");
+    drain11(&d11.device, "after step 2");
     r
 }
 
@@ -593,6 +632,7 @@ fn parent() -> R<()> {
     }
     drop(stdin);
     let status = child.wait().map_err(|e| e.to_string())?;
+    drain11(&d11.device, "parent");
     if !status.success() {
         return Err(format!("child exited {status}"));
     }
@@ -713,6 +753,7 @@ fn wgpu_steps() -> R<()> {
         );
     };
 
+    provoke(&d11, &raw_device, "probe");
     println!("step 4.1: D3D11 produces, wgpu consumes");
     let (texture, texture_handle) = d11.shared_texture()?;
     let (fence, fence_handle) = d11.shared_fence()?;
@@ -813,6 +854,7 @@ fn wgpu_steps() -> R<()> {
     }
     device.poll(wgpu::PollType::wait_indefinitely()).map_err(|e| e.to_string())?;
     drain(&raw_device, "after step 4");
+    drain11(&d11.device, "after step 4");
     Ok(())
 }
 
