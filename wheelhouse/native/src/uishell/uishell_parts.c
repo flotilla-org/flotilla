@@ -126,6 +126,13 @@ uishell_look_from_font(FNT_Tag font, F32 size)
   return l;
 }
 
+// The edge of a box filled with `fill`: a step toward the text.
+internal Vec4F32
+uishell_look_edge(UIShell_Look *l, Vec4F32 fill)
+{
+  return uishell_look_mix_seen(fill, l->text, 0.1f);
+}
+
 internal UIShell_Look
 uishell_look(void)
 {
@@ -289,7 +296,7 @@ uishell_card_key(UI_Box *parent, String8 id)
   return key;
 }
 
-// Filled, rounded, unbordered, and no focus ring around it; `focus` makes
+// Filled, rounded, thinly edged, and no focus ring around it; `focus` makes
 // it the box a text box in it takes its focus through.
 internal UI_Box *
 uishell_card(UIShell_Look *l, UI_Box *parent, Rng2F32 rect, Vec4F32 color, String8 id, B32 focus)
@@ -297,7 +304,8 @@ uishell_card(UIShell_Look *l, UI_Box *parent, Rng2F32 rect, Vec4F32 color, Strin
   UI_Box *card = &ui_nil_box;
   UI_Parent(parent) UI_Rect(rect) UI_Focus(focus ? UI_FocusKind_On : UI_FocusKind_Null) UI_CornerRadius(l->radius_card) UI_BackgroundColor(color)
   {
-    card = ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawBackground|(focus ? UI_BoxFlag_DefaultFocusNav : 0)|
+    ui_set_next_border_color(uishell_look_edge(l, color));
+    card = ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawBorder|(focus ? UI_BoxFlag_DefaultFocusNav : 0)|
                                      UI_BoxFlag_DisableFocusOverlay|UI_BoxFlag_DisableFocusBorder, "###%S_card", id);
   }
   return card;
@@ -993,9 +1001,9 @@ uishell_tile(UIShell_Look *l, Rng2F32 rect, String8 title, String8 line, String8
   UI_Box *tile = &ui_nil_box;
   UI_Rect(rect) UI_CornerRadius(l->radius_card) UI_BackgroundColor(selected ? l->hover : l->surface) UI_ChildLayoutAxis(Axis2_Y)
   {
-    ui_set_next_border_color(l->accent);
+    ui_set_next_border_color(selected ? l->accent : uishell_look_edge(l, l->surface));
     tile = ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_Clickable|UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawHotEffects|UI_BoxFlag_DrawActiveEffects|
-                                     (selected ? UI_BoxFlag_DrawBorder : 0)|UI_BoxFlag_DisableFocusOverlay|UI_BoxFlag_DisableFocusBorder,
+                                     UI_BoxFlag_DrawBorder|UI_BoxFlag_DisableFocusOverlay|UI_BoxFlag_DisableFocusBorder,
                                      "###%S_tile", id);
   }
   UI_Parent(tile) UI_PrefWidth(ui_pct(1, 0)) UI_PrefHeight(ui_px(l->line, 1)) UI_TextPadding(l->space_m)

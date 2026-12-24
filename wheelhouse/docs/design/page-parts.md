@@ -44,7 +44,8 @@ the parts grow with the font.
 
 The theme's colours are linear. `muted` and `raised_rule` are steps as the
 eye sees them, so they look the same distance apart in a light theme and a
-dark one.
+dark one. So is the one-pixel edge of a card and of a tile
+(`uishell_look_edge`): a small step from its own fill toward the text.
 
 The window has a look of its own (the `look` setting: Cards or Classic),
 which sets the defaults of the settings that shape panels, tabs, rows and
@@ -59,7 +60,7 @@ of measurements. The table of what each look sets is `LOOKS` in
 |---|---|---|
 | Page | `uishell_page` | A centred reading column with margin on all four sides, and an optional area docked at its foot |
 | Whole page | `uishell_page_begin`, `uishell_page_end` | Fills a pane, scrolls when its parts are taller, and takes the keyboard through them |
-| Card | `uishell_card` | Filled, rounded and padded; no border, and no focus ring around it |
+| Card | `uishell_card` | Filled, rounded and padded, with a subtle edge; no focus ring around it |
 | Text box | `uishell_text_box_keys`, `uishell_text_box_build` | Wraps and grows to a limit, then scrolls; has a placeholder; takes the keys on a single click |
 | Primary button | `uishell_button_primary` | A pill with a label, or round with an arrow |
 | Plain button | `uishell_button_plain` | A pill in the pointer's wash, for what stands beside the primary one; ringed when it is chosen |
@@ -68,7 +69,7 @@ of measurements. The table of what each look sets is `LOOKS` in
 | Handle | `uishell_handle` | A grip, and the name of what it drags where it has room |
 | Chip | `uishell_chip` | What is chosen, with an arrow that opens its list |
 | Tab | `uishell_tab` | One of a row that narrows what is under it; the one on is washed |
-| Tile | `uishell_tile` | A larger button: a title, one line under it, and a selected state |
+| Tile | `uishell_tile` | A larger button: a title and one line under it, with a subtle edge, or the accent's when selected |
 | Setting | `uishell_setting`, `uishell_setting_text` | A row of a card: what a value is, what it is now and where that comes from; opened for its choices, or typed in place. The source goes under the value on a narrow card |
 | Choice | `uishell_choice` | One of an open setting's choices, with a note; dimmed, it can still be chosen unless `refused` |
 | Text, link | `uishell_text`, `uishell_link` | Wrapped text, and text that acts after it |

@@ -451,6 +451,15 @@ uishell_page_parts_diagnostics(RD_WindowState *ws)
         PartsCheck(uishell_look_contrast(start->text_color, start->background_color) >= 4.5f &&
                    length_3f32(v3f32(fill.x - under.x, fill.y - under.y, fill.z - under.z)) >= 0.25f,
                    push_str8f(scratch.arena, "%s: the primary button stands out from its card, with a label that reads", theme).str);
+        UI_Box *tile = uishell_parts_diag_box(str8_lit("###parts_tile_0_tile")), *chosen = uishell_parts_diag_box(str8_lit("###parts_tile_1_tile"));
+        UI_Box *brief = uishell_parts_diag_box(str8_lit("###parts_brief_card")), *edged[] = {tile, brief};
+        B32 subtle = (chosen->flags & UI_BoxFlag_DrawBorder) && uishell_parts_diag_same_color(chosen->border_color, look.accent);
+        for EachElement(i, edged)
+        {
+          F32 step = uishell_look_contrast(edged[i]->border_color, edged[i]->background_color);
+          subtle &= (edged[i]->flags & UI_BoxFlag_DrawBorder) && step > 1.05f && step < 1.6f;
+        }
+        PartsCheck(subtle, push_str8f(scratch.arena, "%s: a card and a tile have an edge near their fill, and a selected tile the accent", theme).str);
         UI_Box *menu = uishell_parts_diag_box(str8_lit("###parts_reach_menu"));
         Rng2F32 chip = uishell_parts_diag_box(str8_lit("###parts_reach_chip"))->rect;
         Vec4F32 surface = uishell_parts_diag_box(str8_lit("###parts_brief_card"))->background_color;
