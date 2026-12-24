@@ -10,6 +10,7 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use flotilla_address::{Address, Kind as AddressKind};
 use flotilla_engine_store::{
+    unreadable::Selected,
     views::{Found, ViewRead},
     StoreLog,
 };
@@ -57,10 +58,12 @@ pub struct Due {
     pub held: Vec<MessageRef>,
 }
 
-/// The sessions of `role`'s crew in `convoy`, at every home, oldest first.
+/// The sessions of `role`'s crew in `convoy`, at every home, oldest first; refused while one that may
+/// be of it cannot be read, as whether that ended is not known.
 fn sessions_of(read: &ViewRead, convoy: &ConvoyId, role: &str) -> Result<Vec<CrewSession>, String> {
     let sessions = read
-        .query::<_, Resource<AgentSession>>(&AgentSessionSpec::by_convoy(convoy))
+        .select::<_, Resource<AgentSession>>(&AgentSessionSpec::by_convoy(convoy))
+        .and_then(|sessions| sessions.unless(|held| held.text::<Resource<AgentSession>>("role").is_none_or(|of| of == role)))
         .map_err(|error| format!("AgentSessions of convoy {}: {error}", convoy.name))?;
     let mut sessions: Vec<_> = sessions
         .into_iter()
@@ -82,7 +85,8 @@ fn sessions_holding(read: &ViewRead, inbox: &Address) -> Result<Vec<CrewSession>
     let Some(project) = inbox.get(AddressKind::Project).filter(|_| inbox.kind() == AddressKind::Role) else { return Ok(Vec::new()) };
     let role = inbox.name();
     let convoys = if inbox.get(AddressKind::Convoy).is_some() {
-        convoy_records(inbox).iter().flat_map(|name| read.named::<Resource<Convoy>>(name)).collect()
+        let launches: Selected<_> = convoy_records(inbox).iter().map(|name| read.named::<Resource<Convoy>>(name)).collect();
+        launches.whole().map_err(|error| error.to_string())?
     } else {
         let address = Address::project(project).map_err(|error| error.to_string())?;
         let mut open: Vec<Found<Resource<Convoy>>> =
@@ -107,7 +111,9 @@ fn stands_for(convoy: &ConvoySpec, role: &str) -> bool {
 pub(crate) fn inboxes_of(read: &ViewRead, session: &Resource<AgentSession>) -> Result<BTreeSet<Address>, String> {
     let spec = session.spec();
     let (Some(convoy), Some(role)) = (&spec.convoy, &spec.role) else { return Ok(BTreeSet::new()) };
-    let Some(held) = read.get::<Resource<Convoy>>(&convoy.name, &convoy.home) else { return Ok(BTreeSet::new()) };
+    let Some(held) = read.get::<Resource<Convoy>>(&convoy.name, &convoy.home).map_err(|error| error.to_string())? else {
+        return Ok(BTreeSet::new());
+    };
     let project = &held.spec().project;
     let mut inboxes = BTreeSet::from([seat_address(project, &convoy.name, role)?]);
     if stands_for(held.spec(), role) {
@@ -138,7 +144,9 @@ fn pending_for(
             let ran_there = home == own || crew.iter().any(|session| session.home == home);
             let names = read.names_at(&MessageSpec::by_inbox(inbox, &MessageLabel::Pending), home).map_err(|error| error.to_string())?;
             let names = names.into_iter().filter(|name| !held.contains(*name));
-            pending.extend(names.filter_map(|name| read.found::<Resource<Message>>(name, home)).filter(|message| {
+            // One that cannot be read waits for a build that can; those after it are given.
+            let readable = names.filter_map(|name| read.found::<Resource<Message>>(name, home).ok().flatten());
+            pending.extend(readable.filter(|message| {
                 home == own || (!crew.is_empty() && (seat || ran_there || first.is_some_and(|first| message.created_at >= first)))
             }));
         }
@@ -191,7 +199,9 @@ impl MessagePrimitives {
     /// oldest first.
     pub fn crew_sessions(&self, name: &str) -> Result<Vec<CrewSession>, String> {
         let read = self.read().map_err(|error| error.to_string())?;
-        let Some(session) = read.get::<Resource<AgentSession>>(name, &self.home) else { return Ok(Vec::new()) };
+        let Some(session) = read.get::<Resource<AgentSession>>(name, &self.home).map_err(|error| error.to_string())? else {
+            return Ok(Vec::new());
+        };
         match (&session.spec().convoy, &session.spec().role) {
             (Some(convoy), Some(role)) => sessions_of(&read, convoy, role),
             _ => Ok(Vec::new()),
@@ -218,7 +228,9 @@ impl MessagePrimitives {
         held: &BTreeSet<String>,
     ) -> Result<Due, String> {
         let read = self.read().map_err(|error| error.to_string())?;
-        let Some(own) = read.found::<Resource<AgentSession>>(&consumer.id, &self.home) else { return Ok(Due::default()) };
+        let Some(own) = read.found::<Resource<AgentSession>>(&consumer.id, &self.home).map_err(|error| error.to_string())? else {
+            return Ok(Due::default());
+        };
         let crew = match (&own.value.spec().convoy, &own.value.spec().role) {
             (Some(convoy), Some(role)) => sessions_of(&read, convoy, role)?,
             _ => Vec::new(),
@@ -280,7 +292,9 @@ impl MessagePrimitives {
     /// The messages waiting in the inboxes of the crew that session `name` here is of.
     pub fn waiting_as_it_ends(&self, name: &str) -> Result<Vec<Waiting>, String> {
         let read = self.read().map_err(|error| error.to_string())?;
-        let Some(own) = read.get::<Resource<AgentSession>>(name, &self.home) else { return Ok(Vec::new()) };
+        let Some(own) = read.get::<Resource<AgentSession>>(name, &self.home).map_err(|error| error.to_string())? else {
+            return Ok(Vec::new());
+        };
         let inboxes = inboxes_of(&read, &own)?;
         let crew = match (&own.spec().convoy, &own.spec().role) {
             (Some(convoy), Some(role)) => sessions_of(&read, convoy, role)?,
@@ -313,7 +327,7 @@ impl MessagePrimitives {
         let refused = |refusal| Err(flotilla_inbox::Error::Message(WriteError::Refused(refusal)));
         let failed = flotilla_inbox::Error::Storage;
         let read = self.read().map_err(|error| failed(error.to_string()))?;
-        let Some(held) = read.get::<Resource<Message>>(&message.name, &message.home) else {
+        let Some(held) = read.get::<Resource<Message>>(&message.name, &message.home).map_err(|error| failed(error.to_string()))? else {
             return Err(flotilla_inbox::Error::Message(WriteError::Unknown(message.name.to_string())));
         };
         let received = self.receivers(message).map_err(failed)?;

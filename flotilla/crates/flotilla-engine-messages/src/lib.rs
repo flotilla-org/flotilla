@@ -1707,7 +1707,7 @@ impl MessagePrimitives {
                 let consumer = self.register_held(&launch, self.world.now()).await.map_err(|error| error.to_string())?;
                 let read = self.read().map_err(|error| error.to_string())?;
                 let seat = |name: &str, home: &str| -> Option<(Option<Text>, Option<Text>)> {
-                    let session = read.get::<Resource<AgentSession>>(name, home)?;
+                    let session = read.get::<Resource<AgentSession>>(name, home).ok().flatten()?;
                     let spec = session.spec();
                     Some((spec.convoy.as_ref().map(|convoy| convoy.name.clone()), spec.role.clone()))
                 };
@@ -2447,7 +2447,8 @@ impl MessagePrimitives {
             return Ok(self.verb_listing(namespace)?.into_iter().find(|read| read.object.metadata.name == name));
         }
         let read = self.read().map_err(|error| ResourceError::other(error.to_string()))?;
-        let Some(found) = read.homes().find_map(|home| read.found::<Resource<Message>>(name, home)) else { return Ok(None) };
+        let held = read.homes().find_map(|home| read.found::<Resource<Message>>(name, home).transpose()).transpose();
+        let Some(found) = held.map_err(|error| ResourceError::other(error.to_string()))? else { return Ok(None) };
         let object = view::stored_view(&found.value, found.created_at, namespace).map_err(ResourceError::invalid)?;
         Ok(Some(self.saying_what_it_waits_for(&read, &found.home, found.created_at, &found.value, object)))
     }

@@ -1541,13 +1541,20 @@ impl MessageDelivery {
     async fn close_typed_elsewhere(&self) -> Result<(), String> {
         let mut closing = BTreeMap::<Unconfirmable, Vec<String>>::new();
         for (inbox, messages) in self.open.pending_here() {
-            let ended: Vec<_> = self.primitives.sessions_holding(inbox)?;
-            let blind = self.blind_elsewhere(&ended, self.primitives.home())?;
+            let sessions = self.primitives.sessions_holding(inbox);
+            let blind = match sessions.and_then(|sessions| self.blind_elsewhere(&sessions, self.primitives.home())) {
+                Ok(blind) => blind,
+                Err(error) => {
+                    debug!(%inbox, %error, "whether a crew that ran elsewhere could confirm its messages is not known");
+                    continue;
+                }
+            };
             if blind.is_empty() {
                 continue;
             }
             for name in messages {
-                let Some(message) = self.primitives.message(name).await.map_err(|error| error.to_string())? else { continue };
+                // One that cannot be read waits for a build that can.
+                let Ok(Some(message)) = self.primitives.message(name).await else { continue };
                 let sent = flotilla_engine_messages::view::since(&message);
                 if let Some((crew, _)) = blind.iter().find(|(_, ended)| sent < *ended) {
                     if self.primitives.unreceived(&MessageRef::new(name.as_str(), self.primitives.home()))? {

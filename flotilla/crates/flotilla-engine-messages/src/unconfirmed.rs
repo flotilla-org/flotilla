@@ -107,7 +107,8 @@ impl MessagePrimitives {
     ) -> Result<(Read, Address), String> {
         // A crew's session is recorded at the home of the host it ran on.
         let read = self.read().map_err(|error| error.to_string())?;
-        let recorded = read.named::<Resource<AgentSession>>(session).into_iter().next().map(|session| session.value);
+        let recorded = read.named::<Resource<AgentSession>>(session).whole().map_err(|error| error.to_string())?;
+        let recorded = recorded.into_iter().next().map(|session| session.value);
         if let Some((convoy, role)) = recorded.as_ref().and_then(|session| session.spec().convoy.as_ref().zip(session.spec().role.as_ref()))
         {
             if let Some((held, convoy)) = self.convoy_read(namespace, &convoy.name).await? {

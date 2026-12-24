@@ -14,6 +14,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBe
 
 use crate::{
     host_direct_kind,
+    moved_crews::tell,
     standing_rolls::{Standing, TERMINAL},
 };
 
@@ -354,6 +355,51 @@ async fn an_unreadable_message_costs_its_own_seat() {
     assert!(unread[&broken].contains("broken"), "{unread:?}");
     let held = home.messages().seat_standings(NAMESPACE, &seats, &[]).await.expect("the other seat reads");
     assert_eq!(held.iter().map(|message| message.seat.as_str()).collect::<Vec<_>>(), [whole.as_str()]);
+}
+
+// Behaviour: a crew's session that does not read holds up its own crew's messages and no others.
+// Whether it holds its inbox is not known, so what waits there is not given up as undeliverable, and
+// is delivered once the session reads.
+#[tokio::test(start_paused = true)]
+async fn an_unreadable_session_holds_up_its_own_crews_messages_alone() {
+    let daemon = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
+    let (broken, whole) = (started(&daemon, "broken").await, started(&daemon, "whole").await);
+    for convoy in [&broken, &whole] {
+        daemon
+            .wait_row("the crew's turn stopped", "agent_session", "", |row| {
+                text(row, "convoy") == convoy && text(row, "activity_cause") == "Stop"
+            })
+            .await;
+    }
+    let sessions = daemon.rows("agent_session", "").await;
+    let session = sessions.iter().find(|row| text(row, "convoy") == broken).map(|row| text(row, "resource.name").to_owned());
+    let session = session.expect("the crew's session");
+    let dir = daemon.config_dir();
+    let rewritten = |state: &str| {
+        let store = Connection::open(decided(&dir).expect("the decided store")).expect("open the decided store");
+        let of = "WHERE id IN (SELECT i.id FROM resource_identity i JOIN strings n ON n.id = i.name WHERE n.s = ?1)";
+        let was: String =
+            store.query_row(&format!("SELECT state FROM agent_session {of}"), [&session], |row| row.get(0)).expect("its state");
+        assert_eq!(store.execute(&format!("UPDATE agent_session SET state = ?2 {of}"), [&session, state]), Ok(1));
+        was
+    };
+    let stopped = daemon.stop().await;
+    let state = rewritten("zz");
+    let daemon = stopped.start().await;
+    tell(&daemon, &broken, "to-the-broken", "Carry on.").await;
+    // Longer than a message to an inbox nobody holds is kept.
+    tokio::time::sleep(std::time::Duration::from_secs(48 * 3600)).await;
+    tell(&daemon, &whole, "to-the-whole", "Carry on.").await;
+    let at = |name: &'static str, state: &'static str| {
+        move |row: &Row| text(row, "resource.name").ends_with(name) && text(row, "state") == state
+    };
+    daemon.wait_row("the other crew's message received", "message", "", at("to-the-whole", "Settled")).await;
+    daemon.wait_row("its own waits", "message", "", at("to-the-broken", "Pending")).await;
+
+    let stopped = daemon.stop().await;
+    rewritten(&state);
+    let daemon = stopped.start().await;
+    daemon.wait_row("its own received", "message", "", at("to-the-broken", "Settled")).await;
 }
 
 /// A table whose first record is broken by a value no build writes in one of its columns (a code no

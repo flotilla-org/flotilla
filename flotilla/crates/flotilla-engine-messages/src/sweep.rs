@@ -364,7 +364,7 @@ impl OpenMessages {
                 let since = self.cursors.get(&identity.home).copied().unwrap_or(0);
                 self.receipts(&views, &own, &identity, since)?;
                 if identity.kind == Resource::<AgentSession>::CODE && identity.home != own {
-                    self.follow_end(&read, &identity)?;
+                    self.follow_end(&read, &identity);
                 }
             } else if identity.kind == Resource::<Convoy>::CODE {
                 // One that cannot be read is not known to have ended.
@@ -417,15 +417,20 @@ impl OpenMessages {
 
     /// Makes due what is pending here for the crew of session `identity`, once that has ended: its
     /// inbox is bound at that home no longer.
-    fn follow_end(&mut self, read: &ViewRead, identity: &Identity) -> Result<(), String> {
-        let Some(session) = read.get::<Resource<AgentSession>>(&identity.name, &identity.home) else { return Ok(()) };
+    fn follow_end(&mut self, read: &ViewRead, identity: &Identity) {
+        // One that cannot be read is not known to have ended.
+        let Ok(Some(session)) = read.get::<Resource<AgentSession>>(&identity.name, &identity.home) else { return };
         if self.pending.names.is_empty() || session.state().end_reason().is_none() {
-            return Ok(());
+            return;
         }
-        for inbox in crews::inboxes_of(read, &session)? {
-            self.due.extend(self.pending.named(&inbox).cloned());
+        match crews::inboxes_of(read, &session) {
+            Ok(inboxes) => inboxes.iter().for_each(|inbox| self.due.extend(self.pending.named(inbox).cloned())),
+            // Which it held is not known: each is looked at.
+            Err(error) => {
+                tracing::debug!(session = %identity.name, %error, "the inboxes an ended session held could not be read");
+                self.due.extend(self.pending.names.values().flatten().cloned());
+            }
         }
-        Ok(())
     }
 
     fn observe_message(&mut self, primitives: &LogSources, own: &str, home: &str, message: Resource<Message>) -> Result<(), String> {
@@ -663,11 +668,21 @@ impl MessagePrimitives {
         };
         let mut bound_at = BTreeSet::new();
         if let Some(since) = &mut unbound {
-            for session in self.sessions_holding(&spec.inbox)? {
-                match session.ended {
-                    Some(ended) => *since = (*since).max(ended),
-                    None if session.home != self.home() => _ = bound_at.insert(session.home),
-                    None => {}
+            match self.sessions_holding(&spec.inbox) {
+                Ok(sessions) => {
+                    for session in sessions {
+                        match session.ended {
+                            Some(ended) => *since = (*since).max(ended),
+                            None if session.home != self.home() => _ = bound_at.insert(session.home),
+                            None => {}
+                        }
+                    }
+                }
+                // Whether a crew holds its inbox is not known: it is not undeliverable.
+                Err(error) => {
+                    tracing::debug!(message_name = %name, %error, "the crew a message waits for could not be read");
+                    unbound = None;
+                    index.due.insert(name.to_owned());
                 }
             }
         }
