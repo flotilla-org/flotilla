@@ -517,6 +517,35 @@ impl ProjectService<'_> {
         }
     }
 
+    /// The commit `project` is declared at (#4293): the head of `declaring`'s default branch, as
+    /// `checkout` last fetched it. Refused, naming the repository, while either is unknown.
+    async fn declaring_head(
+        &self,
+        namespace: &str,
+        project: &ResourceObject<Project>,
+        declaring: &RepositoryKey,
+        inspector: &dyn RepositoryInspector,
+        checkout: &Path,
+    ) -> Result<String, String> {
+        let repository = self
+            .kinds
+            .repositories
+            .get_read(namespace, &declaring.to_string())
+            .await
+            .map_err(|error| format!("declaring repository {declaring}: {error}"))?
+            .object;
+        let named = match repository.spec.live_remote() {
+            Some(remote) => format!("project {}, declared by {remote}", project.metadata.name),
+            None => format!("project {}", project.metadata.name),
+        };
+        let branch = crate::project_image_layers::declaring_branch(project, &repository)
+            .ok_or_else(|| format!("{named}: {}", crate::project_image_layers::no_declaring_branch(&repository)))?;
+        inspector
+            .fetched_head(checkout, &branch)
+            .await
+            .map_err(|error| format!("{named}: the head of declaring repository {declaring}'s default branch is unknown: {error}"))
+    }
+
     pub async fn project_refresh(&self, name: &str) -> Result<(usize, bool, Vec<String>, Vec<String>), String> {
         validate_project_name(name)?;
         let namespace = self.provisioning_namespace();
@@ -548,12 +577,9 @@ impl ProjectService<'_> {
         // The declaration in the directory it was registered from (#4792); a Project stamped
         // before then names none and reads the root's.
         let directory = declared_directory(&project.metadata.annotations)?;
-        let inspection = self
-            .operations
-            .repository_inspector()
-            .await?
-            .inspect_project_declaration(&bootstrap_path.join(directory.as_deref().unwrap_or_default()))
-            .await?;
+        let inspector = self.operations.repository_inspector().await?;
+        let commit = self.declaring_head(&namespace, &project, &bootstrap_key, &*inspector, &bootstrap_path).await?;
+        let inspection = inspector.project_declaration_at(&bootstrap_path, directory.as_deref(), &commit).await?;
         // The clone's repository, as materialization will key it, is still the bootstrap's.
         let followed_key = self.operations.forge_identity_in(&namespace, inspection.repository.spec.clone()).await?.key();
         if followed_key != bootstrap_key {
@@ -1072,13 +1098,33 @@ impl ProjectService<'_> {
                 let spec = self.kinds.repositories.get(&namespace, &member.repo.to_string()).await.map_err(|error| error.to_string())?.spec;
                 RepositoryInspection { spec, checkout, transport_url: None, replaces_prior_repository: false }
             };
-            let (mut commit, mut files) =
-                flotilla_charter::charter_store::source_read(inspector.operational_entry_files_at(&repository.checkout.path)).await?;
+            // The declaring repository's entries are read at its declaration's commit: the one just
+            // read, or, between refreshes, the one the Project records (#4293). A later fetch
+            // changes nothing until a refresh.
+            let checkout = &repository.checkout.path;
+            let annotations = &project.metadata.annotations;
+            let declared_at = match bootstrap {
+                Some(bootstrap) if member.repo == bootstrap.repository.key() => Some(bootstrap.commit.clone()),
+                None if annotations.get(BOOTSTRAP_REPOSITORY_ANNOTATION) == Some(&member.repo.0) => {
+                    let commit = annotations
+                        .get(BOOTSTRAP_COMMIT_ANNOTATION)
+                        .ok_or_else(|| format!("project {project_name} does not record the commit it was declared at; refresh it"))?;
+                    Some(commit.clone())
+                }
+                _ => None,
+            };
+            let (commit, mut files) = flotilla_charter::charter_store::source_read(async {
+                match declared_at {
+                    Some(commit) => {
+                        let files = inspector.operational_entry_files_of(checkout, &commit).await?;
+                        Ok((commit, files))
+                    }
+                    None => inspector.operational_entry_files_at(checkout).await,
+                }
+            })
+            .await?;
             if let Some(directory) = charter_directory(&project, &member.repo)? {
                 files.retain(|file| in_declaration_directory(Some(&directory), &file.path));
-            }
-            if let Some(bootstrap) = bootstrap.filter(|bootstrap| member.repo == bootstrap.repository.key()) {
-                commit.clone_from(&bootstrap.commit);
             }
             let source = OperationalEntriesInspection { source_root: None, repository, commit, files };
             sources.push(source);
