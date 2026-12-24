@@ -30,6 +30,8 @@ The view is a keyed tree: sections, then placement nodes by `PlacementKey`. A de
 - `section(…)` and `sections(ops)` for sections and their order;
 - `display_variables(…)` and `diagnostics(…)` when they change.
 
+A tree row's key is its subject wherever it is, so a row that moves to another parent keeps its key. A delta's `remove`s all come before its other operations: such a row, with everything under it, is removed where it was and then added whole where it is.
+
 Detail cards stay on demand, as now: they are large and read rarely.
 
 **Typed roles**, in step 0 so the payload is defined once: chip meaning moves out of prefixed field strings into the node: status, attention, icon, and the short and medium labels. A template declares them with `presents="…"` on a field, and they arrive in the node's content as `presented`. Native's C parser (`uishell_sidebar.c`) goes, and native and the web read the same typed fields.

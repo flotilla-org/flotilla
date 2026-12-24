@@ -59,21 +59,27 @@ pub async fn primary_layer_home(
     };
     let repository =
         repositories.get_read(namespace, &declaring).await.map_err(|error| format!("declaring repository {declaring}: {error}"))?.object;
-    let member_branch = project
-        .spec
-        .repositories
-        .iter()
-        .find(|member| member.repo.to_string() == declaring)
-        .and_then(|member| member.default_branch.clone());
-    let Some(branch) = branch
-        .map(str::to_string)
-        .or(member_branch)
-        .or_else(|| repository.status.as_ref().and_then(|status| status.default_branch.clone()))
-    else {
-        return Ok(LayerHome::Refused(format!("declaring repository {declaring} has no default branch yet")));
+    let Some(branch) = branch.map(str::to_string).or_else(|| declaring_branch(project, &repository)) else {
+        return Ok(LayerHome::Refused(no_declaring_branch(&repository)));
     };
     let repo = repository_transport_url(forges, namespace, &repository.spec).await?;
     Ok(LayerHome::Source(CharterSource::Repository { repo: repo.into(), branch: branch.into(), path: PROJECT_IMAGE_LAYER_PATH.into() }))
+}
+
+/// The branch a project's `declaring` repository is read at: the project's own choice for that
+/// member, or else the repository's default branch, where one is known yet.
+pub(crate) fn declaring_branch(project: &ResourceObject<Project>, declaring: &ResourceObject<Repository>) -> Option<String> {
+    project
+        .spec
+        .repositories
+        .iter()
+        .find(|member| member.repo.0 == declaring.metadata.name)
+        .and_then(|member| member.default_branch.clone())
+        .or_else(|| declaring.status.as_ref().and_then(|status| status.default_branch.clone()))
+}
+
+pub(crate) fn no_declaring_branch(declaring: &ResourceObject<Repository>) -> String {
+    format!("declaring repository {} has no default branch yet", declaring.metadata.name)
 }
 
 /// Maximum UTF-8 bytes in one project image-layer heartbeat message.

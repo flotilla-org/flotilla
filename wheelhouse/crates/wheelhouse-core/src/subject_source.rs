@@ -473,7 +473,7 @@ impl Sidebar {
             SubjectVerb::Activate => true,
             SubjectVerb::RemoveEnded => self.removable_ended(entity),
             SubjectVerb::CopyUrl => self.subject_url(entity).is_some(),
-            SubjectVerb::DismissConvoy => self.convoy_dismissal(entity).is_some(),
+            SubjectVerb::DismissConvoy => self.convoy_dismissible(entity),
         }
     }
 

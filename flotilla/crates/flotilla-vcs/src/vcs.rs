@@ -309,6 +309,8 @@ pub enum RepositoryRead<'a> {
     CurrentBranch,
     SymbolicBranch,
     HeadRevision,
+    /// The commit a full ref name, such as `refs/remotes/origin/main`, points at.
+    RefRevision(&'a str),
     SharedMetadataDir,
     RemoteNames,
     ConfiguredRemoteUrls(&'a str),
@@ -316,7 +318,10 @@ pub enum RepositoryRead<'a> {
     EffectiveRemoteUrl(&'a str),
     FileAtRevision(&'a str),
     AdvertisedRefs(&'a str),
-    IsAncestor { ancestor: &'a str, descendant: &'a str },
+    IsAncestor {
+        ancestor: &'a str,
+        descendant: &'a str,
+    },
     UpstreamOf(&'a str),
     CommitLog(&'a str),
     WorkingTreeChanges,
@@ -1122,6 +1127,9 @@ impl Vcs for FlotillaVcs {
             RepositoryRead::CurrentBranch => VcsQuery::AbbrevHead,
             RepositoryRead::SymbolicBranch => VcsQuery::SymbolicHead,
             RepositoryRead::HeadRevision => VcsQuery::Head,
+            RepositoryRead::RefRevision(reference) => {
+                return backend.resolve_ref(&format!("{reference}^{{commit}}")).await;
+            }
             RepositoryRead::SharedMetadataDir => VcsQuery::GitCommonDir,
             RepositoryRead::RemoteNames => VcsQuery::ListRemotes,
             RepositoryRead::ConfiguredRemoteUrls(remote) => {

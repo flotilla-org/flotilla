@@ -87,8 +87,14 @@ fn step(tc: &TestCase, sidebar: &mut Sidebar, now: &mut u64) -> Vec<u64> {
             sidebar.apply(now, PROVIDER, [change("vessel", c, vec![("status.attention", MetadataValue::Bool(attention))], &[])]).unwrap();
         }
         3 => {
+            // A convoy moves, with what is under it: to a project, or under
+            // one of three convoys (or itself), few enough that rows nest
+            // deep, links cycle and a convoy that goes often had rows under it.
+            // The fixture places by project, the daily driver by parent.
             let project = format!("fleet/p{}@fleet", pick(2));
-            sidebar.apply(now, PROVIDER, [change("convoy", c, vec![("flotilla.project", text(project))], &[])]).unwrap();
+            let parent = if tc.draw(gs::booleans()) { EntityRef::new(PROVIDER, "project", &project) } else { convoy(pick(3)) };
+            let facts = vec![("flotilla.project", text(project)), ("subject.parent", MetadataValue::EntityRefs(vec![parent]))];
+            sidebar.apply(now, PROVIDER, [change("convoy", c, facts, &[])]).unwrap();
         }
         4 => {
             let kind = ["convoy", "vessel"][pick(2)];
@@ -96,9 +102,12 @@ fn step(tc: &TestCase, sidebar: &mut Sidebar, now: &mut u64) -> Vec<u64> {
         }
         5 => sidebar.apply(now, PROVIDER, fleet(SHAPE, CONVOYS)).unwrap(),
         6 => {
-            // A connector reconnecting: its snapshot replaces what it published.
+            // A connector reconnecting: its snapshot replaces what it
+            // published, or hasn't come yet, and whole subtrees are gone.
             sidebar.retract_provider(PROVIDER);
-            sidebar.apply(now, PROVIDER, fleet(SHAPE, CONVOYS)).unwrap();
+            if tc.draw(gs::booleans()) {
+                sidebar.apply(now, PROVIDER, fleet(SHAPE, CONVOYS)).unwrap();
+            }
         }
         7 => sidebar.tick(now + tc.draw(gs::integers::<u64>().max_value(100_000))),
         8 => {

@@ -41,3 +41,44 @@ def targets():
         name = "panel-pick-allocations",
         cmd = ["$(exe :prism-panels-example-pick_cost)"],
     )
+    # DX12 on WARP, for a Windows runner without a graphics card (#5404):
+    # naga's HLSL and wgpu's DX12 code, which Linux and macOS never run. CI
+    # runs dx12-visual (buck2/platform_tests.py's windows-prism table). WARP
+    # draws on every core, so run dx12-gpu on its own (test_slots cannot
+    # set up on Windows: its setup runs `python -c`, which
+    # toolchains/share_delete.py takes for a script path).
+    script_test(
+        name = "dx12-visual",
+        cmd = [
+            "{python}", "tools/check-dx12.py", "visual", "$(exe :prism-world--performance-example-visual)",
+            "--reference", "crates/world/examples/visual/reference",
+        ],
+        srcs = native.glob(["tools/check-dx12.py", "crates/world/examples/visual/reference/**"]),
+        compatible_with = ["prelude//os:windows"],
+    )
+    # The GPU tests on WARP, to run by hand (`buck2 test //prism:dx12-gpu` on
+    # a Windows machine without a graphics card); not in CI, as they take
+    # about nine minutes there. Two are left out, as they expect a graphics
+    # card's speed: render::race_test ran over 30 minutes on WARP without
+    # finishing, and meter::gpu_meter needs a frame every 16 ms of 10 passes
+    # at 2048 x 2048 and got 5 samples of the 30 it asks for.
+    script_test(
+        name = "dx12-gpu",
+        cmd = ["{python}", "tools/check-dx12.py", "gpu", "$(exe :prism-world--gpu-unittest)"],
+        srcs = ["tools/check-dx12.py"],
+        compatible_with = ["prelude//os:windows"],
+    )
+    # The visual check over Vulkan on lavapipe, against references lavapipe
+    # drew (#5436). Labelled own-job: buck2.yml's prism-linux job runs it
+    # (buck2/platform_tests.py's linux-prism table), and the Linux tests that
+    # every merge batch waits for leave it out (buck2/affected_tests.py).
+    script_test(
+        name = "vulkan-visual",
+        cmd = [
+            "{python}", "tools/check-lavapipe.py", "$(exe :prism-world--performance-example-visual)",
+            "--reference", "crates/world/examples/visual/reference",
+        ],
+        srcs = native.glob(["tools/check-lavapipe.py", "crates/world/examples/visual/reference/**"]),
+        labels = ["own-job"],
+        compatible_with = ["prelude//os:linux"],
+    )

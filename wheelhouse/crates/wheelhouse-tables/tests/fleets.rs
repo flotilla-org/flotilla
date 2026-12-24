@@ -59,8 +59,9 @@ fn each_rows_commands_go_to_its_own_fleet() {
     publish(&mut sidebar, "two", HOME);
     for (tab, provider, daemon) in [(1, "one", LAB), (2, "two", HOME)] {
         let entity = EntityRef::new(provider, "convoy", "project:wheelhouse/convoy:c1");
-        let dismiss = command(sidebar.dispatch(Action::DismissConvoy { entity }));
-        assert_eq!(dismiss[..7], ["flotilla", daemon[0], daemon[1], "host", "feta", "convoy", "abandon"]);
+        // A dismissal is asked on the subscription its convoy was read from.
+        let dismiss = sidebar.dispatch(Action::DismissConvoy { entity: entity.clone() }).unwrap();
+        assert!(matches!(&dismiss[..], [HostEffect::InvokeVerb { entity: asked, .. }] if *asked == entity), "{dismiss:?}");
 
         let workspace = picker(&mut sidebar, tab, Some(provider));
         let started = command(start(&mut sidebar, workspace));

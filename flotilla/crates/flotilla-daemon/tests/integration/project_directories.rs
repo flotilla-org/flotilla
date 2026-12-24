@@ -14,17 +14,18 @@ use flotilla_daemon_testkit::daemon::{ForgeTransport, TestDaemon};
 use flotilla_discovery_testkit::init_git_repo_with_remote;
 use flotilla_protocol::{commands::CommandValue, CommandAction};
 use flotilla_provider_runtime::{ChannelLabel, CommandOutput, CommandRunner, HttpClient, ProcessCommandRunner};
-use flotilla_resources::{Project, WorkflowTemplate};
+use flotilla_resources::{Project, Repository, WorkflowTemplate};
 
 const OPS: &str = "https://github.com/acme/ops";
 
-/// The host's commands: Git runs, and no other tool is installed.
+/// The host's commands: Git runs, without a network, and no other tool is installed.
 struct GitOnly(ProcessCommandRunner);
 
 #[async_trait]
 impl CommandRunner for GitOnly {
     async fn run(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<String, String> {
         match cmd {
+            "git" if args.contains(&"ls-remote") => Err("the network is not available".into()),
             "git" => self.0.run(cmd, args, cwd, label).await,
             _ => Err(format!("{cmd} is not installed")),
         }
@@ -32,6 +33,7 @@ impl CommandRunner for GitOnly {
 
     async fn run_output(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<CommandOutput, String> {
         match cmd {
+            "git" if args.contains(&"ls-remote") => Err("the network is not available".into()),
             "git" => self.0.run_output(cmd, args, cwd, label).await,
             _ => Err(format!("{cmd} is not installed")),
         }
@@ -75,6 +77,8 @@ impl OpsRepository {
         }
         self.git(&["add", "--all"]);
         self.git(&["commit", "--quiet", "-m", "declare"]);
+        // Refresh reads the default branch as last fetched (#4293): here, this commit.
+        self.git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
     }
 
     fn git(&self, args: &[&str]) {
@@ -96,6 +100,16 @@ fn declaration(name: &str, default_workflow: Option<&str>) -> String {
 /// An operational entry declaring workflow `name`.
 fn workflow(name: &str) -> String {
     format!("---\nkind: workflow_template\nname: {name}\n---\nvessels:\n  - name: work\n    crew:\n      - role: verify\n        command: cargo test\n")
+}
+
+/// Refreshes `project` once this host has recorded its repository's default branch.
+async fn refresh(daemon: &TestDaemon, project: &str) -> CommandValue {
+    daemon
+        .wait::<Repository>("a default branch of the ops repository", |repository| {
+            repository.spec.live_remote() == Some(OPS) && repository.status.as_ref().is_some_and(|status| status.default_branch.is_some())
+        })
+        .await;
+    daemon.execute(CommandAction::ProjectRefresh { name: project.into() }).await
 }
 
 /// The workflows materialised for `project`, by their names in its entries.
@@ -144,7 +158,7 @@ async fn projects_declared_in_directories_of_one_repository_converge_each_from_i
     // Each refresh reads its own declaration and its own directory's entries.
     ops.commit(&[("a/project.yaml", &declaration("a", Some("alpha"))), ("b/gamma.md", &workflow("gamma"))]);
     for project in ["a", "b"] {
-        let refreshed = daemon.execute(CommandAction::ProjectRefresh { name: project.into() }).await;
+        let refreshed = refresh(&daemon, project).await;
         assert!(matches!(refreshed, CommandValue::ProjectRefreshed { .. }), "refresh {project}: {refreshed:?}");
     }
     assert_eq!(daemon.get::<Project>("a").await.expect("a").spec.default_workflow_ref, "alpha");
@@ -161,7 +175,7 @@ async fn projects_declared_in_directories_of_one_repository_converge_each_from_i
     );
     assert!(daemon.get::<Project>("c").await.is_none(), "nothing is registered from a held declaration");
     // And the renamed file no longer declares the Project registered from it.
-    let renamed = daemon.execute(CommandAction::ProjectRefresh { name: "a".into() }).await;
+    let renamed = refresh(&daemon, "a").await;
     assert!(
         matches!(&renamed, CommandValue::Error { message } if message.contains("a/project.yaml now declares project `c` instead of `a`")),
         "{renamed:?}"
@@ -188,7 +202,7 @@ async fn a_root_declaration_registers_and_refreshes_as_before() {
     assert_eq!(workflows(&daemon, "root").await, names(&["alpha", "beta"]));
 
     ops.commit(&[("project.yaml", &declaration("root", Some("alpha")))]);
-    let refreshed = daemon.execute(CommandAction::ProjectRefresh { name: "root".into() }).await;
+    let refreshed = refresh(&daemon, "root").await;
     assert!(matches!(refreshed, CommandValue::ProjectRefreshed { .. }), "{refreshed:?}");
     assert_eq!(daemon.get::<Project>("root").await.expect("root").spec.default_workflow_ref, "alpha");
 }

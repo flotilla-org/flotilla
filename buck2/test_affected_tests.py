@@ -66,7 +66,7 @@ configuration(name = "value", visibility = ["PUBLIC"])
     "own/helper.bzl": "def helper():\n    return [DefaultInfo()]\n",
     "own/rule.bzl": """
 load(":helper.bzl", "helper")
-script_test = rule(impl = lambda ctx: helper(), attrs = {"srcs": attrs.list(attrs.source(), default = [])})
+script_test = rule(impl = lambda ctx: helper(), attrs = {"srcs": attrs.list(attrs.source(), default = []), "labels": attrs.list(attrs.string(), default = [])})
 """,
     "own/macro.bzl": """
 load("@prelude//:rules.bzl", "rust_test")
@@ -77,6 +77,7 @@ def macro_test(name, **kwargs):
 load(":macro.bzl", "macro_test")
 load(":rule.bzl", "script_test")
 script_test(name = "script", srcs = ["script.sh"])
+script_test(name = "apart", srcs = ["script.sh"], labels = ["own-job"])
 macro_test(name = "one")
 macro_test(name = "two")
 """,
@@ -167,6 +168,11 @@ class AffectedTests(unittest.TestCase):
     @unittest.skipIf(os.name == "nt", "no executable bit")
     def test_a_source_whose_mode_alone_changed_selects(self):
         self.assertEqual(self.selected(change=lambda: os.chmod("own/script.sh", 0o755)), {"//own:script"})
+
+    def test_a_script_test_labelled_own_job_is_never_a_test_here(self):
+        # //own:apart holds script.sh too, but runs in a job of its own.
+        self.assertEqual(self.selected({"own/script.sh": "new"}), {"//own:script"})
+        self.assertNotIn("//own:apart", self.selected({".buckversion": "2\n"}))
 
     def test_rule_code_selects_every_target_of_the_rule(self):
         # helper.bzl is only loaded by rule.bzl, and no attribute shows it.

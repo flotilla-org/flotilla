@@ -728,6 +728,13 @@ pub enum Effect {
     RunCommand {
         argv: Vec<String>,
     },
+    /// Run the fleet's verb on the entity, then complete the request.
+    InvokeVerb {
+        request: u64,
+        entity: Entity,
+        verb: String,
+        reason: String,
+    },
 }
 
 impl From<&HostEffect> for Effect {
@@ -754,6 +761,9 @@ impl From<&HostEffect> for Effect {
             HostEffect::OpenUrl { url } => Self::OpenUrl { url: url.clone() },
             HostEffect::CopyUrl { url } => Self::CopyUrl { url: url.clone() },
             HostEffect::RunCommand { argv } => Self::RunCommand { argv: argv.clone() },
+            HostEffect::InvokeVerb { request_id, entity, verb, reason } => {
+                Self::InvokeVerb { request: *request_id, entity: entity.into(), verb: verb.clone(), reason: reason.clone() }
+            }
         }
     }
 }

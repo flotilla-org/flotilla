@@ -66,6 +66,9 @@ typedef struct BinnacleGrid BinnacleGrid;
 // The request failed, timed out or was cancelled: message says why.
 #define WHEELHOUSE_COMPLETE_ERROR 2
 
+// The fleet ran the verb.
+#define WHEELHOUSE_COMPLETE_VERB 3
+
 #define WHEELHOUSE_CATALOG 0
 
 #define WHEELHOUSE_LATENT 1
@@ -139,6 +142,12 @@ typedef struct BinnacleGrid BinnacleGrid;
 // Open entity's primary in a split of the workspace shown: run recipe
 // (empty for none yet) in cwd when has_cwd; needs no completion.
 #define WHEELHOUSE_EFFECT_OPEN_IN_SPLIT 8
+
+// Run the fleet's verb `name` on entity, giving recipe as its reason, on
+// the tables provider of entity's subscription
+// (wheelhouse_tables_provider_run), then complete request_id:
+// WHEELHOUSE_COMPLETE_VERB, or WHEELHOUSE_COMPLETE_ERROR with why not.
+#define WHEELHOUSE_EFFECT_INVOKE_VERB 9
 
 // Text of several lines.
 #define WHEELHOUSE_FIELD_TEXT 0
@@ -1609,10 +1618,12 @@ typedef struct {
   // Kept Workspace, workspace_id, which the host reopens and completes
   // with rather than making a new one.
   uint32_t kept;
-  // A MATERIALIZE or INSPECT effect's entity; empty otherwise.
+  // A MATERIALIZE, INSPECT or INVOKE_VERB effect's entity; empty otherwise.
   WheelhouseEntity entity;
+  // The workspace's name, or an INVOKE_VERB effect's verb.
   WheelhouseText name;
-  // A MATERIALIZE effect's recipe, or an OPEN_URL or COPY_URL effect's URL.
+  // A MATERIALIZE effect's recipe, an OPEN_URL or COPY_URL effect's URL,
+  // or an INVOKE_VERB effect's reason.
   WheelhouseText recipe;
   uint32_t has_cwd;
   WheelhouseText cwd;
@@ -3612,6 +3623,17 @@ typedef struct {
 // Returns what the host's ingress apply returns.
 typedef uint32_t (*WheelhouseTablesProviderApply)(void *context, const uint8_t *json, size_t len);
 
+// What came of a verb wheelhouse_tables_provider_run sent.
+typedef struct {
+  // As given to wheelhouse_tables_provider_run.
+  uint64_t window;
+  uint64_t request;
+  // The fleet says it did it.
+  uint32_t done;
+  // Why not, when not `done`.
+  WheelhouseText why;
+} WheelhouseVerbAnswer;
+
 typedef struct {
   // WH_TEXT_FONT_*.
   uint32_t kind;
@@ -3958,7 +3980,7 @@ uint32_t wheelhouse_observe_workdirs(WheelhouseCore *h,
                                      size_t count,
                                      char **error_out);
 
-// Complete a FOCUS or MATERIALIZE effect's request (every one, including
+// Complete a FOCUS, MATERIALIZE or INVOKE_VERB effect's request (every one, including
 // cancellation and timeout). Unknown or repeated request IDs are ignored.
 uint32_t wheelhouse_complete(WheelhouseCore *h,
                              uint64_t request_id,
@@ -3966,6 +3988,10 @@ uint32_t wheelhouse_complete(WheelhouseCore *h,
                              WheelhouseWorkspaceId workspace_id,
                              WheelhouseText message,
                              char **error_out);
+
+// Forget the activation errors the last delta listed: the person has read
+// them.
+void wheelhouse_clear_errors(WheelhouseCore *h);
 
 // Declare a workspace the host created itself (one that never went through
 // MATERIALIZE, whose completion registers it too). Registration gives it a
@@ -6375,6 +6401,31 @@ uint32_t wheelhouse_tables_provider_standing(const WheelhouseTablesProvider *pro
 // # Safety
 // `provider` is NULL or a live handle.
 void wheelhouse_tables_provider_retry(WheelhouseTablesProvider *provider);
+
+// Runs the fleet's verb `verb` on `entity`, one of the provider's, giving
+// `reason`, over the connection its tables are read on (wheelhouse-tables'
+// `Provider::run`). Its answer comes with a later poll, from
+// wheelhouse_tables_provider_answer, with this `window` and `request`.
+// Returns 0, and runs nothing, for a NULL provider or malformed text.
+//
+// # Safety
+// `provider` is NULL or a live handle; the texts are valid for the call.
+uint32_t wheelhouse_tables_provider_run(WheelhouseTablesProvider *provider,
+                                        WheelhouseText verb,
+                                        WheelhouseEntity entity,
+                                        WheelhouseText reason,
+                                        uint64_t window,
+                                        uint64_t request);
+
+// The next verb that ended, borrowed until the next call: 0 for none. With
+// `closing`, as the provider is about to stop, those still running end too.
+// Asked with none ended, it allocates nothing.
+//
+// # Safety
+// `provider` is NULL or a live handle; `out` is NULL or writable.
+uint32_t wheelhouse_tables_provider_answer(WheelhouseTablesProvider *provider,
+                                           uint32_t closing,
+                                           WheelhouseVerbAnswer *out);
 
 // # Safety
 // `provider` is NULL or a live handle, never used again.

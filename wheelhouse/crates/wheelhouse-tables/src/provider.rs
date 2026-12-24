@@ -25,7 +25,8 @@ use tender_types::api::{self, Event as TenderEvent, PeerState, PeerStatus};
 use tender_types::{paths, BindingState, Fingerprint, PublicationId, UnavailableReason};
 use wheelhouse_core::MetadataPatch;
 
-use crate::subjects::{Subjects, TableId};
+use crate::runs::{Answer, Runs, Ticket};
+use crate::subjects::{Subject, Subjects, TableId};
 use crate::watcher::{refusal, Came, Refused, Watcher};
 use crate::{Link, Wake};
 
@@ -283,6 +284,7 @@ pub struct Provider {
     unlisted: Option<Refused>,
     /// A line of Tender's feed couldn't be read, and was said so once.
     unread: bool,
+    runs: Runs,
 }
 
 impl Provider {
@@ -305,6 +307,7 @@ impl Provider {
             binding: None,
             unlisted: None,
             unread: false,
+            runs: Runs::default(),
         })
     }
 
@@ -347,6 +350,10 @@ impl Provider {
     /// date.
     pub fn poll(&mut self) -> Vec<MetadataPatch> {
         for (slot, came) in self.watcher.take() {
+            if Runs::holds(slot) {
+                self.runs.came(slot, came, &self.watcher);
+                continue;
+            }
             match (slot, came) {
                 (LISTING, Came::Read(body)) => {
                     // Even a listing that doesn't parse ends this read, so a
@@ -415,6 +422,28 @@ impl Provider {
             self.watcher.read_after(LISTING, "/tables", RELIST);
         }
         self.subjects.changes()
+    }
+
+    /// Runs the fleet's `verb` on `subject`, `reason` its one parameter,
+    /// over the connection its tables are read on. What came of it is one of
+    /// [`Provider::answers`], under `ticket`. While the Binding isn't
+    /// following, nothing is sent and the answer says so at once.
+    pub fn run(&mut self, ticket: Ticket, verb: &str, subject: Subject, reason: &str) {
+        match self.binding.as_ref().and_then(Following::status) {
+            Some((_, says)) => self.runs.refuse(ticket, format!("the fleet can't be reached ({says})")),
+            None => self.runs.start(ticket, verb, subject, reason, &self.watcher),
+        }
+    }
+
+    /// The runs that have ended since the last call.
+    pub fn answers(&mut self) -> Vec<Answer> {
+        self.runs.answers()
+    }
+
+    /// Ends every run still waiting, as the provider is about to stop: what
+    /// came of each isn't known.
+    pub fn end_runs(&mut self) {
+        self.runs.end();
     }
 
     fn heard(&mut self, line: &[u8]) {

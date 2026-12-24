@@ -623,18 +623,19 @@ uishell_sidebar_viewing(UIShell_SidebarState *state)
   return state->model.arena != 0;
 }
 
-// What the core has to say about the view: its first diagnostic, else its
-// first activation error. Empty when it has nothing.
+// What the core has to say about the view: its newest activation error, as
+// it answers what the person just did, else its first diagnostic. Empty when
+// it has nothing.
 internal String8
 uishell_sidebar_notice(Arena *arena, UIShell_SidebarState *state)
 {
   UIShell_SidebarModel *m = &state->model;
-  if(m->diagnostic_count) { return uishell_sidebar_string(m->diagnostics[0]); }
   if(m->error_count)
   {
     WheelhouseActivationError e = m->errors[0];
     return push_str8f(arena, "%S:%S: %S", uishell_sidebar_string(e.entity.kind), uishell_sidebar_string(e.entity.id), uishell_sidebar_string(e.message));
   }
+  if(m->diagnostic_count) { return uishell_sidebar_string(m->diagnostics[0]); }
   // A subscription that can't be read, or whose Binding isn't following,
   // says why, as its rows would otherwise be missing without a word.
   for(UIShell_Subscription *s = uishell_subscriptions.first; s; s = s->next)
@@ -1017,8 +1018,9 @@ uishell_sidebar_copy_url_intent(UIShell_SidebarNode node)
 // Inboxes (uishell_inbox.c).
 internal void uishell_inbox_open_of(UIShell_SidebarState *state, CFG_Node *window, WheelhouseEntity entity, String8 label);
 
-// A failed convoy whose home is known offers Dismiss (the node's `dismissible`),
-// which abandons it there. Flotilla publishes it abandoned, and it leaves.
+// A failed convoy offers Dismiss (the node's `dismissible`), which abandons
+// it in the fleet it was read from. Flotilla publishes it abandoned, and it
+// leaves.
 internal UIShell_SidebarIntent
 uishell_sidebar_dismiss_intent(UIShell_SidebarNode node)
 {
@@ -1883,6 +1885,16 @@ uishell_sidebar_effects(UIShell_SidebarState *state, UIShell_ControlledSplit *sp
       if(effect.kind == WHEELHOUSE_EFFECT_OPEN_URL) { wm_open_in_browser(url); }
       else { wm_set_clipboard_text(url); }
       continue; // URL actions own no workspace request and need no completion.
+    }
+    // The subscription's provider runs it, and completes it once the fleet
+    // answers (uishell_subscription_answers).
+    if(effect.kind == WHEELHOUSE_EFFECT_INVOKE_VERB)
+    {
+      UIShell_Subscription *s = uishell_subscriptions.first;
+      for(; s && !str8_match(s->id, uishell_sidebar_string(effect.entity.provider), 0); s = s->next) {}
+      if(s && wheelhouse_tables_provider_run(s->tables, effect.name, effect.entity, effect.recipe, split->owner_cfg->id, effect.request_id))
+      { rd_request_frame(); continue; }
+      failure = s && s->status.size ? s->status : str8_lit("it was read from no fleet this Dashboard is connected to");
     }
     // A lifecycle intent's (uishell_workspace_lifecycle.c); they need no
     // completion.
@@ -5750,8 +5762,13 @@ uishell_sidebar_footer_ui(Rng2F32 rect, UIShell_ControlledSplit *split)
       UI_PrefWidth(ui_pct(1, 0)) { ui_label(message); }
       UI_PrefWidth(ui_em(1.5f, 1))
       {
-        if((state->error[0] || state->inspection[0]) && ui_clicked(uishell_sidebar_button(str8_lit("×###sidebar_dismiss"))))
-        { state->inspection[0] = state->error[0] = 0; rd_request_frame(); }
+        B32 passing = state->error[0] || state->inspection[0];
+        if((passing || state->model.error_count) && ui_clicked(uishell_sidebar_button(str8_lit("×###sidebar_dismiss"))))
+        {
+          if(!passing) { wheelhouse_clear_errors(state->core); }
+          state->inspection[0] = state->error[0] = 0;
+          rd_request_frame();
+        }
       }
       UI_PrefWidth(ui_em(2.25f, 1))
       {
