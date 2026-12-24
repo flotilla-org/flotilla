@@ -45,7 +45,7 @@ jobs:
       - run: rustup show
       - run: python3 -m unittest discover -s ci -p 'test_tools_*.py'
   # The image holds only the agent build, so a change that leaves the agent's
-  # inputs alone keeps the published image and opens no pin PR.
+  # inputs alone keeps the published image.
   inputs:
     name: 'drydock: inputs'
     needs: select
@@ -131,8 +131,7 @@ jobs:
       - platform
     runs-on: ubuntu-24.04
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
       packages: write
     env:
       DRYDOCK_TOOLS_REGISTRY: ${{ vars.DRYDOCK_TOOLS_REGISTRY || 'ghcr.io/flotilla-org' }}
@@ -206,24 +205,16 @@ jobs:
             drydock/target/release/drydock-host
             drydock/target/release/drydock-agent-linux-amd64
             drydock/target/release/drydock-agent-linux-arm64
-      - name: Update checked-in bootstrap pin
-        run: cp target/tools-image/tools-image.txt crates/drydock/tools-image.txt
-      - name: Open pin-bump PR for operator review
-        uses: peter-evans/create-pull-request@v7
-        with:
-          token: ${{ secrets.DRYDOCK_PIN_PR_TOKEN || github.token }}
-          branch: automation/drydock-tools-pin
-          base: main
-          add-paths: drydock/crates/drydock/tools-image.txt
-          commit-message: Bump published drydock tools image pin
-          title: Bump published drydock tools image pin
-          body: |
-            Published and anonymously verified bootstrap tools image:
-            `${{ env.DRYDOCK_TOOLS_IMAGE }}`
-
-            Each platform image was built and checked on stock Ubuntu on a
-            runner of its own architecture.
-
-            This pin can lag the host build: a fingerprint mismatch at hello
-            triggers push plus re-exec of the host's current agent. Operator
-            review and merge are required; this PR is never auto-merged.
+      # Actions may not open pull requests here, so the job names the address and
+      # how to check it in (ci/tools-image/README.md) and changes nothing itself.
+      - name: Say how to check this address in
+        run: |
+          {
+            echo "Published and anonymously pulled:"
+            echo
+            echo "    $DRYDOCK_TOOLS_IMAGE"
+            echo
+            echo "To make it the address new builds start from, open a pull request with:"
+            echo
+            echo "    echo '$DRYDOCK_TOOLS_IMAGE' > drydock/crates/drydock/tools-image.txt"
+          } >> "$GITHUB_STEP_SUMMARY"

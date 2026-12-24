@@ -66,7 +66,7 @@ it at build time. The pin can lag the host build: the agent in an image is
 only a cache, and after hello the host pushes and re-execs its own agent
 build when fingerprints differ, through the agent's frozen upgrade path. Before the first image
 is published the pin reads `unpublished`; publish through the operator workflow
-and merge its generated pin PR before using `launch` or `prepare` (or compile
+and check in the address it names before using `launch` or `prepare` (or compile
 with a published image override). See the [tools image and module guide](ci/tools-image/README.md).
 Daytona takes upload bootstrap: prepare makes a snapshot of the base image
 alone, keyed without the tools pin, and launch puts drydockd's own agent build
