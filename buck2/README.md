@@ -94,7 +94,7 @@ build, beside them (#4944):
 | Target | What |
 |---|---|
 | `//wheelhouse:wheelhouse` | the app, debug as the scripts build it, with the Rust crates linked in as libraries |
-| `//wheelhouse:Wheelhouse.app` | macOS: the unsigned bundle (`build.sh bundle`) |
+| `//wheelhouse:Wheelhouse.app` | macOS: the bundle, unsigned and without Tender; `wheelhouse/native/package-mac.sh` finishes it (`wheelhouse/docs/mac-app.md`) |
 | `//wheelhouse:wheelhouse-windows` | Windows: `wheelhouse.exe` with Cleat's pinned ConPTY (`//cleat:conpty`, `cleat/tools/conpty.toml`) and `ghostty-vt.dll` beside it |
 | `//wheelhouse:metagen-out`, `:shaders`, `:generated` | metagen's and `tools/generate-shaders.py`'s outputs, and every generated source laid out as `native/src` |
 
@@ -115,8 +115,7 @@ buck2 build //wheelhouse:wheelhouse --out wheelhouse/build/wheelhouse
 buck2 build //cleat:cleat-bin-cleat --out /tmp/cleat-target/debug/cleat
 (cd wheelhouse && WHEELHOUSE_CLEAT_TARGET_DIR=/tmp/cleat-target python3 ci/run-ui-diagnostics.py --os linux)
 
-# macOS: as Linux, plus the bundle, signed as native/build.sh signs it
-buck2 build //wheelhouse:Wheelhouse.app --out wheelhouse/build/Wheelhouse.app
+# macOS: as Linux
 (cd wheelhouse && python3 ci/run-ui-diagnostics.py --os macos)
 ```
 

@@ -17,7 +17,7 @@
 //     {
 //       id: "<subscription ID>"
 //       kind: "flotilla"
-//       publication: "tender/<fingerprint>:flotilla/http"
+//       publication: "tender/<fingerprint>:flotilla/http/<fleet>/<home>"
 //     }
 //
 // not in the core's dashboard record, which is the core's alone: each
@@ -25,7 +25,7 @@
 // belong to the process, and the subscription runner that will own them is
 // a host-side crate, not the core (wheelhouse#305).
 //
-// Live (with --andamento_socket), each subscription's Content Provider
+// Live (with --andamento_socket, or in Wheelhouse.app), each subscription's Content Provider
 // reads its flotillad's described tables (wheelhouse-tables' provider.rs):
 // Flotilla's own on this machine, or another host's through the Tender
 // Binding of its publication. While the Binding isn't following, the
@@ -116,6 +116,7 @@ uishell_subscription_set_status(UIShell_Subscription *s, String8 status)
   if(str8_match(s->status, status, 0)) { return; }
   arena_clear(s->status_arena);
   s->status = push_str8_copy(s->status_arena, status);
+  s->standing = wheelhouse_tables_provider_standing(s->tables);
   if(status.size) { fprintf(stderr, "Subscription %.*s: %.*s\n", str8_varg(s->id), str8_varg(s->status)); }
   rd_request_frame();
 }
@@ -135,6 +136,7 @@ uishell_subscription_disconnect(UIShell_Subscription *s)
   s->tables = 0;
   arena_clear(s->status_arena);
   s->status = str8_zero();
+  s->standing = WHEELHOUSE_STANDING_CLEAR;
 }
 
 internal UIShell_Subscription *
