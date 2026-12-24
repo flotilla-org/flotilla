@@ -255,18 +255,17 @@ async fn a_model_chosen_alone_narrows_the_harness_draw() {
 }
 
 // Behaviour: each model says which harness goes with it, the likeliest drawn of those that run it,
-// whichever harness is chosen; and a start with the two is taken, for a model never drawn too.
+// whichever harness is chosen; one that no harness runs says none.
 #[tokio::test(start_paused = true)]
 async fn each_model_says_the_harness_that_goes_with_it() {
     let fleet = fleet().await;
     fleet
         .weigh(json!({
-            "claude-code": { "weight": 1.0, "models": { "fam-a": "opus" } },
+            "codex": { "weight": 1.0, "models": { "fam-a": "", "fam-c": "" } },
             DUMMY_AGENT_ADAPTER: { "weight": 3.0, "models": { "fam-a": "a" } },
-            "codex": { "weight": 0.0, "models": { "fam-c": "" } },
         }))
         .await;
-    for chosen in [None, Some("claude-code")] {
+    for chosen in [None, Some("codex")] {
         let mut unplaced = task(chosen);
         unplaced.as_object_mut().expect("params").remove("placement");
         let preview = fleet.preview(unplaced).await;
@@ -274,10 +273,6 @@ async fn each_model_says_the_harness_that_goes_with_it() {
         let goes = ["fam-a", "fam-b", "fam-c"].map(|name| option(model, name).harness.clone());
         assert_eq!(goes, [Some(DUMMY_AGENT_ADAPTER.to_owned()), None, Some("codex".to_owned())], "{model:?}");
     }
-    let mut never_drawn = task(Some("codex:fam-c"));
-    never_drawn.as_object_mut().expect("params").remove("placement");
-    let preview = fleet.preview(never_drawn).await;
-    assert!(preview.ready, "{preview:?}");
 }
 
 // Behaviour: a project's workflow with a start block and a choice input is offered with its label

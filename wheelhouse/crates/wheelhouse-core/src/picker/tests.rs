@@ -253,6 +253,8 @@ fn a_menu_opens_from_a_row_or_its_chip_and_closes_on_a_choice() {
     assert_eq!(shown(&form), (model(), false, false, false, true));
     form.toggle_more();
     assert_eq!(shown(&form), (None, false, true, false, false), "one at a time");
+    form.toggle_chip("model=code");
+    assert_eq!(shown(&form), (model(), true, false, true, false), "nor More with a chip's");
     form.close_menu();
     assert_eq!(shown(&form), (None, false, false, false, false));
     form.toggle_chip("model=code");
