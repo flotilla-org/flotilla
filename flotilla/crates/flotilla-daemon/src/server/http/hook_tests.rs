@@ -17,12 +17,14 @@ use axum::{
 };
 use flotilla_agent::{ClaudeCodeHookTransport, SharedAgentStateStore, CLAUDE_CODE_HOOK_TOKEN_ENV};
 use flotilla_core::in_process::InProcessDaemon;
+use flotilla_engine_messages_testkit::agent_session_request;
 use flotilla_protocol::{AgentHookTerminalRef, AgentStatus, AttachableId, EnvironmentId};
 use flotilla_resources::{
     lifecycle_reads::LifecycleReads,
     terminal_records::{TerminalLaunchRequest, TerminalLaunchSource},
     TerminalAttentionState, TerminalBrief,
 };
+use flotilla_schema::Timestamp;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tower::ServiceExt;
 
@@ -450,6 +452,52 @@ async fn hook_posts_reach_the_session_their_caller_authenticates() {
     assert_eq!(daemon.call(hook.clone(), resources).await, StatusCode::FORBIDDEN);
     let login = Request::get("/login?code=anything").body(Body::empty()).expect("request");
     assert_eq!(daemon.call(hook, login).await, StatusCode::NOT_FOUND);
+}
+
+// Claude Code 2.1.354's own hooks, as `record-session-hooks.py` recorded them, one crew launch for
+// each run (#5473): the next launch continues the last thread the crew really ran. A launch stopped
+// before it loaded the thread it was resuming reports only a SessionEnd, whose id names no session
+// and has no transcript, and leaves the crew's thread as it was; one that moved to a new thread, as
+// a clear does, hands that one on.
+#[tokio::test]
+async fn a_relaunch_continues_the_last_thread_its_crew_really_ran() {
+    let recorded = include_str!("../../../../flotilla-agent/tests/fixtures/claude-code-2.1.354/session-hooks.json");
+    let recorded: serde_json::Value = serde_json::from_str(recorded).expect("the recording");
+    let id = |hook: &serde_json::Value| hook["hook"]["session_id"].as_str().expect("a session id").to_owned();
+    let hooks_of = |run: &serde_json::Value| run["hooks"].as_array().expect("hooks").clone();
+    for scenario in ["resumed_then_exited", "cleared_then_killed", "resumed_then_killed_while_starting"] {
+        let daemon = Daemon::new().await;
+        let primitives = daemon.daemon.message_primitives();
+        let runs = recorded["scenarios"][scenario].as_array().expect("a recorded scenario");
+        for (number, run) in runs.iter().enumerate() {
+            if number > 0 {
+                daemon.end(CODER);
+                running_crew_terminal(&daemon.daemon, CODER);
+            }
+            let launch = launch_of(&daemon.daemon, CODER);
+            primitives.sessions().ensure(&launch, agent_session_request(), Timestamp(0)).expect("the launch's AgentSession");
+            for hook in hooks_of(run) {
+                let input = &hook["hook"];
+                let name = input["hook_event_name"].as_str().expect("an event");
+                let route = match name {
+                    "SessionStart" => "session-start",
+                    "UserPromptSubmit" => "user-prompt-submit",
+                    "Stop" => "stop",
+                    "SessionEnd" => "session-end",
+                    other => panic!("no route for {other}"),
+                };
+                let posted = daemon.call(daemon.hook_caller(CODER).await, hook_post(route, input)).await;
+                assert!(posted.is_success(), "{scenario}: {name}: {posted}");
+            }
+        }
+        // The last session the recording shows with a transcript.
+        let last = runs.iter().flat_map(hooks_of).rfind(|hook| hook["transcript"] == true).map(|hook| id(&hook));
+        daemon.end(CODER);
+        running_crew_terminal(&daemon.daemon, CODER);
+        let next = launch_of(&daemon.daemon, CODER);
+        let continued = primitives.sessions().earlier_thread(&next, "claude-code").expect("read");
+        assert_eq!(continued.map(|earlier| earlier.thread), last, "{scenario}: what {next} continues");
+    }
 }
 
 // A hook route takes Claude Code's JSON body for a known event: another media type is 415

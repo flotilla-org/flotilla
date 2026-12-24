@@ -669,7 +669,10 @@ async fn a_restored_agent_reconciles_its_environment_on_the_signal() {
 // launch that failed, and is tried again as the vessel is taken up.
 #[tokio::test(start_paused = true)]
 async fn a_feeder_of_any_harness_waits_for_its_vessel_to_be_taken_up() {
-    use flotilla_provisioning::engine::{feeder_actuator::FeederProvider as _, terminal_actuator::LaunchFailure};
+    use flotilla_provisioning::engine::{
+        feeder_actuator::FeederProvider as _,
+        terminal_actuator::{AfterFailure, LaunchFailure},
+    };
     let temp = TempDir::new().expect("tempdir");
     let config = Arc::new(ConfigStore::with_base(temp.path()));
     let daemon = in_memory_daemon(Vec::new(), Arc::clone(&config)).await;
@@ -701,7 +704,7 @@ async fn a_feeder_of_any_harness_waits_for_its_vessel_to_be_taken_up() {
             agent: None,
         };
         let refused = servers.launch(&feeder).await.expect_err("its vessel is not taken up");
-        assert!(matches!(refused, LaunchFailure { retryable: true, .. }), "{harness}: {refused:?}");
+        assert!(matches!(refused, LaunchFailure { next: AfterFailure::Wait, .. }), "{harness}: {refused:?}");
         waiting.push(feeder.name);
     }
     tokio::task::yield_now().await;

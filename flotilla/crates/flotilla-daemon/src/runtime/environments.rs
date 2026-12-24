@@ -319,7 +319,11 @@ pub(super) async fn reconcile_provisioned_environment(
     // did: a provider that takes no host tools got neither tools nor a crew socket.
     let (agent, agent_unready) = match handle.reach_agent().await {
         Ok(agent) => (Some(agent), None),
-        Err(reason) => (None, Some(reason)),
+        Err(reason) => {
+            // Before it is registered: a launch that finds it registered finds its agent silent.
+            state.agent_silent(&env_id, &reason);
+            (None, Some(reason))
+        }
     };
     if let Some(agent) = agent.as_ref().filter(|_| receives_host_tools) {
         let context = super::docker::DockerToolContext { state, host_ref: &spec.host_ref, jobs: tokio::sync::OnceCell::new() };
@@ -353,8 +357,7 @@ pub(super) async fn reconcile_provisioned_environment(
         state.environment_taken_up(&env_id);
     }
     if agent.is_some() {
-        // No receiver is no delivery to wake.
-        let _ = state.agents_answering.send(env_id.clone());
+        state.agent_answers(&env_id);
     }
     if !taken_up {
         find_unanswered_tools(state, &env_id).await;
@@ -576,6 +579,7 @@ pub(super) async fn mark_lost_environment(
     let registered_container = state.daemon.environment_manager().environment_container_name(env_id);
     state.daemon.remove_provisioned_environment(env_id);
     state.provisioned_environments.lock().await.retain(|_, active| active.handle.id() != env_id);
+    state.forget_agent(env_id);
     if let Some(container_id) = registered_container {
         state.provisioned_environments.lock().await.remove(&container_id);
     }

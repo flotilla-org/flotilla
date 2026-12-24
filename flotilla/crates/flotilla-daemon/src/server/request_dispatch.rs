@@ -800,7 +800,7 @@ async fn agent_hook(
 
 /// Records what a hook reports of the AgentSession of `launch`, its session's current launch here, change-only, keeping duplicate hooks
 /// off the store and blocking pool: its activity, and the harness and thread the harness names in
-/// its session id. The machine's gate remains authoritative across races.
+/// its session id, unless the hook is of a session's end. The machine's gate remains authoritative across races.
 pub(super) async fn record_hook_observation(
     reads: std::sync::Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>,
     primitives: &flotilla_engine_messages::MessagePrimitives,
@@ -817,7 +817,11 @@ pub(super) async fn record_hook_observation(
         AgentEventType::Started | AgentEventType::Ended | AgentEventType::NoChange => None,
     };
     let activity = activity.zip(event.hook_event.as_deref());
-    let identity = flotilla_agent::hooks::hook_harness_name(&event.harness).zip(event.session_id.as_deref());
+    // An ending names no thread: a session that ran was named by its start and by each prompt. A
+    // harness stopped before it loaded the thread it was resuming ends a session that never was,
+    // under an id with no transcript, which must not replace the crew's thread (#5473).
+    let named = event.session_id.as_deref().filter(|_| event.event_type != AgentEventType::Ended);
+    let identity = flotilla_agent::hooks::hook_harness_name(&event.harness).zip(named);
     let Some(terminal) = event.terminal.as_ref() else { return Ok(()) };
     if activity.is_none() && identity.is_none() {
         return Ok(());

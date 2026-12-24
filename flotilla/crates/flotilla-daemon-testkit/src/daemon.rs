@@ -1135,6 +1135,11 @@ pub struct StoppedDaemon {
 }
 
 impl StoppedDaemon {
+    /// The environment vendors, which run on while the daemon does not.
+    pub fn vendor(&self) -> &DummyVendor {
+        self.fleet.vendor()
+    }
+
     /// Start the daemon again over the same store, as a process restart does.
     pub async fn start(self) -> TestDaemon {
         let Self { fleet, composition, dispatched, dir, node } = self;

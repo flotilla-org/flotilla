@@ -155,8 +155,8 @@ pub(super) async fn adopt(state: &Arc<ControllerRuntimeState>, environment: &Env
     register_running_environment(state, &id, None, &handle).await?;
     state.adopt_provisioned_environment(handle.backing_id().to_string(), handle).await;
     state.environment_taken_up(&id);
-    // Its provider hands it over with its agent answering; no receiver is no delivery to wake.
-    let _ = state.agents_answering.send(id);
+    // Its provider hands it over with its agent answering.
+    state.agent_answers(&id);
     Ok(())
 }
 

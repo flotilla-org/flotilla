@@ -871,11 +871,13 @@ impl TerminalControllerRuntime {
             .ok_or_else(|| format!("provider registry unavailable for environment {env_ref}"))
     }
 
-    /// Why a launch in environment `env_ref` waits, while that environment is not registered here:
-    /// after a restart its registration returns only with its adoption.
-    fn unregistered(&self, env_ref: &str) -> Option<String> {
-        (!self.state.ssh_host.contains_key(env_ref) && self.registry_for_env(env_ref).is_err())
-            .then(|| format!("environment {env_ref} is not registered on this host yet"))
+    /// Why a launch in environment `env_ref` waits, while that environment is not registered here
+    /// (after a restart its registration returns only with its adoption) or its agent is silent.
+    fn environment_missing(&self, env_ref: &str) -> Option<String> {
+        if !self.state.ssh_host.contains_key(env_ref) && self.registry_for_env(env_ref).is_err() {
+            return Some(format!("environment {env_ref} is not registered on this host yet"));
+        }
+        self.state.waits_for_agent(env_ref)
     }
 
     /// The Claude Code hook launch for a host-direct session, while flotillad listens on
@@ -1023,7 +1025,7 @@ impl TerminalProvider for TerminalControllerRuntime {
         if !self.brief_ready_for(launch).await? {
             return Ok(Some("its brief artifact is not in this host's blob store yet".into()));
         }
-        Ok(self.unregistered(&launch.environment))
+        Ok(self.environment_missing(&launch.environment))
     }
 
     /// A session never starts in an environment whose backing is gone, and one that cannot start
@@ -1034,7 +1036,7 @@ impl TerminalProvider for TerminalControllerRuntime {
         if let Some(gone) = backing_gone_now(&self.state, &launch.environment).await {
             return Err(LaunchFailure::waits(gone));
         }
-        self.make_agent_session(launch).await.map_err(LaunchFailure::waits)?;
+        self.make_agent_session(launch).await.map_err(LaunchFailure::failed)?;
         let started = async {
             let tags = self.launch_tags(launch)?;
             self.ensure_session(launch, &tags).await
@@ -1043,7 +1045,9 @@ impl TerminalProvider for TerminalControllerRuntime {
             Ok(launched) => Ok(launched),
             Err(message) => match backing_gone_now(&self.state, &launch.environment).await {
                 Some(gone) => Err(LaunchFailure::waits(gone)),
-                None => Err(self.unregistered(&launch.environment).map_or_else(|| LaunchFailure::refused(message), LaunchFailure::waits)),
+                None => {
+                    Err(self.environment_missing(&launch.environment).map_or_else(|| LaunchFailure::refused(message), LaunchFailure::waits))
+                }
             },
         }
     }
