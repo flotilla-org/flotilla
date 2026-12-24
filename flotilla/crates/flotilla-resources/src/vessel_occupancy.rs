@@ -157,6 +157,17 @@ mod tests {
         (convoys, vessels)
     }
 
+    // Behaviour (#5339): a convoy that does not read says neither where it was placed nor whether it
+    // is over, so each vessel it has counts on the host the vessel is on, and it admits none.
+    #[test]
+    fn an_unreadable_convoys_vessels_count_where_they_are() {
+        let model = [Modelled { host: 0, vessels: vec![Some(false), None], terminal: false }];
+        let (convoys, vessels) = records(&model);
+        let unread: Vec<_> = convoys.iter().map(|convoy| convoy.launch.unread("a later build's form".into())).collect();
+        let live = HOSTS.map(|host| HostOccupancy::count(host, [], &unread, &vessels).live());
+        assert_eq!(live, [1, 0]);
+    }
+
     // #3793: convoys of one or two vessels are admitted, provisioned a vessel
     // at a time, and torn down in any interleaving. After every step, for
     // every host, free slots are the cap minus every vessel live convoys place
