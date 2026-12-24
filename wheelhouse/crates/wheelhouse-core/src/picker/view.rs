@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use super::preview::{Field, Offer, Preview, SourceKind};
+use super::preview::{Clash, Field, Offer, Preview, SourceKind};
 use super::{Chosen, Form, PROJECT, REASON, TITLE};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -19,6 +19,8 @@ pub struct View {
     pub options: bool,
     /// The rows under the message box: all of them with Options open, else those a workflow needs.
     pub rows: Vec<Row>,
+    /// The row whose menu is open.
+    pub menu: Option<Row>,
     /// What the last choice changed, with the choices it dropped to restore.
     pub changed: String,
     pub troubles: Vec<Trouble>,
@@ -45,6 +47,11 @@ pub struct Chip {
     pub text: String,
     pub own: bool,
     pub open: bool,
+    /// The longest it can show, not picked and picked, so what is after it stays where it is.
+    pub longest: String,
+    pub longest_own: String,
+    /// No answer changes it, so what is after it on its line can go right after it.
+    pub steady: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -89,10 +96,17 @@ pub struct Trouble {
     pub text: String,
     pub undo: String,
     pub fix: String,
+    /// What stands behind `text`, by line, for a person who asks why; and whether one has.
+    pub why: String,
+    pub why_open: bool,
 }
 
-/// Shown in place of a value flotilla has yet to answer.
-const ASKING: &str = "…";
+/// Shown in place of a value while flotilla cannot be reached.
+const UNKNOWN: &str = "…";
+
+const NOT_SET: &str = "not set";
+const YOUR_PICK: &str = "your pick";
+const LAST_TIME: &str = "from last time";
 
 /// How a person sets `field`.
 pub(super) fn kind(field: &Field) -> RowKind {
@@ -106,7 +120,8 @@ pub(super) fn kind(field: &Field) -> RowKind {
 
 /// The order the rows show in: what most starts change first.
 fn rank(field: &Field) -> usize {
-    let order = [PROJECT, "harness", "model", "placement", REASON, "account", "inputs", "surface", "needs", "promises", "features", TITLE];
+    // A reason is asked for only by some machines, so nothing is under it to move.
+    let order = [PROJECT, "model", "harness", "placement", "account", "inputs", "surface", "needs", "promises", "features", TITLE, REASON];
     let name = field.name.split('.').next().unwrap_or_default();
     order.iter().position(|held| *held == name).unwrap_or(order.len())
 }
@@ -145,16 +160,13 @@ impl Form {
         fields.sort_by_key(|field| rank(field));
         let roles = known.fields.iter().filter(|field| field.name == "harness").count();
         for field in fields {
-            let row = self.row_of(known, field, settled.is_some(), roles > 1);
-            // An agent's model is one more thing to read for each of several.
-            let usual = field.name == PROJECT || field.name == "harness" || (field.name == "model" && roles == 1 && value(field).is_some());
-            if usual || row.own {
-                let text = match (field.name.as_str(), &field.role) {
-                    ("harness" | "model" | "account", Some(role)) if roles > 1 => format!("{role}: {}", row.value),
-                    (PROJECT | "harness" | "model" | "placement", _) => row.value.clone(),
-                    _ => format!("{}: {}", row.label, row.value),
-                };
-                view.chips.push(Chip { key: row.key.clone(), text, own: row.own, open: row.open && self.options });
+            let row = self.row_of(known, field, !view.unreachable, roles > 1);
+            let open = self.row.as_ref() == Some(&row.key);
+            if matches!(field.name.as_str(), PROJECT | "model") {
+                view.chips.push(self.chip(field, &row, open && self.at_chip, roles > 1));
+            }
+            if open && view.menu.is_none() {
+                view.menu = Some(row.clone());
             }
             let empty = row.kind == RowKind::Many && row.choices.is_empty();
             if (self.options && !empty) || field.required() {
@@ -164,19 +176,22 @@ impl Form {
         if let Some(preview) = settled {
             view.changed = self.changed(preview);
             view.troubles.extend(preview.refusals.iter().map(|refusal| {
-                let own = preview.refused_field(refusal).and_then(|field| Some((field, field.key()?))).filter(|(_, key)| self.own(key));
-                let mended = own.and_then(|(field, key)| {
+                let mended = self.refused(preview, refusal).and_then(|key| {
+                    let field = preview.field(&key)?;
                     let other = self.without(&key)?;
                     let refused = other.refusals.iter().any(|held| held.field == refusal.field && held.role == refusal.role);
-                    let value = value(other.field(&key)?).filter(|_| !refused)?;
-                    let fix = match kind(field) {
-                        RowKind::One => format!("Use {value} instead"),
-                        RowKind::Many | RowKind::Text => "Undo my choice".to_owned(),
+                    let back = other.field(&key).filter(|_| !refused)?;
+                    let value = value(back)?;
+                    // A draw's "Usually X" is nothing to use.
+                    let fix = match (kind(field), back.value.is_null()) {
+                        (RowKind::One, false) => format!("Use {value} instead"),
+                        _ => "Undo my pick".to_owned(),
                     };
                     Some((key, fix))
                 });
                 let (undo, fix) = mended.unwrap_or_default();
-                Trouble { text: refusal.reason.clone(), undo, fix }
+                let text = refusal.said().to_owned();
+                Trouble { why: refusal.details.join("\n"), why_open: self.why.as_ref() == Some(&text), text, undo, fix }
             }));
         }
         view
@@ -198,7 +213,27 @@ impl Form {
         }
     }
 
-    fn row_of(&self, known: &Preview, field: &Field, settled: bool, many_roles: bool) -> Row {
+    fn chip(&self, field: &Field, row: &Row, open: bool, many_roles: bool) -> Chip {
+        let project = field.name == PROJECT;
+        let said = |value: &str| match (&field.role, value) {
+            (Some(role), value) if many_roles => format!("{role}: {value}"),
+            (_, NOT_SET) => format!("{} {NOT_SET}", field.label.to_lowercase()),
+            _ => value.to_owned(),
+        };
+        let longest = field.options.iter().map(|offer| named(field, &offer.value)).max_by_key(|label| label.chars().count());
+        let longest = longest.unwrap_or_default();
+        Chip {
+            key: row.key.clone(),
+            text: said(&row.value),
+            own: row.own,
+            open,
+            longest: said(&if project { longest.clone() } else { format!("Usually {longest}") }),
+            longest_own: said(&longest),
+            steady: project,
+        }
+    }
+
+    fn row_of(&self, known: &Preview, field: &Field, reached: bool, many_roles: bool) -> Row {
         let key = field.key().unwrap_or_default();
         let chosen = self.chosen.get(&key);
         let own = self.own(&key);
@@ -207,9 +242,12 @@ impl Form {
             Some(chosen) => chosen.values.iter().map(|value| named(field, value)).collect::<Vec<_>>().join(", "),
             None => self.project.as_deref().map(|project| named(field, project)).unwrap_or_default(),
         };
-        let flotillas = || match settled {
-            true => value(field).unwrap_or_else(|| "not set".to_owned()),
-            false => ASKING.to_owned(),
+        let project = self.project_name().filter(|_| key == PROJECT);
+        // The last answer's, until the next is here.
+        let flotillas = || match (reached, self.goes_with(&key)) {
+            (false, _) => UNKNOWN.to_owned(),
+            (true, Some((_, harness))) => named(field, harness),
+            (true, None) => value(field).unwrap_or_else(|| NOT_SET.to_owned()),
         };
         let mut row = Row {
             kind,
@@ -218,37 +256,41 @@ impl Form {
                 _ => field.label.clone(),
             },
             own,
-            open: self.row.as_ref() == Some(&key),
-            source: self.source(field, &key, chosen, settled),
+            open: self.row.as_ref() == Some(&key) && !self.at_chip,
+            source: self.source(field, &key, chosen, reached),
             value: match (own, kind) {
                 (true, _) => own_value(),
                 (false, RowKind::Text) => String::new(),
-                (false, _) => flotillas(),
+                // Undoing a project goes back to one that is known, so no answer changes it.
+                (false, _) => project.map_or_else(flotillas, |project| named(field, &project)),
             },
             ..Row::default()
         };
         if kind == RowKind::Text {
-            row.placeholder = match (settled, value(field)) {
+            row.placeholder = match (reached, value(field)) {
                 (true, Some(value)) => value,
                 (true, None) => field.description.clone().unwrap_or_default(),
-                (false, _) => ASKING.to_owned(),
+                (false, _) => UNKNOWN.to_owned(),
             };
         }
-        if own && row.open {
+        if own && self.row.as_ref() == Some(&key) {
             let other = self.without(&key);
             row.back_to = other.and_then(|other| value(other.field(&key)?)).unwrap_or_default();
         }
         let held = |offer: &Offer| match chosen {
             Some(chosen) => chosen.values.contains(&offer.value),
             None if key == PROJECT && self.project.is_some() => self.project.as_ref() == Some(&offer.value),
-            None => settled && holds(&field.value, &offer.value),
+            None => match self.goes_with(&key) {
+                Some((_, harness)) => offer.value == harness,
+                None => reached && holds(&field.value, &offer.value),
+            },
         };
         row.choices = match field.input_type.as_deref() {
             Some("flag") => ["true", "false"]
                 .map(|value| {
                     let selected = match chosen {
                         Some(chosen) => chosen.values.iter().any(|held| held == value),
-                        None => settled && holds(&field.value, value),
+                        None => reached && holds(&field.value, value),
                     };
                     Choice { value: value.to_owned(), label: named(field, value), selected, ..Choice::default() }
                 })
@@ -257,7 +299,7 @@ impl Form {
                 .options
                 .iter()
                 .map(|offer| {
-                    let (note, dimmed) = self.note(known, offer);
+                    let (note, dimmed) = self.note(known, field, offer);
                     Choice {
                         value: offer.value.clone(),
                         label: named(field, &offer.value),
@@ -274,12 +316,18 @@ impl Form {
     }
 
     /// What `offer` says of itself: why it cannot be chosen, or what choosing it would change.
-    fn note(&self, known: &Preview, offer: &Offer) -> (String, bool) {
+    fn note(&self, known: &Preview, field: &Field, offer: &Offer) -> (String, bool) {
         if let Some(refused) = &offer.refused {
             return (refused.clone(), true);
         }
-        let Some(first) = offer.clashes.first() else { return (offer.help.clone().unwrap_or_default(), false) };
-        let mut dropped: Vec<String> = offer.clashes.iter().flat_map(|clash| self.clashing(clash)).collect();
+        // A harness that only goes with the model changes with it.
+        let follows = |clash: &&Clash| field.name == "model" && clash.field == "harness" && self.clashing(clash).is_empty();
+        let clashes: Vec<&Clash> = offer.clashes.iter().filter(|clash| !follows(clash)).collect();
+        let Some(first) = clashes.first() else {
+            let undrawn = offer.never_drawn.as_ref().map(|why| format!("never drawn, only chosen: {why}"));
+            return (undrawn.or_else(|| offer.help.clone()).unwrap_or_default(), false);
+        };
+        let mut dropped: Vec<String> = clashes.iter().flat_map(|clash| self.clashing(clash)).collect();
         dropped.dedup();
         let names: Vec<String> = dropped.iter().filter_map(|key| known.field(key)).map(|field| field.label.to_lowercase()).collect();
         match names.is_empty() {
@@ -288,20 +336,23 @@ impl Form {
         }
     }
 
-    fn source(&self, field: &Field, key: &str, chosen: Option<&Chosen>, settled: bool) -> String {
+    fn source(&self, field: &Field, key: &str, chosen: Option<&Chosen>, reached: bool) -> String {
         if let Some(chosen) = chosen {
-            return if chosen.last_time { "your choice last time" } else { "your choice" }.to_owned();
+            return if chosen.last_time { LAST_TIME } else { YOUR_PICK }.to_owned();
         }
         if key == PROJECT {
             if self.project.is_some() {
-                return "your choice".to_owned();
+                return YOUR_PICK.to_owned();
             }
             if self.origin.is_some() {
                 return "the project you were in".to_owned();
             }
         }
-        if !settled {
-            return "asking flotilla".to_owned();
+        if !reached {
+            return String::new();
+        }
+        if let Some((model, _)) = self.goes_with(key) {
+            return format!("goes with {model}");
         }
         let named = |what: &str| match &field.source.name {
             Some(name) => format!("set by the {name} {what}"),

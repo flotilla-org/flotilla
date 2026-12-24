@@ -1,3 +1,5 @@
+use std::process::ExitCode;
+
 use color_eyre::Result;
 use flotilla_cli::cli::args::{
     Cli, CompleteArgs, CompletionsArgs, DaemonArgs, DaemonSubCommand, DomainCommand, FleetSubCommand, HookArgs, LogsArgs, LsArgs,
@@ -21,7 +23,18 @@ use cli::{
 // Parsing and dispatch run in sequence rather than nested: clap's derived
 // builders and the dispatch future both need large frames in unoptimised
 // builds, and stacking them overflowed Windows' 1 MiB main thread (#2588).
-fn main() -> Result<()> {
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        // The form every other refusal takes: its causes on one line, for a person or a caller.
+        Err(error) => {
+            eprintln!("error: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<()> {
     flotilla_daemon_api::build_info::initialize_build_id(env!("FLOTILLA_BUILD_ID"));
     rigging_tls::install_default_provider();
     color_eyre::install()?;
@@ -51,7 +64,7 @@ async fn run_command(mut cli: Cli, mut command: Option<SubCommand>, format: Outp
             // Parse before handing off so a bad address in a recipe fails
             // loudly at the shell (ADR 0013).
             if let Err(e) = address.parse::<flotilla_protocol::ViewAddress>() {
-                eprintln!("Error: {e}");
+                eprintln!("error: {e}");
                 std::process::exit(2);
             }
             run_tui()

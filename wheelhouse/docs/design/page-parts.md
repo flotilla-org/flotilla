@@ -35,8 +35,11 @@ the parts grow with the font.
 | `control_h`, `row_h` | A button or chip; a menu row, with what the look adds to a row |
 | `on_ground`, `ground` | Whether panels sit on a ground, and its colour: the theme's `ground background`, or one made from its `background` |
 | `surface`, `surface_faint` | A card, and a fainter one (a prompt not yet sent) |
+| `edge` | The one-pixel edge of a card and an unselected tile: a small step from `surface` toward the text, a little longer in a dark theme |
 | `raised`, `raised_rule` | A menu and its edge, above the page and a card: on a ground in a dark theme, a step from the page toward the text; otherwise the theme's selected-tab fill, lifted past a card's in a dark theme |
 | `muted` | All secondary text, one opaque grey: the least step from the page toward the text that reads at 4.5:1 on a card |
+| `waiting` | A value that may be about to change, until the answer to it is here |
+| `font_strong` | What a person picked, among values they did not |
 | `primary`, `on_primary` | The primary button: the accent, deepened until its light label reads at 4.5:1 |
 | `refusal` | Text that says why something can't be done: the theme's red, shifted until it reads at 4.5:1 on a card |
 | `focus` | The ring of the box the keyboard has reached |
@@ -59,18 +62,18 @@ of measurements. The table of what each look sets is `LOOKS` in
 |---|---|---|
 | Page | `uishell_page` | A centred reading column with margin on all four sides, and an optional area docked at its foot |
 | Whole page | `uishell_page_begin`, `uishell_page_end` | Fills a pane, scrolls when its parts are taller, and takes the keyboard through them |
-| Card | `uishell_card` | Filled, rounded and padded; no border, and no focus ring around it |
+| Card | `uishell_card` | Filled, rounded and padded, with a subtle edge; no focus ring around it |
 | Text box | `uishell_text_box_keys`, `uishell_text_box_build` | Wraps and grows to a limit, then scrolls; has a placeholder; takes the keys on a single click |
 | Primary button | `uishell_button_primary` | A pill with a label, or round with an arrow |
 | Plain button | `uishell_button_plain` | A pill in the pointer's wash, for what stands beside the primary one; ringed when it is chosen |
 | Quiet button | `uishell_button_quiet` | Text, with a wash under the pointer |
 | Icon button | `uishell_button_icon`, `uishell_button_icon_width` | An icon, or a sign the text font has, with a wash under the pointer or while it is on, a short text after it (its key), and a tooltip |
 | Handle | `uishell_handle` | A grip, and the name of what it drags where it has room |
-| Chip | `uishell_chip` | What is chosen, with an arrow that opens its list |
+| Chip | `uishell_chip`, `uishell_chip_value` | What is chosen, with an arrow that opens its menu; a value the person picked is heavier |
 | Tab | `uishell_tab` | One of a row that narrows what is under it; the one on is washed |
-| Tile | `uishell_tile` | A larger button: a title, one line under it, and a selected state |
-| Setting | `uishell_setting`, `uishell_setting_text` | A row of a card: what a value is, what it is now and where that comes from; opened for its choices, or typed in place. The source goes under the value on a narrow card |
-| Choice | `uishell_choice` | One of an open setting's choices, with a note; dimmed, it can still be chosen unless `refused` |
+| Tile | `uishell_tile` | A larger button: a title and one line under it, with a subtle edge, or the accent's when selected |
+| Setting | `uishell_setting`, `uishell_setting_text` | A row of a card: what a value is, what it is now and where that comes from; its choices in a menu, or typed in place. One the person picked is heavier and has an Undo. The source goes under the value on a narrow card. A row is as tall whatever it says |
+| Menu of choices | `uishell_menu_from`, `uishell_menu_choices`, `uishell_menu_dismissed` | What a chip or a setting opens: its choices, each with a note; dimmed, one can still be chosen unless `refused`. It goes over what it is open from when there is more room there, and scrolls past that room. A choice, Escape or a press elsewhere closes it, and the keyboard goes back where it was |
 | Text, link | `uishell_text`, `uishell_link` | Wrapped text, and text that acts after it |
 | Menu | `uishell_menu_rect`, `uishell_menu`, `uishell_menu_row`, `uishell_menu_rule` | Raised and edged, a small gap from the box or chip it opens from, with flat rows, a line of secondary text per row, and dimmed rows that can still be chosen |
 | List row | `uishell_list_row` | One row of a list a person searches ([lists.md](lists.md)): an icon, a label with what the query found marked, a line about it where the row is tall enough, and for a setting its value with what changes it: a field, a switch, a slider or a button. Unlike the other parts it fills the width and height set for it, as the list's row height is a setting |
@@ -88,4 +91,20 @@ leaves it ringed until Enter. Give a text box the page's `UIShell_PageFocus`
 for this, and use `uishell_page_focus` to move the keys to a box.
 
 Parts are built in the order they should draw: a menu that opens over a
-card is built before the card.
+card is built before the card. `uishell_menu_choices` finds the box it is open
+from where the last frame had it, so it is built first of all.
+
+## Holding still
+
+Nothing on a page moves unless the person asked for it. A menu lies over the
+page. A row keeps its height and a chip its place whatever they say: leave room
+for the longest. What only the person changes needs none, as they
+asked for what moves then. What a page says about a choice goes under everything else.
+
+`uishell_parts_diagnostics.c` has two checks any page's diagnostics can run,
+at the widths, text sizes and display scales it chooses:
+
+| Check | Counts |
+|---|---|
+| `uishell_diag_labels_cut` | The labels cut off while their row has room for them |
+| `uishell_diag_places`, then `uishell_diag_places_moved` | The boxes that are elsewhere, or controls that are gone, after a menu opens, a value is chosen or an answer comes. What is in `asked` may move |

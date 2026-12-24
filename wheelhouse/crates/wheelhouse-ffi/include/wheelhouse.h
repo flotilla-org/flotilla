@@ -741,7 +741,7 @@ typedef struct BinnacleGrid BinnacleGrid;
 
 #define WHEELHOUSE_PICKER_TOGGLE_OPTIONS 2
 
-// Open a chip's row among the options.
+// Open or close the menu of a chip's row, at the chip.
 #define WHEELHOUSE_PICKER_OPEN_CHIP 3
 
 #define WHEELHOUSE_PICKER_TOGGLE_ROW 4
@@ -757,6 +757,12 @@ typedef struct BinnacleGrid BinnacleGrid;
 
 // Ask flotilla again.
 #define WHEELHOUSE_PICKER_RETRY 9
+
+// Show or hide what stands behind the trouble whose text is `value`.
+#define WHEELHOUSE_PICKER_TOGGLE_WHY 10
+
+// Close the menu that is open.
+#define WHEELHOUSE_PICKER_CLOSE_MENU 11
 
 // A node's content, new or changed: read it with wheelhouse_rich_delta_node.
 #define WHEELHOUSE_RICH_OP_UPSERT 0
@@ -2859,6 +2865,13 @@ typedef struct {
   WheelhouseText text;
   uint32_t own;
   uint32_t open;
+  // The longest it can show, not picked and picked, so what is after
+  // it stays where it is.
+  WheelhouseText longest;
+  WheelhouseText longest_own;
+  // No answer changes it, so what is after it on its line can go right
+  // after it.
+  uint32_t steady;
 } WheelhousePickerChip;
 
 typedef struct {
@@ -2890,11 +2903,14 @@ typedef struct {
 } WheelhousePickerRow;
 
 // Something a start would be refused for; with `undo` a row's key, undoing
-// that row mends it, as `fix` says.
+// that row mends it, as `fix` says. `why` is what stands behind it, by line,
+// for WHEELHOUSE_PICKER_TOGGLE_WHY to show and hide; empty when that is all.
 typedef struct {
   WheelhouseText text;
   WheelhouseText undo;
   WheelhouseText fix;
+  WheelhouseText why;
+  uint32_t why_open;
 } WheelhousePickerTrouble;
 
 // What a picker shows: wheelhouse_core::picker::View. Borrowed until the
@@ -2913,10 +2929,14 @@ typedef struct {
   uint32_t options;
   const WheelhousePickerRow *rows;
   size_t row_count;
+  // The row whose menu is open, at the chip or the row that is `open`; NULL
+  // for none.
+  const WheelhousePickerRow *menu;
   WheelhouseText changed;
   const WheelhousePickerTrouble *troubles;
   size_t trouble_count;
   uint32_t unreachable;
+  // Flotilla has yet to answer: a value the person did not choose may change.
   uint32_t asking;
   uint32_t ready;
   // Changes when a text row's text did other than by its typing.
@@ -5334,7 +5354,7 @@ uint32_t wheelhouse_picker_show(WheelhouseCore *h,
                                 WheelhousePicker *out,
                                 char **error_out);
 
-// Do WHEELHOUSE_PICKER_CHOOSE_WORKFLOW to _RETRY in the picker in
+// Do WHEELHOUSE_PICKER_CHOOSE_WORKFLOW to _CLOSE_MENU in the picker in
 // `workspace`; 0, and why, when it can't be done.
 uint32_t wheelhouse_picker_act(WheelhouseCore *h,
                                WheelhouseWorkspaceId workspace,

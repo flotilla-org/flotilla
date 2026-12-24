@@ -13,7 +13,7 @@ use flotilla_resources::{
         MATERIALIZED_PROJECT_ANNOTATION, SOURCE_COMMIT_ANNOTATION, SOURCE_ENTRY_PATH_ANNOTATION, SOURCE_REPOSITORY_ANNOTATION,
     },
     dispatch_weights::FLEET_WEIGHTS,
-    Convoy, DispatchWeights, FulfilmentKind, InputDefinition, InputType, WorkflowStart, TASK_WORKFLOW,
+    Convoy, DispatchWeights, FulfilmentKind, Host, HostSpec, InputDefinition, InputType, WorkflowStart, TASK_WORKFLOW,
 };
 use serde_json::{json, Value};
 
@@ -200,6 +200,8 @@ async fn a_harness_the_draw_may_settle_on_is_judged_where_it_would_run() {
     let [refusal] = preview.refusals.as_slice() else { panic!("one refusal: {preview:?}") };
     assert_eq!((refusal.field.as_deref(), refusal.role.as_deref()), (Some("harness"), Some("worker")), "{refusal:?}");
     assert!(refusal.reason.starts_with("if `codex` is drawn (25%): ") && refusal.reason.contains("harness:codex"), "{refusal:?}");
+    let summary = refusal.summary.as_deref().expect("a summary");
+    assert!(summary.starts_with("If codex is drawn (25%), ") && summary.ends_with(" lacks codex 0.160.0 or newer"), "{refusal:?}");
 }
 
 #[tokio::test(start_paused = true)]
@@ -252,6 +254,27 @@ async fn a_model_chosen_alone_narrows_the_harness_draw() {
     assert!(!drawn.is_empty() && drawn.iter().all(|name| ["claude-code", DUMMY_AGENT_ADAPTER].contains(name)), "{harness:?}");
 }
 
+// Behaviour: each model says which harness goes with it, the likeliest drawn of those that run it,
+// whichever harness is chosen; one that no harness runs says none.
+#[tokio::test(start_paused = true)]
+async fn each_model_says_the_harness_that_goes_with_it() {
+    let fleet = fleet().await;
+    fleet
+        .weigh(json!({
+            "codex": { "weight": 1.0, "models": { "fam-a": "", "fam-c": "" } },
+            DUMMY_AGENT_ADAPTER: { "weight": 3.0, "models": { "fam-a": "a" } },
+        }))
+        .await;
+    for chosen in [None, Some("codex")] {
+        let mut unplaced = task(chosen);
+        unplaced.as_object_mut().expect("params").remove("placement");
+        let preview = fleet.preview(unplaced).await;
+        let model = field(&preview, "model");
+        let goes = ["fam-a", "fam-b", "fam-c"].map(|name| option(model, name).harness.clone());
+        assert_eq!(goes, [Some(DUMMY_AGENT_ADAPTER.to_owned()), None, Some("codex".to_owned())], "{model:?}");
+    }
+}
+
 // Behaviour: a project's workflow with a start block and a choice input is offered with its label
 // and help, and its input with its label and options; the preview of a start that leaves the input
 // out refuses it, naming the input.
@@ -274,7 +297,7 @@ async fn a_project_workflow_describes_itself_and_its_inputs() {
 }
 
 // Behaviour: a start that names no workflow takes the project's default, and its preview says the
-// project chose it.
+// project chose it and offers it, whichever workflow is chosen instead.
 #[tokio::test(start_paused = true)]
 async fn a_start_naming_no_workflow_takes_the_projects_default() {
     let fleet = fleet().await;
@@ -283,6 +306,10 @@ async fn a_start_naming_no_workflow_takes_the_projects_default() {
     let workflow = field(&preview, "workflow");
     let default = catalog::CrewMix::Coder.workflow_name();
     assert_eq!((&workflow.value, workflow.source.kind), (&json!(default), SourceKind::Project), "{workflow:?}");
+    let other = fleet.preview(task(None)).await;
+    for workflow in [workflow, field(&other, "workflow")] {
+        assert_eq!(workflow.options.iter().filter(|option| option.value == default).count(), 1, "{workflow:?}");
+    }
 
     let outcome = fleet.on_project("convoy.start", params).await;
     assert_eq!(outcome["status"], json!("done"), "{outcome}");
@@ -370,8 +397,8 @@ async fn a_harness_and_a_machine_that_clash_each_say_so() {
     assert!(against(option(harnesses, DUMMY_AGENT_ADAPTER)).is_empty(), "{harnesses:?}");
 }
 
-// Behaviour: a harness no machine runs refuses the start as the harness's refusal, and the machines
-// are still offered.
+// Behaviour: a harness no machine runs refuses the start as the harness's refusal, in one line that
+// names what is missing with each machine's reason beside it, and the machines are still offered.
 #[tokio::test(start_paused = true)]
 async fn a_harness_no_machine_runs_is_what_is_refused() {
     let fleet = fleet().await;
@@ -389,7 +416,15 @@ async fn a_harness_no_machine_runs_is_what_is_refused() {
     let preview = fleet.preview(unplaced).await;
     let [refusal] = preview.refusals.as_slice() else { panic!("one refusal: {preview:?}") };
     assert_eq!((refusal.field.as_deref(), refusal.role.as_deref()), (Some("harness"), Some("worker")), "{refusal:?}");
-    assert_eq!(against(option(field(&preview, "placement"), DUMMY_FULFILMENT_KIND)), ["harness"]);
+    let placement = field(&preview, "placement");
+    assert_eq!(refusal.summary.as_deref(), Some("No machine here has codex 0.160.0 or newer"), "{refusal:?}");
+    let line = |option: &flotilla_protocol::PreviewOption| {
+        let reason = option.refused.as_ref().or(option.clashes.first().map(|clash| &clash.reason)).expect("a reason");
+        format!("{}: {reason}", option.label.as_deref().expect("a machine's name"))
+    };
+    let lines: Vec<String> = placement.options.iter().map(line).collect();
+    assert_eq!(refusal.details, lines);
+    assert_eq!(against(option(placement, DUMMY_FULFILMENT_KIND)), ["harness"]);
 }
 
 // Behaviour: a machine that cannot take the workflow is offered with why, clashing with nothing the
@@ -408,6 +443,8 @@ async fn a_machine_that_cannot_take_the_workflow_says_why() {
     assert!(refused.contains("network:scoped") && machine.clashes.is_empty(), "{machine:?}");
     let [refusal] = preview.refusals.as_slice() else { panic!("one refusal: {preview:?}") };
     assert!(refusal.field.as_deref() == Some("placement") && refusal.reason.ends_with(refused), "{refusal:?}");
+    assert!(refusal.summary.as_deref().is_some_and(|summary| summary.ends_with(" lacks scoped network access")), "{refusal:?}");
+    assert_eq!(refusal.details, [refused]);
     assert_eq!(option(field(&preview, "placement"), DUMMY_FULFILMENT_KIND).refused, None);
 }
 
@@ -428,19 +465,65 @@ async fn a_machine_beyond_the_need_asks_for_a_reason() {
     assert!(preview.ready, "{preview:?}");
 }
 
-// Behaviour: a harness the weights give no share is offered with why it cannot be chosen, and so is
-// a model only it runs.
+// Behaviour: what the weights never draw, a model or a harness, is offered as never drawn and not as
+// refused: a start that chooses it is ready, and runs it.
 #[tokio::test(start_paused = true)]
-async fn a_harness_with_no_weight_says_so() {
+async fn a_start_may_choose_what_the_weights_never_draw() {
+    for (model, harness) in [(0.0, 1.0), (1.0, 0.0)] {
+        let fleet = fleet().await;
+        let weights = json!({
+            "models": { "code": { "fam-a": 1.0, "fam-b": model } },
+            "harnesses": {
+                DUMMY_AGENT_ADAPTER: { "weight": harness, "models": { "fam-b": "b" } },
+                "codex": { "weight": 1.0, "models": { "fam-a": "a" } },
+            },
+        });
+        fleet.fleet.apply::<DispatchWeights>(FLEET_WEIGHTS, serde_json::from_value(weights).expect("weights")).await;
+        let chosen = task(Some(&format!("{DUMMY_AGENT_ADAPTER}:fam-b")));
+        let preview = fleet.preview(chosen.clone()).await;
+        assert!(preview.ready, "{preview:?}");
+        let (fam_b, fam_a) = (option(field(&preview, "model"), "fam-b"), option(field(&preview, "model"), "fam-a"));
+        assert!(fam_b.refused.is_none() && fam_b.never_drawn.is_some() && fam_a.never_drawn.is_none(), "{preview:?}");
+        let dummy = option(field(&preview, "harness"), DUMMY_AGENT_ADAPTER);
+        assert_eq!((&dummy.refused, dummy.never_drawn.is_some()), (&None, harness == 0.0), "{dummy:?}");
+
+        let outcome = fleet.on_project("convoy.start", chosen).await;
+        assert_eq!(outcome["status"], json!("done"), "{outcome}");
+        let [convoy] = fleet.fleet.list::<Convoy>().await.try_into().expect("one convoy");
+        let cascade = convoy.status.expect("status").workflow_snapshot.expect("workflow").cascade.expect("cascade");
+        assert_eq!(cascade.settings["roles.worker.model"].value, "fam-b");
+        assert_eq!(cascade.settings["roles.worker.agent"].value, DUMMY_AGENT_ADAPTER);
+    }
+}
+
+// Behaviour: a model no draw settles on, chosen with no harness, is refused with the harnesses that
+// would run it.
+#[tokio::test(start_paused = true)]
+async fn a_model_never_drawn_and_chosen_alone_asks_for_its_harness() {
     let fleet = fleet().await;
     fleet
         .weigh(json!({
-            DUMMY_AGENT_ADAPTER: { "weight": 1.0, "models": { "fam-a": "a" } },
-            "codex": { "weight": 0.0, "models": { "fam-c": "" } },
+            DUMMY_AGENT_ADAPTER: { "weight": 1.0, "models": { "fam-a": "a", "fam-z": "z" } },
+            "codex": { "weight": 1.0, "models": { "fam-a": "x" } },
         }))
         .await;
-    let preview = fleet.preview(task(None)).await;
-    assert_eq!(option(field(&preview, "harness"), "codex").refused.as_deref(), Some("weight 0"));
-    assert_eq!(option(field(&preview, "model"), "fam-c").refused.as_deref(), Some("no harness that can be used runs it"));
-    assert_eq!(option(field(&preview, "model"), "fam-a").refused, None);
+    let preview = fleet.preview(task(Some(":fam-z"))).await;
+    let [refusal] = preview.refusals.as_slice() else { panic!("one refusal: {preview:?}") };
+    assert_eq!((refusal.field.as_deref(), refusal.role.as_deref()), (Some("model"), Some("worker")), "{refusal:?}");
+    let expected = format!("fam-z is never drawn: choose its harness too ({DUMMY_AGENT_ADAPTER})");
+    assert_eq!(refusal.summary.as_deref(), Some(expected.as_str()));
+}
+
+// Behaviour: a machine whose host is declared single-tenant is offered as a dedicated box.
+#[tokio::test(start_paused = true)]
+async fn a_single_tenant_machine_is_called_a_dedicated_box() {
+    let fleet = fleet().await;
+    let label = |preview: &ConvoyPreview| option(field(preview, "placement"), DUMMY_FULFILMENT_KIND).label.clone().expect("a label");
+    let shared = label(&fleet.preview(task(Some(DUMMY_AGENT_ADAPTER))).await);
+    assert!(!shared.contains("dedicated box"), "{shared}");
+
+    let [host] = fleet.fleet.list::<Host>().await.try_into().expect("one host");
+    fleet.fleet.apply::<Host>(&host.metadata.name, HostSpec { single_tenant: true, ..host.spec }).await;
+    let dedicated = label(&fleet.preview(task(Some(DUMMY_AGENT_ADAPTER))).await);
+    assert_eq!(dedicated, shared.replace(')', ", dedicated box)"));
 }

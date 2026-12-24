@@ -3,7 +3,7 @@
 use std::fmt;
 
 /// Why a Slot has no resolution, as its placeholder tells the user.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WaitReason {
     /// No resolution has arrived, and nothing says why.
     NoRoute,
@@ -14,6 +14,13 @@ pub enum WaitReason {
     Unreachable,
     /// Flotilla says the session no longer exists.
     Gone,
+    /// The crew failed, before or after it started, with the reason
+    /// flotilla published.
+    Failed(Option<String>),
+    /// The crew's work is over.
+    Finished,
+    /// This launch of a crew still at work has ended.
+    Ended,
 }
 
 impl WaitReason {
@@ -29,8 +36,17 @@ impl WaitReason {
         }
     }
 
-    pub fn code(self) -> u32 {
-        self as u32
+    pub fn code(&self) -> u32 {
+        match self {
+            Self::NoRoute => 0,
+            Self::Untrusted => 1,
+            Self::NotFollowed => 2,
+            Self::Unreachable => 3,
+            Self::Gone => 4,
+            Self::Failed(_) => 5,
+            Self::Finished => 6,
+            Self::Ended => 7,
+        }
     }
 }
 
@@ -76,18 +92,21 @@ impl SlotWait {
     /// The placeholder's title; `None` for no route, whose words the Slot
     /// Host's renderer keeps.
     pub fn title(&self) -> Option<&'static str> {
-        Some(match self.reason {
+        Some(match &self.reason {
             WaitReason::NoRoute => return None,
             WaitReason::Untrusted => "This host doesn't trust this machine",
             WaitReason::NotFollowed => "This machine doesn't follow this host",
             WaitReason::Unreachable => "This host is unreachable",
             WaitReason::Gone => "This session is gone",
+            WaitReason::Failed(_) => "This crew failed",
+            WaitReason::Finished => "This crew has finished",
+            WaitReason::Ended => "This session has ended",
         })
     }
 
     pub fn detail(&self) -> Option<String> {
         let host = self.host.as_ref().map_or_else(|| "its host".to_owned(), HostLabel::to_string);
-        Some(match self.reason {
+        Some(match &self.reason {
             WaitReason::NoRoute => return None,
             WaitReason::Untrusted => format!("The Tender on {host} doesn't trust this machine. Trust it there, and this connects."),
             WaitReason::NotFollowed => {
@@ -95,6 +114,8 @@ impl SlotWait {
             }
             WaitReason::Unreachable => format!("{host} doesn't answer. It connects on its own once {host} does."),
             WaitReason::Gone => format!("Flotilla says this session no longer exists on {host}. Close this tab."),
+            WaitReason::Failed(why) => why.clone().unwrap_or_else(|| "Flotilla gives no reason.".to_owned()),
+            WaitReason::Finished | WaitReason::Ended => "Its terminal has ended, so there is nothing to attach to.".to_owned(),
         })
     }
 }
@@ -113,7 +134,7 @@ mod tests {
         for reason in [WaitReason::Untrusted, WaitReason::NotFollowed, WaitReason::Unreachable, WaitReason::Gone] {
             let wait = wait(reason, feta.clone());
             let detail = wait.detail().unwrap();
-            assert!(detail.contains("feta"), "{reason:?}: {detail}");
+            assert!(detail.contains("feta"), "{:?}: {detail}", wait.reason);
             assert!(!detail.contains("ab12cd34"));
             assert!(wait.title().is_some());
         }
