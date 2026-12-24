@@ -138,6 +138,9 @@ struct UIShell_PartsDiag
   UI_AnimationInfo animation;
   UIShell_PartsSample sample;
   Arena *arena;
+  F32 font_size;
+  // The display scale text is drawn at; 0 is the window's own.
+  F32 scale;
 };
 
 internal void
@@ -147,7 +150,8 @@ uishell_parts_diag_frame(UIShell_PartsDiag *d, UI_EventList *events)
   Temp scratch = scratch_begin(&d->arena, 1);
   ui_begin_build(d->ws->os, events ? events : &none, &d->ws->ui->icon_info, d->theme, &d->animation, 1.f/60, 1.f/60);
   ui_state->mouse = d->mouse;
-  UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(12)
+  if(d->scale > 0) { dr_set_raster_scale(d->scale); }
+  UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(d->font_size)
   {
     uishell_parts_sample(&d->sample, d->rect, scratch.arena);
   }
@@ -355,6 +359,7 @@ uishell_page_parts_diagnostics(RD_WindowState *ws)
   d->arena = arena;
   d->theme = ws->theme;
   d->rect = r2f32p(0, 0, 720, 640);
+  d->font_size = 12;
   uishell_parts_diag_frames(d, 2);
 
   PartsCheck(ui_corner_radius_fit(r2f32p(0, 0, 80, 24), 1e6f) == 12 && ui_corner_radius_fit(r2f32p(0, 0, 80, 24), 5) == 5,
@@ -388,6 +393,30 @@ uishell_page_parts_diagnostics(RD_WindowState *ws)
   PartsCheck(d->sample.menu_open && !ui_box_is_nil(dimmed), "a chip opens its menu");
   if(!ui_box_is_nil(dimmed)) { uishell_parts_diag_click(d, center_2f32(dimmed->rect)); }
   PartsCheck(d->sample.reach == 2 && d->sample.menu_clicks == 1, "a dimmed row can still be chosen");
+
+  //- A chip's label, drawn at each display scale and font size.
+  {
+    F32 scales[] = {1, 1.25f, 1.5f, 2}, sizes[] = {11, 12, 13, 16, 20};
+    B32 whole = 1;
+    for EachElement(si, scales) for EachElement(zi, sizes)
+    {
+      d->scale = scales[si];
+      d->font_size = sizes[zi];
+      uishell_parts_diag_frames(d, 2);
+      String8 chips[] = {str8_lit("###parts_reach_chip"), str8_lit("###parts_tide_chip")};
+      for EachElement(i, chips)
+      {
+        UI_Box *chip = uishell_parts_diag_box(chips[i]), *label = chip->first->next, *arrow = chip->last;
+        F32 needs = label->display_fruns.dim.x, room = label->rect.x1 - ui_box_text_position(label).x;
+        if(!ui_box_is_nil(label) && needs > 0 && needs <= room && arrow->rect.x1 <= chip->rect.x1) { continue; }
+        whole = 0;
+        fprintf(stderr, "  %s at scale %.2f, size %.0f: needs %.2f, has %.2f\n", label->string.str, scales[si], sizes[zi], needs, room);
+      }
+    }
+    PartsCheck(whole, "a chip shows its whole label at every display scale and font size");
+    d->scale = 0;
+    d->font_size = 12;
+  }
 
   //- The page, light and dark, narrow and wide, with its menu open.
   {

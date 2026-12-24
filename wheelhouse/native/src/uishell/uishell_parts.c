@@ -917,10 +917,24 @@ uishell_link(UIShell_Look *l, UI_Box *parent, Vec2F32 end, F32 x0, F32 x1, F32 *
   return ui_clicked(ui_signal_from_box(link));
 }
 
+// The whole pixels a chip's label needs as it is drawn. A display scale past 1
+// gives text a fraction of a pixel, which layout drops from a box.
+internal F32
+uishell_chip_label_width(UIShell_Look *l, String8 label)
+{
+  Temp scratch = scratch_begin(0, 0);
+  DR_FStrList fstrs = {0};
+  DR_FStrParams params = {l->font, ui_top_text_raster_flags(), l->text, l->size};
+  dr_fstrs_push_new(scratch.arena, &fstrs, &params, label);
+  F32 width = ceil_f32(dr_dim_from_fstrs(0, &fstrs).x);
+  scratch_end(scratch);
+  return width;
+}
+
 internal F32
 uishell_chip_width(UIShell_Look *l, String8 label)
 {
-  return floor_f32(fnt_dim_from_tag_size_string(l->font, l->size, 0, 0, label).x + l->px*2.2f);
+  return uishell_chip_label_width(l, label) + ceil_f32(l->px*2.2f);
 }
 
 // A chip: what is chosen, and an arrow that says it opens a list. It shows
@@ -937,7 +951,7 @@ uishell_chip(UIShell_Look *l, Rng2F32 rect, String8 label, String8 id, B32 open)
   UI_Parent(chip) UI_PrefHeight(ui_pct(1, 0)) UI_TextPadding(0)
   {
     ui_spacer(ui_px(l->px*0.7f, 1));
-    UI_PrefWidth(ui_text_dim(0, 1)) ui_label(label);
+    UI_PrefWidth(ui_px(uishell_chip_label_width(l, label), 0)) ui_label(label);
     UI_PrefWidth(ui_px(l->px*1.2f, 1)) RD_Font(RD_FontSlot_Icons) UI_FontSize(l->size*0.8f) UI_TextAlignment(UI_TextAlign_Center) UI_TextColor(l->muted)
     {
       ui_build_box_from_stringf(UI_BoxFlag_DrawText, "%S###%S_chip_arrow", rd_icon_kind_text_table[RD_IconKind_DownCaret], id);
