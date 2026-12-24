@@ -680,7 +680,7 @@ async fn a_feeder_of_any_harness_waits_for_its_vessel_to_be_taken_up() {
     let state = Arc::new(ControllerRuntimeState::new(daemon, config, registry, None, "local".into(), "host-direct-test".into()));
     let servers = Arc::new(FearnoughtServers::new(Arc::clone(&state), Arc::new(DiscoveryMockRunner::builder().build())));
     let (rechecks, mut rechecked) = tokio::sync::mpsc::channel(4);
-    let retry = tokio::spawn(Arc::clone(&servers).retry_on_take_up(rechecks));
+    let retry = tokio::spawn(servers.retry_on_take_up(rechecks));
     let env_id = EnvironmentId::new("env-late");
     let mut waiting = Vec::new();
     for (harness, shape) in [("claude-code", "sdk"), ("codex", "app-server")] {

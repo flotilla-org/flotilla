@@ -16,6 +16,7 @@ mod decisions;
 mod discovery;
 mod docker;
 mod drydock_publication;
+mod environment_waits;
 mod environments;
 mod fearnought;
 mod feeder_activity;
@@ -1492,7 +1493,7 @@ fn spawn_feeder_controller(
         Ok(controller) => {
             let (backings, backing_events) = tokio::sync::mpsc::channel(64);
             let (rechecks, recheck_events) = tokio::sync::mpsc::channel(64);
-            tasks.push(tokio::spawn(attributed(caller("feeder adoption waits"), Arc::clone(&provider).retry_on_take_up(rechecks))));
+            tasks.push(tokio::spawn(attributed(caller("feeder adoption waits"), provider.retry_on_take_up(rechecks))));
             let probe = FeederProbe::new(provider, records, backings);
             tasks.push(tokio::spawn(attributed(caller("FeederProbe"), probe.run(FEEDER_PROBE_EVERY))));
             Some(tokio::spawn(counted(state, "engine Process", reported(controller.run_with(backing_events, recheck_events)))))

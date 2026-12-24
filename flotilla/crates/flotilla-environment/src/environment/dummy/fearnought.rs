@@ -3,10 +3,13 @@
 //! stand in for the dummy harness's: each declares the thread its launch chose and keeps that
 //! thread's Claude Code transcript, as a dummy crew does, under the home the feeder's environment
 //! gives the dummy harness. A run appends its message there, and a line to the project's memory
-//! file, which the next session there starts with.
+//! file, which the next session there starts with. Its thread's events are served as a stream, as
+//! the real server's are: a turn ends as soon as it is taken up, unless a line of its prompt,
+//! [`UNTIL_DONE`], has it last until [`DONE`] is steered into it; a run queued meanwhile waits for
+//! its end.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, VecDeque},
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
 };
@@ -22,6 +25,10 @@ use super::{DummyCommandRunner, DummyFileChange};
 
 /// The dummy connector's harness, whose home rule a feeder's transcript follows.
 const HARNESS: &str = "dummy";
+
+/// The line of a prompt that has its turn last until [`DONE`] is steered into it.
+const UNTIL_DONE: &str = "until done";
+const DONE: &str = "done";
 
 /// The servers a backing runs, by their directory in it, and where this host reaches each: a
 /// standing forward, there before its server starts.
@@ -60,12 +67,12 @@ impl Servers {
     pub(super) fn start(&self, runner: Weak<DummyCommandRunner>, environment: HashMap<String, String>, dir: &Path) -> Result<(), String> {
         let socket = self.socket(dir);
         let listener = UnixListener::bind(&socket).map_err(|error| format!("bind {}: {error}", socket.display()))?;
-        let feeders = Arc::new(Feeders { runner, environment, entries: Mutex::default() });
+        let feeders = Arc::new(Feeders { runner, environment, entries: Mutex::default(), written: Default::default() });
         let bound = Bound(socket);
         let serving = tokio::spawn(async move {
             let _bound = bound;
             while let Ok((stream, _)) = listener.accept().await {
-                tokio::spawn(serve(Arc::clone(&feeders), stream));
+                tokio::spawn(serve(Arc::downgrade(&feeders), stream));
             }
         });
         self.servers().insert(dir.to_path_buf(), Server { serving });
@@ -99,6 +106,8 @@ struct Feeders {
     runner: Weak<DummyCommandRunner>,
     environment: HashMap<String, String>,
     entries: Mutex<Vec<Feeder>>,
+    /// Bumped as a thread gains events. A stream ends once its server, which holds this, has.
+    written: tokio::sync::watch::Sender<u64>,
 }
 
 struct Feeder {
@@ -108,13 +117,40 @@ struct Feeder {
     /// The memory file of its project.
     memory: PathBuf,
     stopped: bool,
+    /// Its thread's events so far.
+    events: Vec<Value>,
+    /// Whether a turn is under way, and the messages given since it began.
+    working: bool,
+    queued: VecDeque<Value>,
 }
 
 impl Feeder {
+    fn emit(&mut self, kind: &str, fields: Value) {
+        let mut event = json!({ "type": kind, "threadId": self.thread, "seq": self.events.len() + 1 });
+        event.as_object_mut().expect("an object").extend(fields.as_object().expect("an object").clone());
+        self.events.push(event);
+    }
+
+    fn status(&mut self, status: &str) {
+        self.emit("StateSnapshot", json!({ "key": "status", "mediaType": "application/json", "snapshot": status }));
+    }
+
+    fn prompted(&mut self, message: &Value) {
+        self.emit("TextMessageStart", json!({ "messageId": message["id"], "role": "user" }));
+        self.emit("TextMessageContent", json!({ "messageId": message["id"], "delta": message["content"] }));
+        self.emit("TextMessageEnd", json!({ "messageId": message["id"] }));
+    }
+
+    fn end_turn(&mut self) {
+        self.working = false;
+        self.emit("RunFinished", json!({ "runId": "run" }));
+        self.status("idle");
+    }
+
     fn entry(&self, id: usize) -> Value {
         let state = match self.stopped {
             true => json!({ "state": "exited", "why": "it was stopped" }),
-            false => json!({ "state": "running", "capabilities": { "input": true, "modes": ["queue"] } }),
+            false => json!({ "state": "running", "capabilities": { "input": true, "modes": ["queue", "steer"] } }),
         };
         let mut entry = json!({ "id": id, "argv": self.argv, "threads": [{ "threadId": self.thread }] });
         entry.as_object_mut().expect("an object").extend(state.as_object().expect("an object").clone());
@@ -163,19 +199,76 @@ impl Feeders {
         let remembered = self.read(&memory)?;
         self.append(&transcript, &json!({ "type": "session-start", "sessionId": thread, "cwd": cwd, "memory": remembered }).to_string())?;
         let mut entries = self.entries();
-        entries.push(Feeder { argv, thread, transcript, memory, stopped: false });
+        entries.push(Feeder {
+            argv,
+            thread,
+            transcript,
+            memory,
+            stopped: false,
+            events: Vec::new(),
+            working: false,
+            queued: VecDeque::new(),
+        });
+        entries.last_mut().expect("just pushed").status("idle");
         Ok(entries.last().expect("just pushed").entry(entries.len()))
     }
 
-    fn run(&self, thread: &str, body: &Value) -> Result<Value, String> {
-        let running = |feeder: &&Feeder| feeder.thread == thread && !feeder.stopped;
-        let files = self.entries().iter().find(running).map(|feeder| (feeder.transcript.clone(), feeder.memory.clone()));
-        let (transcript, memory) = files.ok_or_else(|| format!("no running feeder declared {thread}"))?;
-        for message in body["messages"].as_array().into_iter().flatten() {
-            self.append(&transcript, &json!({ "type": "user", "sessionId": thread, "message": message }).to_string())?;
+    fn run(self: &Arc<Self>, thread: &str, body: &Value) -> Result<Value, String> {
+        let index = self.entries().iter().position(|feeder| feeder.thread == thread && !feeder.stopped);
+        let index = index.ok_or_else(|| format!("no running feeder declared {thread}"))?;
+        let messages: Vec<Value> = body["messages"].as_array().cloned().unwrap_or_default();
+        let done = messages.iter().any(|message| message["content"] == DONE);
+        let steered = body["mode"] == "steer" && self.entries()[index].working;
+        if steered {
+            messages.iter().for_each(|message| self.entries()[index].prompted(message));
+            self.written.send_modify(|written| *written += 1);
+        } else {
+            self.entries()[index].queued.extend(messages);
         }
-        self.append(&memory, &format!("- a run of {thread}"))?;
+        if steered && done {
+            self.end_turn(index);
+        }
+        self.take_up(index)?;
         Ok(json!({}))
+    }
+
+    /// Has feeder `index` take up what waits for it, until a turn lasts or nothing does.
+    fn take_up(self: &Arc<Self>, index: usize) -> Result<(), String> {
+        loop {
+            let (message, transcript, memory, thread) = {
+                let mut entries = self.entries();
+                let feeder = &mut entries[index];
+                if feeder.stopped || feeder.working {
+                    return Ok(());
+                }
+                let Some(message) = feeder.queued.pop_front() else { return Ok(()) };
+                feeder.working = true;
+                feeder.emit("RunStarted", json!({ "runId": "run" }));
+                feeder.status("running");
+                feeder.prompted(&message);
+                (message, feeder.transcript.clone(), feeder.memory.clone(), feeder.thread.clone())
+            };
+            self.written.send_modify(|written| *written += 1);
+            self.append(&transcript, &json!({ "type": "user", "sessionId": thread, "message": message }).to_string())?;
+            self.append(&memory, &format!("- a run of {thread}"))?;
+            let text = message["content"].as_str().unwrap_or_default();
+            if text.lines().any(|line| line == UNTIL_DONE) {
+                return Ok(());
+            }
+            self.end_turn(index);
+        }
+    }
+
+    fn end_turn(&self, index: usize) {
+        self.entries()[index].end_turn();
+        self.written.send_modify(|written| *written += 1);
+    }
+
+    /// The events of `thread` after its first `read`, as the lines of a stream.
+    fn events(&self, thread: &str, read: usize) -> Option<Vec<String>> {
+        let entries = self.entries();
+        let feeder = entries.iter().rfind(|feeder| feeder.thread == thread)?;
+        Some(feeder.events.iter().skip(read).map(|event| format!("{event}\n")).collect())
     }
 
     fn stop(&self, id: &str) -> Result<Value, String> {
@@ -186,7 +279,7 @@ impl Feeders {
         Ok(entries[index].entry(index + 1))
     }
 
-    fn answer(&self, method: &str, path: &str, body: &Value) -> (u16, Value) {
+    fn answer(self: &Arc<Self>, method: &str, path: &str, body: &Value) -> (u16, Value) {
         let answered = match (method, path.split('/').skip(1).collect::<Vec<_>>().as_slice()) {
             ("GET", ["feeders"]) => {
                 Ok(Value::from(self.entries().iter().enumerate().map(|(index, feeder)| feeder.entry(index + 1)).collect::<Vec<_>>()))
@@ -203,8 +296,30 @@ impl Feeders {
     }
 }
 
+/// Streams `thread`'s events on `stream`, from its start as a snapshot or after the first `after`,
+/// until its server stops or its reader leaves.
+async fn watch(feeders: Weak<Feeders>, thread: &str, after: Option<usize>, stream: &mut UnixStream) -> std::io::Result<()> {
+    let Some(mut written) = feeders.upgrade().map(|feeders| feeders.written.subscribe()) else { return Ok(()) };
+    let snapshot = after.is_none().then(|| json!({ "earlierItems": 0, "oldestSeq": 1 }));
+    let mut read = after.unwrap_or(0);
+    stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/jsonl\r\nConnection: close\r\n\r\n").await?;
+    stream
+        .write_all(format!("{}\n", json!({ "type": "Hello", "contract": 2, "threadId": thread, "snapshot": snapshot })).as_bytes())
+        .await?;
+    loop {
+        let events = feeders.upgrade().and_then(|feeders| feeders.events(thread, read)).unwrap_or_default();
+        read += events.len();
+        stream.write_all(events.concat().as_bytes()).await?;
+        let mut left = [0; 1];
+        tokio::select! {
+            changed = written.changed() => if changed.is_err() { return Ok(()) },
+            _ = stream.read(&mut left) => return Ok(()),
+        }
+    }
+}
+
 /// Answers one HTTP/1.1 request on `stream`, then closes it.
-async fn serve(feeders: Arc<Feeders>, stream: UnixStream) {
+async fn serve(feeders: Weak<Feeders>, stream: UnixStream) {
     let mut stream = BufReader::new(stream);
     let mut request = String::new();
     if stream.read_line(&mut request).await.is_err() {
@@ -231,6 +346,15 @@ async fn serve(feeders: Arc<Feeders>, stream: UnixStream) {
     }
     let mut words = request.split_whitespace();
     let (method, path) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());
+    let (route, query) = path.split_once('?').unwrap_or((path, ""));
+    if let ("GET", ["threads", thread, "events"]) = (method, route.split('/').skip(1).collect::<Vec<_>>().as_slice()) {
+        if feeders.upgrade().is_some_and(|feeders| feeders.events(thread, 0).is_some()) && !query.starts_with("before=") {
+            let after = query.strip_prefix("after=").and_then(|after| after.parse().ok());
+            let _ = watch(feeders, thread, after, stream.get_mut()).await;
+            return;
+        }
+    }
+    let Some(feeders) = feeders.upgrade() else { return };
     let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
     let (status, answer) = feeders.answer(method, path, &body);
     let answer = answer.to_string();

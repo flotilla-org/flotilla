@@ -27,7 +27,7 @@ use tracing::{debug, warn};
 
 use flotilla_store::load_metrics::{attributed, caller};
 
-use super::{fearnought::server_socket, feeder_runs::Reading, state::ControllerRuntimeState};
+use super::{environment_waits::EnvironmentWaits, fearnought::server_socket, feeder_runs::Reading, state::ControllerRuntimeState};
 
 /// The cause an activity read from a feeder's thread is recorded with.
 pub(super) const FEARNOUGHT_CAUSE: &str = "fearnought";
@@ -130,15 +130,24 @@ pub(super) fn spawn_feeder_activity(state: Arc<ControllerRuntimeState>) -> JoinH
         };
         let (woken, mut wakes) = mpsc::unbounded_channel::<String>();
         let mut watched = BTreeMap::<String, Watched>::new();
-        follow(&state, &mut watched, &woken).await;
+        let waits = Arc::new(EnvironmentWaits::new(Arc::clone(&state)));
+        let (rechecks, mut rechecked) = mpsc::channel(64);
+        let retry = Arc::clone(&waits).retry(rechecks);
+        tokio::pin!(retry);
+        follow(&state, &waits, &mut watched, &woken).await;
         loop {
             tokio::select! {
                 change = changes.recv() => match change {
                     Ok(RecordChange::Changed { .. } | RecordChange::Rescanned) | Err(RecvError::Lagged(_)) => {
-                        follow(&state, &mut watched, &woken).await;
+                        follow(&state, &waits, &mut watched, &woken).await;
                     }
                     Err(RecvError::Closed) => return,
                 },
+                () = &mut retry => return,
+                Some(_) = rechecked.recv() => {
+                    while rechecked.try_recv().is_ok() {}
+                    follow(&state, &waits, &mut watched, &woken).await;
+                }
                 Some(feeder) = wakes.recv() => {
                     let mut due = BTreeSet::from([feeder]);
                     while let Ok(feeder) = wakes.try_recv() {
@@ -155,8 +164,14 @@ pub(super) fn spawn_feeder_activity(state: Arc<ControllerRuntimeState>) -> JoinH
     }))
 }
 
-/// Watches each running feeder not yet watched, and drops the watches of those that ended.
-async fn follow(state: &Arc<ControllerRuntimeState>, watched: &mut BTreeMap<String, Watched>, woken: &mpsc::UnboundedSender<String>) {
+/// Watches each running feeder not yet watched, and drops the watches of those that ended. One whose
+/// server cannot be reached waits for its environment.
+async fn follow(
+    state: &Arc<ControllerRuntimeState>,
+    waits: &EnvironmentWaits,
+    watched: &mut BTreeMap<String, Watched>,
+    woken: &mpsc::UnboundedSender<String>,
+) {
     let reads = state.daemon.lifecycle_reads();
     // A store read: off the async workers.
     let live = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || reads.feeders()?.live()))
@@ -187,9 +202,16 @@ async fn follow(state: &Arc<ControllerRuntimeState>, watched: &mut BTreeMap<Stri
         let Some(thread) = read.and_then(|session| session.state().identity().map(|(_, thread)| thread.to_owned())) else {
             continue;
         };
+        // Before the look, so that no environment that comes during it is missed.
+        waits.wait(&record.environment, &record.name);
         let socket = match server_socket(state, &record.environment, &record.vessel).await {
-            Ok(socket) => socket,
+            Ok(socket) => {
+                waits.found(&record.environment, &record.name);
+                socket
+            }
             Err(error) => {
+                // No end of its runs will be read until it is watched.
+                state.feeder_runs.heard(&thread, false);
                 debug!(feeder = %record.name, %error, "the feeder's server has no socket here yet");
                 continue;
             }

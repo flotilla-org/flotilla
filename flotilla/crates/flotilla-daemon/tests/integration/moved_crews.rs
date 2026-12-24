@@ -206,6 +206,8 @@ impl Move {
 
     /// Rolls the role onto `new`: the last thing that touches its convoy.
     async fn roll(&mut self) {
+        // Paused time gives both launches the same instant otherwise, and neither is the earlier.
+        tokio::time::sleep(Duration::from_millis(1)).await;
         self.roll_onto(ON_NEW).await;
     }
 
@@ -339,7 +341,7 @@ fn thread_of(launch: &str) -> String {
 }
 
 /// Sends the crew of `convoy` message `name`, as its operator at `from`.
-async fn tell(from: &TestDaemon, convoy: &str, name: &str, body: &str) {
+pub(crate) async fn tell(from: &TestDaemon, convoy: &str, name: &str, body: &str) {
     let applied = from.execute(message_to(convoy, name, body)).await;
     assert!(matches!(applied, CommandValue::ResourceObject(_)), "{name} is admitted: {applied:?}");
 }
@@ -400,6 +402,8 @@ async fn a_crew_moved_to_another_host_launches_there_by_itself() {
     shipped_log(&role.old.fleet, "dummy", &thread, |generation| generation.launch == first).await;
     let home = role.old.kind.clone();
     for (kind, back) in [(ON_NEW, false), (home.as_str(), true)] {
+        // As in [`Move::roll`].
+        tokio::time::sleep(Duration::from_millis(1)).await;
         role.roll_onto(kind).await;
         let rolled = tokio::time::Instant::now();
         let to = if back { &role.old.fleet } else { &role.new };
