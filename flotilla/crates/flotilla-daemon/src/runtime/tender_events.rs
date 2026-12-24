@@ -6,8 +6,7 @@
 //! publisher of among its homes (#5116), and the doors are weighed again when the designation
 //! changes. A host whose designation lists no home follows each of its fleet's doors that is
 //! published to it: a home joining a fleet has its first designation from the home that lists it
-//! (#5372), and is itself reached by nobody until then. A host that has not yet read its designation
-//! follows nobody: one that cannot be read may list homes, and does not say which.
+//! (#5372), and is itself reached by nobody until then.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -71,9 +70,8 @@ struct Doors {
     doors: BTreeMap<PublicationId, (String, Option<PathBuf>)>,
     /// Another fleet's doors, told of once each.
     ignored: BTreeSet<PublicationId>,
-    /// The Tender instances the fleet's designation lists as its homes, empty until it is first read;
-    /// `None` while it lists none, when every door of the fleet published to this host is followed,
-    /// for the first designation.
+    /// The Tender instances the fleet's designation lists as its homes; `None` while it lists none,
+    /// when every door of the fleet published to this host is followed, for the first designation.
     homes: Option<BTreeSet<String>>,
     /// Doors of the fleet whose publisher the designation does not list, told of once each.
     unlisted: BTreeSet<PublicationId>,
@@ -81,13 +79,7 @@ struct Doors {
 
 impl Doors {
     fn new(fleet: &str) -> Self {
-        Self {
-            fleet: fleet.to_owned(),
-            doors: BTreeMap::new(),
-            ignored: BTreeSet::new(),
-            homes: Some(BTreeSet::new()),
-            unlisted: BTreeSet::new(),
-        }
+        Self { fleet: fleet.to_owned(), doors: BTreeMap::new(), ignored: BTreeSet::new(), homes: None, unlisted: BTreeSet::new() }
     }
 
     /// Takes the designation's homes as they are now, answering every home a door was told of, so
@@ -171,8 +163,7 @@ async fn read(runtime: &Path, fleet: &str, members: &FleetMembers, doors: &DoorC
     let mut bound = Doors::new(fleet);
     // Followed from before the first reading, so a change between them is not missed.
     let mut designations = members.changes().await?;
-    let unread = bound.homes.clone();
-    bound.designated(designated_homes(members, unread).await);
+    bound.designated(designated_homes(members, None).await);
     loop {
         while let Some(event) = items.take::<Event>()? {
             let home = match &event {
@@ -218,7 +209,7 @@ async fn designated_homes(members: &FleetMembers, previous: Option<BTreeSet<Stri
     match members.designation().await {
         Ok(designation) => designation.ok().map(|spec| spec.homes.into_iter().collect()),
         Err(reason) => {
-            warn!(%reason, "keeping the fleet's homes as last read: none is followed until the designation is first read");
+            warn!(%reason, "keeping the fleet's homes as last read");
             previous
         }
     }
