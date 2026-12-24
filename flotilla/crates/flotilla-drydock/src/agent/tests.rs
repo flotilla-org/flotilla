@@ -1130,9 +1130,9 @@ async fn health_check_restores_state_an_agent_lost(agent: Arc<dyn TestAgent>) {
     // Forwards are resources of their own: adding one leaves the configuration
     // tag alone, so a health check after it sees no restart.
     let live = agent.connect().await.unwrap();
-    let pushed = live.configuration_tag().await.unwrap();
+    let pushed = live.configuration().await.unwrap();
     runner.healthy().await.unwrap();
-    assert_eq!(live.configuration_tag().await.unwrap(), pushed, "an unchanged tag pushes nothing");
+    assert_eq!(live.configuration().await.unwrap(), pushed, "an unchanged tag pushes nothing");
     // What a restart leaves behind the same link: empty configuration and no forwards.
     let client = live;
     client.remove_outward_forward("flotilla-daemon").await.unwrap();

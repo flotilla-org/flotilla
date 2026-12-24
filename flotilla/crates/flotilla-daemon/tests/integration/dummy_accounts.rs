@@ -31,7 +31,7 @@ fn limited(account: &str) -> String {
 }
 
 /// The setting that has crews on `account` report `used` percent of its week used.
-fn used(account: &str, used: f64) -> String {
+pub(crate) fn used(account: &str, used: f64) -> String {
     format!("[accounts.{account}.windows]\nseven_day = {{ used_percent = {used:?}, resets_at = \"2031-01-05T18:00:00Z\" }}\n")
 }
 
@@ -42,7 +42,7 @@ async fn fleet(accounts: &str, weights: DispatchWeightsSpec) -> TestDaemon {
 }
 
 /// [`fleet`], whose forge merges change requests as `change_request` sets.
-async fn fleet_merging(accounts: &str, weights: DispatchWeightsSpec, change_request: &str) -> TestDaemon {
+pub(crate) async fn fleet_merging(accounts: &str, weights: DispatchWeightsSpec, change_request: &str) -> TestDaemon {
     // A crew thinks before it reaches its limit, so an operator can act between its start and that.
     let agent = format!("account_access = \"claude:subscription\"\nsession_start_delay_ms = 60000\n{accounts}");
     let fleet = TestDaemon::builder().agent(&agent).change_request(change_request).settings("[http]\nmetrics = true").start().await;
@@ -79,7 +79,7 @@ async fn grant(fleet: &TestDaemon, accounts: &[&str]) {
     fleet.apply::<CredentialGrant>("accounts", serde_json::from_value(grant).expect("grant")).await;
 }
 
-fn weights(at_limit: AtLimit) -> DispatchWeightsSpec {
+pub(crate) fn weights(at_limit: AtLimit) -> DispatchWeightsSpec {
     DispatchWeightsSpec { at_limit, ..DispatchWeightsSpec::builtin() }
 }
 
@@ -89,7 +89,7 @@ async fn start(fleet: &TestDaemon, name: &str, pin: Option<&str>) -> String {
 }
 
 /// [`start`], its vessel placed by fulfilment kind `kind`.
-async fn start_on(fleet: &TestDaemon, name: &str, pin: Option<&str>, kind: &str) -> String {
+pub(crate) async fn start_on(fleet: &TestDaemon, name: &str, pin: Option<&str>, kind: &str) -> String {
     let mut action = catalog::dispatch(name, CrewMix::Coder.workflow_name(), kind);
     let CommandAction::ConvoyStart { intent } = &mut action else { unreachable!("a start") };
     intent.account_pins = pin.iter().map(|account| ("coder".to_owned(), (*account).to_owned())).collect();
@@ -99,7 +99,7 @@ async fn start_on(fleet: &TestDaemon, name: &str, pin: Option<&str>, kind: &str)
 }
 
 /// `flotilla convoy rebind`, to `account` when it names one.
-async fn rebind(fleet: &TestDaemon, convoy: &str, account: Option<&str>) {
+pub(crate) async fn rebind(fleet: &TestDaemon, convoy: &str, account: Option<&str>) {
     let action = CommandAction::ConvoyRebind {
         namespace: Some(NAMESPACE.into()),
         name: convoy.to_owned(),
@@ -402,7 +402,7 @@ async fn a_convoys_end_withdraws_what_it_asked_about_its_accounts_limit() {
 /// Waits until the coder's launch number `launch` is logged in to `account`: started, and
 /// reporting that account's usage since `since`, which only a harness that read the account's
 /// token does. A launch without a login works on all the same, so its convoy landing shows nothing.
-async fn logged_in(fleet: &TestDaemon, account: &str, launch: u64, since: chrono::DateTime<chrono::Utc>) {
+pub(crate) async fn logged_in(fleet: &TestDaemon, account: &str, launch: u64, since: chrono::DateTime<chrono::Utc>) {
     let mut seen = String::new();
     for _ in 0..60 {
         tokio::time::sleep(std::time::Duration::from_secs(5)).await;

@@ -16,7 +16,7 @@ use tender_types::{
 
 use super::{
     http::{connect, get, Failure},
-    select::{ended, Facet, Refusal, Selection},
+    select::{ended, unadopted, Facet, Refusal, Selection},
     tables::Tables,
 };
 
@@ -77,6 +77,9 @@ pub enum Ended {
 pub enum Note<'a> {
     Selected(&'a Facet),
     Waiting(&'a Refusal),
+    /// The facet's environment runs but its daemon has not taken it back, as this says; the facet
+    /// opens once it has.
+    Unadopted(&'a str),
     Reconnecting(&'a Facet),
     Followed(&'a str),
     /// The daemon or Tender could not be reached, as this says; it is reached again.
@@ -122,7 +125,7 @@ pub async fn view(
             let binding = facet.clone();
             let socket = tokio::select! {
                 bound = tender.bound(&binding, &notes) => bound?,
-                why = facet_end(&mut tables, &mut facet, &notes) => match follows(attach, why?, &notes) {
+                why = unopened_end(&mut tables, &mut facet, &notes) => match follows(attach, why?, &notes) {
                     Some(ended) => return Ok(ended),
                     None => continue 'select,
                 },
@@ -228,6 +231,23 @@ async fn facet_end(tables: &mut Tables, facet: &mut Facet, notes: &Notes<'_, '_>
         if let Some(why) = ended(tables, facet) {
             return Ok(why);
         }
+        changed(tables, notes).await?;
+    }
+}
+
+/// [`facet_end`] for a facet with no client open yet, saying meanwhile why its environment is not
+/// taken back, each time that changes.
+async fn unopened_end(tables: &mut Tables, facet: &mut Facet, notes: &Notes<'_, '_>) -> Result<String, String> {
+    let mut said = None;
+    loop {
+        if let Some(why) = ended(tables, facet) {
+            return Ok(why);
+        }
+        let why = unadopted(tables, facet);
+        if let Some(why) = why.as_ref().filter(|_| why != said) {
+            notes.say(Note::Unadopted(why));
+        }
+        said = why;
         changed(tables, notes).await?;
     }
 }
