@@ -177,6 +177,25 @@ fn repository_provider_overrides_merge_with_global_defaults() {
     assert_eq!(store.resolve_checkout_path(&fallback), "/global/{{ branch }}");
 }
 
+// Setting the default fleet changes nothing else a person wrote, comments included, and refuses a
+// file it cannot read rather than replacing it.
+#[test]
+fn save_fleet_keeps_the_rest_of_the_file() {
+    let dir = tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    let written = "# mine\n[convoy]\nauto_attach = false # quiet\n";
+    std::fs::write(&path, written).expect("write config");
+    for fleet in ["lab", "lab@kiwi"] {
+        ConfigStore::with_base(dir.path()).save_fleet(fleet).expect("saved");
+        assert_eq!(ConfigStore::with_base(dir.path()).load_config().fleet.as_deref(), Some(fleet));
+        let now = std::fs::read_to_string(&path).expect("read config");
+        assert!(written.lines().all(|line| now.contains(line)), "{now}");
+    }
+    std::fs::write(&path, "not toml [").expect("write config");
+    ConfigStore::with_base(dir.path()).save_fleet("lab").expect_err("refused");
+    assert_eq!(std::fs::read_to_string(&path).expect("read config"), "not toml [");
+}
+
 #[test]
 fn load_config_parses_convoy_auto_attach_override() {
     let dir = tempdir().expect("create config tempdir");

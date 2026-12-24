@@ -28,7 +28,7 @@ subscriptions
 subscriptions
   subscription 1 flotilla
   subscription 2 flotilla publication="tender/beta:flotilla/http" stale status="waiting: Tender isn't answering here (No such file or directory (os error 2))"
-  subscription 3 flotilla daemon="ssh://gamma" stale status="a daemon reached over ssh isn't read any more: subscribe to its host's Tender publication, tender/<fingerprint>:flotilla/http, instead"
+  subscription 3 flotilla daemon="ssh://gamma" stale status="a daemon reached over ssh isn't read any more: subscribe to its host's Tender publication, tender/<fingerprint>:flotilla/http/<fleet>/<home>, instead"
     workspace "coder" subject=session/host:feta/convoy:c1/role:coder/session:s1 provider=1
         row project/project:fleet "Fleet" openable provider=1
           row convoy/project:fleet/convoy:c1 "coder" openable collapsed provider=1
@@ -37,7 +37,7 @@ subscriptions
 ## the default removed: its facts retracted, its open workspace kept
 subscriptions
   subscription 1 flotilla publication="tender/beta:flotilla/http" stale status="waiting: Tender isn't answering here (No such file or directory (os error 2))"
-  subscription 2 flotilla daemon="ssh://gamma" stale status="a daemon reached over ssh isn't read any more: subscribe to its host's Tender publication, tender/<fingerprint>:flotilla/http, instead"
+  subscription 2 flotilla daemon="ssh://gamma" stale status="a daemon reached over ssh isn't read any more: subscribe to its host's Tender publication, tender/<fingerprint>:flotilla/http/<fleet>/<home>, instead"
     workspace "coder" subject=session/host:feta/convoy:c1/role:coder/session:s1 provider=removed
         row project/project:fleet "Fleet" openable provider=removed
           row convoy/project:fleet/convoy:c1 "coder" openable collapsed provider=removed

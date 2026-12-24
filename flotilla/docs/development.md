@@ -116,8 +116,11 @@ Detached daemons write their normal tracing output only to this JSON-lines
 log. A legacy `~/.local/state/flotilla/daemon.log`, when present, contains only
 whatever stdout or stderr the host's launch command redirected there, such as
 startup failures or panics; it is not the structured daemon log and may be
-stale. The current built-in launcher sends that same pre-tracing and panic tail
-to `~/.config/flotilla/daemon-panic.log` instead.
+stale.
+
+No client starts a daemon by itself. While developing, run one with `flotilla daemon`, in its own
+terminal or in the background, and stop it with `flotilla daemon stop`; on a fleet host turn the
+installed service off first with `flotilla daemon dev-mode enable`.
 
 ## Trial fleet
 
@@ -467,7 +470,7 @@ leave a gap. The ordinary ensure reconciliation loop recovers admission, using
 its backing verification and retry backoff. Driver moves recover on the new
 driver rather than immediately on the retiring host.
 
-Before a fleet roll, run the candidate's `resource validate --from-daemon` on
+Before a fleet roll, run the candidate's `flotillad validate --from-daemon` on
 each host. It decodes the live store and parses the registered projects' committed
 ops entries with the candidate parser. The resource API exports raw declaration
 inputs, so forwarded `--host` validation also uses the candidate parser. An older

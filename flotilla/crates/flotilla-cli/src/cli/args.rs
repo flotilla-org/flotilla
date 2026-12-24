@@ -5,8 +5,14 @@ use std::{
 
 use clap::{CommandFactory, FromArgMatches, Parser};
 use color_eyre::Result;
-use flotilla_client::endpoint::{client_socket_path, remote_daemon_from, socket_path_from, DaemonEndpoint, SshEndpoint};
+use flotilla_client::{
+    endpoint::{client_socket_path, daemon_endpoint_from, socket_path_from, DaemonEndpoint},
+    fleets::{self, environment_names_a_daemon},
+};
 use flotilla_paths::path_policy::{daemon_socket_path, PathPolicy};
+use rigging_process::{EnvVars, ProcessEnvVars};
+
+use crate::frontend::table::asks_for_help;
 
 /// Flotilla: development workspaces, fleet operations and vessel tools
 #[derive(Parser)]
@@ -20,11 +26,11 @@ pub struct Cli {
     #[arg(long, conflicts_with_all = ["config_dir", "state_dir"])]
     pub root: Option<PathBuf>,
 
-    /// Config directory (commands that may start a daemon also require --state-dir)
+    /// Config directory (goes with --state-dir: together they name one daemon)
     #[arg(long, conflicts_with = "root")]
     pub config_dir: Option<PathBuf>,
 
-    /// State directory (commands that may start a daemon also require --config-dir)
+    /// State directory (goes with --config-dir: together they name one daemon)
     #[arg(long, conflicts_with = "root")]
     pub state_dir: Option<PathBuf>,
 
@@ -32,11 +38,21 @@ pub struct Cli {
     #[arg(long)]
     pub socket: Option<PathBuf>,
 
-    /// Use a daemon on another host: ssh://[user@]host[:port][/path/to/flotilla]
-    /// (default: $FLOTILLA_DAEMON). Never spawns a local daemon; hooks and
-    /// daemon lifecycle commands still act on this host.
+    /// Use a fleet's daemon: a home's front door through this machine's Tender,
+    /// tender/<fingerprint>:flotilla/http/<fleet>/<home>, or a daemon on another
+    /// host, ssh://[user@]host[:port][/path/to/flotilla] (default: $FLOTILLA_DAEMON).
+    /// Hooks and daemon lifecycle commands still act on this host.
     #[arg(long, conflicts_with = "socket")]
     pub daemon: Option<String>,
+
+    /// Act on this fleet, one of those `flotilla fleet list` shows (default: the one `flotilla fleet
+    /// use` set, else the only one)
+    #[arg(long, global = true, value_name = "NAME")]
+    pub fleet: Option<String>,
+
+    /// The daemon [`Cli::find_fleet`] found.
+    #[arg(skip)]
+    pub found: Option<DaemonEndpoint>,
 
     /// Theme name (catppuccin-mocha, classic)
     #[arg(long)]
@@ -235,6 +251,15 @@ pub struct LsArgs {
 pub struct TableArgs {
     /// A table name (omit to list the tables), then flotilla-table's flags: --view, --where,
     /// --format, --columns, --sort, --namespace and the rest
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    pub args: Vec<std::ffi::OsString>,
+}
+
+/// `flotilla resource validate`'s arguments, handed to flotillad as they are: only the daemon's
+/// binary reads its stores.
+#[derive(clap::Args, Debug, Default, PartialEq, Eq)]
+pub struct ValidateArgs {
+    /// `flotillad validate`'s arguments: a path, --from-daemon or --from-store, and the rest
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     pub args: Vec<std::ffi::OsString>,
 }
@@ -629,34 +654,10 @@ pub enum ResourceSubCommand {
     List(ResourceListArgs),
     /// Create or update a raw resource document
     Apply(ResourceApplyArgs),
-    /// Validate resource documents against this binary's schema
-    Validate {
-        /// Resource document or directory containing JSON/YAML manifests
-        #[arg(required_unless_present_any = ["from_daemon", "from_store"], conflicts_with_all = ["from_daemon", "from_store"])]
-        path: Option<PathBuf>,
-        /// Validate the running daemon's stored records using this binary's schema
-        #[arg(long, group = "stored")]
-        from_daemon: bool,
-        /// Validate a stopped daemon's engine store on disk, in --state-dir, using this binary's
-        /// schema: the same checks as --from-daemon, over a copy of the store
-        #[arg(long, group = "stored", conflicts_with = "host")]
-        from_store: bool,
-        /// Resolve every CrewDefaults role and Project against this candidate skill catalog
-        #[arg(long)]
-        skill_catalog: Option<PathBuf>,
-        /// Candidate skill supply directory containing .flotilla-sources.json
-        #[arg(long, requires = "stored")]
-        skill_sources: Option<PathBuf>,
-        /// JSON map of declared credential names to operator-supplied probe token files
-        #[arg(long, requires = "stored")]
-        skill_probe_tokens: Option<PathBuf>,
-        /// Read a peer's forwarded resource socket instead of the local daemon
-        #[arg(long, requires = "from_daemon")]
-        host: Option<String>,
-        /// Seconds to keep retrying a daemon request refused because the daemon's store is busy (default 60)
-        #[arg(long, requires = "from_daemon", value_name = "SECONDS")]
-        busy_retry_secs: Option<u64>,
-    },
+    /// Validate resource documents, or a daemon's stored records, against the schema of the
+    /// flotillad beside this binary, which runs it (`flotillad validate`)
+    #[command(disable_help_flag = true)]
+    Validate(ValidateArgs),
     /// Make the manifest overwrite a drifted live spec
     Sync(ResourceManifestResolutionArgs),
     /// Write the live spec back to its manifest
@@ -837,6 +838,13 @@ pub enum FleetSubCommand {
     Check,
     /// Show hosts grouped by wire generation (never starts a daemon)
     Spread,
+    /// List the fleets this machine can use, the default marked
+    List,
+    /// Set the fleet commands act on by default
+    Use {
+        /// A fleet's name as `flotilla fleet list` shows it
+        name: String,
+    },
     /// Show this host's most recent fleet-install roll records (never starts a daemon)
     Status,
     /// Prune local generations (caller must hold the fleet installer lock)
@@ -863,6 +871,44 @@ pub enum FleetSubCommand {
         /// The home's node id, as `flotilla resource list --include-replicas` names a record's home
         home: String,
     },
+}
+
+impl SubCommand {
+    /// Whether the command acts on a fleet, and so on the daemon [`Cli::find_fleet`] finds. The
+    /// others act on this host, need no daemon, or (the dashboard) find the fleet in their own
+    /// process.
+    pub fn acts_on_a_fleet(&self) -> bool {
+        match self {
+            Self::Fleet { command } => command.is_none(),
+            Self::Resource { command: ResourceSubCommand::Validate(_) } => false,
+            Self::Table(args) => !asks_for_help(&args.args),
+            Self::Mcp(args) => !asks_for_help(&args.args),
+            Self::Daemon(_)
+            | Self::DaemonBridge
+            | Self::Hook(_)
+            | Self::Hooks { .. }
+            | Self::Web { .. }
+            | Self::Completions(_)
+            | Self::View(_)
+            | Self::Tui(_) => false,
+            _ => true,
+        }
+    }
+
+    /// Takes `--fleet` from the arguments `flotilla table` and `flotilla mcp` pass on: the sibling
+    /// is told the daemon, not the fleet.
+    pub fn take_fleet(&mut self) -> Option<String> {
+        let args = match self {
+            Self::Table(TableArgs { args }) | Self::Mcp(McpArgs { args }) => args,
+            _ => return None,
+        };
+        let at = args.iter().position(|arg| arg == "--fleet" || arg.to_string_lossy().starts_with("--fleet="))?;
+        let flag = args.remove(at);
+        match flag.to_string_lossy().strip_prefix("--fleet=") {
+            Some(fleet) => Some(fleet.to_owned()),
+            None => (at < args.len()).then(|| args.remove(at).to_string_lossy().into_owned()),
+        }
+    }
 }
 
 impl Cli {
@@ -899,29 +945,59 @@ impl Cli {
     }
 
     pub fn socket_path(&self) -> PathBuf {
-        // Socket-only commands never spawn, so they may select a socket through
-        // --config-dir without resolving the daemon's paired state directory.
-        let config_dir = self.root.as_deref().map(|root| root.join("config")).or_else(|| self.config_dir.clone());
-        client_socket_path(self.socket.as_deref(), config_dir.as_deref())
+        // Socket-only commands may select a socket through --config-dir without
+        // resolving the daemon's paired state directory.
+        client_socket_path(self.socket.as_deref(), self.explicit_config_dir().as_deref())
     }
 
-    /// The remote daemon selected by `--daemon` or `FLOTILLA_DAEMON`, if any.
-    pub fn remote_daemon(&self) -> Result<Option<SshEndpoint>, String> {
-        remote_daemon_from(self.daemon.as_deref(), std::env::var("FLOTILLA_DAEMON").ok().as_deref(), self.socket.is_some())
+    fn explicit_config_dir(&self) -> Option<PathBuf> {
+        self.root.as_deref().map(|root| root.join("config")).or_else(|| self.config_dir.clone())
     }
 
-    /// The daemon socket-only commands talk to: a remote endpoint, else this host's socket.
+    /// The daemon this command talks to: the one named to it, else this host's own.
     pub fn daemon_endpoint(&self) -> Result<DaemonEndpoint, String> {
-        Ok(self.remote_daemon()?.map(DaemonEndpoint::Ssh).unwrap_or_else(|| DaemonEndpoint::Local(self.socket_path())))
+        self.daemon_endpoint_in(&ProcessEnvVars)
     }
 
-    /// Refuse a remote endpoint for commands that manage this host's daemon.
+    /// [`Cli::daemon_endpoint`] in the environment `env`.
+    pub fn daemon_endpoint_in(&self, env: &dyn EnvVars) -> Result<DaemonEndpoint, String> {
+        if let Some(found) = &self.found {
+            return Ok(found.clone());
+        }
+        let config_dir = self.explicit_config_dir().unwrap_or_else(|| PathPolicy::from_process_env().config_dir.into_path_buf());
+        daemon_endpoint_from(self.daemon.as_deref(), self.socket.as_deref(), &config_dir, env)
+    }
+
+    /// Finds the fleet this command acts on, unless a daemon is named to it, for
+    /// [`Cli::daemon_endpoint`] to answer. The fleet's label, when this machine can use several.
+    pub async fn find_fleet(&mut self) -> Result<Option<String>, String> {
+        let env = &ProcessEnvVars;
+        // Each of these flags names one daemon.
+        let named = if self.daemon.is_some() || self.socket.is_some() || self.explicit_config_dir().is_some() || self.state_dir.is_some() {
+            "a flag of this command"
+        } else if environment_names_a_daemon(env) {
+            "the environment (FLOTILLA_DAEMON, or a crew's own)"
+        } else {
+            ""
+        };
+        match &self.fleet {
+            _ if named.is_empty() => {}
+            None => return Ok(None),
+            Some(fleet) => return Err(format!("--fleet {fleet} chooses nothing here: {named} already names a daemon. Drop one of them")),
+        }
+        let config_dir = PathPolicy::from_process_env().config_dir.into_path_buf();
+        let found = fleets::find(self.fleet.as_deref(), &config_dir, env).await?;
+        self.found = Some(found.endpoint);
+        Ok(found.among_several)
+    }
+
+    /// Refuse another daemon named to a command that manages this host's.
     pub fn require_local_daemon(&self, command: &str) -> Result<()> {
-        match self.remote_daemon().map_err(|error| color_eyre::eyre::eyre!(error))? {
-            Some(remote) => Err(color_eyre::eyre::eyre!(
-                "`{command}` manages this host's daemon and cannot target {remote}; drop --daemon or unset FLOTILLA_DAEMON"
+        match self.daemon_endpoint().map_err(|error| color_eyre::eyre::eyre!(error))? {
+            DaemonEndpoint::Local(_) => Ok(()),
+            named => Err(color_eyre::eyre::eyre!(
+                "`{command}` manages this host's daemon and cannot target {named}; drop --daemon or unset FLOTILLA_DAEMON"
             )),
-            None => Ok(()),
         }
     }
 }
@@ -962,8 +1038,7 @@ fn daemon_dirs_from(
     match (explicit_config_dir, explicit_state_dir) {
         (Some(config_dir), Some(state_dir)) => Ok((config_dir.to_path_buf(), state_dir.to_path_buf())),
         (None, None) => Ok((default_config_dir.to_path_buf(), default_state_dir.to_path_buf())),
-        _ => Err("this command may start a daemon, so --config-dir and --state-dir must be supplied together; use --root to select both"
-            .to_string()),
+        _ => Err("--config-dir and --state-dir name one daemon, so they must be supplied together; use --root to select both".to_string()),
     }
 }
 
@@ -1020,6 +1095,25 @@ mod tests {
         assert!(matches!(bridge.command, Some(SubCommand::DaemonBridge)));
         let help = Cli::command().render_help().to_string();
         assert!(!help.contains("daemon-bridge"), "daemon-bridge is internal: {help}");
+    }
+
+    // `--fleet` chooses the daemon wherever it is written, and never reaches a sibling, which knows
+    // no such flag; what the sibling is given otherwise is untouched.
+    #[test]
+    fn a_siblings_arguments_give_up_only_the_fleet() {
+        for (args, fleet) in [
+            (&["convoys", "--fleet", "lab", "--view", "wide"][..], Some("lab")),
+            (&["convoys", "--view", "wide", "--fleet=lab@kiwi"], Some("lab@kiwi")),
+            (&["convoys", "--view", "wide"], None),
+        ] {
+            let cli = Cli::try_parse_from([&["flotilla", "table"], args].concat()).expect("parse");
+            let mut command = cli.command.expect("a command");
+            assert_eq!(command.take_fleet().as_deref(), fleet, "{args:?}");
+            let SubCommand::Table(table) = command else { panic!("not the table command") };
+            assert_eq!(table.args, ["convoys", "--view", "wide"], "{args:?}");
+        }
+        let cli = Cli::try_parse_from(["flotilla", "convoy", "list", "--fleet", "lab"]).expect("after the command");
+        assert_eq!(cli.fleet.as_deref(), Some("lab"));
     }
 
     // Lifecycle commands manage this host's daemon; a remote endpoint is refused,
@@ -1290,37 +1384,6 @@ mod tests {
     }
 
     #[test]
-    fn resource_validate_cli_requires_one_source_and_qualifies_peer_hosts() {
-        let file = Cli::try_parse_from(["flotilla", "resource", "validate", "resource.yaml"]).expect("path validation should parse");
-        assert!(matches!(
-            file.command,
-            Some(SubCommand::Resource { command: ResourceSubCommand::Validate { path: Some(_), from_daemon: false, host: None, .. } })
-        ));
-        let daemon = Cli::try_parse_from(["flotilla", "resource", "validate", "--from-daemon", "--host", "feta"])
-            .expect("peer validation should parse");
-        assert!(
-            matches!(daemon.command, Some(SubCommand::Resource { command: ResourceSubCommand::Validate { path: None, from_daemon: true, host: Some(host), .. } }) if host == "feta")
-        );
-        let store = Cli::try_parse_from(["flotilla", "resource", "validate", "--from-store", "--skill-sources", "skills"])
-            .expect("stopped-store validation should parse");
-        assert!(matches!(
-            store.command,
-            Some(SubCommand::Resource { command: ResourceSubCommand::Validate { path: None, from_daemon: false, from_store: true, .. } })
-        ));
-        for args in [
-            vec!["flotilla", "resource", "validate"],
-            vec!["flotilla", "resource", "validate", "--host", "feta"],
-            vec!["flotilla", "resource", "validate", "--from-daemon", "resource.yaml"],
-            vec!["flotilla", "resource", "validate", "--from-store", "resource.yaml"],
-            vec!["flotilla", "resource", "validate", "--from-store", "--from-daemon"],
-            vec!["flotilla", "resource", "validate", "--from-store", "--host", "feta"],
-            vec!["flotilla", "resource", "validate", "--skill-sources", "skills", "resource.yaml"],
-        ] {
-            assert!(Cli::try_parse_from(args).is_err());
-        }
-    }
-
-    #[test]
     fn cli_parses_attach_subcommand() {
         let cli = Cli::try_parse_from(["flotilla", "attach", "convoy-a/implement/coder"]).expect("attach cli should parse");
         assert!(matches!(
@@ -1428,15 +1491,15 @@ mod tests {
     }
 
     #[test]
-    fn daemon_starting_paths_require_config_and_state_overrides_together() {
+    fn config_and_state_overrides_go_together() {
         let config_only =
             Cli::try_parse_from(["flotilla", "--config-dir", "/work/a/config"]).expect("socket-only commands may parse a config override");
         let state_only =
             Cli::try_parse_from(["flotilla", "--state-dir", "/work/a/state"]).expect("socket-only commands may parse a state override");
-        let config_error = config_only.client_paths().expect_err("config-only startup identity must be rejected");
-        let state_error = state_only.client_paths().expect_err("state-only startup identity must be rejected");
-        assert!(config_error.contains("may start a daemon"), "unexpected error: {config_error}");
-        assert!(state_error.contains("may start a daemon"), "unexpected error: {state_error}");
+        let config_error = config_only.client_paths().expect_err("config-only identity must be rejected");
+        let state_error = state_only.client_paths().expect_err("state-only identity must be rejected");
+        assert!(config_error.contains("must be supplied together"), "unexpected error: {config_error}");
+        assert!(state_error.contains("must be supplied together"), "unexpected error: {state_error}");
         assert!(Cli::try_parse_from(["flotilla", "--config-dir", "/work/a/config", "--state-dir", "/work/a/state", "status",])
             .expect("paired overrides should parse")
             .client_paths()

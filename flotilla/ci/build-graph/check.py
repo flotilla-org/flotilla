@@ -24,9 +24,9 @@ C_FREE_BASE = frozenset({
 })
 # Shrink this explicit exemption list with the ADR 0060 step 3 store split.
 # Manifest uses TLS; the flotilla-tui sibling no longer reaches core or store, but still reaches
-# TLS through manifest and provider runtime; the executable still reaches store through core.
+# TLS through manifest and provider runtime; `flotilla` reaches TLS through its client; the daemon's binary reaches store through core.
 RESOURCE_EXEMPTIONS = frozenset({
-    "flotilla-manifest", "flotilla-tui", "flotilla",
+    "flotilla-manifest", "flotilla-tui", "flotilla", "flotillad",
 })
 # ADR 0060 step 4: capabilities read resources through the store and receive
 # higher orchestration through ports. Register each new capability here.

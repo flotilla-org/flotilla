@@ -20,6 +20,9 @@ Options:
       --summary <SUMMARY>
 
 
+      --fleet <NAME>
+          Act on this fleet, one of those `flotilla fleet list` shows (default: the one `flotilla fleet use` set, else the only one)
+
       --json
           Output as JSON instead of human-readable text
 

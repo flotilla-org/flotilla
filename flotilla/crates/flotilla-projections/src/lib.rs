@@ -24,7 +24,6 @@ pub mod awareness_projection;
 pub mod dispatch_board;
 mod dispatch_ready;
 pub mod fleet;
-pub mod fleet_health;
 pub mod host_registry;
 pub mod host_summary;
 pub mod ports;

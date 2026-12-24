@@ -1,9 +1,11 @@
 //! Connection-only CLI plumbing shared with the contained executable. That
-//! executable always requires the host daemon and never starts one in a vessel.
+//! executable always requires the host daemon.
 use crate::cli::args::{Cli, CliPaths};
 use color_eyre::Result;
-use flotilla_client::{DaemonEndpoint, SshEndpoint};
+use flotilla_client::{DaemonEndpoint, SocketDaemon};
 use flotilla_daemon_api::daemon::DaemonHandle;
+#[cfg(unix)]
+use std::path::PathBuf;
 use std::{path::Path, sync::Arc};
 
 pub fn host_daemon_socket_required(marker: Option<&std::ffi::OsStr>) -> bool {
@@ -26,38 +28,56 @@ pub fn reset_sigpipe() {
 #[cfg(not(unix))]
 pub fn reset_sigpipe() {}
 
-pub async fn connect_cli_socket(
-    remote: Option<&SshEndpoint>,
-    socket: &Path,
-    config: &Path,
-    state: &Path,
-    require: bool,
-) -> Result<Arc<flotilla_client::SocketDaemon>, String> {
-    let namespace = std::env::var("FLOTILLA_NAMESPACE").unwrap_or_else(|_| "flotilla".into());
-    let principal_ref = match std::env::var("FLOTILLA_CREW_ROLE").ok().filter(|role| !role.trim().is_empty()) {
-        Some(role) => flotilla_protocol::PrincipalRef { namespace, name: format!("{role} agent") },
-        None => flotilla_protocol::PrincipalRef::implicit_for_namespace(&namespace),
-    };
-    let endpoint = remote.cloned().map(DaemonEndpoint::Ssh).unwrap_or_else(|| DaemonEndpoint::Local(socket.into()));
-    flotilla_client::connect_endpoint_or_spawn_with_surface(
-        &endpoint,
-        config,
-        state,
-        require,
-        flotilla_protocol::SurfaceDeclaration { principal_ref },
-    )
-    .await
+/// Connects to the daemon at `endpoint` as this process's caller, whose directories are
+/// `config_dir` and `state_dir`. A contained process requires its host's daemon.
+pub async fn connect_endpoint(endpoint: &DaemonEndpoint, config_dir: &Path, state_dir: &Path) -> Result<Arc<SocketDaemon>, String> {
+    let surface =
+        cli_surface_from(std::env::var("FLOTILLA_CREW_ROLE").ok().as_deref(), std::env::var("FLOTILLA_NAMESPACE").ok().as_deref());
+    let contained = host_daemon_socket_required(std::env::var_os("FLOTILLA_CONTAINED_HOST_DAEMON").as_deref());
+    flotilla_client::connect_client(endpoint, config_dir, state_dir, contained, surface).await
 }
+
+/// Connects to the daemon `cli` names.
+pub async fn connect_socket(cli: &Cli) -> Result<Arc<SocketDaemon>, String> {
+    let CliPaths { config_dir, state_dir, .. } = cli.client_paths()?;
+    connect_endpoint(&cli.daemon_endpoint()?, &config_dir, &state_dir).await
+}
+
 pub async fn connect_daemon(cli: &Cli) -> Result<Arc<dyn DaemonHandle>> {
-    let CliPaths { config_dir, state_dir, socket_path } = cli.client_paths().map_err(color_eyre::eyre::Report::msg)?;
-    let remote = cli.remote_daemon().map_err(color_eyre::eyre::Report::msg)?;
-    Ok(connect_cli_socket(
-        remote.as_ref(),
-        &socket_path,
-        &config_dir,
-        &state_dir,
-        host_daemon_socket_required(std::env::var_os("FLOTILLA_CONTAINED_HOST_DAEMON").as_deref()),
-    )
-    .await
-    .map_err(color_eyre::eyre::Report::msg)?)
+    Ok(connect_socket(cli).await.map_err(color_eyre::eyre::Report::msg)?)
+}
+
+/// The endpoint on this machine where the daemon `cli` names serves HTTP, once it answers there.
+#[cfg(unix)]
+pub async fn answering(cli: &Cli) -> Result<PathBuf, String> {
+    let endpoint = cli.daemon_endpoint()?;
+    let local = endpoint.local_endpoint().ok_or_else(|| format!("{endpoint} is reached over ssh, which serves no verbs or tables"))?;
+    drop(connect_socket(cli).await?);
+    Ok(local.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn crew_cli_surface_identifies_the_agent_role() {
+        let surface = cli_surface_from(Some("governor"), Some("fleet"));
+
+        assert_eq!(surface.principal_ref.namespace, "fleet");
+        assert_eq!(surface.principal_ref.name, "governor agent");
+    }
+
+    #[test]
+    fn human_cli_surface_uses_the_implicit_principal() {
+        let surface = cli_surface_from(None, Some("fleet"));
+
+        assert_eq!(surface.principal_ref, flotilla_protocol::PrincipalRef::implicit_for_namespace("fleet"));
+    }
+
+    #[test]
+    fn contained_cli_socket_environment_requires_the_host_daemon() {
+        assert!(host_daemon_socket_required(Some(std::ffi::OsStr::new("1"))));
+        assert!(!host_daemon_socket_required(None));
+    }
 }

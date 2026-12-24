@@ -17,12 +17,12 @@ use binnacle_described_http::Endpoint;
 use binnacle_testkit::fake_tables::{Addr, FakeTable, FakeTables, Running, Step};
 use serde_json::{json, Value as Json};
 use support::*;
-use tender_types::api::{BindingEntry, Event};
-use tender_types::{paths, BindingState, Fingerprint, Label, PublicationId, Route, UnavailableReason};
+use tender_types::api::{BindingEntry, Event, Instance, PeerState, PeerStatus};
+use tender_types::{paths, BindingState, Fingerprint, Label, PublicKey, PublicationId, Route, UnavailableReason};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{broadcast, oneshot};
-use wheelhouse_core::Sidebar;
-use wheelhouse_tables::{Binding, Provider};
+use wheelhouse_core::{EntityRef, Sidebar};
+use wheelhouse_tables::{Binding, Provider, Standing, Tender};
 
 const PUBLICATION: &str = "tender/ab12:flotilla/http";
 
@@ -46,6 +46,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
 struct FakeTender {
     runtime: PathBuf,
     state: Arc<Mutex<Option<BindingState>>>,
+    peer: Arc<Mutex<Option<PeerState>>>,
     events: broadcast::Sender<String>,
     stop: Option<oneshot::Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
@@ -61,7 +62,8 @@ impl FakeTender {
         let (events, _) = broadcast::channel(16);
         let (stop, stopped) = oneshot::channel();
         let (bound, listening) = channel();
-        let (shared, feed) = (state.clone(), events.clone());
+        let peer = Arc::new(Mutex::new(None));
+        let (shared, member, feed) = (state.clone(), peer.clone(), events.clone());
         let thread = std::thread::spawn(move || {
             let tokio = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
             tokio.block_on(async move {
@@ -73,8 +75,8 @@ impl FakeTender {
                     tokio::select! {
                         _ = &mut stopped => return,
                         Some(conn) = controls.recv() => {
-                            let (state, events) = (shared.clone(), feed.subscribe());
-                            tokio::spawn(serve_feed(conn, state, events));
+                            let (state, peer, events) = (shared.clone(), member.clone(), feed.subscribe());
+                            tokio::spawn(serve_control(conn, state, peer, events));
                         }
                         Some(mut conn) = bindings.recv() => {
                             // An unavailable Binding closes a connection at once, with no bytes.
@@ -90,13 +92,19 @@ impl FakeTender {
             });
         });
         listening.recv().unwrap();
-        FakeTender { runtime, state, events, stop: Some(stop), thread: Some(thread) }
+        FakeTender { runtime, state, peer, events, stop: Some(stop), thread: Some(thread) }
     }
 
     /// The Binding's state now, as the feed gives it.
     fn set(&self, state: Option<BindingState>) {
         *self.state.lock().unwrap() = state.clone();
         let _ = self.events.send(binding_event(state));
+    }
+
+    /// How the publication's instance stands as a member now.
+    fn member(&self, state: PeerState) {
+        *self.peer.lock().unwrap() = Some(state.clone());
+        let _ = self.events.send(peer_event(state));
     }
 }
 
@@ -126,9 +134,23 @@ fn binding_event(state: Option<BindingState>) -> String {
     serde_json::to_string(&event).unwrap() + "\n"
 }
 
-/// `GET /v1/events`: the epoch, the Binding if there is one, `current`,
+fn peer_event(state: PeerState) -> String {
+    let peer = PeerStatus { fingerprint: Fingerprint("ab12".into()), name: "feta".into(), state };
+    serde_json::to_string(&Event::Peer { peer }).unwrap() + "\n"
+}
+
+fn instance() -> Instance {
+    Instance { key: PublicKey("ed25519 key".into()), fingerprint: Fingerprint("mac1".into()), peer_socket: PathBuf::from("/run/peer") }
+}
+
+/// `GET /v1/identity`, and `GET /v1/events`: the epoch, the Binding if there is one, `current`,
 /// then each change, as JSON Lines.
-async fn serve_feed(mut conn: Box<dyn Stream>, state: Arc<Mutex<Option<BindingState>>>, mut events: broadcast::Receiver<String>) {
+async fn serve_control(
+    mut conn: Box<dyn Stream>,
+    state: Arc<Mutex<Option<BindingState>>>,
+    peer: Arc<Mutex<Option<PeerState>>>,
+    mut events: broadcast::Receiver<String>,
+) {
     let mut head = Vec::new();
     while !head.ends_with(b"\r\n\r\n") {
         let mut byte = [0];
@@ -139,6 +161,12 @@ async fn serve_feed(mut conn: Box<dyn Stream>, state: Arc<Mutex<Option<BindingSt
     }
     // As Tender does, serve only the representations it has.
     let head = String::from_utf8_lossy(&head).to_lowercase();
+    if head.starts_with("get /v1/identity ") {
+        let body = serde_json::to_string(&instance()).unwrap();
+        let answer = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+        let _ = conn.write_all(answer.as_bytes()).await;
+        return;
+    }
     let accepted = head.lines().find_map(|l| l.strip_prefix("accept:")).map_or("", str::trim);
     if !accepted
         .split(',')
@@ -158,6 +186,9 @@ async fn serve_feed(mut conn: Box<dyn Stream>, state: Arc<Mutex<Option<BindingSt
     // An event this Wheelhouse doesn't know, as a newer Tender may send,
     // changes nothing.
     out += "{\"event\":\"something_new\",\"detail\":1}\n";
+    if let Some(member) = peer.lock().unwrap().clone() {
+        out += &peer_event(member);
+    }
     let now = state.lock().unwrap().clone();
     if now.is_some() {
         out += &binding_event(now);
@@ -307,11 +338,72 @@ fn status(s: &'static str) -> impl Fn(&Remote) -> bool {
 }
 
 /// The provider dials the Binding's Local Endpoint and reads the fake
-/// flotillad's tables through it, with nothing to say.
+/// flotillad's tables through it, with nothing to say. What a person runs
+/// from a row reaches the same flotillad.
 #[test]
 fn the_provider_reads_a_remote_flotillads_tables_through_its_binding() {
     let mut remote = Remote::serve("reads", available(), |fake| fake);
     remote.until("the fleet", Remote::following);
+    let session = EntityRef::new(PROVIDER, "session", session_address("s1", "c1", "coder"));
+    let recipe = remote.sidebar.subject_text(&session, "action.primary.recipe").expect("it attaches");
+    assert!(recipe.starts_with(&format!("flotilla --daemon {PUBLICATION} attach ")), "{recipe}");
+}
+
+/// ...and stands as `standing`.
+fn stands(standing: Standing, s: &'static str) -> impl Fn(&Remote) -> bool {
+    move |r| r.provider.standing() == (standing, Some(s.to_owned())) && !r.provider.connected()
+}
+
+/// A person connecting is told which of two things is missing: a route to
+/// the fleet's host, or its owner letting this machine in.
+#[test]
+fn no_route_and_not_let_in_are_told_apart() {
+    let mut remote = Remote::serve("standing", None, |fake| fake);
+    let unpaired = "waiting: no route to its host: this machine's Tender isn't paired with it";
+    remote.until("not paired", stands(Standing::NoRoute, unpaired));
+    remote.tender.member(PeerState::Unreachable { reason: "ssh feta: timed out".into() });
+    remote.until("unreachable", stands(Standing::NoRoute, "waiting: no route to its host (ssh feta: timed out)"));
+    let untrusted = "waiting: its host's Tender doesn't trust this machine's yet";
+    remote.tender.member(PeerState::Unreachable { reason: "Denied".into() });
+    remote.until("not trusted", stands(Standing::NotAdmitted, untrusted));
+    // Trying again says nothing new until it succeeds.
+    remote.tender.member(PeerState::Connecting);
+    remote.tender.member(PeerState::Following { publications: 0 });
+    remote.until("not let in", |r| {
+        let (standing, says) = r.provider.standing();
+        assert_eq!(standing, Standing::NotAdmitted, "{says:?}");
+        says.as_deref() == Some("waiting: its host is reached, and hasn't let this machine in to it")
+    });
+    remote.tender.set(available());
+    remote.until("the fleet", Remote::following);
+    assert_eq!(remote.provider.standing(), (Standing::Clear, None));
+}
+
+/// A flotillad that doesn't know the caller refuses its listing: said, not
+/// silently asked for again.
+#[test]
+fn a_flotillad_that_refuses_its_listing_hasnt_let_this_machine_in() {
+    let refusal = br#"{"code":"forbidden","message":"instance mac1 is not of this fleet"}"#.to_vec();
+    let mut remote = Remote::serve("unlisted", available(), |fake| fake.route("GET", "/tables", move |_| (403, refusal.clone())));
+    let says = "flotillad refused this machine its tables (HTTP 403: instance mac1 is not of this fleet)";
+    remote.until("the refusal", stands(Standing::NotAdmitted, says));
+}
+
+/// Who this machine is, from its Tender, for the fleet's owner.
+#[test]
+fn this_machines_identity_comes_from_its_tender() {
+    let fake = FakeTables::new().start().expect("the fake starts");
+    let runtime = tender_runtime("identity");
+    let _tender = FakeTender::start(runtime.clone(), tcp(&fake), None);
+    let (wake, woken) = channel();
+    let wake = Mutex::new(wake);
+    let mut tender = Tender::follow(&runtime, Box::new(move || wake.lock().unwrap().send(()).unwrap_or(()))).unwrap();
+    while tender.identity().is_none() {
+        woken.recv_timeout(Duration::from_secs(30)).expect("a wake with the identity");
+        tender.poll();
+    }
+    assert!(tender.answering());
+    assert_eq!(tender.identity(), Some(&instance()));
 }
 
 /// A Binding that isn't following says how it stands on the subscription,
@@ -319,7 +411,7 @@ fn the_provider_reads_a_remote_flotillads_tables_through_its_binding() {
 #[test]
 fn a_binding_not_following_shows_its_state_until_it_follows() {
     let mut remote = Remote::serve("waits", None, |fake| fake);
-    remote.until("no Binding", status("waiting: Tender has no Binding of it yet"));
+    remote.until("no Binding", status("waiting: no route to its host: this machine's Tender isn't paired with it"));
     remote.tender.set(unavailable(UnavailableReason::RouteUnavailable));
     remote.until("no route", status("waiting: no route to its host"));
     remote.tender.set(Some(BindingState::Revoked));

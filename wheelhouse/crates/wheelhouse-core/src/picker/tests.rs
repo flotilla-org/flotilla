@@ -277,7 +277,7 @@ fn a_needed_input_shows_without_opening_options() {
     assert!(!view.ready);
     form.choose("inputs.target", "linux", &Memory::default()).unwrap();
     answer(&mut form);
-    assert!(form.start("Go").unwrap().argv("go").contains(&"--input=target=linux".to_owned()));
+    assert!(form.start("Go").unwrap().argv(&[], "go").contains(&"--input=target=linux".to_owned()));
 }
 
 #[test]
@@ -349,7 +349,7 @@ fn a_start_runs_what_its_command_says() {
     let name = start.name(b"picker-1");
     assert!(name.starts_with("rob-s-plan-"), "{name}");
     assert_ne!(name, start.name(b"picker-2"), "two pickers name two convoys");
-    let argv = start.argv(&name);
+    let argv = start.argv(&[], &name);
     let flags = ["--project=flotilla", "--workflow=talk", "--instruction=- fix it\nthen say so", "--need=gui", "--need=tool:gh"];
     assert_eq!(argv[..3], ["flotilla", "convoy", "start"]);
     assert_eq!(argv[3..8], flags);
@@ -369,4 +369,17 @@ fn a_name_is_a_slug_of_at_most_its_words_and_tag() {
         assert!(name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'), "{name}");
         assert!(!name.starts_with('-') && !name.contains("--"), "{name}");
     }
+}
+
+/// Two fleets answer for themselves: when the one a picker is in becomes
+/// known, or another, what the first said is not taken for the second's.
+#[test]
+fn a_picker_moved_to_another_daemon_asks_it_again() {
+    let mut form = picker();
+    answer(&mut form);
+    assert_eq!(form.wants(), None);
+    let daemon = ["--daemon", "tender/ab12:flotilla/http/lab/feta"].map(str::to_owned);
+    assert!(form.ask_at(daemon.to_vec()));
+    assert_eq!(form.wants().unwrap()[1..5], [&daemon[..], &["convoy", "preview"].map(str::to_owned)].concat());
+    assert!(!form.ask_at(daemon.to_vec()));
 }

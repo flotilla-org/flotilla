@@ -28,7 +28,7 @@ FLEET_VALIDATION_LOG="$test_root/offline-validation.log" FLEET_CHECK_LOG="$test_
   POST_INSTALL_LOG="$test_root/offline-post-install.log" \
   run_in_home "$offline_home" --offline "$generation_two" >"$test_root/offline.out" 2>&1 \
   || { cat "$test_root/offline.out" >&2; fail '--offline install onto a stopped host failed'; }
-grep -Fq -- "--config-dir $offline_home/.config/flotilla --state-dir $offline_home/.local/state/flotilla resource validate --from-store --skill-sources $offline_root/releases/$generation_two/share/flotilla/skills" \
+grep -Fq -- "--config-dir $offline_home/.config/flotilla --state-dir $offline_home/.local/state/flotilla validate --from-store --skill-sources $offline_root/releases/$generation_two/share/flotilla/skills" \
   "$test_root/offline-validation.log" || fail '--offline did not validate the stopped stores with the candidate'
 grep -Fq -- '--from-daemon' "$test_root/offline-validation.log" && fail '--offline validated against a daemon socket'
 test "$(link_generation "$offline_root/current")" = "$generation_two" || fail '--offline did not switch current'

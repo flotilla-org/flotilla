@@ -204,6 +204,9 @@ uishell_app_file_menu_specs(void)
     UIShell_MenuCmd("save_user", 's'),
     UIShell_MenuCmd("user_settings", 'e'),
     UIShell_MenuSep(),
+    UIShell_MenuCmd("connect", 'c'),
+    UIShell_MenuCmd("install_command_line_tools", 'i'),
+    UIShell_MenuSep(),
     UIShell_MenuCmd("exit", 'x'),
   };
   local_persist RD_AppMenuSpec specs[] =

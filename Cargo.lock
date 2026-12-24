@@ -2478,50 +2478,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "fleet-doors"
+version = "0.1.0"
+dependencies = [
+ "hegeltest 0.49.2",
+ "tender-types",
+]
+
+[[package]]
 name = "flotilla"
 version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum",
- "bon",
- "chrono",
  "clap",
  "color-eyre",
- "flotilla-admission",
- "flotilla-agent",
- "flotilla-charter",
+ "fleet-doors",
  "flotilla-cli",
  "flotilla-client",
  "flotilla-commands",
  "flotilla-config",
- "flotilla-core",
- "flotilla-daemon",
  "flotilla-daemon-api",
  "flotilla-daemon-testkit",
- "flotilla-discovery-testkit",
  "flotilla-dummy-fleet",
- "flotilla-engine-convoys-testkit",
- "flotilla-environment",
- "flotilla-manifest",
  "flotilla-paths",
- "flotilla-projections",
  "flotilla-protocol",
  "flotilla-provider-runtime",
- "flotilla-provisioning",
  "flotilla-resources",
- "flotilla-store",
  "flotilla-test-support",
- "flotilla-vcs",
  "hegeltest 0.49.2",
  "libc",
- "reqwest 0.13.5",
+ "rigging-process",
  "rigging-tls",
- "serde",
  "serde_json",
- "serde_yml",
  "tempfile",
+ "tender-types",
  "tokio",
- "toml_edit 0.22.27",
  "tracing",
  "uuid",
 ]
@@ -3105,6 +3097,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "bon",
+ "fleet-doors",
  "flotilla-address",
  "flotilla-build-features",
  "flotilla-build-features-async",
@@ -3113,6 +3106,7 @@ dependencies = [
  "flotilla-build-features-os",
  "flotilla-build-features-tracing",
  "flotilla-build-features-types",
+ "flotilla-config",
  "flotilla-daemon-api",
  "flotilla-paths",
  "flotilla-protocol",
@@ -3121,8 +3115,12 @@ dependencies = [
  "flotilla-tracing",
  "flotilla-transport",
  "libc",
+ "rigging-process",
+ "rigging-stream",
  "serde_json",
  "tempfile",
+ "tender-client",
+ "tender-types",
  "tokio",
  "tracing",
  "uuid",
@@ -4426,6 +4424,8 @@ dependencies = [
  "flotilla-daemon-api",
  "flotilla-protocol",
  "hegeltest 0.49.2",
+ "rigging-http-client",
+ "rigging-stream",
  "serde_json",
  "tokio",
  "uuid",
@@ -4646,6 +4646,7 @@ dependencies = [
  "base64 0.22.1",
  "bon",
  "chrono",
+ "fleet-doors",
  "flotilla-address",
  "flotilla-agent-connector",
  "flotilla-build-features",
@@ -5401,6 +5402,56 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "flotillad"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "clap",
+ "color-eyre",
+ "flotilla-admission",
+ "flotilla-build-features",
+ "flotilla-build-features-async",
+ "flotilla-build-features-base",
+ "flotilla-build-features-hmac",
+ "flotilla-build-features-http",
+ "flotilla-build-features-logging",
+ "flotilla-build-features-os",
+ "flotilla-build-features-time",
+ "flotilla-build-features-tracing",
+ "flotilla-build-features-types",
+ "flotilla-charter",
+ "flotilla-client",
+ "flotilla-config",
+ "flotilla-core",
+ "flotilla-daemon",
+ "flotilla-daemon-api",
+ "flotilla-daemon-testkit",
+ "flotilla-discovery-testkit",
+ "flotilla-dummy-fleet",
+ "flotilla-engine-convoys-testkit",
+ "flotilla-environment",
+ "flotilla-paths",
+ "flotilla-protocol",
+ "flotilla-provider-runtime",
+ "flotilla-provisioning",
+ "flotilla-resources",
+ "flotilla-store",
+ "flotilla-test-support",
+ "flotilla-vcs",
+ "hegeltest 0.49.2",
+ "libc",
+ "reqwest 0.13.5",
+ "rigging-tls",
+ "serde",
+ "serde_json",
+ "serde_yml",
+ "tempfile",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -10258,7 +10309,6 @@ dependencies = [
  "notify",
  "reqwest 0.13.5",
  "rigging-http-client",
- "rigging-http-wire",
  "rigging-process",
  "serde",
  "serde_json",
@@ -11720,10 +11770,12 @@ dependencies = [
  "porthole-protocol",
  "prism-overview",
  "serde_json",
+ "tempfile",
  "tender-types",
  "tokio",
  "wheelhouse-core",
  "wheelhouse-rich-text",
+ "wheelhouse-suite",
  "wheelhouse-tables",
  "wheelhouse-testkit",
  "wheelhouse-text",
@@ -11797,6 +11849,13 @@ version = "0.1.0"
 dependencies = [
  "hegeltest 0.49.2",
  "serde",
+]
+
+[[package]]
+name = "wheelhouse-suite"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
 ]
 
 [[package]]

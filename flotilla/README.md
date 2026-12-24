@@ -34,13 +34,13 @@ Tools are auto-detected from your environment, with configurable overrides.
 
 ## CLI
 
-Flotilla runs as a background daemon with a socket interface. The CLI provides direct access to the same operations available in the TUI.
+A flotilla daemon serves the CLI and the TUI, which give access to the same operations. Neither starts one: run one here with `flotilla daemon`, or [name a fleet to connect to](docs/configuration.md#the-daemon-a-client-uses).
 
 ### Daemon & state
 
 ```
-flotilla                                          # launch TUI (starts daemon if needed)
-flotilla daemon [--timeout <seconds>]             # run daemon standalone
+flotilla                                          # launch TUI
+flotilla daemon [--timeout <seconds>]             # run a daemon on this machine
 flotilla status [--json]                          # show repos and their state
 flotilla watch [--json]                           # stream daemon events
 flotilla refresh [<repo>] [--json]                # trigger refresh (all or one repo)
@@ -101,7 +101,7 @@ For managed fleet installs, rollback, and macOS privacy grants, see
 [the fleet install guide](docs/fleet-install.md).
 
 ```
-cargo install --git https://github.com/flotilla-org/flotilla
+cargo install --git https://github.com/flotilla-org/flotilla flotilla flotillad flotilla-tui
 cd your-repo
 flotilla
 ```
@@ -111,7 +111,8 @@ Or from source:
 ```
 git clone https://github.com/flotilla-org/flotilla
 cd flotilla
-cargo run
+cargo build -p flotilla -p flotillad -p flotilla-tui
+cargo run -p flotilla
 ```
 
 Repo root is auto-detected from the current directory. Multiple repos can be managed as tabs.

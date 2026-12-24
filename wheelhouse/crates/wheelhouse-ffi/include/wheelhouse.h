@@ -1317,6 +1317,18 @@ typedef struct BinnacleGrid BinnacleGrid;
 // Items the subject links to, such as its change requests and issues.
 #define WHEELHOUSE_STRIP_LINKED 1
 
+// Being installed or registered.
+#define WHEELHOUSE_TENDER_PREPARING 0
+
+// The person has to turn it on in Login Items.
+#define WHEELHOUSE_TENDER_AWAITING_APPROVAL 1
+
+// Registered, or run by fleet-install.
+#define WHEELHOUSE_TENDER_READY 2
+
+// `trouble` says why.
+#define WHEELHOUSE_TENDER_FAILED 3
+
 // A cell's text sits at its leading edge.
 #define WHEELHOUSE_TABLE_ALIGN_LEFT 0
 
@@ -1339,6 +1351,18 @@ typedef struct BinnacleGrid BinnacleGrid;
 #define WHEELHOUSE_TABLE_COMPARE_STEPS 8
 
 #define WHEELHOUSE_TABLE_COMPARE_BETWEEN 7
+
+// Nothing stands in the way; the tables may still be coming.
+#define WHEELHOUSE_STANDING_CLEAR 0
+
+// Waiting for Tender here, or for the flotillad there.
+#define WHEELHOUSE_STANDING_WAITING 1
+
+// This machine's Tender has no route to the publication's host.
+#define WHEELHOUSE_STANDING_NO_ROUTE 2
+
+// The host is reached, and hasn't let this machine in.
+#define WHEELHOUSE_STANDING_NOT_ADMITTED 3
 
 #define WH_TEXT_FAMILY_MAIN 0
 
@@ -1424,6 +1448,8 @@ typedef struct WheelhouseRichText WheelhouseRichText;
 typedef struct WheelhouseSettings WheelhouseSettings;
 
 typedef struct WheelhouseSnapshot WheelhouseSnapshot;
+
+typedef struct WheelhouseSuite WheelhouseSuite;
 
 // A table and the Grid over it.
 typedef struct WheelhouseTable WheelhouseTable;
@@ -3443,6 +3469,22 @@ typedef struct {
   size_t count;
 } WheelhouseStrip;
 
+// How setting up stands; its texts are good until the next call with the
+// handle.
+typedef struct {
+  // WHEELHOUSE_TENDER_*.
+  uint32_t tender;
+  // Tender answers here.
+  uint32_t answering;
+  // Why Tender isn't ready.
+  WheelhouseText trouble;
+  // This machine's Tender identity: its public key, which a fleet's Tender
+  // trusts, and its fingerprint, which the fleet lists its people by.
+  // Empty until Tender first answers.
+  WheelhouseText key;
+  WheelhouseText fingerprint;
+} WheelhouseSuiteView;
+
 // A subject a row names: its kind and its address.
 typedef struct {
   WheelhouseText kind;
@@ -5214,6 +5256,12 @@ uint32_t wheelhouse_panel_targets(const WheelhouseOverviewFrame *frame,
                                   size_t capacity);
 #endif
 
+// The picker in `workspace` was opened from a row of `provider`'s (its
+// entity's), so it asks and starts in that row's fleet.
+void wheelhouse_picker_opened_from(WheelhouseCore *h,
+                                   WheelhouseWorkspaceId workspace,
+                                   WheelhouseText provider);
+
 // What the picker in `workspace` shows, asking flotilla for a preview when
 // its choices changed; `wake` (if not NULL) is called from another thread
 // when an answer comes, so the host asks again. Asked each frame: one with
@@ -5993,6 +6041,44 @@ uint32_t wheelhouse_strip_shown(WheelhouseCore *h,
                                 size_t layouts,
                                 char **error_out);
 
+// Starts setting up what Wheelhouse.app carries, when this executable is in
+// a bundle that carries it; NULL when it isn't. This process's PATH then
+// starts with the bundle's programs, and what else Finder leaves out of an
+// app's environment is filled in.
+// Call it once, before any thread reads the environment and before a
+// terminal opens. `wake` is called from another thread whenever
+// wheelhouse_suite_show has something new.
+//
+// # Safety
+// No other thread reads or writes the environment during the call.
+WheelhouseSuite *wheelhouse_suite_start(void (*wake)(void));
+
+// Takes what came since the last call and says how things stand. Allocates
+// nothing while nothing came.
+//
+// # Safety
+// `suite` is a live handle and `out` is writable.
+void wheelhouse_suite_show(WheelhouseSuite *suite, WheelhouseSuiteView *out);
+
+// Sets Tender up again after a failure, or shows the person where to approve
+// it again.
+//
+// # Safety
+// `suite` is a live handle.
+void wheelhouse_suite_retry(const WheelhouseSuite *suite);
+
+// Links the command-line tools into ~/.local/bin, never replacing what
+// isn't Wheelhouse's. Returns what it did, for a person (free it with
+// wheelhouse_string_free), and in `linked_out` 1 if every one is linked.
+//
+// # Safety
+// `suite` is a live handle; `linked_out` is NULL or writable.
+char *wheelhouse_suite_link_tools(const WheelhouseSuite *suite, uint32_t *linked_out);
+
+// # Safety
+// `suite` is NULL or a live handle, never used again.
+void wheelhouse_suite_stop(WheelhouseSuite *suite);
+
 // How many canned tables there are.
 size_t wheelhouse_table_count(void);
 
@@ -6274,6 +6360,13 @@ WheelhouseTable *wheelhouse_tables_provider_open_table(const WheelhouseTablesPro
                                                        float digit,
                                                        int32_t utc_offset,
                                                        void (*wake)(void));
+
+// How the subscription stands (WHEELHOUSE_STANDING_*), for a host that
+// says what to do about what wheelhouse_tables_provider_status says.
+//
+// # Safety
+// `provider` is NULL or a live handle.
+uint32_t wheelhouse_tables_provider_standing(const WheelhouseTablesProvider *provider);
 
 // Opens again every table flotillad refused, and reads its listing again
 // (wheelhouse-tables' `Provider::retry`), without starting the provider

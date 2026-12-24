@@ -169,6 +169,9 @@ class GitHub:
         raise AssertionError(f"the stand-in GitHub does not serve {method} {path}")
 
     def command(self, arguments):
+        if arguments[0] == "pushed":  # not gh's: a push while the driver runs, which must hold the lock as gh does
+            self.pushed(arguments[1])
+            return ""
         if arguments[0] == "api":
             fields = dict(arguments[i + 1].split("=", 1) for i, a in enumerate(arguments) if a == "-f")
             words = [a for i, a in enumerate(arguments[1:], 1) if not a.startswith("-") and arguments[i - 1] not in ("-f", "-X")]

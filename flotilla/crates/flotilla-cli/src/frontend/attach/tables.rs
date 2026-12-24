@@ -5,7 +5,9 @@
 
 use binnacle_described::{decode_json_line, DescribedSource, HostRequest, Received, Scope, WatchRequest};
 
-use super::http::{Daemon, Failure, Lines};
+use flotilla_client::DaemonEndpoint;
+
+use super::http::{get_from, Failure, Lines};
 
 pub const TERMINALS: &str = "terminal_session";
 pub const AGENTS: &str = "agent_session";
@@ -26,20 +28,20 @@ impl Watched {
     }
 
     /// Serves what the source asks: its watch, opened (again).
-    async fn serve(&mut self, daemon: &Daemon) -> Result<(), Failure> {
+    async fn serve(&mut self, daemon: &DaemonEndpoint) -> Result<(), Failure> {
         while let Some(HostRequest::OpenWatch(watch)) = self.source.poll_request() {
             self.pending = Some(watch);
         }
         if let Some(watch) = &self.pending {
             self.lines = None;
-            self.lines = Some(daemon.get(&watch.target()).await?);
+            self.lines = Some(get_from(daemon, &watch.target(), "application/x-ndjson").await?);
             self.pending = None;
         }
         Ok(())
     }
 
     /// Takes the watch's next message; whether it changed the rows.
-    async fn next(&mut self, daemon: &Daemon) -> Result<bool, Failure> {
+    async fn next(&mut self, daemon: &DaemonEndpoint) -> Result<bool, Failure> {
         self.serve(daemon).await?;
         let table = self.source.table().to_owned();
         let line = match self.lines.as_mut() {
@@ -69,7 +71,7 @@ impl Watched {
 
 /// The terminal sessions, agent sessions and convoys, as their watches last said.
 pub struct Tables {
-    daemon: Daemon,
+    daemon: DaemonEndpoint,
     terminals: Watched,
     agents: Watched,
     convoys: Watched,
@@ -77,7 +79,7 @@ pub struct Tables {
 
 impl Tables {
     /// Opens the three watches on `daemon` and takes each one's rows.
-    pub async fn open(daemon: Daemon) -> Result<Tables, Failure> {
+    pub async fn open(daemon: DaemonEndpoint) -> Result<Tables, Failure> {
         let mut tables =
             Tables { daemon, terminals: Watched::new(TERMINALS), agents: Watched::new(AGENTS), convoys: Watched::new(CONVOYS) };
         for watched in [&mut tables.terminals, &mut tables.agents, &mut tables.convoys] {
@@ -92,7 +94,7 @@ impl Tables {
     /// Tables with no daemon behind them, whose rows a test gives through [`Tables::receive`].
     #[cfg(test)]
     pub fn fed() -> Tables {
-        let daemon = Daemon::Local(std::path::PathBuf::new());
+        let daemon = DaemonEndpoint::Local(std::path::PathBuf::new());
         let mut tables =
             Tables { daemon, terminals: Watched::new(TERMINALS), agents: Watched::new(AGENTS), convoys: Watched::new(CONVOYS) };
         for watched in [&mut tables.terminals, &mut tables.agents, &mut tables.convoys] {
@@ -126,7 +128,7 @@ impl Tables {
     }
 
     /// The daemon they are read from.
-    pub fn daemon(&self) -> &Daemon {
+    pub fn daemon(&self) -> &DaemonEndpoint {
         &self.daemon
     }
 

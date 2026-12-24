@@ -107,6 +107,7 @@ members = [
     "flotilla/crates/flotilla-vcs",
     "flotilla/crates/flotilla-verbs",
     "flotilla/crates/flotilla-vessel-delivery",
+    "flotilla/crates/flotillad",
     "jackstay/crates/jackstay",
     "jackstay/crates/jackstay-graph",
     "jackstay/crates/jackstay-net",
@@ -134,6 +135,7 @@ members = [
     "wheelhouse/crates/wheelhouse-ingress",
     "wheelhouse/crates/wheelhouse-rich-text",
     "wheelhouse/crates/wheelhouse-stream",
+    "wheelhouse/crates/wheelhouse-suite",
     "wheelhouse/crates/wheelhouse-surface",
     "wheelhouse/crates/wheelhouse-tables",
     "wheelhouse/crates/wheelhouse-terminal",
@@ -209,6 +211,7 @@ errno = "0.3"
 fearnought = {path = "fearnought/crates/fearnought"}
 fearnought-client = {path = "fearnought/crates/fearnought-client"}
 flate2 = "1"
+fleet-doors = {path = "rigging/crates/fleet-doors"}
 flotilla-address = {path = "flotilla/crates/flotilla-address"}
 flotilla-admission = {path = "flotilla/crates/flotilla-admission"}
 flotilla-agent = {path = "flotilla/crates/flotilla-agent"}
@@ -497,6 +500,7 @@ wheelhouse-ingress = {path = "wheelhouse/crates/wheelhouse-ingress"}
 wheelhouse-rich-text = {path = "wheelhouse/crates/wheelhouse-rich-text"}
 wheelhouse-stream = {path = "wheelhouse/crates/wheelhouse-stream"}
 wheelhouse-surface = {path = "wheelhouse/crates/wheelhouse-surface"}
+wheelhouse-suite = {path = "wheelhouse/crates/wheelhouse-suite"}
 wheelhouse-tables = {path = "wheelhouse/crates/wheelhouse-tables"}
 wheelhouse-terminal = {path = "wheelhouse/crates/wheelhouse-terminal"}
 wheelhouse-testkit = {path = "wheelhouse/crates/wheelhouse-testkit"}

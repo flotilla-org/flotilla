@@ -218,13 +218,14 @@ BUILDSCRIPT_ENV = {
     "flotilla": BUILD_ID_ENV,
     # The vessel CLI, `flotilla-cli`'s binary, hands off to the same siblings (#5116).
     "flotilla-cli": BUILD_ID_ENV,
+    "flotillad": BUILD_ID_ENV,
     "flotilla-tui": BUILD_ID_ENV,
     "flotilla-table": BUILD_ID_ENV,
     "flotilla-mcp": BUILD_ID_ENV,
     "flotilla-resources": {"FLOTILLA_TREE_COMMIT": TREE_COMMIT},
 }
 # The binaries that share one build id (flotilla/crates/build_identity.rs).
-BUILD_ID_BINARIES = ["flotilla", "flotilla-tui", "flotilla-table", "flotilla-mcp"]
+BUILD_ID_BINARIES = ["flotilla", "flotillad", "flotilla-tui", "flotilla-table", "flotilla-mcp"]
 
 # Sources of a crate whose directory is its project's root (flotilla), which
 # would otherwise take the whole project.
@@ -383,12 +384,17 @@ def cfg_true(expr, plat="linux"):
 
 
 # --- layout ----------------------------------------------------------------------
+def relpath(path, start):
+    # Buck paths use / on every platform, so Windows writes the same files.
+    return os.path.relpath(path, start).replace(os.sep, "/")
+
+
 def rel(path):
-    return os.path.relpath(path, ROOT)
+    return relpath(path, ROOT)
 
 
 def project_of(p):
-    return rel(os.path.dirname(p["manifest_path"])).split(os.sep)[0]
+    return rel(os.path.dirname(p["manifest_path"])).split("/")[0]
 
 
 def label(pid):
@@ -440,7 +446,7 @@ def outside_paths(crate_dir, proj_dir, owned, skip=()):
     todo = []
     for dirpath, dirnames, filenames in os.walk(crate_dir):
         dirnames[:] = [d for d in dirnames if d not in ("target", "node_modules") and os.path.join(dirpath, d) not in MEMBER_DIRS
-                       and os.path.relpath(os.path.join(dirpath, d), crate_dir) not in skip]
+                       and relpath(os.path.join(dirpath, d), crate_dir) not in skip]
         todo += [os.path.join(dirpath, f) for f in filenames if f.endswith(".rs")]
     seen = set()
     while todo:
@@ -470,10 +476,10 @@ def outside_paths(crate_dir, proj_dir, owned, skip=()):
                 todo.append(target)
                 stem = os.path.dirname(target) if os.path.basename(target) in ("mod.rs", "lib.rs", "main.rs") else target[:-3]
                 if os.path.isdir(stem) and not (crate_dir + os.sep).startswith(stem + os.sep):
-                    found.add(os.path.relpath(stem, proj_dir))
+                    found.add(relpath(stem, proj_dir))
                     for dirpath, _, filenames in os.walk(stem):
                         todo += [os.path.join(dirpath, f) for f in filenames if f.endswith(".rs")]
-            found.add(os.path.relpath(target, proj_dir))
+            found.add(relpath(target, proj_dir))
     out = []
     for path in sorted(found):
         out.append(path + "/**" if os.path.isdir(os.path.join(proj_dir, path)) else path)
@@ -583,7 +589,7 @@ for pid, variant in jobs:
     proj = project_of(p)
     proj_dir = os.path.join(ROOT, proj)
     crate_dir = os.path.dirname(p["manifest_path"])
-    cdir = os.path.relpath(crate_dir, proj_dir)
+    cdir = relpath(crate_dir, proj_dir)
     prefix = "" if cdir == "." else cdir + "/"
     node = res[pid]
     features_by_plat = platform_features(p)
@@ -639,7 +645,7 @@ for pid, variant in jobs:
                 plain.append(label(dpid))
         return plain, named
 
-    nested = [os.path.relpath(d, proj_dir) + "/**" for d in MEMBER_DIRS if d.startswith(crate_dir + os.sep)]
+    nested = [relpath(d, proj_dir) + "/**" for d in MEMBER_DIRS if d.startswith(crate_dir + os.sep)]
     junk = [f"{prefix}target/**", f"{prefix}**/node_modules/**"]
     if prefix == "":
         lib_in = list(ROOT_CRATE_SRCS)
@@ -683,7 +689,7 @@ for pid, variant in jobs:
     if not variant:
         rules.append(f"""export_file(
     name = {q(pkg + '.Cargo.toml')},
-    src = {q(os.path.normpath(os.path.join(cdir, 'Cargo.toml')))},
+    src = {q(os.path.normpath(os.path.join(cdir, 'Cargo.toml')).replace(os.sep, '/'))},
     mode = "reference",
 )
 """)
@@ -711,7 +717,7 @@ for pid, variant in jobs:
     name = {q(name + '-build-script-build')},
     srcs = {bs_srcs},
     crate = "build_script_build",
-    crate_root = {q(os.path.relpath(bs['src_path'], proj_dir))},
+    crate_root = {q(relpath(bs['src_path'], proj_dir))},
     edition = {q(bs['edition'])},
     features = {features},
     env = {fmt_dict(env)},
@@ -796,7 +802,7 @@ buildscript_run(
     name = {q(tname)},{f"{chr(10)}    shards = {shards}," if shards else ""}
     srcs = {srcs},
     crate = {q(t['name'].replace('-', '_'))},
-    crate_root = {q(os.path.relpath(t['src_path'], proj_dir))},
+    crate_root = {q(relpath(t['src_path'], proj_dir))},
     edition = {q(t['edition'])},
     features = {features},
     env = {fmt_dict(tenv)},
@@ -886,7 +892,7 @@ buildscript_run(
     # project's rustfmt.toml; rustfmt follows each root's modules.
     roots = collections.defaultdict(list)
     for t in ([] if variant else p["targets"]):
-        roots[t["edition"]].append(os.path.relpath(t["src_path"], proj_dir))
+        roots[t["edition"]].append(relpath(t["src_path"], proj_dir))
     config = '"rustfmt.toml"' if os.path.isfile(os.path.join(proj_dir, "rustfmt.toml")) else "None"
     if not variant:
         rules.append(f"""rustfmt_check(
@@ -908,9 +914,9 @@ buildscript_run(
             cases[stem] = f":{name}-compile-fail-{stem}"
             rules.append(f"""rust_binary(
     name = {q(name + '-compile-fail-' + stem)},
-    srcs = [{q(os.path.relpath(case, proj_dir))}],
+    srcs = [{q(relpath(case, proj_dir))}],
     crate = {q(stem)},
-    crate_root = {q(os.path.relpath(case, proj_dir))},
+    crate_root = {q(relpath(case, proj_dir))},
     edition = {q(lt['edition'])},
     deps = {fmt_sel_list(with_own(tplain, own))},
     named_deps = {fmt_sel_dict(tnamed)},
@@ -964,7 +970,7 @@ for node in meta_all["resolve"]["nodes"]:
         entry["directory"] = rel(os.path.dirname(p["manifest_path"]))
         entry["binaries"] = sorted(t["name"] for t in p["targets"] if "bin" in t["kind"])
     graph[graph_key(node["id"])] = entry
-with open(os.path.join(ROOT, "buck2", "workspace-graph.json"), "w") as f:
+with open(os.path.join(ROOT, "buck2", "workspace-graph.json"), "w", newline="\n") as f:
     f.write("{\n" + ",\n".join(f"{json.dumps(k)}: {json.dumps(v, sort_keys=True)}" for k, v in sorted(graph.items())) + "\n}\n")
 
 # The binaries' build id: a digest of every first-party source they compile
@@ -985,7 +991,7 @@ inputs = sorted(f"//{project_of(pk[i])}:{pk[i]['name']}-srcs" for i in closure)
 for i in sorted(closure, key=lambda i: pk[i]["name"]):
     p = pk[i]
     proj = project_of(p)
-    cdir = os.path.relpath(os.path.dirname(p["manifest_path"]), os.path.join(ROOT, proj))
+    cdir = relpath(os.path.dirname(p["manifest_path"]), os.path.join(ROOT, proj))
     srcs = ROOT_CRATE_SRCS if cdir == "." else [f"{cdir}/Cargo.toml", f"{cdir}/build.rs", f"{cdir}/src/**"]
     out[proj].append(f"""filegroup(
     name = {q(p['name'] + '-srcs')},
@@ -1013,7 +1019,7 @@ targets()
 """
 for proj, rules in sorted(out.items()):
     hand = os.path.isfile(os.path.join(ROOT, proj, "targets.bzl"))
-    with open(os.path.join(ROOT, proj, "BUCK"), "w") as f:
+    with open(os.path.join(ROOT, proj, "BUCK"), "w", newline="\n") as f:
         clippy = 'load("@prelude//rust:clippy_configuration.bzl", "clippy_configuration")\n' if clippy_toml(proj) else ""
         header = HEADER
         if any(rule.startswith("sharded_rust_test(") for rule in rules):

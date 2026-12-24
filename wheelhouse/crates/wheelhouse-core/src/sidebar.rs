@@ -485,6 +485,8 @@ pub struct Sidebar {
     /// Each picker workspace that started a convoy, until flotilla
     /// publishes the convoy or refuses the start.
     starting: BTreeMap<WorkspaceId, Starting>,
+    /// The provider of the row each picker was opened from, where it was one.
+    picker_providers: BTreeMap<WorkspaceId, String>,
     /// Why flotilla refused a picker's last start, until it starts again.
     start_refusals: BTreeMap<WorkspaceId, String>,
     /// What the picker remembers, kept in the dashboard record.
@@ -875,6 +877,7 @@ impl Sidebar {
     pub fn forget_workspace(&mut self, id: WorkspaceId) -> bool {
         let forgotten = self.workspaces.remove(&id).is_some();
         if forgotten {
+            self.picker_providers.remove(&id);
             self.following.retain_workspaces(|live| *live != id);
             self.content_changed = self.clock.tick();
             self.lives_changed = self.content_changed;
@@ -1064,13 +1067,14 @@ impl Sidebar {
         if !order.contains(&id) {
             return Err(format!("workspace {id} is not open"));
         }
+        let daemon = self.picker_daemon(id)?;
         let name = start.name(&id.to_bytes());
         let label = start.title().map_or_else(|| format!("Starting {name}"), str::to_owned);
         let user_name = self.workspace(id)?.overlay(None).name;
         self.with_workspace(id, |record, clock, _, _| Ok::<_, String>(record.set_name(clock, Some(label))))?;
         // Remembered only once flotilla publishes it: a refused start's
         // choices would refuse the next one too.
-        let argv = start.argv(&name);
+        let argv = start.argv(&daemon, &name);
         let starting = Starting { address: start.address(&name), start, user_name };
         self.starting.insert(id, starting);
         self.start_refusals.remove(&id);
@@ -1106,6 +1110,24 @@ impl Sidebar {
             Some(EffectiveHome::Group(group)) => picker::Origin::Group(group),
             None => picker::Origin::Outside,
         })
+    }
+
+    /// The picker in `workspace` was opened from a row of `provider`'s, so
+    /// its commands go to that row's fleet: a project of the same name in
+    /// another is a different one.
+    pub fn picker_opened_from(&mut self, workspace: WorkspaceId, provider: String) {
+        self.picker_providers.insert(workspace, provider);
+    }
+
+    /// The daemon the picker in `workspace` asks and starts at, as
+    /// `flotilla`'s arguments ([`AppState::picker_daemon`]).
+    pub fn picker_daemon(&self, workspace: WorkspaceId) -> Result<Vec<String>, String> {
+        let origin = self.picker_origin(workspace)?;
+        let project = match &origin {
+            picker::Origin::Project(project) => Some(project.as_str()),
+            picker::Origin::Group(_) | picker::Origin::Outside => None,
+        };
+        self.state.picker_daemon(self.picker_providers.get(&workspace).map(String::as_str), project)
     }
 
     /// What people call where the picker in `workspace` was opened: its

@@ -1311,8 +1311,13 @@ def main():
         return
     holds = load_holds(state)
     batch, included, left_out = make_batch(checkout, config, forge, holds)
+    if not included and "narrow" in holds:
+        narrow = holds.pop("narrow")
+        log(f"none of {numbered(narrow['pulls'])}, which staging batch {narrow['batch'][:12]}'s failure was narrowed to, "
+            "can be tested now: making the batch from everything ready")
+        batch, included, left_out = make_batch(checkout, config, forge, holds)
     if not args.dry_run:
-        save_holds(state, holds)  # a suspect whose head changed is released
+        save_holds(state, holds)  # a suspect whose head changed is released, and an empty narrowing dropped
     main_commit = git(checkout, "rev-parse", f"origin/{config['base']}").stdout.strip()
     targets = base_question(config, main_commit, holds, included)
     if targets:
@@ -1326,9 +1331,6 @@ def main():
             log(f"nothing new: this batch failed what {config['base']} itself fails ({', '.join(known['targets'])})")
             return
     tip = push_batch(checkout, config, batch, included, left_out, args.dry_run, targets)
-    if tip is None and not included and not args.dry_run:
-        holds.pop("narrow", None)  # none of its pull requests is left to test
-        save_holds(state, holds)
     if tip is None:
         if not args.dry_run:
             log(f"nothing new: {config['branch']} {staging[:12]} holds the current batch")

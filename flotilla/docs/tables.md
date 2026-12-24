@@ -298,9 +298,9 @@ Without a `sort` the rows come waiting first, then set aside, then over, each ne
 
 ## Reading a table from the CLI
 
-`flotilla table <name>` renders a table through [binnacle](https://github.com/flotilla-org/binnacle), reading `/tables/<name>/rows?watch&namespace=flotilla` over this host's daemon socket; `--namespace` (default `flotilla`) reads another. `flotilla table` with no name lists the tables.
+`flotilla table <name>` renders a table through [binnacle](https://github.com/flotilla-org/binnacle), reading `/tables/<name>/rows?watch&namespace=flotilla` over the socket of [the daemon the command names](configuration.md#the-daemon-a-client-uses); `--namespace` (default `flotilla`) reads another. `flotilla table` with no name lists the tables.
 
-The rendering is the `flotilla-table` sibling binary (#4249), which ships beside `flotilla`; the core CLI has no renderer. `flotilla table` starts the daemon if none is running, then runs `flotilla-table` from its own directory (never `PATH`), passing its arguments through after the global flags it resolved (`--socket`, `--config-dir`, or `--daemon`, and `--json`). It execs it on Unix and waits for it elsewhere, and sets `FLOTILLA_PARENT_BUILD`, so a `flotilla-table` of another build refuses to run. `flotilla table --help` shows `flotilla-table`'s flags.
+The rendering is the `flotilla-table` sibling binary (#4249), which ships beside `flotilla`; the core CLI has no renderer. `flotilla table` reaches the daemon first, saying what to do when it cannot, then runs `flotilla-table` from its own directory (never `PATH`), passing its arguments through after the daemon it resolved (`--socket` or `--daemon`) and `--json`. It execs it on Unix and waits for it elsewhere, and sets `FLOTILLA_PARENT_BUILD`, so a `flotilla-table` of another build refuses to run. `flotilla table --help` shows `flotilla-table`'s flags.
 
 - Piped, or with `--no-interactive`, it prints aligned text (`--format aligned`, the default), `tsv`, `json` or `jsonl`; `--json` asks for `json`.
 - In a terminal it opens binnacle's grid inline below the prompt, live: sort, filter, find and column choice are binnacle's. `q` or Esc leaves; Enter leaves and prints the chosen row's key. The rows shown stay in the scrollback.

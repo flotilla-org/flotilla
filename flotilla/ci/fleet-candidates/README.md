@@ -485,7 +485,7 @@ activation. For example, on each host with the candidate unpacked at
 `/path/to/candidate`:
 
 ```sh
-/path/to/candidate/bin/flotilla resource validate --from-daemon
+/path/to/candidate/bin/flotillad validate --from-daemon
 ```
 
 `--host <configured-peer-name>` checks a peer over its forwarded JSON resource
@@ -569,12 +569,13 @@ Kiwi's protocol-development workflow has an explicit supervision toggle:
 
 ```sh
 flotilla daemon dev-mode enable   # disable/unload the fleet agent
-# run the target/debug stack; client-side daemon spawning is active
+# run the development daemon yourself: target/debug/flotilla daemon
 flotilla daemon dev-mode disable  # re-enable/kickstart the fleet agent
 ```
 
-While the agent is enabled, clients defer daemon startup to launchd instead of
-executing `flotillad` themselves. The disabled launchd state is the durable
+While the agent is enabled, a client that finds no daemon asks launchd to start
+it. While it is disabled, the client says that none runs. No client executes
+`flotillad` itself. The disabled launchd state is the durable
 dev-mode marker, and fleet installs preserve it rather than interrupting an
 active development stack. After changing the installer or client ownership
 logic, smoke this on Kiwi: capture `launchctl print-disabled gui/$UID` in both
