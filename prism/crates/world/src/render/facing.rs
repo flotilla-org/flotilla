@@ -294,3 +294,39 @@ fn flank_coordinates_match_atlas_depth() {
         assert_eq!(clip, glam::vec4(-1., 1., 0.25, 1.));
     }
 }
+
+#[test]
+#[ignore = "requires GPU"]
+fn releasing_audience_unbinds_the_alternate_sun_from_facing_pairs() {
+    let adapter = crate::block_on(
+        Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+            .request_adapter(&Default::default()),
+    )
+    .unwrap();
+    let (d, q) = crate::block_on(adapter.request_device(&Default::default())).unwrap();
+    let mut renderer = Renderer::new(&d, TextureFormat::Rgba8Unorm);
+    let mesh = Mesh {
+        pairs: vec![FacingPair::default(); 2],
+        ..Default::default()
+    };
+    renderer.prepare_lighting(&d, &q, &mesh);
+    renderer.prepare_pairs(&d, &q, &mesh);
+    let mut e = d.create_command_encoder(&Default::default());
+    let primary = renderer.plan_shadow(&d, Some(0), false, false);
+    renderer.sync_pairs(&d, &mut e, primary.alternate);
+    assert!(renderer.shadows.alternate.is_none());
+    for _ in 0..2 {
+        let other = renderer.plan_shadow(&d, Some(1), false, false);
+        assert!(other.alternate);
+        renderer.sync_pairs(&d, &mut e, other.alternate);
+        assert!(renderer.shadows.alternate.is_some());
+        assert!(!renderer.extra_pairs[0].alternate.is_empty());
+        renderer.release_audience();
+        let capture = &renderer.extra_pairs[0];
+        assert!(capture.alternate.is_empty());
+        assert!(!capture.primary.is_empty());
+        assert!(renderer.shadows.alternate.is_none());
+    }
+    q.submit([e.finish()]);
+    d.poll(PollType::wait_indefinitely()).unwrap();
+}

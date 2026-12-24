@@ -86,9 +86,6 @@ impl Renderer {
             .shadows
             .select(station.map_or(Casters::All, Casters::Station));
         if plan.alternate && self.shadows.alternate.is_none() {
-            for capture in &mut self.extra_pairs {
-                capture.alternate.clear();
-            }
             let side = self.map.texture().width();
             let map = texture(d, side, side, DEPTH);
             let entries = bindings(

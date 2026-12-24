@@ -104,6 +104,7 @@ macro_rules! world_shader {
         source
     }};
 }
+mod footprint;
 mod plan;
 #[cfg(all(test, feature = "performance"))]
 mod race_test;
@@ -127,6 +128,7 @@ pub(crate) mod dxil;
 mod pipeline;
 use crate::{RendererOptions, RendererStartup};
 pub use depth::Policy as DepthPolicy;
+pub use footprint::{LensTargets, ObserverTargets};
 pub use pipeline::{Effect, PipelineWarmup};
 use shadows::bindings;
 
@@ -1860,6 +1862,10 @@ impl Renderer {
 
     pub fn release_audience(&mut self) {
         self.shadows.release();
+        // Each facing pair also binds the alternate sun map.
+        for capture in &mut self.extra_pairs {
+            capture.alternate.clear();
+        }
         self.views.spare = None;
         self.views.layered = None;
         self.views.evicted = None;

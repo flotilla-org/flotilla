@@ -208,6 +208,13 @@ impl Adaptive {
         self.meter.mark()
     }
 
+    #[cfg(test)]
+    pub(super) fn simulate_overload(&mut self) {
+        for _ in 0..self.policy.samples.len() {
+            self.policy.observe(self.policy.target * 4.);
+        }
+    }
+
     pub(super) fn extent(&self, size: [u32; 2]) -> [u32; 2] {
         let scale = self.policy.eighths;
         let extent = size.map(|n| ((n * scale + 4) / NATIVE).max(1));

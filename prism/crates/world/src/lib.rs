@@ -590,8 +590,8 @@ mod render;
 pub mod timing;
 pub use rail::{Course, Matter, RailLayer, ShellAnchor, TILE_BYTES};
 pub use render::{
-    Aperture, AssemblyPool, Composition, Effect, PipelineWarmup, Renderer, SceneUpdate, ViewFinish,
-    ViewRole,
+    Aperture, AssemblyPool, Composition, Effect, LensTargets, ObserverTargets, PipelineWarmup,
+    Renderer, SceneUpdate, ViewFinish, ViewRole,
 };
 pub use render::{
     FacingCapture, GravelLayer, Layer, LayerEncoder, LayerFormats, LayerGeneration, LayerLayouts,
