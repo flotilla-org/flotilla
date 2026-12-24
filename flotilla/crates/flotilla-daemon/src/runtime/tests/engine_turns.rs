@@ -520,7 +520,8 @@ async fn holders_follow_changes_to_the_sessions() {
 
     // A crew started after delivery settled takes its turn.
     let (later, first) = launch_crew(&crew.daemon, &crew.profile, &agent_launch("codex"), "later", "later-agent").await;
-    crew.primitives.sessions().observe_screen(&first, Activity::Idle, EngineCrew::at(crew.now())).expect("idle before the turn");
+    crew.daemon.crew_progress().prompt_submit(&first, crew.now());
+    crew.primitives.sessions().observe_screen(&first, Activity::Idle, EngineCrew::at(crew.now())).expect("idle after its brief");
     received(&crew, &mut delivery, &pool, &later, &first, "to-first").await;
 
     // Once its launch ends, its AgentSession is ended.
@@ -540,7 +541,8 @@ async fn holders_follow_changes_to_the_sessions() {
     let second = request_crew_session(&crew.daemon, &crew.profile, "codex", &later, "later-agent");
     assert_ne!(second, first, "a new launch of the session");
     run_crew_session(&crew.daemon, &agent_launch("codex"), &second, "later-agent");
-    crew.primitives.sessions().observe_screen(&second, Activity::Idle, EngineCrew::at(crew.now())).expect("idle before the turn");
+    crew.daemon.crew_progress().prompt_submit(&second, crew.now());
+    crew.primitives.sessions().observe_screen(&second, Activity::Idle, EngineCrew::at(crew.now())).expect("idle after its brief");
     received(&crew, &mut delivery, &pool, &later, &second, "to-second").await;
     let receiver = agents.read(&second, None).expect("read").expect("the second launch's AgentSession");
     assert!(receiver.reading.ended.is_none(), "the next launch's AgentSession is live");
@@ -769,6 +771,26 @@ async fn a_turn_held_as_its_launch_ends_is_settled_by_that_launchs_own_reports()
         assert_eq!(pool.deliveries.load(Ordering::SeqCst), if took_up { 1 } else { 2 }, "a received turn is not typed again");
         assert_eq!(warnings_about(&logs, "held-turn"), Vec::<serde_json::Value>::new(), "no receipt is refused");
     }
+}
+
+// Behaviour (#5481): a turn typed behind one that outlasts its hold is still to be taken up: it is not
+// typed again, the tools that turn calls do not confirm it, and its own prompt does.
+#[tokio::test(start_paused = true)]
+async fn a_turn_behind_one_longer_than_its_hold_is_typed_once_and_confirmed_by_its_prompt() {
+    let pool = lossy_pool();
+    let crew = engine_crew("codex", pool.clone()).await;
+    let store = flotilla_agent::shared_in_memory_agent_state_store();
+    codex_hook(&crew.daemon, &store, "user-prompt-submit").await;
+    let mut delivery = crew.delivery();
+    crew.send("behind", "system:turn-rules", MessageRelation::System, "wake").await;
+    passes(&mut delivery, 20).await;
+    tokio::time::advance(flotilla_resources::delivery_hold::DELIVERY_HOLD_FOR.to_std().expect("the hold")).await;
+    codex_hook(&crew.daemon, &store, "pre-tool-use").await;
+    passes(&mut delivery, 20).await;
+    assert_eq!((pool.deliveries.load(Ordering::SeqCst), crew.delivered("behind").await), (1, false));
+    codex_hook(&crew.daemon, &store, "user-prompt-submit").await;
+    passes(&mut delivery, 2).await;
+    assert_eq!((pool.deliveries.load(Ordering::SeqCst), crew.delivered("behind").await), (1, true));
 }
 
 // Behaviour: a launch can report taking its turn up and end while a pass runs, after that pass

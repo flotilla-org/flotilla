@@ -53,6 +53,7 @@ use flotilla_inbox::{InboxBackend, Rules};
 use flotilla_messaging::TurnHeader;
 use flotilla_protocol::{EnvironmentId, LifecycleReading};
 use flotilla_resources::{
+    agent_activity::Submission,
     attentions::{Attention, Attentions, Fact, Sender, Subject},
     lifecycle_reads::ChangeCursor,
     terminal_reads::TerminalState,
@@ -130,14 +131,12 @@ struct Collected {
     unheld: bool,
 }
 
-/// A turn being typed, or typed and held: the messages it carries, for the receipts, and when
-/// it was submitted, for the evidence that confirms it.
+/// A turn being typed, or typed and held: the messages it carries, for the receipts, and its
+/// submission, for the evidence that confirms it.
 struct InFlight {
     consumer: Receiver,
     members: Vec<MessageRef>,
-    submitted_at: chrono::DateTime<Utc>,
-    /// The prompts this daemon had seen submitted to the launch before it.
-    prompts_before: u64,
+    submission: Submission,
     /// Confirmed, but a receipt was refused: the next pass retries only the receipts.
     confirmed: bool,
     /// Seen typed, but behind a turn under way or into a launch being torn down: held with no
@@ -1107,7 +1106,7 @@ impl MessageDelivery {
                 // record confirms it or the hold runs out.
                 Ok(TerminalDeliveryOutcome::Unconfirmed(TerminalDeliveryFailure::SubmissionUnconfirmed)) => {
                     let until = hold_from_now();
-                    info!(%session, messages = ?turn.members, submitted_at = %turn.submitted_at, "a turn typed without confirmation is held");
+                    info!(%session, messages = ?turn.members, submitted_at = %turn.submission.at, "a turn typed without confirmation is held");
                     self.held.hold(turn.names(), until);
                     self.held_turns.push(turn);
                 }
@@ -1120,14 +1119,21 @@ impl MessageDelivery {
                         continue;
                     }
                     let mut turn = turn;
-                    turn.submitted_at = typed_at.unwrap_or(turn.submitted_at);
+                    if let Some(typed_at) = typed_at {
+                        turn.submission.at = typed_at;
+                        let reads = self.state.daemon.lifecycle_reads();
+                        if let Ok(Some(agent)) = reads.agent_sessions().and_then(|agents| agents.read(&turn.consumer.id, None)) {
+                            turn.submission = agent.submitted_before(turn.submission);
+                        }
+                    }
                     if self.waits(&turn) {
                         self.hold_waiting(turn);
                         continue;
                     }
-                    let left = (turn.submitted_at + flotilla_resources::delivery_hold::DELIVERY_HOLD_FOR) - self.state.daemon.clock().now();
+                    let left =
+                        (turn.submission.at + flotilla_resources::delivery_hold::DELIVERY_HOLD_FOR) - self.state.daemon.clock().now();
                     let until = tokio::time::Instant::now() + left.to_std().unwrap_or_default();
-                    info!(%session, messages = ?turn.members, submitted_at = %turn.submitted_at, "a turn typed before this daemon started is held");
+                    info!(%session, messages = ?turn.members, submitted_at = %turn.submission.at, "a turn typed before this daemon started is held");
                     self.held.hold(turn.names(), until);
                     self.held_turns.push(turn);
                 }
@@ -1140,6 +1146,11 @@ impl MessageDelivery {
             let turn = self.held_turns.iter().find(|turn| turn.carries(&message));
             if turn.and_then(|turn| turn.prompt.as_ref()).is_some_and(|prompt| !prompt.lost()) {
                 warn!(message_id = %message, "a held turn's hold ran out with no transcript to show it lost; it is not typed again in its launch");
+                self.held.hold_open([message]);
+                continue;
+            }
+            // Behind a turn longer than the hold, it is still to be taken up.
+            if turn.is_some_and(|turn| turn.prompt.is_none() && self.waits(turn)) {
                 self.held.hold_open([message]);
                 continue;
             }
@@ -1165,17 +1176,15 @@ impl MessageDelivery {
         }
     }
 
-    /// Whether the agent has yet to take up `turn`, seen typed: its hooks say it was already
-    /// working, or its launch is being torn down.
+    /// Whether the agent has yet to take up `turn`, seen typed: its hooks say another prompt was ahead
+    /// of it, or its launch is being torn down.
     fn waits(&self, turn: &InFlight) -> bool {
         let waits = || {
             if self.ending(&turn.consumer.id)? {
                 return Ok(true);
             }
             let agent = self.state.daemon.lifecycle_reads().agent_sessions()?.read(&turn.consumer.id, None)?;
-            let behind =
-                agent.is_some_and(|agent| !agent.from_screen() && agent.working_since().is_some_and(|since| since <= turn.submitted_at));
-            Ok::<_, String>(behind && !self.took_up(turn)?)
+            Ok::<_, String>(agent.is_some_and(|agent| agent.was_behind(&turn.submission)) && !self.took_up(turn)?)
         };
         waits().unwrap_or_else(|error| {
             debug!(session = %turn.consumer.id, %error, "whether a typed turn waits behind another could not be read");
@@ -1187,8 +1196,8 @@ impl MessageDelivery {
     /// daemon, at `typed_at`. One whose hold had run out is held open: the transcript did not show
     /// it lost, so it is never typed again there.
     fn hold_typed(&mut self, mut turn: InFlight, typed_at: Option<chrono::DateTime<Utc>>) {
-        turn.submitted_at = typed_at.unwrap_or(turn.submitted_at);
-        let left = (turn.submitted_at + flotilla_resources::delivery_hold::DELIVERY_HOLD_FOR) - self.state.daemon.clock().now();
+        turn.submission.at = typed_at.unwrap_or(turn.submission.at);
+        let left = (turn.submission.at + flotilla_resources::delivery_hold::DELIVERY_HOLD_FOR) - self.state.daemon.clock().now();
         match left.to_std().ok().filter(|left| !left.is_zero()) {
             Some(left) => self.held.hold(turn.names(), tokio::time::Instant::now() + left),
             None => self.held.hold_open(turn.names()),
@@ -1206,7 +1215,7 @@ impl MessageDelivery {
             let standing = prompt.standing();
             let waits = standing == Standing::Queued || self.ending(&turn.consumer.id).unwrap_or(true);
             if waits && !turn.waiting {
-                info!(session = %turn.consumer.id, messages = ?turn.members, submitted_at = %turn.submitted_at, "a typed turn waits for its agent to take it up");
+                info!(session = %turn.consumer.id, messages = ?turn.members, submitted_at = %turn.submission.at, "a typed turn waits for its agent to take it up");
                 self.held.hold_open(turn.names());
             } else if turn.waiting && !waits && standing == Standing::Unseen {
                 info!(session = %turn.consumer.id, messages = ?turn.members, "a turn queued behind another was taken back");
@@ -1221,7 +1230,7 @@ impl MessageDelivery {
     }
 
     fn hold_waiting(&mut self, mut turn: InFlight) {
-        info!(session = %turn.consumer.id, messages = ?turn.members, submitted_at = %turn.submitted_at, "a typed turn waits for its agent to take it up");
+        info!(session = %turn.consumer.id, messages = ?turn.members, submitted_at = %turn.submission.at, "a typed turn waits for its agent to take it up");
         self.held.hold_open(turn.names());
         turn.waiting = true;
         self.held_turns.push(turn);
@@ -1324,12 +1333,12 @@ impl MessageDelivery {
         for turn in self
             .held_turns
             .iter()
-            .filter(|turn| !turn.confirmed && !turn.waiting && (turn.prompt.is_none() || turn.submitted_at <= shown))
+            .filter(|turn| !turn.confirmed && !turn.waiting && (turn.prompt.is_none() || turn.submission.at <= shown))
             .filter(|turn| turn.members.iter().any(|message| self.held.is_held(&message.name)))
         {
             let why = turn.prompt.as_ref().and_then(|prompt| prompt.unconfirmable().map(str::to_owned));
-            let (since, _) = held.entry(turn.consumer.id.to_string()).or_insert((turn.submitted_at, why));
-            *since = (*since).min(turn.submitted_at);
+            let (since, _) = held.entry(turn.consumer.id.to_string()).or_insert((turn.submission.at, why));
+            *since = (*since).min(turn.submission.at);
         }
         let reads = self.state.daemon.lifecycle_reads();
         let terminals = match reads.terminals() {
@@ -1458,7 +1467,7 @@ impl MessageDelivery {
             return Ok(taken.load(Ordering::SeqCst));
         }
         let agent = self.state.daemon.lifecycle_reads().agent_sessions()?.read(&turn.consumer.id, None)?;
-        Ok(agent.is_some_and(|agent| agent.took_up_after(turn.submitted_at, turn.prompts_before)))
+        Ok(agent.is_some_and(|agent| agent.took_up(&turn.submission)))
     }
 
     /// Settles the turns typed into `launch` and held, once it has ended and while its AgentSession
@@ -1907,6 +1916,7 @@ impl MessageDelivery {
         }
         self.supersede_held_system_turns(&due, held, &roles, &mut records).await?;
         let Some(holder) = self.holders.get(name) else { return Ok(false) };
+        let agent = self.state.daemon.lifecycle_reads().agent_sessions()?.read(&holder.consumer.id, None)?;
         let mut deliveries = self.state.terminal_deliveries.lock().expect("terminal deliveries lock poisoned");
         let key = holder.launch.delivery_key().to_owned();
         if deliveries.contains_key(&key) {
@@ -1914,7 +1924,15 @@ impl MessageDelivery {
         }
         let typed = text.clone();
         let submitted_at = self.state.daemon.clock().now();
-        let prompts_before = self.state.daemon.crew_progress().get(&holder.consumer.id).prompts;
+        let briefed = match &holder.launch {
+            HeldLaunch::Terminal { launch, .. } => Some(launch.requested_at),
+            HeldLaunch::Feeder(_) => None,
+        };
+        // One held for no other reason may never have reached the agent.
+        let waiting = self.held_turns.iter().filter(|turn| turn.consumer.id == holder.consumer.id && self.waits(turn));
+        let waiting = waiting.map(|turn| turn.submission.prompt).max();
+        let progress = self.state.daemon.crew_progress().get(&holder.consumer.id);
+        let submission = progress.submission(agent.as_ref(), submitted_at, briefed, waiting);
         let typed_members: Vec<String> = members.iter().map(|message| message.name.to_string()).collect();
         let stop = tokio_util::sync::CancellationToken::new();
         let teardown = stop.clone();
@@ -1965,8 +1983,7 @@ impl MessageDelivery {
         deliveries.insert(key.clone(), PendingTerminalDelivery { task, engine_turn: EngineTurn::new(stop) });
         let consumer = holder.consumer.clone();
         drop(deliveries);
-        self.inflight
-            .insert(key, InFlight { consumer, members, submitted_at, prompts_before, confirmed: false, waiting: false, prompt, taken });
+        self.inflight.insert(key, InFlight { consumer, members, submission, confirmed: false, waiting: false, prompt, taken });
         Ok(true)
     }
 }
