@@ -8,15 +8,16 @@ use flotilla_config::ConfigStore;
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_credentials::CredentialStore;
 use flotilla_discovery::registry::ProviderRegistry;
-use flotilla_resources::{FulfilmentKind, LOCAL_RETRY_BACKOFF};
+use flotilla_resources::FulfilmentKind;
 use flotilla_schema::reads::{attributed, caller};
 use tokio::{sync::watch, task::JoinHandle};
-use tracing::{info, warn};
+use tracing::info;
 
 use super::{
     discovery::{build_local_profile, provider_probe_root, LocalProvisioningProfile},
     health::RuntimeHealth,
     seed::{ensure_default_kinds, own_kinds, past_unreadable},
+    tasks::pass_on_changes,
 };
 
 /// What this host can run now.
@@ -58,21 +59,19 @@ pub(super) struct LocalHostFollower {
 impl LocalHostFollower {
     pub(super) fn spawn(mut self) -> JoinHandle<()> {
         tokio::spawn(attributed(caller("local host facts"), async move {
-            let mut failures = 0;
-            loop {
-                // Ends with the environment manager, which lives as long as the daemon.
-                if failures == 0 && self.facts.changed().await.is_err() {
-                    return;
-                }
-                match self.activate().await {
-                    Ok(()) => failures = 0,
-                    Err(error) => {
-                        failures += 1;
-                        warn!(%error, failures, "could not activate what this host's detectors found; retrying");
-                        tokio::time::sleep(LOCAL_RETRY_BACKOFF.delay(failures)).await;
-                    }
-                }
+            // Startup has activated what was known by now. The changes end with the environment
+            // manager, which lives as long as the daemon.
+            if self.facts.changed().await.is_err() {
+                return;
             }
+            let changes =
+                futures::stream::unfold(self.facts.clone(), |mut facts| async move { facts.changed().await.ok().map(|()| ((), facts)) });
+            let follower = Arc::new(self);
+            pass_on_changes("activate what this host's detectors found", Box::pin(changes), || {
+                let follower = Arc::clone(&follower);
+                async move { follower.activate().await }
+            })
+            .await;
         }))
     }
 

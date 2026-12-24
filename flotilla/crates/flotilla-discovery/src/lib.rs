@@ -205,26 +205,7 @@ pub struct DiscoveryRuntime {
 
 const HOST_SCAN_CACHE_TTL: Duration = Duration::from_secs(10);
 
-/// How long providers are kept when one's own probe gave no answer, before all are probed again.
-const HOST_SCOPED_RETRY: Duration = Duration::from_secs(30);
-
-/// An environment's providers, with the facts they were probed from.
-struct ProbedEnvironment {
-    facts: EnvironmentBag,
-    at: tokio::time::Instant,
-    providers: Arc<AsyncOnceCell<HostScopedDiscovery>>,
-}
-
-impl ProbedEnvironment {
-    /// A binary with no answer changes the facts when it answers; a provider's own probe does not.
-    fn holds_for(&self, facts: &EnvironmentBag) -> bool {
-        let unanswered =
-            |requirement: &UnmetRequirement| matches!(requirement, UnmetRequirement::Unanswered(name) if !facts.is_unanswered(name));
-        self.facts == *facts
-            && (self.at.elapsed() < HOST_SCOPED_RETRY
-                || !self.providers.get().is_some_and(|found| found.unmet.iter().any(|(_, requirement)| unanswered(requirement))))
-    }
-}
+type ProbedEnvironment = (EnvironmentBag, Arc<AsyncOnceCell<HostScopedDiscovery>>);
 
 #[derive(Default)]
 struct HostScopedProviderCache {
@@ -322,13 +303,11 @@ impl HostScopedProviderCache {
         let cell = {
             let mut environments = self.environments.lock().expect("host-scoped provider cache lock poisoned");
             match environments.get(environment_id) {
-                Some(probed) if probed.holds_for(host_bag) => Arc::clone(&probed.providers),
+                Some((probed, cell)) if probed == host_bag => Arc::clone(cell),
                 _ => {
-                    let providers = Arc::new(AsyncOnceCell::new());
-                    let probed =
-                        ProbedEnvironment { facts: host_bag.clone(), at: tokio::time::Instant::now(), providers: Arc::clone(&providers) };
-                    environments.insert(environment_id.clone(), probed);
-                    providers
+                    let cell = Arc::new(AsyncOnceCell::new());
+                    environments.insert(environment_id.clone(), (host_bag.clone(), Arc::clone(&cell)));
+                    cell
                 }
             }
         };
@@ -846,63 +825,6 @@ mod orchestrator_tests {
 
         let again = runtime.discover_host_scoped(&environment, &with, &config, &root, runner).await;
         assert!(Arc::ptr_eq(&pool, &cleat_pool(&again).expect("still discovered")), "the same facts reuse the probed pool");
-    }
-
-    /// The process boundary of a loaded host: `docker` first cannot be started.
-    struct LateDocker(std::sync::atomic::AtomicBool);
-
-    #[async_trait::async_trait]
-    impl CommandRunner for LateDocker {
-        async fn run(
-            &self,
-            _: &str,
-            _: &[&str],
-            _: &std::path::Path,
-            _: &flotilla_provider_runtime::ChannelLabel,
-        ) -> Result<String, String> {
-            Err("not asked".into())
-        }
-
-        async fn run_output(
-            &self,
-            cmd: &str,
-            _: &[&str],
-            _: &std::path::Path,
-            _: &flotilla_provider_runtime::ChannelLabel,
-        ) -> Result<flotilla_provider_runtime::CommandOutput, String> {
-            assert_eq!(cmd, "docker");
-            if !self.0.swap(true, std::sync::atomic::Ordering::SeqCst) {
-                return Err("Resource temporarily unavailable (os error 11)".into());
-            }
-            Ok(flotilla_provider_runtime::CommandOutput { stdout: "Docker version 28".into(), stderr: String::new(), exit_code: Some(0) })
-        }
-
-        async fn exists(&self, _: &str, _: &[&str]) -> bool {
-            false
-        }
-    }
-
-    // Behaviour (#4378): a provider whose own probe gave no answer is reported so, not as missing,
-    // and is probed again after a while though the environment's facts are the same.
-    #[tokio::test(start_paused = true)]
-    async fn a_provider_whose_probe_gave_no_answer_is_probed_again() {
-        let dir = tempdir().expect("tempdir");
-        let config = TestConfig::new(&dir.path().join("config"));
-        let runtime = DiscoveryRuntime::for_process();
-        let (environment, facts, root) = (EnvironmentId::new("host"), EnvironmentBag::new(), ExecutionEnvironmentPath::new("/"));
-        let runner: Arc<dyn CommandRunner> = Arc::new(LateDocker(Default::default()));
-        let docker = |found: HostScopedDiscovery| {
-            let (mut registry, mut unmet) = (ProviderRegistry::new(), Vec::new());
-            found.install(&mut registry, &mut unmet);
-            let lacks = unmet.into_iter().find_map(|(name, requirement)| (name == "docker").then_some(requirement));
-            (registry.environment_providers.contains_key("docker"), lacks)
-        };
-        let unanswered = (false, Some(UnmetRequirement::Unanswered("docker".into())));
-        for (after, expected) in [(0, &unanswered), (29, &unanswered), (1, &(true, None))] {
-            tokio::time::advance(Duration::from_secs(after)).await;
-            let found = runtime.discover_host_scoped(&environment, &facts, &config, &root, Arc::clone(&runner)).await;
-            assert_eq!(&docker(found), expected);
-        }
     }
 
     #[tokio::test]

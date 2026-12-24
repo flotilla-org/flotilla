@@ -911,13 +911,43 @@ pub(super) async fn apply_host_heartbeat(
     apply_host_heartbeat_with_credentials(daemon, namespace, profile, None, health, &runtime_health).await
 }
 
-/// Projects the host descriptions on each change of a Host record. A failed pass is retried on
-/// [`LOCAL_RETRY_BACKOFF`] up to [`LOCAL_RETRY_LIMIT`] times, then waits for the next change. The
+/// Makes a `pass` now and after each of `changes`, until they end. A failed pass is retried on
+/// [`LOCAL_RETRY_BACKOFF`] up to [`LOCAL_RETRY_LIMIT`] times, then waits for the next change.
+pub(super) async fn pass_on_changes<T, Pass: Future<Output = Result<(), String>>>(
+    what: &str,
+    mut changes: impl futures::Stream<Item = T> + Unpin,
+    mut pass: impl FnMut() -> Pass,
+) {
+    let mut failures = 0;
+    loop {
+        let retry = match pass().await {
+            Ok(()) => {
+                failures = 0;
+                None
+            }
+            Err(error) => {
+                failures += 1;
+                warn!(%error, failures, "{what} failed");
+                (failures <= LOCAL_RETRY_LIMIT).then(|| LOCAL_RETRY_BACKOFF.delay(failures))
+            }
+        };
+        tokio::select! {
+            change = changes.next() => {
+                if change.is_none() {
+                    return;
+                }
+            }
+            () = tokio::time::sleep(retry.unwrap_or_default()), if retry.is_some() => {}
+        }
+    }
+}
+
+/// Projects the host descriptions on each change of a Host record, as [`pass_on_changes`] does. The
 /// watch ends only with its store; one it cannot make stops it, with the reason.
 pub(super) fn spawn_host_description_projection_task(daemon: Arc<InProcessDaemon>) -> JoinHandle<()> {
     tokio::spawn(attributed(caller("host description projection"), async move {
         // Subscribe before listing so an update during projection cannot be lost.
-        let mut watch = match daemon.resource_reads().keyed::<Host>().changes().await {
+        let watch = match daemon.resource_reads().keyed::<Host>().changes().await {
             // Drain ready bursts together so replicated heartbeat fan-in
             // causes one projection pass per batch, not one scan per event.
             Ok(watch) => watch.ready_chunks(64),
@@ -926,28 +956,11 @@ pub(super) fn spawn_host_description_projection_task(daemon: Arc<InProcessDaemon
                 return;
             }
         };
-        let mut failures = 0;
-        loop {
-            let retry = match daemon.refresh_resource_host_summaries().await {
-                Ok(()) => {
-                    failures = 0;
-                    None
-                }
-                Err(error) => {
-                    failures += 1;
-                    warn!(%error, failures, "project host descriptions failed");
-                    (failures <= LOCAL_RETRY_LIMIT).then(|| LOCAL_RETRY_BACKOFF.delay(failures))
-                }
-            };
-            tokio::select! {
-                event = watch.next() => {
-                    if event.is_none() {
-                        return;
-                    }
-                }
-                () = tokio::time::sleep(retry.unwrap_or_default()), if retry.is_some() => {}
-            }
-        }
+        pass_on_changes("project host descriptions", watch, || {
+            let daemon = Arc::clone(&daemon);
+            async move { daemon.refresh_resource_host_summaries().await }
+        })
+        .await;
     }))
 }
 
