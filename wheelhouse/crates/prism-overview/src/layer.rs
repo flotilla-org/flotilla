@@ -7,7 +7,7 @@ use crate::{
     world::{self, LensState, Snapshot},
 };
 use glam::vec3 as v;
-use prism_world::{Mesh, Renderer, Sun};
+use prism_world::{Mesh, Renderer, RendererOptions, Sun};
 use std::{
     error::Error,
     sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError, TrySendError},
@@ -152,11 +152,17 @@ impl<H: Host> Layer<H> {
     }
 }
 
+// The chart sea is opaque. No overview mode needs stock water, glass,
+// capture, guides or study passes. A future layer can still use them on demand.
+pub(crate) fn overview_renderer(device: &wgpu::Device, format: wgpu::TextureFormat) -> Renderer {
+    Renderer::with_options(device, format, RendererOptions { defer_effects: true, ..Default::default() })
+}
+
 fn worker<H: Host>(mut host: H, jobs: Receiver<Scene>, out: Output<H::Target>, options: LayerOptions) -> Result<(), Box<dyn Error>> {
     let (d, q) = host.open()?;
     let format = host.format();
     let device = d.clone();
-    let compiling = thread::Builder::new().name("wheelhouse-prism-pipelines".into()).spawn(move || Renderer::new(&device, format))?;
+    let compiling = thread::Builder::new().name("wheelhouse-prism-pipelines".into()).spawn(move || overview_renderer(&device, format))?;
     let mut first = true;
     let mut mesh = Mesh::default();
     let sun = Sun { direction: v(-0.5, 0.9, 0.35).normalize(), time: 0., speed: 0., shaft: [0.; 4], bend: Default::default() };
