@@ -1197,3 +1197,20 @@ fn an_unreached_command_says_nothing_was_sent_and_no_host_it_ran_at() {
         "Project wheelhouse runs at its home kiwi, which is unreachable (kiwi's front door: no route reaches it); nothing was sent"
     );
 }
+
+// Behaviour: a refused preview says why in one line, with what stands behind it indented under it.
+#[test]
+fn a_refused_preview_says_its_summary_over_its_details() {
+    let preview = serde_json::json!({
+        "ready": false,
+        "fields": [],
+        "refusals": [
+            { "field": "placement", "reason": "candidates: 11, 12", "summary": "No machine here has a GPU", "details": ["feta: no", "b3: no"] },
+            { "field": "title", "reason": "it is empty" },
+        ],
+    });
+    assert_eq!(
+        format_command_result(&CommandValue::ConvoyPreviewed { preview }),
+        "refused placement: No machine here has a GPU\n    feta: no\n    b3: no\nrefused title: it is empty\nnot ready\n"
+    );
+}

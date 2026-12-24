@@ -26,6 +26,13 @@ pub struct PickerChipView {
     pub text: Text,
     pub own: u32,
     pub open: u32,
+    /// The longest it can show, not picked and picked, so what is after
+    /// it stays where it is.
+    pub longest: Text,
+    pub longest_own: Text,
+    /// No answer changes it, so what is after it on its line can go right
+    /// after it.
+    pub steady: u32,
 }
 
 #[repr(C)]
@@ -59,12 +66,15 @@ pub struct PickerRowView {
 }
 
 /// Something a start would be refused for; with `undo` a row's key, undoing
-/// that row mends it, as `fix` says.
+/// that row mends it, as `fix` says. `why` is what stands behind it, by line,
+/// for WHEELHOUSE_PICKER_TOGGLE_WHY to show and hide; empty when that is all.
 #[repr(C)]
 pub struct PickerTroubleView {
     pub text: Text,
     pub undo: Text,
     pub fix: Text,
+    pub why: Text,
+    pub why_open: u32,
 }
 
 /// What a picker shows: wheelhouse_core::picker::View. Borrowed until the
@@ -84,10 +94,14 @@ pub struct PickerView {
     pub options: u32,
     pub rows: *const PickerRowView,
     pub row_count: usize,
+    /// The row whose menu is open, at the chip or the row that is `open`; NULL
+    /// for none.
+    pub menu: *const PickerRowView,
     pub changed: Text,
     pub troubles: *const PickerTroubleView,
     pub trouble_count: usize,
     pub unreachable: u32,
+    /// Flotilla has yet to answer: a value the person did not choose may change.
     pub asking: u32,
     pub ready: u32,
     /// Changes when a text row's text did other than by its typing.
@@ -99,7 +113,7 @@ pub struct PickerView {
 pub const WHEELHOUSE_PICKER_CHOOSE_WORKFLOW: u32 = 0;
 pub const WHEELHOUSE_PICKER_TOGGLE_MORE: u32 = 1;
 pub const WHEELHOUSE_PICKER_TOGGLE_OPTIONS: u32 = 2;
-/// Open a chip's row among the options.
+/// Open or close the menu of a chip's row, at the chip.
 pub const WHEELHOUSE_PICKER_OPEN_CHIP: u32 = 3;
 pub const WHEELHOUSE_PICKER_TOGGLE_ROW: u32 = 4;
 pub const WHEELHOUSE_PICKER_CHOOSE: u32 = 5;
@@ -109,10 +123,14 @@ pub const WHEELHOUSE_PICKER_UNDO: u32 = 7;
 pub const WHEELHOUSE_PICKER_RESTORE: u32 = 8;
 /// Ask flotilla again.
 pub const WHEELHOUSE_PICKER_RETRY: u32 = 9;
+/// Show or hide what stands behind the trouble whose text is `value`.
+pub const WHEELHOUSE_PICKER_TOGGLE_WHY: u32 = 10;
+/// Close the menu that is open.
+pub const WHEELHOUSE_PICKER_CLOSE_MENU: u32 = 11;
 
 /// Answers a picker's `flotilla convoy preview` in place of running it: 1
-/// with the document in `answer`, or 0 with why there is none. Borrowed
-/// until its next call.
+/// with the document in `answer`, 0 with why there is none, or 2 while it has
+/// yet to answer, to be asked again. Borrowed until its next call.
 pub type PickerPreviews = extern "C" fn(argv: *const Text, count: usize, answer: *mut Text) -> u32;
 
 type Answer = (Request, Result<String, String>);
@@ -131,6 +149,8 @@ struct Picker {
     /// The answer to the one request in flight, from the thread that waits for it.
     answer: Arc<Mutex<Option<Answer>>>,
     asking: bool,
+    /// Its host's own `previews` has yet to answer.
+    held: bool,
     /// Why no daemon can be asked, while there is a choice to make.
     unasked: Option<String>,
     /// The core's revision its daemon was found at.
@@ -149,6 +169,8 @@ struct Shown {
     chips: Vec<PickerChipView>,
     choices: Vec<Vec<PickerChoiceView>>,
     rows: Vec<PickerRowView>,
+    menu_choices: Vec<PickerChoiceView>,
+    menu: Option<PickerRowView>,
     troubles: Vec<PickerTroubleView>,
 }
 
@@ -163,6 +185,9 @@ impl Shown {
         let chip = |chip: &Chip| PickerChipView {
             key: Text::borrowed(&chip.key),
             text: Text::borrowed(&chip.text),
+            longest: Text::borrowed(&chip.longest),
+            longest_own: Text::borrowed(&chip.longest_own),
+            steady: chip.steady as u32,
             own: chip.own as u32,
             open: chip.open as u32,
         };
@@ -178,6 +203,8 @@ impl Shown {
             text: Text::borrowed(&trouble.text),
             undo: Text::borrowed(&trouble.undo),
             fix: Text::borrowed(&trouble.fix),
+            why: Text::borrowed(&trouble.why),
+            why_open: trouble.why_open as u32,
         };
         let choices: Vec<Vec<_>> = view.rows.iter().map(|row| row.choices.iter().map(choice).collect()).collect();
         let row = |(row, choices): (&Row, &Vec<PickerChoiceView>)| PickerRowView {
@@ -197,7 +224,10 @@ impl Shown {
             choices: choices.as_ptr(),
             choice_count: choices.len(),
         };
+        let menu_choices: Vec<_> = view.menu.iter().flat_map(|row| row.choices.iter().map(choice)).collect();
         Self {
+            menu: view.menu.as_ref().map(|menu| row((menu, &menu_choices))),
+            menu_choices,
             tiles: view.tiles.iter().map(tile).collect(),
             others: view.others.iter().map(tile).collect(),
             chips: view.chips.iter().map(chip).collect(),
@@ -212,6 +242,7 @@ impl Shown {
     fn lend(&self) -> PickerView {
         let view = &self.view;
         debug_assert_eq!(self.choices.len(), self.rows.len());
+        debug_assert_eq!(self.menu_choices.len(), self.menu.as_ref().map_or(0, |menu| menu.choice_count));
         PickerView {
             heading: Text::borrowed(&view.heading),
             tiles: self.tiles.as_ptr(),
@@ -226,6 +257,7 @@ impl Shown {
             options: view.options as u32,
             rows: self.rows.as_ptr(),
             row_count: self.rows.len(),
+            menu: self.menu.as_ref().map_or(ptr::null(), ptr::from_ref),
             changed: Text::borrowed(&view.changed),
             troubles: self.troubles.as_ptr(),
             trouble_count: self.troubles.len(),
@@ -246,6 +278,7 @@ impl Picker {
             self.changed = true;
             self.form.answered(request, answer.as_deref().map_err(|reason| first_line(reason)));
         }
+        self.changed |= std::mem::take(&mut self.held);
         while self.changed && !self.asking {
             let Some(request) = self.form.wants() else { break };
             if let Some(reason) = &self.unasked {
@@ -253,7 +286,10 @@ impl Picker {
                 continue;
             }
             if let Some(previews) = previews {
-                let answer = ask(previews, &request);
+                let Some(answer) = ask(previews, &request) else {
+                    self.held = true;
+                    break;
+                };
                 self.form.answered(request, answer.as_deref().map_err(String::clone));
                 continue;
             }
@@ -276,15 +312,16 @@ impl Picker {
     }
 }
 
-fn ask(previews: PickerPreviews, request: &Request) -> Result<String, String> {
+fn ask(previews: PickerPreviews, request: &Request) -> Option<Result<String, String>> {
     let argv: Vec<Text> = request.iter().map(|word| Text::borrowed(word)).collect();
     let mut answer = Text::borrowed("");
     let given = previews(argv.as_ptr(), argv.len(), &mut answer);
-    let answer = unsafe { answer.read()? };
-    if given == 0 {
-        return Err(answer);
+    let answer = unsafe { answer.read() };
+    match given {
+        0 => Some(answer.and_then(Err)),
+        1 => Some(answer),
+        _ => None,
     }
-    Ok(answer)
 }
 
 /// The rest of what a command says as it fails is usage hints.
@@ -298,8 +335,16 @@ fn picker(h: &mut WheelhouseCore, workspace: WorkspaceId) -> Result<&mut Picker,
     if !h.pickers.open.contains_key(&workspace) {
         let origin = h.sidebar.picker_origin(workspace)?;
         let form = Form::new(&origin, h.sidebar.picker_place(&origin));
-        let picker =
-            Picker { form, answer: Default::default(), asking: false, unasked: None, seen: None, changed: true, shown: Shown::default() };
+        let picker = Picker {
+            form,
+            answer: Default::default(),
+            asking: false,
+            held: false,
+            unasked: None,
+            seen: None,
+            changed: true,
+            shown: Shown::default(),
+        };
         h.pickers.open.insert(workspace, picker);
     }
     // What is published says which fleet the picker's commands go to.
@@ -356,7 +401,7 @@ pub unsafe extern "C" fn wheelhouse_picker_show(
     .is_some() as u32
 }
 
-/// Do WHEELHOUSE_PICKER_CHOOSE_WORKFLOW to _RETRY in the picker in
+/// Do WHEELHOUSE_PICKER_CHOOSE_WORKFLOW to _CLOSE_MENU in the picker in
 /// `workspace`; 0, and why, when it can't be done.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_picker_act(
@@ -379,13 +424,15 @@ pub unsafe extern "C" fn wheelhouse_picker_act(
             WHEELHOUSE_PICKER_CHOOSE_WORKFLOW => form.choose_workflow(&key, memory),
             WHEELHOUSE_PICKER_TOGGLE_MORE => form.toggle_more(),
             WHEELHOUSE_PICKER_TOGGLE_OPTIONS => form.toggle_options(),
-            WHEELHOUSE_PICKER_OPEN_CHIP => form.open_row(&key),
+            WHEELHOUSE_PICKER_OPEN_CHIP => form.toggle_chip(&key),
             WHEELHOUSE_PICKER_TOGGLE_ROW => form.toggle_row(&key),
             WHEELHOUSE_PICKER_CHOOSE => form.choose(&key, &value, memory)?,
             WHEELHOUSE_PICKER_TYPE => form.type_text(&key, &value),
             WHEELHOUSE_PICKER_UNDO => form.undo(&key, memory),
             WHEELHOUSE_PICKER_RESTORE => form.restore(),
             WHEELHOUSE_PICKER_RETRY => form.retry(),
+            WHEELHOUSE_PICKER_TOGGLE_WHY => form.toggle_why(&value),
+            WHEELHOUSE_PICKER_CLOSE_MENU => form.close_menu(),
             _ => return Err(format!("no picker act {act}")),
         }
         picker.changed = true;

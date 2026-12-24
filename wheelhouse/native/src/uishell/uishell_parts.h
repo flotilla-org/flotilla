@@ -8,6 +8,8 @@ typedef struct UIShell_Look UIShell_Look;
 struct UIShell_Look
 {
   FNT_Tag font;
+  // Heavier, for what a person picked; the same where the font has none.
+  FNT_Tag font_strong;
   F32 size;
   // The text's em as drawn, in pixels: every length below is a share of it.
   F32 px;
@@ -36,8 +38,12 @@ struct UIShell_Look
   // Text that steps back, the one secondary colour: a tile's second line,
   // a note, a placeholder, a menu row's detail and aside, a dimmed row.
   Vec4F32 muted;
+  // A value that may be about to change, until the answer is here.
+  Vec4F32 waiting;
   Vec4F32 surface;
   Vec4F32 surface_faint;
+  // A card's and an unselected tile's.
+  Vec4F32 edge;
   // Above the page and a card: a menu.
   Vec4F32 raised;
   Vec4F32 raised_rule;
@@ -74,6 +80,17 @@ struct UIShell_PageFocus
   // A text box Tab left, and which way.
   UI_Key left;
   S32 step;
+};
+
+// A chip that shows a value, and an arrow that says it opens a menu.
+typedef struct UIShell_Chip UIShell_Chip;
+struct UIShell_Chip
+{
+  String8 label;
+  // The person's own: heavier, in the text's colour.
+  B32 picked;
+  B32 waiting;
+  B32 open;
 };
 
 typedef struct UIShell_TextBox UIShell_TextBox;
@@ -163,11 +180,37 @@ struct UIShell_Setting
   String8 label;
   String8 value;
   String8 source;
-  // The person chose it: it stands out from the values they didn't.
+  // The person chose it: it stands out from the values they didn't, and has
+  // an Undo.
   B32 own;
+  B32 waiting;
 };
 
-// One of the values a setting can take.
+// What was done to a setting this build.
+typedef struct UIShell_SettingSignal UIShell_SettingSignal;
+struct UIShell_SettingSignal
+{
+  // Opens or closes its menu, with uishell_menu_from(control, at).
+  B32 clicked;
+  B32 undone;
+  UI_Key control;
+  UI_Key at;
+};
+
+// Which box a menu is open from, which its page keeps from frame to frame.
+typedef struct UIShell_MenuFrom UIShell_MenuFrom;
+struct UIShell_MenuFrom
+{
+  // What opens and closes it, and what in that it lies under or over.
+  UI_Key control;
+  UI_Key at;
+  // The keyboard opened it: it goes into the menu.
+  B32 enter;
+  // The text box that had the keys, which gets them back.
+  UI_Key typing;
+};
+
+// One of the values a menu offers.
 typedef struct UIShell_Choice UIShell_Choice;
 struct UIShell_Choice
 {

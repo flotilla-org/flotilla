@@ -235,7 +235,7 @@ const KEY_FLOTILLA_PROJECT: &str = "flotilla.project";
 const KIND_PROJECT: &str = "project";
 const KEY_CONVOY_SUPERSEDED: &str = "flotilla.convoy.superseded";
 use crate::picker::flotilla;
-use crate::presentation::{KEY_CONVOY_HOME, KEY_CONVOY_NAME, KEY_CONVOY_PROJECT_REF, KEY_FLOTILLA_DAEMON};
+use crate::presentation::{KEY_CONVOY_HOME, KEY_CONVOY_MESSAGE, KEY_CONVOY_NAME, KEY_CONVOY_PROJECT_REF, KEY_FLOTILLA_DAEMON};
 const FOCUSED_CWD_PRECEDENCE: i64 = 100;
 const NORMAL_CWD_PRECEDENCE: i64 = 0;
 // Opener-owned identity must outrank observational discovery such as cwd-derived associations.
@@ -996,7 +996,7 @@ fn subject_lifecycle(subject: &EntityRef, facts: &ResolvedFacts, stale: bool) ->
         "convoy" | "session" if facts.contains_key(KEY_SUBJECT_STATE) => {
             let state = metadata_entry_text(facts, KEY_SUBJECT_STATE).unwrap_or_default().to_ascii_lowercase();
             match state.as_str() {
-                "landed" | "abandoned" | "cancelled" | "ended" => SubjectLifecycle::Ended,
+                "landed" | "abandoned" | "cancelled" | "ended" | "retired" => SubjectLifecycle::Ended,
                 // A live state proves a subject live only once it's declared,
                 // as a convoy's phase does below; until then it's unknown.
                 "pending" | "active" | "interrupted" | "landing" | "live" if declared => SubjectLifecycle::Live,
@@ -4800,7 +4800,8 @@ impl ControllerState {
 
     /// Why `slot` of `entity` has no resolution, and on which host: the
     /// provider's `reason` fact for it (the primary's is the direct one), and
-    /// the host its entity id names, by the name its host entity gives.
+    /// the host its entity id names, by the name its host entity gives. A
+    /// crew that is over never resolves, whatever its route was.
     pub fn slot_wait(&self, entity: &EntityRef, slot: &str) -> SlotWait {
         let facts = self.entity_facts(entity);
         let key = match slot {
@@ -4815,7 +4816,38 @@ impl ControllerState {
             let host = EntityRef::new(entity.provider.clone(), "host", format!("host:{id}"));
             HostLabel::new(self.subject_label(&host).as_deref(), id)
         });
-        SlotWait { reason, host }
+        let shown = match facts.get(format!("layout.slot.{slot}.entity").as_str()) {
+            Some(MetadataValue::EntityRefs(shown)) => shown.first().unwrap_or(entity),
+            _ => entity,
+        };
+        SlotWait { reason: self.crew_over(shown).unwrap_or(reason), host }
+    }
+
+    /// Whether the crew `shown` is, or is a session of, has failed or
+    /// finished, with why it failed.
+    fn crew_over(&self, shown: &EntityRef) -> Option<WaitReason> {
+        let text = |facts: &FactMap, key: &str| match facts.get(key) {
+            Some(MetadataValue::Text(text)) if !text.is_empty() => Some(text.to_string()),
+            _ => None,
+        };
+        let own = self.entity_facts(shown);
+        let parent = match own.get(KEY_SUBJECT_PARENT) {
+            Some(MetadataValue::EntityRefs(parents)) => parents.iter().find(|parent| parent.kind == "convoy"),
+            _ => None,
+        };
+        let convoy = parent.filter(|_| shown.kind != "convoy").unwrap_or(shown);
+        let ended = |subject: &EntityRef| {
+            let facts = self.metadata.resolved(&EntityId::Entity(subject.clone()), self.now());
+            subject_lifecycle(subject, &facts, false) == SubjectLifecycle::Ended
+        };
+        let facts = self.entity_facts(convoy);
+        if text(&facts, KEY_SUBJECT_STATE).is_some_and(|state| state.eq_ignore_ascii_case("failed")) {
+            return Some(WaitReason::Failed(text(&facts, KEY_CONVOY_MESSAGE)));
+        }
+        if convoy.kind == "convoy" && ended(convoy) {
+            return Some(WaitReason::Finished);
+        }
+        ended(shown).then_some(WaitReason::Ended)
     }
 
     /// `entity`'s live facts, by name.

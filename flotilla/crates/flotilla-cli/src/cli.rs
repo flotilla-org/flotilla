@@ -1405,6 +1405,9 @@ fn format_convoy_preview(preview: &flotilla_protocol::ConvoyPreview) -> String {
         for (value, reason) in field.options.iter().filter_map(|option| Some((&option.value, option.refused.as_ref()?))) {
             let _ = writeln!(output, "    {value}: {reason}");
         }
+        for (value, reason) in field.options.iter().filter_map(|option| Some((&option.value, option.never_drawn.as_ref()?))) {
+            let _ = writeln!(output, "    {value}: never drawn, though it can be chosen: {reason}");
+        }
     }
     for refusal in &preview.refusals {
         let at = match (&refusal.field, &refusal.role) {
@@ -1412,7 +1415,10 @@ fn format_convoy_preview(preview: &flotilla_protocol::ConvoyPreview) -> String {
             (Some(field), None) => format!(" {field}"),
             _ => String::new(),
         };
-        let _ = writeln!(output, "refused{at}: {}", refusal.reason);
+        let _ = writeln!(output, "refused{at}: {}", refusal.summary.as_ref().unwrap_or(&refusal.reason));
+        for detail in &refusal.details {
+            let _ = writeln!(output, "    {detail}");
+        }
     }
     for unchecked in &preview.unchecked {
         let _ = writeln!(output, "not checked: {unchecked}");

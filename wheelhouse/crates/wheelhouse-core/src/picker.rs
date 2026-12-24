@@ -9,7 +9,7 @@ use std::mem::take;
 
 use serde::{Deserialize, Serialize};
 
-use preview::{Clash, Field, Preview};
+use preview::{Clash, Field, Preview, Refusal};
 pub use view::{Chip, Choice, Row, RowKind, Tile, Trouble, View};
 
 /// Where `+` was pressed: a local group, a project, or neither.
@@ -70,6 +70,10 @@ impl Choices {
         flags
     }
 
+    fn with(&self, more: &Self) -> Self {
+        Self(self.0.iter().chain(&more.0).map(|(key, values)| (key.clone(), values.clone())).collect())
+    }
+
     fn without(&self, key: &str) -> Self {
         Self(self.0.iter().filter(|(held, _)| *held != key).map(|(key, values)| (key.clone(), values.clone())).collect())
     }
@@ -103,6 +107,10 @@ pub struct ConvoyStart {
     pub brief: String,
     #[serde(default)]
     pub choices: Choices,
+    /// The harness that goes with each model chosen without one: sent with it, and no choice to
+    /// remember.
+    #[serde(skip)]
+    pub harnesses: Choices,
 }
 
 impl ConvoyStart {
@@ -162,7 +170,7 @@ impl ConvoyStart {
         let mut argv = flotilla(daemon, ["convoy", "start"]);
         argv.extend([format!("--project={}", self.project), format!("--workflow={}", self.workflow)]);
         argv.push(format!("--instruction={}", self.brief));
-        argv.extend(self.choices.flags());
+        argv.extend(self.choices.with(&self.harnesses).flags());
         argv
     }
 }
@@ -219,6 +227,8 @@ pub struct Form {
     /// The daemon asked, as `flotilla`'s arguments.
     daemon: Vec<String>,
     origin: Option<String>,
+    /// The project flotilla uses when none is chosen and the picker was opened in none.
+    usual_project: Option<String>,
     project: Option<String>,
     workflow: Option<String>,
     chosen: Chosens,
@@ -227,7 +237,11 @@ pub struct Form {
     replaced: Option<Replaced>,
     more: bool,
     options: bool,
+    /// The row whose menu is open, and whether from its chip.
     row: Option<String>,
+    at_chip: bool,
+    /// The trouble whose reasons are shown, by its text.
+    why: Option<String>,
     /// Counts the times a text changed other than by its typing.
     texts: u64,
     answer: Option<(Request, Answer)>,
@@ -248,14 +262,17 @@ impl Form {
             place,
             daemon: Vec::new(),
             origin,
+            usual_project: None,
             project: None,
             workflow: None,
             chosen: Chosens::new(),
             set_aside: BTreeMap::new(),
             replaced: None,
+            why: None,
             more: false,
             options: false,
             row: None,
+            at_chip: false,
             texts: 0,
             answer: None,
             known: None,
@@ -290,6 +307,9 @@ impl Form {
         if request == self.request(None) {
             if let Ok(preview) = &answer {
                 self.known = Some(preview.clone());
+                if self.project.is_none() {
+                    self.usual_project = preview.field(PROJECT).and_then(Field::text);
+                }
             }
             self.undone.clear();
             self.answer = Some((request, answer));
@@ -305,6 +325,7 @@ impl Form {
 
     pub fn choose_workflow(&mut self, workflow: &str, memory: &Memory) {
         self.go(self.project.clone(), Some(workflow.to_owned()), memory);
+        self.more = false;
     }
 
     /// Chooses `value` for row `key`, or for one of several values turns it on or off. A choice it
@@ -342,11 +363,18 @@ impl Form {
         }
         self.replaced =
             clashes.into_iter().next().filter(|_| !dropped.is_empty()).map(|clash| Replaced { before, dropped, reason: clash.reason });
-        if !many {
-            self.row = None;
-        }
+        self.row = None;
         self.texts += 1;
         Ok(())
+    }
+
+    /// The model chosen for the harness row `key`'s capability, and the harness flotilla says goes
+    /// with it.
+    fn goes_with(&self, key: &str) -> Option<(&str, &str)> {
+        let model = format!("model={}", key.strip_prefix("harness=")?);
+        let chosen = self.chosen.get(&model)?.values.first()?;
+        let offer = self.known.as_ref()?.field(&model)?.options.iter().find(|offer| offer.value == *chosen)?;
+        Some((chosen, offer.harness.as_deref()?))
     }
 
     /// The person's own choices `clash` is about.
@@ -389,21 +417,40 @@ impl Form {
 
     pub fn toggle_more(&mut self) {
         self.more = !self.more;
+        self.row = None;
     }
 
     pub fn toggle_options(&mut self) {
         self.options = !self.options;
         self.row = None;
+        self.more = false;
     }
 
     pub fn toggle_row(&mut self, key: &str) {
-        self.row = (self.row.as_deref() != Some(key)).then(|| key.to_owned());
+        self.open(key, false);
     }
 
-    /// Opens row `key` among the options, as its chip does.
-    pub fn open_row(&mut self, key: &str) {
-        self.options = true;
-        self.toggle_row(key);
+    fn open(&mut self, key: &str, at_chip: bool) {
+        let held = self.row.as_deref() == Some(key) && self.at_chip == at_chip;
+        self.row = (!held).then(|| key.to_owned());
+        self.at_chip = at_chip;
+        self.more = false;
+    }
+
+    /// Closes the menu that is open.
+    pub fn close_menu(&mut self) {
+        self.row = None;
+        self.more = false;
+    }
+
+    /// Shows what stands behind the trouble that says `text`, or hides it again.
+    pub fn toggle_why(&mut self, text: &str) {
+        self.why = (self.why.as_deref() != Some(text)).then(|| text.to_owned());
+    }
+
+    /// Opens or closes row `key`'s menu at its chip.
+    pub fn toggle_chip(&mut self, key: &str) {
+        self.open(key, true);
     }
 
     /// The start `message` makes: refused while flotilla has not said that the present choices
@@ -411,7 +458,7 @@ impl Form {
     pub fn start(&self, message: &str) -> Result<ConvoyStart, String> {
         let preview = self.settled().ok_or("flotilla has not said yet what this would use")?;
         if !preview.ready {
-            return Err(preview.refusals.first().map_or("flotilla would refuse this", |refusal| &refusal.reason).to_owned());
+            return Err(preview.refusals.first().map_or("flotilla would refuse this", |refusal| refusal.said()).to_owned());
         }
         let start = self.written(message).ok_or("nothing is chosen to start")?;
         start.validate()?;
@@ -420,11 +467,13 @@ impl Form {
 
     /// The start as chosen so far, whether or not flotilla would take it.
     fn written(&self, message: &str) -> Option<ConvoyStart> {
+        let choices = self.choices(None);
         Some(ConvoyStart {
+            harnesses: self.harnesses(&choices),
             project: self.project_name()?,
             workflow: self.workflow.clone()?,
             brief: message.to_owned(),
-            choices: self.choices(),
+            choices,
         })
     }
 
@@ -458,12 +507,22 @@ impl Form {
 
     /// The project the start goes to: the one chosen, or `+` was pressed in, or flotilla's own.
     fn project_name(&self) -> Option<String> {
-        let flotillas = || self.known.as_ref().and_then(|known| known.field(PROJECT)).and_then(Field::text);
-        self.project.clone().or_else(|| self.origin.clone()).or_else(flotillas)
+        self.project.clone().or_else(|| self.origin.clone()).or_else(|| self.usual_project.clone())
     }
 
-    fn choices(&self) -> Choices {
-        Choices(self.chosen.iter().map(|(key, chosen)| (key.clone(), chosen.values.clone())).collect())
+    /// The person's choices, less `without`'s.
+    fn choices(&self, without: Option<&str>) -> Choices {
+        let own = self.chosen.iter().filter(|(key, _)| without != Some(key.as_str()));
+        Choices(own.map(|(key, chosen)| (key.clone(), chosen.values.clone())).collect())
+    }
+
+    /// The harness that goes with each model in `choices` that has none there.
+    fn harnesses(&self, choices: &Choices) -> Choices {
+        let keys = choices.0.keys().filter_map(|key| Some(format!("harness={}", key.strip_prefix("model=")?)));
+        let bare = keys.filter(|key| !choices.0.contains_key(key));
+        Choices(
+            bare.filter_map(|key| self.goes_with(&key).map(|(_, harness)| vec![harness.to_owned()]).map(|values| (key, values))).collect(),
+        )
     }
 
     fn request(&self, without: Option<&str>) -> Request {
@@ -472,7 +531,8 @@ impl Form {
         request.extend(project.map(|project| format!("--project={project}")));
         request.extend(self.workflow.as_ref().map(|workflow| format!("--workflow={workflow}")));
         // The title changes nothing else, so typing one asks nothing.
-        request.extend(self.choices().without(TITLE).without(without.unwrap_or_default()).flags());
+        let choices = self.choices(without).without(TITLE);
+        request.extend(choices.with(&self.harnesses(&choices)).flags());
         request
     }
 
@@ -486,9 +546,18 @@ impl Form {
         self.chosen.contains_key(key) || (key == PROJECT && self.project.is_some())
     }
 
+    /// The person's choice `refusal` is of: a harness that goes with a model is there by the model.
+    fn refused(&self, preview: &Preview, refusal: &Refusal) -> Option<String> {
+        let key = preview.refused_field(refusal)?.key()?;
+        match self.goes_with(&key).filter(|_| !self.own(&key)) {
+            Some(_) => Some(key.replacen("harness=", "model=", 1)),
+            None => Some(key).filter(|key| self.own(key)),
+        }
+    }
+
     /// The person's choices the screen offers to undo: the open row's, and those refused.
     fn undoable(&self, preview: &Preview) -> Vec<String> {
-        let refused = preview.refusals.iter().filter_map(|refusal| preview.refused_field(refusal)?.key());
+        let refused = preview.refusals.iter().filter_map(|refusal| self.refused(preview, refusal));
         self.row.iter().cloned().chain(refused).filter(|key| self.own(key)).collect()
     }
 }

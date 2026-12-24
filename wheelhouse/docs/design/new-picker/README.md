@@ -9,6 +9,7 @@ browser and click. The names, machines and percentages in them are made up.
 | `start-and-chrome.html` | The first screen, and what each workspace shows around it |
 | `value-sources.html` | Where each value comes from, and a start that would be refused |
 | `clashing-choices.html` | Choices that do not go together |
+| `picked-or-default.html` | A pick set apart from a default, the harness that follows the model, and menus over the page. Its defaults that change as you type, and its table of machines and prices, are not built |
 
 To draw every state of the built page over canned answers, light and dark, at
 a narrow and a wide pane:
@@ -38,12 +39,24 @@ Terminal and Empty workspace are Wheelhouse's own, and need no answer.
 ## Values
 
 - Only the person's choices are sent, so only those restrict the others; a
-  value flotilla picks moves by itself. The person's are drawn as text, all
-  others in the secondary grey.
+  value flotilla picks moves by itself. The person's are heavier, in the text's
+  colour, here and under the message box. Its row says "your pick", or "from
+  last time", and has its Undo. All others are in the secondary grey, and say why they are what they are.
+- Under the message box are the project and the model of each agent, whatever
+  is chosen, the model right after the project. A model that is not set says so
+  there.
+- A model picked with no harness brings the harness that goes with it, which
+  flotilla names in the model's option. It is sent with the model, so the start
+  uses the one shown. It is no pick: it has no Undo, changes with the model, and
+  the models it does not run are not said to clash. It is not remembered:
+  the next picker has it from the model again.
 - A draw shows as "Usually codex", or "Either main or second" when none is
   likelier, until the start settles it.
-- One preview runs at a time. While an answer is due, and when flotilla cannot
-  be reached, a value it has yet to give shows as "…", never as the last one.
+- One preview runs at a time. While an answer is due, each value stays as it
+  was, dimmed. When flotilla cannot be reached, a value the person did not
+  choose shows as "…", but for the project, which no answer changes.
+- A menu lies over the page. What a choice changed, and what a start would be
+  refused for, are said under the options, so nothing moves for them.
 - For an open row the person chose, the picker also asks for a preview without
   that choice, which is what Undo says it goes back to; and likewise for a
   refused choice, which is what its fix offers.
@@ -52,6 +65,10 @@ Terminal and Empty workspace are Wheelhouse's own, and need no answer.
 - An option flotilla refuses whatever else is chosen, such as a machine with
   no room, stays listed with its reason and cannot be chosen. One remembered
   from last time can still be held, and is then what the start is refused for.
+- An option no draw settles on, such as a model the fleet's weights give
+  nothing, says so and can be chosen.
+- A refusal is flotilla's one line. What stands behind it, such as each
+  machine's own reason, shows under it once "Why?" is pressed.
 
 ## Starting
 

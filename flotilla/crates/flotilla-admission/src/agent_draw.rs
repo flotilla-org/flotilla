@@ -127,9 +127,18 @@ fn runnable(
     shapes_of: ShapesOf<'_>,
     accounts: AccountsOf<'_>,
 ) -> Result<Vec<String>, String> {
-    if weights.harnesses.get(harness).is_none_or(|harness| harness.weight.0 <= 0.0) {
+    if unweighted(weights, harness) {
         return Err("weight 0".into());
     }
+    usable(harness, surface, shapes_of, accounts)
+}
+
+fn unweighted(weights: &DispatchWeightsSpec, harness: &str) -> bool {
+    weights.harnesses.get(harness).is_none_or(|harness| harness.weight.0 <= 0.0)
+}
+
+/// [`runnable`] whatever the harness's weight, as for a role that pins it.
+fn usable(harness: &str, surface: DispatchSurface, shapes_of: ShapesOf<'_>, accounts: AccountsOf<'_>) -> Result<Vec<String>, String> {
     let shapes =
         shapes_on(&shapes_of(harness), surface).ok_or_else(|| format!("no shape it declares runs in the {} surface", surface.as_str()))?;
     match accounts.get(harness).and_then(drop_reason) {
@@ -138,36 +147,67 @@ fn runnable(
     }
 }
 
-/// Why a start that chose `harness` would be refused, whatever else it chose.
-pub fn harness_refusal(
-    weights: &DispatchWeightsSpec,
-    harness: &str,
+/// Why a start that chose `harness` would be refused, whatever else it chose. Its weight is only
+/// the draw's: a start may choose what is never drawn.
+pub fn harness_refusal(harness: &str, surface: DispatchSurface, shapes_of: ShapesOf<'_>, accounts: AccountsOf<'_>) -> Option<String> {
+    usable(harness, surface, shapes_of, accounts).err()
+}
+
+/// Why no draw settles on `harness`, for a request that could still choose it.
+pub fn harness_never_drawn(weights: &DispatchWeightsSpec, harness: &str) -> Option<String> {
+    unweighted(weights, harness).then(|| "the dispatch weights give it none".to_owned())
+}
+
+/// Why no draw for `capability` settles on the family `model`, for a request that could still
+/// choose it with a harness that runs it.
+pub fn model_never_drawn(weights: &DispatchWeightsSpec, capability: &str, model: &str) -> Option<String> {
+    let weight = weights.base_row(capability).and_then(|(_, row)| row.get(model)).map_or(0.0, |weight| weight.0);
+    if weight <= 0.0 {
+        return Some(format!("the dispatch weights give it none for `{}`", canonical_capability(capability)));
+    }
+    let named = |harness: &flotilla_resources::HarnessWeights| {
+        harness.runs(model).is_some_and(|names| names.weighted().iter().any(|(_, weight)| *weight > 0.0))
+    };
+    let drawn = weights.harnesses.values().any(|harness| harness.weight.0 > 0.0 && named(harness));
+    (!drawn).then(|| "the dispatch weights give none to a harness that runs it".to_owned())
+}
+
+/// The harnesses that run the family `model` and can be used.
+pub fn harnesses_running<'a>(
+    weights: &'a DispatchWeightsSpec,
+    model: &str,
     surface: DispatchSurface,
     shapes_of: ShapesOf<'_>,
     accounts: AccountsOf<'_>,
-) -> Option<String> {
-    runnable(weights, harness, surface, shapes_of, accounts).err()
+) -> Vec<&'a str> {
+    let runs = |(name, harness): (&'a String, &flotilla_resources::HarnessWeights)| {
+        (harness.runs(model).is_some() && usable(name, surface, shapes_of, accounts).is_ok()).then_some(name.as_str())
+    };
+    weights.harnesses.iter().filter_map(runs).collect()
 }
 
-/// Why a start that chose the family `model` for `capability` would be refused, whatever harness it
-/// chose.
+/// The harness that goes with the family `model`: of those that run it, the one a draw is likeliest
+/// to settle on, or the first where none is ever drawn.
+pub fn harness_for<'a>(
+    weights: &'a DispatchWeightsSpec,
+    model: &str,
+    surface: DispatchSurface,
+    shapes_of: ShapesOf<'_>,
+    accounts: AccountsOf<'_>,
+) -> Option<&'a str> {
+    let weight = |name: &str| weights.harnesses[name].weight.0;
+    harnesses_running(weights, model, surface, shapes_of, accounts).into_iter().rev().max_by(|a, b| weight(a).total_cmp(&weight(b)))
+}
+
+/// Why a start that chose the family `model` would be refused, whatever harness it chose.
 pub fn model_refusal(
     weights: &DispatchWeightsSpec,
-    capability: &str,
     model: &str,
     surface: DispatchSurface,
     shapes_of: ShapesOf<'_>,
     accounts: AccountsOf<'_>,
 ) -> Option<String> {
-    let weight = weights.base_row(capability).and_then(|(_, row)| row.get(model)).map_or(0.0, |weight| weight.0);
-    if weight <= 0.0 {
-        return Some(format!("the dispatch weights give it none for `{}`", canonical_capability(capability)));
-    }
-    let runs = weights
-        .harnesses
-        .iter()
-        .any(|(name, harness)| harness.runs(model).is_some() && runnable(weights, name, surface, shapes_of, accounts).is_ok());
-    (!runs).then(|| "no harness that can be used runs it".to_owned())
+    harnesses_running(weights, model, surface, shapes_of, accounts).is_empty().then(|| "no harness that can be used runs it".to_owned())
 }
 
 /// Draws one index of `weights` with probability proportional to its weight. `weights` sum to
