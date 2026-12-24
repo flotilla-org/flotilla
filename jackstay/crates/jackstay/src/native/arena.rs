@@ -175,6 +175,8 @@ pub struct NativeArenaProducer<B: ArenaNativeBackend> {
     fence_value: u64,
     dropped: u64,
     pending_drops: u32,
+    pending_frame: Option<FrameDescriptor>,
+    successor: Option<FrameDescriptor>,
     faulted: bool,
     stopped: bool,
 }
@@ -226,6 +228,8 @@ where
             fence_value: 0,
             dropped: 0,
             pending_drops: 0,
+            pending_frame: None,
+            successor: None,
             faulted: false,
             stopped: false,
         })
@@ -296,7 +300,7 @@ where
         if self.faulted || self.stopped {
             return Err(ArenaError::Closed);
         }
-        if self.pending_params.is_some() {
+        if self.pending_params.is_some() || self.pending_frame.is_some() {
             return Err(crate::acquisition::AdmissionError::ReconfigurationPending.into());
         }
         let bound = self.backend.pool_allocation_upper_bound(&params, self.submitted.len() as u32)?;
@@ -352,22 +356,123 @@ where
         if self.faulted || self.stopped {
             return Err(ArenaError::Closed);
         }
-        let result = self.publish_frame(frame, timestamp_ns);
+        let hint = self.backend.frame_slot_hint(frame);
+        self.publish_with(timestamp_ns, hint, |backend, pool, slot, fence, value| {
+            backend.stage_frame(pool, slot, frame)?;
+            backend.signal_fence(fence, value)
+        })
+    }
+
+    // All writers go through the same acquisition, consumer retirement and
+    // producer completion checks. A failed submit poisons the arena.
+    pub(super) fn publish_with(
+        &mut self,
+        timestamp_ns: u64,
+        hint: Option<u32>,
+        submit: impl FnOnce(&mut B, &mut B::SurfacePool, u32, &mut B::Fence, u64) -> crate::Result<()>,
+    ) -> Result<PublishOutcome, ArenaError> {
+        if !self.prepare_with(timestamp_ns, hint, None, submit)? {
+            return Ok(PublishOutcome::Dropped);
+        }
+        self.commit_pending()
+    }
+
+    pub(super) fn prepare_with(
+        &mut self,
+        timestamp_ns: u64,
+        hint: Option<u32>,
+        predecessor: Option<(u64, u64)>,
+        submit: impl FnOnce(&mut B, &mut B::SurfacePool, u32, &mut B::Fence, u64) -> crate::Result<()>,
+    ) -> Result<bool, ArenaError> {
+        if self.faulted || self.stopped {
+            return Err(ArenaError::Closed);
+        }
+        // Only the owner of the preceding submission may append to the FIFO.
+        if self.successor.is_some()
+            || self
+                .pending_frame
+                .as_ref()
+                .is_some_and(|f| Some((f.fence_id, f.fence_value)) != predecessor)
+        {
+            return Err(ArenaError::Configuration("publication already pending"));
+        }
+        self.faulted = true;
+        match self.prepare_frame(timestamp_ns, hint, submit) {
+            Ok(frame) => {
+                self.faulted = false;
+                if let Some(frame) = frame {
+                    if self.pending_frame.is_some() {
+                        self.successor = Some(frame)
+                    } else {
+                        self.pending_frame = Some(frame)
+                    }
+                    // Each prepared descriptor already includes its preceding drops.
+                    self.pending_drops = 0;
+                    Ok(true)
+                } else {
+                    self.dropped = self.dropped.saturating_add(1);
+                    self.pending_drops = self.pending_drops.saturating_add(1);
+                    Ok(false)
+                }
+            }
+            Err(e) => {
+                self.arena.stop();
+                Err(e)
+            }
+        }
+    }
+
+    #[cfg(any(test, all(target_os = "macos", feature = "backend-macos")))]
+    pub(super) fn finish_render(&mut self, id: u64, value: u64, signaled: bool) -> Result<PublishOutcome, ArenaError> {
+        if !self
+            .pending_frame
+            .as_ref()
+            .is_some_and(|f| f.fence_id == id && f.fence_value == value)
+        {
+            return Err(ArenaError::Closed);
+        }
+        if !signaled {
+            self.stop();
+            return Err(ArenaError::RecoveryRequired {
+                reason: "render signal timed out".into(),
+            });
+        }
+        self.commit_pending()
+    }
+
+    fn commit_pending(&mut self) -> Result<PublishOutcome, ArenaError> {
+        if self.stopped || self.faulted {
+            return Err(ArenaError::Closed);
+        }
+        let frame = self.pending_frame.take().ok_or(ArenaError::Mapping("missing prepared frame"))?;
+        self.faulted = true;
+        let result = self.arena.commit_resource(frame);
         if result.is_err() {
-            self.faulted = true;
-            self.arena.stop();
+            self.arena.stop()
+        } else {
+            self.pending_frame = self.successor.take();
+            self.faulted = false;
         }
         result
     }
 
-    fn publish_frame(&mut self, frame: &B::CapturedFrame, timestamp_ns: u64) -> Result<PublishOutcome, ArenaError> {
+    fn prepare_frame(
+        &mut self,
+        timestamp_ns: u64,
+        hint: Option<u32>,
+        submit: impl FnOnce(&mut B, &mut B::SurfacePool, u32, &mut B::Fence, u64) -> crate::Result<()>,
+    ) -> Result<Option<FrameDescriptor>, ArenaError> {
         self.sequence = self.sequence.checked_add(1).ok_or(ArenaError::GenerationsExhausted)?;
         let ready = self.backend.completed_producer_value(&self.fence)?;
-        let hint = self.backend.frame_slot_hint(frame);
+        let mut submit = Some(submit);
         let pool = &mut self.pool;
-        let result = self.arena.publish_resource(|slot, previous_cursor| {
+        self.arena.prepare_resource(|slot, previous_cursor| {
             let pool = pool.as_mut().expect("installed arena has a native pool");
-            if hint.is_some_and(|hint| hint != slot) || self.submitted[slot as usize] > ready {
+            // The first write can already have signaled but still be private.
+            if self.pending_frame.as_ref().is_some_and(|f| f.slot_id == slot)
+                || hint.is_some_and(|hint| hint != slot)
+                || self.submitted[slot as usize] > ready
+            {
                 return Ok(None);
             }
             let candidate = SlotReuseCandidate {
@@ -381,10 +486,10 @@ where
                 }
                 SlotClaim::Ready { .. } => {}
             }
-            self.backend.stage_frame(pool, slot, frame)?;
             self.fence_value = self.fence_value.checked_add(1).ok_or(ArenaError::GenerationsExhausted)?;
             self.submitted[slot as usize] = self.fence_value;
-            self.backend.signal_fence(&mut self.fence, self.fence_value)?;
+            let write = submit.take().ok_or(ArenaError::Mapping("native slot already written"))?;
+            write(&mut self.backend, pool, slot, &mut self.fence, self.fence_value)?;
             Ok(Some(FrameDescriptor {
                 sequence: self.sequence,
                 timestamp_ns,
@@ -406,18 +511,7 @@ where
                 producer_drop_count: self.dropped,
                 ..FrameDescriptor::default()
             }))
-        });
-        match result {
-            Ok(PublishOutcome::Published { .. }) => self.pending_drops = 0,
-            Ok(PublishOutcome::Dropped) => {
-                self.dropped = self.dropped.saturating_add(1);
-                self.pending_drops = self.pending_drops.saturating_add(1);
-            }
-            // A failed native operation may leave backend work unresolved.
-            // Do not try that storage again based merely on a later frame.
-            Err(_) => {}
-        }
-        result
+        })
     }
 
     pub fn register_release_timeline(

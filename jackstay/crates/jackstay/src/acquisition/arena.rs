@@ -770,17 +770,20 @@ impl ArenaProducer {
     }
 
     pub fn publish(&mut self, descriptor: FrameDescriptor, bytes: &[u8]) -> Result<PublishOutcome, ArenaError> {
-        self.publish_prepared(bytes, |_, _| Ok(Some(descriptor)))
+        let Some(frame) = self.prepare_frame(bytes, |_, _| Ok(Some(descriptor)))? else {
+            return Ok(PublishOutcome::Dropped);
+        };
+        self.commit_frame(frame, bytes)
     }
 
     /// Prepare an external resource only after it is retired and unclaimed.
     /// The callback may reject a target whose backend work has not completed.
     /// Published metadata must name producer-readiness synchronization for any
     /// writes that remain asynchronous when the callback returns.
-    pub(crate) fn publish_resource(
+    pub(crate) fn prepare_resource(
         &mut self,
         prepare: impl FnMut(u32, u64) -> Result<Option<FrameDescriptor>, ArenaError>,
-    ) -> Result<PublishOutcome, ArenaError> {
+    ) -> Result<Option<FrameDescriptor>, ArenaError> {
         if self
             .resources
             .as_ref()
@@ -788,29 +791,26 @@ impl ArenaProducer {
         {
             return Err(ArenaError::Configuration("native resources require no inline CPU storage"));
         }
-        self.publish_prepared(&[], prepare)
+        self.prepare_frame(&[], prepare)
     }
 
-    fn publish_prepared(
+    fn prepare_frame(
         &mut self,
         bytes: &[u8],
         mut prepare: impl FnMut(u32, u64) -> Result<Option<FrameDescriptor>, ArenaError>,
-    ) -> Result<PublishOutcome, ArenaError> {
+    ) -> Result<Option<FrameDescriptor>, ArenaError> {
         if self.control.word(TERMINAL).load(SeqCst) != 0 {
             return Err(ArenaError::Closed);
         }
         self.poll_cleanup()?;
         let Some(resources) = self.resources.as_ref() else {
-            return Ok(PublishOutcome::Dropped);
+            return Ok(None);
         };
         if bytes.len() > resources.layout.payload_capacity {
             return Err(ArenaError::PayloadTooLarge);
         }
         if self.cursor == MAX_GENERATION {
-            self.control.word(TERMINAL).store(1, SeqCst);
-            for claims in self.claims.values() {
-                claims.close();
-            }
+            self.stop();
             return Err(ArenaError::GenerationsExhausted);
         }
         let oldest = self.cursor.saturating_sub(resources.layout.history as u64 - 1).max(1);
@@ -833,37 +833,64 @@ impl ArenaProducer {
             let Some(mut descriptor) = prepare(index as u32, generation)? else {
                 continue;
             };
-            let cursor = self.cursor + 1;
-            let payload_offset = resources.layout.payload_offset(index);
-            descriptor.cursor = cursor;
             descriptor.slot_id = index as u32;
             descriptor.config_generation = resources.generation;
-            descriptor.payload_offset = payload_offset as u64;
-            descriptor.payload_len = bytes.len() as u64;
-            stamp(&mut descriptor);
-            // SAFETY: resource is outside history, retired, and unclaimed.
-            // SC retirement/scan excludes successful concurrent acquisition.
-            // This producer owns the only write API; descriptors are copied
-            // by readers only after validating a claim for this generation.
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    bytes.as_ptr(),
-                    resources.payload_storage.as_ptr().add(payload_offset).cast_mut(),
-                    bytes.len(),
-                );
-                resources.descriptor_ptr(index).write(descriptor);
-            }
-            resources.state(index).store((cursor << 1) | 1, SeqCst);
-            self.control.ring(cursor).store(index as u64 + 1, SeqCst);
-            self.control.word(LATEST).store(cursor, SeqCst);
-            self.cursor = cursor;
-            self.next_slot = (index + 1) % resources.layout.resources;
-            for claims in self.claims.values() {
-                claims.signal(wait::DATA)?;
-            }
-            return Ok(PublishOutcome::Published { cursor });
+            return Ok(Some(descriptor));
         }
-        Ok(PublishOutcome::Dropped)
+        Ok(None)
+    }
+
+    /// Only the native owner can commit a retired slot. Recheck its generation
+    /// and retirement before any write, even if control traffic intervened.
+    pub(crate) fn commit_resource(&mut self, frame: FrameDescriptor) -> Result<PublishOutcome, ArenaError> {
+        self.commit_frame(frame, &[])
+    }
+
+    fn commit_frame(&mut self, mut descriptor: FrameDescriptor, bytes: &[u8]) -> Result<PublishOutcome, ArenaError> {
+        if self.control.word(TERMINAL).load(SeqCst) != 0 {
+            return Err(ArenaError::Closed);
+        }
+        let resources = self.resources.as_ref().ok_or(ArenaError::Closed)?;
+        let index = descriptor.slot_id as usize;
+        if resources.generation != descriptor.config_generation
+            || index >= resources.layout.resources
+            || resources.state(index).load(SeqCst) & 1 != 0
+        {
+            return Err(ArenaError::Mapping("stale prepared resource"));
+        }
+        // An earlier private submission may have consumed the last cursor
+        // since this slot was prepared. Never shift a 64th bit out of state.
+        if self.cursor == MAX_GENERATION {
+            self.stop();
+            return Err(ArenaError::GenerationsExhausted);
+        }
+        let cursor = self.cursor + 1;
+        let payload_offset = resources.layout.payload_offset(index);
+        descriptor.cursor = cursor;
+        descriptor.payload_offset = payload_offset as u64;
+        descriptor.payload_len = bytes.len() as u64;
+        stamp(&mut descriptor);
+        // SAFETY: resource is outside history, retired, and unclaimed.
+        // SC retirement/scan excludes successful concurrent acquisition.
+        // This producer owns the only write API; descriptors are copied
+        // by readers only after validating a claim for this generation.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                bytes.as_ptr(),
+                resources.payload_storage.as_ptr().add(payload_offset).cast_mut(),
+                bytes.len(),
+            );
+            resources.descriptor_ptr(index).write(descriptor);
+        }
+        resources.state(index).store((cursor << 1) | 1, SeqCst);
+        self.control.ring(cursor).store(index as u64 + 1, SeqCst);
+        self.control.word(LATEST).store(cursor, SeqCst);
+        self.cursor = cursor;
+        self.next_slot = (index + 1) % resources.layout.resources;
+        for claims in self.claims.values() {
+            claims.signal(wait::DATA)?;
+        }
+        Ok(PublishOutcome::Published { cursor })
     }
 
     /// Connection loss closes acquisition but leaves outstanding resources and
@@ -1255,6 +1282,34 @@ mod concurrency_tests {
             max_incarnations: 2,
             drain_timeout: std::time::Duration::from_secs(5),
         }
+    }
+
+    #[test]
+    fn prepared_successor_cannot_wrap_the_last_generation() {
+        let mut producer = ArenaProducer::with_external_allocation(
+            ArenaConfig {
+                payload_capacity: 0,
+                ..config()
+            },
+            20,
+        )
+        .unwrap();
+        producer.cursor = MAX_GENERATION - 1;
+        let first = producer
+            .prepare_resource(|_, _| Ok(Some(FrameDescriptor::default())))
+            .unwrap()
+            .unwrap();
+        let second = producer
+            .prepare_resource(|slot, _| Ok((slot != first.slot_id).then(FrameDescriptor::default)))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            producer.commit_resource(first).unwrap(),
+            PublishOutcome::Published { cursor: MAX_GENERATION }
+        );
+        assert!(matches!(producer.commit_resource(second), Err(ArenaError::GenerationsExhausted)));
+        assert_eq!(producer.control.word(LATEST).load(SeqCst), MAX_GENERATION);
+        assert!(matches!(producer.prepare_resource(|_, _| unreachable!()), Err(ArenaError::Closed)));
     }
 
     #[test]

@@ -485,6 +485,8 @@ impl<B: NativeFrameBackend> NativeTrackProducer<B> {
 /// introduction. Consumer-side surface holds (`IOSurfaceIncrementUseCount`)
 /// are modelled by [`fake::FakeSurfaceRegistry::hold_surface`].
 pub mod fake {
+    #[cfg(test)]
+    mod publication;
     use std::{
         collections::BTreeMap,
         sync::{
