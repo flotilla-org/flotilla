@@ -78,18 +78,29 @@ pub use layer::{
     PlanarCapture, SampleInputs, ShadowVolume, Solid, WorldSamples, LAYER_FORMATS,
 };
 // Both direct and reconstructed shading must use the same light bindings.
+// Pipeline reflection needs the exact same static source as module creation.
+macro_rules! world_source {
+    ($path:expr) => {{
+        #[cfg(target_arch = "wasm32")]
+        let text = concat!(
+            "diagnostic(off, derivative_uniformity);\n",
+            include_str!($path)
+        );
+        #[cfg(not(target_arch = "wasm32"))]
+        let text = include_str!($path);
+        text
+    }};
+}
 macro_rules! world_shader {
     ($prefix:literal) => {{
         #[cfg(all(feature = "equipment", feature = "surface-map"))]
-        let source = include_str!(concat!($prefix, "display-world.wgsl"));
+        let source = world_source!(concat!($prefix, "display-world.wgsl"));
         #[cfg(all(not(feature = "equipment"), feature = "surface-map"))]
-        let source = include_str!(concat!($prefix, "display-plain.wgsl"));
+        let source = world_source!(concat!($prefix, "display-plain.wgsl"));
         #[cfg(all(feature = "equipment", not(feature = "surface-map")))]
-        let source = include_str!(concat!($prefix, "world.wgsl"));
+        let source = world_source!(concat!($prefix, "world.wgsl"));
         #[cfg(not(any(feature = "equipment", feature = "surface-map")))]
-        let source = include_str!(concat!($prefix, "plain.wgsl"));
-        #[cfg(target_arch = "wasm32")]
-        let source = format!("diagnostic(off, derivative_uniformity);\n{source}");
+        let source = world_source!(concat!($prefix, "plain.wgsl"));
         source
     }};
 }
