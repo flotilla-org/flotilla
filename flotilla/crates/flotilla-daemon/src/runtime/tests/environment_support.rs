@@ -3,12 +3,14 @@ use flotilla_discovery_api::{ProviderCategory, ProviderDescriptor};
 use flotilla_environment::environment::EnvironmentProvisionError;
 
 pub(super) fn fixed_environment_tools(state_dir: impl Into<PathBuf>) -> EnvironmentToolProvisioner {
+    let state_dir = state_dir.into();
     EnvironmentToolProvisioner::fixed(
         DaemonHostPath::new("/opt/flotilla/bin/flotilla"),
-        DaemonHostPath::new("/tmp/flotilla.sock"),
+        // The CLI's launcher is written beside the socket.
+        DaemonHostPath::new(state_dir.join("flotilla.sock")),
         DaemonHostPath::new("/opt/flotilla/bin/cleat"),
         DaemonHostPath::new("/opt/flotilla/lib/libghostty-vt.so.0"),
-        state_dir.into(),
+        state_dir,
     )
 }
 

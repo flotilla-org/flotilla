@@ -59,11 +59,10 @@ async fn files(State(p): State<Arc<Producer>>, Query(asked): Query<Asked>) -> Js
     Json(matches.into_iter().take(asked.limit).collect())
 }
 
-fn serve(name: &str, producer: Arc<Producer>) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("wh-tasks-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let socket = dir.join("producer.sock");
+/// Serves `producer` on a socket in a directory of its own, which goes with the returned guard.
+fn serve(producer: Arc<Producer>) -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("producer.sock");
     let app = Router::new()
         .route("/threads/{id}/tasks/{task}/stop", post(stop))
         .route("/threads/{id}/tasks/{task}/output", get(output))
@@ -80,7 +79,7 @@ fn serve(name: &str, producer: Arc<Producer>) -> PathBuf {
         });
     });
     listening.recv().unwrap();
-    socket
+    (dir, socket)
 }
 
 fn until<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
@@ -121,7 +120,8 @@ fn no_wake() -> fearnought_client::Wake {
 #[test]
 fn a_task_stops_through_its_producer() {
     let producer = Arc::new(Producer::default());
-    let endpoint = Endpoint::open(&Route::Local(serve("stop", producer.clone()))).unwrap();
+    let (_dir, socket) = serve(producer.clone());
+    let endpoint = Endpoint::open(&Route::Local(socket)).unwrap();
     let stopped = endpoint.stop_task("t/1", "k1");
     assert_eq!(settled(&stopped), PostStatus::Accepted);
     assert_eq!(stopped.reply().as_deref(), Some(br#"{"stopped":true}"#.as_slice()), "the producer's reply is kept");
@@ -144,7 +144,8 @@ fn a_task_stops_through_its_producer() {
 #[test]
 fn output_from_a_url_follows_the_task_until_it_ends() {
     let producer = Arc::new(Producer::default());
-    let endpoint = Endpoint::open(&Route::Local(serve("url", producer.clone()))).unwrap();
+    let (_dir, socket) = serve(producer.clone());
+    let endpoint = Endpoint::open(&Route::Local(socket)).unwrap();
     *producer.output.lock().unwrap() = "one\n".into();
     let at = |task: &str| TaskOutput { url: Some(format!("/threads/t1/tasks/{task}/output")), ..TaskOutput::default() };
     let output = Output::open(Some(&endpoint), &at("k1"), true, no_wake()).unwrap();
@@ -186,9 +187,8 @@ fn output_from_a_url_follows_the_task_until_it_ends() {
 // starting over, and a file that never came ending failed.
 #[test]
 fn local_output_tails_its_file_directly() {
-    let dir = std::env::temp_dir().join(format!("wh-tail-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path();
     let path = dir.join("task.log");
     let local = TaskOutput { path: Some(path.to_str().unwrap().into()), local: true, url: Some("/unused".into()), media_type: None };
     let output = Output::open(None, &local, true, no_wake()).unwrap();
@@ -219,7 +219,6 @@ fn local_output_tails_its_file_directly() {
     assert!(matches!(seen.end, Some(Err(_))));
     let elsewhere = TaskOutput { path: Some("/far/away.log".into()), ..TaskOutput::default() };
     assert!(Output::open(None, &elsewhere, true, no_wake()).is_err(), "a path on another machine, with no url");
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 fn answer(search: &Search) -> fearnought_client::SearchAnswer {
@@ -232,7 +231,8 @@ fn answer(search: &Search) -> fearnought_client::SearchAnswer {
 #[test]
 fn search_debounces_and_the_latest_query_wins() {
     let producer = Arc::new(Producer::default());
-    let endpoint = Endpoint::open(&Route::Local(serve("search", producer.clone()))).unwrap();
+    let (_dir, socket) = serve(producer.clone());
+    let endpoint = Endpoint::open(&Route::Local(socket)).unwrap();
     let search = endpoint.search("/threads/t1/files", no_wake()).unwrap();
     for query in ["m", "ma", "mai"] {
         search.query(query, 1);

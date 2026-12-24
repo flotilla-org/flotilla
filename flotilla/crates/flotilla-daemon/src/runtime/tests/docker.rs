@@ -121,7 +121,7 @@ async fn docker_provisioning_mounts_interior_control_binaries_and_durable_cleat_
     let socket_mount = &opts.tools[0].assets[2];
     assert_eq!(socket_mount.environment_path.as_path(), Path::new("/run/flotilla-daemon"));
     assert_eq!(socket_mount.kind, EnvironmentToolAssetKind::Directory);
-    assert_ne!(socket_mount.host_path.as_path(), Path::new("/tmp"));
+    assert_ne!(socket_mount.host_path.as_path(), config.state_dir().as_path());
     assert!(opts.tools[0].environment.contains(&EnvironmentVariableUpdate::set(
         "FLOTILLA_CONTAINED_HOST_DAEMON",
         "1",
@@ -163,7 +163,7 @@ async fn docker_provisioning_fails_loudly_without_interior_cleat_assets() {
         )
         .with_environment_tools(EnvironmentToolProvisioner::with_unavailable_cleat(
             DaemonHostPath::new("/opt/flotilla/bin/flotilla"),
-            DaemonHostPath::new("/tmp/flotilla.sock"),
+            config.state_dir().join("flotilla.sock"),
             "binary unavailable for contained environment delivery",
         )),
     );
