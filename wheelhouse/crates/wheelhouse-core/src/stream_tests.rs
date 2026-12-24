@@ -88,10 +88,11 @@ fn step(tc: &TestCase, sidebar: &mut Sidebar, now: &mut u64) -> Vec<u64> {
         }
         3 => {
             // A convoy moves, with what is under it: to a project, or under
-            // another convoy (or itself), so rows nest and links can cycle.
+            // one of three convoys (or itself), few enough that rows nest
+            // deep, links cycle and a convoy that goes often had rows under it.
             // The fixture places by project, the daily driver by parent.
             let project = format!("fleet/p{}@fleet", pick(2));
-            let parent = if tc.draw(gs::booleans()) { EntityRef::new(PROVIDER, "project", &project) } else { convoy(pick(CONVOYS)) };
+            let parent = if tc.draw(gs::booleans()) { EntityRef::new(PROVIDER, "project", &project) } else { convoy(pick(3)) };
             let facts = vec![("flotilla.project", text(project)), ("subject.parent", MetadataValue::EntityRefs(vec![parent]))];
             sidebar.apply(now, PROVIDER, [change("convoy", c, facts, &[])]).unwrap();
         }
