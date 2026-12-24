@@ -8,7 +8,8 @@ use std::{
 use flotilla_protocol::{RepoIdentity, RepoSelector};
 use flotilla_resources::checkout_records::{CheckoutLaunch, Launches};
 use flotilla_resources::discovered_checkouts::DiscoveredCheckouts;
-use flotilla_resources::lifecycle_reads::LifecycleReads;
+use flotilla_resources::launch_name::LaunchName;
+use flotilla_resources::lifecycle_reads::{record_codes, LifecycleReads, RecordSet};
 use flotilla_resources::{
     Checkout, CheckoutPhase, CheckoutSpec, CheckoutStatus, LifecycleAuthority, ObjectMeta, Project, Repository, RepositoryKey,
     ResourceObject, AUTHORITY_LABEL, CONVOY_LABEL, REPO_KEY_LABEL,
@@ -132,6 +133,10 @@ pub async fn local_checkouts_with_lifecycle_reads(
     // checkout's stale observation cannot resurrect it.
     for name in held.keys() {
         checkouts.remove(name);
+    }
+    // One that does not read is still the engine's (#5339).
+    for unread in reads.unreadable(&record_codes(reads, &[RecordSet::Checkouts]))? {
+        checkouts.remove(LaunchName::launch_of(&unread.name));
     }
     let ready = held.into_values().filter(|record| record.reading.is_ready()).collect::<Vec<_>>();
     // The environments those checkouts stand on that run directly on this host.

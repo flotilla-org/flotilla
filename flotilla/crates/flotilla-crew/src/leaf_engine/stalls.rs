@@ -11,7 +11,9 @@ use flotilla_resources::feeder_records::FeederRecord;
 use flotilla_resources::{
     actor_obligation,
     address::{leaf_address, record_name},
+    lifecycle_reads::{record_codes, RecordSet},
     terminal_reads::{self, TerminalRead, TerminalState},
+    unreadable::refused_by,
     vessel_reads::{self, VesselRead},
     Convoy, ConvoyAttention, ConvoyPhase, ConvoyStatus, CrewWorkPhase, LeafMaker, NudgeObligation, ResourceObject, StallEvidenceSource,
     StallNudge, StallRung, StallSupervisor, StalledCondition, Stalls, SupervisionTarget, TerminalAttention, TerminalAttentionSource,
@@ -988,9 +990,33 @@ impl ReconcilerWake {
                 );
                 continue;
             }
+            // Whether its crew holds an undelivered turn or a question is not known (#5339).
+            let seats: Vec<String> = flotilla_resources::convoy_crew_seats(convoy).into_iter().collect();
+            let unread =
+                self.subscriptions.message_primitives().unread_seats(namespace, &seats).await.map_err(|error| error.to_string())?;
+            if let Some((seat, reason)) = unread.first_key_value() {
+                tracing::debug!(convoy = %convoy.metadata.name, %seat, %reason, "its stalls are not judged while a message to its crew does not read");
+                continue;
+            }
+            // Nor whether a crew whose vessel or session does not read is at work.
+            let crew = flotilla_resources::unreadable::crew_of(self.subscriptions.inner.lifecycle_reads.as_ref(), &convoy.metadata.name)?;
+            if let Some(unread) = crew {
+                tracing::debug!(convoy = %convoy.metadata.name, %unread, "its stalls are not judged while its crew does not read");
+                continue;
+            }
             let waits = std::sync::Mutex::new(Waits::default());
             let first = pass.first.contains(&convoy.metadata.name);
-            self.judge_convoy_stall(StallTick { waits: &waits, first, ..tick }, convoy).await?;
+            if let Err(error) = self.judge_convoy_stall(StallTick { waits: &waits, first, ..tick }, convoy).await {
+                // Refused for a checkout or an environment of its own that does not read: that
+                // record's next entry judges it again, and the others are judged now.
+                let reads = self.subscriptions.inner.lifecycle_reads.as_ref();
+                let sets = [RecordSet::Checkouts, RecordSet::Clones, RecordSet::Environments];
+                if refused_by(reads, &record_codes(reads, &sets), &error).is_none() {
+                    return Err(error);
+                }
+                tracing::debug!(convoy = %convoy.metadata.name, %error, "its stalls are not judged while a record of its own does not read");
+                continue;
+            }
             schedule.waits(&convoy.metadata.name, waits.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner()));
         }
         self.tell_starters(namespace, now, convoys, available_convoys, &namespace_waits).await;

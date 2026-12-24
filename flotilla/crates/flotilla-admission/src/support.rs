@@ -7,6 +7,7 @@ use chrono::Utc;
 use flotilla_protocol::CanonicalHostId;
 use flotilla_protocol::PlacementTargetHost;
 use flotilla_resources::canonical_placement_host_ref_from_sources;
+use flotilla_resources::unreadable;
 use flotilla_resources::FulfilmentKind;
 use flotilla_resources::FulfilmentKindSpec;
 use flotilla_resources::FulfilmentRealisation;
@@ -175,7 +176,13 @@ pub async fn canonical_placement_host_ref(
         ..Default::default()
     };
     let displayed = hosts.query(namespace, &displayed).await.map_err(|error| error.to_string())?;
-    canonical_placement_host_ref_from_sources(&displayed, host_ref)
+    if let Some(target) = canonical_placement_host_ref_from_sources(&displayed, host_ref)? {
+        return Ok(Some(target));
+    }
+    // One this build cannot read may be the one named: neither read above selects it.
+    let mut unread = hosts.unreadable().await.map_err(|error| error.to_string())?;
+    unread.retain(|host| host.name == host_ref || host.may_hold("display_name", host_ref));
+    unreadable::none(unread).map(|()| None)
 }
 
 pub async fn authoritative_placement_host(

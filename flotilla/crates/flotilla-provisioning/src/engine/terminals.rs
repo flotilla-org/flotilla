@@ -6,12 +6,9 @@
 //! it has ended starts the next launch. The TerminalSession controller writes every edge after the
 //! request, and the launch's facts in the transaction that realises it.
 
-use std::{
-    collections::HashMap,
-    sync::{
-        atomic::{AtomicU64, Ordering},
-        Arc,
-    },
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc,
 };
 
 use chrono::{DateTime, Utc};
@@ -27,7 +24,7 @@ use flotilla_schema_sqlite::{stream::Service, StoreHandle};
 use flotilla_state_machines::Resource;
 
 use super::{
-    reads::{indexed, keyed, latest, view, ReadError, Reading, StoreReads, View},
+    reads::{indexed, keyed, latest, scan, view, Joined, ReadError, Reading, Scan, StoreReads, View},
     record_feed::RecordFeed,
     EngineError, Lifecycles,
 };
@@ -128,13 +125,8 @@ fn time(at: Timestamp) -> DateTime<Utc> {
 
 /// `view` as a reader sees it, with the facts its launch was realised with.
 pub(crate) fn record(read: &Reading, view: View<TerminalSessionKind>) -> Result<TerminalRecord, ReadError> {
-    let facts = read.get::<TerminalLaunchFacts>(&view.name, &view.home).map(|found| facts_view(&found.value));
+    let facts = read.get::<TerminalLaunchFacts>(&view.name, &view.home)?.map(|found| facts_view(&found.value));
     Ok(record_with(view, facts))
-}
-
-/// The facts of every launch realised at `home`, by launch: one scan, joined by the caller.
-fn facts_at(read: &Reading, home: &str) -> Result<HashMap<String, FactsView>, ReadError> {
-    Ok(read.every::<TerminalLaunchFacts>(home).into_iter().map(|found| (found.name, facts_view(&found.value))).collect())
 }
 
 /// `view` as a reader sees it, with `facts`, those its launch was realised with.
@@ -233,18 +225,12 @@ impl EngineTerminals {
     }
 
     /// Every launch at `home`, joined with the facts of that home's launches read in one scan.
-    fn scan(read: &Reading, home: &str) -> Result<Vec<TerminalRecord>, ReadError> {
-        let mut held = read.every::<Resource<TerminalSession>>(home);
-        held.sort_by_key(|found| found.arrival);
-        let views = held.into_iter().map(|found| view::<TerminalSessionKind>(read, found)).collect::<Result<Vec<_>, _>>()?;
-        let mut facts = facts_at(read, home)?;
-        Ok(views
-            .into_iter()
-            .map(|view| {
-                let launched = facts.remove(&view.name);
-                record_with(view, launched)
-            })
-            .collect())
+    fn scan(read: &Reading, home: &str, taking: Scan) -> Result<Vec<TerminalRecord>, ReadError> {
+        let mut facts = Joined::<TerminalLaunchFacts>::at(read, home);
+        scan::<TerminalSessionKind, _>(read, home, taking, |view| {
+            let launched = facts.take(&view.name)?.map(|found| facts_view(&found.value));
+            Ok(record_with(view, launched))
+        })
     }
 
     /// The records `scanned` reads, counted as read.
@@ -330,7 +316,7 @@ impl TerminalRecords for EngineTerminals {
     }
 
     fn at(&self, home: &str) -> Result<Vec<TerminalRecord>, String> {
-        self.scanned(&format!("at {home}"), |read| Self::scan(read, home))
+        self.scanned(&format!("at {home}"), |read| Self::scan(read, home, Scan::Whole))
     }
 
     fn live(&self) -> Result<Vec<TerminalRecord>, String> {
@@ -342,8 +328,11 @@ impl TerminalRecords for EngineTerminals {
         self.scanned("live here", |read| {
             let mut records = Vec::with_capacity(names.len());
             for name in &names {
-                if let Some(view) = keyed::<TerminalSessionKind>(read, name, &home)? {
-                    records.push(record(read, view)?);
+                match keyed::<TerminalSessionKind>(read, name, &home).and_then(|view| view.map(|view| record(read, view)).transpose()) {
+                    Ok(found) => records.extend(found),
+                    // Moved since to what does not read, or its launch facts do not.
+                    Err(error) if error.unreadable.is_some() => {}
+                    Err(error) => return Err(error),
                 }
             }
             Ok(records)
@@ -355,7 +344,7 @@ impl TerminalRecords for EngineTerminals {
         self.scanned("at every home", |read| {
             let mut records = Vec::new();
             for home in &homes {
-                records.extend(Self::scan(read, home)?);
+                records.extend(Self::scan(read, home, Scan::Listing)?);
             }
             Ok(records)
         })
@@ -376,8 +365,19 @@ impl TerminalRecords for EngineTerminals {
     }
 
     fn of_environment(&self, environment: &str, home: &str) -> Result<Vec<TerminalRecord>, String> {
-        self.records(&format!("in environment {environment}"), |read| {
-            indexed(read, &TerminalSessionRequest::by_environment(&Ref::new(environment.to_owned(), home)))
+        // One environment's sessions may be of many convoys: one that does not read costs itself.
+        let query = TerminalSessionRequest::by_environment(&Ref::new(environment.to_owned(), home));
+        self.scanned(&format!("in environment {environment}"), |read| {
+            let held = read.views().select::<_, Resource<TerminalSession>>(&query)?;
+            let mut records = Vec::with_capacity(held.found.len());
+            for found in held.found {
+                match view(read, found).and_then(|view| record(read, view)) {
+                    Ok(launch) => records.push(launch),
+                    Err(error) if error.unreadable.is_some() => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            Ok(records)
         })
     }
 

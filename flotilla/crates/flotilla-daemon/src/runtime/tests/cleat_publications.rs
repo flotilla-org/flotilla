@@ -20,6 +20,7 @@ use flotilla_resources::{
     terminal_records::{TerminalLaunchFacts, TerminalLaunchSource, TerminalRecord},
     ConditionValue,
 };
+use flotilla_schema::KindCode;
 use flotilla_test_support::TestSocketDir;
 use notify::{RecursiveMode, Watcher};
 use tender::daemon::{Daemon, Paths};
@@ -205,7 +206,7 @@ async fn a_vessels_cleat_daemon_is_published_until_its_vessel_ends_here() {
     let running = carried([launch(1, HOST_DIRECT, &root, "default@1")], HOST);
     let scope = tender.scope().await;
     assert_eq!(running.iter().map(|daemon| daemon.id(&scope)).collect::<Vec<_>>(), [publication()]);
-    publisher.pass(&running, &sockets).await;
+    publisher.pass(&running, None, &sockets).await;
     let (epoch, entry) = tender.listed(&id).await;
     let entry = entry.expect("published");
     assert_eq!(entry.publication.label.0, "cleat");
@@ -217,12 +218,17 @@ async fn a_vessels_cleat_daemon_is_published_until_its_vessel_ends_here() {
     let (restarted, entry) = tender.listed(&id).await;
     assert_ne!(restarted, epoch, "a restart is a new epoch");
     assert!(entry.is_none_or(|entry| entry.publication.availability == Availability::Withdrawn), "a restart withdraws it");
-    publisher.pass(&running, &sockets).await;
+    publisher.pass(&running, None, &sockets).await;
     let (_, entry) = tender.listed(&id).await;
     assert_eq!(entry.expect("published again").publication.availability, Availability::Available);
     greets(&tender.paths.runtime, &binding, b"cleat default@1").await;
 
-    publisher.pass(&[], &sockets).await;
+    // A launch here that does not read (#5339) may be the one it carries: it stays.
+    let unread = flotilla_provisioning_testkit::unreadable::unreadable(KindCode::new("zz"), "terminal-work-coder#1", HOST, &[]);
+    publisher.pass(&[], Some(&unread), &sockets).await;
+    greets(&tender.paths.runtime, &binding, b"cleat default@1").await;
+
+    publisher.pass(&[], None, &sockets).await;
     let (_, entry) = tender.listed(&id).await;
     assert!(entry.as_ref().is_none_or(|entry| entry.publication.availability == Availability::Withdrawn), "{entry:?}");
     greets(&tender.paths.runtime, &binding, b"").await;
@@ -245,11 +251,11 @@ async fn the_newest_launch_names_the_generation_and_the_environment_names_the_so
     let binding = binding_path(&tender.paths.runtime, &publication());
 
     publisher
-        .pass(&carried([launch(2, HOST_DIRECT, &root, "default@2"), launch(1, HOST_DIRECT, &root, "default@1")], HOST), &sockets)
+        .pass(&carried([launch(2, HOST_DIRECT, &root, "default@2"), launch(1, HOST_DIRECT, &root, "default@1")], HOST), None, &sockets)
         .await;
     greets(&tender.paths.runtime, &binding, b"second").await;
 
-    publisher.pass(&carried([launch(3, "vessel-env", &root, "default@2")], HOST), &sockets).await;
+    publisher.pass(&carried([launch(3, "vessel-env", &root, "default@2")], HOST), None, &sockets).await;
     let (_, entry) = tender.listed(&publication()).await;
     assert_eq!(entry.expect("published").endpoint, Some(exposed));
     greets(&tender.paths.runtime, &binding, b"exposed").await;
@@ -269,18 +275,18 @@ async fn without_tender_the_host_says_why_and_publishes_once_it_answers() {
     let sockets = Sockets { exposed: dir.path().join("unused") };
     let running = carried([launch(1, HOST_DIRECT, &root, "default@1")], HOST);
 
-    publisher.pass(&running, &sockets).await;
+    publisher.pass(&running, None, &sockets).await;
     let condition = tender_condition(&health).expect("an unreachable Tender is a condition");
     assert_eq!(condition.value, ConditionValue::False);
     assert!(!condition.blocks_readiness && !condition.blocks_forge_observation, "it is diagnostic: {condition:?}");
     assert!(condition.message.starts_with("no Tender instance reachable"), "{}", condition.message);
 
     let no_directory = CleatPublisher::new(Err("XDG_RUNTIME_DIR is not this user's".into()), HOST, health.clone());
-    no_directory.pass(&running, &sockets).await;
+    no_directory.pass(&running, None, &sockets).await;
     assert!(tender_condition(&health).expect("still a condition").message.contains("XDG_RUNTIME_DIR"));
 
     let mut tender = TestTender::start(&dir.path().join("t")).await;
-    publisher.pass(&running, &sockets).await;
+    publisher.pass(&running, None, &sockets).await;
     assert!(tender_condition(&health).is_none(), "an answering Tender clears it");
     greets(&runtime, &binding_path(&runtime, &publication()), b"cleat").await;
     tender.stop().await;
@@ -302,7 +308,7 @@ async fn launch_changes_and_a_restarted_tender_drive_the_publications() {
     let (_registered, registrations) = watch::channel(());
     let read = Arc::clone(&launches);
     let following = async move {
-        let launches = move || Ok(carried(read.lock().unwrap().clone(), HOST));
+        let launches = move || Ok((carried(read.lock().unwrap().clone(), HOST), None));
         follow(&publisher, HOST, launches, changes, feeder_changes, registrations, &sockets).await;
     };
     let binding = binding_path(&tender.paths.runtime, &publication());
@@ -342,11 +348,11 @@ async fn sessions_in_no_vessel_are_published_under_the_hosts_own_scope() {
     let sockets = Sockets { exposed: dir.path().join("unused") };
     let own = PublicationId { scope: tender.scope().await, name: format!("cleat/{HOST}/default") };
 
-    publisher.pass(&carried([standalone(1, &root, "default@1"), launch(2, HOST_DIRECT, &root, "default@1")], HOST), &sockets).await;
+    publisher.pass(&carried([standalone(1, &root, "default@1"), launch(2, HOST_DIRECT, &root, "default@1")], HOST), None, &sockets).await;
     greets(&tender.paths.runtime, &binding_path(&tender.paths.runtime, &own), b"host cleat").await;
     greets(&tender.paths.runtime, &binding_path(&tender.paths.runtime, &publication()), b"host cleat").await;
 
-    publisher.pass(&carried([launch(2, HOST_DIRECT, &root, "default@1")], HOST), &sockets).await;
+    publisher.pass(&carried([launch(2, HOST_DIRECT, &root, "default@1")], HOST), None, &sockets).await;
     let (_, entry) = tender.listed(&own).await;
     assert!(entry.as_ref().is_none_or(|entry| entry.publication.availability == Availability::Withdrawn), "{entry:?}");
     let (_, entry) = tender.listed(&publication()).await;
@@ -386,7 +392,8 @@ async fn an_environment_registered_after_the_first_pass_has_its_vessel_published
     let (_changed, changes) = broadcast::channel(16);
     let (_feeders_changed, feeder_changes) = broadcast::channel(16);
     let (registered, registrations) = watch::channel(());
-    let following = follow(&publisher, HOST, move || Ok(carried(launches.clone(), HOST)), changes, feeder_changes, registrations, &sockets);
+    let following =
+        follow(&publisher, HOST, move || Ok((carried(launches.clone(), HOST), None)), changes, feeder_changes, registrations, &sockets);
     let script = async {
         sockets.asked.notified().await;
         let (_, entry) = tender.listed(&publication()).await;

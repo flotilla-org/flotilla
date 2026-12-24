@@ -13,7 +13,7 @@
 //!   reads, never stored. A restart recomputes it.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
@@ -24,6 +24,7 @@ use flotilla_engine_store::{
 use flotilla_resources::{
     definitions::{origin, stamp, DefinitionOrigin},
     engine_records::{KindRecords, LogPosition, Record, Since, Ticks, UnloggedJournal, WriteError},
+    unreadable::UnreadableRecord,
     DeclarationRefusedCondition, DispatchQueueAttention, DispatchQueueEntry, OperationalEntriesCondition, Project, ProjectSpec,
     ProjectStatus,
 };
@@ -32,7 +33,7 @@ use flotilla_schema_sqlite::stream::Service;
 use futures::stream::BoxStream;
 
 use super::provenance;
-use super::reads::{written_since, StoreReads};
+use super::reads::{names_at, written_since, StoreReads};
 use super::watch::SharedChanges;
 use crate::stored::manifest_root::ManifestRoot;
 use crate::stored::project::{ProjectDefinition, ProjectOpsRecord};
@@ -141,46 +142,57 @@ fn composed_version(project: u64, ops: Option<u64>, revision: u64) -> u64 {
 const JUDGEMENT_BITS: u32 = 24;
 
 /// `home`'s records of Project `name`, as `read` holds them; its definition's origin rebuilt from
-/// its last change.
-fn held(read: &ViewRead, roots: &mut provenance::Roots, name: &str, home: &str) -> Held {
-    let project = read.found::<ProjectDefinition>(name, home).map(|found| {
-        let change = read.held(PROJECT, name, home).and_then(|held| held.cause.clone());
+/// its last change. Refused while one of them is unreadable.
+fn held(read: &ViewRead, roots: &mut provenance::Roots, name: &str, home: &str) -> Result<Held, String> {
+    let project = read.found::<ProjectDefinition>(name, home).map_err(|error| error.to_string())?.map(|found| {
+        let change = read.cause(PROJECT, name, home);
         let mut origin = provenance::origin_of(read, roots, KIND, name, change.as_deref(), None);
         if let DefinitionOrigin::ProjectDeclaration { directory, .. } = &mut origin {
             *directory = found.value.declaration_directory.as_deref().map(str::to_owned);
         }
         (found, origin)
     });
-    let ops = read.found::<ProjectOpsRecord>(name, home).map(|found| (found.version, found.value));
+    let ops = read.found::<ProjectOpsRecord>(name, home).map_err(|error| error.to_string())?.map(|found| (found.version, found.value));
     let created = project.as_ref().map(|(found, _)| found.created_at.to_datetime());
-    Held { project: project.map(|(found, origin)| (found.version, found.value, origin)), ops, created }
+    Ok(Held { project: project.map(|(found, origin)| (found.version, found.value, origin)), ops, created })
 }
 
-/// Every home's records, by name and home.
-fn records(read: &ViewRead) -> Records {
+/// Every home's records, by name and home, and the keys of those with an unreadable part.
+fn records(read: &ViewRead) -> (Records, BTreeSet<(String, String)>) {
     // One read of each root the Projects name, whatever their number.
     let mut roots = provenance::Roots::default();
-    let mut records = Records::new();
+    let (mut records, mut unreadable) = (Records::new(), BTreeSet::new());
     for home in read.homes() {
-        let names = read.every::<ProjectDefinition>(home).into_iter().map(|found| found.name);
-        let ops = read.every::<ProjectOpsRecord>(home).into_iter().map(|found| found.name);
-        for name in names.chain(ops) {
-            if !records.contains_key(&(name.clone(), home.to_owned())) {
-                let held = held(read, &mut roots, &name, home);
-                records.insert((name, home.to_owned()), held);
+        for name in names_at::<ProjectDefinition>(read, home).into_iter().chain(names_at::<ProjectOpsRecord>(read, home)) {
+            let key = (name, home.to_owned());
+            if records.contains_key(&key) || unreadable.contains(&key) {
+                continue;
+            }
+            match held(read, &mut roots, &key.0, home) {
+                Ok(held) => _ = records.insert(key, held),
+                Err(_) => _ = unreadable.insert(key),
             }
         }
     }
-    records
+    (records, unreadable)
 }
 
-/// Every home's records of Project `name`, by name and home.
-fn named(read: &ViewRead, name: &str) -> Records {
+/// Every home's records of Project `name`, by name and home. Refused while an unreadable one may be
+/// what `local` takes for the name.
+fn named(read: &ViewRead, name: &str, local: &str) -> Result<Records, String> {
     let mut roots = provenance::Roots::default();
-    read.homes()
-        .map(|home| ((name.to_owned(), home.to_owned()), held(read, &mut roots, name, home)))
-        .filter(|(_, held)| held.project.is_some() || held.ops.is_some())
-        .collect()
+    let (mut records, mut refused) = (Records::new(), None);
+    for home in read.homes() {
+        match held(read, &mut roots, name, home) {
+            Ok(held) if held.project.is_some() || held.ops.is_some() => _ = records.insert((name.to_owned(), home.to_owned()), held),
+            Ok(_) => {}
+            Err(error) => _ = refused.get_or_insert(error),
+        }
+    }
+    match refused {
+        Some(refused) if !records.contains_key(&(name.to_owned(), local.to_owned())) => Err(refused),
+        _ => Ok(records),
+    }
 }
 
 /// The Project records of the decided store at one home.
@@ -231,7 +243,7 @@ impl EngineProjects {
     /// version is above anything the old one read at).
     fn judged(&self, read: &ViewRead) -> MutexGuard<'_, BTreeMap<String, Judged>> {
         let mut judged = locked(&self.judged);
-        judged.retain(|name, _| read.found::<ProjectDefinition>(name, &self.home).is_some());
+        judged.retain(|name, _| read.version(PROJECT, name, &self.home).is_some());
         judged
     }
 
@@ -251,7 +263,7 @@ impl EngineProjects {
     /// This home's current Project `name`.
     fn current(&self, name: &str) -> Object {
         let read = self.reads.viewed()?;
-        let held = held(&read, &mut provenance::Roots::default(), name, &self.home);
+        let held = held(&read, &mut provenance::Roots::default(), name, &self.home)?;
         let judged = self.judged(&read);
         object(name, &self.home, &held, judged.get(name)).ok_or_else(|| format!("{KIND} {name} is not held here"))?
     }
@@ -371,15 +383,19 @@ impl KindRecords<Project> for EngineProjects {
 
     async fn get(&self, name: &str) -> Result<Option<Record<Project>>, String> {
         let read = self.reads.viewed()?;
-        let records = named(&read, name);
+        let records = named(&read, name, &self.home)?;
         let judged = self.judged(&read);
         prefer(self.objects(&records, &judged, name), &self.home).transpose()
     }
 
     async fn list(&self) -> Result<Vec<Record<Project>>, String> {
         let read = self.reads.viewed()?;
-        let records = records(&read);
+        let (records, unreadable) = records(&read);
         let mut names: Vec<&String> = records.keys().map(|(name, _)| name).collect();
+        // A name whose record may be one held unreadable is left out, not taken from another home.
+        names.retain(|name| {
+            records.contains_key(&((*name).clone(), self.home.clone())) || !unreadable.iter().any(|(unreadable, _)| unreadable == *name)
+        });
         // The map orders by name, then home, so one name's homes are adjacent.
         names.dedup();
         let judged = self.judged(&read);
@@ -390,13 +406,17 @@ impl KindRecords<Project> for EngineProjects {
             .collect())
     }
 
+    async fn unreadable(&self) -> Result<Vec<UnreadableRecord>, String> {
+        self.reads.unreadable(&[PROJECT])
+    }
+
     async fn sources(&self) -> Result<Vec<Record<Project>>, String> {
         Ok(self.positioned().await?.0)
     }
 
     async fn positioned(&self) -> Result<(Vec<Record<Project>>, LogPosition), String> {
         let read = self.reads.viewed()?;
-        let records = records(&read);
+        let (records, _) = records(&read);
         let mut names: Vec<&String> = records.keys().map(|(name, _)| name).collect();
         names.dedup();
         let judged = self.judged(&read);
@@ -424,8 +444,8 @@ impl KindRecords<Project> for EngineProjects {
         };
         for identity in changed {
             if identity.kind == ROOT {
-                names.extend(read.every::<ProjectDefinition>(&identity.home).into_iter().map(|held| held.name));
-                names.extend(read.every::<ProjectOpsRecord>(&identity.home).into_iter().map(|held| held.name));
+                names.extend(names_at::<ProjectDefinition>(&read, &identity.home));
+                names.extend(names_at::<ProjectOpsRecord>(&read, &identity.home));
             } else {
                 names.insert(identity.name);
             }
@@ -436,7 +456,7 @@ impl KindRecords<Project> for EngineProjects {
     /// Every home's record `name`.
     async fn copies(&self, name: &str) -> Result<Vec<Record<Project>>, String> {
         let read = self.reads.viewed()?;
-        let records = named(&read, name);
+        let records = named(&read, name, &self.home)?;
         let judged = self.judged(&read);
         Ok(self.objects(&records, &judged, name).into_iter().filter_map(skip_unencoded).collect())
     }

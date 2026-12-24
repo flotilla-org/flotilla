@@ -66,6 +66,9 @@ impl flotilla_resources::artifact_records::ArtifactChanges for EngineArtifactCha
                     .filter_map(|followed| match followed {
                         Followed::Changed(identity) => read
                             .get::<ArtifactRecord>(&identity.name, &identity.home)
+                            // One that does not decode names no convoy to look at.
+                            .ok()
+                            .flatten()
                             .map(|record| Ok(ArtifactChange::Convoy(record.convoy.clone().into()))),
                         Followed::Rescan(_) => Some(Ok(ArtifactChange::Rescanned)),
                     })

@@ -706,6 +706,7 @@ async fn a_read_by_name_gives_an_unreadable_copy_beside_the_others() {
         launch_of: "gone".into(),
         launch: 1,
         project: "flotilla".into(),
+        role: None,
         workflow_ref: "review".into(),
         created_at: at(100),
         reason: "its end is not held here".into(),

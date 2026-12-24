@@ -1685,10 +1685,11 @@ impl ConvoyVesselWake {
             let vessels = reads.vessels()?;
             let here = vessels.home().to_owned();
             let records = match &woken {
-                Some(convoy) => vessels.of_convoy(convoy)?.into_iter().filter(|record| record.home == here).collect(),
-                None => vessels.at(&here)?,
+                Some(convoy) => vessels.of_convoy(convoy)?,
+                // One that does not read is not planned; the others are.
+                None => vessels.every()?,
             };
-            Ok(records.into_iter().filter(|record| !record.reading.ended()).collect::<Vec<_>>())
+            Ok(records.into_iter().filter(|record| record.home == here && !record.reading.ended()).collect::<Vec<_>>())
         }))
         .await
         .map_err(|error| error.to_string())?

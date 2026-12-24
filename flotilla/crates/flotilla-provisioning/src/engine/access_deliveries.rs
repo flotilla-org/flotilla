@@ -9,7 +9,7 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
-use flotilla_engine_store::plain::{PendingChange, Plain, PlainLog};
+use flotilla_engine_store::plain::{Listed, PendingChange, Plain, PlainLog};
 use flotilla_resources::{access_delivery::convoy_of_access, AccessDelivery, AccessDeliverySpec, CONVOY_LABEL};
 use flotilla_schema::{NewChange, Timestamp};
 use flotilla_schema_sqlite::StoreHandle;
@@ -60,9 +60,13 @@ impl AccessDeliveries {
         self.log.get::<AccessDeliverySpec>(name, self.log.home()).map_err(|error| format!("read access delivery `{name}`: {error}"))
     }
 
-    /// Every delivery homed here.
+    /// Every delivery homed here; refused while one of them is unreadable, since a reader closes what
+    /// none of them holds.
     pub fn here(&self) -> Result<Vec<HeldDelivery>, String> {
-        self.log.list::<AccessDeliverySpec>(self.log.home()).map_err(|error| format!("read access deliveries: {error}"))
+        self.log
+            .list::<AccessDeliverySpec>(self.log.home())
+            .and_then(Listed::whole)
+            .map_err(|error| format!("read access deliveries: {error}"))
     }
 
     /// Writes `name` as `spec` at `at`: created when `version` is none, else edited from the

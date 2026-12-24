@@ -262,21 +262,44 @@ impl PlainLog {
         Ok(read.creation_time(id)?)
     }
 
-    /// Every live resource of `K` homed at `home`, in id order.
-    pub fn list<K: Kind>(&self, home: &str) -> Result<Vec<Plain<K>>, PlainError> {
+    /// Every live resource of `K` homed at `home`, in id order, and the names of those this build
+    /// cannot decode.
+    pub fn list<K: Kind>(&self, home: &str) -> Result<Listed<K>, PlainError> {
         let mut store = self.store.reader()?;
         let mut read = store.read()?;
-        let mut listed = Vec::new();
+        let mut listed = Listed { read: Vec::new(), unreadable: Vec::new() };
         let mut after = None;
         loop {
             let page = read.scan::<K>(home, after, 64)?;
             for id in page.ids {
-                listed.extend(read.load::<K>(id)?.map(plain));
+                match read.load::<K>(id) {
+                    Ok(loaded) => listed.read.extend(loaded.map(plain)),
+                    Err(error @ StoreError::Unreadable { .. }) => listed.unreadable.push(error),
+                    Err(error) => return Err(error.into()),
+                }
             }
             after = page.next;
             if after.is_none() {
                 return Ok(listed);
             }
+        }
+    }
+}
+
+/// What [`PlainLog::list`] read.
+#[derive(Debug)]
+pub struct Listed<K> {
+    pub read: Vec<Plain<K>>,
+    /// The refusal of each held that this build cannot decode, naming it.
+    pub unreadable: Vec<StoreError>,
+}
+
+impl<K> Listed<K> {
+    /// Every resource listed, refused while one of them is unreadable.
+    pub fn whole(self) -> Result<Vec<Plain<K>>, PlainError> {
+        match self.unreadable.into_iter().next() {
+            Some(error) => Err(error.into()),
+            None => Ok(self.read),
         }
     }
 }

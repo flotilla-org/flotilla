@@ -2,10 +2,11 @@
 //! store. Every view and store operation runs on blocking workers.
 use super::{Query, Retired, Row, Table};
 use flotilla_engine_store::views::{ViewRead, Views};
+use flotilla_provisioning::engine::reads::unreadable_of;
 use flotilla_resources::convoy::engine::seat_address;
 use flotilla_schema::{
     reads::{caller, within, ReadShape},
-    ColumnDef, ColumnType, Described, KindRegistry, Part, Rows, TableSet, Value as Cell,
+    ColumnDef, ColumnType, Described, KindRegistry, Layout, Part, Rows, TableSet, Value as Cell,
 };
 use flotilla_schema_sqlite::stream::Service;
 use futures::{stream::BoxStream, StreamExt};
@@ -43,8 +44,48 @@ async fn viewed<T: Send + 'static>(
         .map_err(|error| error.to_string())?
 }
 
+/// The table of every record held here, of any kind and home, that this build cannot decode
+/// (#5339): no kind's own table shows them.
+pub(super) const UNREADABLE: &str = "unreadable";
+
+fn unreadable_description() -> TableSet {
+    let mut layout = Layout::description(UNREADABLE);
+    layout.key(|layout| layout.column("kind", ColumnType::Text, true));
+    layout.column("column", ColumnType::Text, false);
+    layout.property("description", json!("the stored column whose value does not decode, where one is why"));
+    layout.column("value", ColumnType::Text, false);
+    layout.property("description", json!("that value, as stored"));
+    layout.column("reason", ColumnType::Text, true);
+    layout.column("created_at", ColumnType::Timestamp, false);
+    let mut set = layout.finish();
+    set.kind = "Unreadable".into();
+    set
+}
+
+/// The [`UNREADABLE`] rows `query` keeps, and the position they are read at.
+fn read_unreadable(service: &Service, query: &Query) -> Result<(u64, Vec<Row>), String> {
+    let views = Views::of(&service.store()).map_err(|error| error.to_string())?;
+    let read = views.read().map_err(|error| error.to_string())?;
+    let kinds: Vec<_> = views.kinds().iter().map(|set| set.code).collect();
+    let rows = unreadable_of(&read, &kinds).into_iter().map(|record| {
+        Row::from([
+            ("resource.home".into(), json!(record.home)),
+            ("resource.name".into(), json!(record.name)),
+            ("kind".into(), json!(record.kind)),
+            ("column".into(), json!(record.column)),
+            ("value".into(), json!(record.value)),
+            ("reason".into(), json!(record.reason)),
+            ("created_at".into(), json!(record.created_at.map(|at| at.to_rfc3339()))),
+        ])
+    });
+    Ok((read.watermarks().values().sum(), rows.filter(|row| query.keeps(row)).collect()))
+}
+
 /// The kind whose tables, or log, include table `name`. Blocking.
 pub(super) fn kind_of(service: &Service, name: &str) -> Result<Option<TableSet>, String> {
+    if name == UNREADABLE {
+        return Ok(Some(unreadable_description()));
+    }
     let views = Views::of(&service.store()).map_err(|error| error.to_string())?;
     Ok(owner(views.kinds(), name).cloned())
 }
@@ -78,6 +119,7 @@ pub(super) async fn list(service: &Arc<Service>) -> Result<Vec<Value>, String> {
                 }
                 kind
             })
+            .chain(std::iter::once(json!({"kind":unreadable_description().kind,"root":UNREADABLE,"tables":[UNREADABLE]})))
             .collect())
     })
     .await
@@ -95,7 +137,11 @@ pub(super) fn home(namespace: &str, local: &str) -> String {
 pub(super) async fn read(service: &Arc<Service>, name: &str, query: &Query) -> Result<(u64, Vec<Row>), String> {
     let (service, name, query) = (Arc::clone(service), name.to_owned(), query.clone());
     tokio::task::spawn_blocking(move || {
-        within_routes(|| if name.ends_with(".log") { read_log(&service, &name, &query) } else { read_records(&service, &name, &query) })
+        within_routes(|| match name.as_str() {
+            UNREADABLE => read_unreadable(&service, &query),
+            log if log.ends_with(".log") => read_log(&service, log, &query),
+            table => read_records(&service, table, &query),
+        })
     })
     .await
     .map_err(|error| error.to_string())?
@@ -106,6 +152,9 @@ pub(super) fn events(service: &Arc<Service>, name: &str) -> BoxStream<'static, R
     let (service, name) = (Arc::clone(service), name.to_owned());
     let subscribed = async move {
         viewed(&service, move |views| {
+            if name == UNREADABLE {
+                return Ok(views.subscribe(views.kinds().iter().map(|set| set.code)));
+            }
             let set = owner(views.kinds(), &name).ok_or("unknown table")?;
             let table = set.tables.iter().find(|table| table.name == name).ok_or("unknown table")?;
             let mut kinds = vec![set.code];
@@ -309,12 +358,15 @@ impl Reader<'_> {
                     if !matches!(stored.ty, ColumnType::Text | ColumnType::Interned(_) | ColumnType::Ref | ColumnType::Code(_)) {
                         return Err(unknown("joined text, reference or enum column"));
                     }
+                    // One that does not read adds no field; [`UNREADABLE`] lists it.
+                    let held = |name: &str, home: &str| self.read.held(set.code, name, home).ok().flatten();
                     let records: Vec<_> = match on {
-                        None => self.read.held(set.code, name, home).into_iter().collect(),
+                        None => held(name, home).into_iter().collect(),
                         Some(on) => match cells.get(on).ok_or_else(|| unknown("earlier field"))? {
-                            Cell::Text(on) | Cell::Str(on) => match self.read.held(set.code, on, self.here) {
+                            Cell::Text(on) | Cell::Str(on) => match held(on, self.here) {
                                 Some(own) => vec![own],
-                                None => self.read.homes().filter_map(|home| self.read.held(set.code, on, home)).collect(),
+                                None if self.read.unreadable(set.code, on, self.here).is_some() => Vec::new(),
+                                None => self.read.homes().filter_map(|home| held(on, home)).collect(),
                             },
                             _ => Vec::new(),
                         },

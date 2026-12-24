@@ -178,6 +178,13 @@ impl Held {
             let port = reads.terminals()?;
             for (name, home) in terminals {
                 let record = port.get(&name, Some(&home))?;
+                // One that did not read until now (#5339) kept no hold on its ended vessel launch.
+                let vessel = record.as_ref().and_then(|record| record.vessel.as_deref());
+                if let Some(vessel) = vessel.filter(|vessel| self.named_vessels(vessel).next().is_none()) {
+                    if let Some(vessel) = reads.vessels().ok().map(|vessels| vessels.find(vessel)).transpose()?.flatten() {
+                        self.hold_vessel(vessel);
+                    }
+                }
                 self.set_terminal((name, home), record);
             }
         }

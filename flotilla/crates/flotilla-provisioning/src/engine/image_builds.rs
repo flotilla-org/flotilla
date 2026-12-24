@@ -117,21 +117,26 @@ pub fn spec_of(request: &ImageBuildRequest, builder: &str) -> ImageBuildSpec {
 }
 
 /// The home of the builder build `name` is demanded of, as the first home's demand names it.
-pub(crate) fn builder_home(read: &Reading, homes: &[String], name: &str) -> Option<String> {
-    homes.iter().find_map(|home| read.get::<ImageBuildDemand>(name, home).map(|found| found.value.builder.home.to_string()))
+pub(crate) fn builder_home(read: &Reading, homes: &[String], name: &str) -> Result<Option<String>, ReadError> {
+    for home in homes {
+        if let Some(found) = read.get::<ImageBuildDemand>(name, home)? {
+            return Ok(Some(found.value.builder.home.to_string()));
+        }
+    }
+    Ok(None)
 }
 
 /// The host whose daemon is `home`: the one Host record homed there that the daemon connects as.
 fn host_at(read: &Reading, homes: &[String], host: &str) -> Option<String> {
-    homes.iter().find(|home| read.get::<HostRecord>(host, home).is_some()).cloned()
+    homes.iter().find(|home| read.views().version(HostRecord::CODE, host, home).is_some()).cloned()
 }
 
 /// Whether any home demands build `name`, and the demands found, for the controller to follow.
 pub(crate) fn demands_of(read: &Reading, homes: &[String], name: &str) -> Vec<flotilla_schema::Identity> {
-    // A withdrawn demand is not held; only a held one demands.
+    // A withdrawn demand is not held; only a held one demands, whether this build reads it or not.
     homes
         .iter()
-        .filter(|home| read.get::<ImageBuildDemand>(name, home).is_some())
+        .filter(|home| read.views().version(ImageBuildDemand::CODE, name, home).is_some())
         .map(|home| flotilla_schema::Identity { kind: ImageBuildDemand::CODE, name: name.to_owned(), home: home.clone() })
         .collect()
 }
@@ -163,18 +168,22 @@ fn record(view: View<ImageBuildKind>, builder: &str) -> ImageBuildRecord {
 
 /// The builder host of the launches at `home`: the Host record homed there that its demands
 /// name, read from any demand of `name`.
-fn builder_host(read: &Reading, homes: &[String], name: &str, home: &str) -> String {
+fn builder_host(read: &Reading, homes: &[String], name: &str, home: &str) -> Result<String, ReadError> {
     for demand_home in homes {
-        if let Some(found) = read.get::<ImageBuildDemand>(name, demand_home) {
+        if let Some(found) = read.get::<ImageBuildDemand>(name, demand_home)? {
             if found.value.builder.home == home {
-                return found.value.builder.name.to_string();
+                return Ok(found.value.builder.name.to_string());
             }
         }
     }
     // Every demand withdrawn: the builder is the daemon of its home.
     let mut hosts = read.every::<HostRecord>(home);
-    hosts.sort_by_key(|found| found.arrival);
-    hosts.into_iter().find(|found| found.value.connection == Connection::Daemon).map_or_else(String::new, |found| found.name)
+    hosts.found.sort_by_key(|found| found.arrival);
+    match hosts.found.iter().find(|found| found.value.connection == Connection::Daemon) {
+        Some(found) => Ok(found.name.clone()),
+        // One unreadable may be it.
+        None => Ok(hosts.whole().map(|_| String::new())?),
+    }
 }
 
 /// The [`ImageBuildRecords`] port over one decided store: this home's demands and, at a builder,
@@ -248,7 +257,7 @@ impl ImageBuildRecords for EngineImageBuilds {
                 let mut chosen: Option<ImageBuildRecord> = None;
                 for home in &homes {
                     let Some(view) = latest::<ImageBuildKind>(read, name, home)? else { continue };
-                    let builder = builder_host(read, &homes, name, home);
+                    let builder = builder_host(read, &homes, name, home)?;
                     let found = record(view, &builder);
                     if chosen.as_ref().is_none_or(|held| rank(&found.reading) > rank(&held.reading)) {
                         chosen = Some(found);
@@ -306,7 +315,7 @@ impl ImageBuildRecords for EngineImageBuilds {
 
     fn builder_home(&self, name: &str) -> Result<Option<String>, String> {
         let homes = (self.homes)();
-        self.reads.read(|read| Ok(builder_home(read, &homes, name))).map_err(|error| format!("find the builder of {name}: {error}"))
+        self.reads.read(|read| builder_home(read, &homes, name)).map_err(|error| format!("find the builder of {name}: {error}"))
     }
 
     fn retry(&self, name: &str) -> Result<String, String> {

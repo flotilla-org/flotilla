@@ -39,6 +39,7 @@ use flotilla_resources::convoy::engine::{split_launch, standing_name, EngineConv
 use flotilla_resources::convoy::reconcile::{admitted_snapshot, SnapshotRefusal};
 use flotilla_resources::convoy_address::{convoy_address, convoy_invocation_record_name, convoy_record_name};
 use flotilla_resources::discovered_checkouts::DiscoveredCheckouts;
+use flotilla_resources::unreadable;
 use flotilla_resources::ReadResourceList;
 use flotilla_resources::{
     capped_github_app_permissions, is_prepared_snapshot, normalize_issue_source, AllocationDecision, BoundChangeRequest, CapabilityNeed,
@@ -555,6 +556,9 @@ impl ConvoyAdmission {
         snapshot.insert::<Repository>(ReadResourceList { items: repositories })?;
         snapshot.insert::<ResourceChangeRequest>(ReadResourceList { items: observations })?;
         snapshot.insert_definitions::<Forge>(forges)?;
+        snapshot.copy_unreadable(&*self.kinds.repositories).await?;
+        snapshot.copy_unreadable(&*self.kinds.change_requests).await?;
+        snapshot.copy_unreadable(&*self.kinds.forges).await?;
         Ok(AdmissionKinds::of_snapshot(&snapshot.finish(), Arc::clone(&self.kinds.crews)))
     }
 
@@ -1201,6 +1205,11 @@ impl ConvoyAdmission {
         snapshot
             .insert_definitions::<ConvoyEnsure>(flotilla_store::read_definition_catalog(&*self.kinds.convoy_ensures, namespace).await?)?;
         snapshot.insert_definitions::<FleetDesignation>(fleet_designations(&*self.kinds.designations, namespace).await?)?;
+        snapshot.copy_unreadable(&*self.kinds.repositories).await?;
+        snapshot.copy_unreadable(&*self.kinds.projects).await?;
+        snapshot.copy_unreadable(&*self.kinds.crew_defaults).await?;
+        snapshot.copy_unreadable(&*self.kinds.convoy_ensures).await?;
+        snapshot.copy_unreadable(&*self.kinds.designations).await?;
         Ok(AdmissionKinds::of_snapshot(&snapshot.finish(), Arc::clone(&self.kinds.crews)))
     }
 
@@ -1242,6 +1251,11 @@ impl ConvoyAdmission {
         snapshot.insert_definitions::<FleetDesignation>(fleet)?;
         snapshot.insert::<ResourceConvoy>(convoys)?;
         snapshot.insert_definitions::<ConvoyEnsure>(ensures)?;
+        snapshot.copy_unreadable(&*read_source.repositories).await?;
+        snapshot.copy_unreadable(&*read_source.projects).await?;
+        snapshot.copy_unreadable(&*read_source.crew_defaults).await?;
+        snapshot.copy_unreadable(&*read_source.convoy_ensures).await?;
+        snapshot.copy_unreadable(&*read_source.designations).await?;
         Ok(AdmissionKinds::of_snapshot(&snapshot.finish(), Arc::clone(&self.kinds.crews)))
     }
 
@@ -1874,6 +1888,8 @@ impl ConvoyAdmission {
             Err(ResourceError::NotFound { .. }) => return Ok(Vec::new()),
             Err(error) => return Err(format!("read convoy `{convoy}`: {error}")),
         };
+        // Neither its requesters nor whether it ended is known.
+        flotilla_resources::unreadable::no_convoy([&convoy])?;
         let now = flotilla_schema::Timestamp::from_datetime(&self.clock.now());
         let weights = self.fleet_weights(namespace).await?;
         let readings = self.usage_readings();
@@ -2155,6 +2171,8 @@ pub async fn installation_image_defaults(
             return declarations.resolve(name, &project.spec).map(|cascade| cascade.image_defaults).map_err(|error| error.to_string());
         }
     }
+    let unread = sources.crew_defaults.unreadable().await.map_err(|error| error.to_string())?;
+    unreadable::none(unread.into_iter().filter(|defaults| !defaults.texts.contains_key("project_ref")))?;
     let fleet_root = StoreQuery { missing_fields: BTreeSet::from(["spec.project_ref".to_owned()]), ..Default::default() };
     let defaults =
         flotilla_store::selected_definitions(&*sources.crew_defaults, namespace, fleet_root).await.map_err(|error| error.to_string())?;
@@ -2353,6 +2371,8 @@ impl AdmissionReadContext<'_> {
         // All graph declarations participate in ancestor/cycle validation. Load
         // once and reuse the exact merged catalog for every decision in this request.
         let projects = flotilla_store::read_definition_catalog(&*kinds.projects, namespace).await?;
+        let unread = kinds.projects.unreadable().await.map_err(|error| error.to_string())?;
+        unreadable::none(unread.into_iter().filter(|project| project.name == project_ref))?;
         let project = projects
             .iter()
             .find(|project| project.metadata.name == project_ref)
@@ -2363,6 +2383,8 @@ impl AdmissionReadContext<'_> {
             projects.iter().map(|project| (project.metadata.name.clone(), project.spec.parent.clone())).collect(),
             fleet.first().map(|designation| designation.spec.project.clone()),
         );
+        let unread = flotilla_store::UnreadableLayers::read(&*kinds.projects, &*kinds.crew_defaults).await.map_err(|e| e.to_string())?;
+        unread.refuse(&hierarchy, project_ref, &project.spec)?;
         let specs = projects.iter().map(|project| (project.metadata.name.clone(), project.spec.clone())).collect();
         let layers = defaults.iter().map(|defaults| (defaults.metadata.name.clone(), defaults.spec.clone())).collect::<Vec<_>>();
         let cascade = flotilla_resources::ResolvedCascade::from_specs(&hierarchy, &specs, &layers, project_ref, &project.spec)
@@ -2462,6 +2484,14 @@ impl AdmissionReadContext<'_> {
             .collect::<BTreeSet<_>>();
         let mut role_values = roles;
         role_values.insert(String::new());
+        // A grant that does not read may give this convoy's crews a credential (#5339): admission
+        // freezes what they have, so it waits.
+        let unread = kinds.credential_grants.unreadable().await.map_err(|error| error.to_string())?;
+        unreadable::none(unread.into_iter().filter(|grant| {
+            !grant.texts.contains_key("host_action")
+                && grant.may_select("projects", project_ref)
+                && role_values.iter().any(|role| grant.may_select("roles", role))
+        }))?;
         let grant_query = credential_grant_query(Some(project_ref), role_values);
         let grants = kinds.credential_grants.query(namespace, &grant_query).await.map_err(|error| error.to_string())?;
         let credential_names = grants
@@ -2497,6 +2527,20 @@ impl AdmissionReadContext<'_> {
             hosts.iter().filter(|host| host.object.spec.max_vessels.is_some()).map(|host| host.object.metadata.name.clone()).collect();
         let occupancy = host_occupancies(&kinds.occupancy(), kinds.crews.as_ref(), namespace, &capped).await?;
         snapshot.insert::<ResourceHost>(ReadResourceList { items: hosts })?;
+        // What reads found absent below is told apart from what is held and does not read (#5339).
+        snapshot.copy_unreadable(&*kinds.projects).await?;
+        snapshot.copy_unreadable(&*kinds.crew_defaults).await?;
+        snapshot.copy_unreadable(&*kinds.convoy_ensures).await?;
+        snapshot.copy_unreadable(&*kinds.forges).await?;
+        snapshot.copy_unreadable(&*kinds.workflow_templates).await?;
+        snapshot.copy_unreadable(&*kinds.image_layers).await?;
+        snapshot.copy_unreadable(&*kinds.dispatch_weights).await?;
+        snapshot.copy_unreadable(&*kinds.repositories).await?;
+        snapshot.copy_unreadable(&*kinds.fulfilment_kinds).await?;
+        snapshot.copy_unreadable(&*kinds.credential_grants).await?;
+        snapshot.copy_unreadable(&*kinds.credentials).await?;
+        snapshot.copy_unreadable(&*kinds.hosts).await?;
+        snapshot.copy_unreadable(&*kinds.designations).await?;
         let mut reads = owner.reads(AdmissionKinds::of_snapshot(&snapshot.finish(), Arc::clone(&kinds.crews)));
         reads.occupancy = occupancy;
         reads.preview = preview.then(Default::default);
@@ -3137,6 +3181,12 @@ impl AdmissionReadContext<'_> {
         .map_err(|error| format!("read refused clones: {error}"))?
     }
 
+    /// Why fulfilment kind `pin` was not found.
+    async fn kind_not_found(&self, pin: &str) -> Result<String, String> {
+        let unread = self.kinds.fulfilment_kinds.unreadable().await.map_err(|error| error.to_string())?;
+        Ok(unreadable::not_found(&unread, pin, format!("fulfilment kind `{pin}` does not exist")))
+    }
+
     async fn decide_capability_placement_once(
         &self,
         context: &PlacementContext<'_>,
@@ -3160,7 +3210,7 @@ impl AdmissionReadContext<'_> {
         if purpose == PlacementPurpose::Routing {
             if let Some(pin) = pin {
                 let kind = kinds.into_iter().find(|kind| kind.metadata.name == pin);
-                let kind = kind.ok_or_else(|| format!("fulfilment kind `{pin}` does not exist"))?;
+                let Some(kind) = kind else { return Err(self.kind_not_found(pin).await?) };
                 return Ok((PlacementResolution::selected(kind), Vec::new()));
             }
             if kinds.is_empty() {
@@ -3168,6 +3218,7 @@ impl AdmissionReadContext<'_> {
             }
         }
         if kinds.is_empty() {
+            unreadable::none(self.kinds.fulfilment_kinds.unreadable().await.map_err(|error| error.to_string())?)?;
             return Err(match needs.iter().next() {
                 Some(need) => format!("no fulfilment kind covers role need `{need}`"),
                 None => "no fulfilment kind is registered".to_string(),
@@ -3182,7 +3233,7 @@ impl AdmissionReadContext<'_> {
         );
         if let Some(pin) = pin {
             if !kinds.iter().any(|kind| kind.metadata.name == pin) {
-                return Err(format!("fulfilment kind `{pin}` does not exist"));
+                return Err(self.kind_not_found(pin).await?);
             }
         }
         // Routing takes the records of another home as hints, and refuses on none of them.

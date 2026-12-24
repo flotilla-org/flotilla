@@ -50,6 +50,14 @@ use super::discovery::{
 use super::docker::{DockerControllerRuntime, SweptProvider};
 use super::environments::{reconcile_agent_ready_environment, reconcile_provisioned_environments};
 use super::health::{apply_host_heartbeat_with_credentials, DaemonHealthIdentity, HostObservations, RuntimeHealth};
+use flotilla_provisioning::stored::launch_facts::EnvironmentLaunchFacts;
+use flotilla_resources::{
+    lifecycle_reads::{record_codes, RecordSet},
+    unreadable::refused_by,
+};
+use flotilla_schema::Kind;
+
+use super::seed::own_unreadable;
 use super::state::ControllerRuntimeState;
 use super::StartupRestoration;
 use crate::{
@@ -282,14 +290,20 @@ async fn retain(
         if failed.is_none() {
             due.clear();
         }
-        for digest in retention.collectable(now) {
+        // The blob of an artifact that does not read (#5339) is still referenced, by a digest not
+        // known: none is collected while there is one.
+        if failed.is_none() {
+            failed = service.every_reference_read().await.err();
+        }
+        let collectable = if failed.is_none() { retention.collectable(now) } else { Vec::new() };
+        for digest in collectable {
             match blobs.collect(&digest, grace).await {
                 Ok(None) => retention.collected(&digest),
                 Ok(Some(left)) => retention.defer(&digest, now + chrono::Duration::from_std(left).unwrap_or(chrono::Duration::MAX)),
                 Err(error) => drop(failed.get_or_insert(error)),
             }
         }
-        if leftovers.is_some_and(|at| at <= tokio::time::Instant::now()) {
+        if failed.is_none() && leftovers.is_some_and(|at| at <= tokio::time::Instant::now()) {
             match blobs.gc_unreferenced(&retention.referenced(), grace).await {
                 Ok(left) => leftovers = left.map(|left| tokio::time::Instant::now() + left),
                 Err(error) => drop(failed.get_or_insert(error)),
@@ -368,10 +382,14 @@ pub(super) async fn run_checkout_archive_gc(archive_sweep: CheckoutArchiveSweep)
                 Err(error) => warn!(%error, "checkout archive sweep could not load archive roots"),
             }
             let reads = archive_sweep.daemon.lifecycle_reads();
-            match tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || reads.clones()?.here()))
-                .await
-                .map_err(|error| error.to_string())
-                .and_then(|here| here)
+            match tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
+                let mut clones = reads.clones()?.every()?;
+                clones.retain(|clone| reads.home().is_ok_and(|home| clone.home == home));
+                Ok::<_, String>(clones)
+            }))
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|here| here)
             {
                 Ok(clones) => {
                     for clone in clones {
@@ -716,6 +734,10 @@ impl LocalFulfilmentProbe {
                     .await
                     {
                         Ok(()) => true,
+                        Err(error) if own_unreadable(daemon.lifecycle_reads().as_ref(), &error.to_string()) => {
+                            debug!(%error, "this host's record does not read; its fulfilment facts are not published");
+                            false
+                        }
                         Err(error) => {
                             warn!(%error, "failed to publish observed fulfilment facts");
                             false
@@ -871,7 +893,11 @@ pub(super) fn spawn_heartbeat_task_with_credentials(
                 apply_host_heartbeat_with_credentials(&daemon, &namespace, &profile, credential_store.as_deref(), &health, &runtime_health)
                     .await
             {
-                warn!(%err, "failed to publish host heartbeat");
+                if own_unreadable(daemon.lifecycle_reads().as_ref(), &err) {
+                    debug!(%err, "this host's record does not read; its heartbeat is not published");
+                } else {
+                    warn!(%err, "failed to publish host heartbeat");
+                }
             }
         }
     }))
@@ -1083,6 +1109,8 @@ pub(super) fn spawn_environment_orphan_sweep_task(state: Arc<ControllerRuntimeSt
         let sweeps = Arc::clone(&sweeps);
         async move {
             let reads = state.daemon.lifecycle_reads();
+            let mut kinds = record_codes(reads.as_ref(), &[RecordSet::Environments]);
+            kinds.push(EnvironmentLaunchFacts::CODE);
             futures::future::join_all(sweeps.iter().map(|(swept, sweep)| async {
                 let result = match reads.environments() {
                     Ok(environments) => sweep.lock().await.sweep(environments, &*swept.provider, swept, tokio::time::Instant::now()).await,
@@ -1090,6 +1118,10 @@ pub(super) fn spawn_environment_orphan_sweep_task(state: Arc<ControllerRuntimeSt
                 };
                 if let Err(error) = result {
                     let provider = swept.provider.kind().implementation;
+                    if refused_by(reads.as_ref(), &kinds, &error).is_some() {
+                        debug!(%error, %provider, "orphan environments are not swept while one's records do not read");
+                        return;
+                    }
                     warn!(%error, %provider, host = %state.local_host_ref, "orphan environment sweep failed; will retry");
                 }
             }))

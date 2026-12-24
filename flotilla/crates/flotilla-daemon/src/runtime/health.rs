@@ -24,7 +24,7 @@ use serde_json::json;
 use tracing::warn;
 
 use super::discovery::LocalProvisioningProfile;
-use super::seed::ensure_host_matches;
+use super::seed::{ensure_host_exists, ensure_host_matches};
 use super::tasks::{AGGREGATOR_CONTROLLER, CONVOY_ENSURE_CONDITION_TYPE, RETENTION_CONDITION_TYPE};
 use crate::{
     fleet_members::NoHomes, resource_limits::file_descriptor_pressure_condition, resource_manifest::manifest_root_name,
@@ -381,7 +381,15 @@ pub(super) async fn apply_host_heartbeat_with_credentials(
     let mut listed = memory.hosts.read(&*hosts, namespace).await.map_err(|err| err.to_string())?;
     let own = |host: &&ResourceObject<Host>| host.metadata.name == profile.host_id;
     let existing = listed.iter().find(own);
-    if ensure_host_matches(&*hosts, namespace, existing, &profile.host_id, &profile.display_name, profile.max_vessels).await? {
+    let wrote = match existing {
+        Some(_) => ensure_host_matches(&*hosts, namespace, existing, &profile.host_id, &profile.display_name, profile.max_vessels).await?,
+        // One a listing leaves out may be held here and unreadable: read by name, it is refused.
+        None => {
+            ensure_host_exists(&*hosts, namespace, &profile.host_id, &profile.display_name, profile.max_vessels).await?;
+            true
+        }
+    };
+    if wrote {
         listed = memory.hosts.read(&*hosts, namespace).await.map_err(|err| err.to_string())?;
         // A Host made or remade holds none of what was published.
         memory.published = None;
