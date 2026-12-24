@@ -90,6 +90,7 @@ impl Resolver {
             },
             lights,
             paired,
+            None,
         );
         let lighting = device.create_bind_group(&BindGroupDescriptor {
             label: Some("Surfel lighting"),
