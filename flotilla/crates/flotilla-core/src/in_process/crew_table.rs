@@ -7,7 +7,8 @@ use std::{collections::BTreeMap, sync::Arc};
 use flotilla_address::{Address, Kind};
 use flotilla_protocol::table::Row;
 use flotilla_resources::{
-    convoy::engine::seat_address, convoy_compose::phases, convoy_records::ConvoyRecord, lifecycle_reads::LifecycleReads, CrewWorkPhase,
+    convoy::engine::seat_address, convoy_compose::phases_known, convoy_records::ConvoyRecord, lifecycle_reads::LifecycleReads,
+    CrewWorkPhase,
 };
 use flotilla_schema::{ColumnType, Described, Layout, TableSet};
 use serde_json::json;
@@ -88,9 +89,10 @@ impl MemoryTable for CrewTable {
     }
 }
 
-/// A row for each role in `convoy`'s crews; none once it is over.
+/// A row for each role in `convoy`'s crews; none once it is over, or while its crew's records
+/// cannot be read.
 fn crew(reads: &dyn LifecycleReads, convoy: &ConvoyRecord) -> Result<Vec<Row>, String> {
-    let reading = phases(reads, convoy)?;
+    let Some(reading) = phases_known(reads, convoy)? else { return Ok(Vec::new()) };
     if reading.phase.is_terminal() {
         return Ok(Vec::new());
     }
