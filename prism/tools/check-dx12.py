@@ -43,6 +43,9 @@ def visual(exe, args):
             print(f"check-dx12.py: the views were not drawn by {WARP}", file=sys.stderr)
             print("\n".join(text.splitlines()[:20]), file=sys.stderr)
             return 1
+        for line in text.splitlines():
+            if line.startswith("- Precompiled DXIL: "):
+                print(line[2:])
         if status:
             for line in text.splitlines():
                 if line.startswith("| ") and not line.rstrip().endswith("| ok |") and not line.startswith(("| View", "| ---")):

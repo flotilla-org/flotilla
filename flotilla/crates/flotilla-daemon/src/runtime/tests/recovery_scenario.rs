@@ -195,10 +195,10 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
         ("FLOTILLA_CREW_ROLE", "coder"),
         ("FLOTILLA_NAMESPACE", NAMESPACE),
         ("FLOTILLA_TERMINAL_SESSION", coder_launch.session_name.as_str()),
-        ("GIT_AUTHOR_NAME", "flotilla-crew"),
-        ("GIT_AUTHOR_EMAIL", "flotilla-crew@flotilla.invalid"),
-        ("GIT_COMMITTER_NAME", "flotilla-crew"),
-        ("GIT_COMMITTER_EMAIL", "flotilla-crew@flotilla.invalid"),
+        ("GIT_AUTHOR_NAME", "flotilla-crew[bot]"),
+        ("GIT_AUTHOR_EMAIL", "309902803+flotilla-crew[bot]@users.noreply.github.com"),
+        ("GIT_COMMITTER_NAME", "flotilla-crew[bot]"),
+        ("GIT_COMMITTER_EMAIL", "309902803+flotilla-crew[bot]@users.noreply.github.com"),
     ] {
         assert!(coder_launch.env_vars.iter().any(|(key, value)| key == name && value == expected), "host-direct launch missing {name}");
     }

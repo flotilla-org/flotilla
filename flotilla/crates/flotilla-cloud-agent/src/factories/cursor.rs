@@ -40,7 +40,7 @@ impl Factory for CursorCodingAgentFactory {
     ) -> Result<Arc<dyn CloudAgentService>, Vec<UnmetRequirement>> {
         let mut unmet = vec![];
         if env.find_binary("agent").is_none() {
-            unmet.push(UnmetRequirement::MissingBinary("agent".into()));
+            unmet.push(env.lacks_binary("agent"));
         }
         let api_key = match env.find_env_var("CURSOR_API_KEY") {
             Some(key) => key.to_string(),

@@ -83,7 +83,7 @@ async fn docker_provisioning_mounts_interior_control_binaries_and_durable_cleat_
     assert!(opts.provisioned_mounts.is_empty(), "tool assets remain provider-neutral until the environment provider delivers them");
     assert_eq!(
         opts.tokens,
-        crew_git_identity_environment(&[]),
+        crew_git_identity_environment(),
         "tool environment belongs to the tool description; crew Git identity is a container baseline"
     );
     assert_eq!(

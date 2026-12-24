@@ -270,41 +270,6 @@ async fn drydockd_publishes_itself_to_its_configured_audience() {
     assert!(home.published().await.is_none());
 }
 
-// #5445: Tender publishes any scope but the instance's own for a grant alone. A
-// refusal leaves drydockd serving its own machine and nobody else, so hello
-// says it, naming the scope and Tender's reason; a grant and Tender's next start
-// publish it. A publication without a scope is the instance's own.
-#[tokio::test(flavor = "multi_thread")]
-async fn hello_says_how_the_publication_stands() {
-    let (mut home, away) = (Tender::start().await, Tender::start().await);
-    home.trust(&away).await;
-    let publication = |scope: &str| format!("[publication]\naudience=['{}']\n{scope}", away.fingerprint());
-    let stands = async |drydock: &Drydock, state: fn(&PublicationState) -> bool| {
-        let client = drydock.local();
-        eventually("the publication stands", || async { client.hello().await.ok()?.publication.filter(|p| state(&p.state)) }).await
-    };
-    let published = |state: &PublicationState| *state == PublicationState::Published;
-
-    let drydock = Drydock::start(&publication("scope='drydock:rehearsal'"), Some(&home)).await;
-    let refused = stands(&drydock, |state| matches!(state, PublicationState::Failed { .. })).await;
-    assert_eq!((refused.scope.as_deref(), refused.name.as_str()), (Some("drydock:rehearsal"), "drydock/api"));
-    let PublicationState::Failed { reason } = refused.state else { unreachable!() };
-    assert!(reason.contains("403") && reason.contains("denied"), "{reason}");
-    assert!(home.published().await.is_none());
-
-    let grant = format!("[[grant]]\ngrantee='{}'\nscope='drydock:rehearsal'\n", home.fingerprint());
-    std::fs::create_dir_all(&home.paths.config).unwrap();
-    std::fs::write(home.paths.config.join("config.toml"), grant).unwrap();
-    home.restart().await;
-    stands(&drydock, published).await;
-    assert!(home.published().await.is_some());
-
-    let own = Drydock::start(&publication(""), Some(&home)).await;
-    assert_eq!(stands(&own, published).await.scope, Some(format!("tender/{}", home.fingerprint())));
-    let unpublished = Drydock::start("", Some(&home)).await;
-    assert_eq!(unpublished.local().hello().await.unwrap().publication, None);
-}
-
 #[derive(Clone)]
 struct Made {
     id: String,

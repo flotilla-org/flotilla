@@ -13,7 +13,6 @@ mod daemon_http;
 mod decisions;
 mod discovery;
 mod docker;
-mod drydock_publication;
 mod environments;
 mod fearnought;
 mod feeder_activity;
@@ -22,6 +21,7 @@ pub mod front_door_call;
 mod front_door_publication;
 mod health;
 mod last_output;
+mod local_host;
 mod ports;
 mod primitives;
 mod provider_path;
@@ -41,6 +41,7 @@ mod terminal;
 mod typed_prompt;
 mod vessel_requests_controller;
 use flotilla_resources::launch_name::LaunchName;
+use local_host::{LocalHost, LocalHostFollower};
 use std::{collections::BTreeSet, path::PathBuf, sync::Arc, time::Duration};
 pub(crate) use terminal::{DELIVERY_CONFIRMATION_POLL, DELIVERY_CONFIRMATION_STABLE_FOR};
 
@@ -239,7 +240,7 @@ impl DaemonRuntime {
         let fleet = named_fleet.clone().unwrap_or_default();
         daemon.install_owner_calls(Arc::new(front_door_call::FrontDoorCalls::new(
             &daemon,
-            Arc::new(front_door_call::TenderDoors::new(&daemon, tender.clone(), fleet.clone())),
+            Arc::new(front_door_call::TenderDoors::new(&daemon, tender, fleet.clone())),
         )))?;
         phase("set_provisioning_namespace", daemon.set_provisioning_namespace(options.namespace.clone())).await;
         let aggregator_projection_state = phase("aggregator_projection_state", daemon.aggregator_projection_state()).await;
@@ -307,14 +308,10 @@ impl DaemonRuntime {
                 }
             }
         }
-        let mut drydock = daemon_config.drydock.clone();
-        let unscoped = match &mut drydock {
-            Some(drydock) => phase("resolve_drydock_publications", drydock_publication::resolve_scopes(drydock, &tender)).await,
-            None => None,
-        };
-        let (local_registry, mut drydock_conditions) =
-            result_phase("probe_local_provider_registry", probe_local_provider_registry(&daemon, &config, drydock.as_ref())).await?;
-        drydock_conditions.extend(unscoped);
+        let local_facts = daemon.environment_manager().local_facts();
+        let (local_registry, drydock_conditions) =
+            result_phase("probe_local_provider_registry", probe_local_provider_registry(&daemon, &config, daemon_config.drydock.as_ref()))
+                .await?;
         let mut profile = result_phase("build_local_profile", build_local_profile(&daemon, &local_registry)).await?;
         profile.max_vessels = daemon_config.max_vessels;
         let host_direct_environment_name = host_direct_environment_name(&profile.host_id);
@@ -475,13 +472,26 @@ impl DaemonRuntime {
         );
         past_unreadable(lifecycles.as_ref(), &own, "publish_local_host_heartbeat", published.await)?;
 
+        let local_host = LocalHost::published(Arc::clone(&local_registry), profile.clone());
+        let local_host_reads = local_host.subscribe();
         let mut tasks = lifecycle_followers;
+        tasks.push(
+            LocalHostFollower::builder()
+                .daemon(Arc::clone(&daemon))
+                .config(Arc::clone(&config))
+                .namespace(options.namespace.clone())
+                .credential_store(Arc::clone(&credential_store))
+                .runtime_health(runtime_health.clone())
+                .host(local_host)
+                .facts(local_facts)
+                .build()
+                .spawn(),
+        );
         tasks.extend([
             spawn_local_fulfilment_probe_task(
                 Arc::clone(&daemon),
                 options.namespace.clone(),
-                profile.clone(),
-                Arc::clone(&local_registry),
+                local_host_reads.clone(),
                 host_images.as_ref().map(|images| Arc::clone(&images.cache)),
                 config.state_dir().as_path().join("probe-cwd"),
                 runtime_health.host_observations.clone(),
@@ -514,7 +524,7 @@ impl DaemonRuntime {
             spawn_heartbeat_task_with_credentials(
                 Arc::clone(&daemon),
                 options.namespace.clone(),
-                profile.clone(),
+                local_host_reads.clone(),
                 Arc::new(Some(Arc::clone(&credential_store))),
                 health.clone(),
                 runtime_health.clone(),
@@ -678,6 +688,7 @@ impl DaemonRuntime {
                 )
                 .with_environment_sockets(options.environment_sockets.clone())
                 .with_ssh_host_vessels(ssh_host_vessels.clone())
+                .with_local_host(local_host_reads)
                 .with_hook_endpoint(options.hook_endpoint.clone())
                 .with_checkout_removal_concurrency(daemon_config.checkout_removal_concurrency)
                 .with_namespace(options.namespace.clone())
@@ -2004,10 +2015,6 @@ async fn compose_drydock(drydock: Option<&flotilla_config::drydock::DrydockConfi
                 continue;
             }
         };
-        // One still without a scope could not be resolved, and its host condition says so.
-        let publication = drydockd.publication.as_ref().and_then(|named| {
-            named.scope.clone().map(|scope| flotilla_protocol::provider::PublicationId { scope, name: named.name.clone() })
-        });
         for declaration in declarations {
             let name = declaration.provider;
             if registry.environment_providers.contains_key(&name) {
@@ -2015,7 +2022,7 @@ async fn compose_drydock(drydock: Option<&flotilla_config::drydock::DrydockConfi
                 clashes.push(format!("{name} (from {named})"));
                 continue;
             }
-            register_drydock_provider(registry, Arc::clone(&api), name, declaration.module, publication.clone(), drydock).await;
+            register_drydock_provider(registry, Arc::clone(&api), name, declaration.module, drydockd.publication.clone(), drydock).await;
         }
     }
     let condition = |name: &str, reason: &str, message: String| {

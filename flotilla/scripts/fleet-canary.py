@@ -165,8 +165,7 @@ def verify_baseline(report):
         version = report['toolchain'].get(tool)
         if not isinstance(version, str) or not version.startswith(tool + ' '):
             raise CanaryFailure(f'baseline {tool} toolchain missing or not runnable: {version!r}')
-    # The canary's crew holds no GitHub App credential, so its commits are by no account.
-    expected_identity = 'flotilla-crew <flotilla-crew@flotilla.invalid>'
+    expected_identity = 'flotilla-crew[bot] <309902803+flotilla-crew[bot]@users.noreply.github.com>'
     # git var reflects the identity Git will actually use, including injected
     # GIT_AUTHOR_* / GIT_COMMITTER_* overrides. The timestamp is not policy.
     for key in ('GIT_AUTHOR_IDENT', 'GIT_COMMITTER_IDENT'):

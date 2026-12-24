@@ -4869,17 +4869,6 @@
           },
           "protocol_version": {
             "type": "string"
-          },
-          "publication": {
-            "oneOf": [
-              {
-                "type": "null"
-              },
-              {
-                "$ref": "#/components/schemas/OwnPublication",
-                "description": "Server only: how drydockd's own publication through Tender stands;\nabsent when its configuration asks for none."
-              }
-            ]
           }
         }
       },
@@ -5714,32 +5703,6 @@
           }
         }
       },
-      "OwnPublication": {
-        "allOf": [
-          {
-            "$ref": "#/components/schemas/PublicationState"
-          },
-          {
-            "type": "object",
-            "required": [
-              "name"
-            ],
-            "properties": {
-              "name": {
-                "type": "string"
-              },
-              "scope": {
-                "type": [
-                  "string",
-                  "null"
-                ],
-                "description": "Absent while it is the Tender instance's own and Tender has not said\nwho that is."
-              }
-            }
-          }
-        ],
-        "description": "The Tender publication drydockd serves its API under, as its last try left\nit. It tries when it starts and whenever Tender starts."
-      },
       "Owner": {
         "type": "object",
         "required": [
@@ -6447,58 +6410,6 @@
             ]
           }
         }
-      },
-      "PublicationState": {
-        "oneOf": [
-          {
-            "type": "object",
-            "description": "The first try has not ended.",
-            "required": [
-              "state"
-            ],
-            "properties": {
-              "state": {
-                "type": "string",
-                "enum": [
-                  "pending"
-                ]
-              }
-            }
-          },
-          {
-            "type": "object",
-            "required": [
-              "state"
-            ],
-            "properties": {
-              "state": {
-                "type": "string",
-                "enum": [
-                  "published"
-                ]
-              }
-            }
-          },
-          {
-            "type": "object",
-            "description": "Not published, and why: Tender refused it or does not answer.",
-            "required": [
-              "reason",
-              "state"
-            ],
-            "properties": {
-              "reason": {
-                "type": "string"
-              },
-              "state": {
-                "type": "string",
-                "enum": [
-                  "failed"
-                ]
-              }
-            }
-          }
-        ]
       },
       "PushAccess": {
         "type": "object",

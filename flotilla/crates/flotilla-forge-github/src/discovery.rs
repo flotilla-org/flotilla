@@ -10,7 +10,7 @@ use flotilla_resources::ForgeKind;
 pub fn github_repo_slug(env: &EnvironmentBag) -> Result<String, Vec<UnmetRequirement>> {
     let mut unmet = vec![];
     if env.find_binary("gh").is_none() {
-        unmet.push(UnmetRequirement::MissingBinary("gh".into()));
+        unmet.push(env.lacks_binary("gh"));
     }
     let remote = env.find_origin_remote().filter(|(host, _, _)| {
         if env.forge_override().is_some() {

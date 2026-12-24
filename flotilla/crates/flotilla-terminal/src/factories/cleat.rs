@@ -47,7 +47,7 @@ impl Factory for CleatTerminalPoolFactory {
             // Cleat's VT engine chooses the child's terminal identity at launch.
             Ok(Arc::new(CleatTerminalPool::new(runner, binary.as_path().display().to_string(), env)))
         } else {
-            Err(vec![UnmetRequirement::MissingBinary("cleat".into())])
+            Err(vec![env.lacks_binary("cleat")])
         }
     }
 }

@@ -19,6 +19,10 @@ pub mod priority {
     pub const DEFAULT: u16 = 1000;
 }
 
+const CREW_GIT_IDENTITY_PROVENANCE: &str = "vessel/crew-identity";
+const CREW_GIT_USER_NAME: &str = "flotilla-crew[bot]";
+const CREW_GIT_USER_EMAIL: &str = "309902803+flotilla-crew[bot]@users.noreply.github.com";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum TargetId {
     GitConfig,
@@ -152,6 +156,34 @@ pub fn agent_environment_fragment(name: impl Into<String>, value: impl Into<Stri
         .value(value)
         .provenance(Provenance::new(provenance))
         .build()
+}
+
+pub fn crew_gitconfig_fragments() -> [Fragment; 2] {
+    [
+        Fragment::builder()
+            .target(TargetId::GitConfig)
+            .key(TargetKey::GitConfig(GitConfigKey::new("user", "name")))
+            .value(CREW_GIT_USER_NAME)
+            .priority(priority::DEFAULT)
+            .provenance(Provenance::new(CREW_GIT_IDENTITY_PROVENANCE))
+            .build(),
+        Fragment::builder()
+            .target(TargetId::GitConfig)
+            .key(TargetKey::GitConfig(GitConfigKey::new("user", "email")))
+            .value(CREW_GIT_USER_EMAIL)
+            .priority(priority::DEFAULT)
+            .provenance(Provenance::new(CREW_GIT_IDENTITY_PROVENANCE))
+            .build(),
+    ]
+}
+
+pub fn crew_git_identity_environment_fragments() -> [Fragment; 4] {
+    [
+        agent_environment_fragment("GIT_AUTHOR_NAME", CREW_GIT_USER_NAME, CREW_GIT_IDENTITY_PROVENANCE),
+        agent_environment_fragment("GIT_AUTHOR_EMAIL", CREW_GIT_USER_EMAIL, CREW_GIT_IDENTITY_PROVENANCE),
+        agent_environment_fragment("GIT_COMMITTER_NAME", CREW_GIT_USER_NAME, CREW_GIT_IDENTITY_PROVENANCE),
+        agent_environment_fragment("GIT_COMMITTER_EMAIL", CREW_GIT_USER_EMAIL, CREW_GIT_IDENTITY_PROVENANCE),
+    ]
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -424,6 +456,48 @@ mod tests {
     fn sugar_constants_match_the_ratified_order_and_priority_contract() {
         assert_eq!((order::FIRST, order::EARLY, order::DEFAULT, order::LATE), (0, 500, 1000, 1500));
         assert_eq!((priority::FORCE, priority::NORMAL, priority::DEFAULT), (50, 100, 1000));
+    }
+
+    #[test]
+    fn crew_gitconfig_uses_the_canonical_github_app_identity() {
+        let composed = compose(TargetId::GitConfig, crew_gitconfig_fragments()).expect("crew Git identity should compose");
+
+        assert!(composed.contents.contains("[user]\n\tname = flotilla-crew[bot]"));
+        assert!(composed.contents.contains("[user]\n\temail = 309902803+flotilla-crew[bot]@users.noreply.github.com"));
+    }
+
+    #[test]
+    fn crew_git_environment_overrides_repository_identity_on_commit() {
+        use std::process::Command;
+
+        let repo = tempfile::tempdir().expect("temporary repository");
+        let git = |args: &[&str], environment: &[(String, String)]| {
+            let mut command = Command::new("git");
+            command.arg("-C").arg(repo.path()).args(args).envs(environment.iter().cloned());
+            let output = command.output().expect("run Git");
+            assert!(output.status.success(), "Git failed: {}", String::from_utf8_lossy(&output.stderr));
+            String::from_utf8(output.stdout).expect("Git output is UTF-8")
+        };
+        git(&["init", "-q"], &[]);
+        git(&["config", "user.name", "Wrong Repo Name"], &[]);
+        git(&["config", "user.email", "wrong@example.com"], &[]);
+        let environment =
+            compose(TargetId::AgentEnvironment, crew_git_identity_environment_fragments()).expect("crew identity environment").environment;
+        git(&["commit", "--allow-empty", "-qm", "identity"], &environment);
+        assert_eq!(
+            git(&["show", "-s", "--format=%an <%ae> | %cn <%ce>", "HEAD"], &environment).trim(),
+            format!("{CREW_GIT_USER_NAME} <{CREW_GIT_USER_EMAIL}> | {CREW_GIT_USER_NAME} <{CREW_GIT_USER_EMAIL}>")
+        );
+    }
+
+    #[test]
+    fn crew_gitconfig_identity_is_a_baseline_that_explicit_fragments_can_override() {
+        let explicit = git_fragment(GitConfigKey::new("user", "email"), "developer@example.com", "vessel/explicit-identity");
+        let composed = compose(TargetId::GitConfig, crew_gitconfig_fragments().into_iter().chain([explicit]))
+            .expect("an explicit Git identity should override the crew baseline");
+
+        assert!(composed.contents.contains("[user]\n\temail = developer@example.com"));
+        assert!(!composed.contents.contains(CREW_GIT_USER_EMAIL));
     }
 
     #[test]

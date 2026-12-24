@@ -187,7 +187,6 @@ impl ProviderApi for Host {
                     recipe: m.recipe(),
                 })
                 .collect(),
-            publication: None,
         })
     }
     /// Unchanged entries keep their provider, and with it any in-memory state.

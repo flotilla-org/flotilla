@@ -25,19 +25,6 @@ another folder: the user's drydockd is reloaded only when its own configuration 
 written. The script never drops a drydock instance: remove it from `drydock.toml` first,
 once nothing runs on it.
 
-After the first install, or a change to `[drydockd.publication]`, check the host:
-
-```sh
-scripts/setup-fleet-host host.toml --check          # writes nothing
-```
-
-It fails when a file is not as described, and when the running drydockd is not published
-through Tender: a refused publication leaves this machine's crews working and every other
-home without its drydockd. Leave `scope` out of `[drydockd.publication]` unless Tender's
-`config.toml` has a `[[grant]]` for it. The scope is then this host's Tender instance's own,
-which `--check` prints for the fleet's drydock kinds to name. A flotillad older than #5445
-refuses a `daemon.toml` whose publication has no scope.
-
 Metrics: flotillad sends none. `[metrics]` makes it serve `/metrics` on loopback, for a
 scraper on the same host. `[tracing]` is where it sends traces.
 

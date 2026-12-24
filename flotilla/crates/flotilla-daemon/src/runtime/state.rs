@@ -1,5 +1,6 @@
 //! Shared controller state and standing-convoy backing inspection.
 
+use super::local_host::LocalHostReads;
 use std::{
     collections::{BTreeSet, HashMap},
     num::NonZeroUsize,
@@ -42,7 +43,10 @@ use crate::{
 pub(super) struct ControllerRuntimeState {
     pub(super) daemon: Arc<InProcessDaemon>,
     pub(super) config: Arc<ConfigStore>,
+    /// This host's providers as startup found them. Its environment providers do not change after.
     pub(super) local_registry: Arc<ProviderRegistry>,
+    /// This host's providers as they are now, where detection is followed.
+    local_host: Option<LocalHostReads>,
     pub(super) environment_providers: flotilla_discovery::registry::EnvironmentProviderRegistry,
     pub(super) local_host_ref: String,
     /// OS probe boundary, injectable for deterministic launch tests.
@@ -382,6 +386,19 @@ impl ControllerRuntimeState {
         stage_local_rustc_wrapper_async(self.config.state_dir().as_path().to_path_buf()).await
     }
 
+    pub(super) fn with_local_host(mut self, local_host: LocalHostReads) -> Self {
+        self.local_host = Some(local_host);
+        self
+    }
+
+    /// This host's providers, with those detection activated since startup.
+    pub(super) fn current_local_registry(&self) -> Arc<ProviderRegistry> {
+        match &self.local_host {
+            Some(host) => Arc::clone(&host.borrow().registry),
+            None => Arc::clone(&self.local_registry),
+        }
+    }
+
     /// Construct an unstarted runtime with default limits. Consuming builders
     /// configure it before it is shared with controller tasks through `Arc`.
     pub(super) fn new(
@@ -418,6 +435,7 @@ impl ControllerRuntimeState {
             daemon,
             config,
             local_registry,
+            local_host: None,
             local_host_ref,
             namespace: flotilla_core::in_process::DEFAULT_PROVISIONING_NAMESPACE.to_string(),
             host_direct_environment_name,

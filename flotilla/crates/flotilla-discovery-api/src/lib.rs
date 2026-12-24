@@ -13,6 +13,7 @@ pub use environment::{host_environment_keys, EnvironmentAssertion, EnvironmentBa
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_provider_runtime::{execution_context::AccountState, CommandRunner, EnvVars};
 use provider_config::ProviderConfigView;
+pub use rigging_process::discovery::NoAnswer;
 use std::sync::Arc;
 
 // ---------------------------------------------------------------------------
@@ -22,6 +23,8 @@ use std::sync::Arc;
 #[derive(Debug, Clone, PartialEq)]
 pub enum UnmetRequirement {
     MissingBinary(String),
+    /// The probe for this gave no answer, so whether it is there is not known. It is asked again.
+    Unanswered(String),
     MissingEnvVar(String),
     MissingAuth(String),
     MissingConfig(String),
@@ -38,6 +41,9 @@ impl std::fmt::Display for UnmetRequirement {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::MissingBinary(name) => write!(f, "missing binary {}", bounded_requirement_name(name)),
+            Self::Unanswered(name) => {
+                write!(f, "no answer yet from the probe for {}, which is tried again", bounded_requirement_name(name))
+            }
             Self::MissingEnvVar(name) => write!(f, "missing environment variable {}", bounded_requirement_name(name)),
             Self::MissingAuth(_) => f.write_str("authentication unavailable"),
             Self::MissingConfig(_) => f.write_str("configuration unavailable"),
@@ -180,7 +186,14 @@ pub trait HostDetector: Send + Sync {
         std::any::type_name::<Self>().to_string()
     }
 
-    async fn detect(&self, runner: &dyn CommandRunner, env: &dyn EnvVars) -> Vec<EnvironmentAssertion>;
+    /// The binary this looks for, if it is one: what stays unknown while it gives no answer.
+    fn binary(&self) -> Option<&str> {
+        None
+    }
+
+    /// What is there; nothing found means it is absent. A probe that could not finish is
+    /// [`NoAnswer`], never nothing found.
+    async fn detect(&self, runner: &dyn CommandRunner, env: &dyn EnvVars) -> Result<Vec<EnvironmentAssertion>, NoAnswer>;
 }
 
 #[async_trait]

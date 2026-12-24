@@ -31,7 +31,7 @@ pub enum HostVerbPartial {
     Status,
     /// Show host providers
     Providers,
-    /// Refresh host data
+    /// Detect the host's tools again and re-read its repositories
     Refresh { repo: Option<String> },
     /// Route a command to a host (captures remaining args)
     #[command(external_subcommand)]

@@ -19,8 +19,7 @@ fn serialized_values_match_the_document() {
         )]
         .into(),
     };
-    let hello =
-        Hello { protocol_version: PROTOCOL_VERSION.into(), host_version: "test".into(), loadable_modules: vec![], publication: None };
+    let hello = Hello { protocol_version: PROTOCOL_VERSION.into(), host_version: "test".into(), loadable_modules: vec![] };
     let environment = Environment {
         resources: None,
         caller: None,

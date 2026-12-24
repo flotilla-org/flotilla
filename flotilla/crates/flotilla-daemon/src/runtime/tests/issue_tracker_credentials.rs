@@ -23,13 +23,6 @@ const CODE_MINT: &str = r#"
     request_body: '{"repositories":["flotilla"]}'
     status: 201
     response_body: '{"token":"code-one","expires_at":"2099-01-01T00:00:00Z","permissions":{"contents":"write","issues":"write","metadata":"read","pull_requests":"write"}}'
-  - channel: http
-    method: POST
-    url: "https://api.github.com/graphql"
-    request_headers:
-      authorization: "Bearer code-one"
-    status: 200
-    response_body: '{"data":{"viewer":{"login":"flotilla-crew-rehearsal[bot]","databaseId":4987}}}'
 "#;
 
 /// The issues-only token for the wheelhouse tracker: that repository, with `issues: write` alone.
@@ -359,56 +352,6 @@ async fn a_refused_issues_only_token_is_retried_at_its_backoff() {
     fixture.session.assert_complete();
     assert_eq!(fixture.gh_token(&["issue", "comment", "918", "-R", "flotilla-org/wheelhouse", "--body", "done"]), "issues-one");
     assert!(fixture.store.github_app_refresh_failures().await.is_empty());
-}
-
-// #5445: a container's shells commit as its crews do: by the bot of the App whose credential the
-// vessel holds, which here is not the lab's.
-#[tokio::test(start_paused = true)]
-async fn a_containers_own_environment_names_the_bot_of_its_app() {
-    let fixture = TrackerDelivery::new("container-identity", &[CODE_MINT]).await;
-    let runner: Arc<dyn CommandRunner> = Arc::new(StandInGh { gh: fixture.temp.path().join("stand-in-gh") });
-    let home = fixture.temp.path().join("container-home").display().to_string();
-    let inside = Arc::clone(&runner);
-    let registry = pooled_registry_with_environment(move |id| {
-        Arc::new(TestInteriorEnvironment {
-            id,
-            image: ImageId::new("test-image"),
-            runner: inside,
-            env_vars: HashMap::from([("HOME".to_string(), home)]),
-            destroyed: Arc::new(AtomicBool::new(false)),
-        }) as EnvironmentHandle
-    });
-    let config = Arc::new(ConfigStore::with_base(fixture.temp.path().join("config")));
-    let state = Arc::new(
-        ControllerRuntimeState::new(
-            Arc::clone(&fixture.daemon),
-            Arc::clone(&config),
-            registry,
-            Some(DaemonHostPath::new(fixture.temp.path().join("flotilla.sock"))),
-            "test-host".to_string(),
-            "host-direct-test".to_string(),
-        )
-        .with_environment_tools(fixed_environment_tools(fixture.temp.path()))
-        .with_credential_store(Arc::clone(&fixture.store)),
-    );
-    let mut spec = docker_environment_spec("test-host", BTreeSet::new()).docker.expect("docker");
-    spec.env = BTreeMap::from([
-        (CREDENTIAL_REFS_ENV.to_string(), serde_json::json!([CREDENTIAL]).to_string()),
-        (CREDENTIAL_SCOPES_ENV.to_string(), serde_json::json!({ CREDENTIAL: [fixture.repository] }).to_string()),
-    ]);
-    DockerControllerRuntime { state }.provision_docker("contained", &spec).await.expect("provision");
-    fixture.session.assert_complete();
-
-    let staged = runner.writable_config_base(None, config.state_dir().as_path()).await.expect("base").join("agent-environment");
-    let shown = ProcessCommand::new("sh")
-        .args(["-c", ". \"$1\"; echo \"$GIT_AUTHOR_NAME $GIT_COMMITTER_EMAIL\"", "sh"])
-        .arg(&staged)
-        .output()
-        .expect("source the staged environment");
-    assert_eq!(
-        String::from_utf8_lossy(&shown.stdout).trim(),
-        "flotilla-crew-rehearsal[bot] 4987+flotilla-crew-rehearsal[bot]@users.noreply.github.com"
-    );
 }
 
 /// A frozen workflow whose one vessel is `requirement`.

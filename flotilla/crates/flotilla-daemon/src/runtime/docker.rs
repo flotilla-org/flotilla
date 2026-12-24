@@ -7,7 +7,7 @@ use std::{
 
 use async_trait::async_trait;
 use flotilla_config::ConfigStore;
-use flotilla_credentials::{compose_agent_environment, crew_git_identity_fragments, AgentMaterialRegistry, CredentialStore};
+use flotilla_credentials::{compose_agent_environment, AgentMaterialRegistry, CredentialStore};
 use flotilla_discovery::registry::ProviderRegistry;
 use flotilla_discovery::{run_provisioned_host_detectors, ProvisionedDetection};
 use flotilla_discovery_api::EnvironmentBag;
@@ -432,16 +432,12 @@ impl DockerControllerRuntime {
 
         let container_id = handle.backing_id().to_string();
         // The vessel's work credentials land aboard now; each crew's launch reads its own.
-        let mut delivered = Vec::new();
         if let Some(store) = &self.state.credential_store {
-            match store
+            if let Err(error) = store
                 .prepare_scoped_with_permissions(name, &credential_refs, &credential_scopes, &credential_permissions, handle.runner())
                 .await
             {
-                Ok(environment) => delivered = environment,
-                Err(error) => {
-                    return Err(discard_failed_environment(&handle, Some(store), self.state.agent_material.as_deref(), name, error).await)
-                }
+                return Err(discard_failed_environment(&handle, Some(store), self.state.agent_material.as_deref(), name, error).await);
             }
         } else if !credential_refs.is_empty() {
             return Err(discard_failed_environment(
@@ -469,13 +465,9 @@ impl DockerControllerRuntime {
             },
             None => Vec::new(),
         };
-        let resolved_agent_environment = compose_agent_environment(
-            resolved_credential_fragments
-                .into_iter()
-                .chain(agent_material_fragments.iter().cloned())
-                .chain(crew_git_identity_fragments(&delivered)),
-        )
-        .expect("resolved fragments preserve the successfully checked agent environment claims");
+        let resolved_agent_environment =
+            compose_agent_environment(resolved_credential_fragments.into_iter().chain(agent_material_fragments.iter().cloned()))
+                .expect("resolved fragments preserve the successfully checked agent environment claims");
         if let Err(error) =
             stage_agent_environment(&*handle.runner(), self.state.config.state_dir().as_path(), &resolved_agent_environment.contents).await
         {

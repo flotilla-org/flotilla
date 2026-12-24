@@ -52,7 +52,7 @@ impl Factory for GitHubIssueProviderFactory {
         runner: Arc<dyn CommandRunner>,
     ) -> Result<Arc<dyn IssueProvider>, Vec<UnmetRequirement>> {
         if env.find_binary("gh").is_none() {
-            return Err(vec![UnmetRequirement::MissingBinary("gh".into())]);
+            return Err(vec![env.lacks_binary("gh")]);
         }
         let cache = self.caches.of(env.github_reader(), config.state_dir().as_path(), "boards");
         let identity = env.github_reader().map_or_else(|| HOST_IDENTITY.into(), credential_identity);

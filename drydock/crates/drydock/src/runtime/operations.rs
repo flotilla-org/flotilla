@@ -66,7 +66,6 @@ impl ProviderApi for Runtime {
                     recipe: module.recipe(),
                 })
                 .collect(),
-            publication: None,
         })
     }
     async fn configure(&self, update: ConfigUpdate) -> ApiResult<()> {

@@ -35,9 +35,9 @@ use tokio::sync::{Mutex, OnceCell};
 use url::Url;
 
 use crate::capture::{self, CapturedCredential, CapturedEgress, HeaderForm, InjectedHeader, PLACEHOLDER};
-use crate::crew_identity::{default_gitconfig_fragments, CrewIdentity, BOT_QUERY};
 use crate::vessel_config::agent_environment_fragment;
 use crate::vessel_config::compose;
+use crate::vessel_config::crew_gitconfig_fragments;
 use crate::vessel_config::Fragment;
 use crate::vessel_config::GitConfigKey;
 use crate::vessel_config::Merge;
@@ -169,16 +169,12 @@ impl std::fmt::Display for GithubAppMintError {
 trait GithubAppTokenMinter: Send + Sync {
     async fn resolve_installation(&self, request: &GithubAppInstallationRequest) -> Result<u64, GithubAppMintError>;
     async fn mint(&self, request: &GithubAppMintRequest) -> Result<GithubAppToken, GithubAppMintError>;
-    /// The bot of the App whose installation `token` was minted for.
-    async fn bot(&self, installation_id: u64, token: &str) -> Result<CrewIdentity, String>;
 }
 
 struct RealGithubAppTokenMinter {
     env: Arc<dyn EnvVars>,
     http: Arc<dyn HttpClient>,
     clock: Arc<dyn Clock>,
-    /// Each installation's bot, which never changes: asked once in the daemon's life.
-    bots: Mutex<BTreeMap<u64, CrewIdentity>>,
 }
 
 struct GithubAppMinting {
@@ -195,31 +191,6 @@ impl GithubAppTokenMinter for RealGithubAppTokenMinter {
             }
             GithubAppSigner::FlotillaWork(relay) => self.flotilla_work_installation(relay, &request.repository).await,
         }
-    }
-
-    async fn bot(&self, installation_id: u64, token: &str) -> Result<CrewIdentity, String> {
-        if let Some(bot) = self.bots.lock().await.get(&installation_id) {
-            return Ok(bot.clone());
-        }
-        let url = "https://api.github.com/graphql";
-        let request = rigging_tls::client()
-            .post(url)
-            .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"))
-            .json(&serde_json::json!({ "query": BOT_QUERY }))
-            .build()
-            .map_err(|error| format!("build the request for the App's bot account: {error}"))?;
-        let response = self
-            .http
-            .execute(request, &ChannelLabel::http_from_url(url))
-            .await
-            .map_err(|error| format!("ask GitHub for the App's bot account: {error}"))?;
-        if !response.status().is_success() {
-            let detail = String::from_utf8_lossy(response.body());
-            return Err(format!("ask GitHub for the App's bot account: GitHub returned HTTP {}: {detail}", response.status()));
-        }
-        let bot = CrewIdentity::from_answer(response.body())?;
-        self.bots.lock().await.insert(installation_id, bot.clone());
-        Ok(bot)
     }
 
     async fn mint(&self, request: &GithubAppMintRequest) -> Result<GithubAppToken, GithubAppMintError> {
@@ -451,7 +422,7 @@ pub struct CredentialStore {
     reads: CredentialReads,
     namespace: String,
     env: Arc<dyn EnvVars>,
-    host_bag: EnvironmentBag,
+    host_bag: std::sync::Mutex<EnvironmentBag>,
     host_runner: Arc<dyn CommandRunner>,
     clock: Arc<dyn Clock>,
     github_app_minter: Arc<dyn GithubAppTokenMinter>,
@@ -464,7 +435,7 @@ pub struct CredentialStore {
     capability_endpoints: Mutex<BTreeMap<(String, String), BTreeMap<String, String>>>,
     ledger_delivery_environment: Mutex<BTreeMap<String, LedgerDeliveryRecord>>,
     materials: Mutex<BTreeMap<(String, String), String>>,
-    git_config_fragments: Mutex<BTreeMap<String, BTreeMap<String, Vec<Fragment>>>>,
+    git_config_fragments: Mutex<BTreeMap<String, BTreeMap<String, Fragment>>>,
     github_app_deliveries: Mutex<GithubAppDeliveries>,
     github_app_delivery_locks: Mutex<GithubAppDeliveryLocks>,
     github_app_adoption_failures: Mutex<BTreeMap<String, usize>>,
@@ -941,6 +912,11 @@ impl GitCredentialPreflight {
 }
 
 impl CredentialStore {
+    /// The host's facts as detection has them now, in place of those the store was built with.
+    pub fn set_host_bag(&self, host_bag: EnvironmentBag) {
+        *self.host_bag.lock().expect("host facts lock poisoned") = host_bag;
+    }
+
     /// Remove staging files left by a previous daemon process. The current
     /// config base can differ from the previous one when XDG_RUNTIME_DIR
     /// becomes available, so inspect the state fallback as well.
@@ -987,8 +963,7 @@ impl CredentialStore {
         state_dir: PathBuf,
     ) -> Self {
         let clock: Arc<dyn Clock> = Arc::new(SystemClock);
-        let github_app_minter =
-            Arc::new(RealGithubAppTokenMinter { env: Arc::clone(&env), http, clock: Arc::clone(&clock), bots: Default::default() });
+        let github_app_minter = Arc::new(RealGithubAppTokenMinter { env: Arc::clone(&env), http, clock: Arc::clone(&clock) });
         Self::new_with_github_app_minter(
             reads,
             namespace,
@@ -1013,7 +988,7 @@ impl CredentialStore {
             reads,
             namespace: namespace.to_string(),
             env,
-            host_bag,
+            host_bag: std::sync::Mutex::new(host_bag),
             host_runner,
             clock: github_app.clock,
             github_app_minter: github_app.minter,
@@ -1361,16 +1336,6 @@ impl CredentialStore {
                     ));
                 }
             }
-            // The bot its pull requests are opened by is who the crew's commits are by.
-            let identity = match &resolved.github_app {
-                Some((request, _, _)) => Some(
-                    self.github_app_minter
-                        .bot(request.installation_id, material)
-                        .await
-                        .map_err(|error| bounded_adapter_error(name, "github-app", &error.replace(material, "[redacted]")))?,
-                ),
-                None => None,
-            };
             let delivered = match self
                 .prepare_adapter(environment_ref, name, spec, material, Arc::clone(&runner), already_prepared, delivery_paths.as_ref())
                 .await
@@ -1391,7 +1356,6 @@ impl CredentialStore {
                     .collect::<BTreeMap<_, _>>(),
             );
             env.extend(delivered.env);
-            env.extend(identity.iter().flat_map(CrewIdentity::environment));
             if let Some((request, expires_at, effective_permissions)) = resolved.github_app {
                 let paths = delivery_paths.as_ref().expect("GitHub App adapter resolves delivery paths");
                 pending_github_deliveries.push((
@@ -1424,8 +1388,7 @@ impl CredentialStore {
             }
             if let Some(git_credential) = delivered.git_credential {
                 git_config_owner.get_or_insert_with(|| (name.clone(), spec.consumer.adapter_name().to_string(), cache_key.clone()));
-                let identity = identity.iter().flat_map(CrewIdentity::gitconfig_fragments);
-                new_git_config_fragments.insert(name.clone(), std::iter::once(git_credential.fragment).chain(identity).collect::<Vec<_>>());
+                new_git_config_fragments.insert(name.clone(), git_credential.fragment);
                 if let Some(preflight) = git_credential.preflight {
                     pending_git_preflights.push(
                         PendingGitPreflight::builder()
@@ -1445,7 +1408,7 @@ impl CredentialStore {
             let mut composed_fragments = fragments_by_environment.get(environment_ref).cloned().unwrap_or_default();
             composed_fragments.extend(new_git_config_fragments);
             let gitconfig =
-                match compose(TargetId::GitConfig, default_gitconfig_fragments().chain(composed_fragments.values().flatten().cloned())) {
+                match compose(TargetId::GitConfig, crew_gitconfig_fragments().into_iter().chain(composed_fragments.values().cloned())) {
                     Ok(gitconfig) => gitconfig,
                     Err(error) => return Err(format!("compose shared Git config: {error}")),
                 };
@@ -1932,7 +1895,7 @@ impl CredentialStore {
                     .await
                     .map_err(|error| format!("remove settled Git credential configuration: {error}"))?;
             } else {
-                let gitconfig = compose(TargetId::GitConfig, default_gitconfig_fragments().chain(fragments.values().flatten().cloned()))
+                let gitconfig = compose(TargetId::GitConfig, crew_gitconfig_fragments().into_iter().chain(fragments.values().cloned()))
                     .map_err(|error| format!("compose active Git credential configuration: {error}"))?;
                 runner
                     .write_file(&paths.git_config, &gitconfig.contents)
@@ -2385,7 +2348,9 @@ impl CredentialStore {
                 tokio::fs::metadata(self.expand_path(path)).await.is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
             }
             CredentialSource::Env { name } => self.env.get(name).is_some_and(|value| !value.trim().is_empty()),
-            CredentialSource::IssueCommand { command, .. } => self.host_bag.find_binary(command).is_some(),
+            CredentialSource::IssueCommand { command, .. } => {
+                self.host_bag.lock().expect("host facts lock poisoned").find_binary(command).is_some()
+            }
             CredentialSource::GithubApp { app_id_path, private_key_path } => {
                 let app_id = tokio::fs::metadata(self.expand_path(app_id_path)).await;
                 let private_key = tokio::fs::metadata(self.expand_path(private_key_path)).await;
@@ -3420,10 +3385,6 @@ mod tests {
 
     #[async_trait]
     impl GithubAppTokenMinter for BlockingGithubAppTokenMinter {
-        async fn bot(&self, _: u64, _: &str) -> Result<CrewIdentity, String> {
-            CrewIdentity::from_answer(br#"{"data":{"viewer":{"login":"example-crew[bot]","databaseId":7}}}"#)
-        }
-
         async fn resolve_installation(&self, _request: &GithubAppInstallationRequest) -> Result<u64, GithubAppMintError> {
             Err(GithubAppMintError::Other("unexpected installation resolution".to_string()))
         }
@@ -3454,10 +3415,6 @@ mod tests {
 
     #[async_trait]
     impl GithubAppTokenMinter for FakeGithubAppTokenMinter {
-        async fn bot(&self, _: u64, _: &str) -> Result<CrewIdentity, String> {
-            CrewIdentity::from_answer(br#"{"data":{"viewer":{"login":"example-crew[bot]","databaseId":7}}}"#)
-        }
-
         async fn resolve_installation(&self, _request: &GithubAppInstallationRequest) -> Result<u64, GithubAppMintError> {
             Err(GithubAppMintError::Other("unexpected installation resolution".to_string()))
         }
@@ -3616,10 +3573,6 @@ mod tests {
             }
             #[async_trait]
             impl GithubAppTokenMinter for Minter {
-                async fn bot(&self, _: u64, _: &str) -> Result<CrewIdentity, String> {
-                    CrewIdentity::from_answer(br#"{"data":{"viewer":{"login":"example-crew[bot]","databaseId":7}}}"#)
-                }
-
                 async fn resolve_installation(&self, _: &GithubAppInstallationRequest) -> Result<u64, GithubAppMintError> {
                     Ok(1)
                 }
@@ -4770,11 +4723,6 @@ interactions:
     response_body: '{"token":"one","expires_at":"2026-08-03T17:00:00Z"}'
   - channel: http
     method: POST
-    url: "https://api.github.com/graphql"
-    status: 200
-    response_body: '{"data":{"viewer":{"login":"example-crew[bot]","databaseId":7}}}'
-  - channel: http
-    method: POST
     url: "https://api.github.com/app/installations/9876/access_tokens"
     request_body: '{"repositories":["flotilla"]}'
     status: 404
@@ -4790,11 +4738,6 @@ interactions:
     request_body: '{"repositories":["flotilla"]}'
     status: 201
     response_body: '{"token":"two","expires_at":"2026-08-03T18:00:00Z"}'
-  - channel: http
-    method: POST
-    url: "https://api.github.com/graphql"
-    status: 200
-    response_body: '{"data":{"viewer":{"login":"example-crew[bot]","databaseId":7}}}'
 "#;
         let session = Session::replaying_from_str(fixture, Masks::new());
         let runner = Arc::new(RecordingRunner::default());
@@ -4889,14 +4832,6 @@ interactions:
     response_body: '{"token":"minted-one","expires_at":"2026-08-03T17:00:00Z","permissions":{"contents":"write"},"repositories":["flotilla"]}'
   - channel: http
     method: POST
-    url: "https://api.github.com/graphql"
-    request_headers:
-      authorization: "Bearer minted-one"
-    request_body: '{"query":"{viewer{login databaseId}}"}'
-    status: 200
-    response_body: '{"data":{"viewer":{"login":"flotilla-crew-rehearsal[bot]","databaseId":4987}}}'
-  - channel: http
-    method: POST
     url: "https://relay.example/i/lab/github/tokens"
     request_headers:
       authorization: "Bearer consumer-two"
@@ -4917,12 +4852,6 @@ interactions:
         let scopes = BTreeMap::from([("github-app".to_string(), BTreeSet::from([repository_key]))]);
         let delivered = store.prepare_scoped("env-a", &refs, &scopes, runner.clone()).await.expect("first preparation");
         assert!(delivered.contains(&("PR_SHEPHERD_AS".to_string(), "configured-crew[bot]".to_string())));
-        // #5445: its commits are by the bot of the App that minted its token, asked for once.
-        for role in ["AUTHOR", "COMMITTER"] {
-            let email = "4987+flotilla-crew-rehearsal[bot]@users.noreply.github.com";
-            assert!(delivered.contains(&(format!("GIT_{role}_NAME"), "flotilla-crew-rehearsal[bot]".to_string())));
-            assert!(delivered.contains(&(format!("GIT_{role}_EMAIL"), email.to_string())));
-        }
         let written = |token: &str| runner.writes.lock().expect("writes lock").iter().any(|(_, contents)| contents.trim() == token);
         assert!(written("minted-one"));
         tokio::fs::write(&token_file, "consumer-two\n").await.expect("rotate consumer token");
@@ -5018,7 +4947,6 @@ interactions:
             env: Arc::new(TestEnv::default()),
             http: Arc::new(ReplayHttpClient::new(session.clone())),
             clock: Arc::new(VirtualClock::new("2026-08-03T16:00:00Z".parse().expect("time"))),
-            bots: Default::default(),
         };
         let error = minter
             .resolve_installation(&GithubAppInstallationRequest {
@@ -5089,14 +5017,6 @@ interactions:
     response_body: '{"token":"installation-token-one","expires_at":"2026-08-03T17:00:00Z"}'
   - channel: http
     method: POST
-    url: "https://api.github.com/graphql"
-    request_headers:
-      authorization: "Bearer installation-token-one"
-    request_body: '{"query":"{viewer{login databaseId}}"}'
-    status: 200
-    response_body: '{"data":{"viewer":{"login":"flotilla-crew-rehearsal[bot]","databaseId":4987}}}'
-  - channel: http
-    method: POST
     url: "https://api.github.com/app/installations/9876/access_tokens"
     request_headers:
       accept: "application/vnd.github+json"
@@ -5145,9 +5065,7 @@ interactions:
             .iter()
             .any(|(path, contents)| path.ends_with("credentials/github-app/git-credential-github-app")
                 && contents.contains("GITHUB_TOKEN_FILE")));
-        assert!(writes
-            .iter()
-            .any(|(path, contents)| path.ends_with("credentials/gitconfig") && contents.contains("name = flotilla-crew-rehearsal[bot]")));
+        assert!(writes.iter().any(|(path, contents)| path.ends_with("credentials/gitconfig") && contents.contains("flotilla-crew")));
         drop(writes);
         let calls = runner.calls.lock().expect("calls lock");
         assert_eq!(
@@ -5255,7 +5173,6 @@ interactions:
             env: Arc::new(TestEnv::default()),
             http: Arc::new(ReplayHttpClient::new(session.clone())),
             clock: Arc::new(VirtualClock::new(now)),
-            bots: Default::default(),
         };
         let result = minter
             .mint(&GithubAppMintRequest {
@@ -5301,7 +5218,6 @@ interactions:
             env: Arc::new(TestEnv::default()),
             http: Arc::new(ReplayHttpClient::new(session.clone())),
             clock: Arc::new(VirtualClock::new("2026-08-03T16:00:00Z".parse().expect("time"))),
-            bots: Default::default(),
         };
         let result = minter
             .mint(&GithubAppMintRequest {
@@ -6002,7 +5918,7 @@ interactions:
                 environment_ref.to_string(),
                 BTreeMap::from([(
                     "github".to_string(),
-                    vec![git_credential_fragment("github", "gh", "https://github.com", "!gh auth git-credential")],
+                    git_credential_fragment("github", "gh", "https://github.com", "!gh auth git-credential"),
                 )]),
             );
         }
@@ -6127,7 +6043,7 @@ interactions:
         let writes = runner.writes.lock().expect("writes lock");
         assert_eq!(writes.as_slice(), &[(
             PathBuf::from("/tmp/flotilla-test-state/credentials/gitconfig"),
-            "# fragment: credential/gh github\n[credential \"https://github.com\"]\n\thelper = !gh auth git-credential\n\n# fragment: vessel/crew-identity\n[user]\n\temail = flotilla-crew@flotilla.invalid\n\n# fragment: vessel/crew-identity\n[user]\n\tname = flotilla-crew\n".to_string()
+            "# fragment: credential/gh github\n[credential \"https://github.com\"]\n\thelper = !gh auth git-credential\n\n# fragment: vessel/crew-identity\n[user]\n\temail = 309902803+flotilla-crew[bot]@users.noreply.github.com\n\n# fragment: vessel/crew-identity\n[user]\n\tname = flotilla-crew[bot]\n".to_string()
         )]);
         let calls = runner.calls.lock().expect("calls lock");
         assert!(calls.iter().any(|(cmd, args, input)| {
@@ -6377,7 +6293,7 @@ interactions:
             writes[2],
             (
                 PathBuf::from("/tmp/flotilla-test-state/credentials/gitconfig"),
-                "# fragment: credential/git-http-token lab-forgejo\n[credential \"https://forgejo.lab\"]\n\thelper = !/bin/sh '/tmp/flotilla-test-state/credentials/lab-forgejo/git-credential-http-token'\n\n# fragment: vessel/crew-identity\n[user]\n\temail = flotilla-crew@flotilla.invalid\n\n# fragment: vessel/crew-identity\n[user]\n\tname = flotilla-crew\n".to_string()
+                "# fragment: credential/git-http-token lab-forgejo\n[credential \"https://forgejo.lab\"]\n\thelper = !/bin/sh '/tmp/flotilla-test-state/credentials/lab-forgejo/git-credential-http-token'\n\n# fragment: vessel/crew-identity\n[user]\n\temail = 309902803+flotilla-crew[bot]@users.noreply.github.com\n\n# fragment: vessel/crew-identity\n[user]\n\tname = flotilla-crew[bot]\n".to_string()
             )
         );
         let protected = runner.protected_writes.lock().expect("protected writes lock");

@@ -121,7 +121,7 @@ fn main() -> Check<()> {
     let drawn_by = gpu::describe(&adapter.get_info());
     let compared_with = fs::read_to_string(reference.join("adapter.txt"))
         .unwrap_or_else(|_| "an unnamed adapter".into());
-    let (device, queue) = gpu::block_on(adapter.request_device(&Default::default()))?;
+    let (device, queue) = gpu::device(&adapter)?;
     for dir in [&images, &reduced, &comparison] {
         fs::create_dir_all(dir)?;
     }
@@ -169,9 +169,16 @@ fn main() -> Check<()> {
     } else {
         format!("{failures} checks failed over {views} views drawn.")
     };
+    let (loaded, compiled) = prism_world::dxil_status();
+    let dxil = if loaded + compiled > 0 {
+        format!("- Precompiled DXIL: {loaded} passes loaded it, {compiled} compiled by wgpu\n")
+    } else {
+        String::new()
+    };
     let report = format!(
         "# Prism visual fixtures\n\n\
          - Drawn by: {drawn_by}\n\
+         {dxil}\
          - Reference: {}\n\
          - Limits per view: mean difference {MEAN} of 255, and {OFF_SHARE}% of \
          {CELL} × {CELL} pixel cells more than {OFF} of 255 off\n\n\

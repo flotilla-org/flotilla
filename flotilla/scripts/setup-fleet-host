@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Prepare this host for a fleet: flotillad's, the follower's and drydockd's configuration.
 
-    setup-fleet-host FILE [--drydockd-only] [--check]
+    setup-fleet-host FILE [--drydockd-only]
 
 FILE describes the host, in TOML (`-` reads it from stdin). From it this writes, under
 `$XDG_CONFIG_HOME` (else `~/.config`):
@@ -20,10 +20,6 @@ that is already so. Tables it does not manage (`[manifests]`, `[[blob_stores]]`,
 
 --drydockd-only writes drydockd's part alone, and needs `fleet` and `[drydockd]` alone. It
 refuses unless daemon.toml already names this drydockd.
-
---check writes nothing and starts nothing. It fails, naming each, when a file is not as FILE
-describes, and when the running drydockd is not published through Tender as described: refused
-by Tender, it serves this machine and no other. It does not check the engines again.
 
 Every engine is checked before drydock.toml names it: it is rootless or rootful as described,
 uses the systemd cgroup driver, and holds a container to limits. For that it runs a container of
@@ -61,10 +57,8 @@ both limits inside it, and removes it.
 
     [drydockd.publication]            # optional: publish drydockd through Tender
     audience = ["<fingerprint>"]      #   the Tender instances of the homes that may use it
-    name = "drydock/api"              #   with its scope, what the fleet's drydock kinds name it by
-    # scope = "drydock:rehearsal"     #   optional: absent, this host's Tender instance's own
-                                      #   (tender/<fingerprint>). Tender refuses any other
-                                      #   without a [[grant]] in its config.toml
+    scope = "drydock:rehearsal"       #   what the fleet's drydock kinds name it by
+    name = "drydock/api"
 
     [drydockd.box.b3]                 # an ssh_host instance: another machine, reached over SSH
     address = "b3.example"
@@ -238,10 +232,7 @@ class Drydockd:
             audience = published.take("audience", list)
             if not audience or not all(isinstance(f, str) and re.fullmatch(r"[0-9a-f]{64}", f) for f in audience):
                 raise Refused("drydockd.publication.audience must name Tender instances by their fingerprints, at least one")
-            self.publication = {"name": published.take("name"), "audience": audience}
-            # Not guessed when absent: drydockd and flotillad each ask Tender for its own.
-            if scope := published.take("scope", absent=None):
-                self.publication["scope"] = scope
+            self.publication = {"scope": published.take("scope"), "name": published.take("name"), "audience": audience}
             published.done()
         table.done()
 
@@ -363,7 +354,7 @@ class Description:
         if self.drydockd:
             named = {"socket": str(DRYDOCK_SOCKET)}
             if self.drydockd.publication:
-                named["publication"] = {key: value for key, value in self.drydockd.publication.items() if key != "audience"}
+                named["publication"] = {key: self.drydockd.publication[key] for key in ("scope", "name")}
             drydock["drydockd"] = [named]
         return {**document, "drydock": drydock} if drydock else document
 
@@ -554,21 +545,6 @@ systemctl show -p Id -p MemoryMax "user@$uid.service" "user-$uid.slice" user.sli
         print(f"setup-fleet-host: {self.name}: {name} written to {path} with MemoryMax={limit}")
 
 
-def ask_socket(path, method, url, body=None, timeout=60):
-    """The status and body an HTTP server on a Unix socket answers with."""
-    connection = http.client.HTTPConnection("localhost", timeout=timeout)
-    # http.client dials TCP alone.
-    connection.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    connection.sock.settimeout(timeout)
-    try:
-        connection.sock.connect(str(path))
-        connection.request(method, url, json.dumps(body) if body is not None else None, {"Content-Type": "application/json"})
-        response = connection.getresponse()
-        return response.status, response.read()
-    finally:
-        connection.close()
-
-
 class Engine:
     """A Docker Engine's API, on a socket on this host."""
 
@@ -576,17 +552,26 @@ class Engine:
         self.name, self.path = name, str(path)
 
     def ask(self, method, route, body=None, allowed=(), timeout=60):
+        connection = http.client.HTTPConnection("localhost", timeout=timeout)
+        # http.client dials TCP alone; the engine listens on a Unix socket.
+        connection.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        connection.sock.settimeout(timeout)
         try:
-            status, answer = ask_socket(self.path, method, f"/v1.44{route}", body, timeout)
+            connection.sock.connect(self.path)
+            connection.request(method, f"/v1.44{route}", json.dumps(body) if body is not None else None, {"Content-Type": "application/json"})
+            response = connection.getresponse()
+            answer = response.read()
         except (OSError, http.client.HTTPException) as error:
             raise Refused(f"{self.name}: no Docker Engine answers: {error}") from None
-        if status >= 400 and status not in allowed:
+        finally:
+            connection.close()
+        if response.status >= 400 and response.status not in allowed:
             try:
                 answer = json.loads(answer)["message"]
             except (ValueError, KeyError, TypeError):
                 answer = answer.decode(errors="replace")
-            raise Refused(f"{self.name}: the Docker Engine answered {method} {route.split('?')[0]} with {status}: {answer.strip()[-2000:]}")
-        return status, answer
+            raise Refused(f"{self.name}: the Docker Engine answered {method} {route.split('?')[0]} with {response.status}: {answer.strip()[-2000:]}")
+        return response.status, answer
 
     def info(self, mode):
         """What the engine says of itself; refused when it is not `mode` or cannot hold limits."""
@@ -703,9 +688,9 @@ def reload_drydockd():
         systemctl("try-reload-or-restart", "drydockd.service")
 
 
-def plan(description, drydockd_only):
-    """What to write, as (path, text), a text of None where it is so already; and the owner drop-in."""
+def setup(description, drydockd_only):
     fleet, drydockd = description.fleet, description.drydockd
+    # Everything that can refuse comes first; then nothing is left half written.
     writes, owner = [], None
     if drydockd_only:
         daemon = tomllib.loads(DAEMON.read_text()) if DAEMON.exists() else {}
@@ -715,59 +700,12 @@ def plan(description, drydockd_only):
         writes.append((DAEMON, plan_toml(DAEMON, fleet, description.daemon_document)))
         writes += plan_follow(fleet, description.follow)
         owner = plan_owner(fleet, description.package_owner)
-    writes.append((DRYDOCK, plan_toml(DRYDOCK, fleet, drydockd.document) if drydockd else None))
-    return writes, owner
-
-
-def publication_problem(wanted):
-    """Why other machines cannot reach the running drydockd as `wanted` publishes it, or None. It is
-    drydockd that publishes, when it starts and when Tender does, and says how that went."""
-    under = f"under scope {json.dumps(wanted['scope'])}" if "scope" in wanted else "under its Tender instance's own scope"
-    unknown = f"whether drydockd is published {under} is not known: "
-    try:
-        status, answer = ask_socket(DRYDOCK_SOCKET, "GET", "/v1/hello")
-        stands = json.loads(answer).get("publication") if status == 200 else None
-    except (OSError, ValueError, AttributeError, http.client.HTTPException) as error:
-        return f"{unknown}no drydockd answers at {DRYDOCK_SOCKET}: {error}"
-    if status != 200:
-        return f"{unknown}drydockd at {DRYDOCK_SOCKET} answered {status}"
-    if not stands:
-        return f"{unknown}the running drydockd names no publication; it is an older build, or has not read {DRYDOCK}"
-    scope = stands.get("scope")
-    described = scope == wanted["scope"] if "scope" in wanted else scope is None or scope.startswith("tender/")
-    if stands["name"] != wanted["name"] or not described:
-        return f"drydockd has not read {DRYDOCK}: it publishes {stands['name']} under scope {json.dumps(scope)}, not {wanted['name']} {under}"
-    if stands["state"] == "published":
-        print(f"setup-fleet-host: drydockd is published as {stands['name']} under scope {json.dumps(scope)}")
-        return None
-    if stands["state"] == "pending":
-        return f"{unknown}drydockd is still asking Tender; check again"
-    advice = ("; Tender refuses a scope that is not its instance's own without a [[grant]] in its config.toml: leave drydockd.publication.scope"
-              " out, or add the grant" if "scope" in wanted else "")
-    return f"drydockd is not published {under}, so no other machine can use it: {stands.get('reason')}{advice}"
-
-
-def check(description, drydockd_only):
-    writes, owner = plan(description, drydockd_only)
-    problems = [f"{path} is not as described" for path, text in writes if text is not None]
-    if owner:
-        problems.append(f"{owner[0]} is not as described")
-    if description.drydockd and description.drydockd.publication and (problem := publication_problem(description.drydockd.publication)):
-        problems.append(problem)
-    if problems:
-        raise Refused("\nsetup-fleet-host: ".join(problems))
-    print(f"setup-fleet-host: fleet {description.fleet}: this host is as described")
-
-
-def setup(description, drydockd_only):
-    fleet, drydockd = description.fleet, description.drydockd
-    # Everything that can refuse comes first; then nothing is left half written.
-    writes, owner = plan(description, drydockd_only)
+    drydock = plan_toml(DRYDOCK, fleet, drydockd.document) if drydockd else None
     for line in check_engines(drydockd, fleet) if drydockd else []:
         print(f"setup-fleet-host: {line}")
 
     changed = []
-    for path, text in writes:
+    for path, text in [*writes, (DRYDOCK, drydock)]:
         if text is not None:
             replace(path, text)
             changed.append(path)
@@ -779,7 +717,7 @@ def setup(description, drydockd_only):
     if not drydockd_only and "source_dir" in description.follow:
         for part in ("packages", "channels"):
             Path(description.follow["source_dir"], part).mkdir(parents=True, exist_ok=True)
-    if DRYDOCK in changed:
+    if drydock:
         reload_drydockd()
     print(f"setup-fleet-host: fleet {fleet}: " + (f"wrote {', '.join(map(str, changed))}" if changed else "nothing to change"))
 
@@ -788,13 +726,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("file")
     parser.add_argument("--drydockd-only", action="store_true")
-    parser.add_argument("--check", action="store_true")
     options = parser.parse_args()
     # A stopped run still removes its container and its SSH connections.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     try:
         text = sys.stdin.read() if options.file == "-" else Path(options.file).read_text()
-        (check if options.check else setup)(Description(tomllib.loads(text), options.drydockd_only), options.drydockd_only)
+        setup(Description(tomllib.loads(text), options.drydockd_only), options.drydockd_only)
     except (Refused, ValidationError, OSError, tomllib.TOMLDecodeError) as error:
         sys.exit(f"setup-fleet-host: {error}")
 

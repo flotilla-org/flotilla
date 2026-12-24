@@ -142,25 +142,6 @@ class Api(http.server.BaseHTTPRequestHandler):
     do_GET = do_POST = do_DELETE = handle_any
 
 
-class Drydockd(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
-    """The running drydockd's API socket: its hello, saying of its publication `stands`."""
-    daemon_threads = True
-
-    class Hello(Api):
-        def do_GET(self):
-            hello = {"protocol_version": "x", "host_version": "x", "loadable_modules": []}
-            stands = self.server.stands
-            self.answer(200, {**hello, "publication": stands} if stands else hello)
-
-    def __init__(self, path):
-        self.stands = None
-        path.parent.mkdir(parents=True, exist_ok=True)
-        super().__init__(str(path), self.Hello)
-        threading.Thread(target=self.serve_forever, kwargs={"poll_interval": 0.01}).start()
-
-    close = Engine.close
-
-
 def toml(value):
     """A description as TOML, every table inline."""
     if isinstance(value, dict):
@@ -237,10 +218,10 @@ class Host(unittest.TestCase):
         self.assertEqual(done.returncode, 0, done.stderr)
         return done.stdout
 
-    def refuse(self, description, *stated, arguments=()):
+    def refuse(self, description, *stated):
         """Refused with `stated`, and no file changed."""
         before = self.files()
-        done = self.setup(description, *arguments)
+        done = self.setup(description)
         self.assertNotEqual(done.returncode, 0, done.stdout)
         for part in stated:
             self.assertIn(part, done.stderr)
@@ -292,8 +273,7 @@ class SetupFleetHost(Host):
                          drydockd={**self.boxed("b3", slice="crews.slice", slice_memory_max="4GiB"),
                                    "publication": {"audience": [FINGERPRINT], "scope": "s", "name": "n"}})
         # Not required, or (an engine's box) refused by another name.
-        skipped = {("relay",), ("tracing",), ("metrics",), ("drydockd",), ("drydockd", "publication"), ("drydockd", "publication", "scope"),
-                   ("drydockd", "box"),
+        skipped = {("relay",), ("tracing",), ("metrics",), ("drydockd",), ("drydockd", "publication"), ("drydockd", "box"),
                    ("drydockd", "engine", "b3-docker", "box")}
 
         def paths(table, at=()):
@@ -465,45 +445,6 @@ class SetupFleetHost(Host):
         self.assertEqual(self.reloads(), 1)
         self.accept(description)
         self.assertEqual(self.reloads(), 1)
-
-    # #5445: a publication without a scope is the Tender instance's own, which only Tender knows: it
-    # stays absent in both files, for drydockd and flotillad to ask.
-    def test_a_publication_without_a_scope_stays_without_one(self):
-        self.engine()
-        self.accept(self.host(drydockd={"engine": {"here": self.engine_entry()}, "publication": {"audience": [FINGERPRINT], "name": "drydock/api"}}))
-        self.assertEqual(tomllib.loads(self.drydock_toml.read_text())["publication"], {"audience": [FINGERPRINT], "name": "drydock/api"})
-        self.assertEqual(tomllib.loads(self.daemon_toml.read_text())["drydock"]["drydockd"][0]["publication"], {"name": "drydock/api"})
-
-    # #5445: a publication Tender refuses leaves everything on this machine working and every other
-    # home without this drydockd. --check says so, by its scope and with Tender's reason; whenever it
-    # cannot tell that the described publication is live it fails, and it never writes.
-    def test_check_reports_a_publication_that_is_not_live(self):
-        engine = self.engine()
-        scoped = {"audience": [FINGERPRINT], "scope": "drydock:rehearsal", "name": "drydock/api"}
-        own = {"audience": [FINGERPRINT], "name": "drydock/api"}
-
-        def described(publication):
-            return self.host(drydockd={"engine": {"here": self.engine_entry()}, "publication": publication})
-        self.refuse(described(scoped), str(self.daemon_toml), str(self.drydock_toml), "is not as described", arguments=["--check"])
-        tender = f"tender/{FINGERPRINT}"
-        refusal = {"state": "failed", "reason": "403 Forbidden denied: Denied"}
-        for publication, scope, live in ((scoped, "drydock:rehearsal", {"scope": "drydock:rehearsal"}), (own, "its Tender instance's own scope", {"scope": tender})):
-            self.config = self.home / scope.split()[0].replace(":", "-")
-            self.accept(described(publication))
-            ran = len(engine.ran)
-            self.refuse(described(publication), scope, "no drydockd answers", arguments=["--check"])
-            drydockd = Drydockd(self.config / "drydock/run/drydock.sock")
-            self.addCleanup(drydockd.close)
-            stale = {"scope": tender if publication is scoped else "drydock:rehearsal"}
-            for stands, stated in ((None, "names no publication"), ({**live, "state": "pending"}, "check again"), ({**live, **refusal}, refusal["reason"]),
-                                   ({**stale, "state": "published"}, "has not read"), ({**live, "name": "other", "state": "published"}, "has not read")):
-                with self.subTest(scope=scope, stands=stands):
-                    drydockd.stands = stands and {"name": "drydock/api", **stands}
-                    self.refuse(described(publication), scope, stated, arguments=["--check"])
-            drydockd.stands = {"name": "drydock/api", **live, "state": "published"}
-            before = self.files()
-            self.assertIn(live["scope"], self.accept(described(publication), "--check"))
-            self.assertEqual((self.files(), len(engine.ran)), (before, ran))
 
     # What the operator adds beside the script's tables survives a change of description; an
     # instance that would go is refused, since environments may still be on it.

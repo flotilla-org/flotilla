@@ -755,7 +755,7 @@ async fn codex_adapter_delivers_the_central_credential_in_a_writable_codex_home(
         "a mounted Codex home must not also be pushed"
     );
     let mut expected_tokens = vec![("CODEX_HOME".to_string(), CONTAINER_CODEX_HOME.to_string())];
-    expected_tokens.extend(crew_git_identity_environment(&[]));
+    expected_tokens.extend(crew_git_identity_environment());
     assert_eq!(opts.tokens, expected_tokens);
 
     // Explicit mounts must not replace, contain, or hide managed agent material.
@@ -794,7 +794,7 @@ async fn codex_adapter_delivers_the_central_credential_in_a_writable_codex_home(
         .expect_err("capture provider should stop provision");
     let opts = provider.create_opts.lock().await.take().expect("captured preconfigured create options");
     let mut expected_tokens = vec![("CODEX_HOME".to_string(), "/image/codex".to_string())];
-    expected_tokens.extend(crew_git_identity_environment(&[]));
+    expected_tokens.extend(crew_git_identity_environment());
     assert_eq!(opts.tokens, expected_tokens);
     assert!(
         opts.provisioned_mounts.iter().all(|mount| mount.environment_path.as_path() != Path::new(CONTAINER_CODEX_HOME)),

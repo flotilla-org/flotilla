@@ -465,16 +465,16 @@ pub(super) async fn probe_local_provider_registry(
 ) -> Result<(Arc<ProviderRegistry>, Vec<HostCondition>), String> {
     let local_bag = daemon.local_environment_bag().ok_or_else(|| "local environment bag unavailable".to_string())?;
     let runner = daemon.local_command_runner().ok_or_else(|| "local command runner unavailable".to_string())?;
-    let probe_root = daemon
-        .tracked_repo_paths()
-        .await
-        .into_iter()
-        .next()
-        .map(ExecutionEnvironmentPath::new)
-        .unwrap_or_else(|| ExecutionEnvironmentPath::new("/"));
+    let probe_root = provider_probe_root(daemon).await;
     let mut registry = daemon.discovery_runtime().factories.probe_all(&local_bag, config, &probe_root, runner).await;
     let conditions = super::compose_drydock(drydock, &mut registry).await;
     Ok((Arc::new(registry), conditions))
+}
+
+/// Where this host's providers are probed from.
+pub(super) async fn provider_probe_root(daemon: &InProcessDaemon) -> ExecutionEnvironmentPath {
+    let tracked = daemon.tracked_repo_paths().await.into_iter().next();
+    tracked.map(ExecutionEnvironmentPath::new).unwrap_or_else(|| ExecutionEnvironmentPath::new("/"))
 }
 
 // Per-vessel providers that bring their own runtime do not need a host pool.
