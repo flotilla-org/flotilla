@@ -223,15 +223,16 @@ test "$(link_generation "$darwin_home/.local/opt/flotilla-fleet/current")" = "$g
   || fail 'signed Darwin generation was not selected'
 test -f "$darwin_home/.local/opt/flotilla-fleet/releases/$generation_two/lib/libghostty-vt.dylib" \
   || fail 'signed Darwin dynamic library was not installed'
-# flotilla, flotillad, cleat, tender, fearnought, the library and the flotilla-table sibling, each before and after handoff.
-test "$(grep -c -- '--verify' "$test_root/codesign.log")" = 14 \
+# flotilla, flotillad, drydockd, cleat, tender, fearnought, the library and the flotilla-table sibling, each before and after handoff.
+test "$(grep -c -- '--verify' "$test_root/codesign.log")" = 16 \
   || fail 'Darwin upgrade did not verify every Mach-O payload before and after handoff'
+grep -Fq -- "/bin/drydockd" "$test_root/codesign.log" || fail 'Darwin upgrade did not verify the drydockd signature'
 grep -Fq -- "/bin/fearnought" "$test_root/codesign.log" || fail 'Darwin upgrade did not verify the fearnought signature'
 assert_fearnought_launcher "$darwin_home" "$generation_two" 'a Darwin upgrade'
 grep -Fq "$darwin_home/.local/opt/flotilla-fleet/tcc/bin/fearnought" "$darwin_home/.local/bin/fearnought" \
   || fail 'the Darwin fearnought launcher does not run from the stable root'
 grep -Fq -- "/bin/flotilla-table" "$test_root/codesign.log" || fail 'Darwin upgrade did not verify the sibling signature'
-test "$(grep -c -- '--entitlements' "$test_root/codesign.log")" = 14 \
+test "$(grep -c -- '--entitlements' "$test_root/codesign.log")" = 16 \
   || fail 'Darwin upgrade did not verify every Mach-O entitlement set before and after handoff'
 launch_agent="$darwin_home/Library/LaunchAgents/work.flotilla.flotillad.plist"
 python3 "$repo_root/scripts/fleet_install_test_support.py" assert-launchd "$launch_agent" "$darwin_home" || fail 'Darwin launchd agent content is incorrect'

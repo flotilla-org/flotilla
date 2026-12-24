@@ -379,6 +379,25 @@ rm "$own_fearnought"
 run_installer "$generation_two" >/dev/null
 assert_fearnought_launcher "$test_root/home" "$generation_two" 'a reinstall'
 
+# A launcher that cannot be written is a warning: the automatic rollback still ends with the restored
+# generation's daemon restarted and confirmed.
+: >"$test_root/systemctl.log"
+if FAIL_FEARNOUGHT_LAUNCHER=1 FLEET_HEALTH_FAIL_FOR="$generation_one" FLEET_INSTALL_CONFIRM_TIMEOUT_SECONDS=0 \
+  run_installer "$generation_one" >"$test_root/unwritable-launcher.out" 2>&1; then
+  fail 'an unhealthy generation was accepted'
+fi
+grep -Fq "could not write $own_fearnought" "$test_root/unwritable-launcher.out" || fail 'an unwritable launcher was not reported'
+test "$(link_generation "$test_root/home/.local/opt/flotilla-fleet/current")" = "$generation_two" \
+  || fail 'an unwritable launcher stopped the automatic rollback'
+test "$(grep -Fxc -- '--user restart flotillad.service' "$test_root/systemctl.log")" = 2 \
+  || fail 'an unwritable launcher left the restored daemon not restarted'
+grep -Fq "generation $generation_one failed health confirmation; rolled back to $generation_two" \
+  "$test_root/unwritable-launcher.out" || fail 'an unwritable launcher kept the automatic rollback from finishing'
+run_installer "$generation_two" >/dev/null
+assert_fearnought_launcher "$test_root/home" "$generation_two" 'an install after an unwritable launcher'
+run_installer "$generation_one" >/dev/null
+run_installer "$generation_two" >/dev/null
+
 run_installer rollback >"$test_root/rollback.out"
 assert_fearnought_launcher "$test_root/home" "$generation_one" 'a rollback'
 test "$(link_generation "$test_root/home/.local/opt/flotilla-fleet/current")" = "$generation_one" || fail 'rollback did not restore previous generation'

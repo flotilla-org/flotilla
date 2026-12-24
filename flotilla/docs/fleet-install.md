@@ -300,7 +300,8 @@ still validates as a rollback target. No service runs it, and nothing checks its
 takes it off again when an install or a rollback selects one that doesn't. The exception is an
 older generation installed by name: that one's own installer runs the activation and doesn't know
 the launcher, so `fearnought` then fails with "No such file or directory" until the next roll
-forward. A `fearnought` of the user's own in the same directory is reported and left alone.
+forward. A `fearnought` of the user's own in the same directory is reported and left alone. A
+launcher that can't be written or removed is only a warning: the install or rollback goes on.
 
 ## Tender daemon
 

@@ -303,6 +303,7 @@ SH
     printf 'printf "%s signed for %s\\n"\n' "$name" "$generation" >>"$bundle/bin/$name"
     chmod 0755 "$bundle/bin/$name"
   done
+  [[ "$source_generation" == "$generation_one" ]] || add_drydockd_fixture "$bundle/bin/drydockd" "${MAKE_GENERATION_DRYDOCKD:-1}"
   [[ "$generation" == "$generation_one" ]] || add_fearnought_fixture "$bundle/bin/fearnought" "$generation"
   printf 'ghostty signed\n' >"$bundle/lib/libghostty-vt.dylib"
   chmod 0755 "$bundle/lib/libghostty-vt.dylib"
@@ -562,6 +563,19 @@ esac
 SH
 sed -i "2i REAL_GIT=$(printf %q "$real_git")" "$fake_bin/git"
 chmod 0755 "$fake_bin/git"
+
+# Boundary double: the filesystem refusing `fearnought`'s launcher, as a full disk would.
+real_mktemp="$(command -v mktemp)"
+cat >"$fake_bin/mktemp" <<'SH'
+#!/usr/bin/env bash
+if [[ -n "${FAIL_FEARNOUGHT_LAUNCHER:-}" && "$*" == */.fearnought.fleet-install.* ]]; then
+  printf 'mktemp: No space left on device\n' >&2
+  exit 1
+fi
+exec "$REAL_MKTEMP" "$@"
+SH
+sed -i "2i REAL_MKTEMP=$(printf %q "$real_mktemp")" "$fake_bin/mktemp"
+chmod 0755 "$fake_bin/mktemp"
 
 run_installer() {
   : "${SYSTEMCTL_LOG:=$test_root/systemctl.log}"
