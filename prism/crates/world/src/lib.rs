@@ -528,6 +528,7 @@ impl Study {
 
 pub mod gpu;
 pub mod meter;
+pub mod motion;
 #[cfg(feature = "soundstage")]
 pub mod observatory;
 #[cfg(test)]

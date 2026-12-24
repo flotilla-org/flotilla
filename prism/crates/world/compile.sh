@@ -39,3 +39,12 @@ for samples in 1 4; do
     -entry cover -entry forwardZ -entry reverseZ -line-directive-mode none -o "src/axial-$samples.wgsl"
   perl -0777 -pi -e 's/\r\n/\n/g; s/\n+\z/\n/' "src/axial-$samples.wgsl"
 done
+"$compiler" src/motion.slang -target wgsl -entry cover -entry velocity \
+  -line-directive-mode none -o src/motion.wgsl
+perl -0777 -pi -e 's/\r\n/\n/g; s/\n+\z/\n/' src/motion.wgsl
+"$compiler" src/motion_blur.slang -target wgsl -entry cover -entry longest -entry spread -entry gather \
+  -line-directive-mode none -o src/motion_blur.wgsl
+perl -0777 -pi -e 's/\r\n/\n/g; s/\n+\z/\n/' src/motion_blur.wgsl
+"$compiler" src/subjects.slang -target wgsl -entry project -entry subject \
+  -line-directive-mode none -o src/subjects.wgsl
+perl -0777 -pi -e 's/\r\n/\n/g; s/\n+\z/\n/' src/subjects.wgsl

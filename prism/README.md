@@ -166,3 +166,49 @@ production latency or display intervals. Program and master captures
 on ticks 0, 12, 41 and 69 matched the eager reference byte for byte
 in both modes. Add `--nocapture` to the race command above to see
 the first-frame and worker times.
+
+## Optional motion
+
+A perspective layer can supply a velocity field, consume it as HDR blur,
+or do both. Ordinary renderers allocate neither. For a resolving layer that
+requests axial depth, create `motion::MotionField` and `motion::MotionBlur`
+once. In its resolve method use the camera pose at shutter open.
+
+```rust,ignore
+let moves = self.field.encode(lens, encoder, previous, overrides);
+self.blur.apply(lens, encoder, source, moves, target);
+```
+
+* `previous` is an optional world-to-clip matrix for this camera. Use the
+  same shutter on held redraws. Pass None after a cut, seek or lost history
+  to zero the field for this lens. The host owns the timeline.
+* `overrides` can be absent. Independent authors can supply a single
+  depth-tested RGBA16Float image at lens resolution. XY is displacement
+  in pixels since the shutter opened, positive down and right. Z is
+  reciprocal axial distance, zero for no contribution. W controls edge
+  isolation in the blur. A stationary object can override a moving camera.
+  Draw the nearest subject at each pixel. Match visible depth within one
+  half-float step. Surfaces closer than this tolerance need a separate
+  visibility mask. Transparent depth-free surfaces need authored handling.
+* For opaque rigid bodies create a reusable `motion::SubjectPass`. Collect
+  `RigidSubject` entries from each contributor with the current world-space
+  Vertex buffer slice, local u32 triangle indices, transform back to shutter
+  open and isolation. Use `self.subjects.encode(lens, encoder, previous, &bodies)`
+  as the overrides above. A cut or empty list skips the pass. Share the same
+  poses between views. The pass uses pixel centres and two-sided triangles.
+  It adds one RGBA16Float and one Depth32Float attachment per active extent
+  (23.7 MiB at 1080p), plus one pose upload per nonempty view. The scratch
+  images persist until resize or drop. Use a custom writer for coverage,
+  displaced vertices or skinning. See `independent_meshes_cross_behind_a_post`.
+* When one shader knows the visible subject at each pixel, use
+  [reprojection](crates/world/src/motion.rs) and
+  [prismMotion](crates/world/src/shaders/motion.slang) there to emit the
+  field directly. Pass the result straight to the filter. Each full-size
+  RGBA16Float buffer costs eight bytes per internal pixel before alignment.
+* Consume the field before encoding another lens into the same storage.
+  The filter keeps HDR alpha and uses two smaller tile images. Avoid also
+  applying the stock course shutter. Draw pre-streaked particles afterwards.
+
+Run the Metal or Vulkan overlap and camera test with
+`cargo test --locked -p prism-world --lib motion_test -- --ignored`.
+It reads field values. Check final filtered pixels in the consuming scene.

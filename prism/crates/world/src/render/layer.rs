@@ -665,3 +665,5 @@ mod planar_test;
 
 #[cfg(test)]
 mod cache_test;
+#[cfg(test)]
+mod motion_test;
