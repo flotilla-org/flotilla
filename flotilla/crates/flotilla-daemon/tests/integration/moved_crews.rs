@@ -526,10 +526,11 @@ async fn messages_sent_from_either_host_during_a_move_reach_the_new_launch() {
 #[tokio::test(start_paused = true)]
 async fn a_message_taken_up_while_its_host_is_down_is_recorded_as_delivered_once_that_is_back() {
     let mut role = Move::ready(TERMINAL, LONG_TURNS).await;
-    role.launched(&role.old.fleet).await;
+    let (first, _) = role.launched(&role.old.fleet).await;
     role.queue_behind_a_turn(&["waiting"]).await;
     role.roll().await;
     let (moved, _) = role.launched(&role.new).await;
+    role.new.wait_logged("agent_session", &first, "Ended").await;
     let old = role.old.fleet.stop().await;
     let taken = |bytes: &[u8]| String::from_utf8_lossy(bytes).contains(&said("waiting"));
     shipped_log(&role.new, "claude-code", &thread_of(&moved), |generation| taken(&generation.bytes)).await;
@@ -595,6 +596,7 @@ async fn a_launch_that_took_a_message_up_is_kept_until_the_messages_host_has_rec
     role.queue_behind_a_turn(&["waiting"]).await;
     role.roll().await;
     let (moved, _) = role.launched(&role.new).await;
+    role.new.wait_logged("agent_session", &first, "Ended").await;
     let old = role.old.fleet.stop().await;
     let taken = |bytes: &[u8]| String::from_utf8_lossy(bytes).contains(&said("waiting"));
     shipped_log(&role.new, "claude-code", &thread_of(&moved), |generation| taken(&generation.bytes)).await;
@@ -618,6 +620,8 @@ async fn a_launch_that_took_a_message_up_is_kept_until_the_messages_host_has_rec
 // Behaviour: the same, of a launch still running, whose receipt is the last thing it wrote.
 #[tokio::test(start_paused = true)]
 async fn a_message_a_running_launch_took_up_last_is_known_to_a_host_that_catches_up_from_a_snapshot() {
+    let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::INFO);
+    let _logs = tracing::dispatcher::set_default(&dispatch);
     // A turn outlasts the rest of the week and the time between archiving a record and removing it.
     let turns = "turn_delay_ms = 3_600_000\nhooks_per_turn = 2.0\nhooks_per_turn_median = 2.0";
     let mut removed = String::new();
@@ -631,16 +635,24 @@ async fn a_message_a_running_launch_took_up_last_is_known_to_a_host_that_catches
         (old.start().await, new.start().await)
     })
     .await;
-    role.launched(&role.old.fleet).await;
-    // Its work done, the crew sits idle: its next launch starts with no turn of its own.
-    tokio::time::sleep(Duration::from_secs(70 * 60)).await;
-    role.queue_behind_a_turn(&["taken-up", "waiting"]).await;
+    let (first, _) = role.launched(&role.old.fleet).await;
+    role.queue_behind_a_turn(&["waiting"]).await;
+    // old goes down before new hears that its launch ended, so the message waits.
+    role.old_uplink.now_serves(Serves::NoUpload);
     role.roll().await;
-    let (running, _) = role.launched(&role.new).await;
+    logged(&logs, &["the launch waits for its crew's last one to end"]).await;
+    let old = role.old.fleet.stop().await;
+    let (running, _) = launched(&role.new, &role.convoy, "").await;
+    // The launch's first turn ends, and it sits idle until old is back for a moment.
+    tokio::time::sleep(Duration::from_secs(65 * 60)).await;
+    assert_eq!(status(&role.new, "waiting").await.0, "Pending");
+    role.old_uplink.now_serves(Serves::Promptly);
+    role.old.fleet = old.start().await;
+    role.new.wait_logged("agent_session", &first, "Ended").await;
     assert!(!logged_of(&role.new, &removed).await.is_empty(), "nothing is removed while old is up");
     let old = role.old.fleet.stop().await;
     receipted(&role.new, &running, 1).await;
-    tokio::time::sleep(Duration::from_secs(30 * 60)).await;
+    tokio::time::sleep(Duration::from_secs(40 * 60)).await;
     assert_eq!(logged_of(&role.new, &running).await.last().map(String::as_str), Some("Receive"));
     assert_eq!(logged_of(&role.new, &removed).await, Vec::<String>::new(), "new has removed a record since old was up");
 
@@ -654,10 +666,11 @@ async fn a_message_a_running_launch_took_up_last_is_known_to_a_host_that_catches
 #[tokio::test(start_paused = true)]
 async fn a_launch_kept_for_a_host_that_is_down_is_let_go_once_the_fleet_no_longer_lists_that_host() {
     let mut role = Move::ready(TERMINAL, LONG_TURNS).await;
-    role.launched(&role.old.fleet).await;
+    let (first, _) = role.launched(&role.old.fleet).await;
     role.queue_behind_a_turn(&["waiting"]).await;
     role.roll().await;
     let (moved, _) = role.launched(&role.new).await;
+    role.new.wait_logged("agent_session", &first, "Ended").await;
     let _old = role.old.fleet.stop().await;
     receipted(&role.new, &moved, 1).await;
     end_launch(&role.new, &role.convoy, &moved).await;
@@ -677,10 +690,11 @@ async fn a_launch_kept_for_a_host_that_is_down_is_let_go_once_the_fleet_no_longe
 #[tokio::test(start_paused = true)]
 async fn a_launch_kept_for_a_host_that_is_down_stays_while_the_fleets_homes_are_not_known() {
     let mut role = Move::ready(TERMINAL, LONG_TURNS).await;
-    role.launched(&role.old.fleet).await;
+    let (first, _) = role.launched(&role.old.fleet).await;
     role.queue_behind_a_turn(&["waiting"]).await;
     role.roll().await;
     let (moved, _) = role.launched(&role.new).await;
+    role.new.wait_logged("agent_session", &first, "Ended").await;
     let _old = role.old.fleet.stop().await;
     receipted(&role.new, &moved, 1).await;
     end_launch(&role.new, &role.convoy, &moved).await;
