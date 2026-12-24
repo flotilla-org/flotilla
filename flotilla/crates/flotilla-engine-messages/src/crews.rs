@@ -116,6 +116,9 @@ pub(crate) fn inboxes_of(read: &ViewRead, session: &Resource<AgentSession>) -> R
     Ok(inboxes)
 }
 
+/// A message as a view holds it, with when it was sent.
+type Dated = (CreatedAt, Found<Resource<Message>>);
+
 /// The messages pending at every home in `inboxes` for `crew`, which `home` reads, but those `held`,
 /// which are not read: each with when it was sent, in that order, a home's own in the order it
 /// admitted them.
@@ -125,7 +128,7 @@ fn pending_for(
     inboxes: &BTreeSet<Address>,
     crew: &[CrewSession],
     held: &BTreeSet<String>,
-) -> Result<Vec<(CreatedAt, Found<Resource<Message>>)>, String> {
+) -> Result<Vec<Dated>, String> {
     let first = crew.first().map(|session| session.created_at);
     let mut pending = Vec::new();
     for home in read.homes() {
@@ -158,11 +161,7 @@ fn pending_for(
 }
 
 /// Those of `pending` that no session has received.
-fn unreceived(
-    service: &Service,
-    receipts: &StoreLog,
-    pending: Vec<(CreatedAt, Found<Resource<Message>>)>,
-) -> Result<Vec<(CreatedAt, Waiting)>, String> {
+fn unreceived(service: &Service, receipts: &StoreLog, pending: Vec<Dated>) -> Result<Vec<(CreatedAt, Waiting)>, String> {
     let mut waiting = Vec::new();
     for (at, found) in pending {
         let message = MessageRef::new(found.name.as_str(), &*found.home);
