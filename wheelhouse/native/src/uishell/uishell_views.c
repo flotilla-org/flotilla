@@ -2701,6 +2701,7 @@ WH_VIEW_UI_FUNCTION_DEF(terminal)
     U64 resize_begin_us = metrics != 0 ? now_time_us() : 0;
     if(metrics != 0 && (view_dim.x <= 0 || view_dim.y <= 0))
     { metrics->empty_layout_resizes++; }
+    if(metrics != 0) { metrics->provider_resizes++; }
     if(tv->shared != 0) { uishell_cleat_view_resize(tv->shared, cols, rows); }
     else { cleat_session_resize(tv->session, cols, rows); }
     if(metrics != 0) { metrics->provider_resize_us += now_time_us()-resize_begin_us; }

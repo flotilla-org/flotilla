@@ -135,7 +135,7 @@ def check_popup(binary, root, compositor):
         x, y = owner_position(trace, owner[1], screen_w, screen_h)
 
         # Leave room to click beyond the owner, but too little to fit the natural menu.
-        left, top = screen_w - width - 120, screen_h - height - 10
+        left, top = screen_w - width - 120, screen_h - height + 100
         pointer('mousemove', x + width // 2, y + height // 2, 'keydown', 'Alt', 'mousedown', 1,
                 'sleep', 0.15, 'mousemove', x + width // 2 + 20, y + height // 2,
                 'sleep', 0.15, 'mousemove', left + width // 2, top + height // 2,
@@ -145,18 +145,23 @@ def check_popup(binary, root, compositor):
         pointer('mousemove', 1, 1)
         offset = trace.stat().st_size
         before = views_in(tree()['nodes'])
-        request(endpoint, '/v1/commands/invoke', {'command': 'command/panel_menu',
-                                                'target': f'workspace/{workspace}/panel/1'})
+
+        def open_menu():
+            offset = trace.stat().st_size
+            request(endpoint, '/v1/commands/invoke', {'command': 'command/panel_menu',
+                                                    'target': f'workspace/{workspace}/panel/1'})
+            return wait_for(lambda: protocol(r'set_anchor_rect\((\d+), (\d+), (\d+), (\d+)\)', offset),
+                            'the menu anchor', app, compositor)
 
         # The menu's own xdg_popup extends past the toplevel even after the compositor slides it.
-        anchor = wait_for(lambda: protocol(r'set_anchor_rect\((\d+), (\d+), (\d+), (\d+)\)', offset),
-                          'the menu anchor', app, compositor)
+        anchor = open_menu()
         config = wait_for(lambda: protocol(r'xdg_popup[#@]\d+\.configure\((-?\d+), (-?\d+), (\d+), (\d+)\)', offset),
                           'the compositor popup configure', app, compositor)
         px, py, pw, ph = map(int, config.groups())
         ax, ay, aw, ah = map(int, anchor.groups())
         assert px < ax - 16, f'labwc did not slide the menu: {config[0]}'
-        assert py < ay, f'labwc did not flip the menu above its anchor: {config[0]}'
+        # The popup, with its margin of 16 around the menu, ends at the anchor.
+        assert abs(py + ph - ay) <= 17, f'labwc did not flip the menu above its anchor: {anchor[0]} {config[0]}'
         assert px + pw - 32 > width, f'the usable popup did not extend past the owner: {config[0]}'
 
         # Wayland sends the configure before the first popup buffer is mapped.
@@ -192,6 +197,12 @@ def check_popup(binary, root, compositor):
         print(f'PASS Wayland panel menu: {config[0]}, outside click duplicated the tab')
 
         # A press-opened menu grabs with that press's serial and an outside press dismisses it.
+        # With two tabs the panel has a strip, whose ⋯ the menu is now anchored to.
+        offset = trace.stat().st_size
+        ax, ay, aw, ah = map(int, open_menu().groups())
+        pointer('mousemove', x + 40, y + height // 2, 'mousedown', 1, 'sleep', 0.15, 'mouseup', 1)
+        wait_for(lambda: protocol(r'xdg_popup[#@]\d+\.destroy\(\)', offset),
+                 'the menu to close', app, compositor)
         offset = trace.stat().st_size
         pointer('mousemove', x + ax + aw // 2, y + ay + ah // 2, 'mousedown', 1)
         try:

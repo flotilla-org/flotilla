@@ -31,4 +31,4 @@ Atkinson Hyperlegible Next, JetBrains Mono, Inconsolata and Noto fonts are distr
 
 `NotoColorEmoji.ttf` is included in the terminal fallback list before the monochrome Noto Emoji face. On macOS, UIShell also prefers the system Apple Color Emoji face because CoreText does not accept the bundled CBDT/CBLC Noto color font through `CGFontCreateWithDataProvider`, font descriptors, or process-scope registration. Color glyphs require the font renderer's source-color raster path; monochrome glyphs remain tintable atlas entries.
 
-`icons.ttf` is a Fontello build. Its `t` glyph (Conversation) is Font Awesome 4's `comment-o`, copied from `JetBrainsMonoNerdFont-Regular.ttf` so it stays when the code font changes. Font Awesome's font is under the SIL Open Font License 1.1.
+`icons.ttf` is a Fontello build. Its `t` glyph (Conversation) is Font Awesome 4's `comment-o`, copied from `JetBrainsMonoNerdFont-Regular.ttf` so it stays when the code font changes; its `2` glyph (Swap) is `exchange`, from the same font. Its `=` glyph (Arrange) was drawn for Wheelhouse. Font Awesome's font is under the SIL Open Font License 1.1.
