@@ -87,6 +87,8 @@ global U64 uishell_skipped_frame_step;
 global U64 uishell_skipped_frame_demand_from;
 global U64 uishell_skipped_frame_forced;
 global U64 uishell_skipped_frame_unpresented;
+global U64 uishell_skipped_frame_early; // unpresented builds whose wait for a drawable was cut short
+global U64 uishell_skipped_frame_wait_us; // no later than when the next build's wait began
 
 internal void
 uishell_skipped_frame_prepare(RD_WindowState *ws)
@@ -102,7 +104,34 @@ uishell_skipped_frame_prepare(RD_WindowState *ws)
     { ws->render_ready = 0; }
   }
   if(!ws->render_ready) { uishell_skipped_frame_unpresented += 1; }
+#if OS_MAC
+  U64 now = now_time_us();
+  if(!ws->render_ready && now-uishell_skipped_frame_wait_us < R_MTL_DISPLAY_WAIT_LIMIT_US) { uishell_skipped_frame_early += 1; }
+  // An unpresented build has begun the next one's wait already.
+  U64 pending_since_us = r_mtl_window_from_handle(ws->r)->pending_since_us;
+  uishell_skipped_frame_wait_us = pending_since_us ? pending_since_us : now;
+#endif
 }
+
+#if OS_MAC
+// Runs the real loop for 500 ms, under 1 kHz wakes or none. Returns the
+// builds, and how many had no drawable.
+internal U64
+uishell_skipped_frame_run(B32 wakes, U64 *unpresented)
+{
+  NSTimer *timer = 0;
+  if(wakes)
+  {
+    timer = [NSTimer timerWithTimeInterval:.001 repeats:YES block:^(NSTimer *t) { wm_send_wakeup_event(); }];
+    [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
+  }
+  U64 steps = uishell_skipped_frame_step, unpresented_before = uishell_skipped_frame_unpresented, end = now_time_us()+500000;
+  while(now_time_us() < end) { update(); }
+  [timer invalidate];
+  *unpresented = uishell_skipped_frame_unpresented-unpresented_before;
+  return uishell_skipped_frame_step-steps;
+}
+#endif
 
 // Pixels brighter than the stage's clear colour.
 internal U64
@@ -141,18 +170,36 @@ uishell_skipped_frame_diagnostics(void)
           baseline, after, kept ? "passed" : "FAILED");
   ok = ok && kept;
 
-  // Wakes far faster than the display: every build must have a drawable.
-  uishell_skipped_frame_forced = 0;
-  uishell_skipped_frame_unpresented = 0;
-  NSTimer *timer = [NSTimer timerWithTimeInterval:.001 repeats:YES block:^(NSTimer *t) { wm_send_wakeup_event(); }];
-  [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
-  U64 steps = uishell_skipped_frame_step, end = now_time_us()+500000;
-  while(now_time_us() < end) { update(); }
-  [timer invalidate];
-  steps = uishell_skipped_frame_step-steps;
-  fprintf(stderr, "skipped frames: %llu of %llu builds under 1 kHz wakes had no drawable: %s\n",
-          uishell_skipped_frame_unpresented, steps, uishell_skipped_frame_unpresented == 0 ? "passed" : "FAILED");
-  ok = ok && uishell_skipped_frame_unpresented == 0 && steps > 0;
+  // Wakes far faster than the display: none may build before its drawable
+  // comes or its wait for one runs out, nor keep the display link from firing.
+  // CI's displays can go quiet for seconds, when every build waits out the
+  // limit whatever wakes the loop. So where a build had no drawable, the same
+  // run without wakes says whose doing it was: the display's, if it had none
+  // either, and the runs are made again.
+  {
+    uishell_skipped_frame_forced = 0;
+    uishell_skipped_frame_early = 0;
+    B32 presented = 0;
+    U64 steps = 0, unpresented = 0, blamed = 0, tries = 0;
+    for(; tries < 6 && !presented && blamed < 2 && uishell_skipped_frame_early == 0; tries += 1)
+    {
+      steps = uishell_skipped_frame_run(1, &unpresented);
+      presented = steps > 0 && unpresented == 0;
+      if(!presented)
+      {
+        U64 quiet = 0;
+        U64 quiet_steps = uishell_skipped_frame_run(0, &quiet);
+        blamed += quiet == 0;
+        fprintf(stderr, "skipped frames: %llu of %llu builds under 1 kHz wakes had no drawable, and %llu of %llu without wakes\n",
+                unpresented, steps, quiet, quiet_steps);
+      }
+    }
+    // Twice, as a display can also come back between the two runs.
+    B32 passed = uishell_skipped_frame_early == 0 && blamed < 2 && steps > 0;
+    fprintf(stderr, "skipped frames: %llu of %llu builds under 1 kHz wakes had no drawable, %llu before their wait ran out (try %llu%s): %s\n",
+            unpresented, steps, uishell_skipped_frame_early, tries, passed && !presented ? ", the display is quiet" : "", passed ? "passed" : "FAILED");
+    ok = ok && passed;
+  }
 
   // A covered window may get no display callbacks; its frames must not wait
   // for them, though with no drawable they come paced, as unseen frames do.
