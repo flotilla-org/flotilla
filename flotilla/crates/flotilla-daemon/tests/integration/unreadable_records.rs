@@ -8,7 +8,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use flotilla_daemon_testkit::daemon::{StoppedDaemon, TestDaemon, NAMESPACE};
 use flotilla_dummy_fleet::catalog::{self, CrewMix, DUMMY_FULFILMENT_KIND};
 use flotilla_protocol::{commands::CommandValue, table::Row, CommandAction};
-use flotilla_resources::{labels::LAUNCH_OF_LABEL, unreadable::unreadable_reason, Convoy, ConvoyPhase, Project, ResourceObject};
+use flotilla_resources::{convoy_reads::ConvoyRead, ConvoyPhase, Project};
 use flotilla_schema::{Change, Effect, Value};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 
@@ -37,7 +37,7 @@ async fn started_in(daemon: &TestDaemon, project: &str, name: &str, kind: &str) 
     }
     let started = daemon.execute(start).await;
     assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "start {name}: {started:?}");
-    daemon.wait("the convoy admitted", |convoy: &ResourceObject<Convoy>| convoy.spec.role == name).await.metadata.name
+    daemon.wait_convoy("the convoy admitted", |convoy| convoy.role() == name).await.launch.name
 }
 
 async fn started(daemon: &TestDaemon, name: &str) -> String {
@@ -169,9 +169,9 @@ async fn unreadable(daemon: &TestDaemon) -> Vec<[String; 4]> {
 
 /// How `daemon` lists convoy `name`'s one record: `None` where it lists none, else whether it reads.
 async fn listed(daemon: &TestDaemon, name: &str) -> Option<bool> {
-    let convoys = daemon.every::<Convoy>().await;
-    let mut held = convoys.iter().filter(|convoy| convoy.metadata.name == name);
-    let read = held.next().map(|convoy| unreadable_reason(convoy).is_none());
+    let convoys = daemon.rows("convoys", "").await;
+    let mut held = convoys.iter().filter(|convoy| text(convoy, "metadata.name") == name);
+    let read = held.next().map(|convoy| text(convoy, "unreadable").is_empty());
     assert!(held.next().is_none(), "one record of {name}");
     read
 }
@@ -267,11 +267,7 @@ async fn no_controller_tries_a_convoy_of_an_unreadable_vessel_again_on_time() {
     let _captured = tracing::dispatcher::set_default(&dispatch);
     let daemon = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
     let elder = started(&daemon, "elder").await;
-    daemon
-        .wait("the convoy under way", |convoy: &ResourceObject<Convoy>| {
-            convoy.metadata.name == elder && convoy.status.as_ref().is_some_and(|status| status.phase == ConvoyPhase::Active)
-        })
-        .await;
+    daemon.wait_convoy("the convoy under way", |convoy: &ConvoyRead| convoy.name() == elder && convoy.phase == ConvoyPhase::Active).await;
     let dir = daemon.config_dir();
     let stopped = daemon.stop().await;
     let store = Connection::open(decided(&dir).expect("the decided store")).expect("open the decided store");
@@ -291,9 +287,7 @@ async fn an_unreadable_vessel_costs_the_crew_table_its_own_convoy_alone() {
     let (elder, other) = (started(&daemon, "elder").await, started(&daemon, "other").await);
     for name in [&elder, &other] {
         daemon
-            .wait("the convoy under way", |convoy: &ResourceObject<Convoy>| {
-                convoy.metadata.name == *name && convoy.status.as_ref().is_some_and(|status| status.phase == ConvoyPhase::Active)
-            })
+            .wait_convoy("the convoy under way", |convoy: &ConvoyRead| convoy.name() == name && convoy.phase == ConvoyPhase::Active)
             .await;
     }
     let id = |name: &str| name.split('#').next().expect("the convoy's name").to_owned();
@@ -334,7 +328,7 @@ async fn a_record_from_another_home_is_unreadable_until_an_entry_there_makes_it_
     assert_eq!(unreadable(&here).await, [] as [[String; 4]; 0], "an entry it can read clears it");
     assert_eq!(listed(&here, &elder).await, Some(true));
     // By name: its home may have ended and retired it since, which a table does not list.
-    let read = here.get::<Convoy>(&elder).await.expect("the convoy").spec.started_by.expect("who started it");
+    let read = here.convoy(&elder).expect("the convoy").launch.started_by.expect("who started it");
     assert_eq!(read.session, KNOWN_FORM, "it reads as last written");
 
     let stopped = written(there, &elder, Later::StartedBy(LATER_FORM)).await;
@@ -366,15 +360,13 @@ async fn a_standing_role_whose_convoy_does_not_read_is_admitted_no_second() {
     // The ensure pass runs at the start and at every change of a convoy: another one's admission.
     started_on(&fleet, "lived", &kind).await;
     fleet
-        .wait("another convoy under way", |convoy: &ResourceObject<Convoy>| {
-            convoy.spec.role == "lived" && convoy.status.as_ref().is_some_and(|status| status.phase == ConvoyPhase::Active)
-        })
+        .wait_convoy("another convoy under way", |convoy: &ConvoyRead| convoy.role() == "lived" && convoy.phase == ConvoyPhase::Active)
         .await;
-    let role = |convoy: &ResourceObject<Convoy>| convoy.metadata.labels.get(LAUNCH_OF_LABEL).cloned();
-    let convoys = fleet.every::<Convoy>().await;
-    let launch_of = convoys.iter().find(|convoy| convoy.metadata.name == held).and_then(role).expect("the role's convoy is listed");
-    let launches: Vec<_> =
-        convoys.iter().filter(|convoy| role(convoy).as_ref() == Some(&launch_of)).map(|c| c.metadata.name.as_str()).collect();
+    // A launch is named `<what it is a launch of>#<n>`.
+    let launch_of = |name: &str| name.split('#').next().map(str::to_owned);
+    let convoys = fleet.rows("convoys", "").await;
+    let names = convoys.iter().map(|convoy| text(convoy, "metadata.name"));
+    let launches: Vec<_> = names.filter(|name| launch_of(name) == launch_of(&held)).collect();
     assert_eq!(launches, [held.as_str()], "the role keeps its one convoy");
 }
 

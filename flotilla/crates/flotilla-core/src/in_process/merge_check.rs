@@ -101,6 +101,9 @@ mod tests {
     }
 
     impl CloneRecords for Clones {
+        fn codes(&self) -> Vec<flotilla_schema::KindCode> {
+            Vec::new()
+        }
         fn get(&self, name: &str, _: Option<&str>) -> Result<Option<CloneRecord>, String> {
             Ok(self.0.iter().find(|clone| clone.name == name).cloned())
         }

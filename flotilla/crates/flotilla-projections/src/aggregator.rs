@@ -2270,7 +2270,12 @@ type ConvoyAndCrews = (ConvoyReads, Vec<VesselRead>, Vec<TerminalRead>);
 
 /// Convoy `name` at every home, with its vessels and sessions.
 fn read_convoy(reads: &dyn crate::ports::LifecycleReads, name: &str) -> Result<ConvoyAndCrews, String> {
-    Ok((convoy_reads::current(reads, name)?, vessel_reads::of_convoy(reads, name)?, terminal_reads::of_convoy(reads, name)?))
+    let convoys = convoy_reads::current(reads, name)?;
+    // One that does not read may be so for a record of its crew (#5339): it is shown without them.
+    if convoys.convoys.is_empty() {
+        return Ok((convoys, Vec::new(), Vec::new()));
+    }
+    Ok((convoys, vessel_reads::of_convoy(reads, name)?, terminal_reads::of_convoy(reads, name)?))
 }
 
 fn convoy_phase(phase: ResourceConvoyPhase) -> ConvoyPhase {
@@ -4683,6 +4688,9 @@ mod tests {
 
     /// Clones read by key from the same script as [`crate::ports::ProvisioningKind::Clone`].
     impl flotilla_resources::clone_records::CloneRecords for ScriptedReadings {
+        fn codes(&self) -> Vec<flotilla_resources::engine_records::KindCode> {
+            Vec::new()
+        }
         fn get(&self, name: &str, home: Option<&str>) -> Result<Option<flotilla_resources::clone_records::CloneRecord>, String> {
             use crate::ports::LifecycleReads as _;
             let reading = self.try_reading(crate::ports::ProvisioningKind::Clone, name, home)?;
@@ -5527,8 +5535,10 @@ mod tests {
             launch_of: "standing".into(),
             launch: 1,
             project: "flotilla".into(),
+            role: None,
             workflow_ref: "scratch".into(),
             created_at: flotilla_store_testkit::fixed_now(),
+            retired: false,
             reason: "its admission document does not decode".into(),
         };
         hold_convoys(&mut aggregator, "standing#1", ConvoyReads { convoys: Vec::new(), unreadable: vec![launch] }).await;

@@ -137,6 +137,10 @@ impl Convoys {
 }
 
 impl ConvoyRecords for Convoys {
+    fn codes(&self) -> Vec<flotilla_resources::engine_records::KindCode> {
+        Vec::new()
+    }
+
     fn home(&self) -> &str {
         HERE
     }

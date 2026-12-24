@@ -4,7 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use flotilla_resources::{
-    convoy_reads::{self, ConvoyReads}, lifecycle_reads::LifecycleReads, vessel_reads, HostOccupancy};
+    convoy_reads::{self, ConvoyReads},
+    lifecycle_reads::LifecycleReads,
+    vessel_reads, HostOccupancy,
+};
 
 /// What each of `hosts` holds against its cap, read from every live convoy
 /// and vessel this home sees, and each convoy a vessel names, read once for

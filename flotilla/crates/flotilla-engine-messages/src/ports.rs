@@ -23,8 +23,7 @@ use flotilla_resources::{
     lifecycle_reads::{record_codes, LifecycleReads, RecordSet},
     terminal_records::TerminalRecord,
     vessel_records::VesselRecord,
-    ArtifactLeafSubject, ChangeRequestLeafSubject, ConvoyLeafSubject, IssueLeafSubject, LeafSubject, ThreeValue,
-    WorkLeafSubject,
+    ArtifactLeafSubject, ChangeRequestLeafSubject, ConvoyLeafSubject, IssueLeafSubject, LeafSubject, ThreeValue, WorkLeafSubject,
 };
 use tracing::{info_span, Instrument};
 

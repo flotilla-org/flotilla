@@ -1662,11 +1662,7 @@ impl InProcessDaemon {
         let crew_changes = Arc::<crew_changes_count::CrewChangesCount>::default();
         let table_reads = lifecycle_reads.clone() as Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>;
         let memory_tables: Vec<Arc<dyn memory_tables::MemoryTable>> = vec![
-            Arc::new(convoy_table::ConvoyTable::new(
-                DEFAULT_PROVISIONING_NAMESPACE,
-                Arc::clone(&table_reads),
-                Arc::clone(&crew_changes),
-            )),
+            Arc::new(convoy_table::ConvoyTable::new(DEFAULT_PROVISIONING_NAMESPACE, Arc::clone(&table_reads), Arc::clone(&crew_changes))),
             Arc::new(vessel_table::VesselTable::new(Arc::clone(&table_reads), Arc::clone(&crew_changes))),
             Arc::new(crew_table::CrewTable::new(table_reads, Arc::clone(&crew_changes))),
         ];

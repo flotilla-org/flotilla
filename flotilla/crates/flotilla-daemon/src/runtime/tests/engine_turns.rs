@@ -388,12 +388,9 @@ async fn a_turn_from_two_inboxes_is_typed_in_admission_order() {
     let spec = ConvoySpec::builder().workflow_ref("test".into()).project_ref(NAMESPACE.into()).role("coder".into()).build();
     let ensure =
         flotilla_resources::ConvoyEnsureSpec::builder().project_ref(NAMESPACE.into()).role("coder".into()).repositories(Vec::new());
-    let status = flotilla_resources::ConvoyStatus {
-        ensure_admission: Some(ensure.build()),
-        ..flotilla_engine_convoys_testkit::single_agent("coder")
-    };
-    let mut generation = flotilla_engine_convoys_testkit::convoy(NAMESPACE, "standing", spec, status);
-    generation.metadata.annotations.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "ensure-coder".into());
+    let mut generation = flotilla_engine_convoys_testkit::convoy("standing", spec, flotilla_engine_convoys_testkit::single_agent("coder"));
+    generation.admission.ensure_admission = Some(ensure.build());
+    generation.admission.provenance.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "ensure-coder".into());
     let convoy = admit_convoy(&crew.daemon, generation).await;
     let launch = request_crew_session(&crew.daemon, &crew.profile, "codex", &convoy, "standing-agent");
     run_crew_session(&crew.daemon, &agent_launch("codex"), &launch, "standing-agent");

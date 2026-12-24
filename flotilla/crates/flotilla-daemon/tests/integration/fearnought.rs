@@ -581,7 +581,7 @@ async fn a_feeder_seat_reads_working_then_interrupted_when_its_server_is_lost() 
 // again.
 #[tokio::test(start_paused = true)]
 async fn a_feeder_that_ended_is_relaunched_and_continues_its_thread() {
-    use flotilla_resources::{Convoy, CrewWorkPhase};
+    use flotilla_resources::CrewWorkPhase;
     let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
     let kind = host_direct_kind(&daemon).await;
     let fed = Fed::start(&daemon, "continued", &kind).await;
@@ -608,8 +608,11 @@ async fn a_feeder_that_ended_is_relaunched_and_continues_its_thread() {
             })
             .await;
         assert_eq!(text(&continued, "thread_id"), fed.thread, "the relaunch continues the thread ({ending})");
-        let working = |convoy: &flotilla_resources::ResourceObject<Convoy>| coder_phase(convoy) == Some(CrewWorkPhase::Working);
-        daemon.wait::<Convoy>("the coder Working again", |convoy| convoy.metadata.name == fed.convoy && working(convoy)).await;
+        daemon
+            .wait_convoy("the coder Working again", |convoy| {
+                convoy.name() == fed.convoy && coder_phase(convoy) == Some(CrewWorkPhase::Working)
+            })
+            .await;
     }
 }
 
@@ -631,10 +634,9 @@ async fn a_feeder_that_exits_at_every_launch_stops_and_says_why() {
         assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
         let convoy = convoy_named(&daemon, &name).await;
         daemon
-            .wait::<flotilla_resources::Convoy>("the convoy failed, saying why", |found| {
-                let status = found.status.as_ref();
-                let message = status.and_then(|status| status.message.as_deref()).unwrap_or_default();
-                found.metadata.name == convoy
+            .wait_convoy("the convoy failed, saying why", |found| {
+                let message = found.message().unwrap_or_default();
+                found.name() == convoy
                     && message.contains(&format!("exited with code {code} at launch, 3 times in a row"))
                     && message.contains(&format!("test feeder: told to exit {code}"))
             })
@@ -679,9 +681,8 @@ async fn a_feeder_waits_for_its_programs_probe_and_the_wait_is_no_failed_launch(
 
     answers.store(true, std::sync::atomic::Ordering::SeqCst);
     daemon
-        .wait::<flotilla_resources::Convoy>("the convoy failed after its feeder's exits", |found| {
-            let message = found.status.as_ref().and_then(|status| status.message.as_deref()).unwrap_or_default();
-            found.metadata.name == convoy && message.contains("exited with code 7 at launch, 3 times in a row")
+        .wait_convoy("the convoy failed after its feeder's exits", |found| {
+            found.name() == convoy && found.message().unwrap_or_default().contains("exited with code 7 at launch, 3 times in a row")
         })
         .await;
     let launches = launches().await;
@@ -846,10 +847,7 @@ async fn a_feeder_crews_failed_turn_stalls_at_once_with_the_harness_notice() {
 
         let stopped_at = tokio::time::Instant::now();
         daemon
-            .wait::<flotilla_resources::Convoy>("the stall", |convoy| {
-                let stalled = convoy.status.as_ref().and_then(|status| status.stalled.as_ref());
-                convoy.metadata.name == fed.convoy && stalled.is_some_and(|stall| stall.evidence.contains(notice))
-            })
+            .wait_convoy("the stall", |convoy| convoy.name() == fed.convoy && convoy.stalls().any(|stall| stall.evidence.contains(notice)))
             .await;
         // An inactive crew is judged after many minutes; a stopped one says so itself.
         assert!(stopped_at.elapsed() < Duration::from_secs(60), "stalled at once: {:?}", stopped_at.elapsed());

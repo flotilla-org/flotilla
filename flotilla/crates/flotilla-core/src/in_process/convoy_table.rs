@@ -151,7 +151,8 @@ impl ConvoyTable {
     }
 
     fn unreadable_row(&self, launch: &UnreadableLaunch) -> Row {
-        let identity = ConvoyIdentity { record: &launch.name, role: launch.role.as_deref(), project: Some(&launch.project), terminal: false };
+        let identity =
+            ConvoyIdentity { record: &launch.name, role: launch.role.as_deref(), project: Some(&launch.project), terminal: false };
         let mut row = self.launched(&identity, &launch.home, launch.launch, launch.created_at, &launch.workflow_ref);
         row.insert(ROLE.into(), json!(launch.role));
         row.insert("unreadable".into(), json!(launch.reason));
