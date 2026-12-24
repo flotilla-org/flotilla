@@ -505,6 +505,10 @@ impl Machine for AgentSession {
         Described::Parent { column: "convoy", table: "convoys", key: "metadata.name" },
         Described::Role { column: "role", role: "caption" },
         Described::Role { column: "activity", role: "badge" },
+        // Its own address begins at its home; messages to it name its project's convoy.
+        Described::Joined { table: "convoy", on: Some("convoy"), columns: &[("project", "project")] },
+        Described::Computed { column: "inbox", parts: &[Part::Seat { project: "project", convoy: "convoy", role: "role" }] },
+        Described::Role { column: "inbox", role: "inbox" },
         // Its terminal launch is named and homed as the session, and always has a working directory;
         // a session with none, such as a feeder's, has no terminal to attach to. `flotilla attach`
         // takes a session's launch only while it runs, which is while it holds its Cleat

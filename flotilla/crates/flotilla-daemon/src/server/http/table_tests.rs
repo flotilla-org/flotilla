@@ -1459,6 +1459,10 @@ async fn a_described_client_finds_subjects_parents_and_facets() {
     assert_eq!(agents.row_related(session, &Relation::FacetOf), None);
     let address = agents.row_subject(session).expect("a session's address").to_owned();
     assert_eq!(address, format!("host:home/convoy:{}/role:coder/session:{}", launched.replace('#', "%23"), running.replace('#', "%23")));
+    let inbox = agents.schema().unwrap().role_fields("inbox").next().expect("an inbox column");
+    let seat = flotilla_resources::convoy::engine::seat_address(&"project:flotilla".parse().unwrap(), &launched, "coder").unwrap();
+    let sent_to = agents.cell(session, agents.column_key(&inbox.name).unwrap());
+    assert_eq!(sent_to, Some(&binnacle_described::typed(inbox, &text(&seat.to_string()))));
     // A session's terminal is one presentation with two routes: `flotilla attach` here, and
     // `terminal_session`'s `cleat-session` facet (#4582).
     let schema = agents.schema().expect("a schema");

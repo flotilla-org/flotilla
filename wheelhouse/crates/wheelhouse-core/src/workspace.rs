@@ -175,7 +175,7 @@ impl WorkspaceRecord {
             (Some(subject), true, _) => SlotSource::Provider { entity: subject.clone(), slot: slot.key.clone() },
             (_, _, Content::ProviderFacet { entity, facet }) => SlotSource::Provider { entity: entity.clone(), slot: facet.clone() },
             (_, _, Content::Local(recipe)) => SlotSource::Local(recipe.clone()),
-            (_, _, Content::HostDocument { .. }) => SlotSource::Held,
+            (_, _, Content::HostDocument { .. } | Content::Selection { .. }) => SlotSource::Held,
         }
     }
 

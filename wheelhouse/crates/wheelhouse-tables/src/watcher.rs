@@ -50,6 +50,7 @@ const MOST_READ: usize = 16 << 20;
 const MOST_LINE: usize = 256 << 10;
 
 /// What came for a slot.
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum Came {
     Event(Event),
     /// A read's body, once it was served.

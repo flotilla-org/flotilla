@@ -69,6 +69,10 @@ impl Resolved {
                 field("url");
                 field(url);
             }
+            LocalRecipe::Text { markdown } => {
+                field("text");
+                field(markdown);
+            }
             LocalRecipe::Jackstay { launcher, endpoint } => {
                 field("jackstay");
                 field(launcher);
@@ -145,8 +149,8 @@ pub enum SlotSource {
     Provider { entity: EntityRef, slot: String },
     /// A local recipe, which is its own resolution.
     Local(LocalRecipe),
-    /// A host-relative document whose host has no agent session now: it
-    /// waits, and doesn't fail.
+    /// A host-relative document whose host has no agent session now, or a
+    /// View following a selection that is empty: it waits, and doesn't fail.
     Held,
 }
 
@@ -242,6 +246,11 @@ impl ManagedContent {
             SlotSource::Local(recipe) => Some(DesiredContent::Ready(Resolved { target: None, recipe: recipe.clone() })),
             SlotSource::Held => Some(DesiredContent::Held),
         }
+    }
+
+    /// Whether `slot` of `entity` resolves to something now. Allocates nothing.
+    pub fn ready(&self, entity: &EntityRef, slot: &str) -> bool {
+        matches!(self.desired.get(entity).and_then(|slots| slots.get(slot)), Some(DesiredContent::Ready(_)))
     }
 
     /// The agent session a slot resolving from `source` shows now, as its

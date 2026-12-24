@@ -133,6 +133,7 @@ Scope { name: "table", inherits: Some("tab"), settings: &[
 ] },
 Scope { name: "rich_text", inherits: Some("tab"), settings: &[
     source("expression").label("Expression").about("The markdown file, or conversation, shown as Rich Text."),
+    text("markdown", None).label("Markdown").about("Markdown shown by value, without a file."),
     text("thread", None).label("Thread").about("A conversation's subagent thread to show alone."),
     text("agent_endpoint", None).label("Agent Endpoint").about("The socket of the producer whose thread this watches."),
     text("agent_thread", None).label("Agent Thread").about("The thread watched at the agent endpoint."),

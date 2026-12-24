@@ -10,7 +10,11 @@
   label: Acknowledge message
   help: Take a message addressed to you; your receipt
   picks: one
+  person_when:
+    - .to_person == true
 - verb: message.answer
   label: Answer message
   help: Take a message addressed to you and reply to its sender
   picks: one
+  person_when:
+    - .to_person == true

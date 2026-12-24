@@ -38,6 +38,7 @@ fn table(extra: bool) -> Message {
             primary_key: vec!["id".into()],
             foreign_keys: Vec::new(),
             subject: None,
+            about: Vec::new(),
             facets: Vec::new(),
         },
         incarnation: None,

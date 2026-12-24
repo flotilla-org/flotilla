@@ -23,7 +23,7 @@
 //! assert_eq!(declaration.effect, VerbEffect::Destructive);
 //! assert!(declaration.invocation && !declaration.idempotent && !declaration.set);
 //! assert_eq!(declaration.result, None);
-//! assert!(declaration.crew.is_empty());
+//! assert!(declaration.crew.is_empty() && !declaration.crew_only);
 //! assert_eq!(declaration.params[0].ty, ParamType::Text);
 //! assert!(declaration.params[0].required);
 //! assert_eq!(declaration.params[0].help, Some("Why the convoy is abandoned."));
@@ -169,6 +169,9 @@ pub struct VerbDeclaration {
     pub result: Option<Kind>,
     /// The ways a crew caller may reach the verb's subjects; empty for a verb only the user runs.
     pub crew: Vec<CrewGrant>,
+    /// Whether the verb acts as the crew that calls it, so nobody else can run it: its handler
+    /// refuses any other caller, and a client offers it to no person.
+    pub crew_only: bool,
     /// Whether the verb runs at the daemon the caller reached, wherever its subject is homed,
     /// rather than at the subject's home: it reads what lies where the caller runs, such as an
     /// artifact's file and the calling crew's session (#4967). The route still checks the

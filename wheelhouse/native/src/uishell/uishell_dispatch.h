@@ -456,6 +456,9 @@ uishell_dispatch_file_command(String8 name)
 
 internal void uishell_rt_toggle_source(RD_ViewAddress view);
 internal void uishell_rt_open_thread(RD_ViewAddress view, String8 thread);
+internal void uishell_follow_beside(RD_ViewAddress view);
+internal void uishell_inbox_open(CFG_Node *window, String8 address, String8 name, String8 item);
+internal void uishell_inbox_summary_step(CFG_Node *window);
 
 internal B32
 uishell_dispatch_viewer_command(String8 name)
@@ -516,6 +519,18 @@ uishell_dispatch_viewer_command(String8 name)
     {
       uishell_push_cmd_current(str8_lit("build_tab"));
     }
+  }
+  else if(str8_match(name, str8_lit("open_inbox"), 0))
+  {
+    uishell_inbox_open(cfg_node_from_id(uishell_regs()->window), uishell_regs()->string, str8_zero(), str8_zero());
+  }
+  else if(str8_match(name, str8_lit("resize_inbox_summary"), 0))
+  {
+    uishell_inbox_summary_step(cfg_node_from_id(uishell_regs()->window));
+  }
+  else if(str8_match(name, str8_lit("follow_selection"), 0))
+  {
+    uishell_follow_beside(uishell_regs()->view);
   }
   else if(str8_match(name, str8_lit("toggle_markdown_source"), 0))
   {

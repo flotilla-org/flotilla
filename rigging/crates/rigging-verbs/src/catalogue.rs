@@ -43,6 +43,12 @@ pub struct Verb {
     /// The conditions over a subject's row that must all hold.
     #[serde(rename = "when")]
     pub conditions: Vec<When>,
+    /// Only a crew can run it: it acts as the crew that calls it.
+    #[serde(default)]
+    pub crew_only: bool,
+    /// The conditions that must also hold for a person to run it ([`crate::for_person`]).
+    #[serde(default)]
+    pub person_when: Vec<When>,
     /// A template whose `{column}`s are filled from the subject's row.
     pub confirm: Option<String>,
     /// The columns `when` reads.
@@ -118,9 +124,9 @@ impl Catalogue {
         self.verbs.get(name)
     }
 
-    /// The verbs whose subject is `kind`, by name.
+    /// The verbs whose subject is `kind` that a person can run, by name.
     pub fn verbs_for<'a>(&'a self, kind: &'a str) -> impl Iterator<Item = &'a Verb> {
-        self.verbs.values().filter(move |verb| verb.subject == kind)
+        self.verbs.values().filter(move |verb| verb.subject == kind && !verb.crew_only)
     }
 
     /// `verb`'s parameters, by name: the table holds no declaration order.
@@ -130,14 +136,18 @@ impl Catalogue {
 
     /// `kind`'s default verb: the first by name of those marked `default`.
     pub fn default_for(&self, kind: &str) -> Option<&Verb> {
-        self.verbs.values().find(|verb| verb.subject == kind && verb.default)
+        self.defaults().find(|verb| verb.subject == kind)
+    }
+
+    fn defaults(&self) -> impl Iterator<Item = &Verb> {
+        self.verbs.values().filter(|verb| verb.default && !verb.crew_only)
     }
 
     /// Every default after the first of its kind.
     pub fn notes(&self) -> Vec<Note> {
         let mut kept: BTreeMap<&str, &str> = BTreeMap::new();
         let mut notes = Vec::new();
-        for verb in self.verbs.values().filter(|verb| verb.default) {
+        for verb in self.defaults() {
             match kept.get(verb.subject.as_str()) {
                 Some(first) => {
                     notes.push(Note::ExtraDefault { kind: verb.subject.clone(), kept: (*first).to_owned(), ignored: verb.name.clone() })

@@ -16,9 +16,12 @@ use binnacle_described::{DescribedSource, HostRequest, Received, Scope, Status, 
 use binnacle_described_http::{Endpoint, Event, Options, Unserved};
 use binnacle_format::{format, FixedOffset, FormatContext, FormatOptions, Timestamp, Value};
 use binnacle_layout::{JsonId, Layout};
+use rigging_verbs::for_person;
 
 use wheelhouse_core::item_actions::{item_actions, ItemActions, Role, SourceVerb};
 
+use crate::list::{List, Tab};
+use crate::selecting::{field, Item};
 use crate::watcher::{Came, Watcher};
 use crate::Align;
 
@@ -42,20 +45,23 @@ pub struct Link {
     pub table: String,
     pub namespace: String,
     pub wheres: Vec<String>,
+    /// It is laid out as a list.
+    pub list: Option<List>,
 }
+
+/// What a link starts with that names no server: the flotillad subscribed to.
+const SUBSCRIBED: &str = "flotilla:";
 
 impl Link {
     /// Reads `http://host[:port][/prefix]/tables/{table}[?query]`, or
     /// `http+unix://{socket path, percent-encoded}/tables/{table}[?query]`.
     /// The query may give `namespace` (`default` without one, as the
-    /// server reads it) and any number of `where` clauses.
+    /// server reads it) and any number of `where` clauses. `rows=list` lays
+    /// it out as a list, with a `tab={field}:{label}:{value}` for each view
+    /// of it and a `sort` of its fields, `-` before one that descends,
+    /// and what to say when it is `empty`.
     pub fn parse(link: &str) -> Option<Link> {
-        let (link, query) = link.split_once('?').unwrap_or((link, ""));
-        let (base, table) = link.rsplit_once("/tables/")?;
-        let table = decode(table)?;
-        if table.is_empty() || table.contains('/') {
-            return None;
-        }
+        let base = link.split_once("/tables/")?.0;
         let endpoint = if let Some(socket) = base.strip_prefix("http+unix://") {
             let socket = decode(socket)?;
             if socket.is_empty() {
@@ -69,20 +75,60 @@ impl Link {
             }
             Endpoint::Tcp(base.to_owned())
         };
+        Link::on(link, endpoint, None)
+    }
+
+    /// Reads `flotilla:/tables/{table}[?query]`, which a saved workspace can
+    /// keep as it names no socket: read at `endpoint`, where `reader` is who
+    /// is reading. A `reader={field}` keeps the rows whose field names them.
+    pub fn subscribed(link: &str, endpoint: &Endpoint, reader: &str) -> Option<Link> {
+        Link::names_subscribed(link).then(|| Link::on(link, endpoint.clone(), Some(reader)))?
+    }
+
+    /// Whether `link` is one [`Link::subscribed`] reads.
+    pub fn names_subscribed(link: &str) -> bool {
+        link.split_once("/tables/").is_some_and(|(base, _)| base == SUBSCRIBED)
+    }
+
+    /// The table `link` names, whatever its server.
+    pub fn table(link: &str) -> Option<String> {
+        if !Link::names_subscribed(link) {
+            return Link::parse(link).map(|link| link.table);
+        }
+        let (_, table) = link.split_once('?').unwrap_or((link, "")).0.rsplit_once("/tables/")?;
+        decode(table)
+    }
+
+    fn on(link: &str, endpoint: Endpoint, reader: Option<&str>) -> Option<Link> {
+        let (link, query) = link.split_once('?').unwrap_or((link, ""));
+        let (_, table) = link.rsplit_once("/tables/")?;
+        let table = decode(table)?;
+        if table.is_empty() || table.contains('/') {
+            return None;
+        }
         let mut namespace = None;
         let mut wheres = Vec::new();
+        let (mut listed, mut list) = (false, List::default());
         for pair in query.split('&').filter(|p| !p.is_empty()) {
             let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
             let value = decode(&value.replace('+', " "))?;
             match name {
                 "namespace" => namespace = Some(value),
                 "where" => wheres.push(value),
+                "reader" => wheres.push(format!("{value} == {}", serde_json::json!(reader?))),
+                "rows" => listed = value == "list",
+                "empty" => list.empty = value,
+                "tab" => list.tabs.push(Tab::parse(&value)?),
+                "sort" => list.sort.extend(value.split(',').map(|field| match field.strip_prefix('-') {
+                    Some(field) => (field.to_owned(), true),
+                    None => (field.to_owned(), false),
+                })),
                 // Anything else is the server's business, not the scope's.
                 _ => {}
             }
         }
         let namespace = namespace.unwrap_or_else(|| "default".into());
-        Some(Link { endpoint, table, namespace, wheres })
+        Some(Link { endpoint, table, namespace, wheres, list: listed.then_some(list) })
     }
 
     fn scope(&self) -> Scope {
@@ -130,7 +176,13 @@ pub struct Described {
     pub(crate) source: DescribedSource,
     /// Its server's verbs, built once from the `verbs` and `verbs_params`
     /// tables and shared with the source, whose row menus offer them.
-    verbs: Verbs,
+    pub(crate) verbs: Verbs,
+    /// Counts what came for `verbs`.
+    pub(crate) catalogue: u64,
+    /// It is laid out as a list.
+    pub(crate) list: Option<List>,
+    /// The field its list's tab narrows to one value.
+    pub(crate) narrowed: Option<String>,
     /// The slot the next verb request is sent in.
     next_run: u64,
     watcher: Watcher,
@@ -151,6 +203,9 @@ impl Described {
         Ok(Described {
             source,
             verbs,
+            catalogue: 0,
+            list: link.list.clone(),
+            narrowed: link.list.as_ref().and_then(|list| list.tabs.first()).filter(|tab| tab.value.is_some()).map(|tab| tab.field.clone()),
             next_run: FIRST_RUN,
             watcher,
             connection: Connection::Open,
@@ -237,6 +292,7 @@ impl Described {
             }
         }
         // What the row menus offer changed with the catalogue.
+        self.catalogue += u64::from(verbs_came);
         if verbs_came && self.source.status().described {
             self.source.declare(grid);
         }
@@ -280,8 +336,10 @@ impl Described {
     /// no subject. Built when asked, never each frame.
     pub fn item_actions(&self, row: Key) -> Option<ItemActions<String>> {
         let kind = self.source.row_subject_kind(row)?;
+        let fields = self.source.row_fields(row)?;
         let verbs = (self.verbs.catalogue(|catalogue| {
             (catalogue.verbs_for(kind))
+                .filter(|verb| for_person(verb, &fields))
                 .map(|verb| SourceVerb {
                     verb: verb.name.clone(),
                     label: Cow::Owned(verb.label.clone()),
@@ -300,10 +358,48 @@ impl Described {
     /// filters and find.
     fn layout(&self) -> Layout<JsonId, JsonId> {
         let mut layout = self.source.presentation(None, None);
+        if let Some(list) = &self.list {
+            let columns = self.source.columns();
+            let caption = self.with_role("caption").next().or(columns.first()).map(|column| column.name());
+            layout.view = Some(list.spec(columns.iter().map(|column| column.name()), caption));
+            layout.pins = None;
+            return layout;
+        }
         let untitled = self.source.columns().iter().filter(|c| c.title().is_none() && !c.nested());
         let hidden = &mut layout.view.get_or_insert_with(Default::default).cols.hidden;
         hidden.extend(untitled.map(|c| JsonId::from(c.name())));
         layout
+    }
+
+    /// Row `row` as a selection's item: its subject, its caption (its first
+    /// column without one), and its body, else its titled fields.
+    pub fn read_item(&self, row: Key, item: &mut Item) {
+        if let Some(address) = self.source.row_subject(row) {
+            item.address.push_str(address);
+            if let Some(kind) = self.source.row_subject_kind(row) {
+                item.about.push((kind.to_owned(), address.to_owned()));
+            }
+        }
+        // A table that says what to look at says it best.
+        if let Some(links) = self.links(row) {
+            item.about = links;
+        }
+        let columns = self.source.columns();
+        let caption = self.with_role("caption").next().or(columns.first());
+        if let Some(caption) = caption {
+            self.cell_into(row, caption.key(), &mut item.title);
+        }
+        if let Some(body) = self.with_role("body").next() {
+            if let Some(Value::Text(body)) = self.source.cell(row, body.key()) {
+                item.text.push_str(body);
+            }
+            return;
+        }
+        for column in columns.iter().filter(|c| c.title().is_some()) {
+            let mut value = String::new();
+            self.cell_into(row, column.key(), &mut value);
+            field(column.header(), &value, &mut item.text);
+        }
     }
 
     /// What to say about the table above it, if anything: connecting,
@@ -312,13 +408,19 @@ impl Described {
         status_line(&self.connection, self.source.status(), self.source.row_count())
     }
 
+    /// Writes a cell as it reads now, and answers its side. A time its server
+    /// says is `past` is never ahead: the two clocks need not agree.
     pub fn cell_into(&self, row: Key, col: Key, out: &mut String) -> Align {
         let Some(column) = self.source.column(col) else {
             return Align::Left;
         };
         let value = self.source.cell(row, col).unwrap_or(&Value::Null);
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
-        let ctx = FormatContext::new(Timestamp::from_unix_nanos(now.as_nanos() as i128), &self.zone);
+        let mut now = Timestamp::from_unix_nanos(now.as_nanos() as i128);
+        if let (Value::DateTime(at), true) = (value, column.roles().iter().any(|role| role == "past")) {
+            now = now.max(*at);
+        }
+        let ctx = FormatContext::new(now, &self.zone);
         let formatted = format(value, column.unit(), column.role(), &FormatOptions::default(), &ctx);
         out.push_str(&formatted.text);
         match formatted.align {
@@ -330,6 +432,7 @@ impl Described {
     pub fn header_into(&self, axis: Axis, key: Key, position: u64, out: &mut String) {
         match axis {
             Axis::Cols => out.push_str(self.source.column(key).map_or("", |c| c.header())),
+            Axis::Rows if self.list.is_some() => self.first_line(key, out),
             Axis::Rows => {
                 let _ = write!(out, "{}", position.saturating_add(1));
             }

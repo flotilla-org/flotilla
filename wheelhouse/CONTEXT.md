@@ -448,6 +448,10 @@ _Avoid_: Tab, pane, panel
 The wrapper every **Slot**'s **View** is drawn in for the Slot's whole life. It draws the **Renderer** when the Slot is current and a placeholder for that kind of content otherwise, and keeps a live instance showing when its resolution is lost.
 _Avoid_: Pending view, placeholder view
 
+**Following View**:
+A **View** whose **Slot** shows whatever another Slot of its **Workspace** has selected. Its content changes in place as the selection does, and it keeps its last item when the View it follows closes.
+_Avoid_: Preview pane, detail pane, linked view
+
 **Workspace Layout**:
 A named, task-focused arrangement of a **Workspace**'s **Slots**, defined as a template keyed by subject kind and hints. A Workspace has one set of Slots; switching layouts rearranges them and never creates or destroys them. Slots a layout leaves out wait in the **Tool Strip**.
 _Avoid_: Suggested Layout (the provider's baseline), arrangement, preset
