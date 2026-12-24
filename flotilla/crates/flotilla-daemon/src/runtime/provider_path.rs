@@ -18,8 +18,8 @@ use std::{
 use async_trait::async_trait;
 use flotilla_discovery_api::EnvironmentBag;
 use flotilla_environment::environment::{
-    EnvironmentHandle, EnvironmentProvider, EnvironmentProvisionError, EnvironmentToolAssetKind, EnvironmentVariableUpdate, PrepareOpts, VesselAgent,
-    CONTAINED_DAEMON_REQUIRED_ENV, DAEMON_SOCKET_ENV,
+    EnvironmentHandle, EnvironmentProvider, EnvironmentProvisionError, EnvironmentToolAssetKind, EnvironmentVariableUpdate, PrepareOpts,
+    VesselAgent, CONTAINED_DAEMON_REQUIRED_ENV, DAEMON_SOCKET_ENV,
 };
 use flotilla_protocol::EnvironmentId;
 use flotilla_provider_runtime::{
@@ -182,12 +182,7 @@ async fn connect(
 }
 
 /// Discards a new vessel that failed set-up, with its purser client when its backing goes.
-async fn discard(
-    state: &ControllerRuntimeState,
-    handle: &EnvironmentHandle,
-    name: &str,
-    error: String,
-) -> EnvironmentProvisionError {
+async fn discard(state: &ControllerRuntimeState, handle: &EnvironmentHandle, name: &str, error: String) -> EnvironmentProvisionError {
     let error = discard_failed_environment(handle, state.credential_store.as_deref(), state.agent_material.as_deref(), name, error).await;
     if let (EnvironmentProvisionError::Failed(message), Some(purser)) = (&error, &state.purser) {
         if let Err(released) = purser.release(name).await {

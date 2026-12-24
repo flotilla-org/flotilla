@@ -701,11 +701,7 @@ impl super::docker_image::HostImages {
     /// The dummy fleet's stand-in host image component: its cache holds
     /// every image and its builder builds any at once.
     pub fn dummy() -> Self {
-        Self {
-            instance: DUMMY_ENVIRONMENT_INSTANCE.into(),
-            cache: Arc::new(DummyImageCache),
-            builder: Some(Arc::new(DummyImageBuilder)),
-        }
+        Self { instance: DUMMY_ENVIRONMENT_INSTANCE.into(), cache: Arc::new(DummyImageCache), builder: Some(Arc::new(DummyImageBuilder)) }
     }
 }
 
