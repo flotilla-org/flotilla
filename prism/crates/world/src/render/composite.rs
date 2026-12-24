@@ -62,6 +62,6 @@ impl Renderer {
     }
 
     pub fn composite_timestamp(&mut self) -> Option<RenderPassTimestampWrites<'_>> {
-        self.adaptive.as_mut()?.mark("Prism composite", true)
+        self.adaptive.as_mut()?.mark("Prism composite")
     }
 }

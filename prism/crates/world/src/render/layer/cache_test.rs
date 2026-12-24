@@ -11,6 +11,7 @@ struct Tint {
     samples: SampleInputs,
     computes: usize,
     resolves: usize,
+    reversed: bool,
 }
 
 impl Layer for Tint {
@@ -48,6 +49,7 @@ impl Layer for Tint {
         target: &TextureView,
     ) {
         self.resolves += 1;
+        self.reversed = lens.reversed;
         assert_eq!(lens.samples.axial.is_some(), self.axial);
         assert_eq!(lens.samples.color.is_some(), self.samples.color && AA > 1);
         assert_eq!(lens.samples.depth.is_some(), self.samples.depth && AA > 1);
@@ -123,27 +125,20 @@ fn check_resolved_image(format: TextureFormat) {
         shaft: [0.; 4],
         bend: Default::default(),
     };
-    let mut renderer = Renderer::new(&d, format);
+    let mut renderer = Renderer::with_options(
+        &d,
+        format,
+        crate::RendererOptions {
+            depth: DepthPolicy::Observers,
+            ..Default::default()
+        },
+    );
     let camera = |x| Camera {
         eye: Vec3::new(x, 3., -5.),
         target: Vec3::ZERO,
         fov_y: 0.9,
     };
-    let mut render = |layers: &mut [&mut dyn Layer], layout, prepare: bool, hit: bool| {
-        let before = renderer.resolved_reuses();
-        let mut e = d.create_command_encoder(&Default::default());
-        assert!(renderer.compose_layered(
-            &d,
-            &q,
-            &mut e,
-            &target,
-            [64, 32],
-            prepare.then_some((&mesh, sun)),
-            layout,
-            ViewRole::Primary,
-            layers
-        ));
-        assert_eq!(renderer.resolved_reuses() - before, u64::from(hit));
+    let readback = |mut e: CommandEncoder| {
         let tex = target.texture();
         e.copy_texture_to_buffer(
             tex.as_image_copy(),
@@ -163,6 +158,23 @@ fn check_resolved_image(format: TextureFormat) {
         let pixels = read.slice(..).get_mapped_range().unwrap().to_vec();
         read.unmap();
         pixels
+    };
+    let mut render = |layers: &mut [&mut dyn Layer], layout, prepare: bool, hit: bool| {
+        let before = renderer.resolved_reuses();
+        let mut e = d.create_command_encoder(&Default::default());
+        assert!(renderer.compose_layered(
+            &d,
+            &q,
+            &mut e,
+            &target,
+            [64, 32],
+            prepare.then_some((&mesh, sun)),
+            layout,
+            ViewRole::Primary,
+            layers
+        ));
+        assert_eq!(renderer.resolved_reuses() - before, u64::from(hit));
+        readback(e)
     };
     let mut draw = |layers: &mut [&mut dyn Layer], x, prepare, hit| {
         render(
@@ -279,6 +291,59 @@ fn check_resolved_image(format: TextureFormat) {
             contrast(right)
         );
     }
+
+    // The observer uses reverse depth and the last layer owns display transfer.
+    // Force a resolve so a cached result cannot conceal a missing host pass.
+    let layout = Composition::Single {
+        camera: camera(0.),
+        original: false,
+    };
+    a.ink = true;
+    b.green = true;
+    let mut e = d.create_command_encoder(&Default::default());
+    renderer.prepare(&d, &q, &mut e, &mesh, sun);
+    assert!(!renderer.redraw_native_layered(
+        &d,
+        &q,
+        &mut e,
+        &target,
+        [64, 32],
+        layout,
+        ViewRole::Observer,
+        &mut [&mut b, &mut a],
+    ));
+    assert!(renderer.compose_layered(
+        &d,
+        &q,
+        &mut e,
+        &target,
+        [64, 32],
+        None,
+        layout,
+        ViewRole::Observer,
+        &mut [&mut b, &mut a],
+    ));
+    assert!(readback(e) == ink);
+    let prepared = renderer.prepare_count();
+    let before = (a.resolves, b.resolves);
+    let mut e = d.create_command_encoder(&Default::default());
+    assert!(renderer.redraw_native_layered(
+        &d,
+        &q,
+        &mut e,
+        &target,
+        [64, 32],
+        layout,
+        ViewRole::Observer,
+        &mut [&mut b, &mut a],
+    ));
+    assert!(readback(e) == ink);
+    assert!(a.reversed && b.reversed);
+    assert_eq!((a.resolves, b.resolves), (before.0 + 1, before.1 + 1));
+    assert_eq!(renderer.prepare_count(), prepared);
+    let mut e = d.create_command_encoder(&Default::default());
+    assert!(renderer.redraw_native(&d, &q, &mut e, &target, [64, 32], camera(0.), false));
+    assert!(readback(e) == stock);
 }
 
 #[test]

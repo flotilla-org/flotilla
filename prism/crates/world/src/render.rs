@@ -848,6 +848,17 @@ impl Renderer {
         }
     }
 
+    /// Start a new timing group for a camera move over retained geometry.
+    /// Call just before composing the first lens, after sealing the previous
+    /// observers. Fresh preparations start their own group during composition.
+    pub fn begin_retained_budget(&mut self, d: &Device, e: &mut CommandEncoder) {
+        if !self.first_lens_pending && self.prepared.is_some() {
+            if let Some(adaptive) = &mut self.adaptive {
+                adaptive.begin_if_sealed(d, e);
+            }
+        }
+    }
+
     /// Tag this group before sealing. Return the origin of the latest result.
     pub fn tag_budget(&mut self, draw: u64) -> u64 {
         self.adaptive.as_mut().map_or(0, |a| a.tag(draw))
@@ -865,6 +876,18 @@ impl Renderer {
     /// scale in eighths last. Repeated observations may share a sample.
     pub fn budget_reading(&self) -> Option<(u64, f32, u32)> {
         self.adaptive.as_ref()?.reading()
+    }
+
+    /// All fresh GPU intervals from the last budget poll, in slot order.
+    /// Read once per new snapshot. Use tag_budget to match draw origins.
+    pub fn budget_spans(&self) -> &[crate::meter::GpuSpan] {
+        self.adaptive.as_ref().map_or(&[], |a| a.completed())
+    }
+
+    /// Diagnostics only. Valid GPU spans too old for feedback on the last
+    /// budget poll, paired with their host age. Never used to set scale.
+    pub fn expired_budget_spans(&self) -> &[(crate::meter::GpuSpan, std::time::Duration)] {
+        self.adaptive.as_ref().map_or(&[], |a| a.expired())
     }
 
     /// Stock submerged materials and host layers share this optical profile.
@@ -1443,6 +1466,7 @@ impl Renderer {
             let mut commands = LayerEncoder {
                 encoder: e,
                 opening: self.adaptive.as_mut(),
+                #[cfg(feature = "pass-timing")]
                 secondary: false,
                 #[cfg(feature = "pass-timing")]
                 timing: self.timing.as_mut(),
@@ -1551,6 +1575,9 @@ impl Renderer {
                     );
                 }
             }
+        }
+        if let Some(adaptive) = &mut self.adaptive {
+            adaptive.finish_view();
         }
         true
     }
@@ -1861,6 +1888,55 @@ impl Renderer {
             None,
             Composition::Single { camera, original },
         )
+    }
+
+    /// Redraw a stock primary camera at output resolution after motion stops.
+    /// For an observer or host passes use [Self::redraw_native_layered].
+    #[allow(clippy::too_many_arguments)]
+    pub fn redraw_native(
+        &mut self,
+        d: &Device,
+        q: &Queue,
+        e: &mut CommandEncoder,
+        target: &TextureView,
+        size: [u32; 2],
+        camera: Camera,
+        original: bool,
+    ) -> bool {
+        self.redraw_native_layered(
+            d,
+            q,
+            e,
+            target,
+            size,
+            Composition::Single { camera, original },
+            ViewRole::Primary,
+            &mut [],
+        )
+    }
+
+    /// Present a held composition at native resolution without updating the
+    /// interactive budget. Pass the same destination role and layer stack as
+    /// [Self::compose_layered]. The first lens must already have drawn the snapshot.
+    #[allow(clippy::too_many_arguments)]
+    pub fn redraw_native_layered(
+        &mut self,
+        d: &Device,
+        q: &Queue,
+        e: &mut CommandEncoder,
+        target: &TextureView,
+        size: [u32; 2],
+        layout: Composition,
+        role: ViewRole,
+        layers: &mut [&mut dyn Layer],
+    ) -> bool {
+        if self.first_lens_pending {
+            return false;
+        }
+        let budget = self.adaptive.take();
+        let drawn = self.compose_layered(d, q, e, target, size, None, layout, role, layers);
+        self.adaptive = budget;
+        drawn
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2221,6 +2297,7 @@ impl Renderer {
         if let Some(lens) = lens.as_ref().filter(|_| !reuse) {
             let mut e = LayerEncoder {
                 opening: self.adaptive.as_mut(),
+                #[cfg(feature = "pass-timing")]
                 secondary,
                 encoder: &mut *e,
                 #[cfg(feature = "pass-timing")]
@@ -2259,6 +2336,7 @@ impl Renderer {
             if let (Step::Develop, true, Some(lens)) = (step, !reuse && resolving > 0, &lens) {
                 let mut e = LayerEncoder {
                     opening: None, // Already within the measured world-to-develop interval.
+                    #[cfg(feature = "pass-timing")]
                     secondary,
                     encoder: &mut *e,
                     #[cfg(feature = "pass-timing")]
@@ -2373,10 +2451,7 @@ impl Renderer {
                     },
                 },
             })];
-            let timestamp_writes = self
-                .adaptive
-                .as_mut()
-                .and_then(|a| a.mark(label, secondary));
+            let timestamp_writes = self.adaptive.as_mut().and_then(|a| a.mark(label));
             #[cfg(feature = "pass-timing")]
             let timestamp_writes = timestamp_writes.or_else(|| {
                 self.timing

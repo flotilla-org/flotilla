@@ -139,6 +139,7 @@ pub struct LayerEncoder<'a> {
     // The frame meter needs just the opening edge. Do not spend one pair
     // per mip or bloom pass. A stock pass supplies the end of the interval.
     pub(super) opening: Option<&'a mut adaptive::Adaptive>,
+    #[cfg(feature = "pass-timing")]
     pub(super) secondary: bool,
     pub encoder: &'a mut CommandEncoder,
     #[cfg(feature = "pass-timing")]
@@ -147,10 +148,7 @@ pub struct LayerEncoder<'a> {
 
 impl LayerEncoder<'_> {
     pub fn compute(&mut self, label: &'static str) -> ComputePass<'_> {
-        let timestamp_writes = self
-            .opening
-            .take()
-            .and_then(|a| a.mark(label, self.secondary));
+        let timestamp_writes = self.opening.take().and_then(|a| a.mark(label));
         #[cfg(feature = "pass-timing")]
         let timestamp_writes = timestamp_writes.or_else(|| {
             self.timing
@@ -175,10 +173,7 @@ impl LayerEncoder<'_> {
         view: &TextureView,
         clear: Option<Color>,
     ) -> RenderPass<'_> {
-        let timestamp_writes = self
-            .opening
-            .take()
-            .and_then(|a| a.mark(label, self.secondary));
+        let timestamp_writes = self.opening.take().and_then(|a| a.mark(label));
         #[cfg(feature = "pass-timing")]
         let timestamp_writes = timestamp_writes.or_else(|| {
             self.timing
@@ -612,6 +607,7 @@ fn layer_work_opens_one_budget_interval_even_with_many_passes() {
             let mut passes = LayerEncoder {
                 encoder: &mut e,
                 opening: Some(&mut budget),
+                #[cfg(feature = "pass-timing")]
                 secondary: false,
                 #[cfg(feature = "pass-timing")]
                 timing: None,
@@ -623,7 +619,7 @@ fn layer_work_opens_one_budget_interval_even_with_many_passes() {
                 drop(passes.compute("layer compute"));
             }
         }
-        let next = budget.mark("Prism world", false).unwrap();
+        let next = budget.mark("Prism world").unwrap();
         assert_eq!(next.beginning_of_pass_write_index, Some(expected));
         q.submit([e.finish()]);
         d.poll(PollType::wait_indefinitely()).unwrap();
@@ -669,3 +665,61 @@ mod authored_depth;
 mod cache_test;
 #[cfg(test)]
 mod motion_test;
+
+#[test]
+#[ignore = "needs GPU timestamp queries"]
+fn retained_camera_opens_a_new_primary_interval_without_new_geometry() {
+    let adapter = crate::block_on(
+        Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+            .request_adapter(&Default::default()),
+    )
+    .unwrap();
+    let (d, q) = crate::block_on(adapter.request_device(&DeviceDescriptor {
+        required_features: Features::TIMESTAMP_QUERY,
+        ..Default::default()
+    }))
+    .unwrap();
+    let format = TextureFormat::Rgba8Unorm;
+    let target = target_view(&d, 64, 32, format, 1, TextureUsages::COPY_SRC);
+    let mut renderer = Renderer::new(&d, format);
+    let sun = crate::Sun {
+        direction: Vec3::Y,
+        time: 1.,
+        speed: 0.,
+        shaft: [0.; 4],
+        bend: Default::default(),
+    };
+    let mesh = Mesh::default();
+    for scope in [crate::MeterScope::World, crate::MeterScope::Primary] {
+        renderer.meter_only = Some(scope);
+        assert!(renderer.set_budget(&d, &q, Some(60)));
+        let before = renderer.prepare_count();
+        let mut sampled = false;
+        for tick in 1..=12 {
+            let mut e = d.create_command_encoder(&Default::default());
+            if tick == 1 {
+                renderer.prepare(&d, &q, &mut e, &mesh, sun);
+            }
+            renderer.begin_retained_budget(&d, &mut e);
+            let camera = Camera {
+                eye: Vec3::new(tick as f32 * 0.1, 3., -5.),
+                target: Vec3::ZERO,
+                fov_y: 0.9,
+            };
+            assert!(renderer.redraw(&d, &q, &mut e, &target, [64, 32], camera, false));
+            // The next observer in this same group must still be excluded.
+            assert!(renderer
+                .adaptive
+                .as_mut()
+                .unwrap()
+                .mark("Prism world")
+                .is_none());
+            sampled |= renderer.tag_budget(tick) > 1;
+            renderer.finish_observers();
+            q.submit([e.finish()]);
+            d.poll(PollType::wait_indefinitely()).unwrap();
+        }
+        assert_eq!(renderer.prepare_count(), before + 1);
+        assert!(sampled, "no retained camera timing for {scope:?}");
+    }
+}

@@ -6,6 +6,8 @@ use wgpu::*;
 pub(super) struct Adaptive {
     meter: GpuMeter,
     sealed: bool,
+    // Camera motion can open several timing groups on one geometry snapshot.
+    first_view: bool,
     policy: Policy,
     limit: u32,
     trace: bool,
@@ -108,7 +110,8 @@ impl Adaptive {
     ) -> Option<Self> {
         Some(Self {
             sealed: false,
-            meter: GpuMeter::new(d, q)?,
+            first_view: false,
+            meter: GpuMeter::for_render(d, q)?,
             policy: Policy::new(hz),
             limit: d.limits().max_texture_dimension_2d,
             latest: None,
@@ -133,15 +136,30 @@ impl Adaptive {
             }
         }
         self.sealed = false;
+        self.first_view = true;
         self.meter.begin(e);
     }
 
     /// A held snapshot still renders its lenses. Only the full diagnostic
     /// meter samples it. Keep resolution feedback on simulation ticks.
     pub(super) fn begin_held(&mut self, d: &Device, e: &mut CommandEncoder) {
-        if self.sealed && self.meter_only == Some(crate::MeterScope::All) {
+        if self.meter_only == Some(crate::MeterScope::All) {
+            self.begin_if_sealed(d, e);
+        }
+    }
+
+    pub(super) fn begin_if_sealed(&mut self, d: &Device, e: &mut CommandEncoder) {
+        if self.sealed {
             self.begin(d, e);
         }
+    }
+
+    pub(super) fn completed(&self) -> &[crate::meter::GpuSpan] {
+        self.meter.completed()
+    }
+
+    pub(super) fn expired(&self) -> &[(crate::meter::GpuSpan, std::time::Duration)] {
+        self.meter.expired()
     }
 
     pub(super) fn reading(&self) -> Option<(u64, f32, u32)> {
@@ -166,20 +184,22 @@ impl Adaptive {
         self.sealed = true;
     }
 
-    pub(super) fn mark(
-        &mut self,
-        label: &str,
-        secondary: bool,
-    ) -> Option<RenderPassTimestampWrites<'_>> {
+    pub(super) fn finish_view(&mut self) {
+        self.first_view = false;
+    }
+
+    pub(super) fn mark(&mut self, label: &str) -> Option<RenderPassTimestampWrites<'_>> {
         if label == "Prism composite" && self.meter_only != Some(crate::MeterScope::All) {
             return None;
         }
         if self.sealed
             || match self.meter_only {
                 Some(crate::MeterScope::Gravel) => label != "Prism gravel",
-                Some(crate::MeterScope::Primary) => secondary,
-                Some(crate::MeterScope::Reflection) => secondary || label != "Prism reflection",
-                Some(crate::MeterScope::World) => secondary || label != "Prism world",
+                Some(crate::MeterScope::Primary) => !self.first_view,
+                Some(crate::MeterScope::Reflection) => {
+                    !self.first_view || label != "Prism reflection"
+                }
+                Some(crate::MeterScope::World) => !self.first_view || label != "Prism world",
                 _ => false,
             }
         {
