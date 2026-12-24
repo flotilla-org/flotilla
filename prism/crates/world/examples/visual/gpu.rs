@@ -55,8 +55,12 @@ pub fn adapter() -> Check<wgpu::Adapter> {
 
 /// A device on [`adapter`] with the default features and limits.
 pub fn open() -> Check<(wgpu::Device, wgpu::Queue)> {
-    let adapter = adapter()?;
-    // Lets PRISM_DXIL load precompiled DX12 shaders (src/render/dxil.rs).
+    device(&adapter()?)
+}
+
+/// A device on `adapter` with the default limits, and passthrough shaders
+/// where it has them, so precompiled DX12 shaders load (src/render/dxil.rs).
+pub fn device(adapter: &wgpu::Adapter) -> Check<(wgpu::Device, wgpu::Queue)> {
     let required_features = adapter.features() & wgpu::Features::PASSTHROUGH_SHADERS;
     Ok(block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         required_features,

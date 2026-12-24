@@ -150,15 +150,15 @@ impl Recipe {
             (layout, _) => layout,
         };
         let loaded = match dx {
-            dxil::Mode::Load(dir) => (|| {
-                let v = dxil::load(device, dir, &self.key, vs, "Vertex")?;
+            dxil::Mode::Load(set) => (|| {
+                let v = set.load(device, &self.key, vs, "Vertex")?;
                 let f = match fs {
-                    Some(e) => Some(dxil::load(device, dir, &self.key, e, "Fragment")?),
+                    Some(e) => Some(set.load(device, &self.key, e, "Fragment")?),
                     None => None,
                 };
                 let far = match (paired, fs) {
                     (true, Some("sky")) => {
-                        Some(dxil::load(device, dir, &self.key, "screenFar", "Vertex")?)
+                        Some(set.load(device, &self.key, "screenFar", "Vertex")?)
                     }
                     _ => None,
                 };
@@ -166,13 +166,6 @@ impl Recipe {
             })(),
             _ => None,
         };
-        let shader = loaded.as_ref().map_or(&self.vertex, |l| &l.0);
-        let fragment = loaded
-            .as_ref()
-            .and_then(|l| l.1.as_ref())
-            .or(self.fragment.as_ref())
-            .unwrap_or(shader);
-        let far = loaded.as_ref().and_then(|l| l.2.as_ref());
         let sheets = [Some(VertexBufferLayout {
             array_stride: size_of::<crate::Sheet>() as u64,
             step_mode: VertexStepMode::Instance,
@@ -231,7 +224,7 @@ impl Recipe {
             target.blend = Some(blend);
         }
         let targets = [Some(target)];
-        let build = || {
+        let build = |shader: &ShaderModule, fragment: &ShaderModule, far: Option<&ShaderModule>| {
             depth::pipelines(
                 device,
                 &RenderPipelineDescriptor {
@@ -287,9 +280,38 @@ impl Recipe {
                 far,
             )
         };
-        match dx {
-            dxil::Mode::Capture => dxil::capturing(&self.key, build),
-            _ => build(),
+        let wgsl = || {
+            build(
+                &self.vertex,
+                self.fragment.as_ref().unwrap_or(&self.vertex),
+                None,
+            )
+        };
+        match (dx, &loaded) {
+            (dxil::Mode::Capture, _) => dxil::capturing(&self.key, wgsl),
+            (dxil::Mode::Load(set), Some((v, f, far))) => {
+                // The device may refuse the DXIL: an adapter without shader
+                // model 6.0, or a file that does not match after all.
+                let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+                let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+                let out = build(v, f.as_ref().unwrap_or(v), far.as_ref());
+                let refused = dxil::popped(internal).or(dxil::popped(validation));
+                match refused {
+                    None => {
+                        set.loaded();
+                        out
+                    }
+                    Some(error) => {
+                        set.compiled(&self.key, &format!("the device refused its DXIL: {error}"));
+                        wgsl()
+                    }
+                }
+            }
+            (dxil::Mode::Load(set), None) => {
+                set.compiled(&self.key, "no DXIL in the set");
+                wgsl()
+            }
+            (dxil::Mode::Off, _) => wgsl(),
         }
     }
 }
