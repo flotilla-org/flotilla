@@ -661,13 +661,19 @@ async fn a_message_is_not_received_by_an_earlier_ones_equal_prompt() {
     assert!(crew.crew.delivered("again").await);
     assert_eq!(crew.typed().await.len(), 1);
 
-    let mut crew = Playback::of("absorbed_mid_turn").await;
-    crew.play_through("PreToolUse").await;
-    crew.send("first", "Waiting message 1.").await;
-    crew.play_through("enqueue").await;
-    crew.send("again", "Waiting message 1.").await;
-    crew.play_through("attachment").await;
-    assert_eq!((crew.crew.delivered("first").await, crew.crew.delivered("again").await), (true, false));
+    // The earlier one is flotilla's own, or one this daemon knows nothing of.
+    for known in [true, false] {
+        let mut crew = Playback::of("absorbed_mid_turn").await;
+        crew.play_through("PreToolUse").await;
+        if known {
+            crew.send("first", "Waiting message 1.").await;
+        }
+        crew.play_through("enqueue").await;
+        crew.send("again", "Waiting message 1.").await;
+        crew.play_through("attachment").await;
+        assert!(!crew.crew.delivered("again").await, "known {known}");
+        assert_eq!(crew.crew.delivered("first").await, known);
+    }
 }
 
 // Behaviour (#5477): typed while the prompt before it had hooks still running, each is queued by a

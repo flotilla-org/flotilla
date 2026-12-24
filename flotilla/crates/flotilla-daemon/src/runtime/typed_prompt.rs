@@ -512,11 +512,16 @@ impl TypedPrompt {
         taken
     }
 
+    /// Stands the prompt as `standing`, unless it is taken up: that a later equal prompt's reading may
+    /// have found meanwhile.
     fn stand(&self, standing: Standing) {
-        let before = std::mem::replace(&mut *self.standing.lock().unwrap_or_else(PoisonError::into_inner), standing);
-        if standing != before {
-            (self.wake)();
+        let mut held = self.standing.lock().unwrap_or_else(PoisonError::into_inner);
+        if *held == Standing::TakenUp || *held == standing {
+            return;
         }
+        *held = standing;
+        drop(held);
+        (self.wake)();
     }
 }
 
