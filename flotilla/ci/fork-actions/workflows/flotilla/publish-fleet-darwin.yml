@@ -50,7 +50,7 @@ jobs:
         run: |
           FLOTILLA_BUILD_ID=$(git rev-parse --short=12 "$FLEET_COMMIT_SHA")
           export FLOTILLA_BUILD_ID
-          cargo +stable build --locked --bin flotilla --bin flotillad
+          cargo +stable build --locked -p flotilla --bin flotilla -p flotillad --bin flotillad
 
       - name: Test, sign, and describe artifacts
         run: |

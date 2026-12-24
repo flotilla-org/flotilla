@@ -39,7 +39,7 @@ tracing-subscriber = {workspace = true, features = ["env-filter"]}
 url.workspace = true
 
 [dev-dependencies]
-# Validates the install script's records as `flotilla resource validate` does.
+# Validates the install script's records as `flotillad validate` does.
 flotilla-store = {workspace = true}
 hegeltest = {workspace = true}
 serde_yml.workspace = true

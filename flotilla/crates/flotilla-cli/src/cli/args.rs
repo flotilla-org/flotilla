@@ -255,6 +255,15 @@ pub struct TableArgs {
     pub args: Vec<std::ffi::OsString>,
 }
 
+/// `flotilla resource validate`'s arguments, handed to flotillad as they are: only the daemon's
+/// binary reads its stores.
+#[derive(clap::Args, Debug, Default, PartialEq, Eq)]
+pub struct ValidateArgs {
+    /// `flotillad validate`'s arguments: a path, --from-daemon or --from-store, and the rest
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    pub args: Vec<std::ffi::OsString>,
+}
+
 /// `flotilla mcp`'s arguments, handed to the flotilla-mcp sibling as they are (#4201). Its flags
 /// live there, so this crate carries no MCP code.
 #[derive(clap::Args, Debug, Default, PartialEq, Eq)]
@@ -645,34 +654,10 @@ pub enum ResourceSubCommand {
     List(ResourceListArgs),
     /// Create or update a raw resource document
     Apply(ResourceApplyArgs),
-    /// Validate resource documents against this binary's schema
-    Validate {
-        /// Resource document or directory containing JSON/YAML manifests
-        #[arg(required_unless_present_any = ["from_daemon", "from_store"], conflicts_with_all = ["from_daemon", "from_store"])]
-        path: Option<PathBuf>,
-        /// Validate the running daemon's stored records using this binary's schema
-        #[arg(long, group = "stored")]
-        from_daemon: bool,
-        /// Validate a stopped daemon's engine store on disk, in --state-dir, using this binary's
-        /// schema: the same checks as --from-daemon, over a copy of the store
-        #[arg(long, group = "stored", conflicts_with = "host")]
-        from_store: bool,
-        /// Resolve every CrewDefaults role and Project against this candidate skill catalog
-        #[arg(long)]
-        skill_catalog: Option<PathBuf>,
-        /// Candidate skill supply directory containing .flotilla-sources.json
-        #[arg(long, requires = "stored")]
-        skill_sources: Option<PathBuf>,
-        /// JSON map of declared credential names to operator-supplied probe token files
-        #[arg(long, requires = "stored")]
-        skill_probe_tokens: Option<PathBuf>,
-        /// Read a peer's forwarded resource socket instead of the local daemon
-        #[arg(long, requires = "from_daemon")]
-        host: Option<String>,
-        /// Seconds to keep retrying a daemon request refused because the daemon's store is busy (default 60)
-        #[arg(long, requires = "from_daemon", value_name = "SECONDS")]
-        busy_retry_secs: Option<u64>,
-    },
+    /// Validate resource documents, or a daemon's stored records, against the schema of the
+    /// flotillad beside this binary, which runs it (`flotillad validate`)
+    #[command(disable_help_flag = true)]
+    Validate(ValidateArgs),
     /// Make the manifest overwrite a drifted live spec
     Sync(ResourceManifestResolutionArgs),
     /// Write the live spec back to its manifest
@@ -895,7 +880,7 @@ impl SubCommand {
     pub fn acts_on_a_fleet(&self) -> bool {
         match self {
             Self::Fleet { command } => command.is_none(),
-            Self::Resource { command: ResourceSubCommand::Validate { .. } } => false,
+            Self::Resource { command: ResourceSubCommand::Validate(_) } => false,
             Self::Table(args) => !asks_for_help(&args.args),
             Self::Mcp(args) => !asks_for_help(&args.args),
             Self::Daemon(_)
@@ -1396,37 +1381,6 @@ mod tests {
                 })
             }) if kind == "convoys" && name == "convoy-a" && namespace == "flotilla"
         ));
-    }
-
-    #[test]
-    fn resource_validate_cli_requires_one_source_and_qualifies_peer_hosts() {
-        let file = Cli::try_parse_from(["flotilla", "resource", "validate", "resource.yaml"]).expect("path validation should parse");
-        assert!(matches!(
-            file.command,
-            Some(SubCommand::Resource { command: ResourceSubCommand::Validate { path: Some(_), from_daemon: false, host: None, .. } })
-        ));
-        let daemon = Cli::try_parse_from(["flotilla", "resource", "validate", "--from-daemon", "--host", "feta"])
-            .expect("peer validation should parse");
-        assert!(
-            matches!(daemon.command, Some(SubCommand::Resource { command: ResourceSubCommand::Validate { path: None, from_daemon: true, host: Some(host), .. } }) if host == "feta")
-        );
-        let store = Cli::try_parse_from(["flotilla", "resource", "validate", "--from-store", "--skill-sources", "skills"])
-            .expect("stopped-store validation should parse");
-        assert!(matches!(
-            store.command,
-            Some(SubCommand::Resource { command: ResourceSubCommand::Validate { path: None, from_daemon: false, from_store: true, .. } })
-        ));
-        for args in [
-            vec!["flotilla", "resource", "validate"],
-            vec!["flotilla", "resource", "validate", "--host", "feta"],
-            vec!["flotilla", "resource", "validate", "--from-daemon", "resource.yaml"],
-            vec!["flotilla", "resource", "validate", "--from-store", "resource.yaml"],
-            vec!["flotilla", "resource", "validate", "--from-store", "--from-daemon"],
-            vec!["flotilla", "resource", "validate", "--from-store", "--host", "feta"],
-            vec!["flotilla", "resource", "validate", "--skill-sources", "skills", "resource.yaml"],
-        ] {
-            assert!(Cli::try_parse_from(args).is_err());
-        }
     }
 
     #[test]

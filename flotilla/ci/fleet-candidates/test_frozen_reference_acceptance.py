@@ -23,8 +23,8 @@ class FrozenReferenceAcceptance(unittest.TestCase):
                         root = Path(folder)
                         release = root / 'candidate with spaces'
                         (release / 'bin').mkdir(parents=True)
-                        binary = release / 'bin' / 'flotilla'
-                        argv = ['resource', 'validate', '--from-daemon', '--skill-sources', str(release / 'share/flotilla/skills'),
+                        binary = release / 'bin' / 'flotillad'
+                        argv = ['validate', '--from-daemon', '--skill-sources', str(release / 'share/flotilla/skills'),
                                 '--skill-catalog', str(release / 'share/flotilla/skills/.flotilla-skill-catalog.json'),
                                 '--skill-probe-tokens', str(root / 'tokens.json')]
                         if host:

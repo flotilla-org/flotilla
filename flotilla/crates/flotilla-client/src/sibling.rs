@@ -78,8 +78,32 @@ pub fn locate(sibling: Sibling, binary: &Path) -> Result<PathBuf, String> {
 /// this execs it, so the terminal, signals and exit status pass straight through, and returns
 /// only an error. Elsewhere it spawns and waits for it, returning the status to exit with.
 pub fn hand_off(sibling: Sibling, args: Vec<OsString>, build: &str) -> Result<i32, String> {
-    let path = locate(sibling, &running_binary()?)?;
-    let mut command = Command::new(&path);
+    replace_with(&locate(sibling, &running_binary()?)?, args, build)
+}
+
+/// Runs the `flotillad` beside this binary with `args` in place of this process, as [`hand_off`]
+/// runs a sibling: for `entry`, a command only the daemon's binary can serve. A machine that holds
+/// only `flotilla` has none, and is told so.
+pub fn hand_off_to_daemon_binary(entry: &str, args: Vec<OsString>, build: &str) -> Result<i32, String> {
+    replace_with(&locate_daemon_binary(entry, &running_binary()?)?, args, build)
+}
+
+/// Where `flotillad` is: beside `binary`, or an error saying `entry` needs a machine that has it.
+fn locate_daemon_binary(entry: &str, binary: &Path) -> Result<PathBuf, String> {
+    let dir = binary.parent().ok_or_else(|| format!("{} has no directory", binary.display()))?;
+    let path = dir.join("flotillad");
+    if path.is_file() {
+        return Ok(path);
+    }
+    Err(format!(
+        "{entry} runs flotillad, which is not in {} beside {}: this machine holds only the client; run it on a host of the fleet",
+        dir.display(),
+        binary.display()
+    ))
+}
+
+fn replace_with(path: &Path, args: Vec<OsString>, build: &str) -> Result<i32, String> {
+    let mut command = Command::new(path);
     command.args(args).env(PARENT_BUILD_ENV, build);
     #[cfg(unix)]
     {

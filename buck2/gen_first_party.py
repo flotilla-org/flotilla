@@ -218,13 +218,14 @@ BUILDSCRIPT_ENV = {
     "flotilla": BUILD_ID_ENV,
     # The vessel CLI, `flotilla-cli`'s binary, hands off to the same siblings (#5116).
     "flotilla-cli": BUILD_ID_ENV,
+    "flotillad": BUILD_ID_ENV,
     "flotilla-tui": BUILD_ID_ENV,
     "flotilla-table": BUILD_ID_ENV,
     "flotilla-mcp": BUILD_ID_ENV,
     "flotilla-resources": {"FLOTILLA_TREE_COMMIT": TREE_COMMIT},
 }
 # The binaries that share one build id (flotilla/crates/build_identity.rs).
-BUILD_ID_BINARIES = ["flotilla", "flotilla-tui", "flotilla-table", "flotilla-mcp"]
+BUILD_ID_BINARIES = ["flotilla", "flotillad", "flotilla-tui", "flotilla-table", "flotilla-mcp"]
 
 # Sources of a crate whose directory is its project's root (flotilla), which
 # would otherwise take the whole project.

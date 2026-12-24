@@ -39,7 +39,7 @@ class RehearsalTests(unittest.TestCase):
         (self.fleet / 'current/install.sh').write_text('#!/bin/sh\n')
         release = self.fleet / 'releases' / GENERATION
         (release / 'bin').mkdir(parents=True)
-        (release / 'bin/flotilla').write_text('#!/bin/sh\n')
+        (release / 'bin/flotillad').write_text('#!/bin/sh\n')
         (release / '.generation.json').write_text('{}\n')
 
     def rehearse(self, commands):
@@ -55,11 +55,11 @@ class RehearsalTests(unittest.TestCase):
         programs = [call[0] for call in commands.calls]
         self.assertEqual(commands.calls[0], [str(self.fleet / 'current/install.sh'), '--canary', GENERATION])
         live = next(call for call in commands.calls if '--from-daemon' in call)
-        self.assertEqual(live[:3], [str(release / 'bin/flotilla'), '--socket', str(self.home / 'config/flotilla/run/flotilla.sock')])
+        self.assertEqual(live[:3], [str(release / 'bin/flotillad'), '--socket', str(self.home / 'config/flotilla/run/flotilla.sock')])
         fetch = next(call for call in commands.calls if 'fetch' in call)
         self.assertEqual(fetch[-2:], ['https://forge/pm.git', 'main'])
-        project_map = next(call for call in commands.calls if call[0] == str(release / 'bin/flotilla') and '--from-daemon' not in call)
-        self.assertTrue(project_map[3].endswith('project-map/flotilla-manifests'), project_map)
+        project_map = next(call for call in commands.calls if call[0] == str(release / 'bin/flotillad') and '--from-daemon' not in call)
+        self.assertTrue(project_map[2].endswith('project-map/flotilla-manifests'), project_map)
         gate = commands.calls[-1]
         self.assertEqual(gate[1:], [str(ROOT / 'scripts/fleet-preroll-checks.py'), GENERATION, '--source-root', str(ROOT),
                                     '--manifest', str(release / '.generation.json')])
@@ -74,7 +74,7 @@ class RehearsalTests(unittest.TestCase):
         self.assertTrue(any('--from-daemon' in call for call in commands.calls), 'a failed leg stopped the others')
 
     def test_an_unstaged_generation_fails_the_legs_that_need_it(self):
-        (self.fleet / 'releases' / GENERATION / 'bin/flotilla').unlink()
+        (self.fleet / 'releases' / GENERATION / 'bin/flotillad').unlink()
         (self.fleet / 'releases' / GENERATION / '.generation.json').unlink()
         commands = Recorded()
         with mock.patch('sys.stderr') as stderr:

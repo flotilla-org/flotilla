@@ -1638,7 +1638,7 @@ validate_live_store() {
   local attempt delay
   local output="$WORK_DIR/live-store-validation.log"
   for attempt in 1 2 3 4; do
-    if "$candidate" --socket "$DAEMON_SOCKET" resource validate --from-daemon "$@" >"$output" 2>&1; then
+    if "$candidate" --socket "$DAEMON_SOCKET" validate --from-daemon "$@" >"$output" 2>&1; then
       cat "$output"
       return 0
     fi
@@ -1679,7 +1679,7 @@ require_daemon_stopped() {
 validate_stopped_store() {
   local candidate="$1"
   shift
-  "$candidate" --config-dir "$DAEMON_CONFIG_DIR" --state-dir "$DAEMON_STATE_DIR" resource validate --from-store "$@" 9>&-
+  "$candidate" --config-dir "$DAEMON_CONFIG_DIR" --state-dir "$DAEMON_STATE_DIR" validate --from-store "$@" 9>&-
 }
 
 # flotillad starts only when daemon.toml names this host's fleet (#4980), and only the host's owner
@@ -1798,11 +1798,11 @@ activate_staged_generation() {
     fi
     if ((OFFLINE)); then
       printf 'fleet-install: validating the stopped daemon'"'"'s stores in %s with candidate generation %s\n' "$DAEMON_STATE_DIR" "$generation"
-      validate_stopped_store "$release/bin/flotilla" "${validation_args[@]}" \
+      validate_stopped_store "$release/bin/flotillad" "${validation_args[@]}" \
         || die "candidate generation $generation failed stopped-store or frozen-reference validation; no generation switched"
     else
       printf 'fleet-install: validating live stored records with candidate generation %s\n' "$generation"
-      validate_live_store "$release/bin/flotilla" "${validation_args[@]}" \
+      validate_live_store "$release/bin/flotillad" "${validation_args[@]}" \
         || die "candidate generation $generation failed live-store or frozen-reference validation"
     fi
     printf 'fleet-install: checking this host'"'"'s daemon configuration with candidate generation %s\n' "$generation"

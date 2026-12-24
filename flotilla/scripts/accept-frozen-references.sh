@@ -12,11 +12,11 @@ evidence=$2
 tokens=$3
 host=${4:-}
 mkdir "$evidence"
-args=(resource validate --from-daemon --skill-sources "$release/share/flotilla/skills"
+args=(validate --from-daemon --skill-sources "$release/share/flotilla/skills"
       --skill-catalog "$release/share/flotilla/skills/.flotilla-skill-catalog.json" --skill-probe-tokens "$tokens")
 if [[ -n "$host" ]]; then args+=(--host "$host"); fi
 status=0
-"$release/bin/flotilla" "${args[@]}" > "$evidence/validation.txt" 2> "$evidence/refusals.txt" || status=$?
+"$release/bin/flotillad" "${args[@]}" > "$evidence/validation.txt" 2> "$evidence/refusals.txt" || status=$?
 export_status=0
 python3 - "$evidence" <<'PY' || export_status=$?
 import json

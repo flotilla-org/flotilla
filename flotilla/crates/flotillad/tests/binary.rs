@@ -14,16 +14,17 @@ fn installed_package_exposes_flotillad_binary() {
 
 #[test]
 fn binaries_report_their_build_and_interface_version_ranges() {
-    // Every Cargo binary target must report the generated identity, so adding an
-    // entry point without initialization cannot silently advertise "unknown".
-    let binaries = [("flotilla", env!("CARGO_BIN_EXE_flotilla")), ("flotillad", env!("CARGO_BIN_EXE_flotillad"))];
+    // Every binary target of this package must report the generated identity, so adding an
+    // entry point without initialization cannot silently advertise "unknown". `flotilla`'s is
+    // checked in its own package.
+    let binaries = [("flotillad", env!("CARGO_BIN_EXE_flotillad"))];
     // The package's binary targets, explicit and automatic, as Cargo discovers them: from the
     // tree's dependency graph, which buck2/regenerate.sh writes from `cargo metadata` and checks
     // is current. Buck names it in FLOTILLA_WORKSPACE_GRAPH; under Cargo it is in buck2/ at the
     // tree's root.
     let graph = std::env::var_os("FLOTILLA_WORKSPACE_GRAPH")
         .map(PathBuf::from)
-        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../buck2/workspace-graph.json"));
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../buck2/workspace-graph.json"));
     let graph: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&graph).expect("read the workspace graph")).expect("graph JSON");
     let package = &graph[format!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"))];
@@ -64,6 +65,34 @@ fn executable_identity_is_shared_with_libraries() {
     assert!(std::panic::catch_unwind(|| flotilla_daemon_api::build_info::initialize_build_id("")).is_err());
     assert!(std::panic::catch_unwind(|| flotilla_daemon_api::build_info::initialize_build_id("conflicting-build")).is_err());
     assert_eq!(flotilla_daemon_api::build_info::build_id(), env!("FLOTILLA_BUILD_ID"));
+}
+
+// `flotilla resource validate` hands over its build, and a flotillad of another refuses it before
+// it reads anything; the two directories name one daemon, so one alone is refused; a document is
+// checked, and its refusal exits 1.
+#[test]
+fn validate_checks_its_parent_its_directories_and_its_document() {
+    let host = Host::new();
+    let document = host.root.path().join("project.yaml");
+    std::fs::write(&document, "apiVersion: flotilla.work/v1\nkind: Nonsense\nmetadata: {name: a}\nspec: {}\n").expect("document");
+    let run = |arguments: &[&str], parent: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_flotillad"))
+            .args(arguments)
+            .arg("validate")
+            .arg(&document)
+            .env("HOME", host.root.path().join("home"))
+            .env("FLOTILLA_PARENT_BUILD", parent)
+            .output()
+            .expect("flotillad runs");
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).expect("UTF-8")
+    };
+    let mismatched = run(&[], "another-build");
+    assert!(mismatched.contains("another-build"), "{mismatched}");
+    let one_directory = run(&["--config-dir", "/nowhere"], env!("FLOTILLA_BUILD_ID"));
+    assert!(one_directory.contains("--state-dir"), "{one_directory}");
+    let refused = run(&[], env!("FLOTILLA_BUILD_ID"));
+    assert!(refused.contains("Nonsense"), "{refused}");
 }
 
 /// A host's flotillad directories, short enough under `/tmp` for its socket, with a private home.

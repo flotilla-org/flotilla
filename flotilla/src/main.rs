@@ -8,8 +8,9 @@ use flotilla_protocol::{commands::CommandValue, output::OutputFormat, Command, C
 use flotilla_provider_runtime::ProcessCommandRunner;
 
 mod cli;
+mod fleet_health;
 mod fleet_prune;
-mod resource_validate;
+
 use cli::{
     query_installer_health, run_artifact_command, run_attach, run_complete, run_completions, run_control_command, run_daemon,
     run_daemon_bridge, run_daemon_dev_mode, run_daemon_stop, run_domain_command, run_ensure_command, run_fleet_health, run_fleet_list,
@@ -70,7 +71,7 @@ async fn run_command(mut cli: Cli, mut command: Option<SubCommand>, format: Outp
         Some(SubCommand::Logs(LogsArgs { host, since, level, target })) => run_logs(&cli, host.as_deref(), since, level, target).await,
         Some(SubCommand::Fleet { command: None }) => run_fleet_health(&cli, format).await,
         Some(SubCommand::Fleet { command: Some(FleetSubCommand::Check) }) => {
-            flotilla_projections::fleet_health::check(query_installer_health(&cli).await).map_err(|error| color_eyre::eyre::eyre!(error))
+            fleet_health::check(query_installer_health(&cli).await).map_err(|error| color_eyre::eyre::eyre!(error))
         }
         Some(SubCommand::Fleet { command: Some(FleetSubCommand::Spread) }) => {
             let result = query_installer_health(&cli).await;
@@ -78,7 +79,7 @@ async fn run_command(mut cli: Cli, mut command: Option<SubCommand>, format: Outp
                 Err(error) | Ok(CommandValue::Error { message: error }) => eprintln!("fleet status: {error}"),
                 _ => {}
             }
-            print!("{}", flotilla_projections::fleet_health::spread(result));
+            print!("{}", fleet_health::spread(result));
             Ok(())
         }
         Some(SubCommand::Fleet { command: Some(FleetSubCommand::List) }) => run_fleets(format).await,
@@ -93,7 +94,7 @@ async fn run_command(mut cli: Cli, mut command: Option<SubCommand>, format: Outp
                 Err(error) => return Err(color_eyre::eyre::eyre!("cannot read the fleet roll log: {error}")),
             };
             let host = flotilla_protocol::HostName::local();
-            print!("{}", flotilla_projections::fleet_health::rolls(host.as_str(), &log, 3));
+            print!("{}", fleet_health::rolls(host.as_str(), &log, 3));
             Ok(())
         }
         Some(SubCommand::Fleet { command: Some(FleetSubCommand::Prune { fleet_root, keep_others, dry_run }) }) => {

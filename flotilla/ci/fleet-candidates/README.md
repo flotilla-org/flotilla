@@ -485,7 +485,7 @@ activation. For example, on each host with the candidate unpacked at
 `/path/to/candidate`:
 
 ```sh
-/path/to/candidate/bin/flotilla resource validate --from-daemon
+/path/to/candidate/bin/flotillad validate --from-daemon
 ```
 
 `--host <configured-peer-name>` checks a peer over its forwarded JSON resource

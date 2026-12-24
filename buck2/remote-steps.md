@@ -210,7 +210,7 @@ Most of `src-tree` goes away by declaring each package's test fixtures as test r
 | `//flotilla:flotilla-admission-test-integration` | src-tree | flotilla/tests/support/integration_modules.rs:8 (manifest-dir-read) |
 | `//flotilla:flotilla-admission-unittest` | git | flotilla/crates/flotilla-admission/src/project_ops.rs:1944 |
 | `//flotilla:flotilla-agent-unittest` | git, shell, coreutils, src-tree | flotilla/crates/flotilla-agent/src/adapter.rs:3656 |
-| `//flotilla:flotilla-bin-flotilla-unittest` | git | flotilla/src/resource_validate.rs:1467 |
+| `//flotilla:flotillad-bin-flotillad-unittest` | git | flotilla/crates/flotillad/src/validate.rs |
 | `//flotilla:flotilla-charter-unittest` | git | flotilla/crates/flotilla-charter/src/charter_store.rs:452 |
 | `//flotilla:flotilla-cli-test-attach` | shell, coreutils | flotilla/crates/flotilla-cli/tests/attach.rs:47 |
 | `//flotilla:flotilla-client-unittest` | shell, home-env | flotilla/crates/flotilla-client/src/endpoint.rs:345 |
@@ -263,7 +263,7 @@ Most of `src-tree` goes away by declaring each package's test fixtures as test r
 | `//flotilla:flotilla-store-testkit-test-integration` | src-tree | flotilla/tests/support/integration_modules.rs:8 (manifest-dir-read) |
 | `//flotilla:flotilla-table-unittest` | src-tree | flotilla/crates/flotilla-table/src/tests.rs:18 (manifest-dir-read) |
 | `//flotilla:flotilla-terminal-unittest` | cc, shell, coreutils | flotilla/crates/flotilla-terminal/src/cleat/turnover/tests.rs:229 |
-| `//flotilla:flotilla-test-flotillad_binary` | src-tree | flotilla/tests/flotillad_binary.rs; the graph is a declared input |
+| `//flotilla:flotillad-test-binary` | src-tree | flotilla/crates/flotillad/tests/binary.rs; the graph is a declared input |
 | `//flotilla:flotilla-test-ssh_daemon_endpoint` | shell, coreutils, home-env | flotilla/tests/ssh_daemon_endpoint.rs:38 |
 | `//flotilla:flotilla-tui-bin-flotilla-tui-unittest` | src-tree | flotilla/crates/flotilla-tui/src/widgets/snapshots/flotilla_tui__widgets__table__tests__older_finished_convoys_snapshot.snap (insta-snapshots) |
 | `//flotilla:flotilla-tui-test-convoy_view_e2e` | coreutils (probable: TestDaemon host directories run real mkdir/mv/rmdir/rm and sh when a checkout is provisioned) | flotilla/crates/flotilla-discovery-testkit/src/lib.rs:304 |

@@ -507,7 +507,7 @@ is such a roll: the old generation runs on `resources.sqlite` and ignores
 gui/$(id -u)/work.flotilla.flotillad`). It refuses a running daemon, an active
 unit or a loaded launch agent, and changes nothing in that case. In place of
 the live-store validation, the candidate validates the stores on disk with
-`flotilla --config-dir … --state-dir … resource validate --from-store`. This
+`flotillad --config-dir … --state-dir … validate --from-store`. This
 check:
 
 - opens a copy of the engine store (`decided.sqlite`) with a daemon composed as
@@ -824,7 +824,7 @@ It runs every leg and fails naming each one that failed:
 | Leg | What runs |
 | --- | --- |
 | `old-installer` | The live generation's own `install.sh --canary <generation>`: the installer the fleet's followers run stages the generation and runs its canary, without activating it. |
-| `live-store` | The generation's CLI validates this host's records through the running daemon (`resource validate --from-daemon`), as an install does before it switches. |
+| `live-store` | The generation's flotillad validates this host's records through the running daemon (`flotillad validate --from-daemon`), as an install does before it switches. |
 | `project-map` | The generation's CLI validates the real project-map's manifests (`--project-map-ref`, default `main`; `--project-map-path`, default `flotilla-manifests`) against its skill catalog. |
 | `release-hosts` | The pre-roll gate above checks the release hosts' installed bootstrap. |
 

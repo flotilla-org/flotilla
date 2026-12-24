@@ -10,11 +10,17 @@ fn main() -> Result<(), String> {
 }
 
 #[cfg(unix)]
+mod validate;
+
+#[cfg(unix)]
 mod unix {
     use std::path::PathBuf;
 
     use clap::Parser;
+    use flotilla_client::sibling::{check_parent_build, PARENT_BUILD_ENV};
     use flotilla_paths::path_policy::{daemon_socket_path, ensure_daemon_socket_belongs_to_config, PathPolicy};
+
+    use crate::validate::{self, ValidateArgs};
 
     const WORKER_STACK_SIZE: usize = 8 * 1024 * 1024;
 
@@ -23,15 +29,15 @@ mod unix {
     #[command(version, long_version = binary_version())]
     struct Cli {
         /// Config directory
-        #[arg(long)]
+        #[arg(long, global = true)]
         config_dir: Option<PathBuf>,
 
         /// State directory
-        #[arg(long)]
+        #[arg(long, global = true)]
         state_dir: Option<PathBuf>,
 
         /// Socket path (default: ${config_dir}/run/flotilla.sock)
-        #[arg(long)]
+        #[arg(long, global = true)]
         socket: Option<PathBuf>,
 
         /// Idle timeout in seconds (0 = no timeout)
@@ -46,6 +52,15 @@ mod unix {
         /// would accept it, 1 with the start's error otherwise. Opens no store and binds no socket.
         #[arg(long)]
         check_config: bool,
+
+        #[command(subcommand)]
+        command: Option<Command>,
+    }
+
+    #[derive(clap::Subcommand)]
+    enum Command {
+        /// Validate resource documents, or a daemon's stored records, against this binary's schema
+        Validate(ValidateArgs),
     }
 
     fn binary_version() -> &'static str {
@@ -82,9 +97,34 @@ mod unix {
         daemon_runtime()?.block_on(async_main())
     }
 
+    /// Reports a refusal as `flotilla` reports its errors, whole and over several lines: a roll's
+    /// scripts and people read it.
+    async fn run_validate(cli: &Cli, args: ValidateArgs) {
+        let parent = std::env::var(PARENT_BUILD_ENV).ok();
+        let result = async {
+            color_eyre::install()?;
+            check_parent_build("flotillad", parent.as_deref(), env!("FLOTILLA_BUILD_ID"))
+                .map_err(|error| color_eyre::eyre::eyre!(error))?;
+            // One alone would check another daemon's store.
+            if cli.config_dir.is_some() != cli.state_dir.is_some() {
+                return Err(color_eyre::eyre::eyre!("--config-dir and --state-dir name one daemon, so they must be supplied together"));
+            }
+            validate::run(&cli.config_dir(), &cli.state_dir(), &cli.socket_path(), args).await
+        }
+        .await;
+        if let Err(error) = result {
+            eprintln!("Error: {error:?}");
+            std::process::exit(1);
+        }
+    }
+
     async fn async_main() -> Result<(), String> {
         rigging_tls::install_default_provider();
-        let cli = Cli::parse();
+        let mut cli = Cli::parse();
+        if let Some(Command::Validate(args)) = cli.command.take() {
+            run_validate(&cli, args).await;
+            return Ok(());
+        }
         let config_dir = cli.config_dir();
         let state_dir = cli.state_dir();
         let socket_path = cli.socket_path();
