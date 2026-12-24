@@ -108,10 +108,10 @@ while True:
     let file = std::fs::File::options().write(true).open(&page).unwrap();
     file.set_modified(std::time::SystemTime::now() + Duration::from_secs(2))
         .unwrap();
-    while !std::fs::read_to_string(&log).unwrap().contains("reload") && Instant::now() < deadline {
+    while !common::written(&log).contains("reload") && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(10));
     }
-    let logged = std::fs::read_to_string(&log).unwrap();
+    let logged = common::written(&log);
     // SIGTERM must stop with a live consumer and reap the helper.
     let connected = connect_tracks(
         common::connect(endpoint.trim()),
