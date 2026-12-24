@@ -68,3 +68,17 @@ def targets():
         srcs = ["tools/check-dx12.py"],
         compatible_with = ["prelude//os:windows"],
     )
+    # The visual check over Vulkan on lavapipe, against references lavapipe
+    # drew (#5436). Labelled own-job: buck2.yml's prism-linux job runs it
+    # (buck2/platform_tests.py's linux-prism table), and the Linux tests that
+    # every merge batch waits for leave it out (buck2/affected_tests.py).
+    script_test(
+        name = "vulkan-visual",
+        cmd = [
+            "{python}", "tools/check-lavapipe.py", "$(exe :prism-world--performance-example-visual)",
+            "--reference", "crates/world/examples/visual/reference",
+        ],
+        srcs = native.glob(["tools/check-lavapipe.py", "crates/world/examples/visual/reference/**"]),
+        labels = ["own-job"],
+        compatible_with = ["prelude//os:linux"],
+    )
