@@ -135,14 +135,17 @@ where
         backing(self.provider.liveness(&record, &feeder).await, &feeder)
     }
 
-    async fn realise(&self, name: &str, _: &ProcessRequest) -> Result<String, ProviderFailure> {
+    async fn realise(&self, name: &str, request: &ProcessRequest) -> Result<String, ProviderFailure> {
         let record = self.record(name).map_err(|cause| ProviderFailure::new(cause, true))?;
         match self.provider.launch(&record).await {
             Ok(FeederLaunched { feeder, agent }) => {
                 self.staged.stage(name, ProcessLaunchFacts { agent: stored_agent(&agent) });
                 Ok(feeder)
             }
-            Err(LaunchFailure { message, retryable: true }) => Err(ProviderFailure::new(transient(message), true)),
+            // Waiting is no failed try, as for a terminal's launch.
+            Err(LaunchFailure { message, retryable: true }) => {
+                Err(ProviderFailure::awaiting(transient(message), request.environment.identity()))
+            }
             Err(LaunchFailure { message, retryable: false }) => {
                 Err(ProviderFailure::new(Cause::new(CauseCategory::External, message), false))
             }

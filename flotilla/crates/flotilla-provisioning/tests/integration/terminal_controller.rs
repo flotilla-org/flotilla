@@ -242,6 +242,9 @@ impl World {
         let (rechecks, recheck_events) = tokio::sync::mpsc::channel(8);
         tokio::spawn(controller.run_with(backing_events, recheck_events));
         let (adopted, adoptions) = tokio::sync::watch::channel(());
+        let adoptions = Box::pin(futures::stream::unfold(adoptions, |mut adoptions| async move {
+            adoptions.changed().await.ok().map(|()| ((), adoptions))
+        }));
         tokio::spawn(retry_on_adoption(Arc::clone(&provider), Arc::clone(&records), awaited, adoptions, rechecks));
         let probe = TerminalProbe::new(Arc::clone(&provider), records, backings);
         Self { _directory: directory, provider, vessels, terminals, probe, adopted, service, commits, _listener: listener }
@@ -339,7 +342,7 @@ async fn a_session_waits_untried_for_its_brief_artifacts_upload_then_starts() {
 const UNREGISTERED: &str = "environment host-direct-home is not registered on this host yet";
 
 // Behaviour: a launch that reaches its pool before its environment is registered here, as after a
-// restart before the environment's adoption, fails a retryable try recorded on the launch rather
+// restart before the environment's adoption, stays requested, with no failure counted, rather
 // than giving up. Taking an environment up here does not try it again while its registration is
 // missing, and starts it once it is back.
 #[tokio::test(start_paused = true)]
@@ -347,10 +350,9 @@ async fn a_launch_waiting_for_its_environments_adoption_starts_once_it_is_regist
     let world = World::start(RecordingProvider::default(), true);
     world.provider.asked().launch_error = Some(LaunchFailure::waits(UNREGISTERED));
     let (launch, _lease) = world.agent("v1");
-    world.until("retrying", |world| matches!(world.reading(&launch), LifecycleReading::Retrying { .. })).await;
-    let LifecycleReading::Retrying { failures, cause, .. } = world.reading(&launch) else { unreachable!("retrying") };
-    assert_eq!(failures, 1);
-    assert!(cause.contains(UNREGISTERED), "{cause}");
+    world.until("tried", |world| !world.provider.asked().launches.is_empty()).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(world.reading(&launch), LifecycleReading::InProgress, "a wait is no failure");
     {
         let mut asked = world.provider.asked();
         asked.launch_error = None;
@@ -373,7 +375,7 @@ async fn a_launch_waiting_for_its_environment_is_released_with_its_vessel() {
     let world = World::start(RecordingProvider::default(), true);
     world.provider.asked().launch_error = Some(LaunchFailure::waits(UNREGISTERED));
     let (launch, lease) = world.agent("v1");
-    world.until("retrying", |world| matches!(world.reading(&launch), LifecycleReading::Retrying { .. })).await;
+    world.until("tried", |world| !world.provider.asked().launches.is_empty()).await;
     world.vessels.vessels.ready(&lease, "vessel-v1");
     world.vessels.vessels.step(&lease, VesselStep::Lost { reason: "its environment disappeared".into() });
     world.until("released", |world| world.reading(&launch) == LifecycleReading::Released).await;

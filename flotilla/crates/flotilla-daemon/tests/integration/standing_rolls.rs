@@ -5,6 +5,7 @@
 use crate::text;
 use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
 use flotilla_dummy_fleet::catalog::{self, CrewMix};
+use flotilla_environment::environment::dummy::AGENT_HELLO;
 use flotilla_protocol::{commands::CommandValue, table::Row, CommandAction, StandingRoleHold, StandingRoleRow};
 use flotilla_resources::{
     Convoy, ConvoyEnsure, ConvoyEnsureSpec, ConvoyPhase, Project, ProjectRepositorySpec, RepositoryKey, RepositorySpec, ResourceObject,
@@ -308,6 +309,37 @@ async fn a_crew_with_no_repository_starts_on_an_image_with_no_workspace() {
         }
         let role = standing.role(|row| row.convoy_ref.as_deref() == Some(convoy.as_str())).await;
         assert_eq!((role.strikes, role.last_failure), (0, None), "{kind} {choice}: it started at the first launch");
+    }
+}
+
+// Behaviour (#5474): a daemon that restarts beside a vessel whose agent answers nothing, set up for
+// a crew that is not in it yet, waits to make the crew's directory there. Terminal or feeder, the
+// launch stays requested, the vessel is kept, and the crew starts in it, once, when the agent answers.
+#[tokio::test(start_paused = true)]
+async fn a_crew_with_no_repository_waits_for_its_vessels_silent_agent() {
+    for (kind, choice, table) in
+        [(catalog::DUMMY_FULFILMENT_KIND, TERMINAL, "terminal_session"), (catalog::DUMMY_FEEDER_FULFILMENT_KIND, FEEDER, "process")]
+    {
+        let fleet = TestDaemon::builder().agent("turn_delay_ms = 86400000").tender(true).start().await;
+        let mut standing = Standing::over(fleet, kind.to_owned()).await;
+        standing.declare(Vec::new(), choice).await;
+        let vessel = |row: &Row| text(row, "state") == "Realised" && !text(row, "resource.name").starts_with("host-direct-");
+        let vessel = standing.fleet.wait_row("the crew's vessel", "environment", "", vessel).await;
+        let vessel = text(&vessel, "resource.name").to_owned();
+        let stopped = standing.fleet.stop().await;
+        assert!(stopped.vendor().silence_agent(&vessel, true));
+        standing.fleet = stopped.start().await;
+        tokio::time::sleep(AGENT_HELLO * 20).await;
+        let waiting = standing.fleet.rows(table, "").await;
+        let states: Vec<_> = waiting.iter().map(|row| text(row, "state")).collect();
+        assert_eq!(states, ["Requested"], "{choice}: {waiting:?}");
+
+        assert!(standing.fleet.vendor().silence_agent(&vessel, false));
+        standing.fleet.wait_row("the launch started", table, "", |row| text(row, "state") == "Realised").await;
+        let launches = standing.fleet.rows(table, "").await;
+        let counts = standing.fleet.counts();
+        assert_eq!((launches.len(), counts.environments_provisioned, counts.environments_destroyed), (1, 1, 0), "{choice}: {counts:?}");
+        assert_eq!(text(&launches[0], "environment"), vessel, "{choice}: in the vessel it had");
     }
 }
 

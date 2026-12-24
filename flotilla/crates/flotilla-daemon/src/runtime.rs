@@ -1418,10 +1418,18 @@ fn spawn_terminal_controller(
         Ok(controller) => {
             let (backings, backing_events) = tokio::sync::mpsc::channel(64);
             let (rechecks, recheck_events) = tokio::sync::mpsc::channel(64);
-            let adopted = state.environment_registered.subscribe();
+            let registered = futures::stream::unfold(state.environment_registered.subscribe(), |mut registered| async move {
+                registered.changed().await.ok().map(|()| ((), registered))
+            });
+            let answering = futures::stream::unfold(state.agents_answering.subscribe(), |mut answering| async move {
+                // Answers missed by lagging are covered as any is: every waiting launch is looked at.
+                let open = answering.recv().await != Err(tokio::sync::broadcast::error::RecvError::Closed);
+                open.then_some(((), answering))
+            });
+            let arrivals = futures::stream::select(Box::pin(registered), Box::pin(answering));
             tasks.push(tokio::spawn(attributed(
                 caller("terminal adoption waits"),
-                retry_on_adoption(Arc::clone(&provider), Arc::clone(&records), awaited, adopted, rechecks),
+                retry_on_adoption(Arc::clone(&provider), Arc::clone(&records), awaited, arrivals, rechecks),
             )));
             let (orphans, orphan_records) = (Arc::clone(&provider), Arc::clone(&records));
             let reads = state.daemon.lifecycle_reads();

@@ -80,6 +80,9 @@ pub(super) struct ControllerRuntimeState {
     pub(super) environment_looks: StdMutex<HashMap<EnvironmentId, Weak<Mutex<()>>>>,
     /// The running cloud environments not taken back here yet, and why.
     pub(super) unadopted: Arc<super::unadopted::UnadoptedEnvironments>,
+    /// Each registered environment whose agent did not answer when it was last looked at, and why:
+    /// nothing starts in it until it answers.
+    pub(super) silent_agents: StdMutex<HashMap<EnvironmentId, String>>,
     /// Each environment a reconcile found with its agent answering: what waited on it is tried again.
     pub(super) agents_answering: tokio::sync::broadcast::Sender<EnvironmentId>,
     /// Latched after one complete post-startup local Docker adoption pass.
@@ -389,6 +392,34 @@ impl ControllerRuntimeState {
         let _ = self.environments_taken_up.send(env_id.clone());
     }
 
+    fn silent_agents(&self) -> std::sync::MutexGuard<'_, HashMap<EnvironmentId, String>> {
+        self.silent_agents.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Environment `env_id`'s agent did not answer, for `reason`: what would start there waits.
+    pub(super) fn agent_silent(&self, env_id: &EnvironmentId, reason: &str) {
+        self.silent_agents().insert(env_id.clone(), reason.to_owned());
+    }
+
+    /// Environment `env_id`'s agent answers: what waited for it is tried again.
+    pub(super) fn agent_answers(&self, env_id: &EnvironmentId) {
+        self.silent_agents().remove(env_id);
+        // No receiver is nothing waiting.
+        let _ = self.agents_answering.send(env_id.clone());
+    }
+
+    /// Forgets the agent of environment `env_id`, which is gone.
+    pub(super) fn forget_agent(&self, env_id: &EnvironmentId) {
+        self.silent_agents().remove(env_id);
+    }
+
+    /// Why a launch in environment `env_ref` waits, while that environment's agent, which readies
+    /// everything a launch needs there, does not answer.
+    pub(super) fn waits_for_agent(&self, env_ref: &str) -> Option<String> {
+        let reason = self.silent_agents().get(&EnvironmentId::new(env_ref)).cloned()?;
+        Some(format!("the agent of environment {env_ref} does not answer yet: {reason}"))
+    }
+
     /// The lock every look at environment `env_id` holds.
     pub(super) fn environment_look(&self, env_id: &EnvironmentId) -> Arc<Mutex<()>> {
         let mut looks = self.environment_looks.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -481,6 +512,7 @@ impl ControllerRuntimeState {
             environments_taken_up: tokio::sync::broadcast::Sender::new(64),
             environment_looks: StdMutex::default(),
             unadopted: Arc::default(),
+            silent_agents: StdMutex::default(),
             agents_answering: tokio::sync::broadcast::Sender::new(64),
             local_backing_observed: tokio::sync::watch::Sender::new(false),
             clone_flights: Arc::new(CloneFlights::default()),

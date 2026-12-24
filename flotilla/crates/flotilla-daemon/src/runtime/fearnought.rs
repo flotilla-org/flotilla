@@ -335,6 +335,15 @@ impl FearnoughtServers {
             || self.state.provisioned_environments.lock().await.values().any(|active| active.handle.id().as_str() == environment)
     }
 
+    /// Why a launch in `environment` waits, while this daemon has not taken it up or its agent is
+    /// silent.
+    async fn environment_missing(&self, environment: &str) -> Option<String> {
+        if !self.taken_up(environment).await {
+            return Some(format!("environment {environment} is not registered on this host yet"));
+        }
+        self.state.waits_for_agent(environment)
+    }
+
     /// Notes that `record`'s launch waits for its environment.
     fn wait(&self, record: &FeederRecord) {
         self.waiting().entry(record.environment.clone()).or_default().insert(record.name.clone());
@@ -361,21 +370,25 @@ impl FearnoughtServers {
     }
 
     /// Asks on `rechecks` for the next try of each launch that waited for an environment, as this
-    /// daemon takes it up or a probe of this host answers. Ends once the controller has stopped.
+    /// daemon takes it up, its agent answers or a probe of this host answers. Ends once the
+    /// controller has stopped.
     pub(super) async fn retry_on_take_up(self: Arc<Self>, rechecks: tokio::sync::mpsc::Sender<String>) {
         let mut registered = self.state.environment_registered.subscribe();
+        let mut answering = self.state.agents_answering.subscribe();
         let mut facts = self.state.daemon.environment_manager().local_facts();
         loop {
-            let changed = tokio::select! {
-                changed = registered.changed() => changed,
-                changed = facts.changed() => changed,
+            let open = tokio::select! {
+                changed = registered.changed() => changed.is_ok(),
+                // Answers missed by lagging are covered as any is: every waiting launch is looked at.
+                answered = answering.recv() => answered != Err(tokio::sync::broadcast::error::RecvError::Closed),
+                changed = facts.changed() => changed.is_ok(),
             };
-            if changed.is_err() {
+            if !open {
                 return;
             }
             let environments = self.waiting().keys().cloned().collect::<Vec<_>>();
             for environment in environments {
-                if !self.taken_up(&environment).await {
+                if self.environment_missing(&environment).await.is_some() {
                     continue;
                 }
                 let launches = self.waiting().remove(&environment).unwrap_or_default();
@@ -845,18 +858,24 @@ impl FearnoughtServers {
 #[async_trait]
 impl FeederProvider for FearnoughtServers {
     async fn launch(&self, record: &FeederRecord) -> Result<FeederLaunched, LaunchFailure> {
-        if !self.taken_up(&record.environment).await {
-            self.wait(record);
-            // Taken up meanwhile, it may have been missed by the retry: this try goes on.
-            if !self.taken_up(&record.environment).await {
-                return Err(LaunchFailure::waits(format!("environment {} is not registered on this host yet", record.environment)));
+        loop {
+            if self.environment_missing(&record.environment).await.is_some() {
+                self.wait(record);
+                // There meanwhile, it may have been missed by the retry: this try goes on.
+                if let Some(missing) = self.environment_missing(&record.environment).await {
+                    return Err(LaunchFailure::waits(missing));
+                }
+            }
+            let started = self.start_continued(record).await;
+            if started.is_ok() {
+                return started;
+            }
+            self.ended(record).await;
+            // One whose environment went, or whose agent fell silent, under it waits for it.
+            if self.environment_missing(&record.environment).await.is_none() {
+                return started;
             }
         }
-        let started = self.start_continued(record).await;
-        if started.is_err() {
-            self.ended(record).await;
-        }
-        started
     }
 
     async fn liveness(&self, record: &FeederRecord, feeder: &str) -> FeederLiveness {

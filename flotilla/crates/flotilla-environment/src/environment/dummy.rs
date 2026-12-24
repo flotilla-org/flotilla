@@ -466,8 +466,8 @@ impl DummyEnvironmentProvider {
     }
 
     /// While `silent`, the agent of `environment`'s backing answers no hello, as a frozen
-    /// container's does not; the daemon gives up on each after [`AGENT_HELLO`]. False when the
-    /// vendor holds no such backing.
+    /// container's does not; the daemon gives up on each after [`AGENT_HELLO`], and has no agent
+    /// there to ask anything of. False when the vendor holds no such backing.
     pub fn silence_agent(&self, environment: &str, silent: bool) -> bool {
         let Some(handle) = self.backing(environment) else { return false };
         handle.agent.silent.send_replace(silent);
@@ -1077,11 +1077,18 @@ impl ProvisionedEnvironment for DummyEnvironment {
         Arc::clone(&self.commands) as Arc<dyn CommandRunner>
     }
     fn agent(&self) -> Arc<dyn super::VesselAgent> {
+        if *self.agent.silent.borrow() {
+            return Arc::new(super::vessel_ops::UnavailableAgent(format!("dummy vessel {} answers no hello", self.id)));
+        }
         Arc::new(DummyVesselAgent {
             runner: Arc::clone(&self.runner),
             commands: Arc::clone(&self.commands),
             state: Arc::clone(&self.agent),
         })
+    }
+    async fn reach_agent(&self) -> Result<Arc<dyn super::VesselAgent>, String> {
+        self.agent.hello().await?;
+        Ok(self.agent())
     }
     async fn destroy(&self) -> Result<(), String> {
         #[cfg(unix)]
