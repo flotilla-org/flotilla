@@ -1443,14 +1443,13 @@ async fn retracting_an_ended_convoys_submitted_promise_retires_it() {
 async fn a_long_runner_exchange_survives_a_daemon_restart() {
     let fleet = TestDaemon::builder().agent("turn_delay_ms = 3000").settings("host_name = \"restart-proof\"\n").start().await;
     let name = fleet.dispatch(CrewMix::LongRunner, DUMMY_FULFILMENT_KIND).await;
+    // The aide's reply is the second turn. It can be typed before the hand-off that sent it is
+    // answered, and the aide goes idle once it is.
     fleet
-        .wait_row("both crews launched and exchanging turns", "terminal_session", "", |row| {
-            text(row, "role") == "aide" && fleet.counts().sessions_launched == 2 && fleet.counts().turns_received >= 2
+        .wait_row("the aide idle, its reply sent", "agent_session", "", |row| {
+            text(row, "role") == "aide" && text(row, "activity") == "Idle" && fleet.counts().turns_received >= 2
         })
         .await;
-    // A turn can be typed before the command that sent it is answered: let that end, within the delay
-    // before the next.
-    tokio::time::sleep(Duration::from_secs(1)).await;
     let fleet = fleet.restart().await;
     fleet.wait("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
     let counts = fleet.counts();
