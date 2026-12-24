@@ -21,8 +21,9 @@ use tender_types::api::{BindingEntry, Event, Instance, PeerState, PeerStatus};
 use tender_types::{paths, BindingState, Fingerprint, Label, PublicKey, PublicationId, Route, UnavailableReason};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{broadcast, oneshot};
+use wheelhouse_core::sidebar::{Action, HostEffect};
 use wheelhouse_core::{EntityRef, Sidebar};
-use wheelhouse_tables::{Binding, Provider, Standing, Tender};
+use wheelhouse_tables::{Answer, Binding, Provider, Standing, Subject, Tender, Ticket};
 
 const PUBLICATION: &str = "tender/ab12:flotilla/http";
 
@@ -504,4 +505,162 @@ fn a_listing_read_again_unchanged_leaves_a_refused_table() {
         remote.sidebar.apply(1, PROVIDER, remote.provider.poll()).unwrap();
     }
     assert!(remote.refused());
+}
+
+const ABANDON: &str = "/verbs/convoy.abandon";
+const FAILED: &str = "project:wheelhouse/convoy:c1";
+
+fn convoys(phase: &str) -> Step {
+    let row = convoy("c1", "wheelhouse", "coder", phase);
+    let row = row.as_object().unwrap().iter().map(|(name, value)| (name.clone(), Wire::from_json(value))).collect();
+    Step::Upsert { table: "convoys".into(), row }
+}
+
+/// The verb route's answer: `outcome`, of the convoy.
+fn outcome(outcome: Json) -> (u16, Vec<u8>) {
+    let mut whole = json!({"subject": FAILED});
+    whole.as_object_mut().unwrap().extend(outcome.as_object().unwrap().clone());
+    (200, serde_json::to_vec(&json!({"invocation": "i", "outcomes": [whole]})).unwrap())
+}
+
+impl Remote {
+    /// A fleet whose convoy has failed, answering each abandon with `answer`.
+    fn failed(name: &str, answer: impl Fn() -> (u16, Vec<u8>) + Send + Sync + 'static) -> Remote {
+        let mut remote = Remote::serve(name, available(), |fake| fake.route("POST", ABANDON, move |_| answer()));
+        remote.until("the fleet", Remote::following);
+        remote.fake.push(convoys("Failed"));
+        remote.until("the failure", |r| find(&r.sidebar, "convoy", "coder").is_some_and(|node| node.dismissible));
+        remote
+    }
+
+    /// Dismisses the convoy, running what the core asks as the host does.
+    fn dismiss(&mut self) {
+        let entity = EntityRef::new(PROVIDER, "convoy", FAILED);
+        let effects = self.sidebar.dispatch(Action::DismissConvoy { entity }).unwrap();
+        let [HostEffect::InvokeVerb { request_id, entity, verb, reason }] = &effects[..] else { panic!("{effects:?}") };
+        let subject = Subject { kind: entity.kind.clone(), address: entity.id.clone() };
+        self.provider.run(Ticket { window: 7, request: *request_id }, verb, subject, reason);
+    }
+
+    /// What came of it, once the core has it.
+    fn answer(&mut self) -> Result<(), String> {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            self.sidebar.apply(1, PROVIDER, self.provider.poll()).unwrap();
+            if let [Answer { ticket, outcome }] = &self.provider.answers()[..] {
+                assert_eq!(ticket.window, 7);
+                assert!(self.sidebar.complete(ticket.request, outcome.clone().map(|()| None)));
+                return outcome.clone();
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            self.woken.recv_timeout(left).expect("the fleet's answer");
+        }
+    }
+
+    fn said(&self) -> Vec<String> {
+        self.sidebar.snapshot().errors.into_iter().map(|error| error.message).collect()
+    }
+
+    fn asked(&self) -> Vec<Json> {
+        let posts = self.fake.requests().into_iter().filter(|r| r.method == "POST" && r.path() == ABANDON);
+        posts.map(|r| serde_json::from_slice(&r.body).unwrap()).collect()
+    }
+}
+
+/// Dismiss needs nothing on this machine but the connection its tables are
+/// read on: the fleet is asked there, and the convoy leaves when its row
+/// says it is abandoned.
+#[test]
+fn a_dismissal_reaches_the_fleet_over_the_binding() {
+    let mut remote = Remote::failed("dismiss", || outcome(json!({"status": "done"})));
+    remote.dismiss();
+    remote.until("the request", |r| !r.asked().is_empty());
+    remote.fake.push(convoys("Abandoned"));
+    assert_eq!(remote.answer(), Ok(()));
+    let asked = remote.asked();
+    assert_eq!(asked.len(), 1);
+    assert_eq!((&asked[0]["subjects"], &asked[0]["params"]), (&json!([FAILED]), &json!({"reason": "Dismissed from Wheelhouse"})));
+    assert!(!remote.fleet() && remote.said().is_empty());
+}
+
+/// A fleet that says it is done and leaves the convoy Failed, as flotillad
+/// does with a run that has already ended, is not taken at its word. What
+/// it says goes if the convoy does leave later.
+#[test]
+fn a_dismissal_that_changes_nothing_says_so_until_the_convoy_leaves() {
+    let mut remote = Remote::failed("unmoved", || outcome(json!({"status": "done"})));
+    remote.dismiss();
+    remote.answer().unwrap_err();
+    assert_eq!(remote.said(), ["not dismissed: the fleet answered that it was done, but it is still Failed"]);
+    remote.fake.push(convoys("Abandoned"));
+    remote.until("it leaves", |r| !r.fleet());
+    assert!(remote.said().is_empty());
+}
+
+/// Every way the fleet can say no reaches the person, with its reason.
+#[test]
+fn a_dismissal_the_fleet_does_not_do_says_why() {
+    let refusal = serde_json::to_vec(&json!({"code": "forbidden", "message": "robin may not abandon it"})).unwrap();
+    let cases = [
+        (outcome(json!({"status": "refused", "reason": "not yours"})), "the fleet refused: not yours"),
+        (outcome(json!({"status": "failed", "error": "its home is down"})), "the fleet couldn't: its home is down"),
+        (outcome(json!({"status": "not_applicable", "condition": ".status.phase != Landed"})), "it doesn't apply: .status.phase != Landed"),
+        ((403, refusal), "the fleet refused: HTTP 403: robin may not abandon it"),
+        ((404, b"no".to_vec()), "the fleet refused: HTTP 404"),
+        ((200, br#"{"invocation":"i","outcomes":[]}"#.to_vec()), "the fleet's answer says nothing of it"),
+        ((200, b"<html>".to_vec()), "the fleet's answer couldn't be read (HTTP 200)"),
+    ];
+    let next = Arc::new(Mutex::new(cases[0].0.clone()));
+    let answer = next.clone();
+    let mut remote = Remote::failed("refused", move || answer.lock().unwrap().clone());
+    for (answer, why) in cases {
+        *next.lock().unwrap() = answer;
+        remote.dismiss();
+        assert_eq!(remote.answer(), Err(why.to_owned()));
+        assert_eq!(remote.said(), [format!("not dismissed: {why}")]);
+    }
+}
+
+/// A run the fleet carries on past its route's deadline is followed to its
+/// outcome.
+#[test]
+fn a_dismissal_carried_on_as_a_command_is_followed() {
+    let reads = Arc::new(Mutex::new(0));
+    let mut remote = Remote::serve("followed", available(), |fake| {
+        fake.route("POST", ABANDON, |_| (202, br#"{"invocation":"i","command":"cmd-1"}"#.to_vec())).route(
+            "GET",
+            "/v1/commands/cmd-1",
+            move |_| {
+                let mut reads = reads.lock().unwrap();
+                *reads += 1;
+                match *reads {
+                    1 => (200, br#"{"invocation":"i","outcomes":[]}"#.to_vec()),
+                    _ => outcome(json!({"status": "failed", "error": "it was held"})),
+                }
+            },
+        )
+    });
+    remote.until("the fleet", Remote::following);
+    remote.fake.push(convoys("Failed"));
+    remote.until("the failure", |r| find(&r.sidebar, "convoy", "coder").is_some_and(|node| node.dismissible));
+    remote.dismiss();
+    assert_eq!(remote.answer(), Err("the fleet couldn't: it was held".to_owned()));
+}
+
+/// With no way to the fleet, the person hears so at once, and nothing is
+/// kept to be sent later. One under way as the subscription closes ends too.
+#[test]
+fn a_dismissal_with_no_way_to_the_fleet_says_so() {
+    let mut remote = Remote::failed("unreached", || (503, Vec::new()));
+    remote.dismiss();
+    remote.provider.end_runs();
+    assert_eq!(remote.answer(), Err("its subscription closed before the fleet answered".to_owned()));
+    remote.tender.set(unavailable(UnavailableReason::RouteUnavailable));
+    remote.until("no route", status("waiting: no route to its host"));
+    remote.dismiss();
+    assert_eq!(remote.answer(), Err("the fleet can't be reached (waiting: no route to its host)".to_owned()));
+    remote.tender.set(available());
+    remote.until("the fleet back", |r| r.provider.connected());
+    let asked = remote.asked();
+    assert!(asked.iter().all(|a| a["invocation"] == asked[0]["invocation"]), "only the first dismissal, and its retries: {asked:?}");
 }

@@ -650,8 +650,10 @@ pub const WHEELHOUSE_COMPLETE_FOCUS: u32 = 0;
 pub const WHEELHOUSE_COMPLETE_MATERIALIZE: u32 = 1;
 /// The request failed, timed out or was cancelled: message says why.
 pub const WHEELHOUSE_COMPLETE_ERROR: u32 = 2;
+/// The fleet ran the verb.
+pub const WHEELHOUSE_COMPLETE_VERB: u32 = 3;
 
-/// Complete a FOCUS or MATERIALIZE effect's request (every one, including
+/// Complete a FOCUS, MATERIALIZE or INVOKE_VERB effect's request (every one, including
 /// cancellation and timeout). Unknown or repeated request IDs are ignored.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_complete(
@@ -664,7 +666,7 @@ pub unsafe extern "C" fn wheelhouse_complete(
 ) -> u32 {
     run(h, error_out, |h| {
         let result = match outcome {
-            WHEELHOUSE_COMPLETE_FOCUS => Ok(None),
+            WHEELHOUSE_COMPLETE_FOCUS | WHEELHOUSE_COMPLETE_VERB => Ok(None),
             WHEELHOUSE_COMPLETE_MATERIALIZE => Ok(Some(workspace_id.into())),
             WHEELHOUSE_COMPLETE_ERROR => Err(message.read()?),
             _ => return Err("invalid completion outcome".into()),
@@ -673,6 +675,16 @@ pub unsafe extern "C" fn wheelhouse_complete(
         Ok(())
     })
     .is_some() as u32
+}
+
+/// Forget the activation errors the last delta listed: the person has read
+/// them.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_clear_errors(h: *mut WheelhouseCore) {
+    run(h, ptr::null_mut(), |h| {
+        h.sidebar.clear_errors();
+        Ok(())
+    });
 }
 
 /// Declare a workspace the host created itself (one that never went through
@@ -766,6 +778,11 @@ pub const WHEELHOUSE_EFFECT_SHOW_WORKSPACE: u32 = 7;
 /// Open entity's primary in a split of the workspace shown: run recipe
 /// (empty for none yet) in cwd when has_cwd; needs no completion.
 pub const WHEELHOUSE_EFFECT_OPEN_IN_SPLIT: u32 = 8;
+/// Run the fleet's verb `name` on entity, giving recipe as its reason, on
+/// the tables provider of entity's subscription
+/// (wheelhouse_tables_provider_run), then complete request_id:
+/// WHEELHOUSE_COMPLETE_VERB, or WHEELHOUSE_COMPLETE_ERROR with why not.
+pub const WHEELHOUSE_EFFECT_INVOKE_VERB: u32 = 9;
 
 /// A placement key as hosts see it ([`PlacementKey::encode`]).
 pub(crate) fn encode_key(key: &PlacementKey) -> String {
@@ -1293,10 +1310,12 @@ pub struct EffectView {
     /// Kept Workspace, workspace_id, which the host reopens and completes
     /// with rather than making a new one.
     pub kept: u32,
-    /// A MATERIALIZE or INSPECT effect's entity; empty otherwise.
+    /// A MATERIALIZE, INSPECT or INVOKE_VERB effect's entity; empty otherwise.
     pub entity: EntityView,
+    /// The workspace's name, or an INVOKE_VERB effect's verb.
     pub name: Text,
-    /// A MATERIALIZE effect's recipe, or an OPEN_URL or COPY_URL effect's URL.
+    /// A MATERIALIZE effect's recipe, an OPEN_URL or COPY_URL effect's URL,
+    /// or an INVOKE_VERB effect's reason.
     pub recipe: Text,
     pub has_cwd: u32,
     pub cwd: Text,
@@ -1382,6 +1401,13 @@ pub unsafe extern "C" fn wheelhouse_effects_get(e: *const WheelhouseEffects, ind
         HostEffect::Inspect { entity } => {
             v.kind = WHEELHOUSE_EFFECT_INSPECT;
             v.entity = EntityView::of(entity);
+        }
+        HostEffect::InvokeVerb { request_id, entity, verb, reason } => {
+            v.kind = WHEELHOUSE_EFFECT_INVOKE_VERB;
+            v.request_id = *request_id;
+            v.entity = EntityView::of(entity);
+            v.name = Text::borrowed(verb);
+            v.recipe = Text::borrowed(reason);
         }
         // Run when the intent is applied, and never queued for the host.
         HostEffect::RunCommand { .. } => return 0,

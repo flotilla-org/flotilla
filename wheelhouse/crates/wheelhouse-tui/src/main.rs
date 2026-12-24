@@ -78,7 +78,8 @@ mod native {
                 | HostEffect::CloseWorkspace { .. }
                 | HostEffect::ShowWorkspace { .. }
                 | HostEffect::OpenInSplit { .. }
-                | HostEffect::RunCommand { .. } => Err(io::Error::other("workspace lifecycle effects are not implemented")),
+                | HostEffect::RunCommand { .. }
+                | HostEffect::InvokeVerb { .. } => Err(io::Error::other("workspace lifecycle effects are not implemented")),
             }
         }
     }
@@ -108,7 +109,9 @@ mod native {
 
     fn effect_request_id(effect: &HostEffect) -> Option<u64> {
         match effect {
-            HostEffect::Focus { request_id, .. } | HostEffect::Materialize { request_id, .. } => Some(*request_id),
+            HostEffect::Focus { request_id, .. }
+            | HostEffect::Materialize { request_id, .. }
+            | HostEffect::InvokeVerb { request_id, .. } => Some(*request_id),
             HostEffect::Inspect { .. }
             | HostEffect::OpenUrl { .. }
             | HostEffect::CopyUrl { .. }

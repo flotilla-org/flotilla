@@ -62,8 +62,9 @@ pub enum Intent {
     CopySubjectUrl {
         entity: EntityRef,
     },
-    /// Dismiss a failed convoy by abandoning it at its home. The convoy
-    /// leaves when Flotilla publishes it abandoned; nothing is hidden here.
+    /// Dismiss a failed convoy by abandoning it in the fleet it was read
+    /// from. The convoy leaves when Flotilla publishes it abandoned; nothing
+    /// is hidden here.
     DismissConvoy {
         entity: EntityRef,
     },
@@ -342,6 +343,15 @@ pub enum HostEffect {
     RunCommand {
         argv: Vec<String>,
     },
+    /// Run the fleet's `verb` on `entity`, over the connection its
+    /// provider's tables are read on, then [`Sidebar::complete`] the
+    /// request: `None` once the fleet did it, else why it didn't.
+    InvokeVerb {
+        request_id: u64,
+        entity: EntityRef,
+        verb: String,
+        reason: String,
+    },
     Focus {
         request_id: u64,
         workspace_id: WorkspaceId,
@@ -414,6 +424,15 @@ pub struct Snapshot {
 enum Pending {
     Focus(EntityRef),
     Materialize(EntityRef, MaterializeLatentRequest),
+    Dismiss(EntityRef),
+}
+
+/// What went wrong with something a person asked of an entity.
+#[derive(Debug, Clone)]
+struct Failure {
+    error: ActivationError,
+    /// It was asked to be dismissed: this goes once it no longer could be.
+    dismissal: bool,
 }
 
 /// A convoy a picker started: its address, the start to remember once
@@ -434,7 +453,8 @@ pub struct Sidebar {
     details: RefCell<BTreeMap<EntityRef, Option<DetailCard>>>,
     next_request: u64,
     pending: BTreeMap<u64, Pending>,
-    errors: BTreeMap<EntityRef, String>,
+    /// The newest first, at most one for each entity.
+    errors: Vec<Failure>,
     retained_paths: BTreeMap<WorkspaceId, BTreeSet<EntityRef>>,
     retained_paths_revision: Option<u64>,
     /// Each registered workspace's record (`workspace/<id>`).
@@ -699,6 +719,7 @@ impl Sidebar {
         changed |= self.state.mark_ended_workspace_paths(&self.retained_paths, &subjects);
         drop(maintenance);
         if changed {
+            self.drop_settled_errors();
             self.invalidate();
         }
         self.refresh_workspace_records();
@@ -1482,6 +1503,7 @@ impl Sidebar {
         changed |= self.state.refresh_retained_subjects();
         changed |= self.state.mark_ended_workspace_paths(&self.retained_paths, &subjects);
         if changed {
+            self.drop_settled_errors();
             self.invalidate();
         }
         self.refresh_workspace_records();
@@ -2391,11 +2413,7 @@ impl Sidebar {
             Rc::new(Snapshot {
                 revision: self.revision,
                 surface: self.state.presentation_in(self.evaluation()),
-                errors: self
-                    .errors
-                    .iter()
-                    .map(|(entity, message)| ActivationError { entity: entity.clone(), message: message.clone() })
-                    .collect(),
+                errors: self.errors.iter().map(|failure| failure.error.clone()).collect(),
             })
         })
     }
@@ -2497,9 +2515,9 @@ impl Sidebar {
         self.state.evaluation_time()
     }
 
-    /// The command that dismisses `entity`, if it is a failed convoy.
-    pub fn convoy_dismissal(&self, entity: &EntityRef) -> Option<Vec<String>> {
-        self.state.convoy_dismissal(entity)
+    /// Whether `entity` is a failed convoy, which can be dismissed.
+    pub fn convoy_dismissible(&self, entity: &EntityRef) -> bool {
+        self.state.convoy_dismissible(entity)
     }
 
     pub fn subject_text(&self, entity: &EntityRef, key: &str) -> Option<String> {
@@ -2579,7 +2597,7 @@ impl Sidebar {
             }
             _ => None,
         };
-        if self.errors.remove(&entity).is_some() {
+        if self.clear_error(&entity) {
             self.invalidate();
         }
         let effect = match (focus, activation) {
@@ -2632,8 +2650,23 @@ impl Sidebar {
                 Ok(vec![HostEffect::CopyUrl { url }])
             }
             Intent::DismissConvoy { entity } => {
-                let argv = self.state.convoy_dismissal(&entity).ok_or("only a failed convoy with a known home can be dismissed")?;
-                Ok(vec![HostEffect::RunCommand { argv }])
+                if !self.state.convoy_dismissible(&entity) {
+                    return Err("only a failed convoy can be dismissed".into());
+                }
+                if self.pending.values().any(|pending| matches!(pending, Pending::Dismiss(asked) if *asked == entity)) {
+                    return Ok(vec![]);
+                }
+                if self.clear_error(&entity) {
+                    self.invalidate();
+                }
+                let request_id = self.request_id();
+                self.pending.insert(request_id, Pending::Dismiss(entity.clone()));
+                Ok(vec![HostEffect::InvokeVerb {
+                    request_id,
+                    entity,
+                    verb: "convoy.abandon".into(),
+                    reason: "Dismissed from Wheelhouse".into(),
+                }])
             }
             // A summary shows what its filter hides, or hides it again
             // (sidebar-rules.md, decision 12).
@@ -2667,7 +2700,7 @@ impl Sidebar {
                     if !self.state.workspaces().iter().any(|w| w.tab_id == workspace_id) {
                         return Err("workspace disappeared".into());
                     }
-                    self.errors.remove(&entity);
+                    self.clear_error(&entity);
                     let request_id = self.request_id();
                     self.pending.insert(request_id, Pending::Focus(entity));
                     self.invalidate();
@@ -2760,7 +2793,7 @@ impl Sidebar {
     }
 
     /// Materialize success supplies the newly created workspace ID. Focus
-    /// success supplies None. Duplicate/stale results are ignored. The host
+    /// and verb success supply None. Duplicate/stale results are ignored. The host
     /// must eventually complete each effect, including timeout or cancellation.
     pub fn complete(&mut self, request_id: u64, result: Result<Option<WorkspaceId>, String>) -> bool {
         let Some(pending) = self.pending.remove(&request_id) else {
@@ -2769,7 +2802,15 @@ impl Sidebar {
         match pending {
             Pending::Focus(entity) => {
                 if let Err(error) = result {
-                    self.errors.insert(entity, error);
+                    self.fail(entity, error, false);
+                }
+            }
+            // One that has left meanwhile is dismissed, whoever did it.
+            Pending::Dismiss(entity) => {
+                if let Err(error) = result {
+                    if self.state.convoy_dismissible(&entity) {
+                        self.fail(entity, format!("not dismissed: {error}"), true);
+                    }
                 }
             }
             Pending::Materialize(entity, request) => match result {
@@ -2789,7 +2830,7 @@ impl Sidebar {
                 }
                 other => {
                     self.state.abort_latent_materialization(&request);
-                    self.errors.insert(entity, other.err().unwrap_or_else(|| "materialize returned no workspace ID".into()));
+                    self.fail(entity, other.err().unwrap_or_else(|| "materialize returned no workspace ID".into()), false);
                 }
             },
         }
@@ -2803,7 +2844,36 @@ impl Sidebar {
     fn entity_is_pending(&self, entity: &EntityRef) -> bool {
         self.pending.values().any(|pending| match pending {
             Pending::Focus(e) | Pending::Materialize(e, _) => e == entity,
+            // It can still be opened.
+            Pending::Dismiss(_) => false,
         })
+    }
+
+    fn fail(&mut self, entity: EntityRef, message: String, dismissal: bool) {
+        self.clear_error(&entity);
+        self.errors.insert(0, Failure { error: ActivationError { entity, message }, dismissal });
+    }
+
+    /// Returns whether there was one.
+    fn clear_error(&mut self, entity: &EntityRef) -> bool {
+        let before = self.errors.len();
+        self.errors.retain(|failure| failure.error.entity != *entity);
+        self.errors.len() != before
+    }
+
+    /// A dismissal's error says its convoy is still there: drop those that
+    /// aren't.
+    fn drop_settled_errors(&mut self) {
+        let state = &self.state;
+        self.errors.retain(|failure| !failure.dismissal || state.convoy_dismissible(&failure.error.entity));
+    }
+
+    /// Forget every error the snapshot lists: the person has read them.
+    pub fn clear_errors(&mut self) {
+        if !self.errors.is_empty() {
+            self.errors.clear();
+            self.invalidate();
+        }
     }
 
     fn request_id(&mut self) -> u64 {

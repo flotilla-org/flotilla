@@ -305,6 +305,14 @@ impl Subjects {
             .collect()
     }
 
+    /// `subject`'s state, as last given.
+    pub fn state(&self, subject: &Subject) -> Option<&str> {
+        match self.published.get(subject)?.get(KEY_STATE)? {
+            MetadataValue::Text(state) => Some(state),
+            _ => None,
+        }
+    }
+
     /// Reads row `row` again, its entities touched as it was and as it is.
     /// The rows that refer to it, if its subject changed, which reach it
     /// through its subject.

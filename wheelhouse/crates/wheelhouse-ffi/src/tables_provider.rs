@@ -4,7 +4,7 @@
 use super::*;
 use crate::tables::{handle, WheelhouseTable};
 use std::ffi::c_void;
-use wheelhouse_tables::{route, Link, Metrics, Provider, Standing, Table};
+use wheelhouse_tables::{route, Answer, Link, Metrics, Provider, Standing, Subject, Table, Ticket};
 
 /// Nothing stands in the way; the tables may still be coming.
 pub const WHEELHOUSE_STANDING_CLEAR: u32 = 0;
@@ -21,6 +21,21 @@ pub type WheelhouseTablesProviderApply = Option<unsafe extern "C" fn(context: *m
 
 pub struct WheelhouseTablesProvider {
     provider: Provider,
+    answers: std::vec::IntoIter<Answer>,
+    /// What the last answer given out borrows.
+    answer: Option<Answer>,
+}
+
+/// What came of a verb wheelhouse_tables_provider_run sent.
+#[repr(C)]
+pub struct VerbAnswerView {
+    /// As given to wheelhouse_tables_provider_run.
+    pub window: u64,
+    pub request: u64,
+    /// The fleet did it, and its row shows as much.
+    pub done: u32,
+    /// Why not, when not `done`.
+    pub why: Text,
 }
 
 /// Starts the provider on the tables of a subscription's flotillad: the
@@ -49,7 +64,7 @@ pub unsafe extern "C" fn wheelhouse_tables_provider_start(
         Provider::on(route, Box::new(move || wake.map_or((), |wake| wake()))).map_err(|e| format!("flotillad's tables: {e}"))
     });
     match started {
-        Ok(provider) => Box::into_raw(Box::new(WheelhouseTablesProvider { provider })),
+        Ok(provider) => Box::into_raw(Box::new(WheelhouseTablesProvider { provider, answers: Vec::new().into_iter(), answer: None })),
         Err(status) => {
             if !status_out.is_null() {
                 // SAFETY: the caller's contract.
@@ -217,6 +232,67 @@ pub unsafe extern "C" fn wheelhouse_tables_provider_retry(provider: *mut Wheelho
     if let Some(provider) = unsafe { provider.as_mut() } {
         provider.provider.retry();
     }
+}
+
+/// Runs the fleet's verb `verb` on `entity`, one of the provider's, giving
+/// `reason`, over the connection its tables are read on (wheelhouse-tables'
+/// `Provider::run`). Its answer comes with a later poll, from
+/// wheelhouse_tables_provider_answer, with this `window` and `request`.
+/// Returns 0, and runs nothing, for a NULL provider or malformed text.
+///
+/// # Safety
+/// `provider` is NULL or a live handle; the texts are valid for the call.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_tables_provider_run(
+    provider: *mut WheelhouseTablesProvider,
+    verb: Text,
+    entity: EntityView,
+    reason: Text,
+    window: u64,
+    request: u64,
+) -> u32 {
+    // SAFETY: the caller's contract.
+    let (Some(provider), Ok(verb), Ok(entity), Ok(reason)) =
+        (unsafe { (provider.as_mut(), verb.borrow(), entity.read(), reason.borrow()) })
+    else {
+        return 0;
+    };
+    let subject = Subject { kind: entity.kind.to_string(), address: entity.id.to_string() };
+    provider.provider.run(Ticket { window, request }, verb, subject, reason);
+    1
+}
+
+/// The next verb that ended, borrowed until the next call: 0 for none. With
+/// `closing`, as the provider is about to stop, those still running end too.
+/// Asked with none ended, it allocates nothing.
+///
+/// # Safety
+/// `provider` is NULL or a live handle; `out` is NULL or writable.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_tables_provider_answer(
+    provider: *mut WheelhouseTablesProvider,
+    closing: u32,
+    out: *mut VerbAnswerView,
+) -> u32 {
+    // SAFETY: the caller's contract.
+    let (Some(provider), Some(out)) = (unsafe { (provider.as_mut(), out.as_mut()) }) else {
+        return 0;
+    };
+    if closing != 0 {
+        provider.provider.end_runs();
+    }
+    if provider.answers.len() == 0 {
+        provider.answers = provider.provider.answers().into_iter();
+    }
+    provider.answer = provider.answers.next();
+    let Some(answer) = &provider.answer else { return 0 };
+    *out = VerbAnswerView {
+        window: answer.ticket.window,
+        request: answer.ticket.request,
+        done: answer.outcome.is_ok() as u32,
+        why: Text::borrowed(answer.outcome.as_ref().err().map_or("", String::as_str)),
+    };
+    1
 }
 
 /// # Safety

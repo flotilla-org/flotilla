@@ -55,6 +55,9 @@ function carryOut(effect: Effect) {
       break;
     case "inspect":
       break;
+    case "invoke-verb":
+      core.complete(effect.request, undefined, "the browser can't ask the fleet yet");
+      break;
   }
 }
 

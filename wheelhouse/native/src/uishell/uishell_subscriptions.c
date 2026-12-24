@@ -129,9 +129,29 @@ uishell_subscription_name(UIShell_Subscription *s)
   return s->publication.size ? s->publication : s->daemon.size ? s->daemon : str8_lit("Flotilla");
 }
 
+// Hands each verb the fleet has answered back to the window that asked for
+// it; `closing` ends those it hasn't.
+internal void
+uishell_subscription_answers(UIShell_Subscription *s, B32 closing)
+{
+  WheelhouseVerbAnswer answer = {0};
+  while(wheelhouse_tables_provider_answer(s->tables, closing, &answer))
+  {
+    RD_WindowState *ws = rd_window_state_from_cfg__existing(cfg_node_from_id(answer.window));
+    UIShell_SidebarState *state = ws != &rd_nil_window_state ? ws->sidebar : 0;
+    if(state == 0 || state->core == 0) { continue; }
+    char *error = 0;
+    B32 ok = wheelhouse_complete(state->core, answer.request, answer.done ? WHEELHOUSE_COMPLETE_VERB : WHEELHOUSE_COMPLETE_ERROR,
+      (WheelhouseWorkspaceId){0}, answer.why, &error);
+    uishell_sidebar_result(state, ok, error);
+    rd_request_frame();
+  }
+}
+
 internal void
 uishell_subscription_disconnect(UIShell_Subscription *s)
 {
+  uishell_subscription_answers(s, 1);
   wheelhouse_tables_provider_stop(s->tables);
   s->tables = 0;
   arena_clear(s->status_arena);
@@ -311,6 +331,7 @@ uishell_subscriptions_poll(void)
   {
     if(!s->tables) { continue; }
     wheelhouse_tables_provider_poll(s->tables, uishell_sidebar_apply_provided, s);
+    uishell_subscription_answers(s, 0);
     char *status = wheelhouse_tables_provider_status(s->tables);
     uishell_subscription_set_status(s, status ? str8_cstring(status) : str8_zero());
     wheelhouse_string_free(status);

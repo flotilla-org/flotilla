@@ -53,6 +53,8 @@ const MOST_LINE: usize = 256 << 10;
 #[allow(clippy::large_enum_variant)]
 pub(crate) enum Came {
     Event(Event),
+    /// A wait's end.
+    Waited,
     /// A read's body, once it was served.
     Read(Vec<u8>),
     /// The server refused a read, and why; it is asked again.
@@ -95,6 +97,7 @@ enum Ask {
     Watch(HostRequest),
     /// A verb's run, or a read of how it goes.
     Invoke(HostRequest),
+    Wait(Duration),
     /// After a wait.
     Read(String, Duration),
     Follow(Endpoint, String),
@@ -142,6 +145,10 @@ impl Watcher {
                         Ask::Invoke(request) => spawn_local(async move {
                             transport.invoke(&request, |event| send(slot, number, Came::Event(event))).await;
                         }),
+                        Ask::Wait(wait) => spawn_local(async move {
+                            tokio::time::sleep(wait).await;
+                            send(slot, number, Came::Waited);
+                        }),
                         Ask::Read(path, wait) => spawn_local(async move {
                             tokio::time::sleep(wait).await;
                             let body = read_until_served(&endpoint, &path, |refused| send(slot, number, Came::Refused(refused))).await;
@@ -179,6 +186,11 @@ impl Watcher {
     /// Sends a verb's `request` in `slot`: its answer comes as one event.
     pub(crate) fn invoke(&self, slot: u64, request: HostRequest) {
         self.ask(slot, Ask::Invoke(request));
+    }
+
+    /// Wakes the host for `slot` after `wait`.
+    pub(crate) fn wait(&self, slot: u64, wait: Duration) {
+        self.ask(slot, Ask::Wait(wait));
     }
 
     /// Reads `path` in `slot` until the server serves it, waiting 1s and
