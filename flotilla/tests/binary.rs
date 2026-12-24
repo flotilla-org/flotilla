@@ -25,6 +25,7 @@ fn installed(directory: &Path, arguments: &[&str]) -> Output {
         .env("HOME", directory)
         .env_remove("FLOTILLA_DAEMON")
         .env_remove("FLOTILLA_DAEMON_SOCKET")
+        .env_remove("FLOTILLA_CONTAINED_HOST_DAEMON")
         .output()
         .expect("flotilla runs")
 }
@@ -77,4 +78,19 @@ fn resource_validate_runs_the_flotillad_beside_it() {
     let after = |flag: &str| stopped.iter().skip_while(|each| *each != flag).nth(1).cloned();
     assert_eq!((after("--config-dir").as_deref(), after("--state-dir").as_deref()), (Some("/c"), Some("/s")));
     assert_eq!(stopped.last().map(String::as_str), Some("--from-store"));
+}
+
+// Behaviour: a command that fails before it reaches the daemon says why on its first line, as every
+// other refusal does, and says nothing else.
+#[cfg(unix)]
+#[test]
+fn a_command_refused_its_socket_says_why_in_one_line() {
+    let _alone = alone();
+    let directory = tempfile::tempdir().expect("directory");
+    let refused = installed(directory.path(), &["--socket", "/nonexistent/none.sock", "convoy", "preview", "--json"]);
+    assert_eq!(refused.status.code(), Some(1));
+    let said = String::from_utf8(refused.stderr).expect("UTF-8");
+    let [reason] = said.lines().collect::<Vec<_>>()[..] else { panic!("one line: {said}") };
+    assert!(reason.starts_with("error: ") && reason.contains("nothing listens at /nonexistent/none.sock"), "{reason}");
+    assert!(!said.contains('\u{1b}'), "{said:?}");
 }
