@@ -1,4 +1,5 @@
 use super::*;
+use flotilla_resources::convoy_reads;
 
 #[tokio::test(start_paused = true)]
 async fn sqlite_adopted_checkout_flow_reaches_running_and_preserves_checkout_on_complete() {
@@ -89,7 +90,7 @@ async fn sqlite_adopted_checkout_flow_reaches_running_and_preserves_checkout_on_
         .await
         .expect("convoy create command should start");
     let created = wait_for_command_result(&mut rx, create_id).await;
-    assert_eq!(created, created_launch(NAMESPACE, &convoy_record_name(&surface, "convoy-adopted").await));
+    assert_eq!(created, created_launch(NAMESPACE, &convoy_record_name(&daemon, "convoy-adopted")));
 
     // The checkouts the engine holds here, and the ones this host observes.
     let checkout_count = || async {
@@ -131,9 +132,9 @@ async fn sqlite_adopted_checkout_flow_reaches_running_and_preserves_checkout_on_
     assert!(message.starts_with("live convoy convoy-adopted@flotilla generation ") && message.ends_with(" already exists"), "{message}");
     assert_eq!(checkout_count().await, checkout_count_before, "a rejected duplicate must not persist an orphan adopted checkout");
 
-    let convoys = surface.listed::<Convoy>();
-    let adopted_record = convoy_record_name(&surface, "convoy-adopted").await;
-    wait_for_convoy(&*convoys, &adopted_record, "running", |status| {
+    let convoys = daemon.lifecycle_reads();
+    let adopted_record = convoy_record_name(&daemon, "convoy-adopted");
+    wait_for_convoy(convoys.as_ref(), &adopted_record, "running", |status| {
         status.phase == ConvoyPhase::Active && matches!(status.work.get("implement"), Some(task) if task.phase == WorkPhase::Running)
     })
     .await;
@@ -153,15 +154,15 @@ async fn sqlite_adopted_checkout_flow_reaches_running_and_preserves_checkout_on_
         .expect("convoy completion command should start");
     assert_eq!(wait_for_command_result(&mut rx, complete_id).await, CommandValue::Ok);
 
-    wait_for_convoy(&*convoys, &adopted_record, "landed", |status| {
+    wait_for_convoy(convoys.as_ref(), &adopted_record, "landed", |status| {
         status.phase == ConvoyPhase::Landed && matches!(status.work.get("implement"), Some(task) if task.phase == WorkPhase::Complete)
     })
     .await;
 
     // The adopted checkout is the engine's, held for the convoy; it is seen, and landing never
     // removes it (#3108).
-    let convoy = convoys.get(NAMESPACE, &adopted_record).await.expect("landed convoy");
-    let holder = flotilla_resources::convoy::engine::checkout_holder(&convoy).expect("held for its launch");
+    let convoy = convoy_reads::held(convoys.as_ref(), &adopted_record).expect("landed convoy");
+    let holder = flotilla_resources::convoy::engine::checkout_holder(&convoy);
     let held = daemon.lifecycle_reads().checkouts().expect("checkouts").held(&holder).expect("held checkouts");
     assert_eq!(held.len(), 1, "{held:?}");
     assert!(

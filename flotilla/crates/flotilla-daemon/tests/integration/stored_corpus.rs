@@ -5,7 +5,8 @@
 use flotilla_daemon_testkit::daemon::TestDaemon;
 use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FULFILMENT_KIND};
 use flotilla_provisioning_testkit::store_corpus;
-use flotilla_resources::{Convoy, ConvoyPhase, ResourceObject};
+use flotilla_resources::convoy_reads::ConvoyRead;
+use flotilla_resources::ConvoyPhase;
 
 /// The daemon's decided store, under its state directory.
 fn decided_store(fleet: &TestDaemon) -> std::path::PathBuf {
@@ -33,11 +34,7 @@ async fn every_stored_resource_replays_through_this_build() {
     let fleet = TestDaemon::builder().start().await;
     for mix in [CrewMix::CoderReviewer, CrewMix::LongRunner] {
         let name = fleet.dispatch(mix, DUMMY_FULFILMENT_KIND).await;
-        fleet
-            .wait("Landed", |convoy: &ResourceObject<Convoy>| {
-                convoy.metadata.name == name && convoy.status.as_ref().is_some_and(|status| status.phase == ConvoyPhase::Landed)
-            })
-            .await;
+        fleet.wait_convoy("Landed", |convoy: &ConvoyRead| convoy.launch.name == name && convoy.phase == ConvoyPhase::Landed).await;
     }
     let live = decided_store(&fleet);
     let refused = store_corpus::capture(&live).expect_err("the live store is refused");

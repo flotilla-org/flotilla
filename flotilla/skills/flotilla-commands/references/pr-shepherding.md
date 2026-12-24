@@ -16,11 +16,10 @@ refuse to merge the stack.
 Take a final snapshot with green settled checks, all review items answered and
 no conflict. Read [settlement order](#settlement-order) for the rationale.
 
-Inspect the convoy's work and claim evidence through the resource surface:
+Inspect the convoy's work and claim evidence:
 
 ```sh
 flotilla convoy CONVOY explain
-flotilla resource get Convoy CONVOY
 flotilla artifact list --convoy CONVOY --kind review-bundle
 flotilla artifact get ARTIFACT_REFERENCE --output /tmp/review-bundle.md
 ```

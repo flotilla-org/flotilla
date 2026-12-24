@@ -20,11 +20,13 @@ use flotilla_protocol::HostName;
 use flotilla_provisioning_testkit::EngineReads;
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
+    convoy_reads::{self, ConvoyRead},
+    convoy_records::ConvoyRecord,
+    lifecycle_reads::LifecycleReads,
     terminal_records::{TerminalLaunchRequest, TerminalLaunchSource, TerminalRecords},
-    Convoy as ResourceConvoy, ConvoySpec, ConvoyStatus, CredentialExpiry, EnvironmentSpec as ResourceEnvironmentSpec, FulfilmentFacts,
-    FulfilmentGrant, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, HarnessFacts, Host as ResourceHost,
-    HostDirectEnvironmentSpec, HostSpec, HostStatus, InputMeta, ResourceObject, TerminalAttention, VesselRequirement, WorkflowTemplateSpec,
-    AGENT_ADAPTERS_CAPABILITY, GENERATION_LABEL, PROJECT_LABEL, ROLE_LABEL,
+    ConvoySpec, CredentialExpiry, EnvironmentSpec as ResourceEnvironmentSpec, FulfilmentFacts, FulfilmentGrant, FulfilmentKind,
+    FulfilmentKindSpec, FulfilmentRealisation, HarnessFacts, Host as ResourceHost, HostDirectEnvironmentSpec, HostSpec, HostStatus,
+    InputMeta, ResourceObject, TerminalAttention, VesselRequirement, WorkflowSnapshot, WorkflowTemplateSpec, AGENT_ADAPTERS_CAPABILITY,
 };
 
 use crate::in_process::dispatch_board_tests::tests::board;
@@ -38,7 +40,7 @@ use flotilla_provider_runtime::CommandOutput;
 use flotilla_provider_runtime::CommandRunner;
 
 pub(super) struct RecordingWorkCredentials {
-    pub(super) reads: ResourceReads,
+    pub(super) reads: Arc<dyn LifecycleReads>,
     /// The launch whose work the turn reopens.
     pub(super) convoy: String,
     pub(super) delivered: tokio::sync::Mutex<BTreeSet<String>>,
@@ -47,19 +49,18 @@ pub(super) struct RecordingWorkCredentials {
 
 #[async_trait]
 impl WorkCredentialReconciler for RecordingWorkCredentials {
-    async fn reconcile(&self, namespace: &str, environment_ref: &str) -> Result<(), String> {
+    async fn reconcile(&self, _: &str, environment_ref: &str) -> Result<(), String> {
         assert_eq!(environment_ref, "credential-env");
-        let convoy = self.reads.keyed::<ResourceConvoy>().get(namespace, &self.convoy).await.map_err(|error| error.to_string())?;
-        let status = convoy.status.ok_or_else(|| "missing convoy status".to_string())?;
+        let convoy = convoy_reads::held(self.reads.as_ref(), &self.convoy)?;
         // The turn's activation is its home's note of the resumed brief: the kept work's derived
         // phases stay as its promises left them.
-        if status.crew_work.get("work").and_then(|crew| crew.get("coder")).is_none_or(|crew| crew.resume_brief_id.is_none()) {
+        if convoy.crew.get("work").and_then(|crew| crew.get("coder")).is_none_or(|crew| crew.resume_brief_id.is_none()) {
             return Err("credentials reconciled before work reopened".to_string());
         }
-        let refs = status
-            .workflow_snapshot
-            .ok_or_else(|| "missing workflow snapshot".to_string())?
+        let refs = convoy
+            .workflow()
             .vessels
+            .clone()
             .into_iter()
             .find(|vessel| vessel.name == "work")
             .ok_or_else(|| "missing work vessel".to_string())?
@@ -142,7 +143,7 @@ pub(super) async fn resume_staging_fixture_shaped(
         .role("resume-staging".to_string())
         .build();
     shape(&mut spec, &mut snapshot);
-    let launch = admit(&daemon, "resume-staging", spec, ConvoyStatus { workflow_snapshot: Some(snapshot), ..Default::default() }).await;
+    let launch = admit(&daemon, "resume-staging", spec, snapshot).await;
     if complete {
         complete_work(&daemon, &launch, "work").await;
     }
@@ -359,18 +360,11 @@ pub(in crate::in_process) async fn create_identity_convoy(daemon: &InProcessDaem
     identity_launch(daemon, record, spec).await
 }
 
-/// Admits a launch of `record` with identity `spec` on `daemon`'s engine, labelled as admission
-/// labels a standing role's generation; see [`create_identity_convoy`].
+/// Admits a launch of `record` with identity `spec` on `daemon`'s engine; see
+/// [`create_identity_convoy`].
 pub(in crate::in_process) async fn identity_launch(daemon: &InProcessDaemon, record: &str, spec: ConvoySpec) -> String {
-    let labels = BTreeMap::from([
-        (PROJECT_LABEL.to_string(), spec.project_ref.clone()),
-        (ROLE_LABEL.to_string(), spec.role.clone()),
-        (GENERATION_LABEL.to_string(), spec.generation.to_string()),
-    ]);
-    let status = flotilla_engine_convoys_testkit::single_agent(&spec.role);
-    let mut convoy = flotilla_engine_convoys_testkit::convoy("flotilla", record, spec, status);
-    convoy.metadata.labels = labels;
-    admit_convoy(daemon, convoy).await
+    let workflow = flotilla_engine_convoys_testkit::single_agent(&spec.role);
+    admit(daemon, record, spec, workflow).await
 }
 
 pub(in crate::in_process) fn test_meta(name: &str) -> InputMeta {
@@ -547,8 +541,8 @@ pub(in crate::in_process) fn test_engine(daemon: &InProcessDaemon) -> TestEngine
 }
 
 /// Admits `convoy` on `daemon`'s engine Convoy path as the next launch of what it is a launch of,
-/// as admission does, with its status's workflow snapshot frozen. Returns the launch's name.
-pub(in crate::in_process) async fn admit_convoy(daemon: &InProcessDaemon, convoy: ResourceObject<ResourceConvoy>) -> String {
+/// as admission does. Returns the launch's name.
+pub(in crate::in_process) async fn admit_convoy(daemon: &InProcessDaemon, convoy: ConvoyRecord) -> String {
     test_engine(daemon);
     flotilla_engine_convoys_testkit::launch(&daemon.convoy_engine_path(), convoy).await
 }
@@ -559,19 +553,20 @@ pub(in crate::in_process) fn convoy_engine(daemon: &InProcessDaemon) -> Arc<dyn 
     daemon.convoy_engine_path()
 }
 
-/// Admits `convoy` with `spec` and `status` in namespace `flotilla` on `daemon`; see [`admit_convoy`].
-pub(in crate::in_process) async fn admit(daemon: &InProcessDaemon, convoy: &str, spec: ConvoySpec, status: ConvoyStatus) -> String {
-    admit_convoy(daemon, flotilla_engine_convoys_testkit::convoy("flotilla", convoy, spec, status)).await
+/// Admits `convoy` with `spec` on `daemon`, `workflow` frozen; see [`admit_convoy`].
+pub(in crate::in_process) async fn admit(daemon: &InProcessDaemon, convoy: &str, spec: ConvoySpec, workflow: WorkflowSnapshot) -> String {
+    admit_convoy(daemon, flotilla_engine_convoys_testkit::convoy(convoy, spec, workflow)).await
 }
 
-/// Admits `convoy` with `spec` on `daemon`, its workflow frozen as `snapshot`; see [`admit_convoy`].
-pub(in crate::in_process) async fn admit_snapshot(
-    daemon: &InProcessDaemon,
-    convoy: &str,
-    spec: ConvoySpec,
-    snapshot: flotilla_resources::WorkflowSnapshot,
-) -> String {
-    admit(daemon, convoy, spec, ConvoyStatus { workflow_snapshot: Some(snapshot), ..Default::default() }).await
+/// The convoys of `reads`' home that have not retired.
+pub(in crate::in_process) fn here(reads: &Arc<dyn LifecycleReads>) -> Vec<ConvoyRead> {
+    let records = reads.convoys().expect("the home's convoys");
+    convoy_reads::of(reads.as_ref(), records.at(records.home()).expect("listed")).expect("the convoys read").convoys
+}
+
+/// Convoy `name` as `reads` gives it, retired or not.
+pub(in crate::in_process) fn held(reads: &Arc<dyn LifecycleReads>, name: &str) -> ConvoyRead {
+    convoy_reads::held(reads.as_ref(), name).expect("the convoy reads")
 }
 
 /// Admits standing role `role` of project `project` on `daemon`, as its ConvoyEnsure admits a
@@ -588,18 +583,18 @@ pub(in crate::in_process) async fn admit_standing(
         .role(role.to_string())
         .repositories(Vec::new())
         .build();
-    let status = ConvoyStatus { workflow_snapshot: Some(snapshot), ensure_admission: Some(ensure), ..Default::default() };
-    let mut convoy = flotilla_engine_convoys_testkit::convoy("flotilla", role, spec, status);
-    convoy.metadata.annotations.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.to_string(), role.to_string());
+    let mut convoy = flotilla_engine_convoys_testkit::convoy(role, spec, snapshot);
+    convoy.admission.ensure_admission = Some(ensure);
+    convoy.admission.provenance.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.to_string(), role.to_string());
     admit_convoy(daemon, convoy).await
 }
 
 /// Keeps every promise of launch `convoy`'s `work` by an operator's verdict: the work is
 /// Complete, its crew Done and, once nothing else is open, the convoy Landing.
 pub(in crate::in_process) async fn complete_work(daemon: &InProcessDaemon, convoy: &str, work: &str) {
-    let object = daemon.resource_reads().keyed::<ResourceConvoy>().get("flotilla", convoy).await.expect("convoy");
+    let launch = held(&daemon.lifecycle_reads(), convoy).launch;
     let scope = flotilla_resources::convoy::engine::VerdictScope { vessel: work.to_string(), role: None };
-    convoy_engine(daemon).keep_by_verdict(&object, &scope, "operator", "work done").await.expect("work complete");
+    convoy_engine(daemon).keep_by_verdict(&launch, &scope, "operator", "work done").await.expect("work complete");
 }
 
 /// `name`, a ready host-direct environment of `host_ref` on the engine.
@@ -762,26 +757,18 @@ pub(super) fn engine_at(at: chrono::DateTime<Utc>) -> flotilla_schema::Timestamp
     flotilla_schema::Timestamp::from_datetime(&at)
 }
 
-/// Convoy `name`'s status once its judge has it stalled (`expected`) or not, as its writes reach
-/// the store's watch. It fails at a virtual-time bound.
-pub(super) async fn wait_for_stall(reads: &ResourceReads, name: &str, expected: bool) -> ConvoyStatus {
+/// Convoy `name` once its judge has it stalled (`expected`) or not, read again at each change. It
+/// fails at a virtual-time bound.
+pub(super) async fn wait_for_stall(reads: &Arc<dyn LifecycleReads>, name: &str, expected: bool) -> ConvoyRead {
     use futures::StreamExt;
-    let convoys = reads.listed::<ResourceConvoy>();
-    let mut watch = convoys.watch("flotilla").await.expect("convoy watch");
-    let mut status = convoys.get("flotilla", name).await.ok().and_then(|convoy| convoy.status);
+    let mut changes = flotilla_resources::crew_changes::changes(Arc::clone(reads));
     tokio::time::timeout(std::time::Duration::from_secs(60), async {
         loop {
-            if let Some(status) = status.take().filter(|status| status.stalled.is_some() == expected) {
-                return status;
+            let convoy = held(reads, name);
+            if convoy.stalled().is_some() == expected {
+                return convoy;
             }
-            match watch.next().await.expect("convoy watch open").expect("convoy event") {
-                flotilla_resources::ReadWatchEvent::Added(read) | flotilla_resources::ReadWatchEvent::Modified(read)
-                    if read.object.metadata.name == name =>
-                {
-                    status = read.object.status;
-                }
-                _ => {}
-            }
+            changes.next().await.expect("the convoys are followed");
         }
     })
     .await
@@ -978,6 +965,5 @@ pub(super) fn account_access(reads: &ResourceReads) -> flotilla_admission::accou
         credentials: reads.listed(),
         repositories: reads.listed(),
         hosts: reads.listed(),
-        templates: reads.keyed(),
     }
 }

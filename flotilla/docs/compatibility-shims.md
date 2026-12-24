@@ -57,6 +57,7 @@ An optional field that an older record omits is not a shim: absent stays absent.
 
 | Shim | Where | Accepts | Retires when |
 |---|---|---|---|
+| `convoy-row-initializing` | `crates/flotilla-protocol/src/result_set.rs`, `ConvoyRow::initializing` | Sent as false for older clients, which refuse a row without it; nothing reads it | The client interface's oldest version next rises |
 | `explained-ledger-historical-fields` | `crates/flotilla-protocol/src/commands.rs`, `ExplainedDecisionLedger` | `projection_missing`, `projection_error` and `comment_url` kept for older clients | The client interface's oldest version next rises |
 | `explained-binding-candidates` | `crates/flotilla-protocol/src/commands.rs`, `ExplainedAccountBinding::candidates`; `crates/flotilla-cli/src/cli.rs`, the binding's candidates when `decisions` is absent | `candidates` kept for clients before #5047, which require it, filled from the launch's decision document; a daemon before #5047, which sends no `decisions`, shown with its binding's own candidates | The client socket's oldest version is past #5047 |
 | `retired-front-door-names` | `crates/flotilla-daemon/src/runtime/front_door_publication.rs`, `FrontDoorPublisher::pass` | The bare `flotilla/http` and `flotilla/http/<home>` publications of this instance's own door, withdrawn on sight | No Tender instance of the fleet holds either |

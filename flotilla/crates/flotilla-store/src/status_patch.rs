@@ -1,36 +1,31 @@
-use std::{future::Future, panic::Location};
+use std::future::Future;
 
 use flotilla_resources::{Resource, ResourceError, ResourceObject, StatusPatch};
 
 use crate::kind_ports::KindKeyed;
 
 const MAX_RETRIES: usize = 3;
-#[track_caller]
-pub fn apply_status_patch<'a, T>(
-    records: &'a dyn KindKeyed<T>,
-    namespace: &'a str,
-    name: &'a str,
-    patch: &'a T::StatusPatch,
-) -> impl Future<Output = Result<ResourceObject<T>, ResourceError>> + 'a
+pub async fn apply_status_patch<T>(
+    records: &dyn KindKeyed<T>,
+    namespace: &str,
+    name: &str,
+    patch: &T::StatusPatch,
+) -> Result<ResourceObject<T>, ResourceError>
 where
-    T: Resource + 'a,
+    T: Resource,
     T::Status: Default,
 {
-    let caller = Location::caller();
-    async move {
-        apply_status_patch_inner(
-            name,
-            patch,
-            || async {
-                let current = records.get(namespace, name).await?;
-                Ok((current.metadata.resource_version.clone(), current.status.clone(), current))
-            },
-            |resource_version, new_status| async move { records.set_status(namespace, name, &resource_version, &new_status).await },
-            || async {},
-            caller,
-        )
-        .await
-    }
+    apply_status_patch_inner(
+        name,
+        patch,
+        || async {
+            let current = records.get(namespace, name).await?;
+            Ok((current.metadata.resource_version.clone(), current.status.clone(), current))
+        },
+        |resource_version, new_status| async move { records.set_status(namespace, name, &resource_version, &new_status).await },
+        || async {},
+    )
+    .await
 }
 
 /// Applies an observer's patch to `name`'s status, for a writer that needs nothing back. A kind
@@ -65,7 +60,6 @@ async fn apply_status_patch_inner<S, P, R, G, GFut, U, UFut, B, BFut>(
     mut get_current: G,
     mut update: U,
     before_update: B,
-    caller: &'static Location<'static>,
 ) -> Result<R, ResourceError>
 where
     S: std::clone::Clone + Default,
@@ -78,7 +72,6 @@ where
     BFut: Future<Output = ()>,
 {
     let mut before_update = Some(before_update);
-    let mut conflicts = Vec::new();
     for _ in 0..MAX_RETRIES {
         let (resource_version, current_status, current) = get_current().await?;
         let mut new_status = current_status.clone().unwrap_or_default();
@@ -92,22 +85,12 @@ where
         }
         match update(resource_version.clone(), new_status).await {
             Ok(updated) => return Ok(updated),
-            Err(ResourceError::Conflict { message, .. }) => {
-                if patch.diagnostic_name().is_some() {
-                    conflicts.push(format!("attempt {}: expected={resource_version}; {message}", conflicts.len() + 1));
-                }
-                continue;
-            }
+            Err(ResourceError::Conflict { .. }) => continue,
             Err(other) => return Err(other),
         }
     }
 
-    let message = if let Some(patch) = patch.diagnostic_name() {
-        format!("status patch retry budget exhausted; patch={patch}; caller={caller}; {}", conflicts.join("; "))
-    } else {
-        "status patch retry budget exhausted".to_string()
-    };
-    Err(ResourceError::conflict(name, message))
+    Err(ResourceError::conflict(name, "status patch retry budget exhausted"))
 }
 
 #[cfg(test)]
@@ -186,7 +169,6 @@ mod tests {
                 }
             },
             || async {},
-            std::panic::Location::caller(),
         )
         .await;
         let writes = writes.lock().expect("writes lock").clone();
@@ -258,7 +240,6 @@ mod tests {
                 }
             },
             || async {},
-            std::panic::Location::caller(),
         )
         .await
         .expect("second attempt should succeed");
@@ -271,57 +252,5 @@ mod tests {
                 ("2".to_string(), CounterStatus { value: 11, note: Some("fresh".to_string()) }),
             ]
         );
-    }
-
-    // Exhaustion must retain the convoy transition, caller and each rejected CAS's
-    // versions without printing the patch payload or claiming an unknown writer.
-    #[tokio::test(start_paused = true)]
-    async fn returns_conflict_after_retry_budget_is_exhausted() {
-        use flotilla_resources::{ConvoyStatus, ConvoyStatusPatch, ResumeIntent};
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        let reads = AtomicUsize::new(0);
-        let caller = std::panic::Location::caller();
-        let patch = ConvoyStatusPatch::ResumeCrewWork {
-            vessel: "implement".into(),
-            role: "coder".into(),
-            resumed_at: flotilla_resources::clock::now(),
-            prompt: "private patch payload".into(),
-            brief_id: None,
-            intent: ResumeIntent::Reminder,
-        };
-        let result = super::apply_status_patch_inner::<ConvoyStatus, _, ConvoyStatus, _, _, _, _, _, _>(
-            "convoy-b",
-            &patch,
-            || {
-                let version = reads.fetch_add(1, Ordering::SeqCst) + 1;
-                async move { Ok((version.to_string(), Some(ConvoyStatus::default()), ConvoyStatus::default())) }
-            },
-            |version: String, _status: ConvoyStatus| async move {
-                let current = format!("{version}-new");
-                Err(ResourceError::status_version_conflict("convoy-b", &version, &current))
-            },
-            || async {},
-            caller,
-        )
-        .await
-        .expect_err("conflicts should exhaust retry budget");
-
-        match result {
-            ResourceError::Conflict { name, message } => {
-                assert_eq!(name, "convoy-b");
-                assert!(message.contains("retry budget exhausted"), "{message}");
-                assert!(message.contains("patch=ResumeCrewWork"), "{message}");
-                assert!(message.contains(&format!("caller={caller}")), "{message}");
-                for attempt in 1..=3 {
-                    assert!(message.contains(&format!("attempt {attempt}: expected={attempt}")), "{message}");
-                    assert!(message.contains(&format!("current={attempt}-new")), "{message}");
-                }
-                assert!(message.contains("intervening_writer=unavailable (not recorded)"), "{message}");
-                assert!(!message.contains("private patch payload"), "{message}");
-            }
-            other => panic!("expected conflict, got {other}"),
-        }
-        assert_eq!(reads.load(Ordering::SeqCst), 3, "the retry budget is unchanged");
     }
 }

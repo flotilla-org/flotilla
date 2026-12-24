@@ -175,7 +175,7 @@ async fn dispatch_board_reads_projection_without_waiting_for_forge() {
     }];
     projects.create("flotilla", &test_meta("broken"), broken).await.expect("broken binding");
     let inventory = projects.local("flotilla").await.expect("projects");
-    let running = daemon.dispatch_board_projection().await.running_issues(&inventory).await.expect("running issues");
+    let running = daemon.dispatch_board_projection().await.running_issues(&inventory).expect("running issues");
     let inputs = daemon.collect_dispatch_board_inputs(&inventory, running).await.expect("pass inputs");
     assert!(inputs["cold"].is_err());
     assert!(inputs["broken"].is_err());

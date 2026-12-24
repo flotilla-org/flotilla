@@ -1,5 +1,6 @@
 use super::*;
 use crate::testkits::engine::{admit_convoy, engine};
+use flotilla_resources::convoy_reads;
 use flotilla_resources::{CredentialGrant, CredentialGrantSelector, CredentialGrantSpec};
 use futures::{stream::BoxStream, StreamExt};
 
@@ -16,11 +17,7 @@ async fn binding_daemon(temp: &Path) -> (Arc<InProcessDaemon>, String) {
 
 async fn admit(daemon: &InProcessDaemon, name: &str) -> String {
     let spec = ConvoySpec::builder().project_ref(NAMESPACE.into()).workflow_ref("test".to_string()).build();
-    admit_convoy(
-        daemon,
-        flotilla_engine_convoys_testkit::convoy(NAMESPACE, name, spec, flotilla_engine_convoys_testkit::single_agent("coder")),
-    )
-    .await
+    admit_convoy(daemon, flotilla_engine_convoys_testkit::convoy(name, spec, flotilla_engine_convoys_testkit::single_agent("coder"))).await
 }
 
 async fn grant(daemon: &InProcessDaemon, name: &str, credential: &str) {
@@ -57,9 +54,9 @@ async fn woken_by_grants(
 
 /// Ends convoy launch `convoy` at `daemon`'s home, as an operator's abandon ends it.
 async fn end_convoy(daemon: &InProcessDaemon, convoy: &str) {
-    let view = daemon.resource_reads().keyed::<Convoy>().get(NAMESPACE, convoy).await.expect("convoy");
+    let view = convoy_reads::held(daemon.lifecycle_reads().as_ref(), convoy).expect("convoy");
     let engine = daemon.convoy_engine_path();
-    engine.abandon(&view, "operator", "ended").await.expect("convoy ended");
+    engine.abandon(&view.launch, "operator", "ended").await.expect("convoy ended");
 }
 
 // Behaviour: a grant reaches the convoys whose bindings use its credential and the open convoys

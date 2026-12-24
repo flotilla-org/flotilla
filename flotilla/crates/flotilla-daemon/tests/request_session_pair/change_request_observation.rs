@@ -88,14 +88,14 @@ async fn change_request_homes(daemon: &InProcessDaemon, name: &str) -> Vec<Strin
 async fn produce(requester: &InProcessDaemon, name: &str) -> String {
     let launch = admit_convoy(
         requester,
-        engine_convoy(
+        flotilla_engine_convoys_testkit::convoy(
             name,
             ConvoySpec::builder().project_ref("flotilla".into()).workflow_ref("scratch".into()).build(),
-            ConvoyStatus::default(),
+            single_agent("coder"),
         ),
     )
     .await;
-    let convoy = requester.resource_reads().keyed::<Convoy>().get("flotilla", &launch).await.expect("admitted convoy");
+    let convoy = convoy_reads::held(requester.lifecycle_reads().as_ref(), &launch).expect("admitted convoy");
     let submit = PromiseOperation::Submit {
         id: "produced-pr".into(),
         kind: PromiseKind::Pr,
@@ -107,10 +107,9 @@ async fn produce(requester: &InProcessDaemon, name: &str) -> String {
             verdict: None,
         },
     };
-    let path = requester.convoy_engine_path();
-    let engine = path;
+    let engine = requester.convoy_engine_path();
     engine
-        .promise(&convoy, "work", "coder", &submit, flotilla_resources::convoy::engine::Actor::Crew)
+        .promise(&convoy.launch, "work", "coder", &submit, flotilla_resources::convoy::engine::Actor::Crew)
         .await
         .expect("the coder submits its PR");
     // The branch scan links the change request as what the convoy produces: a convoy's subjects
@@ -121,7 +120,7 @@ async fn produce(requester: &InProcessDaemon, name: &str) -> String {
         id: "330".into(),
     };
     engine
-        .link(&convoy, &produced, flotilla_resources::SubjectDiscoverySource::Branch, "branch-scan")
+        .link(&convoy.launch, &produced, flotilla_resources::SubjectDiscoverySource::Branch, "branch-scan")
         .await
         .expect("the branch scan links it");
     launch
@@ -183,7 +182,7 @@ async fn remote_change_request_scenario(late_watcher: bool) {
             ChangeRequestObserverReads {
                 namespace: "flotilla".into(),
                 change_requests: reads.listed(),
-                convoys: reads.listed(),
+                convoys: daemon.lifecycle_reads(),
                 ownership: source_ownership(daemon),
             },
             daemon.node_id().to_string(),
@@ -208,7 +207,7 @@ async fn remote_change_request_scenario(late_watcher: bool) {
     };
     let mut owner_demand_task = (!late_watcher).then(start_watcher);
     tokio::task::yield_now().await;
-    let convoys = requester.resource_reads().keyed::<Convoy>();
+    let convoys = requester.lifecycle_reads();
     let producer = produce(&requester, "producer").await;
     requester_observer.demand(uuid::Uuid::new_v4(), subject.clone(), None).await.unwrap();
     assert!(
@@ -217,7 +216,7 @@ async fn remote_change_request_scenario(late_watcher: bool) {
     );
     if late_watcher {
         eventually(Duration::from_secs(5), Duration::from_millis(10), "convoy replicated before observer startup", || async {
-            owner.resource_reads().keyed::<Convoy>().get_read("flotilla", &producer).await.is_ok()
+            convoy_seen(&owner, &producer).is_some()
         })
         .await;
         owner_demand_task = Some(start_watcher());
@@ -285,40 +284,34 @@ async fn remote_change_request_scenario(late_watcher: bool) {
         requester.host_records(),
         requester.convoy_engine_path(),
         requester.crew_message_path(),
+        "flotilla",
     )
     .with_change_requests(requester.resource_reads().keyed::<ChangeRequest>(), Duration::from_secs(180));
     eventually(Duration::from_secs(5), Duration::from_millis(10), "merged observation keeps promise", || async {
-        let current = convoys.get("flotilla", &producer).await.expect("producer");
+        let current = convoy_reads::held(convoys.as_ref(), &producer).expect("producer");
         reconciler.pass(&current).await.expect("observe the producer's promise");
-        let kept = convoys.get("flotilla", &producer).await.expect("producer");
-        kept.status.expect("producer status").promises["work"]["coder"].iter().any(|promise| promise.state == PromiseState::Kept)
+        let kept = convoy_reads::held(convoys.as_ref(), &producer).expect("producer");
+        kept.launch.promises["work"]["coder"].iter().any(|promise| promise.state == PromiseState::Kept)
     })
     .await;
     // Duplicate convoy consumers share one observer demand. Ending one must preserve the other;
     // ending the last releases the standing demand. A convoy ends on the engine, never deleted (#3108).
     let second = produce(&requester, "second-producer").await;
     eventually(Duration::from_secs(5), Duration::from_millis(10), "second consumer replicated", || async {
-        owner.resource_reads().keyed::<Convoy>().get_read("flotilla", &second).await.is_ok_and(|copy| copy.object.status.is_some())
+        convoy_seen(&owner, &second).is_some()
     })
     .await;
     let end = |launch: String| {
         let (convoys, path) = (convoys.clone(), requester.convoy_engine_path());
         async move {
-            let convoy = convoys.get("flotilla", &launch).await.expect("consumer");
-            path.abandon(&convoy, "operator", "consumer removed").await.expect("end the consumer");
+            let convoy = convoy_reads::held(convoys.as_ref(), &launch).expect("consumer");
+            path.abandon(&convoy.launch, "operator", "consumer removed").await.expect("end the consumer");
         }
     };
     end(producer.clone()).await;
     let ended = |launch: String| {
         let owner = Arc::clone(&owner);
-        async move {
-            owner
-                .resource_reads()
-                .keyed::<Convoy>()
-                .get_read("flotilla", &launch)
-                .await
-                .is_ok_and(|copy| copy.object.status.is_some_and(|status| status.phase == flotilla_resources::ConvoyPhase::Abandoned))
-        }
+        async move { convoy_seen(&owner, &launch).is_some_and(|copy| copy.phase == flotilla_resources::ConvoyPhase::Abandoned) }
     };
     eventually(Duration::from_secs(5), Duration::from_millis(10), "first consumer's end replicated", || ended(producer.clone())).await;
     assert_eq!(owner_observer.demanded_owned().await.expect("remaining owner demand"), vec![subject]);
@@ -327,7 +320,7 @@ async fn remote_change_request_scenario(late_watcher: bool) {
     // the last demand.
     end(second.clone()).await;
     eventually(Duration::from_secs(5), Duration::from_millis(10), "last consumer releases demand", || async {
-        let current = convoys.get("flotilla", &second).await.expect("second producer");
+        let current = convoy_reads::held(convoys.as_ref(), &second).expect("second producer");
         reconciler.pass(&current).await.expect("the ended pass observes the second producer's promise");
         owner_observer.demanded_owned().await.is_ok_and(|subjects| subjects.is_empty())
     })

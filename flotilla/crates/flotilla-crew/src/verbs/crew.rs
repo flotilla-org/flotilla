@@ -8,6 +8,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use async_trait::async_trait;
 use flotilla_protocol::commands::CrewPromiseOperation;
 use flotilla_protocol::{CallerCrew, CommandValue, CrewCommandContext, CrewSupervisionAction, StallProposedDisposition, StallReason};
+use flotilla_resources::convoy_reads;
 use flotilla_verbs::{Call, Duplicate, Failure, NativeVerb, Verb, VerbRegistry};
 use serde_json::Value;
 
@@ -431,7 +432,7 @@ impl SubjectVerb for Supervise {
             .map_err(|e| Failure::Refused(e.to_string()))?;
         let vessel = match (given(&self.vessel), given(&self.vessel_ref)) {
             (Some(vessel), None) => vessel_name(&call.subjects[0].address, &vessel)?,
-            (None, None) => stalled_vessel(host, namespace.as_deref(), &name, &self.role).await?,
+            (None, None) => stalled_vessel(host, &name, &self.role).await?,
             (None, Some(vessel_ref)) => {
                 // The member's vessel name, as its convoy's crew list reads it.
                 let context = CrewCommandContext {
@@ -461,11 +462,10 @@ impl SubjectVerb for Supervise {
 }
 
 /// The vessel of the one open stall about `role` in convoy `name`.
-async fn stalled_vessel(host: &dyn ConvoyCommands, namespace: Option<&str>, name: &str, role: &str) -> Result<String, Failure> {
+async fn stalled_vessel(host: &dyn ConvoyCommands, name: &str, role: &str) -> Result<String, Failure> {
     let reads = host.wait_reads().await.map_err(Failure::Failed)?;
-    let namespace = namespace.ok_or_else(|| Failure::Failed("the convoy's namespace is not known".into()))?;
-    let convoy = reads.convoys.get(namespace, name).await.map_err(|error| Failure::Refused(error.to_string()))?;
-    let stalls = convoy.status.iter().flat_map(|status| &status.stalls).filter_map(|stall| stall.seat());
+    let convoy = convoy_reads::held(reads.convoys.as_ref(), name).map_err(Failure::Refused)?;
+    let stalls = convoy.stalls().filter_map(|stall| stall.seat());
     let vessels: Vec<&str> = stalls.filter(|(_, stalled)| *stalled == role).map(|(vessel, _)| vessel).collect();
     match vessels.as_slice() {
         [vessel] => Ok((*vessel).to_owned()),

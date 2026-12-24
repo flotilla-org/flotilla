@@ -21,7 +21,12 @@ use std::{
 use async_trait::async_trait;
 use flotilla_address::Address;
 use flotilla_messaging::QuestionStanding;
-use flotilla_resources::{Artifact, Convoy, ResourceObject, ResourceProvenance};
+use flotilla_resources::{
+    convoy_reads::ConvoyRead,
+    crew_changes::{self, CrewChange},
+    lifecycle_reads::LifecycleReads,
+    Artifact,
+};
 use flotilla_store::{kind_ports::KindQueried, ConvoyName};
 use flotilla_verbs::{Call, Failure, NativeVerb, Verb};
 use futures::{stream::FuturesUnordered, StreamExt};
@@ -39,7 +44,7 @@ const LONGEST_WAIT: Duration = Duration::from_secs(180);
 /// the messages questions wait in.
 #[derive(Clone)]
 pub struct WaitReads {
-    pub convoys: Arc<dyn KindQueried<Convoy>>,
+    pub convoys: Arc<dyn LifecycleReads>,
     pub artifacts: Arc<dyn KindQueried<Artifact>>,
     pub bodies: Arc<dyn ArtifactBodies>,
     pub questions: Arc<dyn QuestionMessages>,
@@ -110,12 +115,7 @@ impl Watched {
 
 /// `state` with its question and its judged stall as they stand: each with the address of the
 /// message it waits in, or gone once answered.
-async fn standing(
-    reads: &WaitReads,
-    namespace: &str,
-    convoy: &ResourceObject<Convoy>,
-    mut state: ChildState,
-) -> Result<ChildState, String> {
+async fn standing(reads: &WaitReads, namespace: &str, convoy: &ConvoyRead, mut state: ChildState) -> Result<ChildState, String> {
     for asked in [&mut state.question, &mut state.judged] {
         let Some(question) = asked else { continue };
         let standing = reads.questions.standing(namespace, convoy, question).await;
@@ -129,18 +129,14 @@ async fn standing(
 }
 
 async fn read(reads: &WaitReads, namespace: &str, address: &Address) -> Watched {
-    let found = ConvoyName::of(address).lookup(reads.convoys.as_ref(), namespace).await;
+    let found = ConvoyName::of(address).lookup(reads.convoys.as_ref());
     let (record, home, state) = match found {
         Ok(Some(convoy)) => {
-            let state = match ChildState::of(&convoy.object) {
-                Ok(state) => standing(reads, namespace, &convoy.object, state).await,
+            let state = match ChildState::of(&convoy) {
+                Ok(state) => standing(reads, namespace, &convoy, state).await,
                 Err(error) => Err(error),
             };
-            let home = match &convoy.provenance {
-                ResourceProvenance::Local => None,
-                ResourceProvenance::Replica { origin_root, .. } => Some(origin_root.to_string()),
-            };
-            (Some(convoy.object.metadata.name.clone()), home, state)
+            (Some(convoy.name().to_owned()), convoy.origin().map(str::to_owned), state)
         }
         Ok(None) => (None, None, Err(format!("no convoy at `{address}`"))),
         Err(error) => (None, None, Err(error)),
@@ -184,7 +180,7 @@ fn by_home<'a>(watched: impl IntoIterator<Item = &'a Watched>) -> BTreeMap<Strin
 /// wait on. `None` at the deadline or when the convoys' changes end.
 async fn next_change(
     deadline: tokio::time::Instant,
-    changes: &mut futures::stream::BoxStream<'static, Result<String, flotilla_resources::ResourceError>>,
+    changes: &mut futures::stream::BoxStream<'static, CrewChange>,
     messages: &mut Option<tokio::sync::broadcast::Receiver<()>>,
 ) -> Option<Option<String>> {
     let message = async {
@@ -200,8 +196,7 @@ async fn next_change(
     tokio::select! {
         changed = tokio::time::timeout_at(deadline, changes.next()) => match changed {
             Err(_) | Ok(None) => None,
-            Ok(Some(Ok(name))) => Some(Some(name)),
-            Ok(Some(Err(_))) => Some(None),
+            Ok(Some(change)) => Some(change.convoy().map(str::to_owned)),
         },
         () = message => Some(None),
     }
@@ -223,7 +218,7 @@ impl NativeVerb for WaitConvoys {
             .to_owned();
         let deadline = tokio::time::Instant::now() + timeout;
         // Followed from before the first read, so no change between them is missed.
-        let mut changes = reads.convoys.changed_names(&namespace).await.map_err(|error| Failure::Failed(error.to_string()))?;
+        let mut changes = crew_changes::changes(Arc::clone(&reads.convoys));
         let mut messages = reads.questions.changes();
         let mut watched = Vec::new();
         for subject in call.subjects {
@@ -341,12 +336,7 @@ mod tests {
 
     #[async_trait]
     impl QuestionMessages for NoQuestions {
-        async fn standing(
-            &self,
-            _: &str,
-            _: &flotilla_resources::ResourceObject<Convoy>,
-            question: &crate::children::ChildQuestion,
-        ) -> Result<QuestionStanding, String> {
+        async fn standing(&self, _: &str, _: &ConvoyRead, question: &crate::children::ChildQuestion) -> Result<QuestionStanding, String> {
             panic!("no crew asks: {question:?}")
         }
 
@@ -360,7 +350,7 @@ mod tests {
         async fn wait_reads(&self) -> Result<WaitReads, String> {
             let reads = self.0.surface();
             Ok(WaitReads {
-                convoys: reads.queried(),
+                convoys: self.0.reads(),
                 artifacts: reads.queried(),
                 bodies: Arc::new(NoArtifactBodies),
                 questions: Arc::new(NoQuestions),
@@ -376,8 +366,8 @@ mod tests {
         let home = EngineHome::open("flotilla", "test-host");
         let spec = flotilla_resources::ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("flotilla".into()).build();
         let launch = home.admit("failing", spec, flotilla_engine_convoys_testkit::single_agent("coder")).await;
-        home.engine().fail_seat(&home.view(&launch).await, "work", "coder", "alice", "cannot reach the forge").await.expect("failed");
-        assert!(home.view(&launch).await.status.is_some_and(|status| status.finished_at.is_none()), "its end is not recorded");
+        home.engine().fail_seat(&home.view(&launch).launch, "work", "coder", "alice", "cannot reach the forge").await.expect("failed");
+        assert!(home.view(&launch).finished_at().is_none(), "its end is not recorded");
         let address = Address::root(flotilla_address::Kind::Convoy, &launch).expect("the convoy's address");
         let row = serde_json::from_value(json!({ "metadata.namespace": "flotilla" })).expect("a row");
         let caller = flotilla_protocol::CommandCaller {

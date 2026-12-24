@@ -10,6 +10,7 @@ use std::{
     time::Duration,
 };
 
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use color_eyre::{eyre::eyre, Result};
 use flotilla_environment::environment::LocalImageCache;
 #[cfg(test)]
@@ -19,18 +20,51 @@ use flotilla_provider_runtime::CommandRunner;
 use flotilla_provider_runtime::ProcessCommandRunner;
 use flotilla_provisioning::stored::environment::{CloudSandboxRecipe, DockerImage, DockerRecipe, HostDirectRecipe};
 use flotilla_resources::{
-    pinned_workflow_ref, Convoy, ConvoyPhase, CredentialSpec, CredentialSpecSpec, InputDefinition, K8sResourceObject, PlacedImageIdentity,
-    Resource, ResourceObject, SkillCatalogEntry, WorkflowTemplateSpec, IMAGE_DIGESTS_CAPABILITY,
+    AdmissionDocument, CredentialSpec, CredentialSpecSpec, InputDefinition, K8sResourceObject, PlacedImageIdentity, Resource,
+    ResourceObject, SkillCatalogEntry, WorkflowTemplateSpec, IMAGE_DIGESTS_CAPABILITY,
 };
 use serde::Serialize;
 use serde_json::Value;
 
-/// The engine tables the frozen vessels are read from (#5086, #5273), in the order to read them: a
-/// vessel's environment is made before the vessel is realised, and its launch facts are written as
-/// the environment is.
+/// The engine tables the live convoys and their vessels are read from (#5086, #5273), in the order
+/// to read them: a vessel's environment is made before the vessel is realised, and its launch facts
+/// are written as the environment is.
+pub(super) const CONVOY_TABLE: &str = "convoy";
 pub(super) const VESSEL_TABLE: &str = "vessel";
 pub(super) const ENVIRONMENT_TABLE: &str = "environment";
 pub(super) const LAUNCH_FACTS_TABLE: &str = "environment_launch_facts";
+
+/// The state of a convoy that has not ended.
+const OPEN: &str = "Open";
+
+/// A live convoy as the check reads it: what its admission froze.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct FrozenConvoy {
+    pub name: String,
+    pub workflow_ref: String,
+    pub admission: AdmissionDocument,
+}
+
+impl FrozenConvoy {
+    /// The live convoys the rows of [`CONVOY_TABLE`] describe. One whose admission this candidate
+    /// cannot decode is refused by name: what it froze is not known.
+    pub fn from_rows(rows: &[Value]) -> Result<Vec<Self>, String> {
+        let mut read = Vec::new();
+        for row in rows {
+            if text(row, "state", CONVOY_TABLE)? != OPEN {
+                continue;
+            }
+            let name = text(row, "resource.name", CONVOY_TABLE)?;
+            // The document is the engine's bytes, which a table row carries as base64.
+            let bytes = STANDARD
+                .decode(text(row, "admission", CONVOY_TABLE)?)
+                .map_err(|error| format!("convoy {name}: its admission is not base64: {error}"))?;
+            let admission = AdmissionDocument::decode(&name, &bytes).map_err(|error| error.to_string())?;
+            read.push(Self { name, workflow_ref: text(row, "workflow_ref", CONVOY_TABLE)?, admission });
+        }
+        Ok(read)
+    }
+}
 
 /// The states of a launch that has not ended.
 const LIVE: [&str; 3] = ["Requested", "Realised", "Releasing"];
@@ -125,11 +159,6 @@ fn vessel_image(name: &str, recipe: &Value, facts: Option<&Value>) -> Result<Ves
         (local, registry, _) => VesselImage::Launched { local, registry },
     })
 }
-
-/// A reason is required; accidental empty/boolean annotations never waive a gate.
-/// Operators set this through `resource apply` on the Convoy metadata. It records
-/// their commitment to abandon and freshly admit this generation after the roll.
-pub(super) const READMISSION_ANNOTATION: &str = "flotilla.work/pre-roll-re-admission";
 
 pub(super) trait Probes {
     async fn skills(
@@ -289,20 +318,17 @@ impl Probes for CandidateProbes<'_> {
 pub(super) struct CategoryCount {
     checked: usize,
     unsatisfied: usize,
-    waived: usize,
 }
 
 #[derive(Debug, Default, Serialize)]
 pub(super) struct Report {
     pub inventory_complete: bool,
     live_convoys: usize,
-    re_admission: usize,
     skills: CategoryCount,
     workflow: CategoryCount,
     images: CategoryCount,
     grants: CategoryCount,
     pub failures: Vec<String>,
-    pub waivers: Vec<String>,
     /// Satisfiable but worth the operator's attention; never a failure.
     pub notices: Vec<String>,
     validated_elsewhere: Vec<String>,
@@ -328,7 +354,7 @@ impl std::fmt::Display for Category {
 }
 
 impl Report {
-    fn record(&mut self, category: Category, convoy: &str, reference: &str, result: Result<(), String>, waiver: Option<&str>) {
+    fn record(&mut self, category: Category, convoy: &str, reference: &str, result: Result<(), String>) {
         let count = match category {
             Category::Skills => &mut self.skills,
             Category::Workflow => &mut self.workflow,
@@ -338,13 +364,7 @@ impl Report {
         count.checked += 1;
         if let Err(error) = result {
             count.unsatisfied += 1;
-            let message = format!("Convoy/{convoy} {category} {reference}: {error}");
-            if let Some(reason) = waiver {
-                count.waived += 1;
-                self.waivers.push(format!("{message}; re-admission: {reason}"));
-            } else {
-                self.failures.push(message);
-            }
+            self.failures.push(format!("Convoy/{convoy} {category} {reference}: {error}"));
         }
     }
 }
@@ -353,122 +373,92 @@ fn decode<T: Resource>(document: &Value) -> Result<ResourceObject<T>> {
     Ok(ResourceObject::from_k8s_object(serde_json::from_value::<K8sResourceObject<T>>(document.clone())?)?)
 }
 
-// Routing/diagnostics only: typed metadata requires a namespace and has no
-// default. Keep absent metadata visibly invalid rather than inventing a scope.
-fn namespace(document: &Value) -> &str {
-    document["metadata"]["namespace"].as_str().unwrap_or("<missing namespace>")
-}
-
 fn name(document: &Value) -> &str {
     document["metadata"]["name"].as_str().unwrap_or("<unnamed>")
 }
 
+/// Checks what every live convoy froze against the candidate and `inventory`, the definitions and
+/// hosts of the daemon's one namespace. `retired` names the builtin workflows the candidate's
+/// startup tombstones.
 pub(super) async fn check(
     inventory: &[Value],
+    convoys: &[FrozenConvoy],
     vessels: &[FrozenVessel],
-    retired: &BTreeSet<(String, String)>,
+    retired: &BTreeSet<String>,
     probes: &impl Probes,
 ) -> Result<Report> {
     let mut report = Report { inventory_complete: true, ..Report::default() };
-    for document in inventory.iter().filter(|document| document["kind"] == "Convoy") {
-        let convoy = decode::<Convoy>(document).map_err(|error| eyre!("Convoy/{}/{}: {error:#}", namespace(document), name(document)))?;
-        if convoy.status.as_ref().is_some_and(|status| status.phase.is_terminal()) {
-            continue;
-        }
+    if convoys.is_empty() {
+        return Ok(report);
+    }
+    let credentials = inventory
+        .iter()
+        .filter(|document| document["kind"] == "CredentialSpec")
+        .map(|document| decode::<CredentialSpec>(document).map(|object| (object.metadata.name, object.spec)))
+        .collect::<Result<BTreeMap<_, _>>>()?;
+    for convoy in convoys {
         report.live_convoys += 1;
-        let ns = &convoy.metadata.namespace;
-        let identity = format!("{ns}/{}", convoy.metadata.name);
-        let waiver = convoy.metadata.annotations.get(READMISSION_ANNOTATION).map(String::as_str).filter(|reason| !reason.trim().is_empty());
-        report.re_admission += usize::from(waiver.is_some());
-        let credentials = inventory
-            .iter()
-            .filter(|document| document["kind"] == "CredentialSpec" && namespace(document) == ns)
-            .map(|document| decode::<CredentialSpec>(document).map(|object| (object.metadata.name, object.spec)))
-            .collect::<Result<BTreeMap<_, _>>>()?;
-        let workflow_ref = pinned_workflow_ref(&convoy);
-        if retired.contains(&(ns.clone(), workflow_ref.to_string())) {
-            report.record(Category::Workflow, &identity, workflow_ref, Err("candidate startup will tombstone this builtin".into()), waiver);
+        let identity = &convoy.name;
+        let workflow_ref = &convoy.workflow_ref;
+        if retired.contains(workflow_ref) {
+            report.record(Category::Workflow, identity, workflow_ref, Err("candidate startup will tombstone this builtin".into()));
         }
-        let snapshot = convoy.status.as_ref().and_then(|status| status.workflow_snapshot.as_ref());
-        if let Some(snapshot) = snapshot {
-            let spec = WorkflowTemplateSpec::builder()
-                .inputs(convoy.spec.inputs.keys().map(|name| InputDefinition { name: name.clone(), ..Default::default() }).collect())
-                .vessels(snapshot.vessels.clone())
-                .turn_delivery(snapshot.turn_delivery.clone())
-                .stall_nudges(snapshot.stall_nudges.clone())
-                .maybe_exit(snapshot.exit.clone())
-                .maybe_supervision(snapshot.supervision.clone())
-                .build();
-            report.record(
-                Category::Workflow,
-                &identity,
-                workflow_ref,
-                flotilla_resources::validate(&spec).map_err(|errors| format!("snapshot is not executable: {errors:?}")),
-                waiver,
-            );
-            for vessel in &snapshot.vessels {
-                let granted = vessel
-                    .credential_refs
-                    .iter()
-                    .chain(vessel.credential_scopes.keys())
-                    .chain(vessel.credential_permissions.keys())
-                    .collect::<BTreeSet<_>>();
-                for credential in granted {
-                    report.record(
-                        Category::Grants,
-                        &identity,
-                        &format!("{}/{}", vessel.name, credential),
-                        credentials
-                            .contains_key(credential)
-                            .then_some(())
-                            .ok_or_else(|| "frozen credential grant has no declared CredentialSpec".into()),
-                        waiver,
-                    );
-                }
-                let crews = vessel
-                    .crew
-                    .iter()
-                    .filter(|crew| !crew.skills.selected.is_empty())
-                    .map(|crew| (crew.role.clone(), crew.skills.selected.clone()))
-                    .collect::<BTreeMap<_, _>>();
-                if !crews.is_empty() {
-                    let refs = crews
-                        .iter()
-                        .flat_map(|(crew, selected)| {
-                            selected.iter().map(move |entry| format!("{crew}/{}:{}@{}", entry.source, entry.path, entry.revision))
-                        })
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    let result = probes.skills(&crews, &credentials).await.map(|notices| {
-                        report.notices.extend(notices.into_iter().map(|notice| format!("Convoy/{identity} {}: {notice}", vessel.name)));
-                    });
-                    report.record(Category::Skills, &identity, &format!("{} [{refs}]", vessel.name), result, waiver);
-                }
-            }
-        } else if convoy.status.as_ref().is_some_and(|status| status.phase != ConvoyPhase::Pending) {
-            report.record(
-                Category::Workflow,
-                &identity,
-                workflow_ref,
-                Err("live admitted convoy has no frozen workflow snapshot".into()),
-                waiver,
-            );
-        } else {
-            // Pending admissions still depend on a live definition. They have
-            // no snapshot yet, so confirm the candidate can admit the workflow.
-            let template = inventory
+        let snapshot = &convoy.admission.workflow_snapshot;
+        let spec = WorkflowTemplateSpec::builder()
+            .inputs(convoy.admission.inputs.keys().map(|name| InputDefinition { name: name.clone(), ..Default::default() }).collect())
+            .vessels(snapshot.vessels.clone())
+            .turn_delivery(snapshot.turn_delivery.clone())
+            .stall_nudges(snapshot.stall_nudges.clone())
+            .maybe_exit(snapshot.exit.clone())
+            .maybe_supervision(snapshot.supervision.clone())
+            .build();
+        report.record(
+            Category::Workflow,
+            identity,
+            workflow_ref,
+            flotilla_resources::validate(&spec).map_err(|errors| format!("snapshot is not executable: {errors:?}")),
+        );
+        for vessel in &snapshot.vessels {
+            let granted = vessel
+                .credential_refs
                 .iter()
-                .find(|document| document["kind"] == "WorkflowTemplate" && namespace(document) == ns && name(document) == workflow_ref);
-            let result = template.ok_or_else(|| "pending workflow definition is unavailable".to_string()).and_then(|template| {
-                let spec: WorkflowTemplateSpec = serde_json::from_value(template["spec"].clone()).map_err(|error| error.to_string())?;
-                flotilla_resources::validate(&spec).map_err(|errors| format!("workflow is not executable: {errors:?}"))
-            });
-            report.record(Category::Workflow, &identity, workflow_ref, result, waiver);
+                .chain(vessel.credential_scopes.keys())
+                .chain(vessel.credential_permissions.keys())
+                .collect::<BTreeSet<_>>();
+            for credential in granted {
+                report.record(
+                    Category::Grants,
+                    identity,
+                    &format!("{}/{}", vessel.name, credential),
+                    credentials
+                        .contains_key(credential)
+                        .then_some(())
+                        .ok_or_else(|| "frozen credential grant has no declared CredentialSpec".into()),
+                );
+            }
+            let crews = vessel
+                .crew
+                .iter()
+                .filter(|crew| !crew.skills.selected.is_empty())
+                .map(|crew| (crew.role.clone(), crew.skills.selected.clone()))
+                .collect::<BTreeMap<_, _>>();
+            if !crews.is_empty() {
+                let refs = crews
+                    .iter()
+                    .flat_map(|(crew, selected)| {
+                        selected.iter().map(move |entry| format!("{crew}/{}:{}@{}", entry.source, entry.path, entry.revision))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let result = probes.skills(&crews, &credentials).await.map(|notices| {
+                    report.notices.extend(notices.into_iter().map(|notice| format!("Convoy/{identity} {}: {notice}", vessel.name)));
+                });
+                report.record(Category::Skills, identity, &format!("{} [{refs}]", vessel.name), result);
+            }
         }
-        // ADR 0062: the retired `flotilla.work/frozen-image-layers` annotation
-        // is ignored; an environment's launch records its image's identity and digest.
-        for vessel in vessels.iter().filter(|vessel| vessel.convoy == convoy.metadata.name) {
-            if on_another_host(inventory, ns, &vessel.host) {
+        // An environment's launch records its image's identity and digest (ADR 0062).
+        for vessel in vessels.iter().filter(|vessel| vessel.convoy == convoy.name) {
+            if on_another_host(inventory, &vessel.host) {
                 report.validated_elsewhere.push(format!(
                     "Convoy/{identity} images Vessel/{}: validated on the host that holds it ({})",
                     vessel.name, vessel.host
@@ -495,7 +485,7 @@ pub(super) async fn check(
                 }
                 VesselImage::Launched { local: None, registry: None } => continue,
             };
-            report.record(Category::Images, &identity, reference, result, waiver);
+            report.record(Category::Images, identity, reference, result);
         }
     }
     Ok(report)
@@ -504,10 +494,10 @@ pub(super) async fn check(
 /// Whether `host` is another host than the one the inventory is read on: its Host record is another
 /// home's copy, which the merged view marks with its origin. A host the inventory does not hold is
 /// no evidence, so a vessel placed there is checked here.
-fn on_another_host(inventory: &[Value], ns: &str, host: &str) -> bool {
+fn on_another_host(inventory: &[Value], host: &str) -> bool {
     inventory
         .iter()
-        .find(|document| document["kind"] == "Host" && namespace(document) == ns && name(document) == host)
+        .find(|document| document["kind"] == "Host" && name(document) == host)
         .is_some_and(|host| host["metadata"]["annotations"]["flotilla.work/origin-root"].as_str().is_some_and(|root| !root.is_empty()))
 }
 
@@ -538,9 +528,7 @@ pub(crate) fn load_tokens(path: Option<&Path>) -> Result<BTreeMap<String, PathBu
 
 #[cfg(test)]
 mod tests {
-    use flotilla_resources::{
-        ConvoySpec, ConvoyStatus, CrewSource, CrewSpec, ObjectMeta, ResolvedSkills, Resource, VesselRequirement, WorkflowSnapshot,
-    };
+    use flotilla_resources::{ConvoySpec, CrewSource, CrewSpec, ObjectMeta, ResolvedSkills, Resource, VesselRequirement, WorkflowSnapshot};
 
     use super::*;
 
@@ -693,7 +681,8 @@ mod tests {
         }
     }
 
-    fn frozen_store() -> Vec<Value> {
+    /// A live convoy whose one crew pins a skill at revision `1111…`.
+    fn frozen_convoy(name: &str) -> FrozenConvoy {
         let selected = SkillCatalogEntry::builder()
             .source("sdlc".into())
             .repository("owner/skills".into())
@@ -706,156 +695,123 @@ mod tests {
             .source(CrewSource::Tool { command: "true".into() })
             .skills(ResolvedSkills { selected: vec![selected], provenance: vec![] })
             .build();
-        let status = ConvoyStatus {
-            phase: ConvoyPhase::Active,
-            workflow_snapshot: Some(WorkflowSnapshot {
-                cascade: None,
-                exit: None,
-                turn_delivery: Default::default(),
-                stall_nudges: Default::default(),
-                supervision: None,
-                vessels: vec![VesselRequirement::builder().name("work".into()).crew(vec![crew]).build()],
-            }),
-            ..ConvoyStatus::default()
+        let workflow = WorkflowSnapshot {
+            cascade: None,
+            exit: None,
+            turn_delivery: Default::default(),
+            stall_nudges: Default::default(),
+            supervision: None,
+            vessels: vec![VesselRequirement::builder().name("work".into()).crew(vec![crew]).build()],
         };
-        vec![document::<Convoy>(
-            "governor",
-            ConvoySpec::builder().project_ref("fleet".into()).workflow_ref("single-agent".into()).build(),
-            Some(status),
-        )]
+        let spec = ConvoySpec::builder().project_ref("fleet".into()).workflow_ref("single-agent".into()).build();
+        FrozenConvoy { name: name.to_owned(), workflow_ref: "single-agent".into(), admission: AdmissionDocument::of(name, &spec, workflow) }
+    }
+
+    impl FrozenConvoy {
+        fn work(&mut self) -> &mut VesselRequirement {
+            &mut self.admission.workflow_snapshot.vessels[0]
+        }
+
+        fn skill(&mut self) -> &mut SkillCatalogEntry {
+            &mut self.work().crew[0].skills.selected[0]
+        }
+    }
+
+    // The check reads each live convoy's admission from its row, whatever else ended ones hold. An
+    // admission that does not decode is refused, naming the convoy, and so is a row without one.
+    #[test]
+    fn live_convoys_are_read_from_the_tables_rows() {
+        let convoy = frozen_convoy("governor");
+        let row = |state: &str, admission: Value| {
+            serde_json::json!({"resource.home": "kiwi", "resource.name": "governor", "state": state,
+                "workflow_ref": "single-agent", "admission": admission})
+        };
+        let admission = Value::String(STANDARD.encode(convoy.admission.encode().expect("admission")));
+        let unreadable = Value::String(STANDARD.encode(b"not cbor"));
+        let rows = [row("Delivered", unreadable.clone()), row("Open", admission), row("Retired", Value::Null)];
+        assert_eq!(FrozenConvoy::from_rows(&rows).expect("rows"), [convoy]);
+        for admission in [unreadable, Value::String("!".into()), Value::Null] {
+            assert!(FrozenConvoy::from_rows(&[row("Open", admission)]).is_err());
+        }
     }
 
     // #2875: a generation change that cannot fetch a governor's old pin refuses
     // the roll, even if the new generation's own skill revision is available.
     #[tokio::test]
     async fn missing_frozen_skill_revision_refuses_and_satisfiable_store_passes() {
-        let inventory = frozen_store();
-        flotilla_store::validate_resource_document(&inventory[0]).expect("the previous decode-only gate accepts this frozen pin");
+        let convoys = [frozen_convoy("governor")];
         let good =
-            check(&inventory, &[], &BTreeSet::new(), &Supply { revision: "1".repeat(40), image_available: true }).await.expect("check");
+            check(&[], &convoys, &[], &BTreeSet::new(), &Supply { revision: "1".repeat(40), image_available: true }).await.expect("check");
         assert!(good.failures.is_empty(), "{:?}", good.failures);
         assert_eq!(good.live_convoys, 1);
         assert_eq!(good.skills.checked, 1);
         let bad =
-            check(&inventory, &[], &BTreeSet::new(), &Supply { revision: "2".repeat(40), image_available: true }).await.expect("check");
+            check(&[], &convoys, &[], &BTreeSet::new(), &Supply { revision: "2".repeat(40), image_available: true }).await.expect("check");
         assert_eq!(bad.skills.unsatisfied, 1);
         assert_eq!(bad.failures.len(), 1);
-        assert!(bad.failures[0].contains("Convoy/fleet/governor") && bad.failures[0].contains(&"1".repeat(40)));
+        assert!(bad.failures[0].contains("Convoy/governor") && bad.failures[0].contains(&"1".repeat(40)));
     }
 
-    // An explicit reason-bearing marker waives the frozen-reference gate only;
-    // blank markers do not waive anything and the unmet references stay visible.
+    // A decodable frozen snapshot cannot keep a startup-tombstoned builtin executable.
     #[tokio::test]
-    async fn readmission_marker_waives_and_reports_each_unsatisfied_reference() {
-        let mut inventory = frozen_store();
-        let supply = Supply { revision: "2".repeat(40), image_available: false };
-        inventory[0]["metadata"]["annotations"][READMISSION_ANNOTATION] = Value::String(" ".into());
-        assert_eq!(check(&inventory, &[], &BTreeSet::new(), &supply).await.expect("check").failures.len(), 1);
-        inventory[0]["metadata"]["annotations"][READMISSION_ANNOTATION] = Value::String("owner will re-admit after roll".into());
-        let report = check(&inventory, &[], &BTreeSet::new(), &supply).await.expect("check");
-        assert!(report.failures.is_empty());
-        assert_eq!(report.skills.waived, 1);
-        assert!(report.waivers[0].contains("owner will re-admit"));
-    }
-
-    // A decodable frozen snapshot cannot keep a startup-tombstoned builtin
-    // executable. A reference in another namespace is independent.
-    #[tokio::test]
-    async fn live_snapshot_refusing_retired_builtin_is_namespace_scoped() {
-        let inventory = frozen_store();
+    async fn a_live_convoy_of_a_retired_builtin_is_refused() {
+        let convoys = [frozen_convoy("governor")];
         let supply = Supply { revision: "1".repeat(40), image_available: true };
-        let retired = BTreeSet::from([("fleet".into(), "single-agent".into())]);
-        let report = check(&inventory, &[], &retired, &supply).await.expect("check");
+        let report = check(&[], &convoys, &[], &BTreeSet::from(["single-agent".into()]), &supply).await.expect("check");
         assert_eq!(report.workflow.unsatisfied, 1);
         assert!(report.failures[0].contains("single-agent") && report.failures[0].contains("tombstone"));
-        assert!(check(&inventory, &[], &BTreeSet::from([("elsewhere".into(), "single-agent".into())]), &supply)
-            .await
-            .expect("check")
-            .failures
-            .is_empty());
+        assert!(check(&[], &convoys, &[], &BTreeSet::from(["another".into()]), &supply).await.expect("check").failures.is_empty());
     }
 
-    // Pending records without snapshots resolve their live definition, as admission does.
-    // Unknown definitions, retired names among them, remain refusals.
+    // A placed vessel's exact image identity stays required after admission, and so does the
+    // definition of each credential its work was granted.
     #[tokio::test]
-    async fn pending_workflow_resolves_its_live_definition() {
-        let mut inventory = frozen_store();
-        inventory[0]["status"]["phase"] = serde_json::json!("Pending");
-        inventory[0]["status"]["workflow_snapshot"] = Value::Null;
-        inventory[0]["spec"]["workflow_ref"] = serde_json::json!("single-agent");
-        // The canonical template is built in: the merged inventory carries it without a stored copy.
-        let template = flotilla_store::builtin_objects::<flotilla_resources::WorkflowTemplate>("WorkflowTemplate", "fleet")
-            .expect("builtin templates")
-            .into_iter()
-            .find(|template| template.metadata.name == "single-agent")
-            .expect("canonical template");
-        inventory.push(serde_json::to_value(template.to_k8s_object()).expect("document"));
-        let supply = Supply { revision: "1".repeat(40), image_available: true };
-        assert!(check(&inventory, &[], &BTreeSet::new(), &supply).await.expect("check").failures.is_empty());
-        for unknown in ["unknown", "single-agent-contained"] {
-            inventory[0]["spec"]["workflow_ref"] = serde_json::json!(unknown);
-            assert_eq!(check(&inventory, &[], &BTreeSet::new(), &supply).await.expect("check").workflow.unsatisfied, 1, "{unknown}");
-        }
-    }
-
-    // A placed vessel's exact image identity stays required after admission. Declared grants in
-    // another namespace cannot authorize it, and a convoy's metadata has no invented namespace.
-    #[tokio::test]
-    async fn images_and_grants_use_the_frozen_vessel_and_namespace() {
-        use flotilla_resources::{CredentialSpec, CredentialSpecSpec};
-        let mut inventory = frozen_store();
-        inventory[0]["status"]["workflow_snapshot"]["vessels"][0]["credential_refs"] = serde_json::json!(["bot"]);
+    async fn images_and_grants_are_the_frozen_vessels() {
+        let mut convoys = [frozen_convoy("governor")];
+        convoys[0].work().credential_refs = BTreeSet::from(["bot".into()]).into_iter().collect();
         let spec: CredentialSpecSpec = serde_json::from_value(
             serde_json::json!({"consumer":{"adapter":"gh"}, "source":{"kind":"file","path":"/test/token"},"lifecycle":"static"}),
         )
         .expect("credential");
-        let credential_index = inventory.len();
-        inventory.push(document::<CredentialSpec>("bot", spec, None));
+        let inventory = [document::<CredentialSpec>("bot", spec, None)];
         let digest = format!("registry.example/crew@sha256:{}", "a".repeat(64));
         let vessels = [vessel(VesselImage::Launched { local: None, registry: Some(digest.clone()) })];
-        let mut missing_namespace = inventory[0].clone();
-        missing_namespace["metadata"].as_object_mut().expect("metadata").remove("namespace");
-        assert!(decode::<Convoy>(&missing_namespace).is_err(), "typed metadata requires a namespace");
-        assert_eq!(namespace(&missing_namespace), "<missing namespace>");
         let supply = Supply { revision: "1".repeat(40), image_available: true };
-        let report = check(&inventory, &vessels, &BTreeSet::new(), &supply).await.expect("check");
+        let report = check(&inventory, &convoys, &vessels, &BTreeSet::new(), &supply).await.expect("check");
         assert!(report.failures.is_empty(), "{:?}", report.failures);
         assert_eq!(report.images.checked, 1);
         assert_eq!(report.grants.checked, 1);
         let other = [FrozenVessel { convoy: "another".into(), ..vessels[0].clone() }];
-        let report = check(&inventory, &other, &BTreeSet::new(), &supply).await.expect("check");
+        let report = check(&inventory, &convoys, &other, &BTreeSet::new(), &supply).await.expect("check");
         assert_eq!(report.images.checked, 0, "another convoy's vessel is not this one's");
-        let report = check(&inventory, &vessels, &BTreeSet::new(), &Supply { image_available: false, ..supply }).await.expect("check");
-        assert_eq!(report.images.unsatisfied, 1);
-        assert!(report.failures[0].contains(&digest));
-        inventory[credential_index]["metadata"]["namespace"] = Value::String("other".into());
-        let report = check(&inventory, &vessels, &BTreeSet::new(), &Supply { revision: "1".repeat(40), image_available: true })
-            .await
-            .expect("check");
+        let report = check(&[], &convoys, &vessels, &BTreeSet::new(), &supply).await.expect("check");
         assert_eq!(report.grants.unsatisfied, 1);
         assert!(report.failures[0].contains("bot"));
+        let report =
+            check(&inventory, &convoys, &vessels, &BTreeSet::new(), &Supply { image_available: false, ..supply }).await.expect("check");
+        assert_eq!(report.images.unsatisfied, 1);
+        assert!(report.failures[0].contains(&digest));
     }
 
-    /// The frozen store with the host its vessel is placed on.
-    fn placed_image_inventory() -> Vec<Value> {
+    /// The host a frozen convoy's vessel is placed on.
+    fn placed_host() -> Vec<Value> {
         use flotilla_resources::{Host, HostSpec};
-        let mut inventory = frozen_store();
-        inventory.push(document::<Host>("host-b", HostSpec::default(), None));
-        inventory
+        vec![document::<Host>("host-b", HostSpec::default(), None)]
     }
 
     // #2933: a merged convoy placed on B passes on A, whatever A holds of its environment;
     // B checks its image and refuses a genuinely missing environment.
     #[tokio::test(start_paused = true)]
     async fn frozen_images_follow_placement_across_two_host_inventories() {
-        let inventory = placed_image_inventory();
+        let inventory = placed_host();
+        let mut convoys = [frozen_convoy("governor")];
         let supply = Supply { revision: "1".repeat(40), image_available: true };
         let missing = [vessel(VesselImage::MissingEnvironment("environment".into()))];
         let pinned = [vessel(VesselImage::Pinned("frozen-tag".into()))];
-        // A's merged inventory holds B's convoy and host as B's copies.
+        // A's merged inventory holds B's host as B's copy.
         let host_a: Vec<_> = inventory.iter().cloned().map(|document| replica_of(document, "root-b")).collect();
         for vessels in [&missing, &pinned] {
-            let report = check(&host_a, vessels, &BTreeSet::new(), &supply).await.expect("A checks merged inventory");
+            let report = check(&host_a, &convoys, vessels, &BTreeSet::new(), &supply).await.expect("A checks merged inventory");
             assert!(report.failures.is_empty(), "{:?}", report.failures);
             assert_eq!(report.images.checked, 0);
             assert_eq!(report.validated_elsewhere.len(), 1);
@@ -867,12 +823,12 @@ mod tests {
             assert_eq!(report.workflow.checked, 1);
         }
         // Portable references still use candidate supply and merged definitions.
-        let mut invalid_portable = host_a.clone();
-        invalid_portable[0]["status"]["workflow_snapshot"]["vessels"][0]["credential_refs"] = serde_json::json!(["missing"]);
+        convoys[0].work().credential_refs = BTreeSet::from(["missing".into()]).into_iter().collect();
         let report = check(
-            &invalid_portable,
+            &host_a,
+            &convoys,
             &pinned,
-            &BTreeSet::from([("fleet".into(), "single-agent".into())]),
+            &BTreeSet::from(["single-agent".into()]),
             &Supply { revision: "2".repeat(40), image_available: false },
         )
         .await
@@ -881,13 +837,14 @@ mod tests {
         assert_eq!(report.skills.unsatisfied, 1);
         assert_eq!(report.workflow.unsatisfied, 1);
         assert_eq!(report.grants.unsatisfied, 1);
-        let report = check(&inventory, &missing, &BTreeSet::new(), &supply).await.expect("B checks missing Environment");
+        let convoys = [frozen_convoy("governor")];
+        let report = check(&inventory, &convoys, &missing, &BTreeSet::new(), &supply).await.expect("B checks missing Environment");
         assert_eq!(report.images.unsatisfied, 1);
         assert!(report.failures[0].contains("frozen Environment"));
-        let report = check(&inventory, &pinned, &BTreeSet::new(), &supply).await.expect("B checks image");
+        let report = check(&inventory, &convoys, &pinned, &BTreeSet::new(), &supply).await.expect("B checks image");
         assert!(report.failures.is_empty(), "{:?}", report.failures);
         assert_eq!(report.images.checked, 1);
-        let report = check(&inventory, &pinned, &BTreeSet::new(), &Supply { image_available: false, ..supply })
+        let report = check(&inventory, &convoys, &pinned, &BTreeSet::new(), &Supply { image_available: false, ..supply })
             .await
             .expect("B refuses unavailable image");
         assert_eq!(report.images.unsatisfied, 1);
@@ -895,40 +852,31 @@ mod tests {
 
     // Placement/provenance property: only a host known to be another defers its vessels' images;
     // this host and unknown ownership still refuse missing state. Generators cover local, replica
-    // and absent Host records, a namespace mismatch, each image that can fail, and waivers.
+    // and absent Host records and each image that can fail.
     #[hegel::test]
     fn image_scope_requires_positive_remote_placement(tc: hegel::TestCase) {
         use hegel::generators as gs;
         let host_source = tc.draw(gs::integers::<usize>().min_value(0).max_value(2));
-        let other_namespace = tc.draw(gs::booleans());
         let image = match tc.draw(gs::integers::<usize>().min_value(0).max_value(2)) {
             0 => VesselImage::MissingEnvironment("environment".into()),
             1 => VesselImage::Launched { local: Some("frozen-id".into()), registry: None },
             _ => VesselImage::Pinned("frozen-tag".into()),
         };
-        let waiver = tc.draw(gs::booleans());
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
         runtime.block_on(async {
-            let mut inventory = placed_image_inventory();
+            let mut inventory = placed_host();
             if host_source == 1 {
-                inventory[1]["metadata"]["annotations"]["flotilla.work/origin-root"] = serde_json::json!("root-b");
+                inventory[0]["metadata"]["annotations"]["flotilla.work/origin-root"] = serde_json::json!("root-b");
             } else if host_source == 2 {
-                inventory[1]["metadata"]["name"] = serde_json::json!("unrelated-host");
-            }
-            if other_namespace {
-                inventory[1]["metadata"]["namespace"] = serde_json::json!("other");
-            }
-            if waiver {
-                inventory[0]["metadata"]["annotations"][READMISSION_ANNOTATION] = serde_json::json!("re-admit");
+                inventory[0]["metadata"]["name"] = serde_json::json!("unrelated-host");
             }
             let supply = Supply { revision: "1".repeat(40), image_available: false };
-            let report = check(&inventory, &[vessel(image)], &BTreeSet::new(), &supply).await.expect("check");
-            let remote = host_source == 1 && !other_namespace;
+            let report = check(&inventory, &[frozen_convoy("governor")], &[vessel(image)], &BTreeSet::new(), &supply).await.expect("check");
+            let remote = host_source == 1;
             assert_eq!(report.validated_elsewhere.len(), usize::from(remote));
             assert_eq!(report.images.checked, usize::from(!remote));
             assert_eq!(report.images.unsatisfied, usize::from(!remote));
-            assert_eq!(report.images.waived, usize::from(!remote && waiver));
-            assert_eq!(report.failures.len(), usize::from(!remote && !waiver));
+            assert_eq!(report.failures.len(), usize::from(!remote));
             assert_eq!(report.skills.checked, 1);
             assert_eq!(report.workflow.checked, 1);
         });
@@ -1100,18 +1048,19 @@ mod tests {
             })
             .collect::<Vec<_>>();
         let registry = if tc.draw(gs::booleans()) { Answer::Yes } else { Answer::No };
-        let mut inventory = placed_image_inventory();
+        let inventory = placed_host();
         // The crew's skills are another check's, with Git behind it.
-        inventory[0]["status"]["workflow_snapshot"]["vessels"][0]["crew"][0]["skills"]["selected"] = serde_json::json!([]);
+        let mut convoys = [frozen_convoy("governor")];
+        convoys[0].work().crew[0].skills.selected.clear();
         let checked = |engine: Answer| {
-            let (inventory, vessels) = (&inventory, &vessels);
+            let (inventory, convoys, vessels) = (&inventory, &convoys, &vessels);
             async move {
                 let runner = Arc::new(DockerCli { engine, registry });
                 let images = flotilla_environment::environment::command_image_cache(runner.clone());
                 let options = super::super::ValidationOptions::default();
                 let probes = CandidateProbes::new(&options, inventory, runner, images.as_ref());
                 let started = tokio::time::Instant::now();
-                let report = check(inventory, vessels, &BTreeSet::new(), &probes).await.expect("check");
+                let report = check(inventory, convoys, vessels, &BTreeSet::new(), &probes).await.expect("check");
                 (serde_json::to_value(&report).expect("report"), started.elapsed())
             }
         };
@@ -1205,21 +1154,19 @@ mod tests {
             serde_json::json!({"schema_version": 5, "sources": [{"name": "sdlc", "repository": repository, "revision": pins[0]}]});
         std::fs::write(supply.join(".flotilla-sources.json"), manifest.to_string()).expect("manifest");
 
-        let inventory = (0..5)
+        let convoys = (0..5)
             .map(|index| {
-                let mut convoy = frozen_store().remove(0);
-                convoy["metadata"]["name"] = serde_json::json!(format!("convoy-{index}"));
-                let selected = &mut convoy["status"]["workflow_snapshot"]["vessels"][0]["crew"][0]["skills"]["selected"][0];
-                selected["repository"] = serde_json::json!(repository);
-                selected["revision"] = serde_json::json!(pins[index % 2]);
+                let mut convoy = frozen_convoy(&format!("convoy-{index}"));
+                convoy.skill().repository = repository.to_owned();
+                convoy.skill().revision = pins[index % 2].clone();
                 convoy
             })
             .collect::<Vec<_>>();
         let options = super::super::ValidationOptions { sources: Some(supply), ..Default::default() };
         let runner = Arc::new(CountingGit::default());
         let images = flotilla_environment::environment::command_image_cache(runner.clone());
-        let probes = CandidateProbes::new(&options, &inventory, runner.clone(), images.as_ref());
-        let report = check(&inventory, &[], &BTreeSet::new(), &probes).await.expect("check");
+        let probes = CandidateProbes::new(&options, &[], runner.clone(), images.as_ref());
+        let report = check(&[], &convoys, &[], &BTreeSet::new(), &probes).await.expect("check");
         assert!(report.failures.is_empty(), "{:?}", report.failures);
         assert_eq!(report.skills.checked, 5);
         assert_eq!(*runner.fetches.lock().expect("fetches"), 2, "one fetch of each commit");
@@ -1248,8 +1195,7 @@ mod tests {
         });
     }
 
-    // ADR 0062: the retired frozen-image-layers annotation is ignored. On the
-    // engine a composed Environment's build is a demand, not an ImageBuild
+    // ADR 0062: on the engine a composed Environment's build is a demand, not an ImageBuild
     // document: a running vessel's recorded identity is probed with no build in
     // the inventory, and a vessel whose image is not yet built has nothing
     // frozen to check.
@@ -1271,81 +1217,52 @@ mod tests {
         assert!(probes.image(&local).await.is_err(), "an uncached local ID is not available");
         assert_eq!(*runner.calls.lock().expect("calls"), 0);
 
-        let mut inventory = placed_image_inventory();
-        inventory[0]["metadata"]["annotations"]["flotilla.work/frozen-image-layers"] = Value::String("{not json".into());
-        assert!(inventory.iter().all(|document| document["kind"] != "ImageBuild"));
+        let inventory = placed_host();
+        let convoys = [frozen_convoy("governor")];
         let unavailable = Supply { revision: "1".repeat(40), image_available: false };
         let available = Supply { revision: "1".repeat(40), image_available: true };
-        let report = check(&inventory, &[vessel(VesselImage::None)], &BTreeSet::new(), &unavailable).await.expect("unrealised");
+        let report = check(&inventory, &convoys, &[vessel(VesselImage::None)], &BTreeSet::new(), &unavailable).await.expect("unrealised");
         assert!(report.failures.is_empty(), "an unrealised composed image has nothing frozen: {:?}", report.failures);
         assert_eq!(report.images.checked, 0);
         let running = [vessel(VesselImage::Launched { local: Some(local.clone()), registry: Some(registry.clone()) })];
-        let report = check(&inventory, &running, &BTreeSet::new(), &available).await.expect("running");
+        let report = check(&inventory, &convoys, &running, &BTreeSet::new(), &available).await.expect("running");
         assert!(report.failures.is_empty(), "a running composed image passes without an ImageBuild: {:?}", report.failures);
         assert_eq!(report.images.checked, 1);
-        let report = check(&inventory, &running, &BTreeSet::new(), &unavailable).await.expect("missing");
+        let report = check(&inventory, &convoys, &running, &BTreeSet::new(), &unavailable).await.expect("missing");
         assert_eq!(report.images.unsatisfied, 1);
         assert!(report.failures[0].contains(&registry), "{:?}", report.failures);
     }
 
-    // Generated inventory property: terminal convoys are exempt; live convoys
-    // fail exactly for unsatisfied references unless explicitly re-admitted.
-    // Generator crosses empty/boundary collections and mixes terminal phases,
-    // valid/missing skill pins, missing grants, malformed snapshots and waivers.
+    // Generated property over none to six live convoys, each with a valid or missing skill pin, a
+    // missing grant or none, and a sound or malformed snapshot: the check refuses once for each
+    // unsatisfied reference.
     #[hegel::test]
-    fn eligibility_and_category_counts(tc: hegel::TestCase) {
+    fn every_unsatisfied_reference_is_one_failure(tc: hegel::TestCase) {
         use hegel::generators as gs;
-        let count = tc.draw(gs::integers::<usize>().min_value(0).max_value(6));
+        let mut convoys = Vec::new();
+        let mut expected = 0;
+        for index in 0..tc.draw(gs::integers::<usize>().min_value(0).max_value(6)) {
+            let mut convoy = frozen_convoy(&format!("convoy-{index}"));
+            if tc.draw(gs::booleans()) {
+                convoy.skill().revision = "2".repeat(40);
+                expected += 1;
+            }
+            if tc.draw(gs::booleans()) {
+                convoy.work().credential_refs = BTreeSet::from(["missing".into()]).into_iter().collect();
+                expected += 1;
+            }
+            if tc.draw(gs::booleans()) {
+                convoy.work().depends_on = vec!["undeclared".into()];
+                expected += 1;
+            }
+            convoys.push(convoy);
+        }
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
         runtime.block_on(async {
-            let base = frozen_store();
-            let mut inventory = Vec::new();
-            let mut expected_failures = 0;
-            let mut expected_waivers = 0;
-            let mut expected_live = 0;
-            for index in 0..count {
-                let terminal = tc.draw(gs::booleans());
-                let waiver = tc.draw(gs::booleans());
-                let missing = tc.draw(gs::booleans());
-                let grant = tc.draw(gs::booleans());
-                let invalid = tc.draw(gs::booleans());
-                let mut document = base[0].clone();
-                document["metadata"]["name"] = Value::String(format!("convoy-{index}"));
-                if terminal {
-                    document["status"]["phase"] = Value::String("Landed".into());
-                } else {
-                    expected_live += 1;
-                }
-                if waiver {
-                    document["metadata"]["annotations"][READMISSION_ANNOTATION] = Value::String("re-admit".into());
-                }
-                if missing {
-                    document["status"]["workflow_snapshot"]["vessels"][0]["crew"][0]["skills"]["selected"][0]["revision"] =
-                        Value::String("2".repeat(40));
-                }
-                if grant {
-                    document["status"]["workflow_snapshot"]["vessels"][0]["credential_refs"] = serde_json::json!(["missing"]);
-                }
-                if invalid {
-                    document["status"]["workflow_snapshot"]["vessels"][0]["depends_on"] = serde_json::json!(["undeclared"]);
-                }
-                let failures = usize::from(missing) + usize::from(grant) + usize::from(invalid);
-                if !terminal {
-                    if waiver {
-                        expected_waivers += failures;
-                    } else {
-                        expected_failures += failures;
-                    }
-                }
-                inventory.push(document);
-            }
-            let before = inventory.clone();
-            let report =
-                check(&inventory, &[], &BTreeSet::new(), &Supply { revision: "1".repeat(40), image_available: true }).await.expect("check");
-            assert_eq!(report.live_convoys, expected_live);
-            assert_eq!(report.failures.len(), expected_failures);
-            assert_eq!(report.waivers.len(), expected_waivers);
-            assert_eq!(inventory, before, "validation cannot mutate admission pins");
+            let supply = Supply { revision: "1".repeat(40), image_available: true };
+            let report = check(&[], &convoys, &[], &BTreeSet::new(), &supply).await.expect("check");
+            assert_eq!(report.live_convoys, convoys.len());
+            assert_eq!(report.failures.len(), expected, "{:?}", report.failures);
         });
     }
 }

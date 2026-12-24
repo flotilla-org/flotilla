@@ -5,12 +5,15 @@
 use std::{collections::HashMap, sync::Arc};
 
 use chrono::{DateTime, Utc};
-use flotilla_resources::{convoy_compose, Convoy, ConvoyPhase, ResourceObject};
+use flotilla_resources::{
+    convoy_reads::{self, ConvoyRead},
+    ConvoyPhase,
+};
 use flotilla_store::off_frame;
 
 use super::{
     schedule::{StallSchedule, Waits},
-    wake::{ConvoyRead, ReconcilerWake},
+    wake::ReconcilerWake,
 };
 use super::{CrewTurnIntent, Party};
 use crate::children::{report_text, starting_seat, ChildState, StartingSeat, REPORT_INLINE_LIMIT};
@@ -68,22 +71,23 @@ impl ReconcilerWake {
     /// reads it ended is told all the same.
     pub(super) async fn heard_gone(&self, namespace: &str, name: &str, now: DateTime<Utc>, schedule: &mut StallSchedule) {
         let reads = Arc::clone(&self.subscriptions.inner.lifecycle_reads);
-        let (read_namespace, read_name) = (namespace.to_owned(), name.to_owned());
+        let launch = name.to_owned();
         let read = tokio::task::spawn_blocking(flotilla_store::load_metrics::carry(move || {
-            convoy_compose::compose(reads.as_ref(), &read_namespace, &read_name, None)
+            let home = reads.convoys()?.home().to_owned();
+            Ok::<_, String>(convoy_reads::named(reads.as_ref(), &launch, Some(&home))?.convoys.pop())
         }))
         .await
         .map_err(|error| error.to_string())
         .and_then(|read| read);
         let child = match read {
-            Ok(Some(read)) => read.object,
+            Ok(Some(read)) => read,
             Ok(None) => return,
             Err(error) => {
                 tracing::warn!(namespace, convoy = name, %error, "a convoy that left the view does not read by name");
                 return;
             }
         };
-        if starting_seat(&child).is_none() || !child.status.as_ref().is_some_and(|status| status.phase.is_terminal()) {
+        if starting_seat(&child).is_none() || !child.is_over() {
             return;
         }
         self.subscriptions
@@ -106,11 +110,11 @@ impl ReconcilerWake {
         &self,
         namespace: &str,
         now: DateTime<Utc>,
-        convoys: &HashMap<String, impl ConvoyRead>,
-        available: &flotilla_resources::ReadResourceList<Convoy>,
+        convoys: &HashMap<String, Arc<ConvoyRead>>,
+        available: &[Arc<ConvoyRead>],
         waits: &std::sync::Mutex<Waits>,
     ) {
-        let retired: Vec<ResourceObject<Convoy>> = (self.subscriptions.inner.retired_children.lock())
+        let retired: Vec<ConvoyRead> = (self.subscriptions.inner.retired_children.lock())
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .iter()
             .filter(|((ns, _), _)| ns == namespace)
@@ -118,19 +122,12 @@ impl ReconcilerWake {
             .collect();
         // A convoy no longer held here, nor retired untold, has nothing more to tell its starter.
         self.subscriptions.inner.children_told.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).retain(|told| {
-            told.namespace != namespace
-                || convoys.contains_key(&told.child)
-                || retired.iter().any(|child| child.metadata.name == told.child)
+            told.namespace != namespace || convoys.contains_key(&told.child) || retired.iter().any(|child| child.name() == told.child)
         });
         let starter = |seat: &StartingSeat| {
-            available
-                .items
-                .iter()
-                .map(|parent| &parent.object)
-                .find(|parent| parent.metadata.name == seat.convoy)
-                .or_else(|| convoys.get(&seat.convoy).map(ConvoyRead::convoy))
+            available.iter().find(|parent| parent.name() == seat.convoy).or_else(|| convoys.get(&seat.convoy)).map(Arc::as_ref)
         };
-        for child in convoys.values().map(ConvoyRead::convoy) {
+        for child in convoys.values() {
             let Some(seat) = starting_seat(child) else { continue };
             let parent = starter(&seat).map(|parent| (&seat, parent));
             if let Some(retry) = off_frame(|| self.tell_starter(namespace, now, child, parent)).await {
@@ -143,7 +140,7 @@ impl ReconcilerWake {
             match off_frame(|| self.tell_starter(namespace, now, child, parent)).await {
                 Some(retry) => waits.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).due(retry),
                 None => {
-                    let key = (namespace.to_owned(), child.metadata.name.clone());
+                    let key = (namespace.to_owned(), child.name().to_owned());
                     self.subscriptions.inner.retired_children.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&key);
                 }
             }
@@ -158,26 +155,26 @@ impl ReconcilerWake {
         &self,
         namespace: &str,
         now: DateTime<Utc>,
-        child: &ResourceObject<Convoy>,
-        parent: Option<(&StartingSeat, &ResourceObject<Convoy>)>,
+        child: &ConvoyRead,
+        parent: Option<(&StartingSeat, &ConvoyRead)>,
     ) -> Option<DateTime<Utc>> {
         let (seat, parent) = parent?;
         // An ended seat has no next turn to be told: its convoy is let go, not retried while
         // something still holds its record.
-        if parent.status.as_ref().is_some_and(|status| status.phase.is_terminal()) {
+        if parent.is_over() {
             return None;
         }
         let state = match ChildState::of(child) {
             Ok(state) => state,
             Err(error) => {
-                tracing::debug!(namespace, convoy = %child.metadata.name, %error, "a started convoy's state does not read");
+                tracing::debug!(namespace, convoy = %child.name(), %error, "a started convoy's state does not read");
                 return None;
             }
         };
-        let news = news(&state, &child.metadata.name)?;
+        let news = news(&state, child.name())?;
         let told = Told {
             namespace: namespace.to_owned(),
-            child: child.metadata.name.clone(),
+            child: child.name().to_owned(),
             source: news.source.clone(),
             revision: news.revision.clone(),
         };
@@ -185,23 +182,14 @@ impl ReconcilerWake {
             return None;
         }
         // The starting seat's vessel in its convoy; a seat no longer crewed is told at its role.
-        let vessel = parent
-            .status
-            .iter()
-            .flat_map(|status| &status.crew_work)
-            .find(|(_, crew)| crew.contains_key(&seat.role))
-            .map(|(vessel, _)| vessel.clone())
-            .unwrap_or_default();
+        let vessel =
+            parent.crew.iter().find(|(_, crew)| crew.contains_key(&seat.role)).map(|(vessel, _)| vessel.clone()).unwrap_or_default();
         let brief = self.child_brief(namespace, &state, &news).await;
         let request = super::stalls::convoy_reference(child).map(|reference| {
             CrewTurnIntent::builder()
-                .receiver(Party::Seat {
-                    project: parent.spec.project_ref.clone(),
-                    convoy: parent.metadata.name.clone(),
-                    role: seat.role.clone(),
-                })
+                .receiver(Party::Seat { project: parent.launch.project.clone(), convoy: parent.name().to_owned(), role: seat.role.clone() })
                 .namespace(namespace.to_owned())
-                .convoy(parent.metadata.name.clone())
+                .convoy(parent.name().to_owned())
                 .source(news.source.clone())
                 .vessel(vessel)
                 .role(seat.role.clone())
@@ -221,7 +209,7 @@ impl ReconcilerWake {
                 None
             }
             Err(error) => {
-                tracing::warn!(namespace, convoy = %child.metadata.name, starter = %parent.metadata.name, role = %seat.role, %error,
+                tracing::warn!(namespace, convoy = %child.name(), starter = %parent.name(), role = %seat.role, %error,
                     "a started convoy's news did not reach its starter; retrying");
                 Some(now + super::schedule::RETRY_AFTER)
             }

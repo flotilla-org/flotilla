@@ -12,10 +12,9 @@ use flotilla_address::Address;
 use flotilla_core::in_process::memory_tables::MemoryTable;
 use flotilla_protocol::table::{Message, Row, ValueCount};
 use flotilla_read_surface::{DynamicWatchRequest, ResourceReads};
-use flotilla_resources::ResourceProvenance;
-use flotilla_resources::{ResourceError, WatchStart};
+use flotilla_resources::WatchStart;
 use flotilla_schema::{ColumnType, Described, Filterable, Layout, Table, TableSet};
-use flotilla_store::{keyed_table::KeyedTable, replica::ORIGIN_ROOT_ANNOTATION, ConvoyName, StoreQuery, REGISTERED_RESOURCE_KINDS};
+use flotilla_store::{keyed_table::KeyedTable, replica::ORIGIN_ROOT_ANNOTATION, StoreQuery, REGISTERED_RESOURCE_KINDS};
 use flotilla_verbs::SubjectTable;
 use futures::{stream::BoxStream, StreamExt};
 pub(crate) use position::Positions;
@@ -740,39 +739,25 @@ impl Catalog {
 
     /// Where the subject at `address` is held, read from `table`, the table its kind's owner
     /// registered (#4355): its row when its record is this daemon's own, else the home whose
-    /// record it is. An engine kind's record is found by its record name
-    /// (`flotilla_address::record_name`) among every home's, and is the subject's only when the
-    /// address it carries is `address`; a kind not yet moved is read from the resource store in
-    /// `namespace` (`flotilla_store::subject_record_name`, whose lookup decides which addresses
-    /// name a record), its replicas carrying their home.
+    /// record it is. A table served from memory says which of its rows an address names. An engine
+    /// kind's record is found by its record name (`flotilla_address::record_name`) among every
+    /// home's, and is the subject's only when the address it carries is `address`; a resource kind's
+    /// is read by that name in `namespace`, its replicas carrying their home.
     pub(crate) async fn subject_held(&self, table: &Table, namespace: &str, address: &Address) -> Result<Held, String> {
         let Some(subject) = self.subjects.iter().find(|subject| subject.kind == address.kind()) else {
             return Err(format!("no table serves `{}` subjects", address.kind()));
         };
         match TableSource::open(subject.table.to_owned(), self).map_err(|failure| failure.to_string())? {
             TableSource::Resource { reads, name, subject, .. } => {
-                let record = match subject_record(&reads, namespace, address).await? {
-                    Subject::Nowhere => return Ok(Held::Nowhere),
-                    // The copy a convoy address chose is another home's: the subject is held there,
-                    // whatever copy of the same name this home holds.
-                    Subject::Copy(copy) => match copy.provenance {
-                        ResourceProvenance::Replica { origin_root, .. } => return Ok(Held::At(origin_root.as_str().to_owned())),
-                        ResourceProvenance::Local => copy.object.metadata.name,
-                    },
-                    Subject::Named(record) => record,
+                let record = match address.kind() {
+                    flotilla_address::Kind::Fleet => flotilla_store::fleet_subject_record(namespace, address),
+                    _ => flotilla_address::record_name(address),
                 };
+                let Some(record) = record else { return Ok(Held::Nowhere) };
                 let query = StoreQuery::names([record.clone()], true);
                 let mut document = reads.query(namespace, &name, &query).await.map_err(|error| error.to_string())?;
                 one_per_name(&mut document);
-                let copy = match document["items"].as_array().and_then(|items| items.first()) {
-                    Some(copy) => copy.clone(),
-                    // A record its listing leaves out, such as a retired convoy, still reads by name.
-                    None => match reads.get_including_replicas(namespace, &name, &record).await {
-                        Ok(read) => read.value,
-                        Err(ResourceError::NotFound { .. }) => return Ok(Held::Nowhere),
-                        Err(error) => return Err(error.to_string()),
-                    },
-                };
+                let Some(copy) = document["items"].as_array().and_then(|items| items.first()).cloned() else { return Ok(Held::Nowhere) };
                 let origin = copy.pointer("/metadata/annotations").and_then(|annotations| annotations.get(ORIGIN_ROOT_ANNOTATION));
                 if let Some(home) = origin.and_then(Value::as_str) {
                     return Ok(Held::At(home.to_owned()));
@@ -798,12 +783,10 @@ impl Catalog {
                 }
                 Ok(homes.into_iter().next().map_or(Held::Nowhere, Held::At))
             }
-            source @ TableSource::Memory { .. } => {
-                let query = Query::parse(&[], table).map_err(|failure| failure.to_string())?;
-                let rows = source.read(table, &query).await.map_err(|failure| failure.to_string())?.rows;
-                let Some(row) = rows.into_iter().find(|row| row.get(ADDRESS).and_then(Value::as_str) == Some(address.as_str())) else {
-                    return Ok(Held::Nowhere);
-                };
+            TableSource::Memory { table, .. } => {
+                let address = address.clone();
+                let read = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || table.subject(&address)));
+                let Some(row) = read.await.map_err(|error| error.to_string())?? else { return Ok(Held::Nowhere) };
                 let here = self.service.as_ref().map(|service| service.home());
                 match row.get("home").and_then(Value::as_str) {
                     Some(home) if Some(home) != here => Ok(Held::At(home.to_owned())),
@@ -827,31 +810,6 @@ pub(crate) enum Held {
 /// A watch of every home's copies from now, with no members listed first.
 fn now_including_replicas() -> DynamicWatchRequest {
     DynamicWatchRequest { start: Some(WatchStart::Now), include_replicas: true, bookmarks: false }
-}
-
-/// What a subject address names.
-enum Subject {
-    /// The copy of the convoy a convoy address answers with, at its home or a replica of it.
-    Copy(Box<flotilla_resources::ReadResourceObject<flotilla_resources::Convoy>>),
-    /// The record any other address names by its record name.
-    Named(String),
-    Nowhere,
-}
-
-/// What a subject address names: a convoy address the copy of the convoy it answers with, as the
-/// command route resolves it (the live holder of its role first, then the ended ones, then a
-/// launch of its name, the newest launch when all have retired); any other address its record
-/// name.
-async fn subject_record(reads: &ResourceReads, namespace: &str, address: &Address) -> Result<Subject, String> {
-    if address.kind() == flotilla_address::Kind::Fleet {
-        return Ok(flotilla_store::fleet_subject_record(namespace, address).map_or(Subject::Nowhere, Subject::Named));
-    }
-    if address.kind() != flotilla_address::Kind::Convoy {
-        return Ok(flotilla_address::record_name(address).map_or(Subject::Nowhere, Subject::Named));
-    }
-    let convoys = reads.of::<flotilla_resources::Convoy>().map_err(|error| error.to_string())?;
-    let name = ConvoyName::of(address);
-    Ok(name.lookup(&convoys, namespace).await?.map_or(Subject::Nowhere, |found| Subject::Copy(Box::new(found))))
 }
 
 /// A watch's resume point: the `incarnation` and `sequence` of the last message a client applied.
@@ -1095,7 +1053,7 @@ impl TableSource {
     }
     /// The table serving `subject`, from what its owner declared: a resource kind's table from the
     /// kind, whether or not its engine port is installed yet (the runtime installs the lifecycle
-    /// kinds' ports, Convoy's among them, after the router is built), or an engine kind's from
+    /// kinds' ports after the router is built), or an engine kind's from
     /// the decided store's registry.
     pub(crate) fn describe_subject(subject: &SubjectTable, catalog: &Catalog) -> Result<Table, Failure> {
         if REGISTERED_RESOURCE_KINDS.iter().any(|kind| kind.plural == subject.table) {
@@ -1585,7 +1543,7 @@ mod properties {
     use std::sync::atomic::Ordering as AtomicOrdering;
     #[test]
     fn timestamp_keysets_compare_instants_across_precision_and_offsets() {
-        let table = descriptor("convoys", None);
+        let table = descriptor("projects", None);
         for descending in [false, true] {
             let field = if descending { "-metadata.deletionTimestamp" } else { "metadata.deletionTimestamp" };
             let query = Query::parse(&[("sort".into(), field.into())], &table).unwrap();
@@ -1598,9 +1556,9 @@ mod properties {
             assert_eq!(query.compare(&whole, &equivalent), Ordering::Equal);
             assert_eq!(query.compare(&null, &whole), before);
             let row = Row::from([("metadata.name".into(), json!("a")), ("metadata.deletionTimestamp".into(), whole[0].clone())]);
-            let cursor = query.cursor("convoys", &row).unwrap();
+            let cursor = query.cursor("projects", &row).unwrap();
             let continued = Query::parse(&[("sort".into(), field.into()), ("cursor".into(), cursor)], &table).unwrap();
-            let boundary = continued.after("convoys").unwrap().unwrap();
+            let boundary = continued.after("projects").unwrap().unwrap();
             assert_eq!(continued.compare(&fraction, &boundary), before.reverse());
         }
     }
@@ -1612,7 +1570,7 @@ mod properties {
         assert_eq!(source_failure(flotilla_resources::ResourceError::other("disk unavailable")).code, "table_source");
         assert_eq!(source_failure(flotilla_resources::ResourceError::invalid("unsupported predicate")).code, "invalid_request");
         for document in [json!({}), json!({"items":null}), json!({"items":[{}]}), json!({"items":[{"metadata":{"name":3}}]})] {
-            assert!(resource_rows(&document, &descriptor("convoys", None), None).is_err());
+            assert!(resource_rows(&document, &descriptor("projects", None), None).is_err());
         }
     }
 
@@ -1620,8 +1578,8 @@ mod properties {
         stream: BoxStream<'static, Result<Value, flotilla_resources::ResourceError>>,
     ) -> flotilla_read_surface::DynamicResourceWatch {
         flotilla_read_surface::DynamicResourceWatch {
-            kind: "Convoy".into(),
-            plural: "convoys".into(),
+            kind: "Project".into(),
+            plural: "projects".into(),
             namespace: "test".into(),
             resource_version: "0".into(),
             generation: None,
@@ -1682,7 +1640,7 @@ mod properties {
         let index = tc.draw(gs::integers::<usize>().min_value(0).max_value(11));
         let phase = tc.draw(gs::integers::<usize>().min_value(0).max_value(3));
         let params = vec![("sort".into(), format!("{}status.phase", if descending { "-" } else { "" })), ("columns".into(), "spec".into())];
-        let query = Query::parse(&params, &descriptor("convoys", None)).unwrap_or_else(|_| panic!("valid query"));
+        let query = Query::parse(&params, &descriptor("projects", None)).unwrap_or_else(|_| panic!("valid query"));
         let row = Row::from([
             (KEY.into(), json!(format!("row-{index}"))),
             (
@@ -1695,10 +1653,10 @@ mod properties {
                 },
             ),
         ]);
-        let cursor = query.cursor("convoys", &row).unwrap();
+        let cursor = query.cursor("projects", &row).unwrap();
         let mut resumed = query.clone();
         resumed.cursor = Some(cursor);
-        let values = resumed.after("convoys").unwrap().unwrap();
+        let values = resumed.after("projects").unwrap().unwrap();
         assert_eq!(query.values(&row), values);
         assert_eq!(query.compare(&values, &query.values(&row)), Ordering::Equal);
         assert!(query.project(&row).contains_key(KEY));
@@ -1728,7 +1686,7 @@ mod properties {
     #[hegel::test]
     fn numeric_sort_orders_rows_and_cursors_page_every_row_once(tc: hegel::TestCase) {
         use hegel::generators as gs;
-        let mut table = descriptor("convoys", None);
+        let mut table = descriptor("projects", None);
         let column = table.columns.iter_mut().find(|column| column.name == "status.phase").expect("phase column");
         column.ty = ColumnType::Number;
         column.nullable = true;
@@ -1759,7 +1717,7 @@ mod properties {
         let mut page_query = query.clone();
         loop {
             let snapshot = Snapshot { rows: rows.clone(), sequence: 1, incarnation: "same".into(), summary: None };
-            let messages = page("convoys", json!({"fields": []}), &page_query, &snapshot).unwrap();
+            let messages = page("projects", json!({"fields": []}), &page_query, &snapshot).unwrap();
             let mut cursor = None;
             for message in messages {
                 if let Message::Rows { rows, cursor: next, .. } = message {
@@ -1826,14 +1784,13 @@ mod source_contract_tests {
         let mut kinds = flotilla_schema::KindRegistry::new();
         kinds.register::<FeedSample>().unwrap();
         let service = Arc::new(flotilla_schema_sqlite::stream::Service::open(&directory.path().join("feed.db"), "home", kinds).unwrap());
-        // Convoys are served from the engine, composed with its vessels, as on the daemon.
         let home = flotilla_engine_convoys_testkit::EngineHome::open_in("home", "default");
         let decided = Arc::clone(home.service());
         for source in [
             TableSource::Resource {
                 reads: home.reads().clone(),
-                kind: "Convoy",
-                name: "convoys".into(),
+                kind: "Project",
+                name: "projects".into(),
                 service: decided.clone(),
                 positions: Arc::default(),
                 run: "run".into(),
@@ -1902,7 +1859,7 @@ mod source_contract_tests {
     }
     #[test]
     fn live_diff_observes_projected_values_only() {
-        let table = descriptor("convoys", None);
+        let table = descriptor("projects", None);
         let query = Query::parse(&[("columns".into(), "spec".into())], &table).unwrap();
         let row = Row::from([(KEY.into(), json!("one")), ("spec".into(), json!({})), ("metadata.labels".into(), json!({"group":"a"}))]);
         let before = Snapshot { rows: vec![row.clone()], sequence: 1, incarnation: "same".into(), summary: None };

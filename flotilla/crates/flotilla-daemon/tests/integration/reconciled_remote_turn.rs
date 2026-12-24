@@ -1,5 +1,5 @@
 use flotilla_resources::terminal_records::{AgentLaunch, TerminalLaunchFacts, TerminalRecords as _};
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 
 use flotilla_config::ConfigStore;
 use flotilla_core::in_process::InProcessDaemon;
@@ -8,12 +8,11 @@ use flotilla_crew::reconcilers::vessel::{VesselPlanning, VesselPlanningReads};
 use flotilla_daemon::runtime::spawn_pending_supervisor_turn_task;
 use flotilla_daemon_testkit::server::spawn_in_memory_request_topology_stateful;
 use flotilla_discovery_testkit::fake_discovery;
-use flotilla_messaging::ReceiverCatalog;
 use flotilla_protocol::HostName;
 use flotilla_resources::{
-    ClaimExit, ConvoyPhase, ConvoySpec, ConvoyStatus, CrewSource, CrewSpec, EnvironmentSpec, ExitDeclaration, FulfilmentKind,
-    FulfilmentKindSpec, FulfilmentRealisation, HostDirectEnvironmentSpec, InputMeta, Message, MessageExpectation, Selector,
-    VesselRequirement, WorkPhase, WorkState, WorkflowSnapshot,
+    ClaimExit, ConvoySpec, CrewSource, CrewSpec, EnvironmentSpec, ExitDeclaration, FulfilmentKind, FulfilmentKindSpec,
+    FulfilmentRealisation, HostDirectEnvironmentSpec, InputMeta, Message, MessageExpectation, Selector, VesselRequirement,
+    WorkflowSnapshot,
 };
 use flotilla_store::CascadeCatalog;
 use tokio_util::task::AbortOnDropHandle;
@@ -52,35 +51,29 @@ async fn modern_remote_nudge_uses_ordinary_message_admission() {
     let convoy = crate::admit_convoy(
         &home_daemon,
         flotilla_engine_convoys_testkit::convoy(
-            "flotilla",
             "nudge-convoy",
             ConvoySpec::builder()
                 .project_ref("flotilla".into())
                 .workflow_ref("wf".to_string())
                 .placement_policy("placement-policy".to_string())
                 .build(),
-            ConvoyStatus {
-                phase: ConvoyPhase::Active,
-                workflow_snapshot: Some(WorkflowSnapshot {
-                    cascade: None,
-                    exit: Some(ExitDeclaration::Claim(ClaimExit)),
-                    turn_delivery: Default::default(),
-                    stall_nudges: Default::default(),
-                    supervision: None,
-                    vessels: vec![VesselRequirement::builder()
-                        .name("work".to_string())
-                        .crew(vec![CrewSpec::builder()
-                            .role("coder".to_string())
-                            .source(CrewSource::Agent {
-                                selector: Selector::for_capability("coding"),
-                                prompt: Some("Initial".to_string()),
-                                brief_template: None,
-                            })
-                            .build()])
-                        .build()],
-                }),
-                work: BTreeMap::from([("work".to_string(), WorkState::builder().phase(WorkPhase::Running).build())]),
-                ..Default::default()
+            WorkflowSnapshot {
+                cascade: None,
+                exit: Some(ExitDeclaration::Claim(ClaimExit)),
+                turn_delivery: Default::default(),
+                stall_nudges: Default::default(),
+                supervision: None,
+                vessels: vec![VesselRequirement::builder()
+                    .name("work".to_string())
+                    .crew(vec![CrewSpec::builder()
+                        .role("coder".to_string())
+                        .source(CrewSource::Agent {
+                            selector: Selector::for_capability("coding"),
+                            prompt: Some("Initial".to_string()),
+                            brief_template: None,
+                        })
+                        .build()])
+                    .build()],
             },
         ),
     )
@@ -134,11 +127,9 @@ async fn modern_remote_nudge_uses_ordinary_message_admission() {
         "flotilla",
         VesselPlanning::new(
             VesselPlanningReads {
-                convoys: placement.keyed(),
                 repositories: placement.keyed(),
                 kinds: placement.keyed(),
                 artifacts: placement.keyed(),
-                receivers: ReceiverCatalog { convoys: placement.listed(), sessions: placement_daemon.lifecycle_reads() },
                 cascade: CascadeCatalog {
                     projects: placement.listed(),
                     designations: placement.keyed(),

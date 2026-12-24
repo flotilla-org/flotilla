@@ -50,11 +50,12 @@ def main():
         return
     assert comments == json.loads(baseline.read_text()), "PR comments changed during acceptance"
     snapshots = {}
-    for kind in ["Convoy", "Message", "Artifact"]:
+    for kind in ["Message", "Artifact"]:
         snapshots[kind] = json.loads(run(args.bin, "--json", "resource", "list", kind, "--namespace", args.namespace))
         (args.evidence / f"{args.mode}-{kind}.json").write_text(json.dumps(snapshots[kind], indent=2))
-    convoy = next(record for record in records(snapshots["Convoy"]) if record["metadata"]["name"] == args.convoy)
-    holds = [queue["hold"] for queue in convoy["status"].get("turn_deliveries", {}).values() if queue.get("hold")]
+    convoy = json.loads(run(args.bin, "--json", "convoy", args.convoy, "explain"))
+    (args.evidence / f"{args.mode}-convoy.json").write_text(json.dumps(convoy, indent=2))
+    holds = convoy.get("holds", [])
     if args.mode == "hold":
         assert len(holds) == 1, "expected one exercised hold"
         signals = [record for record in records(snapshots["Message"]) if record["spec"]["sender"] == "system:turn-rules"
@@ -67,8 +68,8 @@ def main():
     else:
         ledgers = [record for record in records(snapshots["Artifact"]) if record["spec"]["convoy"] == args.convoy and record["spec"]["kind"] == "decision-ledger"]
         assert ledgers, "missing ledger artifact"
-        claims = [claim for crew in convoy["status"].get("crew_work", {}).values() for claim in crew.values()]
-        assert any(claim["phase"] == "Done" and claim.get("decision_ledger_digest") for claim in claims), "completion needs artifact evidence"
+        assert any(ledger.get("claimed_at") and ledger.get("artifact_address") for ledger in convoy.get("decision_ledgers", [])), \
+            "completion needs artifact evidence"
     print(f"{args.mode}: state and unchanged PR comments verified")
 
 

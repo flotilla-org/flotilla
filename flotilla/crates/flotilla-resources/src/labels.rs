@@ -6,12 +6,6 @@ pub const AUTHORITY_LABEL: &str = "flotilla.work/authority";
 pub const CONVOY_LABEL: &str = "flotilla.work/convoy";
 pub const VESSEL_LABEL: &str = "flotilla.work/vessel";
 pub const VESSEL_REF_LABEL: &str = "flotilla.work/vessel-ref";
-pub const ROLE_LABEL: &str = "flotilla.work/role";
-pub const PROJECT_LABEL: &str = "flotilla.work/project";
-/// The name a convoy launch is a launch of (`<launch_of>#<n>`): with its project, read through the
-/// launch index.
-pub const LAUNCH_OF_LABEL: &str = "flotilla.work/launch-of";
-pub const GENERATION_LABEL: &str = "flotilla.work/generation";
 pub const REPO_KEY_LABEL: &str = "flotilla.work/repo-key";
 pub const VESSEL_ORDINAL_LABEL: &str = "flotilla.work/vessel-ordinal";
 pub const CREW_ORDINAL_LABEL: &str = "flotilla.work/crew-ordinal";
@@ -41,9 +35,6 @@ mod tests {
             CONVOY_LABEL,
             VESSEL_LABEL,
             VESSEL_REF_LABEL,
-            ROLE_LABEL,
-            PROJECT_LABEL,
-            GENERATION_LABEL,
             REPO_KEY_LABEL,
             VESSEL_ORDINAL_LABEL,
             CREW_ORDINAL_LABEL,

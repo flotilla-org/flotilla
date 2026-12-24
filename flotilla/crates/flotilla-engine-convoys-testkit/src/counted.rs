@@ -247,12 +247,12 @@ struct CountedConvoys {
 }
 
 impl ConvoyRecords for CountedConvoys {
-    fn home(&self) -> &str {
-        self.records.home()
-    }
-
     fn codes(&self) -> Vec<flotilla_resources::engine_records::KindCode> {
         self.records.codes()
+    }
+
+    fn home(&self) -> &str {
+        self.records.home()
     }
 
     fn get(&self, name: &str, home: Option<&str>) -> Result<Option<ConvoyRecord>, String> {

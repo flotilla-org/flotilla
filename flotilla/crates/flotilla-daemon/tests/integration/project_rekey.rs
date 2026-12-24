@@ -4,6 +4,7 @@
 //! old record as it is while another home's Project still names it. A registration refused writes
 //! nothing it planned.
 
+use flotilla_resources::convoy_reads::ConvoyRead;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -392,7 +393,7 @@ async fn own<T: Resource>(daemon: &TestDaemon) -> Vec<String> {
 #[tokio::test(start_paused = true)]
 async fn a_standing_ensure_is_admitted_at_its_home_without_writing_another_homes_records() {
     use flotilla_charter::ops_entry::{MATERIALIZED_PROJECT_ANNOTATION, SOURCE_COMMIT_ANNOTATION, SOURCE_REPOSITORY_ANNOTATION};
-    use flotilla_resources::{Convoy, ConvoyEnsure, ConvoyEnsureSpec, WorkflowTemplate, ENSURED_FROM_ANNOTATION};
+    use flotilla_resources::{ConvoyEnsure, ConvoyEnsureSpec, WorkflowTemplate};
 
     let fleet = fleet().await;
     let mut standing = CrewMix::Coder.workflow(2);
@@ -418,8 +419,8 @@ async fn a_standing_ensure_is_admitted_at_its_home_without_writing_another_homes
     apply_annotated::<ConvoyEnsure>(&fleet.kiwi, "wheelhouse-governor", stamps, &ensure).await;
     fleet
         .kiwi
-        .wait("the standing governor admitted at kiwi", |convoy: &ResourceObject<Convoy>| {
-            convoy.metadata.annotations.get(ENSURED_FROM_ANNOTATION).map(String::as_str) == Some("wheelhouse-governor")
+        .wait_convoy("the standing governor admitted at kiwi", |convoy: &ConvoyRead| {
+            convoy.launch.ensured_from() == Some("wheelhouse-governor")
         })
         .await;
     settle(&fleet.feta, &fleet.kiwi).await;

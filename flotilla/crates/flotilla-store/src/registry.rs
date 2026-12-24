@@ -6,9 +6,9 @@ use serde_json::Value;
 use crate::{
     host::HostStatus,
     replica::{LAST_SYNCED_AT_ANNOTATION, ORIGIN_ROOT_ANNOTATION},
-    AccessDelivery, AccountBinding, AccountProvision, Artifact, ChangeRequest, Convoy, ConvoyEnsure, CredentialGrant, CredentialSpec,
-    CrewDefaults, DispatchWeights, FleetDesignation, Forge, FulfilmentKind, Host, ImageLayer, Issue, ManifestRoot, Message, OwnerReference,
-    Project, ReplicationClass, Repository, Resource, ResourceError, ResourceObject, ResourceProvenance, WorkflowTemplate,
+    AccessDelivery, AccountBinding, AccountProvision, Artifact, ChangeRequest, ConvoyEnsure, CredentialGrant, CredentialSpec, CrewDefaults,
+    DispatchWeights, FleetDesignation, Forge, FulfilmentKind, Host, ImageLayer, Issue, ManifestRoot, Message, OwnerReference, Project,
+    ReplicationClass, Repository, Resource, ResourceError, ResourceObject, ResourceProvenance, WorkflowTemplate,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,7 +25,6 @@ enum RegisteredResource {
     Artifact,
     ChangeRequest,
     Issue,
-    Convoy,
     ConvoyEnsure,
     CredentialGrant,
     CredentialSpec,
@@ -50,7 +49,6 @@ pub const REGISTERED_RESOURCE_KINDS: &[RegisteredResourceKind] = &[
     kind::<Artifact>(RegisteredResource::Artifact, &[]),
     kind::<ChangeRequest>(RegisteredResource::ChangeRequest, &["cr", "change_request", "change-request"]),
     kind::<Issue>(RegisteredResource::Issue, &[]),
-    kind::<Convoy>(RegisteredResource::Convoy, &[]),
     kind::<ConvoyEnsure>(RegisteredResource::ConvoyEnsure, &["convoyensure", "convoy_ensure", "convoy-ensure"]),
     kind::<CredentialGrant>(
         RegisteredResource::CredentialGrant,
@@ -99,6 +97,7 @@ pub struct RetiredResourceKind {
 pub const RETIRED_RESOURCE_KINDS: &[RetiredResourceKind] = &[
     RetiredResourceKind { kind: "Checkout", plural: "checkouts", aliases: &[], table: "checkout" },
     RetiredResourceKind { kind: "Clone", plural: "clones", aliases: &[], table: "clone" },
+    RetiredResourceKind { kind: "Convoy", plural: "convoys", aliases: &[], table: "convoys" },
     RetiredResourceKind { kind: "Environment", plural: "environments", aliases: &[], table: "environment" },
     RetiredResourceKind { kind: "ImageBuild", plural: "imagebuilds", aliases: &["image-build"], table: "image_build" },
     RetiredResourceKind {
@@ -139,7 +138,6 @@ macro_rules! dispatch_resource_kind {
         match $resource {
             RegisteredResource::Artifact => $body::<Artifact>(),
             RegisteredResource::ChangeRequest => $body::<ChangeRequest>(),
-            RegisteredResource::Convoy => $body::<Convoy>(),
             RegisteredResource::ConvoyEnsure => $body::<ConvoyEnsure>(),
             RegisteredResource::CredentialGrant => $body::<CredentialGrant>(),
             RegisteredResource::CredentialSpec => $body::<CredentialSpec>(),
@@ -165,7 +163,6 @@ macro_rules! dispatch_resource_kind {
         match $resource {
             RegisteredResource::Artifact => $body::<Artifact>($($arg),*),
             RegisteredResource::ChangeRequest => $body::<ChangeRequest>($($arg),*),
-            RegisteredResource::Convoy => $body::<Convoy>($($arg),*),
             RegisteredResource::ConvoyEnsure => $body::<ConvoyEnsure>($($arg),*),
             RegisteredResource::CredentialGrant => $body::<CredentialGrant>($($arg),*),
             RegisteredResource::CredentialSpec => $body::<CredentialSpec>($($arg),*),
@@ -210,7 +207,6 @@ pub fn declared_resource_kinds() -> Vec<crate::ResourceKind> {
         .map(|registered| match registered.resource {
             RegisteredResource::Artifact => crate::ResourceKind::of::<Artifact>(),
             RegisteredResource::ChangeRequest => crate::ResourceKind::of::<ChangeRequest>(),
-            RegisteredResource::Convoy => crate::ResourceKind::of::<Convoy>(),
             RegisteredResource::ConvoyEnsure => crate::ResourceKind::of::<ConvoyEnsure>(),
             RegisteredResource::CredentialGrant => crate::ResourceKind::of::<CredentialGrant>(),
             RegisteredResource::CredentialSpec => crate::ResourceKind::of::<CredentialSpec>(),
@@ -550,6 +546,6 @@ mod tests {
     fn unknown_kind_reports_registered_plural_names() {
         let message = canonical_resource_kind("nope").expect_err("unknown kind should fail").to_string();
         assert!(message.contains("unknown resource kind 'nope'"));
-        assert!(message.contains("convoys"));
+        assert!(message.contains("projects"));
     }
 }

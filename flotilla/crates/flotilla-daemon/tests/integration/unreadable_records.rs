@@ -7,8 +7,8 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use flotilla_daemon_testkit::daemon::{StoppedDaemon, TestDaemon, NAMESPACE};
 use flotilla_dummy_fleet::catalog::{self, CrewMix, DUMMY_FULFILMENT_KIND};
-use flotilla_protocol::{commands::CommandValue, table::Row, CommandAction};
-use flotilla_resources::{labels::LAUNCH_OF_LABEL, unreadable::unreadable_reason, Convoy, ConvoyPhase, Project, ResourceObject};
+use flotilla_protocol::{commands::CommandValue, table::Row, CommandAction, QueryId, ResultSet};
+use flotilla_resources::{convoy_reads::ConvoyRead, ConvoyPhase, Project};
 use flotilla_schema::{Change, Effect, Value};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 
@@ -37,7 +37,7 @@ async fn started_in(daemon: &TestDaemon, project: &str, name: &str, kind: &str) 
     }
     let started = daemon.execute(start).await;
     assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "start {name}: {started:?}");
-    daemon.wait("the convoy admitted", |convoy: &ResourceObject<Convoy>| convoy.spec.role == name).await.metadata.name
+    daemon.wait_convoy("the convoy admitted", |convoy| convoy.role() == name).await.launch.name
 }
 
 async fn started(daemon: &TestDaemon, name: &str) -> String {
@@ -48,6 +48,8 @@ async fn started(daemon: &TestDaemon, name: &str) -> String {
 enum Later<'a> {
     /// The convoy was started by the session at this address.
     StartedBy(&'a str),
+    /// The convoy's vessel has a priority below 0, which no build writes.
+    VesselPriority,
     Deleted,
 }
 
@@ -58,6 +60,21 @@ async fn written(home: TestDaemon, name: &str, later: Later<'_>) -> StoppedDaemo
     let home = home.stop().await;
     write(&dir, name, later);
     home
+}
+
+/// What launch `name` (`<what it is a launch of>#<n>`) is a launch of.
+fn launch_of(name: &str) -> &str {
+    name.split('#').next().expect("the convoy's name")
+}
+
+/// Each convoy the board shows once `shown` holds of them: whether it is unreadable, and how many
+/// vessels it has there.
+async fn board(daemon: &TestDaemon, shown: impl Fn(&BTreeMap<String, (bool, usize)>) -> bool) -> BTreeMap<String, (bool, usize)> {
+    let read = |set: &ResultSet| -> BTreeMap<String, (bool, usize)> {
+        let rows = set.rows.as_convoys().unwrap_or_default();
+        rows.iter().map(|row| (row.resource.name.clone(), (row.unreadable.is_some(), row.vessels.len()))).collect()
+    };
+    read(&daemon.wait_query(QueryId::Convoys { scope: None }, |set| shown(&read(set))).await)
 }
 
 /// The decided store under `dir`.
@@ -76,16 +93,22 @@ fn write(dir: &std::path::Path, name: &str, later: Later<'_>) {
     let mut store = Connection::open(decided(dir).expect("the decided store")).expect("open the decided store");
     // The stopped home's last write may still be under way: this one waits for it.
     let store = store.transaction_with_behavior(TransactionBehavior::Immediate).expect("begin");
+    let named = match later {
+        Later::VesselPriority => "JOIN vessel r ON r.id = i.id WHERE instr(n.s, ?1)",
+        Later::StartedBy(_) | Later::Deleted => "JOIN convoy r ON r.id = i.id WHERE n.s = ?1",
+    };
+    let name = match later {
+        // Its vessel's name starts with the convoy's, without its launch number.
+        Later::VesselPriority => launch_of(name),
+        Later::StartedBy(_) | Later::Deleted => name,
+    };
     let (record, at, seq): (i64, i64, i64) = store
-        .query_row(
-            "SELECT i.id, i.home, i.seq FROM resource_identity i JOIN strings n ON n.id = i.name JOIN convoy c ON c.id = i.id
-             WHERE n.s = ?1",
-            [name],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
+        .query_row(&format!("SELECT i.id, i.home, i.seq FROM resource_identity i JOIN strings n ON n.id = i.name {named}"), [name], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
         .optional()
         .expect("read")
-        .unwrap_or_else(|| panic!("no convoy {name}"));
+        .unwrap_or_else(|| panic!("no record of convoy {name}"));
     let last: i64 = store.query_row("SELECT last FROM home_sequence WHERE home = ?1", [at], |row| row.get(0)).expect("sequence");
     let (change, entry) = (last + 1, last + 2);
     let writer: i64 = store.query_row("SELECT writer FROM change WHERE home = ?1 LIMIT 1", [at], |row| row.get(0)).expect("a writer");
@@ -96,6 +119,11 @@ fn write(dir: &std::path::Path, name: &str, later: Later<'_>) {
         Later::Deleted => {
             store.execute("DELETE FROM convoy WHERE id = ?1", [record]).expect("delete the row");
             ("delete", Effect::default())
+        }
+        Later::VesselPriority => {
+            store.execute("UPDATE vessel SET priority = -1 WHERE id = ?1", [record]).expect("rewrite the row");
+            let values = BTreeMap::from([("priority".to_owned(), Value::Int(-1))]);
+            ("edit", Effect { changes: vec![Change::Set { row: Vec::new(), field: "priority".into(), values }], ..Effect::default() })
         }
         Later::StartedBy(session) => {
             store
@@ -169,9 +197,9 @@ async fn unreadable(daemon: &TestDaemon) -> Vec<[String; 4]> {
 
 /// How `daemon` lists convoy `name`'s one record: `None` where it lists none, else whether it reads.
 async fn listed(daemon: &TestDaemon, name: &str) -> Option<bool> {
-    let convoys = daemon.every::<Convoy>().await;
-    let mut held = convoys.iter().filter(|convoy| convoy.metadata.name == name);
-    let read = held.next().map(|convoy| unreadable_reason(convoy).is_none());
+    let convoys = daemon.rows("convoys", "").await;
+    let mut held = convoys.iter().filter(|convoy| text(convoy, "metadata.name") == name);
+    let read = held.next().map(|convoy| text(convoy, "unreadable").is_empty());
     assert!(held.next().is_none(), "one record of {name}");
     read
 }
@@ -267,11 +295,7 @@ async fn no_controller_tries_a_convoy_of_an_unreadable_vessel_again_on_time() {
     let _captured = tracing::dispatcher::set_default(&dispatch);
     let daemon = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
     let elder = started(&daemon, "elder").await;
-    daemon
-        .wait("the convoy under way", |convoy: &ResourceObject<Convoy>| {
-            convoy.metadata.name == elder && convoy.status.as_ref().is_some_and(|status| status.phase == ConvoyPhase::Active)
-        })
-        .await;
+    daemon.wait_convoy("the convoy under way", |convoy: &ConvoyRead| convoy.name() == elder && convoy.phase == ConvoyPhase::Active).await;
     let dir = daemon.config_dir();
     let stopped = daemon.stop().await;
     let store = Connection::open(decided(&dir).expect("the decided store")).expect("open the decided store");
@@ -284,31 +308,48 @@ async fn no_controller_tries_a_convoy_of_an_unreadable_vessel_again_on_time() {
     assert_eq!(tried_on_time(&logs, &elder).await, [] as [String; 0]);
 }
 
-// Behaviour: a convoy whose vessel does not read has no rows in `crew`, and the others keep theirs.
+// Behaviour: a convoy whose vessel does not read has no rows in `crew` and is unreadable on the
+// board, and the others keep theirs.
 #[tokio::test(start_paused = true)]
 async fn an_unreadable_vessel_costs_the_crew_table_its_own_convoy_alone() {
     let daemon = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
     let (elder, other) = (started(&daemon, "elder").await, started(&daemon, "other").await);
     for name in [&elder, &other] {
         daemon
-            .wait("the convoy under way", |convoy: &ResourceObject<Convoy>| {
-                convoy.metadata.name == *name && convoy.status.as_ref().is_some_and(|status| status.phase == ConvoyPhase::Active)
-            })
+            .wait_convoy("the convoy under way", |convoy: &ConvoyRead| convoy.name() == name && convoy.phase == ConvoyPhase::Active)
             .await;
     }
-    let id = |name: &str| name.split('#').next().expect("the convoy's name").to_owned();
-    let (elder, other) = (id(&elder), id(&other));
     assert_eq!(daemon.rows("crew", "").await.len(), 2);
     let dir = daemon.config_dir();
     let stopped = daemon.stop().await;
     let store = Connection::open(decided(&dir).expect("the decided store")).expect("open the decided store");
     let one = "UPDATE vessel SET priority = -1 WHERE id = (SELECT i.id FROM resource_identity i JOIN strings n ON n.id = i.name
                WHERE i.id IN (SELECT id FROM vessel) AND instr(n.s, ?1))";
-    assert_eq!(store.execute(one, [&elder]).expect("rewrite"), 1);
+    assert_eq!(store.execute(one, [launch_of(&elder)]).expect("rewrite"), 1);
     drop(store);
     let daemon = stopped.start().await;
     let rows = daemon.rows("crew", "").await;
-    assert!(rows.len() == 1 && text(&rows[0], "convoy").contains(&other), "{rows:?}");
+    assert!(rows.len() == 1 && text(&rows[0], "convoy").contains(launch_of(&other)), "{rows:?}");
+    let board = board(&daemon, |rows| rows.len() == 2).await;
+    assert_eq!(board, BTreeMap::from([(elder, (true, 0)), (other, (false, 1))]));
+}
+
+// Behaviour: the board shows a convoy of another home as unreadable as soon as an entry there
+// leaves it, or its vessel, unreadable, without its last read crew, and the others as they are.
+#[tokio::test(start_paused = true)]
+async fn a_convoy_of_another_home_that_stops_reading_is_marked_on_the_board() {
+    let (here, there) = trusted_pair().await;
+    let (elder, second, other) = (started(&there, "elder").await, started(&there, "second").await, started(&there, "other").await);
+    let whole = |rows: &BTreeMap<String, (bool, usize)>, name: &str| rows.get(name) == Some(&(false, 1));
+    board(&here, |rows| [&elder, &second, &other].iter().all(|name| whole(rows, name))).await;
+
+    let dir = there.config_dir();
+    let stopped = written(there, &elder, Later::VesselPriority).await;
+    write(&dir, &second, Later::StartedBy(LATER_FORM));
+    let _there = followed(&here, stopped, "after").await;
+    let marked = |rows: &BTreeMap<String, (bool, usize)>, name: &str| rows.get(name) == Some(&(true, 0));
+    let rows = board(&here, |rows| marked(rows, &elder) && marked(rows, &second)).await;
+    assert!(whole(&rows, &other), "{rows:?}");
 }
 
 // Behaviour (#5339 tests 2 and 3): the same record arriving from another home costs that record,
@@ -334,7 +375,7 @@ async fn a_record_from_another_home_is_unreadable_until_an_entry_there_makes_it_
     assert_eq!(unreadable(&here).await, [] as [[String; 4]; 0], "an entry it can read clears it");
     assert_eq!(listed(&here, &elder).await, Some(true));
     // By name: its home may have ended and retired it since, which a table does not list.
-    let read = here.get::<Convoy>(&elder).await.expect("the convoy").spec.started_by.expect("who started it");
+    let read = here.convoy(&elder).expect("the convoy").launch.started_by.expect("who started it");
     assert_eq!(read.session, KNOWN_FORM, "it reads as last written");
 
     let stopped = written(there, &elder, Later::StartedBy(LATER_FORM)).await;
@@ -366,15 +407,11 @@ async fn a_standing_role_whose_convoy_does_not_read_is_admitted_no_second() {
     // The ensure pass runs at the start and at every change of a convoy: another one's admission.
     started_on(&fleet, "lived", &kind).await;
     fleet
-        .wait("another convoy under way", |convoy: &ResourceObject<Convoy>| {
-            convoy.spec.role == "lived" && convoy.status.as_ref().is_some_and(|status| status.phase == ConvoyPhase::Active)
-        })
+        .wait_convoy("another convoy under way", |convoy: &ConvoyRead| convoy.role() == "lived" && convoy.phase == ConvoyPhase::Active)
         .await;
-    let role = |convoy: &ResourceObject<Convoy>| convoy.metadata.labels.get(LAUNCH_OF_LABEL).cloned();
-    let convoys = fleet.every::<Convoy>().await;
-    let launch_of = convoys.iter().find(|convoy| convoy.metadata.name == held).and_then(role).expect("the role's convoy is listed");
-    let launches: Vec<_> =
-        convoys.iter().filter(|convoy| role(convoy).as_ref() == Some(&launch_of)).map(|c| c.metadata.name.as_str()).collect();
+    let convoys = fleet.rows("convoys", "").await;
+    let names = convoys.iter().map(|convoy| text(convoy, "metadata.name"));
+    let launches: Vec<_> = names.filter(|name| launch_of(name) == launch_of(&held)).collect();
     assert_eq!(launches, [held.as_str()], "the role keeps its one convoy");
 }
 
