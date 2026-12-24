@@ -207,10 +207,8 @@ async fn a_silent_agent_holds_up_no_other_crew_at_a_daemon_start(kind: &str) {
     };
     let beside = crew.daemon.wait_row("a second vessel", "environment", "", other).await;
     let beside = text(&beside, "resource.name").to_owned();
-    let settled = |found: &ResourceObject<Convoy>| {
-        found.metadata.name == silent && found.status.as_ref().is_some_and(|status| status.stalled.is_some())
-    };
-    crew.daemon.wait("the second crew stalled", settled).await;
+    let settled = |found: &ConvoyRead| found.name() == silent && found.stalls().next().is_some();
+    crew.daemon.wait_convoy("the second crew stalled", settled).await;
     crew.daemon.wait_row("both idle", "agent_session", "", |row| text(row, "convoy") == silent && text(row, "activity") == "Idle").await;
     assert!(crew.daemon.vendor().silence_agent(&beside, true));
     let turns = crew.daemon.counts().turns_received;

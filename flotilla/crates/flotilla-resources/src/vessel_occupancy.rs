@@ -205,7 +205,7 @@ mod tests {
             let (convoys, vessels) = records(&model);
             for (host_index, host) in HOSTS.iter().enumerate() {
                 let cap = caps[host_index];
-                let occupancy = HostOccupancy::count(host, &convoys, &vessels);
+                let occupancy = HostOccupancy::count(host, &convoys, [], &vessels);
                 let on_host = model.iter().enumerate().filter(|(_, convoy)| convoy.host == host_index).collect::<Vec<_>>();
                 let existing = on_host.iter().map(|(_, convoy)| convoy.vessels.iter().flatten().count() as u32).sum::<u32>();
                 let outstanding = |convoy: &Modelled| {
