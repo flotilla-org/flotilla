@@ -3,7 +3,15 @@
 use std::{
     path::Path,
     process::{Command, Output},
+    sync::{Mutex, MutexGuard, PoisonError},
 };
+
+/// One test at a time installs and runs binaries: a child forked while another thread writes an
+/// executable holds that file open, and running it then fails as busy.
+fn alone() -> MutexGuard<'static, ()> {
+    static RUNNING: Mutex<()> = Mutex::new(());
+    RUNNING.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// `flotilla` installed alone in a directory, run with `arguments`.
 fn installed(directory: &Path, arguments: &[&str]) -> Output {
@@ -23,6 +31,7 @@ fn installed(directory: &Path, arguments: &[&str]) -> Output {
 
 #[test]
 fn flotilla_reports_its_build_and_interface_version_ranges() {
+    let _alone = alone();
     let directory = tempfile::tempdir().expect("directory");
     let output = installed(directory.path(), &["--version"]);
     let version = String::from_utf8(output.stdout).expect("UTF-8");
@@ -40,6 +49,7 @@ fn flotilla_reports_its_build_and_interface_version_ranges() {
 fn resource_validate_runs_the_flotillad_beside_it() {
     use std::os::unix::fs::PermissionsExt;
 
+    let _alone = alone();
     let directory = tempfile::tempdir().expect("directory");
     let arguments = ["--socket", "/run/fleet.sock", "resource", "validate", "--from-daemon", "--skill-sources", "skills"];
     let alone = installed(directory.path(), &arguments);
