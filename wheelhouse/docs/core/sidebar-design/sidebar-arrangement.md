@@ -120,8 +120,12 @@ placed in a new tab panel in the dock, holding and selecting it:
   among the root's children before the whole subtree holding the next section
   in default order, else last. Saved nested splits keep their structure,
   selection and weights; a new section never goes inside one.
-- A placed section arrives with weight 1 (the host sizes sections). The core
-  marks it **placed** until the host's next commit.
+- The section that is first in default order goes to the top, above the whole
+  dock: a dock split into columns side by side is lifted into a stack under it.
+- A placed section arrives with the average weight of the panels beside it, so
+  the others keep their relative sizes in a sidebar sized by hand (elsewhere
+  the host sizes sections). The core marks it **placed** until the host's next
+  commit.
 
 Placed sections keep their place when hints change: changing a region's
 `order` moves nothing until the user restores or resets.

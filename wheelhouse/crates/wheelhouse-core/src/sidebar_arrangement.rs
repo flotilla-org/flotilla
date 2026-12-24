@@ -326,7 +326,9 @@ impl SidebarArrangement {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Share {
-    /// A declared section arriving: weight 1 (the host sizes sections).
+    /// A declared section arriving: as much as the others have on average,
+    /// which keep their sizes to each other (the host sizes sections until
+    /// the user does).
     Arrival,
     /// A restored section: an equal share of its host, the others scaled to
     /// make room.
@@ -399,8 +401,9 @@ fn fresh_ids(doc: &SidebarDoc, count: usize) -> Vec<String> {
     (1..).map(|n: u64| n.to_string()).filter(|id| !used.contains(id.as_str())).take(count).collect()
 }
 
-/// Place declared section `index` in a new tab panel in the dock, before the
-/// whole subtree holding the next declared section placed there; else last.
+/// Place declared section `index` in a new tab panel in the dock: the first
+/// by default above everything, wherever the others were moved; another before
+/// the whole subtree holding the next declared section placed there; else last.
 /// Saved panels keep their structure, selection and weights (an equal share
 /// scales the dock's).
 fn place(doc: &mut SidebarDoc, declared: &Declared, index: usize, share: Share) {
@@ -409,11 +412,19 @@ fn place(doc: &mut SidebarDoc, declared: &Declared, index: usize, share: Share) 
     let [panel_id, split_id]: [String; 2] = fresh_ids(doc, 2).try_into().expect("two IDs");
     let mut panel =
         Panel { id: panel_id, weight: 1.0, node: PanelNode::Tabs { tabs: vec![section.key.clone()], selected: Some(section.key.clone()) } };
-    let anchor = |panels: &[Panel]| later.iter().find_map(|key| panels.iter().position(|p| p.tabs().contains(key))).unwrap_or(panels.len());
-    let children = dock_children(&mut doc.dock, split_id);
+    let anchor = |panels: &[Panel]| {
+        if index == 0 {
+            0
+        } else {
+            later.iter().find_map(|key| panels.iter().position(|p| p.tabs().contains(key))).unwrap_or(panels.len())
+        }
+    };
+    let children = dock_children(&mut doc.dock, split_id, index == 0);
     let at = anchor(children);
-    if share == Share::Equal && !children.is_empty() {
-        let total: f64 = children.iter().map(|p| p.weight).sum();
+    let total: f64 = children.iter().map(|p| p.weight).sum();
+    if share == Share::Arrival && total > 0.0 {
+        panel.weight = total / children.len() as f64;
+    } else if share == Share::Equal && !children.is_empty() {
         let fraction = 1.0 / (children.len() + 1) as f64;
         for child in children.iter_mut() {
             child.weight = (1.0 - fraction) * child.weight / total;
@@ -425,8 +436,9 @@ fn place(doc: &mut SidebarDoc, declared: &Declared, index: usize, share: Share) 
 
 /// The dock root's panels, making the root a column split first: an empty
 /// dock gets one; an empty tab panel becomes one; a tab panel with tabs is
-/// lifted into a new one.
-fn dock_children(dock: &mut ArrangementDoc, split_id: String) -> &mut Vec<Panel> {
+/// lifted into a new one, and so are panels side by side when `above` them is
+/// asked for.
+fn dock_children(dock: &mut ArrangementDoc, split_id: String, above: bool) -> &mut Vec<Panel> {
     let column = |id, weight, children| Panel { id, weight, node: PanelNode::Split { axis: Axis::Column, children } };
     let root = match dock.root.take() {
         None => column(split_id, 1.0, Vec::new()),
@@ -434,6 +446,10 @@ fn dock_children(dock: &mut ArrangementDoc, split_id: String) -> &mut Vec<Panel>
         Some(leaf @ Panel { node: PanelNode::Tabs { .. }, .. }) => {
             let weight = leaf.weight;
             column(split_id, weight, vec![Panel { weight: 1.0, ..leaf }])
+        }
+        Some(row @ Panel { node: PanelNode::Split { axis: Axis::Row, .. }, .. }) if above => {
+            let weight = row.weight;
+            column(split_id, weight, vec![Panel { weight: 1.0, ..row }])
         }
         Some(split) => split,
     };

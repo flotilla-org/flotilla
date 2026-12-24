@@ -144,6 +144,26 @@ fn a_saved_split_stays_whole_when_a_neighbour_arrives_before_it() {
     assert_eq!(panels[3], nested, "the split keeps its shape and weight");
 }
 
+// Behaviour: a section declared first arrives at the top of a saved sidebar, wherever its
+// sections were moved, with an average share; what was saved keeps its order, tabs and splits, and
+// its sizes to each other.
+#[test]
+fn a_section_that_is_first_by_default_arrives_at_the_top() {
+    let first = declared(&[sidebar("b", 20), sidebar("a", 10), sidebar("first", 0)]);
+    let side_by_side = split("root", 1.0, Axis::Row, vec![tabs("1", 0.7, &["b", UNPLACED]), tabs("2", 0.3, &["a"])]);
+    let stacked = dock(vec![tabs("1", 0.7, &["b", UNPLACED]), tabs("2", 0.3, &["a"])]);
+    let beside = SidebarDoc { dock: ArrangementDoc { root: Some(side_by_side.clone()), docks: Vec::new() } };
+    for (saved, kept, share) in [(stacked.clone(), children(&stacked).to_vec(), 0.5), (beside, vec![side_by_side], 1.0)] {
+        let mut arrangement = fresh(&ab());
+        arrangement.commit(&ab(), saved).unwrap();
+        let report = arrangement.follow(&first);
+        assert_eq!(report.placed, ["first"]);
+        let panels = children(&arrangement.doc);
+        assert_eq!((panels[0].tabs(), panels[0].weight), (vec!["first"], share));
+        assert_eq!(panels[1..], kept);
+    }
+}
+
 #[test]
 fn restore_lifts_a_merged_leaf() {
     // A dock that is one tab panel: its tabs move into a panel of their own

@@ -345,6 +345,14 @@ impl ExternalTemplateConfig {
                     )));
                 }
             }
+            if let Some(table) = &region.table {
+                if table.link.trim().is_empty() {
+                    return Err(TemplateConfigError::Validation(format!("region {} table cannot be empty", region.name)));
+                }
+                if region.placement.is_some() || region.roots.is_some() {
+                    return Err(TemplateConfigError::Validation(format!("region {} names both a table and entities to list", region.name)));
+                }
+            }
             for promotion in &region.promotions {
                 if promotion.when.trim().is_empty() || promotion.form.trim().is_empty() {
                     return Err(TemplateConfigError::Validation(format!(
@@ -1000,10 +1008,30 @@ pub struct SurfaceRegionDefinition {
     /// (`roots "<name>"`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roots: Option<String>,
+    /// Or the rows of a table.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table: Option<SectionTable>,
     #[serde(default)]
     pub pinned: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub promotions: Vec<SurfaceFormPromotion>,
+}
+
+/// The rows a section lists in place of entities, a line each.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct SectionTable {
+    /// The table and which of its rows, as a table View's link says them.
+    pub link: String,
+    pub opens: SectionOpens,
+}
+
+/// What choosing a table section's heading or one of its rows opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SectionOpens {
+    /// The inbox of whoever is here, at the row chosen.
+    Inbox,
 }
 
 /// Host-side default ordering: omitted hints use declaration index; ties retain
@@ -2878,6 +2906,7 @@ fn parse_kdl_region(node: &KdlNode) -> Result<SurfaceRegionDefinition, TemplateC
         form: kdl_prop_string(node, "form").unwrap_or_else(|| "full".to_owned()),
         placement: kdl_prop_string(node, "placement"),
         roots: kdl_prop_string(node, "roots"),
+        table: parse_kdl_section_table(node)?,
         pinned: node.get("pinned").and_then(|entry| entry.value().as_bool()).unwrap_or(false),
         promotions: node
             .children()
@@ -2897,6 +2926,17 @@ fn parse_kdl_region(node: &KdlNode) -> Result<SurfaceRegionDefinition, TemplateC
             .transpose()?
             .unwrap_or_default(),
     })
+}
+
+fn parse_kdl_section_table(region: &KdlNode) -> Result<Option<SectionTable>, TemplateConfigError> {
+    if region.get("table").is_none() && region.get("opens").is_none() {
+        return Ok(None);
+    }
+    let opens = match kdl_required_prop_string(region, "opens")?.as_str() {
+        "inbox" => SectionOpens::Inbox,
+        other => return Err(TemplateConfigError::Validation(format!("unsupported region opens: {other}"))),
+    };
+    Ok(Some(SectionTable { link: kdl_required_prop_string(region, "table")?, opens }))
 }
 
 fn parse_kdl_fragment(node: &KdlNode) -> Result<TemplateConfigFragmentDefinition, TemplateConfigError> {

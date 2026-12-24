@@ -31,8 +31,8 @@ use flotilla_schema_sqlite::StoreError;
 use flotilla_state_machines::{
     machines::{
         agent_session::{AgentSession, AgentSessionSpec},
-        convoy::{Convoy, ConvoyId},
-        message::{Expectation, Message, MessageBody, MessageRef, MessageSpec, MessageState},
+        convoy::{Convoy, ConvoyId, ConvoySpec},
+        message::{Expectation, Message, MessageBody, MessageRef, MessageSpec, MessageState, Relation},
     },
     Resource,
 };
@@ -42,6 +42,7 @@ use tokio::sync::broadcast;
 
 use crate::{
     attention::convoy_of,
+    line::{self, Stop},
     moot,
     roles::{FleetRoles, TURN_RULES},
     session_address,
@@ -53,9 +54,6 @@ pub const INBOX: &str = "inbox";
 
 /// Changes a slow watcher may fall behind by before it reads again.
 const CHANGES: usize = 1024;
-
-/// How much of a message's first line is its title.
-const TITLE_CHARS: usize = 120;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum State {
@@ -87,7 +85,7 @@ struct InboxRow {
     address: Address,
     state: String,
     kind: String,
-    /// Its first line.
+    /// What it asks or why its crew stopped, in a line.
     title: String,
     /// What people call the convoy it is about, with the crew's role in a convoy of several, or
     /// else the name of what it is about: as it was when the message last changed.
@@ -166,6 +164,7 @@ struct Entry {
     kind: &'static str,
     subject: Option<Address>,
     convoy: Option<Address>,
+    title: String,
     /// Its `place` column.
     called: Option<String>,
     from: String,
@@ -177,9 +176,10 @@ struct Entry {
 }
 
 impl Entry {
-    /// Whether it serves the row `other` does: a message never changes what it says.
+    /// Whether it serves the row `other` does: a message's body never changes.
     fn serves(&self, other: &Entry) -> bool {
-        (self.state, self.kind, self.to_person, &self.called) == (other.state, other.kind, other.to_person, &other.called)
+        (self.state, self.kind, self.to_person) == (other.state, other.kind, other.to_person)
+            && (&self.title, &self.called) == (&other.title, &other.called)
             && (&self.from, &self.to, &self.evidence) == (&other.from, &other.to, &other.evidence)
     }
 
@@ -206,13 +206,12 @@ impl Entry {
 
     fn row(&self) -> Row {
         let spec = self.message.spec();
-        let body = body(spec);
         let row = InboxRow {
             home: self.place.id.0.clone(),
             address: self.address.clone(),
             state: STATES[self.state as usize].to_owned(),
             kind: self.kind.to_owned(),
-            title: title(&body),
+            title: self.title.clone(),
             place: self.called.clone(),
             subject: self.subject.clone(),
             convoy: self.convoy.clone(),
@@ -229,7 +228,7 @@ impl Entry {
             },
             at: CreatedAt(self.place.at.0).to_datetime(),
             in_reply_to: self.column("in_reply_to"),
-            body,
+            body: body(spec),
             evidence: self.evidence.clone(),
         };
         RowWriter::rows(INBOX, [&row]).remove(INBOX).and_then(|mut rows| rows.pop()).unwrap_or_default()
@@ -246,14 +245,26 @@ fn body(spec: &MessageSpec) -> String {
     }
 }
 
-/// A body's first line that says anything, without its heading marks.
-fn title(body: &str) -> String {
-    let line = body.lines().map(|line| line.trim_start_matches(['#', '>', ' ', '\t']).trim()).find(|line| !line.is_empty());
-    let line = line.unwrap_or_default();
-    match line.char_indices().nth(TITLE_CHARS) {
-        Some((end, _)) => format!("{}…", line[..end].trim_end()),
-        None => line.to_owned(),
-    }
+/// What a message is about, a stall it tells of first, and the convoy that is in.
+fn about(spec: &MessageSpec, stall: Option<&Address>) -> (Option<Address>, Option<Address>) {
+    let subject = stall.or_else(|| spec.subject().map(|reference| &reference.address)).cloned();
+    let convoy = subject
+        .iter()
+        .chain(spec.references.iter().map(|reference| &reference.address))
+        .chain([&spec.sender, &spec.inbox])
+        .find_map(convoy_of);
+    (subject, convoy)
+}
+
+/// The name `convoy` was given, before its title, which may be the first words of its brief.
+fn started_as(convoy: &Address, launch: Option<&ConvoySpec>) -> String {
+    launch.and_then(|spec| spec.role.as_ref().or(spec.title.as_ref())).map_or_else(|| convoy.name().to_owned(), |name| name.to_string())
+}
+
+/// `name`, a convoy's, with the role of `crew` where the convoy launched as `launch` has several.
+fn with_crew(name: &str, crew: Option<&Address>, launch: Option<&ConvoySpec>) -> String {
+    let crew = crew.filter(|crew| crew.kind() == AddressKind::Role && launch.is_some_and(|launch| launch.seats.iter().count() > 1));
+    crew.map_or_else(|| name.to_owned(), |crew| format!("{name}, {}", crew.name()))
 }
 
 /// What deciding a message reads beside its record.
@@ -275,25 +286,22 @@ impl Judge<'_> {
         };
         let tells = moot::Tells::of(self.roles, &found.name, spec);
         let stall = tells.as_ref().and_then(|tells| tells.stall.clone());
-        let subject = stall.clone().or_else(|| spec.subject().map(|reference| reference.address.clone()));
-        let convoy = subject
-            .iter()
-            .chain(spec.references.iter().map(|reference| &reference.address))
-            .chain([&spec.sender, &spec.inbox])
-            .find_map(convoy_of);
-        let party = |address: &Address| if self.people.contains(address) { PERSON.to_owned() } else { address.to_string() };
+        let (subject, convoy) = about(spec, stall.as_ref());
+        let to_whom = |address: &Address| if self.people.contains(address) { PERSON.to_owned() } else { address.to_string() };
         let stalled = stall.as_ref().map(convoy_records).unwrap_or_default();
+        let title = self.title(&found.name, spec, stall.as_ref());
         Ok(Some(Entry {
             state: self.state(&message, &found.home, tells.as_ref())?,
             kind: self.kind(&found.name, spec, stall.is_some()),
             evidence: stall.as_ref().map(|stall| self.evidence(stall)).transpose()?,
             place: Arc::new(Place { at: Reverse(found.created_at.nanos()), id: (found.home.to_string(), found.name) }),
             address,
+            title,
             called: self.called(subject.as_ref(), convoy.as_ref()),
             subject,
             convoy,
-            from: party(&spec.sender),
-            to: party(&spec.inbox),
+            from: to_whom(&spec.sender),
+            to: to_whom(&spec.inbox),
             to_person: self.people.contains(&spec.inbox),
             stalled,
             message,
@@ -348,6 +356,54 @@ impl Judge<'_> {
         names.iter().flat_map(|name| self.read.named::<Resource<Convoy>>(name).found).max_by_key(|launch| launch.created_at)
     }
 
+    /// What the message asks, or why the crew it is about stopped, in a line.
+    fn title(&self, name: &str, spec: &MessageSpec, stall: Option<&Address>) -> String {
+        let said = body(spec);
+        let line = if let Some(receiver) = flotilla_inbox::undelivered_to(name, spec) {
+            let whom = convoy_of(&receiver).map_or_else(
+                || receiver.name().to_owned(),
+                |convoy| {
+                    format!(
+                        "{} in {}",
+                        receiver.name(),
+                        started_as(&convoy, self.launch(&convoy).as_ref().map(|launch| launch.value.spec()))
+                    )
+                },
+            );
+            let undelivered = format!("Not delivered to {whom}");
+            let original = spec.subject().and_then(|original| {
+                let name = original.address.as_str();
+                let original = self.read.named::<Resource<Message>>(name).found.into_iter().next()?.value;
+                let stall = moot::Tells::of(self.roles, name, original.spec()).and_then(|tells| tells.stall);
+                Some(self.title(name, original.spec(), stall.as_ref()))
+            });
+            match original.as_deref().or_else(|| flotilla_inbox::quoted_beginning(&said)) {
+                Some(original) => format!("{undelivered}: {original}"),
+                None => undelivered,
+            }
+        } else if stall.is_some() || (spec.relation == Relation::Supervisor && line::escalates(&said)) {
+            let (_, convoy) = about(spec, stall);
+            let work = || self.work(stall.unwrap_or(&spec.sender), convoy.as_ref());
+            match line::stop(&said) {
+                Stop::Said(reason) => reason.to_owned(),
+                Stop::Idle => format!("Stopped without finishing {}", work()),
+                Stop::NeedsInput => format!("Waiting for input in {}", work()),
+                Stop::SessionEnded(why) => format!("Session ended in {}: {why}", work()),
+            }
+        } else {
+            line::first(&said).to_owned()
+        };
+        line::cut(&line)
+    }
+
+    /// What the convoy was started as, with the name of `crew` in a convoy of several.
+    fn work(&self, crew: &Address, convoy: Option<&Address>) -> String {
+        let Some(convoy) = convoy else { return "its work".to_owned() };
+        let launch = self.launch(convoy);
+        let spec = launch.as_ref().map(|launch| launch.value.spec());
+        with_crew(&started_as(convoy, spec), Some(crew), spec)
+    }
+
     fn called(&self, subject: Option<&Address>, convoy: Option<&Address>) -> Option<String> {
         let Some(convoy) = convoy else { return subject.map(|subject| subject.name().to_owned()) };
         let launch = self.launch(convoy);
@@ -355,8 +411,7 @@ impl Judge<'_> {
         let name = spec
             .and_then(|spec| spec.title.as_ref().or(spec.role.as_ref()))
             .map_or_else(|| convoy.name().to_owned(), |name| name.to_string());
-        let crew = subject.filter(|subject| subject.kind() == AddressKind::Role && spec.is_some_and(|spec| spec.seats.iter().count() > 1));
-        Some(crew.map_or(name.clone(), |crew| format!("{name}, {}", crew.name())))
+        Some(with_crew(&name, subject, spec))
     }
 
     /// What to look at of the crew stopped at `stall`: its session, its convoy and what that works

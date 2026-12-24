@@ -383,7 +383,7 @@ uishell_sidebar_close_middle_diagnostics(RD_WindowState *ws, UIShell_ControlledS
     {
       CFG_Node *view = q->first_tab ? rd_cfg_from_view(q->first_tab->view) : &cfg_nil_node;
       stacked = q->first == &rd_nil_arrangement_panel && q->tab_count == 1 && str8_match(view->string, str8_lit("sidebar_section"), 0) &&
-        !uishell_sidebar_view_hidden(view) && !uishell_sidebar_section_collapsed(view);
+        !uishell_sidebar_view_hidden(view) && !uishell_sidebar_section_folded(view);
     }
     if(stacked) { middle = p; }
   }
@@ -774,7 +774,10 @@ uishell_sidebar_docking_diagnostics(RD_WindowState *ws)
   display.core = wheelhouse_create(controlled.str, controlled.size, &error);
   DockFailure(!uishell_sidebar_result(&display, display.core != 0, error));
   uishell_sidebar_refresh(&display);
-  UIShell_SidebarNode section = {0}; uishell_sidebar_node(&display, 0, &section);
+  UIShell_SidebarNode section = {0};
+  U64 section_at = 0;
+  for(; uishell_sidebar_node(&display, section_at, &section) && !str8_match(uishell_sidebar_string(section.key), str8_lit("tree"), 0); section_at++) {}
+  DockFailure(!str8_match(uishell_sidebar_string(section.key), str8_lit("tree"), 0));
   WheelhouseControl control = {0};
   control = uishell_sidebar_node_control(&display, section, 0);
   B32 default_value = control.checked;
@@ -790,7 +793,7 @@ uishell_sidebar_docking_diagnostics(RD_WindowState *ws)
   DockFailure(!uishell_sidebar_result(&display, wheelhouse_record_put(display.core, uishell_sidebar_text(str8_lit("dashboard")),
     uishell_sidebar_text(record), &error), error));
   uishell_sidebar_refresh(&display);
-  uishell_sidebar_node(&display, 0, &section);
+  uishell_sidebar_node(&display, section_at, &section);
   control = uishell_sidebar_node_control(&display, section, 0);
   DockFailure(!!control.checked == default_value);
   // Exercise real header buttons at both acceptance widths, including their
