@@ -64,16 +64,18 @@ impl Generation {
     }
 }
 
-/// Each path's inode below `vessel`: a file or link sent again is a new one.
+/// The inode of each file and directory below `vessel`: a file sent again has a new one.
 fn inodes(vessel: &Path) -> BTreeMap<PathBuf, u64> {
     use std::os::unix::fs::MetadataExt;
     let entries = ["bin", "tools"].into_iter().flat_map(|directory| std::fs::read_dir(vessel.join(directory)).unwrap());
-    entries.map(|entry| entry.unwrap().path()).map(|path| (path.clone(), std::fs::symlink_metadata(&path).unwrap().ino())).collect()
+    let held = entries.map(|entry| entry.unwrap().path()).map(|path| (std::fs::symlink_metadata(&path).unwrap(), path));
+    held.filter(|(metadata, _)| !metadata.is_symlink()).map(|(metadata, path)| (path, metadata.ino())).collect()
 }
 
-// Whatever layers a vessel was given before, through this handle or an earlier daemon's, and
-// whichever of those pushes broke off part way, a push that succeeds leaves the vessel with its
-// whole layer; and a daemon that restarts and pushes that layer again sends nothing.
+// Whatever layers a vessel was given before, through this handle or an earlier daemon's, whichever
+// of those pushes broke off part way, and whichever generation a daemon that keeps no record
+// selected in between, a push that succeeds leaves the vessel with its whole layer; and a daemon
+// that restarts and pushes that layer again sends no file.
 #[hegel::test]
 fn a_push_brings_any_vessel_to_its_layer_and_repeats_nothing(tc: hegel::TestCase) {
     use hegel::generators as gs;
@@ -87,6 +89,10 @@ fn a_push_brings_any_vessel_to_its_layer_and_repeats_nothing(tc: hegel::TestCase
         for _ in 0..tc.draw(gs::integers::<usize>().min_value(1).max_value(5)) {
             if tc.draw(gs::booleans()) {
                 runner = handle();
+                let current = vessel.join("tools/current");
+                if tc.draw(gs::booleans()) && std::fs::remove_file(&current).is_ok() {
+                    std::os::unix::fs::symlink("0".repeat(64), &current).unwrap();
+                }
             }
             let generation = Generation::draw(&tc);
             let tool = generation.tool(&host, &vessel);

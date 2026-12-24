@@ -582,13 +582,19 @@ impl AgentRunner {
         Ok(())
     }
 
-    /// The tool layer the vessel records it has; empty for a vessel that records none it can read.
+    /// The files the vessel records its tool layer has; none for a vessel without a record it can
+    /// read. Its links are left out, so each new handle sends them: a daemon that keeps no record
+    /// may have selected another generation since.
     async fn recorded_layer(&self, path: &Path) -> Result<LayerRecord, String> {
         match self.client().await?.read_bytes(path, LAYER_RECORD_LIMIT).await {
-            Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_else(|error| {
-                tracing::warn!(path = %path.display(), %error, "the vessel's record of its tools is unreadable; sending them all");
-                LayerRecord::new()
-            })),
+            Ok(bytes) => {
+                let mut recorded = serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+                    tracing::warn!(path = %path.display(), %error, "the vessel's record of its tools is unreadable; sending them all");
+                    LayerRecord::new()
+                });
+                recorded.retain(|_, entry| matches!(entry, LayerEntry::File { .. }));
+                Ok(recorded)
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(LayerRecord::new()),
             Err(error) => Err(format!("read the vessel's record of its tools {}: {error}", path.display())),
         }

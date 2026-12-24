@@ -723,7 +723,7 @@ async fn a_restarted_flotillad_takes_back_its_vessel_and_sends_only_what_differs
     };
     let (first, second) = ("1".repeat(64), "2".repeat(64));
     let set = settings(agent).await;
-    let sent = [inode(&cli), inode(&tools.join("current")), inode(&tools.join(&first).join("cleat"))];
+    let sent = [inode(&cli), inode(&tools.join(&first).join("cleat"))];
 
     for generation in [&first, &second] {
         generation.clone_into(&mut stand_in.generation.lock().expect("generation"));
@@ -748,8 +748,7 @@ async fn a_restarted_flotillad_takes_back_its_vessel_and_sends_only_what_differs
         assert_eq!(fs::read_link(tools.join("current")).expect("current"), Path::new(generation), "its tools are selected");
         assert_eq!(fs::read_to_string(tools.join("current/cleat")).expect("cleat"), *generation);
         let kept = [inode(&cli), inode(&tools.join(&first).join("cleat"))];
-        assert_eq!(kept, [sent[0], sent[2]], "what the vessel had is not sent again");
-        assert_eq!(inode(&tools.join("current")) == sent[1], *generation == first, "nothing is sent for the tools it has");
+        assert_eq!(kept, sent, "a file the vessel had is not sent again");
     }
 
     held(stand_in.handle().await.expect("its handle").destroy()).await.expect("destroy");
