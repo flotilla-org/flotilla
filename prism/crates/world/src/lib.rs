@@ -545,6 +545,13 @@ mod medium;
 pub use medium::MediumProfile;
 mod options;
 pub use options::{GeometryPolicy, LightColors, MeterScope, RendererOptions, RendererStartup};
+/// For `examples/dxil.rs`: the pass whose HLSL wgpu is generating on this thread.
+pub use render::dxil::capture_key as dxil_capture_key;
+/// Passes that loaded precompiled DXIL, and passes wgpu compiled instead
+/// (theirs missing or refused), in this process so far.
+pub use render::dxil::status as dxil_status;
+/// The first line `examples/dxil.rs` writes to a DXIL set's `manifest.txt`.
+pub use render::dxil::MANIFEST_VERSION as DXIL_MANIFEST_VERSION;
 pub use render::{DepthPolicy, SurfaceRequirements};
 mod render;
 #[cfg(feature = "pass-timing")]

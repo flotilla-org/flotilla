@@ -12,6 +12,7 @@ glam = { version = "0.33", features = ["bytemuck"] }
 bytemuck = {version="1",features=["derive"]}
 
 [dev-dependencies]
+log = "0.4"
 png.workspace = true
 
 [features]

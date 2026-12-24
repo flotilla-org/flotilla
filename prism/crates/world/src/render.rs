@@ -112,6 +112,7 @@ use plan::{Step, WaterTargets};
 mod adaptive;
 mod composite;
 mod depth;
+pub(crate) mod dxil;
 mod pipeline;
 use crate::{RendererOptions, RendererStartup};
 pub use depth::Policy as DepthPolicy;
@@ -1065,9 +1066,13 @@ impl Renderer {
             shadow_layouts: &mut shadow_layouts,
             device,
             world: &module,
+            world_source: world_shader!(""),
             guide: &guide_module,
+            guide_source: include_str!("guide.wgsl"),
             #[cfg(feature = "water")]
             spray: &spray_module,
+            #[cfg(feature = "water")]
+            spray_source: include_str!("spray.wgsl"),
             depth,
             defer: options.defer_effects,
             trace: startup.trace,
@@ -1123,6 +1128,7 @@ impl Renderer {
             });
             let mut variant = pipeline::Factory {
                 world: &module,
+                world_source: include_str!("rigid.wgsl"),
                 shadow_layouts: &mut *factory.shadow_layouts,
                 ..factory
             };

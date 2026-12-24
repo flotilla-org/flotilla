@@ -37,6 +37,8 @@ pub(super) fn pipelines(
     desc: &RenderPipelineDescriptor<'_>,
     lights: &[BindGroupEntry<'_>],
     enabled: bool,
+    // Precompiled screenFar, when the vertex module is precompiled too.
+    far: Option<&ShaderModule>,
 ) -> (RenderPipeline, Option<RenderPipeline>) {
     if !enabled {
         return (d.create_render_pipeline(desc), None);
@@ -51,6 +53,9 @@ pub(super) fn pipelines(
     paired.depth_stencil.as_mut().unwrap().depth_compare = Some(CompareFunction::GreaterEqual);
     if fs == Some("sky") {
         paired.vertex.entry_point = Some("screenFar");
+        if let Some(far) = far {
+            paired.vertex.module = far;
+        }
     }
     (forward, Some(d.create_render_pipeline(&paired)))
 }
@@ -109,6 +114,10 @@ pub(super) fn shared_layout(
             entry(2, image),
         ])),
         Some("developDisc") => Some(layout(&[entry(3, storage), entry(4, storage)])),
+        // Only precompiled DX12 shaders give these an explicit layout.
+        Some("finish" | "reveal" | "finishCel" | "revealCel") => {
+            Some(layout(&[entry(0, filter), entry(1, image)]))
+        }
         _ => None,
     };
     let groups = [Some(&lighting), inputs.as_ref()];
