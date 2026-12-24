@@ -561,6 +561,7 @@ pub mod meter;
 pub mod motion;
 #[cfg(feature = "soundstage")]
 pub mod observatory;
+pub mod picture;
 #[cfg(test)]
 mod support;
 #[cfg(test)]

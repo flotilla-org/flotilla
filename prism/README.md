@@ -235,3 +235,19 @@ directory to save five 512 × 256 RGBA8 sRGB frames.
 ```sh
 cargo test --locked -p prism-world --features performance --lib -- point_strip_and_sun named_strip_lights --ignored --nocapture --test-threads=1
 ```
+
+## Pictures in a custom material
+
+Decode on a worker and give [`picture::MipChain::from_srgba8`](crates/world/src/picture.rs)
+tightly packed RGBA8 rows. Width and height must each be a power of two.
+The chain averages colour in linear light. Choose `Alpha::Data` for terrain
+height or lit windows. For foliage, extend the leaf colour under transparent
+pixels and choose `Alpha::Cutout`. Test against 0.5 in the fragment shader.
+A bounded alpha scale approximates the original solid fraction where both
+dimensions are at least four texels. Ties can prevent an exact match.
+Smaller levels use unscaled averages.
+
+Call `picture::upload_array(device, queue, &chains)` once per device with
+equal-sized layers in shader index order. Bind the returned sRGB view as
+a filterable 2D array with your own sampler. You can drop the CPU chains
+after upload. The layer owns UVs, material shading and any shadow cut-out.
