@@ -111,6 +111,9 @@ pub struct PreviewOption {
     /// Why no draw settles on this option, though a start may choose it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub never_drawn: Option<String>,
+    /// For a model: the harness that goes with it where a start chooses the model and no harness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

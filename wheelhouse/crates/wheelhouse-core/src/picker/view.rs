@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use super::preview::{Field, Offer, Preview, SourceKind};
+use super::preview::{Clash, Field, Offer, Preview, SourceKind};
 use super::{Chosen, Form, PROJECT, REASON, TITLE};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -97,6 +97,10 @@ pub struct Trouble {
 /// Shown in place of a value flotilla has yet to answer.
 const ASKING: &str = "…";
 
+const NOT_SET: &str = "not set";
+const YOUR_PICK: &str = "your choice";
+const LAST_TIME: &str = "your choice last time";
+
 /// How a person sets `field`.
 pub(super) fn kind(field: &Field) -> RowKind {
     match field.name.as_str() {
@@ -109,7 +113,7 @@ pub(super) fn kind(field: &Field) -> RowKind {
 
 /// The order the rows show in: what most starts change first.
 fn rank(field: &Field) -> usize {
-    let order = [PROJECT, "harness", "model", "placement", REASON, "account", "inputs", "surface", "needs", "promises", "features", TITLE];
+    let order = [PROJECT, "model", "harness", "placement", REASON, "account", "inputs", "surface", "needs", "promises", "features", TITLE];
     let name = field.name.split('.').next().unwrap_or_default();
     order.iter().position(|held| *held == name).unwrap_or(order.len())
 }
@@ -149,15 +153,8 @@ impl Form {
         let roles = known.fields.iter().filter(|field| field.name == "harness").count();
         for field in fields {
             let row = self.row_of(known, field, settled.is_some(), roles > 1);
-            // An agent's model is one more thing to read for each of several.
-            let usual = field.name == PROJECT || field.name == "harness" || (field.name == "model" && roles == 1 && value(field).is_some());
-            if usual || row.own {
-                let text = match (field.name.as_str(), &field.role) {
-                    ("harness" | "model" | "account", Some(role)) if roles > 1 => format!("{role}: {}", row.value),
-                    (PROJECT | "harness" | "model" | "placement", _) => row.value.clone(),
-                    _ => format!("{}: {}", row.label, row.value),
-                };
-                view.chips.push(Chip { key: row.key.clone(), text, own: row.own, open: row.open && self.options });
+            if matches!(field.name.as_str(), PROJECT | "model") {
+                view.chips.push(self.chip(field, &row, row.open && self.options, roles > 1));
             }
             let empty = row.kind == RowKind::Many && row.choices.is_empty();
             if (self.options && !empty) || field.required() {
@@ -167,8 +164,8 @@ impl Form {
         if let Some(preview) = settled {
             view.changed = self.changed(preview);
             view.troubles.extend(preview.refusals.iter().map(|refusal| {
-                let own = preview.refused_field(refusal).and_then(|field| Some((field, field.key()?))).filter(|(_, key)| self.own(key));
-                let mended = own.and_then(|(field, key)| {
+                let mended = self.refused(preview, refusal).and_then(|key| {
+                    let field = preview.field(&key)?;
                     let other = self.without(&key)?;
                     let refused = other.refusals.iter().any(|held| held.field == refusal.field && held.role == refusal.role);
                     let back = other.field(&key).filter(|_| !refused)?;
@@ -204,6 +201,15 @@ impl Form {
         }
     }
 
+    fn chip(&self, field: &Field, row: &Row, open: bool, many_roles: bool) -> Chip {
+        let text = match (&field.role, row.value.as_str()) {
+            (Some(role), value) if many_roles => format!("{role}: {value}"),
+            (_, NOT_SET) => format!("{} {NOT_SET}", field.label.to_lowercase()),
+            _ => row.value.clone(),
+        };
+        Chip { key: row.key.clone(), text, own: row.own, open }
+    }
+
     fn row_of(&self, known: &Preview, field: &Field, settled: bool, many_roles: bool) -> Row {
         let key = field.key().unwrap_or_default();
         let chosen = self.chosen.get(&key);
@@ -213,9 +219,10 @@ impl Form {
             Some(chosen) => chosen.values.iter().map(|value| named(field, value)).collect::<Vec<_>>().join(", "),
             None => self.project.as_deref().map(|project| named(field, project)).unwrap_or_default(),
         };
-        let flotillas = || match settled {
-            true => value(field).unwrap_or_else(|| "not set".to_owned()),
-            false => ASKING.to_owned(),
+        let flotillas = || match (settled, self.goes_with(&key)) {
+            (false, _) => ASKING.to_owned(),
+            (true, Some((_, harness))) => named(field, harness),
+            (true, None) => value(field).unwrap_or_else(|| NOT_SET.to_owned()),
         };
         let mut row = Row {
             kind,
@@ -247,7 +254,10 @@ impl Form {
         let held = |offer: &Offer| match chosen {
             Some(chosen) => chosen.values.contains(&offer.value),
             None if key == PROJECT && self.project.is_some() => self.project.as_ref() == Some(&offer.value),
-            None => settled && holds(&field.value, &offer.value),
+            None => match self.goes_with(&key) {
+                Some((_, harness)) => offer.value == harness,
+                None => settled && holds(&field.value, &offer.value),
+            },
         };
         row.choices = match field.input_type.as_deref() {
             Some("flag") => ["true", "false"]
@@ -263,7 +273,7 @@ impl Form {
                 .options
                 .iter()
                 .map(|offer| {
-                    let (note, dimmed) = self.note(known, offer);
+                    let (note, dimmed) = self.note(known, field, offer);
                     Choice {
                         value: offer.value.clone(),
                         label: named(field, &offer.value),
@@ -280,15 +290,18 @@ impl Form {
     }
 
     /// What `offer` says of itself: why it cannot be chosen, or what choosing it would change.
-    fn note(&self, known: &Preview, offer: &Offer) -> (String, bool) {
+    fn note(&self, known: &Preview, field: &Field, offer: &Offer) -> (String, bool) {
         if let Some(refused) = &offer.refused {
             return (refused.clone(), true);
         }
-        let Some(first) = offer.clashes.first() else {
+        // A harness that only goes with the model changes with it.
+        let follows = |clash: &&Clash| field.name == "model" && clash.field == "harness" && self.clashing(clash).is_empty();
+        let clashes: Vec<&Clash> = offer.clashes.iter().filter(|clash| !follows(clash)).collect();
+        let Some(first) = clashes.first() else {
             let undrawn = offer.never_drawn.as_ref().map(|why| format!("never drawn, only chosen: {why}"));
             return (undrawn.or_else(|| offer.help.clone()).unwrap_or_default(), false);
         };
-        let mut dropped: Vec<String> = offer.clashes.iter().flat_map(|clash| self.clashing(clash)).collect();
+        let mut dropped: Vec<String> = clashes.iter().flat_map(|clash| self.clashing(clash)).collect();
         dropped.dedup();
         let names: Vec<String> = dropped.iter().filter_map(|key| known.field(key)).map(|field| field.label.to_lowercase()).collect();
         match names.is_empty() {
@@ -299,11 +312,11 @@ impl Form {
 
     fn source(&self, field: &Field, key: &str, chosen: Option<&Chosen>, settled: bool) -> String {
         if let Some(chosen) = chosen {
-            return if chosen.last_time { "your choice last time" } else { "your choice" }.to_owned();
+            return if chosen.last_time { LAST_TIME } else { YOUR_PICK }.to_owned();
         }
         if key == PROJECT {
             if self.project.is_some() {
-                return "your choice".to_owned();
+                return YOUR_PICK.to_owned();
             }
             if self.origin.is_some() {
                 return "the project you were in".to_owned();
@@ -311,6 +324,9 @@ impl Form {
         }
         if !settled {
             return "asking flotilla".to_owned();
+        }
+        if let Some((model, _)) = self.goes_with(key) {
+            return format!("goes with {model}");
         }
         let named = |what: &str| match &field.source.name {
             Some(name) => format!("set by the {name} {what}"),

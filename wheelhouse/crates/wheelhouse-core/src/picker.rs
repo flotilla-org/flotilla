@@ -9,7 +9,7 @@ use std::mem::take;
 
 use serde::{Deserialize, Serialize};
 
-use preview::{Clash, Field, Preview};
+use preview::{Clash, Field, Preview, Refusal};
 pub use view::{Chip, Choice, Row, RowKind, Tile, Trouble, View};
 
 /// Where `+` was pressed: a local group, a project, or neither.
@@ -296,6 +296,7 @@ impl Form {
             }
             self.undone.clear();
             self.answer = Some((request, answer));
+            self.leave_harnesses();
         } else if self.settled().is_some_and(|preview| self.undoable(preview).iter().any(|key| request == self.request(Some(key)))) {
             self.undone.insert(request, answer);
         }
@@ -349,7 +350,26 @@ impl Form {
             self.row = None;
         }
         self.texts += 1;
+        self.leave_harnesses();
         Ok(())
+    }
+
+    /// The model chosen for the harness row `key`'s capability, and the harness flotilla says goes
+    /// with it.
+    fn goes_with(&self, key: &str) -> Option<(&str, &str)> {
+        let model = format!("model={}", key.strip_prefix("harness=")?);
+        let chosen = self.chosen.get(&model)?.values.first()?;
+        let offer = self.known.as_ref()?.field(&model)?.options.iter().find(|offer| offer.value == *chosen)?;
+        Some((chosen, offer.harness.as_deref()?))
+    }
+
+    /// A last start's harness that only went with its model goes with this one's.
+    fn leave_harnesses(&mut self) {
+        let goes = |key: &String, chosen: &Chosen| {
+            chosen.last_time && self.goes_with(key).is_some_and(|(_, harness)| chosen.values.first().is_some_and(|held| held == harness))
+        };
+        let left: Vec<String> = self.chosen.iter().filter(|(key, chosen)| goes(key, chosen)).map(|(key, _)| key.clone()).collect();
+        self.chosen.retain(|key, _| !left.contains(key));
     }
 
     /// The person's own choices `clash` is about.
@@ -432,7 +452,7 @@ impl Form {
             project: self.project_name()?,
             workflow: self.workflow.clone()?,
             brief: message.to_owned(),
-            choices: self.choices(),
+            choices: self.choices(None),
         })
     }
 
@@ -462,6 +482,7 @@ impl Form {
             }
             _ => Chosens::new(),
         };
+        self.leave_harnesses();
     }
 
     /// The project the start goes to: the one chosen, or `+` was pressed in, or flotilla's own.
@@ -470,8 +491,18 @@ impl Form {
         self.project.clone().or_else(|| self.origin.clone()).or_else(flotillas)
     }
 
-    fn choices(&self) -> Choices {
-        Choices(self.chosen.iter().map(|(key, chosen)| (key.clone(), chosen.values.clone())).collect())
+    /// The person's choices, less `without`'s, and the harness that goes with each model chosen
+    /// without one.
+    fn choices(&self, without: Option<&str>) -> Choices {
+        let own = self.chosen.iter().filter(|(key, _)| without != Some(key.as_str()));
+        let mut choices: BTreeMap<_, _> = own.map(|(key, chosen)| (key.clone(), chosen.values.clone())).collect();
+        let harnesses: Vec<String> = choices.keys().filter_map(|key| Some(format!("harness={}", key.strip_prefix("model=")?))).collect();
+        for key in harnesses {
+            if let Some((_, harness)) = self.goes_with(&key) {
+                choices.entry(key).or_insert_with(|| vec![harness.to_owned()]);
+            }
+        }
+        Choices(choices)
     }
 
     fn request(&self, without: Option<&str>) -> Request {
@@ -480,7 +511,7 @@ impl Form {
         request.extend(project.map(|project| format!("--project={project}")));
         request.extend(self.workflow.as_ref().map(|workflow| format!("--workflow={workflow}")));
         // The title changes nothing else, so typing one asks nothing.
-        request.extend(self.choices().without(TITLE).without(without.unwrap_or_default()).flags());
+        request.extend(self.choices(without).without(TITLE).flags());
         request
     }
 
@@ -494,9 +525,18 @@ impl Form {
         self.chosen.contains_key(key) || (key == PROJECT && self.project.is_some())
     }
 
+    /// The person's choice `refusal` is of: a harness that goes with a model is there by the model.
+    fn refused(&self, preview: &Preview, refusal: &Refusal) -> Option<String> {
+        let key = preview.refused_field(refusal)?.key()?;
+        match self.goes_with(&key).filter(|_| !self.own(&key)) {
+            Some(_) => Some(key.replacen("harness=", "model=", 1)),
+            None => Some(key).filter(|key| self.own(key)),
+        }
+    }
+
     /// The person's choices the screen offers to undo: the open row's, and those refused.
     fn undoable(&self, preview: &Preview) -> Vec<String> {
-        let refused = preview.refusals.iter().filter_map(|refusal| preview.refused_field(refusal)?.key());
+        let refused = preview.refusals.iter().filter_map(|refusal| self.refused(preview, refusal));
         self.row.iter().cloned().chain(refused).filter(|key| self.own(key)).collect()
     }
 }

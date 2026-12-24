@@ -798,7 +798,15 @@ fn role_fields(
                 .then(|| crate::agent_draw::model_refusal(weights, family, drawing.surface, &declared_shapes, accounts))
                 .flatten();
             let never_drawn = crate::agent_draw::model_never_drawn(weights, &role.capability, family);
-            PreviewOption { value: family.clone(), clashes: clash.into_iter().collect(), refused, never_drawn, ..Default::default() }
+            let harness = crate::agent_draw::harness_for(weights, family, drawing.surface, &declared_shapes, accounts).map(str::to_owned);
+            PreviewOption {
+                value: family.clone(),
+                clashes: clash.into_iter().collect(),
+                refused,
+                never_drawn,
+                harness,
+                ..Default::default()
+            }
         })
         .collect();
     if let Some(requested) = requested_model.filter(|model| !crate::agent_draw::known_model(weights, model)) {

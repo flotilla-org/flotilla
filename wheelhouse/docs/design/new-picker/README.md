@@ -41,6 +41,13 @@ Terminal and Empty workspace are Wheelhouse's own, and need no answer.
 - Only the person's choices are sent, so only those restrict the others; a
   value flotilla picks moves by itself. The person's are drawn as text, all
   others in the secondary grey.
+- Under the message box are the project and the model of each agent, whatever
+  is chosen. A model that is not set says so there.
+- A model picked with no harness brings the harness that goes with it, which
+  flotilla names in the model's option. It is sent with the model, so the start
+  uses the one shown. It is no pick: it has no Undo, changes with the model, and
+  the models it does not run are not said to clash. Remembered with its model,
+  it is still the model's.
 - A draw shows as "Usually codex", or "Either main or second" when none is
   likelier, until the start settles it.
 - One preview runs at a time. While an answer is due, and when flotilla cannot

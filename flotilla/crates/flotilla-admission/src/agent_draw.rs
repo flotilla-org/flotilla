@@ -186,6 +186,19 @@ pub fn harnesses_running<'a>(
     weights.harnesses.iter().filter_map(runs).collect()
 }
 
+/// The harness that goes with the family `model`: of those that run it, the one a draw is likeliest
+/// to settle on, or the first where none is ever drawn.
+pub fn harness_for<'a>(
+    weights: &'a DispatchWeightsSpec,
+    model: &str,
+    surface: DispatchSurface,
+    shapes_of: ShapesOf<'_>,
+    accounts: AccountsOf<'_>,
+) -> Option<&'a str> {
+    let weight = |name: &str| weights.harnesses[name].weight.0;
+    harnesses_running(weights, model, surface, shapes_of, accounts).into_iter().rev().max_by(|a, b| weight(a).total_cmp(&weight(b)))
+}
+
 /// Why a start that chose the family `model` would be refused, whatever harness it chose.
 pub fn model_refusal(
     weights: &DispatchWeightsSpec,

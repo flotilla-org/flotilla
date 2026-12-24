@@ -71,6 +71,8 @@ pub struct Offer {
     pub refused: Option<String>,
     /// Why no draw settles on it, though it can be chosen.
     pub never_drawn: Option<String>,
+    /// For a model: the harness that goes with it.
+    pub harness: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

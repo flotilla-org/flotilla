@@ -16,6 +16,7 @@ fn preview(request: &[String]) -> String {
     let agent = flag(request, "agent").and_then(|agent| agent.strip_prefix("code=")).unwrap_or_default();
     let (harness, model) = agent.split_once(':').unwrap_or((agent, ""));
     let runs = |harness: &str, model: &str| RUNS.iter().any(|(name, models)| *name == harness && models.contains(&model));
+    let runner = |model: &str| RUNS.iter().find(|(_, models)| models.contains(&model)).expect("a model").0;
     let clash = |field: &str, a: &str, b: &str| json!([{ "field": field, "role": "coder", "reason": format!("{a} does not run {b}") }]);
     let harnesses: Vec<Value> = RUNS
         .iter()
@@ -27,8 +28,8 @@ fn preview(request: &[String]) -> String {
     let models: Vec<Value> = ["opus", "sonnet", "astra"]
         .iter()
         .map(|name| match harness.is_empty() || runs(harness, name) {
-            true => json!({ "value": name }),
-            false => json!({ "value": name, "clashes": clash("harness", harness, name) }),
+            true => json!({ "value": name, "harness": runner(name) }),
+            false => json!({ "value": name, "harness": runner(name), "clashes": clash("harness", harness, name) }),
         })
         .collect();
     let chosen = |value: &str| json!({ "value": value, "source": { "kind": "request" } });
@@ -42,8 +43,8 @@ fn preview(request: &[String]) -> String {
             (chosen(harness), json!({ "value": models[0], "source": { "kind": "project", "name": "flotilla" } }))
         }
         ("", model) => {
-            let (runner, _) = RUNS.iter().find(|(_, models)| models.contains(&model)).expect("a model");
-            (json!({ "value": runner, "source": { "kind": "draw" }, "odds": [{ "value": runner, "chance": 1.0 }] }), chosen(model))
+            let odds = json!([{ "value": runner(model), "chance": 1.0 }]);
+            (json!({ "value": runner(model), "source": { "kind": "draw" }, "odds": odds }), chosen(model))
         }
         (harness, model) => (chosen(harness), chosen(model)),
     };
@@ -179,7 +180,7 @@ fn each_value_shows_where_it_comes_from_and_a_draw_never_as_settled() {
     assert_eq!(row(&form, "Title").placeholder, "");
     assert_eq!(row(&form, "Title").source, "the first message, cut short");
     let chips: Vec<_> = form.view().chips.into_iter().map(|chip| (chip.text, chip.own)).collect();
-    assert_eq!(chips, [("Flotilla".into(), false), ("Usually codex".into(), false), ("Usually astra".into(), false)]);
+    assert_eq!(chips, [("Flotilla".into(), false), ("Usually astra".into(), false)]);
 }
 
 #[test]
@@ -200,6 +201,58 @@ fn until_flotilla_answers_its_values_are_not_shown() {
     answer(&mut form);
     assert_eq!(says(&form, "Model"), pair("sonnet", "your choice"));
     assert!(form.start("Go").is_ok());
+}
+
+#[test]
+fn a_model_picked_alone_brings_the_harness_that_goes_with_it() {
+    let mut form = on("talk", &Memory::default());
+    let options = |form: &Form, label: &str| -> Vec<(String, String, bool)> {
+        row(form, label).choices.into_iter().map(|choice| (choice.value, choice.note, choice.dimmed)).collect()
+    };
+    form.choose("model=code", "opus", &Memory::default()).unwrap();
+    answer(&mut form);
+    assert_eq!((says(&form, "Harness"), row(&form, "Harness").own), (pair(CLAUDE, "goes with opus"), false));
+    assert!(form.start("Go").unwrap().argv(&[], "go").contains(&"--agent=code=claude-code:opus".to_owned()));
+    let codex = ("codex".to_owned(), "codex does not run opus · will change model".to_owned(), true);
+    assert_eq!(options(&form, "Harness")[1], codex, "one that cannot run it stays, and says why");
+    assert_eq!(
+        options(&form, "Model")[2],
+        ("astra".to_owned(), String::new(), false),
+        "it changes with the model, so it clashes with none"
+    );
+
+    form.choose("model=code", "astra", &Memory::default()).unwrap();
+    answer(&mut form);
+    assert_eq!((says(&form, "Harness"), form.view().changed), (pair("codex", "goes with astra"), String::new()));
+
+    // Remembered, it is still the model's harness and no pick.
+    let mut memory = Memory::default();
+    memory.started(&form.start("Go").unwrap());
+    let form = on("talk", &memory);
+    assert_eq!((says(&form, "Model"), says(&form, "Harness")), (pair("astra", "your choice last time"), pair("codex", "goes with astra")));
+}
+
+#[test]
+fn the_chips_are_the_project_and_the_model_whatever_is_chosen() {
+    let mut form = on("talk", &Memory::default());
+    let chips = |form: &Form| form.view().chips.into_iter().map(|chip| (chip.key, chip.text)).collect::<Vec<_>>();
+    let expect = |model: &str| [("project".to_owned(), "Flotilla".to_owned()), ("model=code".to_owned(), model.to_owned())];
+    for (key, value) in [("harness=code", CLAUDE), ("placement", "on-feta"), ("features", "wire")] {
+        form.choose(key, value, &Memory::default()).unwrap();
+    }
+    answer(&mut form);
+    assert_eq!(chips(&form), expect("opus"));
+    form.choose("model=code", "sonnet", &Memory::default()).unwrap();
+    answer(&mut form);
+    assert_eq!(chips(&form), expect("sonnet"));
+
+    let request = form.request(None);
+    let mut document: Value = serde_json::from_str(&preview(&request)).unwrap();
+    let fields = document["fields"].as_array_mut().unwrap();
+    fields.iter_mut().find(|field| field["name"] == "model").unwrap()["value"] = json!(null);
+    form.undo("model=code", &Memory::default());
+    form.answered(form.request(None), Ok(&document.to_string()));
+    assert_eq!(chips(&form), expect("model not set"));
 }
 
 #[test]
@@ -349,7 +402,10 @@ fn choices_are_remembered_per_project_and_workflow_without_the_title() {
     let mut memory = Memory::default();
     memory.started(&form.start("Go").unwrap());
     let memory: Memory = serde_json::from_str(&serde_json::to_string(&memory).unwrap()).unwrap();
-    assert_eq!(memory.choices("flotilla", "talk"), Choices::new([("model=code".into(), vec!["sonnet".into()])]));
+    assert_eq!(
+        memory.choices("flotilla", "talk"),
+        Choices::new([("harness=code".into(), vec![CLAUDE.into()]), ("model=code".into(), vec!["sonnet".into()])])
+    );
     assert_eq!(memory.choices("flotilla", "build"), Choices::default());
     assert_eq!(memory.choices("fleet", "talk"), Choices::default());
 

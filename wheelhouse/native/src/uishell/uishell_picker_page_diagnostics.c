@@ -88,7 +88,7 @@ uishell_picker_canned_preview(const WheelhouseText *argv, size_t count, Wheelhou
     B32 runs = !harness.size || str8_match(harness, harnesses[m == 2], 0);
     String8 clash = runs ? str8_zero() : push_str8f(arena, ",'clashes':[{'field':'harness','role':'coder','reason':'%S does not run %S'}]", harness, models[m]);
     char *undrawn = m == 3 ? ",'never_drawn':'the dispatch weights give it none for `code`'" : "";
-    model_options = push_str8f(arena, "%S%s{'value':'%S'%S%s}", model_options, m ? "," : "", models[m], clash, undrawn);
+    model_options = push_str8f(arena, "%S%s{'value':'%S','harness':'%S'%S%s}", model_options, m ? "," : "", models[m], harnesses[m == 2], clash, undrawn);
   }
   char *of_coder = "'role':'coder','capability':'code'";
   char *harness_source = "'source':{'kind':'draw'},'odds':[{'value':'codex','chance':0.7},{'value':'claude-code','chance':0.3}]";
@@ -354,7 +354,7 @@ uishell_picker_diag_state(UIShell_PickerDiag *d, UIShell_PickerShot shot)
   }
   if(shot >= UIShell_PickerShot_ChoseHarness)
   {
-    ok = ok && uishell_picker_diag_click(d, str8_lit("###picker_harness=code_chip")) && uishell_picker_diag_click(d, str8_lit("###picker_harness=code_0_choice")) &&
+    ok = ok && uishell_picker_diag_click(d, options) && uishell_picker_diag_click(d, str8_lit("###picker_harness=code_setting")) && uishell_picker_diag_click(d, str8_lit("###picker_harness=code_0_choice")) &&
          uishell_picker_diag_click(d, model);
     if(shot == UIShell_PickerShot_ChoseHarness) { return ok; }
     ok = ok && uishell_picker_diag_click(d, str8_lit("###picker_model=code_0_choice")) && uishell_picker_diag_click(d, model);
@@ -456,10 +456,10 @@ uishell_picker_page_diagnostics(RD_WindowState *ws)
   uishell_picker_canned.texts = 0;
 
   uishell_picker_diag_state(d, UIShell_PickerShot_Unreachable);
-  PageCheck(!uishell_picker_diag_shows(str8_lit("Usually codex")) && uishell_picker_diag_shows(str8_lit("…")), "with flotilla unreachable no value is shown");
+  PageCheck(!uishell_picker_diag_shows(str8_lit("Usually astra")) && uishell_picker_diag_shows(str8_lit("…")), "with flotilla unreachable no value is shown");
   uishell_picker_canned.unreachable = 0;
   uishell_picker_diag_click(d, str8_lit("###picker_trouble_0_link"));
-  PageCheck(uishell_picker_diag_shows(str8_lit("Usually codex")), "Try again asks again");
+  PageCheck(uishell_picker_diag_shows(str8_lit("Usually astra")), "Try again asks again");
 
   //- The keyboard alone: a tile, the message, a choice and the start.
   uishell_picker_diag_state(d, UIShell_PickerShot_First);
@@ -468,7 +468,9 @@ uishell_picker_page_diagnostics(RD_WindowState *ws)
   PageCheck(reached && (ringed->flags & UI_BoxFlag_DrawBorder), "Tab reaches a tile, and shows it has");
   uishell_picker_diag_key(d, WM_Key_Return, 0);
   uishell_picker_diag_type(d, str8_lit("Fix the resize"));
-  B32 chosen = uishell_picker_diag_tab_to(d, str8_lit("###picker_harness=code_chip"));
+  B32 chosen = uishell_picker_diag_tab_to(d, str8_lit("###picker_options_chip"));
+  uishell_picker_diag_key(d, WM_Key_Return, 0);
+  chosen = chosen && uishell_picker_diag_tab_to(d, str8_lit("###picker_harness=code_setting"));
   uishell_picker_diag_key(d, WM_Key_Return, 0);
   chosen = chosen && uishell_picker_diag_tab_to(d, str8_lit("###picker_harness=code_0_choice"));
   uishell_picker_diag_key(d, WM_Key_Return, 0);
