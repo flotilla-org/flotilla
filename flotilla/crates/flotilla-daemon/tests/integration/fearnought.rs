@@ -6,11 +6,13 @@ use std::time::Duration;
 
 use flotilla_daemon_testkit::daemon::TestDaemon;
 use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FEEDER_FULFILMENT_KIND, FLEET_PROJECT};
+use flotilla_environment::environment::dummy::AGENT_HELLO;
 use flotilla_protocol::{commands::CommandValue, table::Row, CommandAction, CrewCommandContext};
 use flotilla_resources::DispatchWeightsSpec;
+use flotilla_session_log_shipper::Generation;
 use tender_types::{api::PublicationEntry, Availability};
 
-use crate::{dummy_accounts::declare, host_direct_kind};
+use crate::{dummy_accounts::declare, host_direct_kind, lines, moved_crews::tell, session_logs::shipped_log};
 
 /// Starts a convoy of the coder mix on `kind`, its coder chosen as `choice`.
 async fn start(daemon: &TestDaemon, name: &str, kind: &str, choice: &str) -> CommandValue {
@@ -1038,4 +1040,163 @@ async fn a_crews_conversation_is_read_and_driven_by_its_address() {
     assert!(page.contains("answered: allow"), "{page}{why}");
     let (code, _, why) = fearnought(&["read", "no-such-crew"]).await;
     assert!(code == Some(1) && why.contains("no-such-crew"), "{why}");
+}
+
+/// A coder run as a feeder aboard a vessel of the dummy vendor, whose agent answers when told to.
+struct Aboard {
+    daemon: TestDaemon,
+    convoy: String,
+    session: String,
+    thread: String,
+    vessel: String,
+    /// Its server's socket.
+    socket: std::path::PathBuf,
+}
+
+impl Aboard {
+    async fn start() -> Self {
+        let daemon = TestDaemon::builder().tender(true).session_log_store(true).start().await;
+        let started = start(&daemon, "aboard", DUMMY_FEEDER_FULFILMENT_KIND, "coding=dummy:feeder").await;
+        assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
+        let convoy = convoy_named(&daemon, "aboard").await;
+        let running = daemon.wait_row("the coder's feeder running", "process", "", |row| text(row, "state") == "Realised").await;
+        let session = text(&running, "resource.name").to_owned();
+        let vessel = text(&running, "environment").to_owned();
+        let published = servers_until(&daemon, "the vessel's server published", |listed| !listed.is_empty()).await;
+        let socket = published[0].endpoint.clone().expect("a socket");
+        let mut aboard = Self { daemon, convoy, session, thread: String::new(), vessel, socket };
+        aboard.thread = text(&aboard.activity("Idle").await, "thread_id").to_owned();
+        aboard
+    }
+
+    /// Its AgentSession, once its activity is `activity`.
+    async fn activity(&self, activity: &str) -> Row {
+        let shown = |row: &Row| text(row, "resource.name") == self.session && text(row, "activity") == activity;
+        self.daemon.wait_row(activity, "agent_session", "", shown).await
+    }
+
+    /// Sends it message `name`, whose turn lasts until "done" is steered into it.
+    async fn tell(&self, name: &str) {
+        tell(&self.daemon, &self.convoy, name, &format!("This is {name}.\nuntil done")).await;
+    }
+
+    async fn message(&self, name: &str, state: &str) -> Row {
+        let suffix = format!("/message:{name}");
+        let ours = |row: &Row| text(row, "resource.name").ends_with(&suffix) && text(row, "state") == state;
+        self.daemon.wait_row("the message", "message", "", ours).await
+    }
+
+    /// Steers `text` into the turn it is in, as a View of its server does; "done" ends the turn.
+    async fn steer(&self, text: &str) {
+        steer(&self.socket, &self.thread, text).await;
+    }
+
+    /// The daemon stops and starts again beside a vessel whose agent is silent for `silent`: past the
+    /// first look for the vessel's server. A turn under way ends while it is down where `ends`.
+    async fn restart(mut self, silent: Duration, ends: bool) -> Self {
+        let stopped = self.daemon.stop().await;
+        assert!(stopped.vendor().silence_agent(&self.vessel, true));
+        if ends {
+            steer(&self.socket, &self.thread, "done").await;
+        }
+        self.daemon = stopped.start().await;
+        tokio::time::sleep(silent).await;
+        self
+    }
+
+    fn agent_answers(&self) {
+        assert!(self.daemon.vendor().silence_agent(&self.vessel, false));
+    }
+
+    /// Asserts that its session received message `name`, whose turn is its last, and that its agent
+    /// took it up once.
+    async fn received_once(&self, name: &str) {
+        assert_eq!(text(&self.message(name, "Settled").await, "receiver_id"), self.session);
+        self.steer("done").await;
+        self.activity("Idle").await;
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let said = format!("This is {name}.");
+        let holds = |generation: &Generation| String::from_utf8_lossy(&generation.bytes).contains(&said);
+        let log = shipped_log(&self.daemon, "dummy", &self.thread, holds).await;
+        let taken: usize = log.iter().map(|generation| String::from_utf8_lossy(&generation.bytes).matches(&said).count()).sum();
+        assert_eq!(taken, 1, "{name} was taken up once");
+        assert_eq!(self.daemon.rows("process", "").await.len(), 1, "by the feeder it had");
+    }
+}
+
+async fn steer(socket: &std::path::Path, thread: &str, text: &str) {
+    let steered = serde_json::json!({ "messages": [{ "id": text, "role": "user", "content": text }], "mode": "steer" });
+    ask(socket, reqwest::Method::POST, &format!("/threads/{thread}/run"), Some(steered)).await;
+}
+
+/// How long a vessel's agent is silent as a daemon starts: the vessel is taken up once its agent
+/// answers, or, that given up on, before it does.
+const SILENCES: [Duration; 2] = [Duration::from_secs(AGENT_HELLO.as_secs() / 2), Duration::from_secs(AGENT_HELLO.as_secs() * 2)];
+
+// Behaviour (#5479): after a restart beside a vessel not there yet, an idle feeder crew's activity
+// follows its server again, and a message sent to it is received once.
+#[tokio::test(start_paused = true)]
+async fn an_idle_feeder_crew_is_followed_again_after_a_restart() {
+    for silent in SILENCES {
+        let crew = Aboard::start().await.restart(silent, false).await;
+        crew.agent_answers();
+        crew.tell("meanwhile").await;
+        crew.activity("Working").await;
+        crew.received_once("meanwhile").await;
+    }
+}
+
+// Behaviour (#5479): a turn that ended while the daemon was down shows as ended once it is back, and
+// a message sent then is received once.
+#[tokio::test(start_paused = true)]
+async fn a_feeder_crews_turn_that_ended_while_the_daemon_was_down_shows_as_ended() {
+    for silent in SILENCES {
+        let crew = Aboard::start().await;
+        crew.tell("before").await;
+        crew.activity("Working").await;
+        crew.message("before", "Settled").await;
+        let crew = crew.restart(silent, true).await;
+        crew.agent_answers();
+        crew.activity("Idle").await;
+        crew.tell("meanwhile").await;
+        crew.received_once("meanwhile").await;
+    }
+}
+
+// Behaviour (#5479): a message sent to a feeder crew just after a restart in the middle of its turn
+// waits behind that turn, unreceived, and is received once when its agent takes it up.
+#[tokio::test(start_paused = true)]
+async fn a_message_to_a_feeder_crew_mid_turn_after_a_restart_is_received_once_taken_up() {
+    for silent in SILENCES {
+        let crew = Aboard::start().await;
+        crew.tell("before").await;
+        crew.activity("Working").await;
+        crew.message("before", "Settled").await;
+        let crew = crew.restart(silent, false).await;
+        crew.tell("meanwhile").await;
+        let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::INFO);
+        let _capture = tracing::dispatcher::set_default(&dispatch);
+        crew.agent_answers();
+        // No time passes while a run the daemon gave is under way, so these wait on reads.
+        let logged = async |parts: [&str; 2]| {
+            let mut reads = 0;
+            while lines(&logs, &parts) == 0 {
+                reads += 1;
+                assert!(reads < 5000, "no line with {parts:?}: {}", logs.text());
+                crew.daemon.rows("message", "").await;
+            }
+        };
+        logged(["a typed turn waits for its agent", &crew.session]).await;
+        logged(["prompt-submit", &crew.session]).await;
+        // Another prompt in the turn before it is not the message taken up.
+        crew.steer("And this.").await;
+        for _ in 0..200 {
+            let messages = crew.daemon.rows("message", "").await;
+            let queued = messages.iter().find(|row| text(row, "resource.name").ends_with("/message:meanwhile")).expect("the message");
+            assert_eq!((text(queued, "state"), text(queued, "receiver_id")), ("Pending", ""), "it is still queued");
+        }
+        crew.activity("Working").await;
+        crew.steer("done").await;
+        crew.received_once("meanwhile").await;
+    }
 }
