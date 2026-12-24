@@ -34,14 +34,19 @@ impl TenderLink {
         self.runtime.as_ref().ok().map(|runtime| TenderWatch::new(runtime.clone(), wake))
     }
 
-    /// The control API, this instance's own scope and its publications.
-    pub(super) async fn listing(&self) -> Result<(TenderControl, Scope, PublicationList), String> {
+    /// The control API and this instance's own scope.
+    pub(super) async fn instance(&self) -> Result<(TenderControl, Scope), String> {
         let runtime = self.runtime.as_ref().map_err(|reason| format!("no Tender runtime directory: {reason}"))?;
         let control = TenderControl::open(runtime)?;
-        let unreachable = |error: ControlError| format!("{}: {error}", control_socket(runtime).display());
-        let instance = control.identity().await.map_err(unreachable)?;
-        let listing = control.publications().await.map_err(unreachable)?;
-        Ok((control, Scope::instance(&instance.fingerprint), listing))
+        let instance = control.identity().await.map_err(|error| format!("{}: {error}", control_socket(runtime).display()))?;
+        Ok((control, Scope::instance(&instance.fingerprint)))
+    }
+
+    /// The control API, this instance's own scope and its publications.
+    pub(super) async fn listing(&self) -> Result<(TenderControl, Scope, PublicationList), String> {
+        let (control, scope) = self.instance().await?;
+        let listing = control.publications().await.map_err(|error| format!("listing Tender's publications: {error}"))?;
+        Ok((control, scope, listing))
     }
 
     pub(super) fn unreachable(&self, reason: String) {

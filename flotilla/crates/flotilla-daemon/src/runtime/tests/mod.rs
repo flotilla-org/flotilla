@@ -83,7 +83,7 @@ use flotilla_resources::{
     HostDirectEnvironmentSpec, HostSpec, HostStatus, HostStatusPatch, InputMeta, ModelProbeState,
     ObservedCheckoutSpec as ResourceObservedCheckoutSpec, Repository, RepositoryKey, RepositorySpec, RepositoryTrust, Resource,
     ResourceError, Selector, TerminalAttentionState, TerminalBrief, VesselRequirement, WorkPhase, WorkflowTemplate, WorkflowTemplateSpec,
-    CREDENTIAL_REFS_ENV, CREDENTIAL_SCOPES_ENV, MANAGED_BY_LABEL,
+    CREDENTIAL_REFS_ENV, CREDENTIAL_REF_SESSION_TAG, CREDENTIAL_SCOPES_ENV, CREDENTIAL_SCOPES_SESSION_TAG, MANAGED_BY_LABEL,
 };
 use flotilla_store::kind_ports::{KindKeyed, KindListed};
 // Some of these leave socket aliases and read-only trees, which a `tempfile` directory would not remove.
@@ -128,6 +128,7 @@ mod discovery;
 mod docker;
 #[cfg(unix)]
 mod drydock_launch;
+mod drydock_publication;
 mod engine_turns;
 mod environment_reads;
 mod environments;
