@@ -353,6 +353,19 @@ fn the_provider_reads_the_listed_tables_over_the_daemons_socket() {
     assert_eq!(edge.listings(), 1);
 }
 
+/// A table's description and rows come before it is whole, which `synced`
+/// says: until then the provider isn't connected, or a host would take rows
+/// kept from before for what the daemon says now (#5392).
+#[cfg(unix)]
+#[test]
+fn the_provider_is_connected_once_every_table_has_synced() {
+    let mut edge = Edge::serve("syncs", FakeTables::withhold_synced);
+    edge.until("the rows", |e| shown(&e.sidebar) == crewed_tree() && e.fake.watches() == 4);
+    assert!(!edge.provider.connected());
+    edge.fake.sync();
+    edge.until("the tables to sync", |e| e.provider.connected());
+}
+
 /// Streams that end are opened again: the provider isn't connected until
 /// they are, and reads the listing again once they come back. The fleet
 /// stays as it was.
