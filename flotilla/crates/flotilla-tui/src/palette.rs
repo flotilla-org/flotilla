@@ -675,7 +675,8 @@ mod tests {
     use crate::app::test_support::repo_info;
 
     fn namespaces_with_convoy(name: &str, vessels: &[&str]) -> crate::app::NamespaceMap {
-        use crate::convoy_model::{ConvoyId, ConvoyPhase, ConvoySummary, VesselSummary, WorkPhase};
+        use crate::convoy_model::{ConvoyId, ConvoySummary, VesselSummary};
+        use flotilla_protocol::result_set::{ConvoyPhase, WorkPhase};
         let convoy = ConvoySummary {
             readiness: Default::default(),
             generation: 1,

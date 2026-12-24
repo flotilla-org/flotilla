@@ -12,9 +12,8 @@ use flotilla_protocol::{
     commands::{ConvoyAutoAttach, ConvoyStartIntent, DispatchPromiseRequest},
     CommandAction, CommandValue,
 };
-use flotilla_resources::{
-    ClaimExit, Convoy, ConvoyEnsure, ConvoyEnsureSpec, ConvoyPhase, ExitDeclaration, ResourceObject, CONVERSATION_WORKFLOW,
-};
+use flotilla_resources::convoy_reads::ConvoyRead;
+use flotilla_resources::{ClaimExit, ConvoyEnsure, ConvoyEnsureSpec, ConvoyPhase, ExitDeclaration, CONVERSATION_WORKFLOW};
 
 /// A project with no repositories, as `flotilla project apply` registers one.
 const CHATS: &str = "chats";
@@ -34,18 +33,18 @@ async fn converse(fleet: &TestDaemon, project: &str, name: &str, script: &str, p
         .build();
     let started = fleet.execute(CommandAction::ConvoyStart { intent: Box::new(intent) }).await;
     assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "start {name}: {started:?}");
-    let convoy = fleet.wait("the conversation admitted", |convoy: &ResourceObject<Convoy>| convoy.spec.role == name).await;
-    convoy.metadata.name
+    let convoy = fleet.wait_convoy("the conversation admitted", |convoy: &ConvoyRead| convoy.role() == name).await;
+    convoy.launch.name
 }
 
-fn phase(name: &str, phase: ConvoyPhase) -> impl Fn(&ResourceObject<Convoy>) -> bool + '_ {
-    move |convoy| convoy.metadata.name == name && convoy.status.as_ref().is_some_and(|status| status.phase == phase)
+fn phase(name: &str, phase: ConvoyPhase) -> impl Fn(&ConvoyRead) -> bool + '_ {
+    move |convoy| convoy.launch.name == name && convoy.phase == phase
 }
 
 /// Waits for convoy `name` to land and returns its disposition.
 async fn landed(fleet: &TestDaemon, name: &str) -> Option<String> {
-    let convoy = fleet.wait("Landed", phase(name, ConvoyPhase::Landed)).await;
-    convoy.status.and_then(|status| status.disposition)
+    let convoy = fleet.wait_convoy("Landed", phase(name, ConvoyPhase::Landed)).await;
+    convoy.disposition().map(str::to_owned)
 }
 
 /// Registers the repository-less project [`CHATS`].
@@ -64,15 +63,15 @@ async fn chats(fleet: &TestDaemon) {
 async fn an_operator_ends_a_conversation_that_survived_a_restart() {
     let fleet = TestDaemon::builder().start().await;
     let name = converse(&fleet, catalog::FLEET_PROJECT, "grill", "supervisor", Vec::new()).await;
-    let active = fleet.wait("Active", phase(&name, ConvoyPhase::Active)).await;
-    let status = active.status.expect("status");
-    let snapshot = status.workflow_snapshot.expect("the frozen workflow");
+    let active = fleet.wait_convoy("Active", phase(&name, ConvoyPhase::Active)).await;
+    let status = active;
+    let snapshot = status.workflow();
     assert_eq!(snapshot.exit, Some(ExitDeclaration::Claim(ClaimExit)), "a conversation has no exit table");
-    assert!(status.promises.values().flat_map(|roles| roles.values()).all(Vec::is_empty), "{:?}", status.promises);
+    assert!(status.launch.promises.values().flat_map(|roles| roles.values()).all(Vec::is_empty), "{:?}", status.launch.promises);
 
     let fleet = fleet.restart().await;
-    let after = fleet.wait("Active after the restart", phase(&name, ConvoyPhase::Active)).await;
-    assert_eq!(after.metadata.name, name, "the conversation is the same convoy");
+    let after = fleet.wait_convoy("Active after the restart", phase(&name, ConvoyPhase::Active)).await;
+    assert_eq!(after.launch.name, name, "the conversation is the same convoy");
 
     let directory = tempfile::Builder::new().prefix("fc-").tempdir_in("/tmp").expect("socket directory");
     let socket = directory.path().join("flotilla.sock");
@@ -112,11 +111,9 @@ async fn a_crew_cannot_end_its_conversation_past_a_dispatched_promise() {
     let ledger = DispatchPromiseRequest { kind: "decision-ledger".into(), label: "grilling-notes".into(), owner: None };
     let name = converse(&fleet, catalog::FLEET_PROJECT, "eager", "ender", vec![ledger]).await;
     let stalled = fleet
-        .wait("the crew stalls on the refused end", |convoy: &ResourceObject<Convoy>| {
-            convoy.metadata.name == name && convoy.status.as_ref().is_some_and(|status| status.stalled.is_some())
-        })
+        .wait_convoy("the crew stalls on the refused end", |convoy: &ConvoyRead| convoy.launch.name == name && convoy.stalled().is_some())
         .await;
-    assert!(!stalled.status.as_ref().expect("status").phase.is_terminal(), "the refused end leaves it open");
+    assert!(!stalled.phase.is_terminal(), "the refused end leaves it open");
 
     let ended = fleet
         .execute(CommandAction::ConvoyEnd {
@@ -148,8 +145,8 @@ async fn a_conversation_runs_in_a_project_with_no_repositories() {
     let fleet = TestDaemon::builder().start().await;
     chats(&fleet).await;
     let name = converse(&fleet, CHATS, "chat", "supervisor", Vec::new()).await;
-    let active = fleet.wait("Active", phase(&name, ConvoyPhase::Active)).await;
-    assert!(active.spec.repositories.is_empty(), "{:?}", active.spec.repositories);
+    let active = fleet.wait_convoy("Active", phase(&name, ConvoyPhase::Active)).await;
+    assert!(active.launch.admission.repositories.is_empty(), "{:?}", active.launch.admission.repositories);
     let launch = flotilla_resources::convoy::launch_of(&name);
     let checkouts = fleet.rows("checkout", "").await;
     assert!(
@@ -172,7 +169,7 @@ async fn an_ensure_declared_for_an_ad_hoc_conversation_adopts_it() {
     let fleet = TestDaemon::builder().start().await;
     chats(&fleet).await;
     let name = converse(&fleet, CHATS, "keeper", "supervisor", Vec::new()).await;
-    fleet.wait("Active", phase(&name, ConvoyPhase::Active)).await;
+    fleet.wait_convoy("Active", phase(&name, ConvoyPhase::Active)).await;
 
     let ensure = ConvoyEnsureSpec::builder()
         .project_ref(CHATS.into())
@@ -204,26 +201,24 @@ async fn an_ensure_declared_for_an_ad_hoc_conversation_adopts_it() {
     assert!(matches!(applied, CommandValue::ResourceObject(_)), "apply the ensure: {applied:?}");
 
     let adopted = fleet
-        .wait("the conversation adopted", |convoy: &ResourceObject<Convoy>| {
-            convoy.metadata.name == name
-                && convoy.metadata.annotations.get(flotilla_resources::ENSURED_FROM_ANNOTATION).map(String::as_str) == Some("keeper")
+        .wait_convoy("the conversation adopted", |convoy: &ConvoyRead| {
+            convoy.launch.name == name && convoy.launch.ensured_from() == Some("keeper")
         })
         .await;
-    let status = adopted.status.expect("status");
-    assert_eq!(status.ensure_admission.map(|ensure| ensure.role), Some("keeper".to_owned()), "it carries the ensure");
+    let status = adopted;
+    assert_eq!(
+        status.launch.admission.ensure_admission.as_ref().map(|ensure| ensure.role.as_str()),
+        Some("keeper"),
+        "it carries the ensure"
+    );
     // Its ensure keeps it now, so it freezes no claim exit: kept promises no longer land it.
-    assert_eq!(status.workflow_snapshot.expect("the frozen workflow").exit, None);
+    assert_eq!(status.workflow().exit, None);
     assert!(!status.phase.is_terminal(), "{:?}", status.phase);
     // The role finds the adopted convoy as its own: a roll finds nothing to change in it.
     let rolled = fleet.execute(CommandAction::ConvoyEnsureRoll { namespace: NAMESPACE.into(), name: "keeper".into() }).await;
     let CommandValue::ResourceReconciled { message, .. } = rolled else { panic!("a roll: {rolled:?}") };
     assert!(message.contains("no configuration drift"), "{message}");
-    let keepers: Vec<_> = fleet
-        .every::<Convoy>()
-        .await
-        .into_iter()
-        .filter(|convoy| convoy.spec.role == "keeper")
-        .map(|convoy| convoy.metadata.name)
-        .collect();
+    let keepers: Vec<_> =
+        fleet.every_convoy().await.into_iter().filter(|convoy| convoy.role() == "keeper").map(|convoy| convoy.launch.name).collect();
     assert_eq!(keepers, [name], "the role keeps the adopted convoy, and no other is admitted");
 }

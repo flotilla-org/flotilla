@@ -11,27 +11,29 @@ use flotilla_resources::feeder_records::FeederRecord;
 use flotilla_resources::{
     actor_obligation,
     address::{leaf_address, record_name},
+    convoy::engine::{checkout_holder, convoy_address},
+    convoy_notes::NotePatch,
+    convoy_reads::ConvoyRead,
     crew_sessions::{self, CrewSession},
     lifecycle_reads::{record_codes, RecordSet},
     terminal_reads::{self, TerminalRead, TerminalState},
     unreadable::refused_by,
     vessel_reads::{self, VesselRead},
-    Convoy, ConvoyAttention, ConvoyPhase, ConvoyStatus, CrewWorkPhase, LeafMaker, NudgeObligation, ResourceObject, StallEvidenceSource,
-    StallNudge, StallRung, StallSupervisor, StalledCondition, Stalls, SupervisionTarget, TerminalAttention, TerminalAttentionSource,
-    TerminalAttentionState, TurnDeliveryRule, WorkPhase,
+    ConvoyAttention, ConvoyPhase, CrewWorkPhase, LeafMaker, NudgeObligation, ResourceObject, StallEvidenceSource, StallNudge, StallRung,
+    StallSupervisor, StalledCondition, Stalls, SupervisionTarget, TerminalAttention, TerminalAttentionSource, TerminalAttentionState,
+    TurnDeliveryRule, WorkPhase,
 };
 use flotilla_store::{load_metrics::carry, off_frame};
 
 use super::schedule::{Pass, SessionKey, StallSchedule, Waits, RETRY_AFTER};
 use super::sources::freshest_change_request_refs;
-use super::wake::{ConvoyRead, ReconcilerWake};
+use super::wake::ReconcilerWake;
 use super::{CrewTurnIntent, LeafSubscriptionRow, LeafWatcher, Party, UnableEvidenceKey};
 use crate::crew_ops::convoy_message_address;
 use crate::reconcilers::vessel::{feeder_choice, feeder_name};
 
 // Observe lifecycle movement rather than refreshes or failed retry attempts.
 const LAUNCH_PROGRESS_BOUND: chrono::Duration = chrono::Duration::minutes(15);
-const LAUNCH_PROGRESS_SOURCE: &str = "launch-progress";
 
 #[derive(Default)]
 pub(super) struct PendingLaunches {
@@ -79,54 +81,25 @@ pub(super) fn named_person(target: &SupervisionTarget) -> Option<&str> {
     }
 }
 
-struct LaunchAttention<'a> {
-    attention: Option<ConvoyAttention>,
-    expected_crew: &'a BTreeMap<String, BTreeMap<String, flotilla_resources::CrewWorkState>>,
-}
-
-impl flotilla_resources::StatusPatch<ConvoyStatus> for LaunchAttention<'_> {
-    fn apply(&self, status: &mut ConvoyStatus) {
-        if status.attention.as_ref().is_some_and(|attention| attention.source != LAUNCH_PROGRESS_SOURCE) {
-            return;
-        }
-        // Recovery may race the diagnostic write; do not re-arm a recovered crew.
-        let pending = status.phase == ConvoyPhase::Active
-            && status.crew_work.values().flat_map(|roles| roles.values()).any(|work| work.phase == CrewWorkPhase::Pending);
-        if self.attention.is_some() && status.crew_work != *self.expected_crew {
-            return;
-        }
-        let next = self.attention.clone().filter(|_| pending);
-        if status.attention.as_ref().map(|attention| &attention.reason) != next.as_ref().map(|attention| &attention.reason) {
-            status.attention = next;
-        }
-    }
-
-    fn requires_write(&self, before: &ConvoyStatus, after: &ConvoyStatus) -> bool {
-        before.attention != after.attention
-    }
-}
-
 impl ReconcilerWake {
     async fn observe_launch_progress(
         &self,
         tick: StallTick<'_>,
-        convoy: &ResourceObject<Convoy>,
+        convoy: &ConvoyRead,
         vessels: &BTreeMap<String, VesselRead>,
         sessions: &BTreeMap<String, TerminalRead>,
     ) -> Result<(), String> {
         let StallTick { now, .. } = tick;
-        let Some(status) = &convoy.status else { return Ok(()) };
         let mut pending = self.subscriptions.inner.pending_launches.lock().await;
-        let stages = pending.convoys.entry((convoy.metadata.namespace.clone(), convoy.metadata.name.clone())).or_default();
+        let stages = pending.convoys.entry((tick.namespace.to_owned(), convoy.name().to_owned())).or_default();
         let mut active = HashSet::new();
         let mut diagnostics = Vec::new();
-        if status.phase == ConvoyPhase::Active {
-            for (vessel, roles) in &status.crew_work {
-                if !status.work.get(vessel).is_some_and(|work| matches!(work.phase, WorkPhase::Launching | WorkPhase::Running)) {
+        if convoy.phase == ConvoyPhase::Active {
+            for (vessel, roles) in &convoy.crew {
+                if !convoy.work.get(vessel).is_some_and(|work| matches!(work.phase, WorkPhase::Launching | WorkPhase::Running)) {
                     continue;
                 }
-                let requirement =
-                    status.workflow_snapshot.as_ref().and_then(|snapshot| snapshot.vessels.iter().find(|item| item.name == *vessel));
+                let requirement = convoy.workflow().vessels.iter().find(|item| item.name == *vessel);
                 for (role, work) in roles.iter().filter(|(_, work)| work.phase == CrewWorkPhase::Pending) {
                     let key = format!("{role}@{vessel}");
                     let vessel_record = vessels.values().find(|item| item.work() == vessel);
@@ -167,7 +140,7 @@ impl ReconcilerWake {
                         session.and_then(|item| item.launch.started_at()),
                         feeder.as_ref().map(|feeder| (&feeder.name, feeder.reading.label()))
                     );
-                    let began = work.started_at.or(status.started_at).unwrap_or(convoy.metadata.creation_timestamp);
+                    let began = convoy.launch.admitted_at;
                     let anchor = [
                         vessel_record.map(|record| record.launch.requested_at),
                         ready_at,
@@ -202,25 +175,14 @@ impl ReconcilerWake {
         }
         stages.retain(|key, _| active.contains(key));
         drop(pending);
-        let attention = (!diagnostics.is_empty()).then(|| ConvoyAttention {
-            source: LAUNCH_PROGRESS_SOURCE.into(),
-            reason: diagnostics.join("\n"),
-            raised_at: now,
-        });
-        if status.attention.as_ref().is_some_and(|attention| attention.source != LAUNCH_PROGRESS_SOURCE)
-            || status.attention.as_ref().map(|attention| &attention.reason) == attention.as_ref().map(|attention| &attention.reason)
+        let reason = (!diagnostics.is_empty()).then(|| diagnostics.join("\n"));
+        let noted = convoy.attention();
+        if noted.is_some_and(|attention| attention.source != ConvoyAttention::LAUNCH_PROGRESS_SOURCE)
+            || noted.map(|attention| &attention.reason) == reason.as_ref()
         {
             return Ok(());
         }
-        flotilla_store::note_convoy(
-            &self.subscriptions.inner.convoy_engine,
-            &*self.subscriptions.inner.reads.convoys,
-            &convoy.metadata.namespace,
-            &convoy.metadata.name,
-            &LaunchAttention { attention, expected_crew: &status.crew_work },
-        )
-        .await?;
-        Ok(())
+        self.note(convoy.name(), &NotePatch::ObserveLaunchProgress { reason, observed_at: now, judged: convoy.crew.clone() })
     }
 }
 
@@ -236,29 +198,28 @@ fn convoy_stall_subject(project: &str, convoy: &str) -> String {
 }
 
 /// A convoy stall has a subject even when no crew caused it.
-pub(super) fn stall_subject(convoy: &ResourceObject<Convoy>, condition: &StalledCondition) -> String {
-    let project = convoy.spec.project_ref.as_str();
+pub(super) fn stall_subject(convoy: &ConvoyRead, condition: &StalledCondition) -> String {
+    let project = convoy.launch.project.as_str();
     stalled_source_actor(condition)
-        .map(|(vessel, role)| crew_role_address(project, &convoy.metadata.name, vessel, role))
-        .unwrap_or_else(|| convoy_stall_subject(project, &convoy.metadata.name))
+        .map(|(vessel, role)| crew_role_address(project, convoy.name(), vessel, role))
+        .unwrap_or_else(|| convoy_stall_subject(project, convoy.name()))
 }
 
 /// What a supervision send records of the stall it escalates: its subject, and the evidence its
 /// stall record carries to every home.
-pub(super) fn stall_of(convoy: &ResourceObject<Convoy>, condition: &StalledCondition) -> flotilla_messaging::StallOf {
+pub(super) fn stall_of(convoy: &ConvoyRead, condition: &StalledCondition) -> flotilla_messaging::StallOf {
     flotilla_messaging::StallOf {
         about: stall_subject(convoy, condition),
-        report: convoy.status.as_ref().and_then(|status| condition.report(status)).map(str::to_owned),
+        report: convoy.stall_report(condition).map(str::to_owned),
         reason: condition.reason,
         proposed_disposition: condition.proposed_disposition,
     }
 }
 
 /// A message's reference to `convoy` at the revision it was read at.
-pub(super) fn convoy_reference(convoy: &ResourceObject<Convoy>) -> Result<flotilla_messaging::IntentReference, String> {
-    let address = flotilla_resources::convoy::engine::convoy_address(convoy)?;
-    let revision = flotilla_address::Revision::new(convoy.metadata.resource_version.clone())
-        .map_err(|error| format!("convoy `{}`: {error}", convoy.metadata.name))?;
+pub(super) fn convoy_reference(convoy: &ConvoyRead) -> Result<flotilla_messaging::IntentReference, String> {
+    let address = convoy_address(convoy)?;
+    let revision = flotilla_address::Revision::new(convoy.revision()).map_err(|error| format!("convoy `{}`: {error}", convoy.name()))?;
     Ok(flotilla_messaging::IntentReference::new(address, revision))
 }
 
@@ -369,12 +330,9 @@ pub const NO_EXIT_STALL_EVIDENCE: &str =
 
 /// Evidence for a holding convoy with no actionable row. A Landing convoy whose
 /// workflow omits `exit` is a Standing Convoy: nothing can settle it, so name
-/// that dead end rather than an absent maker (#4278). A Done claim's observed
-/// digest still anchors settlement without an exit; its own evidence is attention.
-fn empty_row_evidence(status: &ConvoyStatus) -> String {
-    let standing = status.workflow_snapshot.as_ref().and_then(|snapshot| snapshot.exit.as_ref()).is_none();
-    let digest_anchored = !flotilla_resources::observed_digest_claims(status).is_empty();
-    if status.phase == ConvoyPhase::Landing && standing && !digest_anchored {
+/// that dead end rather than an absent maker (#4278).
+fn empty_row_evidence(convoy: &ConvoyRead) -> String {
+    if convoy.phase == ConvoyPhase::Landing && convoy.workflow().exit.is_none() {
         NO_EXIT_STALL_EVIDENCE.into()
     } else {
         "no armed row with an able maker".into()
@@ -387,8 +345,8 @@ pub(super) fn stalled_source_actor(condition: &StalledCondition) -> Option<(&str
 
 /// Whether the seat a stall is about still reads Stalled: a seat that handed its work back, failed
 /// or settled has resolved its own stall, whatever other rows remain.
-fn declared_seat_stalled(status: &ConvoyStatus, stall: &StalledCondition) -> bool {
-    stall.seat().and_then(|(vessel, role)| status.crew_work.get(vessel)?.get(role)).is_some_and(|work| work.phase == CrewWorkPhase::Stalled)
+fn declared_seat_stalled(convoy: &ConvoyRead, stall: &StalledCondition) -> bool {
+    stall.seat().and_then(|(vessel, role)| convoy.seat(vessel, role)).is_some_and(|work| work.phase == CrewWorkPhase::Stalled)
 }
 
 #[derive(Debug, Default, serde::Serialize)]
@@ -417,8 +375,8 @@ struct OwedTurnAsked {
 /// when every open promise is submitted, the newest of `unanswered`, the turns that asked it to
 /// act and it has not answered. `None` when its status names neither, and the nudge says what the
 /// leaf it is armed on does.
-fn owed_now(status: &ConvoyStatus, vessel: &str, role: &str, unanswered: &[super::wake::OwedTurn]) -> Option<Owed> {
-    let unsubmitted: Vec<OwedPromise> = flotilla_resources::promises::owned(status, vessel, role)
+fn owed_now(convoy: &ConvoyRead, vessel: &str, role: &str, unanswered: &[super::wake::OwedTurn]) -> Option<Owed> {
+    let unsubmitted: Vec<OwedPromise> = flotilla_resources::promises::owned(&convoy.launch.promises, vessel, role)
         .iter()
         .filter(|promise| promise.state == flotilla_resources::promises::PromiseState::Open)
         .map(|promise| OwedPromise { id: promise.id.to_string(), kind: promise.kind.as_str() })
@@ -427,10 +385,10 @@ fn owed_now(status: &ConvoyStatus, vessel: &str, role: &str, unanswered: &[super
         return Some(Owed { unsubmitted, turn: None });
     }
     let turn = unanswered.iter().max_by_key(|turn| turn.accepted_at)?;
-    let asked = status
-        .workflow_snapshot
-        .as_ref()
-        .and_then(|snapshot| snapshot.turn_delivery.get(&turn.source))
+    let asked = convoy
+        .workflow()
+        .turn_delivery
+        .get(&turn.source)
         .and_then(|rule| rule.brief.lines().map(str::trim).find(|line| !line.is_empty()))
         .unwrap_or_default();
     // The revision of its subject the turn was delivered for. The seat has neither submitted nor
@@ -448,47 +406,46 @@ fn owed_now(status: &ConvoyStatus, vessel: &str, role: &str, unanswered: &[super
 }
 
 /// The stall crew `role@vessel` declared, while its note is open.
-pub(super) fn declared_stall<'a>(status: &'a ConvoyStatus, vessel: &str, role: &str) -> Option<&'a StalledCondition> {
-    status.stalls.about(Some((vessel, role))).filter(|stall| stall.source == StallEvidenceSource::Crew)
+pub(super) fn declared_stall<'a>(convoy: &'a ConvoyRead, vessel: &str, role: &str) -> Option<&'a StalledCondition> {
+    convoy.notes.stalls.about(Some((vessel, role))).filter(|stall| stall.source == StallEvidenceSource::Crew)
 }
 
 /// Whether the judge's open note on crew `role@vessel` is a stall it judged from what it observed
 /// (the seat idle), not one the crew declared.
-fn judged_stall(status: &ConvoyStatus, vessel: &str, role: &str) -> bool {
-    status.stalls.about(Some((vessel, role))).is_some_and(|stall| stall.source != StallEvidenceSource::Crew)
+fn judged_stall(convoy: &ConvoyRead, vessel: &str, role: &str) -> bool {
+    convoy.notes.stalls.about(Some((vessel, role))).is_some_and(|stall| stall.source != StallEvidenceSource::Crew)
 }
 
 /// Shared by supervisor delivery and the operator backstop, so both identify
 /// the same crew and provide commands targeting the exact convoy record and crew.
-pub(super) fn stall_supervision_brief(convoy: &ResourceObject<Convoy>, condition: &StalledCondition) -> String {
+pub(super) fn stall_supervision_brief(convoy: &ConvoyRead, condition: &StalledCondition) -> String {
     let seat = stalled_source_actor(condition);
     // A promise whose latest submission was rejected (a PR closed without merging) is kept
     // or retracted only by a person's verdict: name both, with their real arguments. A
     // rejection reopens a submitted promise, so an open promise with a submission is one; the
     // view carries the verdict's reason only where it read the convoy's log.
-    let rejected = match (seat, convoy.status.as_ref()) {
-        (Some((vessel, role)), Some(status)) => flotilla_resources::convoy::promises::owned(status, vessel, role)
-            .iter()
-            .filter(|promise| promise.state == flotilla_resources::convoy::promises::PromiseState::Open)
-            .filter_map(|promise| {
-                let submission = promise.submissions.last()?;
-                let why = submission.verdict.as_ref().filter(|verdict| !verdict.accepted).map(|verdict| verdict.why.clone());
-                Some(serde_json::json!({ "id": promise.id, "quoted_id": shell_quote(&promise.id), "why": why }))
-            })
-            .collect(),
-        _ => Vec::new(),
-    };
+    let promises = seat.map(|(vessel, role)| flotilla_resources::convoy::promises::owned(&convoy.launch.promises, vessel, role));
+    let rejected: Vec<_> = promises
+        .into_iter()
+        .flatten()
+        .filter(|promise| promise.state == flotilla_resources::convoy::promises::PromiseState::Open)
+        .filter_map(|promise| {
+            let submission = promise.submissions.last()?;
+            let why = submission.verdict.as_ref().filter(|verdict| !verdict.accepted).map(|verdict| verdict.why.clone());
+            Some(serde_json::json!({ "id": promise.id, "quoted_id": shell_quote(&promise.id), "why": why }))
+        })
+        .collect();
     flotilla_agent::prompts::render(
         flotilla_agent::prompts::STALL_SUPERVISION,
         serde_json::json!({
             "seat": seat.map(|(vessel, role)| serde_json::json!({ "vessel": vessel, "role": role })),
             "quoted": seat.map(|(vessel, role)| serde_json::json!({
-                "convoy": shell_quote(&convoy.metadata.name),
+                "convoy": shell_quote(convoy.name()),
                 "vessel": shell_quote(vessel),
                 "role": shell_quote(role),
             })),
             "address": convoy_message_address(convoy),
-            "convoy": convoy.metadata.name,
+            "convoy": convoy.name(),
             "reason": condition.reason.map(|reason| reason.to_string()),
             "evidence": condition.evidence,
             "proposal": condition.proposed_disposition.map(|disposition| disposition.to_string()),
@@ -498,12 +455,7 @@ pub(super) fn stall_supervision_brief(convoy: &ResourceObject<Convoy>, condition
 }
 
 /// A supervisor's escalation of `condition` from `from`, with its `message` where one was given.
-pub(super) fn stall_escalation_brief(
-    convoy: &ResourceObject<Convoy>,
-    condition: &StalledCondition,
-    from: &str,
-    message: Option<&str>,
-) -> String {
+pub(super) fn stall_escalation_brief(convoy: &ConvoyRead, condition: &StalledCondition, from: &str, message: Option<&str>) -> String {
     flotilla_agent::prompts::render(
         flotilla_agent::prompts::STALL_ESCALATION,
         serde_json::json!({ "from": from, "message": message, "supervision": stall_supervision_brief(convoy, condition) }),
@@ -530,12 +482,12 @@ fn nudge_source(nudges: usize) -> String {
 /// How long a resumed crew's turn holds off supervision while its brief is unconfirmed.
 const RESUMED_TURN_GRACE: chrono::Duration = chrono::Duration::minutes(2);
 
-pub(super) fn nudge_policy<'a>(status: &'a ConvoyStatus, vessel: &str, role: &str) -> Option<&'a flotilla_resources::StallNudgePolicy> {
-    status.workflow_snapshot.as_ref()?.stall_nudges.get(&format!("{vessel}/{role}"))
+pub(super) fn nudge_policy<'a>(convoy: &'a ConvoyRead, vessel: &str, role: &str) -> Option<&'a flotilla_resources::StallNudgePolicy> {
+    convoy.workflow().stall_nudges.get(&format!("{vessel}/{role}"))
 }
 
-pub(super) fn idle_grace_seconds(status: &ConvoyStatus, vessel: &str, role: &str) -> u32 {
-    nudge_policy(status, vessel, role).and_then(|policy| policy.idle_grace_seconds).unwrap_or(DEFAULT_IDLE_GRACE_SECONDS)
+pub(super) fn idle_grace_seconds(convoy: &ConvoyRead, vessel: &str, role: &str) -> u32 {
+    nudge_policy(convoy, vessel, role).and_then(|policy| policy.idle_grace_seconds).unwrap_or(DEFAULT_IDLE_GRACE_SECONDS)
 }
 
 pub(super) fn is_conflict_probe(leaf: &Leaf) -> bool {
@@ -567,7 +519,7 @@ fn seat_interrupted(vessels: &BTreeMap<String, VesselRead>, vessel: &str, role: 
 /// crew waiting on its checks idles until they settle, and its stall reads the seat Stalled, so
 /// it keeps its turns (#4409). Only a stall the crew declared waits on its supervisor instead.
 pub(super) fn is_active_change_request_probe(
-    status: &ConvoyStatus,
+    convoy: &ConvoyRead,
     rule: &TurnDeliveryRule,
     leaf: &Leaf,
     forges: &[flotilla_resources::ForgeSpec],
@@ -579,7 +531,7 @@ pub(super) fn is_active_change_request_probe(
         && leaf.operator == LeafOperator::Equal
         && leaf.literal == "closed"
         && rejected.as_ref().is_some_and(|rejected| {
-            flotilla_resources::promises::owned(status, &rule.to.vessel, &rule.to.role).iter().any(|promise| {
+            flotilla_resources::promises::owned(&convoy.launch.promises, &rule.to.vessel, &rule.to.role).iter().any(|promise| {
                 !promise.state.terminal() && promise.submissions.last().is_some_and(|submission| submission.names(rejected, forges))
             })
         });
@@ -588,21 +540,21 @@ pub(super) fn is_active_change_request_probe(
         || is_merged_settlement_probe(leaf)
         || (matches!(leaf.address, LeafAddress::ChangeRequest { .. })
             && matches!(leaf.field_path.as_str(), ".checks" | ".review.actionable-at-head"));
-    launch_underway(status.phase)
+    launch_underway(convoy.phase)
         && active_field
-        && status.crew_work.get(&rule.to.vessel).and_then(|crew| crew.get(&rule.to.role)).is_some_and(|work| {
+        && convoy.crew.get(&rule.to.vessel).and_then(|crew| crew.get(&rule.to.role)).is_some_and(|work| {
             work.finished_at.is_none()
                 && (is_conflict_probe(leaf)
                     || ((promise_rejection || is_merged_settlement_probe(leaf)) && work.phase == CrewWorkPhase::Stalled)
                     || matches!(work.phase, CrewWorkPhase::Working | CrewWorkPhase::Interrupted)
-                    || (work.phase == CrewWorkPhase::Stalled && judged_stall(status, &rule.to.vessel, &rule.to.role)))
+                    || (work.phase == CrewWorkPhase::Stalled && judged_stall(convoy, &rule.to.vessel, &rule.to.role)))
         })
 }
 
 /// One judging tick's request snapshot of the watched kinds.
 struct StallInputs {
     projects: Arc<flotilla_resources::ReadResourceList<flotilla_resources::Project>>,
-    available_convoys: Arc<flotilla_resources::ReadResourceList<Convoy>>,
+    available_convoys: flotilla_resources::held_convoys::SharedConvoys,
     sessions: Arc<Vec<TerminalRead>>,
     vessels: Vec<VesselRead>,
     observation_list: Arc<flotilla_resources::ReadResourceList<flotilla_resources::ChangeRequest>>,
@@ -778,7 +730,7 @@ struct StallCause<'a> {
 /// stands.
 #[allow(clippy::type_complexity)]
 fn stall_causes<'a>(
-    status: &ConvoyStatus,
+    convoy: &ConvoyRead,
     unable: Vec<(&'a LeafSubscriptionRow, String, StallEvidenceSource)>,
     holding: bool,
     unmoved: bool,
@@ -800,7 +752,7 @@ fn stall_causes<'a>(
         }
     }
     for declared in
-        status.stalls.iter().filter(|stalled| stalled.source == StallEvidenceSource::Crew && declared_seat_stalled(status, stalled))
+        convoy.notes.stalls.iter().filter(|stalled| stalled.source == StallEvidenceSource::Crew && declared_seat_stalled(convoy, stalled))
     {
         let Some((vessel, role)) = declared.seat().filter(|_| unmoved) else { continue };
         causes.entry(owned_seat(Some((vessel, role)))).or_insert_with(|| {
@@ -859,28 +811,28 @@ impl ReconcilerWake {
 
     /// Withdraws records about the convoy or its roles once none of `stalls` names that subject;
     /// a failed withdrawal is judged again after a while.
-    async fn end_settled_stalls(&self, tick: StallTick<'_>, convoy: &ResourceObject<Convoy>, status: &ConvoyStatus, stalls: &Stalls) {
+    async fn end_settled_stalls(&self, tick: StallTick<'_>, convoy: &ConvoyRead, stalls: &Stalls) {
         let StallTick { namespace, .. } = tick;
         let primitives = self.subscriptions.message_primitives();
-        let project = convoy.spec.project_ref.as_str();
-        let address = |vessel: &str, role: &str| crew_role_address(project, &convoy.metadata.name, vessel, role);
+        let project = convoy.launch.project.as_str();
+        let address = |vessel: &str, role: &str| crew_role_address(project, convoy.name(), vessel, role);
         let stalled = stalls
             .iter()
             .filter(|condition| condition.rung != StallRung::Operator)
             .map(|condition| stall_subject(convoy, condition))
             .collect::<Vec<_>>();
-        let seats = status
-            .crew_work
+        let seats = convoy
+            .crew
             .iter()
             .flat_map(|(vessel, roles)| roles.keys().map(|role| address(vessel, role)))
-            .chain(std::iter::once(convoy_stall_subject(project, &convoy.metadata.name)))
+            .chain(std::iter::once(convoy_stall_subject(project, convoy.name())))
             .filter(|seat| !stalled.contains(seat))
             .collect::<Vec<_>>();
         match primitives.end_stalls(namespace, &seats, &stalled, "the seat's stall ended").await {
-            Ok(ended) if !ended.is_empty() => tracing::debug!(namespace, convoy = %convoy.metadata.name, ?ended, "stall records ended"),
+            Ok(ended) if !ended.is_empty() => tracing::debug!(namespace, convoy = %convoy.name(), ?ended, "stall records ended"),
             Ok(_) => {}
             Err(error) => {
-                tracing::warn!(namespace, convoy = %convoy.metadata.name, %error, "ending settled stall records failed");
+                tracing::warn!(namespace, convoy = %convoy.name(), %error, "ending settled stall records failed");
                 tick.retry();
             }
         }
@@ -889,7 +841,7 @@ impl ReconcilerWake {
     /// Judge locally authored convoys using the caller's current row snapshot.
     /// Obsolete, removed, or replica-only snapshots are skipped; the caller's
     /// convoy-watch handler must refresh the map and rebuild its rows.
-    pub(super) async fn judge_stalls(&self, namespace: &str, convoys: &HashMap<String, impl ConvoyRead>) -> Result<(), String> {
+    pub(super) async fn judge_stalls(&self, namespace: &str, convoys: &HashMap<String, Arc<ConvoyRead>>) -> Result<(), String> {
         self.judge_stalls_at(namespace, convoys, self.subscriptions.inner.clock.now()).await
     }
 
@@ -897,7 +849,7 @@ impl ReconcilerWake {
     pub(super) async fn judge_stalls_at(
         &self,
         namespace: &str,
-        convoys: &HashMap<String, impl ConvoyRead>,
+        convoys: &HashMap<String, Arc<ConvoyRead>>,
         now: DateTime<Utc>,
     ) -> Result<(), String> {
         self.judge_scheduled(namespace, convoys, now, &mut StallSchedule::default()).await
@@ -910,14 +862,11 @@ impl ReconcilerWake {
     pub(super) async fn judge_scheduled(
         &self,
         namespace: &str,
-        convoys: &HashMap<String, impl ConvoyRead>,
+        convoys: &HashMap<String, Arc<ConvoyRead>>,
         now: DateTime<Utc>,
         schedule: &mut StallSchedule,
     ) -> Result<(), String> {
-        let held = convoys
-            .iter()
-            .map(|(name, convoy)| (name, convoy.convoy().status.as_ref().is_some_and(|status| status.phase.is_terminal())))
-            .collect();
+        let held = convoys.iter().map(|(name, convoy)| (name, convoy.is_over())).collect();
         let pass = schedule.take(&held, now);
         if pass.is_empty() {
             return Ok(());
@@ -933,12 +882,8 @@ impl ReconcilerWake {
         let available_convoys = &inputs.available_convoys;
         let rows = self.subscriptions.rows().await;
         self.subscriptions.inner.supervisor_context.lock().await.retain(|(ns, name, _), _| ns != namespace || convoys.contains_key(name));
-        let current_versions = available_convoys
-            .items
-            .iter()
-            .filter(|current| current.provenance == flotilla_resources::ResourceProvenance::Local)
-            .map(|current| (&current.object.metadata.name, &current.object.metadata.resource_version))
-            .collect::<HashMap<_, _>>();
+        let current =
+            available_convoys.iter().filter(|convoy| convoy.here).map(|convoy| (convoy.name(), convoy)).collect::<HashMap<_, _>>();
         self.subscriptions
             .inner
             .pending_launches
@@ -969,44 +914,36 @@ impl ReconcilerWake {
         for name in gone {
             self.settle_operator_attention(tick, &name, &Stalls::default()).await;
         }
-        for convoy in convoys.values().map(ConvoyRead::convoy).filter(|convoy| pass.judged.contains(&convoy.metadata.name)) {
+        for convoy in convoys.values().filter(|convoy| pass.judged.contains(convoy.name())) {
             // A stall noted again from its attention is judged from the snapshot its note
             // changes.
-            if reseeded.contains(&convoy.metadata.name) {
+            if reseeded.contains(convoy.name()) {
                 continue;
             }
-            // Rows belong to the caller's convoy revision. A judge tick can win
-            // the select before its convoy-watch wake; do not publish a new
-            // episode from that stale revision. The watch will rebuild the rows.
-            // Only the authority judges stalls: a removed local record or a
-            // replica-only copy must not be actuated from an old caller map.
-            let current_version = current_versions.get(&convoy.metadata.name).copied();
-            if current_version != Some(&convoy.metadata.resource_version) {
-                tracing::debug!(
-                    namespace,
-                    convoy = %convoy.metadata.name,
-                    snapshot_version = %convoy.metadata.resource_version,
-                    ?current_version,
-                    "skipping obsolete or non-local stall snapshot"
-                );
+            // Rows belong to the convoy as the caller read it. A judge tick can win the select before
+            // the change that follows; do not publish a new episode from that stale read. The change
+            // will rebuild the rows. Only its home judges a convoy: one no longer listed here must not
+            // be actuated from an old caller map.
+            if current.get(convoy.name()) != Some(&convoy) {
+                tracing::debug!(namespace, convoy = %convoy.name(), "skipping an obsolete or non-local convoy read");
                 continue;
             }
             // Whether its crew holds an undelivered turn or a question is not known (#5339).
-            let seats: Vec<String> = flotilla_resources::convoy_crew_seats(convoy).into_iter().collect();
+            let seats = flotilla_resources::convoy_crew_seats(convoy);
             let unread =
                 self.subscriptions.message_primitives().unread_seats(namespace, &seats).await.map_err(|error| error.to_string())?;
             if let Some((seat, reason)) = unread.first_key_value() {
-                tracing::debug!(convoy = %convoy.metadata.name, %seat, %reason, "its stalls are not judged while a message to its crew does not read");
+                tracing::debug!(convoy = %convoy.name(), %seat, %reason, "its stalls are not judged while a message to its crew does not read");
                 continue;
             }
             // Nor whether a crew whose vessel or session does not read is at work.
-            let crew = flotilla_resources::unreadable::crew_of(self.subscriptions.inner.lifecycle_reads.as_ref(), &convoy.metadata.name)?;
+            let crew = flotilla_resources::unreadable::crew_of(self.subscriptions.inner.lifecycle_reads.as_ref(), convoy.name())?;
             if let Some(unread) = crew {
-                tracing::debug!(convoy = %convoy.metadata.name, %unread, "its stalls are not judged while its crew does not read");
+                tracing::debug!(convoy = %convoy.name(), %unread, "its stalls are not judged while its crew does not read");
                 continue;
             }
             let waits = std::sync::Mutex::new(Waits::default());
-            let first = pass.first.contains(&convoy.metadata.name);
+            let first = pass.first.contains(convoy.name());
             if let Err(error) = self.judge_convoy_stall(StallTick { waits: &waits, first, ..tick }, convoy).await {
                 // Refused for a checkout or an environment of its own that does not read: that
                 // record's next entry judges it again, and the others are judged now.
@@ -1015,10 +952,10 @@ impl ReconcilerWake {
                 if refused_by(reads, &record_codes(reads, &sets), &error).is_none() {
                     return Err(error);
                 }
-                tracing::debug!(convoy = %convoy.metadata.name, %error, "its stalls are not judged while a record of its own does not read");
+                tracing::debug!(convoy = %convoy.name(), %error, "its stalls are not judged while a record of its own does not read");
                 continue;
             }
-            schedule.waits(&convoy.metadata.name, waits.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner()));
+            schedule.waits(convoy.name(), waits.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner()));
         }
         self.tell_starters(namespace, now, convoys, available_convoys, &namespace_waits).await;
         schedule.namespace_waits(namespace_waits.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner()));
@@ -1031,14 +968,14 @@ impl ReconcilerWake {
     async fn seat_messages(
         &self,
         namespace: &str,
-        convoys: &HashMap<String, impl ConvoyRead>,
+        convoys: &HashMap<String, Arc<ConvoyRead>>,
         pass: &Pass,
         schedule: &mut StallSchedule,
     ) -> Result<Vec<flotilla_messaging::SeatMessage>, String> {
         // The judge reads only the messages to the convoys' crew members, and the turns their
         // statuses name, each held by the seat it went to.
         let mut unread: Vec<(String, bool, Vec<String>)> = Vec::new();
-        for convoy in pass.judged.iter().filter_map(|name| convoys.get(name)).map(ConvoyRead::convoy) {
+        for convoy in pass.judged.iter().filter_map(|name| convoys.get(name)) {
             // Each seat, whether it is a crew member's, and the turns named to it.
             let mut seats: BTreeMap<String, (bool, Vec<String>)> =
                 flotilla_resources::convoy_crew_seats(convoy).into_iter().map(|seat| (seat, (true, Vec::new()))).collect();
@@ -1053,7 +990,7 @@ impl ReconcilerWake {
             let inbox = |seat: &str| flotilla_resources::convoy::engine::role_inbox(seat).ok();
             let stale: HashSet<_> =
                 seats.iter().filter(|(seat, (_, turns))| schedule.unread(seat, turns)).map(|(seat, _)| inbox(seat)).collect();
-            schedule.seats(&convoy.metadata.name, seats.keys().cloned().collect());
+            schedule.seats(convoy.name(), seats.keys().cloned().collect());
             unread.extend(
                 seats.into_iter().filter(|(seat, _)| stale.contains(&inbox(seat))).map(|(seat, (crew, turns))| (seat, crew, turns)),
             );
@@ -1080,7 +1017,7 @@ impl ReconcilerWake {
     async fn read_stall_inputs(
         &self,
         namespace: &str,
-        convoys: &HashMap<String, impl ConvoyRead>,
+        convoys: &HashMap<String, Arc<ConvoyRead>>,
         pass: &Pass,
         schedule: &mut StallSchedule,
     ) -> Result<StallInputs, String> {
@@ -1088,7 +1025,7 @@ impl ReconcilerWake {
         let views = cell.get().expect("initialized views");
         let mut snapshot = flotilla_store::ViewSnapshot::new(Some(self.subscriptions.inner.reads.home.clone()));
         let projects = views.projects.snapshot(namespace, &mut snapshot).await.map_err(|error| error.to_string())?;
-        let available_convoys = views.convoys.snapshot(namespace, &mut snapshot).await.map_err(|error| error.to_string())?;
+        let available_convoys = self.subscriptions.listed_convoys()?;
         let sessions = Arc::new(terminal_reads::listed(self.subscriptions.inner.lifecycle_reads.as_ref())?);
         let vessels = vessel_reads::listed(self.subscriptions.inner.lifecycle_reads.as_ref())?;
         let observation_list = views.change_requests.shared_list().await.map_err(|error| error.to_string())?;
@@ -1123,58 +1060,56 @@ impl ReconcilerWake {
     }
 
     /// Judges one locally authored convoy and writes its stall status.
-    async fn judge_convoy_stall(&self, tick: StallTick<'_>, convoy: &ResourceObject<Convoy>) -> Result<(), String> {
+    async fn judge_convoy_stall(&self, tick: StallTick<'_>, convoy: &ConvoyRead) -> Result<(), String> {
         let projects = &tick.inputs.projects;
-        let Some(status) = &convoy.status else { return Ok(()) };
         // A new turn or the launch's end may have closed a told stall since it was last judged.
-        self.settle_operator_attention(tick, &convoy.metadata.name, &status.stalls).await;
-        let Some(crew) = self.observe_convoy_crew(tick, convoy, status).await? else { return Ok(()) };
+        self.settle_operator_attention(tick, convoy.name(), &convoy.notes.stalls).await;
+        let Some(crew) = self.observe_convoy_crew(tick, convoy).await? else { return Ok(()) };
         let ConvoyCrew { sessions: selected_sessions, vessels: selected_vessels, mut obligations, holding } = crew;
         if holding {
             self.judge_suspensions(tick, convoy, &selected_sessions, &selected_vessels).await;
         }
-        let verdict = self.judge_convoy_rows(tick, convoy, status, &selected_sessions, &selected_vessels, &mut obligations).await?;
+        let verdict = self.judge_convoy_rows(tick, convoy, &selected_sessions, &selected_vessels, &mut obligations).await?;
         let RowsVerdict { progress_changed, unable, able, unknown, moved_beyond_observation, actionable_rows } = verdict;
         // Nothing can move the convoy: no maker is able, and none is still to be judged.
         let unmoved = holding && !able && !unknown;
-        let stuck = unmoved && (!launch_underway(status.phase) || actionable_rows > 0);
+        let stuck = unmoved && (!launch_underway(convoy.phase) || actionable_rows > 0);
         // Nothing but the forge can move it. An armed seat owes work (a turn delivered after its
         // submissions, an open promise); that the forge could still merge or close its PR does
         // not answer it (GitHub run GH-3).
-        let seats_stuck = holding && !moved_beyond_observation && (!launch_underway(status.phase) || actionable_rows > 0);
+        let seats_stuck = holding && !moved_beyond_observation && (!launch_underway(convoy.phase) || actionable_rows > 0);
         let mut next = Stalls::default();
-        for (seat, cause) in stall_causes(status, unable, holding, unmoved, stuck, seats_stuck) {
+        for (seat, cause) in stall_causes(convoy, unable, holding, unmoved, stuck, seats_stuck) {
             let seat = seat.as_ref().map(|(work, role)| (work.as_str(), role.as_str()));
-            let held = status.stalls.about(seat);
+            let held = convoy.notes.stalls.about(seat);
             // A consumed ladder stays consumed until the crew makes progress.
-            if let Some(held) = held.filter(|held| held.supervision_exhausted && !progress_changed && launch_underway(status.phase)) {
+            if let Some(held) = held.filter(|held| held.supervision_exhausted && !progress_changed && launch_underway(convoy.phase)) {
                 next.set(held.clone());
                 continue;
             }
             let policy =
                 super::supervision::supervision_policy(tick.inputs.routes(), convoy, &projects.items, held.and_then(|held| held.seat()))?;
-            let condition =
-                self.next_stall_condition(tick, convoy, status, &selected_sessions, &mut obligations, cause, held, &policy).await?;
+            let condition = self.next_stall_condition(tick, convoy, &selected_sessions, &mut obligations, cause, held, &policy).await?;
             next.set(condition);
         }
         // A held stall judged from nothing this tick stays while something still holds it; another
         // seat's stall never replaces it.
-        for held in &status.stalls {
+        for held in &convoy.notes.stalls {
             // The Convoy controller owns a capacity wait: it sets and
             // clears it as the host's slots change (#4038).
             let kept = next.about(held.seat()).is_none()
                 && (held.cause == Some(flotilla_resources::StallCause::Capacity)
-                    || (launch_underway(status.phase)
+                    || (launch_underway(convoy.phase)
                         && actionable_rows > 0
                         && (held.supervisor.is_some()
                             || (held.rung == StallRung::Operator
                                 && held.source == StallEvidenceSource::Crew
-                                && declared_seat_stalled(status, held)))));
+                                && declared_seat_stalled(convoy, held)))));
             if kept {
                 next.set(held.clone());
             }
         }
-        self.write_stall_status(tick, convoy, status, obligations, next).await
+        self.write_stall_status(tick, convoy, obligations, next).await
     }
 
     /// Suspends each seat's vessel its crew has left idle waiting for a delivery, and resumes one
@@ -1182,7 +1117,7 @@ impl ReconcilerWake {
     async fn judge_suspensions(
         &self,
         tick: StallTick<'_>,
-        convoy: &ResourceObject<Convoy>,
+        convoy: &ConvoyRead,
         sessions: &BTreeMap<String, CrewSession>,
         vessels: &BTreeMap<String, VesselRead>,
     ) {
@@ -1191,7 +1126,7 @@ impl ReconcilerWake {
             let Some(session) = crew.terminal() else { continue };
             let (Some(work), role) = (session.work(), session.role()) else { continue };
             let Some(vessel) = super::suspension::seat_vessel(vessels, work) else { continue };
-            let receiver = crew_role_address(&convoy.spec.project_ref, &convoy.metadata.name, work, role);
+            let receiver = crew_role_address(&convoy.launch.project, convoy.name(), work, role);
             let message_waiting = tick.inputs.messages.iter().any(|message| message.seat == receiver && message.phase.is_waiting());
             let agent = self.agent_view(tick, crew);
             let seat = super::suspension::Seat { session, vessel, agent: agent.as_ref(), message_waiting };
@@ -1204,25 +1139,20 @@ impl ReconcilerWake {
     /// The convoy's crew sessions and vessels, with its turn-hook health and a working stall
     /// source observed; none once the convoy has nothing left to judge. It runs for every judged
     /// convoy, so its steps are awaited in place rather than boxed.
-    async fn observe_convoy_crew(
-        &self,
-        tick: StallTick<'_>,
-        convoy: &ResourceObject<Convoy>,
-        status: &ConvoyStatus,
-    ) -> Result<Option<ConvoyCrew>, String> {
+    async fn observe_convoy_crew(&self, tick: StallTick<'_>, convoy: &ConvoyRead) -> Result<Option<ConvoyCrew>, String> {
         let (selected_sessions, selected_vessels) = self.observe_crew_progress(tick, convoy).await?;
-        let mut obligations = status.nudge_obligations.clone();
-        let holding = launch_underway(status.phase) || status.phase == ConvoyPhase::Landing;
+        let mut obligations = convoy.notes.nudge_obligations.clone();
+        let holding = launch_underway(convoy.phase) || convoy.phase == ConvoyPhase::Landing;
         if holding {
-            self.observe_turn_hook_health(tick, convoy, status, &selected_sessions).await?;
+            self.observe_turn_hook_health(tick, convoy, &selected_sessions).await?;
         }
-        if self.clear_working_source_stall(tick, convoy, status, &selected_sessions, &mut obligations).await? {
+        if self.clear_working_source_stall(tick, convoy, &selected_sessions, &mut obligations).await? {
             return Ok(None);
         }
         // An ended launch's records are settled on the change that ended it; it is judged on
         // nothing else.
-        if !holding && status.stalls.is_empty() {
-            self.end_settled_stalls(tick, convoy, status, &Stalls::default()).await;
+        if !holding && convoy.notes.stalls.is_empty() {
+            self.end_settled_stalls(tick, convoy, &Stalls::default()).await;
             return Ok(None);
         }
         Ok(Some(ConvoyCrew { sessions: selected_sessions, vessels: selected_vessels, obligations, holding }))
@@ -1230,17 +1160,16 @@ impl ReconcilerWake {
 
     /// The convoy's crew sessions and vessels, after observing its queued turns and launch
     /// progress.
-    async fn observe_crew_progress(&self, tick: StallTick<'_>, convoy: &ResourceObject<Convoy>) -> Result<ConvoyChildren, String> {
-        let StallTick { namespace, now, .. } = tick;
+    async fn observe_crew_progress(&self, tick: StallTick<'_>, convoy: &ConvoyRead) -> Result<ConvoyChildren, String> {
+        let StallTick { now, .. } = tick;
         let messages = &tick.inputs.messages;
         let selected_sessions = terminal_reads::crew(convoy, tick.inputs.sessions.iter());
-        self.observe_queued_turns_from_messages(namespace, convoy, &selected_sessions, messages, now).await?;
+        self.observe_queued_turns_from_messages(convoy, &selected_sessions, messages, now).await?;
         let selected_vessels = vessel_reads::crewed(convoy, &tick.inputs.vessels);
         self.observe_launch_progress(tick, convoy, &selected_vessels, &selected_sessions).await?;
         let mut crew: BTreeMap<String, CrewSession> =
             selected_sessions.into_iter().map(|(name, session)| (name, CrewSession::from(session))).collect();
-        let workflow = convoy.status.as_ref().and_then(|status| status.workflow_snapshot.as_ref());
-        for requirement in workflow.into_iter().flat_map(|workflow| &workflow.vessels) {
+        for requirement in &convoy.workflow().vessels {
             if requirement.crew.iter().any(|member| matches!(feeder_choice(member), Ok(Some(_)))) {
                 for vessel in selected_vessels.values().filter(|vessel| vessel.work() == requirement.name) {
                     let fed = self.feeders_of(&vessel.launch).await?;
@@ -1264,12 +1193,10 @@ impl ReconcilerWake {
     async fn observe_turn_hook_health(
         &self,
         tick: StallTick<'_>,
-        convoy: &ResourceObject<Convoy>,
-        status: &ConvoyStatus,
+        convoy: &ConvoyRead,
         selected_sessions: &BTreeMap<String, CrewSession>,
     ) -> Result<(), String> {
-        let StallTick { namespace, now, .. } = tick;
-        let reads = &self.subscriptions.inner.reads;
+        let StallTick { now, .. } = tick;
         let mut missing_hooks = Vec::new();
         for crew in selected_sessions.values() {
             // A feeder runs no hooks: its thread says what they would.
@@ -1282,21 +1209,13 @@ impl ReconcilerWake {
         }
         missing_hooks.sort();
         let reason = (!missing_hooks.is_empty()).then(|| missing_hooks.join("\n"));
-        let prior = status.attention.as_ref().filter(|attention| attention.source == ConvoyAttention::MISSING_TURN_HOOK_SOURCE);
+        let prior = convoy.notes.attention.as_ref().filter(|attention| attention.source == ConvoyAttention::MISSING_TURN_HOOK_SOURCE);
         // Skip no-op writes here; the patch repeats the source guard after
         // an optimistic retry so concurrent settlement attention stays intact.
-        if status.attention.as_ref().is_none_or(|attention| attention.source == ConvoyAttention::MISSING_TURN_HOOK_SOURCE)
+        if convoy.notes.attention.as_ref().is_none_or(|attention| attention.source == ConvoyAttention::MISSING_TURN_HOOK_SOURCE)
             && prior.map(|attention| &attention.reason) != reason.as_ref()
         {
-            flotilla_store::note_convoy(
-                &self.subscriptions.inner.convoy_engine,
-                &*reads.convoys,
-                namespace,
-                &convoy.metadata.name,
-                &flotilla_resources::ConvoyStatusPatch::ObserveTurnHookHealth { reason, observed_at: now },
-            )
-            .await
-            .map_err(|error| error.to_string())?;
+            self.note(convoy.name(), &NotePatch::ObserveTurnHookHealth { reason, observed_at: now })?;
         }
         Ok(())
     }
@@ -1305,16 +1224,13 @@ impl ReconcilerWake {
     async fn clear_working_source_stall(
         &self,
         tick: StallTick<'_>,
-        convoy: &ResourceObject<Convoy>,
-        status: &ConvoyStatus,
+        convoy: &ConvoyRead,
         selected_sessions: &BTreeMap<String, CrewSession>,
         obligations: &mut Vec<NudgeObligation>,
     ) -> Result<bool, String> {
-        let StallTick { namespace, now, .. } = tick;
-        let reads = &self.subscriptions.inner.reads;
-        let working = status
-            .stalls
-            .iter()
+        let StallTick { now, .. } = tick;
+        let working = convoy
+            .stalls()
             .filter(|stalled| stalled.supervisor.is_some() && stalled.source != StallEvidenceSource::Crew)
             .filter_map(stalled_source_actor)
             .filter(|(vessel, role)| {
@@ -1327,31 +1243,15 @@ impl ReconcilerWake {
         if working.is_empty() {
             return Ok(false);
         }
-        if status.nudge_obligations != *obligations {
-            flotilla_store::note_convoy(
-                &self.subscriptions.inner.convoy_engine,
-                &*reads.convoys,
-                namespace,
-                &convoy.metadata.name,
-                &flotilla_resources::ConvoyStatusPatch::SetNudgeObligations { obligations: std::mem::take(obligations) },
-            )
-            .await
-            .map_err(|error| error.to_string())?;
+        if convoy.notes.nudge_obligations != *obligations {
+            self.note(convoy.name(), &NotePatch::SetNudgeObligations { obligations: std::mem::take(obligations) })?;
         }
         for seat in &working {
-            flotilla_store::note_convoy(
-                &self.subscriptions.inner.convoy_engine,
-                &*reads.convoys,
-                namespace,
-                &convoy.metadata.name,
-                &flotilla_resources::ConvoyStatusPatch::EndStall { seat: owned_seat(Some(*seat)) },
-            )
-            .await
-            .map_err(|error| error.to_string())?;
+            self.note(convoy.name(), &NotePatch::EndStall { seat: owned_seat(Some(*seat)) })?;
         }
-        let mut remaining = status.stalls.clone();
+        let mut remaining = convoy.notes.stalls.clone();
         remaining.retain(|stalled| stalled.seat().is_none_or(|seat| !working.contains(&seat)));
-        self.end_settled_stalls(tick, convoy, status, &remaining).await;
+        self.end_settled_stalls(tick, convoy, &remaining).await;
         Ok(true)
     }
 
@@ -1359,8 +1259,7 @@ impl ReconcilerWake {
     async fn judge_convoy_rows<'a>(
         &self,
         tick: StallTick<'a>,
-        convoy: &ResourceObject<Convoy>,
-        status: &ConvoyStatus,
+        convoy: &ConvoyRead,
         selected_sessions: &BTreeMap<String, CrewSession>,
         selected_vessels: &BTreeMap<String, VesselRead>,
         obligations: &mut Vec<NudgeObligation>,
@@ -1370,13 +1269,13 @@ impl ReconcilerWake {
         let mut selected_checkouts: Option<BTreeMap<String, flotilla_resources::checkout_records::CheckoutRecord>> = None;
         let convoy_rows = rows.iter().filter(|row| {
                 row.namespace == namespace
-                    && (!launch_underway(status.phase) || !matches!(row.watcher, LeafWatcher::TurnDelivery { .. }))
-                    && matches!(&row.watcher, LeafWatcher::ReconcilerWake { convoy: name } | LeafWatcher::TurnDelivery { convoy: name, .. } if name == &convoy.metadata.name)
+                    && (!launch_underway(convoy.phase) || !matches!(row.watcher, LeafWatcher::TurnDelivery { .. }))
+                    && matches!(&row.watcher, LeafWatcher::ReconcilerWake { convoy: name } | LeafWatcher::TurnDelivery { convoy: name, .. } if name == convoy.name())
             }).collect::<Vec<_>>();
         obligations.retain(|obligation| match &obligation.maker {
             LeafMaker::Actor { vessel, role } => {
-                !status.phase.is_terminal()
-                    && !status.crew_work.get(vessel).and_then(|crew| crew.get(role)).is_some_and(|work| work.phase == CrewWorkPhase::Done)
+                !convoy.phase.is_terminal()
+                    && !convoy.crew.get(vessel).and_then(|crew| crew.get(role)).is_some_and(|work| work.phase == CrewWorkPhase::Done)
             }
             _ => false,
         });
@@ -1401,7 +1300,7 @@ impl ReconcilerWake {
                 let Some(role) = leaf.field_path.strip_prefix(".crew.").and_then(|field| field.strip_suffix(".phase")) else {
                     return false;
                 };
-                status.crew_work.get(work).and_then(|crew| crew.get(role)).is_some_and(|state| {
+                convoy.crew.get(work).and_then(|crew| crew.get(role)).is_some_and(|state| {
                     state.phase == CrewWorkPhase::Done && leaf.operator == LeafOperator::Equal && leaf.literal == "Done"
                 })
             }) {
@@ -1420,7 +1319,6 @@ impl ReconcilerWake {
                     self.judge_actor_row(
                         tick,
                         convoy,
-                        status,
                         selected_sessions,
                         selected_vessels,
                         obligations,
@@ -1483,8 +1381,7 @@ impl ReconcilerWake {
     async fn judge_actor_row(
         &self,
         tick: StallTick<'_>,
-        convoy: &ResourceObject<Convoy>,
-        status: &ConvoyStatus,
+        convoy: &ConvoyRead,
         selected_sessions: &BTreeMap<String, CrewSession>,
         selected_vessels: &BTreeMap<String, VesselRead>,
         obligations: &mut Vec<NudgeObligation>,
@@ -1502,9 +1399,8 @@ impl ReconcilerWake {
             let obligation = if let Some(index) = index {
                 &mut obligations[index]
             } else {
-                let history = status
-                    .stalls
-                    .iter()
+                let history = convoy
+                    .stalls()
                     .find(|stall| stall.maker.as_ref() == Some(&row.maker) && stall.leaves == row.leaves)
                     .map_or_else(Vec::new, |stall| stall.nudge_history.clone());
                 obligations.push(NudgeObligation::builder().maker(row.maker.clone()).leaves(row.leaves.clone()).history(history).build());
@@ -1519,15 +1415,10 @@ impl ReconcilerWake {
                 .collect::<HashSet<_>>();
             let mut progress = BTreeMap::new();
             if selected_checkouts.is_none() {
-                let held = match flotilla_resources::convoy::engine::checkout_holder(convoy) {
-                    Some(holder) => {
-                        let reads = Arc::clone(&self.subscriptions.inner.lifecycle_reads);
-                        tokio::task::spawn_blocking(carry(move || reads.checkouts()?.held(&holder)))
-                            .await
-                            .map_err(|error| format!("held checkouts: {error}"))??
-                    }
-                    None => Vec::new(),
-                };
+                let (reads, holder) = (Arc::clone(&self.subscriptions.inner.lifecycle_reads), checkout_holder(convoy));
+                let held = tokio::task::spawn_blocking(carry(move || reads.checkouts()?.held(&holder)))
+                    .await
+                    .map_err(|error| format!("held checkouts: {error}"))??;
                 *selected_checkouts = Some(flotilla_resources::checkout_records::latest_launches(held));
             }
             for checkout in selected_checkouts.iter().flat_map(BTreeMap::values) {
@@ -1565,7 +1456,7 @@ impl ReconcilerWake {
                 *progress_changed = true;
             }
             obligation.progress.extend(progress);
-            let receiver_address = crew_role_address(&convoy.spec.project_ref, &convoy.metadata.name, vessel, role);
+            let receiver_address = crew_role_address(&convoy.launch.project, convoy.name(), vessel, role);
             let current_message = latest_admitted(messages.iter().filter(|message| {
                 message.seat == receiver_address && (!message.phase.is_terminal() || message.phase.has_delivery_evidence())
             }));
@@ -1602,19 +1493,19 @@ impl ReconcilerWake {
                 tick.seat_due(session, deadline);
             }
             let turn_inactivity = agent.as_ref().and_then(|agent| turn_inactivity_reason(agent, obligation, now));
-            let idle_grace = chrono::Duration::seconds(i64::from(idle_grace_seconds(status, vessel, role)));
+            let idle_grace = chrono::Duration::seconds(i64::from(idle_grace_seconds(convoy, vessel, role)));
             let lost_reason = session.filter(|session| session.state() == TerminalState::Lost).and_then(CrewSession::not_running);
             let agent = agent.filter(|_| session.is_some_and(CrewSession::is_running));
-            let crew_phase = status.crew_work.get(vessel).and_then(|crew| crew.get(role)).map(|work| work.phase);
+            let crew_phase = convoy.crew.get(vessel).and_then(|crew| crew.get(role)).map(|work| work.phase);
             let launching = crew_phase == Some(CrewWorkPhase::Pending)
                 && (session.is_none() || idle_since.is_some() || session.is_some_and(|session| session.state() == TerminalState::Starting));
-            if let Some(declared) = declared_stall(status, vessel, role) {
+            if let Some(declared) = declared_stall(convoy, vessel, role) {
                 // The crew's own stall note, whichever rung it has reached: its report, not the
                 // diagnostics the judge added to the note's evidence.
-                let report = status.crew_work.get(vessel).and_then(|crew| crew.get(role)).and_then(|work| work.message.clone());
+                let report = convoy.crew.get(vessel).and_then(|crew| crew.get(role)).and_then(|work| work.message.clone());
                 Err((report.unwrap_or_else(|| declared.evidence.clone()), StallEvidenceSource::Crew))
-            } else if status.phase == ConvoyPhase::Landing
-                && status.work.get(vessel).is_some_and(|work| work.phase == WorkPhase::Complete)
+            } else if convoy.phase == ConvoyPhase::Landing
+                && convoy.work.get(vessel).is_some_and(|work| work.phase == WorkPhase::Complete)
                 && session.is_none_or(|session| session.state() == TerminalState::Stopped)
             {
                 // A cached actor row can outlive completed work and
@@ -1910,8 +1801,7 @@ impl ReconcilerWake {
     async fn next_stall_condition(
         &self,
         tick: StallTick<'_>,
-        convoy: &ResourceObject<Convoy>,
-        status: &ConvoyStatus,
+        convoy: &ConvoyRead,
         selected_sessions: &BTreeMap<String, CrewSession>,
         obligations: &mut [NudgeObligation],
         cause: Option<StallCause<'_>>,
@@ -1924,7 +1814,7 @@ impl ReconcilerWake {
         let cause_row = cause.as_ref().and_then(|cause| cause.row);
         let (leaves, maker, evidence, source) = match cause {
             Some(StallCause { leaves, maker, evidence, source, .. }) => (leaves, Some(maker), evidence, source),
-            None => (Vec::new(), None, empty_row_evidence(status), StallEvidenceSource::LeafEngine),
+            None => (Vec::new(), None, empty_row_evidence(convoy), StallEvidenceSource::LeafEngine),
         };
         let prior = held.filter(|prior| prior.leaves == leaves && prior.maker == maker);
         let nudge_history = obligations
@@ -1951,7 +1841,7 @@ impl ReconcilerWake {
         if let Some(declared) = declared {
             // Keep the crew's evidence, rather than accumulating prior delivery diagnostics.
             condition.evidence = stalled_source_actor(declared)
-                .and_then(|(vessel, role)| status.crew_work.get(vessel)?.get(role)?.message.clone())
+                .and_then(|(vessel, role)| convoy.crew.get(vessel)?.get(role)?.message.clone())
                 .unwrap_or_else(|| declared.evidence.clone());
             condition.source = StallEvidenceSource::Crew;
             condition.reason = declared.reason;
@@ -1979,10 +1869,8 @@ impl ReconcilerWake {
             // says. The seat's phase cannot: the stall the judge notes of an idle seat while the
             // grace holds reads the seat Stalled too, and the grace held only on the pass that
             // noted it (GitHub run GH3-1).
-            let resume_grace = status
-                .crew_work
-                .get(vessel)
-                .and_then(|crew| crew.get(role))
+            let resume_grace = convoy
+                .seat(vessel, role)
                 .filter(|work| matches!(work.phase, CrewWorkPhase::Working | CrewWorkPhase::Stalled) && declared.is_none())
                 .and_then(|work| work.resumed_at.zip(work.resume_brief_id.as_deref()))
                 .is_some_and(|(resumed_at, brief_id)| {
@@ -1998,8 +1886,8 @@ impl ReconcilerWake {
                 });
             awaiting_resumed_turn = resume_grace;
             if idle_at.is_some() && declared.is_none() && !resume_grace {
-                let limit = nudge_policy(status, vessel, role).map_or(2, |policy| policy.max_per_episode) as usize;
-                let grace_seconds = idle_grace_seconds(status, vessel, role);
+                let limit = nudge_policy(convoy, vessel, role).map_or(2, |policy| policy.max_per_episode) as usize;
+                let grace_seconds = idle_grace_seconds(convoy, vessel, role);
                 let delivery_failed = prior
                     .is_some_and(|stalled| stalled.rung == StallRung::Operator && stalled.evidence.starts_with("nudge delivery failed:"));
                 let progress = obligations
@@ -2084,37 +1972,20 @@ impl ReconcilerWake {
                 "{:?}",
                 (
                     &policy,
-                    status.crew_work.iter().map(|(vessel, crew)| (vessel, crew.keys().collect::<Vec<_>>())).collect::<Vec<_>>(),
+                    convoy.crew.iter().map(|(vessel, crew)| (vessel, crew.keys().collect::<Vec<_>>())).collect::<Vec<_>>(),
                     available_convoys
-                        .items
                         .iter()
-                        .filter(|candidate| candidate.object.metadata.name != convoy.metadata.name
-                            && candidate.object.spec.project_ref == convoy.spec.project_ref)
+                        .filter(|candidate| candidate.name() != convoy.name() && candidate.launch.project == convoy.launch.project)
                         .map(|candidate| {
-                            let candidate = &candidate.object;
-                            (
-                                &candidate.metadata.name,
-                                (
-                                    &candidate.spec.role,
-                                    candidate.spec.generation,
-                                    candidate.status.as_ref().map(|status| {
-                                        (
-                                            &status.phase,
-                                            status
-                                                .crew_work
-                                                .iter()
-                                                .map(|(vessel, crew)| (vessel, crew.keys().collect::<Vec<_>>()))
-                                                .collect::<Vec<_>>(),
-                                        )
-                                    }),
-                                ),
-                            )
+                            let seats =
+                                candidate.crew.iter().map(|(vessel, crew)| (vessel, crew.keys().collect::<Vec<_>>())).collect::<Vec<_>>();
+                            (candidate.name(), (candidate.role(), candidate.launch.launch, candidate.phase, seats))
                         })
                         .collect::<BTreeMap<_, _>>(),
                     // Every standing role's holder: an address target may name another project's role.
-                    flotilla_store::open_standing_convoys(available_convoys.items.iter().map(|source| &source.object))
+                    flotilla_store::open_standing_convoys(available_convoys.iter().map(Arc::as_ref))
                         .into_iter()
-                        .map(|(ensure, holder)| (ensure, &holder.metadata.name))
+                        .map(|(ensure, holder)| (ensure, holder.name().to_owned()))
                         .collect::<BTreeMap<_, _>>(),
                     projects
                         .items
@@ -2123,7 +1994,7 @@ impl ReconcilerWake {
                         .collect::<BTreeMap<_, _>>()
                 )
             );
-            let context_key = (namespace.to_string(), convoy.metadata.name.clone(), owned_seat(condition.seat()));
+            let context_key = (namespace.to_string(), convoy.name().to_owned(), owned_seat(condition.seat()));
             let unchanged_context = self.subscriptions.inner.supervisor_context.lock().await.get(&context_key) == Some(&context);
             let cached_lookup = unchanged_context
                 && prior
@@ -2144,7 +2015,7 @@ impl ReconcilerWake {
     async fn nudge_episode(
         &self,
         namespace: &str,
-        convoy: &ResourceObject<Convoy>,
+        convoy: &ConvoyRead,
         vessel: &str,
         role: &str,
         progress: &BTreeMap<String, String>,
@@ -2152,7 +2023,7 @@ impl ReconcilerWake {
         use sha2::Digest;
 
         let primitives = self.subscriptions.message_primitives();
-        let receiver = crew_role_address(&convoy.spec.project_ref, &convoy.metadata.name, vessel, role);
+        let receiver = crew_role_address(&convoy.launch.project, convoy.name(), vessel, role);
         let guidance = primitives.latest_guidance(namespace, &receiver, None).await.map_err(|error| error.to_string())?;
         let mut digest = sha2::Sha256::new();
         for (key, value) in progress {
@@ -2173,7 +2044,7 @@ impl ReconcilerWake {
     async fn episode_nudges(
         &self,
         namespace: &str,
-        convoy: &ResourceObject<Convoy>,
+        convoy: &ConvoyRead,
         vessel: &str,
         role: &str,
         episode: &str,
@@ -2181,11 +2052,11 @@ impl ReconcilerWake {
         leaf: &Leaf,
     ) -> Result<Vec<StallNudge>, String> {
         let primitives = self.subscriptions.message_primitives();
-        let project = &convoy.spec.project_ref;
+        let project = &convoy.launch.project;
         let sender = Party::fleet(NUDGE_SENDER).inbox(primitives.as_ref(), namespace, project).await?;
-        let seat = Party::Seat { project: project.clone(), convoy: convoy.metadata.name.clone(), role: role.to_owned() };
+        let seat = Party::Seat { project: project.clone(), convoy: convoy.name().to_owned(), role: role.to_owned() };
         let inbox = seat.inbox(primitives.as_ref(), namespace, project).await?;
-        let receiver = crew_role_address(project, &convoy.metadata.name, vessel, role);
+        let receiver = crew_role_address(project, convoy.name(), vessel, role);
         let named: Vec<_> = (0..limit)
             .map(|nudges| {
                 let key = super::turn_delivery::turn_message_producer_key(&nudge_source(nudges), episode);
@@ -2206,7 +2077,7 @@ impl ReconcilerWake {
     async fn deliver_stall_nudge(
         &self,
         tick: StallTick<'_>,
-        convoy: &ResourceObject<Convoy>,
+        convoy: &ConvoyRead,
         vessel: &str,
         role: &str,
         leaf: &Leaf,
@@ -2216,18 +2087,13 @@ impl ReconcilerWake {
         let StallTick { namespace, .. } = tick;
         // The leaf's phrasing is the armability check; the nudge names what the seat owes.
         let (owed_vessel, owed_role) = actor_obligation(leaf)?;
-        let owed = match convoy.status.as_ref() {
-            Some(status) => {
-                let heads = super::wake::TurnHeads::read(convoy, &tick.inputs.forges, |name| tick.progress_observations.get(name).copied());
-                // Unread, the nudge names no turn rather than one the seat may have answered.
-                let unanswered = self.unanswered_turns(namespace, convoy, vessel, role, None, &heads).await.unwrap_or_else(|error| {
-                    tracing::debug!(convoy = %convoy.metadata.name, vessel, role, %error, "a nudge's owed turns are unread");
-                    Vec::new()
-                });
-                owed_now(status, vessel, role, &unanswered)
-            }
-            None => None,
-        };
+        let heads = super::wake::TurnHeads::read(convoy, &tick.inputs.forges, |name| tick.progress_observations.get(name).copied());
+        // Unread, the nudge names no turn rather than one the seat may have answered.
+        let unanswered = self.unanswered_turns(namespace, convoy, vessel, role, None, &heads).await.unwrap_or_else(|error| {
+            tracing::debug!(convoy = %convoy.name(), vessel, role, %error, "a nudge's owed turns are unread");
+            Vec::new()
+        });
+        let owed = owed_now(convoy, vessel, role, &unanswered);
         // With nothing named, the nudge says what the leaf it is armed on asks of its seat.
         let (owed, owed_seat) = match owed {
             Some(owed) => (owed, (vessel, role)),
@@ -2239,14 +2105,14 @@ impl ReconcilerWake {
                 "role": role,
                 "vessel": vessel,
                 "address": convoy_message_address(convoy),
-                "convoy": convoy.metadata.name,
+                "convoy": convoy.name(),
                 "owed": { "vessel": owed_seat.0, "role": owed_seat.1 },
                 "unsubmitted": owed.unsubmitted,
                 "turn": owed.turn,
             }),
         );
         // A condition or reference that names nothing fails this delivery like any other.
-        let parts = flotilla_resources::address::leaf_condition(leaf, Some(&convoy.spec.project_ref), &[])
+        let parts = flotilla_resources::address::leaf_condition(leaf, Some(&convoy.launch.project), &[])
             .and_then(|condition| Ok((condition, convoy_reference(convoy)?)));
         let (condition, reference) = match parts {
             Ok(parts) => parts,
@@ -2254,7 +2120,7 @@ impl ReconcilerWake {
         };
         let request = CrewTurnIntent::builder()
             .namespace(namespace.to_string())
-            .convoy(convoy.metadata.name.clone())
+            .convoy(convoy.name().to_owned())
             .source(nudge_source(nudges))
             .vessel(vessel.to_owned())
             .role(role.to_owned())
@@ -2273,7 +2139,7 @@ impl ReconcilerWake {
     async fn escalate_stall(
         &self,
         tick: StallTick<'_>,
-        convoy: &ResourceObject<Convoy>,
+        convoy: &ConvoyRead,
         condition: &mut StalledCondition,
         prior: Option<&StalledCondition>,
         policy: &[SupervisionTarget],
@@ -2308,10 +2174,9 @@ impl ReconcilerWake {
                 condition.supervision_index = Some(index);
                 break;
             }
-            let candidate =
-                super::supervision::resolve_target(&tick.inputs.receivers, convoy, &mut *condition, target, &available_convoys.items)?;
+            let candidate = super::supervision::resolve_target(&tick.inputs.receivers, convoy, &mut *condition, target, available_convoys)?;
             if let Some((target_convoy, target_vessel, target_role, rung)) = candidate {
-                if target_convoy == convoy.metadata.name
+                if target_convoy == convoy.name()
                     && stalled_source_actor(&*condition).is_some_and(|(vessel, role)| vessel == target_vessel && role == target_role)
                 {
                     unavailable_target = Some(target);
@@ -2332,7 +2197,7 @@ impl ReconcilerWake {
                         .maybe_receiver(receiver)
                         .namespace(namespace.to_string())
                         .convoy(target_convoy.clone())
-                        .source(supervision_message_source(&convoy.metadata.name, condition.seat(), index))
+                        .source(supervision_message_source(convoy.name(), condition.seat(), index))
                         .vessel(target_vessel.clone())
                         .role(target_role.clone())
                         .brief(brief)
@@ -2340,8 +2205,8 @@ impl ReconcilerWake {
                         .sender(
                             stalled_source_actor(&*condition)
                                 .map(|(_, role)| Party::Seat {
-                                    project: convoy.spec.project_ref.clone(),
-                                    convoy: convoy.metadata.name.clone(),
+                                    project: convoy.launch.project.clone(),
+                                    convoy: convoy.name().to_owned(),
                                     role: role.to_owned(),
                                 })
                                 .unwrap_or_else(|| Party::fleet("stall-judge")),
@@ -2392,7 +2257,7 @@ impl ReconcilerWake {
             // The person's message is the stall's own, not a lower rung's.
             condition.supervision_message = None;
             let changed = prior.is_none_or(|prior| !at_operator(prior) || prior.evidence != condition.evidence);
-            let told = !(changed || !self.subscriptions.told_person(namespace, &convoy.metadata.name, condition).await)
+            let told = !(changed || !self.subscriptions.told_person(namespace, convoy.name(), condition).await)
                 || self.tell_operator(tick, convoy, condition, person).await;
             if !told {
                 // The retry's judgement tells them.
@@ -2412,22 +2277,16 @@ impl ReconcilerWake {
 
     /// Tells `person`, or without one the convoy's dispatching principal, of the stall
     /// `condition`; whether it was told. One that could not be is judged again after a while.
-    async fn tell_operator(
-        &self,
-        tick: StallTick<'_>,
-        convoy: &ResourceObject<Convoy>,
-        condition: &StalledCondition,
-        person: Option<&str>,
-    ) -> bool {
+    async fn tell_operator(&self, tick: StallTick<'_>, convoy: &ConvoyRead, condition: &StalledCondition, person: Option<&str>) -> bool {
         // A list of what waits on a person shows a message's first line: why the crew stopped.
         let reason = format!("{}\n\n{}", condition.evidence.trim(), stall_supervision_brief(convoy, condition));
         match self.subscriptions.tell_person(tick.namespace, convoy, condition, person, reason).await {
             Ok(()) => {
-                self.subscriptions.person_told(tick.namespace, &convoy.metadata.name, condition).await;
+                self.subscriptions.person_told(tick.namespace, convoy.name(), condition).await;
                 true
             }
             Err(error) => {
-                tracing::warn!(convoy = %convoy.metadata.name, seat = ?condition.seat(), %error, "a stall could not be told to a person");
+                tracing::warn!(convoy = %convoy.name(), seat = ?condition.seat(), %error, "a stall could not be told to a person");
                 tick.retry();
                 false
             }
@@ -2439,14 +2298,13 @@ impl ReconcilerWake {
     /// seat reads Stalled at the operator rung with the attention's text as its report, its ladder
     /// consumed, until a new turn closes it. Returns the launches noted, whose snapshot this tick
     /// predates the note.
-    async fn reseed_operator_stalls(&self, tick: StallTick<'_>, convoys: &HashMap<String, impl ConvoyRead>) -> HashSet<String> {
+    async fn reseed_operator_stalls(&self, tick: StallTick<'_>, convoys: &HashMap<String, Arc<ConvoyRead>>) -> HashSet<String> {
         let StallTick { namespace, .. } = tick;
         let mut reseeded = HashSet::new();
         if self.subscriptions.inner.operator_told.lock().await.reseeded.contains(namespace) {
             return reseeded;
         }
-        let reads = &self.subscriptions.inner.reads;
-        let open = match reads.attentions.open(namespace, Some(Sender::StallJudge), None).await {
+        let open = match self.subscriptions.inner.reads.attentions.open(namespace, Some(Sender::StallJudge), None).await {
             Ok(open) => open,
             Err(error) => {
                 tracing::warn!(namespace, %error, "told stalls could not be read; reading them again after a while");
@@ -2461,11 +2319,8 @@ impl ReconcilerWake {
                 Subject::Convoy { convoy } => (convoy, None),
                 _ => continue,
             };
-            let local =
-                tick.inputs.available_convoys.items.iter().any(|current| {
-                    current.provenance == flotilla_resources::ResourceProvenance::Local && current.object.metadata.name == name
-                });
-            let Some(convoy) = convoys.get(&name).map(ConvoyRead::convoy).filter(|_| local) else { continue };
+            let local = tick.inputs.available_convoys.iter().any(|current| current.here && current.name() == name);
+            let Some(convoy) = convoys.get(&name).filter(|_| local) else { continue };
             self.subscriptions
                 .inner
                 .operator_told
@@ -2476,14 +2331,14 @@ impl ReconcilerWake {
                 .or_default()
                 .insert(role.clone());
             // A stall about no seat is judged afresh.
-            let (Some(status), Some(role)) = (convoy.status.as_ref(), role) else { continue };
-            let works: Vec<_> = status.crew_work.iter().filter(|(_, roles)| roles.contains_key(&role)).map(|(work, _)| work).collect();
+            let Some(role) = role else { continue };
+            let works: Vec<_> = convoy.crew.iter().filter(|(_, roles)| roles.contains_key(&role)).map(|(work, _)| work).collect();
             let [work] = works.as_slice() else {
                 tracing::warn!(namespace, convoy = %name, %role, works = works.len(), "a told stall names no single seat; not noted again");
                 continue;
             };
             // A seat already noted keeps its note.
-            if status.stalls.about(Some((work.as_str(), role.as_str()))).is_some() {
+            if convoy.notes.stalls.about(Some((work.as_str(), role.as_str()))).is_some() {
                 continue;
             }
             let projects = &tick.inputs.projects.items;
@@ -2515,14 +2370,7 @@ impl ReconcilerWake {
                 proposed_disposition: None,
                 nudge_history: Vec::new(),
             };
-            let noted = flotilla_store::note_convoy(
-                &self.subscriptions.inner.convoy_engine,
-                &*reads.convoys,
-                namespace,
-                &name,
-                &flotilla_resources::ConvoyStatusPatch::SetStall { condition },
-            )
-            .await;
+            let noted = self.note(&name, &NotePatch::SetStall { condition });
             match noted {
                 Ok(_) => {
                     tracing::info!(namespace, convoy = %name, %role, "a told stall noted again after a start");
@@ -2542,54 +2390,36 @@ impl ReconcilerWake {
     async fn write_stall_status(
         &self,
         tick: StallTick<'_>,
-        convoy: &ResourceObject<Convoy>,
-        status: &ConvoyStatus,
+        convoy: &ConvoyRead,
         obligations: Vec<NudgeObligation>,
         next: Stalls,
     ) -> Result<(), String> {
         let StallTick { namespace, .. } = tick;
-        let reads = &self.subscriptions.inner.reads;
-        if status.nudge_obligations != obligations {
-            flotilla_store::note_convoy(
-                &self.subscriptions.inner.convoy_engine,
-                &*reads.convoys,
-                namespace,
-                &convoy.metadata.name,
-                &flotilla_resources::ConvoyStatusPatch::SetNudgeObligations { obligations },
-            )
-            .await
-            .map_err(|error| error.to_string())?;
+        if convoy.notes.nudge_obligations != obligations {
+            self.note(convoy.name(), &NotePatch::SetNudgeObligations { obligations })?;
         }
         // The engine's stall records follow the notes: only once they are written.
-        let ended = status
-            .stalls
-            .iter()
+        let ended = convoy
+            .stalls()
             .filter(|held| next.about(held.seat()).is_none())
-            .map(|held| flotilla_resources::ConvoyStatusPatch::EndStall { seat: owned_seat(held.seat()) });
+            .map(|held| NotePatch::EndStall { seat: owned_seat(held.seat()) });
         let set = next
             .iter()
-            .filter(|stall| status.stalls.about(stall.seat()) != Some(*stall))
-            .map(|stall| flotilla_resources::ConvoyStatusPatch::SetStall { condition: stall.clone() });
+            .filter(|stall| convoy.notes.stalls.about(stall.seat()) != Some(*stall))
+            .map(|stall| NotePatch::SetStall { condition: stall.clone() });
         for patch in ended.chain(set).collect::<Vec<_>>() {
-            let written = flotilla_store::note_convoy(
-                &self.subscriptions.inner.convoy_engine,
-                &*reads.convoys,
-                namespace,
-                &convoy.metadata.name,
-                &patch,
-            )
-            .await;
+            let written = self.note(convoy.name(), &patch);
             if let Err(error) = written {
-                tracing::warn!(namespace, convoy = %convoy.metadata.name, %error, "write stalled condition failed");
+                tracing::warn!(namespace, convoy = %convoy.name(), %error, "write stalled condition failed");
                 tick.retry();
                 return Ok(());
             }
         }
-        if status.stalls != next {
-            self.settle_operator_attention(tick, &convoy.metadata.name, &next).await;
+        if convoy.notes.stalls != next {
+            self.settle_operator_attention(tick, convoy.name(), &next).await;
         }
-        if status.stalls != next || tick.first {
-            self.end_settled_stalls(tick, convoy, status, &next).await;
+        if convoy.notes.stalls != next || tick.first {
+            self.end_settled_stalls(tick, convoy, &next).await;
         }
         Ok(())
     }
@@ -2642,12 +2472,12 @@ impl super::LeafSubscriptionTable {
     pub(super) async fn tell_person(
         &self,
         namespace: &str,
-        convoy: &ResourceObject<Convoy>,
+        convoy: &ConvoyRead,
         condition: &StalledCondition,
         person: Option<&str>,
         reason: String,
     ) -> Result<(), String> {
-        let fact = Fact::Stalled { convoy: convoy.metadata.name.clone(), role: told_role(condition), person: person.map(str::to_owned) };
+        let fact = Fact::Stalled { convoy: convoy.name().to_owned(), role: told_role(condition), person: person.map(str::to_owned) };
         self.inner.reads.attentions.raise(namespace, &Attention::new(fact, reason, condition.began_at)).await
     }
 

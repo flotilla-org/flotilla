@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, TimeZone, Utc};
 use flotilla_protocol::PrincipalRef;
 
-use super::{ConvoyEnd, ConvoyJoins, ConvoyNotes, ConvoyRecord, CrewNotes, Ending, SeatRecord, WorkFacts};
+use super::{ConvoyEnd, ConvoyNotes, ConvoyRecord, CrewNotes, Ending, SeatRecord, WorkFacts};
 use crate::{
     convoy::{
         admission::AdmissionDocument,
@@ -11,7 +11,7 @@ use crate::{
         view::VesselReading,
         ConvoyAttention, ConvoyPhase, CrewWorkPhase, WorkPhase, WorkflowSnapshot,
     },
-    labels::{PROJECT_LABEL, ROLE_LABEL},
+    convoy_reads::ConvoyRead,
     workflow_template::{CrewSource, CrewSpec, Selector, VesselRequirement},
     VesselPhase,
 };
@@ -109,12 +109,16 @@ fn ready() -> BTreeMap<String, WorkFacts> {
     )])
 }
 
+/// `record` as its home reads it, its work's vessel ready.
+fn read(record: &ConvoyRecord, working: &BTreeSet<(String, String)>, notes: Option<ConvoyNotes>) -> ConvoyRead {
+    ConvoyRead::derived(record.clone(), &ready(), working, notes, true)
+}
+
 fn seat(work: &str, role: &str) -> (String, String) {
     (work.to_owned(), role.to_owned())
 }
 
-// Behaviour: a launch reads as an old Convoy named by its launch, its phases derived from its
-// records and the facts joined to it; its identity comes from the launch and its admission.
+// Behaviour: a launch reads its phases from its records and the facts joined to it.
 #[test]
 fn a_launch_reads_its_phases_from_its_records_and_joins() {
     let record = record(PromiseState::Open);
@@ -122,21 +126,14 @@ fn a_launch_reads_its_phases_from_its_records_and_joins() {
     let working = record.working(&live, None);
     assert_eq!(working, BTreeSet::from([seat("work", "coder")]), "only the eager seat works from its launch");
 
-    let convoy = record.read_view("flotilla", ConvoyJoins { works: &ready(), working: &working, notes: None });
-    assert_eq!(convoy.metadata.name, "fix-it#7");
-    assert_eq!(convoy.metadata.resource_version, "12");
-    assert_eq!(convoy.metadata.creation_timestamp, at(100));
-    assert_eq!(convoy.metadata.labels.get(PROJECT_LABEL).map(String::as_str), Some("flotilla"));
-    assert_eq!(convoy.metadata.labels.get(ROLE_LABEL).map(String::as_str), Some("fixer"));
-    assert_eq!((convoy.spec.generation, convoy.spec.project_ref.as_str()), (7, "flotilla"));
-    let status = convoy.status.expect("status");
+    let status = read(&record, &working, None);
+    assert_eq!((status.name(), status.role()), ("fix-it#7", "fixer"));
     assert_eq!(status.phase, ConvoyPhase::Active);
     assert_eq!(status.work["work"].phase, WorkPhase::Running);
     assert_eq!(status.work["work"].started_at, Some(at(110)));
-    assert_eq!(status.crew_work["work"]["coder"].phase, CrewWorkPhase::Working);
-    assert_eq!(status.crew_work["work"]["reviewer"].phase, CrewWorkPhase::Pending);
-    assert_eq!((status.started_at, status.finished_at), (Some(at(100)), None));
-    assert_eq!(status.observed_workflow_ref.as_deref(), Some("single"));
+    assert_eq!(status.crew["work"]["coder"].phase, CrewWorkPhase::Working);
+    assert_eq!(status.crew["work"]["reviewer"].phase, CrewWorkPhase::Pending);
+    assert_eq!(status.finished_at(), None);
 }
 
 // Behaviour: a latent seat works once its home has delivered its task, which only that home
@@ -155,31 +152,10 @@ fn a_latent_seat_works_once_its_task_is_delivered() {
     };
     let working = record.working(&live, Some(&notes));
     assert_eq!(working, live);
-    let status =
-        record.read_view("flotilla", ConvoyJoins { works: &ready(), working: &working, notes: Some(&notes) }).status.expect("status");
-    assert_eq!(status.crew_work["work"]["reviewer"].phase, CrewWorkPhase::Working);
-    assert!(status.crew_work["work"]["reviewer"].task_assigned);
-    assert_eq!(status.attention.map(|attention| attention.reason), Some("a turn is queued".into()));
-}
-
-// Behaviour (#3108 C3'): an old status patch written to a home's notes keeps what the notes hold
-// (here a handoff's task assignment) and drops what the view derives (the crew's phase), so the
-// next view shows the note and its own phases.
-#[test]
-fn a_patch_keeps_only_what_the_notes_hold() {
-    let record = record(PromiseState::Open);
-    let live = BTreeSet::from([seat("work", "coder"), seat("work", "reviewer")]);
-    let working = record.working(&live, None);
-    let view = record.read_view("flotilla", ConvoyJoins { works: &ready(), working: &working, notes: None }).status.expect("status");
-    let mut notes = ConvoyNotes::default();
-    notes.apply(&view, &crate::external_patches::handoff_crew_work("work".into(), "coder".into(), "reviewer".into(), at(130), "go".into()));
-    assert!(notes.crew["work"]["reviewer"].task_assigned, "the handoff assigned the reviewer its task");
-    assert_eq!(notes.attention, None);
-    let working = record.working(&live, Some(&notes));
-    let status =
-        record.read_view("flotilla", ConvoyJoins { works: &ready(), working: &working, notes: Some(&notes) }).status.expect("status");
-    assert_eq!(status.crew_work["work"]["reviewer"].phase, CrewWorkPhase::Working, "the view derives the phase from the note");
-    assert!(status.crew_work["work"]["reviewer"].message.is_none(), "the patch's message is not a note");
+    let status = read(&record, &working, Some(notes));
+    assert_eq!(status.crew["work"]["reviewer"].phase, CrewWorkPhase::Working);
+    assert!(status.crew["work"]["reviewer"].task_assigned);
+    assert_eq!(status.attention().map(|attention| attention.reason.as_str()), Some("a turn is queued"));
 }
 
 // Behaviour: a seat's verdict fails its work and the convoy, with the verdict's reason on the
@@ -192,61 +168,22 @@ fn a_launch_reads_its_verdicts_and_how_it_ended() {
         BTreeMap::from([("coder".into(), SeatRecord { failed: Some("it looped".into()), ..SeatRecord::default() })]),
     )]);
     let none = BTreeSet::new();
-    let status = failed.read_view("flotilla", ConvoyJoins { works: &ready(), working: &none, notes: None }).status.expect("status");
-    assert_eq!(status.crew_work["work"]["coder"].phase, CrewWorkPhase::Failed);
-    assert_eq!(status.crew_work["work"]["coder"].message.as_deref(), Some("it looped"));
+    let status = read(&failed, &none, None);
+    assert_eq!(status.crew["work"]["coder"].phase, CrewWorkPhase::Failed);
+    assert_eq!(status.crew["work"]["coder"].message.as_deref(), Some("it looped"));
     assert_eq!(status.work["work"].phase, WorkPhase::Failed);
     assert_eq!(status.phase, ConvoyPhase::Failed);
 
     failed.ended = Some(Ending::Held(ConvoyEnd::Failed { reason: "coder failed".into() }, at(200)));
-    let status = failed.read_view("flotilla", ConvoyJoins { works: &ready(), working: &none, notes: None }).status.expect("status");
-    assert_eq!((status.phase, status.message.as_deref(), status.finished_at), (ConvoyPhase::Failed, Some("coder failed"), Some(at(200))));
+    let status = read(&failed, &none, None);
+    assert_eq!((status.phase, status.message(), status.finished_at()), (ConvoyPhase::Failed, Some("coder failed"), Some(at(200))));
 
     let mut delivered = record(PromiseState::Kept);
     delivered.ended = Some(Ending::Held(ConvoyEnd::Delivered { disposition: "landed".into() }, at(300)));
-    let status = delivered.read_view("flotilla", ConvoyJoins { works: &ready(), working: &none, notes: None }).status.expect("status");
-    assert_eq!((status.phase, status.disposition.as_deref(), status.finished_at), (ConvoyPhase::Landed, Some("landed"), Some(at(300))));
+    let status = read(&delivered, &none, None);
+    assert_eq!((status.phase, status.disposition(), status.finished_at()), (ConvoyPhase::Landed, Some("landed"), Some(at(300))));
     assert_eq!(status.work["work"].phase, WorkPhase::Complete);
-    assert_eq!(status.crew_work["work"]["coder"].phase, CrewWorkPhase::Done);
-}
-
-// Behaviour (#3108 Q1): a crew's declared stall is the home's open stall note, at the operator
-// rung with no AwaitingReply about the seat. The seat reads Stalled with the crew's own report,
-// which the judge's diagnostics on the note's evidence do not change; once the note is cleared
-// the seat works again.
-#[test]
-fn a_stall_note_stalls_its_seat_at_any_rung() {
-    let record = record(PromiseState::Open);
-    let live = BTreeSet::from([seat("work", "coder")]);
-    let working = record.working(&live, None);
-    let view = |notes: &ConvoyNotes| {
-        record.read_view("flotilla", ConvoyJoins { works: &ready(), working: &working, notes: Some(notes) }).status.expect("status")
-    };
-    let mut notes = ConvoyNotes::default();
-    let declare = crate::external_patches::mark_crew_stalled(
-        "fix-it#7".into(),
-        "work".into(),
-        "coder".into(),
-        at(150),
-        crate::StallReason::Other,
-        None,
-        "needs decision".into(),
-    );
-    notes.apply(&view(&notes), &declare);
-    let mut stall = notes.stalls.about(Some(("work", "coder"))).cloned().expect("the stall note");
-    stall.evidence.push_str("; supervisor delivery failed: gone");
-    notes.stalls.set(stall);
-
-    let status = view(&notes);
-    let coder = &status.crew_work["work"]["coder"];
-    assert_eq!(notes.stalls.about(Some(("work", "coder"))).map(|stall| stall.rung), Some(crate::StallRung::Operator));
-    assert_eq!((coder.phase, coder.message.as_deref()), (CrewWorkPhase::Stalled, Some("needs decision")));
-    assert_eq!(status.work["work"].phase, WorkPhase::Stalled);
-
-    notes.apply(&status, &crate::ConvoyStatusPatch::EndStall { seat: Some(("work".into(), "coder".into())) });
-    let status = view(&notes);
-    assert_eq!(status.crew_work["work"]["coder"].phase, CrewWorkPhase::Working, "the cleared note stalls nothing");
-    assert_eq!(status.crew_work["work"]["coder"].message, None);
+    assert_eq!(status.crew["work"]["coder"].phase, CrewWorkPhase::Done);
 }
 
 fn submitted(reference: &str, kept_at: Option<DateTime<Utc>>) -> Submission {
@@ -277,8 +214,8 @@ fn a_seat_claims_when_its_last_promise_is_kept() {
     record.seats = kept_at(at(150));
     let none = BTreeSet::new();
 
-    let status = record.read_view("flotilla", ConvoyJoins { works: &ready(), working: &none, notes: None }).status.expect("status");
-    let coder = &status.crew_work["work"]["coder"];
+    let status = read(&record, &none, None);
+    let coder = &status.crew["work"]["coder"];
     assert_ne!(coder.phase, CrewWorkPhase::Done);
     assert_eq!((coder.finished_at, coder.decision_ledger_ref.as_deref()), (None, None), "no claim while the ledger is unsettled");
 
@@ -286,8 +223,8 @@ fn a_seat_claims_when_its_last_promise_is_kept() {
     ledger.state = PromiseState::Kept;
     ledger.submissions = vec![submitted("decision-ledger-fix-it-7", Some(at(170)))];
     record.seats = kept_at(at(170));
-    let status = record.read_view("flotilla", ConvoyJoins { works: &ready(), working: &none, notes: None }).status.expect("status");
-    let coder = &status.crew_work["work"]["coder"];
+    let status = read(&record, &none, None);
+    let coder = &status.crew["work"]["coder"];
     assert_eq!(coder.phase, CrewWorkPhase::Done);
     assert_eq!(coder.finished_at, Some(at(170)), "claimed when the last promise was kept");
     assert_eq!(coder.decision_ledger_ref.as_deref(), Some("decision-ledger-fix-it-7"));
@@ -302,19 +239,19 @@ fn a_seat_the_end_overtook_reads_the_end() {
     // Delivered: the reviewer owed no promise and was never given its task.
     let mut delivered = record(PromiseState::Kept);
     delivered.ended = Some(Ending::Held(ConvoyEnd::Delivered { disposition: "merged".into() }, at(300)));
-    let status = delivered.read_view("flotilla", ConvoyJoins { works: &ready(), working: &none, notes: None }).status.expect("status");
-    assert_eq!(status.crew_work["work"]["coder"].phase, CrewWorkPhase::Done);
-    assert_eq!(status.crew_work["work"]["reviewer"].phase, CrewWorkPhase::Ended);
-    assert_eq!(status.crew_work["work"]["reviewer"].message.as_deref(), Some("merged"));
+    let status = read(&delivered, &none, None);
+    assert_eq!(status.crew["work"]["coder"].phase, CrewWorkPhase::Done);
+    assert_eq!(status.crew["work"]["reviewer"].phase, CrewWorkPhase::Ended);
+    assert_eq!(status.crew["work"]["reviewer"].message.as_deref(), Some("merged"));
 
     // Abandoned while the coder was working: it did not fail.
     let mut abandoned = record(PromiseState::Open);
     abandoned.ended = Some(Ending::Held(ConvoyEnd::Abandoned { reason: "operator stopped it".into() }, at(300)));
     let working = BTreeSet::from([seat("work", "coder")]);
-    let status = abandoned.read_view("flotilla", ConvoyJoins { works: &ready(), working: &working, notes: None }).status.expect("status");
+    let status = read(&abandoned, &working, None);
     assert_eq!(status.phase, ConvoyPhase::Abandoned);
-    assert_eq!(status.crew_work["work"]["coder"].phase, CrewWorkPhase::Ended);
-    assert_eq!(status.crew_work["work"]["coder"].message.as_deref(), Some("operator stopped it"));
+    assert_eq!(status.crew["work"]["coder"].phase, CrewWorkPhase::Ended);
+    assert_eq!(status.crew["work"]["coder"].message.as_deref(), Some("operator stopped it"));
 
     // A seat that failed before the end stays Failed, with its own reason.
     let mut failed = record(PromiseState::Open);
@@ -323,10 +260,10 @@ fn a_seat_the_end_overtook_reads_the_end() {
         BTreeMap::from([("coder".into(), SeatRecord { failed: Some("it looped".into()), ..SeatRecord::default() })]),
     )]);
     failed.ended = Some(Ending::Held(ConvoyEnd::Failed { reason: "coder failed".into() }, at(200)));
-    let status = failed.read_view("flotilla", ConvoyJoins { works: &ready(), working: &none, notes: None }).status.expect("status");
-    assert_eq!(status.crew_work["work"]["coder"].phase, CrewWorkPhase::Failed);
-    assert_eq!(status.crew_work["work"]["coder"].message.as_deref(), Some("it looped"));
-    assert_eq!(status.crew_work["work"]["reviewer"].phase, CrewWorkPhase::Ended);
+    let status = read(&failed, &none, None);
+    assert_eq!(status.crew["work"]["coder"].phase, CrewWorkPhase::Failed);
+    assert_eq!(status.crew["work"]["coder"].message.as_deref(), Some("it looped"));
+    assert_eq!(status.crew["work"]["reviewer"].phase, CrewWorkPhase::Ended);
 }
 
 // Behaviour: a launch no pass has noted reads every record of a kind from its unread note until a

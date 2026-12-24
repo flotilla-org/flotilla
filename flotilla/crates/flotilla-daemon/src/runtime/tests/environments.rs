@@ -4,18 +4,22 @@ use crate::runtime::fearnought::FearnoughtServers;
 use crate::runtime::purser::{testing::start_purser, Purser};
 use crate::testkits::engine::{admit_convoy, engine};
 use flotilla_provisioning::engine::controller::{Backing, BackingEvent};
+use flotilla_resources::convoy_reads;
 
-/// Admits standing convoy `name` with `status` as its next launch on `daemon`'s engine, and
+/// Admits standing convoy `name` running `workflow` at `placement` as its next launch on `daemon`'s engine, and
 /// reads the launch back.
 async fn launch_standing(
     daemon: &InProcessDaemon,
     name: &str,
-    status: flotilla_resources::ConvoyStatus,
-) -> flotilla_resources::ResourceObject<Convoy> {
+    workflow: flotilla_resources::WorkflowSnapshot,
+    placement: Option<PlacementDecision>,
+) -> flotilla_resources::convoy_records::ConvoyRecord {
     engine(daemon);
     let spec = ConvoySpec::builder().project_ref(NAMESPACE.into()).workflow_ref("standing".to_string()).build();
-    let launch = admit_convoy(daemon, flotilla_engine_convoys_testkit::convoy(NAMESPACE, name, spec, status)).await;
-    daemon.resource_reads().keyed::<Convoy>().get(NAMESPACE, &launch).await.expect("launched convoy")
+    let mut convoy = flotilla_engine_convoys_testkit::convoy(name, spec, workflow);
+    convoy.admission.placement_decision = placement;
+    let launch = admit_convoy(daemon, convoy).await;
+    convoy_reads::held(daemon.lifecycle_reads().as_ref(), &launch).expect("launched convoy").launch
 }
 
 #[tokio::test(start_paused = true)]
@@ -32,18 +36,7 @@ async fn standing_backing_inspection_accepts_durable_pre_provisioning_failure() 
         HostName::new("dinghy"),
     )
     .await;
-    let convoy = launch_standing(
-        &daemon,
-        "quartermaster",
-        flotilla_resources::ConvoyStatus {
-            phase: flotilla_resources::ConvoyPhase::Failed,
-            provisioning: Some(ConvoyProvisioningState::NotStarted),
-            message: Some("workflow validation failed".to_string()),
-            finished_at: Some(flotilla_resources::clock::now()),
-            ..flotilla_engine_convoys_testkit::single_agent("coder")
-        },
-    )
-    .await;
+    let convoy = launch_standing(&daemon, "quartermaster", flotilla_engine_convoys_testkit::single_agent("coder"), None).await;
     engine_environments(&daemon);
     let state = ControllerRuntimeState::new(
         daemon,
@@ -74,34 +67,30 @@ async fn standing_backing_inspection_accepts_local_absence_only_after_startup_ob
     let convoy = launch_standing(
         &daemon,
         "quartermaster",
-        flotilla_resources::ConvoyStatus {
-            provisioning: Some(ConvoyProvisioningState::Started { started_at: flotilla_resources::clock::now() }),
-            workflow_snapshot: Some(flotilla_resources::WorkflowSnapshot {
-                cascade: None,
-                vessels: vec![VesselRequirement::builder()
-                    .name("work".to_string())
-                    .crew(vec![flotilla_engine_convoys_testkit::agent("coder")])
-                    .build()],
-                exit: None,
-                turn_delivery: Default::default(),
-                stall_nudges: Default::default(),
-                supervision: None,
-            }),
-            placement_decision: Some(
-                PlacementDecision::builder()
-                    .kind("docker".to_string())
-                    .target_host(PlacementTargetHost {
-                        reference: CanonicalHostId::resolved("host-test"),
-                        display_name: "host-test".to_string(),
-                    })
-                    .build(),
-            ),
-            ..Default::default()
+        flotilla_resources::WorkflowSnapshot {
+            cascade: None,
+            vessels: vec![VesselRequirement::builder()
+                .name("work".to_string())
+                .crew(vec![flotilla_engine_convoys_testkit::agent("coder")])
+                .build()],
+            exit: None,
+            turn_delivery: Default::default(),
+            stall_nudges: Default::default(),
+            supervision: None,
         },
+        Some(
+            PlacementDecision::builder()
+                .kind("docker".to_string())
+                .target_host(PlacementTargetHost {
+                    reference: CanonicalHostId::resolved("host-test"),
+                    display_name: "host-test".to_string(),
+                })
+                .build(),
+        ),
     )
     .await;
     // A launch that holds no environment: provisioning began and its backing is unaccounted for.
-    engine(&daemon).vessels.request(&convoy.metadata.name, "work", "host-test");
+    engine(&daemon).vessels.request(&convoy.name, "work", "host-test");
     let mut registry = ProviderRegistry::new();
     let sibling: EnvironmentHandle = Arc::new(TestInteriorEnvironment {
         id: EnvironmentId::new("env-quartermaster-extra-work"),
@@ -130,8 +119,7 @@ async fn standing_backing_inspection_accepts_local_absence_only_after_startup_ob
     state.verify_backing_dead(&convoy).await.expect("observed absence on the home host proves backing dead");
 
     let mut remote = convoy;
-    remote.status.as_mut().expect("status").placement_decision.as_mut().expect("placement").target_host.reference =
-        CanonicalHostId::resolved("remote-host");
+    remote.admission.placement_decision.as_mut().expect("placement").target_host.reference = CanonicalHostId::resolved("remote-host");
     assert!(state.verify_backing_dead(&remote).await.is_err(), "the local pass cannot prove absence on a remote host");
 }
 
@@ -155,21 +143,18 @@ async fn standing_backing_inspection_trusts_live_docker_over_failed_resource_pha
         let convoy = launch_standing(
             &daemon,
             name,
-            flotilla_resources::ConvoyStatus {
-                provisioning: Some(ConvoyProvisioningState::Started { started_at: flotilla_resources::clock::now() }),
-                workflow_snapshot: Some(flotilla_resources::WorkflowSnapshot {
-                    cascade: None,
-                    vessels: vec![VesselRequirement::builder()
-                        .name("work".to_string())
-                        .crew(vec![flotilla_engine_convoys_testkit::agent("coder")])
-                        .build()],
-                    exit: None,
-                    turn_delivery: Default::default(),
-                    stall_nudges: Default::default(),
-                    supervision: None,
-                }),
-                ..Default::default()
+            flotilla_resources::WorkflowSnapshot {
+                cascade: None,
+                vessels: vec![VesselRequirement::builder()
+                    .name("work".to_string())
+                    .crew(vec![flotilla_engine_convoys_testkit::agent("coder")])
+                    .build()],
+                exit: None,
+                turn_delivery: Default::default(),
+                stall_nudges: Default::default(),
+                supervision: None,
             },
+            None,
         )
         .await;
         standing.push(convoy);
@@ -179,12 +164,12 @@ async fn standing_backing_inspection_trusts_live_docker_over_failed_resource_pha
     let spec = docker_environment_spec("host-test", BTreeSet::new());
     let vessels = &engine(&daemon).vessels;
     // A launch realised under its container, after a failed attempt on the daemon's side.
-    let quartermaster = vessels.request(&convoy.metadata.name, "work", "host-test");
+    let quartermaster = vessels.request(&convoy.name, "work", "host-test");
     environments.request("quartermaster-work", &spec, Some(&quartermaster));
     environments.retry("quartermaster-work", "provider registry unavailable");
     environments.ready("quartermaster-work", "test-interior", Default::default());
     // A launch whose only attempt failed before it was realised has no container identity.
-    let purser = vessels.request(&unrealised.metadata.name, "work", "host-test");
+    let purser = vessels.request(&unrealised.name, "work", "host-test");
     environments.request("purser-work", &spec, Some(&purser));
     environments.retry("purser-work", "provider registry unavailable");
     let handle: EnvironmentHandle = Arc::new(TestInteriorEnvironment {

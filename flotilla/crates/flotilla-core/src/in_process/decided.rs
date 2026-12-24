@@ -142,7 +142,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_freshly_opened_home_snapshots_a_retired_launch_with_its_end() {
         use flotilla_engine_convoys::{convoy_records::EngineConvoyRecords, convoys::Retirement};
-        use flotilla_resources::{convoy_records::ConvoyRecords, ConvoyPhase, ConvoySpec, ConvoyStatus};
+        use flotilla_resources::{convoy_records::ConvoyRecords, ConvoySpec};
         let (dir_b, dir_a) = (tempfile::tempdir().expect("tempdir"), tempfile::tempdir().expect("tempdir"));
         let launch = {
             let composed = open(dir_b.path(), identity("home-b")).expect("open");
@@ -151,9 +151,10 @@ mod tests {
             let reads = flotilla_provisioning_testkit::EngineFixture::over_service(&composed.service).reads();
             let clock = Arc::new(flotilla_store_testkit::PausedClock::start());
             let home = flotilla_engine_convoys_testkit::EngineConvoysHome::over(&composed.service, "flotilla", &surface, clock, reads);
-            let status = ConvoyStatus { phase: ConvoyPhase::Failed, ..flotilla_engine_convoys_testkit::single_agent("coder") };
+            let workflow = flotilla_engine_convoys_testkit::single_agent("coder");
             let spec = ConvoySpec::builder().project_ref("flotilla".into()).workflow_ref("review".into()).build();
-            let launch = home.launch(flotilla_engine_convoys_testkit::convoy("flotilla", "fix-it", spec, status)).await;
+            let launch = home.launch(flotilla_engine_convoys_testkit::convoy("fix-it", spec, workflow)).await;
+            home.path().fail(&home.convoy(&launch).launch, "operator", "failed").await.expect("end the launch");
             assert_eq!(home.convoys().retire(&launch, flotilla_schema::Timestamp(9_000_000)), Ok(Retirement::Retired));
             launch
         };

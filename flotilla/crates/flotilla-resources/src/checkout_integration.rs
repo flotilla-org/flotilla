@@ -1,5 +1,5 @@
 //! Pure checkout integration identity and evidence helpers.
-use crate::{Convoy, ResourceObject};
+use crate::convoy_reads::ConvoyRead;
 use std::collections::BTreeSet;
 
 /// Evidence detail used when the checkout cannot establish its convoy association.
@@ -10,24 +10,16 @@ pub const CONVOY_ASSOCIATION_UNAVAILABLE: &str = "no change request exists for t
 /// The change request a convoy associates with its branch in repository `repo_ref`, as its
 /// checkout there was labelled with when it was made: the one it is bound to there, else the one
 /// active subject it has in that repository.
-pub fn convoy_change_request_id(
-    convoy: &ResourceObject<Convoy>,
-    repo_ref: &crate::RepositoryKey,
-    forges: &[crate::ForgeSpec],
-) -> Option<String> {
-    if let Some(bound) = convoy.spec.change_request().filter(|bound| bound.repository_ref == *repo_ref) {
+pub fn convoy_change_request_id(convoy: &ConvoyRead, repo_ref: &crate::RepositoryKey, forges: &[crate::ForgeSpec]) -> Option<String> {
+    if let Some(bound) = convoy.launch.admission.change_request().filter(|bound| bound.repository_ref == *repo_ref) {
         return Some(bound.id.clone());
     }
     subject_change_request_id(convoy, repo_ref, forges)
 }
 
 /// The one active change request subject a convoy has in repository `repo_ref`.
-fn subject_change_request_id(
-    convoy: &ResourceObject<Convoy>,
-    repo_ref: &crate::RepositoryKey,
-    forges: &[crate::ForgeSpec],
-) -> Option<String> {
-    let repository = convoy.spec.repositories.iter().find(|repository| repository.repo_ref == *repo_ref)?;
+fn subject_change_request_id(convoy: &ConvoyRead, repo_ref: &crate::RepositoryKey, forges: &[crate::ForgeSpec]) -> Option<String> {
+    let repository = convoy.launch.admission.repositories.iter().find(|repository| repository.repo_ref == *repo_ref)?;
     let repository = crate::address::repository_address(&repository.url, forges).ok()?;
     // Subjects keep the spelling they were recorded with; compare the
     // repositories they name.
@@ -84,7 +76,11 @@ pub fn remote_ref_for_branch(branch: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{ConvoyRepositorySpec, ConvoySpec, ConvoyStatus};
+    use crate::{
+        convoy_reads::{sample, sample_workflow},
+        ConvoyRepositorySpec, DiscoveredSubject, SubjectDiscovery, SubjectDiscoverySource,
+    };
+
     fn lab_forge() -> crate::ForgeSpec {
         crate::ForgeSpec::builder()
             .forge_id("lab".into())
@@ -95,24 +91,6 @@ mod tests {
             .build()
     }
 
-    fn resource<T: crate::Resource>(name: &str, spec: T::Spec) -> ResourceObject<T> {
-        ResourceObject {
-            metadata: crate::ObjectMeta {
-                name: name.into(),
-                namespace: "flotilla".into(),
-                resource_version: "1".into(),
-                labels: Default::default(),
-                annotations: Default::default(),
-                owner_references: Vec::new(),
-                finalizers: Vec::new(),
-                deletion_timestamp: None,
-                creation_timestamp: crate::clock::fixed(),
-                merge: None,
-            },
-            spec,
-            status: None,
-        }
-    }
     #[test]
     fn claim_links_a_pr_from_a_different_branch_and_forge() {
         let repositories = vec![crate::ConvoyRepositorySpec {
@@ -148,22 +126,17 @@ mod tests {
             workspace_slug: "project-map".into(),
             subpaths: Vec::new(),
         };
-        let mut convoy = resource(
-            "convoy",
-            ConvoySpec::builder().workflow_ref("work".into()).project_ref("project".into()).repositories(vec![repository]).build(),
-        );
-        let mut status = ConvoyStatus::default();
-        status.discover_subject(
-            flotilla_protocol::Subject {
+        let mut convoy = sample("convoy#1", sample_workflow(&["coder"]));
+        convoy.launch.admission.repositories = vec![repository];
+        convoy.launch.subjects = vec![DiscoveredSubject {
+            subject: flotilla_protocol::Subject {
                 kind: flotilla_protocol::SubjectKind::ChangeRequest,
                 source: flotilla_protocol::provider_data::IssueSource { service: "lab".into(), scope: "robert/project-map".into() },
                 id: "12".into(),
             },
-            flotilla_protocol::Relationship::Produces,
-            crate::SubjectDiscoverySource::Claim,
-            crate::clock::fixed(),
-        );
-        convoy.status = Some(status);
+            relationship: flotilla_protocol::Relationship::Produces,
+            sources: vec![SubjectDiscovery { source: SubjectDiscoverySource::Claim, at: crate::clock::fixed() }],
+        }];
         let forge = lab_forge();
         assert_eq!(convoy_change_request_id(&convoy, &repo_ref, &[forge]), Some("12".into()));
         assert_eq!(convoy_change_request_id(&convoy, &repo_ref, &[]), None);

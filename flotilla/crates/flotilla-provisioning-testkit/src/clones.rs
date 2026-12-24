@@ -170,7 +170,7 @@ pub struct RunningClones {
     /// [`Self::checkouts`] and [`Self::terminals`].
     pub reads: Arc<dyn LifecycleReads>,
     controllers: Vec<tokio::task::JoinHandle<()>>,
-    _directory: tempfile::TempDir,
+    _directory: Option<tempfile::TempDir>,
 }
 
 impl RunningClones {
@@ -179,14 +179,6 @@ impl RunningClones {
     where
         R: flotilla_provisioning::reconcilers::CloneRuntime + 'static,
     {
-        Self::started(home, runtime)
-    }
-
-    fn started<R>(home: &str, runtime: Arc<R>) -> Self
-    where
-        R: flotilla_provisioning::reconcilers::CloneRuntime + 'static,
-    {
-        use flotilla_provisioning::engine::{clone_actuator::CloneActuator, controller::Controller};
         let directory = tempfile::tempdir().expect("directory");
         let service = Arc::new(
             flotilla_schema_sqlite::stream::Service::open(
@@ -196,6 +188,19 @@ impl RunningClones {
             )
             .expect("store"),
         );
+        let mut started = Self::over_service(service, runtime);
+        started._directory = Some(directory);
+        started
+    }
+
+    /// [`Self::start`] over a store already open, such as a daemon's own, at its home.
+    pub fn over_service<R>(service: Arc<flotilla_schema_sqlite::stream::Service>, runtime: Arc<R>) -> Self
+    where
+        R: flotilla_provisioning::reconcilers::CloneRuntime + 'static,
+    {
+        use flotilla_provisioning::engine::{clone_actuator::CloneActuator, controller::Controller};
+        let home = service.home().to_owned();
+        let home = home.as_str();
         let log = StoreLog::new(service.store());
         let staged = StagedFacts::default();
         let lifecycles: Arc<dyn Lifecycles<CloneKind>> = Arc::new(LifecycleHome::new(
@@ -239,7 +244,7 @@ impl RunningClones {
             terminals,
             reads,
             controllers: vec![controller, follower, terminal_follower],
-            _directory: directory,
+            _directory: None,
         }
     }
 }

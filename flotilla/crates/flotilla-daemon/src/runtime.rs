@@ -63,10 +63,8 @@ use flotilla_provisioning::engine::ProvisioningLifecycles;
 use flotilla_provisioning::reconcilers::ForgeDefaultBranchResolver;
 use flotilla_provisioning::stored::{definition::FleetDesignationDefinition, project::ProjectDefinition};
 use flotilla_read_surface::ResourceReads;
-use flotilla_resources::LANDING_EVIDENCE_TTL;
 use flotilla_resources::{
-    host_direct_environment_name, lifecycle_reads::LifecycleReads, ConditionValue, Convoy, HostCondition, Repository, Resource,
-    ResourceError,
+    host_direct_environment_name, lifecycle_reads::LifecycleReads, ConditionValue, HostCondition, Repository, Resource, ResourceError,
 };
 use flotilla_schema::Kind;
 use flotilla_store::{
@@ -102,7 +100,7 @@ use self::terminal::TerminalControllerRuntime;
 use crate::server::{change_stream::Replication, environment_sockets::EnvironmentSocketService};
 use crate::{
     blobs::{FleetStore, TieredBlobStore},
-    kind_reads::{cascade_catalog, credential_reads, receiver_catalog},
+    kind_reads::{cascade_catalog, credential_reads},
     resource_manifest::manifest_root_name,
     startup::{phase, result_phase},
     supervisor::ControllerSupervision,
@@ -1024,7 +1022,6 @@ fn spawn_controller_loops(
             flotilla_admission::reconcilers::vessel_requests::VesselRequests::new(
                 std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(
                     state.daemon.lifecycle_reads(),
-                    namespace_string.clone(),
                 )),
                 state.daemon.lifecycle_reads(),
                 CanonicalHostId::resolved(state.local_host_ref.clone()),
@@ -1529,7 +1526,6 @@ fn spawn_checkout_controller(
     let actuator = CheckoutActuator::new(
         Arc::new(checkouts::EngineCheckoutProvider { routing }),
         Arc::new(checkouts::ConvoyHolderInputs {
-            convoys: state.daemon.resource_reads().keyed(),
             forges: state.daemon.resource_reads().queried(),
             namespace: state.namespace.clone(),
             lifecycle_reads: state.daemon.lifecycle_reads(),
@@ -1571,11 +1567,9 @@ fn spawn_checkout_controller(
 /// This home's vessel planner over `reads` in `namespace`.
 fn vessel_planning(state: &Arc<ControllerRuntimeState>, reads: &ResourceReads, namespace: &str) -> VesselPlanning {
     let planning = VesselPlanningReads {
-        convoys: reads.keyed(),
         repositories: reads.keyed(),
         kinds: reads.keyed(),
         artifacts: reads.keyed(),
-        receivers: receiver_catalog(reads, state.daemon.lifecycle_reads()),
         cascade: cascade_catalog(reads),
     };
     VesselPlanning::new_with_config_dir(
@@ -1654,23 +1648,23 @@ fn spawn_convoy_controller(
     use flotilla_provisioning::engine::controller::Runner;
     let daemon = Arc::clone(&state.daemon);
     // Its passes' and its wakes' reads count for the Convoy controller.
-    let reads = Arc::clone(&state.controller_metrics.for_kind(Convoy::API_PATHS.kind).reads);
+    let reads = Arc::clone(&state.controller_metrics.for_kind("Convoy").reads);
     tokio::spawn(async move {
-        tasks::supervise_controller(Convoy::API_PATHS.kind, supervision, runtime_health, move || {
+        tasks::supervise_controller("Convoy", supervision, runtime_health, move || {
             let daemon = Arc::clone(&daemon);
             let reconciler = ConvoyReconciler::new(
                 daemon.lifecycle_reads(),
                 daemon.host_records(),
                 daemon.convoy_engine_path(),
                 daemon.crew_message_path(),
+                &namespace_string,
             )
             .with_attentions(daemon.attentions())
             .with_forges(daemon.forge_records())
             .with_change_requests(surface.keyed(), daemon.crew().change_request_stale_after())
             .with_artifacts(surface.keyed())
-            .with_landing_evidence_stale_after(LANDING_EVIDENCE_TTL)
             .with_prepared_snapshot_gc(flotilla_store::PreparedSnapshotGarbageCollector::new(
-                surface.listed(),
+                daemon.lifecycle_reads(),
                 surface.listed(),
                 surface.listed(),
                 &namespace_string,
@@ -1681,14 +1675,8 @@ fn spawn_convoy_controller(
                 (flotilla_provisioning::engine::observations::change_request_code(), flotilla_resources::ChangeRequest::API_PATHS.kind),
                 (flotilla_provisioning::engine::artifacts::code(), flotilla_resources::Artifact::API_PATHS.kind),
             ];
-            let policy = convoy_controller::ConvoyPolicy::new(
-                reconciler,
-                namespace_string.clone(),
-                Arc::clone(&home),
-                daemon.lifecycle_reads(),
-                evidence,
-            )
-            .map_err(ResourceError::other);
+            let policy = convoy_controller::ConvoyPolicy::new(reconciler, Arc::clone(&home), daemon.lifecycle_reads(), evidence)
+                .map_err(ResourceError::other);
             // The tasks behind its wakes count their reads for it too.
             let wakes = within(&reads, || {
                 convoy_controller::wakes(
@@ -1731,7 +1719,6 @@ fn spawn_vessel_controller(
     tasks.push(tokio::spawn(attributed(
         caller("ConvoyVesselWake"),
         ConvoyVesselWake::new(
-            &state.namespace,
             state.daemon.lifecycle_reads(),
             Arc::new(flotilla_provisioning::engine::artifacts::EngineArtifactChanges::new(state.daemon.decided_store())),
             state.daemon.account_records(),

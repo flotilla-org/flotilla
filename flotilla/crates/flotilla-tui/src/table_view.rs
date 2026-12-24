@@ -11,13 +11,13 @@ use std::{
 
 use flotilla_protocol::{
     issue_query::READY_ISSUE_LABEL,
-    result_set::{SurfaceState, Timestamp},
+    result_set::{ConvoyPhase, SurfaceState, Timestamp, WorkPhase},
     AwarenessFamily, AwarenessGrouping, AwarenessLimit, AwarenessNode, CheckoutRow, HostName, IndependentRow, IssueRef, IssueRow, QueryId,
     QueryScope, RepositoryKey, ResultSetCondition, ResultSetState, Salience, SessionPhase, ViewAddress,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::convoy_model::{ConvoyPhase, ConvoySummary, VesselSummary, WorkPhase};
+use crate::convoy_model::{ConvoySummary, VesselSummary};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RowId(String);
@@ -1783,14 +1783,14 @@ mod tests {
     // The adapter and shared table must preserve their reason beside Active.
     #[test]
     fn admission_capacity_hold_survives_initializing_adapter() {
-        use flotilla_protocol::result_set::{ConvoyPhase as WirePhase, ConvoyRow, ReadinessBlocker};
+        use flotilla_protocol::result_set::{ConvoyRow, ReadinessBlocker};
         let mut row = ConvoyRow::builder()
             .resource(ResourceRef::new("flotilla.work/v1", "Convoy", "dev", "capacity"))
             .home(flotilla_protocol::HostName::new("local"))
             .name("governor")
             .workflow_ref("governor")
             .project_ref("dev")
-            .phase(WirePhase::Active)
+            .phase(ConvoyPhase::Active)
             .initializing(true)
             .admission_blockers(vec![ReadinessBlocker {
                 resource: ResourceRef::new("flotilla.work/v1", "Convoy", "dev", "capacity"),

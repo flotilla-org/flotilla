@@ -4,7 +4,7 @@
 use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
 use flotilla_dummy_fleet::catalog::{self, CrewMix, DUMMY_FULFILMENT_KIND};
 use flotilla_protocol::{commands::CommandValue, CommandAction};
-use flotilla_resources::{Convoy, ResourceObject};
+use flotilla_resources::convoy_reads::ConvoyRead;
 
 // Behaviour: a message about a commit names the repository the commit is in, the declared
 // repository whose address is the commit's repository, found among the repositories on its forge.
@@ -12,11 +12,7 @@ use flotilla_resources::{Convoy, ResourceObject};
 async fn a_message_about_a_commit_names_its_repository() {
     let fleet = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
     let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    fleet
-        .wait("a stalled crew", |convoy: &ResourceObject<Convoy>| {
-            convoy.metadata.name == name && convoy.status.as_ref().is_some_and(|status| status.stalled.is_some())
-        })
-        .await;
+    fleet.wait_convoy("a stalled crew", |convoy: &ConvoyRead| convoy.launch.name == name && convoy.stalled().is_some()).await;
     let forge = catalog::forge(&fleet.get::<flotilla_resources::Forge>(catalog::DUMMY_FORGE_ID).await.expect("dummy forge").spec.https_url);
     let repository = catalog::repository(&forge).expect("the dummy repository").key().0;
     let project = flotilla_address::Address::project("fleet").expect("the fleet project");

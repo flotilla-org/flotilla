@@ -3,13 +3,12 @@ use std::sync::Arc;
 
 use flotilla_change_request::ChangeRequestTracker;
 use flotilla_resources::{
-    CheckoutSpec as ResourceCheckoutSpec, Convoy as ResourceConvoy, ConvoyRepositorySpec, ConvoySpec,
-    ObservedCheckoutSpec as ResourceObservedCheckoutSpec,
+    CheckoutSpec as ResourceCheckoutSpec, ConvoyRepositorySpec, ConvoySpec, ObservedCheckoutSpec as ResourceObservedCheckoutSpec,
 };
 use flotilla_store_testkit::cr_name;
 
 use super::observation_support::{rest_admission_fixture, RestAdmissionLookup, RestAdmissionReply};
-use super::support::{admit, test_meta};
+use super::support::{admit, held, test_meta};
 use crate::testkits::discovery::FakeChangeRequest;
 use flotilla_engine_convoys_testkit::single_agent;
 use flotilla_protocol::ChangeRequest;
@@ -36,7 +35,7 @@ async fn branch_discovery_ignores_preexisting_terminal_request() {
             .await;
         fixture.daemon.admission.repository_change_requests().write().await.get_mut(&fixture.keys[0]).expect("provider").provider =
             provider;
-        let convoys = fixture.daemon.resource_reads().listed::<ResourceConvoy>();
+        let lifecycles = fixture.daemon.lifecycle_reads();
         let new_work = admit(
             &fixture.daemon,
             "new-work",
@@ -57,12 +56,11 @@ async fn branch_discovery_ignores_preexisting_terminal_request() {
         )
         .await;
         fixture.daemon.discover_convoy_branch_subjects("flotilla", &new_work, "reused").await.expect("discovery");
-        let convoy = convoys.get("flotilla", &new_work).await.expect("convoy");
-        let status = convoy.status.unwrap_or_default();
-        assert!(status.subjects.is_empty(), "old terminal PR must not become produced work");
+        let convoy = held(&lifecycles, &new_work);
+        assert!(convoy.launch.subjects.is_empty(), "old terminal PR must not become produced work");
         // #3206: a convoy scanned before admission wrote its status still
         // records the scan, so landing need not wait for the next interval.
-        assert!(status.branch_subject_scan_at.is_some(), "the scan is recorded");
+        assert!(convoy.notes.branch_subject_scan_at.is_some(), "the scan is recorded");
     }
 }
 
@@ -75,7 +73,7 @@ async fn inspected_change_request_is_discovered_and_unlink_wins() {
     let fixture = rest_admission_fixture([RestAdmissionReply::Absent; 2], RestAdmissionLookup::Branch).await;
     let engine = &fixture.engine.checkouts;
     let resources = fixture.daemon.resource_reads();
-    let convoys = resources.listed::<ResourceConvoy>();
+    let lifecycles = fixture.daemon.lifecycle_reads();
     let switch_work = admit(
         &fixture.daemon,
         "switch-work",
@@ -160,19 +158,19 @@ async fn inspected_change_request_is_discovered_and_unlink_wins() {
     };
     fixture.daemon.change_request_branches().expect("installed").found_on_branch(&requested).await.expect("branch record");
     fixture.daemon.discover_convoy_branch_subjects("flotilla", &switch_work, "requested").await.expect("discovery");
-    let convoy = convoys.get("flotilla", &switch_work).await.expect("convoy");
-    let produced = convoy.status.expect("subjects").subjects.into_iter().map(|entry| entry.subject.id).collect::<Vec<_>>();
+    let convoy = held(&lifecycles, &switch_work);
+    let produced = convoy.launch.subjects.into_iter().map(|entry| entry.subject.id).collect::<Vec<_>>();
     assert_eq!(produced, ["8"]);
     // Repair an already persisted stale produces link, as in the operator's report.
     fixture.daemon.convoy_subjects().link("flotilla", &switch_work, "repo0!7").await.expect("stale link");
     fixture.daemon.convoy_subjects().unlink("flotilla", &switch_work, "repo0!7").await.expect("unlink stale merged subject");
     fixture.daemon.discover_convoy_branch_subjects("flotilla", &switch_work, "requested").await.expect("repair discovery");
-    let repaired = convoys.get("flotilla", &switch_work).await.expect("convoy").status.expect("subjects");
-    assert_eq!(repaired.subjects.len(), 1);
-    assert_eq!(repaired.subjects[0].subject.id, "8");
+    let repaired = held(&lifecycles, &switch_work);
+    assert_eq!(repaired.launch.subjects.len(), 1);
+    assert_eq!(repaired.launch.subjects[0].subject.id, "8");
     fixture.daemon.convoy_subjects().unlink("flotilla", &switch_work, "repo0!8").await.expect("unlink");
     fixture.daemon.discover_convoy_branch_subjects("flotilla", &switch_work, "requested").await.expect("repeat discovery");
-    assert!(convoys.get("flotilla", &switch_work).await.expect("convoy").status.expect("subjects").subjects.is_empty());
+    assert!(held(&lifecycles, &switch_work).launch.subjects.is_empty());
 }
 
 // #2698: an earlier absence observation cannot authorize creation after a terminal PR appears

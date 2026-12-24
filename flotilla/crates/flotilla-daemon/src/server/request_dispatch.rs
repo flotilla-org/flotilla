@@ -7,7 +7,7 @@ use flotilla_protocol::{
     AgentHookEvent, Command, CommandAction, CommandCaller, CommandValue, DaemonEvent, DispatcherError, DispatcherErrorClass, Message,
     RepoSelector, Request, Response,
 };
-use flotilla_resources::{Artifact, Convoy, ResourceError};
+use flotilla_resources::{convoy_reads, Artifact};
 use flotilla_store::load_metrics::{attributed, caller as reads_caller, inherit_or};
 use tracing::{debug, warn, Instrument};
 
@@ -197,16 +197,11 @@ impl<'a> RequestDispatcher<'a> {
         caller: &flotilla_protocol::CallerCrew,
         named: BTreeSet<String>,
     ) -> Result<BTreeSet<String>, DispatcherError> {
-        let convoys = self.daemon.resource_reads().keyed::<Convoy>();
-        let project_of = async |name: &str| match convoys.get_read(&caller.namespace, name).await {
-            Ok(convoy) => Ok(Some(convoy.object.spec.project_ref)),
-            Err(ResourceError::NotFound { .. }) => Ok(None),
-            Err(error) => Err(error.to_string()),
-        };
-        let project = project_of(&caller.convoy).await?.ok_or("the calling crew's convoy is not readable")?;
+        let reads = self.daemon.lifecycle_reads();
+        let project = convoy_reads::project_of(reads.as_ref(), &caller.convoy)?.ok_or("the calling crew's convoy is not readable")?;
         let mut within = BTreeSet::new();
         for name in named {
-            if project_of(&name).await?.as_ref() == Some(&project) {
+            if convoy_reads::project_of(reads.as_ref(), &name)?.as_ref() == Some(&project) {
                 within.insert(name);
             }
         }
@@ -264,7 +259,7 @@ impl<'a> RequestDispatcher<'a> {
                     .await?;
                 let node_id = match target {
                     Some(target) => target.node_id,
-                    None if self.daemon.has_authoritative_convoy(&namespace, &caller.convoy).await? => self.daemon.node_id().clone(),
+                    None if self.daemon.has_authoritative_convoy(&caller.convoy).await? => self.daemon.node_id().clone(),
                     None => return Err("convoy home is unavailable for artifact put".to_string()),
                 };
                 let document = serde_json::json!({

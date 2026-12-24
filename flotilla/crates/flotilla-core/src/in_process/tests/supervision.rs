@@ -3,11 +3,10 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use flotilla_config::ConfigStore;
 use flotilla_protocol::HostName;
-use flotilla_read_surface::ResourceReads;
-use flotilla_resources::{terminal_reads, Convoy as ResourceConvoy, ConvoySpec, ConvoyStatus};
+use flotilla_resources::{terminal_reads, ConvoySpec};
 use futures::{FutureExt, StreamExt};
 
-use super::support::{crew_messages, designate_fleet, install_engine_messages, test_engine};
+use super::support::{crew_messages, designate_fleet, held, here, install_engine_messages, test_engine};
 use crate::in_process::InProcessDaemon;
 use crate::testkits::discovery::fake_discovery;
 use flotilla_resources::terminal_records::{TerminalLaunchRequest, TerminalLaunchSource};
@@ -34,7 +33,7 @@ async fn supervisor_turn_reconciliation_noop_contract() {
         // Keep contract resources outside the daemon's background provisioning namespace.
         // The fleet's Projects, which the Message path's roles come from, are served in `flotilla`.
         let namespace = "flotilla";
-        assert_supervisor_turn_passes_are_idle(&daemon, &resources, namespace, "empty store", passes).await;
+        assert_supervisor_turn_passes_are_idle(&daemon, namespace, "empty store", passes).await;
 
         let governor = |session: &str, vessel: Option<String>| TerminalLaunchRequest {
             session: session.to_string(),
@@ -57,25 +56,22 @@ async fn supervisor_turn_reconciliation_noop_contract() {
             },
         };
         engine.terminals.request(&governor("unrelated", None));
-        assert_supervisor_turn_passes_are_idle(&daemon, &resources, namespace, "unrelated terminal", passes).await;
+        assert_supervisor_turn_passes_are_idle(&daemon, namespace, "unrelated terminal", passes).await;
 
         let convoy = super::support::admit(
             &daemon,
             "convoy",
             ConvoySpec::builder().project_ref("flotilla".into()).workflow_ref("governor".to_string()).build(),
-            ConvoyStatus {
-                workflow_snapshot: Some(flotilla_resources::WorkflowSnapshot {
-                    cascade: None,
-                    stall_nudges: Default::default(),
-                    supervision: None,
-                    exit: None,
-                    turn_delivery: Default::default(),
-                    vessels: vec![flotilla_resources::VesselRequirement::builder()
-                        .name("govern".to_string())
-                        .crew(vec![flotilla_engine_convoys_testkit::agent("governor")])
-                        .build()],
-                }),
-                ..Default::default()
+            flotilla_resources::WorkflowSnapshot {
+                cascade: None,
+                stall_nudges: Default::default(),
+                supervision: None,
+                exit: None,
+                turn_delivery: Default::default(),
+                vessels: vec![flotilla_resources::VesselRequirement::builder()
+                    .name("govern".to_string())
+                    .crew(vec![flotilla_engine_convoys_testkit::agent("governor")])
+                    .build()],
             },
         )
         .await;
@@ -101,39 +97,28 @@ async fn supervisor_turn_reconciliation_noop_contract() {
             .await;
         }
         let state = if terminal_message { "ended Message" } else { "Message" };
-        assert_supervisor_turn_passes_are_idle(&daemon, &resources, namespace, state, passes).await;
+        assert_supervisor_turn_passes_are_idle(&daemon, namespace, state, passes).await;
     }
 }
 
-async fn assert_supervisor_turn_passes_are_idle(
-    daemon: &InProcessDaemon,
-    resources: &ResourceReads,
-    namespace: &str,
-    state: &str,
-    passes: usize,
-) {
+async fn assert_supervisor_turn_passes_are_idle(daemon: &InProcessDaemon, namespace: &str, state: &str, passes: usize) {
     let reads = daemon.lifecycle_reads();
     let sessions = || terminal_reads::listed(reads.as_ref()).expect("the sessions");
-    let convoys = resources.listed::<ResourceConvoy>();
     // This namespace has no concurrent writers, so list-to-subscribe cannot miss a write.
     let before_sessions = sessions();
-    let before_convoys = serde_json::to_value(convoys.local(namespace).await.expect("convoy baseline")).expect("serialize convoy baseline");
+    let before_convoys = here(&reads);
     // Read from the log, so it holds every session written from now on and none written before.
     let mut session_changes = reads.terminals().expect("the terminal sessions").cursor().expect("a cursor over the log");
-    let mut convoy_watch = convoys.watch(namespace).await.expect("convoy watch");
+    let mut convoy_changes = flotilla_resources::crew_changes::changes(Arc::clone(&reads));
     for pass in 0..passes {
         daemon.crew().reconcile_pending_supervisor_turns_once(namespace).await.expect("idle pass succeeds");
         // Resource objects and list versions expose even writes of unchanged values.
         assert_eq!(sessions(), before_sessions, "{state}, pass {pass}: terminal write");
-        assert_eq!(
-            serde_json::to_value(convoys.local(namespace).await.expect("convoy after pass")).expect("serialize convoys"),
-            before_convoys,
-            "{state}, pass {pass}: convoy write"
-        );
+        assert_eq!(here(&reads), before_convoys, "{state}, pass {pass}: convoy write");
         assert_eq!(session_changes.pass().expect("the sessions written"), Vec::new(), "{state}, pass {pass}: terminal watch activity");
         // The convoy's backend publishes before its write completes. Poll directly:
         // an idle watch must be pending, never an event, error, or closed stream.
-        assert!(convoy_watch.next().now_or_never().is_none(), "{state}, pass {pass}: convoy watch activity");
+        assert!(convoy_changes.next().now_or_never().is_none(), "{state}, pass {pass}: convoy watch activity");
     }
 }
 
@@ -153,7 +138,7 @@ async fn standing_governor_on_another_host_receives_a_stalled_crew_turn() {
     )
     .await;
     let home = daemon.resource_reads();
-    let convoys = home.listed::<ResourceConvoy>();
+    let lifecycles = daemon.lifecycle_reads();
     let existing_attention = flotilla_resources::ConvoyAttention {
         source: "existing-attention".to_string(),
         reason: "Existing concern".to_string(),
@@ -169,23 +154,20 @@ async fn standing_governor_on_another_host_receives_a_stalled_crew_turn() {
         &daemon,
         "governor-convoy",
         ConvoySpec::builder().project_ref("flotilla".into()).workflow_ref("governor".to_string()).role("governor".to_string()).build(),
-        ConvoyStatus {
-            workflow_snapshot: Some(flotilla_resources::WorkflowSnapshot {
-                cascade: None,
-                stall_nudges: Default::default(),
-                supervision: None,
-                exit: None,
-                turn_delivery: Default::default(),
-                vessels: vec![flotilla_resources::VesselRequirement::builder()
-                    .name("govern".to_string())
-                    .crew(vec![flotilla_engine_convoys_testkit::agent("governor")])
-                    .build()],
-            }),
-            attention: Some(existing_attention.clone()),
-            ..Default::default()
+        flotilla_resources::WorkflowSnapshot {
+            cascade: None,
+            stall_nudges: Default::default(),
+            supervision: None,
+            exit: None,
+            turn_delivery: Default::default(),
+            vessels: vec![flotilla_resources::VesselRequirement::builder()
+                .name("govern".to_string())
+                .crew(vec![flotilla_engine_convoys_testkit::agent("governor")])
+                .build()],
         },
     )
     .await;
+    daemon.convoy_engine_path().memory().update(&governor, |notes| notes.attention = Some(existing_attention.clone()));
     flotilla_provisioning_testkit::replicate_home(&daemon.decided_store(), daemon.node_id().as_str(), &placement_daemon.decided_store());
     // The governor's session runs on the placement host, held for its work's launch there.
     let vessel = placement_engine.vessels.request_for(&flotilla_resources::vessel_records::VesselLaunchRequest {
@@ -265,5 +247,5 @@ async fn standing_governor_on_another_host_receives_a_stalled_crew_turn() {
     // Admitted and not yet received: the engine's pending Message.
     assert_eq!(messages[0].status.as_ref().expect("status").phase, flotilla_resources::MessagePhase::Deliverable);
     assert!(home.listed::<flotilla_resources::Message>().local("flotilla").await.expect("sender messages").is_empty());
-    assert_eq!(convoys.get("flotilla", &governor).await.expect("governor").status.expect("status").attention, Some(existing_attention));
+    assert_eq!(held(&lifecycles, &governor).notes.attention, Some(existing_attention));
 }

@@ -5,7 +5,7 @@ use flotilla_daemon_api::event_sink::EventSink;
 use flotilla_protocol::{ConvoyStartIntent, NodeId};
 use flotilla_protocol_testkit::event_sink::RecordingEventSink;
 use flotilla_provisioning_testkit::EngineReads;
-use flotilla_resources::{Convoy, CrewSource, CrewSpec, InputMeta, VesselRequirement, WorkflowTemplate, WorkflowTemplateSpec};
+use flotilla_resources::{CrewSource, CrewSpec, InputMeta, VesselRequirement, WorkflowTemplate, WorkflowTemplateSpec};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
@@ -87,16 +87,16 @@ async fn direct_admission_contract_success_and_duplicate() {
         1
     );
     assert_eq!(events.iter().filter(|e| matches!(e, DaemonEvent::CommandFinished { result: CommandValue::Error { message }, .. } if message.contains("already exists"))).count(), 1);
-    let convoys = engine.reads().listed::<Convoy>().local("flotilla").await.unwrap();
+    let convoys = engine.convoys.listed();
     assert_eq!(convoys.len(), 1);
-    assert_eq!(Some(convoys[0].spec.dispatching_principal_ref.clone()), principal);
-    assert_eq!(convoys[0].spec.inputs["task"], flotilla_resources::InputValue::String("preserve me".into()));
-    assert_eq!(convoys[0].spec.role, "contract");
+    assert_eq!(Some(convoys[0].launch.admission.dispatching_principal_ref.clone()), principal);
+    assert_eq!(convoys[0].launch.admission.inputs["task"], flotilla_resources::InputValue::String("preserve me".into()));
+    assert_eq!(convoys[0].role(), "contract");
     // The adopted checkout is recorded on the one convoy for its vessel to request (#3108).
-    let adopted = flotilla_resources::convoy::adopted_checkout(&convoys[0]).unwrap().expect("adopted checkout recorded");
+    let adopted = flotilla_resources::convoy::adopted_checkout(&convoys[0]).expect("adopted checkout recorded");
     let flotilla_resources::CheckoutSpec::Observed(adopted) = adopted else { panic!("adopted checkout is observed") };
     assert_eq!(adopted.r#ref, "feature/contract");
-    assert_eq!(convoys[0].spec.adopted_checkout_refs.len(), 1);
+    assert_eq!(convoys[0].launch.admission.adopted_checkout_refs.len(), 1);
 }
 
 // #3108: a convoy names its project. Admission infers none and writes nothing.
@@ -125,7 +125,7 @@ async fn convoy_create_naming_no_project_is_refused_and_writes_nothing() {
         matches!(events.last(), Some(DaemonEvent::CommandFinished { command_id: 1, result: CommandValue::Error { message }, .. }) if message == "convoy `unhomed` names no project: pass --project <name>"),
         "{events:?}"
     );
-    assert!(engine.reads().listed::<Convoy>().local("flotilla").await.unwrap().is_empty());
+    assert!(engine.convoys.listed().is_empty());
     assert_eq!(worker.inspections.load(Ordering::SeqCst), 0, "a refused create inspects no checkout");
 }
 
@@ -161,7 +161,7 @@ async fn adopting_a_checkout_outside_the_project_is_refused_and_writes_nothing()
         matches!(events.last(), Some(DaemonEvent::CommandFinished { command_id: 1, result: CommandValue::Error { message }, .. }) if message == &format!("adopted checkout repository {outsider_key} is not part of project contract-project")),
         "{events:?}"
     );
-    assert!(engine.reads().listed::<Convoy>().local("flotilla").await.unwrap().is_empty());
+    assert!(engine.convoys.listed().is_empty());
     assert!(engine.reads().keyed::<flotilla_resources::Repository>().get("flotilla", &outsider_key.to_string()).await.is_err());
 }
 

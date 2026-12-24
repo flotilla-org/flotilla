@@ -6,6 +6,7 @@
 //! where the convoys' vessels are placed, as on b3 and b5. Crews call through their vessel's
 //! forward, as themselves.
 use crate::text;
+use flotilla_resources::convoy_reads::ConvoyRead;
 use std::{collections::BTreeMap, time::Duration};
 
 use flotilla_client::crew_verbs;
@@ -21,7 +22,7 @@ use flotilla_protocol::{
     verbs::{Invocation, Invoked, Status},
     CommandAction, CommandValue,
 };
-use flotilla_resources::{Convoy, ConvoyPhase, CrewWorkPhase, FulfilmentKind, Host, Project, ResourceObject, SupervisionTarget};
+use flotilla_resources::{ConvoyPhase, CrewWorkPhase, FulfilmentKind, Host, Project, ResourceObject, SupervisionTarget};
 use serde_json::{json, Value};
 
 /// The kind `here` declares for its own host, through which `there` places vessels on `here`.
@@ -74,8 +75,8 @@ impl Away {
 
     /// The record name of task `name`, as `there` holds it.
     async fn record(&self, name: &str) -> String {
-        let convoys = self.there.list::<Convoy>().await;
-        convoys.into_iter().find(|convoy| convoy.spec.role == name).unwrap_or_else(|| panic!("no convoy {name}")).metadata.name
+        let convoys = self.there.convoys();
+        convoys.into_iter().find(|convoy| convoy.role() == name).unwrap_or_else(|| panic!("no convoy {name}")).launch.name
     }
 
     /// The crew of `role` in convoy `convoy`, once its session runs on `here` and its harness has
@@ -149,21 +150,20 @@ fn convoy_address(record: &str) -> String {
     flotilla_address::Address::root(flotilla_address::Kind::Convoy, record).expect("a convoy address").to_string()
 }
 
-fn crew_launched(name: &str) -> impl Fn(&ResourceObject<Convoy>) -> bool + '_ {
+fn crew_launched(name: &str) -> impl Fn(&ConvoyRead) -> bool + '_ {
     move |convoy| {
-        convoy.metadata.name == name
-            && convoy.status.as_ref().is_some_and(|status| {
-                status
-                    .crew_work
-                    .values()
-                    .flat_map(|crew| crew.values())
-                    .any(|work| matches!(work.phase, CrewWorkPhase::Working | CrewWorkPhase::Stalled))
-            })
+        convoy.launch.name == name && {
+            convoy
+                .crew
+                .values()
+                .flat_map(|crew| crew.values())
+                .any(|work| matches!(work.phase, CrewWorkPhase::Working | CrewWorkPhase::Stalled))
+        }
     }
 }
 
-fn in_phase(name: &str, phase: ConvoyPhase) -> impl Fn(&ResourceObject<Convoy>) -> bool + '_ {
-    move |convoy| convoy.metadata.name == name && convoy.status.as_ref().is_some_and(|status| status.phase == phase)
+fn in_phase(name: &str, phase: ConvoyPhase) -> impl Fn(&ConvoyRead) -> bool + '_ {
+    move |convoy| convoy.launch.name == name && convoy.phase == phase
 }
 
 // Behaviour (#5078): a crew on a host away from its convoy's home starts a child task in its
@@ -173,13 +173,13 @@ fn in_phase(name: &str, phase: ConvoyPhase) -> impl Fn(&ResourceObject<Convoy>) 
 async fn a_crew_away_from_its_convoys_home_starts_a_child_answers_it_and_is_told_its_report() {
     let away = away().await;
     let parent = away.start("parent", "delegator ask=Which-file-decides-X?").await;
-    away.there.wait("the starter Landed", in_phase(&parent, ConvoyPhase::Landed)).await;
+    away.there.wait_convoy("the starter Landed", in_phase(&parent, ConvoyPhase::Landed)).await;
     assert!(away.here.command_error_samples().is_empty(), "{:?}", away.here.command_error_samples());
     let child =
-        away.there.every::<Convoy>().await.into_iter().find(|convoy| convoy.metadata.name != parent && convoy.spec.started_by.is_some());
+        away.there.every_convoy().await.into_iter().find(|convoy| convoy.launch.name != parent && convoy.launch.started_by.is_some());
     let child = child.expect("the child the starter started");
-    assert_eq!(child.spec.project_ref, catalog::FLEET_PROJECT);
-    assert_eq!(child.spec.placement_policy.as_deref(), Some(ON_HERE), "placed as its starter's own convoy is");
+    assert_eq!(child.launch.project, catalog::FLEET_PROJECT);
+    assert_eq!(child.launch.admission.placement_policy.as_deref(), Some(ON_HERE), "placed as its starter's own convoy is");
     assert_eq!(away.there.counts().sessions_launched, 0, "both crews ran on here");
 }
 
@@ -205,19 +205,18 @@ async fn a_crew_away_from_its_convoys_home_reaches_what_it_started_and_no_more()
     // A message goes to the child's crew, so it is sent once that crew has launched; whether the
     // crew may send it was answered above, however far the launch had got.
     let record = away.record("child").await;
-    away.there.wait("the child's crew launched", crew_launched(&record)).await;
+    away.there.wait_convoy("the child's crew launched", crew_launched(&record)).await;
     crew.done("message.send", &child, json!({ "text": "Look under src/." })).await;
     crew.done("convoy.resume", &child, json!({ "prompt": "It is in src/lib.rs." })).await;
     crew.done("convoy.abandon", &child, json!({ "reason": "done with it" })).await;
-    away.there.wait("the child abandoned at its home", in_phase(&record, ConvoyPhase::Abandoned)).await;
+    away.there.wait_convoy("the child abandoned at its home", in_phase(&record, ConvoyPhase::Abandoned)).await;
 
     // What its child starts it reaches too: the walk up the starters reads the child's copy here.
     crew.done("convoy.start", &fleet, task("middle", "delegator ask=Which-line?")).await;
     let middle = away.record("middle").await;
-    let started_by_middle = |convoy: &ResourceObject<Convoy>| {
-        convoy.spec.started_by.as_ref().is_some_and(|starter| starter.session.contains(&convoy_address(&middle)))
-    };
-    let grandchild = away.here.wait("the middle's child's copy here", started_by_middle).await.metadata.name;
+    let started_by_middle =
+        |convoy: &ConvoyRead| convoy.launch.started_by.as_ref().is_some_and(|starter| starter.session.contains(&convoy_address(&middle)));
+    let grandchild = away.here.wait_convoy("the middle's child's copy here", started_by_middle).await.launch.name;
     crew.done("convoy.explain", &convoy_address(&grandchild), json!({})).await;
 
     crew.refused("convoy.start", "project:elsewhere", task("stray", "reporter"), "not this crew's project").await;
@@ -226,10 +225,7 @@ async fn a_crew_away_from_its_convoys_home_reaches_what_it_started_and_no_more()
     crew.refused("project.explain", &fleet, json!({}), "not the project's current supervisor").await;
     crew.refused("convoy.abandon", "convoy:nowhere", json!({ "reason": "gone" }), "no such convoy held here").await;
     assert!(
-        away.there
-            .get::<Convoy>(&other)
-            .await
-            .is_some_and(|convoy| convoy.status.is_some_and(|status| status.phase != ConvoyPhase::Abandoned)),
+        away.there.convoy(&other).is_some_and(|convoy| convoy.phase != ConvoyPhase::Abandoned),
         "the refused abandon left the other convoy as it was"
     );
 }
@@ -252,11 +248,11 @@ async fn a_supervisor_away_from_its_convoys_home_supervises_from_there() {
     }
     let governor = away
         .there
-        .wait("the standing governor's generation", |convoy: &ResourceObject<Convoy>| {
-            convoy.metadata.annotations.get(flotilla_resources::ENSURED_FROM_ANNOTATION).map(String::as_str) == Some(catalog::GOVERNOR_ROLE)
+        .wait_convoy("the standing governor's generation", |convoy: &ConvoyRead| {
+            convoy.launch.ensured_from() == Some(catalog::GOVERNOR_ROLE)
         })
         .await
-        .metadata
+        .launch
         .name;
     let supervisor = away.crew(&governor, catalog::GOVERNOR_ROLE).await;
     let fleet = format!("project:{}", catalog::FLEET_PROJECT);
@@ -264,7 +260,7 @@ async fn a_supervisor_away_from_its_convoys_home_supervises_from_there() {
     supervisor.refused("project.explain", "project:elsewhere", json!({}), "not this crew's project").await;
 
     let asker = away.start("asker", "reporter ask=Which-file?").await;
-    away.there.wait("the asker Landed once its supervisor resumed it", in_phase(&asker, ConvoyPhase::Landed)).await;
+    away.there.wait_convoy("the asker Landed once its supervisor resumed it", in_phase(&asker, ConvoyPhase::Landed)).await;
     // Its ruling is its own, sent from its seat, never an operator's.
     let inbox = format!("{fleet}/{}/role:worker", convoy_address(&asker));
     let told = away.there.rows("message", &format!("inbox == {}", json!(inbox))).await;

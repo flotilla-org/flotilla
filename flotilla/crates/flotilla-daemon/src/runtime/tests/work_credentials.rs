@@ -3,6 +3,7 @@ use crate::runtime::credentials::RuntimeWorkCredentialReconciler;
 use crate::testkits::engine::{admit_convoy, engine};
 use flotilla_engine_convoys_testkit::{agent, convoy};
 use flotilla_resources::convoy::engine::note;
+use flotilla_resources::convoy_reads;
 use flotilla_resources::vessel_records::VesselStep;
 use flotilla_resources::ResumeIntent;
 use tokio_util::task::AbortOnDropHandle;
@@ -61,11 +62,10 @@ async fn convoy_work_state_reconciles_credentials_after_resume_and_review_delive
             Some(pooled_registry()),
         )
         .expect("register test environment");
-    let convoys = surface.listed::<Convoy>();
+    let convoys = daemon.lifecycle_reads();
     let launch = admit_convoy(
         &daemon,
         convoy(
-            NAMESPACE,
             "credential-work",
             ConvoySpec::builder().project_ref(NAMESPACE.into()).workflow_ref("test".to_string()).build(),
             credential_work(
@@ -120,7 +120,6 @@ async fn convoy_work_state_reconciles_credentials_after_resume_and_review_delive
     let unavailable_launch = admit_convoy(
         &daemon,
         convoy(
-            NAMESPACE,
             "unavailable-credential-work",
             ConvoySpec::builder()
                 .project_ref(NAMESPACE.into())
@@ -179,7 +178,6 @@ async fn convoy_work_state_reconciles_credentials_after_resume_and_review_delive
     let conflicting_launch = admit_convoy(
         &daemon,
         convoy(
-            NAMESPACE,
             "conflicting-credential-work",
             ConvoySpec::builder()
                 .project_ref(NAMESPACE.into())
@@ -216,28 +214,27 @@ async fn convoy_work_state_reconciles_credentials_after_resume_and_review_delive
     // The crew's work phases are derived on the engine, so only this home's notes on the launch
     // change under a live crew: a resume brief and a review turn leave its credentials in place.
     let path = daemon.convoy_engine_path();
-    let noted = || async { convoys.get(NAMESPACE, &launch).await.expect("read the launch") };
+    let noted = || convoy_reads::held(convoys.as_ref(), &launch).expect("read the launch");
     note(
         &path,
-        &noted().await,
-        &flotilla_resources::external_patches::resume_crew_work(
-            "work".to_string(),
-            "coder".to_string(),
-            flotilla_resources::clock::now(),
-            "follow-up".to_string(),
-            None,
-            ResumeIntent::Reopen,
-        ),
+        &noted(),
+        &flotilla_resources::convoy_notes::NotePatch::ResumeCrewWork {
+            intent: ResumeIntent::Reopen,
+            vessel: "work".to_string(),
+            role: "coder".to_string(),
+            resumed_at: flotilla_resources::clock::now(),
+            brief_id: None,
+        },
     )
     .expect("deliver resume brief");
     deliver(env).await.expect("retain credentials for resumed input");
     assert!(can_fill_git_credential().await);
     note(
         &path,
-        &noted().await,
-        &flotilla_resources::external_patches::record_turn_delivery(
-            "actionable-review".to_string(),
-            flotilla_resources::TurnDeliveryEpisode::builder()
+        &noted(),
+        &flotilla_resources::convoy_notes::NotePatch::RecordTurnDelivery {
+            source: "actionable-review".to_string(),
+            episode: flotilla_resources::TurnDeliveryEpisode::builder()
                 .subject_revision("abc".to_string())
                 .evidence_at(flotilla_resources::clock::now())
                 .judged_claim_at(flotilla_resources::clock::now())
@@ -246,10 +243,9 @@ async fn convoy_work_state_reconciles_credentials_after_resume_and_review_delive
                     delivered_at: flotilla_resources::clock::now(),
                 })
                 .build(),
-            "work".to_string(),
-            "coder".to_string(),
-            "address review".to_string(),
-        ),
+            vessel: "work".to_string(),
+            role: "coder".to_string(),
+        },
     )
     .expect("deliver review turn");
     deliver(env).await.expect("retain credentials for review turn");
@@ -314,7 +310,6 @@ async fn a_missing_credential_declaration_is_delivered_once_it_arrives() {
     let launch = admit_convoy(
         &daemon,
         convoy(
-            NAMESPACE,
             "late-work",
             ConvoySpec::builder().project_ref(NAMESPACE.into()).workflow_ref("test".to_string()).build(),
             credential_work(
@@ -516,7 +511,6 @@ impl KeyedDelivery {
         let launch = admit_convoy(
             &self.daemon,
             convoy(
-                NAMESPACE,
                 name,
                 ConvoySpec::builder().project_ref(NAMESPACE.into()).workflow_ref("test".to_string()).build(),
                 credential_work(
@@ -639,16 +633,13 @@ async fn a_deliverys_reads_do_not_grow_with_unrelated_environments() {
 }
 
 /// A frozen workflow whose one vessel is `requirement`.
-fn credential_work(requirement: VesselRequirement) -> ConvoyStatus {
-    ConvoyStatus {
-        workflow_snapshot: Some(flotilla_resources::WorkflowSnapshot {
-            cascade: None,
-            stall_nudges: Default::default(),
-            supervision: None,
-            exit: None,
-            turn_delivery: Default::default(),
-            vessels: vec![requirement],
-        }),
-        ..ConvoyStatus::default()
+fn credential_work(requirement: VesselRequirement) -> flotilla_resources::WorkflowSnapshot {
+    flotilla_resources::WorkflowSnapshot {
+        cascade: None,
+        stall_nudges: Default::default(),
+        supervision: None,
+        exit: None,
+        turn_delivery: Default::default(),
+        vessels: vec![requirement],
     }
 }

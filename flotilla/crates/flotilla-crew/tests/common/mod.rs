@@ -6,9 +6,14 @@ use chrono::{DateTime, Utc};
 use flotilla_engine_convoys_testkit::EngineHome;
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
-    canonicalize_repo_url, repo_key, CheckoutSpec, CloneSpec, ConvoyRepositorySpec, ConvoySpec, ConvoyStatus, CrewSource, CrewSpec,
-    DockerEnvironmentSpec, EnvironmentSpec, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, HostDirectEnvironmentSpec,
-    InputMeta, Repository, RepositorySpec, VesselRequirement, WorkflowSnapshot,
+    canonicalize_repo_url,
+    convoy::view::VesselReading,
+    convoy_reads::ConvoyRead,
+    convoy_records::{ConvoyNotes, ConvoyRecord, WorkFacts},
+    promises::PromiseState,
+    repo_key, CheckoutSpec, CloneSpec, ConvoyRepositorySpec, ConvoySpec, CrewSource, CrewSpec, DockerEnvironmentSpec, EnvironmentSpec,
+    FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, HostDirectEnvironmentSpec, InputMeta, Repository, RepositorySpec,
+    VesselPhase, VesselRequirement, WorkflowSnapshot,
 };
 use flotilla_store::ensure_repository;
 use tokio::{
@@ -39,16 +44,16 @@ pub fn meta(name: &str) -> InputMeta {
     controller_meta().name(name).call()
 }
 
-/// The convoy spec and admitted status of a convoy `name` of project `namespace` on `repo_url` at
-/// `git_ref`, whose frozen workflow has one vessel `task` crewed by a tool, with its repository
-/// declared at `home`. The status is what admission freezes; the rest of a view is derived.
+/// The convoy spec and frozen workflow of a convoy of project `namespace` on `repo_url` at
+/// `git_ref`, whose workflow has one vessel `task` crewed by a tool, with its repository declared
+/// at `home`.
 pub async fn single_task_convoy(
     home: &EngineHome,
     namespace: &str,
     task: &str,
     repo_url: &str,
     git_ref: &str,
-) -> (ConvoySpec, ConvoyStatus) {
+) -> (ConvoySpec, WorkflowSnapshot) {
     let canonical_repo = canonicalize_repo_url(repo_url).expect("repository URL should canonicalize");
     let repository_spec = RepositorySpec::remote(canonical_repo).expect("canonical repository identity should be valid");
     let repository_key = repository_spec.key();
@@ -81,29 +86,26 @@ pub async fn single_task_convoy(
         promises: Vec::new(),
         features: Default::default(),
     };
-    let status = ConvoyStatus {
-        workflow_snapshot: Some(WorkflowSnapshot {
-            cascade: None,
-            stall_nudges: Default::default(),
-            supervision: None,
-            // This generic fixture has no exit. Tests that expect a dispatched
-            // agent brief must declare one on their pinned workflow snapshot.
-            exit: None,
-            turn_delivery: Default::default(),
-            vessels: vec![VesselRequirement {
-                needs: Default::default(),
-                name: task.to_string(),
-                depends_on: Vec::new(),
-                repository_refs: None,
-                credential_refs: Default::default(),
-                credential_scopes: Default::default(),
-                credential_permissions: Default::default(),
-                crew: vec![owing_tool("coder", "cargo test")],
-            }],
-        }),
-        ..Default::default()
+    let workflow = WorkflowSnapshot {
+        cascade: None,
+        stall_nudges: Default::default(),
+        supervision: None,
+        // This generic fixture has no exit. Tests that expect a dispatched
+        // agent brief must declare one on their pinned workflow snapshot.
+        exit: None,
+        turn_delivery: Default::default(),
+        vessels: vec![VesselRequirement {
+            needs: Default::default(),
+            name: task.to_string(),
+            depends_on: Vec::new(),
+            repository_refs: None,
+            credential_refs: Default::default(),
+            credential_scopes: Default::default(),
+            credential_permissions: Default::default(),
+            crew: vec![owing_tool("coder", "cargo test")],
+        }],
     };
-    (spec, status)
+    (spec, workflow)
 }
 
 /// A tool crew `role` running `command`, owing a decision ledger: on the engine a convoy is
@@ -242,6 +244,28 @@ pub fn create_ready_checkout(
     let holder = flotilla_resources::checkout_records::CheckoutHolder::Convoy(convoy.to_owned());
     let launch = checkouts.put_ready(&fixture.name, &spec, Some(&holder));
     checkouts.record(&launch)
+}
+
+/// `launch` as its home reads it while each of its works' vessels is ready and its eager seats
+/// work, with `notes` of it.
+pub fn running(launch: ConvoyRecord, notes: ConvoyNotes) -> ConvoyRead {
+    let ready =
+        WorkFacts { reading: VesselReading::At(VesselPhase::Ready), ready_at: None, started_at: None, finished_at: None, message: None };
+    let vessels = &launch.admission.workflow_snapshot.vessels;
+    let works = vessels.iter().map(|vessel| (vessel.name.clone(), ready.clone())).collect();
+    let working = vessels
+        .iter()
+        .flat_map(|vessel| vessel.eagerly_started_roles().into_iter().map(|role| (vessel.name.clone(), role.to_string())))
+        .collect();
+    ConvoyRead::derived(launch, &works, &working, Some(notes), true)
+}
+
+/// `launch` with every promise of every seat kept.
+pub fn kept(mut launch: ConvoyRecord) -> ConvoyRecord {
+    for promise in launch.promises.values_mut().flat_map(BTreeMap::values_mut).flatten() {
+        promise.state = PromiseState::Kept;
+    }
+    launch
 }
 
 #[derive(Default)]

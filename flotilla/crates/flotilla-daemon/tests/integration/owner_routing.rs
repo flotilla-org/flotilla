@@ -2,6 +2,7 @@
 //! another host's front door is reached through Tender. Each home's records are followed through
 //! that same door.
 
+use flotilla_resources::convoy_reads::ConvoyRead;
 use std::time::Duration;
 
 use flotilla_core::owner_calls::Called;
@@ -19,9 +20,7 @@ use flotilla_protocol::{
     Command, CommandAction, CommandCaller, PrincipalRef, RepoSelector,
 };
 use flotilla_provider_runtime::{ChannelLabel, CommandOutput, CommandRunner, HttpClient};
-use flotilla_resources::{
-    Convoy, ConvoyPhase, Forge, ForgeKind, ForgeSpec, Host, Repository, RepositorySpec, ResourceObject, WorkflowTemplate,
-};
+use flotilla_resources::{ConvoyPhase, Forge, ForgeKind, ForgeSpec, Host, Repository, RepositorySpec, ResourceObject, WorkflowTemplate};
 use tender_types::{api::PublicationEntry, Availability};
 
 use crate::logged;
@@ -47,7 +46,7 @@ async fn convoy_homed_at_the_other(trusted: bool) -> (TestDaemon, TestDaemon, Op
         Some(TestDaemon::link(&here, &there).await)
     };
     let convoy = there.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    here.wait("the other host's convoy replicated", |record: &ResourceObject<Convoy>| record.metadata.name == convoy).await;
+    here.wait_convoy("the other host's convoy replicated", |record: &ConvoyRead| record.launch.name == convoy).await;
     (here, there, peering, convoy)
 }
 
@@ -104,7 +103,7 @@ async fn a_home_is_followed_through_its_front_door_while_it_is_published() {
     TestDaemon::trust(&here, &there).await;
     let home = there.home();
     let convoy = there.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    here.wait("the other host's convoy followed", |record: &ResourceObject<Convoy>| record.metadata.name == convoy).await;
+    here.wait_convoy("the other host's convoy followed", |record: &ConvoyRead| record.launch.name == convoy).await;
 
     let stopped = there.stop().await;
     let unfollowed = format!("stopped following a home: its front door is gone home={home}");
@@ -112,7 +111,7 @@ async fn a_home_is_followed_through_its_front_door_while_it_is_published() {
 
     let there = stopped.start().await;
     let after = there.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    here.wait("the restarted host's convoy followed", |record: &ResourceObject<Convoy>| record.metadata.name == after).await;
+    here.wait_convoy("the restarted host's convoy followed", |record: &ConvoyRead| record.launch.name == after).await;
     let followed = format!("following a home through its front door home={home}");
     assert!(logs.lines().iter().filter(|line| line.contains(&followed)).count() >= 2, "{}", logs.text());
 }
@@ -127,7 +126,7 @@ async fn a_home_that_stops_answering_behind_its_published_door_is_followed_once_
     TestDaemon::trust(&here, &there).await;
     let home = there.home();
     let convoy = there.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    here.wait("the other host's convoy followed", |record: &ResourceObject<Convoy>| record.metadata.name == convoy).await;
+    here.wait_convoy("the other host's convoy followed", |record: &ConvoyRead| record.launch.name == convoy).await;
 
     there.stop_answering();
     let retried = format!("change stream round failed; asking its front door again home={home}");
@@ -174,8 +173,8 @@ async fn a_hosts_call_runs_as_the_person_it_acts_for() {
     };
     let (called, _) = here.call_home(&there.home(), call).await;
     assert!(matches!(&called, Called::Answered(answer, _) if matches!(**answer, CommandValue::ConvoyStarted { .. })), "{called:?}");
-    let started = there.wait("alice's convoy", |convoy: &ResourceObject<Convoy>| convoy.spec.role == "for-alice").await;
-    assert_eq!(started.spec.dispatching_principal_ref, alice);
+    let started = there.wait_convoy("alice's convoy", |convoy: &ConvoyRead| convoy.role() == "for-alice").await;
+    assert_eq!(started.launch.admission.dispatching_principal_ref, alice);
 }
 
 /// The home's `gh`: opening a change request in the browser starts and never finishes, until the
@@ -382,8 +381,8 @@ async fn a_call_about_a_record_homed_elsewhere_is_refused_naming_its_home() {
 
 /// The address `convoy` is invoked on, as `daemon` holds it.
 async fn subject(daemon: &TestDaemon, convoy: &str) -> String {
-    let record = daemon.get::<Convoy>(convoy).await.expect("the convoy");
-    format!("project:{}/convoy:{}", record.spec.project_ref, record.spec.role)
+    let record = daemon.convoy(convoy).expect("the convoy");
+    format!("project:{}/convoy:{}", record.launch.project, record.role())
 }
 
 // A verb invoked by an operator on one host, about a convoy homed on another, runs at the
@@ -407,9 +406,7 @@ async fn a_verb_about_a_record_runs_at_its_home_wherever_it_is_invoked() {
     .await;
     assert_eq!((status, &answer["outcomes"]), (200, &serde_json::json!([{ "subject": subject, "status": "done" }])), "{answer}");
     there
-        .wait("abandoned at its home", |record: &ResourceObject<Convoy>| {
-            record.metadata.name == convoy && record.status.as_ref().is_some_and(|status| status.phase == ConvoyPhase::Abandoned)
-        })
+        .wait_convoy("abandoned at its home", |record: &ConvoyRead| record.launch.name == convoy && record.phase == ConvoyPhase::Abandoned)
         .await;
     // The home ran it as the calling host's.
     logged(&logs, &[r#"verb.caller="host:here""#, r#"verb.name="convoy.abandon""#, r#"verb invoked outcomes=[{"subject""#]).await;

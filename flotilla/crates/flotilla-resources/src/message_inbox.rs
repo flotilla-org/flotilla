@@ -1,4 +1,5 @@
-use crate::{Convoy, ResourceError, ResourceObject, TurnDeliveryOutcome};
+use crate::convoy_reads::ConvoyRead;
+use crate::{ResourceError, TurnDeliveryOutcome};
 pub const ROLE_ADDRESS_ANNOTATION: &str = "flotilla.work/role-address";
 
 /// Creation context for convoy-relative role addresses.
@@ -50,28 +51,27 @@ pub fn crew_convoy_prefix(project: &str, convoy: &str) -> String {
 
 /// The crew members' addresses a convoy's frozen workflow declares: the receivers its crew
 /// Messages are sent to.
-pub fn convoy_crew_seats(convoy: &ResourceObject<Convoy>) -> Vec<String> {
-    let project = &convoy.spec.project_ref;
+pub fn convoy_crew_seats(convoy: &ConvoyRead) -> Vec<String> {
+    let project = &convoy.launch.project;
     convoy
-        .status
+        .workflow()
+        .vessels
         .iter()
-        .flat_map(|status| &status.workflow_snapshot)
-        .flat_map(|workflow| &workflow.vessels)
-        .flat_map(|vessel| vessel.crew.iter().map(|member| crew_role_address(project, &convoy.metadata.name, &vessel.name, &member.role)))
+        .flat_map(|vessel| vessel.crew.iter().map(|member| crew_role_address(project, convoy.name(), &vessel.name, &member.role)))
         .collect()
 }
 
-/// The turns a convoy's status names by Message, each with the crew member it was sent to: its
+/// The turns this home's notes on a convoy name by Message, each with the crew member it was sent to: its
 /// queued turn deliveries and its crew's resume briefs.
-pub fn convoy_seat_turns(convoy: &ResourceObject<Convoy>) -> Vec<(String, String)> {
-    let project = &convoy.spec.project_ref;
-    let seat = |vessel: &str, role: &str| crew_role_address(project, &convoy.metadata.name, vessel, role);
-    let Some(status) = &convoy.status else { return Vec::new() };
-    let queued = status.turn_deliveries.values().flat_map(|delivery| &delivery.episodes).filter_map(|episode| match &episode.outcome {
-        TurnDeliveryOutcome::Queued { vessel, role, message_id, .. } => Some((seat(vessel, role), message_id.clone())),
-        _ => None,
-    });
-    let briefs = status.crew_work.iter().flat_map(|(vessel, crew)| {
+pub fn convoy_seat_turns(convoy: &ConvoyRead) -> Vec<(String, String)> {
+    let project = &convoy.launch.project;
+    let seat = |vessel: &str, role: &str| crew_role_address(project, convoy.name(), vessel, role);
+    let queued =
+        convoy.notes.turn_deliveries.values().flat_map(|delivery| &delivery.episodes).filter_map(|episode| match &episode.outcome {
+            TurnDeliveryOutcome::Queued { vessel, role, message_id, .. } => Some((seat(vessel, role), message_id.clone())),
+            _ => None,
+        });
+    let briefs = convoy.crew.iter().flat_map(|(vessel, crew)| {
         crew.iter().filter_map(move |(role, work)| work.resume_brief_id.as_ref().map(|brief| (vessel, role, brief.clone())))
     });
     queued.chain(briefs.map(|(vessel, role, brief)| (seat(vessel, role), brief))).collect()

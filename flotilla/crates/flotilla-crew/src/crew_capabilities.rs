@@ -9,26 +9,26 @@ use std::{
 use flotilla_agent::adapter::{CAPABILITIES_HEADING, KEPT_PROMISES_HEADING};
 use flotilla_capability_contract::{credential_card, CredentialCapability, SessionCapabilitySource};
 use flotilla_resources::account_access::AccountRecords;
-use flotilla_resources::convoy::engine::{viewed_read, EngineConvoyPath};
+use flotilla_resources::convoy::engine::{recorded, EngineConvoyPath};
 use flotilla_resources::convoy::promises::{self, PromiseState};
+use flotilla_resources::convoy_reads::{self, ConvoyRead};
 use flotilla_resources::crew_sessions::CrewSession;
 use flotilla_resources::feeder_records::{launched, FeederRecord};
 use flotilla_resources::lifecycle_reads::LifecycleReads;
 use flotilla_resources::terminal_records::{newest_launches, TerminalRecord};
 use flotilla_resources::vessel_records::VesselRecord;
 use flotilla_resources::{
-    message_record_name, terminal_reads::TerminalState, vessel_placement_pin, vessel_reads, Convoy, EnvironmentMount, EnvironmentMountMode,
-    EnvironmentSpec, FulfilmentKind, MessageRelation, ResourceObject,
+    message_record_name, terminal_reads::TerminalState, vessel_placement_pin, vessel_reads, EnvironmentMount, EnvironmentMountMode,
+    EnvironmentSpec, FulfilmentKind, MessageRelation,
 };
 use flotilla_store::{kind_ports::KindKeyed, load_metrics::carry};
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 use tracing::warn;
 
-/// What capability cards read by name: a session's convoy and its placement's kind.
+/// What capability cards read by name beside the lifecycle records: a placement's kind.
 #[derive(Clone)]
 pub struct CardRecords {
-    pub convoys: Arc<dyn KindKeyed<Convoy>>,
     pub fulfilment_kinds: Arc<dyn KindKeyed<FulfilmentKind>>,
 }
 
@@ -55,7 +55,7 @@ pub async fn session_card(
     reads: Arc<dyn LifecycleReads>,
     accounts: &dyn AccountRecords,
 ) -> Result<String, String> {
-    let convoy = cards.convoys.get_read(namespace, convoy_name).await.map_err(|error| error.to_string())?.object;
+    let convoy = convoy_reads::held(reads.as_ref(), convoy_name)?;
     let card = CardRead { cards, namespace, convoy: &convoy, work: session.holder().map(VesselRecord::work) };
     let seat = CardSeat { role: session.role(), cwd: session.cwd(), env_ref: session.environment() };
     render_card(&card, &seat, credentials, endpoints, reads, accounts).await.map(|(card, _)| card)
@@ -75,7 +75,7 @@ pub async fn seat_card(
     reads: Arc<dyn LifecycleReads>,
     accounts: &dyn AccountRecords,
 ) -> Result<String, String> {
-    let convoy = cards.convoys.get_read(namespace, convoy_name).await.map_err(|error| error.to_string())?.object;
+    let convoy = convoy_reads::held(reads.as_ref(), convoy_name)?;
     let card = CardRead { cards, namespace, convoy: &convoy, work: Some(work) };
     render_card(&card, seat, credentials, endpoints, reads, accounts).await.map(|(card, _)| card)
 }
@@ -84,22 +84,17 @@ pub async fn seat_card(
 /// delivered: each promise the role has kept in convoy `convoy_name`, read as the engine holds
 /// them, with its last submission's reference. A relaunched crew does not deliver them again.
 /// `None` when the role has kept none.
-pub async fn kept_promises(
-    cards: &CardRecords,
+pub fn kept_promises(
     engine: &EngineConvoyPath,
     reads: &dyn LifecycleReads,
-    namespace: &str,
     convoy_name: &str,
     vessel_ref: &str,
     role: &str,
 ) -> Result<Option<String>, String> {
-    let read = cards.convoys.get_read(namespace, convoy_name).await.map_err(|error| error.to_string())?;
-    let convoy = viewed_read(engine, &read)?;
+    let convoy = recorded(engine, convoy_reads::held(reads, convoy_name)?)?;
     let vessel = reads.vessels()?.find(vessel_ref)?.ok_or_else(|| format!("vessel {vessel_ref} not found"))?;
-    let kept = convoy
-        .status
+    let kept = promises::owned(&convoy.launch.promises, vessel.work(), role)
         .iter()
-        .flat_map(|status| promises::owned(status, vessel.work(), role))
         .filter(|promise| promise.state == PromiseState::Kept)
         .map(|promise| {
             let reference = promise.submissions.last().map_or("", |submission| submission.reference.as_str());
@@ -116,7 +111,7 @@ pub async fn kept_promises(
 struct CardRead<'a> {
     cards: &'a CardRecords,
     namespace: &'a str,
-    convoy: &'a ResourceObject<Convoy>,
+    convoy: &'a ConvoyRead,
     work: Option<&'a str>,
 }
 
@@ -198,14 +193,14 @@ async fn render_card(
     let CardRead { cards, namespace, convoy, work } = *read;
     // The image build the card read, and whether it found it built.
     let mut image = None;
-    let convoy_name = convoy.metadata.name.as_str();
+    let convoy_name = convoy.name();
     let mut text = format!(
         "{}\n\nYou act as `{}` in project `{}`.\n\n### Repositories in scope\n",
         CAPABILITIES_HEADING.trim_start(),
         spec.role,
-        convoy.spec.project_ref
+        convoy.launch.project
     );
-    for repository in &convoy.spec.repositories {
+    for repository in &convoy.launch.admission.repositories {
         text.push_str(&format!("- {} ({})\n", repository.url, repository.repo_ref));
     }
     let repository_scope = match work {
@@ -225,19 +220,19 @@ async fn render_card(
                 }
             }
             convoy
-                .status
-                .as_ref()
-                .and_then(|status| status.workflow_snapshot.as_ref())
-                .and_then(|workflow| workflow.vessels.iter().find(|requirement| requirement.name == work))
+                .workflow()
+                .vessels
+                .iter()
+                .find(|requirement| requirement.name == work)
                 .and_then(|requirement| requirement.repository_refs.clone())
         }
         None => None,
     };
     let checkouts = flotilla_agent::adapter::multi_repository_checkouts(
-        &convoy.spec,
-        &repository_scope
-            .clone()
-            .unwrap_or_else(|| convoy.spec.repositories.iter().map(|repository| repository.repo_ref.clone()).collect::<Vec<_>>()),
+        &convoy.launch.admission,
+        &repository_scope.clone().unwrap_or_else(|| {
+            convoy.launch.admission.repositories.iter().map(|repository| repository.repo_ref.clone()).collect::<Vec<_>>()
+        }),
         spec.cwd,
     );
     if let Some(scope) = repository_scope {
@@ -253,7 +248,7 @@ async fn render_card(
     if !checkouts.is_empty() {
         text.push_str("The work directory is the common parent of one checkout per repository; it is not itself a git repository:\n");
         for (repository, path) in &checkouts {
-            let branch = convoy.spec.r#ref.as_deref().map(|branch| format!(", branch `{branch}`")).unwrap_or_default();
+            let branch = convoy.launch.admission.r#ref.as_deref().map(|branch| format!(", branch `{branch}`")).unwrap_or_default();
             text.push_str(&format!("- `{path}` — {}{branch}, remote {}\n", repository.repo_ref, repository.url));
         }
     }
@@ -301,10 +296,11 @@ async fn render_card(
 /// The fulfilment kind whose grants the card of `work` in `convoy` lists: the kind its placement
 /// decision chose (the vessel's pin, else the convoy's). Always a live kind, never admission's
 /// placement snapshot: a snapshot is never a candidate, so no decision names one.
-pub(crate) fn placement_kind(convoy: &ResourceObject<Convoy>, work: &str) -> Option<String> {
+pub(crate) fn placement_kind(convoy: &ConvoyRead, work: &str) -> Option<String> {
     vessel_placement_pin(convoy, work)
-        .map(|pin| pin.decision.kind)
-        .or_else(|| convoy.status.as_ref().and_then(|status| status.placement_decision.as_ref().map(|decision| decision.kind.clone())))
+        .map(|pin| &pin.decision)
+        .or(convoy.launch.admission.placement_decision.as_ref())
+        .map(|decision| decision.kind.clone())
 }
 
 /// The requester's open account bindings (#3907): which managed credential and account its
@@ -602,14 +598,13 @@ fn card_digest(card: &str) -> String {
 /// changes publish a superseding system Message through the existing inbox.
 /// Relaunches retain the chain: a changed inline card may also arrive as a Message.
 pub async fn observe_card(
-    cards: &CardRecords,
     namespace: &str,
     session: impl Into<CardSession>,
     card: &str,
     tracker: &CapabilityCardTracker,
     reads: &dyn LifecycleReads,
 ) -> Result<(), String> {
-    observe(cards, namespace, &session.into(), card, tracker, Receiver::Read(reads)).await
+    observe(namespace, &session.into(), card, tracker, Receiver::Read(reads)).await
 }
 
 /// The crew address a session's card Messages go to.
@@ -621,7 +616,6 @@ enum Receiver<'a> {
 
 /// [`observe_card`], with the session's crew address when the caller has read it already.
 async fn observe(
-    cards: &CardRecords,
     namespace: &str,
     session: &CardSession,
     card: &str,
@@ -642,7 +636,7 @@ async fn observe(
     }
     let receiver = match receiver {
         Receiver::Known(receiver) => receiver.to_owned(),
-        Receiver::Read(reads) => card_receiver(cards, namespace, reads, session).await?,
+        Receiver::Read(reads) => card_receiver(reads, session)?,
     };
     // Pending notices supersede one another. Promote only snapshots the inbox delivered.
     let mut retired = Vec::new();
@@ -733,16 +727,15 @@ async fn publish_card_revision(
 }
 
 /// The crew address a session's capability Messages are sent to: its role in its convoy's vessel.
-async fn card_receiver(cards: &CardRecords, namespace: &str, reads: &dyn LifecycleReads, session: &CardSession) -> Result<String, String> {
+fn card_receiver(reads: &dyn LifecycleReads, session: &CardSession) -> Result<String, String> {
     let vessel = session.vessel.as_deref().filter(|_| session.agent).ok_or("capability Messages require an agent session")?;
     let vessel = reads.vessels()?.find(vessel)?.ok_or_else(|| format!("vessel {vessel} not found"))?;
-    let convoy = cards.convoys.get_read(namespace, &vessel.convoy).await.map_err(|error| error.to_string())?.object;
-    Ok(flotilla_resources::crew_role_address(&convoy.spec.project_ref, &vessel.convoy, vessel.work(), &session.role))
+    let convoy = convoy_reads::held(reads, &vessel.convoy)?;
+    Ok(flotilla_resources::crew_role_address(&convoy.launch.project, &vessel.convoy, vessel.work(), &session.role))
 }
 
 /// Advisory launch observation: callers can warn and still launch with the card.
 pub async fn observe_launch_card(
-    cards: &CardRecords,
     namespace: &str,
     name: &str,
     card: &str,
@@ -750,7 +743,7 @@ pub async fn observe_launch_card(
     reads: &dyn LifecycleReads,
 ) -> Result<(), String> {
     let session = CardSession::read(reads, name)?.ok_or_else(|| format!("crew session {name} not found"))?;
-    observe_card(cards, namespace, session, card, tracker, reads).await?;
+    observe_card(namespace, session, card, tracker, reads).await?;
     let observation = tracker.observation(namespace, name).await;
     let mut observation = observation.lock().await;
     observation.delivered = Some(card.to_string());
@@ -987,7 +980,7 @@ pub async fn refresh_cards(
 /// What one refresh of the cards has read, by name: the vessels and convoys its cards share.
 struct Held<'a> {
     vessels: &'a mut BTreeMap<String, VesselRecord>,
-    convoys: &'a mut BTreeMap<String, flotilla_resources::ResourceObject<Convoy>>,
+    convoys: &'a mut BTreeMap<String, ConvoyRead>,
 }
 
 /// Refreshes the card of running crew launch `record`, reading its vessel from `held` when a
@@ -1023,39 +1016,35 @@ async fn refresh_record_card(
         let convoy = match convoys.get(&vessel.convoy) {
             Some(convoy) => convoy.clone(),
             None => {
-                let convoy = cards
-                    .convoys
-                    .get_read(namespace, &vessel.convoy)
-                    .await
-                    .map_err(|error| format!("read convoy {}: {error}", vessel.convoy))?
-                    .object;
+                let convoy = convoy_reads::held(reads.as_ref(), &vessel.convoy)
+                    .map_err(|error| format!("read convoy {}: {error}", vessel.convoy))?;
                 convoys.insert(vessel.convoy.clone(), convoy.clone());
                 convoy
             }
         };
         // An ended convoy's crew is torn down: its teardown closes the bindings the card names, and
         // a card sent then waits at a seat no one will consume (#3108).
-        if convoy.status.as_ref().is_some_and(|status| status.phase.is_terminal()) {
+        if convoy.is_over() {
             return Ok(());
         }
         let work = vessel.work();
         // Noted before the kind is read, so a change after the reading finds this card.
         tracker.reads().kinds.note(namespace, &record.name, placement_kind(&convoy, work).map(|kind| (kind, ())));
         let credential_refs = convoy
-            .status
-            .as_ref()
-            .and_then(|status| status.workflow_snapshot.as_ref())
-            .and_then(|snapshot| snapshot.vessels.iter().find(|requirement| requirement.name == work))
+            .workflow()
+            .vessels
+            .iter()
+            .find(|requirement| requirement.name == work)
             .map(|requirement| requirement.credential_refs.clone())
-            .ok_or_else(|| format!("vessel {work} missing from convoy {}'s snapshot", convoy.metadata.name))?;
+            .ok_or_else(|| format!("vessel {work} missing from convoy {}'s snapshot", convoy.name()))?;
         let credentials = source.credentials(&record.environment, &credential_refs).await?;
         let endpoints = source.endpoints(&record.environment, &record.name).await?;
         let read = CardRead { cards, namespace, convoy: &convoy, work: Some(work) };
         let (card, image) = render_card(&read, &record.seat(), &credentials, &endpoints, reads, accounts).await?;
         // Noted with what the card found, so the next change to the build is judged against it.
         tracker.reads().images.note(namespace, &record.name, image);
-        let receiver = flotilla_resources::crew_role_address(&convoy.spec.project_ref, &vessel.convoy, work, &record.role);
-        observe(cards, namespace, record, &card, tracker, Receiver::Known(&receiver)).await
+        let receiver = flotilla_resources::crew_role_address(&convoy.launch.project, &vessel.convoy, work, &record.role);
+        observe(namespace, record, &card, tracker, Receiver::Known(&receiver)).await
     }
 }
 

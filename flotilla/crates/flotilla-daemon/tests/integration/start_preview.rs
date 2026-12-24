@@ -13,7 +13,7 @@ use flotilla_resources::{
         MATERIALIZED_PROJECT_ANNOTATION, SOURCE_COMMIT_ANNOTATION, SOURCE_ENTRY_PATH_ANNOTATION, SOURCE_REPOSITORY_ANNOTATION,
     },
     dispatch_weights::FLEET_WEIGHTS,
-    Convoy, DispatchWeights, FulfilmentKind, Host, HostSpec, InputDefinition, InputType, WorkflowStart, TASK_WORKFLOW,
+    DispatchWeights, FulfilmentKind, Host, HostSpec, InputDefinition, InputType, WorkflowStart, TASK_WORKFLOW,
 };
 use serde_json::{json, Value};
 
@@ -136,13 +136,13 @@ async fn a_start_is_refused_for_an_input_its_workflow_does_not_take() {
         assert_eq!(outcome["status"], json!("refused"), "{outcome}");
         assert!(outcome["reason"].as_str().unwrap_or_default().contains(expected), "{outcome}");
     }
-    assert!(fleet.fleet.list::<Convoy>().await.is_empty(), "nothing is admitted for a refused start");
+    assert!(fleet.fleet.convoys().is_empty(), "nothing is admitted for a refused start");
 
     let outcome = fleet.on_project("convoy.start", start_params(Some(json!([["target", "linux"]])))).await;
     assert_eq!(outcome["status"], json!("done"), "{outcome}");
-    let [convoy] = fleet.fleet.list::<Convoy>().await.try_into().expect("one convoy");
+    let [convoy] = fleet.fleet.convoys().try_into().expect("one convoy");
     assert_eq!(
-        convoy.spec.inputs.get("target").map(|value| format!("{value:?}")),
+        convoy.launch.admission.inputs.get("target").map(|value| format!("{value:?}")),
         Some(format!("{:?}", flotilla_resources::InputValue::String("linux".into())))
     );
 }
@@ -172,10 +172,10 @@ async fn a_preview_and_the_start_after_it_agree() {
 
     let outcome = fleet.on_project("convoy.start", task(None)).await;
     assert_eq!(outcome["status"], json!("done"), "{outcome}");
-    let [convoy] = fleet.fleet.list::<Convoy>().await.try_into().expect("one convoy");
-    assert_eq!(field(&preview, "workflow").value, json!(convoy.spec.workflow_ref));
-    assert_eq!(field(&preview, "placement").value, json!(convoy.spec.placement_policy.clone().expect("placement")));
-    let cascade = convoy.status.expect("status").workflow_snapshot.expect("workflow").cascade.expect("cascade");
+    let [convoy] = fleet.fleet.convoys().try_into().expect("one convoy");
+    assert_eq!(field(&preview, "workflow").value, json!(convoy.launch.workflow_ref));
+    assert_eq!(field(&preview, "placement").value, json!(convoy.launch.admission.placement_policy.clone().expect("placement")));
+    let cascade = convoy.workflow().cascade.as_ref().expect("cascade");
     for (name, setting) in [("model", "roles.worker.model"), ("harness", "roles.worker.agent")] {
         let drawn = &cascade.settings.get(setting).expect(setting).value;
         let odds = &field(&preview, name).odds;
@@ -214,7 +214,7 @@ async fn a_preview_writes_nothing_and_reads_no_forge() {
     let preview = fleet.preview(params.clone()).await;
     assert!(preview.ready, "{preview:?}");
     assert!(preview.unchecked.iter().any(|unchecked| unchecked.contains("pull request")), "{:?}", preview.unchecked);
-    assert!(fleet.fleet.list::<Convoy>().await.is_empty() && fleet.fleet.rows("vessels", "").await.is_empty());
+    assert!(fleet.fleet.convoys().is_empty() && fleet.fleet.rows("vessels", "").await.is_empty());
     assert_eq!(format!("{:?}", fleet.fleet.counts()), format!("{before:?}"));
 
     let outcome = fleet.on_project("convoy.start", params).await;
@@ -313,8 +313,8 @@ async fn a_start_naming_no_workflow_takes_the_projects_default() {
 
     let outcome = fleet.on_project("convoy.start", params).await;
     assert_eq!(outcome["status"], json!("done"), "{outcome}");
-    let [convoy] = fleet.fleet.list::<Convoy>().await.try_into().expect("one convoy");
-    assert_eq!(convoy.spec.workflow_ref, default);
+    let [convoy] = fleet.fleet.convoys().try_into().expect("one convoy");
+    assert_eq!(convoy.launch.workflow_ref, default);
 }
 
 // Behaviour: a harness chosen with a model it does not run refuses the start, and the preview
@@ -332,7 +332,7 @@ async fn a_harness_and_a_model_that_clash_refuse_the_start() {
     let outcome = fleet.on_project("convoy.start", params).await;
     assert_eq!(outcome["status"], json!("refused"), "{outcome}");
     assert!(outcome["reason"].as_str().unwrap_or_default().contains(&expected), "{outcome}");
-    assert!(fleet.fleet.list::<Convoy>().await.is_empty());
+    assert!(fleet.fleet.convoys().is_empty());
 }
 
 #[tokio::test(start_paused = true)]
