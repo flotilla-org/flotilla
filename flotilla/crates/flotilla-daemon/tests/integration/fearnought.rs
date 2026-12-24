@@ -577,10 +577,11 @@ async fn a_feeder_seat_reads_working_then_interrupted_when_its_server_is_lost() 
     tokio::join!(interrupted, kill_server(&socket));
 }
 
-// Behaviour (#4742, #5410): a feeder whose vessel's server is lost, or that exits on its own while its
-// crew is wanted running, is relaunched as a terminal's agent is, and continues its crew's
-// conversation: the new launch resumes the thread its first launch ran, its AgentSession is
-// identified with that thread, and its seat reads Working again.
+// Behaviour (#4742, #5410): a feeder whose vessel's server is lost, or that exits on its own, with
+// whatever status and however often, while its crew is wanted running, is relaunched as a
+// terminal's agent is, and continues its crew's conversation: the new launch resumes the thread its
+// first launch ran, its AgentSession is identified with that thread, and its seat reads Working
+// again.
 #[tokio::test(start_paused = true)]
 async fn a_feeder_that_ended_is_relaunched_and_continues_its_thread() {
     use flotilla_resources::{Convoy, CrewWorkPhase};
@@ -588,8 +589,9 @@ async fn a_feeder_that_ended_is_relaunched_and_continues_its_thread() {
     let kind = host_direct_kind(&daemon).await;
     let fed = Fed::start(&daemon, "continued", &kind).await;
     let (mut launch, mut feeder) = (fed.session.clone(), fed.feeder.clone());
-    // The server is killed; the feeder is stopped, ending with status 0; it crashes in a later turn.
-    for ending in ["server lost", "stopped", "crashed"] {
+    // The server is killed; the feeder is stopped; it crashes in a later turn. Its agent worked before
+    // each exit, so more of them in a row than an agent that does nothing is allowed end nothing.
+    for ending in ["server lost", "stopped", "crashed", "crashed", "crashed"] {
         let relaunched = daemon.wait_row("the coder's feeder relaunched", "process", "", |row| {
             text(row, "state") == "Realised" && !text(row, "resource.name").is_empty() && text(row, "resource.name") != launch
         });
