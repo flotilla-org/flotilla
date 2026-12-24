@@ -185,7 +185,7 @@ Each platform's `manifest.json` and its `generation.json` platform entry record
 `components`: per component, the SHA-256 over its files' sorted
 `path, sha256, size` lines, and the number of files. The components are
 `flotilla` (flotilla, flotillad, flotilla-vessel, flotilla-tui and
-flotilla-table, which must match), `tender`, `cleat` (with libghostty-vt and its
+flotilla-table, which must match), `tender`, `fearnought`, `cleat` (with libghostty-vt and its
 terminfo), `drydock-agent`, `drydockd`, `drydock-host` (with the TypeScript host's tree),
 `skills`, `codex-home`, `guest-tools`, `installer` (install.sh, the validator and
 the canary) and `other`. A validator refuses a release whose recorded components
@@ -287,6 +287,20 @@ installed validator older than it refused `bin/flotilla-table` as an unexpected
 path. That validator accepts any `bin/flotilla-<command>`, so later siblings
 need no further crossing, and from #4862 on no payload change needs one (see
 [An older installer and a newer generation](#an-older-installer-and-a-newer-generation)).
+
+## Conversation commands
+
+The candidate carries `bin/fearnought`, built from this tree's `fearnought/crates/fearnought`:
+the commands that list, read and drive a crew's conversation from a shell on the host
+([Fearnought's README](../../fearnought/README.md#reading-and-driving-a-conversation)).
+Candidate production refuses a bundle without it, and a generation built before it shipped
+still validates as a rollback target. No service runs it, and nothing checks its health.
+
+`fleet-install` puts it on PATH beside `flotilla` while the selected generation ships it, and
+takes it off again when an install or a rollback selects one that doesn't. The exception is an
+older generation installed by name: that one's own installer runs the activation and doesn't know
+the launcher, so `fearnought` then fails with "No such file or directory" until the next roll
+forward. A `fearnought` of the user's own in the same directory is reported and left alone.
 
 ## Tender daemon
 

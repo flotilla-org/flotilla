@@ -28,10 +28,10 @@ and flotilla's directory has no `.git` of its own.
   root's).
 - The fetched commit's layout picks how it is built. From flotilla's own
   repository, as above: Cleat is paired by `cleat_pairing.py` and fetched from
-  flotilla-org/cleat, drydock-host and tender are `cargo install`ed from the
+  flotilla-org/cleat, drydock-host, tender and fearnought are `cargo install`ed from the
   revisions `Cargo.lock` holds, and the TypeScript host comes from a drydock
   fetch. From a tree commit, every program is built from that one commit:
-  Flotilla and its siblings, `drydock-host`, `drydock-agent`, `tender`,
+  Flotilla and its siblings, `drydock-host`, `drydock-agent`, `tender`, `fearnought`,
   `cleat` and Ghostty's terminfo, and the TypeScript host from
   `<tree>/drydock`. A tree commit whose `.buckconfig` sets
   `ghostty_zig_target` builds them with Buck2 (#5004):

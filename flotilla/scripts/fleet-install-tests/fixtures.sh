@@ -132,6 +132,22 @@ FIXTURE
   chmod 0755 "$1"
 }
 
+# Generation one predates `fearnought` (#5411), as every release before it does.
+add_fearnought_fixture() {
+  printf '#!/usr/bin/env bash\nprintf "fearnought from %s\\n"\n' "$2" >"$1"
+  chmod 0755 "$1"
+}
+
+# The bin directory of `home` runs `generation`'s fearnought, or has none where that ships none.
+assert_fearnought_launcher() {
+  local launcher="$1/.local/bin/fearnought" generation="$2" when="$3"
+  if [[ "$generation" == "$generation_one" ]]; then
+    test ! -e "$launcher" || fail "$when left a fearnought on PATH that its generation does not ship"
+  else
+    test "$("$launcher")" = "fearnought from $generation" || fail "$when does not run its generation's fearnought from PATH"
+  fi
+}
+
 add_sibling_fixture() {
   local bin="$1" generation="$2" build
   build="${generation#*-f}"
@@ -204,6 +220,7 @@ EOF
   # Generation one predates drydockd's service: its flotillad embeds drydock. Later generations
   # ship the same drydockd bytes unless MAKE_GENERATION_DRYDOCKD says otherwise.
   [[ "$generation" == "$generation_one" ]] || add_drydockd_fixture "$bundle/bin/drydockd" "${MAKE_GENERATION_DRYDOCKD:-1}"
+  [[ "$generation" == "$generation_one" ]] || add_fearnought_fixture "$bundle/bin/fearnought" "$generation"
   printf 'ghostty\n' >"$bundle/lib/libghostty-vt.so.0"
   if [[ "$installer_behavior" == fail ]]; then
     printf '#!/usr/bin/env bash\nprintf "incoming installer refused activation\\n" >&2\nexit 42\n' >"$bundle/install.sh"
@@ -286,6 +303,7 @@ SH
     printf 'printf "%s signed for %s\\n"\n' "$name" "$generation" >>"$bundle/bin/$name"
     chmod 0755 "$bundle/bin/$name"
   done
+  [[ "$generation" == "$generation_one" ]] || add_fearnought_fixture "$bundle/bin/fearnought" "$generation"
   printf 'ghostty signed\n' >"$bundle/lib/libghostty-vt.dylib"
   chmod 0755 "$bundle/lib/libghostty-vt.dylib"
   cp "$installer" "$bundle/install.sh"

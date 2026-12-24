@@ -223,11 +223,15 @@ test "$(link_generation "$darwin_home/.local/opt/flotilla-fleet/current")" = "$g
   || fail 'signed Darwin generation was not selected'
 test -f "$darwin_home/.local/opt/flotilla-fleet/releases/$generation_two/lib/libghostty-vt.dylib" \
   || fail 'signed Darwin dynamic library was not installed'
-# flotilla, flotillad, cleat, tender, the library and the flotilla-table sibling, each before and after handoff.
-test "$(grep -c -- '--verify' "$test_root/codesign.log")" = 12 \
+# flotilla, flotillad, cleat, tender, fearnought, the library and the flotilla-table sibling, each before and after handoff.
+test "$(grep -c -- '--verify' "$test_root/codesign.log")" = 14 \
   || fail 'Darwin upgrade did not verify every Mach-O payload before and after handoff'
+grep -Fq -- "/bin/fearnought" "$test_root/codesign.log" || fail 'Darwin upgrade did not verify the fearnought signature'
+assert_fearnought_launcher "$darwin_home" "$generation_two" 'a Darwin upgrade'
+grep -Fq "$darwin_home/.local/opt/flotilla-fleet/tcc/bin/fearnought" "$darwin_home/.local/bin/fearnought" \
+  || fail 'the Darwin fearnought launcher does not run from the stable root'
 grep -Fq -- "/bin/flotilla-table" "$test_root/codesign.log" || fail 'Darwin upgrade did not verify the sibling signature'
-test "$(grep -c -- '--entitlements' "$test_root/codesign.log")" = 12 \
+test "$(grep -c -- '--entitlements' "$test_root/codesign.log")" = 14 \
   || fail 'Darwin upgrade did not verify every Mach-O entitlement set before and after handoff'
 launch_agent="$darwin_home/Library/LaunchAgents/work.flotilla.flotillad.plist"
 python3 "$repo_root/scripts/fleet_install_test_support.py" assert-launchd "$launch_agent" "$darwin_home" || fail 'Darwin launchd agent content is incorrect'
@@ -286,6 +290,7 @@ grep -Fq 'tender answers identity' "$test_root/darwin-dev-mode-install.out" \
 darwin_previous_target="releases/$generation_one"
 : >"$test_root/launchctl.log"
 run_darwin_installer "$darwin_home" rollback >"$test_root/darwin-rollback.out"
+assert_fearnought_launcher "$darwin_home" "$generation_one" 'a Darwin rollback'
 assert_darwin_tcc_payload "$generation_one"
 test ! -e "$darwin_home/.local/opt/flotilla-fleet/tcc/bin/flotilla-table" || fail 'Darwin rollback kept the newer sibling'
 grep -Eq "^bootstrap gui/[0-9]+ $launch_agent\\|$darwin_previous_target$" "$test_root/launchctl.log" \

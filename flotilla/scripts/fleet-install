@@ -729,7 +729,7 @@ verify_darwin_signatures() {
   identity="$(manifest_value "$generation_manifest" central_signing.signing.identity)"
   requirement="=designated => anchor apple generic and certificate leaf[subject.OU] = \"$TRUSTED_APPLE_TEAM_ID\""
   codesign="$(codesign_program)"
-  local targets=("$release"/lib/*.dylib "$release"/bin/flotilla "$release"/bin/flotillad "$release"/bin/drydock-host "$release"/bin/tender "$release"/bin/cleat)
+  local targets=("$release"/lib/*.dylib "$release"/bin/flotilla "$release"/bin/flotillad "$release"/bin/drydock-host "$release"/bin/tender "$release"/bin/fearnought "$release"/bin/cleat)
   local siblings sibling
   siblings="$(python3 "$GENERATION_VALIDATOR" sibling-commands -- "$release")" || die "cannot list the release's siblings"
   for sibling in $siblings; do
@@ -813,6 +813,21 @@ write_managed_launcher() {
 # version of it carries this line.
 is_fleet_install_copy() {
   grep -Fxq 'readonly FLEET_ROOT="${FLEET_INSTALL_ROOT:-$HOME/.local/opt/flotilla-fleet}"' "$1" 2>/dev/null
+}
+
+# `fearnought` is on PATH exactly while the selected generation ships it: one built before #5411
+# has none, and a launcher left from a newer one would only fail. Called after each switch. A
+# `fearnought` of the user's own is left alone, as an activation no longer refuses once switched.
+refresh_fearnought_launcher() {
+  local launcher="$FLEET_BIN_DIR/fearnought"
+  if [[ -e "$launcher" ]] && ! grep -Fq '# managed by fleet-install' "$launcher" 2>/dev/null; then
+    [[ ! -x "$CURRENT_LINK/bin/fearnought" ]] \
+      || printf 'fleet-install: left the unmanaged %s in place; the generation ships its own at %s\n' "$launcher" "$CURRENT_LINK/bin/fearnought" >&2
+  elif [[ -x "$CURRENT_LINK/bin/fearnought" ]]; then
+    write_launcher fearnought
+  else
+    rm -f -- "$launcher"
+  fi
 }
 
 ensure_launchers_and_path() {
@@ -1468,6 +1483,7 @@ automatic_rollback() {
   FLEET_INSTALL_STARTUP_SINCE="$(startup_timestamp)" || return 1
   atomic_link "releases/$rollback_generation" "$CURRENT_LINK" || return 1
   atomic_link "releases/$failed_generation" "$PREVIOUS_LINK" || return 1
+  refresh_fearnought_launcher || return 1
   restart_linux_daemon_service || return 1
   restart_darwin_daemon_service || return 1
   wait_for_daemon_generation "$rollback_generation" || return 1
@@ -1825,6 +1841,7 @@ activate_staged_generation() {
   compare_components "$replaced" "$generation"
   if ((OFFLINE && !START_DAEMON)); then
     install_without_starting "$generation"
+    refresh_fearnought_launcher
     end_darwin_install_window
     if [[ "$replaced" != "$generation" ]] && ! record_roll "$generation" "$replaced" "${FLEET_INSTALL_ROLLBACK_REASON:-}"; then
       printf 'fleet-install: could not record the roll in %s\n' "$ROLL_LOG" >&2
@@ -1835,6 +1852,7 @@ activate_staged_generation() {
     return 0
   fi
   switch_to "$generation" "$rollback_generation" "$confirmation_token"
+  refresh_fearnought_launcher
   restart_linux_daemon_service
   restart_darwin_daemon_service
   end_darwin_install_window
@@ -2108,6 +2126,7 @@ rollback() {
   FLEET_INSTALL_STARTUP_SINCE="$(startup_timestamp)" || die 'cannot confirm the rollback health without a startup timestamp'
   atomic_link "releases/$previous" "$CURRENT_LINK"
   atomic_link "releases/$current" "$PREVIOUS_LINK"
+  refresh_fearnought_launcher
   restart_linux_daemon_service
   restart_darwin_daemon_service
   end_darwin_install_window
