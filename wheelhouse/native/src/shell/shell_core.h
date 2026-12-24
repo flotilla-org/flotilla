@@ -634,6 +634,9 @@ struct RD_DropCompletionTask
 // the most often frames build while no window can present them
 #define RD_UNSEEN_FRAME_INTERVAL_US 100000
 #define RD_IDLE_POLL_EARLY_US 20000
+// how long a change waits to be saved, and a launch's first ones
+#define RD_AUTOSAVE_DELAY_US 5000000
+#define RD_FIRST_AUTOSAVE_DELAY_US 500000
 
 typedef struct RD_WorkspaceSurfaceEntry RD_WorkspaceSurfaceEntry;
 struct RD_WorkspaceSurfaceEntry
@@ -1084,8 +1087,9 @@ struct RD_State
   U8 frame_command[64];
   U64 frame_deadline_us; // the earliest rd_request_frame_at, or 0
   // Work between frames that runs on a clock: when idle_poll_due_us comes
-  // with nothing else to do, the pump runs idle_poll and builds no frame
-  // unless it asks for one (rd_request_idle_poll_at).
+  // with nothing else to do, the pump runs idle_poll, if the app has one, and
+  // the autosave, and builds no frame unless one is asked for
+  // (rd_request_idle_poll_at).
   void (*idle_poll)(void);
   U64 idle_poll_due_us;
   // wm_wakeups_sent when the pump last ended to build: a wake counted later
@@ -1125,7 +1129,7 @@ struct RD_State
   UIShell_RegsNode *top_regs;
 
   // rjf: autosave state
-  F32 seconds_until_autosave;
+  U64 autosave_due_us; // on now_time_us's clock, or 0 while nothing can have changed
   U64 autosave_change_gen; // config generation the last autosave wrote
 
   // rjf: commands
@@ -1760,6 +1764,7 @@ internal void rd_window_save_presentation(RD_WindowState *ws);
 internal void rd_window_restore_presentation(RD_WindowState *ws);
 internal void rd_save_presentation(void);
 internal B32 rd_autosave(void);
+internal void rd_autosave_when_due(B32 built);
 internal void uishell_sidebar_reset_regions(CFG_Node *owner);
 internal B32 uishell_controlled_split_workspace_can_close(UIShell_ControlledSplit *split, UIShell_MaterializedWorkspace *workspace);
 internal B32 uishell_workspace_cfg_has_subject(CFG_Node *workspace);

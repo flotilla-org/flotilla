@@ -79,7 +79,12 @@ fn serve(rows: Vec<Row>) -> Running {
 
 fn fake(rows: Vec<Row>) -> FakeTables {
     let mut scuttle = verb("ship.scuttle", "ship", "Scuttle", "destructive");
-    scuttle.insert("confirm".into(), text("Really?"));
+    scuttle.insert("confirm".into(), text("Scuttle {metadata.name}? {name} is lost."));
+    // The ship's column, though a letter has one of that name.
+    let mut sell = verb("ship.sell", "ship", "Sell", "destructive");
+    sell.insert("confirm".into(), text("Sell {metadata.name}, now {state}?"));
+    let mut burn = verb("letter.burn", "letter", "Burn", "destructive");
+    burn.insert("confirm".into(), text("Burn {title}, {state}?"));
     let verbs = verbs().with_rows(vec![
         verb("letter.bin", "letter", "Bin", "write"),
         verb("letter.reply", "letter", "Reply", "write"),
@@ -88,6 +93,8 @@ fn fake(rows: Vec<Row>) -> FakeTables {
         verb("ship.order", "ship", "Order", "write"),
         verb("ship.paint", "ship", "Paint", "write"),
         scuttle,
+        sell,
+        burn,
     ]);
     let params = verbs_params().with_rows(vec![
         param("letter.reply", "words", "What to say", "text", true, None),
@@ -235,16 +242,34 @@ fn what_fits_under_a_text_box_is_a_button() {
     let (_fake, mut host) = selected("a");
     let acts = host.table.acts().clone();
     let verbs: Vec<_> = acts.acts.iter().map(|act| act.label.as_str()).collect();
-    assert_eq!(verbs, ["Bin", "Reply", "Berth", "Order", "Paint", "Scuttle"], "a read has nowhere to answer");
+    assert_eq!(verbs, ["Bin", "Burn", "Reply", "Berth", "Order", "Paint", "Scuttle", "Sell"], "a read has nowhere to answer");
     let buttons: Vec<_> = acts.buttons.iter().map(|button| (button.label.as_str(), button.needs_text)).collect();
     assert_eq!(buttons, [("Bin", false), ("Reply", true), ("Rest", false), ("Row", false)]);
     assert_eq!(acts.text.as_deref(), Some("Orders"));
-    assert_eq!(acts.acts[5].confirm, "Really?");
 
     // What names no hand for the order can't be ordered.
     let (_fake, mut host) = selected("none");
     let labels: Vec<_> = host.table.acts().buttons.iter().map(|button| button.label.clone()).collect();
     assert_eq!(labels, ["Bin", "Reply"]);
+}
+
+// A verb names what it runs on before it does, whether that is the row or what
+// the row is about, and never shows its template.
+#[test]
+fn a_confirm_names_what_its_verb_runs_on() {
+    let mut row = letter("a", "open", 1);
+    row.insert("ship".into(), text("fleet:f/ship:Sea%20Star%231"));
+    let fake = serve(vec![row]);
+    let mut host = open(&fake);
+    host.table.select("letter:a");
+    host.until("the letter", |h| h.table.poll_selection(&mut h.grid));
+    host.until("its verbs", |h| !h.table.acts().acts.is_empty());
+    let asked: Vec<_> = host.table.acts().acts.iter().map(|act| (act.label.clone(), act.confirm.clone())).collect();
+    let asked: Vec<_> = asked.iter().map(|(label, asks)| (label.as_str(), asks.as_str())).filter(|(_, asks)| !asks.is_empty()).collect();
+    assert_eq!(
+        asked,
+        [("Burn", "Burn About a, open?"), ("Scuttle", "Scuttle Sea Star#1? Sea Star#1 is lost."), ("Sell", "Sell Sea Star#1?")]
+    );
 }
 
 #[hegel::test(test_cases = 6)]
@@ -266,12 +291,12 @@ fn a_button_sends_the_text_and_what_the_row_gives(tc: hegel::TestCase) {
 #[test]
 fn a_form_sends_each_field_as_its_type() {
     let (fake, mut host) = selected("a");
-    let refused = |host: &mut Host, given: [&str; 2]| host.table.run_act(&mut host.grid, 2, &given).unwrap_err();
-    let names: Vec<_> = host.table.acts().acts[2].fields.iter().map(|field| field.name.clone()).collect();
+    let refused = |host: &mut Host, given: [&str; 2]| host.table.run_act(&mut host.grid, 3, &given).unwrap_err();
+    let names: Vec<_> = host.table.acts().acts[3].fields.iter().map(|field| field.name.clone()).collect();
     assert_eq!(names, ["covered", "length"]);
     assert_eq!(refused(&mut host, ["", ""]), "Length is needed");
     assert_eq!(refused(&mut host, ["", "long"]), "Length is not a number");
-    host.table.run_act(&mut host.grid, 2, &["true", "12"]).unwrap();
+    host.table.run_act(&mut host.grid, 3, &["true", "12"]).unwrap();
     assert_eq!(posted(&mut host, &fake).2, json!({"covered": true, "length": 12}));
 }
 

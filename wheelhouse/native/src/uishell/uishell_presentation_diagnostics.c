@@ -416,7 +416,7 @@ uishell_idle_frame_diagnostics(void)
     String8 change = str8_lit("idle_frame_autosave");
     CFG_Node *user = cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
     cfg_node_child_from_string_or_alloc(rd_state->cfg, user, change);
-    rd_state->seconds_until_autosave = 0;
+    rd_state->autosave_due_us = 1;
     wm_send_wakeup_event();
     U64 builds = uishell_idle_frame_run(500000);
     String8 written = data_from_file_path(scratch.arena, rd_state->user_path);
@@ -425,6 +425,32 @@ uishell_idle_frame_diagnostics(void)
     fprintf(stderr, "idle frames: an autosave (%s) built %llu frames, asking for at most %llu more: %s\n",
             saved ? "written" : "NOT WRITTEN", (unsigned long long)builds,
             (unsigned long long)uishell_idle_frame_most_requested, quiet ? "passed" : "FAILED");
+    ok = ok && quiet;
+    scratch_end(scratch);
+  }
+  // A change made just before a window goes idle is written about 5 s later by
+  // the clock, though no frame but the change's own is built (#5396). The
+  // frame that ends the run would save it too, so the file must be older than
+  // one written just after that frame.
+  {
+    Temp scratch = scratch_begin(0, 0);
+    String8 change = str8_lit("idle_frame_last_change");
+    CFG_Node *user = cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
+    cfg_node_child_from_string_or_alloc(rd_state->cfg, user, change);
+    wm_send_wakeup_event();
+    U64 builds = uishell_idle_frame_run(500000);
+    U64 idle_builds = uishell_idle_frame_run(5500000);
+    String8 marker = push_str8f(scratch.arena, "%S.idle_frame", rd_state->user_path);
+    write_data_to_file_path(marker, change);
+    U64 marker_ms = properties_from_file_path(marker).modified, written_ms = properties_from_file_path(rd_state->user_path).modified;
+    delete_file_at_path(marker);
+    U64 before_ms = marker_ms > written_ms ? marker_ms-written_ms : 0;
+    String8 written = data_from_file_path(scratch.arena, rd_state->user_path);
+    B32 saved = str8_find_needle(written, 0, change, 0) < written.size;
+    B32 quiet = saved && before_ms >= 250 && idle_builds == 0;
+    fprintf(stderr, "idle frames: a change (%llu frames), then 5.5 s idle (%llu frames): %s, %llu ms before the end: %s\n",
+            (unsigned long long)builds, (unsigned long long)idle_builds, saved ? "written" : "NOT WRITTEN",
+            (unsigned long long)before_ms, quiet ? "passed" : "FAILED");
     ok = ok && quiet;
     scratch_end(scratch);
   }

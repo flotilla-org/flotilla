@@ -3114,7 +3114,23 @@ entry_point(CmdLine *cmdline)
   StateCheck(split.inventory.last != split.inventory.selected);
   uishell_cmd("select_workspace", .window = window->id, .cfg = split.inventory.last->id);
   state_frame(ws);
-  StateCheck(rd_autosave());
+  // Only rd_autosave sees that change, so the frame alone makes one due; it
+  // comes with a poll if no more frames do, and asks for nothing after it
+  // (#5396).
+  {
+    U64 frames = rd_state->num_frames_requested, poll_due_us = rd_state->idle_poll_due_us;
+    rd_state->num_frames_requested = rd_state->idle_poll_due_us = rd_state->autosave_due_us = 0;
+    U64 saved_gen = rd_state->autosave_change_gen;
+    rd_autosave_when_due(1);
+    StateCheck(rd_state->autosave_due_us != 0 && rd_state->idle_poll_due_us == rd_state->autosave_due_us);
+    rd_state->autosave_due_us = 1;
+    rd_state->idle_poll_due_us = 0;
+    rd_autosave_when_due(0);
+    StateCheck(rd_state->autosave_change_gen != saved_gen && !rd_autosave());
+    StateCheck(rd_state->autosave_due_us == 0 && rd_state->idle_poll_due_us == 0 && rd_state->num_frames_requested == 0);
+    rd_state->num_frames_requested = frames;
+    rd_state->idle_poll_due_us = poll_due_us;
+  }
   state_pump();
 
   //- A change is written a second after it is first seen, not at once.

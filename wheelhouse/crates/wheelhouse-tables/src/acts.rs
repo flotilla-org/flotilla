@@ -3,8 +3,9 @@
 //! each asks for, and the few that fit under one text box as buttons.
 //! Nothing here knows a verb: all of it comes from the catalogue.
 use binnacle_core::{ActionMark, Availability, Grid, Key, ParamValue};
+use binnacle_described::{decoded, VerbTarget};
 use binnacle_memory::PumpSource;
-use rigging_verbs::{Catalogue, Effect, Param, Picks, Verb};
+use rigging_verbs::{confirm_text, confirm_text_with, Catalogue, Effect, Fields, Param, Picks, Verb};
 
 use crate::described::Described;
 use crate::{Kind, Table};
@@ -173,6 +174,7 @@ impl Described {
     fn acts(&mut self, row: Key) -> Acts {
         let offered = PumpSource::row_actions(&mut self.source, row);
         let source = &self.source;
+        let fields = source.row_fields(row).unwrap_or_default();
         self.verbs
             .catalogue(|catalogue| {
                 let mut acts = Acts::default();
@@ -184,7 +186,7 @@ impl Described {
                     };
                     let Some(target) = source.verb_target(row, name) else { continue };
                     let given = |param: &Param| target.fills.iter().any(|(name, _)| *name == param.name);
-                    let act = act(catalogue, verb, availability, given);
+                    let act = act(catalogue, verb, availability, confirm(verb, &target, &fields), given);
                     // What a row names for a verb to need is what it is most
                     // about: a crew of its convoy, not the convoy.
                     let needed = catalogue.params(name).any(|param| param.required && given(param));
@@ -212,12 +214,30 @@ impl Described {
     }
 }
 
-fn act(catalogue: &Catalogue, verb: &Verb, availability: &Availability, given: impl Fn(&Param) -> bool) -> Act {
+/// What `verb` asks before it runs on `target`. Its template names columns of
+/// its subject's table, so a row only *about* that subject holds none of them,
+/// or its own of the same name: there the address gives the name, and a
+/// template naming anything else gives way to a plain question.
+fn confirm(verb: &Verb, target: &VerbTarget, row: &Fields) -> String {
+    if !target.about {
+        return confirm_text(verb, row).unwrap_or_default();
+    }
+    if verb.confirm.is_none() {
+        return String::new();
+    }
+    let last = target.address.rsplit('/').next().unwrap_or_default();
+    let value = last.split_once(':').map_or(last, |(_, value)| value);
+    let name = decoded(value).unwrap_or_else(|| value.to_owned());
+    confirm_text_with(verb, |column| matches!(column, "name" | "metadata.name").then(|| name.clone()))
+        .unwrap_or_else(|| format!("{} {name}?", verb.label))
+}
+
+fn act(catalogue: &Catalogue, verb: &Verb, availability: &Availability, confirm: String, given: impl Fn(&Param) -> bool) -> Act {
     Act {
         verb: verb.name.clone(),
         label: verb.label.clone(),
         help: verb.help.clone().unwrap_or_default(),
-        confirm: verb.confirm.clone().unwrap_or_default(),
+        confirm,
         unavailable: match (&verb.broken, availability) {
             (Some(reason), _) | (None, Availability::Inapplicable { condition: reason } | Availability::Broken { reason }) => {
                 reason.clone()

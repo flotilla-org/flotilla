@@ -19,7 +19,7 @@ mod legacy;
 pub mod wire;
 
 pub use catalogue::{Catalogue, Effect, Note, Param, Picks, Verb};
-pub use confirm::confirm_text;
+pub use confirm::{confirm_text, confirm_text_with};
 pub use legacy::{Applicability, applies, for_person};
 
 /// One row of a table, as its column names and JSON values. Dotted column
