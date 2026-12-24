@@ -47,6 +47,7 @@ uuid = {workspace = true, features = ["v4"]}
 # `frontend::daemon_http`: JSON requests to the daemon's HTTP router over its socket.
 reqwest = {workspace = true, features = ["rustls-no-provider"]}
 rigging-tls = {workspace = true}
+tempfile = {workspace = true}
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = {workspace = true, features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading"]}
@@ -62,7 +63,6 @@ flotilla-core = {workspace = true}
 flotilla-charter = {workspace = true}
 flotilla-protocol = {workspace = true}
 insta = {workspace = true}
-tempfile = {workspace = true}
 
 [target.'cfg(unix)'.dev-dependencies]
 flotilla-daemon-testkit = {workspace = true}

@@ -3,9 +3,9 @@ use std::time::Duration;
 use color_eyre::Result;
 use flotilla_protocol::{commands::CommandValue, output::OutputFormat, Command, CommandAction};
 
-use crate::cli::args::{Cli, CliPaths};
+use crate::cli::args::Cli;
 
-use super::connection::{connect_cli_socket, connect_daemon, host_daemon_socket_required, reset_sigpipe};
+use super::connection::{connect_daemon, connect_socket, reset_sigpipe};
 use super::targets::resolve_optional_host_node;
 
 pub async fn run_status(cli: &Cli, format: OutputFormat) -> Result<()> {
@@ -29,17 +29,7 @@ pub async fn run_wait(
     format: OutputFormat,
 ) -> Result<()> {
     reset_sigpipe();
-    let CliPaths { config_dir, state_dir, socket_path } = cli.client_paths().map_err(|error| color_eyre::eyre::eyre!(error))?;
-    let remote = cli.remote_daemon().map_err(|error| color_eyre::eyre::eyre!(error))?;
-    let daemon = connect_cli_socket(
-        remote.as_ref(),
-        &socket_path,
-        &config_dir,
-        &state_dir,
-        host_daemon_socket_required(std::env::var_os("FLOTILLA_CONTAINED_HOST_DAEMON").as_deref()),
-    )
-    .await
-    .map_err(|error| color_eyre::eyre::eyre!(error))?;
+    let daemon = connect_socket(cli).await.map_err(|error| color_eyre::eyre::eyre!(error))?;
     let request = flotilla_protocol::WaitSubscriptionRequest { namespace, leaves, freshness_demand };
     let (subscription_id, mut events) = daemon.subscribe_wait(request).await.map_err(|error| color_eyre::eyre::eyre!(error))?;
     let wait = async move {

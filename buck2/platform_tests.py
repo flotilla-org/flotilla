@@ -78,8 +78,8 @@ PLATFORMS = {
             # Reading another process's identity, which the daemon's caller rules
             # use; Linux tests the rules (flotilla-daemon's server::caller).
             ("//rigging:rigging-process-test-running", []),
-            # The client's spawn lock: a file lock and sockets raced for real.
-            ("//flotilla:flotilla-client-unittest", ["spawn_lock_tests::"]),
+            # Connecting to this host's daemon, whose service on macOS is launchd's.
+            ("//flotilla:flotilla-client-unittest", ["connect_tests::"]),
         ],
     },
     "windows": {
