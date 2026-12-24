@@ -320,7 +320,7 @@ The declarative visual parameter set the shell applies to what it draws — colo
 _Avoid_: Skin, metaphor view, layout
 
 **Glass**:
-The quality cap for floating surfaces (menus, hover cards, a **View**'s bars): `off < tint < blur < liquid`. The **Theme** sets the default and the user's `glass` setting replaces it either way; a software GL renderer, reduce transparency and increase contrast only lower it. A blurred surface inside a **View Surface** blurs that surface's own content.
+The quality cap for floating surfaces (menus, hover cards, a **View**'s bars): `off < tint < blur < liquid`. The **Theme** sets the default and the user's `glass` setting replaces it either way; a software GL renderer, reduce transparency and increase contrast only lower it. A menu is opaque where the renderer cannot give it the blur it was to have. A blurred surface inside a **View Surface** blurs that surface's own content.
 _Avoid_: Background blur, opaque backgrounds (the settings it replaced)
 
 **Metaphor View**:

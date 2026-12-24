@@ -10533,7 +10533,7 @@ rd_window_frame(void)
       Vec4F32 box_background_color = box->background_color;
       B32 glass_box = (box->flags & UI_BoxFlag_DrawDropShadow &&
                        box->flags & (UI_BoxFlag_DrawBackgroundBlur|UI_BoxFlag_Floating));
-      if(glass_box && glass.glass == RD_Glass_Off)
+      if(glass_box && (glass.glass == RD_Glass_Off || (glass.opaque_menus && box == ws->ui->ctx_menu_root)))
       {
         box_background_color.w = 1.f;
       }

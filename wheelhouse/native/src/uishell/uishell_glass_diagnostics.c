@@ -142,13 +142,14 @@ uishell_glass_diagnostics(CmdLine *cmd_line)
     {"liquid, which draws as blur", str8_lit_comp("liquid"), 0, 1},
     {"tint", str8_lit_comp("tint"), 0, 0},
     {"off", str8_lit_comp("off"), 0, 0, 1},
-    {"blur on a software renderer", str8_lit_comp("blur"), RD_GlassCap_SoftwareRenderer, 0},
+    {"blur on a software renderer", str8_lit_comp("blur"), RD_GlassCap_SoftwareRenderer, 0, 1},
+    {"tint on a software renderer", str8_lit_comp("tint"), RD_GlassCap_SoftwareRenderer, 0},
     {"blur under reduce transparency", str8_lit_comp("blur"), RD_GlassCap_ReduceTransparency, 0},
     {"liquid under increase contrast", str8_lit_comp("liquid"), RD_GlassCap_IncreaseContrast, 0, 1, 1},
     {"off under every cap", str8_lit_comp("off"), RD_GlassCap_SoftwareRenderer|RD_GlassCap_ReduceTransparency|RD_GlassCap_IncreaseContrast, 0, 1, 1},
   };
   cases[0].blur = (detected.glass >= RD_Glass_Blur);
-  cases[0].opaque = (detected.glass == RD_Glass_Off);
+  cases[0].opaque = (detected.glass == RD_Glass_Off || detected.opaque_menus);
   cases[0].edged = detected.border;
   F32 tint_fill = 0;
   for EachElement(case_idx, cases)

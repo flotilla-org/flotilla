@@ -20,6 +20,7 @@ rd_glass_level_resolve(String8 theme_default, String8 setting, RD_GlassCaps caps
   result.glass = rd_glass_from_name(setting, rd_glass_from_name(theme_default, RD_GLASS_THEME_DEFAULT));
   if(caps & RD_GlassCap_SoftwareRenderer)
   {
+    result.opaque_menus = result.glass > RD_Glass_Tint;
     result.glass = Min(result.glass, RD_Glass_Tint);
   }
   if(caps & RD_GlassCap_ReduceTransparency)
