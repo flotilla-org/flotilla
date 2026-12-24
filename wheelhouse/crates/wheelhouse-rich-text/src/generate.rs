@@ -506,7 +506,13 @@ pub mod conversation {
                 }
                 22 => {
                     let seq = self.seq(thread);
-                    self.events.push(Event::RunError(RunError { thread_id: thread.into(), seq, message: words(c, 2, 5), code: None, resets_at: None }));
+                    self.events.push(Event::RunError(RunError {
+                        thread_id: thread.into(),
+                        seq,
+                        message: words(c, 2, 5),
+                        code: None,
+                        resets_at: None,
+                    }));
                 }
                 23 if top => self.snapshot(c, thread),
                 24 | 25 => self.parallel(c, thread, scale),

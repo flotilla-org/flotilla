@@ -82,10 +82,8 @@ impl VesselRecord {
     /// The crew agents of `requirement` wanted running (`active`, by crew index) whose session
     /// stopped, by role, each with what became of it ([`interrupted_message`]). A terminal seat's newest launch among `terminals`
     /// (every launch of each session held for this launch) exited, failed, was lost by its pool or
-    /// was released, or is relaunching. A feeder seat's newest launch among `feeders` was lost
-    /// with its server, or is a relaunch not yet running: a feeder that exited or was released is
-    /// not relaunched, so it interrupts nothing, whatever launches came before it. While this launch is ready, any one interrupts it until the next
-    /// session runs.
+    /// was released, or is relaunching; so did a feeder seat's among `feeders`. While this launch
+    /// is ready, any one interrupts it until the next session runs.
     pub fn interrupted_roles(
         &self,
         requirement: &VesselRequirement,
@@ -101,12 +99,13 @@ impl VesselRecord {
                 continue;
             }
             if let Some(feeder) = newest_feeders.iter().find(|feeder| feeder.role() == Some(member.role.as_str())) {
+                let stopped =
+                    matches!(feeder.reading, LifecycleReading::Lost { .. } | LifecycleReading::Failed { .. } | LifecycleReading::Released);
                 let relaunching = !feeder.is_running()
-                    && !feeder.reading.ended()
                     && feeders.iter().any(|earlier| {
                         earlier.home == feeder.home && launched(&earlier.name) == launched(&feeder.name) && earlier.name != feeder.name
                     });
-                if feeder.lost_with_its_server() || relaunching {
+                if stopped || relaunching {
                     interrupted.insert(member.role.clone(), relaunching_message("feeder", launched(&feeder.name)));
                 }
                 continue;

@@ -80,10 +80,10 @@ pub fn names_crew_of(record: &str, launch_of: &str) -> bool {
     record.contains(launch_of) || record.contains(&checkout_path_component(launch_of))
 }
 
-/// The unreadable session launches that may run in environment `environment` (in any, where none
-/// is named), at any home.
+/// The unreadable session and feeder launches that may run in environment `environment` (in any,
+/// where none is named), at any home.
 pub fn sessions_in(reads: &dyn LifecycleReads, environment: Option<&str>) -> Result<Vec<UnreadableRecord>, String> {
-    let mut held = reads.unreadable(&reads.terminals()?.codes())?;
+    let mut held = reads.unreadable(&record_codes(reads, &[RecordSet::Terminals, RecordSet::Feeders]))?;
     held.retain(|record| environment.is_none_or(|environment| record.may_hold("environment", environment)));
     Ok(held)
 }

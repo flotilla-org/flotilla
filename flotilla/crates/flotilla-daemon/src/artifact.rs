@@ -13,8 +13,8 @@ use flotilla_protocol::CallerCrew;
 use flotilla_resources::unreadable;
 use flotilla_resources::{
     address::artifact_slot_record_name,
+    crew_sessions::{self, CrewSession},
     lifecycle_reads::LifecycleReads,
-    terminal_reads::{self, TerminalRead},
     terminal_records::launched,
     Artifact, ArtifactSpec, InputMeta, ReadWatchEvent, ResourceError, ResourceObject,
 };
@@ -268,7 +268,7 @@ impl ArtifactService<'_> {
         input: ArtifactPutInput,
         retention_days: &BTreeMap<String, u64>,
     ) -> Result<(String, ArtifactSpec), String> {
-        let producer = self.caller_session(crews, caller)?.launch.role;
+        let producer = self.caller_session(crews, caller)?.role().to_owned();
         if input.kind.is_empty() || input.subject.is_empty() || input.media_type.is_empty() {
             return Err("artifact kind, subject, and media type must be nonempty".into());
         }
@@ -325,16 +325,15 @@ impl ArtifactService<'_> {
 
     /// The session of the crew calling: its crew id names the launch, which is its session's newest
     /// here and has started its agent.
-    pub fn caller_session(&self, crews: &dyn LifecycleReads, caller: &CallerCrew) -> Result<TerminalRead, String> {
+    pub fn caller_session(&self, crews: &dyn LifecycleReads, caller: &CallerCrew) -> Result<CrewSession, String> {
         if caller.namespace != self.namespace {
             return Err("crew namespace does not match daemon namespace".into());
         }
-        let session = terminal_reads::get(crews, launched(&caller.crew_id))?
-            .filter(|session| session.here && session.launch.name == caller.crew_id && session.launch.agent().is_some())
+        let session = crew_sessions::get(crews, launched(&caller.crew_id))?
+            .filter(|session| session.here() && session.launch() == caller.crew_id && session.agent().is_some())
             .ok_or_else(|| "calling process has no active crew session".to_string())?;
         if session.role() != caller.role
-            || session.convoy() != Some(caller.convoy.as_str())
-            || session.launch.vessel.as_deref() != Some(caller.vessel.as_str())
+            || session.holder().is_none_or(|holder| holder.convoy != caller.convoy || holder.name != caller.vessel)
         {
             return Err("calling crew identity does not match daemon session".into());
         }

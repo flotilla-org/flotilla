@@ -8,7 +8,7 @@ use flotilla_protocol::{
     versions::{Interface, VersionRange},
     CallerCrew, CommandCaller, EnvironmentId, Message, PrincipalRef, Request,
 };
-use flotilla_resources::terminal_reads::{self, TerminalState};
+use flotilla_resources::{crew_sessions, terminal_reads::TerminalState};
 use flotilla_transport::message::MessageSession;
 
 use super::{remote_commands::RemoteCommandRouter, request_dispatch::RequestDispatcher};
@@ -20,20 +20,20 @@ use super::{remote_commands::RemoteCommandRouter, request_dispatch::RequestDispa
 pub(super) async fn environment_crews(daemon: &InProcessDaemon, environment: &EnvironmentId) -> Result<Vec<CallerCrew>, String> {
     let namespace = daemon.provisioning_namespace().await;
     let mut crews = Vec::new();
-    for session in terminal_reads::of_environment(daemon.lifecycle_reads().as_ref(), environment.as_str())? {
+    for session in crew_sessions::of_environment(daemon.lifecycle_reads().as_ref(), environment.as_str())? {
         // A launch that has ended places no crew.
-        if !session.launch.is_agent() || matches!(session.state(), TerminalState::Stopped | TerminalState::Failed | TerminalState::Lost) {
+        if !session.is_agent() || matches!(session.state(), TerminalState::Stopped | TerminalState::Failed | TerminalState::Lost) {
             continue;
         }
-        let holder = session.holder.as_ref().ok_or("EnvironmentIdentityInvalid: a crew session's vessel is not held here")?;
+        let holder = session.holder().ok_or("EnvironmentIdentityInvalid: a crew session's vessel is not held here")?;
         crews.push(
             CallerCrew::builder()
                 .namespace(namespace.clone())
                 .convoy(holder.convoy.clone())
                 .vessel(holder.name.clone())
                 .role(session.role().to_owned())
-                .crew_id(session.launch.name.clone())
-                .terminal_session(session.name().to_owned())
+                .crew_id(session.launch().to_owned())
+                .maybe_terminal_session(session.terminal().map(|session| session.name().to_owned()))
                 .build(),
         );
     }

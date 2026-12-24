@@ -475,11 +475,10 @@ mod tests {
         }
     }
 
-    // Behaviour (#4622): a ready vessel whose wanted feeder seat was lost with its server reads
-    // Interrupted until its relaunch runs. A launch that exited on its own or was released is not
-    // relaunched, so it interrupts nothing, even after an earlier loss.
+    // Behaviour (#4622, #5410): a ready vessel whose wanted feeder seat stopped, lost with its server,
+    // exited on its own or released, reads Interrupted until its relaunch runs, as a terminal's does.
     #[test]
-    fn a_feeder_lost_with_its_server_interrupts_until_its_relaunch_runs() {
+    fn a_stopped_feeder_interrupts_until_its_relaunch_runs() {
         use crate::feeder_records::{FEEDER_EXITED, SERVER_EXITED};
         let ready = record("kiwi", LifecycleReading::Ready { identity: "env-c-work-2".into() });
         let convoy = phases(WorkPhase::Running, Some(CrewWorkPhase::Working));
@@ -488,8 +487,8 @@ mod tests {
             (vec![lost.clone()], VesselPhase::Interrupted),
             (vec![lost.clone(), feeder(2, LifecycleReading::InProgress)], VesselPhase::Interrupted),
             (vec![lost.clone(), feeder(2, LifecycleReading::Ready { identity: "f-2".into() })], VesselPhase::Ready),
-            (vec![lost.clone(), feeder(2, LifecycleReading::Lost { reason: Some(FEEDER_EXITED.into()) })], VesselPhase::Ready),
-            (vec![lost, feeder(2, LifecycleReading::Released)], VesselPhase::Ready),
+            (vec![lost.clone(), feeder(2, LifecycleReading::Lost { reason: Some(FEEDER_EXITED.into()) })], VesselPhase::Interrupted),
+            (vec![lost, feeder(2, LifecycleReading::Released)], VesselPhase::Interrupted),
         ];
         for (feeders, phase) in cases {
             let interrupted = interrupted(&ready, &convoy, &[], &feeders);

@@ -37,8 +37,8 @@ use flotilla_resources::{
         binding_name, material_generation, AccessName, AccountBindingSpec, AccountChange, AccountProvisionSpec, AccountRecords,
         BindingRecord, Delivered, ProvisionPlan, ProvisionRecord,
     },
+    crew_sessions::{self, CrewSession},
     lifecycle_reads::{record_codes, LifecycleReads, RecordSet},
-    terminal_reads::{self, TerminalRead},
     unreadable::{self, crew_codes, refused_by},
     ResourceError,
 };
@@ -307,10 +307,10 @@ fn requester_sessions(
     binding: &BindingRecord,
     access: &AccessName,
     place: Option<&str>,
-) -> Result<Vec<TerminalRead>, String> {
+) -> Result<Vec<CrewSession>, String> {
     let Some((convoy, role)) = flotilla_resources::account_access::requester_parts(&binding.spec.requester) else { return Ok(Vec::new()) };
     let sessions =
-        terminal_reads::listed(state.daemon.lifecycle_reads().as_ref()).map_err(|error| format!("list terminal sessions: {error}"))?;
+        crew_sessions::listed(state.daemon.lifecycle_reads().as_ref()).map_err(|error| format!("list crew sessions: {error}"))?;
     let requester = binding_name(&convoy, &role, access);
     let reads = state.daemon.lifecycle_reads();
     let here = LifecycleReads::home(reads.as_ref())?;
@@ -320,10 +320,10 @@ fn requester_sessions(
     Ok(sessions
         .into_iter()
         .filter(|session| {
-            session.here
-                && session.launch.is_agent()
-                && place.is_none_or(|place| session.launch.environment == place)
-                && session.convoy().is_some_and(|convoy| binding_name(convoy, session.role(), access) == requester)
+            session.here()
+                && session.is_agent()
+                && place.is_none_or(|place| session.environment() == place)
+                && session.holder().is_some_and(|holder| binding_name(&holder.convoy, session.role(), access) == requester)
         })
         .collect())
 }
@@ -331,14 +331,15 @@ fn requester_sessions(
 /// A runner that reaches the requester's home at a place.
 async fn place_runner(
     state: &Arc<ControllerRuntimeState>,
-    sessions: &[TerminalRead],
+    sessions: &[CrewSession],
     place: &str,
 ) -> Result<Arc<dyn CommandRunner>, String> {
-    let runtime = super::terminal::TerminalControllerRuntime { state: Arc::clone(state) };
-    match sessions.first() {
-        Some(session) => runtime.runner_for_launch(&session.launch).await,
-        None => runtime.runner_for_env(place),
+    if let Some(session) = sessions.first() {
+        if let Some(runner) = state.daemon.command_runner_for_session(session).await {
+            return runner;
+        }
     }
+    super::terminal::TerminalControllerRuntime { state: Arc::clone(state) }.runner_for_env(place)
 }
 
 /// Whether another binding, still open, has delivered into the place and material directory `ended`
@@ -401,12 +402,15 @@ pub(super) async fn forget_landed(dir: &str, runner: &dyn CommandRunner) -> Resu
 /// on the old copy, and only stopped once they run. None once it is done.
 type StillLaunching = BTreeSet<String>;
 
-fn still_launching(state: &ControllerRuntimeState, sessions: &[TerminalRead]) -> Result<StillLaunching, String> {
+fn still_launching(state: &ControllerRuntimeState, sessions: &[CrewSession]) -> Result<StillLaunching, String> {
     let reads = state.daemon.lifecycle_reads();
-    let terminals = reads.terminals()?;
     let mut launching = StillLaunching::new();
     for session in sessions {
-        if terminals.get(session.name(), None)?.is_some_and(|record| matches!(record.reading, LifecycleReading::InProgress)) {
+        let reading = match session {
+            CrewSession::Terminal(_) => reads.terminals()?.get(session.name(), None)?.map(|record| record.reading),
+            CrewSession::Feeder(_) => reads.feeders()?.get(session.name())?.map(|record| record.reading),
+        };
+        if matches!(reading, Some(LifecycleReading::InProgress)) {
             launching.insert(session.name().to_owned());
         }
     }
@@ -415,11 +419,17 @@ fn still_launching(state: &ControllerRuntimeState, sessions: &[TerminalRead]) ->
 
 /// Stop the running launches of `sessions`. Stopping a launch held here ends its process; the
 /// engine reads it ended at the next probe.
-async fn stop_sessions(state: &Arc<ControllerRuntimeState>, sessions: &[TerminalRead]) -> Result<(), String> {
+async fn stop_sessions(state: &Arc<ControllerRuntimeState>, sessions: &[CrewSession]) -> Result<(), String> {
     let reads = state.daemon.lifecycle_reads();
     let terminals = reads.terminals()?;
     let runtime = super::terminal::TerminalControllerRuntime { state: Arc::clone(state) };
     for session in sessions {
+        if let CrewSession::Feeder(_) = session {
+            if let Some(record) = reads.feeders()?.get(session.name())?.filter(|record| record.is_running()) {
+                super::fearnought::end_feeder(state, &record).await.map_err(|error| format!("stop feeder `{}`: {error}", record.name))?;
+            }
+            continue;
+        }
         let Some(record) = terminals.get(session.name(), None)? else { continue };
         let Some(session_id) = record.session_id().map(str::to_owned) else { continue };
         if !matches!(record.reading, LifecycleReading::Ready { .. }) {
@@ -448,7 +458,7 @@ async fn stop_unrecorded(state: &Arc<ControllerRuntimeState>, namespace: &str, n
     for session in requester_sessions(state, &ended, access, None)? {
         let moved = match &current {
             Some(current) => accounts
-                .provision(namespace, &provision_name(&current.name, &session.launch.environment))
+                .provision(namespace, &provision_name(&current.name, session.environment()))
                 .await?
                 .is_some_and(|provision| provision.spec.delivered.is_some()),
             None => false,
@@ -756,7 +766,10 @@ pub(super) async fn run_provision_controller(state: Arc<ControllerRuntimeState>,
     let accounts = state.daemon.account_records();
     let mut changes = accounts.changes(&namespace).await.map_err(ResourceError::other)?;
     // Followed before anything is reconciled, so no launch ends its wait unseen.
-    let mut sessions = state.daemon.lifecycle_reads().terminals().map_err(ResourceError::other)?.changes();
+    let reads = state.daemon.lifecycle_reads();
+    let mut sessions = reads.terminals().map_err(ResourceError::other)?.changes();
+    // None where this home runs no feeders.
+    let mut feeders = reads.feeders().ok().map(|feeders| feeders.changes());
     let mut waiting: BTreeMap<Due, StillLaunching> = BTreeMap::new();
     let mut retries: BTreeMap<Due, (u32, tokio::time::Instant)> = BTreeMap::new();
     let mut failures: BTreeMap<Due, u32> = BTreeMap::new();
@@ -817,11 +830,16 @@ pub(super) async fn run_provision_controller(state: Arc<ControllerRuntimeState>,
                 Some(Err(error)) => return Err(ResourceError::other(error)),
                 None => return Err(ResourceError::other("account changes closed")),
             },
-            change = sessions.recv() => {
+            change = async {
+                match &mut feeders {
+                    Some(feeders) => tokio::select! { change = sessions.recv() => change, change = feeders.recv() => change },
+                    None => sessions.recv().await,
+                }
+            } => {
                 let changed = match change {
                     Ok(RecordChange::Changed { name, .. }) => Some(name),
                     Ok(RecordChange::Rescanned) | Err(RecvError::Lagged(_)) => None,
-                    Err(RecvError::Closed) => return Err(ResourceError::other("terminal session changes closed")),
+                    Err(RecvError::Closed) => return Err(ResourceError::other("crew session changes closed")),
                 };
                 let changed = changed.as_deref().map(launched);
                 due.extend(waiting.iter().filter(|(_, on)| changed.is_none_or(|name| on.contains(name))).map(|(due, _)| due.clone()));

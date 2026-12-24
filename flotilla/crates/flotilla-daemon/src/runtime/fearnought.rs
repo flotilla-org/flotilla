@@ -14,31 +14,37 @@
 //!   identified with the thread, and its brief is the conversation's first run.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::{atomic::AtomicBool, Arc},
 };
 
 use async_trait::async_trait;
 use flotilla_agent::{
-    account_access::CLAUDE_OAUTH_TOKEN_FILE_ENV,
-    adapter::{may_run_unattended, TRUSTED_IMPLICIT_STANCE},
+    account_access::{CLAUDE_LOGIN_MISSING, CLAUDE_OAUTH_TOKEN_FILE_ENV},
+    adapter::{may_run_unattended, AgentAdapter, AgentAdapterRegistry, CLAUDE_CODE_ACCOUNT_STATE, TRUSTED_IMPLICIT_STANCE},
 };
 use flotilla_agent_connector::{LaunchRequest, ShapeId};
-use flotilla_capability_contract::SessionCapabilitySource;
-use flotilla_crew::crew_capabilities::{kept_promises, seat_card, CardSeat};
+use flotilla_credentials::crew_git_identity_environment;
+use flotilla_crew::crew_capabilities::CardSeat;
 use flotilla_environment::environment::VesselAgent;
+use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_protocol::agent_choice::{launcher, FEARNOUGHT};
+use flotilla_provider_runtime::execution_context::BoundLayer;
 use flotilla_provider_runtime::{ChannelLabel, CommandRunner, HttpClient, ReqwestHttpClient};
 use flotilla_provisioning::engine::{
     feeder_actuator::{FeederLaunched, FeederLiveness, FeederProvider},
     terminal_actuator::LaunchFailure,
 };
 use flotilla_resources::{
-    feeder_records::FeederRecord, terminal_records::AgentLaunch, vessel_reads, vessel_records::VesselRecord, Artifact, ArtifactSpec,
-    InputMeta, ResourceError, TerminalBrief,
+    feeder_records::{launched, FeederRecord},
+    terminal_records::AgentLaunch,
+    vessel_reads,
+    vessel_records::VesselRecord,
+    Artifact, ArtifactSpec, InputMeta, ResourceError, TerminalBrief, VesselRequirement,
 };
 use flotilla_store::kind_ports::KindKeyed;
+use flotilla_vcs::vcs::CheckoutVcsResolver as _;
 use reqwest::{Method, Request};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -49,17 +55,18 @@ use tracing::{info, warn};
 use super::{
     access_layer::{deliver_access, deliver_host_account, AccessDelivered, AccessLaunch},
     account_access::AccountLaunch,
-    credentials::RuntimeSessionCapabilities,
+    crew_launch::{brief_body, build_environment, complete_brief, crew_environment, place_adapter, place_environment, BriefedCrew},
     feeder_runs::FeederRuns,
     primitives::Channel,
     restore::{log_fresh_thread, rebuild_home, Launching, Rebuilt},
+    ssh_host_vessels::{compose_session_environment, vessel_base, VesselAccess},
     state::ControllerRuntimeState,
-    terminal::placed_harness_version,
+    terminal::{declare_claude_shell, placed_harness_version, TerminalControllerRuntime},
 };
-use crate::{
-    blobs::{BlobDigest, BlobStore},
-    kind_reads::card_records,
-};
+use crate::{blobs::BlobStore, kind_reads::card_records};
+
+/// The variable the Claude Agent SDK reads an account's OAuth token from.
+const CLAUDE_CODE_OAUTH_TOKEN_ENV: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 
 /// The kind of the artifact a stopped server's log is kept as, and for how long.
 const SERVER_LOG: &str = "server-log";
@@ -322,16 +329,17 @@ impl FearnoughtServers {
             .ok_or_else(|| format!("feeder {} names no role aboard its vessel", record.name))
     }
 
-    /// The feeder's environment: the role's agent material and the crew's identity.
+    /// The feeder's environment, the role's agent material and the crew's identity, and the adapter
+    /// of the harness it runs.
     async fn environment(
         &self,
         record: &FeederRecord,
+        requirement: &VesselRequirement,
         convoy: &str,
         role: &str,
         place: &Place,
-    ) -> Result<BTreeMap<String, String>, String> {
+    ) -> Result<(Vec<(String, String)>, Option<Arc<dyn AgentAdapter>>), String> {
         let namespace = self.state.namespace.clone();
-        let requirement = vessel_reads::requirement(self.state.daemon.lifecycle_reads().as_ref(), &record.vessel)?;
         let mut env: Vec<(String, String)> = match &self.state.credential_store {
             Some(store) => {
                 store
@@ -347,6 +355,11 @@ impl FearnoughtServers {
             None if requirement.credential_refs.is_empty() => Vec::new(),
             None => return Err("host-local credential store unavailable".into()),
         };
+        let git_identity = crew_git_identity_environment(&env);
+        let access = self.vessel_access(record).await?;
+        let mut bound_material = env.clone();
+        place_environment(&self.state, &record.environment, access.as_deref(), &mut env).await;
+        let vessel_access = access;
         let access = self.state.daemon.discovery_runtime().account_declarations().access(&record.harness).cloned();
         let account = AccountLaunch {
             namespace: &namespace,
@@ -366,27 +379,47 @@ impl FearnoughtServers {
                     vessel_ref: &record.vessel,
                     adapter: &record.harness,
                     access: access.as_ref(),
-                    carries_harness: true,
+                    carries_harness: self.carries_harness(record, vessel_access.as_deref()),
                 };
                 deliver_access(&self.state, &launch, Arc::clone(agent), &env).await?
             }
         };
         env.retain(|(key, _)| !delivered.environment.iter().any(|(name, _)| name == key));
+        bound_material.retain(|(key, _)| !delivered.environment.iter().any(|(name, _)| name == key));
+        bound_material.extend(delivered.environment.iter().cloned());
+        // #3909: a harness the access layer delivered is the one this launch runs.
+        let adapter = match &delivered.executable {
+            Some(executable) => AgentAdapterRegistry::delivered(&record.harness, executable, &delivered.environment, place.runner()),
+            None => place_adapter(&self.state, &record.environment, vessel_access.as_deref(), &record.harness).await?,
+        };
         env.extend(delivered.environment);
-        // The SDK reads the account's OAuth token from its environment, never from a file it is
-        // pointed at.
-        if let Some((_, file)) = env.iter().find(|(key, _)| key == CLAUDE_OAUTH_TOKEN_FILE_ENV).cloned() {
-            let token = place.runner().run("cat", &["--", &file], Path::new("/"), &ChannelLabel::Default).await?;
-            env.push(("CLAUDE_CODE_OAUTH_TOKEN".into(), token.trim().to_owned()));
+        if adapter.as_ref().is_some_and(|adapter| adapter.posts_claude_code_hooks()) {
+            declare_claude_shell(&*place.runner(), &mut env, &record.name).await;
         }
-        env.extend([
-            ("FLOTILLA_CREW_ID".to_string(), record.name.clone()),
-            ("FLOTILLA_CONVOY".to_string(), convoy.to_owned()),
-            ("FLOTILLA_VESSEL".to_string(), record.vessel.clone()),
-            ("FLOTILLA_CREW_ROLE".to_string(), role.to_owned()),
-            ("FLOTILLA_NAMESPACE".to_string(), namespace.clone()),
-        ]);
-        Ok(env.into_iter().collect())
+        crew_environment(&mut env, &record.name, git_identity, (&namespace, convoy, &record.vessel, role));
+        let vessel_runner = vessel_access.as_ref().map(|access| access.runner());
+        build_environment(&self.state, &record.environment, vessel_runner.as_deref(), &mut env).await?;
+        if let (Some(profile), Some(access)) = (self.state.ssh_host.get(&record.environment), &vessel_access) {
+            let bound = BoundLayer::delivered(&bound_material, &vessel_base(profile, &access.paths)?)?;
+            compose_session_environment(&mut env, &access.paths, profile, bound)?;
+        }
+        Ok((env, adapter))
+    }
+
+    /// The access to the vessel `record`'s feeder is aboard, where it is on an SSH host.
+    async fn vessel_access(&self, record: &FeederRecord) -> Result<Option<Arc<VesselAccess>>, String> {
+        match self.state.ssh_host.get(&record.environment) {
+            Some(profile) => self.state.vessel_access(profile, &record.vessel).await.map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// Whether the place `record` runs in has its harness: one whose discovery found none takes the
+    /// pinned one (#3909).
+    fn carries_harness(&self, record: &FeederRecord, vessel: Option<&VesselAccess>) -> bool {
+        let runtime = TerminalControllerRuntime { state: Arc::clone(&self.state) };
+        vessel.is_none()
+            && runtime.registry_for_env(&record.environment).is_ok_and(|found| found.agent_adapters.get(&record.harness).is_some())
     }
 
     /// Whether a crew of `convoy` aboard `record`'s vessel runs its tools without asking.
@@ -409,15 +442,6 @@ impl FearnoughtServers {
             .await
             .map_err(|error| error.to_string())??;
         found.ok_or_else(|| format!("vessel {} is not held", record.vessel))
-    }
-
-    /// The brief's body: its artifact's, from this host's blob store, where it names one.
-    async fn brief(&self, brief: &TerminalBrief) -> Result<String, String> {
-        let Some(digest) = &brief.artifact_digest else { return Ok(brief.content.clone()) };
-        let store = self.state.blob_store.as_ref().ok_or("brief blob store unavailable")?;
-        let digest = BlobDigest::parse(digest)?;
-        let body = store.get(&digest).await?.ok_or_else(|| format!("brief artifact blob {} is unavailable", digest.as_str()))?;
-        String::from_utf8(body).map_err(|error| format!("brief artifact is not UTF-8: {error}"))
     }
 
     /// Starts the feeder on the thread of its crew's earlier launch where there is one, and on a
@@ -448,11 +472,11 @@ impl FearnoughtServers {
         let lock = self.lock(&record.vessel).await;
         let held = lock.lock().await;
         let (place, local) = self.ensure(record).await?;
-        let env = self.environment(record, &convoy, &role, &place).await?;
+        let requirement = vessel_reads::requirement(self.state.daemon.lifecycle_reads().as_ref(), &record.vessel)?;
+        let (mut env, adapter) = self.environment(record, &requirement, &convoy, &role, &place).await?;
         let reads = self.state.daemon.resource_reads();
         let version = placed_harness_version(&reads, &self.state.namespace, &convoy, Some(vessel.work()), &record.harness).await;
-        let declared: Vec<(String, String)> = env.clone().into_iter().collect();
-        let home = self.state.launched_home(&record.environment, &declared, |environment| {
+        let home = self.state.launched_home(&record.environment, &env, |environment| {
             flotilla_protocol::agent_choice::harness_home(&record.harness, environment)
         });
         if rebuilt.is_none() {
@@ -476,13 +500,35 @@ impl FearnoughtServers {
         let (resume, project) = rebuilt
             .as_ref()
             .map_or((None, None), |rebuilt| (rebuilt.resume.as_ref().map(|resumed| resumed.thread.clone()), rebuilt.project()));
+        let mut brief = TerminalBrief { content: brief_body(&self.state, &record.brief).await?, ..record.brief.clone() };
+        let briefed = BriefedCrew {
+            session: launched(&record.name),
+            vessel: &vessel,
+            seat: CardSeat { role: &role, cwd: &record.cwd, env_ref: &record.environment },
+            credential_refs: &requirement.credential_refs,
+        };
+        complete_brief(&self.state, &briefed, &env, &mut brief.content).await;
+        let mut args = Vec::new();
+        if let Some(adapter) = &adapter {
+            for root in self.roots(record) {
+                let vcs = self.state.daemon.vcs_for_env_ref(&record.environment, root.as_path()).await?;
+                let prepared = adapter.prepare_feeder(&root, &brief, &env, vcs.as_ref()).await?;
+                if root.as_path() == Path::new(&record.cwd) {
+                    args = prepared;
+                }
+            }
+        }
+        // A new thread is kept where its crew's launch names, as a terminal's is; a resumed one is
+        // found by its id.
+        let project = project.or_else(|| adapter.as_ref().filter(|_| resume.is_none())?.new_project(&record.name));
+        let cleared = give_account_token(&mut env, &place).await?;
         let request = LaunchRequest {
             session: uuid::Uuid::new_v4().to_string(),
             cwd: record.cwd.clone(),
             model: record.model.clone(),
             autonomous: self.autonomous(record, &convoy).await,
-            env,
-            args: Vec::new(),
+            env: env.into_iter().collect(),
+            args,
             resume,
             project,
             prompt: None,
@@ -507,7 +553,8 @@ impl FearnoughtServers {
             }
             At::Vessel(_) => plan.program.clone(),
         };
-        let argv: Vec<String> = std::iter::once(program).chain(plan.args).collect();
+        let argv: Vec<String> = cleared.into_iter().chain([program]).chain(plan.args).collect();
+        let prompt = adapter.map_or_else(|| brief.content.clone(), |adapter| adapter.feeder_prompt(&brief));
         // A thread takes no run until its feeder declares it, which a feeder loading its
         // harness's SDK does only after a while; the reply waits for that, or for its exit.
         let body = json!({ "argv": argv, "cwd": record.cwd, "env": plan.env, "until": "declared" });
@@ -517,7 +564,7 @@ impl FearnoughtServers {
             return Err(place.failure(format!("the feeder exited before it declared a thread: {why}")).await);
         }
         let brief = match thread(&started, plan.thread) {
-            Ok(thread) => self.brief_feeder(record, &vessel, &role, &local, &started, thread).await,
+            Ok(thread) => self.brief_feeder(record, &prompt, &local, &started, thread).await,
             Err(failed) => Err(place.failure(failed).await),
         };
         if let Err(error) = brief {
@@ -536,20 +583,17 @@ impl FearnoughtServers {
     async fn brief_feeder(
         &self,
         record: &FeederRecord,
-        vessel: &VesselRecord,
-        role: &str,
+        brief: &str,
         local: &Path,
         started: &FeederEntry,
         thread: String,
     ) -> Result<(), String> {
-        let mut brief = self.brief(&record.brief).await?;
-        self.tell(&mut brief, record, vessel, role).await;
         let id = format!("{}-brief", record.name);
         // With no session its thread is never watched, so nothing would read the run's end.
         if record.agent_session.is_some() {
             self.state.feeder_runs.give(&thread, &id, Arc::default());
         }
-        run(local, &thread, &id, &brief).await.inspect_err(|_| self.state.feeder_runs.gone(&thread))?;
+        run(local, &thread, &id, brief).await.inspect_err(|_| self.state.feeder_runs.gone(&thread))?;
         if let Some(session) = &record.agent_session {
             let sessions = Arc::clone(self.state.daemon.message_primitives().sessions());
             let (session, harness, thread, thread_given) = (session.clone(), record.harness.clone(), thread.clone(), thread.clone());
@@ -565,57 +609,24 @@ impl FearnoughtServers {
         Ok(())
     }
 
-    /// Adds to a brief what a terminal launch's adds: the crew's capabilities, and what its role
-    /// already delivered when it is launched again.
-    async fn tell(&self, brief: &mut String, record: &FeederRecord, vessel: &VesselRecord, role: &str) {
-        let (namespace, cards) = (self.state.namespace.clone(), card_records(&self.state.daemon.resource_reads()));
-        if let Some(store) = &self.state.credential_store {
-            let card = async {
-                let requirement = vessel_reads::requirement(self.state.daemon.lifecycle_reads().as_ref(), &record.vessel)?;
-                let credentials = store.credentials(&record.environment, &requirement.credential_refs).await?;
-                let endpoints =
-                    RuntimeSessionCapabilities { state: Arc::downgrade(&self.state) }.endpoints(&record.environment, &record.name).await?;
-                let seat = CardSeat { role, cwd: &record.cwd, env_ref: &record.environment };
-                let reads = self.state.daemon.lifecycle_reads();
-                seat_card(
-                    &cards,
-                    &namespace,
-                    &vessel.convoy,
-                    vessel.work(),
-                    &seat,
-                    &credentials,
-                    &endpoints,
-                    reads,
-                    &*self.state.daemon.account_records(),
-                )
-                .await
-            };
-            match card.await {
-                Ok(card) => {
-                    brief.push_str("\n\n");
-                    brief.push_str(&card);
-                }
-                Err(error) => warn!(feeder = %record.name, %error, "the feeder's brief carries no capability card"),
-            }
+    /// The adapter of `record`'s harness where it runs, which prepares its workspace.
+    async fn adapter(&self, record: &FeederRecord) -> Result<Option<Arc<dyn AgentAdapter>>, String> {
+        let access = self.vessel_access(record).await?;
+        place_adapter(&self.state, &record.environment, access.as_deref(), &record.harness).await
+    }
+
+    /// The directories `record`'s brief is written in: its workspace, and each repository copied.
+    fn roots(&self, record: &FeederRecord) -> BTreeSet<ExecutionEnvironmentPath> {
+        std::iter::once(&record.cwd).chain(&record.brief.copies).map(ExecutionEnvironmentPath::new).collect()
+    }
+
+    /// Removes what preparing `record`'s workspace wrote there.
+    async fn clean(&self, record: &FeederRecord) -> Result<(), String> {
+        let Some(adapter) = self.adapter(record).await? else { return Ok(()) };
+        for root in self.roots(record) {
+            adapter.cleanup_feeder(&root, &record.brief).await?;
         }
-        let kept = kept_promises(
-            &cards,
-            &self.state.daemon.convoy_engine_path(),
-            self.state.daemon.lifecycle_reads().as_ref(),
-            &namespace,
-            &vessel.convoy,
-            &record.vessel,
-            role,
-        )
-        .await;
-        match kept {
-            Ok(Some(kept)) => {
-                brief.push_str("\n\n");
-                brief.push_str(&kept);
-            }
-            Ok(None) => {}
-            Err(error) => warn!(feeder = %record.name, %error, "failed to read the promises this crew's role has kept"),
-        }
+        Ok(())
     }
 
     /// Keeps the server's log, its feeders' stderr with its own, as an artifact of the vessel's
@@ -734,15 +745,49 @@ impl FeederProvider for FearnoughtServers {
     }
 
     async fn stop(&self, record: &FeederRecord, feeder: &str) -> Result<(), String> {
-        let place = self.place(&record.environment, &record.vessel).await?;
-        let local = place.local().await?;
-        match request(&local, Method::DELETE, &format!("/feeders/{feeder}"), None).await {
-            Ok(_) => {}
-            Err(error) if place.running().await == Ok(false) => warn!(feeder = %record.name, %error, "its server was already gone"),
-            Err(error) => return Err(error),
-        }
+        delete_feeder(&self.place(&record.environment, &record.vessel).await?, record, feeder).await?;
         self.forget_runs(record);
+        if let Err(error) = self.clean(record).await {
+            warn!(feeder = %record.name, %error, "a stopped feeder's brief and settings were not removed from its workspace");
+        }
         self.stop_if_idle(record).await
+    }
+}
+
+/// Gives the feeder its bound account's token, which the SDK reads from its environment and never
+/// from a file it is pointed at, as the terminal's launch does in its shell. Returns the command its
+/// program runs under: the family's other secrets would compete with that token, and its server's
+/// environment may hold them.
+async fn give_account_token(env: &mut Vec<(String, String)>, place: &Place) -> Result<Vec<String>, String> {
+    let Some((_, file)) = env.iter().rev().find(|(key, _)| key == CLAUDE_OAUTH_TOKEN_FILE_ENV).cloned() else { return Ok(Vec::new()) };
+    let token = place.runner().run("cat", &["--", &file], Path::new("/"), &ChannelLabel::Default).await?;
+    let token = token.trim();
+    if token.is_empty() {
+        return Err(CLAUDE_LOGIN_MISSING.to_owned());
+    }
+    let secrets = CLAUDE_CODE_ACCOUNT_STATE.secrets;
+    env.retain(|(name, _)| !secrets.contains(&name.as_str()));
+    env.push((CLAUDE_CODE_OAUTH_TOKEN_ENV.to_owned(), token.to_owned()));
+    let others = secrets.iter().filter(|name| **name != CLAUDE_CODE_OAUTH_TOKEN_ENV);
+    Ok(std::iter::once("env".to_owned()).chain(others.flat_map(|name| ["-u".to_owned(), (*name).to_owned()])).collect())
+}
+
+/// Ends `record`'s running feeder on its vessel's server, whose exit the engine reads at its next
+/// probe: the session is stopped, its crew's work is not.
+pub(super) async fn end_feeder(state: &Arc<ControllerRuntimeState>, record: &FeederRecord) -> Result<(), String> {
+    let Some(feeder) = record.feeder_id() else { return Ok(()) };
+    let host = Arc::new(flotilla_provider_runtime::ProcessCommandRunner);
+    delete_feeder(&place(state, host, &record.environment, &record.vessel).await?, record, feeder).await
+}
+
+async fn delete_feeder(place: &Place, record: &FeederRecord, feeder: &str) -> Result<(), String> {
+    match request(&place.local().await?, Method::DELETE, &format!("/feeders/{feeder}"), None).await {
+        Ok(_) => Ok(()),
+        Err(error) if place.running().await == Ok(false) => {
+            warn!(feeder = %record.name, %error, "its server was already gone");
+            Ok(())
+        }
+        Err(error) => Err(error),
     }
 }
 

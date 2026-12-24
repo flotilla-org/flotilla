@@ -10,7 +10,7 @@ use crate::lifecycle_reads::RecordChange;
 use flotilla_protocol::LifecycleReading;
 
 pub use crate::clone_records::launched;
-use crate::TerminalBrief;
+use crate::{terminal_reads::TerminalState, TerminalBrief};
 
 /// The reason a launch ended when its feeder exited on its own.
 pub const FEEDER_EXITED: &str = "the feeder exited";
@@ -69,15 +69,35 @@ impl FeederRecord {
         self.feeder_id().is_some()
     }
 
-    /// Whether it ended as its feeder exited cleanly, or as it was released: stopped.
-    pub fn stopped(&self) -> bool {
-        matches!(&self.reading, LifecycleReading::Released)
-            || matches!(&self.reading, LifecycleReading::Lost { reason: Some(reason) } if reason == FEEDER_EXITED)
+    /// What this launch is doing: a feeder that exited stopped, and one gone with its vessel's
+    /// server was lost.
+    pub fn state(&self) -> TerminalState {
+        match &self.reading {
+            LifecycleReading::Ready { .. } => TerminalState::Running,
+            LifecycleReading::InProgress | LifecycleReading::Retrying { .. } | LifecycleReading::Exhausted { .. } => {
+                TerminalState::Starting
+            }
+            LifecycleReading::Released => TerminalState::Stopped,
+            LifecycleReading::Lost { reason } if reason.as_deref() == Some(FEEDER_EXITED) => TerminalState::Stopped,
+            LifecycleReading::Lost { .. } => TerminalState::Lost,
+            LifecycleReading::Failed { .. } | LifecycleReading::GaveUp { .. } => TerminalState::Failed,
+        }
     }
 
-    /// Whether it was lost with its vessel's server.
-    pub fn lost_with_its_server(&self) -> bool {
-        matches!(&self.reading, LifecycleReading::Lost { reason: Some(reason) } if reason == SERVER_EXITED)
+    /// The request its next launch is made with: this one's.
+    pub fn renewal(&self) -> Option<FeederLaunchRequest> {
+        Some(FeederLaunchRequest {
+            process: launched(&self.name).to_owned(),
+            environment: self.environment.clone(),
+            vessel: self.vessel.clone(),
+            role: self.role()?.to_owned(),
+            cwd: self.cwd.clone(),
+            harness: self.harness.clone(),
+            model: self.model.clone(),
+            shape: self.shape.clone(),
+            effort: None,
+            brief: self.brief.clone(),
+        })
     }
 
     /// The crew role it runs, from its process's name, `feeder-<vessel>-<role>`.

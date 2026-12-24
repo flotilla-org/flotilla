@@ -20,10 +20,10 @@ use crate::{
     person_push::{get_page, person_inbox},
 };
 
-const ACCOUNTS: [&str; 3] = ["claude-a", "claude-b", "claude-c"];
+pub(crate) const ACCOUNTS: [&str; 3] = ["claude-a", "claude-b", "claude-c"];
 
 /// One notice for every limited account, as two accounts whose weeks end together give (#5139).
-const NOTICE: &str = "You've hit your weekly limit · resets Jan 5, 2031, 6pm (UTC)";
+pub(crate) const NOTICE: &str = "You've hit your weekly limit · resets Jan 5, 2031, 6pm (UTC)";
 
 /// The setting that has crews on `account` stop at [`NOTICE`].
 fn limited(account: &str) -> String {
@@ -79,7 +79,7 @@ async fn grant(fleet: &TestDaemon, accounts: &[&str]) {
     fleet.apply::<CredentialGrant>("accounts", serde_json::from_value(grant).expect("grant")).await;
 }
 
-fn weights(at_limit: AtLimit) -> DispatchWeightsSpec {
+pub(crate) fn weights(at_limit: AtLimit) -> DispatchWeightsSpec {
     DispatchWeightsSpec { at_limit, ..DispatchWeightsSpec::builtin() }
 }
 
@@ -99,7 +99,7 @@ async fn start_on(fleet: &TestDaemon, name: &str, pin: Option<&str>, kind: &str)
 }
 
 /// `flotilla convoy rebind`, to `account` when it names one.
-async fn rebind(fleet: &TestDaemon, convoy: &str, account: Option<&str>) {
+pub(crate) async fn rebind(fleet: &TestDaemon, convoy: &str, account: Option<&str>) {
     let action = CommandAction::ConvoyRebind {
         namespace: Some(NAMESPACE.into()),
         name: convoy.to_owned(),
@@ -120,7 +120,7 @@ async fn bindings(fleet: &TestDaemon, convoy: &str) -> Vec<ExplainedAccountBindi
 }
 
 /// The account the coder is on now.
-async fn account(fleet: &TestDaemon, convoy: &str) -> String {
+pub(crate) async fn account(fleet: &TestDaemon, convoy: &str) -> String {
     let bindings = bindings(fleet, convoy).await;
     let open = bindings.iter().filter(|binding| binding.state == "open").map(|binding| binding.credential.clone()).collect::<Vec<_>>();
     <[String; 1]>::try_from(open).unwrap_or_else(|_| panic!("one open binding: {bindings:?}")).concat()
@@ -140,7 +140,7 @@ fn tells_of(body: &str, account: &str) -> bool {
 
 /// Waits until a person is told that the coder stopped at `account`'s limit, and returns what
 /// they are told: the one message about limits that waits for them.
-async fn told(fleet: &TestDaemon, account: &str) -> String {
+pub(crate) async fn told(fleet: &TestDaemon, account: &str) -> String {
     fleet.wait("the person told of the limit", |message: &ResourceObject<Message>| tells_of(&message.spec.body, account)).await;
     let waiting =
         person_inbox(fleet).await.into_iter().map(|item| item.body).filter(|body| body.contains("usage limit")).collect::<Vec<_>>();

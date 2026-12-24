@@ -32,6 +32,32 @@ pub fn claude_code_status_line_usage(input: &Value) -> Vec<UsageWindowReport> {
         .collect()
 }
 
+/// The Claude Agent SDK's `rate_limit_event`, which carries `unifiedWindows` (CLAUDE_CODE_VERIFIED).
+pub const CLAUDE_AGENT_SDK_SOURCE: &str = "claude-agent-sdk";
+
+/// The windows in the `rate_limit_info` of a Claude Agent SDK `rate_limit_event`: each of its
+/// `unifiedWindows` is keyed by the name the status line gives it, with the share used
+/// (`utilization`, from 0 to 1) and `resetsAt` in Unix seconds.
+pub fn claude_agent_sdk_usage(info: &Value) -> Vec<UsageWindowReport> {
+    let Some(windows) = info.get("unifiedWindows").and_then(Value::as_object) else { return Vec::new() };
+    windows
+        .iter()
+        .filter_map(|(window, figures)| {
+            // To the hundredth of a percent, so the share of a binary fraction reads as it was written.
+            let used_percent = (figures.get("utilization")?.as_f64()? * 10_000.0).round() / 100.0;
+            Some(UsageWindowReport {
+                source: CLAUDE_AGENT_SDK_SOURCE.to_owned(),
+                window: window.clone(),
+                limit: None,
+                window_minutes: None,
+                model: None,
+                used_percent: serde_json::Number::from_f64(used_percent)?,
+                resets_at: figures.get("resetsAt").and_then(Value::as_i64),
+            })
+        })
+        .collect()
+}
+
 /// The `rate_limits` of the token-count events in a Codex session log (CODEX_VERIFIED).
 pub const CODEX_SESSION_LOG_SOURCE: &str = "codex-session-log";
 /// The app-server's `account/rateLimits/read` and `account/rateLimits/updated` (CODEX_VERIFIED).
@@ -155,6 +181,25 @@ mod tests {
         let input = json(include_str!("../tests/fixtures/claude-code-2.1.337/status-line-before-reply.json"));
         assert_eq!(input.get("rate_limits"), None);
         assert!(claude_code_status_line_usage(&input).is_empty());
+    }
+
+    // Behaviour (#5410): what the SDK said of the account's windows, recorded from Claude Code
+    // against a server of our own (`record-turns.mjs`), reads as its status line's do; an event
+    // that names no window reports none.
+    #[test]
+    fn a_recorded_agent_sdk_rate_limit_event_reports_the_windows_it_carries() {
+        let recorded = |log: &str| {
+            let line = log.lines().map(json).find(|line| line["type"] == "rate_limit_event").expect("a rate limit event");
+            said(claude_agent_sdk_usage(&line["rate_limit_info"]))
+        };
+        let window = |name: &str, used: &str, resets| {
+            (CLAUDE_AGENT_SDK_SOURCE.to_owned(), None, name.to_owned(), None, None, used.to_owned(), Some(resets))
+        };
+        assert_eq!(
+            recorded(include_str!("../../../../fearnought/feeders/claude-sdk/recordings/claude-code-2.1.354/ok.jsonl")),
+            [window("five_hour", "25.0", 1_798_083_000), window("seven_day", "93.0", 1_798_308_000)]
+        );
+        assert!(recorded(include_str!("../../../../fearnought/feeders/claude-sdk/recordings/claude-code-2.1.354/weekly.jsonl")).is_empty());
     }
 
     #[test]
