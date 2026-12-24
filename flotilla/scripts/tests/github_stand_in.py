@@ -122,6 +122,12 @@ class GitHub:
             self.git("update-ref", f"refs/heads/{pull['branch']}", rebased)
             self.pushed(pull["branch"])
 
+    def check_runs(self, head):
+        """The check runs of a head's one workflow run, whose suite is numbered from the head."""
+        first = int(head[:8], 16)
+        return [{"id": first + i, "name": name, "status": "completed", "conclusion": c.split()[0], "started_at": "2026-01-01T00:00:00Z",
+                 "check_suite": {"id": first}} for i, (name, c) in enumerate(self.state["checks"].get(head, {}).items())]
+
     def api(self, method, path, fields):
         path = re.sub(r"^repos/[^/]+/[^/]+/", "", path)
         if path == "rules/branches/main":
@@ -131,9 +137,10 @@ class GitHub:
         if found := re.fullmatch(r"pulls/(\d+)", path):
             return self.shown(self.pull(found[1]))
         if found := re.fullmatch(r"commits/(\w+)/check-runs\?per_page=100", path):
-            checks = self.state["checks"].get(found[1], {})
-            return {"check_runs": [{"id": int(found[1][:8], 16) + i, "name": name, "status": "completed", "conclusion": c.split()[0],
-                                    "check_suite": {"id": 1}} for i, (name, c) in enumerate(checks.items())]}
+            return {"check_runs": self.check_runs(found[1])}
+        if found := re.fullmatch(r"check-suites/(\d+)/check-runs\?check_name=Buck2%3A%20select&filter=all&per_page=100", path):
+            head = next(head for head in self.state["checks"] if int(head[:8], 16) == int(found[1]))
+            return {"check_runs": [run for run in self.check_runs(head) if run["name"] == "Buck2: select"]}
         if found := re.fullmatch(r"check-runs/(\d+)/annotations\?per_page=100", path):
             checks = next(c for head, c in self.state["checks"].items() if int(head[:8], 16) + list(c).index("Buck2: select") == int(found[1]))
             return [{"title": "Test skipped on purpose"}] if checks["Test"] == "skipped on purpose" else []
