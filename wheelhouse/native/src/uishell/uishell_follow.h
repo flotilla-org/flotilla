@@ -65,8 +65,7 @@ internal void uishell_follow_clicked(RD_ViewAddress view);
 // terminal there gets none.
 internal B32 uishell_follow_page_has_keys(RD_ViewAddress view);
 // Gives the room of a View and its follower to one of them where both don't
-// fit.
-internal void uishell_follow_share_room(RD_PanelOwner owner, RD_PanelTree tree, Rng2F32 area, B32 settles);
-internal void uishell_follow_make_room(UIShell_WorkspaceMount *mount, Rng2F32 area);
+// fit, noting it in `mount->held`.
+internal void uishell_follow_make_room(Arena *arena, UIShell_WorkspaceMount *mount, Rng2F32 area);
 
 #endif // UISHELL_FOLLOW_H
