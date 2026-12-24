@@ -83,9 +83,10 @@ region "inbox" root-template="wheelhouse/inbox" form="compact" \
   table="flotilla:/tables/inbox?…" opens="inbox" order=0
 ```
 
-`table` is a link, as a table View's: which table, which rows and in what
-order. `opens` says what choosing one does; `inbox` is the only one there is.
-The core parses and checks both and gives them with the section.
+`table` is a link, as a table View's: which table and which rows, in the
+order the table gives them. `opens` says what choosing one does; `inbox` is
+the only one there is. The core parses and checks both and gives them with
+the section.
 
 Its heading carries how many rows there are, and no number when there are
 none; it is then the heading alone. Its rows are the table's first, each its

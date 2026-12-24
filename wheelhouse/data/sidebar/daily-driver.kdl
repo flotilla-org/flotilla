@@ -99,7 +99,7 @@ visibility "wheelhouse/strip-active" {
 // isn't shown sits at the top, a local one in the default group.
 // What waits on you, a line each from flotilla's inbox: its heading and its
 // rows open the inbox (inbox.md).
-region "inbox" root-template="wheelhouse/inbox" form="compact" table="flotilla:/tables/inbox?namespace=flotilla&sort=-at&reader=to&where=state%20%3D%3D%20%22waiting%22" opens="inbox" default-host="sidebar" order=0
+region "inbox" root-template="wheelhouse/inbox" form="compact" table="flotilla:/tables/inbox?namespace=flotilla&reader=to&where=state%20%3D%3D%20%22waiting%22" opens="inbox" default-host="sidebar" order=0
 template "wheelhouse/inbox" slot="compact" node-kind="entity" {
   field "label" source="literal" value="Inbox"
 }
