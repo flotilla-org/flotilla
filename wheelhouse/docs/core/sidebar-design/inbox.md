@@ -44,6 +44,10 @@ The buttons and forms are built from the catalogue
 - A verb that only reads, or that takes a set of rows, is left out: the page
   has nowhere to show the one's answer, and one row to give the other.
 
+A verb that asks first names what it runs on. Its question is a template over
+its subject's table: a row's own verbs fill it from the row, and those of what
+the row is about from that subject's address, which gives its name alone.
+
 Whether a verb can be run on what a row is about is for the server to say;
 its refusal is shown beside the buttons, and what was typed is kept.
 

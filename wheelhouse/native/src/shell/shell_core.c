@@ -4730,6 +4730,26 @@ rd_autosave(void)
   return changed;
 }
 
+// Autosaves by the clock, not by frames, so a window that goes idle still
+// saves its last change (#5396). Runs at each frame's end (`built`) and at
+// each idle poll. A frame can change config, or Presentation State only
+// rd_autosave sees, after its own autosave: one is always due after it.
+internal void
+rd_autosave_when_due(B32 built)
+{
+  U64 now_us = now_time_us();
+  if(rd_state->autosave_due_us != 0 && now_us >= rd_state->autosave_due_us)
+  {
+    rd_autosave();
+    rd_state->autosave_due_us = 0;
+  }
+  if(rd_state->autosave_due_us == 0 && (built || cfg_change_gen() != rd_state->autosave_change_gen))
+  {
+    rd_state->autosave_due_us = now_us + (rd_state->autosave_change_gen == 0 ? RD_FIRST_AUTOSAVE_DELAY_US : RD_AUTOSAVE_DELAY_US);
+  }
+  if(rd_state->autosave_due_us != 0) { rd_request_idle_poll_at(rd_state->autosave_due_us); }
+}
+
 // Closing the last workspace is allowed: the close command replaces it with a
 // fresh subjectless workspace until a permanent home workspace exists.
 internal B32
@@ -12131,7 +12151,6 @@ rd_init(CmdLine *cmdln)
     scratch_end(scratch);
   }
   rd_state->num_frames_requested = 2;
-  rd_state->seconds_until_autosave = 0.5f;
   rd_state->settings = wheelhouse_settings_new();
   for(U64 idx = 0; idx < ArrayCount(rd_state->cmds_arenas); idx += 1)
   {
@@ -12832,7 +12851,7 @@ rd_frame(void)
       // no display callback), it runs and the pump waits again: nothing asks
       // for a frame because time passed, only the poll if what it polled
       // changed. With a frame coming, the app polls before building it.
-      B32 poll_bounds_wait = wait && !any_requested && rd_state->idle_poll != 0 && rd_state->idle_poll_due_us != 0 &&
+      B32 poll_bounds_wait = wait && !any_requested && rd_state->idle_poll_due_us != 0 &&
                              (wait_deadline_us == 0 || rd_state->idle_poll_due_us < wait_deadline_us);
       if(poll_bounds_wait) { wait_deadline_us = rd_state->idle_poll_due_us; }
       if(wait && wait_deadline_us != 0) { wm_set_wait_deadline(wait_deadline_us); }
@@ -12845,7 +12864,8 @@ rd_frame(void)
          now_time_us() + RD_IDLE_POLL_EARLY_US >= rd_state->idle_poll_due_us)
       {
         rd_state->idle_poll_due_us = 0;
-        rd_state->idle_poll();
+        if(rd_state->idle_poll != 0) { rd_state->idle_poll(); }
+        rd_autosave_when_due(0);
         pumped = 0;
       }
     }
@@ -13233,15 +13253,7 @@ rd_frame(void)
   //- rjf: autosave if needed
   //
   // After the frame's commands, so it saves what they changed.
-  if(rd_state->frame_depth == 1)
-  {
-    rd_state->seconds_until_autosave -= rd_state->frame_dt;
-    if(rd_state->seconds_until_autosave <= 0.f)
-    {
-      rd_autosave();
-      rd_state->seconds_until_autosave = 5.f;
-    }
-  }
+  if(rd_state->frame_depth == 1) { rd_autosave_when_due(1); }
 
   //////////////////////////////
   //- rjf: update window titles
