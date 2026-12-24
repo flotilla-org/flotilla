@@ -314,10 +314,11 @@ async fn a_fleet_of_two_homes_is_one_and_either_serves() {
     for daemon in [&kiwi, &feta] {
         list_members(daemon, &homes, &[("james", &person)]).await;
     }
-    let listed = machine.json(&["fleet", "list"]).await;
-    assert_eq!(listed["fleets"].as_array().map(Vec::len), Some(1), "{listed}");
-    assert_eq!(listed["fleets"][0]["homes"].as_array().map(Vec::len), Some(2), "{listed}");
-    machine.json(&["convoy", "list"]).await;
+    // A home publishes its door again for the members it now lists, closed for a moment as it does.
+    let listed = |output: &Output| serde_json::from_slice::<Value>(&output.stdout).unwrap_or_default();
+    let one = once(&machine, &["--json", "fleet", "list"], |output| listed(output)["fleets"].as_array().map(Vec::len) == Some(1)).await;
+    assert_eq!(listed(&one)["fleets"][0]["homes"].as_array().map(Vec::len), Some(2), "{one:?}");
+    once(&machine, &["convoy", "list"], |output| output.status.success()).await;
 
     drop(feta);
     once(&machine, &["convoy", "list"], |output| output.status.success()).await;
