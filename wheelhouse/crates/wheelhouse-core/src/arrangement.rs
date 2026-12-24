@@ -760,7 +760,7 @@ impl<T: Clone + PartialEq> Arrangement<T> {
         for (i, room) in shares.iter().enumerate() {
             let sharing = || shares.iter().filter(|share| share.held_by == room.panel);
             let total: f32 = sharing().map(|share| share.weight).sum();
-            let (Some(now), Some(last)) = (after[i], sharing().last()) else { continue };
+            let (Some(now), Some(last)) = (after[i], sharing().next_back()) else { continue };
             let mut left = now;
             for share in sharing() {
                 // As it was where the edit left the room alone.
