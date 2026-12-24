@@ -118,6 +118,7 @@ use terminal_support::*;
 
 mod account_binding;
 mod adopted_checkouts;
+mod checkout_removal;
 mod cleat_publications;
 mod clone_credentials;
 mod clone_reads;
