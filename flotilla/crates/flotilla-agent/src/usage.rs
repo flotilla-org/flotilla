@@ -184,8 +184,8 @@ mod tests {
     }
 
     // Behaviour (#5410): what the SDK said of the account's windows, recorded from Claude Code
-    // against a server of our own (the Claude feeder's `record-turns.mjs`), reads as its status line's do; an event
-    // that names no window reports none.
+    // against a server of our own (the Claude feeder's `record-turns.mjs`), reads as its status
+    // line's do; an event that names no window reports none.
     #[test]
     fn a_recorded_agent_sdk_rate_limit_event_reports_the_windows_it_carries() {
         let recorded = |event: &str| said(claude_agent_sdk_usage(&json(event)["rate_limit_info"]));

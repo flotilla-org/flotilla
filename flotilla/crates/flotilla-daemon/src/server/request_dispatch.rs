@@ -239,7 +239,7 @@ impl<'a> RequestDispatcher<'a> {
                 .await
                 .ok_or_else(|| format!("artifact environment {} is unavailable", session.environment()))?
                 .map_err(|error| format!("artifact environment {}: {error}", session.environment()))?;
-            let source_path = absolute_crew_path(&source_path, &session.cwd());
+            let source_path = absolute_crew_path(&source_path, session.cwd());
             let temporary = tempfile::NamedTempFile::new().map_err(|error| error.to_string())?;
             runner.read_file_to(&source_path, temporary.path()).await?;
             if kind == "decision-ledger" && !summary.is_empty() {
@@ -336,7 +336,7 @@ impl<'a> RequestDispatcher<'a> {
                     .await
                     .ok_or_else(|| format!("artifact environment {} is unavailable", session.environment()))?
                     .map_err(|error| format!("artifact environment {}: {error}", session.environment()))?;
-                (runner, absolute_crew_path(&destination_path, &session.cwd()))
+                (runner, absolute_crew_path(&destination_path, session.cwd()))
             } else {
                 if !self.authenticated_user {
                     self.daemon.principal_for_surface(self.session_id)?.ok_or_else(|| {

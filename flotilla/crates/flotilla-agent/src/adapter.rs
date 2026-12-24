@@ -3004,10 +3004,10 @@ mod tests {
     }
 
     // Behaviour (#5410): a feeder's workspace is prepared as a terminal's is, with the same brief and
-    // the same prompt over it, and its feeder is pointed at the harness a terminal there runs. A Claude
-    // feeder's settings are the terminal's without what only a terminal has: its hooks and status line, whose facts
-    // the conversation carries, and its prompts. They are a file of their own, so a terminal crew in
-    // the same workspace keeps its hooks, through the feeder's teardown too.
+    // the same prompt over it, and its feeder is pointed at the harness a terminal there runs. A
+    // Claude feeder's settings are the terminal's without what only a terminal has: its hooks and
+    // status line, whose facts the conversation carries, and its prompts. They are a file of their
+    // own, so a terminal crew in the same workspace keeps its hooks, through the feeder's teardown.
     #[tokio::test]
     async fn a_feeders_workspace_is_prepared_as_its_terminals_is() {
         let temp = tempfile::tempdir().expect("tempdir");
