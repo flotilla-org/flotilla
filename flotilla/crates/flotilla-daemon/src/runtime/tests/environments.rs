@@ -1,8 +1,7 @@
 use super::*;
 use crate::environment_tools::EnvironmentToolProvisioner;
-use crate::runtime::environments::{mark_unavailable_environment, BackingDisposition};
 use crate::runtime::purser::{testing::start_purser, Purser};
-use crate::testkits::engine::{admit_convoy, engine, runtime_checkouts};
+use crate::testkits::engine::{admit_convoy, engine};
 use flotilla_provisioning::engine::controller::{Backing, BackingEvent};
 
 /// Admits standing convoy `name` with `status` as its next launch on `daemon`'s engine, and
@@ -445,55 +444,6 @@ async fn environment_readoption_marks_missing_container_lost() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn a_failed_environment_names_the_engine_checkouts_made_in_it() {
-    let temp = TempDir::new().expect("tempdir");
-    let config_base = temp.path().join("config");
-    fs::create_dir_all(&config_base).expect("config directory");
-    fs::write(config_base.join("daemon.toml"), "machine_id = \"failed-environment-checkouts-test\"\n").expect("daemon config");
-    let config = Arc::new(ConfigStore::with_base(config_base));
-    let daemon = InProcessDaemon::new(
-        Vec::new(),
-        Arc::clone(&config),
-        fake_discovery_with_provider_set(FakeDiscoveryProviders::new()),
-        flotilla_protocol::HostName::new("udder"),
-    )
-    .await;
-    let env_id = EnvironmentId::new("env-failed");
-    create_ready_docker_environment(&daemon, env_id.as_str(), "failed-container", BTreeSet::new()).await;
-    // A checkout made in the environment, and one made elsewhere.
-    let checkouts = runtime_checkouts(&daemon);
-    let worktree = |env_ref: &str, path: &str| {
-        CheckoutSpec::Worktree(CheckoutWorktreeSpec {
-            repo_ref: RepositoryKey("test-repository".into()),
-            env_ref: env_ref.to_string(),
-            r#ref: "fix/kept".to_string(),
-            base_ref: None,
-            target_path: path.to_string(),
-            clone_ref: "clone-abc#1".to_string(),
-        })
-    };
-    checkouts.put_ready("kept-work", &worktree(env_id.as_str(), "/hulls/kept"), None);
-    checkouts.put_ready("elsewhere", &worktree("env-other", "/hulls/elsewhere"), None);
-    engine_environments(&daemon);
-    let state = Arc::new(ControllerRuntimeState::new(
-        Arc::clone(&daemon),
-        config,
-        adoption_registry(Vec::new()),
-        None,
-        daemon.local_host_id().expect("local host identity").to_string(),
-        "host-direct-test".to_string(),
-    ));
-
-    mark_unavailable_environment(&state, &env_id, BackingDisposition::Failed, "no container identity").await.expect("mark failed");
-
-    let observed = observed_backings(&state);
-    let [BackingEvent { observed: Backing::Failed { reason }, .. }] = observed.as_slice() else {
-        panic!("the failed backing is reported with its reason: {observed:?}");
-    };
-    assert_eq!(reason, "no container identity; recover work from retained checkout(s): /hulls/kept");
-}
-
-#[tokio::test(start_paused = true)]
 async fn transient_environment_liveness_error_remains_ready_for_retry() {
     let temp = TempDir::new().expect("tempdir");
     let config_base = temp.path().join("config");
@@ -530,12 +480,14 @@ async fn transient_environment_liveness_error_remains_ready_for_retry() {
     assert!(daemon.environment_registry_for_environment(&env_id).is_none());
 }
 
+// A restarted daemon takes up a running container that seems to lack an agent adapter it declares, as
+// it does its sibling: the container runs, so its crew does. One another host owns is left alone.
 #[tokio::test(start_paused = true)]
-async fn failed_environment_readoption_does_not_block_a_live_sibling() {
+async fn a_running_container_that_seems_to_lack_a_declared_adapter_is_taken_up() {
     let temp = TempDir::new().expect("tempdir");
     let config_base = temp.path().join("config");
     fs::create_dir_all(&config_base).expect("config directory");
-    fs::write(config_base.join("daemon.toml"), "machine_id = \"isolated-environment-readoption-test\"\n").expect("daemon config");
+    fs::write(config_base.join("daemon.toml"), "machine_id = \"lacking-adapter-readoption-test\"\n").expect("daemon config");
     let config = Arc::new(ConfigStore::with_base(config_base));
     let daemon = InProcessDaemon::new(
         Vec::new(),
@@ -544,10 +496,10 @@ async fn failed_environment_readoption_does_not_block_a_live_sibling() {
         flotilla_protocol::HostName::new("udder"),
     )
     .await;
-    let bad_id = EnvironmentId::new("env-bad");
+    let lacking_id = EnvironmentId::new("env-lacking");
     let good_id = EnvironmentId::new("env-good");
     let orphaned_id = EnvironmentId::new("env-orphaned");
-    create_ready_docker_environment(&daemon, bad_id.as_str(), "test-interior", BTreeSet::from(["missing-adapter".to_string()])).await;
+    create_ready_docker_environment(&daemon, lacking_id.as_str(), "test-interior", BTreeSet::from(["missing-adapter".to_string()])).await;
     create_ready_docker_environment(&daemon, good_id.as_str(), "test-interior", BTreeSet::new()).await;
     engine_environments(&daemon).put_ready(
         orphaned_id.as_str(),
@@ -573,25 +525,20 @@ async fn failed_environment_readoption_does_not_block_a_live_sibling() {
     let state = Arc::new(ControllerRuntimeState::new(
         Arc::clone(&daemon),
         config,
-        adoption_registry(vec![handle(bad_id.clone()), handle(good_id.clone())]),
+        adoption_registry(vec![handle(lacking_id.clone()), handle(good_id.clone())]),
         None,
         daemon.local_host_id().expect("local host identity").to_string(),
         "host-direct-test".to_string(),
     ));
 
-    // The good sibling is adopted; the pass reports only that its agent is not ready yet.
-    let reported = reconcile_provisioned_environments(&state, NAMESPACE).await.expect_err("the sibling's agent waits");
-    assert!(reported.starts_with("environment env-good: its agent is not ready"), "{reported}");
+    // The pass reports only that their agents are not ready yet.
+    let reported = reconcile_provisioned_environments(&state, NAMESPACE).await.expect_err("their agents wait");
+    assert!(!reported.contains("adoption incomplete"), "{reported}");
 
-    let observed = observed_backings(&state);
-    assert!(
-        matches!(observed.as_slice(), [BackingEvent { name, observed: Backing::Failed { reason } }]
-            if name == bad_id.as_str() && reason.starts_with("environment adoption failed")),
-        "the bad environment alone is reported failed to the Environment controller: {observed:?}"
-    );
-    assert!(daemon.environment_registry_for_environment(&bad_id).is_none());
+    assert_eq!(observed_backings(&state), [], "no environment is reported ended");
+    assert!(daemon.environment_registry_for_environment(&lacking_id).is_some());
+    assert!(daemon.environment_registry_for_environment(&good_id).is_some());
     assert!(daemon.environment_registry_for_environment(&orphaned_id).is_none());
-    assert!(daemon.environment_registry_for_environment(&good_id).is_some(), "live sibling should still be adopted");
 }
 
 // An agent its provider's supervision restores is reconciled at once: its environment is taken up

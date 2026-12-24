@@ -406,6 +406,9 @@ async fn runner_and_material_contract(agent: Arc<dyn TestAgent>) {
     assert!(runner.write_file_with_mode(&destination, "bad", 0o1000).await.is_err());
     assert!(runner.run("sh", &[], &cwd.join("missing"), &ChannelLabel::Default).await.is_err());
     assert!(runner.same_filesystem(&source, &destination).await.is_err());
+    // A program the guest lacks is an answer about the guest, as a shell gives it.
+    let missing = runner.run_output("flotilla-no-such-program", &[], &cwd, &ChannelLabel::Default).await.expect("an answer");
+    assert_eq!(missing.exit_code, Some(127));
 }
 
 // Vessel delivery (#3964 contract 3) runs every step through the agent's own file

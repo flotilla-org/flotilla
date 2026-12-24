@@ -12,10 +12,11 @@ use flotilla_protocol::{CanonicalHostId, EnvironmentId, LifecycleReading};
 use flotilla_provider_runtime::ChannelLabel;
 use flotilla_provider_runtime::CommandRunner;
 use flotilla_provisioning::engine::controller::Backing;
-use flotilla_resources::environment_records::EnvironmentRecord;
+use flotilla_resources::{environment_records::EnvironmentRecord, DockerEnvironmentSpec};
 use tracing::{debug, info, warn};
 
 use super::docker::{probe_provisioned_environment, verify_declared_agent_adapters};
+use super::provider_path::{provision, Occasion};
 use super::state::{canonical_runtime_host_id, ControllerRuntimeState};
 use crate::environment_tools::RUSTC_LINKER_WRAPPER;
 
@@ -49,7 +50,7 @@ pub(super) struct ActiveProvisionedEnvironment {
 }
 
 pub(super) enum EnvironmentReadiness {
-    Ready { identity: Option<String> },
+    Ready { identity: String },
     NotReady,
 }
 
@@ -61,7 +62,7 @@ impl EnvironmentReadiness {
 
 pub(super) fn environment_readiness(environment: &EnvironmentRecord) -> EnvironmentReadiness {
     match &environment.reading {
-        LifecycleReading::Ready { identity } => EnvironmentReadiness::Ready { identity: Some(identity.clone()) },
+        LifecycleReading::Ready { identity } => EnvironmentReadiness::Ready { identity: identity.clone() },
         _ => EnvironmentReadiness::NotReady,
     }
 }
@@ -162,13 +163,11 @@ async fn reconcile_environments(state: &Arc<ControllerRuntimeState>, namespace: 
         let handles = inventories.get_mut(&instance).expect("provider inventory loaded");
         // Preceding-generation records stored a Docker transport name. Accept
         // that alias during adoption; new provisioning stores the opaque ID.
-        let handle = container_id.as_ref().and_then(|container_id| {
-            let key = handles
-                .keys()
-                .find(|key| key.0 == env_id && (key.1 == *container_id || handles[*key].container_name() == Some(container_id.as_str())))
-                .cloned()?;
-            handles.remove(&key)
-        });
+        let key = handles
+            .keys()
+            .find(|key| key.0 == env_id && (key.1 == container_id || handles[*key].container_name() == Some(container_id.as_str())))
+            .cloned();
+        let handle = key.and_then(|key| handles.remove(&key));
         reconciliations.push((environment, env_id, container_id, handle, receives_host_tools));
     }
     let results =
@@ -274,30 +273,13 @@ pub(super) async fn reconcile_provisioned_environment(
     state: &Arc<ControllerRuntimeState>,
     environment: EnvironmentRecord,
     env_id: EnvironmentId,
-    container_id: Option<String>,
+    container_id: String,
     handle: Option<EnvironmentHandle>,
     receives_host_tools: bool,
 ) -> Result<Option<String>, String> {
     let spec = environment.spec.docker.as_ref().expect("candidate filtering requires a local Docker spec");
-    let Some(container_id) = container_id else {
-        return mark_unavailable_environment(
-            state,
-            &env_id,
-            BackingDisposition::Failed,
-            "ready Docker environment has no container identity",
-        )
-        .await
-        .map(|()| None);
-    };
     let Some(handle) = handle else {
-        return mark_unavailable_environment(
-            state,
-            &env_id,
-            BackingDisposition::Lost,
-            &format!("Docker container {container_id} is not running"),
-        )
-        .await
-        .map(|()| None);
+        return mark_lost_environment(state, &env_id, &format!("Docker container {container_id} is not running")).await.map(|()| None);
     };
     let observed = handle.observe().await;
     let observation = observed.runtime;
@@ -305,23 +287,15 @@ pub(super) async fn reconcile_provisioned_environment(
         record_environment_observation(state, &env_id, observation).await?;
     }
     if let Some(termination) = observation.as_ref().and_then(|observation| observation.termination.as_ref()) {
-        return mark_unavailable_environment(
-            state,
-            &env_id,
-            BackingDisposition::Lost,
-            &format!("Docker container {container_id} {termination}"),
-        )
-        .await
-        .map(|()| None);
+        return mark_lost_environment(state, &env_id, &format!("Docker container {container_id} {termination}")).await.map(|()| None);
     }
     match observed.state {
         flotilla_environment::environment::ObservationState::Running => {}
         observed_state @ (flotilla_environment::environment::ObservationState::Stopped { .. }
         | flotilla_environment::environment::ObservationState::Gone { .. }) => {
-            return mark_unavailable_environment(
+            return mark_lost_environment(
                 state,
                 &env_id,
-                BackingDisposition::Lost,
                 &format!("Docker container {container_id} is not running (observation: {observed_state:?})"),
             )
             .await
@@ -357,25 +331,10 @@ pub(super) async fn reconcile_provisioned_environment(
     }
 
     if state.daemon.environment_registry_for_environment(&env_id).is_none() {
-        let adoption = async {
-            let (bag, registry) = probe_provisioned_environment(state, &env_id, &handle).await?;
-            verify_declared_agent_adapters(spec, &registry)?;
-            state
-                .daemon
-                .register_provisioned_environment(env_id.clone(), Arc::clone(&handle), bag, Some(registry))
-                .map_err(|error| format!("register adopted environment {env_id}: {error}"))?;
-            Ok::<(), String>(())
-        }
-        .await;
-        if let Err(error) = adoption {
-            return mark_unavailable_environment(
-                state,
-                &env_id,
-                BackingDisposition::Failed,
-                &format!("environment adoption failed: {error}"),
-            )
-            .await
-            .map(|()| None);
+        // Its backing was observed running, so its crew runs: whatever fails here is unknown,
+        // and the next pass looks again.
+        if let Err(error) = register_running_environment(state, &env_id, spec, &handle).await {
+            return Ok(Some(format!("environment {env_id} adoption incomplete: {error}; will retry")));
         }
         info!(environment = %env_id, container = %container_id, "restored provisioned environment registration");
     }
@@ -386,6 +345,24 @@ pub(super) async fn reconcile_provisioned_environment(
     }
     Ok(agent_unready
         .map(|reason| format!("environment {env_id}: its agent is not ready ({reason}); its host tools and daemon forward wait for it")))
+}
+
+/// Probes a running environment's interior and registers it, so its crew's sessions, messages and
+/// logs resolve here again.
+async fn register_running_environment(
+    state: &ControllerRuntimeState,
+    env_id: &EnvironmentId,
+    spec: &DockerEnvironmentSpec,
+    handle: &EnvironmentHandle,
+) -> Result<(), String> {
+    let probed = probe_provisioned_environment(state, env_id, handle).await?.whole()?;
+    if let Err(error) = verify_declared_agent_adapters(spec, &probed.registry) {
+        warn!(environment = %env_id, %error, "a running environment seems to lack a declared agent adapter; it is taken up all the same");
+    }
+    state
+        .daemon
+        .register_provisioned_environment(env_id.clone(), Arc::clone(handle), probed.bag, Some(probed.registry))
+        .map_err(|error| format!("register environment {env_id}: {error}"))
 }
 
 /// Persist diagnostics before marking backing lost: dependency watchers may
@@ -419,7 +396,7 @@ async fn reconcile_cloud_environment(state: &Arc<ControllerRuntimeState>, enviro
             observed if super::suspension::suspended(handle.as_ref(), &observed) => Ok(()),
             ObservationState::Running => {
                 if cached.is_none() {
-                    if let Err(error) = super::provider_path::provision(state, &environment.name, &environment.spec).await {
+                    if let Err(error) = provision(state, &environment.name, &environment.spec, Occasion::Again).await {
                         warn!(environment = %environment.name, %error, "cloud sandbox adoption failed; will retry");
                         return Err(error.to_string());
                     }
@@ -439,16 +416,10 @@ async fn reconcile_cloud_environment(state: &Arc<ControllerRuntimeState>, enviro
             }
             ObservationState::Gone { cause } => {
                 let message = format!("cloud sandbox gone: {cause:?}{}", ending());
-                mark_unavailable_environment(state, &id, BackingDisposition::Lost, &message).await
+                mark_lost_environment(state, &id, &message).await
             }
             ObservationState::Stopped { cause } => {
-                mark_unavailable_environment(
-                    state,
-                    &id,
-                    BackingDisposition::Lost,
-                    &format!("cloud sandbox stopped and resume is unavailable: {cause:?}{}", ending()),
-                )
-                .await
+                mark_lost_environment(state, &id, &format!("cloud sandbox stopped and resume is unavailable: {cause:?}{}", ending())).await
             }
             ObservationState::Unknown { reason } => {
                 let message = format!("cloud sandbox observation unknown: {reason:?}");
@@ -457,13 +428,7 @@ async fn reconcile_cloud_environment(state: &Arc<ControllerRuntimeState>, enviro
             }
         },
         None => {
-            mark_unavailable_environment(
-                state,
-                &id,
-                BackingDisposition::Lost,
-                &format!("cloud sandbox missing from authoritative provider inventory{}", ending()),
-            )
-            .await
+            mark_lost_environment(state, &id, &format!("cloud sandbox missing from authoritative provider inventory{}", ending())).await
         }
     }
 }
@@ -496,11 +461,6 @@ pub(super) async fn record_environment_observation(
         );
     }
     Ok(())
-}
-
-pub(super) enum BackingDisposition {
-    Lost,
-    Failed,
 }
 
 /// Asks the provider now whether this home's environment `env_ref` still has its backing, for a
@@ -544,16 +504,17 @@ pub(super) async fn backing_gone_now(state: &Arc<ControllerRuntimeState>, env_re
             }
         }
     };
-    if let Err(error) = mark_unavailable_environment(state, &id, BackingDisposition::Lost, &reason).await {
+    if let Err(error) = mark_lost_environment(state, &id, &reason).await {
         warn!(environment = %id, %error, "a crew session's environment is gone, but its loss is not recorded; the next pass judges it");
     }
     Some(reason)
 }
 
-pub(super) async fn mark_unavailable_environment(
+/// Ends environment `env_id` Lost. `message` is the positive fact that says so: its provider
+/// answered that its backing stopped or is gone. A look that failed is no such fact.
+pub(super) async fn mark_lost_environment(
     state: &Arc<ControllerRuntimeState>,
     env_id: &EnvironmentId,
-    disposition: BackingDisposition,
     message: &str,
 ) -> Result<(), String> {
     // The pass judged from its live read, made before it listed or probed the backing. Read
@@ -585,22 +546,12 @@ pub(super) async fn mark_unavailable_environment(
     retained_paths.sort();
     retained_paths.dedup();
     let cause = message;
-    let message = match disposition {
-        BackingDisposition::Lost => format!("lost, recoverable: {message}; rehydration is not available yet (#2872)"),
-        BackingDisposition::Failed => message.to_string(),
-    };
-    let message = if retained_paths.is_empty() {
-        message.clone()
-    } else {
-        format!("{message}; recover work from retained checkout(s): {}", retained_paths.join(", "))
-    };
-    // The Environment controller is the launch's single writer: it ends the launch Lost, or
-    // Failed with the reason, as the probe observed.
-    let observed = match disposition {
-        BackingDisposition::Lost => Backing::Absent { reason: Some(cause.to_string()) },
-        BackingDisposition::Failed => Backing::Failed { reason: message.clone() },
-    };
-    state.observe_environment_backing(env_id.as_str(), observed).await;
+    let mut message = format!("lost, recoverable: {cause}; rehydration is not available yet (#2872)");
+    if !retained_paths.is_empty() {
+        message = format!("{message}; recover work from retained checkout(s): {}", retained_paths.join(", "));
+    }
+    // The Environment controller is the launch's single writer: it ends the launch Lost.
+    state.observe_environment_backing(env_id.as_str(), Backing::Absent { reason: Some(cause.to_string()) }).await;
     warn!(environment = %env_id, %message, "provisioned environment backing is unavailable");
     Ok(())
 }

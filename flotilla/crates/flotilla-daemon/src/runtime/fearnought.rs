@@ -202,9 +202,14 @@ done"#
         format!("{failed}; its server's log ends:\n{}", self.log_tail().await.trim_end())
     }
 
-    /// Whether its recorded process still runs.
-    async fn running(&self) -> bool {
-        self.sh(r#"kill -0 "$(cat "$1/pid")" 2>/dev/null"#).await.is_ok()
+    /// Whether its recorded process still runs, as its place answers.
+    async fn running(&self) -> Result<bool, String> {
+        let answer = self.sh(r#"if kill -0 "$(cat "$1/pid")" 2>/dev/null; then echo running; else echo gone; fi"#).await?;
+        match answer.trim() {
+            "running" => Ok(true),
+            "gone" => Ok(false),
+            answer => Err(format!("whether the server runs was answered {answer:?}")),
+        }
     }
 
     /// Ends the server, with whatever it started, and removes its directory. The recorded process
@@ -674,8 +679,11 @@ impl FeederProvider for FearnoughtServers {
                 // A server started again knows none of its predecessor's feeders.
                 None => FeederLiveness::ServerGone,
             },
-            Err(_) if !place.running().await => FeederLiveness::ServerGone,
-            Err(error) => FeederLiveness::Unavailable(error),
+            Err(error) => match place.running().await {
+                Ok(false) => FeederLiveness::ServerGone,
+                Ok(true) => FeederLiveness::Unavailable(error),
+                Err(unanswered) => FeederLiveness::Unavailable(format!("{error}; {unanswered}")),
+            },
         }
     }
 
@@ -691,7 +699,7 @@ impl FeederProvider for FearnoughtServers {
         let local = place.local().await?;
         match request(&local, Method::DELETE, &format!("/feeders/{feeder}"), None).await {
             Ok(_) => {}
-            Err(error) if !place.running().await => warn!(feeder = %record.name, %error, "its server was already gone"),
+            Err(error) if place.running().await == Ok(false) => warn!(feeder = %record.name, %error, "its server was already gone"),
             Err(error) => return Err(error),
         }
         self.forget_runs(record);

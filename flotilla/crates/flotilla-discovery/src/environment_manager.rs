@@ -18,10 +18,10 @@ use flotilla_provider_runtime::host_environment::HostEnvironment;
 
 use crate::environments::{CreateProvisionedEnvironmentRequest, EnvironmentLifecycle, Environments};
 use crate::registry::ProviderRegistry;
-use crate::run_provisioned_host_detectors;
 use crate::DiscoveryRuntime;
 use crate::FactoryRegistry;
 use crate::{detect_until_answered, run_host_detectors_once};
+use crate::{run_provisioned_host_detectors, ProvisionedDetection};
 use flotilla_environment::environment::contained_daemon_socket_path;
 use flotilla_environment::environment::CreateOpts;
 use flotilla_environment::environment::EnvironmentHandle;
@@ -36,6 +36,7 @@ use flotilla_environment::environment::CONTAINED_DAEMON_REQUIRED_ENV;
 use flotilla_paths::path_context::DaemonHostPath;
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_provider_runtime::CommandRunner;
+use tracing::warn;
 
 #[derive(Clone)]
 pub enum ManagedEnvironmentKind {
@@ -583,7 +584,11 @@ impl EnvironmentManager {
         let env_runner = handle.runner();
 
         let raw_env_vars = handle.env_vars().await?;
-        let bag = run_provisioned_host_detectors(&self.host_detectors, &*env_runner, &raw_env_vars).await;
+        let ProvisionedDetection { bag, unanswered } =
+            run_provisioned_host_detectors(&self.host_detectors, &*env_runner, &raw_env_vars).await;
+        if !unanswered.is_empty() {
+            warn!(environment = %env_id, unanswered = %unanswered.join("; "), "commands gave no answer while its tools were detected");
+        }
 
         let config = ConfigStore::with_base(config_base.as_path().join(format!("env-discovery/{env_id}")));
         let env_repo_root = ExecutionEnvironmentPath::new(handle.capabilities().workspace_root);

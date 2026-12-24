@@ -34,7 +34,7 @@ async fn daemon_reads_environment_readiness_and_identity_without_a_copy() {
             let reading = reading(&name).expect("reading");
             assert_eq!(reading.is_ready(), ending == "ready");
             if let EnvironmentReadiness::Ready { identity: actual } = reading {
-                assert_eq!(actual.as_deref(), Some(identity.as_str()));
+                assert_eq!(actual, identity);
             }
         }
     }
