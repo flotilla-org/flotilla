@@ -433,6 +433,11 @@ exit 255
         }
     }
 
+    /// An environment whose Tender root is this platform's kind of absolute path.
+    fn tender_env() -> Env {
+        Env(vec![("TENDER_ROOT", std::env::temp_dir().join("t").display().to_string())])
+    }
+
     const DOOR: &str = "tender/ab12:flotilla/http/lab/home-1";
 
     // Each way of naming a daemon wins over those after it, in every combination of them, and an
@@ -442,18 +447,20 @@ exit 255
         for named in 0..16_u32 {
             let has = |bit: u32| named & (1 << bit) != 0;
             let variable = if has(2) { "ssh://environment" } else { "" };
-            let mut env = Env(vec![("TENDER_ROOT", "/t".into()), ("FLOTILLA_DAEMON", variable.into())]);
+            let mut env = tender_env();
+            env.0.push(("FLOTILLA_DAEMON", variable.into()));
             if has(3) {
                 env.0.push(("FLOTILLA_DAEMON_SOCKET", "/environment.sock".into()));
             }
             let socket = has(1).then(|| Path::new("/flag.sock"));
             let selected = daemon_endpoint_from(has(0).then_some(DOOR), socket, Path::new("/c"), &env).expect("a daemon");
+            let default = daemon_socket_path(Path::new("/c")).display().to_string();
             let expected = match (has(0), has(1), has(2), has(3)) {
                 (true, ..) => DOOR,
                 (_, false, true, _) => "ssh://environment",
                 (_, _, _, true) => "/environment.sock",
                 (_, true, ..) => "/flag.sock",
-                _ => "/c/run/flotilla.sock",
+                _ => &default,
             };
             assert_eq!(selected.to_string(), expected, "{named:04b}");
         }
@@ -462,15 +469,17 @@ exit 255
     // A front door is reached at the Binding under the runtime directory of this machine's Tender.
     #[test]
     fn a_front_door_is_reached_at_this_machines_binding() {
-        let door = DaemonEndpoint::parse(DOOR, &Env(vec![("TENDER_ROOT", "/t".into())])).expect("a front door");
-        assert!(door.local_endpoint().is_some_and(|path| path.starts_with("/t")), "{door:?}");
+        let door = DaemonEndpoint::parse(DOOR, &tender_env()).expect("a front door");
+        let runtime = tender_types::paths::runtime_dir(&tender_env()).expect("the runtime directory");
+        let binding = tender_types::paths::binding_path(&runtime, &DOOR.parse().expect("a publication"));
+        assert_eq!(door.local_endpoint(), Some(binding.as_path()));
     }
 
     // Only a home's front door is a daemon: another publication of the same instance, or a bare
     // host, is not taken for one.
     #[test]
     fn only_front_doors_and_ssh_destinations_name_a_daemon() {
-        let env = Env(vec![("TENDER_ROOT", "/t".into())]);
+        let env = tender_env();
         for spec in
             ["udder", "", "tender/ab12", "tender/ab12:cleat/default", "tender/ab12:flotilla/http/lab", "tender/:flotilla/http/lab/h"]
         {
