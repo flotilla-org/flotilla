@@ -6046,7 +6046,13 @@ mod project_parent_tests {
             .apply(
                 "flotilla",
                 ApplyMeta::named("fleet"),
-                FleetDesignationSpec { fleet: None, project: "root".into(), image_cache: None, homes: Vec::new(), people: Vec::new() },
+                FleetDesignationSpec {
+                    fleet: None,
+                    project: "root".into(),
+                    image_cache: None,
+                    homes: vec!["0".repeat(64)],
+                    people: Vec::new(),
+                },
             )
             .await
             .expect("designation");

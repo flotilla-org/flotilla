@@ -12,6 +12,7 @@ import tempfile
 import time
 import tomllib
 import unittest
+from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parent.parent / 'trial-fleet'
 loader = importlib.machinery.SourceFileLoader('trial_fleet', str(SCRIPT))
@@ -102,6 +103,19 @@ class ImageCacheConfigTest(unittest.TestCase):
             path.write_text(broken)
             with self.subTest(text=broken), self.assertRaises(trial.TrialFailure):
                 trial.image_cache_config(path)
+
+
+class DesignationTest(unittest.TestCase):
+    # `resource apply` refuses a designation with no fleet or no homes (#5372).
+    def test_it_names_the_fleet_and_one_home_with_or_without_tender(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tender = Path(directory, 'tender')
+            tender.write_text('#!/bin/sh\nprintf \'{"key":"%064d","fingerprint":"%064d"}\' 1 2\n')
+            tender.chmod(0o755)
+            for path, home in ((directory, f'{2:064d}'), ('', trial.NO_TENDER_HOME)):
+                with self.subTest(path), mock.patch.dict(os.environ, {'PATH': f'{path}:/bin' if path else '/nonexistent'}):
+                    spec = trial.designation_spec({'repository': 'registry.test/crew'}, trial.trial_home())
+                    self.assertEqual((spec['fleet'], spec['homes']), ('trial', [home]))
 
 
 class ForgeConfigTest(unittest.TestCase):

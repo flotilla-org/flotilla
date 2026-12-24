@@ -1202,7 +1202,7 @@ mod tests {
                     fleet: None,
                     project: stored[0].0.clone(),
                     image_cache: None,
-                    homes: Vec::new(),
+                    homes: vec!["0".repeat(64)],
                     people: Vec::new(),
                 };
                 let meta = flotilla_resources::InputMeta::builder().name(FLEET_DESIGNATION_NAME.into()).build();

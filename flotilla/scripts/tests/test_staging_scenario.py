@@ -135,14 +135,15 @@ class Drydockd(unittest.TestCase):
 
 
 class SeededDaemon:
-    """A daemon whose store holds the seeded catalog, with a designation naming `fleet`."""
+    """A daemon whose store holds the seeded catalog, with a designation naming `fleet` and `homes`."""
 
-    def __init__(self, fleet):
+    def __init__(self, fleet, homes=("a" * 64,)):
+        self.homes = list(homes)
         self.records = {"FulfilmentKind": "dummy-crews-b3", "Project": "fleet", "WorkflowTemplate": "dummy-coder", "FleetDesignation": "fleet"}
         self.fleet = fleet
 
     def listed(self, kind):
-        return [{"metadata": {"name": self.records[kind]}, "spec": {"fleet": self.fleet} if kind == "FleetDesignation" else {}}], "cursor"
+        return [{"metadata": {"name": self.records[kind]}, "spec": {"fleet": self.fleet, "homes": self.homes} if kind == "FleetDesignation" else {}}], "cursor"
 
     def await_record(self, kind, matches, deadline, what):
         return next(item for item in self.listed(kind)[0] if matches(item))
@@ -164,6 +165,43 @@ class Seed(unittest.TestCase):
                     else:
                         with self.assertRaisesRegex(scenario.StepFailed, f"names fleet {stored}, and .* names staging"):
                             run.seed()
+
+    # Without homes listed no host serves another (#5372): the lane says so where it seeds.
+    def test_a_stored_designation_without_homes_fails_the_lane(self):
+        with tempfile.TemporaryDirectory() as home:
+            daemon_toml = Path(home, "daemon.toml")
+            daemon_toml.write_text('fleet = "staging"\n')
+            run = scenario.Scenario({"name": "b3", "peer": "b5", "seed": True, "crews": "b3"}, "g", 60)
+            run.here, run.host = SeededDaemon("staging", homes=()), "b3"
+            with patch.object(scenario, "DAEMON_TOML", daemon_toml), self.assertRaisesRegex(scenario.StepFailed, "lists no homes"):
+                run.seed()
+
+    # A lane seeded from nothing: the catalog's designation lists this host and its peer.
+    def test_the_seed_host_has_the_catalog_list_both_hosts_as_homes(self):
+        class Unseeded(SeededDaemon):
+            seeded = False
+
+            def listed(self, kind):
+                return super().listed(kind) if self.seeded else ([], "cursor")
+
+            def run(self, *args, **_):
+                self.seeded = True
+                return 0, "", ""
+
+            def tender_fingerprint(self):
+                return self.homes[0]
+        with tempfile.TemporaryDirectory() as home:
+            daemon_toml, emitted, emitter = Path(home, "daemon.toml"), Path(home, "emitted"), Path(home, "emitter")
+            daemon_toml.write_text('fleet = "staging"\n')
+            document = {"kind": "Project", "metadata": {"name": "fleet"}}
+            Path(home, "project.json").write_text(json.dumps(document))
+            emitter.write_text(f'#!/bin/sh\necho "$@" >{emitted}\necho {home}/project.json\n')
+            emitter.chmod(0o755)
+            run = scenario.Scenario({"name": "b3", "peer": "b5", "seed": True, "crews": "b3"}, "g", 60)
+            run.here, run.there, run.host = Unseeded("staging", homes=("a" * 64,)), Unseeded("staging", homes=("b" * 64,)), "b3"
+            with patch.object(scenario, "DAEMON_TOML", daemon_toml), patch.object(run, "catalog_emitter", lambda: str(emitter)):
+                run.seed()
+            self.assertIn(f"--home {'a' * 64} --home {'b' * 64}", emitted.read_text())
 
 
 class FailedRun(unittest.TestCase):

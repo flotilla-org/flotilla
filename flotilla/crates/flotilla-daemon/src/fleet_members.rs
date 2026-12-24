@@ -3,18 +3,18 @@
 //! instances that act for them. The front door is published to them alone, and the main socket
 //! admits a Tender caller only as one of them.
 //!
-//! Shim `undesignated-front-door`: a host whose store holds no designation listing a home (none
-//! yet, or one written before designations listed them) publishes its door to its Tender's whole
-//! Trusted Group and admits every member as a host, as before #4981. Every charter of a fleet now
-//! names its homes (a charter naming none is refused), so the shim retires once no host's store
-//! holds a designation without homes.
+//! While the designation lists no home, or this host holds none, the fleet has no members this
+//! host knows: the door is published to nobody, every Tender caller is refused, and only the
+//! callers on this machine are served (#5372).
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::{fmt, sync::Arc};
 
 use flotilla_core::in_process::InProcessDaemon;
-use flotilla_resources::{FleetDesignation, FleetDesignationSpec, FleetPerson, ResourceError, FLEET_DESIGNATION_NAME};
+use flotilla_resources::{
+    definition_provenance::MANIFEST_SOURCE_ANNOTATION, FleetDesignation, FleetDesignationSpec, FleetPerson, ResourceError, ResourceObject,
+    FLEET_DESIGNATION_NAME,
+};
 use futures::{stream::BoxStream, StreamExt};
-use tender_types::Fingerprint;
 
 /// This host's reading of its fleet's members, at each call.
 #[derive(Clone)]
@@ -22,34 +22,62 @@ pub struct FleetMembers {
     daemon: Arc<InProcessDaemon>,
 }
 
+/// Why this host knows no home of its fleet, naming the charter that lists none, and what to do.
+/// Shown to the caller it refuses and among this host's degraded conditions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoHomes(String);
+
+impl fmt::Display for NoHomes {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "{}: it serves only callers on its own machine. List each home's Tender instance fingerprint \
+             (`tender identity`) under `spec.homes` of the charter's FleetDesignation; a fleet's first host can take it \
+             on that machine with `flotilla resource apply --file`",
+            self.0
+        )
+    }
+}
+
 impl FleetMembers {
     pub fn new(daemon: Arc<InProcessDaemon>) -> Self {
         Self { daemon }
     }
 
-    /// The designation as it lists the fleet's members now, or `None` while it lists no home.
-    pub async fn designation(&self) -> Result<Option<FleetDesignationSpec>, String> {
-        Ok(self.held().await?.filter(|spec| !spec.homes.is_empty()))
+    /// The designation as it lists the fleet's members now, or why it lists no home. An error is a
+    /// designation that could not be read, which says nothing of who the members are.
+    pub async fn designation(&self) -> Result<Result<FleetDesignationSpec, NoHomes>, String> {
+        Ok(match self.held().await? {
+            Some(held) if !held.spec.homes.is_empty() => Ok(held.spec),
+            held => Err(self.no_homes(held.as_ref())),
+        })
     }
 
     /// The people it lists, or `None` where this host holds no designation.
     pub async fn people(&self) -> Result<Option<Vec<FleetPerson>>, String> {
-        Ok(self.held().await?.map(|spec| spec.people))
+        Ok(self.held().await?.map(|held| held.spec.people))
     }
 
-    async fn held(&self) -> Result<Option<FleetDesignationSpec>, String> {
+    async fn held(&self) -> Result<Option<ResourceObject<FleetDesignation>>, String> {
         let namespace = self.daemon.provisioning_namespace().await;
         match self.daemon.resource_reads().keyed::<FleetDesignation>().get(&namespace, FLEET_DESIGNATION_NAME).await {
-            Ok(designation) => Ok(Some(designation.spec)),
+            Ok(designation) => Ok(Some(designation)),
             Err(ResourceError::NotFound { .. }) => Ok(None),
             Err(error) => Err(format!("this host's FleetDesignation is unreadable: {error}")),
         }
     }
 
-    /// Who the front door is published to: the homes and every person's instances, or `None`, the
-    /// Trusted Group, while the designation lists no home.
-    pub async fn audience(&self) -> Result<Option<BTreeSet<Fingerprint>>, String> {
-        Ok(self.designation().await?.map(|spec| spec.instances().map(|instance| Fingerprint(instance.to_owned())).collect()))
+    /// `held`, this host's designation if any, lists no home. The charter is the one that applied
+    /// it, else the one `daemon.toml` binds.
+    fn no_homes(&self, held: Option<&ResourceObject<FleetDesignation>>) -> NoHomes {
+        let fleet = self.daemon.fleet_name().map(|fleet| format!("fleet `{fleet}`")).unwrap_or_else(|| "this host's fleet".to_owned());
+        let applied = held.and_then(|held| held.metadata.annotations.get(MANIFEST_SOURCE_ANNOTATION).cloned());
+        let charter = applied.or_else(|| Some(self.daemon.config_store().load_daemon_config().ok()?.manifests?.source));
+        let charter = charter.map(|charter| format!(" (charter `{charter}`)")).unwrap_or_default();
+        NoHomes(match held {
+            Some(_) => format!("this host's FleetDesignation of {fleet}{charter} lists no homes"),
+            None => format!("this host holds no FleetDesignation of {fleet}{charter}, so it knows no homes"),
+        })
     }
 
     /// A tick at each change that may have moved the designation, from now.

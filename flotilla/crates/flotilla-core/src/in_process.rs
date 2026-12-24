@@ -30,7 +30,7 @@ use flotilla_daemon_api::action_support::empty_repo_identity;
 use flotilla_discovery_api::EnvironmentAssertion;
 use flotilla_discovery_api::EnvironmentBag;
 use flotilla_executor::action_support::{fallback_repo_identity, AddRepoOutcome};
-use flotilla_resources::ResumeIntent;
+use flotilla_resources::{designation_refusal, ResumeIntent};
 use flotilla_schema::reads::carry;
 use flotilla_store::off_frame;
 pub use projection_ports::DecidedAgentSessions;
@@ -5538,13 +5538,9 @@ impl InProcessDaemon {
     ) -> Result<flotilla_read_surface::DynamicResourceObject, ResourceError> {
         if document.get("kind").and_then(serde_json::Value::as_str) == Some("FleetDesignation") {
             // A home of one fleet holds no designation of another, so none federates to its
-            // fleet's other hosts (#4980).
-            if let (Some(own), Some(named)) = (self.fleet_name(), document.pointer("/spec/fleet").and_then(serde_json::Value::as_str)) {
-                if named != own {
-                    return Err(ResourceError::invalid(format!(
-                        "this FleetDesignation names fleet `{named}`, and this host's fleet is `{own}`: a host holds only its own fleet's designation"
-                    )));
-                }
+            // fleet's other hosts (#4980), and none that would shut their front doors (#5372).
+            if let Some(refusal) = designation_refusal(&document, self.fleet_name()) {
+                return Err(ResourceError::invalid(format!("this FleetDesignation {refusal}")));
             }
         }
         if document.get("kind").and_then(serde_json::Value::as_str) != Some("Message") {

@@ -45,7 +45,7 @@ use flotilla_daemon::{
 use flotilla_daemon_api::daemon::DaemonHandle;
 use flotilla_discovery_api::detectors::{parse_first_dotted_version, CommandDetector, EnvVarDetector};
 use flotilla_discovery_testkit::{fake_discovery_with_host_directories, TestEnvVars};
-use tender_types::api::PublicationEntry;
+use tender_types::api::{Instance, PublicationEntry};
 
 use super::{dummy_crew::DummyCrewInstalled, fearnought::OnPath, tender::TestTender};
 use flotilla_dummy_fleet::{
@@ -61,7 +61,8 @@ use flotilla_protocol::{
 };
 use flotilla_provider_runtime::{CommandRunner, HttpClient};
 use flotilla_resources::{
-    Clock, Convoy, FulfilmentKind, Host, K8sResourceObject, Repository, RepositoryKey, Resource, ResourceObject, SystemClock,
+    Clock, Convoy, FleetDesignation, FulfilmentKind, Host, K8sResourceObject, Repository, RepositoryKey, Resource, ResourceObject,
+    SystemClock, FLEET_DESIGNATION_NAME,
 };
 use flotilla_schema::{
     reads::{attributed, CallerReads, ReadCounts, Written},
@@ -439,17 +440,28 @@ impl TestDaemon {
     }
 
     /// Make `a`'s and `b`'s Tender instances each a Trusted Group member of the other's, with a
-    /// route there, as an operator joins two hosts, and wait until each holds an available Binding
-    /// of the other's front door.
+    /// route there, and list each among the homes of the other's designation, as an operator joins
+    /// two hosts, and wait until each holds an available Binding of the other's front door.
     pub async fn trust(a: &TestDaemon, b: &TestDaemon) {
         let (a_name, b_name) = (a.host_name().to_string(), b.host_name().to_string());
         let tender = |daemon: &TestDaemon| Arc::clone(daemon.composition.tender.as_ref().expect("a TestDaemon started with Tender"));
+        let (a_instance, b_instance) = (tender(a).identity().await, tender(b).identity().await);
+        a.list_home(&b_instance).await;
+        b.list_home(&a_instance).await;
         let (a, b) = (tender(a), tender(b));
-        let (a_instance, b_instance) = (a.identity().await, b.identity().await);
         a.trust(&b_instance, b_name.as_str()).await;
         b.trust(&a_instance, a_name.as_str()).await;
         a.bound_to_front_door_of(&b_instance).await;
         b.bound_to_front_door_of(&a_instance).await;
+    }
+
+    /// List `home` among the homes of this daemon's designation, beside those it lists.
+    async fn list_home(&self, home: &Instance) {
+        let mut designation = self.get::<FleetDesignation>(FLEET_DESIGNATION_NAME).await.expect("the seeded designation").spec;
+        if !designation.homes.contains(&home.fingerprint.0) {
+            designation.homes.push(home.fingerprint.0.clone());
+            self.apply::<FleetDesignation>(FLEET_DESIGNATION_NAME, designation).await;
+        }
     }
 
     /// The account's Tender, as an operator reaches it with `tender` on this host: its identity,
@@ -1009,14 +1021,24 @@ impl TestDaemon {
     }
 
     /// The dummy catalog, applied as an operator applies one: a Fleet project
-    /// and its designation, the forge, repository, kinds and workflows.
+    /// and its designation, which lists this host as the fleet's one home, the
+    /// forge, repository, kinds and workflows.
     async fn seed(&self) {
         let host = self.list::<Host>().await.into_iter().next().expect("local host").metadata.name;
         let config = self.fleet.config();
+        let home = match &self.composition.tender {
+            Some(tender) => tender.identity().await.fingerprint.0,
+            None => catalog::NO_TENDER_HOME.to_owned(),
+        };
         // The documents an operator applies to a real daemon (`dummy-fleet-catalog`).
-        let documents =
-            catalog::documents(&config.forge_service_url, &host, config.agent.long_runner_turns, self.daemon.fleet_name().unwrap_or("lab"))
-                .expect("dummy catalog");
+        let documents = catalog::documents(
+            &config.forge_service_url,
+            &host,
+            config.agent.long_runner_turns,
+            self.daemon.fleet_name().unwrap_or("lab"),
+            &[home],
+        )
+        .expect("dummy catalog");
         for catalog::CatalogDocument { kind, name, document } in documents {
             let applied = self.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document }).await;
             assert!(matches!(applied, CommandValue::ResourceObject(_)), "apply {kind} {name}: {applied:?}");

@@ -3,7 +3,8 @@
 //! machine connects without binding a name, and keeps the main socket's authentication.
 //!
 //! The fleet's designation says who an instance is (#4981): a home's daemon is a host caller, and
-//! a person's instance is that person, through that instance. Any other instance is refused.
+//! a person's instance is that person, through that instance. Any other instance is refused, and
+//! so is every instance while the designation lists no home (#5372).
 
 use std::path::{Path, PathBuf};
 
@@ -79,17 +80,11 @@ async fn named_caller(socket: &Path, tender: &Result<PathBuf, String>, members: 
         .await
         .map_err(|error| unnamed(format!("this host's Tender instance did not answer who it is ({error})")))?
         .ok_or_else(|| unnamed("this host's Tender instance names no caller there".to_owned()))?;
-    let members_now = members.designation().await.map_err(unnamed)?;
+    let designation = members.designation().await.map_err(unnamed)?.map_err(|none| unnamed(none.to_string()))?;
     let trusted =
         control.trusted().await.map_err(|error| unnamed(format!("this host's Tender instance did not list its members ({error})")))?;
     let named = trusted.into_iter().find(|member| member.fingerprint == caller.instance).map(|member| member.instance.name);
     let fingerprint = caller.instance.0;
-    let Some(designation) = members_now else {
-        // Shim `undesignated-front-door` (see `fleet_members`): with no home listed, every member
-        // of the Trusted Group is a host, as before #4981.
-        let name = named.ok_or_else(|| unnamed(format!("instance {fingerprint} is no member of this host's Trusted Group")))?;
-        return Ok(MainSocketCaller::Host(CallerHost { name, instance: fingerprint }));
-    };
     let member = designation
         .member(&fingerprint)
         .ok_or_else(|| unnamed(format!("instance {fingerprint} is neither a home nor a person's instance of this fleet")))?;
