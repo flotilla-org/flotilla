@@ -22,10 +22,6 @@ const NEEDS_INPUT: u8 = 3;
 const FAILED: u8 = 4;
 const TIMED_OUT: u8 = 5;
 
-/// How long a server may stay unreachable before a wait on it gives up: its
-/// vessel has most likely ended, and nothing else would say so.
-const GONE_AFTER: Duration = Duration::from_secs(30);
-
 pub const EXITS: &str = "Exit codes of `wait`, `follow --until` and `send --wait`:
   0  it is idle
   3  it needs input: an approval or an answer
@@ -566,25 +562,21 @@ fn until<T>(
     mut reached: impl FnMut(&Tail) -> Option<T>,
     mut step: impl FnMut(&Event) -> io::Result<()>,
 ) -> Result<Option<T>, Failure> {
-    let mut gone: Option<(Instant, String)> = None;
+    let mut lost = false;
     loop {
         if let Some(reached) = reached(tail) {
             return Ok(Some(reached));
         }
-        let first = [deadline, gone.as_ref().map(|(at, _)| *at)].into_iter().flatten().min();
-        match tail.next(first).map_err(refusal)? {
+        match tail.next(deadline).map_err(refusal)? {
             Step::Event(event) => step(&event)?,
-            Step::Opened => gone = None,
-            Step::Lost(why) => {
-                let at = gone.take().map_or_else(|| Instant::now() + GONE_AFTER, |(at, _)| at);
-                gone = Some((at, why));
+            Step::Opened => lost = false,
+            // Said once, as nothing else says why a wait goes on.
+            Step::Lost(why) if !lost => {
+                lost = true;
+                eprintln!("fearnought: lost its server, and trying again: {}", clean(&why));
             }
-            Step::TimedOut => match gone {
-                Some((at, why)) if Instant::now() >= at => {
-                    return Err(Failure::Said(format!("its server has been gone for {}s: {why}", GONE_AFTER.as_secs())))
-                }
-                _ => return Ok(None),
-            },
+            Step::Lost(_) => {}
+            Step::TimedOut => return Ok(None),
         }
     }
 }
@@ -674,17 +666,19 @@ fn send(args: &Send) -> Done {
     tail.iter().flat_map(|tail| &tail.page().events).for_each(|event| drop(transcript.borrow_mut().push(event)));
     if let (Some(mode), Some(tail)) = (mode, &mut tail) {
         // A feeder ignores a mode it doesn't know, and would do the other.
-        let soon = Some(Instant::now() + GONE_AFTER);
         let modes = until(
             tail,
-            soon,
+            deadline,
             |tail| tail.capabilities().map(|takes| takes.modes.clone()),
             |event| {
                 transcript.borrow_mut().push(event);
                 Ok(())
             },
         )?;
-        if !modes.is_some_and(|modes| modes.iter().any(|offered| offered == mode)) {
+        let Some(modes) = modes else {
+            return Err(Failure::Said("timed out before its server said what it takes; nothing was sent".into()));
+        };
+        if !modes.iter().any(|offered| offered == mode) {
             return Err(Failure::Said(format!("this conversation doesn't take --{mode}")));
         }
     }

@@ -4,6 +4,8 @@ mod common;
 
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, Command, Stdio};
+use std::thread;
+use std::time::Duration;
 
 use common::{test_feeder, Served, SERVER};
 use conversation_events::{read, Event};
@@ -144,6 +146,21 @@ fn a_list_names_each_conversation_and_what_it_waits_on() {
     assert_eq!((&mains[0]["status"], &mains[1]["status"]), (&"idle".into(), &"needs-input".into()));
     assert_eq!(mains[1]["interrupts"][0]["message"], "Run the tests?");
     assert_eq!(listed(&["--all"]).iter().filter(|t| t["threadId"] == "t1-sub").count(), 1);
+}
+
+// A server that goes says nothing of how its conversation ended, so a wait
+// goes on to its timeout and says what it is waiting through.
+#[test]
+fn a_wait_outlives_its_server_and_says_so() {
+    let served = served("--thread t1");
+    let mut wait = command(&served, "follow", &["--until", "failed", "--timeout", "3"]);
+    let mut wait = wait.stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+    thread::sleep(Duration::from_secs(1));
+    drop(served);
+    let mut said = String::new();
+    wait.stderr.take().unwrap().read_to_string(&mut said).unwrap();
+    assert_eq!(finished(&mut wait), 5, "{said}");
+    assert_eq!(said.matches("lost its server").count(), 1, "{said}");
 }
 
 // What can't be done is an error, never an exit code that reads as a moment.

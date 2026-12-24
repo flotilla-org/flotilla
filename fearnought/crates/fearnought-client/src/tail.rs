@@ -66,7 +66,7 @@ impl Tail {
             match self.watch.next(deadline) {
                 None => return Ok(Step::TimedOut),
                 Some(Update::Hello(hello)) => {
-                    self.capabilities = hello.capabilities;
+                    self.capabilities = Some(hello.capabilities.unwrap_or_default());
                     if let Some(snapshot) = hello.snapshot {
                         if snapshot.oldest_seq > self.seen + 1 {
                             self.standing.restart();

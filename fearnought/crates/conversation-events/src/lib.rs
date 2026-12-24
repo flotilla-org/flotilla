@@ -48,6 +48,23 @@ pub enum Event {
     Unknown,
 }
 
+/// One list, for a producer that reads events' types and for a consumer of
+/// [`Event`]s.
+macro_rules! item_starts {
+    ($($kind:ident),*) => {
+        /// The types of the events a page's `limit` and `earlierItems` count.
+        pub const ITEM_STARTS: &[&str] = &[$(stringify!($kind)),*];
+
+        impl Event {
+            /// Whether it is one of [`ITEM_STARTS`].
+            pub fn starts_item(&self) -> bool {
+                matches!(self, $(Event::$kind(_))|*)
+            }
+        }
+    };
+}
+item_starts!(TextMessageStart, ToolCallStart, ReasoningMessageStart, Custom);
+
 impl Event {
     /// Empty for a Hello or an unknown event.
     pub fn thread_id(&self) -> &str {

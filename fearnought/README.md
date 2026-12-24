@@ -32,7 +32,7 @@ The other commands work on a conversation from a terminal, for a person or for a
 
 A target is a crew's address (`flotilla/convoy-12#345/work/coder`, or a part of it that names one crew) or the path of a server's socket, with `--thread` where a server has several conversations. By address, the commands ask the host's `flotillad` which Tender publication serves the crew, so they need a shell on a host of the fleet: a vessel may not list the fleet.
 
-`wait`, `follow --until` and `send --wait` exit with 0 when the conversation is idle, 3 when it needs input, 4 when it failed and 5 when `--timeout` passed. In every command, 1 means it couldn't be done and 2 that the command line is wrong. `--json` prints the contract's own events as JSON Lines, uncut.
+`wait`, `follow --until` and `send --wait` exit with 0 when the conversation is idle, 3 when it needs input, 4 when it failed and 5 when `--timeout` passed. While its server is gone they go on waiting, and say so on stderr, so give an unattended one a `--timeout`. In every command, 1 means it couldn't be done and 2 that the command line is wrong. `--json` prints the contract's own events as JSON Lines, uncut.
 
 ```sh
 fearnought send "$crew" 'Run the tests and fix what fails' --wait --timeout 1800

@@ -15,15 +15,10 @@ const LAST_LINES: usize = 8;
 const LINE_CHARS: usize = 200;
 const MESSAGE_CHARS: usize = 3000;
 
-/// The items a server counts for a page's limit.
-fn starts_item(event: &Event) -> bool {
-    matches!(event, Event::ToolCallStart(_) | Event::TextMessageStart(_) | Event::ReasoningMessageStart(_) | Event::Custom(_))
-}
-
 /// Cuts `page` to its newest `items`, as a long turn comes whole: returns the
 /// events cut off, which name the calls whose results are kept.
 pub fn cut_to(page: &mut Page, items: u32) -> Vec<Event> {
-    let shown = |event: &Event| starts_item(event) && !matches!(event, Event::ReasoningMessageStart(_));
+    let shown = |event: &Event| event.starts_item() && !matches!(event, Event::ReasoningMessageStart(_));
     let first = page.events.iter().enumerate().rev().filter(|(_, event)| shown(event)).nth(items as usize - 1);
     let Some((at, _)) = first else { return vec![] };
     let more = page.events[..at].iter().any(shown);
@@ -31,7 +26,7 @@ pub fn cut_to(page: &mut Page, items: u32) -> Vec<Event> {
         return vec![];
     }
     let cut: Vec<Event> = page.events.drain(..at).collect();
-    page.earlier_items += cut.iter().filter(|event| starts_item(event)).count() as u64;
+    page.earlier_items += cut.iter().filter(|event| event.starts_item()).count() as u64;
     page.oldest_seq = page.events[0].seq();
     cut
 }
@@ -342,16 +337,16 @@ mod tests {
             }
         };
         let events: Vec<Event> = kinds.iter().enumerate().map(event).collect();
-        let total = events.iter().filter(|event| starts_item(event)).count();
+        let total = events.iter().filter(|event| event.starts_item()).count();
         let mut page = Page { events: events.clone(), earlier_items: 5, oldest_seq: 1 };
         let cut = cut_to(&mut page, items);
-        let kept = page.events.iter().filter(|event| starts_item(event)).count();
+        let kept = page.events.iter().filter(|event| event.starts_item()).count();
         assert_eq!(kept, total.min(items as usize));
         assert_eq!(page.earlier_items, 5 + (total - kept) as u64);
         assert_eq!([cut.clone(), page.events.clone()].concat(), events);
         if !cut.is_empty() {
             assert_eq!(page.oldest_seq, page.events[0].seq());
-            assert!(starts_item(&page.events[0]));
+            assert!(page.events[0].starts_item());
         }
     }
 }
