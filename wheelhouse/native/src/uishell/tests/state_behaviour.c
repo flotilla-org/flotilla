@@ -1035,15 +1035,80 @@ state_follow_phase(CmdLine *cmdline, UI_Theme *theme)
     UIShell_WorkspaceMount mount = uishell_workspace_mount_from_owner_cfg(scratch.arena, window, workspace);
     RD_PanelNode *left = mount.panel_tree.root->first, *right = left->next;
     F32 both = left->pct_of_parent + right->pct_of_parent;
-    uishell_follow_make_room(&mount, r2f32p(0, 0, 4000, 800));
+    uishell_follow_make_room(scratch.arena, &mount, r2f32p(0, 0, 4000, 800));
     StateCheck(left->pct_of_parent > 0 && right->pct_of_parent > 0);
-    uishell_follow_make_room(&mount, r2f32p(0, 0, 200, 800));
+    uishell_follow_make_room(scratch.arena, &mount, r2f32p(0, 0, 200, 800));
     StateCheck(left->pct_of_parent == both && right->pct_of_parent == 0);
     uishell_follow_clicked(table);
     mount = uishell_workspace_mount_from_owner_cfg(scratch.arena, window, workspace);
     left = mount.panel_tree.root->first; right = left->next;
-    uishell_follow_make_room(&mount, r2f32p(0, 0, 200, 800));
+    uishell_follow_make_room(scratch.arena, &mount, r2f32p(0, 0, 200, 800));
     StateCheck(left->pct_of_parent == 0 && right->pct_of_parent == both);
+  }
+
+  // Beside another panel, where one of the two has the room of both (#5390):
+  // a boundary dragged stays where it was let go, the same one shows until
+  // then however wide it gets, and with room for both again they share it as
+  // they did. The arrangement is set directly and put back before a frame.
+  {
+    RD_PanelOwner owner = uishell_store_owner(workspace);
+    RD_Arrangement *original = rd_arrangement_from_panel_owner(scratch.arena, owner);
+    Rng2F32 wide = r2f32p(0, 0, 40000, 800), narrow = r2f32p(0, 0, 400, 800);
+    // The pair needs 56 ems: the drag that widens it here gives it those.
+    Rng2F32 nearly = r2f32p(0, 0, 1.6f*UISHELL_FOLLOW_LEAST_EM*ui_top_font_size(), 800);
+    StateCheck(original->root->child_count == 3);
+    struct { B32 entered, beside_first, equalize; Rng2F32 area; F32 delta; } drags[] =
+    {
+      {0, 0, 0, narrow, 0.2f}, {0, 0, 0, narrow, -0.4f}, {1, 0, 0, narrow, 0.2f}, {1, 0, 0, narrow, -0.4f},
+      {0, 1, 0, narrow, 0.2f}, {1, 1, 0, narrow, -0.2f}, {0, 0, 0, nearly, 0.3f}, {1, 1, 0, nearly, -0.3f},
+      {0, 0, 1, narrow, 0},
+    };
+    for EachElement(i, drags)
+    {
+      RD_Arrangement *three = rd_arrangement_copy(scratch.arena, original);
+      RD_PanelID list_id = three->root->first->id, follower_id = three->root->first->next->id, beside_id = three->root->last->id;
+      if(drags[i].beside_first) { rd_arrangement_reorder(three, beside_id, 0); }
+      rd_arrangement_panel_from_id(three, list_id)->weight = 0.2f;
+      rd_arrangement_panel_from_id(three, follower_id)->weight = 0.3f;
+      rd_arrangement_panel_from_id(three, beside_id)->weight = 0.5f;
+      rd_arrangement_set(three);
+      wheelhouse_selection_enter(slot.sidebar->core, slot.workspace, uishell_sidebar_text(list_key), drags[i].entered);
+      RD_PanelID shown_id = drags[i].entered ? follower_id : list_id, hidden_id = drags[i].entered ? list_id : follower_id;
+      RD_PanelID min_id = drags[i].beside_first ? beside_id : shown_id, max_id = drags[i].beside_first ? shown_id : beside_id;
+      F32 expected = 0.5f + (drags[i].beside_first ? -drags[i].delta : drags[i].delta);
+
+#define FollowMount(area) (mount = uishell_workspace_mount_from_owner_cfg(scratch.arena, window, workspace), \
+  rd_boundary_resize_show(scratch.arena, &mount), uishell_follow_make_room(scratch.arena, &mount, (area)))
+#define FollowShare(panel) (rd_panel_node_from_id(mount.panel_tree.root, (panel))->pct_of_parent)
+      UIShell_WorkspaceMount mount = {0};
+      FollowMount(drags[i].area);
+      StateCheck(FollowShare(shown_id) == 0.5f && FollowShare(hidden_id) == 0);
+      RD_PanelNode *min = rd_panel_node_from_id(mount.panel_tree.root, min_id);
+      RD_PanelNode *max = rd_panel_node_boundary_partner(mount.panel_tree.root, min);
+      StateCheck(max->address.id == max_id);
+      if(drags[i].equalize)
+      {
+        rd_boundary_equalize(&mount, min);
+        FollowMount(drags[i].area);
+      }
+      else
+      {
+        rd_boundary_resize_begin(ui_key_from_string(ui_key_zero(), str8_lit("state_behaviour_follow_drag")), &mount, min, max);
+        rd_state->frame_index += 1;
+        rd_boundary_resize_move(drags[i].delta, 0.05f, 1);
+        FollowMount(drags[i].area);
+        StateCheck(abs_f32(FollowShare(shown_id) - expected) < 0.0001f && FollowShare(hidden_id) == 0);
+        rd_boundary_resize_commit();
+        FollowMount(drags[i].area);
+      }
+      StateCheck(abs_f32(FollowShare(list_id) + FollowShare(follower_id) - expected) < 0.0001f);
+      StateCheck(abs_f32(FollowShare(beside_id) - (1.f - expected)) < 0.0001f);
+      B32 fits = dim_2f32(drags[i].area).x*expected >= UISHELL_FOLLOW_LEAST_EM*ui_top_font_size();
+      StateCheck(fits == (drags[i].area.x1 == nearly.x1) && (FollowShare(hidden_id) > 0) == fits);
+      FollowMount(wide);
+      StateCheck(abs_f32(FollowShare(list_id) - 0.4f*expected) < 0.0001f && abs_f32(FollowShare(follower_id) - 0.6f*expected) < 0.0001f);
+    }
+    rd_arrangement_set(original);
   }
 
   // A restart brings both back, at the row that was selected.

@@ -5219,7 +5219,7 @@ rd_boundary_resize_apply(void)
   RD_BoundaryResize *resize = &rd_state->boundary_resize;
   if(resize->base == 0 || resize->version != rd_arrangement_version(resize->owner))
   {
-    arena_clear(resize->arena);
+    arena_pop_to(resize->arena, resize->held_pos);
     resize->base = rd_arrangement_from_panel_owner(resize->arena, resize->owner);
     if(resize->base->root == &rd_nil_arrangement_panel) { rd_boundary_resize_end(); return; }
     resize->base_pos = arena_pos(resize->arena);
@@ -5230,7 +5230,15 @@ rd_boundary_resize_apply(void)
   // Until the boundary first moves the copy is as loaded: drifted saved
   // sizes are put right by the move, so a click changes nothing.
   if(resize->moved)
-  { rd_arrangement_resize(resize->live, resize->panel, resize->delta, resize->floor); }
+  {
+    WheelhouseEdit edit = rd_arrangement_edit(WHEELHOUSE_EDIT_RESIZE);
+    edit.panel = resize->panel;
+    edit.delta = resize->delta;
+    edit.floor = resize->floor;
+    edit.held = resize->held;
+    edit.held_count = resize->held_count;
+    rd_arrangement_apply(resize->live, edit, 0);
+  }
 }
 
 // The sibling after `child` that its boundary pairs it with: the next with
@@ -5272,6 +5280,10 @@ rd_boundary_resize_begin(UI_Key key, UIShell_WorkspaceMount *mount, RD_PanelNode
   resize->owner = mount->owner;
   resize->panel = panel->address.id;
   resize->laid_out = v2f32(panel->pct_of_parent, partner->pct_of_parent);
+  resize->held = push_array(resize->arena, WheelhouseHeldRoom, mount->held_count);
+  MemoryCopy(resize->held, mount->held, sizeof(*mount->held)*mount->held_count);
+  resize->held_count = mount->held_count;
+  resize->held_pos = arena_pos(resize->arena);
   resize->frame_index = rd_state->frame_index;
   rd_boundary_resize_apply();
 }
@@ -5311,9 +5323,36 @@ rd_boundary_resize_commit(void)
     intent.panel = resize->panel;
     intent.delta = resize->delta;
     intent.floor = resize->floor;
+    intent.held = resize->held;
+    intent.held_count = resize->held_count;
     rd_arrangement_apply_intent(intent);
   }
   rd_boundary_resize_end();
+}
+
+// The boundary after `panel` was double clicked: both its sides, as shown,
+// get equal shares.
+internal void
+rd_boundary_equalize(UIShell_WorkspaceMount *mount, RD_PanelNode *panel)
+{
+  WheelhouseArrangementIntent intent = rd_arrangement_intent(WHEELHOUSE_INTENT_EQUALIZE_PANEL, mount->owner);
+  intent.panel = panel->address.id;
+  intent.held = mount->held;
+  intent.held_count = mount->held_count;
+  rd_arrangement_apply_intent(intent);
+}
+
+// Gives each hidden panel's room to the one that holds it.
+internal void
+rd_panel_tree_hold_room(RD_PanelTree tree, WheelhouseHeldRoom *held, U64 count)
+{
+  for EachIndex(i, count)
+  {
+    RD_PanelNode *hidden = rd_panel_node_from_id(tree.root, held[i].panel), *shown = rd_panel_node_from_id(tree.root, held[i].by);
+    if(hidden == &rd_nil_panel_node || shown == &rd_nil_panel_node || hidden->parent != shown->parent) { continue; }
+    shown->pct_of_parent += hidden->pct_of_parent;
+    hidden->pct_of_parent = 0;
+  }
 }
 
 // Shows the drag in flight on `mount`'s arrangement, if there is one: its
@@ -5331,6 +5370,10 @@ rd_boundary_resize_show(Arena *arena, UIShell_WorkspaceMount *mount)
   if(resize->arena == 0) { return; }
   mount->arrangement = rd_arrangement_copy(arena, resize->live);
   mount->panel_tree = rd_panel_tree_from_arrangement(arena, mount->owner, mount->arrangement);
+  rd_panel_tree_hold_room(mount->panel_tree, resize->held, resize->held_count);
+  mount->held = push_array(arena, WheelhouseHeldRoom, resize->held_count);
+  MemoryCopy(mount->held, resize->held, sizeof(*mount->held)*resize->held_count);
+  mount->held_count = resize->held_count;
   mount->resizing = 1;
 }
 
@@ -5928,7 +5971,7 @@ internal void
 rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_WindowState *ws, UIShell_WorkspaceMount *mount, B32 window_is_focused, B32 query_is_open, F32 tab_strip_inset_left, F32 tab_strip_inset_right, B32 tabs_in_title_bar)
 {
   rd_boundary_resize_show(scratch.arena, mount);
-  uishell_follow_make_room(mount, content_rect);
+  uishell_follow_make_room(scratch.arena, mount, content_rect);
   RD_PanelTree panel_tree = mount->panel_tree;
   U64 panel_count = rd_panel_leaf_count(&panel_tree);
   // Lazy measurement handles drags started by a View during this build and
@@ -5944,7 +5987,7 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
   if(arranging && mount->resizing)
   {
     laid_out_tree = rd_panel_tree_from_arrangement(scratch.arena, mount->owner, rd_state->boundary_resize.base);
-    uishell_follow_share_room(mount->owner, laid_out_tree, laid_out_area, 0);
+    rd_panel_tree_hold_room(laid_out_tree, mount->held, mount->held_count);
   }
   // One panel filling the workspace is shown as if it were the only one.
   if(!is_preview && ws->arrange_state.filled && mount->owner.kind == RD_PanelOwnerKind_Workspace)
@@ -6132,9 +6175,7 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
           {
             ui_kill_action();
             if(sidebar_boundary) { uishell_sidebar_manual_sizing(mount->window_cfg, 0); }
-            WheelhouseArrangementIntent intent = rd_arrangement_intent(WHEELHOUSE_INTENT_EQUALIZE_PANEL, mount->owner);
-            intent.panel = min_child->address.id;
-            rd_arrangement_apply_intent(intent);
+            rd_boundary_equalize(mount, min_child);
           }
           else if(ui_pressed(sig))
           {

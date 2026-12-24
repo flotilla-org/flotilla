@@ -47,6 +47,15 @@ mod reference;
 #[cfg(test)]
 mod tests;
 
+/// `panel` is hidden for want of space, and its sibling `by` shows with the
+/// room of both ([`Arrangement::with_held_room`]): of a View and the one that
+/// follows it, where only one fits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HeldRoom {
+    pub panel: PanelId,
+    pub by: PanelId,
+}
+
 /// A panel's ID, stable within its arrangement. 0 is no panel.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PanelId(pub u64);
@@ -714,6 +723,61 @@ impl<T: Clone + PartialEq> Arrangement<T> {
         second.weight = weight_a;
         *self.at_mut(&a) = second;
         true
+    }
+
+    /// Applies `edit` to the arrangement as it is shown, where panels are
+    /// hidden and siblings hold their room ([`HeldRoom`]): the hidden have no
+    /// space in it. After, the panels sharing a room share what it became as
+    /// they shared what it was.
+    pub fn with_held_room<R>(&mut self, held: &[HeldRoom], edit: impl FnOnce(&mut Self) -> R) -> R {
+        struct Share {
+            panel: PanelId,
+            weight: f32,
+            /// The panel whose room its weight is in.
+            held_by: PanelId,
+        }
+        let mut shares: Vec<Share> = Vec::new();
+        for HeldRoom { panel, by } in held {
+            let (Some(hidden), Some(shown)) = (self.path(panel.0), self.path(by.0)) else { continue };
+            if hidden == shown || hidden.is_empty() || shown.is_empty() || hidden[..hidden.len() - 1] != shown[..shown.len() - 1] {
+                continue;
+            }
+            for (id, path) in [(*panel, &hidden), (*by, &shown)] {
+                if !shares.iter().any(|share| share.panel == id) {
+                    shares.push(Share { panel: id, weight: self.at(path).weight, held_by: id });
+                }
+            }
+            for share in shares.iter_mut().filter(|share| share.held_by == *panel) {
+                share.held_by = *by;
+            }
+            let room = std::mem::replace(&mut self.at_mut(&hidden).weight, 0.0);
+            self.at_mut(&shown).weight += room;
+        }
+        let rooms = |a: &Self| -> Vec<Option<f32>> { shares.iter().map(|share| Some(a.panel(share.panel)?.weight)).collect() };
+        let before = rooms(self);
+        let out = edit(self);
+        let after = rooms(self);
+        for (i, room) in shares.iter().enumerate() {
+            let sharing = || shares.iter().filter(|share| share.held_by == room.panel);
+            let total: f32 = sharing().map(|share| share.weight).sum();
+            let (Some(now), Some(last)) = (after[i], sharing().last()) else { continue };
+            let mut left = now;
+            for share in sharing() {
+                // As it was where the edit left the room alone.
+                let weight = if after[i] == before[i] {
+                    share.weight
+                } else if share.panel == last.panel || total <= 0.0 {
+                    quantize(left)
+                } else {
+                    quantize(now * share.weight / total)
+                };
+                left -= weight;
+                if let Some(panel) = self.panel_mut(share.panel) {
+                    panel.weight = weight;
+                }
+            }
+        }
+        out
     }
 
     fn resize(&mut self, id: u64, delta: f32, floor: f32) -> bool {

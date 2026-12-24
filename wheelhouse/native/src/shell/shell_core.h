@@ -993,6 +993,11 @@ struct RD_BoundaryResize
   F32 floor;
   Vec2F32 laid_out;        // both sides' laid out shares as the drag began
   B32 moved;               // the boundary has moved since the press
+  // Which hidden panels' room others hold (UIShell_WorkspaceMount.held), as
+  // the drag began: until it ends the same panels show, so its boundary stays.
+  WheelhouseHeldRoom *held;
+  U64 held_count;
+  U64 held_pos;            // of `arena`, after `held`
   // The owner's arrangement, and a copy with the drag applied.
   RD_Arrangement *base;
   U64 base_pos;
@@ -1280,6 +1285,10 @@ struct UIShell_WorkspaceMount
   // Both show a boundary drag in flight, not the live arrangement
   // (rd_boundary_resize_show).
   B32 resizing;
+  // The panels hidden for want of space, and which has the room of each in
+  // `panel_tree` (uishell_follow_make_room). `arrangement` has the sizes saved.
+  WheelhouseHeldRoom *held;
+  U64 held_count;
   // Where its panels are laid out while a drag shows them somewhere else.
   // Empty: where they are shown.
   Rng2F32 laid_out;
