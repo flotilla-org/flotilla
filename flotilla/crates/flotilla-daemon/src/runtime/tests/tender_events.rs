@@ -191,7 +191,8 @@ async fn a_binding_of_another_homes_front_door_tells_that_home() {
 
 // While the stored designation cannot be read at start, this host follows nobody: not even a door of
 // its fleet that an instance it trusts publishes to it, since the designation may list homes that
-// instance is not among. Once it is read, listing that instance, the home is followed.
+// instance is not among. Once it is read, listing that instance, the home is followed, and stays followed when
+// the designation cannot be read again.
 #[tokio::test]
 async fn a_host_that_cannot_read_its_designation_at_start_follows_nobody_until_it_can() {
     let dir = TestSocketDir::new();
@@ -226,5 +227,8 @@ async fn a_host_that_cannot_read_its_designation_at_start_follows_nobody_until_i
     let listed = FleetDesignationSpec { fleet: Some("lab".into()), project: "fleet".into(), image_cache: None, homes, people: Vec::new() };
     designation.0.send_replace(Some(listed));
     while next().await != ("there-node".to_owned(), true) {}
+    // Unreadable again, it keeps the homes it last read.
+    designation.0.send_replace(None);
+    assert_eq!(next().await, ("there-node".to_owned(), true), "a home last read is still followed");
     following.abort();
 }
