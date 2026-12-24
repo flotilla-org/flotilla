@@ -265,17 +265,16 @@ fn a_menu_opens_from_a_row_or_its_chip_and_closes_on_a_choice() {
 #[test]
 fn the_chips_are_the_project_and_the_model_whatever_is_chosen() {
     let mut form = on("talk", &Memory::default());
-    let chips = |form: &Form| form.view().chips.into_iter().map(|chip| (chip.key, chip.text, chip.note)).collect::<Vec<_>>();
-    let expect = |model: &str, note: &str| {
-        [("project".to_owned(), "Flotilla".to_owned(), String::new()), ("model=code".to_owned(), model.to_owned(), note.to_owned())]
-    };
+    let chips = |form: &Form| form.view().chips.into_iter().map(|chip| (chip.key, chip.text, chip.own)).collect::<Vec<_>>();
+    let expect =
+        |model: &str, own: bool| [("project".to_owned(), "Flotilla".to_owned(), false), ("model=code".to_owned(), model.to_owned(), own)];
     for (key, value) in [("harness=code", CLAUDE), ("placement", "on-feta"), ("features", "wire")] {
         form.choose(key, value, &Memory::default()).unwrap();
     }
     answer(&mut form);
-    assert_eq!(chips(&form), expect("opus", ""));
+    assert_eq!(chips(&form), expect("opus", false));
     form.choose("model=code", "sonnet", &Memory::default()).unwrap();
-    assert_eq!(chips(&form), expect("sonnet", "your pick"));
+    assert_eq!(chips(&form), expect("sonnet", true));
 
     let request = form.wants().unwrap();
     let mut document: Value = serde_json::from_str(&preview(&request)).unwrap();
@@ -283,7 +282,7 @@ fn the_chips_are_the_project_and_the_model_whatever_is_chosen() {
     fields.iter_mut().find(|field| field["name"] == "model").unwrap()["value"] = json!(null);
     form.undo("model=code", &Memory::default());
     form.answered(form.request(None), Ok(&document.to_string()));
-    assert_eq!(chips(&form), expect("model not set", ""));
+    assert_eq!(chips(&form), expect("model not set", false));
 }
 
 #[test]

@@ -45,15 +45,11 @@ pub struct Tile {
 pub struct Chip {
     pub key: String,
     pub text: String,
-    /// Says that a model is the person's.
-    pub note: String,
     pub own: bool,
     pub open: bool,
-    /// The longest it can show, not picked, and picked with its note, so what is after it stays
-    /// where it is.
+    /// The longest it can show, not picked and picked, so what is after it stays where it is.
     pub longest: String,
     pub longest_own: String,
-    pub longest_note: &'static str,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -227,12 +223,10 @@ impl Form {
         Chip {
             key: row.key.clone(),
             text: said(&row.value),
-            note: if row.own && !project { row.source.clone() } else { String::new() },
             own: row.own,
             open,
             longest: said(&if project { longest.clone() } else { format!("Usually {longest}") }),
             longest_own: said(&longest),
-            longest_note: if project { "" } else { LAST_TIME },
         }
     }
 

@@ -87,8 +87,6 @@ typedef struct UIShell_Chip UIShell_Chip;
 struct UIShell_Chip
 {
   String8 label;
-  // Muted, after the label.
-  String8 note;
   // The person's own: heavier, in the text's colour.
   B32 picked;
   B32 waiting;

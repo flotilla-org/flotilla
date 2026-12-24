@@ -69,7 +69,7 @@ of measurements. The table of what each look sets is `LOOKS` in
 | Quiet button | `uishell_button_quiet` | Text, with a wash under the pointer |
 | Icon button | `uishell_button_icon`, `uishell_button_icon_width` | An icon, or a sign the text font has, with a wash under the pointer or while it is on, a short text after it (its key), and a tooltip |
 | Handle | `uishell_handle` | A grip, and the name of what it drags where it has room |
-| Chip | `uishell_chip`, `uishell_chip_value` | What is chosen, with an arrow that opens its menu; a value the person picked is heavier, with a note after it |
+| Chip | `uishell_chip`, `uishell_chip_value` | What is chosen, with an arrow that opens its menu; a value the person picked is heavier |
 | Tab | `uishell_tab` | One of a row that narrows what is under it; the one on is washed |
 | Tile | `uishell_tile` | A larger button: a title and one line under it, with a subtle edge, or the accent's when selected |
 | Setting | `uishell_setting`, `uishell_setting_text` | A row of a card: what a value is, what it is now and where that comes from; its choices in a menu, or typed in place. One the person picked is heavier and has an Undo. The source goes under the value on a narrow card. A row is as tall whatever it says |

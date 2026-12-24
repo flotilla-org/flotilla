@@ -955,8 +955,7 @@ uishell_link_width(UIShell_Look *l, String8 label)
 internal F32
 uishell_chip_value_width(UIShell_Look *l, UIShell_Chip *chip)
 {
-  F32 note = chip->note.size ? l->space_s + uishell_text_width(l, l->font, chip->note) : 0;
-  return uishell_text_width(l, chip->picked ? l->font_strong : l->font, chip->label) + note + ceil_f32(l->px*2.2f);
+  return uishell_text_width(l, chip->picked ? l->font_strong : l->font, chip->label) + ceil_f32(l->px*2.2f);
 }
 
 internal F32
@@ -982,11 +981,6 @@ uishell_chip_value(UIShell_Look *l, Rng2F32 rect, UIShell_Chip *value, String8 i
     ui_spacer(ui_px(l->px*0.7f, 1));
     if(value->picked || value->waiting) { ui_set_next_text_color(value->picked ? l->text : l->waiting); }
     UI_PrefWidth(ui_px(label_w - Max(over, 0), 1)) UI_Font(font) { ui_label(value->label); }
-    if(value->note.size)
-    {
-      ui_spacer(ui_px(l->space_s, 1));
-      UI_PrefWidth(ui_px(uishell_text_width(l, l->font, value->note), 1)) UI_TextColor(l->muted) { ui_label(value->note); }
-    }
     UI_PrefWidth(ui_px(l->px*1.2f, 1)) RD_Font(RD_FontSlot_Icons) UI_FontSize(l->size*0.8f) UI_TextAlignment(UI_TextAlign_Center) UI_TextColor(l->muted)
     {
       ui_build_box_from_stringf(UI_BoxFlag_DrawText, "%S###%S_chip_arrow", rd_icon_kind_text_table[RD_IconKind_DownCaret], id);

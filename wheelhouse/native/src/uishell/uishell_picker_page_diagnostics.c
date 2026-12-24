@@ -517,7 +517,7 @@ uishell_picker_page_diagnostics(RD_WindowState *ws)
   uishell_picker_diag_click(d, str8_lit("###picker_message_text"));
   uishell_picker_diag_type(d, str8_lit("Fix the resize"));
   uishell_picker_diag_click(d, start);
-  PageCheck(says_never && d->starts == 1 && uishell_picker_diag_shows(str8_lit("fable")) && uishell_picker_diag_shows(str8_lit("your pick")),
+  PageCheck(says_never && d->starts == 1 && uishell_picker_diag_shows(str8_lit("fable")),
             "a model that is never drawn says so, and can be chosen and started");
 
   uishell_picker_diag_state(d, UIShell_PickerShot_ModelPicked);
@@ -526,8 +526,12 @@ uishell_picker_page_diagnostics(RD_WindowState *ws)
     B32 stands_out = fnt_tag_match(model->font, rd_font_from_slot(RD_FontSlot_MainSemibold)) && !fnt_tag_match(harness->font, model->font) && !uishell_parts_diag_same_color(model->text_color, harness->text_color);
     B32 undo = !ui_box_is_nil(uishell_parts_diag_box(str8_lit("###picker_model=code_undo_link"))) && ui_box_is_nil(uishell_parts_diag_box(str8_lit("###picker_harness=code_undo_link")));
     PageCheck(stands_out && undo && uishell_picker_diag_shows(str8_lit("goes with opus")), "a pick is heavier than a default and has an Undo, and the harness it brings is a default");
-    uishell_picker_diag_click(d, str8_lit("###picker_model=code_chip_undo_link"));
-    PageCheck(!uishell_picker_diag_shows(str8_lit("your pick")) && uishell_picker_diag_shows(str8_lit("Usually astra")), "Undo under the message box leaves the model to flotilla");
+    UI_Box *chip = uishell_parts_diag_box(str8_lit("###picker_model=code_chip")), *said = chip->first;
+    for(; !ui_box_is_nil(said) && !(said->flags & UI_BoxFlag_DrawText); said = said->next) {}
+    PageCheck(str8_match(ui_box_display_string(said), str8_lit("opus"), 0) && fnt_tag_match(said->font, model->font) && uishell_parts_diag_same_color(said->text_color, model->text_color) &&
+              fnt_tag_match(said->next->font, rd_font_from_slot(RD_FontSlot_Icons)), "under the message box a picked model is heavier, with no words after it");
+    uishell_picker_diag_click(d, str8_lit("###picker_model=code_undo_link"));
+    PageCheck(!uishell_picker_diag_shows(str8_lit("your pick")) && uishell_picker_diag_shows(str8_lit("Usually astra")), "Undo leaves the model to flotilla");
   }
 
   uishell_picker_diag_state(d, UIShell_PickerShot_NothingChosen);

@@ -424,8 +424,8 @@ uishell_picker_composer(UIShell_PickerPage *p, WheelhousePicker *shown)
 
   // Two lines at the least, so it reads as a place to write.
   F32 text_h = Max(field.height, 2*l->line), go = l->control_h, room = w - 2*l->space_s;
-  String8 options = str8_lit("Options"), undo = str8_lit("Undo");
-  F32 options_w = uishell_chip_width(l, options), end_w = options_w + l->space_s + go, undo_w = uishell_link_width(l, undo) + 2*l->space_xs;
+  String8 options = str8_lit("Options");
+  F32 options_w = uishell_chip_width(l, options), end_w = options_w + l->space_s + go;
   // Each chip's place leaves room for the longest it can say, so choosing
   // moves neither the ones after it nor Options and Start, at the end.
   F32 *needs = push_array(p->scratch, F32, shown->chip_count + 1);
@@ -438,9 +438,8 @@ uishell_picker_composer(UIShell_PickerPage *p, WheelhousePicker *shown)
     if(!last)
     {
       const WheelhousePickerChip *chip = &shown->chips[i];
-      UIShell_Chip picked = {.label = uishell_sidebar_string(chip->longest_own), .note = uishell_sidebar_string(chip->longest_note), .picked = 1};
-      F32 most = Max(uishell_chip_width(l, uishell_sidebar_string(chip->longest)), uishell_chip_value_width(l, &picked) + (picked.note.size ? undo_w : 0));
-      needs[i] = Min(room, most);
+      UIShell_Chip picked = {.label = uishell_sidebar_string(chip->longest_own), .picked = 1};
+      needs[i] = Min(room, Max(uishell_chip_width(l, uishell_sidebar_string(chip->longest)), uishell_chip_value_width(l, &picked)));
     }
     if(x > 0 && x + needs[i] > room) { x = 0; y += l->control_h; }
     places[i] = v2f32(l->space_s + x, y);
@@ -459,16 +458,14 @@ uishell_picker_composer(UIShell_PickerPage *p, WheelhousePicker *shown)
       UIShell_Chip value =
       {
         .label = uishell_sidebar_string(chip->text),
-        .note = uishell_sidebar_string(chip->note),
         .picked = chip->own,
         .waiting = shown->asking,
         .open = chip->open,
       };
       String8 id = push_str8f(p->scratch, "picker_%S", uishell_sidebar_string(chip->key));
-      B32 has_undo = value.note.size != 0;
       // The last on its line can say as much as there is room for.
       F32 x1 = i + 1 < shown->chip_count && places[i + 1].y == places[i].y ? places[i].x + needs[i] : places[shown->chip_count].y == places[i].y ? end_x : w - l->space_s;
-      F32 chip_w = Min(uishell_chip_value_width(l, &value), x1 - places[i].x - (has_undo ? undo_w : 0));
+      F32 chip_w = Min(uishell_chip_value_width(l, &value), x1 - places[i].x);
       Rng2F32 rect = r2f32p(places[i].x, places[i].y, places[i].x + chip_w, places[i].y + l->control_h);
       UI_Signal sig = {0};
       UI_TextColor(l->muted) { sig = uishell_chip_value(l, rect, &value, id); }
@@ -477,10 +474,6 @@ uishell_picker_composer(UIShell_PickerPage *p, WheelhousePicker *shown)
         uishell_picker_act(p, WHEELHOUSE_PICKER_OPEN_CHIP, chip->key, none);
         uishell_menu_from(&v->menu, p->root, sig.box->key, sig.box->key);
       }
-      Vec2F32 end = v2f32(rect.x1, rect.y0 + floor_f32((l->control_h - l->line)/2));
-      F32 foot = 0;
-      if(has_undo && uishell_link(l, card, &end, 0, w, &foot, undo, push_str8f(p->scratch, "%S_chip_undo", id)))
-      { uishell_picker_act(p, WHEELHOUSE_PICKER_UNDO, chip->key, none); }
     }
     F32 go_y = card_h - l->space_s - go;
     UI_TextColor(l->muted) if(uishell_chip(l, r2f32p(end_x, go_y, end_x + options_w, go_y + go), options, str8_lit("picker_options"), shown->options))
