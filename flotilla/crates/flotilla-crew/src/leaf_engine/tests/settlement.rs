@@ -38,8 +38,6 @@ async fn reconciler_wake_rederives_at_boot_and_lands_without_resync() {
         .expect("subjects");
     // The launch is Landing before the watcher boots.
     let launch = standard_landing(&home, "wake", spec).await;
-    let convoys = surface.listed::<Convoy>();
-
     let controller = convoy_controller(&home, &table, Some(cadence.stale_after));
 
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -56,7 +54,7 @@ async fn reconciler_wake_rederives_at_boot_and_lands_without_resync() {
         table.rows().await.iter().any(|row| row.freshness_demand.is_some()),
         "Landing settlement must demand fresh targeted observations"
     );
-    assert_eq!(convoys.get("flotilla", &launch).await.expect("open convoy").status.expect("status").phase, ConvoyPhase::Landing);
+    assert_eq!(home.view(&launch).phase, ConvoyPhase::Landing);
     let change_requests = surface.listed::<ChangeRequest>();
     let record_name = cr_name("github.com", "flotilla-org/flotilla", 1364);
     let change_request = tokio::time::timeout(Duration::from_secs(2), async {
@@ -74,7 +72,7 @@ async fn reconciler_wake_rederives_at_boot_and_lands_without_resync() {
     source.merged.store(true, Ordering::SeqCst);
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            if convoys.get("flotilla", &launch).await.expect("convoy").status.expect("status").phase == ConvoyPhase::Landed {
+            if home.view(&launch).phase == ConvoyPhase::Landed {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -140,27 +138,26 @@ fn generated_active_checks_settlement_deduplicates_heads(tc: hegel::TestCase) {
 
 #[tokio::test(start_paused = true)]
 async fn zero_subject_landing_settles_as_claim_exit_through_engine() {
-    let (surface, home) = engine_backend().await;
+    let (_, home) = engine_backend().await;
     let (event_tx, _) = broadcast::channel(16);
     let cadence = flotilla_observation::change_request_observer::ChangeRequestRefreshCadence::default();
     let refresher = refresher_at(&home, Arc::new(UnavailableChangeRequests), cadence);
     let table = engine_table(&home, broadcast_test_sink(event_tx), refresher);
-    let convoys = surface.listed::<Convoy>();
     let launch = standard_landing(&home, "no-cr", convoy_spec()).await;
     let controller = convoy_controller(&home, &table, None);
 
-    let status = tokio::time::timeout(Duration::from_secs(2), async {
+    let landed = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            let status = convoys.get("flotilla", &launch).await.expect("convoy").status.expect("status");
-            if status.phase == ConvoyPhase::Landed {
-                break status;
+            let convoy = home.view(&launch);
+            if convoy.phase == ConvoyPhase::Landed {
+                break convoy;
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
     .expect("zero-subject convoy should claim-exit");
-    assert_eq!(status.disposition.as_deref(), Some("claim"));
+    assert_eq!(landed.disposition(), Some("claim"));
     // The wake follows the landing in its own task: once it has, no leaf stays armed.
     tokio::time::timeout(Duration::from_secs(2), async {
         while !table.rows().await.is_empty() {
@@ -197,7 +194,6 @@ async fn change_request_bound_after_claims_instantiates_and_settles() {
             .subpaths(Vec::new())
             .build()])
         .build();
-    let convoys = surface.listed::<Convoy>();
     // The crew's work is kept, and the launch Landing, before its PR is bound: an operator links
     // it as what the launch produces. Its vessel stays live until the PR is kept: a seat whose
     // vessel is gone would read Interrupted once the PR reopens its work.
@@ -207,8 +203,8 @@ async fn change_request_bound_after_claims_instantiates_and_settles() {
         source: flotilla_protocol::IssueSource { service: "github.com".into(), scope: "flotilla-org/flotilla".into() },
         id: "1391".into(),
     };
-    let landing = convoys.get("flotilla", &launch).await.expect("landing launch");
-    home.engine().link(&landing, &pr, SubjectDiscoverySource::Operator, "operator").await.expect("bind CR after claims");
+    let landing = home.view(&launch);
+    home.engine().link(&landing.launch, &pr, SubjectDiscoverySource::Operator, "operator").await.expect("bind CR after claims");
 
     let controller = convoy_controller(&home, &table, Some(cadence.stale_after));
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -226,8 +222,8 @@ async fn change_request_bound_after_claims_instantiates_and_settles() {
     // vessel that could have made it is released.
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            let status = convoys.get("flotilla", &launch).await.expect("convoy").status.expect("status");
-            let kept = status.promises.values().flat_map(|crew| crew.values()).flatten().all(|promise| promise.state.terminal());
+            let status = home.view(&launch);
+            let kept = status.launch.promises.values().flat_map(|crew| crew.values()).flatten().all(|promise| promise.state.terminal());
             if status.phase == ConvoyPhase::Landing && kept {
                 break;
             }
@@ -239,7 +235,7 @@ async fn change_request_bound_after_claims_instantiates_and_settles() {
     home.fixture().vessels.step(&vessel, VesselStep::Released);
     let status = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            let status = convoys.get("flotilla", &launch).await.expect("convoy").status.expect("status");
+            let status = home.view(&launch);
             if status.phase == ConvoyPhase::Landed {
                 break status;
             }
@@ -248,11 +244,11 @@ async fn change_request_bound_after_claims_instantiates_and_settles() {
     })
     .await;
     let Ok(status) = status else {
-        let held = convoys.get("flotilla", &launch).await.expect("held convoy").status;
+        let held = home.view(&launch);
         let records = surface.listed::<ChangeRequest>().local("flotilla").await.expect("records");
         panic!("late-bound CR should settle: {held:?}; rows {:?}; records {records:?}", table.rows().await);
     };
-    assert_eq!(status.disposition.as_deref(), Some("merged"));
+    assert_eq!(status.disposition(), Some("merged"));
     controller.abort();
 }
 
@@ -280,10 +276,9 @@ fn retracted_unlinked_submission_does_not_recreate_observation(tc: hegel::TestCa
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("runtime");
     runtime.block_on(async {
         let (surface, home) = engine_backend().await;
-        let convoys = surface.listed::<Convoy>();
         let address = flotilla_resources::address::stored_change_request_address("github.com", "flotilla-org/rigging", 70, &[]).unwrap();
         let subject = flotilla_resources::address::subject_for(&address).unwrap();
-        let status = ConvoyStatus { workflow_snapshot: Some(stock_snapshot("single-agent")), ..Default::default() };
+        let status = stock_snapshot("single-agent");
         let mistaken = home
             .admit(
                 "mistaken-submission",
@@ -316,32 +311,37 @@ fn retracted_unlinked_submission_does_not_recreate_observation(tc: hegel::TestCa
             ),
         ];
         for (actor, operation) in &operations {
-            let convoy = convoys.get("flotilla", mistaken).await.unwrap();
-            home.engine().promise(&convoy, "work", "coder", operation, actor.clone()).await.expect("the coder's promise");
+            let convoy = home.view(mistaken);
+            home.engine().promise(&convoy.launch, "work", "coder", operation, actor.clone()).await.expect("the coder's promise");
         }
-        let convoy = convoys.get("flotilla", mistaken).await.unwrap();
-        home.engine().link(&convoy, &subject, SubjectDiscoverySource::Claim, "crew").await.expect("the crew claims the PR");
-        let convoy = convoys.get("flotilla", mistaken).await.unwrap();
-        home.engine().unlink(&convoy, &subject, "operator").await.expect("the operator unlinks it");
+        let convoy = home.view(mistaken);
+        home.engine().link(&convoy.launch, &subject, SubjectDiscoverySource::Claim, "crew").await.expect("the crew claims the PR");
+        let convoy = home.view(mistaken);
+        home.engine().unlink(&convoy.launch, &subject, "operator").await.expect("the operator unlinks it");
         // The coder owes nothing else: the operator rules its other promises kept.
         home.keep(mistaken, "work", "coder").await;
-        let status = convoys.get("flotilla", mistaken).await.unwrap().status.unwrap();
-        let restored = status;
-        let convoy = convoys.get("flotilla", mistaken).await.unwrap();
-        assert!(flotilla_resources::expected_change_request_leaves(&convoy, &[]).unwrap().is_empty());
+        let restored = home.view(mistaken);
+        assert!(flotilla_resources::expected_change_request_leaves(&restored, &[]).unwrap().is_empty());
         assert!(
             !flotilla_resources::promises::needs_observation(&restored, PromiseKind::Pr),
             "{:?} {:?}",
-            restored.promises,
-            restored.subjects
+            restored.launch.promises,
+            restored.launch.subjects
         );
-        assert!(flotilla_resources::promises::pending(&restored, "work", "coder").is_empty(), "{:?}", restored.promises);
+        assert!(
+            flotilla_resources::promises::pending(&restored.launch.promises, "work", "coder").is_empty(),
+            "{:?}",
+            restored.launch.promises
+        );
 
         if other_holder {
             let spec = ConvoySpec::builder().project_ref("flotilla".into()).workflow_ref("single-agent".into()).build();
             let other = standard_landing(&home, "other-holder", spec).await;
-            let convoy = convoys.get("flotilla", &other).await.unwrap();
-            home.engine().link(&convoy, &subject, SubjectDiscoverySource::Operator, "operator").await.expect("the other holder's PR");
+            let convoy = home.view(&other);
+            home.engine()
+                .link(&convoy.launch, &subject, SubjectDiscoverySource::Operator, "operator")
+                .await
+                .expect("the other holder's PR");
         }
         let name = cr_name("github.com", "flotilla-org/rigging", 70);
         let requests = surface.listed::<ChangeRequest>();
@@ -362,10 +362,7 @@ fn retracted_unlinked_submission_does_not_recreate_observation(tc: hegel::TestCa
         let refresher = &wake.subscriptions.inner.change_requests;
         refresher.sweep_undemanded().await.unwrap();
         for _ in 0..reconciliations {
-            let mut snapshot =
-                convoys.local("flotilla").await.unwrap().into_iter().map(|c| (c.metadata.name.clone(), c)).collect::<HashMap<_, _>>();
-            // Exercise the old decoded refusal: the current writer omits it.
-            snapshot.get_mut(mistaken).unwrap().status = Some(restored.clone());
+            let snapshot = wake.local_convoys().expect("convoys");
             wake.sync_rows("flotilla", &snapshot).await.unwrap();
             for row in wake.subscriptions.rows().await {
                 if matches!(&row.watcher, LeafWatcher::ReconcilerWake { convoy } if convoy == mistaken) {
@@ -386,7 +383,7 @@ fn retracted_unlinked_submission_does_not_recreate_observation(tc: hegel::TestCa
 // rows stand as one that stalls it with why, not as no rows at all.
 #[tokio::test(start_paused = true)]
 async fn a_subject_with_no_address_stalls_its_convoy_with_why() {
-    let (surface, home) = engine_backend().await;
+    let (_, home) = engine_backend().await;
     let wake = supervision_wake(&home);
     let repo_ref = RepositoryKey("repo".to_string());
     let spec = ConvoySpec::builder()
@@ -407,8 +404,8 @@ async fn a_subject_with_no_address_stalls_its_convoy_with_why() {
         )
         .expect("subjects");
     let launch = standard_landing(&home, "unaddressed", spec).await;
-    let convoy = surface.keyed::<Convoy>().get("flotilla", &launch).await.expect("convoy");
-    wake.sync_rows("flotilla", &HashMap::from([(launch.clone(), convoy)])).await.expect("rows");
+    let convoy = home.view(&launch);
+    wake.sync_rows("flotilla", &HashMap::from([(launch.clone(), Arc::new(convoy))])).await.expect("rows");
     let rows = wake.subscriptions.rows().await;
     let retry = rows
         .iter()

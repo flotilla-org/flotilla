@@ -13,7 +13,9 @@ use std::collections::BTreeMap;
 use flotilla_protocol::{ConvoyNaming, PlacementDecision, PrincipalRef};
 use serde::{Deserialize, Serialize};
 
-use super::{ConvoyRepositorySpec, DeclaredSubject, InputValue, VesselPlacementPin, WorkflowSnapshot};
+use super::{
+    BoundChangeRequest, ConvoyIssue, ConvoyRepositorySpec, ConvoySpec, DeclaredSubject, InputValue, VesselPlacementPin, WorkflowSnapshot,
+};
 use crate::{ConvoyEnsureSpec, ObservedCheckoutSpec, RepositoryKey};
 
 /// What admission froze about one convoy.
@@ -76,6 +78,55 @@ pub struct AdmissionDocument {
     // `admitted_from` (the old record a launch was admitted from) is retired: a launch is named
     // before admission writes anything, so nothing maps an old record to it. Unknown keys are
     // dropped on decode, which accepts documents that carry it; nothing to remove one roll on.
+}
+
+impl AdmissionDocument {
+    /// The document of launch `name`, asked for as `spec`, over the `workflow` frozen for it. What
+    /// admission decides or writes for the launch beside those is absent. A convoy asked for with
+    /// no role is known by its name.
+    pub fn of(name: &str, spec: &ConvoySpec, workflow: WorkflowSnapshot) -> Self {
+        Self {
+            workflow_snapshot: workflow,
+            placement_decision: None,
+            placement_policy: spec.placement_policy.clone(),
+            role: if spec.role.is_empty() { name.to_owned() } else { spec.role.clone() },
+            ensure_admission: None,
+            naming: None,
+            dispatching_principal_ref: spec.dispatching_principal_ref.clone(),
+            continuation: spec.continuation.clone(),
+            inputs: spec.inputs.clone(),
+            repositories: spec.repositories.clone(),
+            r#ref: spec.r#ref.clone(),
+            adopted_checkout_refs: spec.adopted_checkout_refs.clone(),
+            subjects: spec.subjects.clone(),
+            instruction: spec.instruction.clone(),
+            workflow_template: None,
+            placement_snapshot: None,
+            vessel_placements: BTreeMap::new(),
+            brief_artifacts: false,
+            adopted_checkout: None,
+            provenance: BTreeMap::new(),
+        }
+    }
+
+    /// The issues admission carried, as its declared subjects record them.
+    pub fn issues(&self) -> impl Iterator<Item = &ConvoyIssue> {
+        self.subjects.iter().filter_map(|entry| entry.issue.as_ref())
+    }
+
+    /// The change request admission bound explicitly, as its declared subject records it.
+    pub fn change_request(&self) -> Option<&BoundChangeRequest> {
+        self.subjects.iter().find_map(|entry| entry.change_request.as_ref())
+    }
+
+    /// Its repository, when it has exactly one: the only unambiguous source for one `vcs.repo`
+    /// grouping fact.
+    pub fn sole_repository(&self) -> Option<&ConvoyRepositorySpec> {
+        match self.repositories.as_slice() {
+            [repository] => Some(repository),
+            _ => None,
+        }
+    }
 }
 
 /// An admission document that could not be encoded, or a convoy whose document does not decode.

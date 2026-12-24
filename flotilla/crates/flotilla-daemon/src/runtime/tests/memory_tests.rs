@@ -1,6 +1,7 @@
 use super::*;
 use crate::testkits::engine::{admit_convoy, engine, runtime_checkouts};
 use flotilla_provisioning::engine::controller::{Backing, BackingEvent};
+use flotilla_resources::convoy_reads;
 
 // Process boundary only: the actual Docker provider decodes the real incident
 // recording; this runner supplies its subprocess outputs without a live Docker.
@@ -55,28 +56,24 @@ async fn memory_incident_survives_backing_loss_and_is_visible_in_explain() {
     let env_id = EnvironmentId::new("env-memory-incident");
     // The work's repository, whose retained checkout a loss names.
     let repo = RepositoryKey("test-repository".into());
-    let status = ConvoyStatus {
-        observed_workflow_ref: Some("scratch".into()),
-        workflow_snapshot: Some(flotilla_resources::WorkflowSnapshot {
-            cascade: None,
-            exit: None,
-            turn_delivery: Default::default(),
-            stall_nudges: Default::default(),
-            supervision: None,
-            vessels: vec![VesselRequirement::builder()
-                .name("work".into())
-                .repository_refs(vec![repo.clone()])
-                .crew(vec![CrewSpec::builder()
-                    .role("shell".into())
-                    .promises(vec![flotilla_resources::TemplatePromise::decision_ledger("shell")])
-                    .source(CrewSource::Tool { command: "true".into() })
-                    .build()])
-                .build()],
-        }),
-        ..Default::default()
+    let status = flotilla_resources::WorkflowSnapshot {
+        cascade: None,
+        exit: None,
+        turn_delivery: Default::default(),
+        stall_nudges: Default::default(),
+        supervision: None,
+        vessels: vec![VesselRequirement::builder()
+            .name("work".into())
+            .repository_refs(vec![repo.clone()])
+            .crew(vec![CrewSpec::builder()
+                .role("shell".into())
+                .promises(vec![flotilla_resources::TemplatePromise::decision_ledger("shell")])
+                .source(CrewSource::Tool { command: "true".into() })
+                .build()])
+            .build()],
     };
     let spec = ConvoySpec::builder().project_ref(NAMESPACE.into()).workflow_ref("scratch".into()).build();
-    let convoy = admit_convoy(&daemon, flotilla_engine_convoys_testkit::convoy(NAMESPACE, "memory-incident", spec, status)).await;
+    let convoy = admit_convoy(&daemon, flotilla_engine_convoys_testkit::convoy("memory-incident", spec, status)).await;
     // The work's adopted checkout, ready on the engine and held for its convoy.
     let checkouts = runtime_checkouts(&daemon);
     checkouts.put_ready(
@@ -155,11 +152,9 @@ async fn memory_incident_survives_backing_loss_and_is_visible_in_explain() {
     // The Vessel controller, the launch's single writer, adopts it and ends it Lost with the
     // backing's cause and where the work is.
     let planning = flotilla_crew::reconcilers::vessel::VesselPlanningReads {
-        convoys: surface.keyed(),
         repositories: surface.keyed(),
         kinds: surface.keyed(),
         artifacts: surface.keyed(),
-        receivers: crate::kind_reads::receiver_catalog(&surface, daemon.lifecycle_reads()),
         cascade: crate::kind_reads::cascade_catalog(&surface),
     };
     let _running = flotilla_orchestration_testkit::run_vessels(
@@ -190,11 +185,11 @@ async fn memory_incident_survives_backing_loss_and_is_visible_in_explain() {
     };
     assert!(message.contains("host oomd") && message.contains("exit code 137") && message.contains("/hulls/work/flotilla"), "{message}");
     // The convoy's work and crew read interrupted from the lost launch.
-    let convoys = surface.listed::<Convoy>();
-    let interrupted = convoys.get(NAMESPACE, &convoy).await.expect("convoy").status.expect("status");
+    let convoys = daemon.lifecycle_reads();
+    let interrupted = convoy_reads::held(convoys.as_ref(), &convoy).expect("convoy");
     assert_eq!(interrupted.phase, ConvoyPhase::Interrupted);
     assert_eq!(interrupted.work["work"].message.as_deref(), Some(message.as_str()));
-    assert_eq!(interrupted.crew_work["work"]["shell"].phase, flotilla_resources::CrewWorkPhase::Interrupted);
+    assert_eq!(interrupted.crew["work"]["shell"].phase, flotilla_resources::CrewWorkPhase::Interrupted);
     // The launch has already ended Lost, so nothing is left to release. The evidence is this
     // home's, read for the work's launch.
     let result = daemon

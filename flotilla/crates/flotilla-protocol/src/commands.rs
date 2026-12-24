@@ -388,13 +388,8 @@ pub struct ExplainedDecisionLedger {
     /// Historical ledger comment only (shim `explained-ledger-historical-fields`).
     pub comment_url: Option<String>,
     pub missing: bool,
-    #[builder(default)]
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub completed_while_crew_active: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub superseded: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -497,10 +492,6 @@ pub struct ConvoyExplanation {
     pub naming: Option<ConvoyNaming>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub promises: Vec<serde_json::Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub landing_entry: Option<serde_json::Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub landing_settlement: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub holds: Vec<ExplainedTurnDeliveryHold>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -1821,8 +1821,8 @@ mod tests {
 mod promise_template_tests {
     use super::*;
     use crate::{
-        promises::{self, PromiseKind, PromiseOperation},
-        ConvoyStatus, WorkflowSnapshot,
+        promises::{admitted_promises, owned, PromiseKind},
+        WorkflowSnapshot,
     };
 
     // Glue: the issue's stock-workflow contract requires a ledger declaration
@@ -1850,7 +1850,7 @@ mod promise_template_tests {
     }
 
     // ADR 0061: all declarations apply by default; explicit exclusions survive
-    // freezing and decoding, and seeding is idempotent per owner/kind.
+    // freezing and decoding.
     #[hegel::test]
     fn frozen_template_promises_preserve_winnowing(tc: hegel::TestCase) {
         use hegel::generators as gs;
@@ -1902,26 +1902,16 @@ mod promise_template_tests {
         let frozen: WorkflowSnapshot = serde_json::from_value(written).expect("read snapshot");
         assert_eq!(frozen.vessels[0].crew[0].promises, declarations);
         assert!(frozen.vessels[0].crew[0].deliverer);
-        let mut status = ConvoyStatus { workflow_snapshot: Some(frozen), ..Default::default() };
-        let operations = promises::template_declarations(&status);
         let expected: Vec<_> = [PromiseKind::Pr, PromiseKind::DecisionLedger]
             .into_iter()
             .filter(|kind| {
                 (*kind == PromiseKind::Pr || declarations.iter().any(|p| p.kind == *kind)) && !exclusions.iter().any(|p| p.kind == *kind)
             })
             .collect();
-        let actual: Vec<_> = operations
-            .iter()
-            .map(|(_, _, operation)| match operation {
-                PromiseOperation::Declare { kind, .. } => *kind,
-                _ => panic!("declaration expected"),
-            })
-            .collect();
+        // A standing convoy's seat owes no default ledger, so what it owes is what was declared.
+        let admitted = admitted_promises(&frozen, &[], true);
+        let actual: Vec<_> = owned(&admitted, "work", "coder").iter().map(|promise| promise.kind).collect();
         assert_eq!(actual, expected);
-        for (vessel, role, operation) in operations {
-            promises::apply(&mut status, &vessel, &role, &operation);
-        }
-        assert!(promises::template_declarations(&status).is_empty());
     }
 
     // Exclusions must name actual declarations; invalid owner/kind and duplicate

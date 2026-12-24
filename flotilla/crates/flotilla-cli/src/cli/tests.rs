@@ -196,8 +196,6 @@ fn convoy_explanation_renders_linked_and_missing_decision_ledgers() {
         promises: vec![
             serde_json::json!({"id": "second-pr", "vessel": "work", "role": "coder", "state": "open", "submissions": [{"reference": "https://github.com/org/repo/pull/42", "metadata": {"commit": "rejected-head"}, "verdict": {"accepted": false, "why": "closed unmerged"}}]}),
         ],
-        landing_entry: None,
-        landing_settlement: None,
         holds: Vec::new(),
         cascade: None,
         features: Vec::new(),
@@ -233,19 +231,6 @@ fn convoy_explanation_renders_linked_and_missing_decision_ledgers() {
         }],
         decision_ledgers: vec![
             ExplainedDecisionLedger {
-                artifact_address: None,
-                projection_missing: false,
-                projection_error: None,
-                vessel: "work".into(),
-                role: "coder".into(),
-                claimed_at: Some("2026-08-21T11:59:00Z".into()),
-                comment_url: Some("https://example.test/pull/1#prior".into()),
-                missing: false,
-                completed_while_crew_active: false,
-                message: Some("first turn complete".into()),
-                superseded: true,
-            },
-            ExplainedDecisionLedger {
                 artifact_address: Some("artifact/ledger".into()),
                 projection_missing: false,
                 projection_error: None,
@@ -254,9 +239,7 @@ fn convoy_explanation_renders_linked_and_missing_decision_ledgers() {
                 claimed_at: Some("2026-08-21T12:00:00Z".into()),
                 comment_url: Some("https://example.test/pull/1#comment-2".into()),
                 missing: false,
-                completed_while_crew_active: false,
                 message: None,
-                superseded: false,
             },
             ExplainedDecisionLedger {
                 artifact_address: None,
@@ -267,9 +250,7 @@ fn convoy_explanation_renders_linked_and_missing_decision_ledgers() {
                 claimed_at: Some("2026-08-21T12:01:00Z".into()),
                 comment_url: Some("https://example.test/pull/1#orphaned".into()),
                 missing: true,
-                completed_while_crew_active: false,
                 message: None,
-                superseded: false,
             },
             ExplainedDecisionLedger {
                 artifact_address: None,
@@ -280,9 +261,7 @@ fn convoy_explanation_renders_linked_and_missing_decision_ledgers() {
                 claimed_at: Some("2026-08-21T12:02:00Z".into()),
                 comment_url: None,
                 missing: true,
-                completed_while_crew_active: true,
                 message: None,
-                superseded: false,
             },
         ],
         settlement: ExplainedSettlement {
@@ -394,33 +373,14 @@ fn convoy_explanation_renders_linked_and_missing_decision_ledgers() {
     deliveries.access_deliveries[0].agent_connection_error = Some("read environment env-b1: store lock poisoned".into());
     let rendered = format_convoy_explanation_human(&deliveries);
     assert!(rendered.contains("  agent connection unknown: read environment env-b1: store lock poisoned"), "{rendered}");
-    let mut all_active = explanation.clone();
-    for ledger in &mut all_active.decision_ledgers {
-        ledger.completed_while_crew_active = true;
-    }
-    assert_eq!(format_convoy_explanation_human(&all_active).matches("completed while crew active").count(), 4);
-    all_active.landing_entry = Some(serde_json::json!({"entered_at": "2026-10-09T22:41:39Z", "claims": [{
-        "vessel": "work", "role": "coder", "message": "https://github.com/flotilla-org/flotilla/pull/2973",
-        "preceding_turn": {"source": "merged-unclaimed"}
-    }]}));
-    all_active.landing_settlement = Some(serde_json::json!({"satisfied": true, "subjects": [{"number": 2973, "state": "merged"}]}));
-    let full_record = format_convoy_explanation_human(&all_active);
-    assert!(full_record.contains("Landing entry:") && full_record.contains("merged-unclaimed"));
-    assert!(full_record.contains("Landing settlement (recorded at landing):") && full_record.contains("2973"));
-
     let output = format_convoy_explanation_human(&explanation);
     assert!(output.contains("Artifacts:\n  - explainer: artifact/example https://artifacts.example.test/fleet/digest"));
-    assert!(
-        output.contains("superseded claim at=2026-08-21T11:59:00Z comment=https://example.test/pull/1#prior message=first turn complete")
-    );
     assert!(output.contains("Message: waiting for review evidence"));
     assert!(output.contains("Crew work needing a settlement claim:\n  - work/coder (turn idle)"));
     assert!(output
         .contains("work/coder claimed_at=2026-08-21T12:00:00Z artifact=artifact/ledger comment=https://example.test/pull/1#comment-2"));
     assert!(output.contains("review/reviewer claimed_at=2026-08-21T12:01:00Z MISSING (PR comment exists, decision-ledger artifact not found) comment=https://example.test/pull/1#orphaned"));
-    assert!(output.contains(
-        "research/researcher claimed_at=2026-08-21T12:02:00Z MISSING (decision-ledger artifact not found) — completed while crew active"
-    ));
+    assert!(output.contains("research/researcher claimed_at=2026-08-21T12:02:00Z MISSING (decision-ledger artifact not found)"));
     // #2677: the human display names durable artifact evidence with no PR comment;
     // a failed bound projection is a separate flag, never a missing ledger.
     // #2758: hold reason and timestamp are visible independently of settlement.
@@ -481,7 +441,7 @@ fn convoy_explanation_renders_linked_and_missing_decision_ledgers() {
     assert!(format_convoy_explanation_human(&unresolved)
         .contains("  - ambiguous system:turn-rules -> flotilla/coder (system) accepted since 2026-10-07T12:00:00Z\n    receiver_error=project role has multiple holder declarations"));
     let mut artifact_only = explanation;
-    artifact_only.decision_ledgers = vec![artifact_only.decision_ledgers[1].clone()];
+    artifact_only.decision_ledgers = vec![artifact_only.decision_ledgers[0].clone()];
     artifact_only.decision_ledgers[0].comment_url = None;
     let output = format_convoy_explanation_human(&artifact_only);
     assert!(output.contains("artifact=artifact/ledger comment=-"));
@@ -503,8 +463,6 @@ fn convoy_explanation_shows_reserved_platform_fallback_without_escalation() {
         degraded_checkouts: BTreeMap::from([("vessel-local/checkout-local".into(), "objects copied across filesystems".into())]),
         naming: None,
         promises: Vec::new(),
-        landing_entry: None,
-        landing_settlement: None,
         holds: Vec::new(),
         cascade: Some(serde_json::json!({"settings": {
             "roles.coder.model": {"value": "claude-opus", "layer": "sampled", "probability": 0.625, "weights_version": "fleet@4"},
@@ -1028,30 +986,6 @@ fn crew_list_explains_recoverable_environment_loss() {
     let json = serde_json::to_value(response).expect("JSON");
     assert_eq!(json["members"][0]["state"], "lost");
     assert_eq!(json["members"][0]["reason"], "lost, recoverable: host reboot");
-}
-
-// Glue: the convoy list renders the projected reason even after crew sessions
-// have been collected and the only remaining row is the convoy itself.
-#[test]
-fn convoy_list_shows_landed_trigger_without_a_crew_session() {
-    let reason = "landed: coder complete (#2973) after merged-unclaimed";
-    let response = flotilla_protocol::FleetListResponse {
-        fleet_project: None,
-        declaration_attention: Vec::new(),
-        replicas: Vec::new(),
-        rows: vec![flotilla_protocol::FleetListRow::builder()
-            .convoy("env-partb-2972")
-            .convoy_ref("convoy-first-merge")
-            .vessel("-")
-            .crew("-")
-            .crew_state("landed")
-            .landing_reason(reason)
-            .host(HostName::new("work"))
-            .namespace("flotilla")
-            .staleness(flotilla_protocol::FleetStaleness::Local)
-            .build()],
-    };
-    assert!(super::format_fleet_list_human(&response).contains(reason));
 }
 
 // The command reports the actual receiver, or names the rung it refused.

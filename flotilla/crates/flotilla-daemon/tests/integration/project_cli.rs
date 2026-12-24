@@ -1,5 +1,6 @@
 //! Integration tests for ProjectAdd/ProjectApply and Project-backed convoy metadata.
 
+use flotilla_resources::convoy_reads;
 use flotilla_store::kind_ports::ApplyMeta;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -35,8 +36,8 @@ use flotilla_protocol::{
 };
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
-    CheckoutSpec, Convoy, ConvoyEnsure, InputMeta, IssueSource, ObservedCheckoutSpec, Project, ProjectRepositoryRole, ProjectSpec,
-    Repository, RepositoryKey, RepositorySpec, RepositoryStatus, WorkflowTemplate, WorkflowTemplateSpec, MANAGED_BY_LABEL,
+    CheckoutSpec, ConvoyEnsure, InputMeta, IssueSource, ObservedCheckoutSpec, Project, ProjectRepositoryRole, ProjectSpec, Repository,
+    RepositoryKey, RepositorySpec, RepositoryStatus, WorkflowTemplate, WorkflowTemplateSpec, MANAGED_BY_LABEL,
 };
 
 fn test_config(dir: PathBuf) -> Arc<ConfigStore> {
@@ -929,8 +930,7 @@ async fn ops_entries_materialization_scenario() {
         .expect("the standing role reads")
         .convoy_ref
         .expect("ensured convoy ref");
-    let convoys = backend.listed::<flotilla_resources::Convoy>();
-    convoys.get(NAMESPACE, &ensured_convoy_ref).await.expect("ensured standing convoy record");
+    convoy_reads::held(daemon.lifecycle_reads().as_ref(), &ensured_convoy_ref).expect("ensured standing convoy record");
 
     workflows
         .update(
@@ -1032,12 +1032,8 @@ async fn ops_entries_materialization_scenario() {
     );
     assert!(matches!(ensures.get(NAMESPACE, &ensure_name).await, Err(flotilla_resources::ResourceError::NotFound { .. })));
     // A convoy ends on the engine and is never deleted: the torn-down standing convoy reads Abandoned.
-    let ended = convoys.get(NAMESPACE, &ensured_convoy_ref).await.expect("the ended standing convoy");
-    assert_eq!(
-        ended.status.map(|status| status.phase),
-        Some(flotilla_resources::ConvoyPhase::Abandoned),
-        "removing the ops entry must tear down its live standing convoy"
-    );
+    let ended = convoy_reads::held(daemon.lifecycle_reads().as_ref(), &ensured_convoy_ref).expect("the ended standing convoy");
+    assert_eq!(ended.phase, flotilla_resources::ConvoyPhase::Abandoned, "removing the ops entry must tear down its live standing convoy");
 
     std::fs::remove_file(misleading_directory.join("this-is-a-workflow.md")).expect("remove workflow entry");
     assert_eq!(
@@ -2332,22 +2328,16 @@ async fn convoy_create_carries_project_ref() {
         .await
         .expect("execute");
     let created = await_command_result(&mut rx, id).await;
-    let convoy = backend
-        .listed::<Convoy>()
-        .newest_labelled("flotilla", &BTreeMap::from([(flotilla_resources::ROLE_LABEL.to_string(), "linked".to_string())]))
-        .await
-        .expect("read convoys")
-        .expect("convoy")
-        .object;
+    let convoys = convoy_reads::listed(daemon.lifecycle_reads().as_ref()).expect("read convoys").convoys;
+    let convoy = convoys.into_iter().find(|convoy| convoy.role() == "linked").expect("convoy");
     // Creation reports the launch it admitted, by its address in the linked project.
-    let address =
-        flotilla_resources::convoy::engine::launch_address(&"project:my-project".parse().expect("project"), &convoy.metadata.name)
-            .expect("launch address");
+    let address = flotilla_resources::convoy::engine::launch_address(&"project:my-project".parse().expect("project"), &convoy.launch.name)
+        .expect("launch address");
     assert_eq!(created, CommandValue::ConvoyCreated { name: address.to_string() });
-    assert_eq!(convoy.spec.project_ref, "my-project");
-    assert_eq!(convoy.spec.repositories.len(), 1);
-    assert_eq!(convoy.spec.repositories[0].source_ref, "main");
-    assert_eq!(convoy.spec.repositories[0].target_ref, "main");
+    assert_eq!(convoy.launch.project, "my-project");
+    assert_eq!(convoy.launch.admission.repositories.len(), 1);
+    assert_eq!(convoy.launch.admission.repositories[0].source_ref, "main");
+    assert_eq!(convoy.launch.admission.repositories[0].target_ref, "main");
 }
 
 #[tokio::test(start_paused = true)]
@@ -2674,8 +2664,8 @@ async fn moved_project_scenario() {
     assert!(rolled.contains(&format!("repository added: {new_key}")), "the roll says what changed: {rolled}");
     let second = role().await.convoy_ref.expect("the role's convoy");
     assert_eq!(second, first, "{rolled}");
-    let convoy = backend.listed::<Convoy>().get(NAMESPACE, &second).await.expect("the rolled convoy");
-    assert_eq!(convoy.spec.repositories.iter().map(|repository| &repository.repo_ref).collect::<Vec<_>>(), [&new_key]);
+    let convoy = convoy_reads::held(daemon.lifecycle_reads().as_ref(), &second).expect("the rolled convoy");
+    assert_eq!(convoy.launch.admission.repositories.iter().map(|repository| &repository.repo_ref).collect::<Vec<_>>(), [&new_key]);
     assert!(role().await.last_failure.is_none(), "{:?}", role().await.last_failure);
 }
 

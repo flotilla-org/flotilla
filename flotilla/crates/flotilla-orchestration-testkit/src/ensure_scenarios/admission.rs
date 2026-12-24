@@ -1,6 +1,7 @@
 //! Admission scenarios using the shared daemon harness.
 
 use super::*;
+use flotilla_resources::convoy_notes::NotePatch;
 
 pub async fn two_origins_admit_identical_placements_without_authorship_collision() {
     assert_independent_placement_snapshots(false).await;
@@ -19,10 +20,7 @@ pub async fn rebooted_standing_governor_admits_one_replacement_vessel_without_a_
     // The governor's work runs in its first launch, which a host reboot loses with its container.
     let requests = |daemon: &InProcessDaemon| {
         VesselRequests::new(
-            std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(
-                daemon.lifecycle_reads(),
-                "flotilla",
-            )),
+            std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(daemon.lifecycle_reads())),
             daemon.lifecycle_reads(),
             // The host the governor's work is placed on: the standing agent's.
             flotilla_protocol::CanonicalHostId::resolved("standing-agent-host"),
@@ -38,7 +36,6 @@ pub async fn rebooted_standing_governor_admits_one_replacement_vessel_without_a_
     assert!(daemon.lifecycle_reads().checkouts().and_then(|checkouts| checkouts.here()).expect("checkouts here").is_empty());
     drop(daemon);
     let restarted = start_daemon(temp.path(), "local", clock.clone()).await;
-    let convoys = restarted.resource_reads().listed::<ResourceConvoy>();
 
     // #2875: the replacement waits out the backoff from the loss, rather than relaunching at
     // every pass; then exactly one launch replaces it.
@@ -52,8 +49,8 @@ pub async fn rebooted_standing_governor_admits_one_replacement_vessel_without_a_
     assert!(repeated.requested.is_empty(), "the live replacement is kept");
 
     restarted.reconcile_convoy_ensures_once("flotilla").await.expect("ensure remains steady after restart");
-    assert_eq!(convoys.local("flotilla").await.expect("convoys").len(), 1);
-    assert_ne!(convoys.get("flotilla", &convoy_name).await.expect("convoy").status.expect("status").phase, ConvoyPhase::Failed);
+    assert_eq!(generations(&restarted).len(), 1);
+    assert_ne!(generation(&restarted, &convoy_name).phase, ConvoyPhase::Failed);
 }
 
 pub async fn declaration_refusal_staleness_uses_the_daemon_clock_at_the_24_hour_boundary() {
@@ -106,11 +103,8 @@ pub async fn standing_ensure_records_admitted_config_and_surfaces_drift_without_
     let admitted = quartermaster(&daemon).await;
     let running = admitted.convoy_ref.clone().expect("running convoy");
     assert_eq!(admitted.last_failure, None, "the admitted configuration is the declared one");
-    let generation = reads.listed::<ResourceConvoy>().get("flotilla", &running).await.expect("running generation");
-    assert!(
-        generation.status.as_ref().and_then(|status| status.ensure_admission.as_ref()).is_some(),
-        "its generation records the configuration that admitted it"
-    );
+    let running_generation = generation(&daemon, &running);
+    assert!(running_generation.launch.admission.ensure_admission.is_some(), "its generation records the configuration that admitted it");
     let mut changed = first.spec.clone();
     changed.presents_as = Some("project".into());
     ensures.apply("flotilla", ApplyMeta::of(&InputMeta::from(&first.metadata)), changed.clone()).await.expect("change declaration");
@@ -144,7 +138,7 @@ pub async fn ensure_reconciliation_recovers_a_roll_interrupted_after_retirement(
     ensures.apply("flotilla", ApplyMeta::of(&InputMeta::from(&first.metadata)), next.clone()).await.expect("change config");
     let desired = ensures.get("flotilla", "quartermaster").await.expect("desired ensure");
     daemon.prepare_ensured_convoy("flotilla", &desired).await.expect("prepare replacement");
-    daemon.crew().abandon("flotilla", &old_ref, "simulate crash after retirement", None).await.expect("retire old work");
+    daemon.crew().abandon(&old_ref, "simulate crash after retirement", None).await.expect("retire old work");
     // No successor was committed: the next ordinary passes must recover it.
     daemon.reconcile_convoy_ensures_once_with_backing_inspector("flotilla", &VerifiedDeadBacking).await.expect("schedule recovery");
     clock.advance(chrono::Duration::minutes(3));
@@ -170,13 +164,10 @@ pub async fn explicit_ensure_roll_applies_current_config_in_place() {
     let rolled_role = quartermaster(&daemon).await;
     assert_eq!(rolled_role.convoy_ref.as_deref(), Some(old_ref.as_str()), "the role keeps its convoy");
     assert_eq!(rolled_role.last_failure, None, "the convoy runs the declared configuration");
-    let convoy = reads.listed::<ResourceConvoy>().get("flotilla", &old_ref).await.expect("the rolled convoy");
-    assert!(!convoy.status.as_ref().expect("status").phase.is_terminal(), "the rolled convoy stays open");
-    assert_eq!(convoy.metadata.annotations.get(PRESENTS_AS_ANNOTATION).map(String::as_str), Some("project"));
-    assert_eq!(
-        convoy.status.as_ref().and_then(|status| status.ensure_admission.as_ref()).map(|config| config.presents_as.as_deref()),
-        Some(Some("project"))
-    );
+    let convoy = generation(&daemon, &old_ref);
+    assert!(!convoy.phase.is_terminal(), "the rolled convoy stays open");
+    assert_eq!(convoy.launch.admission.provenance.get(PRESENTS_AS_ANNOTATION).map(String::as_str), Some("project"));
+    assert_eq!(convoy.launch.admission.ensure_admission.as_ref().map(|config| config.presents_as.as_deref()), Some(Some("project")));
     let again = daemon.roll_convoy_ensure("flotilla", "quartermaster").await.expect("repeated roll is a no-op without drift");
     assert!(again.contains("no configuration drift"), "{again}");
     assert_eq!(quartermaster(&daemon).await.convoy_ref.as_deref(), Some(old_ref.as_str()));
@@ -207,9 +198,9 @@ pub async fn ensure_drift_names_config_changes_and_invalid_roll_keeps_the_curren
         assert!(changes.contains(expected), "missing {expected} in {changes:?}");
     }
     assert!(daemon.roll_convoy_ensure("flotilla", "quartermaster").await.is_err());
-    let current = reads.listed::<ResourceConvoy>().get("flotilla", &first_ref).await.expect("original generation remains");
-    assert!(!current.status.expect("status").phase.is_terminal(), "invalid replacement must not end current work");
-    assert_eq!(reads.listed::<ResourceConvoy>().local("flotilla").await.expect("generations").len(), 1);
+    let current = generation(&daemon, &first_ref);
+    assert!(!current.phase.is_terminal(), "invalid replacement must not end current work");
+    assert_eq!(generations(&daemon).len(), 1);
 }
 
 pub async fn standing_ensure_applies_agent_overrides_to_the_admitted_workflow_snapshot() {
@@ -242,7 +233,7 @@ pub async fn standing_ensure_without_agent_overrides_preserves_the_workflow_sele
 }
 
 pub async fn standing_readmission_writes_a_new_brief_artifact() {
-    let (daemon, reads, clock, _temp) = standing_ensure_fixture().await;
+    let (daemon, _reads, clock, _temp) = standing_ensure_fixture().await;
     configure_standing_ensure_agent(&daemon, Vec::new()).await;
     let writer = Arc::new(RecordingBriefArtifacts::default());
     daemon.set_brief_artifact_writer(writer.clone()).await;
@@ -258,8 +249,8 @@ pub async fn standing_readmission_writes_a_new_brief_artifact() {
     for (convoy, role, body) in writes.iter() {
         assert_eq!(role, "governor");
         assert!(String::from_utf8_lossy(body).contains(convoy));
-        let admitted = reads.listed::<ResourceConvoy>().get("flotilla", convoy).await.expect("admitted convoy");
-        assert!(admitted.metadata.annotations.contains_key(BRIEF_ARTIFACTS_ANNOTATION));
+        let admitted = generation(&daemon, convoy);
+        assert!(admitted.launch.admission.brief_artifacts);
     }
 }
 
@@ -280,8 +271,8 @@ pub async fn admission_rejects_agent_roles_reused_across_vessels_before_writing_
         ])
         .build();
     let spec = ConvoySpec::builder().workflow_ref("workflow".to_string()).project_ref("flotilla".to_string()).build();
-    let error =
-        daemon.admission().write_admission_briefs("flotilla", "convoy-ambiguous", &spec, &workflow).await.expect_err("duplicate role");
+    let convoy = flotilla_engine_convoys_testkit::convoy("convoy-ambiguous", spec, flotilla_engine_convoys_testkit::single_agent("coder"));
+    let error = daemon.admission().write_admission_briefs("flotilla", &convoy, &workflow).await.expect_err("duplicate role");
     assert!(error.contains("agent role `coder` occurs in vessels `implement` and `verify`"), "{error}");
     assert!(writer.writes.lock().await.is_empty(), "admission must not publish a partial set of briefs");
 }
@@ -339,7 +330,7 @@ pub async fn replicated_ensure_is_not_reconciled_away_from_its_project_home() {
     assert!(reads.listed::<Project>().get("flotilla", "standing-project").await.is_ok(), "replicated project should be visible");
     assert!(reads.listed::<ConvoyEnsure>().get("flotilla", "quartermaster").await.is_ok(), "replicated ensure should be visible");
     assert!(daemon.reconcile_convoy_ensures_once("flotilla").await.expect("skip remote ensure").is_empty());
-    assert!(reads.listed::<ResourceConvoy>().local("flotilla").await.expect("local convoys").is_empty());
+    assert!(generations(&daemon).is_empty());
 }
 
 pub async fn orphaned_ensure_reports_its_absent_parent_project() {
@@ -348,15 +339,14 @@ pub async fn orphaned_ensure_reports_its_absent_parent_project() {
 
     let error = daemon.reconcile_convoy_ensures_once("flotilla").await.expect_err("orphaned ensure must remain visible");
     assert_eq!(error, "ConvoyEnsure/quartermaster: parent Project/standing-project is absent");
-    assert!(reads.listed::<ResourceConvoy>().local("flotilla").await.expect("local convoys").is_empty());
+    assert!(generations(&daemon).is_empty());
 }
 
 pub async fn statusless_ensured_generation_is_live_even_when_address_labels_are_missing() {
-    let (daemon, reads, _clock, _temp) = standing_ensure_fixture().await;
+    let (daemon, _reads, _clock, _temp) = standing_ensure_fixture().await;
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("initial admission");
 
     let convoy_ref = quartermaster(&daemon).await.convoy_ref.expect("admitted generation");
-    let convoys = reads.listed::<ResourceConvoy>();
     // On the engine a generation's address labels are derived from its launch, so they cannot
     // be missing; nothing is stored on the ensure (#3108), so its generation is found from its
     // ensured-from annotation alone.
@@ -364,7 +354,7 @@ pub async fn statusless_ensured_generation_is_live_even_when_address_labels_are_
         daemon.reconcile_convoy_ensures_once("flotilla").await.expect("its generation runs").is_empty(),
         "a running generation admits no other"
     );
-    assert_eq!(convoys.local("flotilla").await.expect("convoys").len(), 1);
+    assert_eq!(generations(&daemon).len(), 1);
     assert_eq!(quartermaster(&daemon).await.convoy_ref, Some(convoy_ref));
 }
 
@@ -372,12 +362,11 @@ pub async fn statusless_ensured_generation_is_live_even_when_address_labels_are_
 /// as the role's convoy (#4958): it carries the ensure from then on, and no other is admitted
 /// beside it. An ad hoc conversation is promoted to standing so.
 pub async fn foreign_generation_at_ensure_address_is_adopted() {
-    let (daemon, reads, _clock, _temp) = standing_ensure_fixture().await;
+    let (daemon, _reads, _clock, _temp) = standing_ensure_fixture().await;
     // A generation at the ensure's address that no ensure admitted.
     flotilla_engine_convoys_testkit::launch(
         &daemon.convoy_engine_path(),
         flotilla_engine_convoys_testkit::convoy(
-            "flotilla",
             "foreign-generation",
             ConvoySpec::builder()
                 .workflow_ref("quartermaster".to_string())
@@ -392,9 +381,9 @@ pub async fn foreign_generation_at_ensure_address_is_adopted() {
 
     let outcomes = daemon.reconcile_convoy_ensures_once("flotilla").await.expect("the role adopts the convoy at its address");
     assert!(outcomes.iter().any(|outcome| outcome.contains("adopted convoy foreign-generation")), "{outcomes:?}");
-    let convoys = reads.listed::<ResourceConvoy>().local("flotilla").await.expect("convoys");
+    let convoys = generations(&daemon);
     assert_eq!(convoys.len(), 1, "no convoy is admitted beside it");
-    assert_eq!(convoys[0].metadata.annotations.get(flotilla_resources::ENSURED_FROM_ANNOTATION).map(String::as_str), Some("quartermaster"));
+    assert_eq!(convoys[0].launch.ensured_from(), Some("quartermaster"));
     assert!(daemon.reconcile_convoy_ensures_once("flotilla").await.expect("its convoy runs").is_empty(), "the role keeps it");
 }
 
@@ -456,30 +445,20 @@ pub async fn project_snapshot_refuses_conflicting_observed_default_branches() {
 }
 
 pub async fn abandoned_ensure_generation_survives_a_stale_reconcile_write_and_is_superseded() {
-    let (daemon, reads, clock, _temp) = standing_ensure_fixture().await;
+    let (daemon, _reads, clock, _temp) = standing_ensure_fixture().await;
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("initial ensure");
     let first_ref = quartermaster(&daemon).await.convoy_ref.expect("first convoy ref");
-    let convoys = reads.listed::<ResourceConvoy>();
-    let first = convoys.get("flotilla", &first_ref).await.expect("first generation");
-    let workflow_snapshot_ref =
-        first.metadata.annotations.get(flotilla_resources::WORKFLOW_SNAPSHOT_ANNOTATION).cloned().expect("workflow archive pointer");
+    let first = generation(&daemon, &first_ref);
+    let workflow_snapshot_ref = first.launch.admission.workflow_template.clone().expect("workflow archive pointer");
 
     let principal = PrincipalRef::implicit_for_namespace("flotilla");
-    daemon.crew().abandon("flotilla", &first_ref, "operator requested replacement", Some(&principal)).await.expect("abandon generation");
+    daemon.crew().abandon(&first_ref, "operator requested replacement", Some(&principal)).await.expect("abandon generation");
 
-    // This patch represents a reconcile that read the generation while it was
-    // still active and lost the optimistic write race to the abandon command.
-    // Retrying it against the newer status must not resurrect the generation.
-    // On the engine that write is a note at the convoy's home, which cannot change its phase.
-    flotilla_store::note_convoy(
-        &daemon.convoy_engine_path(),
-        &*convoys,
-        "flotilla",
-        &first_ref,
-        &controller_patches::roll_up_phase(ConvoyPhase::Active, Some(clock.now()), None),
-    )
-    .await
-    .expect("stale reconcile write");
+    // This note stands for a reconcile that read the generation while it was still active and lost
+    // the write race to the abandon command. A note at the convoy's home cannot resurrect it.
+    let late = NotePatch::RecordBranchSubjectScan { at: clock.now() };
+    flotilla_store::note_convoy(&daemon.convoy_engine_path(), daemon.lifecycle_reads().as_ref(), &first_ref, &late)
+        .expect("stale reconcile write");
 
     // ConvoyEnsure B (decision 78(3)): an operator's abandon is not a strike, so nothing backs off
     // and the pass that observes it supersedes it.
@@ -488,16 +467,14 @@ pub async fn abandoned_ensure_generation_survives_a_stale_reconcile_write_and_is
         vec!["started quartermaster@standing-project"]
     );
 
-    let generations = convoys.local("flotilla").await.expect("standing generations");
+    let generations = generations(&daemon);
     assert_eq!(generations.len(), 2);
-    let abandoned = generations.iter().find(|convoy| convoy.metadata.name == first_ref).expect("abandoned history");
-    let abandoned_status = abandoned.status.as_ref().expect("abandoned status");
-    assert_eq!(abandoned.spec.generation, first.spec.generation);
-    assert_eq!(abandoned_status.phase, ConvoyPhase::Abandoned);
-    // The engine's view gives the operator's reason as the abandonment's message.
-    assert_eq!(abandoned_status.message.as_deref(), Some("operator requested replacement"));
-    assert_eq!(abandoned.metadata.annotations.get(flotilla_resources::WORKFLOW_SNAPSHOT_ANNOTATION), Some(&workflow_snapshot_ref));
-    assert!(generations.iter().any(|convoy| convoy.spec.generation > first.spec.generation && convoy.metadata.name != first_ref));
+    let abandoned = generations.iter().find(|convoy| convoy.launch.name == first_ref).expect("abandoned history");
+    assert_eq!(abandoned.launch.launch, first.launch.launch);
+    assert_eq!(abandoned.phase, ConvoyPhase::Abandoned);
+    assert_eq!(abandoned.message(), Some("operator requested replacement"));
+    assert_eq!(abandoned.launch.admission.workflow_template, Some(workflow_snapshot_ref));
+    assert!(generations.iter().any(|convoy| convoy.launch.launch > first.launch.launch && convoy.launch.name != first_ref));
 }
 
 pub async fn standing_ensure_does_not_capture_another_projects_bare_workflow_but_accepts_a_global_builtin() {
@@ -631,7 +608,8 @@ pub async fn admission_refuses_same_role_briefs_before_writing_any_artifact() {
     second.name = "second".into();
     workflow.vessels.push(second);
     let spec = ConvoySpec::builder().workflow_ref("same-role".into()).project_ref("flotilla".into()).build();
-    let error = daemon.admission().write_admission_briefs("flotilla", "same-role", &spec, &workflow).await.expect_err("collision refused");
+    let convoy = flotilla_engine_convoys_testkit::convoy("same-role", spec, flotilla_engine_convoys_testkit::single_agent("coder"));
+    let error = daemon.admission().write_admission_briefs("flotilla", &convoy, &workflow).await.expect_err("collision refused");
     assert!(error.contains("convoy-wide unique roles"));
     assert!(writer.writes.lock().await.is_empty(), "refusal is before all artifact writes");
 }
@@ -700,7 +678,7 @@ pub async fn ensure_has_one_acting_home(refused: bool, passes: &[usize]) {
             "non-home writes no status or retry state"
         );
         assert!(open_attentions(daemon).await.is_empty(), "non-home raises no stall");
-        assert!(reads.listed::<ResourceConvoy>().local("flotilla").await.expect("convoys").is_empty(), "non-home never admits");
+        assert!(generations(daemon).is_empty(), "non-home never admits");
     }
     if refused {
         for (index, host) in hosts.iter().enumerate() {
@@ -712,6 +690,6 @@ pub async fn ensure_has_one_acting_home(refused: bool, passes: &[usize]) {
             );
         }
     } else if passes.contains(&0) {
-        assert_eq!(home.1.listed::<ResourceConvoy>().local("flotilla").await.expect("home convoys").len(), 1);
+        assert_eq!(generations(&home.0).len(), 1);
     }
 }

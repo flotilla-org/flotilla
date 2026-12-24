@@ -4,8 +4,7 @@ use std::{collections::BTreeMap, path::Path};
 
 use flotilla_resources::{
     ChangeRequestMergeability, ChangeRequestObservation, ChangeRequestState, ChangeRequestStatus, CheckoutIntegrationStatus, CheckoutSpec,
-    ConditionValue, Convoy, CrewWorkPhase, IntegrationCondition, LandedEvidence, ObservedChangeRequestState, RemoteRefObservation,
-    ResourceObject,
+    ConditionValue, IntegrationCondition, LandedEvidence, ObservedChangeRequestState, RemoteRefObservation,
 };
 
 use crate::vcs::RepositoryRead;
@@ -68,35 +67,6 @@ pub struct ChangeRequestIntegrationInput<'a> {
 pub struct GithubRepositoryReader<'a> {
     pub runner: &'a dyn CommandRunner,
     pub repository: &'a str,
-}
-
-/// Inspect a checkout for settlement after the caller has resolved the
-/// convoy's associated change request, if any.
-pub async fn inspect_convoy_checkout_integration(
-    runner: &dyn CommandRunner,
-    vcs: &dyn Vcs,
-    checkout_path: &Path,
-    spec: &CheckoutSpec,
-    convoy: &ResourceObject<Convoy>,
-    change_request_id: Option<&str>,
-    recorded: ChangeRequestIntegrationInput<'_>,
-) -> CheckoutIntegrationStatus {
-    let observe_remote_ref = convoy.status.as_ref().is_some_and(|status| {
-        status.crew_work.values().flat_map(BTreeMap::values).any(|work| work.phase == CrewWorkPhase::Done && work.claim_evidence.is_some())
-    });
-    inspect_recorded_checkout_integration(
-        runner,
-        vcs,
-        checkout_path,
-        spec,
-        RecordedAssociation {
-            change_request_id,
-            complete: convoy.status.as_ref().is_some_and(|status| status.branch_subject_scan_at.is_some()) || change_request_id.is_some(),
-            observe_remote_ref,
-        },
-        recorded,
-    )
-    .await
 }
 
 /// What a checkout's holder records of its branch's change request: the request, if one is
@@ -672,20 +642,16 @@ mod tests {
                 .is_main(false)
                 .build(),
         );
-        let convoy = ResourceObject::<Convoy> {
-            metadata: serde_json::from_value(serde_json::json!({"name":"convoy", "namespace":"ops", "resource_version":"1", "labels":{}, "annotations":{}, "creation_timestamp":"2026-10-01T00:00:00Z"})).expect("metadata"),
-            spec: flotilla_resources::ConvoySpec::builder().workflow_ref("review".into()).project_ref("ops".into()).build(), status: None,
-        };
+        let association = RecordedAssociation { change_request_id: Some("42"), complete: true, observe_remote_ref: false };
         let mut status = merged_change_request("merged-head");
         status.state.value = Some(ObservedChangeRequestState::Open);
         status.mergeable.value = Some(flotilla_resources::ObservedMergeability::Conflicting);
-        let open = inspect_convoy_checkout_integration(
+        let open = inspect_recorded_checkout_integration(
             &*runner,
             &vcs,
             Path::new("/checkout"),
             &spec,
-            &convoy,
-            Some("42"),
+            association,
             ChangeRequestIntegrationInput { status: Some(&status), landed_evidence: None, github: None },
         )
         .await;
@@ -694,26 +660,24 @@ mod tests {
         assert_eq!(runner.gh_calls.load(Ordering::SeqCst), 0);
         status.state.value = Some(ObservedChangeRequestState::Merged);
         runner.allow_gh.store(true, Ordering::SeqCst);
-        let merged = inspect_convoy_checkout_integration(
+        let merged = inspect_recorded_checkout_integration(
             &*runner,
             &vcs,
             Path::new("/checkout"),
             &spec,
-            &convoy,
-            Some("42"),
+            association,
             ChangeRequestIntegrationInput { status: Some(&status), landed_evidence: None, github: None },
         )
         .await;
         assert_eq!(merged.landed.value, ConditionValue::True);
         assert_eq!(merged.landed_evidence.as_ref().expect("evidence").target_ref.as_deref(), Some("main"));
         runner.allow_gh.store(false, Ordering::SeqCst);
-        let again = inspect_convoy_checkout_integration(
+        let again = inspect_recorded_checkout_integration(
             &*runner,
             &vcs,
             Path::new("/checkout"),
             &spec,
-            &convoy,
-            Some("42"),
+            association,
             ChangeRequestIntegrationInput { status: Some(&status), landed_evidence: merged.landed_evidence.as_ref(), github: None },
         )
         .await;

@@ -20,13 +20,14 @@ use flotilla_resources::{
         binding_name, requester_address, requester_parts, AccessName, AccountBindingSpec, AccountRecords, BindingRecord, BindingState,
         CredentialName, EpochEntry, GrantName, GrantScope, PendingBinding, Selection, UsageLimitEntry,
     },
-    Convoy, ConvoyRepositorySpec, CredentialGrant, CredentialSpec, CrewSource, FulfilmentFacts, FulfilmentKind, FulfilmentKindSpec,
-    FulfilmentRealisation, Host as ResourceHost, Repository, RepositoryKey, RepositoryTrust, ResourceError, ResourceObject,
-    WorkflowTemplate, WorkflowTemplateSpec,
+    convoy_reads::{self, ConvoyRead},
+    lifecycle_reads::LifecycleReads,
+    ConvoyRepositorySpec, CredentialGrant, CredentialSpec, CrewSource, FulfilmentFacts, FulfilmentKind, FulfilmentKindSpec,
+    FulfilmentRealisation, Host as ResourceHost, Repository, RepositoryKey, RepositoryTrust, ResourceObject, WorkflowTemplateSpec,
 };
 use flotilla_schema::{Records, State, Timestamp};
 use flotilla_store::{
-    kind_ports::{KindKeyed, KindListed, KindQueried},
+    kind_ports::{KindListed, KindQueried},
     StoreQuery,
 };
 
@@ -138,7 +139,7 @@ pub async fn judge_candidates(usage: Usage<'_>, alternatives: &[RequesterAlterna
 const ACCOUNT_SCOPE: &str = "account";
 
 /// What account access is resolved from: what the harnesses declare, the grants, the credentials and repositories they
-/// name, the placement hosts that hold credentials and the admitted workflows.
+/// name, the placement hosts that hold credentials.
 #[derive(Clone)]
 pub struct AccountAccessReads {
     /// The account access each registered harness declares.
@@ -147,7 +148,6 @@ pub struct AccountAccessReads {
     pub credentials: Arc<dyn KindQueried<CredentialSpec>>,
     pub repositories: Arc<dyn KindQueried<Repository>>,
     pub hosts: Arc<dyn KindListed<ResourceHost>>,
-    pub templates: Arc<dyn KindKeyed<WorkflowTemplate>>,
 }
 
 /// Who pinned a binding chosen from `convoy start --account`.
@@ -889,22 +889,9 @@ pub enum BindingChange {
     Closed(String),
 }
 
-/// A convoy's admitted workflow, as alternatives are resolved against it: the snapshot in its
-/// status, or before the convoy reconciler copies it there, the one admission pinned.
-async fn admitted_workflow(
-    templates: &dyn KindKeyed<WorkflowTemplate>,
-    namespace: &str,
-    convoy: &ResourceObject<Convoy>,
-) -> Result<Option<WorkflowTemplateSpec>, String> {
-    if let Some(snapshot) = convoy.status.as_ref().and_then(|status| status.workflow_snapshot.as_ref()) {
-        return Ok(Some(WorkflowTemplateSpec::builder().vessels(snapshot.vessels.clone()).build()));
-    }
-    let Some(pinned) = convoy.metadata.annotations.get(flotilla_resources::WORKFLOW_SNAPSHOT_ANNOTATION) else { return Ok(None) };
-    match templates.get(namespace, pinned).await {
-        Ok(snapshot) => Ok(Some(snapshot.spec)),
-        Err(ResourceError::NotFound { .. }) => Ok(None),
-        Err(error) => Err(format!("read admitted workflow `{pinned}`: {error}")),
-    }
+/// A convoy's admitted workflow, as alternatives are resolved against it.
+fn admitted_workflow(convoy: &ConvoyRead) -> WorkflowTemplateSpec {
+    WorkflowTemplateSpec::builder().vessels(convoy.workflow().vessels.clone()).build()
 }
 
 /// Whether any place still holds a delivered copy of a binding's credential.
@@ -931,13 +918,13 @@ pub async fn reconcile_convoy_bindings(
     reads: &AccountAccessReads,
     accounts: &dyn AccountRecords,
     namespace: &str,
-    convoy: &ResourceObject<Convoy>,
+    convoy: &ConvoyRead,
     usage: Usage<'_>,
     now: Timestamp,
 ) -> Result<(Vec<(String, BindingChange)>, Vec<Unbound>), String> {
-    let bindings = accounts.convoy_bindings(namespace, &convoy.metadata.name, true).await?;
+    let bindings = accounts.convoy_bindings(namespace, convoy.name(), true).await?;
     let mut changes = Vec::new();
-    if convoy.status.as_ref().is_some_and(|status| status.phase.is_terminal()) {
+    if convoy.is_over() {
         for binding in bindings.iter().filter(|binding| binding.spec.state.value.is_open()) {
             let reason = "requester teardown".to_string();
             let delivered_until = delivered_anywhere(accounts, namespace, &binding.name).await?.then_some(now);
@@ -946,9 +933,9 @@ pub async fn reconcile_convoy_bindings(
         }
         return Ok((changes, Vec::new()));
     }
-    let Some(workflow) = admitted_workflow(&*reads.templates, namespace, convoy).await? else { return Ok((changes, Vec::new())) };
+    let workflow = admitted_workflow(convoy);
     let mut alternatives =
-        current_alternatives(reads, namespace, Some(&convoy.spec.project_ref), &convoy.spec.repositories, &workflow).await?;
+        current_alternatives(reads, namespace, Some(&convoy.launch.project), &convoy.launch.admission.repositories, &workflow).await?;
     for binding in bindings.iter().filter(|binding| binding.spec.state.value.is_open()) {
         let change = reconcile_open_binding(accounts, namespace, binding, &alternatives, now).await?;
         let ended = matches!(change, Some(BindingChange::Revoked(_)));
@@ -1073,7 +1060,7 @@ async fn reread(accounts: &dyn AccountRecords, namespace: &str, binding: &Bindin
 pub async fn bind_unbound(
     accounts: &dyn AccountRecords,
     namespace: &str,
-    convoy: &ResourceObject<Convoy>,
+    convoy: &ConvoyRead,
     unbound: Vec<Unbound>,
     random: &dyn RandomSource,
     now: Timestamp,
@@ -1081,7 +1068,7 @@ pub async fn bind_unbound(
     let mut pending = Vec::new();
     for Unbound { alternatives, carried, judged } in unbound {
         let selected = select(&alternatives, carried.as_deref().map(|credential| (credential, SNAPSHOT_PIN)), &judged, random)?;
-        pending.push(binding_record(Some(&convoy.spec.project_ref), &convoy.metadata.name, &alternatives, selected, now)?);
+        pending.push(binding_record(Some(&convoy.launch.project), convoy.name(), &alternatives, selected, now)?);
     }
     let changes = pending.iter().map(|binding| (binding.name.clone(), BindingChange::Opened)).collect();
     accounts.open(namespace, pending).await?;
@@ -1102,20 +1089,18 @@ pub struct RoleAccounts {
 #[allow(clippy::too_many_arguments)]
 pub async fn role_accounts(
     reads: &AccountAccessReads,
-    convoys: &dyn KindKeyed<Convoy>,
+    convoys: &dyn LifecycleReads,
     accounts: &dyn AccountRecords,
     namespace: &str,
     convoy_name: &str,
     role: &str,
     usage: Usage<'_>,
     now: Timestamp,
-) -> Result<(ResourceObject<Convoy>, RoleAccounts), String> {
-    let convoy = convoys.get(namespace, convoy_name).await.map_err(|error| format!("convoy `{convoy_name}`: {error}"))?;
-    let workflow = admitted_workflow(&*reads.templates, namespace, &convoy)
-        .await?
-        .ok_or_else(|| format!("convoy `{convoy_name}` has no admitted workflow yet"))?;
-    let project = Some(convoy.spec.project_ref.as_str());
-    let mut alternatives = current_alternatives(reads, namespace, project, &convoy.spec.repositories, &workflow).await?;
+) -> Result<(ConvoyRead, RoleAccounts), String> {
+    let convoy = convoy_reads::here(convoys, convoy_name)?.ok_or_else(|| format!("convoy `{convoy_name}` is not held here"))?;
+    let workflow = admitted_workflow(&convoy);
+    let project = Some(convoy.launch.project.as_str());
+    let mut alternatives = current_alternatives(reads, namespace, project, &convoy.launch.admission.repositories, &workflow).await?;
     alternatives.retain(|alternative| alternative.requester.role == role);
     let access = alternatives
         .first()
@@ -1147,7 +1132,7 @@ pub async fn role_accounts(
 #[allow(clippy::too_many_arguments)]
 pub async fn rebind(
     reads: &AccountAccessReads,
-    convoys: &dyn KindKeyed<Convoy>,
+    convoys: &dyn LifecycleReads,
     accounts: &dyn AccountRecords,
     namespace: &str,
     convoy_name: &str,
@@ -1161,7 +1146,7 @@ pub async fn rebind(
     let (convoy, RoleAccounts { alternative, current, judged }) =
         role_accounts(reads, convoys, accounts, namespace, convoy_name, role, usage, now).await?;
     let selected = select(&alternative, pin.map(|pin| (pin, REBIND_PIN)), &judged, random)?;
-    let opened = binding_record(Some(convoy.spec.project_ref.as_str()), convoy_name, &alternative, selected, now)?;
+    let opened = binding_record(Some(convoy.launch.project.as_str()), convoy_name, &alternative, selected, now)?;
     let delivered_until = match current {
         Some(current) => delivered_anywhere(accounts, namespace, &current.name).await?.then_some(now),
         None => None,

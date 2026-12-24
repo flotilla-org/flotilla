@@ -6,13 +6,20 @@
     },
     "cols": {
       "hidden": [
-        "metadata.resourceVersion",
-        "metadata.deletionTimestamp",
-        "metadata.labels",
-        "metadata.annotations",
-        "status.conditions",
-        "spec",
-        "status"
+        "address",
+        "spec.ref",
+        "spec.issues",
+        "spec.workflow_ref",
+        "status.disposition",
+        "status.finished_at",
+        "home",
+        "entry.vessel",
+        "entry.role",
+        "entry.due",
+        "launch",
+        "ensured_from",
+        "ensure_admission",
+        "unreadable"
       ]
     }
   },

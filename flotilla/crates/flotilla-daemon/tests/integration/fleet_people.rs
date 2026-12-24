@@ -3,6 +3,7 @@
 //! follows it as a host, a person through their own Binding acts as themselves, and any other
 //! instance of the account's Trusted Group is refused.
 
+use flotilla_resources::convoy_reads::ConvoyRead;
 use std::{path::PathBuf, time::Duration};
 
 use flotilla_client::SocketDaemon;
@@ -14,7 +15,7 @@ use flotilla_protocol::{
     Command, CommandAction, CommandValue, PrincipalRef,
 };
 use flotilla_resources::{
-    Convoy, FleetDesignation, FleetDesignationSpec, FleetPerson, Host, ResourceObject, WorkflowTemplate, FLEET_DESIGNATION_NAME,
+    FleetDesignation, FleetDesignationSpec, FleetPerson, Host, ResourceObject, WorkflowTemplate, FLEET_DESIGNATION_NAME,
 };
 use tender_types::{
     api::{Instance, PublishEndpoint},
@@ -170,11 +171,11 @@ async fn the_front_door_admits_the_fleets_homes_and_people_and_refuses_anyone_el
         assert!(refused.contains("not on the caller's machine") && !theirs.exists(), "{refused}");
         client
     };
-    let started = first.wait("james's convoy", |convoy: &ResourceObject<Convoy>| convoy.spec.role == "for-james").await;
-    assert_eq!(started.spec.dispatching_principal_ref, PrincipalRef { namespace: NAMESPACE.into(), name: "james".into() });
+    let started = first.wait_convoy("james's convoy", |convoy: &ConvoyRead| convoy.role() == "for-james").await;
+    assert_eq!(started.launch.admission.dispatching_principal_ref, PrincipalRef { namespace: NAMESPACE.into(), name: "james".into() });
     // The connection's spans and the command's record name the person and the instance.
     logged(&logs, &["tender_caller{caller=james via studio}", "dispatch_execute", "caller_label=james via studio"]).await;
-    second.wait("the person's convoy followed", |convoy: &ResourceObject<Convoy>| convoy.spec.role == "for-james").await;
+    second.wait_convoy("the person's convoy followed", |convoy: &ConvoyRead| convoy.role() == "for-james").await;
     second.apply::<WorkflowTemplate>("written-at-second", CrewMix::Coder.workflow(0)).await;
     first
         .wait("the other home's template followed", |template: &ResourceObject<WorkflowTemplate>| {
@@ -211,7 +212,7 @@ async fn a_home_follows_only_the_homes_its_designation_lists() {
     second.account_tender().trust(&home, "first").await;
     until_bound(first.account_tender(), &unlisted, true).await;
     logged(&logs, &["not following a home whose Tender instance", &format!("home={}", second.home())]).await;
-    let hosts = first.every::<Host>().await;
+    let hosts = first.list::<Host>().await;
     assert!(hosts.iter().all(|host| host.spec.display_name != "second"), "the unlisted home's records were copied: {hosts:?}");
 
     first.apply::<FleetDesignation>(FLEET_DESIGNATION_NAME, designation(&[&home, &unlisted], &[])).await;
@@ -300,7 +301,7 @@ async fn a_second_home_joins_through_the_charter_alone_and_a_roll_keeps_both() {
     written_at_each_reaches_the_other(&first, &second, "first-rolled").await;
     let second = second.restart().await;
     written_at_each_reaches_the_other(&first, &second, "second-rolled").await;
-    let host = second.every::<Host>().await;
+    let host = second.list::<Host>().await;
     assert!(host.iter().all(|host| homeless(host).is_none()), "{host:?}");
 }
 

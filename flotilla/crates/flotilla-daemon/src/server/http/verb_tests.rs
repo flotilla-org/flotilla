@@ -24,7 +24,7 @@ use flotilla_protocol::{
     table::{Message, Row},
     CallerProcess, CommandCaller, PrincipalRef,
 };
-use flotilla_resources::{ConvoySpec, PROJECT_LABEL, ROLE_LABEL};
+use flotilla_resources::{convoy_reads, ConvoySpec};
 use flotilla_schema::{Kind as SchemaKind, Table};
 use flotilla_state_machines::{
     machines::convoy::{Convoy as StateConvoy, ConvoyLabel},
@@ -40,7 +40,8 @@ use tracing_subscriber::layer::SubscriberExt;
 use super::{auth::PeerEvidence, CallerAuth, HttpRouter, ListenerOrigin, LoginStore};
 use crate::server::{
     caller::PeerCredential,
-    tables::{self, Held},
+    tables::Held,
+    tests::convoys_table,
     verbs::{
         self,
         catalog::Subjects,
@@ -130,7 +131,7 @@ struct Rows(BTreeMap<String, Row>);
 #[async_trait]
 impl Subjects for Rows {
     fn table(&self, kind: Kind) -> Option<Table> {
-        (kind == Kind::Convoy).then(|| tables::descriptor("convoys", tables::SubjectTables::registered().of_table("convoys").as_ref()))
+        (kind == Kind::Convoy).then(convoys_table)
     }
 
     async fn held(&self, _namespace: &str, address: &Address) -> Result<Held, String> {
@@ -539,12 +540,9 @@ async fn requests_that_do_not_fit_the_verb_are_refused_whole() {
 async fn convoy_explain_finds_a_convoy_by_its_record_name_or_role() {
     let (_dir, daemon) = super::super::tests::empty_daemon().await;
     // An explanation reads the convoy's messages.
-    let namespace = daemon.provisioning_namespace().await;
-    let labels = BTreeMap::from([(ROLE_LABEL.to_owned(), "fix-3774".to_owned()), (PROJECT_LABEL.to_owned(), "flotilla".to_owned())]);
+    let _namespace = daemon.provisioning_namespace().await;
     let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("flotilla".into()).role("fix-3774".into()).build();
-    let mut convoy =
-        flotilla_engine_convoys_testkit::convoy(&namespace, "convoy-0123", spec, flotilla_engine_convoys_testkit::single_agent("coder"));
-    convoy.metadata.labels = labels;
+    let convoy = flotilla_engine_convoys_testkit::convoy("convoy-0123", spec, flotilla_engine_convoys_testkit::single_agent("coder"));
     let launch = admit_convoy(&daemon, convoy).await;
     let router =
         HttpRouter::for_daemon(Arc::clone(&daemon), Arc::new(LoginStore::new(daemon.clock_for_scenarios())), ListenerOrigin::default())
@@ -592,25 +590,24 @@ async fn a_convoy_rows_address_acts_on_that_rows_convoy() {
     let namespace = daemon.provisioning_namespace().await;
     let reads = daemon.resource_reads();
     let engine = daemon.convoy_engine_path();
-    let mut retired = None;
-    for (record, role, landed) in [("lander", "coder", false), ("convoy-1", "lander", true), ("convoy-2", "lander", false)] {
-        let labels = BTreeMap::from([(ROLE_LABEL.to_owned(), role.to_owned()), (PROJECT_LABEL.to_owned(), "flotilla".to_owned())]);
+    let mut retired = BTreeMap::new();
+    let launches =
+        [("lander", "coder", false), ("convoy-1", "lander", true), ("convoy-2", "lander", false), ("convoy-3", "reviewer", true)];
+    for (record, role, landed) in launches {
         let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("flotilla".into()).role(role.into()).build();
-        let mut convoy =
-            flotilla_engine_convoys_testkit::convoy(&namespace, record, spec, flotilla_engine_convoys_testkit::single_agent("coder"));
-        convoy.metadata.labels = labels;
+        let convoy = flotilla_engine_convoys_testkit::convoy(record, spec, flotilla_engine_convoys_testkit::single_agent("coder"));
         let launch = admit_convoy(&daemon, convoy).await;
         if landed {
             // An operator keeps its work and it is delivered: an ended holder of `lander`.
-            let convoy = reads.keyed::<flotilla_resources::Convoy>().get(&namespace, &launch).await.expect("convoy");
+            let convoy = convoy_reads::held(daemon.lifecycle_reads().as_ref(), &launch).expect("convoy");
             let scope = flotilla_resources::convoy::engine::VerdictScope { vessel: "work".to_string(), role: None };
-            engine.keep_by_verdict(&convoy, &scope, "operator", "landed").await.expect("keep the work");
+            engine.keep_by_verdict(&convoy.launch, &scope, "operator", "landed").await.expect("keep the work");
             let evidence = flotilla_resources::convoy::engine::SettlementEvidence::after(engine.position().expect("position"));
             // Delivery ends it; the home's retirement follower retires it, nothing holding it,
             // so the listing below waits for that write rather than racing the follower.
             let mut convoy_writes =
                 EngineWatch::start(daemon.decided_store(), [<Resource<StateConvoy> as SchemaKind>::CODE]).expect("watch the convoy kind");
-            engine.deliver(&convoy, "claim", &evidence).await.expect("deliver");
+            engine.deliver(&convoy.launch, "claim", &evidence).await.expect("deliver");
             let retirement = async {
                 while daemon.engine_convoys().get(record).expect("the log reads").expect("held").label() != ConvoyLabel::Retired {
                     convoy_writes.woken().await;
@@ -618,10 +615,9 @@ async fn a_convoy_rows_address_acts_on_that_rows_convoy() {
                 }
             };
             tokio::time::timeout(std::time::Duration::from_secs(30), retirement).await.expect("the follower retires the delivered convoy");
-            retired = Some(launch);
+            retired.insert(role, launch);
         }
     }
-    let retired = retired.expect("the landed convoy");
     let mut registry = VerbRegistry::new();
     flotilla_store::register_subjects(&mut registry).unwrap();
     registry.register(Records).unwrap();
@@ -632,7 +628,7 @@ async fn a_convoy_rows_address_acts_on_that_rows_convoy() {
         .registry(registry)
         .build()
         .into_router();
-    // The landed convoy retired: the table lists the live two, as a listing does.
+    // The landed convoys retired: the table lists the live two, as a listing does.
     let rows = rows(&router, &format!("/tables/convoys/rows?namespace={namespace}")).await;
     assert_eq!(rows.len(), 2);
     for row in rows {
@@ -641,12 +637,17 @@ async fn a_convoy_rows_address_acts_on_that_rows_convoy() {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!((&body["outcomes"][0]["status"], &body["outcomes"][0]["result"]), (&json!("done"), &row["metadata.name"]), "{body}");
     }
-    // Its record address still acts on it, read by name.
-    let identity = flotilla_store::ConvoyIdentity { record: &retired, role: Some("lander"), project: Some("flotilla"), terminal: true };
-    let address = identity.address().expect("the retired convoy's record address").to_string();
-    let (status, body) = invoke(&router, CallerAuth::Bearer, "convoy.record", json!({"invocation": "r", "subjects": [address]})).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!((&body["outcomes"][0]["status"], &body["outcomes"][0]["result"]), (&json!("done"), &json!(retired)), "{body}");
+    // A retired convoy's record address still acts on it, and so does its role's while no other
+    // convoy holds the role: a caller still waiting on it by its role learns how it ended (#5152).
+    let named = |name: &str| Address::project("flotilla").and_then(|project| project.child(Kind::Convoy, name)).expect("an address");
+    for (address, role) in
+        [(named(&retired["lander"]), "lander"), (named(&retired["reviewer"]), "reviewer"), (named("reviewer"), "reviewer")]
+    {
+        let request = json!({"invocation": "r", "subjects": [address.to_string()]});
+        let (status, body) = invoke(&router, CallerAuth::Bearer, "convoy.record", request).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!((&body["outcomes"][0]["status"], &body["outcomes"][0]["result"]), (&json!("done"), &json!(retired[role])), "{body}");
+    }
 }
 
 /// A read verb on an agent session, answering with its session's record name.
@@ -756,21 +757,19 @@ fn routed(daemon: &Arc<InProcessDaemon>) -> Router {
 #[tokio::test]
 async fn convoy_abandon_abandons_each_live_convoy_and_not_a_landed_one() {
     let (_dir, daemon) = super::super::tests::empty_daemon().await;
-    let namespace = daemon.provisioning_namespace().await;
-    let reads = daemon.resource_reads();
+    let _namespace = daemon.provisioning_namespace().await;
     let engine = daemon.convoy_engine_path();
     let mut launches = Vec::new();
     for record in ["convoy-a", "convoy-b", "convoy-l"] {
         let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("flotilla".into()).build();
-        let convoy =
-            flotilla_engine_convoys_testkit::convoy(&namespace, record, spec, flotilla_engine_convoys_testkit::single_agent("coder"));
+        let convoy = flotilla_engine_convoys_testkit::convoy(record, spec, flotilla_engine_convoys_testkit::single_agent("coder"));
         launches.push(admit_convoy(&daemon, convoy).await);
     }
-    let landed = reads.keyed::<flotilla_resources::Convoy>().get(&namespace, &launches[2]).await.expect("convoy");
+    let landed = convoy_reads::held(daemon.lifecycle_reads().as_ref(), &launches[2]).expect("convoy");
     let scope = flotilla_resources::convoy::engine::VerdictScope { vessel: "work".to_string(), role: None };
-    engine.keep_by_verdict(&landed, &scope, "operator", "landed").await.expect("keep the work");
+    engine.keep_by_verdict(&landed.launch, &scope, "operator", "landed").await.expect("keep the work");
     let evidence = flotilla_resources::convoy::engine::SettlementEvidence::after(engine.position().expect("position"));
-    engine.deliver(&landed, "claim", &evidence).await.expect("deliver");
+    engine.deliver(&landed.launch, "claim", &evidence).await.expect("deliver");
     let router = routed(&daemon);
 
     let verbs = rows(&router, "/tables/verbs/rows").await;
@@ -789,8 +788,8 @@ async fn convoy_abandon_abandons_each_live_convoy_and_not_a_landed_one() {
     assert_eq!(body["outcomes"], json!([{"subject": subjects[0], "status": "done"}, {"subject": subjects[1], "status": "done"}]));
     captured_fixture("convoy.abandon.invoke.ndjson", &ndjson(&[request, body]));
     for launch in &launches[..2] {
-        let convoy = reads.keyed::<flotilla_resources::Convoy>().get(&namespace, launch).await.expect("convoy");
-        assert_eq!(convoy.status.map(|status| status.phase), Some(flotilla_resources::ConvoyPhase::Abandoned), "{launch}");
+        let convoy = convoy_reads::held(daemon.lifecycle_reads().as_ref(), launch).expect("convoy");
+        assert_eq!(convoy.phase, flotilla_resources::ConvoyPhase::Abandoned, "{launch}");
     }
 
     let subject = address(&launches[2]);
@@ -798,8 +797,8 @@ async fn convoy_abandon_abandons_each_live_convoy_and_not_a_landed_one() {
     let (status, body) = invoke(&router, CallerAuth::Bearer, "convoy.abandon", request).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["outcomes"], json!([{"subject": subject, "status": "not_applicable", "condition": ".status.phase != Landed"}]));
-    let convoy = reads.keyed::<flotilla_resources::Convoy>().get(&namespace, &launches[2]).await.expect("convoy");
-    assert_eq!(convoy.status.map(|status| status.phase), Some(flotilla_resources::ConvoyPhase::Landed));
+    let convoy = convoy_reads::held(daemon.lifecycle_reads().as_ref(), &launches[2]).expect("convoy");
+    assert_eq!(convoy.phase, flotilla_resources::ConvoyPhase::Landed);
 }
 
 // Behaviour (#4783): the fleet's dispatch weights are edited through the general verb route on
@@ -1000,8 +999,7 @@ async fn a_bound_row_subject_picks_one_convoys_vessels() {
     let mut launches = Vec::new();
     for record in ["convoy-a", "convoy-b"] {
         let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("flotilla".into()).build();
-        let convoy =
-            flotilla_engine_convoys_testkit::convoy(&namespace, record, spec, flotilla_engine_convoys_testkit::single_agent("coder"));
+        let convoy = flotilla_engine_convoys_testkit::convoy(record, spec, flotilla_engine_convoys_testkit::single_agent("coder"));
         launches.push(admit_convoy(&daemon, convoy).await);
     }
     let engine = engine(&daemon);

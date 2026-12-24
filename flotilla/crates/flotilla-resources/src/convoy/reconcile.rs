@@ -5,27 +5,27 @@ use flotilla_protocol::{Leaf, LeafAddress};
 use serde::{Deserialize, Serialize};
 
 use super::{
-    expected_change_request_leaves, expected_checkout_refs, instantiate_exit, unaddressed_change_requests, Convoy, ConvoyPhase,
+    expected_change_request_leaves, expected_checkout_refs, instantiate_exit, unaddressed_change_requests, ConvoyPhase,
     CrewCompletionRefusalCause, InstantiatedExit, VesselRequirement, WorkflowSnapshot,
 };
 use crate::{
     address::leaf_record_name,
     checkout_records::CheckoutRecord,
+    convoy_reads::ConvoyRead,
     resource::ResourceObject,
     vessel_records::VesselRecord,
     workflow_template::{validate, visit_template_tokens, CrewSource, CrewSpec, ExitDeclaration},
     ChangeRequest, ChangeRequestLeafSubject, ForgeSpec, InputValue, ObservedChangeRequestState, RepositoryKey, ThreeValue,
-    ENSURED_FROM_ANNOTATION,
 };
 
-pub fn is_ensured(convoy: &ResourceObject<Convoy>) -> bool {
-    convoy.metadata.annotations.contains_key(ENSURED_FROM_ANNOTATION)
+pub fn is_ensured(convoy: &ConvoyRead) -> bool {
+    convoy.launch.ensured_from().is_some()
 }
 
 /// Whether an ensure keeps `convoy` existing: it carries the ensure it was admitted or adopted
 /// under, or the annotation naming it. Standing is a property of the convoy, not its workflow.
-pub fn is_standing(convoy: &ResourceObject<Convoy>) -> bool {
-    is_ensured(convoy) || convoy.status.as_ref().is_some_and(|status| status.ensure_admission.is_some())
+pub fn is_standing(convoy: &ConvoyRead) -> bool {
+    is_ensured(convoy) || convoy.launch.standing()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,25 +98,14 @@ pub enum UnmetSettlementExpectation {
         subject: String,
         message: String,
     },
-    MissingObservedRef {
-        reference: String,
-    },
-    StaleObservedRef {
-        reference: String,
-        observed_at: String,
-    },
-    ObservedDigestMismatch {
-        reference: String,
-        claimed: String,
-        observed: String,
-    },
 }
 
 /// Each repository of `convoy` whose change request landed on a target other than the one it
 /// declared, as the landing evidence of its checkout in `checkouts` shows.
-pub fn target_mismatches(convoy: &ResourceObject<Convoy>, checkouts: &BTreeMap<String, CheckoutRecord>) -> Vec<super::TargetMismatch> {
+pub fn target_mismatches(convoy: &ConvoyRead, checkouts: &BTreeMap<String, CheckoutRecord>) -> Vec<super::TargetMismatch> {
     convoy
-        .spec
+        .launch
+        .admission
         .repositories
         .iter()
         .filter_map(|repository| {
@@ -195,51 +184,31 @@ pub struct LandingSettlement {
 /// the launch's vessel launches, ended or not: their ends are what discharge an unread checkout.
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate_landing_settlement(
-    convoy: &ResourceObject<Convoy>,
+    convoy: &ConvoyRead,
     checkouts: &BTreeMap<String, CheckoutRecord>,
     vessels: &[VesselRecord],
     change_requests: &BTreeMap<String, ResourceObject<ChangeRequest>>,
     forges: &[ForgeSpec],
     change_request_stale_after: std::time::Duration,
-    landing_evidence_stale_after: std::time::Duration,
     now: DateTime<Utc>,
 ) -> SettlementEvaluation {
-    evaluate_landing_settlement_with_disposition(
-        convoy,
-        checkouts,
-        vessels,
-        change_requests,
-        forges,
-        change_request_stale_after,
-        landing_evidence_stale_after,
-        now,
-    )
-    .evaluation
+    evaluate_landing_settlement_with_disposition(convoy, checkouts, vessels, change_requests, forges, change_request_stale_after, now)
+        .evaluation
 }
 
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate_landing_settlement_with_disposition(
-    convoy: &ResourceObject<Convoy>,
+    convoy: &ConvoyRead,
     checkouts: &BTreeMap<String, CheckoutRecord>,
     vessels: &[VesselRecord],
     change_requests: &BTreeMap<String, ResourceObject<ChangeRequest>>,
     forges: &[ForgeSpec],
     change_request_stale_after: std::time::Duration,
-    landing_evidence_stale_after: std::time::Duration,
     now: DateTime<Utc>,
 ) -> LandingSettlement {
-    let mut result = evaluate_exit_with_disposition(
-        convoy,
-        checkouts,
-        vessels,
-        change_requests,
-        forges,
-        change_request_stale_after,
-        landing_evidence_stale_after,
-        now,
-    );
-    if let Some(status) = convoy.status.as_ref().filter(|status| status.phase != ConvoyPhase::Landed) {
-        result.evaluation.promises = status.promises.values().flat_map(BTreeMap::values).flatten().cloned().collect();
+    let mut result = evaluate_exit_with_disposition(convoy, checkouts, vessels, change_requests, forges, change_request_stale_after, now);
+    if convoy.phase != ConvoyPhase::Landed {
+        result.evaluation.promises = convoy.promises().cloned().collect();
         if result.evaluation.promises.iter().any(|p| !p.state.terminal()) {
             result.evaluation.satisfied = false;
             result.disposition = None;
@@ -248,27 +217,21 @@ pub fn evaluate_landing_settlement_with_disposition(
     result
 }
 
-#[allow(clippy::too_many_arguments)]
 fn evaluate_exit_with_disposition(
-    convoy: &ResourceObject<Convoy>,
+    convoy: &ConvoyRead,
     checkouts: &BTreeMap<String, CheckoutRecord>,
     vessels: &[VesselRecord],
     change_requests: &BTreeMap<String, ResourceObject<ChangeRequest>>,
     forges: &[ForgeSpec],
     change_request_stale_after: std::time::Duration,
-    landing_evidence_stale_after: std::time::Duration,
     now: DateTime<Utc>,
 ) -> LandingSettlement {
     // Landed materialises a recognised terminal outcome (ADR 0021). Its
     // evidence may subsequently be collected by the checkout authority or
     // change-request GC; consulting it again would turn settled history into
-    // a missing-record hold. Legacy Landed records need no new receipt.
-    if let Some(status) = convoy.status.as_ref().filter(|status| status.phase == ConvoyPhase::Landed) {
-        if let Some(evaluation) = &status.landing_settlement {
-            return LandingSettlement { evaluation: evaluation.clone(), disposition: status.disposition.clone() };
-        }
-        let mode = match status.disposition.as_deref() {
-            Some("observed-digest") => SettlementMode::ObservedDigest,
+    // a missing-record hold.
+    if convoy.phase == ConvoyPhase::Landed {
+        let mode = match convoy.disposition() {
             Some("claim") => SettlementMode::ClaimExit,
             // This is a diagnostic label for legacy or unrecognised dispositions;
             // Landed itself records the recognised terminal settlement.
@@ -276,32 +239,24 @@ fn evaluate_exit_with_disposition(
         };
         return LandingSettlement {
             evaluation: SettlementEvaluation::builder().mode(mode).satisfied(true).unmet(Vec::new()).build(),
-            disposition: status.disposition.clone(),
+            disposition: convoy.disposition().map(str::to_owned),
         };
     }
-    let observed_digest = evaluate_observed_digest_anchor(convoy, checkouts, landing_evidence_stale_after, now);
     let expected = expected_checkout_refs(convoy, checkouts.keys().map(String::as_str));
     let unheld = unheld_declared_repositories(convoy, checkouts);
     let discovery_pending = !(expected.is_empty() && unheld.is_empty())
-        && convoy.status.as_ref().is_some_and(|status| {
-            status.branch_subject_scan_at.is_none()
-                && status
-                    .workflow_snapshot
-                    .as_ref()
-                    .and_then(|snapshot| snapshot.exit.as_ref())
-                    .is_some_and(|exit| matches!(exit, ExitDeclaration::Table(_)))
-                // A known subject lets the exit table decide settlement. Old
-                // scan failures remain diagnostic, including stored pre-fix state.
-                && expected_change_request_leaves(convoy, forges).is_ok_and(|leaves| leaves.is_empty())
-        });
+        && convoy.notes.branch_subject_scan_at.is_none()
+        && matches!(convoy.workflow().exit, Some(ExitDeclaration::Table(_)))
+        // A known subject lets the exit table decide settlement; a scan failure stays diagnostic.
+        && expected_change_request_leaves(convoy, forges).is_ok_and(|leaves| leaves.is_empty());
     if discovery_pending {
         return LandingSettlement {
             evaluation: SettlementEvaluation::builder()
                 .mode(SettlementMode::WorldTerminal)
                 .satisfied(false)
                 .unmet(vec![UnmetSettlementExpectation::SubjectDiscoveryPending {
-                    convoy: convoy.metadata.name.clone(),
-                    error: convoy.status.as_ref().and_then(|status| status.branch_subject_scan_error.clone()),
+                    convoy: convoy.name().to_owned(),
+                    error: convoy.notes.branch_subject_scan_error.clone(),
                 }])
                 .build(),
             disposition: None,
@@ -319,7 +274,7 @@ fn evaluate_exit_with_disposition(
                 message: format!("the change request has no address: {}", unresolved.error),
             })
             .collect::<Vec<_>>(),
-        Err(message) => vec![UnmetSettlementExpectation::InvalidCondition { subject: convoy.metadata.name.clone(), message }],
+        Err(message) => vec![UnmetSettlementExpectation::InvalidCondition { subject: convoy.name().to_owned(), message }],
     };
     if !unmet.is_empty() {
         return LandingSettlement {
@@ -334,7 +289,7 @@ fn evaluate_exit_with_disposition(
                 evaluation: SettlementEvaluation::builder()
                     .mode(SettlementMode::WorldTerminal)
                     .satisfied(false)
-                    .unmet(vec![UnmetSettlementExpectation::InvalidCondition { subject: convoy.metadata.name.clone(), message }])
+                    .unmet(vec![UnmetSettlementExpectation::InvalidCondition { subject: convoy.name().to_owned(), message }])
                     .build(),
                 disposition: None,
             };
@@ -342,9 +297,6 @@ fn evaluate_exit_with_disposition(
     };
     let entries = match exit {
         InstantiatedExit::None => {
-            if let Some(observed_digest) = observed_digest {
-                return observed_digest;
-            }
             return LandingSettlement {
                 evaluation: SettlementEvaluation::builder().mode(SettlementMode::NoExit).satisfied(false).unmet(Vec::new()).build(),
                 disposition: None,
@@ -367,7 +319,7 @@ fn evaluate_exit_with_disposition(
     let evaluate_terminal = |leaf: &Leaf| {
         if !matches!(leaf.address, LeafAddress::ChangeRequest { .. }) {
             return Err(UnmetSettlementExpectation::InvalidCondition {
-                subject: convoy.metadata.name.clone(),
+                subject: convoy.name().to_owned(),
                 message: "exit table leaf did not address a change request".to_string(),
             });
         }
@@ -467,8 +419,13 @@ fn evaluate_exit_with_disposition(
     for name in expected {
         match checkouts.get(&name) {
             None => {
-                let adopted =
-                    convoy.spec.adopted_checkout_refs.iter().find(|(_, adopted)| **adopted == name).map(|(repository, _)| repository);
+                let adopted = convoy
+                    .launch
+                    .admission
+                    .adopted_checkout_refs
+                    .iter()
+                    .find(|(_, adopted)| **adopted == name)
+                    .map(|(repository, _)| repository);
                 unread(UnmetSettlementExpectation::MissingCheckout { checkout: name }, adopted)
             }
             Some(checkout) if !checkout.reading.is_ready() && !checkout.reading.ended() => {
@@ -497,12 +454,6 @@ fn evaluate_exit_with_disposition(
         })
         .collect();
     let satisfied = disposition.is_some() && unmet.is_empty();
-    if !satisfied {
-        if let Some(mut observed_digest) = observed_digest {
-            observed_digest.evaluation.subjects = subjects;
-            return observed_digest;
-        }
-    }
     LandingSettlement {
         evaluation: SettlementEvaluation::builder()
             .subjects(subjects)
@@ -515,86 +466,19 @@ fn evaluate_exit_with_disposition(
     }
 }
 
-/// The Done crews' claims whose head digests anchor settlement (mode
-/// ObservedDigest), with or without a declared exit. Stall evidence shares
-/// this predicate so a digest-anchored convoy is never read as standing.
-pub fn observed_digest_claims(status: &super::ConvoyStatus) -> Vec<&crate::SettlementClaimEvidence> {
-    status
-        .crew_work
-        .values()
-        .flat_map(BTreeMap::values)
-        .filter(|work| work.phase == crate::CrewWorkPhase::Done)
-        .filter_map(|work| work.claim_evidence.as_ref())
-        .collect()
-}
-
-fn evaluate_observed_digest_anchor(
-    convoy: &ResourceObject<Convoy>,
-    checkouts: &BTreeMap<String, CheckoutRecord>,
-    stale_after: std::time::Duration,
-    now: DateTime<Utc>,
-) -> Option<LandingSettlement> {
-    let claims = observed_digest_claims(convoy.status.as_ref()?);
-    if claims.is_empty() {
-        return None;
-    }
-
-    let mut unmet = Vec::new();
-    for claim in claims {
-        // A checkout's inspection reads its own branch's ref on its remote.
-        let branch = claim.refs.head.strip_prefix("refs/heads/").unwrap_or(&claim.refs.head);
-        // A checkout that has ended confirms nothing: it is no longer inspected.
-        let observations = checkouts
-            .values()
-            .filter(|checkout| !checkout.reading.ended() && checkout.branch() == branch)
-            .filter_map(|checkout| {
-                let integration = checkout.integration.as_ref()?;
-                Some((integration.inspection.remote_digest.as_ref()?, integration))
-            })
-            .collect::<Vec<_>>();
-        // Staleness here is replication freshness, not inspection freshness: `confirmed_at` is now
-        // for this home's checkouts and the replication watermark for another home's, so the ref
-        // goes stale only while its home's records lag. It does not say when the checkout was last
-        // inspected (`inspected_at`). Judging by inspection time waits on a way to see other homes'
-        // inspections that changed nothing, and on something to re-inspect a stale ref.
-        let Some((digest, integration)) = observations.into_iter().max_by_key(|(_, integration)| integration.confirmed_at) else {
-            unmet.push(UnmetSettlementExpectation::MissingObservedRef { reference: claim.refs.head.clone() });
-            continue;
-        };
-        if !integration.confirmed_within(now, stale_after) {
-            unmet.push(UnmetSettlementExpectation::StaleObservedRef {
-                reference: claim.refs.head.clone(),
-                observed_at: integration.confirmed_at.to_rfc3339(),
-            });
-        } else if *digest != claim.claimed_head_digest {
-            unmet.push(UnmetSettlementExpectation::ObservedDigestMismatch {
-                reference: claim.refs.head.clone(),
-                claimed: claim.claimed_head_digest.clone(),
-                observed: digest.clone(),
-            });
-        }
-    }
-    let satisfied = unmet.is_empty();
-    Some(LandingSettlement {
-        evaluation: SettlementEvaluation::builder().mode(SettlementMode::ObservedDigest).satisfied(satisfied).unmet(unmet).build(),
-        disposition: satisfied.then(|| "observed-digest".to_string()),
-    })
-}
-
 /// The repositories `convoy`'s frozen vessels declare a checkout of (a vessel's own scope, or every
 /// repository of the convoy) that neither an adopted ref nor a checkout in `held` stands for yet. A
 /// checkout's name is chosen only when its vessel is placed, so until then the declaration is all
 /// that says one is expected.
-fn unheld_declared_repositories(convoy: &ResourceObject<Convoy>, held: &BTreeMap<String, CheckoutRecord>) -> BTreeSet<RepositoryKey> {
-    let Some(snapshot) = convoy.status.as_ref().and_then(|status| status.workflow_snapshot.as_ref()) else { return BTreeSet::new() };
+fn unheld_declared_repositories(convoy: &ConvoyRead, held: &BTreeMap<String, CheckoutRecord>) -> BTreeSet<RepositoryKey> {
     let mut declared = BTreeSet::new();
-    for vessel in &snapshot.vessels {
+    for vessel in &convoy.workflow().vessels {
         match &vessel.repository_refs {
             Some(scope) => declared.extend(scope.iter().cloned()),
-            None => declared.extend(convoy.spec.repositories.iter().map(|repository| repository.repo_ref.clone())),
+            None => declared.extend(convoy.launch.admission.repositories.iter().map(|repository| repository.repo_ref.clone())),
         }
     }
-    for repository in convoy.spec.adopted_checkout_refs.keys() {
+    for repository in convoy.launch.admission.adopted_checkout_refs.keys() {
         declared.remove(repository);
     }
     for checkout in held.values() {
@@ -607,15 +491,17 @@ fn unheld_declared_repositories(convoy: &ResourceObject<Convoy>, held: &BTreeMap
 /// `repository` (its own scope, or every repository of the convoy), when the work is complete
 /// and each such vessel has launched and all its launches have ended; `None` otherwise. A vessel
 /// with no launch has not ended: it has not been created yet.
-fn ended_readers(convoy: &ResourceObject<Convoy>, vessels: &[VesselRecord], repository: &RepositoryKey) -> Option<Vec<EndedVessel>> {
-    let status = convoy.status.as_ref().filter(|status| status.phase == ConvoyPhase::Landing)?;
-    let snapshot = status.workflow_snapshot.as_ref()?;
-    let readers = snapshot
+fn ended_readers(convoy: &ConvoyRead, vessels: &[VesselRecord], repository: &RepositoryKey) -> Option<Vec<EndedVessel>> {
+    if convoy.phase != ConvoyPhase::Landing {
+        return None;
+    }
+    let readers = convoy
+        .workflow()
         .vessels
         .iter()
         .filter(|vessel| match &vessel.repository_refs {
             Some(scope) => scope.contains(repository),
-            None => convoy.spec.repositories.iter().any(|declared| &declared.repo_ref == repository),
+            None => convoy.launch.admission.repositories.iter().any(|declared| &declared.repo_ref == repository),
         })
         .map(|vessel| vessel.name.as_str())
         .collect::<Vec<_>>();
@@ -624,7 +510,7 @@ fn ended_readers(convoy: &ResourceObject<Convoy>, vessels: &[VesselRecord], repo
     }
     let mut ended = Vec::new();
     for work in readers {
-        let launches = vessels.iter().filter(|vessel| vessel.convoy == convoy.metadata.name && vessel.work() == work).collect::<Vec<_>>();
+        let launches = vessels.iter().filter(|vessel| vessel.convoy == convoy.name() && vessel.work() == work).collect::<Vec<_>>();
         if launches.is_empty() || !launches.iter().all(|launch| launch.reading.ended()) {
             return None;
         }

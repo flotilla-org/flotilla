@@ -452,8 +452,9 @@ systemctl --user daemon-reload && systemctl --user reload drydockd.service && sy
 ## The scenario
 
 `scenario` drives only the installed `flotilla` CLI, here and on the peer over
-ssh. It does not poll: it waits with `flotilla wait`, or lists a kind and watches
-it. Each step has a deadline (the whole run defaults to 15 minutes):
+ssh, except that it watches the `convoys` table on this daemon's socket for the launch
+its dispatch becomes. It does not poll: it waits with `flotilla wait`, or lists a kind
+and watches it. Each step has a deadline (the whole run defaults to 15 minutes):
 
 1. the daemon answers and names its local Host, and drydockd answers on its socket: a
    vessel is launched through drydockd's API with a `docker_engine` instance's launch

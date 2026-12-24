@@ -23,10 +23,10 @@ use flotilla_provisioning::{
 use flotilla_resources::{
     checkout_integration::convoy_change_request_id,
     checkout_records::{CheckoutHolder, Inspection},
-    vessel_reads, CheckoutSpec, CloneCredentials, Convoy, Forge, LandedEvidence, RepositorySpec, ResourceError,
+    convoy_reads, vessel_reads, CheckoutSpec, CloneCredentials, Forge, LandedEvidence, RepositorySpec,
 };
 use flotilla_state_machines::machines::message::{MessageBody, RequestBody};
-use flotilla_store::kind_ports::{KindKeyed, KindQueried};
+use flotilla_store::kind_ports::KindQueried;
 use flotilla_vcs::{
     checkout_integration::RecordedAssociation,
     vcs::{CheckoutMaterialisationError, LocalCloneRequest},
@@ -157,12 +157,11 @@ impl BranchValidation for ForgeBranchValidation {
     }
 }
 
-/// A checkout's inputs from its holder Convoy's old record: whether it continues the
+/// A checkout's inputs from its holder convoy: whether it continues the
 /// repository's branch, the repository's URL, the change request bound to or found for its
 /// branch, and, for a fresh clone, the credential grants of the vessel whose environment it is
 /// cloned into, from the convoy's frozen requirement.
 pub(super) struct ConvoyHolderInputs {
-    pub(super) convoys: Arc<dyn KindKeyed<Convoy>>,
     pub(super) forges: Arc<dyn KindQueried<Forge>>,
     pub(super) namespace: String,
     pub(super) lifecycle_reads: Arc<dyn LifecycleReads>,
@@ -191,15 +190,14 @@ impl ConvoyHolderInputs {
 impl HolderInputs for ConvoyHolderInputs {
     async fn inputs(&self, holder: Option<&CheckoutHolder>, spec: &CheckoutSpec) -> Result<CheckoutInputs, String> {
         let Some(CheckoutHolder::Convoy(launch)) = holder else { return Ok(CheckoutInputs::default()) };
-        // The holder is a launch (`<launch_of>#<n>`), and the Convoy views are named by their launch.
+        // The holder is a launch (`<launch_of>#<n>`).
         let owner = Some(flotilla_resources::checkout_records::launched(launch).to_owned());
-        let convoy = match self.convoys.get_read(&self.namespace, launch).await {
-            Ok(convoy) => convoy.object,
-            // A holder with no record supplies nothing but its name.
-            Err(ResourceError::NotFound { .. }) => return Ok(CheckoutInputs { owner, ..CheckoutInputs::default() }),
-            Err(error) => return Err(format!("read convoy {launch}: {error}")),
+        // A holder with no record supplies nothing but its name.
+        let Some(convoy) = convoy_reads::get(self.lifecycle_reads.as_ref(), launch)? else {
+            return Ok(CheckoutInputs { owner, ..CheckoutInputs::default() });
         };
-        let forges = flotilla_store::forges_named_by(&*self.forges, &self.namespace, &convoy)
+        // The Forges its repositories, its change request or a subject it carries could name.
+        let forges = flotilla_store::forges_named_by(&*self.forges, &self.namespace, &(&convoy.launch.admission, &convoy.launch.subjects))
             .await
             .map_err(|error| format!("read forges: {error}"))?;
         let repo_ref = spec.repo_ref();
@@ -208,17 +206,18 @@ impl HolderInputs for ConvoyHolderInputs {
             CheckoutSpec::Worktree(_) | CheckoutSpec::Observed(_) => CloneCredentials::default(),
         };
         Ok(CheckoutInputs {
-            continuing: convoy.spec.continuation.as_ref() == Some(repo_ref),
+            continuing: convoy.launch.admission.continuation.as_ref() == Some(repo_ref),
             credentials,
             owner,
             repository_url: convoy
-                .spec
+                .launch
+                .admission
                 .repositories
                 .iter()
                 .find(|repository| repository.repo_ref == *repo_ref)
                 .map(|repository| repository.url.clone()),
             change_request: convoy_change_request_id(&convoy, repo_ref, &forges),
-            change_request_searched: convoy.status.as_ref().is_some_and(|status| status.branch_subject_scan_at.is_some()),
+            change_request_searched: convoy.notes.branch_subject_scan_at.is_some(),
         })
     }
 }

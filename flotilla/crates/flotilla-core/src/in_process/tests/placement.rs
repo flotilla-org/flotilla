@@ -7,7 +7,7 @@ use flotilla_protocol::HostName;
 use flotilla_provisioning_testkit::EngineReads;
 use flotilla_resources::terminal_records::{AgentLaunch, TerminalLaunchFacts, TerminalLaunchRequest, TerminalLaunchSource};
 use flotilla_resources::{
-    Convoy as ResourceConvoy, CredentialConsumer, CredentialGrant, CredentialGrantSelector, CredentialGrantSpec, CredentialLifecycle,
+    CredentialConsumer, CredentialGrant, CredentialGrantSelector, CredentialGrantSpec, CredentialLifecycle,
     CredentialPlacementRequirements, CredentialSource, CredentialSpec, CredentialSpecSpec, CrewSource, CrewSpec, FulfilmentFacts,
     FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, HarnessFacts, Host as ResourceHost, HostCondition, HostSpec, HostStatus,
     Project, ProjectSpec, ResourceProvenance, Selector, VesselRequirement, WorkflowTemplate, WorkflowTemplateSpec,
@@ -211,7 +211,7 @@ async fn remote_placement_resolves_replicated_credentials_before_admission() {
         .await
         .expect("placement should hold resolved credential");
 
-    assert!(matches!(resources.listed::<ResourceConvoy>().local("flotilla").await, Ok(list) if list.is_empty()));
+    assert!(super::support::here(&daemon.lifecycle_reads()).is_empty());
 }
 
 /// A request, harness needs included, naming a literal-image kind the host has not yet probed waits for the host's facts

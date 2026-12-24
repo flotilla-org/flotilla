@@ -32,7 +32,7 @@ use flotilla_resources::{
     lifecycle_reads::{ChangeCursor, CursorSince},
     promises::SubmissionVerdict,
     relaunches::launch_name,
-    ConvoyStatus, DiscoveredSubject, SubjectDiscovery, SubjectDiscoverySource,
+    DiscoveredSubject, SubjectDiscovery, SubjectDiscoverySource,
 };
 use flotilla_schema::{Code, CodeEnum, CreatedAt, Event, Identity, IndexQuery, Kind, KindCode, Timestamp};
 use flotilla_schema_sqlite::{stream::Service, Snapshot, StoreError};
@@ -133,8 +133,7 @@ impl EngineConvoyRecords {
     fn listing_of(&self, launches: Launches) -> Result<ConvoyListing, String> {
         let mut listing = ConvoyListing::default();
         // One its rows say has retired is left out as those that read are.
-        let retired = |launch: &Unreadable| launch.text::<Resource<Convoy>>("state") == Some(ConvoyLabel::Retired.code().as_str());
-        listing.unreadable.extend(launches.unreadable.iter().filter(|launch| !retired(launch)).map(|launch| undecoded(launch)));
+        listing.unreadable.extend(launches.unreadable.iter().map(|launch| undecoded(launch)).filter(|launch| !launch.retired));
         for launch in launches.found {
             match entry(&self.views, &self.stalls, launch, Retired::Skip).map_err(|error| format!("engine convoys: {error}"))? {
                 Some(Ok(record)) => listing.records.push(record),
@@ -164,12 +163,12 @@ impl EngineConvoyRecords {
 }
 
 impl ConvoyRecords for EngineConvoyRecords {
-    fn home(&self) -> &str {
-        &self.home
-    }
-
     fn codes(&self) -> Vec<KindCode> {
         followed_kinds().to_vec()
+    }
+
+    fn home(&self) -> &str {
+        &self.home
     }
 
     fn get(&self, name: &str, home: Option<&str>) -> Result<Option<ConvoyRecord>, String> {
@@ -320,7 +319,9 @@ impl ConvoyRecords for EngineConvoyRecords {
 
     fn every(&self) -> Result<ConvoyListing, String> {
         let read = self.read()?;
-        self.listing_of(read.homes().map(|home| read.every::<Resource<Convoy>>(home)).collect())
+        let listing = self.listing_of(read.homes().map(|home| read.every::<Resource<Convoy>>(home)).collect())?;
+        self.memory.set_unreadable(listing.unreadable.len() as u64);
+        Ok(listing)
     }
 
     fn failed_since(&self, since: DateTime<Utc>) -> Result<Vec<ConvoyRecord>, String> {
@@ -644,6 +645,7 @@ fn undecoded(launch: &Unreadable) -> UnreadableLaunch {
         role: role_of(launch),
         workflow_ref: text("workflow_ref"),
         created_at: launch.created_at.to_datetime(),
+        retired: launch.text::<Resource<Convoy>>("state") == Some(ConvoyLabel::Retired.code().as_str()),
         reason: launch.error().to_string(),
     }
 }
@@ -705,6 +707,7 @@ fn entry(
         role: None,
         workflow_ref: spec.workflow_ref.to_string(),
         created_at: admitted_at,
+        retired: is_retired,
         reason,
     };
     let admission = match AdmissionDocument::decode(convoy.name(), spec.admission.value().bytes()) {
@@ -712,8 +715,7 @@ fn entry(
         Err(error) => return Ok(Some(Err(unreadable(format!("convoy {}'s admission: {error}", convoy.name()))))),
     };
 
-    let status = ConvoyStatus { workflow_snapshot: Some(admission.workflow_snapshot.clone()), ..ConvoyStatus::default() };
-    let crews = map::Crews::of(&status);
+    let crews = map::Crews::admitted(&admission.workflow_snapshot);
     let crew_of = |seat: &flotilla_state_machines::machines::convoy::SeatName| match crews.crew(seat) {
         Some((work, role)) => (work.to_owned(), role.to_owned()),
         None => (seat.seat.to_string(), seat.role.to_string()),
