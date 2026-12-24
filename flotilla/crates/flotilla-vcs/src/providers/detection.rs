@@ -102,7 +102,7 @@ mod tests {
             (Ok("git version unknown".into()), None),
         ] {
             let runner = DiscoveryMockRunner::builder().on_run("git", &["--version"], output).build();
-            let assertions = git_binary_detector().detect(&runner, &TestEnvVars::default()).await;
+            let assertions = git_binary_detector().detect(&runner, &TestEnvVars::default()).await.expect("answered");
             let expected = match version {
                 Some(version) => EnvironmentAssertion::versioned_binary("git", "git", version),
                 None => EnvironmentAssertion::binary("git", "git"),
@@ -110,7 +110,7 @@ mod tests {
             assert_eq!(assertions, vec![expected]);
         }
         let runner = DiscoveryMockRunner::builder().on_run("git", &["--version"], Err("unavailable".into())).build();
-        assert!(git_binary_detector().detect(&runner, &TestEnvVars::default()).await.is_empty());
+        assert!(git_binary_detector().detect(&runner, &TestEnvVars::default()).await.expect("answered").is_empty());
     }
 
     // -- VcsRepoDetector --

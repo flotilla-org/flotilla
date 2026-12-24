@@ -396,7 +396,7 @@ mod tests {
         let credentials = ObservationCredentials::default();
         let runner = GhRunner(Mutex::default());
         // Seconds since the last read, the check made if any, and what the read is refused with.
-        let steps: [(u64, Option<Gh>, Option<&str>, Option<bool>); 9] = [
+        let steps = [
             (0, Some(Gh::Stalls), None, Some(true)),
             (1, None, None, Some(true)),
             (5, Some(Gh::CannotStart), None, Some(true)),
