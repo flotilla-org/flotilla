@@ -933,6 +933,8 @@ pub const KEY_SUBJECT_REPOSITORY: &str = "subject.repository";
 pub const KEY_CONVOY_HOME: &str = "flotilla.convoy.home";
 pub const KEY_CONVOY_NAME: &str = "flotilla.convoy.name";
 pub const KEY_CONVOY_PROJECT_REF: &str = "flotilla.convoy.project_ref";
+/// What flotilla says of a convoy's phase: of a failed one, why.
+pub const KEY_CONVOY_MESSAGE: &str = "flotilla.convoy.message";
 /// How `flotilla` names the daemon a subject was read from, as the arguments
 /// that go before its subcommand: a command about a row goes to the row's own
 /// fleet, whatever others this machine can use.
