@@ -7,26 +7,17 @@ use crate::{Fields, Verb};
 /// with no closing `}` is kept as written. `None` when the verb asks for no
 /// confirmation.
 pub fn confirm_text(verb: &Verb, row: &Fields) -> Option<String> {
-    confirm_text_with(verb, |column| {
-        Some(match row.get(column) {
-            Some(Value::String(cell)) => cell.clone(),
-            Some(Value::Null) | None => String::new(),
-            Some(cell) => cell.to_string(),
-        })
-    })
-}
-
-/// As [`confirm_text`], each `{column}` filled by `cell`, for a caller that
-/// has no row of the verb's subject. `None` too where `cell` gives none for
-/// one.
-pub fn confirm_text_with(verb: &Verb, mut cell: impl FnMut(&str) -> Option<String>) -> Option<String> {
     let template = verb.confirm.as_deref()?;
     let mut text = String::new();
     let mut rest = template;
     while let Some(open) = rest.find('{') {
         let Some(close) = rest[open..].find('}') else { break };
         text.push_str(&rest[..open]);
-        text.push_str(&cell(&rest[open + 1..open + close])?);
+        match row.get(&rest[open + 1..open + close]) {
+            Some(Value::String(cell)) => text.push_str(cell),
+            Some(Value::Null) | None => {}
+            Some(cell) => text.push_str(&cell.to_string()),
+        }
         rest = &rest[open + close + 1..];
     }
     text.push_str(rest);

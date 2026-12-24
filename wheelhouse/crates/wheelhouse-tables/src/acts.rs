@@ -5,7 +5,7 @@
 use binnacle_core::{ActionMark, Availability, Grid, Key, ParamValue};
 use binnacle_described::{decoded, VerbTarget};
 use binnacle_memory::PumpSource;
-use rigging_verbs::{confirm_text, confirm_text_with, Catalogue, Effect, Fields, Param, Picks, Verb};
+use rigging_verbs::{confirm_text, Catalogue, Effect, Fields, Param, Picks, Verb};
 
 use crate::described::Described;
 use crate::{Kind, Table};
@@ -222,14 +222,15 @@ fn confirm(verb: &Verb, target: &VerbTarget, row: &Fields) -> String {
     if !target.about {
         return confirm_text(verb, row).unwrap_or_default();
     }
-    if verb.confirm.is_none() {
-        return String::new();
-    }
+    let Some(template) = &verb.confirm else { return String::new() };
     let last = target.address.rsplit('/').next().unwrap_or_default();
     let value = last.split_once(':').map_or(last, |(_, value)| value);
     let name = decoded(value).unwrap_or_else(|| value.to_owned());
-    confirm_text_with(verb, |column| matches!(column, "name" | "metadata.name").then(|| name.clone()))
-        .unwrap_or_else(|| format!("{} {name}?", verb.label))
+    let asks = ["{metadata.name}", "{name}"].iter().fold(template.clone(), |asks, column| asks.replace(column, &name));
+    if asks.contains('{') {
+        return format!("{} {name}?", verb.label);
+    }
+    asks
 }
 
 fn act(catalogue: &Catalogue, verb: &Verb, availability: &Availability, confirm: String, given: impl Fn(&Param) -> bool) -> Act {
