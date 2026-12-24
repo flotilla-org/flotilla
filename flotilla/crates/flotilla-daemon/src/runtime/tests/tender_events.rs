@@ -4,8 +4,10 @@
 use flotilla_protocol::result_set::{front_door_publication_name, FRONT_DOOR_PUBLICATION_LABEL};
 use flotilla_provider_runtime::{ChannelLabel, HttpClient, ReqwestHttpClient};
 use flotilla_provisioning::engine::controller::{DoorChanges, DoorListener};
+use flotilla_provisioning_testkit::unreadable::unreadable;
 use flotilla_resources::{
     engine_records::{KindCode, KindRecords, LogPosition, Record, Since, Ticks, WriteError},
+    unreadable::UnreadableRecord,
     FleetDesignation, FleetDesignationSpec, FLEET_DESIGNATION_NAME,
 };
 use flotilla_test_support::TestSocketDir;
@@ -83,7 +85,8 @@ fn told_of(doors: &DoorChanges, replication: &Arc<Replication>) -> (Arc<DoorList
 }
 
 /// The fleet's designation as this host's store reads it: unreadable while it holds none. It stands
-/// in for the engine's port, the store's boundary, whose stored row a build may not decode.
+/// in for the engine's port, the store's boundary, whose stored row a build may not decode: a read
+/// by name is refused then, and a listing leaves it out.
 #[derive(Debug)]
 struct Designation(watch::Sender<Option<FleetDesignationSpec>>);
 
@@ -118,7 +121,11 @@ impl KindRecords<FleetDesignation> for Designation {
         self.read().map(Some)
     }
     async fn list(&self) -> Result<Vec<Record<FleetDesignation>>, String> {
-        self.read().map(|record| vec![record])
+        Ok(self.read().into_iter().collect())
+    }
+    async fn unreadable(&self) -> Result<Vec<UnreadableRecord>, String> {
+        let held = unreadable(KindCode::new("zz"), FLEET_DESIGNATION_NAME, &self.home(), &[]);
+        Ok(self.read().is_err().then_some(held).into_iter().collect())
     }
     async fn sources(&self) -> Result<Vec<Record<FleetDesignation>>, String> {
         self.list().await
@@ -133,7 +140,7 @@ impl KindRecords<FleetDesignation> for Designation {
         Ok(Since::Changed { names: BTreeSet::from([FLEET_DESIGNATION_NAME.to_owned()]), through: position.clone() })
     }
     async fn copies(&self, _name: &str) -> Result<Vec<Record<FleetDesignation>>, String> {
-        self.list().await
+        self.read().map(|record| vec![record])
     }
     async fn apply(
         &self,
