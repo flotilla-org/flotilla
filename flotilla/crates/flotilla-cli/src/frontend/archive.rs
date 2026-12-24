@@ -1,20 +1,10 @@
-use super::connection::{connect_cli_socket, host_daemon_socket_required};
-use crate::cli::args::{ArchiveSubCommand, Cli, CliPaths};
+use super::connection::connect_socket;
+use crate::cli::args::{ArchiveSubCommand, Cli};
 use color_eyre::Result;
 use flotilla_protocol::output::OutputFormat;
 
 pub async fn run_archive_command(cli: &Cli, command: ArchiveSubCommand, format: OutputFormat) -> Result<()> {
-    let CliPaths { config_dir, state_dir, socket_path } = cli.client_paths().map_err(|error| color_eyre::eyre::eyre!(error))?;
-    let remote = cli.remote_daemon().map_err(|error| color_eyre::eyre::eyre!(error))?;
-    let daemon = connect_cli_socket(
-        remote.as_ref(),
-        &socket_path,
-        &config_dir,
-        &state_dir,
-        host_daemon_socket_required(std::env::var_os("FLOTILLA_CONTAINED_HOST_DAEMON").as_deref()),
-    )
-    .await
-    .map_err(|error| color_eyre::eyre::eyre!(error))?;
+    let daemon = connect_socket(cli).await.map_err(|error| color_eyre::eyre::eyre!(error))?;
     match command {
         ArchiveSubCommand::Show { kind, name, home } => {
             let resource = daemon.archive_read(kind, name, home).await.map_err(|error| color_eyre::eyre::eyre!(error))?;

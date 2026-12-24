@@ -71,3 +71,4 @@ flotilla-daemon-testkit = {workspace = true}
 flotilla-daemon = {workspace = true}
 flotilla-engine-convoys-testkit = {workspace = true}
 flotilla-dummy-fleet = {workspace = true}
+tender-types = {workspace = true}
