@@ -47,9 +47,11 @@ mod fearnought;
 use async_trait::async_trait;
 use flotilla_protocol::{EnvironmentId, ImageId};
 use flotilla_provider_runtime::{ChannelLabel, CommandOutput, CommandRewrite, CommandRunner, RefusableCall};
-use flotilla_resources::PlacedImageIdentity;
+use flotilla_resources::{ImageLayerProbe, ImageLayerSpec, ImageProbeOutcome, PlacedImageIdentity};
+use sha2::{Digest, Sha256};
 
 use super::{
+    image::{BuiltImage, FailedImageBuild, ImageBuildRequest, ImageBuildService, ImageDeliveryTarget},
     EnvironmentHandle, EnvironmentInput, EnvironmentProvider, LocalImageCache, PrepareOpts, PreparedEnvironment, ProvisionOpts,
     ProvisionedEnvironment, ProvisionedMount, RegistryAuth,
 };
@@ -558,7 +560,12 @@ impl EnvironmentProvider for DummyEnvironmentProvider {
                 &spec.docker.as_ref().filter(|_| spec.host_direct.is_none()).ok_or("dummy provider requires legacy image inputs")?.image
             }
             DummyEnvironmentClass::CloudSandbox => {
-                &spec.cloud_sandbox.as_ref().ok_or("dummy cloud provider requires cloud sandbox inputs")?.image
+                let image = &spec.cloud_sandbox.as_ref().ok_or("dummy cloud provider requires cloud sandbox inputs")?.image;
+                // As a drydock's does.
+                if !flotilla_resources::is_digest_pinned_reference(image) {
+                    return Err("cloud sandbox image must be pinned by sha256 digest".into());
+                }
+                image
             }
         };
         Ok(PreparedEnvironment::new(&self.owner, image.clone()))
@@ -574,10 +581,6 @@ impl EnvironmentProvider for DummyEnvironmentProvider {
         self.handles().retain(|_, handle| handle.held());
         let existing = self.handles().get(&id).cloned();
         if let Some(existing) = existing {
-            // As a drydock does, which hands a sandbox over with its agent connected.
-            if self.class == DummyEnvironmentClass::CloudSandbox {
-                existing.agent.hello().await?;
-            }
             return Ok(existing);
         }
         if !self.behaviour.realise_delay.is_zero() {
@@ -608,6 +611,18 @@ impl EnvironmentProvider for DummyEnvironmentProvider {
         Ok(Arc::clone(held) as EnvironmentHandle)
     }
 
+    async fn adopt(
+        &self,
+        id: &EnvironmentId,
+        _spec: &flotilla_resources::EnvironmentSpec,
+        _launched: &flotilla_resources::environment_records::LaunchFacts,
+    ) -> Result<EnvironmentHandle, String> {
+        let held = self.backing(id.as_str()).ok_or_else(|| format!("the dummy vendor holds no backing for {id}"))?;
+        // As a drydock does, which hands a sandbox over with its agent connected.
+        held.agent.hello().await?;
+        Ok(held)
+    }
+
     async fn list(&self) -> Result<Vec<EnvironmentHandle>, String> {
         Ok(self.handles().values().filter(|handle| handle.held()).map(|handle| Arc::clone(handle) as EnvironmentHandle).collect())
     }
@@ -632,8 +647,27 @@ impl EnvironmentProvider for DummyEnvironmentProvider {
     }
 }
 
+/// The dummy fleet's stand-in image builder: every build succeeds at once, under a digest that
+/// is the identity it was asked for, and nothing is written anywhere.
+struct DummyImageBuilder;
+
+#[async_trait]
+impl ImageBuildService for DummyImageBuilder {
+    async fn build(&self, request: ImageBuildRequest<'_>, _log: &mut String) -> Result<BuiltImage, FailedImageBuild> {
+        let digest = format!("sha256:{:x}", Sha256::digest(request.identity.as_bytes()));
+        let passed = |layer: &ImageLayerSpec| ImageLayerProbe { layer: layer.name.clone(), outcome: ImageProbeOutcome::Passed };
+        Ok(BuiltImage {
+            digest: match request.delivery {
+                ImageDeliveryTarget::Push { repository, .. } => format!("{repository}@{digest}"),
+                ImageDeliveryTarget::Load => digest,
+            },
+            probes: request.layers.iter().map(passed).collect(),
+        })
+    }
+}
+
 /// The dummy fleet's stand-in image store. Every image is present: a dummy
-/// environment never pulls or builds.
+/// environment never pulls.
 pub struct DummyImageCache;
 
 #[async_trait]
@@ -664,10 +698,14 @@ impl LocalImageCache for DummyImageCache {
 }
 
 impl super::docker_image::HostImages {
-    /// The dummy fleet's stand-in host image component: it has a cache that
-    /// holds every image and no builder.
+    /// The dummy fleet's stand-in host image component: its cache holds
+    /// every image and its builder builds any at once.
     pub fn dummy() -> Self {
-        Self { instance: DUMMY_ENVIRONMENT_INSTANCE.into(), cache: Arc::new(DummyImageCache), builder: None }
+        Self {
+            instance: DUMMY_ENVIRONMENT_INSTANCE.into(),
+            cache: Arc::new(DummyImageCache),
+            builder: Some(Arc::new(DummyImageBuilder)),
+        }
     }
 }
 

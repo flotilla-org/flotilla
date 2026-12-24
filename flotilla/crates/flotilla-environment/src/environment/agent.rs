@@ -75,7 +75,8 @@ impl AgentConnector for UnixAgentConnector {
 
 struct Connection {
     client: Option<Arc<dyn AgentClient>>,
-    configuration: Configuration,
+    /// What the vessel's commands run with; none until this handle first connects or sets it.
+    configuration: Option<Configuration>,
     /// The tag the agent gave `configuration`. It changes when the agent
     /// restarts, even behind a link that survived the restart.
     etag: Option<String>,
@@ -85,8 +86,24 @@ struct Connection {
     outward_forwards: BTreeMap<String, (OutwardForward, Endpoint)>,
 }
 impl Connection {
+    async fn configure(&mut self, client: &dyn AgentClient, configuration: Configuration) -> Result<(), String> {
+        self.etag = Some(client.configure(configuration.clone()).await.map_err(|e| e.to_string())?);
+        self.configuration = Some(configuration);
+        Ok(())
+    }
+
+    /// Give the agent this handle's state. A handle that has no configuration yet, as one a
+    /// restarted daemon makes for a running vessel, takes the vessel's own.
     async fn push(&mut self, client: &dyn AgentClient) -> Result<(), String> {
-        self.etag = Some(client.configure(self.configuration.clone()).await.map_err(|e| e.to_string())?);
+        let etag = match &self.configuration {
+            Some(configuration) => client.configure(configuration.clone()).await.map_err(|e| e.to_string())?,
+            None => {
+                let (current, etag) = client.configuration().await.map_err(|e| format!("read the vessel's configuration: {e}"))?;
+                self.configuration = Some(current);
+                etag
+            }
+        };
+        self.etag = Some(etag);
         for (forward, endpoint) in self.outward_forwards.values() {
             client
                 .put_outward_forward(forward.clone(), endpoint.clone())
@@ -121,6 +138,8 @@ impl std::error::Error for ForwardFailure {}
 
 /// Files flotilla ensures are small configuration.
 pub(crate) const ENSURED_FILE_LIMIT: u64 = 16 * 1024 * 1024;
+/// A layer records a line's worth of each of its files.
+const LAYER_RECORD_LIMIT: u64 = 16 * 1024 * 1024;
 /// Command output collected in memory, per stream. Generous, but finite.
 pub(crate) const OUTPUT_LIMIT: usize = 256 * 1024 * 1024;
 /// How long `healthy` waits to restore a restarted agent's configuration
@@ -158,9 +177,29 @@ pub trait DirectoryOwner: Send + Sync {
     /// As [`VesselAgent::own_dir`].
     async fn own_dir(&self, path: &Path) -> Result<(), String>;
 }
+
+/// The tool layer this handle last saw in its vessel.
 struct PublishedLayer {
     sources: String,
-    content: String,
+    record: LayerRecord,
+}
+
+/// What a vessel's tool layer holds, by path in the vessel. The vessel keeps it beside the layer,
+/// so the next daemon sends only what differs. An entry is recorded only while the vessel has it.
+type LayerRecord = BTreeMap<PathBuf, LayerEntry>;
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum LayerEntry {
+    File { mode: u32, sha256: String },
+    Link { target: PathBuf },
+}
+
+/// Where the layer whose first asset is at `first` is recorded: beside that asset, so the record
+/// goes when the vessel's own prefix does.
+fn layer_record_path(first: &Path) -> Result<PathBuf, String> {
+    let name = first.file_name().ok_or_else(|| format!("tool asset {} has no name", first.display()))?;
+    Ok(first.with_file_name(format!(".{}.layer.json", name.to_string_lossy())))
 }
 
 // The content digest is cached by file identity, including replacement, length,
@@ -198,9 +237,9 @@ fn source_identity(entries: &[FileEntry], links: &[(PathBuf, PathBuf)]) -> Resul
 }
 
 struct LayerSnapshot {
-    files: Vec<(PathBuf, u32, Vec<u8>)>,
-    links: Vec<(PathBuf, PathBuf)>,
-    identity: Sha256,
+    /// Each file's bytes, as its entry in `record` digests them.
+    files: BTreeMap<PathBuf, Vec<u8>>,
+    record: LayerRecord,
     sources: String,
 }
 fn snapshot_layer(
@@ -213,18 +252,14 @@ fn snapshot_layer(
     if previous_sources == Some(&sources) {
         return Ok(None);
     }
-    let mut identity = Sha256::new();
-    let mut snapshot = Vec::new();
+    let mut record: LayerRecord = links.into_iter().map(|(target, destination)| (destination, LayerEntry::Link { target })).collect();
+    let mut files = BTreeMap::new();
     for (source, destination, mode) in entries {
         let bytes = read(&source).map_err(|e| e.to_string())?;
-        identity.update((destination.as_os_str().as_encoded_bytes().len() as u64).to_le_bytes());
-        identity.update(destination.as_os_str().as_encoded_bytes());
-        identity.update(mode.to_le_bytes());
-        identity.update((bytes.len() as u64).to_le_bytes());
-        identity.update(&bytes);
-        snapshot.push((destination, mode, bytes));
+        record.insert(destination.clone(), LayerEntry::File { mode, sha256: format!("{:x}", Sha256::digest(&bytes)) });
+        files.insert(destination, bytes);
     }
-    Ok(Some(LayerSnapshot { files: snapshot, links, identity, sources }))
+    Ok(Some(LayerSnapshot { files, record, sources }))
 }
 
 struct ForwardListener {
@@ -251,7 +286,7 @@ impl AgentRunner {
             connector,
             state: Mutex::new(Connection {
                 client: None,
-                configuration: Configuration::default(),
+                configuration: None,
                 etag: None,
                 targets: BTreeMap::new(),
                 outward_forwards: BTreeMap::new(),
@@ -329,8 +364,8 @@ impl AgentRunner {
     pub async fn healthy(&self) -> Result<(), String> {
         let client = self.state.lock().await.client.clone();
         let Some(client) = client else { return Err("the vessel agent is not connected".into()) };
-        let reason = match tokio::time::timeout(Duration::from_secs(2), client.configuration_tag()).await {
-            Ok(Ok(current)) => {
+        let reason = match tokio::time::timeout(Duration::from_secs(2), client.configuration()).await {
+            Ok(Ok((_, current))) => {
                 let mut state = self.state.lock().await;
                 if !state.client.as_ref().is_some_and(|cached| Arc::ptr_eq(cached, &client)) || state.etag.as_ref() == Some(&current) {
                     return Ok(());
@@ -357,11 +392,7 @@ impl AgentRunner {
     pub async fn configure_environment(&self, environment: BTreeMap<String, String>) -> Result<(), String> {
         let client = self.client().await?;
         let mut state = self.state.lock().await;
-        let mut config = state.configuration.clone();
-        config.environment = environment;
-        state.etag = Some(client.configure(config.clone()).await.map_err(|e| e.to_string())?);
-        state.configuration = config;
-        Ok(())
+        state.configure(client.as_ref(), Configuration { environment }).await
     }
 
     /// Add `environment` to what the vessel's commands run with, over what is
@@ -369,11 +400,18 @@ impl AgentRunner {
     pub async fn extend_environment(&self, environment: BTreeMap<String, String>) -> Result<(), String> {
         let client = self.client().await?;
         let mut state = self.state.lock().await;
-        let mut config = state.configuration.clone();
+        let mut config = state.configuration.clone().unwrap_or_default();
         config.environment.extend(environment);
-        state.etag = Some(client.configure(config.clone()).await.map_err(|e| e.to_string())?);
-        state.configuration = config;
-        Ok(())
+        state.configure(client.as_ref(), config).await
+    }
+
+    /// Set those of `environment` the vessel's commands run without: all of it where the agent
+    /// restarted and lost its configuration. What is configured there stands.
+    pub async fn restore_environment(&self, mut environment: BTreeMap<String, String>) -> Result<(), String> {
+        let client = self.client().await?;
+        let mut state = self.state.lock().await;
+        environment.extend(state.configuration.clone().unwrap_or_default().environment);
+        state.configure(client.as_ref(), Configuration { environment }).await
     }
 
     /// A guest-side socket at `guest` whose connections reach the Unix socket
@@ -482,23 +520,23 @@ impl AgentRunner {
         self.client().await?.write_bytes(path, bytes, &options).await.map_err(|e| e.to_string())
     }
 
-    /// Push each regular asset through files/write, then replace generation
-    /// symlinks. Never follow a link on the source host while traversing a tree.
+    /// Bring the vessel's tool layer to `tools`, sending only what differs from what the vessel
+    /// records it has: files first, then the links that select them. Never follow a link on the
+    /// source host while traversing a tree.
     pub async fn push_tools(&self, tools: &[EnvironmentTool]) -> Result<(), String> {
-        // Snapshot once off the async executor: identity and publication use
-        // exactly the same bytes even if a mutable source changes meanwhile.
+        let mut assets = tools.iter().flat_map(|tool| &tool.assets).filter(|asset| !asset.requires_mount());
+        let Some(first) = assets.next() else { return Ok(()) };
+        let record_path = layer_record_path(first.environment_path.as_path())?;
         let mut layer = self.layer.lock().await;
         let previous_sources = layer.as_ref().map(|layer| layer.sources.clone());
-        let tools = tools.to_vec();
+        // Snapshot once off the async executor: identity and publication use
+        // exactly the same bytes even if a mutable source changes meanwhile.
+        let assets = std::iter::once(first).chain(assets).cloned().collect::<Vec<_>>();
         let snapshot = tokio::task::spawn_blocking(move || {
             let mut entries = Vec::new();
             let mut links = Vec::new();
-            for tool in tools {
-                for asset in tool.assets {
-                    if !asset.requires_mount() {
-                        collect(asset.host_path.as_path(), asset.environment_path.as_path(), &mut entries, &mut links)?;
-                    }
-                }
+            for asset in assets {
+                collect(asset.host_path.as_path(), asset.environment_path.as_path(), &mut entries, &mut links)?;
             }
             entries.sort();
             links.sort();
@@ -506,30 +544,57 @@ impl AgentRunner {
         })
         .await
         .map_err(|e| e.to_string())??;
-        let Some(LayerSnapshot { files: entries, mut links, mut identity, sources }) = snapshot else { return Ok(()) };
-        for (target, destination) in &links {
-            identity.update((target.as_os_str().as_encoded_bytes().len() as u64).to_le_bytes());
-            identity.update(target.as_os_str().as_encoded_bytes());
-            identity.update((destination.as_os_str().as_encoded_bytes().len() as u64).to_le_bytes());
-            identity.update(destination.as_os_str().as_encoded_bytes());
+        let Some(LayerSnapshot { mut files, record, sources }) = snapshot else { return Ok(()) };
+        // Forgotten until the vessel has the whole layer, so a push that fails reads what it left.
+        let held = match layer.take() {
+            Some(layer) => layer.record,
+            None => self.recorded_layer(&record_path).await?,
+        };
+        if held != record {
+            let kept = held.iter().filter(|(path, entry)| record.get(*path) == Some(*entry));
+            let kept: LayerRecord = kept.map(|(path, entry)| (path.clone(), entry.clone())).collect();
+            // An interrupted push must not leave recorded what it was replacing.
+            if kept != held {
+                self.record_layer(&record_path, &kept).await?;
+            }
+            let mut links = Vec::new();
+            for (destination, entry) in record.iter().filter(|(path, _)| !kept.contains_key(*path)) {
+                match entry {
+                    LayerEntry::File { mode, .. } => {
+                        let bytes = files.remove(destination).expect("a recorded file has its bytes");
+                        self.publish(destination, bytes, Some(*mode)).await?;
+                    }
+                    LayerEntry::Link { target } => links.push((target, destination)),
+                }
+            }
+            // Flip current last, after every file and every stable entry point exists.
+            links.sort_by_key(|(_, destination)| destination.file_name().is_some_and(|n| n == "current"));
+            let client = self.client().await?;
+            let options = self.options(FileOptions { parents: true, ..FileOptions::default() });
+            for (target, destination) in links {
+                client.symlink(destination, target, &options).await.map_err(|e| e.to_string())?;
+            }
+            self.record_layer(&record_path, &record).await?;
         }
-        let identity = format!("{:x}", identity.finalize());
-        if layer.as_ref().is_some_and(|layer| layer.content == identity) {
-            *layer = Some(PublishedLayer { sources, content: identity });
-            return Ok(());
-        }
-        for (destination, mode, bytes) in entries {
-            self.publish(&destination, bytes, Some(mode)).await?;
-        }
-        // Flip current last, after every file and every stable entry point exists.
-        links.sort_by_key(|(_, destination)| destination.file_name().is_some_and(|n| n == "current"));
-        let client = self.client().await?;
-        let options = self.options(FileOptions { parents: true, ..FileOptions::default() });
-        for (target, destination) in links {
-            client.symlink(&destination, &target, &options).await.map_err(|e| e.to_string())?;
-        }
-        *layer = Some(PublishedLayer { sources, content: identity });
+        *layer = Some(PublishedLayer { sources, record });
         Ok(())
+    }
+
+    /// The tool layer the vessel records it has; empty for a vessel that records none it can read.
+    async fn recorded_layer(&self, path: &Path) -> Result<LayerRecord, String> {
+        match self.client().await?.read_bytes(path, LAYER_RECORD_LIMIT).await {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes).unwrap_or_else(|error| {
+                tracing::warn!(path = %path.display(), %error, "the vessel's record of its tools is unreadable; sending them all");
+                LayerRecord::new()
+            })),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(LayerRecord::new()),
+            Err(error) => Err(format!("read the vessel's record of its tools {}: {error}", path.display())),
+        }
+    }
+
+    async fn record_layer(&self, path: &Path, record: &LayerRecord) -> Result<(), String> {
+        let bytes = serde_json::to_vec(record).map_err(|error| format!("record the vessel's tools: {error}"))?;
+        self.publish(path, bytes, Some(0o644)).await
     }
 }
 impl AgentRunner {
