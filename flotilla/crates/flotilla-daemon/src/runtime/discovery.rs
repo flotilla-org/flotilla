@@ -48,7 +48,7 @@ use super::seed::{empty_meta, ensure_default_kinds, ensure_host_direct_environme
 use super::ssh_host_vessels::SshHostVessels;
 use super::tasks::FULFILMENT_CHANGE_CHECK_INTERVAL;
 use flotilla_drydock::host::SshAgentReach;
-use flotilla_protocol::agent_choice::FEARNOUGHT;
+use flotilla_protocol::agent_choice::FEARNOUGHT_GRANTED_BY;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct LocalProvisioningProfile {
@@ -110,6 +110,11 @@ impl EnvVars for BagEnvVars<'_> {
     }
 }
 
+/// Whether the host `bag` describes can run its vessels' roles as feeders of Fearnought.
+fn runs_feeders(bag: &EnvironmentBag) -> bool {
+    FEARNOUGHT_GRANTED_BY.iter().all(|program| bag.find_binary(program).is_some())
+}
+
 pub(super) async fn discover_ssh_host_profiles(daemon: &Arc<InProcessDaemon>, config: &ConfigStore) -> Vec<SshHostProfile> {
     let mut profiles = Vec::new();
     for (environment_id, direct) in daemon.ssh_host_environments() {
@@ -158,7 +163,7 @@ pub(super) async fn discover_ssh_host_profile(
         available_pools,
         available_agent_adapters: registry.agent_adapters.ids().map(ToString::to_string).collect(),
         docker_available: false,
-        fearnought: direct.env_bag.find_binary(FEARNOUGHT).is_some(),
+        fearnought: runs_feeders(&direct.env_bag),
         max_vessels: direct.max_vessels,
     };
     daemon.environment_manager().set_direct_environment_registry(&environment_id, Arc::clone(&registry))?;
@@ -527,7 +532,7 @@ pub(super) async fn build_local_profile(
         available_pools,
         available_agent_adapters,
         docker_available,
-        fearnought: daemon.local_environment_bag().is_some_and(|bag| bag.find_binary(FEARNOUGHT).is_some()),
+        fearnought: daemon.local_environment_bag().is_some_and(|bag| runs_feeders(&bag)),
         // The composition root sets the daemon's own cap from `daemon.toml`.
         max_vessels: None,
     })

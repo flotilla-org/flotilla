@@ -9,8 +9,10 @@ use std::{
 
 use async_trait::async_trait;
 use flotilla_discovery_api::{EnvironmentAssertion, HostDetector, NoAnswer};
-use flotilla_protocol::agent_choice::FEARNOUGHT_PROGRAMS;
+use flotilla_protocol::agent_choice::{FEARNOUGHT, FEARNOUGHT_PROGRAMS};
 use flotilla_provider_runtime::{CommandRunner, EnvVars};
+
+const TEST_FEEDER: &str = "fearnought-test-feeder";
 
 /// The built `fearnought` and `fearnought-test-feeder`, by program name: those Buck built for the
 /// test, named in `FEARNOUGHT_TEST_BIN` and `FEARNOUGHT_TEST_FEEDER_BIN`, or under Cargo built
@@ -61,16 +63,32 @@ pub fn binaries() -> &'static [(String, PathBuf)] {
 }
 
 /// The host's PATH probe for Fearnought's programs, finding the built ones.
-pub struct OnPath;
+pub struct OnPath {
+    /// Whether the feeders are there beside the server. The real harnesses' are stood in for by the
+    /// test feeder, as no test runs one from the host's PATH.
+    pub feeders: bool,
+}
 
 #[async_trait]
 impl HostDetector for OnPath {
     async fn detect(&self, _runner: &dyn CommandRunner, _env: &dyn EnvVars) -> Result<Vec<EnvironmentAssertion>, NoAnswer> {
-        Ok(binaries()
-            .iter()
-            .filter(|(name, _)| FEARNOUGHT_PROGRAMS.contains(&name.as_str()))
-            .map(|(name, path)| EnvironmentAssertion::binary(name, path.clone()))
+        let built = |name: &str| binaries().iter().find(|(built, _)| built == name).map(|(_, path)| path.clone());
+        let stand_in = |name| built(name).or_else(|| built(TEST_FEEDER)).expect("the test feeder is built");
+        Ok(FEARNOUGHT_PROGRAMS
+            .into_iter()
+            .filter(|name| self.feeders || *name == FEARNOUGHT)
+            .map(|name| EnvironmentAssertion::binary(name, stand_in(name)))
             .collect())
+    }
+}
+
+/// The host's PATH probe for Claude Code, finding one that no test runs.
+pub struct ClaudeOnPath;
+
+#[async_trait]
+impl HostDetector for ClaudeOnPath {
+    async fn detect(&self, _runner: &dyn CommandRunner, _env: &dyn EnvVars) -> Result<Vec<EnvironmentAssertion>, NoAnswer> {
+        Ok(vec![EnvironmentAssertion::binary("claude", "/usr/bin/claude")])
     }
 }
 

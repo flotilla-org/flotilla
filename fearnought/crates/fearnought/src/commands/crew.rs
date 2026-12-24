@@ -1,0 +1,269 @@
+//! A crew by its address: the local flotillad's tables say which Tender
+//! publication serves its conversation, and as which thread.
+use std::collections::HashMap;
+use std::env::var_os;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+
+use reqwest::header::ACCEPT;
+use reqwest::{Method, Request, Url};
+use rigging_http_client::{http_channel_label, HttpClient, ReqwestHttpClient};
+use serde_json::{from_slice, Map, Value};
+use tender_types::paths::{binding_path, runtime_dir_from_env};
+use tender_types::PublicationId;
+use tokio::runtime::Builder;
+
+type Row = Map<String, Value>;
+
+/// The most rows flotillad puts on one page.
+const ROWS: &str = "10000";
+
+/// A crew member whose conversation runs now.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Crew {
+    pub project: String,
+    /// Its convoy as its inbox names it, which for a standing convoy is its role.
+    pub convoy: String,
+    /// The convoy's record.
+    pub record: String,
+    pub vessel: String,
+    pub role: String,
+    /// The home its session's own address begins at, and the session's name.
+    pub home: String,
+    pub session: String,
+    pub publication: Option<PublicationId>,
+    /// Unset until its feeder has declared one.
+    pub thread: Option<String>,
+}
+
+impl Crew {
+    fn read(process: &Row, session: &Row) -> Crew {
+        let inbox = segments(text(session, "inbox"));
+        let address = segments(text(session, "address"));
+        let segment = |of: &[(String, String)], kind: &str| of.iter().find(|(k, _)| k == kind).map(|(_, v)| v.clone()).unwrap_or_default();
+        let record = segment(&address, "convoy");
+        let vessel = text(process, "holder").strip_prefix("vessel:").unwrap_or_default();
+        Crew {
+            project: segment(&inbox, "project"),
+            convoy: segment(&inbox, "convoy"),
+            vessel: work(&record, vessel).to_owned(),
+            role: segment(&address, "role"),
+            home: segment(&address, "host"),
+            session: segment(&address, "session"),
+            publication: match (text(process, "scope"), text(process, "name")) {
+                ("", _) | (_, "") => None,
+                (scope, name) => Some(PublicationId::new(scope, name)),
+            },
+            thread: Some(text(process, "thread")).filter(|thread| !thread.is_empty()).map(str::to_owned),
+            record,
+        }
+    }
+
+    /// `project/convoy/vessel/role`, as its address book shows it.
+    pub fn address(&self) -> String {
+        [&self.project, &self.convoy, &self.vessel, &self.role]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("/")
+    }
+
+    /// Whether `reference` names it, or something it is part of: an address
+    /// (`project:P/convoy:C/role:R`), `role@project` of a standing convoy, or
+    /// `[PROJECT/]CONVOY[/VESSEL][/ROLE]`.
+    pub fn is_named(&self, reference: &str) -> bool {
+        let convoy = |name: &str| [&self.convoy, &self.record].into_iter().any(|own| own == name || launch_of(own) == name);
+        if reference.contains(':') {
+            let named = segments(reference);
+            return !named.is_empty()
+                && named.iter().all(|(kind, value)| match kind.as_str() {
+                    "project" => self.project == *value,
+                    "host" => self.home == *value,
+                    "convoy" => convoy(value),
+                    "vessel" => self.vessel == *value,
+                    "role" => self.role == *value,
+                    "session" => self.session == *value,
+                    _ => false,
+                });
+        }
+        if let Some((role, project)) = reference.split_once('@') {
+            return self.convoy == role && self.project == project;
+        }
+        let (project, vessel, role) = (|p: &str| self.project == p, |v: &str| self.vessel == v, |r: &str| self.role == r);
+        match reference.split('/').collect::<Vec<_>>()[..] {
+            [one] => convoy(one) || project(one) || role(one),
+            [a, b] => (project(a) && convoy(b)) || (convoy(a) && (vessel(b) || role(b))),
+            [a, b, c] => (project(a) && convoy(b) && (vessel(c) || role(c))) || (convoy(a) && vessel(b) && role(c)),
+            [a, b, c, d] => project(a) && convoy(b) && vessel(c) && role(d),
+            _ => false,
+        }
+    }
+
+    /// Where its vessel's server is reached from here: Tender's Binding of its
+    /// publication, whichever host the vessel is on.
+    pub fn socket(&self) -> Result<PathBuf, String> {
+        let publication = self.publication.as_ref().ok_or_else(|| format!("{} names no publication", self.address()))?;
+        let runtime = runtime_dir_from_env().map_err(|why| format!("no Tender here: {why}"))?;
+        Ok(binding_path(&runtime, publication))
+    }
+}
+
+/// A launch's name without its number: `convoy-1` of `convoy-1#42`.
+fn launch_of(name: &str) -> &str {
+    match name.rsplit_once('#') {
+        Some((of, number)) if !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) => of,
+        _ => name,
+    }
+}
+
+/// The work the vessel record `vessel` serves in convoy `record`: a vessel is
+/// named `<convoy>-<work>#<n>`.
+fn work<'a>(record: &str, vessel: &'a str) -> &'a str {
+    let vessel = launch_of(vessel);
+    vessel.strip_prefix(launch_of(record)).and_then(|rest| rest.strip_prefix('-')).unwrap_or(vessel)
+}
+
+/// An address's `kind:value` segments, decoded; none if it isn't one.
+fn segments(address: &str) -> Vec<(String, String)> {
+    let segment = |segment: &str| segment.split_once(':').map(|(kind, value)| (kind.to_owned(), decode(value)));
+    address.split('/').map(segment).collect::<Option<_>>().unwrap_or_default()
+}
+
+fn decode(value: &str) -> String {
+    let (bytes, mut out, mut at) = (value.as_bytes(), vec![], 0);
+    while at < bytes.len() {
+        let escaped = (bytes[at] == b'%').then(|| value.get(at + 1..at + 3)).flatten().and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        out.push(escaped.unwrap_or(bytes[at]));
+        at += if escaped.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn text<'a>(row: &'a Row, column: &str) -> &'a str {
+    row.get(column).and_then(Value::as_str).unwrap_or_default()
+}
+
+/// The fleet's crews with a conversation running, as the local flotillad's
+/// tables have them, other homes' included.
+pub fn running() -> Result<Vec<Crew>, String> {
+    let socket =
+        daemon_socket(|name| var_os(name).filter(|value| !value.is_empty())).ok_or("no home directory to find flotillad's socket in")?;
+    let processes = rows(&socket, "process", "holder,scope,name,thread", Some(r#"state == "Realised""#))?;
+    if processes.is_empty() {
+        return Ok(vec![]);
+    }
+    let key = |row: &Row| (text(row, "resource.home").to_owned(), text(row, "resource.name").to_owned());
+    // A feeder's process is named and homed as its session.
+    let sessions: HashMap<_, Row> =
+        rows(&socket, "agent_session", "address,inbox", None)?.into_iter().map(|session| (key(&session), session)).collect();
+    Ok(processes.iter().filter_map(|process| Some(Crew::read(process, sessions.get(&key(process))?))).collect())
+}
+
+/// As the `flotilla` command finds it.
+fn daemon_socket(env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+    if let Some(socket) = env("FLOTILLA_DAEMON_SOCKET") {
+        return Some(socket.into());
+    }
+    let config = match (env("FLOTILLA_ROOT"), env("XDG_CONFIG_HOME")) {
+        (Some(root), _) => PathBuf::from(root).join("config"),
+        (None, Some(config)) => PathBuf::from(config).join("flotilla"),
+        (None, None) => PathBuf::from(env("HOME")?).join(".config/flotilla"),
+    };
+    Some(config.join("run/flotilla.sock"))
+}
+
+fn rows(socket: &Path, table: &str, columns: &str, condition: Option<&str>) -> Result<Vec<Row>, String> {
+    let mut url = Url::parse("http://flotilla.local/tables").expect("a URL");
+    url.path_segments_mut().expect("it has a path").extend([table, "rows"]);
+    url.query_pairs_mut().append_pair("columns", columns).append_pair("limit", ROWS);
+    if let Some(condition) = condition {
+        url.query_pairs_mut().append_pair("where", condition);
+    }
+    let mut request = Request::new(Method::GET, url);
+    request.headers_mut().insert(ACCEPT, "application/x-ndjson".parse().expect("a header"));
+    let label = http_channel_label("GET", request.url().as_str());
+    let runtime = Builder::new_current_thread().enable_all().build().map_err(|error| error.to_string())?;
+    let response = ReqwestHttpClient::local(socket)
+        .and_then(|client| runtime.block_on(client.execute(request, &label)))
+        .map_err(|why| format!("no flotillad at {}: {why}", socket.display()))?;
+    if !response.status().is_success() {
+        let body = from_slice::<Value>(response.body()).unwrap_or_default();
+        let why = body["message"].as_str().map_or_else(|| response.status().to_string(), str::to_owned);
+        // A vessel's daemon socket serves its crew's commands, not the fleet's tables.
+        return Err(format!("flotillad won't list the fleet's conversations here ({why}): name a crew from a shell on a host"));
+    }
+    let mut rows = vec![];
+    for line in response.body().split(|&byte| byte == b'\n').filter(|line| !line.is_empty()) {
+        let mut message: Row = from_slice(line).map_err(|error| format!("flotillad's {table} table: {error}"))?;
+        match text(&message, "type") {
+            "rows" if message.get("partial") == Some(&Value::Bool(true)) => {
+                return Err(format!("flotillad's {table} table has more than {ROWS} rows"));
+            }
+            "rows" => {
+                let page = message.remove("rows").and_then(|rows| if let Value::Array(rows) = rows { Some(rows) } else { None });
+                rows.extend(page.into_iter().flatten().filter_map(|row| if let Value::Object(row) = row { Some(row) } else { None }));
+            }
+            "resync" => return Err(format!("flotillad's {table} table: {}", text(&message, "reason"))),
+            _ => {}
+        }
+    }
+    Ok(rows)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    fn crew() -> Crew {
+        let row = |value: Value| value.as_object().unwrap().clone();
+        let process = row(json!({
+            "holder": "vessel:convoy-7-work#12", "scope": "vessel/convoy-7-work#12", "name": "agent-view/fearnought", "thread": "t",
+        }));
+        let session = row(json!({
+            "address": "host:h1/convoy:convoy-7%239/role:coder/session:s%2342", "inbox": "project:my%20app/convoy:convoy-7%239/role:coder",
+        }));
+        Crew::read(&process, &session)
+    }
+
+    // A crew is found by every form its address is written in, whole or down to
+    // the convoy or project it is in, and by nothing that names another.
+    #[test]
+    fn a_crew_answers_to_each_form_of_its_address() {
+        let crew = crew();
+        assert_eq!(crew.address(), "my app/convoy-7#9/work/coder");
+        let names = [
+            "my app/convoy-7#9/work/coder",
+            "my app/convoy-7#9/coder",
+            "my app/convoy-7",
+            "convoy-7/work/coder",
+            "convoy-7#9/coder",
+            "convoy-7#9",
+            "coder",
+            "project:my%20app/convoy:convoy-7%239/role:coder",
+            "project:my%20app/convoy:convoy-7%239/vessel:work/role:coder",
+            "host:h1/convoy:convoy-7%239/role:coder/session:s%2342",
+        ];
+        for name in names {
+            assert!(crew.is_named(name), "{name}");
+        }
+        let others = [
+            "",
+            "convoy-7#8",
+            "convoy-70",
+            "convoy-7#9/reviewer",
+            "convoy-7#9/review/coder",
+            "other/convoy-7#9/work/coder",
+            "project:my%20app/convoy:convoy-7%239/role:reviewer",
+            "person:coder",
+            "coder@my app",
+        ];
+        for name in others {
+            assert!(!crew.is_named(name), "{name}");
+        }
+        let standing = Crew { convoy: "governor".into(), ..crew };
+        assert!(standing.is_named("governor@my app") && !standing.is_named("governor@other"));
+    }
+}

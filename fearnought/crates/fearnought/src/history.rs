@@ -2,12 +2,9 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use conversation_events::Snapshot;
+use conversation_events::ITEM_STARTS;
 use serde::Serialize;
 use serde_json::{to_string, Value};
-
-/// Wheelhouse counts these as items, for a snapshot's earlier count and a
-/// page's limit.
-const ITEM_STARTS: [&str; 4] = ["TextMessageStart", "ToolCallStart", "ReasoningMessageStart", "Custom"];
 
 #[derive(Debug, Clone)]
 struct Record {

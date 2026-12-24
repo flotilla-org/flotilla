@@ -114,6 +114,7 @@ test "$(file_mode "$test_root/home/.config/systemd/user")" = "$(printf '%o' $((0
 for name in flotilla flotillad cleat; do
   grep -Fq '# managed by fleet-install' "$test_root/home/.local/bin/$name" || fail "missing stable $name launcher"
 done
+assert_fearnought_launcher "$test_root/home" "$generation_one" 'a first install'
 grep -Fxq "exec $test_root/home/.local/opt/flotilla-fleet/current/install.sh \"\$@\"" "$test_root/home/.local/bin/fleet-install" \
   || fail "fleet-install in the bin directory does not run the current generation's installer"
 unit="$test_root/home/.config/systemd/user/flotillad.service"
@@ -280,6 +281,7 @@ test "$(grep -Fxc -- '--user restart flotillad.service' "$test_root/systemctl.lo
   || fail 'Linux health failure did not restart the candidate and restored daemon'
 grep -Fq "generation $generation_two failed health confirmation; rolled back to $generation_one" \
   "$test_root/health-rollback.out" || fail 'Linux automatic rollback was not reported loudly'
+assert_fearnought_launcher "$test_root/home" "$generation_one" 'an automatic rollback'
 
 : >"$test_root/systemctl.log"
 FLEET_HEALTH_FAIL_FOR="$generation_two" FLEET_INSTALL_CONFIRM_TIMEOUT_SECONDS=2 \
@@ -334,6 +336,7 @@ grep -Fq "generation $generation_two confirmed healthy" "$test_root/upgrade.out"
   || fail 'healthy Linux upgrade was not confirmed'
 compgen -G "$test_root/home/.local/opt/flotilla-fleet/.confirmation.*.log" >/dev/null \
   && fail 'completed health watchdog left a confirmation log behind'
+assert_fearnought_launcher "$test_root/home" "$generation_two" 'an upgrade'
 grep -Fq "$generation_one -> $generation_two" "$test_root/upgrade.out" || fail 'upgrade did not print the exact transition'
 grep -Fq 'daemon stop requested' "$test_root/upgrade.out" || fail 'running daemon was not stopped before switching'
 test "$(link_generation "$test_root/home/.local/opt/flotilla-fleet/current")" = "$generation_two" || fail 'upgrade did not select the requested generation'
@@ -365,7 +368,38 @@ grep -Fq 'flotilla is build 222222222222 but flotilla-table beside it is build 0
   || fail 'sibling build refusal was not reported'
 grep -Fq "generation $generation_two remains active" "$test_root/sibling-build.out" || fail 'sibling refusal omitted recovery state'
 
+# A `fearnought` of the user's own is neither replaced nor a reason to fail an install.
+own_fearnought="$test_root/home/.local/bin/fearnought"
+printf '#!/bin/sh\necho own\n' >"$own_fearnought"
+chmod 0755 "$own_fearnought"
+run_installer "$generation_two" >"$test_root/own-fearnought.out" 2>&1 || fail 'an unmanaged fearnought failed the install'
+test "$("$own_fearnought")" = own || fail 'an install replaced an unmanaged fearnought'
+grep -Fq "left the unmanaged $own_fearnought in place" "$test_root/own-fearnought.out" || fail 'an unmanaged fearnought was not reported'
+rm "$own_fearnought"
+run_installer "$generation_two" >/dev/null
+assert_fearnought_launcher "$test_root/home" "$generation_two" 'a reinstall'
+
+# A launcher that cannot be written is a warning: the automatic rollback still ends with the restored
+# generation's daemon restarted and confirmed.
+: >"$test_root/systemctl.log"
+if FAIL_FEARNOUGHT_LAUNCHER=1 FLEET_HEALTH_FAIL_FOR="$generation_one" FLEET_INSTALL_CONFIRM_TIMEOUT_SECONDS=0 \
+  run_installer "$generation_one" >"$test_root/unwritable-launcher.out" 2>&1; then
+  fail 'an unhealthy generation was accepted'
+fi
+grep -Fq "could not write $own_fearnought" "$test_root/unwritable-launcher.out" || fail 'an unwritable launcher was not reported'
+test "$(link_generation "$test_root/home/.local/opt/flotilla-fleet/current")" = "$generation_two" \
+  || fail 'an unwritable launcher stopped the automatic rollback'
+test "$(grep -Fxc -- '--user restart flotillad.service' "$test_root/systemctl.log")" = 2 \
+  || fail 'an unwritable launcher left the restored daemon not restarted'
+grep -Fq "generation $generation_one failed health confirmation; rolled back to $generation_two" \
+  "$test_root/unwritable-launcher.out" || fail 'an unwritable launcher kept the automatic rollback from finishing'
+run_installer "$generation_two" >/dev/null
+assert_fearnought_launcher "$test_root/home" "$generation_two" 'an install after an unwritable launcher'
+run_installer "$generation_one" >/dev/null
+run_installer "$generation_two" >/dev/null
+
 run_installer rollback >"$test_root/rollback.out"
+assert_fearnought_launcher "$test_root/home" "$generation_one" 'a rollback'
 test "$(link_generation "$test_root/home/.local/opt/flotilla-fleet/current")" = "$generation_one" || fail 'rollback did not restore previous generation'
 test "$(link_generation "$test_root/home/.local/opt/flotilla-fleet/previous")" = "$generation_two" || fail 'rollback did not retain displaced generation'
 # The previous generation's siblings come back with it: generation one predates them.

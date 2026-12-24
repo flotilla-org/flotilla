@@ -52,7 +52,7 @@ async fn fleet_merging(accounts: &str, weights: DispatchWeightsSpec, change_requ
 
 /// Declares the accounts on `fleet`'s host, granted to its project, drawn by `weights`, and waits
 /// until the host reports that it holds them: a start is refused an account its host does not.
-async fn declare(fleet: &TestDaemon, weights: DispatchWeightsSpec) {
+pub(crate) async fn declare(fleet: &TestDaemon, weights: DispatchWeightsSpec) {
     for account in ACCOUNTS {
         // The placeholder token's text is the credential's name, which the crew knows it by.
         let token = fleet.config_dir().join(format!("{account}.token"));

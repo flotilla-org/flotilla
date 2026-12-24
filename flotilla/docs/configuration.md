@@ -236,9 +236,9 @@ segment left out takes the connector's default at launch. A shape other than
 `tui` runs the session as a conversation of the vessel's Fearnought server, and
 admission refuses it on a placement whose vessels have no `fearnought`
 (`tool:fearnought`). A composed crew image gets it from the stdlib `fearnought`
-layer. A host's own host-direct kind is granted it while `fearnought` is on the
-host's PATH; the feeders (`fearnought-claude-sdk-feeder`,
-`fearnought-codex-feeder`) are found there too. A vessel's server starts
+layer. A host's own host-direct kind is granted it while `fearnought` and both
+feeders (`fearnought-claude-sdk-feeder`, `fearnought-codex-feeder`) are on the
+host's PATH; the fleet release installs `fearnought` alone. A vessel's server starts
 before its first feeder and stops after its last, and is published to the
 account's Tender as `agent-view/fearnought` in the vessel's scope. A
 role in a workflow or project definition may name its `shape` beside `agent`

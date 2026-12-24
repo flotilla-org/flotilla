@@ -2379,6 +2379,7 @@ name = "fearnought"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "clap",
  "conversation-events",
  "fearnought-client",
  "futures-util",
@@ -2392,7 +2393,9 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "tender-types",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

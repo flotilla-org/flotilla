@@ -78,7 +78,9 @@ CANARY_PAYLOAD = {
 # roll after every installed generation carries them.
 # `bin/tender` is the per-account Tender daemon (rigging's `tender serve`), run beside
 # flotillad as its own service; it follows the same rule.
-PRODUCED_PAYLOAD = {"bin/drydockd", "bin/drydock-host", "bin/tender"}
+# `bin/fearnought` is the command that reads and drives a crew's conversation (#5411). Nothing on a
+# host runs it as a service; it follows the same rule.
+PRODUCED_PAYLOAD = {"bin/drydockd", "bin/drydock-host", "bin/fearnought", "bin/tender"}
 # drydock's TypeScript host: an executable wrapper beside drydockd (where it
 # finds `drydock-host-typescript`) and the tree it runs, with
 # production dependencies installed and no symlinks. Required at production,
@@ -769,8 +771,8 @@ def sibling_paths(paths):
 # A generation's payload, grouped into the components a host installs and restarts separately.
 # Every path belongs to exactly one: the first whose rule matches, else `other`. flotilla's CLI,
 # daemon, vessel CLI and siblings are one component, since the siblings must match the CLI's build.
-COMPONENT_NAMES = ("flotilla", "tender", "cleat", "drydock-agent", "drydockd", "drydock-host", "skills", "codex-home",
-                   "guest-tools", "installer", "other")
+COMPONENT_NAMES = ("flotilla", "tender", "fearnought", "cleat", "drydock-agent", "drydockd", "drydock-host", "skills",
+                   "codex-home", "guest-tools", "installer", "other")
 INSTALLER_PAYLOAD = {"install.sh", "generation_validation.py"} | CANARY_PAYLOAD
 
 
@@ -781,6 +783,8 @@ def component_of(path):
         return "flotilla"
     if path == "bin/tender":
         return "tender"
+    if path == "bin/fearnought":
+        return "fearnought"
     if path == "bin/cleat" or pure.parts[:1] == ("lib",) or pure.parts[:2] == ("share", "terminfo"):
         return "cleat"
     if path == "bin/drydock-agent":
