@@ -20,7 +20,8 @@ use jackstay::{
     acquisition::arena::{ArenaConfig, FrameDescriptor, ReconfigurationStatus},
     ffi::*,
     ffi_acquisition::{
-        FT_ACQUIRE_LATEST, FtAcquiredFrame, FtAcquisitionConsumer, FtAcquisitionRange, FtAcquisitionReleaseTimeline,
+        FT_ACQUIRE_LATEST, FT_WAIT_CAPACITY, FtAcquiredFrame, FtAcquisitionCancellation, FtAcquisitionConsumer, FtAcquisitionEvents,
+        FtAcquisitionRange, FtAcquisitionReleaseTimeline,
         d3d11::{
             FtD3d11AcquisitionConnection, FtD3d11Adapter, ft_acquired_frame_d3d11_resources, ft_acquisition_d3d11_attach,
             ft_acquisition_d3d11_connection_alive, ft_acquisition_d3d11_connection_cancel, ft_acquisition_d3d11_connection_create_local,
@@ -28,7 +29,8 @@ use jackstay::{
             ft_acquisition_d3d11_register_release, ft_d3d11_fence_alive,
         },
         ft_acquired_frame_defer_release, ft_acquired_frame_describe, ft_acquired_frame_release, ft_acquisition_acquire,
-        ft_acquisition_consumer_destroy, ft_acquisition_release_timeline_destroy, ft_acquisition_relinquish_configuration,
+        ft_acquisition_cancellation_create, ft_acquisition_cancellation_destroy, ft_acquisition_consumer_destroy,
+        ft_acquisition_release_timeline_destroy, ft_acquisition_relinquish_configuration, ft_acquisition_snapshot, ft_acquisition_wait,
     },
     model::{ColorSpace, PixelFormat},
     native::{
@@ -90,6 +92,26 @@ fn acquire(consumer: *mut FtAcquisitionConsumer) -> (FtStatus, *mut FtAcquiredFr
     // SAFETY: a live consumer and local outputs.
     let status = unsafe { ft_acquisition_acquire(consumer, FT_ACQUIRE_LATEST, 0, &mut frame, &mut range) };
     (status, frame)
+}
+
+/// Acquire as a C consumer does when every credit may be held: snapshot the
+/// events, try, and on the holding limit wait for capacity, which comes back
+/// once a deferred release's fence completes and the producer's cleanup
+/// worker returns its credit. Both happen in the background (#5427).
+fn acquire_when_free(consumer: *mut FtAcquisitionConsumer, cancel: *const FtAcquisitionCancellation) -> (FtStatus, *mut FtAcquiredFrame) {
+    loop {
+        let mut before = FtAcquisitionEvents::default();
+        // SAFETY: a live consumer and local outputs.
+        assert_eq!(unsafe { ft_acquisition_snapshot(consumer, &mut before) }, FT_STATUS_OK);
+        let (status, frame) = acquire(consumer);
+        if status != FT_STATUS_HOLDING_LIMIT {
+            return (status, frame);
+        }
+        let mut after = FtAcquisitionEvents::default();
+        // SAFETY: a live consumer, a live cancellation and local outputs.
+        let waited = unsafe { ft_acquisition_wait(consumer, &before, FT_WAIT_CAPACITY, cancel, TIMEOUT.as_nanos() as u64, &mut after) };
+        assert_eq!(waited, FT_STATUS_OK, "no credit came back");
+    }
 }
 
 /// Import a held frame's borrowed handles on `device` and read it back behind
@@ -239,7 +261,12 @@ fn a_c_consumer_imports_d3d11_frames_through_the_abi() {
         assert_eq!(ft_acquisition_d3d11_install_configuration(connection, consumer), FT_STATUS_OK);
         assert_eq!(ft_acquisition_d3d11_install_configuration(connection, consumer), FT_STATUS_EMPTY);
         publish(&device, &producer, (48, 24), 6);
-        let (status, mut resized) = acquire(consumer);
+        // `held` and frame 3 hold both credits until frame 3's deferred release
+        // completes.
+        let mut cancel = ptr::null_mut();
+        assert_eq!(ft_acquisition_cancellation_create(&mut cancel), FT_STATUS_OK);
+        let (status, mut resized) = acquire_when_free(consumer, cancel);
+        ft_acquisition_cancellation_destroy(&mut cancel);
         assert_eq!(status, FT_STATUS_OK);
         let (descriptor, pixels) = sample(&reader, resized);
         assert_eq!((descriptor.width, descriptor.height), (48, 24));
