@@ -489,8 +489,8 @@ async fn a_start_may_choose_what_the_weights_never_draw() {
 
         let outcome = fleet.on_project("convoy.start", chosen).await;
         assert_eq!(outcome["status"], json!("done"), "{outcome}");
-        let [convoy] = fleet.fleet.list::<Convoy>().await.try_into().expect("one convoy");
-        let cascade = convoy.status.expect("status").workflow_snapshot.expect("workflow").cascade.expect("cascade");
+        let [convoy] = fleet.fleet.convoys().try_into().expect("one convoy");
+        let cascade = convoy.workflow().cascade.as_ref().expect("cascade");
         assert_eq!(cascade.settings["roles.worker.model"].value, "fam-b");
         assert_eq!(cascade.settings["roles.worker.agent"].value, DUMMY_AGENT_ADAPTER);
     }
