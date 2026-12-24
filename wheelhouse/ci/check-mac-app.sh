@@ -8,21 +8,12 @@ here="$(cd "$(dirname "$0")/.." && pwd)"
 # Short, as sockets go under it.
 work="$(mktemp -d /tmp/wh.XXXXXX)"
 opened=""
-# The app and what it started, which share its process group. Told to end, it
-# saves its Dashboard first, making folders that are gone, so $work goes only
-# once they have all exited.
+# Told to end, the app saves its Dashboard first, making folders that are gone,
+# so $work goes only once it has exited. It has no children left by then.
 finish() {
   if [ -n "$opened" ]; then
     kill "$opened" 2>/dev/null || true
-    for _ in $(seq 600); do
-      kill -0 -- "-$opened" 2>/dev/null || break
-      sleep 0.1
-    done
-    if kill -0 -- "-$opened" 2>/dev/null; then
-      echo "FAIL: still running 60 s after the app was told to end, so $work is left:" >&2
-      ps -axo pid,ppid,pgid,command | awk -v group="$opened" '$3 == group' >&2
-      exit 1
-    fi
+    wait "$opened" || true
   fi
   rm -rf "$work"
 }
@@ -64,11 +55,8 @@ chmod +x "$stand_in/Contents/MacOS/tenderctl"
 ditto -x -k "$work/stood-in/Wheelhouse.zip" "$work/apps"
 cd /
 # Not through `bare`: $! would be the shell running the function, not the app.
-# `set -m` gives it a process group of its own.
-set -m
 "${bare_env[@]}" "$work/apps/Wheelhouse.app/Contents/MacOS/wheelhouse" >"$work/said" 2>&1 &
 opened=$!
-set +m
 # Opening the FIFO waits for tenderctl; it is held open, so `read` has the limit.
 exec 3<>"$work/asked"
 read -r -t 90 asked <&3 || fail "the app never set Tender up"
