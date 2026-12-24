@@ -31,13 +31,19 @@ GLYPH = "\U0010eeee"
 
 
 class Screen:
-    """Small recorder for the cursor/SGR/text sequences emitted by this WM."""
+    """Small recorder for the cursor/SGR/text sequences emitted by this WM.
+
+    `cells` is what the terminal shows. The WM draws each redraw inside a
+    synchronized update (mode 2026), back to front, so half of one read from
+    the PTY has windows in an order no user sees. Until the update ends, its
+    cells go to `drawing` and `cells` keeps the last whole redraw.
+    """
     def __init__(self, allow_explicit=False):
         self.pending = ""
         self.raw = bytearray()
         self.row = self.col = 1
         self.fg = None
-        self.cells = {}
+        self.cells = self.drawing = {}
         self.placements = {}
         self.explicit_placements = {}
         self.allow_explicit = allow_explicit
@@ -86,7 +92,11 @@ class Screen:
                 if command in ("H", "f"):
                     self.row, self.col = map(int, params.split(";")) if params else (1, 1)
                 elif command == "J" and params == "2":
-                    self.cells.clear()
+                    self.drawing.clear()
+                elif params == "?2026" and command == "h":
+                    self.drawing = dict(self.cells)
+                elif params == "?2026" and command == "l":
+                    self.cells = self.drawing
                 elif command == "m":
                     codes = [int(x or 0) for x in params.split(";")]
                     i = 0
@@ -113,7 +123,7 @@ class Screen:
             elif unicodedata.category(char).startswith("M"):
                 pass
             elif ord(char) >= 32:
-                self.cells[self.row, self.col] = (char, self.fg)
+                self.drawing[self.row, self.col] = (char, self.fg)
                 self.col += 1
 
 
