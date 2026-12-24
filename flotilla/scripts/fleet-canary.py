@@ -263,7 +263,7 @@ def live_canary_image(log):
             return json.loads(commands.run(['flotilla', '--json', 'table', name]))
         hosts = {item['metadata']['name'] for item in objects(json.loads(commands.run(
             ['flotilla', '--json', 'resource', 'list', 'hosts', '--local-only'])))}
-        convoys = {row['resource.name'] for row in table('convoy') if row['project'] == CREW_PROJECT}
+        convoys = {row['resource.name'] for row in table('convoy') if row['project'] == f'project:{CREW_PROJECT}'}
         # A launch's image is its environment's, which names the vessel it is held for.
         facts = {(row['resource.home'], row['resource.name']): row for row in table('environment_launch_facts')}
         images = {(row['resource.home'], row['holder']): vessel_image(facts[key]) for row in table('environment')

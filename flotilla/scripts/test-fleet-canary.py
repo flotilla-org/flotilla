@@ -231,7 +231,7 @@ class Contract(unittest.TestCase):
             return {'resource.home': 'home', 'resource.name': name, **row}
         environed = [vessel for vessel in vessels if vessel[3] is not None]
         tables = {
-            'convoy': [at(name, project=project) for name, project in convoys],
+            'convoy': [at(name, project=f'project:{project}') for name, project in convoys],
             'vessel': [at(f'{convoy}-work#{launch}', launch=launch, convoy=convoy, host=host) for launch, convoy, host, _ in vessels],
             'environment': [at(f'env-{launch}', holder=f'vessel:{convoy}-work#{launch}') for launch, convoy, _, _ in environed]
             + [at('host-direct-kiwi', holder=None)],

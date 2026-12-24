@@ -165,6 +165,8 @@ def targets():
             env = {
                 "FLEET_CANARY_FLOTILLA": "$(location :flotilla-bin-flotilla)",
                 "FLEET_CANARY_FLOTILLAD": "$(location :flotillad-bin-flotillad)",
+                "FLEET_CANARY_FLOTILLA_TABLE": "$(location :flotilla-table-bin-flotilla-table)",
+                "FLEET_CANARY_DUMMY_CATALOG": "$(location :flotilla-dummy-fleet-bin-dummy-fleet-catalog)",
             } if part == "canary" else {},
             target_compatible_with = ["prelude//os:linux"],
         )
