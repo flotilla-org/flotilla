@@ -1600,7 +1600,6 @@ uishell_tab_edge_diagnostics(RD_WindowState *ws)
       UIShell_RegsScope(.window = ws->cfg_id, .panel = panel, .view = leaf->selected_tab, .tab = leaf->selected_tab) { uishell_dispatch_tab_command(str8_lit("duplicate_tab")); }
       UIShell_RegsScope(.window = ws->cfg_id, .panel = panel) { uishell_dispatch_tab_command(str8_lit("tab_bar_right")); }
       rd_panel_tab_strip_set(panel, 9.f);
-      // Its writes run in the frames to come.
       rd_autosave();
       rd_state->frame_diagnostic_defer = 10;
     }

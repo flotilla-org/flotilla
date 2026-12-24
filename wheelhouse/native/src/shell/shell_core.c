@@ -12857,18 +12857,6 @@ rd_frame(void)
     rd_state->alt_menu_bar_enabled = rd_setting_b32_from_name(str8_lit("focus_menu_bar_with_alt"));
     
     ////////////////////////////
-    //- rjf: autosave if needed
-    //
-    {
-      rd_state->seconds_until_autosave -= rd_state->frame_dt;
-      if(rd_state->seconds_until_autosave <= 0.f)
-      {
-        rd_autosave();
-        rd_state->seconds_until_autosave = 5.f;
-      }
-    }
-    
-    ////////////////////////////
     //- rjf: process top-level graphical commands
     //
     if(rd_state->frame_depth == 1) ProfScope("process top-level graphical commands")
@@ -12921,6 +12909,20 @@ rd_frame(void)
   }
   
   if(rd_state->frame_depth == 1) { rd_dock_restore_layouts(); }
+
+  //////////////////////////////
+  //- rjf: autosave if needed
+  //
+  // After the frame's commands, so it saves what they changed.
+  if(rd_state->frame_depth == 1)
+  {
+    rd_state->seconds_until_autosave -= rd_state->frame_dt;
+    if(rd_state->seconds_until_autosave <= 0.f)
+    {
+      rd_autosave();
+      rd_state->seconds_until_autosave = 5.f;
+    }
+  }
 
   //////////////////////////////
   //- rjf: update window titles

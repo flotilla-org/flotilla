@@ -616,10 +616,12 @@ uishell_register_app_cmd_packs(void)
   uishell_push_cmd_current(str8_lit("write_project_data")); \
 } while(0)
 
+// Writes at once, not by commands: a command asks for frames, and nothing
+// drawn changes as the files are written (#5391).
 #define UISHELL_APP_AUTOSAVE() do \
 { \
-  uishell_cmd("write_user_data"); \
-  uishell_cmd("write_project_data"); \
+  uishell_dispatch_config_command(str8_lit("write_user_data")); \
+  uishell_dispatch_config_command(str8_lit("write_project_data")); \
 } while(0)
 
 #define UISHELL_APP_OPEN_DASHBOARD(cmd_line) uishell_dashboard_open_from_cmd_line(cmd_line)
