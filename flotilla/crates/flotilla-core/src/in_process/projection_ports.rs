@@ -84,7 +84,7 @@ impl flotilla_projections::read_projections::MessageReceiverLoader for MessageRe
     async fn load(
         &self,
         namespace: &str,
-        convoys: Vec<flotilla_resources::convoy_reads::ConvoyRead>,
+        convoys: Vec<flotilla_resources::ReadResourceObject<flotilla_resources::Convoy>>,
         terminals: Vec<TerminalRead>,
         receivers: &[String],
         named: &[(String, String)],
@@ -223,7 +223,7 @@ impl flotilla_resources::lifecycle_reads::LifecycleReads for DecidedReads {
     }
 }
 
-pub(super) mod agent_sessions {
+mod agent_sessions {
     use std::{collections::BTreeMap, sync::Arc};
 
     use chrono::{DateTime, Utc};
@@ -291,7 +291,7 @@ pub(super) mod agent_sessions {
 
     /// When this store last heard from each other home it follows: the home time its latest
     /// applied keepalive carried. A home never heard from is left out.
-    pub(in crate::in_process) fn heard_from(service: &Service) -> BTreeMap<NodeId, DateTime<Utc>> {
+    fn heard_from(service: &Service) -> BTreeMap<NodeId, DateTime<Utc>> {
         service
             .homes()
             .into_iter()

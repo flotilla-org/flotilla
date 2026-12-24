@@ -8,8 +8,7 @@ use flotilla_dummy_fleet::{
     CrewScript,
 };
 use flotilla_protocol::{CommandAction, CommandValue, CrewCommandContext};
-use flotilla_resources::convoy_reads::ConvoyRead;
-use flotilla_resources::ConvoyPhase;
+use flotilla_resources::{Convoy, ConvoyPhase, ResourceObject};
 
 /// Starts convoy `name` of the lone coder's workflow as the operator, titled `title`.
 async fn start_titled(fleet: &TestDaemon, name: &str, title: &str) {
@@ -52,16 +51,18 @@ async fn a_crew_started_convoy_records_its_starter_and_titles_resolve_nearest_fi
         let applied = fleet.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document }).await;
         assert!(matches!(applied, CommandValue::ResourceObject(_)), "apply {kind} {name}: {applied:?}");
     }
-    let child = fleet.wait_convoy("the governor's child", |convoy: &ConvoyRead| convoy.role() == "child").await;
+    let child = fleet.wait("the governor's child", |convoy: &ResourceObject<Convoy>| convoy.spec.role == "child").await;
     let governor = fleet
-        .wait_convoy("the governor's generation", |convoy: &ConvoyRead| convoy.launch.ensured_from() == Some(catalog::GOVERNOR_ROLE))
+        .wait("the governor's generation", |convoy: &ResourceObject<Convoy>| {
+            convoy.metadata.annotations.get(flotilla_resources::ENSURED_FROM_ANNOTATION).map(String::as_str) == Some(catalog::GOVERNOR_ROLE)
+        })
         .await
-        .launch
+        .metadata
         .name;
     let session = crate::crew_terminal(&fleet, &governor, "governor").await;
     let crew_id = crate::text(&session, "resource.name").to_owned();
 
-    let started_by = child.launch.started_by.clone().expect("a convoy a crew started records its starter");
+    let started_by = child.spec.started_by.clone().expect("a convoy a crew started records its starter");
     let address: flotilla_address::Address = started_by.session.parse().expect("the starter's session address");
     assert_eq!(
         (address.get(flotilla_address::Kind::Convoy), address.get(flotilla_address::Kind::Role), address.name()),
@@ -71,21 +72,21 @@ async fn a_crew_started_convoy_records_its_starter_and_titles_resolve_nearest_fi
     let sessions = fleet.rows("agent_session", "").await;
     let own = sessions.iter().find(|row| row["address"] == started_by.session.as_str()).unwrap_or_else(|| panic!("{sessions:?}"));
     assert_eq!((&own["harness"], &own["thread_id"]), (&started_by.harness.as_str().into(), &started_by.thread.as_str().into()), "{own:?}");
-    assert_eq!(child.launch.title.as_deref(), Some("Review"));
+    assert_eq!(child.spec.title.as_deref(), Some("Review"));
 
     let under = fleet.rows("convoy", &format!("started_by_session == \"{}\"", started_by.session)).await;
     let listed: Vec<_> = under.iter().map(|row| row["launch_of"].as_str().unwrap_or_default().to_owned()).collect();
-    assert_eq!(listed, [flotilla_resources::convoy::launch_of(&child.launch.name).to_owned()], "{under:?}");
+    assert_eq!(listed, [flotilla_resources::convoy::launch_of(&child.metadata.name).to_owned()], "{under:?}");
     // The operator's convoys are started now, so each is still open when the governor asks.
     start_titled(&fleet, "elsewhere", "Review").await;
     start_titled(&fleet, "twin-a", "Twin").await;
     start_titled(&fleet, "twin-b", "twin").await;
-    let elsewhere = fleet.every_convoy().await.into_iter().find(|convoy| convoy.role() == "elsewhere").expect("elsewhere");
-    assert_eq!(elsewhere.launch.started_by, None, "an operator's start records no starter");
-    assert!(!elsewhere.is_over(), "the same-titled convoy is open");
+    let elsewhere = fleet.every::<Convoy>().await.into_iter().find(|convoy| convoy.spec.role == "elsewhere").expect("elsewhere");
+    assert_eq!(elsewhere.spec.started_by, None, "an operator's start records no starter");
+    assert!(!elsewhere.status.as_ref().is_some_and(|status| status.phase.is_terminal()), "the same-titled convoy is open");
 
     let review = contacts(&fleet, &crew_id, "review").await;
-    assert_eq!((review.level, names(&review)), (Some(flotilla_messaging::TitleLevel::StartedByYou), vec![child.launch.name.as_str()]));
+    assert_eq!((review.level, names(&review)), (Some(flotilla_messaging::TitleLevel::StartedByYou), vec![child.metadata.name.as_str()]));
     let twins = contacts(&fleet, &crew_id, "Twin").await;
     assert_eq!(twins.level, Some(flotilla_messaging::TitleLevel::Project));
     let mut wanted = vec![fleet_name(&fleet, "twin-a").await, fleet_name(&fleet, "twin-b").await];
@@ -97,7 +98,14 @@ async fn a_crew_started_convoy_records_its_starter_and_titles_resolve_nearest_fi
 
 /// The record name of the convoy whose role is `role`.
 async fn fleet_name(fleet: &TestDaemon, role: &str) -> String {
-    fleet.every_convoy().await.into_iter().find(|convoy| convoy.role() == role).unwrap_or_else(|| panic!("no convoy {role}")).launch.name
+    fleet
+        .every::<Convoy>()
+        .await
+        .into_iter()
+        .find(|convoy| convoy.spec.role == role)
+        .unwrap_or_else(|| panic!("no convoy {role}"))
+        .metadata
+        .name
 }
 
 // Behaviour (#4959): an operator renames a stalled convoy through the `convoy.rename` verb after
@@ -108,9 +116,10 @@ async fn fleet_name(fleet: &TestDaemon, role: &str) -> String {
 async fn a_rename_changes_the_title_everywhere_and_leaves_the_address() {
     let fleet = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
     let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    let stalled = |convoy: &ConvoyRead| convoy.launch.name == name && convoy.stalled().is_some();
-    let convoy = fleet.wait_convoy("a stall", stalled).await;
-    let subject = format!("project:{}/convoy:{}", convoy.launch.project, convoy.role());
+    let stalled =
+        |convoy: &ResourceObject<Convoy>| convoy.metadata.name == name && convoy.status.as_ref().is_some_and(|s| s.stalled.is_some());
+    let convoy = fleet.wait("a stall", stalled).await;
+    let subject = format!("project:{}/convoy:{}", convoy.spec.project_ref, convoy.spec.role);
     let directory = tempfile::Builder::new().prefix("ft-").tempdir_in("/tmp").expect("socket directory");
     let socket = directory.path().join("flotilla.sock");
     let _serving = fleet.serve_socket(&socket);
@@ -133,8 +142,8 @@ async fn a_rename_changes_the_title_everywhere_and_leaves_the_address() {
         let (status, answer) = flotilla_daemon_testkit::front_door::invoke_verb(&socket, "convoy.rename", &subject, params).await;
         assert_eq!((status, &answer["outcomes"][0]["status"]), (200, &serde_json::json!("done")), "convoy.rename: {answer}");
     }
-    let renamed = fleet.wait_convoy("renamed", |convoy: &ConvoyRead| convoy.launch.title.as_deref() == Some("Renamed work")).await;
-    assert_eq!(renamed.launch.name, name, "a rename keeps the name");
+    let renamed = fleet.wait("renamed", |convoy: &ResourceObject<Convoy>| convoy.spec.title.as_deref() == Some("Renamed work")).await;
+    assert_eq!(renamed.metadata.name, name, "a rename keeps the name");
     let launch_of = flotilla_resources::convoy::launch_of(&name).to_owned();
     let row = fleet
         .wait_row("the renamed row", "convoy", "", |row| row["launch_of"] == launch_of.as_str() && row["title"] == "Renamed work")
@@ -145,6 +154,10 @@ async fn a_rename_changes_the_title_everywhere_and_leaves_the_address() {
             row["metadata.name"] == name.as_str() && row["spec.title"] == "Renamed work"
         })
         .await;
-    fleet.wait_convoy("Landed", |convoy: &ConvoyRead| convoy.launch.name == name && convoy.phase == ConvoyPhase::Landed).await;
+    fleet
+        .wait("Landed", |convoy: &ResourceObject<Convoy>| {
+            convoy.metadata.name == name && convoy.status.as_ref().is_some_and(|s| s.phase == ConvoyPhase::Landed)
+        })
+        .await;
     assert_eq!(fleet.counts().turns_received, turns + 1, "the message sent before the rename reached the crew");
 }

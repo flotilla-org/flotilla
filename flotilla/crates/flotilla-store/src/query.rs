@@ -439,12 +439,19 @@ pub fn declared_field_values(value: &Value, path: &str) -> Vec<String> {
         }
     }
     // The values a kind derives from its spec for a path ([`Resource::indexed_values`]). Only
-    // those paths decode the spec.
+    // those paths decode the spec, and a Convoy's only when it carries legacy subjects.
     fn derived<R: Resource>(value: &Value, path: &str) -> Option<Vec<String>> {
         let spec = serde_json::from_value::<R::Spec>(value.get("spec")?.clone()).ok()?;
         R::indexed_values(&spec, path)
     }
+    let legacy_subjects = || {
+        value.get("spec").is_some_and(|spec| {
+            spec.get("change_request").is_some_and(|value| !value.is_null())
+                || spec.get("issues").and_then(Value::as_array).is_some_and(|issues| !issues.is_empty())
+        })
+    };
     let derived = match (value.get("kind").and_then(Value::as_str), path) {
+        (Some("Convoy"), "spec.subjects.*.subject") if legacy_subjects() => derived::<flotilla_resources::Convoy>(value, path),
         (Some("Forge"), "spec.remote_hosts.*") => derived::<flotilla_resources::Forge>(value, path),
         (
             Some("Repository"),

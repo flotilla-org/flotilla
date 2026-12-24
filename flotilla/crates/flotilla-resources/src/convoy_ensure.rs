@@ -92,17 +92,12 @@ pub fn membership_changes(
 
 /// How the standing role `declared` differs from its current generation, `convoy`: the
 /// configuration that admitted it, and the branch it works on. Empty when nothing has drifted.
-pub fn generation_changes(declared: &ConvoyEnsureSpec, convoy: &crate::convoy_records::ConvoyRecord) -> Vec<String> {
-    admission_changes(declared, convoy.admission.ensure_admission.as_ref(), convoy.admission.r#ref.as_deref())
-}
-
-/// [`generation_changes`] of a generation `admitted` by that configuration, working on `branch`.
-pub fn admission_changes(declared: &ConvoyEnsureSpec, admitted: Option<&ConvoyEnsureSpec>, branch: Option<&str>) -> Vec<String> {
-    let mut changes = config_changes(declared, admitted);
-    let worked = branch.unwrap_or_default();
+pub fn generation_changes(declared: &ConvoyEnsureSpec, convoy: &crate::ResourceObject<crate::Convoy>) -> Vec<String> {
+    let mut changes = config_changes(declared, convoy.status.as_ref().and_then(|status| status.ensure_admission.as_ref()));
     let branch = standing_branch(&declared.project_ref, &declared.role);
-    if worked != branch {
-        changes.push(format!("branch: {worked} -> {branch}"));
+    let admitted = convoy.spec.r#ref.as_deref().unwrap_or_default();
+    if admitted != branch {
+        changes.push(format!("branch: {admitted} -> {branch}"));
     }
     changes
 }

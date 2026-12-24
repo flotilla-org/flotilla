@@ -1,34 +1,75 @@
-use flotilla_resources::{
-    Checkout, CheckoutSpec, CheckoutWorktreeSpec, Forge, Host, HostSpec, HostStatus, InputMeta, K8sResourceObject, LifecycleAuthority,
-    ObservedCheckoutSpec, ResourceError, ResourceObject, AUTHORITY_LABEL,
-};
-use flotilla_store_testkit::fixtures::{object_meta, timestamp};
+use std::collections::BTreeMap;
 
-/// Host `alpha` as it is held at version 7, whose heartbeat was at the epoch's first second.
-fn host() -> ResourceObject<Host> {
-    let status = HostStatus { heartbeat_at: Some(timestamp(1)), ready: true, ..HostStatus::default() };
-    ResourceObject { metadata: object_meta("alpha", "flotilla", "7"), spec: HostSpec::default(), status: Some(status) }
-}
+use flotilla_resources::{
+    Checkout, CheckoutSpec, CheckoutWorktreeSpec, Convoy, ConvoyPhase, ConvoyRepositorySpec, InputMeta, K8sResourceObject,
+    LifecycleAuthority, ObservedCheckoutSpec, RepositoryKey, ResourceError, ResourceObject, AUTHORITY_LABEL,
+};
+use flotilla_store_testkit::fixtures::{convoy_object, convoy_spec, convoy_status, timestamp};
 
 #[test]
 fn resource_object_projects_to_k8s_object_shape() {
-    let json = serde_json::to_value(host().to_k8s_object()).expect("projection should serialize");
+    let object = convoy_object("alpha", convoy_spec("review"), Some(convoy_status(ConvoyPhase::Active)));
+
+    let projected = object.to_k8s_object();
+    let json = serde_json::to_value(&projected).expect("projection should serialize");
 
     assert_eq!(json["apiVersion"], "flotilla.work/v1");
-    assert_eq!(json["kind"], "Host");
+    assert_eq!(json["kind"], "Convoy");
     assert_eq!(json["metadata"]["name"], "alpha");
     assert_eq!(json["metadata"]["namespace"], "flotilla");
     assert_eq!(json["metadata"]["resourceVersion"], "7");
     assert_eq!(json["metadata"]["creationTimestamp"], "1970-01-01T00:00:01Z");
-    assert_eq!(json["spec"], serde_json::to_value(HostSpec::default()).expect("spec"));
-    assert_eq!(json["status"]["ready"], true);
+    assert_eq!(json["spec"]["workflow_ref"], "review");
+    assert_eq!(json["status"]["phase"], "Active");
 }
 
 #[test]
 fn k8s_object_projection_roundtrips_to_typed_resource_object() {
-    let object = host();
-    let roundtripped = ResourceObject::<Host>::from_k8s_object(object.to_k8s_object()).expect("projection should roundtrip");
-    assert_eq!((&roundtripped.metadata, &roundtripped.spec, &roundtripped.status), (&object.metadata, &object.spec, &object.status));
+    let object = convoy_object("alpha", convoy_spec("review"), Some(convoy_status(ConvoyPhase::Active)));
+
+    let roundtripped = ResourceObject::<Convoy>::from_k8s_object(object.to_k8s_object()).expect("projection should roundtrip");
+
+    assert_eq!(roundtripped.metadata.name, "alpha");
+    assert_eq!(roundtripped.metadata.namespace, "flotilla");
+    assert_eq!(roundtripped.metadata.resource_version, "7");
+    assert_eq!(roundtripped.metadata.creation_timestamp, timestamp(1));
+    assert_eq!(roundtripped.spec.workflow_ref, "review");
+    assert_eq!(roundtripped.status.expect("status").phase, ConvoyPhase::Active);
+}
+
+#[test]
+fn convoy_repository_snapshot_roundtrips_every_repository_field() {
+    let mut spec = convoy_spec("review");
+    let repo_ref = RepositoryKey("repo-flotilla".to_string());
+    spec.repositories = vec![ConvoyRepositorySpec {
+        url: "https://github.com/flotilla-org/flotilla".to_string(),
+        repo_ref: repo_ref.clone(),
+        source_ref: "main".to_string(),
+        target_ref: "release".to_string(),
+        workspace_slug: "flotilla".to_string(),
+        subpaths: vec!["crates/core".to_string(), "crates/tui".to_string()],
+    }];
+    spec.adopted_checkout_refs = BTreeMap::from([(repo_ref, "checkout-existing".to_string())]);
+    let object = convoy_object("alpha", spec.clone(), None);
+
+    let roundtripped = ResourceObject::<Convoy>::from_k8s_object(object.to_k8s_object()).expect("projection should roundtrip");
+
+    assert_eq!(roundtripped.spec, spec);
+}
+
+#[test]
+fn convoy_crd_allows_omitted_empty_repository_subpaths() {
+    let crd: serde_json::Value =
+        serde_yml::from_str(include_str!("../../../flotilla-resources/src/crds/convoy.crd.yaml")).expect("CRD should parse");
+    let required = crd["spec"]["versions"][0]["schema"]["openAPIV3Schema"]["properties"]["spec"]["properties"]["repositories"]["items"]
+        ["required"]
+        .as_array()
+        .expect("repository required fields");
+
+    assert!(!required.iter().any(|field| field == "subpaths"));
+    assert!(required.iter().any(|field| field == "source_ref"));
+    assert!(required.iter().any(|field| field == "target_ref"));
+    assert!(!required.iter().any(|field| field == "base_ref"));
 }
 
 #[test]
@@ -53,10 +94,11 @@ fn convoy_ensure_crd_parses_with_expected_shape() {
 
 #[test]
 fn k8s_object_projection_rejects_wrong_resource_identity() {
-    let mut projected = host().to_k8s_object();
+    let object = convoy_object("alpha", convoy_spec("review"), None);
+    let mut projected = object.to_k8s_object();
     projected.kind = "WorkflowTemplate".to_string();
 
-    let err = ResourceObject::<Host>::from_k8s_object(projected).expect_err("wrong kind should fail");
+    let err = ResourceObject::<Convoy>::from_k8s_object(projected).expect_err("wrong kind should fail");
 
     match err {
         ResourceError::Other { message } => assert!(message.contains("unexpected kind")),
@@ -68,7 +110,7 @@ fn k8s_object_projection_rejects_wrong_resource_identity() {
 fn k8s_object_projection_deserializes_kubernetes_casing() {
     let json = serde_json::json!({
         "apiVersion": "flotilla.work/v1",
-        "kind": "Forge",
+        "kind": "Convoy",
         "metadata": {
             "name": "alpha",
             "namespace": "flotilla",
@@ -78,17 +120,19 @@ fn k8s_object_projection_deserializes_kubernetes_casing() {
             "creationTimestamp": "2026-04-13T12:00:00Z"
         },
         "spec": {
-            "forge_id": "github", "kind": "github", "hosts": ["github.com"],
-            "https_url": "https://github.com", "git_ssh_host": "github.com"
-        }
+            "workflow_ref": "review", "project_ref": "flotilla",
+            "inputs": {},
+            "placement_policy": "laptop-docker"
+        },
+        "status": { "phase": "Pending" }
     });
 
-    let projected: K8sResourceObject<Forge> = serde_json::from_value(json).expect("k8s object should deserialize");
-    let object = ResourceObject::<Forge>::from_k8s_object(projected).expect("k8s object should map to typed object");
+    let projected: K8sResourceObject<Convoy> = serde_json::from_value(json).expect("k8s object should deserialize");
+    let object = ResourceObject::<Convoy>::from_k8s_object(projected).expect("k8s object should map to typed object");
 
     assert_eq!(object.metadata.resource_version, "9");
-    assert_eq!(object.metadata.labels["app"], "flotilla");
-    assert_eq!(object.metadata.annotations["note"], "test");
+    assert_eq!(object.spec.workflow_ref, "review");
+    assert_eq!(object.status.expect("status").phase, ConvoyPhase::Pending);
 }
 
 #[test]
@@ -103,10 +147,10 @@ fn lifecycle_authority_is_stored_as_reserved_label_on_input_metadata() {
 
 #[test]
 fn lifecycle_authority_roundtrips_through_k8s_projection_labels() {
-    let mut object = host();
+    let mut object = convoy_object("alpha", convoy_spec("review"), None);
     object.metadata.set_lifecycle_authority(LifecycleAuthority::Managed);
 
-    let roundtripped = ResourceObject::<Host>::from_k8s_object(object.to_k8s_object()).expect("projection should roundtrip");
+    let roundtripped = ResourceObject::<Convoy>::from_k8s_object(object.to_k8s_object()).expect("projection should roundtrip");
 
     assert_eq!(roundtripped.metadata.labels.get(AUTHORITY_LABEL).map(String::as_str), Some("managed"));
     assert_eq!(roundtripped.metadata.lifecycle_authority().expect("authority label should parse"), Some(LifecycleAuthority::Managed));
@@ -115,7 +159,7 @@ fn lifecycle_authority_roundtrips_through_k8s_projection_labels() {
 #[test]
 fn checkout_spec_worktree_variant_roundtrips_through_k8s_projection() {
     let object = ResourceObject::<Checkout> {
-        metadata: object_meta("checkout-a", "flotilla", "3"),
+        metadata: flotilla_store_testkit::fixtures::object_meta("checkout-a", "flotilla", "3"),
         spec: CheckoutSpec::Worktree(CheckoutWorktreeSpec {
             repo_ref: flotilla_resources::RepositoryKey("project-flotilla".to_string()),
             env_ref: "env-a".to_string(),
@@ -141,7 +185,7 @@ fn checkout_spec_worktree_variant_roundtrips_through_k8s_projection() {
 #[test]
 fn checkout_spec_observed_variant_carries_only_observed_facts() {
     let object = ResourceObject::<Checkout> {
-        metadata: object_meta("checkout-a", "flotilla", "3"),
+        metadata: flotilla_store_testkit::fixtures::object_meta("checkout-a", "flotilla", "3"),
         spec: CheckoutSpec::Observed(ObservedCheckoutSpec {
             r#ref: "main".to_string(),
             path: "/Users/dev/flotilla".to_string(),

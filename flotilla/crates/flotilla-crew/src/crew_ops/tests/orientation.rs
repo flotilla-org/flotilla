@@ -54,7 +54,7 @@ fn orientation_follows_live_project(tc: hegel::TestCase) {
     runtime.block_on(async {
         let spec = ConvoySpec::builder().workflow_ref("workflow".into()).role("crew".into()).project_ref("island".into()).build();
         let (crew, surface, _probe, held) = spec_fixture(CrewWorkPhase::Working, spec).await;
-        let admission = held.convoy();
+        let admission = held.convoy().await;
         let repository_spec = flotilla_resources::RepositorySpec::remote("https://github.com/example/live").expect("repository spec");
         let repository_key = repository_spec.key();
         surface
@@ -110,8 +110,10 @@ fn orientation_follows_live_project(tc: hegel::TestCase) {
                     assert!(actual.remotes.is_empty(), "missing Repository retains declared membership");
                 }
             }
-            let current = held.convoy();
-            assert_eq!(current, admission);
+            let current = held.convoy().await;
+            assert_eq!(current.metadata.resource_version, admission.metadata.resource_version);
+            assert_eq!(current.spec, admission.spec);
+            assert_eq!(current.status, admission.status);
         }
         remove_island(&held, origin).await;
         let removed = crew.crew_list_internal(&context).await.expect("crew state after Project removal");

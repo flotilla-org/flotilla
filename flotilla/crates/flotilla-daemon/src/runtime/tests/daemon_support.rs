@@ -244,21 +244,21 @@ where
     wait_until_with_timeout(Duration::from_secs(5), condition).await;
 }
 
-/// Waits until convoy `name` satisfies `reached`, naming `what` and the convoy as last read
+/// Waits until convoy `name`'s status satisfies `reached`, naming `what` and the last status read
 /// when it never does.
 pub(super) async fn wait_for_convoy(
-    convoys: &dyn flotilla_resources::lifecycle_reads::LifecycleReads,
+    convoys: &dyn KindKeyed<Convoy>,
     name: &str,
     what: &str,
-    reached: impl Fn(&flotilla_resources::convoy_reads::ConvoyRead) -> bool,
+    reached: impl Fn(&flotilla_resources::ConvoyStatus) -> bool,
 ) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
-        let convoy = flotilla_resources::convoy_reads::held(convoys, name).ok();
-        if convoy.as_ref().is_some_and(&reached) {
+        let status = convoys.get(NAMESPACE, name).await.ok().and_then(|convoy| convoy.status);
+        if status.as_ref().is_some_and(&reached) {
             return;
         }
-        assert!(tokio::time::Instant::now() < deadline, "convoy {name} never reached {what}; last read: {convoy:#?}");
+        assert!(tokio::time::Instant::now() < deadline, "convoy {name} never reached {what}; last status: {status:#?}");
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
 }

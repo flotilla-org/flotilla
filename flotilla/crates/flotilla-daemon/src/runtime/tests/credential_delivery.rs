@@ -4,7 +4,6 @@ use crate::testkits::engine::{admit_convoy, engine, runtime_terminals};
 use flotilla_crew::crew_capabilities::CardScope;
 use flotilla_engine_messages_testkit::{acknowledge, person_messages};
 use flotilla_resources::attentions::Subject;
-use flotilla_resources::convoy_reads;
 use tokio_util::task::AbortOnDropHandle;
 
 #[tokio::test(start_paused = true)]
@@ -13,24 +12,28 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     fs::write(temp.path().join("daemon.toml"), "machine_id = \"credential-refresh-test\"\n").expect("daemon config");
     let daemon = in_memory_daemon(Vec::new(), Arc::new(ConfigStore::with_base(temp.path()))).await;
     designate_fleet(&daemon).await;
-    let _surface = daemon.resource_reads();
+    let surface = daemon.resource_reads();
     let engine = engine(&daemon);
-    let status = flotilla_resources::WorkflowSnapshot {
-        cascade: None,
-        stall_nudges: Default::default(),
-        supervision: None,
-        exit: None,
-        turn_delivery: Default::default(),
-        vessels: vec![VesselRequirement::builder()
-            .name("work".to_string())
-            .credential_refs(BTreeSet::from(["github-app".to_string(), "forgejo".to_string()]))
-            .crew(vec![flotilla_engine_convoys_testkit::agent("coder")])
-            .build()],
+    let status = ConvoyStatus {
+        phase: ConvoyPhase::Active,
+        workflow_snapshot: Some(flotilla_resources::WorkflowSnapshot {
+            cascade: None,
+            stall_nudges: Default::default(),
+            supervision: None,
+            exit: None,
+            turn_delivery: Default::default(),
+            vessels: vec![VesselRequirement::builder()
+                .name("work".to_string())
+                .credential_refs(BTreeSet::from(["github-app".to_string(), "forgejo".to_string()]))
+                .crew(vec![flotilla_engine_convoys_testkit::agent("coder")])
+                .build()],
+        }),
+        ..ConvoyStatus::default()
     };
     let spec = ConvoySpec::builder().project_ref(NAMESPACE.into()).workflow_ref("test".to_string()).build();
     let convoy = flotilla_engine_convoys_testkit::launch(
         &daemon.convoy_engine_path(),
-        flotilla_engine_convoys_testkit::convoy("credential-convoy", spec, status),
+        flotilla_engine_convoys_testkit::convoy(NAMESPACE, "credential-convoy", spec, status),
     )
     .await;
     let launch = engine.vessels.request(&convoy, "work", daemon.local_host_id().expect("local host").as_str());
@@ -59,9 +62,15 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
             acknowledge(&primitives, NAMESPACE, &message).await;
         }
     };
-    reconcile_credential_refresh_attention_in(&*daemon.attentions(), daemon.lifecycle_reads().as_ref(), NAMESPACE, &[transient])
-        .await
-        .expect("ignore transient failure");
+    reconcile_credential_refresh_attention_in(
+        &*daemon.attentions(),
+        daemon.lifecycle_reads().as_ref(),
+        &*surface.keyed::<Convoy>(),
+        NAMESPACE,
+        &[transient],
+    )
+    .await
+    .expect("ignore transient failure");
     assert!(open().await.is_empty());
 
     // When the vessel's current run of failures began, as the store reports it; a full fix ends it.
@@ -76,6 +85,7 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
         daemon.lifecycle_reads().as_ref(),
+        &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[failure("outage; expires in 120 seconds", true)],
     )
@@ -89,21 +99,29 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
         daemon.lifecycle_reads().as_ref(),
+        &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[failure("outage; expires in 60 seconds", true)],
     )
     .await
     .expect("the same credential keeps failing");
     assert!(open().await.is_empty(), "an acknowledged attention is not raised again while the same credentials fail");
-    reconcile_credential_refresh_attention_in(&*daemon.attentions(), daemon.lifecycle_reads().as_ref(), NAMESPACE, &[])
-        .await
-        .expect("recovery");
+    reconcile_credential_refresh_attention_in(
+        &*daemon.attentions(),
+        daemon.lifecycle_reads().as_ref(),
+        &*surface.keyed::<Convoy>(),
+        NAMESPACE,
+        &[],
+    )
+    .await
+    .expect("recovery");
     // The next run of failures begins after what was told and acknowledged of the last.
     tokio::time::advance(Duration::from_secs(1)).await;
     episode.set(flotilla_resources::clock::now());
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
         daemon.lifecycle_reads().as_ref(),
+        &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[failure("outage; expires in 90 seconds", true)],
     )
@@ -113,15 +131,22 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
         daemon.lifecycle_reads().as_ref(),
+        &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[failure("outage; expired 5 seconds ago", false)],
     )
     .await
     .expect("retain alert during retry");
     assert_eq!(open().await.len(), 1);
-    reconcile_credential_refresh_attention_in(&*daemon.attentions(), daemon.lifecycle_reads().as_ref(), NAMESPACE, &[])
-        .await
-        .expect("clear on recovery");
+    reconcile_credential_refresh_attention_in(
+        &*daemon.attentions(),
+        daemon.lifecycle_reads().as_ref(),
+        &*surface.keyed::<Convoy>(),
+        NAMESPACE,
+        &[],
+    )
+    .await
+    .expect("clear on recovery");
     // The next run of failures begins after what was told and acknowledged of the last.
     tokio::time::advance(Duration::from_secs(1)).await;
     episode.set(flotilla_resources::clock::now());
@@ -132,9 +157,15 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     for (failing, told) in
         [(vec![failure("outage", true)], 1), (vec![failure("outage", true), forgejo], 2), (vec![failure("outage", true)], 1)]
     {
-        reconcile_credential_refresh_attention_in(&*daemon.attentions(), daemon.lifecycle_reads().as_ref(), NAMESPACE, &failing)
-            .await
-            .expect("raise attention");
+        reconcile_credential_refresh_attention_in(
+            &*daemon.attentions(),
+            daemon.lifecycle_reads().as_ref(),
+            &*surface.keyed::<Convoy>(),
+            NAMESPACE,
+            &failing,
+        )
+        .await
+        .expect("raise attention");
         let open = open().await;
         assert_eq!(open.len(), 1, "one attention per vessel");
         assert_eq!(open[0].reason.lines().count(), told, "{}", open[0].reason);
@@ -144,6 +175,7 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
         daemon.lifecycle_reads().as_ref(),
+        &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[failure("outage", true), forgejo],
     )
@@ -153,21 +185,29 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
         daemon.lifecycle_reads().as_ref(),
+        &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[failure("outage", true)],
     )
     .await
     .expect("partial fix");
     assert!(open().await.is_empty(), "a partial fix leaves the acknowledgement standing");
-    reconcile_credential_refresh_attention_in(&*daemon.attentions(), daemon.lifecycle_reads().as_ref(), NAMESPACE, &[])
-        .await
-        .expect("full fix");
+    reconcile_credential_refresh_attention_in(
+        &*daemon.attentions(),
+        daemon.lifecycle_reads().as_ref(),
+        &*surface.keyed::<Convoy>(),
+        NAMESPACE,
+        &[],
+    )
+    .await
+    .expect("full fix");
     // The next run of failures begins after what was told and acknowledged of the last.
     tokio::time::advance(Duration::from_secs(1)).await;
     episode.set(flotilla_resources::clock::now());
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
         daemon.lifecycle_reads().as_ref(),
+        &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[failure("outage", true)],
     )
@@ -181,6 +221,7 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
         daemon.lifecycle_reads().as_ref(),
+        &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[failure("outage", true)],
     )
@@ -191,16 +232,28 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     let both = [failure("outage", true), forgejo];
     // It starts failing after the acknowledgement.
     tokio::time::advance(Duration::from_secs(1)).await;
-    reconcile_credential_refresh_attention_in(&*daemon.attentions(), daemon.lifecycle_reads().as_ref(), NAMESPACE, &both)
-        .await
-        .expect("another starts failing");
+    reconcile_credential_refresh_attention_in(
+        &*daemon.attentions(),
+        daemon.lifecycle_reads().as_ref(),
+        &*surface.keyed::<Convoy>(),
+        NAMESPACE,
+        &both,
+    )
+    .await
+    .expect("another starts failing");
     let told = open().await;
     assert_eq!(told.len(), 1, "a newly failing credential is told again");
     assert_eq!(told[0].reason.lines().count(), 2, "{}", told[0].reason);
     acknowledge_all().await;
-    reconcile_credential_refresh_attention_in(&*daemon.attentions(), daemon.lifecycle_reads().as_ref(), NAMESPACE, &both)
-        .await
-        .expect("both still failing");
+    reconcile_credential_refresh_attention_in(
+        &*daemon.attentions(),
+        daemon.lifecycle_reads().as_ref(),
+        &*surface.keyed::<Convoy>(),
+        NAMESPACE,
+        &both,
+    )
+    .await
+    .expect("both still failing");
     assert!(open().await.is_empty(), "the new episode's acknowledgement stands while both fail");
 }
 
@@ -234,24 +287,28 @@ async fn credential_refresh_attention_reaches_a_vessel_on_a_shared_environment()
     fs::write(temp.path().join("daemon.toml"), "machine_id = \"credential-shared-test\"\n").expect("daemon config");
     let daemon = in_memory_daemon(Vec::new(), Arc::new(ConfigStore::with_base(temp.path()))).await;
     designate_fleet(&daemon).await;
-    let _surface = daemon.resource_reads();
+    let surface = daemon.resource_reads();
     let engine = engine(&daemon);
-    let status = flotilla_resources::WorkflowSnapshot {
-        cascade: None,
-        stall_nudges: Default::default(),
-        supervision: None,
-        exit: None,
-        turn_delivery: Default::default(),
-        vessels: vec![VesselRequirement::builder()
-            .name("work".to_string())
-            .credential_refs(BTreeSet::from(["github-app".to_string()]))
-            .crew(vec![flotilla_engine_convoys_testkit::agent("coder")])
-            .build()],
+    let status = ConvoyStatus {
+        phase: ConvoyPhase::Active,
+        workflow_snapshot: Some(flotilla_resources::WorkflowSnapshot {
+            cascade: None,
+            stall_nudges: Default::default(),
+            supervision: None,
+            exit: None,
+            turn_delivery: Default::default(),
+            vessels: vec![VesselRequirement::builder()
+                .name("work".to_string())
+                .credential_refs(BTreeSet::from(["github-app".to_string()]))
+                .crew(vec![flotilla_engine_convoys_testkit::agent("coder")])
+                .build()],
+        }),
+        ..ConvoyStatus::default()
     };
     let spec = ConvoySpec::builder().project_ref(NAMESPACE.into()).workflow_ref("test".to_string()).build();
     let convoy = flotilla_engine_convoys_testkit::launch(
         &daemon.convoy_engine_path(),
-        flotilla_engine_convoys_testkit::convoy("shared-convoy", spec, status),
+        flotilla_engine_convoys_testkit::convoy(NAMESPACE, "shared-convoy", spec, status),
     )
     .await;
     let launch = engine.vessels.request(&convoy, "work", daemon.local_host_id().expect("local host").as_str());
@@ -272,9 +329,15 @@ async fn credential_refresh_attention_reaches_a_vessel_on_a_shared_environment()
         should_surface: true,
         first_failure_at: Some(flotilla_resources::clock::now()),
     };
-    reconcile_credential_refresh_attention_in(&*daemon.attentions(), daemon.lifecycle_reads().as_ref(), NAMESPACE, &[failure])
-        .await
-        .expect("raise attention");
+    reconcile_credential_refresh_attention_in(
+        &*daemon.attentions(),
+        daemon.lifecycle_reads().as_ref(),
+        &*surface.keyed::<Convoy>(),
+        NAMESPACE,
+        &[failure],
+    )
+    .await
+    .expect("raise attention");
     let told = daemon.attentions().open(NAMESPACE, None, None).await.expect("open attentions");
     assert_eq!(told.len(), 1, "{told:?}");
     assert_eq!(told[0].subject, Subject::Vessel { convoy, vessel: "work".into() });
@@ -930,22 +993,26 @@ async fn slow_work_credential_phase_keeps_heartbeat_available_and_completes() {
     let config = Arc::new(ConfigStore::with_base(temp.path()));
     let daemon = in_memory_daemon(Vec::new(), config.clone()).await;
     let env_id = EnvironmentId::new("env-work");
-    let status = flotilla_resources::WorkflowSnapshot {
-        cascade: None,
-        stall_nudges: Default::default(),
-        supervision: None,
-        exit: None,
-        turn_delivery: Default::default(),
-        vessels: vec![VesselRequirement::builder()
-            .name("work".to_string())
-            .credential_refs(BTreeSet::from(["work-token".to_string()]))
-            .crew(vec![flotilla_engine_convoys_testkit::agent("coder")])
-            .build()],
+    let status = ConvoyStatus {
+        phase: ConvoyPhase::Active,
+        workflow_snapshot: Some(flotilla_resources::WorkflowSnapshot {
+            cascade: None,
+            stall_nudges: Default::default(),
+            supervision: None,
+            exit: None,
+            turn_delivery: Default::default(),
+            vessels: vec![VesselRequirement::builder()
+                .name("work".to_string())
+                .credential_refs(BTreeSet::from(["work-token".to_string()]))
+                .crew(vec![flotilla_engine_convoys_testkit::agent("coder")])
+                .build()],
+        }),
+        ..ConvoyStatus::default()
     };
     let spec = ConvoySpec::builder().project_ref(NAMESPACE.into()).workflow_ref("test".to_string()).build();
     let convoy = flotilla_engine_convoys_testkit::launch(
         &daemon.convoy_engine_path(),
-        flotilla_engine_convoys_testkit::convoy("credential-work", spec, status),
+        flotilla_engine_convoys_testkit::convoy(NAMESPACE, "credential-work", spec, status),
     )
     .await;
     // The work's launch and its live crew, running before this start as the last run's controller left them.
@@ -1067,7 +1134,7 @@ async fn credential_attention_reads_only_the_convoys_it_may_tell() {
         let spec = ConvoySpec::builder().project_ref(NAMESPACE.into()).workflow_ref("workflow".into()).build();
         let launch = home.admit(&format!("history-{index}"), spec, single_agent("coder")).await;
         if index < 300 {
-            land(&home.convoys.path(), &home.convoy(&launch).launch).await;
+            land(&home.convoys.path(), &home.convoy(&launch).await).await;
         }
     }
 
@@ -1086,6 +1153,7 @@ async fn credential_attention_reads_only_the_convoys_it_may_tell() {
         super::super::credentials::reconcile_credential_refresh_attention_in(
             home.messages.primitives().as_ref(),
             home.convoys.reads().as_ref(),
+            &*surface.keyed::<Convoy>(),
             "flotilla",
             &[failure],
         ),
@@ -1184,27 +1252,29 @@ async fn admit_card_crew(daemon: &Arc<InProcessDaemon>, n: usize, kind: &str, bu
     )
     .await
     .expect("placement snapshot");
-    let placement = Some(
-        PlacementDecision::builder()
-            .kind(kind.to_string())
-            .target_host(PlacementTargetHost { reference: CanonicalHostId::resolved(host.clone()), display_name: host.clone() })
-            .build(),
-    );
-    let workflow = flotilla_resources::WorkflowSnapshot {
-        cascade: None,
-        stall_nudges: Default::default(),
-        supervision: None,
-        exit: None,
-        turn_delivery: Default::default(),
-        vessels: vec![VesselRequirement::builder()
-            .name("work".to_string())
-            .crew(vec![flotilla_engine_convoys_testkit::agent("coder")])
-            .build()],
+    let status = ConvoyStatus {
+        phase: ConvoyPhase::Active,
+        placement_decision: Some(
+            PlacementDecision::builder()
+                .kind(kind.to_string())
+                .target_host(PlacementTargetHost { reference: CanonicalHostId::resolved(host.clone()), display_name: host.clone() })
+                .build(),
+        ),
+        workflow_snapshot: Some(flotilla_resources::WorkflowSnapshot {
+            cascade: None,
+            stall_nudges: Default::default(),
+            supervision: None,
+            exit: None,
+            turn_delivery: Default::default(),
+            vessels: vec![VesselRequirement::builder()
+                .name("work".to_string())
+                .crew(vec![flotilla_engine_convoys_testkit::agent("coder")])
+                .build()],
+        }),
+        ..ConvoyStatus::default()
     };
     let spec = ConvoySpec::builder().project_ref(NAMESPACE.into()).workflow_ref("test".to_string()).build();
-    let mut convoy = flotilla_engine_convoys_testkit::convoy(&name, spec, workflow);
-    convoy.admission.placement_decision = placement;
-    let launch = admit_convoy(daemon, convoy).await;
+    let launch = admit_convoy(daemon, flotilla_engine_convoys_testkit::convoy(NAMESPACE, &name, spec, status)).await;
     let vessel = fixture.vessels.request(&launch, "work", &host);
     let environment = format!("cards-env-{n}");
     let spec = if n == 0 {
@@ -1428,16 +1498,16 @@ async fn a_convoy_change_refreshes_no_card() {
         .expect("the launch observes its card");
     let read = cards.source.settled("cards-session-0", 0).await;
 
-    let convoy = convoy_reads::held(cards.daemon.lifecycle_reads().as_ref(), &cards.convoys[0]).expect("convoy");
+    let convoy = cards.daemon.resource_reads().keyed::<Convoy>().get(NAMESPACE, &cards.convoys[0]).await.expect("convoy");
     let subject = flotilla_protocol::Subject {
         kind: flotilla_protocol::SubjectKind::ChangeRequest,
         source: flotilla_protocol::IssueSource { service: "github.com".into(), scope: "flotilla-org/flotilla".into() },
         id: "1".into(),
     };
     let path = cards.daemon.convoy_engine_path();
-    path.link(&convoy.launch, &subject, flotilla_resources::SubjectDiscoverySource::Operator, "operator").await.expect("link a subject");
-    let linked = convoy_reads::held(cards.daemon.lifecycle_reads().as_ref(), &cards.convoys[0]).expect("convoy");
-    assert_ne!(linked.revision(), convoy.revision(), "the convoy changed");
+    path.link(&convoy, &subject, flotilla_resources::SubjectDiscoverySource::Operator, "operator").await.expect("link a subject");
+    let linked = cards.daemon.resource_reads().keyed::<Convoy>().get(NAMESPACE, &cards.convoys[0]).await.expect("convoy");
+    assert_ne!(linked.metadata.resource_version, convoy.metadata.resource_version, "the convoy changed");
 
     tokio::time::sleep(Duration::from_secs(2)).await;
     assert_eq!(cards.source.readings("cards-session-0"), read, "no card of the changed convoy is read again");

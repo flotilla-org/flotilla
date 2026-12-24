@@ -6,13 +6,9 @@ use chrono::{DateTime, Utc};
 use flotilla_protocol::{Leaf, LeafAddress};
 use flotilla_resources::{
     address::{artifact_address, leaf_address, leaf_condition, leaf_record_name},
-    convoy::engine::note_with,
-    convoy_notes::NotePatch,
-    convoy_reads::{self, ConvoyRead},
-    convoy_records::ConvoyNotes,
-    evaluate_leaf, expected_change_request_leaves, template_leaf, ArtifactLeafSubject, ChangeRequestLeafSubject, ConvoyAttention, HoldAct,
-    IssueLeafSubject, LeafSubject, ObservedChecks, ResourceError, ThreeValue, TurnDeliveryEpisode, TurnDeliveryFailure,
-    TurnDeliveryOutcome, TurnDeliveryRule,
+    evaluate_leaf, expected_change_request_leaves, external_patches, template_leaf, ArtifactLeafSubject, ChangeRequestLeafSubject, Convoy,
+    ConvoyAttention, HoldAct, IssueLeafSubject, LeafSubject, ObservedChecks, ResourceError, ResourceObject, StatusPatch, ThreeValue,
+    TurnDeliveryEpisode, TurnDeliveryOutcome, TurnDeliveryRule,
 };
 
 use super::stalls::{is_active_change_request_probe, is_conflict_probe, is_merged_settlement_probe, launch_underway};
@@ -68,19 +64,48 @@ pub(super) struct PendingFailures {
 /// Pending failures per `(namespace, convoy)`.
 pub(super) type PendingFailureMap = Mutex<HashMap<(String, String), PendingFailures>>;
 
-/// `error`, the next failure in a row to deliver `source` as `notes` hold them, at `now`: its
-/// attempts and its backoff follow from the last one's.
-fn next_failure(notes: &ConvoyNotes, source: &str, error: &DeliveryError, now: DateTime<Utc>) -> TurnDeliveryFailure {
-    let prior = notes.turn_deliveries.get(source).and_then(|delivery| delivery.failure.as_ref());
-    let attempts = prior.map_or(1, |prior| prior.attempts.saturating_add(1));
-    let delay = 5_i64.saturating_mul(1_i64 << attempts.saturating_sub(1).min(6)).min(300);
-    TurnDeliveryFailure::builder()
-        .reason(error.reason.clone())
-        .failed_at(now)
-        .kind(error.kind)
-        .attempts(attempts)
-        .retry_at(now + chrono::Duration::seconds(delay))
-        .build()
+/// Every pending failure of one convoy, applied in one status write. Attempts
+/// and backoff derive from the status each optimistic retry reads; `changed`
+/// names the sources whose failure evidence differs from that status.
+struct FailTurnDeliveries {
+    failures: BTreeMap<String, DeliveryError>,
+    now: DateTime<Utc>,
+    changed: Mutex<Vec<String>>,
+}
+
+impl FailTurnDeliveries {
+    fn failure(
+        &self,
+        status: &flotilla_resources::ConvoyStatus,
+        source: &str,
+        error: &DeliveryError,
+    ) -> flotilla_resources::TurnDeliveryFailure {
+        let prior = status.turn_deliveries.get(source).and_then(|delivery| delivery.failure.as_ref());
+        let attempts = prior.map_or(1, |prior| prior.attempts.saturating_add(1));
+        let delay = 5_i64.saturating_mul(1_i64 << attempts.saturating_sub(1).min(6)).min(300);
+        flotilla_resources::TurnDeliveryFailure::builder()
+            .reason(error.reason.clone())
+            .failed_at(self.now)
+            .kind(error.kind)
+            .attempts(attempts)
+            .retry_at(self.now + chrono::Duration::seconds(delay))
+            .build()
+    }
+}
+
+impl StatusPatch<flotilla_resources::ConvoyStatus> for FailTurnDeliveries {
+    fn apply(&self, status: &mut flotilla_resources::ConvoyStatus) {
+        let mut changed = self.changed.lock().expect("changed turn-delivery failures");
+        changed.clear();
+        for (source, error) in &self.failures {
+            let prior = status.turn_deliveries.get(source).and_then(|delivery| delivery.failure.as_ref());
+            if prior.is_none_or(|prior| prior.reason != error.reason || prior.kind != error.kind) {
+                changed.push(source.clone());
+            }
+            let failure = self.failure(status, source, error);
+            flotilla_resources::ConvoyStatusPatch::FailTurnDelivery { source: source.clone(), failure }.apply(status);
+        }
+    }
 }
 
 /// The single writer of one convoy's pending failures. A batch it fails to
@@ -175,7 +200,7 @@ impl LeafSubscriptionTable {
         // or convoy event re-fires the delivery, which fails again and records.
         let mut writer = FailureWriter::new(&self.inner.pending_failures, key);
         while let Some(failures) = writer.next_batch() {
-            match self.write_delivery_failures(convoy, failures).await {
+            match self.write_delivery_failures(namespace, convoy, failures).await {
                 Ok(()) => writer.written(),
                 Err(error @ ResourceError::NotFound { .. }) => {
                     writer.abandon();
@@ -187,26 +212,24 @@ impl LeafSubscriptionTable {
         Ok(())
     }
 
-    async fn write_delivery_failures(&self, convoy: &str, failures: BTreeMap<String, DeliveryError>) -> Result<(), ResourceError> {
+    async fn write_delivery_failures(
+        &self,
+        namespace: &str,
+        convoy: &str,
+        failures: BTreeMap<String, DeliveryError>,
+    ) -> Result<(), ResourceError> {
+        let patch = FailTurnDeliveries { failures, now: flotilla_resources::clock::now(), changed: Default::default() };
         // Read here, not in the note, so a missing convoy stays NotFound and its batch is pruned.
-        let reads = self.inner.lifecycle_reads.as_ref();
-        let current = convoy_reads::get(reads, convoy).map_err(ResourceError::other)?.ok_or_else(|| ResourceError::not_found(convoy))?;
-        let now = flotilla_resources::clock::now();
-        let mut changed = Vec::new();
-        let written = note_with(&self.inner.convoy_engine, &current, |notes| {
-            for (source, error) in &failures {
-                let prior = notes.turn_deliveries.get(source).and_then(|delivery| delivery.failure.as_ref());
-                if prior.is_none_or(|prior| prior.reason != error.reason || prior.kind != error.kind) {
-                    changed.push(source);
-                }
-                let failure = next_failure(notes, source, error, now);
-                NotePatch::FailTurnDelivery { source: source.clone(), failure }.apply(&current, notes);
-            }
-        });
-        let written = written.map_err(ResourceError::other)?;
-        for source in changed {
-            let error = &failures[source];
-            let Some(failure) = written.notes.turn_deliveries.get(source).and_then(|delivery| delivery.failure.as_ref()) else { continue };
+        let current = self.inner.reads.convoys.get(namespace, convoy).await?;
+        let written =
+            flotilla_resources::convoy::engine::note(&self.inner.convoy_engine, &current, &patch).map_err(ResourceError::other)?;
+        let status = written.status.unwrap_or_default();
+        for source in patch.changed.lock().expect("changed turn-delivery failures").iter() {
+            let (Some(error), Some(failure)) =
+                (patch.failures.get(source), status.turn_deliveries.get(source).and_then(|delivery| delivery.failure.as_ref()))
+            else {
+                continue;
+            };
             let retry_seconds = failure.retry_at.signed_duration_since(failure.failed_at).num_seconds();
             tracing::warn!(%convoy, %source, error = %error.reason, failure_kind = ?error.kind, attempts = failure.attempts, retry_seconds, "turn delivery failed");
         }
@@ -229,26 +252,28 @@ impl LeafSubscriptionTable {
             .get(&subscription_id)
             .map(|row| row.namespace.clone())
             .ok_or_else(|| "turn-delivery subscription disappeared".to_string())?;
-        let convoy = convoy_reads::held(self.inner.lifecycle_reads.as_ref(), convoy_name)?;
-        if convoy.notes.turn_deliveries.get(source).and_then(|delivery| delivery.failure.as_ref()).is_some_and(|failure| {
+        let convoys = &*self.inner.reads.convoys;
+        let convoy = convoys.get(&namespace, convoy_name).await.map_err(|error| error.to_string())?;
+        let status = convoy.status.as_ref().ok_or_else(|| format!("convoy `{convoy_name}` has no status"))?;
+        if status.turn_deliveries.get(source).and_then(|delivery| delivery.failure.as_ref()).is_some_and(|failure| {
             failure.kind == flotilla_resources::TurnDeliveryFailureKind::Permanent || flotilla_resources::clock::now() < failure.retry_at
         }) {
             return Ok(());
         }
         // A stale firing after settlement has no work left to deliver.
-        if convoy.is_over() {
+        if status.phase.is_terminal() {
             return Ok(());
         }
-        let claim = convoy.seat(&rule.to.vessel, &rule.to.role);
-        if claim.is_none() {
+        if !status.crew_work.get(&rule.to.vessel).is_some_and(|crew| crew.contains_key(&rule.to.role)) {
             return Err(DeliveryError::from("turn-delivery target crew is absent".to_string()));
         }
+        let claim = status.crew_work.get(&rule.to.vessel).and_then(|crew| crew.get(&rule.to.role));
         let claim_at = claim.and_then(|claim| claim.finished_at);
         let forges = self.namespace_forges(&namespace).await?;
-        let active_probe = is_active_change_request_probe(&convoy, rule, leaf, &forges);
+        let active_probe = is_active_change_request_probe(status, rule, leaf, &forges);
         // A cached row can fire after its target stalls or settles, before the
         // reconciler removes it. Judge eligibility against the current status.
-        if (launch_underway(convoy.phase) || is_merged_settlement_probe(leaf)) && !active_probe {
+        if (launch_underway(status.phase) || is_merged_settlement_probe(leaf)) && !active_probe {
             return Ok(());
         }
         let active_conflict = active_probe && is_conflict_probe(leaf);
@@ -341,19 +366,19 @@ impl LeafSubscriptionTable {
                     claim_at
                         .map(|claim_at| {
                             compose_change_request_turn_brief(
-                                &namespace,
                                 &convoy,
                                 source,
                                 rule,
                                 leaf,
                                 cr,
-                                ClaimFence { at: claim_at, decision_ledger: claim.and_then(|claim| claim.decision_ledger_ref.as_deref()) },
+                                claim_at,
+                                claim.and_then(|claim| claim.decision_ledger_ref.as_deref()),
                             )
                         })
                         .unwrap_or_default()
                 };
                 if merged_settlement {
-                    let pending: Vec<_> = flotilla_resources::promises::owned(&convoy.launch.promises, &rule.to.vessel, &rule.to.role)
+                    let pending: Vec<_> = flotilla_resources::promises::owned(status, &rule.to.vessel, &rule.to.role)
                         .iter()
                         .filter(|promise| !promise.state.terminal())
                         .collect();
@@ -416,13 +441,13 @@ impl LeafSubscriptionTable {
                 let brief = claim_at
                     .map(|claim_at| {
                         compose_subject_turn_brief(
-                            &namespace,
                             &convoy,
                             source,
                             rule,
                             leaf,
                             observation,
-                            ClaimFence { at: claim_at, decision_ledger: claim.and_then(|claim| claim.decision_ledger_ref.as_deref()) },
+                            claim_at,
+                            claim.and_then(|claim| claim.decision_ledger_ref.as_deref()),
                         )
                     })
                     .unwrap_or_default();
@@ -498,13 +523,13 @@ impl LeafSubscriptionTable {
                 let brief = claim_at
                     .map(|claim_at| {
                         compose_subject_turn_brief(
-                            &namespace,
                             &convoy,
                             source,
                             rule,
                             leaf,
                             observation,
-                            ClaimFence { at: claim_at, decision_ledger: claim.and_then(|claim| claim.decision_ledger_ref.as_deref()) },
+                            claim_at,
+                            claim.and_then(|claim| claim.decision_ledger_ref.as_deref()),
                         )
                     })
                     .unwrap_or_default();
@@ -523,8 +548,7 @@ impl LeafSubscriptionTable {
             }
             _ => return Err(DeliveryError::permanent("turn-delivery leaf is not externally observed")),
         };
-        if convoy
-            .notes
+        if status
             .turn_deliveries
             .get(source)
             .is_some_and(|delivery| delivery.episodes.iter().any(|episode| episode.subject_revision == subject_revision))
@@ -533,7 +557,7 @@ impl LeafSubscriptionTable {
         }
         // A hold stays latched while the subject stays put; a new subject
         // revision is progress and reopens delivery (#3565).
-        if convoy.notes.turn_deliveries.get(source).and_then(|delivery| delivery.episodes.last()).is_some_and(|episode| {
+        if status.turn_deliveries.get(source).and_then(|delivery| delivery.episodes.last()).is_some_and(|episode| {
             matches!(episode.outcome, TurnDeliveryOutcome::Refused { hold_executed: true, .. })
                 && same_progress(&episode.subject_revision, &progress)
         }) {
@@ -542,7 +566,7 @@ impl LeafSubscriptionTable {
         // Active checks/review turns require evidence newer than this work's start;
         // an already-green adopted PR waits for a fresh observation.
         let judged_at = claim_at
-            .or_else(|| active_probe.then_some(convoy.launch.admitted_at))
+            .or_else(|| active_probe.then(|| status.started_at.unwrap_or(convoy.metadata.creation_timestamp)))
             .ok_or_else(|| format!("turn-delivery target {}/{} has no settlement claim", rule.to.vessel, rule.to.role))?;
         if !active_conflict && evidence_at <= judged_at {
             return Ok(());
@@ -571,9 +595,9 @@ impl LeafSubscriptionTable {
             })
             .sender(Party::fleet("turn-rules"))
             .references(message_subject.into_iter().collect())
-            .delivery_condition(leaf_condition(leaf, Some(&convoy.launch.project), &forges)?)
+            .delivery_condition(leaf_condition(leaf, Some(&convoy.spec.project_ref), &forges)?)
             .build();
-        let run = convoy.notes.turn_deliveries.get(source).map_or(0, |delivery| unprogressed_run(&delivery.episodes, &progress));
+        let run = status.turn_deliveries.get(source).map_or(0, |delivery| unprogressed_run(&delivery.episodes, &progress));
         let now = flotilla_resources::clock::now();
         let patch = if run >= self.inner.episode_limit as usize {
             let reason = format!(
@@ -582,26 +606,26 @@ impl LeafSubscriptionTable {
             );
             let actuator = self.inner.turn_delivery.lock().await.clone();
             actuator.hold(&request, &rule.hold, &reason).await?;
-            NotePatch::RefuseTurnDelivery {
-                source: source.to_string(),
-                episode: TurnDeliveryEpisode {
+            external_patches::refuse_turn_delivery(
+                source.to_string(),
+                TurnDeliveryEpisode {
                     subject_revision: subject_revision.clone(),
                     evidence_at,
                     judged_claim_at: judged_at,
                     outcome: TurnDeliveryOutcome::Refused { reason: reason.clone(), refused_at: now, hold_executed: true },
                     owes,
                 },
-                attention: ConvoyAttention { source: source.to_string(), reason, raised_at: now },
-            }
+                ConvoyAttention { source: source.to_string(), reason, raised_at: now },
+            )
         } else {
             let sessions = flotilla_resources::terminal_reads::of_convoy(self.inner.lifecycle_reads.as_ref(), convoy_name)?;
             if sessions.iter().any(|session| session.seats(&rule.to.vessel, &rule.to.role) && !session.launch.is_agent()) {
                 return Err(DeliveryError::permanent("turn-delivery target is not an agent"));
             }
             let admission = self.deliver(&request).await?;
-            NotePatch::RecordTurnDelivery {
-                source: source.to_string(),
-                episode: TurnDeliveryEpisode {
+            external_patches::record_turn_delivery(
+                source.to_string(),
+                TurnDeliveryEpisode {
                     subject_revision: subject_revision.clone(),
                     evidence_at,
                     judged_claim_at: judged_at,
@@ -613,14 +637,15 @@ impl LeafSubscriptionTable {
                     },
                     owes,
                 },
-                vessel: rule.to.vessel.clone(),
-                role: rule.to.role.clone(),
-            }
+                rule.to.vessel.clone(),
+                rule.to.role.clone(),
+                request.brief.clone(),
+            )
         };
         // The actuator may reopen the work before publishing the session message.
         // Apply the delivery record to that newer status rather than restoring
         // the pre-delivery snapshot (which would revoke credentials again).
-        flotilla_store::note_convoy(&self.inner.convoy_engine, self.inner.lifecycle_reads.as_ref(), convoy_name, &patch)?;
+        flotilla_store::note_convoy(&self.inner.convoy_engine, convoys, &namespace, convoy_name, &patch).await?;
         if let Some(row) = self.inner.rows.lock().await.get_mut(&subscription_id) {
             row.episode_key.subject_revision = Some(subject_revision);
         }
@@ -693,21 +718,14 @@ fn unprogressed_run(episodes: &[TurnDeliveryEpisode], progress: &str) -> usize {
     episodes.iter().rev().take_while(|episode| same_progress(&episode.subject_revision, progress)).count()
 }
 
-/// The claim a turn fired past: when it was made, and the decision ledger it named.
-#[derive(Clone, Copy)]
-pub(super) struct ClaimFence<'a> {
-    pub(super) at: DateTime<Utc>,
-    pub(super) decision_ledger: Option<&'a str>,
-}
-
 pub(super) fn compose_change_request_turn_brief(
-    namespace: &str,
-    convoy: &ConvoyRead,
+    convoy: &ResourceObject<Convoy>,
     source: &str,
     rule: &TurnDeliveryRule,
     leaf: &Leaf,
     cr: &flotilla_resources::ChangeRequestStatus,
-    fence: ClaimFence<'_>,
+    claim_at: DateTime<Utc>,
+    decision_ledger_ref: Option<&str>,
 ) -> String {
     let review_link = match (&leaf.address, leaf.field_path.as_str()) {
         (LeafAddress::ChangeRequest { service, scope, number }, ".review.actionable-at-head") if service == "github.com" => {
@@ -724,24 +742,23 @@ pub(super) fn compose_change_request_turn_brief(
         "failing_checks": failing_checks(cr),
         "mergeability": format!("{:?}", cr.mergeable.value),
     });
-    compose_subject_turn_brief(namespace, convoy, source, rule, leaf, observation, fence)
+    compose_subject_turn_brief(convoy, source, rule, leaf, observation, claim_at, decision_ledger_ref)
 }
 
 /// A turn's brief and its firing context: the condition that fired, what was observed of its
 /// subject (`observation`, a `kind` and that kind's facts), the claim it fired past and the
 /// convoy's repositories.
 pub(super) fn compose_subject_turn_brief(
-    namespace: &str,
-    convoy: &ConvoyRead,
+    convoy: &ResourceObject<Convoy>,
     source: &str,
     rule: &TurnDeliveryRule,
     leaf: &Leaf,
     observation: serde_json::Value,
-    fence: ClaimFence<'_>,
+    claim_at: DateTime<Utc>,
+    decision_ledger_ref: Option<&str>,
 ) -> String {
     let repositories = convoy
-        .launch
-        .admission
+        .spec
         .repositories
         .iter()
         .map(|repo| serde_json::json!({ "url": repo.url, "source_ref": repo.source_ref, "target_ref": repo.target_ref }))
@@ -754,11 +771,11 @@ pub(super) fn compose_subject_turn_brief(
             "fired": {
                 "leaf": format!("{leaf:?}"),
                 "observation": observation,
-                "claim_fence": fence.at.to_rfc3339(),
-                "decision_ledger": fence.decision_ledger,
+                "claim_fence": claim_at.to_rfc3339(),
+                "decision_ledger": decision_ledger_ref,
                 "repositories": repositories,
             },
-            "convoy": format!("{namespace}/{}", convoy.name()),
+            "convoy": format!("{}/{}", convoy.metadata.namespace, convoy.metadata.name),
             "crew": format!("{}/{}", rule.to.vessel, rule.to.role),
         }),
     )

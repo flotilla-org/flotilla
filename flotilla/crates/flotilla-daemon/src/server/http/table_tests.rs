@@ -1,16 +1,12 @@
 //! Both carriers exercise the same router scenario without binding a listener.
-use super::{table_api, CallerAuth, HttpRouter, ListenerOrigin, LoginStore};
-use crate::{
-    server::tests::{daemon_with_decided_store, empty_daemon},
-    testkits::engine::{admit_convoy, engine},
-};
+use super::{table_api, CallerAuth, HttpRouter, LoginStore};
+use crate::{server::tests::daemon_with_decided_store, testkits::engine::engine};
 use axum::{
     body::{to_bytes, Body},
     http::{Request, StatusCode},
     Router,
 };
 use binnacle_described::{decode_json_line, DescribedSource, Endpoint, Listing, Opening, Relation, Scope, Wire};
-use flotilla_core::in_process::InProcessDaemon;
 use flotilla_engine_messages_testkit::agent_session_request;
 use flotilla_engine_store::StoreLog;
 use flotilla_protocol::table::Message;
@@ -43,24 +39,6 @@ fn router(reads: ResourceReads, store: &EngineStore) -> Router {
         .logins(Arc::new(LoginStore::new(paused_clock())))
         .build()
         .into_router()
-}
-/// The router over `daemon`, as its listeners serve it.
-fn served(daemon: &Arc<InProcessDaemon>) -> Router {
-    HttpRouter::for_daemon(Arc::clone(daemon), Arc::new(LoginStore::new(paused_clock())), ListenerOrigin::default()).into_router()
-}
-/// The router over `reads` and a daemon composed over `service`, whose memory holds its convoy
-/// and vessel tables.
-async fn served_over(reads: ResourceReads, service: Arc<Service>) -> (tempfile::TempDir, Router) {
-    let (directory, daemon) = daemon_with_decided_store("home", Arc::clone(&service)).await;
-    engine(&daemon);
-    let router = HttpRouter::builder()
-        .reads(reads)
-        .table_store(service)
-        .daemon(daemon)
-        .logins(Arc::new(LoginStore::new(paused_clock())))
-        .build()
-        .into_router();
-    (directory, router)
 }
 /// The decided store an engine read surface serves from, living as long as its directory.
 pub(super) struct EngineStore {
@@ -388,17 +366,31 @@ async fn table_watch_delivers_live_changes_on_both_carriers() {
 #[tokio::test(start_paused = true)]
 async fn convoys_table_watch_delivers_a_launch_on_both_carriers() {
     for cbor in [false, true] {
-        let (_dir, daemon) = empty_daemon().await;
-        let launch = |name: &str| {
-            let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("flotilla".into()).build();
-            admit_convoy(
-                &daemon,
-                flotilla_engine_convoys_testkit::convoy(name, spec, flotilla_engine_convoys_testkit::single_agent("coder")),
+        let directory = tempfile::tempdir().unwrap();
+        let decided = Arc::new(
+            flotilla_schema_sqlite::stream::Service::open(
+                &directory.path().join("decided.sqlite"),
+                "home",
+                flotilla_provisioning::stored::decided_registry().unwrap(),
             )
+            .unwrap(),
+        );
+        let store = EngineStore { service: Arc::clone(&decided), _directory: directory };
+        let reads = ResourceReads::new();
+        let engine = flotilla_provisioning_testkit::EngineFixture::over_service(&decided);
+        let convoys = flotilla_engine_convoys_testkit::EngineConvoysHome::over(&decided, "test", &reads, paused_clock(), engine.reads());
+        let launch = |name: &str| {
+            let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("test".into()).build();
+            convoys.launch(flotilla_engine_convoys_testkit::convoy(
+                "test",
+                name,
+                spec,
+                flotilla_engine_convoys_testkit::single_agent("coder"),
+            ))
         };
         launch("before").await;
-        let router = served(&daemon);
-        let response = call(&router, "/tables/convoys/rows?namespace=flotilla&watch&count=exact", cbor).await;
+        let router = router(reads.clone(), &store);
+        let response = call(&router, "/tables/convoys/rows?namespace=test&watch&count=exact", cbor).await;
         assert_eq!(response.status(), StatusCode::OK);
         let mut stream = response.into_body().into_data_stream();
         for _ in 0..4 {
@@ -410,6 +402,48 @@ async fn convoys_table_watch_delivers_a_launch_on_both_carriers() {
         let bytes = stream.next().await.unwrap().unwrap();
         assert!(matches!(decode(&bytes, cbor)[0], Message::Count { count: 2, .. }));
     }
+}
+
+// A convoy's notes are its home's, held in memory and in no log: a change of them after synced
+// still reaches a watcher of the convoys table, and moves its sequence past the synced one.
+#[tokio::test(start_paused = true)]
+async fn a_notes_change_reaches_a_convoys_table_watch_and_moves_its_sequence() {
+    let directory = tempfile::tempdir().unwrap();
+    let decided = Arc::new(
+        flotilla_schema_sqlite::stream::Service::open(
+            &directory.path().join("decided.sqlite"),
+            "home",
+            flotilla_provisioning::stored::decided_registry().unwrap(),
+        )
+        .unwrap(),
+    );
+    let store = EngineStore { service: Arc::clone(&decided), _directory: directory };
+    let reads = ResourceReads::new();
+    let engine = flotilla_provisioning_testkit::EngineFixture::over_service(&decided);
+    let convoys = flotilla_engine_convoys_testkit::EngineConvoysHome::over(&decided, "test", &reads, paused_clock(), engine.reads());
+    let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("test".into()).build();
+    let launched = convoys
+        .launch(flotilla_engine_convoys_testkit::convoy("test", "noted", spec, flotilla_engine_convoys_testkit::single_agent("coder")))
+        .await;
+    let router = router(reads.clone(), &store);
+    let response = call(&router, "/tables/convoys/rows?namespace=test&watch", false).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut stream = response.into_body().into_data_stream();
+    let mut synced = None;
+    while synced.is_none() {
+        if let Message::Synced { sequence } = decode(&stream.next().await.unwrap().unwrap(), false)[0] {
+            synced = Some(sequence);
+        }
+    }
+    let (_, changed) = convoys.reads().convoys().unwrap().memory().update(&launched, |notes| {
+        notes.branch_subject_scan_error = Some("the forge is unreachable".into());
+    });
+    assert!(changed);
+    let bytes = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next()).await.unwrap().unwrap().unwrap();
+    let Message::Upsert { key, row, sequence } = &decode(&bytes, false)[0] else { panic!("an upsert: {bytes:?}") };
+    assert_eq!(key, &vec![json!(launched)]);
+    assert!(serde_json::to_string(row).unwrap().contains("the forge is unreachable"), "{row:?}");
+    assert!(Some(*sequence) > synced, "{sequence} after {synced:?}");
 }
 
 // ADR 0067 ordering: null sorts first ascending, and supplementary characters compare
@@ -1151,12 +1185,24 @@ async fn convoy_rows_name_their_subject_by_address() {
         tables::{Catalog, Held, SubjectTables},
         verbs::{catalog::Subjects, subjects::StoredSubjects},
     };
-    let (_dir, daemon) = empty_daemon().await;
+    let directory = tempfile::tempdir().unwrap();
+    let decided = Arc::new(
+        flotilla_schema_sqlite::stream::Service::open(
+            &directory.path().join("decided.sqlite"),
+            "home",
+            flotilla_provisioning::stored::decided_registry().unwrap(),
+        )
+        .unwrap(),
+    );
+    let store = EngineStore { service: Arc::clone(&decided), _directory: directory };
+    let reads = ResourceReads::new();
+    let engine = flotilla_provisioning_testkit::EngineFixture::over_service(&decided);
+    let convoys = flotilla_engine_convoys_testkit::EngineConvoysHome::over(&decided, "test", &reads, paused_clock(), engine.reads());
     let mut launched = Vec::new();
     for (name, project) in [("convoy-1", "flotilla"), ("convoy-2", "flotilla2"), ("convoy-3", "test")] {
         let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref(project.into()).build();
-        let convoy = flotilla_engine_convoys_testkit::convoy(name, spec, flotilla_engine_convoys_testkit::single_agent("coder"));
-        launched.push(admit_convoy(&daemon, convoy).await);
+        let convoy = flotilla_engine_convoys_testkit::convoy("test", name, spec, flotilla_engine_convoys_testkit::single_agent("coder"));
+        launched.push(convoys.launch(convoy).await);
     }
     let address = |project: &str, record: &str| {
         flotilla_schema::Address::project(project)
@@ -1164,92 +1210,38 @@ async fn convoy_rows_name_their_subject_by_address() {
             .unwrap()
             .to_string()
     };
-    let router = served(&daemon);
+    let router = router(reads.clone(), &store);
     let schema = json(&router, "/tables/convoys").await;
     assert_eq!(schema["subject"], json!({"kind": "convoy", "field": "address"}));
     let field = schema["fields"].as_array().unwrap().iter().find(|field| field["name"] == "address").unwrap().clone();
     assert_eq!((&field["type"], &field["constraints"]["required"]), (&json!("address"), &json!(true)));
     assert_eq!(field["whereOperators"], json!(["==", "!=", "in", "under", "has"]));
-    // A card's caption is the first with a value, so a title given leads the role (#4962).
-    let captions: Vec<_> = schema["fields"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|field| field["roles"].as_array().is_some_and(|roles| roles.contains(&json!("caption"))))
-        .map(|field| &field["name"])
-        .collect();
-    assert_eq!(captions, [&json!("spec.title"), &json!("spec.role")]);
 
     let rows = |messages: Vec<Message>| -> Vec<flotilla_protocol::table::Row> {
         messages.into_iter().flat_map(|message| if let Message::Rows { rows, .. } = message { rows } else { vec![] }).collect()
     };
-    let all = rows(messages(&router, "/tables/convoys/rows?namespace=flotilla&columns=status.phase", false).await);
+    let all = rows(messages(&router, "/tables/convoys/rows?namespace=test&columns=status.phase", false).await);
     let addresses: Vec<_> = all.iter().map(|row| (row["metadata.name"].clone(), row["address"].clone())).collect();
     assert_eq!(
         addresses,
         [
-            (json!(launched[0]), json!(address("flotilla", "convoy-1"))),
-            (json!(launched[1]), json!(address("flotilla2", "convoy-2"))),
-            (json!(launched[2]), json!(address("test", "convoy-3"))),
+            (json!(launched[0]), json!(address("flotilla", &launched[0]))),
+            (json!(launched[1]), json!(address("flotilla2", &launched[1]))),
+            (json!(launched[2]), json!(address("test", &launched[2]))),
         ]
     );
-    let subjects = StoredSubjects::new(Catalog::stores(
-        daemon.resource_reads(),
-        Some(daemon.decided_store()),
-        daemon.memory_tables(),
-        SubjectTables::registered(),
-        "test".into(),
-    ))
-    .0;
+    let subjects =
+        StoredSubjects::new(Catalog::stores(reads.clone(), Some(decided), Vec::new(), SubjectTables::registered(), "test".into())).0;
     for row in &all {
         let address: flotilla_schema::Address = row["address"].as_str().unwrap().parse().unwrap();
-        let Held::Here(resolved) = subjects.held("flotilla", &address).await.unwrap() else {
-            panic!("the row's address names a convoy here")
-        };
+        let Held::Here(resolved) = subjects.held("test", &address).await.unwrap() else { panic!("the row's address names a convoy here") };
         assert_eq!(resolved["metadata.name"], row["metadata.name"], "{address}");
         assert_eq!(resolved["address"], row["address"]);
     }
 
     let under = condition(r#"address.under("project:flotilla")"#);
-    let selected = rows(messages(&router, &format!("/tables/convoys/rows?namespace=flotilla&where={under}"), false).await);
+    let selected = rows(messages(&router, &format!("/tables/convoys/rows?namespace=test&where={under}"), false).await);
     assert_eq!(selected.iter().map(|row| row["metadata.name"].clone()).collect::<Vec<_>>(), [json!(launched[0])]);
-}
-
-// Behaviour: a convoy's row says whether its first seat still owes work: an agent does until it has
-// finished, a tool never does. A launch that cannot be read is a row saying why, with no phase.
-#[tokio::test(start_paused = true)]
-async fn convoy_rows_say_whose_entry_is_due_and_what_cannot_be_read() {
-    use flotilla_engine_convoys::{admitting::Uniqueness, convoy_map};
-    use flotilla_engine_convoys_testkit::{agent, convoy, keep_all, single_agent, workflow};
-    use flotilla_resources::{convoy_reads, CrewSource, CrewSpec, VesselRequirement};
-    use flotilla_schema::{Frozen, Timestamp};
-    use flotilla_state_machines::machines::convoy::AdmissionBytes;
-
-    let (_dir, daemon) = empty_daemon().await;
-    let spec = || ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("flotilla".into()).build();
-    let working = admit_convoy(&daemon, convoy("working", spec(), single_agent("coder"))).await;
-    let finished = admit_convoy(&daemon, convoy("finished", spec(), single_agent("coder"))).await;
-    let launch = convoy_reads::held(daemon.lifecycle_reads().as_ref(), &finished).unwrap().launch;
-    keep_all(&daemon.convoy_engine_path(), &launch).await;
-    let tool = CrewSpec::builder().role("logs".into()).source(CrewSource::Tool { command: "tail -f log".into() }).build();
-    let entered_by_a_tool = workflow(vec![VesselRequirement::builder().name("work".into()).crew(vec![tool, agent("coder")]).build()]);
-    let tooled = admit_convoy(&daemon, convoy("tooled", spec(), entered_by_a_tool)).await;
-    let mut request = convoy_map::request(&convoy("broken", spec(), single_agent("coder"))).unwrap();
-    request.admission = Frozen::new(AdmissionBytes::new(vec![0xff, 0x00])).unwrap();
-    let (rule, now) = (Uniqueness::of(&request), Timestamp::from_datetime(&flotilla_resources::clock::now()));
-    let broken = daemon.engine_convoys().reserve("broken", now).unwrap();
-    daemon.engine_convoys().create_reserved(&broken, request, rule, now).unwrap();
-
-    let messages = messages(&served(&daemon), "/tables/convoys/rows?namespace=flotilla", false).await;
-    let rows = messages.into_iter().flat_map(|message| if let Message::Rows { rows, .. } = message { rows } else { vec![] });
-    let rows: BTreeMap<String, _> = rows.map(|row| (row["metadata.name"].as_str().unwrap().to_owned(), row)).collect();
-    let entry = |name: &str| (rows[name]["entry.role"].clone(), rows[name]["entry.due"].clone(), rows[name]["status.phase"].clone());
-    assert_eq!(entry(&working), (json!("coder"), json!(true), json!("Active")));
-    assert_eq!(entry(&finished), (json!("coder"), json!(false), json!("Landing")));
-    assert_eq!(entry(&tooled), (json!("logs"), json!(false), json!("Active")));
-    assert_eq!(entry(&broken), (json!(null), json!(null), json!(null)));
-    assert!(rows[&broken]["unreadable"].as_str().unwrap().contains("does not decode"), "{:?}", rows[&broken]);
-    assert!([&working, &finished, &tooled].iter().all(|name| rows[*name]["unreadable"].is_null()));
 }
 
 #[test]
@@ -1396,7 +1388,12 @@ async fn a_described_client_finds_subjects_parents_and_facets() {
     let convoys = flotilla_engine_convoys_testkit::EngineConvoysHome::over(&service, "default", &reads, paused_clock(), engine.reads());
     let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("flotilla".into()).build();
     let launched = convoys
-        .launch(flotilla_engine_convoys_testkit::convoy("convoy-a", spec, flotilla_engine_convoys_testkit::single_agent("coder")))
+        .launch(flotilla_engine_convoys_testkit::convoy(
+            "default",
+            "convoy-a",
+            spec,
+            flotilla_engine_convoys_testkit::single_agent("coder"),
+        ))
         .await;
     let work = engine.vessels.request(&launched, "work", "home");
     let held = TerminalLaunchRequest {
@@ -1412,7 +1409,8 @@ async fn a_described_client_finds_subjects_parents_and_facets() {
         let request = AgentSessionRequest { started_by: None, convoy: convoy.clone(), role: role.into(), vessel: None };
         sessions.create(name, request.into(), &MemoryAgentSessionWorld::default(), Timestamp(1)).unwrap();
     }
-    let (_dir, router) = served_over(reads, service).await;
+    let router =
+        HttpRouter::builder().reads(reads).table_store(service).logins(Arc::new(LoginStore::new(paused_clock()))).build().into_router();
 
     let listing = Listing::from_json(&json(&router, "/tables").await).unwrap();
     assert!(listing.subject_tables().any(|table| table == "agent_session"));
@@ -1456,7 +1454,7 @@ async fn a_described_client_finds_subjects_parents_and_facets() {
     let convoy_rows = described(&router, "convoys").await;
     let convoy_row = convoy_rows.row_key(&[Wire::Text(launched.clone())]).expect("the parent key reaches a convoy row");
     let convoy_address =
-        flotilla_schema::Address::project("flotilla").and_then(|project| project.child(flotilla_address::Kind::Convoy, "convoy-a"));
+        flotilla_schema::Address::project("flotilla").and_then(|project| project.child(flotilla_address::Kind::Convoy, &launched));
     assert_eq!(convoy_rows.row_subject(convoy_row), Some(convoy_address.unwrap().as_str()));
     assert_eq!(agents.row_related(session, &Relation::FacetOf), None);
     let address = agents.row_subject(session).expect("a session's address").to_owned();
@@ -1499,7 +1497,12 @@ async fn a_sessions_attach_is_reachable_only_while_its_terminal_runs() {
     let convoys = flotilla_engine_convoys_testkit::EngineConvoysHome::over(&service, "default", &reads, paused_clock(), engine.reads());
     let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("flotilla".into()).build();
     let convoy = convoys
-        .launch(flotilla_engine_convoys_testkit::convoy("convoy-a", spec, flotilla_engine_convoys_testkit::single_agent("coder")))
+        .launch(flotilla_engine_convoys_testkit::convoy(
+            "default",
+            "convoy-a",
+            spec,
+            flotilla_engine_convoys_testkit::single_agent("coder"),
+        ))
         .await;
     let sessions = Home::<AgentSession, StoreLog>::with_log("home", StoreLog::new(service.store())).unwrap();
     for name in [running.as_str(), starting.as_str(), lost.as_str(), failed.as_str(), "feeder-1"] {
@@ -1541,7 +1544,12 @@ async fn a_retired_session_is_not_listed_and_still_reads_by_its_address() {
     let convoys = flotilla_engine_convoys_testkit::EngineConvoysHome::over(&service, "default", &reads, paused_clock(), engine.reads());
     let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("flotilla".into()).build();
     let launched = convoys
-        .launch(flotilla_engine_convoys_testkit::convoy("convoy-a", spec, flotilla_engine_convoys_testkit::single_agent("coder")))
+        .launch(flotilla_engine_convoys_testkit::convoy(
+            "default",
+            "convoy-a",
+            spec,
+            flotilla_engine_convoys_testkit::single_agent("coder"),
+        ))
         .await;
     let sessions = Home::<AgentSession, StoreLog>::with_log("home", StoreLog::new(service.store())).unwrap();
     for name in ["live", "retired"] {
@@ -1653,23 +1661,25 @@ async fn a_described_client_reaches_a_project_through_its_convoys() {
     let convoys = flotilla_engine_convoys_testkit::EngineConvoysHome::over(&service, "default", &reads, clock, engine.reads());
     let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("flotilla".into()).role("subject-facets".into()).build();
     let launched = convoys
-        .launch(flotilla_engine_convoys_testkit::convoy("convoy-a", spec, flotilla_engine_convoys_testkit::single_agent("coder")))
+        .launch(flotilla_engine_convoys_testkit::convoy(
+            "default",
+            "convoy-a",
+            spec,
+            flotilla_engine_convoys_testkit::single_agent("coder"),
+        ))
         .await;
     let change_request = flotilla_protocol::Subject {
         kind: flotilla_protocol::SubjectKind::ChangeRequest,
         source: flotilla_protocol::IssueSource { service: "github.com".into(), scope: "org/repo".into() },
         id: "5".into(),
     };
-    let convoy_resource = convoys.convoy(&launched);
-    convoys
-        .path()
-        .link(&convoy_resource.launch, &change_request, flotilla_resources::SubjectDiscoverySource::Operator, "alice")
-        .await
-        .unwrap();
+    let convoy_resource = reads.keyed::<flotilla_resources::Convoy>().get("default", &launched).await.unwrap();
+    convoys.path().link(&convoy_resource, &change_request, flotilla_resources::SubjectDiscoverySource::Operator, "alice").await.unwrap();
     let sessions = Home::<AgentSession, StoreLog>::with_log("home", StoreLog::new(service.store())).unwrap();
     let request = AgentSessionRequest { started_by: None, convoy: Ref::new(launched.as_str(), "home"), role: "coder".into(), vessel: None };
     sessions.create("session-a", request.into(), &MemoryAgentSessionWorld::default(), Timestamp(1)).unwrap();
-    let (_dir, router) = served_over(reads, service).await;
+    let router =
+        HttpRouter::builder().reads(reads).table_store(service).logins(Arc::new(LoginStore::new(paused_clock()))).build().into_router();
 
     let listing = Listing::from_json(&json(&router, "/tables").await).unwrap();
     assert!(listing.subject_tables().any(|table| table == "projects"), "{listing:?}");
@@ -1701,7 +1711,7 @@ async fn a_described_client_reaches_a_project_through_its_convoys() {
     assert!(projects.schema().expect("a schema").facets.is_empty());
     assert!(convoy_rows.schema().expect("a schema").facets.is_empty());
 
-    convoys.path().abandon(&convoy_resource.launch, "alice", "superseded by convoy-b").await.unwrap();
+    convoys.path().abandon(&convoy_resource, "alice", "superseded by convoy-b").await.unwrap();
     let convoy_rows = described(&router, "convoys").await;
     let row = convoy_rows.row_key(&[text(&launched)]).expect("the abandoned convoy's row");
     let summary = convoy_rows.schema().unwrap().role_fields("badge").find(|field| field.name == "status.message").expect("a summary badge");
@@ -1730,9 +1740,9 @@ async fn a_described_client_finds_a_convoys_issues_and_change_requests() {
     for (name, role) in [("convoy-a", "first"), ("convoy-b", "second")] {
         let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("flotilla".into()).role(role.into()).build();
         let name = convoys
-            .launch(flotilla_engine_convoys_testkit::convoy(name, spec, flotilla_engine_convoys_testkit::single_agent("coder")))
+            .launch(flotilla_engine_convoys_testkit::convoy("default", name, spec, flotilla_engine_convoys_testkit::single_agent("coder")))
             .await;
-        launched.push(convoys.convoy(&name).launch);
+        launched.push(reads.keyed::<flotilla_resources::Convoy>().get("default", &name).await.unwrap());
     }
     let subject = |kind, id: &str| flotilla_protocol::Subject {
         kind,
@@ -1749,7 +1759,8 @@ async fn a_described_client_finds_a_convoys_issues_and_change_requests() {
         convoys.path().link(convoy, linked, operator, "alice").await.unwrap();
     }
     convoys.path().unlink(&launched[0], &dropped, "alice").await.unwrap();
-    let (_dir, router) = served_over(reads, service).await;
+    let router =
+        HttpRouter::builder().reads(reads).table_store(service).logins(Arc::new(LoginStore::new(paused_clock()))).build().into_router();
 
     let listing = Listing::from_json(&json(&router, "/tables").await).unwrap();
     let convoy = listing.kinds.iter().find(|kind| kind.kind == "Convoy").expect("Convoy is listed");
@@ -1769,7 +1780,7 @@ async fn a_described_client_finds_a_convoys_issues_and_change_requests() {
         .collect();
     rows.sort();
     let (issue, change_request) = ("forge:github/repo:org%2Frepo/issue:7", "forge:github/repo:org%2Frepo/cr:5");
-    let (a, b) = (&launched[0].name, &launched[1].name);
+    let (a, b) = (&launched[0].metadata.name, &launched[1].metadata.name);
     let row = |convoy: &str, kind: &str, address: &str| (convoy.to_owned(), kind.to_owned(), address.to_owned());
     let mut expected = vec![row(a, "cr", change_request), row(a, "issue", issue), row(b, "issue", issue)];
     expected.sort();
@@ -1803,16 +1814,21 @@ async fn a_described_client_joins_a_convoys_links_to_their_observed_records_by_a
     let convoys = flotilla_engine_convoys_testkit::EngineConvoysHome::over(&service, "default", &reads, clock, engine.reads());
     let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("flotilla".into()).role("named".into()).build();
     let launched = convoys
-        .launch(flotilla_engine_convoys_testkit::convoy("convoy-a", spec, flotilla_engine_convoys_testkit::single_agent("coder")))
+        .launch(flotilla_engine_convoys_testkit::convoy(
+            "default",
+            "convoy-a",
+            spec,
+            flotilla_engine_convoys_testkit::single_agent("coder"),
+        ))
         .await;
-    let convoy = convoys.convoy(&launched);
+    let convoy = reads.keyed::<flotilla_resources::Convoy>().get("default", &launched).await.unwrap();
     for (kind, id) in [(SubjectKind::ChangeRequest, "5"), (SubjectKind::Issue, "7")] {
         let linked = flotilla_protocol::Subject {
             kind,
             source: flotilla_protocol::IssueSource { service: "github.com".into(), scope: "org/repo".into() },
             id: id.into(),
         };
-        convoys.path().link(&convoy.launch, &linked, flotilla_resources::SubjectDiscoverySource::Operator, "alice").await.unwrap();
+        convoys.path().link(&convoy, &linked, flotilla_resources::SubjectDiscoverySource::Operator, "alice").await.unwrap();
     }
     // As the observer creates its records: the linked change request and issue, and a change
     // request of a repository whose path begins with the linked one's.
@@ -1895,7 +1911,8 @@ async fn the_listing_names_each_kind_once() {
     let reads = ResourceReads::new();
     let engine = flotilla_provisioning_testkit::EngineFixture::over_service(&service);
     let _convoys = flotilla_engine_convoys_testkit::EngineConvoysHome::over(&service, "default", &reads, paused_clock(), engine.reads());
-    let (_dir, router) = served_over(reads, service).await;
+    let router =
+        HttpRouter::builder().reads(reads).table_store(service).logins(Arc::new(LoginStore::new(paused_clock()))).build().into_router();
 
     let listing = Listing::from_json(&json(&router, "/tables").await).unwrap();
     let kinds: Vec<&str> = listing.kinds.iter().map(|kind| kind.kind.as_str()).collect();

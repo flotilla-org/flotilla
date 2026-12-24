@@ -1,5 +1,3 @@
-use flotilla_resources::convoy_reads;
-use flotilla_resources::convoy_reads::ConvoyRead;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use flotilla_config::ConfigStore;
@@ -11,8 +9,8 @@ use flotilla_discovery_testkit::fake_discovery;
 use flotilla_protocol::{FleetStaleness, HostName, QueryId, Relationship, SubjectKind};
 use flotilla_resources::{
     terminal_records::{TerminalLaunchRequest, TerminalLaunchSource},
-    CheckoutSpec, ConvoyRepositorySpec, ConvoySpec, Host, HostSpec, HostStatus, InputMeta, ObservedCheckoutSpec, Project, ProjectSpec,
-    RepositoryKey, ResourceProvenance,
+    CheckoutSpec, Convoy, ConvoyRepositorySpec, ConvoySpec, ConvoyStatus, Host, HostSpec, HostStatus, InputMeta, ObservedCheckoutSpec,
+    Project, ProjectSpec, RepositoryKey, ResourceProvenance,
 };
 use flotilla_store::kind_ports::ApplyMeta;
 
@@ -139,6 +137,7 @@ async fn fleet_list_and_health_include_replicated_remote_crew_without_snapshot_f
     let convoy = crate::admit_convoy(
         &feta,
         flotilla_engine_convoys_testkit::convoy(
+            "flotilla",
             "feta-convoy",
             ConvoySpec::builder()
                 .workflow_ref("workflow".to_string())
@@ -208,6 +207,7 @@ async fn pr_observed_after_admission_becomes_home_subject_and_replica_fact() {
     let convoy = crate::admit_convoy(
         &feta,
         flotilla_engine_convoys_testkit::convoy(
+            "flotilla",
             "crew-convoy",
             ConvoySpec::builder()
                 .workflow_ref("workflow".to_string())
@@ -223,7 +223,11 @@ async fn pr_observed_after_admission_becomes_home_subject_and_replica_fact() {
                 }])
                 .adopted_checkout_refs(BTreeMap::from([(repository_key.clone(), "crew-checkout".to_string())]))
                 .build(),
-            flotilla_engine_convoys_testkit::single_agent("coder"),
+            ConvoyStatus {
+                phase: flotilla_resources::ConvoyPhase::Active,
+                observed_workflow_ref: Some("workflow".into()),
+                ..flotilla_engine_convoys_testkit::single_agent("coder")
+            },
         ),
     )
     .await;
@@ -300,7 +304,7 @@ async fn pr_observed_after_admission_becomes_home_subject_and_replica_fact() {
         .expect("crew opens PR without changing convoy phase");
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if matches!(convoy_reads::get(kiwi.lifecycle_reads().as_ref(), &convoy), Ok(Some(_))) {
+            if kiwi.resource_reads().keyed::<Convoy>().get_read("flotilla", &convoy).await.is_ok() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
@@ -311,9 +315,9 @@ async fn pr_observed_after_admission_becomes_home_subject_and_replica_fact() {
     kiwi.discover_convoy_branch_subjects("flotilla", &convoy, "fix/crew-branch").await.expect("replica host skips home-only discovery");
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            let replica = convoy_reads::get(kiwi.lifecycle_reads().as_ref(), &convoy).expect("the convoy reads");
-            if replica.is_some_and(|convoy| {
-                convoy.launch.subjects.iter().any(|entry| {
+            let replica = kiwi.resource_reads().keyed::<Convoy>().get_read("flotilla", &convoy).await;
+            if replica.ok().and_then(|record| record.object.status).is_some_and(|status| {
+                status.subjects.iter().any(|entry| {
                     entry.subject.kind == SubjectKind::ChangeRequest
                         && entry.subject.id == "2301"
                         && entry.relationship == Relationship::Produces
@@ -523,8 +527,8 @@ mod governor_template {
     use flotilla_daemon_api::daemon::DaemonHandle;
     use flotilla_protocol::{Command, CommandAction, CommandValue, ConvoyAutoAttach, ConvoyStartIntent, DaemonEvent};
     use flotilla_resources::{
-        single_agent_workflow_spec, CrewSource, FulfilmentGrant, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation,
-        WorkflowTemplate, WorkflowTemplateSpec, ENVIRONMENT_PROVIDERS_CAPABILITY,
+        single_agent_workflow_spec, CrewSource, FulfilmentGrant, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, ResourceObject,
+        WorkflowTemplate, WorkflowTemplateSpec, ENVIRONMENT_PROVIDERS_CAPABILITY, WORKFLOW_SNAPSHOT_ANNOTATION,
     };
 
     use super::*;
@@ -581,15 +585,16 @@ mod governor_template {
         .expect("admission completes")
     }
 
-    async fn governor_snapshot(daemon: &InProcessDaemon) -> (ConvoyRead, WorkflowTemplateSpec) {
+    async fn governor_snapshot(daemon: &InProcessDaemon) -> (ResourceObject<Convoy>, WorkflowTemplateSpec) {
         let backend = daemon.resource_reads();
-        let reads = daemon.lifecycle_reads();
-        let mut live = convoy_reads::live(reads.as_ref()).expect("list admitted convoys").convoys.into_iter().filter(|convoy| convoy.here);
+        let convoys = backend.listed::<Convoy>().local("flotilla").await.expect("list admitted convoys");
+        // An ended launch stays on the engine, so the governor is the one live launch.
+        let mut live = convoys.into_iter().filter(|convoy| convoy.status.as_ref().is_none_or(|status| !status.phase.is_terminal()));
         let convoy = live.next().expect("admitted governor");
         assert!(live.next().is_none(), "one live governor");
         let snapshot = backend
             .keyed::<WorkflowTemplate>()
-            .get("flotilla", convoy.launch.admission.workflow_template.as_deref().expect("its workflow snapshot"))
+            .get("flotilla", &convoy.metadata.annotations[WORKFLOW_SNAPSHOT_ANNOTATION])
             .await
             .expect("admission's immutable workflow snapshot");
         (convoy, snapshot.spec)
@@ -742,11 +747,7 @@ mod governor_template {
         }
         assert_eq!(governor_snapshot(udder).await.1, first_snapshot, "replication must not rewrite an admitted snapshot");
         // A convoy ends on the engine and is never deleted: the first admission is retired by abandoning it.
-        udder
-            .convoy_engine_path()
-            .abandon(&first_convoy.launch, "operator", "retire first admission")
-            .await
-            .expect("retire first admission");
+        udder.convoy_engine_path().abandon(&first_convoy, "operator", "retire first admission").await.expect("retire first admission");
         let result = admit_governor(udder).await;
         assert!(matches!(result, CommandValue::ConvoyStarted { .. }), "re-admission failed: {result:?}");
         expected_snapshot = workflow.clone();

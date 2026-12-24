@@ -1,15 +1,12 @@
 //! The ports the standing-convoy controller reaches the composition root through.
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 use async_trait::async_trait;
 use flotilla_protocol::CanonicalHostId;
 use flotilla_resources::convoy::engine::RelaunchCause;
 use flotilla_resources::lifecycle_reads::LifecycleReads;
 use flotilla_resources::relaunches::CrewLaunch;
-use flotilla_resources::{convoy_records::ConvoyRecord, ConvoyEnsure, ResourceObject};
+use flotilla_resources::{Convoy as ResourceConvoy, ConvoyEnsure, ConvoyProvisioningState, ResourceObject};
 
 use crate::convoy_admission::PreparedConvoyAdmission;
 
@@ -45,10 +42,16 @@ pub trait ConvoyEnsureAdmission: Send + Sync {
     ) -> Result<Vec<String>, String>;
     /// Relaunches `works` of standing convoy `convoy` in place, for `cause` and `reason` (#4957).
     /// Returns the crew launches started.
-    async fn relaunch(&self, convoy: &ConvoyRecord, works: &[String], cause: RelaunchCause, reason: &str) -> Result<Vec<String>, String>;
+    async fn relaunch(
+        &self,
+        convoy: &ResourceObject<ResourceConvoy>,
+        works: &[String],
+        cause: RelaunchCause,
+        reason: &str,
+    ) -> Result<Vec<String>, String>;
     /// Each work of standing convoy `convoy` as its current crew launch runs; none when it is not
     /// held here.
-    async fn crew_launches(&self, convoy: &ConvoyRecord) -> Result<Vec<CrewLaunch>, String>;
+    async fn crew_launches(&self, convoy: &ResourceObject<ResourceConvoy>) -> Result<Vec<CrewLaunch>, String>;
 }
 
 /// Verifies the provider backing of a terminal standing convoy before the
@@ -57,7 +60,14 @@ pub trait ConvoyEnsureAdmission: Send + Sync {
 /// or uninspectable state is an error that holds teardown.
 #[async_trait]
 pub trait StandingConvoyBackingInspector: Send + Sync {
-    async fn verify_backing_dead(&self, convoy: &ConvoyRecord) -> Result<(), String>;
+    async fn verify_backing_dead(&self, convoy: &ResourceObject<ResourceConvoy>) -> Result<(), String>;
+}
+
+/// Whether standing convoy `convoy` never began provisioning, `launched` saying whether any of its
+/// works launched a vessel. The engine's view derives no provisioning state (#3108), so its
+/// launches are the evidence; a status that says so is too.
+pub fn never_provisioned(convoy: &ResourceObject<ResourceConvoy>, launched: bool) -> bool {
+    !launched || convoy.status.as_ref().and_then(|status| status.provisioning) == Some(ConvoyProvisioningState::NotStarted)
 }
 
 /// Default fail-closed inspection of a standing convoy's backing Environment records.
@@ -73,10 +83,15 @@ impl ResourceStandingConvoyBackingInspector {
 
 #[async_trait]
 impl StandingConvoyBackingInspector for ResourceStandingConvoyBackingInspector {
-    async fn verify_backing_dead(&self, convoy: &ConvoyRecord) -> Result<(), String> {
+    async fn verify_backing_dead(&self, convoy: &ResourceObject<ResourceConvoy>) -> Result<(), String> {
         // The convoy's environments are those held for its works' launches.
-        let works = convoy.admission.workflow_snapshot.vessels.iter().map(|requirement| requirement.name.clone()).collect::<BTreeSet<_>>();
-        let convoy_name = convoy.name.clone();
+        let works = convoy
+            .status
+            .as_ref()
+            .and_then(|status| status.workflow_snapshot.as_ref())
+            .map(|snapshot| snapshot.vessels.iter().map(|requirement| requirement.name.clone()).collect::<std::collections::BTreeSet<_>>())
+            .unwrap_or_default();
+        let convoy_name = convoy.metadata.name.clone();
         let reads = Arc::clone(&self.lifecycle_reads);
         let (launched, environments) = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
             let environments = reads.environments()?;
@@ -93,8 +108,7 @@ impl StandingConvoyBackingInspector for ResourceStandingConvoyBackingInspector {
         .map_err(|error| format!("could not inspect backing environments: {error}"))?
         .map_err(|error| format!("could not inspect backing environments: {error}"))?;
         if environments.is_empty() {
-            // One that launched no vessel never began provisioning.
-            if !launched {
+            if never_provisioned(convoy, launched) {
                 return Ok(());
             }
             return Err("no backing environment evidence is available".to_string());
@@ -118,7 +132,7 @@ impl StandingConvoyBackingInspector for ResourceStandingConvoyBackingInspector {
 mod tests {
     use super::*;
     use flotilla_provisioning_testkit::{Ending, EngineReads};
-    use flotilla_resources::{ConvoySpec, EnvironmentSpec, HostDirectEnvironmentSpec, VesselRequirement, WorkflowSnapshot};
+    use flotilla_resources::{ConvoySpec, ConvoyStatus, EnvironmentSpec, HostDirectEnvironmentSpec, VesselRequirement, WorkflowSnapshot};
 
     // Teardown accepts any ended environment: a release, a give-up, or one observed gone.
     #[tokio::test]
@@ -133,11 +147,13 @@ mod tests {
                 supervision: None,
                 vessels: vec![VesselRequirement::builder().name("work".into()).crew(Vec::new()).build()],
             };
+            let status = ConvoyStatus { workflow_snapshot: Some(snapshot), ..Default::default() };
             // The convoy as the engine hands it to teardown; the inspector reads only its launches.
             let convoy = flotilla_engine_convoys_testkit::convoy(
-                "convoy#1",
+                "flotilla",
+                "convoy",
                 ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("flotilla".into()).build(),
-                snapshot,
+                status,
             );
             let engine = &home.engine;
             let fixture = &engine.environments;
@@ -148,7 +164,7 @@ mod tests {
                 ..Default::default()
             };
             // The work's launch holds its environment.
-            let launch = engine.vessels.request("convoy#1", "work", "host");
+            let launch = engine.vessels.request("convoy", "work", "host");
             assert!(inspector.verify_backing_dead(&convoy).await.is_err(), "a provisioning convoy with no environment has no evidence");
             fixture.request("env", &spec, Some(&launch));
             assert!(inspector.verify_backing_dead(&convoy).await.is_err());

@@ -15,11 +15,11 @@ use flotilla_crew::ports::WorkCredentialReconciler;
 use flotilla_provider_runtime::CommandRunner;
 use flotilla_resources::attentions::{Attention, Attentions, Sender, Subject};
 use flotilla_resources::{
-    convoy_reads,
     lifecycle_reads::LifecycleReads,
     unreadable::{self, UnreadableRecord},
-    vessel_reads, RepositoryTrust,
+    vessel_reads, Convoy, RepositoryTrust, ResourceError,
 };
+use flotilla_store::kind_ports::KindKeyed;
 use tracing::{info, warn};
 
 use super::state::ControllerRuntimeState;
@@ -181,6 +181,7 @@ fn told(reason: &str) -> BTreeSet<String> {
 pub(super) async fn reconcile_credential_refresh_attention_in(
     attentions: &dyn Attentions,
     lifecycles: &dyn LifecycleReads,
+    convoy_records: &dyn KindKeyed<Convoy>,
     namespace: &str,
     errors: &[CredentialRefreshError],
 ) -> Result<(), String> {
@@ -209,14 +210,20 @@ pub(super) async fn reconcile_credential_refresh_attention_in(
     }));
     let mut convoys = BTreeMap::new();
     for name in named {
-        if let Some(convoy) = convoy_reads::here(lifecycles, &name)?.filter(|convoy| !convoy.is_over()) {
-            convoys.insert(name, convoy);
+        match convoy_records.get(namespace, &name).await {
+            Ok(convoy) if !convoy.status.as_ref().is_some_and(|status| status.phase.is_terminal()) => {
+                convoys.insert(name, convoy);
+            }
+            Ok(_) | Err(ResourceError::NotFound { .. }) => {}
+            Err(error) => return Err(error.to_string()),
         }
     }
     let holds_credentials = |convoy: &str, vessel: &str| {
         convoys
             .get(convoy)
-            .and_then(|convoy| convoy.workflow().vessels.iter().find(|requirement| requirement.name == vessel))
+            .and_then(|convoy| convoy.status.as_ref())
+            .and_then(|status| status.workflow_snapshot.as_ref())
+            .and_then(|snapshot| snapshot.vessels.iter().find(|requirement| requirement.name == vessel))
             .filter(|requirement| !requirement.credential_refs.is_empty())
     };
     // Every vessel that holds a credential, with its failing ones: why, and whether persistent enough to tell a person.

@@ -1179,6 +1179,8 @@ pub struct ConvoyRow {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[shape(child)]
     pub promise_counts: BTreeMap<String, BTreeMap<String, usize>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landing_reason: Option<String>,
     /// Controller-owned admission holds, including capacity waits before a
     /// workflow snapshot or concrete Vessel exists.
     #[builder(default)]
@@ -1213,10 +1215,8 @@ pub struct ConvoyRow {
     pub phase: Option<ConvoyPhase>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement_decision: Option<crate::PlacementDecision>,
-    /// Shim `convoy-row-initializing`: always false, as every launch is admitted with its workflow.
-    /// An older reader refuses a row without it; this build does not read it.
-    #[builder(skip)]
-    #[serde(default)]
+    /// The convoy has no workflow snapshot yet and is not terminal.
+    #[builder(default)]
     pub initializing: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
@@ -1371,6 +1371,16 @@ impl ConvoyRow {
                 }
             }
             return readiness;
+        }
+        if self.initializing && self.is_live() {
+            return Readiness {
+                state: ReadinessState::Provisioning,
+                blockers: vec![ReadinessBlocker {
+                    resource: self.resource.clone(),
+                    phase: "Admission".into(),
+                    reason: self.message.clone().unwrap_or_else(|| "awaiting workflow admission".into()),
+                }],
+            };
         }
         Readiness::aggregate(self.vessels.iter().map(|vessel| &vessel.readiness))
     }

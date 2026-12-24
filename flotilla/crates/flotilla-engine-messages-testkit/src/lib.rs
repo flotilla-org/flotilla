@@ -155,6 +155,7 @@ impl EngineMessagesHome {
 /// The kinds a Message path reads, as `reads` serves them.
 pub fn message_kinds(reads: &ResourceReads) -> MessageKinds {
     MessageKinds {
+        convoys: reads.keyed(),
         projects: reads.keyed(),
         project_declarations: reads.listed(),
         designations: reads.keyed(),

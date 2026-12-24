@@ -20,7 +20,7 @@ use flotilla_dummy_fleet::{
 };
 use flotilla_protocol::{result_set::front_door_publication_name, CommandAction, CommandValue, PrincipalRef};
 use flotilla_resources::{
-    convoy_reads::ConvoyRead, ConvoyPhase, FleetDesignation, FleetDesignationSpec, FleetPerson, FulfilmentKind, FulfilmentRealisation,
+    Convoy, ConvoyPhase, FleetDesignation, FleetDesignationSpec, FleetPerson, FulfilmentKind, FulfilmentRealisation, ResourceObject,
     FLEET_DESIGNATION_NAME, TASK_WORKFLOW,
 };
 use serde_json::Value;
@@ -165,12 +165,12 @@ async fn james_at(homes: &[(&TestDaemon, &str)]) -> Machine {
 }
 
 /// Starts task `name` on `kind` from `machine`, its worker running `script`: its record at `daemon`.
-async fn start(machine: &Machine, daemon: &TestDaemon, name: &str, kind: &str, script: &str) -> ConvoyRead {
+async fn start(machine: &Machine, daemon: &TestDaemon, name: &str, kind: &str, script: &str) -> ResourceObject<Convoy> {
     let instruction = format!("Find where X is decided.\n{SCRIPT_LINE_PREFIX} {script}");
     let start = ["convoy", "start", "--project", catalog::FLEET_PROJECT, "--name", name, "--workflow", TASK_WORKFLOW, "--no-attach"];
     let how = ["--agent", DUMMY_AGENT_ADAPTER, "--fulfilment", kind, "--instruction", &instruction];
     machine.json(&[&start[..], &how[..]].concat()).await;
-    daemon.wait_convoy("the convoy", |convoy| convoy.role() == name).await
+    daemon.wait("the convoy", |convoy: &ResourceObject<Convoy>| convoy.spec.role == name).await
 }
 
 // Behaviour: with nothing here but Tender and `flotilla`, and nothing set, a person the one fleet
@@ -182,15 +182,17 @@ async fn a_listed_person_works_through_a_home_and_runs_no_daemon() {
     let daemon = TestDaemon::builder().tender(true).start().await;
     let machine = james_at(&[(&daemon, "kiwi")]).await;
     let convoy = start(&machine, &daemon, "asking", DUMMY_FULFILMENT_KIND, "reporter ask=Which-file?").await;
-    assert_eq!(convoy.launch.admission.dispatching_principal_ref, PrincipalRef { namespace: NAMESPACE.into(), name: "james".into() });
-    let name = convoy.launch.name;
+    assert_eq!(convoy.spec.dispatching_principal_ref, PrincipalRef { namespace: NAMESPACE.into(), name: "james".into() });
+    let name = convoy.metadata.name;
     machine.once(&["convoy", "list"], |listed| listed.to_string().contains(&name).then_some(())).await;
 
     let waiting = |inbox: &Value| Some(inbox["items"].as_array()?.first()?["message"].as_str()?.to_owned());
     let message = machine.once(&["message", "inbox"], waiting).await;
     machine.json(&["message", "answer", &message, "Look in main.rs."]).await;
-    let landed = |convoy: &ConvoyRead| convoy.name() == name && convoy.phase == ConvoyPhase::Landed;
-    daemon.wait_convoy("the convoy landed", landed).await;
+    let landed = |convoy: &ResourceObject<Convoy>| {
+        convoy.metadata.name == name && convoy.status.as_ref().is_some_and(|status| status.phase == ConvoyPhase::Landed)
+    };
+    daemon.wait("the convoy landed", landed).await;
     let subject = format!("project:{}/convoy:{}", catalog::FLEET_PROJECT, name.replace('#', "%23"));
     let waited = machine.json(&["verb", "run", "convoy.wait", "--subject", &subject, "--timeout", "0"]).await;
     let report = &waited["outcomes"][0]["result"]["convoys"][0]["report"];
@@ -219,7 +221,7 @@ async fn a_listed_person_opens_a_terminal_through_a_home() {
     std::fs::set_permissions(bin.join("cleat"), std::fs::Permissions::from_mode(0o755)).expect("executable");
     let kinds = daemon.list::<FulfilmentKind>().await;
     let kind = kinds.iter().find(|kind| kind.spec.realisation == FulfilmentRealisation::HostDirect).expect("the host-direct kind");
-    let name = start(&machine, &daemon, "shown", &kind.metadata.name, "reporter ask=Shown?").await.launch.name;
+    let name = start(&machine, &daemon, "shown", &kind.metadata.name, "reporter ask=Shown?").await.metadata.name;
     let openable = |row: &flotilla_protocol::table::Row| row.get("openable").and_then(|value| value.as_str()) == Some("Realised");
     daemon.wait_row("the crew's terminal", "terminal_session", "", openable).await;
     daemon.wait_row("its agent session", "agent_session", "", |_| true).await;
@@ -235,8 +237,10 @@ async fn a_listed_person_opens_a_terminal_through_a_home() {
     machine
         .json(&["host", &home, "convoy", "abandon", &format!("{name}@{}", catalog::FLEET_PROJECT), "--reason", "Dismissed from Wheelhouse"])
         .await;
-    let abandoned = |convoy: &ConvoyRead| convoy.name() == name && convoy.phase == ConvoyPhase::Abandoned;
-    daemon.wait_convoy("the convoy abandoned", abandoned).await;
+    let abandoned = |convoy: &ResourceObject<Convoy>| {
+        convoy.metadata.name == name && convoy.status.as_ref().is_some_and(|status| status.phase == ConvoyPhase::Abandoned)
+    };
+    daemon.wait("the convoy abandoned", abandoned).await;
     assert_eq!(machine.files(), files(["bin/cleat", "opened"]));
 }
 
@@ -262,7 +266,7 @@ async fn a_person_of_two_fleets_chooses_and_is_never_guessed_for() {
         }
     }
     for daemon in [&kiwi, &feta] {
-        assert!(daemon.convoys().iter().all(|convoy| convoy.launch.admission.dispatching_principal_ref.name != "james"), "one started");
+        assert!(daemon.list::<Convoy>().await.iter().all(|convoy| convoy.spec.dispatching_principal_ref.name != "james"), "one started");
     }
     let unknown = machine.refusal(&["fleet", "use", "prod"]).await;
     assert!(unknown.contains("prod") && machine.files().is_empty(), "{unknown}");

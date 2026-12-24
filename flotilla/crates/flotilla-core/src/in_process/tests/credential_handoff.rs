@@ -3,9 +3,11 @@ use std::sync::Arc;
 
 use flotilla_config::ConfigStore;
 use flotilla_protocol::{CrewCommandContext, HostName};
-use flotilla_resources::{ConvoySpec, CrewSource, CrewSpec, CrewWorkPhase, RepositoryKey, Selector, VesselRequirement};
+use flotilla_resources::{
+    Convoy as ResourceConvoy, ConvoySpec, ConvoyStatus, CrewSource, CrewSpec, CrewWorkPhase, RepositoryKey, Selector, VesselRequirement,
+};
 
-use super::support::{admit, convoy_engine, designate_fleet, held, install_engine_messages, test_engine, SessionStagingProbe, TestEngine};
+use super::support::{admit, convoy_engine, designate_fleet, install_engine_messages, test_engine, SessionStagingProbe, TestEngine};
 use crate::in_process::{terminal_session_name, InProcessDaemon};
 use crate::testkits::discovery::fake_discovery;
 use flotilla_provisioning_testkit::Ending;
@@ -68,12 +70,12 @@ async fn contained_codex_to_claude_handoff_stages_credentials_for_the_latent_rev
         ])
         .build();
 
-    let lifecycles = daemon.lifecycle_reads();
+    let convoys = resources.listed::<ResourceConvoy>();
     let two_crew = admit(
         &daemon,
         "convoy-two-crew",
         ConvoySpec::builder().project_ref("flotilla".into()).workflow_ref("implement-review".to_string()).build(),
-        snapshot(requirement.clone()),
+        ConvoyStatus { workflow_snapshot: Some(snapshot(requirement.clone())), ..Default::default() },
     )
     .await;
     let vessel = engine.vessels.request(&two_crew, "work", "test-host");
@@ -85,13 +87,13 @@ async fn contained_codex_to_claude_handoff_stages_credentials_for_the_latent_rev
         vessel_ref: Some(vessel.clone()),
         role: Some("coder".to_string()),
     };
-    let before = held(&lifecycles, &two_crew).crew;
+    let before = convoys.get("flotilla", &two_crew).await.expect("convoy").status.expect("status").crew_work;
     let error =
         daemon.crew_handoff_internal(&requested, "reviewer", "Please review the implementation.").await.expect_err("missing anchor");
     assert!(error.contains("no active session to anchor"), "{error}");
-    let convoy = held(&lifecycles, &two_crew);
-    assert_eq!(convoy.crew, before, "a refused handoff changes no crew's work");
-    assert_eq!(convoy.crew["work"]["reviewer"].phase, CrewWorkPhase::Pending);
+    let status = convoys.get("flotilla", &two_crew).await.expect("convoy").status.expect("status");
+    assert_eq!(status.crew_work, before, "a refused handoff changes no crew's work");
+    assert_eq!(status.crew_work["work"]["reviewer"].phase, CrewWorkPhase::Pending);
 
     let coder_session = terminal_session_name(&vessel, "coder");
     // The reviewer's session is named for the launch, as the coder's is.
@@ -129,9 +131,9 @@ async fn contained_codex_to_claude_handoff_stages_credentials_for_the_latent_rev
     let error =
         daemon.crew_handoff_internal(&requested, "reviewer", "Please review the implementation.").await.expect_err("staging failure");
     assert!(error.contains("credential staging failed"), "{error}");
-    let read = held(&lifecycles, &two_crew);
-    assert_eq!(read.crew["work"]["coder"].phase, CrewWorkPhase::Working);
-    assert_eq!(read.crew["work"]["reviewer"].phase, CrewWorkPhase::Pending);
+    let status = convoys.get("flotilla", &two_crew).await.expect("convoy").status.expect("status");
+    assert_eq!(status.crew_work["work"]["coder"].phase, CrewWorkPhase::Working);
+    assert_eq!(status.crew_work["work"]["reviewer"].phase, CrewWorkPhase::Pending);
     assert_eq!(terminal_reads::get(daemon.lifecycle_reads().as_ref(), &reviewer_session), Ok(None));
 
     daemon.crew_handoff_internal(&requested, "reviewer", "Please review the implementation.").await.expect("handoff to latent reviewer");
@@ -150,17 +152,17 @@ async fn contained_codex_to_claude_handoff_stages_credentials_for_the_latent_rev
     assert_eq!(reviewer.vessel.as_deref(), Some(vessel.as_str()));
 
     // An operator keeps every promise of the work and the convoy is delivered: it is Landed.
-    let convoy = held(&lifecycles, &two_crew);
+    let convoy = convoys.get("flotilla", &two_crew).await.expect("convoy");
     let engine_convoys = convoy_engine(&daemon);
     let scope = flotilla_resources::convoy::engine::VerdictScope { vessel: "work".to_string(), role: None };
-    engine_convoys.keep_by_verdict(&convoy.launch, &scope, "operator", "reviewed").await.expect("promises kept");
+    engine_convoys.keep_by_verdict(&convoy, &scope, "operator", "reviewed").await.expect("promises kept");
     let evidence = flotilla_resources::convoy::engine::SettlementEvidence::after(engine_convoys.position().expect("position"));
-    engine_convoys.deliver(&convoy.launch, "claim", &evidence).await.expect("landed convoy");
-    let terminal_status = held(&lifecycles, &two_crew);
+    engine_convoys.deliver(&convoy, "claim", &evidence).await.expect("landed convoy");
+    let terminal_status = convoys.get("flotilla", &two_crew).await.expect("convoy").status.expect("status");
     assert_eq!(terminal_status.phase, flotilla_resources::ConvoyPhase::Landed);
     let error = daemon.crew_handoff_internal(&requested, "reviewer", "Late handoff").await.expect_err("terminal handoff");
     assert!(error.contains("terminal"), "{error}");
-    assert_eq!(held(&lifecycles, &two_crew), terminal_status);
+    assert_eq!(convoys.get("flotilla", &two_crew).await.expect("convoy").status.expect("status"), terminal_status);
     assert_eq!(probe.engine.terminals.record(&reviewer_session), reviewer);
 }
 
@@ -216,12 +218,12 @@ async fn a_handoff_delivers_to_a_target_session_created_concurrently() {
                 .build()
         };
         let requirement = VesselRequirement::builder().name("work".to_string()).crew(vec![agent("governor"), agent("aide")]).build();
-        let lifecycles = daemon.lifecycle_reads();
+        let convoys = resources.listed::<ResourceConvoy>();
         let concurrent = admit(
             &daemon,
             "convoy-concurrent",
             ConvoySpec::builder().project_ref("flotilla".into()).workflow_ref("govern".to_string()).build(),
-            snapshot(requirement.clone()),
+            ConvoyStatus { workflow_snapshot: Some(snapshot(requirement.clone())), ..Default::default() },
         )
         .await;
         let engine = test_engine(&daemon);
@@ -284,13 +286,10 @@ async fn a_handoff_delivers_to_a_target_session_created_concurrently() {
             "the handoff is queued for the aide: {:?}",
             messages.iter().map(|message| (&message.spec.receiver, &message.spec.body)).collect::<Vec<_>>()
         );
-        let convoy = held(&lifecycles, &concurrent);
+        let status = convoys.get("flotilla", &concurrent).await.expect("convoy").status.expect("status");
         // The aide's work is reopened: it is assigned the task and owns the governor's promises.
         // It reads Working only once its session is live.
-        assert!(convoy.crew["work"]["aide"].task_assigned, "the aide's work is reopened");
-        assert!(
-            !flotilla_resources::promises::owned(&convoy.launch.promises, "work", "aide").is_empty(),
-            "the aide owns the handed-off promises"
-        );
+        assert!(status.crew_work["work"]["aide"].task_assigned, "the aide's work is reopened");
+        assert!(!flotilla_resources::promises::owned(&status, "work", "aide").is_empty(), "the aide owns the handed-off promises");
     }
 }

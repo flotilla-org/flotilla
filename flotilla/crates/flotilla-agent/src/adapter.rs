@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use flotilla_agent_connector::{LaunchRequest, ShapeId, ThreadId, TUI_SHAPE};
 use flotilla_discovery_api::{EnvironmentAssertion, EnvironmentBag};
 use flotilla_protocol::arg::shell_quote;
-use flotilla_resources::{convoy_records::ConvoyRecord, AdmissionDocument, FulfilmentGrant, TerminalAttentionState, TerminalBrief};
+use flotilla_resources::{Convoy, FulfilmentGrant, ResourceObject, TerminalAttentionState, TerminalBrief};
 use serde::Serialize;
 use tokio::sync::Mutex;
 use toml_edit::{value, DocumentMut, Item, Table};
@@ -190,8 +190,9 @@ impl CrewBriefRenderOptions {
 
     /// The pinned exit declaration is the same signal used by convoy exit
     /// instantiation: an absent declaration keeps the convoy standing.
-    fn for_convoy(mut self, convoy: &ConvoyRecord) -> Self {
-        self.is_standing = convoy.ensured_from().is_some() || convoy.admission.workflow_snapshot.exit.is_none();
+    fn for_convoy(mut self, convoy: &ResourceObject<Convoy>) -> Self {
+        self.is_standing = convoy.metadata.annotations.contains_key(flotilla_resources::ENSURED_FROM_ANNOTATION)
+            || convoy.status.as_ref().and_then(|status| status.workflow_snapshot.as_ref()).is_some_and(|snapshot| snapshot.exit.is_none());
         self
     }
 }
@@ -297,7 +298,7 @@ fn build_crew_brief_with_options(
 /// Deriving the standing variant from the convoy here keeps a render from
 /// accidentally producing a dispatched brief for one.
 pub(crate) fn build_convoy_crew_brief_with_options(
-    convoy: &ConvoyRecord,
+    convoy: &ResourceObject<Convoy>,
     context: &flotilla_resources::TerminalCrewContext,
     vessel: &str,
     role: &str,
@@ -310,11 +311,11 @@ pub(crate) fn build_convoy_crew_brief_with_options(
 
 impl<'a> CrewAssignment<'a> {
     /// The assignment of a seat whose crew spec carries `prompt`, aboard `convoy`.
-    pub fn of_seat(prompt: Option<&'a str>, convoy: &ConvoyRecord) -> Self {
+    pub fn of_seat(prompt: Option<&'a str>, convoy: &ResourceObject<Convoy>) -> Self {
         match prompt {
             Some(prompt) => CrewAssignment::Prompt(prompt),
-            None if convoy.admission.issues().next().is_some() => CrewAssignment::CarriedIssue,
-            None if convoy.admission.change_request().is_some() => CrewAssignment::CarriedChangeRequest,
+            None if convoy.spec.issues().next().is_some() => CrewAssignment::CarriedIssue,
+            None if convoy.spec.change_request().is_some() => CrewAssignment::CarriedChangeRequest,
             None => CrewAssignment::Unassigned,
         }
     }
@@ -347,7 +348,7 @@ pub fn seat_members(
 /// first, then the charter, the convoy's work context and the seat's address book.
 #[derive(Debug, Clone, Copy)]
 pub struct SeatBrief<'a> {
-    pub convoy: &'a ConvoyRecord,
+    pub convoy: &'a ResourceObject<Convoy>,
     pub context: &'a flotilla_resources::TerminalCrewContext,
     pub vessel: &'a str,
     pub role: &'a str,
@@ -451,7 +452,7 @@ fn is_block_only_override(source: &str) -> bool {
 /// Multi-repository follows the convoy's repository count, not the vessel's scope
 /// length, because that count decides the on-disk layout (`vessel.rs`).
 pub fn multi_repository_checkouts<'a>(
-    convoy: &'a AdmissionDocument,
+    convoy: &'a flotilla_resources::ConvoySpec,
     repository_refs: &[flotilla_resources::RepositoryKey],
     work_dir: &str,
 ) -> Vec<(&'a flotilla_resources::ConvoyRepositorySpec, String)> {
@@ -512,17 +513,17 @@ struct WorkContextIssue<'a> {
 /// points at the issue snapshot section this writes.
 pub(crate) fn append_convoy_work_context(
     content: &mut String,
-    convoy: &ConvoyRecord,
+    convoy: &flotilla_resources::ResourceObject<flotilla_resources::Convoy>,
     repository_refs: &[flotilla_resources::RepositoryKey],
     credential_scopes: &BTreeMap<String, BTreeSet<flotilla_resources::RepositoryKey>>,
     work_dir: Option<&str>,
 ) {
-    let checkouts = work_dir.map(|dir| multi_repository_checkouts(&convoy.admission, repository_refs, dir)).unwrap_or_default();
+    let checkouts = work_dir.map(|dir| multi_repository_checkouts(&convoy.spec, repository_refs, dir)).unwrap_or_default();
     // Governors orient against live project membership. Delivery crews
     // retain admitted repository URLs and target refs as their delivery contract.
-    let repositories = (convoy.role() != "governor").then(|| {
+    let repositories = (convoy.spec.role != "governor").then(|| {
         convoy
-            .admission
+            .spec
             .repositories
             .iter()
             .filter(|repository| repository_refs.contains(&repository.repo_ref))
@@ -536,7 +537,7 @@ pub(crate) fn append_convoy_work_context(
                 let root = match (checkout, work_dir) {
                     (Some(checkout), _) => checkout.trim_end_matches('/').to_owned(),
                     (None, Some(work_dir)) => work_dir.trim_end_matches('/').to_owned(),
-                    (None, None) if convoy.admission.repositories.len() > 1 => format!("./{}", repository.workspace_slug),
+                    (None, None) if convoy.spec.repositories.len() > 1 => format!("./{}", repository.workspace_slug),
                     (None, None) => ".".to_owned(),
                 };
                 WorkContextRepository {
@@ -565,7 +566,7 @@ pub(crate) fn append_convoy_work_context(
                 .map(|repo_ref| WorkContextScopeRepository {
                     repo_ref: repo_ref.to_string(),
                     url: convoy
-                        .admission
+                        .spec
                         .repositories
                         .iter()
                         .find(|repository| &repository.repo_ref == repo_ref)
@@ -575,7 +576,7 @@ pub(crate) fn append_convoy_work_context(
         })
         .collect::<Vec<_>>();
     let issues = convoy
-        .admission
+        .spec
         .issues()
         .map(|issue| WorkContextIssue {
             service: issue.reference.source.service.to_string(),
@@ -592,19 +593,19 @@ pub(crate) fn append_convoy_work_context(
     content.push_str(&prompts::render(
         prompts::WORK_CONTEXT,
         minijinja::context! {
-            branch => convoy.admission.r#ref,
-            project => convoy.project,
+            branch => convoy.spec.r#ref,
+            project => convoy.spec.project_ref,
             repositories,
             work_dir,
             common_parent => work_dir.filter(|_| !checkouts.is_empty()),
             credential_scopes,
-            change_request => convoy.admission.change_request().map(|change_request| minijinja::context! {
+            change_request => convoy.spec.change_request().map(|change_request| minijinja::context! {
                 id => change_request.id,
                 title => change_request.title,
                 repository_ref => change_request.repository_ref.to_string(),
             }),
             issues,
-            instruction => convoy.admission.instruction,
+            instruction => convoy.spec.instruction,
         },
     ));
 }
@@ -1717,8 +1718,8 @@ mod tests {
 
     use flotilla_protocol::{IssueRef, IssueSource, IssueState};
     use flotilla_resources::{
-        convoy_records::ConvoyRecord, single_agent_workflow_spec, AdmissionDocument, ClaimExit, ConvoyIssue, ConvoyRepositorySpec,
-        ConvoySpec, CrewSource, ExitDeclaration, IssueSnapshot, RepositoryKey, TerminalAttentionState, TerminalCrewContext,
+        single_agent_workflow_spec, ClaimExit, Convoy, ConvoyIssue, ConvoyRepositorySpec, ConvoySpec, ConvoyStatus, CrewSource,
+        ExitDeclaration, IssueSnapshot, ObjectMeta, RepositoryKey, ResourceObject, TerminalAttentionState, TerminalCrewContext,
         WorkflowSnapshot,
     };
     use toml_edit::DocumentMut;
@@ -1965,8 +1966,8 @@ mod tests {
     #[test]
     fn governor_work_context_references_live_island() {
         let (mut convoy, repository_key) = convoy_brief_fixture();
-        convoy.admission.role = "governor".into();
-        convoy.project = "porthole".into();
+        convoy.spec.role = "governor".into();
+        convoy.spec.project_ref = "porthole".into();
         let mut content = String::new();
         append_convoy_work_context(&mut content, &convoy, &[repository_key], &BTreeMap::new(), None);
         assert!(content.contains("Island Project: `porthole`"));
@@ -1977,7 +1978,7 @@ mod tests {
     #[test]
     fn standing_brief_keeps_the_convoy_active_across_tasks() {
         let (mut convoy, _) = convoy_brief_fixture();
-        convoy.admission.provenance.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.to_string(), "ensure".to_string());
+        convoy.metadata.annotations.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.to_string(), "ensure".to_string());
         let content = build_convoy_crew_brief_with_options(
             &convoy,
             &TerminalCrewContext {
@@ -2368,7 +2369,7 @@ mod tests {
         assert!(!content.contains("No assignment was provided"));
     }
 
-    fn convoy_brief_fixture() -> (ConvoyRecord, RepositoryKey) {
+    fn convoy_brief_fixture() -> (ResourceObject<Convoy>, RepositoryKey) {
         let repo_ref = RepositoryKey("repo_widgets".to_string());
         let source = IssueSource { service: "https://github.com".to_string(), scope: "flotilla-org/flotilla".to_string() };
         let issue = |id: &str, title: &str, body: &str| ConvoyIssue {
@@ -2382,52 +2383,59 @@ mod tests {
                 as_of: "2026-07-22T00:00:00Z".parse().expect("timestamp"),
             },
         };
-        let mut spec = ConvoySpec {
-            started_by: None,
-            title: None,
-            continuation: None,
-            workflow_ref: "workflow".to_string(),
-            role: "work".to_string(),
-            generation: 1,
-            dispatching_principal_ref: Default::default(),
-            inputs: BTreeMap::new(),
-            placement_policy: None,
-            repositories: vec![ConvoyRepositorySpec {
-                url: "https://github.com/flotilla-org/flotilla".to_string(),
-                repo_ref: repo_ref.clone(),
-                source_ref: "main".to_string(),
-                target_ref: "main".to_string(),
-                workspace_slug: "flotilla".to_string(),
-                subpaths: Vec::new(),
-            }],
-            r#ref: Some("fix/batch".to_string()),
-            project_ref: "flotilla".to_string(),
-            adopted_checkout_refs: BTreeMap::new(),
-            subjects: Vec::new(),
-            instruction: None,
-            promises: Vec::new(),
-            features: Default::default(),
+        let mut convoy = ResourceObject::<Convoy> {
+            metadata: ObjectMeta {
+                name: "batch".to_string(),
+                namespace: "flotilla".to_string(),
+                resource_version: "1".to_string(),
+                labels: BTreeMap::new(),
+                annotations: BTreeMap::new(),
+                owner_references: Vec::new(),
+                finalizers: Vec::new(),
+                deletion_timestamp: None,
+                creation_timestamp: "2026-07-22T00:00:00Z".parse().expect("timestamp"),
+                merge: None,
+            },
+            spec: ConvoySpec {
+                started_by: None,
+                title: None,
+                continuation: None,
+                workflow_ref: "workflow".to_string(),
+                role: "work".to_string(),
+                generation: 1,
+                dispatching_principal_ref: Default::default(),
+                inputs: BTreeMap::new(),
+                placement_policy: None,
+                repositories: vec![ConvoyRepositorySpec {
+                    url: "https://github.com/flotilla-org/flotilla".to_string(),
+                    repo_ref: repo_ref.clone(),
+                    source_ref: "main".to_string(),
+                    target_ref: "main".to_string(),
+                    workspace_slug: "flotilla".to_string(),
+                    subpaths: Vec::new(),
+                }],
+                r#ref: Some("fix/batch".to_string()),
+                project_ref: "flotilla".to_string(),
+                adopted_checkout_refs: BTreeMap::new(),
+                subjects: Vec::new(),
+                instruction: None,
+                promises: Vec::new(),
+                features: Default::default(),
+            },
+            status: None,
         };
-        spec.declare_subjects(
-            vec![issue("809", "First issue", "First issue body."), issue("810", "Second issue", "Second issue body.")],
-            Some(flotilla_resources::BoundChangeRequest {
-                id: "1071".to_string(),
-                repository_ref: repo_ref.clone(),
-                title: "Existing pull request".to_string(),
-            }),
-        )
-        .expect("subjects");
-        let workflow = WorkflowSnapshot {
-            cascade: None,
-            stall_nudges: Default::default(),
-            supervision: None,
-            exit: Some(ExitDeclaration::Claim(ClaimExit)),
-            turn_delivery: Default::default(),
-            vessels: Vec::new(),
-        };
-        let admission = AdmissionDocument::of("batch", &spec, workflow);
-        let at = "2026-07-22T00:00:00Z".parse().expect("timestamp");
-        (ConvoyRecord::admitting("batch#1", "home", spec, admission, at).expect("a launch name"), repo_ref)
+        convoy
+            .spec
+            .declare_subjects(
+                vec![issue("809", "First issue", "First issue body."), issue("810", "Second issue", "Second issue body.")],
+                Some(flotilla_resources::BoundChangeRequest {
+                    id: "1071".to_string(),
+                    repository_ref: repo_ref.clone(),
+                    title: "Existing pull request".to_string(),
+                }),
+            )
+            .expect("subjects");
+        (convoy, repo_ref)
     }
 
     #[test]
@@ -2477,14 +2485,14 @@ mod tests {
     #[test]
     fn multi_repository_work_context_names_each_checkout_path() {
         let (mut convoy, first) = convoy_brief_fixture();
-        let mut second_repository = convoy.admission.repositories[0].clone();
+        let mut second_repository = convoy.spec.repositories[0].clone();
         let second = RepositoryKey("repo_gadgets".to_string());
         second_repository.repo_ref = second.clone();
         second_repository.url = "https://github.com/flotilla-org/gadgets".into();
         second_repository.workspace_slug = "gadgets".into();
-        convoy.admission.repositories[0].workspace_slug = "widgets".into();
-        convoy.admission.repositories.push(second_repository);
-        convoy.admission.r#ref = Some("feature".into());
+        convoy.spec.repositories[0].workspace_slug = "widgets".into();
+        convoy.spec.repositories.push(second_repository);
+        convoy.spec.r#ref = Some("feature".into());
         let mut content = String::new();
         append_convoy_work_context(&mut content, &convoy, &[first, second], &BTreeMap::new(), Some("/work/convoy/feature"));
         assert!(
@@ -2502,7 +2510,7 @@ mod tests {
     #[test]
     fn work_context_names_the_projects_subpaths() {
         let (mut convoy, first) = convoy_brief_fixture();
-        convoy.admission.repositories[0].subpaths = vec!["flotilla".into(), "drydock".into()];
+        convoy.spec.repositories[0].subpaths = vec!["flotilla".into(), "drydock".into()];
         let mut single = String::new();
         append_convoy_work_context(&mut single, &convoy, std::slice::from_ref(&first), &BTreeMap::new(), Some("/work/batch"));
         assert!(
@@ -2511,15 +2519,15 @@ mod tests {
             ),
             "{single}"
         );
-        convoy.admission.repositories[0].subpaths = vec!["flotilla".into()];
+        convoy.spec.repositories[0].subpaths = vec!["flotilla".into()];
 
-        let mut second_repository = convoy.admission.repositories[0].clone();
+        let mut second_repository = convoy.spec.repositories[0].clone();
         let second = RepositoryKey("repo_gadgets".to_string());
         second_repository.repo_ref = second.clone();
         second_repository.workspace_slug = "gadgets".into();
         second_repository.subpaths = vec!["cleat".into(), "rigging".into()];
-        convoy.admission.repositories[0].workspace_slug = "widgets".into();
-        convoy.admission.repositories.push(second_repository);
+        convoy.spec.repositories[0].workspace_slug = "widgets".into();
+        convoy.spec.repositories.push(second_repository);
         let mut multi = String::new();
         append_convoy_work_context(&mut multi, &convoy, &[first, second], &BTreeMap::new(), Some("/work/batch"));
         assert!(multi.contains("    Project subpath `flotilla` (`/work/batch/widgets/flotilla`)"), "{multi}");
@@ -2534,7 +2542,7 @@ mod tests {
         append_convoy_work_context(
             &mut admitted,
             &convoy,
-            &[convoy.admission.repositories[0].repo_ref.clone(), convoy.admission.repositories[1].repo_ref.clone()],
+            &[convoy.spec.repositories[0].repo_ref.clone(), convoy.spec.repositories[1].repo_ref.clone()],
             &BTreeMap::new(),
             None,
         );
@@ -2546,40 +2554,41 @@ mod tests {
             "{admitted}"
         );
 
-        convoy.admission.repositories.truncate(1);
-        convoy.admission.repositories[0].subpaths = vec!["flotilla".into(), "drydock".into()];
+        convoy.spec.repositories.truncate(1);
+        convoy.spec.repositories[0].subpaths = vec!["flotilla".into(), "drydock".into()];
         let mut admitted_single = String::new();
-        append_convoy_work_context(
-            &mut admitted_single,
-            &convoy,
-            &[convoy.admission.repositories[0].repo_ref.clone()],
-            &BTreeMap::new(),
-            None,
-        );
+        append_convoy_work_context(&mut admitted_single, &convoy, &[convoy.spec.repositories[0].repo_ref.clone()], &BTreeMap::new(), None);
         assert!(admitted_single.contains("    Project subpaths `flotilla` (`./flotilla`), `drydock` (`./drydock`)"), "{admitted_single}");
 
-        convoy.admission.repositories[0].subpaths = Vec::new();
+        convoy.spec.repositories[0].subpaths = Vec::new();
         let mut whole = String::new();
-        append_convoy_work_context(
-            &mut whole,
-            &convoy,
-            &[convoy.admission.repositories[0].repo_ref.clone()],
-            &BTreeMap::new(),
-            Some("/work"),
-        );
+        append_convoy_work_context(&mut whole, &convoy, &[convoy.spec.repositories[0].repo_ref.clone()], &BTreeMap::new(), Some("/work"));
         assert!(!whole.contains("Project subpath"), "a whole-repository Project names none: {whole}");
     }
 
     #[test]
     fn standing_brief_selection_follows_the_pinned_exit_or_ensure() {
-        let (mut convoy, _) = convoy_brief_fixture();
-        let standing = |convoy: &ConvoyRecord| CrewBriefRenderOptions::default().for_convoy(convoy).is_standing;
-        assert!(!standing(&convoy), "its workflow declares an exit");
-        let exit = convoy.admission.workflow_snapshot.exit.take();
-        assert!(standing(&convoy));
-        convoy.admission.workflow_snapshot.exit = exit;
-        convoy.admission.provenance.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.to_string(), "ensure".to_string());
-        assert!(standing(&convoy));
+        let (convoy, _) = convoy_brief_fixture();
+        let options = CrewBriefRenderOptions::default();
+        assert!(!options.clone().for_convoy(&convoy).is_standing);
+        let mut declared_exit = convoy.clone();
+        declared_exit.status = Some(ConvoyStatus {
+            workflow_snapshot: Some(WorkflowSnapshot {
+                cascade: None,
+                stall_nudges: Default::default(),
+                supervision: None,
+                exit: Some(ExitDeclaration::Claim(ClaimExit)),
+                turn_delivery: Default::default(),
+                vessels: Vec::new(),
+            }),
+            ..ConvoyStatus::default()
+        });
+        assert!(!options.clone().for_convoy(&declared_exit).is_standing);
+        declared_exit.status.as_mut().expect("status").workflow_snapshot.as_mut().expect("snapshot").exit = None;
+        assert!(options.clone().for_convoy(&declared_exit).is_standing);
+        declared_exit.metadata.annotations.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.to_string(), "ensure".to_string());
+        declared_exit.status = None;
+        assert!(options.for_convoy(&declared_exit).is_standing);
     }
 
     #[test]

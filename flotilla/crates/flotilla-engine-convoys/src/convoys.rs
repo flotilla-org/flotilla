@@ -12,6 +12,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
+use flotilla_address::Address;
 use flotilla_engine_store::{
     unreadable::Selected,
     views::{Found, ViewRead, Views},
@@ -97,9 +98,12 @@ impl Convoys {
         &self.memory
     }
 
-    /// Launch `name` of `home`, as this home's views hold it. Absence means no such replica.
-    pub fn replica(&self, name: &str, home: &str) -> Result<Option<Resource<Convoy>>, String> {
-        Ok(self.views()?.get::<Resource<Convoy>>(name, home).map_err(|error| error.to_string())?.map(|launch| Resource::clone(&launch)))
+    /// Another home's newest launch of `of` in `project` as this home's views hold it: one read of
+    /// the `by_launch` index at that home. Absence means no such replica.
+    pub fn replica(&self, of: &str, project: &Address, home: &str) -> Result<Option<Resource<Convoy>>, String> {
+        let query = ConvoySpec::by_launch(project, &of.into());
+        let newest = self.views()?.select_at(&query, home).and_then(newest_launch).map_err(|error| error.to_string())?;
+        Ok(newest.map(|launch| Resource::clone(&launch.value)))
     }
 
     /// The store's views as of now, this home's writes in them.

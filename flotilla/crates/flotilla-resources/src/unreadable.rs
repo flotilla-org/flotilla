@@ -8,8 +8,8 @@ use flotilla_schema::{Identity, KindCode};
 use crate::{
     checkout_path::checkout_path_component,
     convoy::launch_of,
-    convoy_records::UnreadableLaunch,
     lifecycle_reads::{record_codes, LifecycleReads, RecordSet},
+    Convoy, ResourceObject, CONVOY_UNREADABLE_ANNOTATION,
 };
 
 /// A stored record this build cannot decode. It is held: a reader that decides on what is absent
@@ -51,10 +51,16 @@ impl std::fmt::Display for UnreadableRecord {
     }
 }
 
-/// Refuses, naming the first of `launches`, where there is any: a decision on what no convoy holds
-/// waits for them.
-pub fn no_launch<'a>(launches: impl IntoIterator<Item = &'a UnreadableLaunch>) -> Result<(), String> {
-    launches.into_iter().next().map_or(Ok(()), |launch| Err(launch.to_string()))
+/// Why the convoy views could not read `convoy`'s launch. They list such a launch with no status
+/// and the reason; a launch they read always has a status, and never carries the reason.
+pub fn unreadable_reason(convoy: &ResourceObject<Convoy>) -> Option<&String> {
+    convoy.metadata.annotations.get(CONVOY_UNREADABLE_ANNOTATION).filter(|_| convoy.status.is_none())
+}
+
+/// Refuses, naming the first of `convoys` whose launch could not be read, where there is any.
+pub fn no_convoy<'a>(convoys: impl IntoIterator<Item = &'a ResourceObject<Convoy>>) -> Result<(), String> {
+    let unread = convoys.into_iter().find_map(|convoy| Some((&convoy.metadata.name, unreadable_reason(convoy)?)));
+    unread.map_or(Ok(()), |(name, reason)| Err(format!("convoy {name} is held here but this build cannot read it: {reason}")))
 }
 
 /// An unreadable vessel, session or feeder launch that may be of convoy `convoy`'s crew, at any

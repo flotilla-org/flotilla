@@ -23,8 +23,8 @@ async fn resume_restores_work_until_credentials_are_staged() {
         .expect_err("credential failure");
     assert_eq!(error, "staging unavailable");
     // The failed resume is undone: the coder stays Done and its home no longer notes the resume.
-    let convoy = held.convoy();
-    let coder = convoy.crew["work"]["coder"].clone();
+    let convoy = held.convoy().await;
+    let coder = convoy.status.expect("status").crew_work["work"]["coder"].clone();
     assert_eq!(coder.phase, CrewWorkPhase::Done);
     assert_eq!(coder.resume_brief_id, None);
     assert_eq!(

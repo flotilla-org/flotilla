@@ -96,7 +96,7 @@ exit 1
                 # #2854: real setup and admission must accept the credential-free
                 # repository and persist the convoy before Docker launch is needed.
                 gate.prepare()
-                convoys = gate.rows('convoys')
+                convoys = gate.list('convoys')
                 assert len(convoys) == 1, convoys
                 # The container's discovery offers the canary adapter only from its env; the
                 # requested Environment is the last evidence before the fake Docker refuses it.

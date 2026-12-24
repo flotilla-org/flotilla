@@ -34,6 +34,7 @@ use flotilla_resources::{
 };
 use flotilla_store::{
     kind_ports::{KindKeyed, KindListed},
+    occupancy::OccupancyReads,
     Listed,
 };
 use serde_json::json;
@@ -359,7 +360,13 @@ pub(super) async fn apply_ssh_host_observation(
     // vessels held against the host's cap (#3793).
     let vessel_slots = match profile.max_vessels {
         Some(cap) => {
-            let occupancy = flotilla_store::occupancy::host_occupancy(daemon.lifecycle_reads().as_ref(), &profile.host_id)?;
+            let occupancy = flotilla_store::occupancy::host_occupancy(
+                &crate::kind_reads::occupancy_reads(&reads),
+                daemon.lifecycle_reads().as_ref(),
+                namespace,
+                &profile.host_id,
+            )
+            .await?;
             // A probe that found a kind's terminal pool missing keeps it full.
             let pool_missing = ssh
                 .fulfilment_facts
@@ -615,12 +622,13 @@ impl LocalObservation {
 pub(super) struct FulfilmentReads {
     hosts: Arc<dyn KindListed<Host>>,
     kinds: Arc<dyn KindListed<FulfilmentKind>>,
+    occupancy: OccupancyReads,
     lifecycles: Arc<dyn LifecycleReads>,
 }
 
 impl FulfilmentReads {
     pub(super) fn of(reads: &ResourceReads, lifecycles: Arc<dyn LifecycleReads>) -> Self {
-        Self { hosts: reads.listed(), kinds: reads.listed(), lifecycles }
+        Self { hosts: reads.listed(), kinds: reads.listed(), occupancy: crate::kind_reads::occupancy_reads(reads), lifecycles }
     }
 }
 
@@ -667,7 +675,7 @@ pub(super) async fn observe_fulfilment_facts(
     let host_spec =
         hosts.iter().find(|host| host.metadata.name == host_ref).map(|host| &host.spec).filter(|host| host.connection.is_daemon());
     let occupancy = match host_spec.and_then(|host| host.max_vessels) {
-        Some(_) => Some(flotilla_store::occupancy::host_occupancy(reads.lifecycles.as_ref(), host_ref)?),
+        Some(_) => Some(flotilla_store::occupancy::host_occupancy(&reads.occupancy, reads.lifecycles.as_ref(), namespace, host_ref).await?),
         None => None,
     };
     let mut facts = BTreeMap::new();

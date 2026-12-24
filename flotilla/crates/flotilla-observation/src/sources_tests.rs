@@ -1,7 +1,6 @@
 use super::*;
 use chrono::TimeZone;
-use flotilla_engine_convoys_testkit::{convoy, workflow, EngineHome};
-use flotilla_resources::{convoy_records::ConvoyRecord, ConvoySpec, ObjectMeta, ResourceObject, VesselRequirement};
+use flotilla_resources::{ConvoySpec, ConvoyStatus, ObjectMeta, VesselRequirement};
 use flotilla_resources::{ReadResourceList, ReadResourceObject, Resource, ResourceProvenance};
 use flotilla_store::ViewSnapshot;
 
@@ -22,11 +21,6 @@ fn held<T: Resource>(name: &str, spec: T::Spec, status: Option<T::Status>) -> Re
     ReadResourceObject { object: ResourceObject { metadata, spec, status }, provenance: ResourceProvenance::Local }
 }
 
-/// The reads of a home that holds no convoy.
-fn no_convoys() -> Arc<dyn LifecycleReads> {
-    Arc::clone(EngineHome::open("home").lifecycle())
-}
-
 /// An observation's reads of a request snapshot of `namespace` holding `repositories` and `change_requests`.
 fn snapshot_reads(
     namespace: &str,
@@ -36,12 +30,13 @@ fn snapshot_reads(
     let mut snapshot = ViewSnapshot::new(None);
     snapshot.insert(namespace, ReadResourceList { items: repositories }).expect("repositories");
     snapshot.insert(namespace, ReadResourceList { items: change_requests }).expect("change requests");
+    snapshot.insert::<ResourceConvoy>(namespace, ReadResourceList { items: Vec::new() }).expect("convoys");
     snapshot.insert::<Forge>(namespace, ReadResourceList { items: Vec::new() }).expect("forges");
     snapshot.insert::<CredentialSpec>(namespace, ReadResourceList { items: Vec::new() }).expect("credentials");
     ChangeRequestSourceReads {
         change_requests: snapshot.listed(),
         repositories: snapshot.listed(),
-        convoys: no_convoys(),
+        convoys: snapshot.listed(),
         forges: snapshot.listed(),
         credentials: snapshot.listed(),
     }
@@ -287,19 +282,42 @@ fn bound_change_request_identity_uses_matching_declared_or_discovered_subject() 
         id: "42".into(),
     };
     let spec = ConvoySpec::builder().workflow_ref("review".to_string()).project_ref("flotilla".to_string()).build();
-    let vessel = VesselRequirement::builder()
-        .name("work".to_string())
-        .crew(Vec::new())
-        .credential_refs(BTreeSet::from(["github-crew-pr".to_string()]))
-        .build();
-    let mut launch = convoy("review-convoy", spec, workflow(vec![vessel]));
-    launch.subjects = vec![flotilla_resources::DiscoveredSubject {
-        subject,
-        relationship: flotilla_protocol::Relationship::Produces,
-        sources: Vec::new(),
-    }];
-    let read = |launch: &ConvoyRecord| ConvoyRead::derived(launch.clone(), &BTreeMap::new(), &BTreeSet::new(), None, true);
-    let bound = convoy_change_request_credential_refs(&read(&launch), &requested, &[]).expect("active PR subjects");
+    let mut status = ConvoyStatus::default();
+    status.discover_subject(
+        subject.clone(),
+        flotilla_protocol::Relationship::Produces,
+        flotilla_resources::SubjectDiscoverySource::Claim,
+        fixed_time(),
+    );
+    status.workflow_snapshot = Some(flotilla_resources::WorkflowSnapshot {
+        cascade: None,
+        exit: None,
+        turn_delivery: Default::default(),
+        stall_nudges: Default::default(),
+        supervision: None,
+        vessels: vec![VesselRequirement::builder()
+            .name("work".to_string())
+            .crew(Vec::new())
+            .credential_refs(BTreeSet::from(["github-crew-pr".to_string()]))
+            .build()],
+    });
+    let mut convoy = ResourceObject::<ResourceConvoy> {
+        metadata: ObjectMeta {
+            name: "review-convoy".to_string(),
+            namespace: "flotilla".to_string(),
+            resource_version: "1".to_string(),
+            labels: BTreeMap::new(),
+            annotations: BTreeMap::new(),
+            owner_references: Vec::new(),
+            finalizers: Vec::new(),
+            deletion_timestamp: None,
+            creation_timestamp: fixed_time(),
+            merge: None,
+        },
+        spec,
+        status: Some(status),
+    };
+    let bound = convoy_change_request_credential_refs(&convoy, &requested, &[]).expect("active PR subjects");
     assert_eq!(bound.numbers, BTreeSet::from([42]));
     assert_eq!(bound.credentials_by_number[&42], BTreeSet::from(["github-crew-pr".to_string()]));
     let unrelated = ChangeRequestKey::new(
@@ -307,9 +325,14 @@ fn bound_change_request_identity_uses_matching_declared_or_discovered_subject() 
         flotilla_resources::address::stored_change_request_address("github.com", "team/other", 42, &[]).expect("address"),
     )
     .expect("key");
-    assert!(convoy_change_request_credential_refs(&read(&launch), &unrelated, &[]).expect("other scope").numbers.is_empty());
-    launch.subjects[0].relationship = flotilla_protocol::Relationship::Supersedes;
-    assert!(convoy_change_request_credential_refs(&read(&launch), &requested, &[]).expect("superseded PR").numbers.is_empty());
+    assert!(convoy_change_request_credential_refs(&convoy, &unrelated, &[]).expect("other scope").numbers.is_empty());
+    convoy.status.as_mut().expect("status").discover_subject(
+        subject,
+        flotilla_protocol::Relationship::Supersedes,
+        flotilla_resources::SubjectDiscoverySource::Operator,
+        fixed_time(),
+    );
+    assert!(convoy_change_request_credential_refs(&convoy, &requested, &[]).expect("superseded PR").numbers.is_empty());
 }
 
 #[test]

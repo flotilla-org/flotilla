@@ -1,6 +1,5 @@
 //! The surface WebSocket through the router and the TCP listener policy, over an in-memory
 //! stream: no listener is bound.
-use flotilla_resources::convoy_reads;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -18,7 +17,7 @@ use flotilla_protocol::{
     Response as RpcResponse,
 };
 use flotilla_read_surface::ResourceReads;
-use flotilla_resources::{AccessDelivery, ConvoySpec, InputMeta, Project};
+use flotilla_resources::{AccessDelivery, Convoy, ConvoySpec, InputMeta, Project};
 use futures::{SinkExt, StreamExt};
 use rigging_http_serve::{Authentication, Caller, TcpPolicy};
 use serde_json::{json, Value};
@@ -648,7 +647,8 @@ impl Daemon {
     /// Admits a launch of convoy `name`, returning the launch.
     async fn convoy(&self, name: &str) -> String {
         let spec = ConvoySpec::builder().project_ref("flotilla".into()).workflow_ref("workflow".into()).build();
-        let convoy = flotilla_engine_convoys_testkit::convoy(name, spec, flotilla_engine_convoys_testkit::single_agent("coder"));
+        let convoy =
+            flotilla_engine_convoys_testkit::convoy("flotilla", name, spec, flotilla_engine_convoys_testkit::single_agent("coder"));
         admit_convoy(&self.daemon, convoy).await
     }
 
@@ -816,9 +816,9 @@ async fn waits_fire_once_and_cancelled_waits_do_not() {
     }
     client.send(json!({"type": "cancel", "id": "cancelled"})).await;
     assert!(client.fence().await.is_empty());
-    let current = convoy_reads::held(daemon.daemon.lifecycle_reads().as_ref(), &watched).unwrap();
+    let current = daemon.daemon.resource_reads().keyed::<Convoy>().get("flotilla", &watched).await.unwrap();
     let engine = daemon.daemon.convoy_engine_path();
-    engine.fail(&current.launch, "operator", "failed").await.unwrap();
+    engine.fail(&current, "operator", "failed").await.unwrap();
     let mut received = client.until(|message| message["type"] == "wait_fired").await;
     let fired = received.last().unwrap().clone();
     assert_eq!((fired["id"].as_str(), fired["value"].as_str()), (Some("w"), Some("Failed")));
@@ -899,7 +899,7 @@ async fn commands_started_over_http_report_progress_on_the_socket() {
     let command = Command::builder()
         .action(CommandAction::ResourceWatch {
             namespace: "flotilla".into(),
-            kind: "project".into(),
+            kind: "convoy".into(),
             name: None,
             include_replicas: false,
             cursor: None,
@@ -970,8 +970,12 @@ fn named_query_summaries_match_fresh_reads(tc: hegel::TestCase) {
         let daemon = Daemon::start().await;
         for (index, workflow) in convoys.iter().enumerate() {
             let spec = ConvoySpec::builder().project_ref("flotilla".into()).workflow_ref(format!("w{}", workflow + 1)).build();
-            let convoy =
-                flotilla_engine_convoys_testkit::convoy(&format!("r{index}"), spec, flotilla_engine_convoys_testkit::single_agent("coder"));
+            let convoy = flotilla_engine_convoys_testkit::convoy(
+                "flotilla",
+                &format!("r{index}"),
+                spec,
+                flotilla_engine_convoys_testkit::single_agent("coder"),
+            );
             admit_convoy(&daemon.daemon, convoy).await;
         }
         let table = QueryId::Convoys { scope: None }.table_set().tables[0].name.clone();

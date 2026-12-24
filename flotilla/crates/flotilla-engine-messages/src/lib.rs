@@ -2297,8 +2297,11 @@ impl MessagePrimitives {
         }
         let by = roles.address("turn-rules").ok_or("turn-rules is not declared")?;
         // The convoy's own record names its project: one keyed read.
-        let held = self.keyed.convoy(convoy).await?.ok_or_else(|| format!("convoy `{convoy}` is not held here"))?;
-        let project = held.convoy.launch.project;
+        let project = match self.keyed.kinds().convoys.get_read(namespace, convoy).await {
+            Ok(read) => read.object.spec.project_ref,
+            Err(ResourceError::NotFound { .. }) => return Err(format!("convoy `{convoy}` is not held here")),
+            Err(error) => return Err(error.to_string()),
+        };
         let authority = convoy_reference_address(convoy, &project)?;
         self.world.update(|world| world.authority.put(&flotilla_state_machines::Ref::new(authority.as_str()), true));
         self.inbox.drop(&id, DropReason::Withdrawn { by: by.clone(), authority }).await.map_err(|error| error.to_string())?;

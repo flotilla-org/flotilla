@@ -6,14 +6,14 @@ use flotilla_protocol::{CommandCaller, CommandValue, CrewCommandContext, Princip
 fn operations(crew: Arc<CrewService>, surface: &ResourceReads, held: &Held) -> CrewOperations {
     CrewOperations {
         subjects: ConvoySubjects {
-            reads: held.engine.reads(),
+            convoys: surface.keyed(),
             forges: surface.listed(),
             projects: surface.keyed(),
             repositories: surface.listed(),
             engine: Arc::clone(&crew.convoy_engine),
         },
-        reads: held.engine.reads(),
-        catalog: super::catalog(surface),
+        convoys: surface.queried(),
+        catalog: super::catalog(surface, held.engine.reads()),
         crew,
     }
 }
@@ -60,12 +60,12 @@ async fn direct_crew_contract_caller_refusal_and_lifecycle_result() {
     for caller in [None, Some(&crew_caller)] {
         let refused = fail(caller).await.expect_err("only an operator fails a crew");
         assert!(refused.contains("requires an operator principal"), "{refused}");
-        let convoy = held.convoy();
-        assert_eq!(convoy.crew["work"]["coder"].phase, CrewWorkPhase::Working);
+        let convoy = held.convoy().await;
+        assert_eq!(convoy.status.unwrap().crew_work["work"]["coder"].phase, CrewWorkPhase::Working);
     }
     assert_eq!(fail(Some(&operator)).await, Ok(()));
-    let convoy = held.convoy();
-    assert_eq!(convoy.crew["work"]["coder"].phase, CrewWorkPhase::Failed);
+    let convoy = held.convoy().await;
+    assert_eq!(convoy.status.unwrap().crew_work["work"]["coder"].phase, CrewWorkPhase::Failed);
 }
 
 // #2975: real lifecycle refusals and routing errors propagate unchanged, while
@@ -93,11 +93,14 @@ async fn direct_crew_contract_stall_errors_and_routing_refusal() {
         // The stall's supervision is sent with its awaiting-reply record: the coder reads
         // Stalled once it is.
         held.reconcile_stalls(&crew.crew).await.expect("stall pass");
-        let read = held.convoy();
-        assert_eq!(read.crew["work"]["coder"].phase, if expected.is_some() { CrewWorkPhase::Working } else { CrewWorkPhase::Stalled });
+        let status = held.convoy().await.status.unwrap();
+        assert_eq!(
+            status.crew_work["work"]["coder"].phase,
+            if expected.is_some() { CrewWorkPhase::Working } else { CrewWorkPhase::Stalled }
+        );
         // With no supervision declared the stall goes up the default ladder, whose missing
         // governor the evidence names: why the stall reached the operator.
-        let declared = read.stalled().map(|stalled| (stalled.evidence.as_str(), stalled.reason, stalled.rung));
+        let declared = status.stalled.as_ref().map(|stalled| (stalled.evidence.as_str(), stalled.reason, stalled.rung));
         let evidence = "blocked; no live governor for project flotilla (no matching convoy in replica view)";
         assert_eq!(
             declared,
@@ -111,12 +114,15 @@ async fn direct_crew_contract_stall_errors_and_routing_refusal() {
 #[tokio::test(start_paused = true)]
 async fn an_escalation_with_no_receiver_is_refused() {
     let (crew, surface, _, held) = fixture(CrewWorkPhase::Working).await;
-    let convoy = held.stall(|stalled| {
-        stalled.rung = flotilla_protocol::StallRung::Governor;
-        stalled.supervision_index = Some(1);
-        stalled.supervisor =
-            Some(flotilla_resources::StallSupervisor { convoy: "governor".into(), vessel: "watch".into(), role: "governor".into() });
-    });
+    let status = held
+        .stall(|stalled| {
+            stalled.rung = flotilla_protocol::StallRung::Governor;
+            stalled.supervision_index = Some(1);
+            stalled.supervisor =
+                Some(flotilla_resources::StallSupervisor { convoy: "governor".into(), vessel: "watch".into(), role: "governor".into() });
+        })
+        .await
+        .status;
     let crew = operations(crew, &surface, &held);
     let ruling = Ruling::builder()
         .namespace("flotilla".into())
@@ -136,5 +142,5 @@ async fn an_escalation_with_no_receiver_is_refused() {
     };
     let refused = crew.supervise(&ruling, Some(&operator)).await.expect("an answer");
     assert!(matches!(refused, CommandValue::CrewEscalationRefused { rung: flotilla_protocol::StallRung::Operator, .. }), "{refused:?}");
-    assert_eq!(held.convoy(), convoy);
+    assert_eq!(held.convoy().await.status, status);
 }

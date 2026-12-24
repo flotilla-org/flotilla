@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use flotilla_crew::ports::{Suspendable, VesselSuspension};
 use flotilla_environment::environment::{ObservationState, ProvisionedEnvironment, StoppedCause};
 use flotilla_protocol::EnvironmentId;
-use flotilla_resources::{convoy::vessel_fulfilment_kind, convoy_reads, vessel_reads::VesselRead, FulfilmentCostClass};
+use flotilla_resources::{convoy::vessel_fulfilment_kind, vessel_reads::VesselRead, FulfilmentCostClass};
 
 use super::state::ControllerRuntimeState;
 use crate::kind_reads::card_records;
@@ -25,8 +25,8 @@ impl VesselSuspension for RuntimeVesselSuspension {
             return Ok(None);
         }
         let records = card_records(&state.daemon.resource_reads());
-        let Ok(convoy) = convoy_reads::held(state.daemon.lifecycle_reads().as_ref(), &vessel.launch.convoy) else { return Ok(None) };
-        let kind = vessel_fulfilment_kind(&convoy, vessel.work());
+        let Ok(convoy) = records.convoys.get_read(namespace, &vessel.launch.convoy).await else { return Ok(None) };
+        let kind = vessel_fulfilment_kind(&convoy.object, vessel.work());
         let kind = records.fulfilment_kinds.get_read(namespace, &kind).await;
         let Ok(kind) = kind else { return Ok(None) };
         let (FulfilmentCostClass::Metered, Some(grace)) = (kind.object.spec.cost_class, kind.object.spec.idle_suspend_grace_seconds) else {

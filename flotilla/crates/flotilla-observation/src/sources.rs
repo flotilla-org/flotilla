@@ -8,13 +8,10 @@ use flotilla_issue_tracker::IssueProvider;
 use flotilla_provider_runtime::ObservationError;
 use flotilla_resources::address::{issue_reference_address, subject_address, GITHUB_FORGE_ID};
 use flotilla_resources::{
-    active_change_request_subjects,
-    convoy_reads::{self, ConvoyRead},
-    lifecycle_reads::LifecycleReads,
-    select_change_requests, ChangeRequest, CredentialConsumer, CredentialSpec, Forge, ObservedChangeRequestState, Repository,
-    RepositorySpec,
+    active_change_request_subjects, select_change_requests, ChangeRequest, Convoy as ResourceConvoy, CredentialConsumer, CredentialSpec,
+    Forge, ObservedChangeRequestState, Repository, RepositorySpec, ResourceObject,
 };
-use flotilla_store::{kind_ports::KindListed, StoreQuery};
+use flotilla_store::{kind_ports::KindListed, live_convoys_query, StoreQuery};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::Arc,
@@ -110,7 +107,7 @@ fn observation_during_cooldown(
 pub struct ChangeRequestSourceReads {
     pub change_requests: Arc<dyn KindListed<ChangeRequest>>,
     pub repositories: Arc<dyn KindListed<Repository>>,
-    pub convoys: Arc<dyn LifecycleReads>,
+    pub convoys: Arc<dyn KindListed<ResourceConvoy>>,
     pub forges: Arc<dyn KindListed<Forge>>,
     pub credentials: Arc<dyn KindListed<CredentialSpec>>,
 }
@@ -121,6 +118,7 @@ pub struct ProviderChangeRequestObservationSource {
     query_port: Arc<dyn ChangeRequestQueryPort>,
     cache: Mutex<HashMap<ObservationScope, Arc<Mutex<Option<CachedObservation>>>>>,
     warned_missing_identity: Mutex<HashSet<(String, String)>>,
+    warned_missing_snapshot: Mutex<HashSet<(String, String)>>,
 }
 
 #[async_trait]
@@ -147,7 +145,7 @@ pub trait ChangeRequestQueryPort: Send + Sync {
 /// Issue observations resolved from declared forge identities and convoy references.
 pub struct ProviderIssueObservationSource {
     pub forges: Arc<dyn KindListed<Forge>>,
-    pub convoys: Arc<dyn LifecycleReads>,
+    pub convoys: Arc<dyn KindListed<ResourceConvoy>>,
     pub query_port: Arc<dyn IssueQueryPort>,
 }
 
@@ -190,11 +188,11 @@ impl crate::issue_observer::IssueObservationSource for ProviderIssueObservationS
             flotilla_protocol::IssueRef { source: issue_source_for_subject(subject, &forges)?, id: subject.number().to_string() };
         let reference = self
             .convoys
-            .convoys()?
-            .every()?
-            .records
+            .listed(subject.namespace())
+            .await
+            .map_err(|error| error.to_string())?
             .into_iter()
-            .flat_map(|convoy| convoy.admission.issues().cloned().collect::<Vec<_>>())
+            .flat_map(|convoy| convoy.object.spec.issues().cloned().collect::<Vec<_>>())
             .map(|issue| issue.reference)
             .find(|reference| issue_reference_address(reference, &forges).is_ok_and(|address| &address == subject.address()))
             .unwrap_or(fallback);
@@ -222,7 +220,7 @@ struct BoundConvoyCredentialRefs {
 }
 
 fn convoy_change_request_credential_refs(
-    convoy: &ConvoyRead,
+    convoy: &ResourceObject<ResourceConvoy>,
     requested: &ChangeRequestKey,
     forges: &[flotilla_resources::ForgeSpec],
 ) -> Result<BoundConvoyCredentialRefs, String> {
@@ -233,21 +231,32 @@ fn convoy_change_request_credential_refs(
                 && match subject_address(bound, forges) {
                     Ok(address) => address.parent() == Some(requested.repository()),
                     Err(error) => {
-                        tracing::debug!(convoy = %convoy.name(), %error, "bound change request subject has no address; no credentials bound");
+                        tracing::debug!(convoy = %convoy.metadata.name, %error, "bound change request subject has no address; no credentials bound");
                         false
                     }
                 }
         })
         .filter_map(|bound| bound.id.parse().ok())
         .collect::<BTreeSet<_>>();
-    let refs = convoy.workflow().vessels.iter().flat_map(|vessel| &vessel.credential_refs).cloned().collect::<BTreeSet<_>>();
+    let refs = convoy
+        .status
+        .as_ref()
+        .and_then(|status| status.workflow_snapshot.as_ref())
+        .map(|snapshot| snapshot.vessels.iter().flat_map(|vessel| &vessel.credential_refs).cloned().collect::<BTreeSet<_>>())
+        .unwrap_or_default();
     let by_number = bound_numbers.iter().map(|number| (*number, refs.clone())).collect();
     Ok(BoundConvoyCredentialRefs { numbers: bound_numbers, credentials_by_number: by_number })
 }
 
 impl ProviderChangeRequestObservationSource {
     pub fn new(reads: ChangeRequestSourceReads, query_port: Arc<dyn ChangeRequestQueryPort>) -> Self {
-        Self { reads, query_port, cache: Mutex::new(HashMap::new()), warned_missing_identity: Mutex::new(HashSet::new()) }
+        Self {
+            reads,
+            query_port,
+            cache: Mutex::new(HashMap::new()),
+            warned_missing_identity: Mutex::new(HashSet::new()),
+            warned_missing_snapshot: Mutex::new(HashSet::new()),
+        }
     }
 
     #[tracing::instrument(name = "pr_observer_bound_batch", skip_all)]
@@ -310,28 +319,50 @@ impl ProviderChangeRequestObservationSource {
             .find(|repository| repository_observes_subject(&repository.object.spec, &service, &scope))
             .ok_or_else(|| format!("repository {} has no discovered change request provider", subject.repository()))?;
         let mut credential_refs_by_number = BTreeMap::<u64, BTreeSet<String>>::new();
-        let convoys = convoy_reads::one_of_each(convoy_reads::live(self.reads.convoys.as_ref())?.convoys);
+        let convoys = self.reads.convoys.query(subject.namespace(), &live_convoys_query()).await.map_err(|error| error.to_string())?;
         let forges = self.reads.forges.definitions(subject.namespace()).await.map_err(|error| error.to_string())?;
         let forges = forges.into_iter().map(|forge| forge.spec).collect::<Vec<_>>();
+        let missing_snapshots = convoys
+            .iter()
+            .filter(|convoy| {
+                !convoy.object.status.as_ref().is_some_and(|status| status.phase.is_terminal())
+                    && convoy.object.status.as_ref().and_then(|status| status.workflow_snapshot.as_ref()).is_none()
+            })
+            .map(|convoy| convoy.object.metadata.name.as_str())
+            .collect::<HashSet<_>>();
+        self.warned_missing_snapshot
+            .lock()
+            .await
+            .retain(|(namespace, name)| namespace != subject.namespace() || missing_snapshots.contains(name.as_str()));
         for convoy in convoys {
-            if let Some(bound) =
-                convoy.launch.admission.change_request().filter(|bound| bound.repository_ref == repository.object.spec.key())
-            {
+            if convoy.object.status.as_ref().is_some_and(|status| status.phase.is_terminal()) {
+                continue;
+            }
+            if let Some(bound) = convoy.object.spec.change_request().filter(|bound| bound.repository_ref == repository.object.spec.key()) {
                 if let Ok(number) = bound.id.parse() {
                     numbers.insert(number);
                 }
             }
-            let bound = match convoy_change_request_credential_refs(&convoy, subject, &forges) {
+            let bound = match convoy_change_request_credential_refs(&convoy.object, subject, &forges) {
                 Ok(bound) => bound,
                 Err(error) => {
-                    tracing::warn!(convoy = %convoy.name(), %error, "could not resolve active change request subjects for crew identity");
+                    tracing::warn!(convoy = %convoy.object.metadata.name, %error, "could not resolve active change request subjects for crew identity");
                     continue;
                 }
             };
             if !bound.numbers.is_empty() {
                 numbers.extend(&bound.numbers);
-                for (number, refs) in bound.credentials_by_number {
-                    credential_refs_by_number.entry(number).or_default().extend(refs);
+                if convoy.object.status.as_ref().and_then(|status| status.workflow_snapshot.as_ref()).is_some() {
+                    for (number, refs) in bound.credentials_by_number {
+                        credential_refs_by_number.entry(number).or_default().extend(refs);
+                    }
+                } else if self
+                    .warned_missing_snapshot
+                    .lock()
+                    .await
+                    .insert((subject.namespace().to_string(), convoy.object.metadata.name.clone()))
+                {
+                    tracing::warn!(convoy = %convoy.object.metadata.name, "bound change request has no frozen workflow for crew credential identity");
                 }
             }
         }

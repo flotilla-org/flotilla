@@ -11,7 +11,7 @@ use std::sync::Arc;
 use crate::aggregator_projection::AggregatorProjectionState;
 use flotilla_daemon_api::event_sink::EventSink;
 use flotilla_protocol::HostName;
-use flotilla_resources::{Project, Repository, ResourceError};
+use flotilla_resources::{Convoy, Project, Repository, ResourceError};
 use futures::future::BoxFuture;
 
 mod aggregator;
@@ -51,7 +51,7 @@ pub fn run(
 ) -> BoxFuture<'_, Result<(), ResourceError>> {
     Box::pin(async move {
         let reads = context.reads;
-        let aggregator = Aggregator::with_events(state, context.host_name, context.event_sink, context.lifecycles)
+        let aggregator = Aggregator::with_events(state, context.host_name, context.event_sink, context.convoy_engine, context.lifecycles)
             .with_discovered_checkouts(context.discovered, namespace)
             .with_agent_sessions(context.agent_sessions)
             .with_standing_roles(context.standing_roles)
@@ -63,6 +63,7 @@ pub fn run(
         aggregator
             .run(
                 AggregatorResolvers::builder()
+                    .durable_convoys(Box::new(reads.of::<Convoy>()?.view(namespace)))
                     .durable_convoy_ensures(Box::new(reads.of::<flotilla_resources::ConvoyEnsure>()?.view(namespace)))
                     .durable_fulfilment_kinds(Box::new(reads.of::<flotilla_resources::FulfilmentKind>()?.view(namespace)))
                     .durable_projects(Box::new(reads.of::<Project>()?.view(namespace)))
@@ -87,8 +88,11 @@ pub struct AggregatorContext {
     pub host_name: HostName,
     pub event_sink: Arc<dyn EventSink>,
     pub issues: Arc<dyn IssueMaterializationResolver>,
-    /// The engine's records.
+    /// The engine's provisioning readings.
     pub lifecycles: Arc<dyn ports::LifecycleReads>,
+    /// The engine's Convoys: rows show the engine's promises when it holds a
+    /// convoy (#3587 layer 8).
+    pub convoy_engine: flotilla_resources::convoy::engine::EngineConvoyPath,
     /// The decided store's AgentSessions, at every home followed (#3108); `NoAgentSessions`
     /// where none is composed.
     pub agent_sessions: Arc<dyn ports::AgentSessions>,

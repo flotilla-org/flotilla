@@ -11,13 +11,13 @@ use std::{
 
 use flotilla_protocol::{
     issue_query::READY_ISSUE_LABEL,
-    result_set::{ConvoyPhase, SurfaceState, Timestamp, WorkPhase},
+    result_set::{SurfaceState, Timestamp},
     AwarenessFamily, AwarenessGrouping, AwarenessLimit, AwarenessNode, CheckoutRow, HostName, IndependentRow, IssueRef, IssueRow, QueryId,
     QueryScope, RepositoryKey, ResultSetCondition, ResultSetState, Salience, SessionPhase, ViewAddress,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::convoy_model::{ConvoySummary, VesselSummary};
+use crate::convoy_model::{ConvoyPhase, ConvoySummary, VesselSummary, WorkPhase};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct RowId(String);
@@ -1014,7 +1014,17 @@ static CONVOY_COLUMNS: [ColumnSpec<ConvoySummary>; 8] = [
         label: "READINESS",
         width: WidthHint::Fixed(12),
         alignment: Alignment::Left,
-        extract: |row| readiness_cell(&row.readiness),
+        extract: |row| {
+            // An unreadable launch (no phase) is not initializing either.
+            if row.initializing
+                && row.phase.is_some_and(|phase| !phase.is_terminal())
+                && row.readiness.state == flotilla_protocol::result_set::ReadinessState::Unknown
+            {
+                CellValue::toned("provisioning", CellTone::Warning)
+            } else {
+                readiness_cell(&row.readiness)
+            }
+        },
     },
     ColumnSpec { id: "pr", label: "PR", width: WidthHint::Fixed(14), alignment: Alignment::Left, extract: convoy_change_request },
     ColumnSpec { id: "vessels", label: "VESSELS", width: WidthHint::Fixed(9), alignment: Alignment::Right, extract: convoy_progress },
@@ -1608,6 +1618,7 @@ mod tests {
             started_at: None,
             finished_at: None,
             observed_workflow_ref: None,
+            initializing: false,
             surface_state: Default::default(),
         }
     }
@@ -1771,15 +1782,16 @@ mod tests {
     // Admission capacity holds can precede any concrete vessel or snapshot.
     // The adapter and shared table must preserve their reason beside Active.
     #[test]
-    fn an_admission_capacity_hold_shows_beside_active() {
-        use flotilla_protocol::result_set::{ConvoyRow, ReadinessBlocker};
+    fn admission_capacity_hold_survives_initializing_adapter() {
+        use flotilla_protocol::result_set::{ConvoyPhase as WirePhase, ConvoyRow, ReadinessBlocker};
         let mut row = ConvoyRow::builder()
             .resource(ResourceRef::new("flotilla.work/v1", "Convoy", "dev", "capacity"))
             .home(flotilla_protocol::HostName::new("local"))
             .name("governor")
             .workflow_ref("governor")
             .project_ref("dev")
-            .phase(ConvoyPhase::Active)
+            .phase(WirePhase::Active)
+            .initializing(true)
             .admission_blockers(vec![ReadinessBlocker {
                 resource: ResourceRef::new("flotilla.work/v1", "Convoy", "dev", "capacity"),
                 phase: "Admission".into(),
@@ -1794,7 +1806,7 @@ mod tests {
         row.admission_blockers.clear();
         let summary = ConvoySummary::from(&row);
         let view = project_convoys("convoys/dev", &[&summary]).expect("table");
-        assert_eq!(view.rows[0].cells[3].text, "unknown");
+        assert_eq!(view.rows[0].cells[3].text, "provisioning");
         assert!(!view.rows[0].describe.iter().any(|field| field.value.contains("agent-slot capacity hold")));
     }
 
@@ -1823,8 +1835,9 @@ mod tests {
     }
 
     #[test]
-    fn a_waiting_convoy_keeps_its_phase_with_its_wait_reason() {
+    fn initializing_convoy_keeps_lifecycle_with_its_wait_reason() {
         let mut row = convoy(Vec::new());
+        row.initializing = true;
         row.message = Some("waiting for an available codex credential".into());
         let view = project_convoys("convoys/dev", &[&row]).expect("project table");
 
@@ -1936,7 +1949,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unreadable_convoy_shows_unreadable() {
+    fn an_unreadable_convoy_shows_unreadable_and_never_initializing() {
         use flotilla_protocol::result_set::ConvoyRow;
         let row = ConvoyRow::builder()
             .resource(ResourceRef::new("flotilla.work/v1", "Convoy", "dev", "broken"))
@@ -1945,11 +1958,13 @@ mod tests {
             .workflow_ref("implement")
             .project_ref("dev")
             .unreadable("admission document does not decode")
+            .initializing(true)
             .build();
         let summary = ConvoySummary::from(&row);
         let view = project_convoys("convoys/dev", &[&summary]).expect("convoy table");
 
         assert_eq!(view.rows[0].cells[2], CellValue::toned("unreadable", CellTone::Warning));
+        assert_ne!(view.rows[0].cells[3].text, "provisioning");
         assert!(view.rows[0]
             .describe
             .contains(&DetailField { label: "Phase", value: "unknown: admission document does not decode".into() }));

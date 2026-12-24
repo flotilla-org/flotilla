@@ -1,5 +1,6 @@
 //! Slow tracker observations outlive interactive requests. One refresh per source
 //! serves all Projects, retaining the last successful snapshot during outages.
+use flotilla_resources::convoy_accounting::active_crew_count;
 use std::{
     collections::{BTreeMap, BTreeSet},
     future::Future,
@@ -178,31 +179,36 @@ async fn refresh(shared: Weak<Shared>, source: IssueSource, entry: SharedEntry) 
     }
 }
 
-use flotilla_resources::{
-    convoy_reads::{self, ConvoyRead},
-    lifecycle_reads::LifecycleReads,
-    IssueSourceResolution, Project, Repository, ResourceObject,
-};
+use flotilla_resources::{IssueSourceResolution, Project, Repository, ResourceObject};
 use flotilla_store::kind_ports::KindListed;
 pub type DispatchBoardInputs = BTreeMap<
     String,
     Result<(Vec<flotilla_resources::ResolvedIssueSourceBinding>, Vec<(u64, Arc<flotilla_protocol::DispatchBoardRepository>)>), String>,
 >;
 
-/// The issues those of `convoys` with active crews run.
-pub fn running_issues<'a>(convoys: impl IntoIterator<Item = &'a ConvoyRead>) -> BTreeSet<flotilla_protocol::IssueRef> {
-    let working = convoys.into_iter().filter(|convoy| convoy.active_crew() > 0);
-    working.flat_map(|convoy| convoy.launch.admission.issues().map(|issue| issue.reference.clone())).collect()
+/// The issues the live `convoys` with active crews run.
+pub fn running_issues<'a>(
+    convoys: impl IntoIterator<Item = &'a ResourceObject<flotilla_resources::Convoy>>,
+) -> BTreeSet<flotilla_protocol::IssueRef> {
+    convoys
+        .into_iter()
+        .filter(|convoy| active_crew_count(convoy.status.as_ref()) > 0)
+        .flat_map(|convoy| convoy.spec.issues().map(|issue| issue.reference.clone()))
+        .collect()
 }
 
-/// `project`'s live convoys, read through its index: ended ones never enter accounting.
-pub fn live_project_convoys(reads: &dyn LifecycleReads, project: &str) -> Result<Vec<ConvoyRead>, String> {
-    Ok(convoy_reads::live_in(reads, project)?.convoys)
+/// Indexed live inventory: retained terminal history never enters accounting reads.
+pub fn live_project_convoys_query(projects: impl IntoIterator<Item = String>) -> flotilla_store::StoreQuery {
+    use flotilla_store::StoreQuery;
+    StoreQuery {
+        field_values: BTreeMap::from([("spec.project_ref".into(), projects.into_iter().collect())]),
+        ..flotilla_store::live_convoys_query()
+    }
 }
 
 pub struct DispatchBoard<'a> {
     pub projects: Arc<dyn KindListed<Project>>,
-    pub lifecycles: Arc<dyn LifecycleReads>,
+    pub convoys: Arc<dyn KindListed<flotilla_resources::Convoy>>,
     pub repositories: Arc<dyn KindListed<Repository>>,
     pub cache: &'a DispatchBoardCache,
     pub resolver: std::sync::Weak<dyn crate::IssueMaterializationResolver>,
@@ -228,7 +234,7 @@ impl DispatchBoard<'_> {
         let projects = self.projects.definitions(&namespace).await.map_err(|error| error.to_string())?;
         let projects =
             projects.into_iter().filter(|project| project_filter.is_none_or(|name| name == project.metadata.name)).collect::<Vec<_>>();
-        let running = self.running_issues(&projects)?;
+        let running = self.running_issues(&projects).await?;
         let snapshot = self.collect_dispatch_board_inputs(&projects, running).await?;
         if project_filter.is_none() && snapshot.values().all(Result::is_ok) {
             let sources = snapshot
@@ -264,16 +270,17 @@ impl DispatchBoard<'_> {
             Err(errors.join("; "))
         }
     }
-    /// The issues `projects`' live convoys with active crews run. Running
+    /// The issues `projects`' live convoys with active crews run, read from the store. Running
     /// tickets need current fields for tier-specific crew accounting, even after their ready label
-    /// is removed. Fail closed when they do not read: missing live tickets would omit their Priority
+    /// is removed. Fail closed on store failure: missing live tickets would omit their Priority
     /// fields from fallback observations and bias tier occupancy.
-    pub fn running_issues(&self, projects: &[ResourceObject<Project>]) -> Result<BTreeSet<flotilla_protocol::IssueRef>, String> {
-        let mut running = BTreeSet::new();
-        for project in projects {
-            running.extend(running_issues(&live_project_convoys(self.lifecycles.as_ref(), &project.metadata.name)?));
-        }
-        Ok(running)
+    pub async fn running_issues(&self, projects: &[ResourceObject<Project>]) -> Result<BTreeSet<flotilla_protocol::IssueRef>, String> {
+        let live = self
+            .convoys
+            .query(&self.namespace, &live_project_convoys_query(projects.iter().map(|project| project.metadata.name.clone())))
+            .await
+            .map_err(|e| e.to_string())?;
+        Ok(running_issues(live.iter().map(|record| &record.object)))
     }
 
     /// The boards and issue-source bindings of `projects`, with `running`, the issues their live

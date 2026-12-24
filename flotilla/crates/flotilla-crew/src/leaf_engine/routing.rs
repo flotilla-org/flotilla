@@ -167,37 +167,34 @@ async fn object_watch<T: Resource>(
         .boxed())
 }
 
-/// The convoys and vessels whose reading may have changed, by launch name.
-fn crew_watch(reads: Arc<dyn LifecycleReads>) -> BoxStream<'static, Result<ObjectAddress, ResourceError>> {
+/// The vessels whose reading may have changed, by launch name.
+fn vessel_watch(reads: Arc<dyn LifecycleReads>) -> BoxStream<'static, Result<ObjectAddress, ResourceError>> {
     crew_changes::changes(Arc::clone(&reads))
         .flat_map(move |change| {
-            let vessels = match &change {
-                CrewChange::Vessel { vessel, .. } | CrewChange::Session { vessel: Some(vessel), .. } => Ok(vec![vessel.clone()]),
+            let named = match change {
+                CrewChange::Vessel { vessel, .. } | CrewChange::Session { vessel: Some(vessel), .. } => Ok(vec![vessel]),
                 CrewChange::Session { vessel: None, .. } => Ok(Vec::new()),
                 CrewChange::Convoy(convoy) => reads
                     .vessels()
-                    .and_then(|vessels| vessels.of_convoy(convoy))
+                    .and_then(|vessels| vessels.of_convoy(&convoy))
                     .map(|vessels| vessels.into_iter().map(|vessel| vessel.name).collect()),
-                // Which cannot be told: the watch opens again, and every row is judged again.
-                CrewChange::Every => Err("crew changes were missed".to_owned()),
+                // Which vessels cannot be told: the watch opens again, and every row is judged again.
+                CrewChange::Every => Err("vessel changes were missed".to_owned()),
             };
-            let convoy = change.convoy().map(|convoy| ObjectAddress { kind: ObjectKind::Convoy, name: convoy.to_owned() });
-            futures::stream::iter(match vessels {
-                Ok(names) => {
-                    let vessels = names.into_iter().map(|name| ObjectAddress { kind: ObjectKind::Vessel, name });
-                    vessels.chain(convoy).map(Ok).collect::<Vec<_>>()
-                }
+            futures::stream::iter(match named {
+                Ok(names) => names.into_iter().map(|name| Ok(ObjectAddress { kind: ObjectKind::Vessel, name })).collect(),
                 Err(error) => vec![Err(ResourceError::other(error))],
             })
         })
-        .chain(futures::stream::once(async { Err(ResourceError::other("leaf crew watch closed")) }))
+        .chain(futures::stream::once(async { Err(ResourceError::other("leaf vessel watch closed")) }))
         .boxed()
 }
 
 pub(super) async fn open_watches(reads: &LeafReads, namespace: &str) -> Result<ObjectEvents, ResourceError> {
     let mut streams = SelectAll::new();
     // Watches precede addressed reads, buffering changes across initial load/resync.
-    streams.push(crew_watch(Arc::clone(&reads.sessions)));
+    streams.push(object_watch(&*reads.convoys, namespace, ObjectKind::Convoy).await?);
+    streams.push(vessel_watch(Arc::clone(&reads.sessions)));
     streams.push(object_watch(&*reads.change_requests, namespace, ObjectKind::ChangeRequest).await?);
     streams.push(object_watch(&*reads.issues, namespace, ObjectKind::Issue).await?);
     streams.push(object_watch(&*reads.artifacts, namespace, ObjectKind::Artifact).await?);

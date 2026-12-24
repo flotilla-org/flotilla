@@ -133,7 +133,7 @@ async fn three_host_forge_observation_has_one_owner_and_replicates_facts() {
                 flotilla_observation::change_request_observer::ChangeRequestObserverReads {
                     namespace: "flotilla".to_owned(),
                     change_requests: daemon.resource_reads().listed(),
-                    convoys: daemon.lifecycle_reads(),
+                    convoys: daemon.resource_reads().listed(),
                     ownership: ownership(daemon),
                 },
                 daemon.node_id().to_string(),

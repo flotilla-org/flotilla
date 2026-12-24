@@ -2,15 +2,15 @@ use flotilla_resources::*;
 
 // Live subscription routing. Role names carry no routing semantics: local
 // presence, inherited shape, ancestry and subscription priority determine reach.
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
-use flotilla_resources::{convoy_reads::ConvoyRead, lifecycle_reads::LifecycleReads, terminal_reads::TerminalRead};
+use flotilla_resources::terminal_reads::TerminalRead;
 use serde::{Deserialize, Serialize};
 
-use crate::{CascadeCatalog, CascadeDeclarations, CascadeSources, MessageReceiverSnapshot, Project, ResolvedCascade, ResourceError};
+use crate::{
+    CascadeCatalog, CascadeDeclarations, CascadeSources, Convoy, MessageReceiverSnapshot, Project, ReceiverCatalog, ResolvedCascade,
+    ResourceError,
+};
 
 /// A charter notice's record name: one per receiver, sender and charter revision.
 pub fn charter_notice_name(inbox: &flotilla_address::Address, sender: &flotilla_address::Address, revision: &str) -> String {
@@ -160,54 +160,21 @@ fn terminal_has_address(terminal: &TerminalRead, project: &str, address: &str) -
         && terminal.seats(vessel, role))
 }
 
-/// The address book of the crew member at `own_address`, from the convoys and definitions held now.
 pub async fn crew_address_book(
-    reads: &dyn LifecycleReads,
+    receivers: &ReceiverCatalog,
     cascade: &CascadeCatalog,
     namespace: &str,
-    own_address: &str,
-) -> Result<CrewAddressBook, ResourceError> {
-    let project = own_address.split('/').next().unwrap_or_default();
-    CrewAddressBooks::load(reads, cascade, namespace, project).await?.of(own_address)
-}
-
-/// What the address books of one project's crews are read from, read once for all of a launch's: the
-/// project's own convoys, those above it, which a topic reaches, and those below it, which a role
-/// that subscribes to its subtree sees.
-pub struct CrewAddressBooks {
-    receivers: MessageReceiverSnapshot,
-    declarations: CascadeDeclarations,
-}
-
-impl CrewAddressBooks {
-    pub async fn load(reads: &dyn LifecycleReads, cascade: &CascadeCatalog, namespace: &str, project: &str) -> Result<Self, ResourceError> {
-        let declarations = CascadeDeclarations::load(cascade, namespace).await?;
-        let mut projects = BTreeSet::from([project.to_owned()]);
-        if declarations.projects().iter().any(|declared| declared.metadata.name == project) {
-            projects.extend(declarations.hierarchy().ancestors(project)?);
-            projects.extend(declarations.hierarchy().descendants(project)?);
-        }
-        // No role of a convoy that is over is a contact.
-        Ok(Self { receivers: MessageReceiverSnapshot::load_open_in(reads, &projects)?, declarations })
-    }
-
-    pub fn of(&self, own_address: &str) -> Result<CrewAddressBook, ResourceError> {
-        address_book(&self.receivers, &self.declarations, own_address)
-    }
-}
-
-fn address_book(
-    receivers: &MessageReceiverSnapshot,
-    declarations: &CascadeDeclarations,
     own_address: &str,
 ) -> Result<CrewAddressBook, ResourceError> {
     crate::validate_message_address(own_address)?;
     let parts: Vec<_> = own_address.split('/').collect();
     let project = parts.first().copied().ok_or_else(|| ResourceError::invalid("crew address requires a Project"))?;
+    let receivers = MessageReceiverSnapshot::load(receivers, namespace).await?;
+    let declarations = CascadeDeclarations::load(cascade, namespace).await?;
     let supervision = topic_candidates_from_declarations(
         TopicRouting::builder().project(project).topic("supervision").sender(own_address).reach(TopicReach::Ancestors).build(),
-        ReceiverPresence::Current(receivers),
-        declarations,
+        ReceiverPresence::Current(&receivers),
+        &declarations,
     )?;
     let mut contacts = Vec::new();
     let convoys = receivers.convoys();
@@ -226,25 +193,28 @@ fn address_book(
     if subtree {
         visible_projects.extend(hierarchy.descendants(project)?);
     }
-    for convoy in convoys {
-        let candidate_project = convoy.launch.project.as_str();
-        if !visible_projects.contains(candidate_project) || convoy.is_over() {
+    for source in convoys {
+        let convoy = &source.object;
+        let candidate_project = convoy.spec.project_ref.as_str();
+        if !visible_projects.contains(candidate_project) || convoy.status.as_ref().is_some_and(|status| status.phase.is_terminal()) {
             continue;
         }
-        if !subtree && parts.len() == 4 && parts[1] != convoy.name() {
+        if !subtree && parts.len() == 4 && parts[1] != convoy.metadata.name {
             continue;
         }
-        for (vessel, crew) in &convoy.crew {
-            for role in crew.keys() {
-                let address = flotilla_resources::crew_role_address(candidate_project, convoy.name(), vessel, role);
-                if address != own_address {
-                    let holder = receivers.resolve(&address)?;
-                    contacts.push(RoleContact {
-                        address,
-                        relation: crate::MessageRelation::Peer,
-                        project: candidate_project.into(),
-                        terminal: holder.map(|holder| holder.name().to_owned()),
-                    });
+        if let Some(status) = &convoy.status {
+            for (vessel, crew) in &status.crew_work {
+                for role in crew.keys() {
+                    let address = flotilla_resources::crew_role_address(candidate_project, &convoy.metadata.name, vessel, role);
+                    if address != own_address {
+                        let holder = receivers.resolve(&address)?;
+                        contacts.push(RoleContact {
+                            address,
+                            relation: crate::MessageRelation::Peer,
+                            project: candidate_project.into(),
+                            terminal: holder.map(|holder| holder.name().to_owned()),
+                        });
+                    }
                 }
             }
         }
@@ -259,7 +229,7 @@ fn address_book(
 #[derive(Debug, Clone, Copy, bon::Builder)]
 pub struct CharterBriefInput<'a> {
     pub project: &'a crate::ResourceObject<Project>,
-    pub convoy: Option<&'a ConvoyRead>,
+    pub convoy: Option<&'a crate::ResourceObject<Convoy>>,
     pub holder: &'a TerminalRead,
     pub role: &'a str,
     pub revision: &'a str,
@@ -344,15 +314,19 @@ async fn reconcile_charter_notifications_from_receivers(
     let mut cascades = BTreeMap::new();
     for holder in receivers.terminals() {
         let Some(vessel) = holder.holder.as_ref().filter(|_| holder.here && holder.launch.is_agent()) else { continue };
-        let convoy = convoys.iter().find(|convoy| convoy.name() == vessel.convoy);
-        let Some(project) = convoy.map(|convoy| &convoy.launch.project) else { continue };
+        let convoy = convoys.iter().find(|convoy| convoy.object.metadata.name == vessel.convoy).map(|source| &source.object);
+        let Some(project) = convoy.map(|convoy| &convoy.spec.project_ref) else { continue };
         let role = holder.role().to_owned();
         let (project_name, receiver) =
             (project.clone(), flotilla_resources::crew_role_address(project, &vessel.convoy, vessel.work(), &role));
         let Some(project) = projects.iter().find(|project| project.metadata.name == project_name) else { continue };
         let Some(revision) = flotilla_resources::role_cascade::project_charter_revision(project) else { continue };
         // Its brief was rendered from its convoy's frozen workflow cascade.
-        let briefed = convoy.and_then(|convoy| convoy.workflow().cascade.as_ref()).and_then(|cascade| cascade.charter_commit.as_ref());
+        let briefed = convoy
+            .and_then(|convoy| convoy.status.as_ref())
+            .and_then(|status| status.workflow_snapshot.as_ref())
+            .and_then(|workflow| workflow.cascade.as_ref())
+            .and_then(|cascade| cascade.charter_commit.as_ref());
         if briefed == Some(&revision) {
             continue;
         }
@@ -374,7 +348,7 @@ async fn reconcile_charter_notifications_from_receivers(
             .render(
                 CharterBriefInput::builder()
                     .project(project)
-                    .maybe_convoy(convoy.map(Arc::as_ref))
+                    .maybe_convoy(convoy)
                     .holder(holder)
                     .role(&role)
                     .revision(&revision)

@@ -18,12 +18,10 @@ use flotilla_agent::adapter::{adapter_enabling_env, required_agent_adapters, Cre
 use flotilla_environment::environment::ENVIRONMENT_PROVIDER_INSTANCE_LABEL;
 use flotilla_protocol::{CanonicalHostId, LifecycleReading, PlacementDecision};
 use flotilla_resources::{
-    canonicalize_repo_url,
-    convoy_reads::{self, ConvoyRead},
-    host_direct_environment_name, is_prepared_snapshot, repository_workspace_slugs,
+    canonicalize_repo_url, host_direct_environment_name, is_prepared_snapshot, repository_workspace_slugs,
     terminal_records::TerminalRecords,
     vessel_reads::{self, VesselRead},
-    AdmissionDocument, Artifact, CheckoutSpec, CheckoutWorktreeSpec, CloneSpec, CrewSource, DockerEnvironmentSpec, EnvironmentMount,
+    Artifact, CheckoutSpec, CheckoutWorktreeSpec, CloneSpec, Convoy, CrewSource, DockerEnvironmentSpec, EnvironmentMount,
     EnvironmentMountMode, EnvironmentSpec, FreshCloneCheckoutSpec, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation,
     ObservedCheckoutSpec, PlacementImageSource, Repository, RepositorySpec, Resource, ResourceError, ResourceObject, ResourceProvenance,
     CREDENTIAL_PERMISSIONS_ENV, CREDENTIAL_REFS_ENV, CREDENTIAL_SCOPES_ENV, PLACEMENT_SNAPSHOT_KIND,
@@ -35,6 +33,9 @@ use flotilla_resources::{
 };
 use flotilla_store::{kind_ports::KindKeyed, load_metrics::carry, CascadeCatalog};
 use tracing::{debug, error, warn};
+
+/// A vessel older than this still waiting for its convoy's snapshot is stuck, not racing admission.
+const VESSEL_SNAPSHOT_WAIT_WARN_AFTER: chrono::TimeDelta = chrono::TimeDelta::minutes(5);
 
 // Compare the grants we own, independent of serialization order and unrelated
 // policy mounts. Legacy config/hooks overlays identify old shared roots too, so
@@ -75,12 +76,15 @@ pub trait WorktreeMetadataResolver: Send + Sync {
 /// The records the Vessel controller reads and writes by name, and what a crew's brief reads.
 #[derive(Clone)]
 pub struct VesselPlanningReads {
+    pub convoys: Arc<dyn KindKeyed<Convoy>>,
     /// The write path: a repository a convoy names that no record yet declares is created here.
     pub repositories: Arc<dyn KindKeyed<Repository>>,
     pub kinds: Arc<dyn KindKeyed<FulfilmentKind>>,
     /// A crew's brief artifact, read wherever it was recorded.
     pub artifacts: Arc<dyn KindKeyed<Artifact>>,
-    /// A seated agent's brief carries its crew's address book, which names each project's roles.
+    /// A seated agent's brief carries its crew's address book, which lists every convoy and
+    /// terminal session.
+    pub receivers: flotilla_messaging::ReceiverCatalog,
     pub cascade: CascadeCatalog,
 }
 
@@ -568,6 +572,10 @@ impl VesselPrepared {
         Self { patch: PlannedPatch::Waiting { reason }, held: held.to_vec() }
     }
 
+    fn waiting() -> Self {
+        Self::waiting_for("its convoy's workflow snapshot")
+    }
+
     fn waiting_for(reason: &str) -> Self {
         Self { patch: PlannedPatch::Waiting { reason: reason.into() }, held: Vec::new() }
     }
@@ -607,7 +615,7 @@ fn held_environment(environment: &EnvironmentRecord) -> Held {
 /// What a ready vessel's crews are seated with: read by the pass that found it ready.
 #[derive(Debug, Clone)]
 pub(crate) struct Seating {
-    convoy: ConvoyRead,
+    convoy: ResourceObject<Convoy>,
     requirement: flotilla_resources::VesselRequirement,
     environment: String,
     pool: String,
@@ -623,41 +631,27 @@ mod seats;
 pub(crate) use seats::{feeder_choice, feeder_name};
 
 impl VesselPlanning {
-    /// `obj`'s convoy, at the home that holds it: this one's, or the one that placed `obj` here.
-    fn convoy(&self, obj: &VesselRead) -> Result<Option<ConvoyRead>, ResourceError> {
-        let reads = self.lifecycle_reads.as_ref();
-        let read = || {
-            let home = match obj.launch.away_from_convoy() {
-                true if self.local_host_ref.is_none() => return Ok(None),
-                true => obj.launch.convoy_home.as_str(),
-                false => reads.convoys()?.home(),
-            };
-            let named = convoy_reads::named(reads, &obj.launch.convoy, Some(home))?;
-            match named.unreadable.first() {
-                Some(launch) => Err(format!("convoy {} at {home} cannot be read: {}", obj.launch.convoy, launch.reason)),
-                None => Ok(named.convoys.into_iter().next()),
-            }
-        };
-        read().map_err(ResourceError::other)
-    }
-
     async fn prepare_plan(&self, obj: &VesselRead) -> Result<VesselPrepared, ResourceError> {
+        let federated = self.local_host_ref.is_some();
         // A placed vessel is realised away from its convoy's home, and reads a replica of it.
         let placed = obj.launch.away_from_convoy();
-        let convoy = match self.convoy(obj)? {
-            Some(convoy) => convoy,
+        let convoy = match Self::dependency(&*self.reads.convoys, &self.namespace, federated, obj, &obj.launch.convoy).await {
+            Ok(convoy) => convoy,
             // A placed vessel's convoy replicates apart from the vessel, so it may not be here yet;
             // the convoy's changes wake the vessel. On the convoy's own host it is a failed try.
-            None if placed => return Ok(VesselPrepared::waiting_for("its convoy")),
-            None => return Ok(VesselPrepared::failed_try(format!("convoy {} not found", obj.launch.convoy))),
+            Err(ResourceError::NotFound { .. }) if placed => return Ok(VesselPrepared::waiting_for("its convoy")),
+            Err(ResourceError::NotFound { .. }) => {
+                return Ok(VesselPrepared::failed_try(format!("convoy {} not found", obj.launch.convoy)))
+            }
+            Err(err) => return Err(err),
         };
         // Convoy cleanup owns terminal vessels and their checkouts. A vessel
         // awaiting finalization must not provision a child that checkout
         // reconciliation will immediately collect again.
-        if convoy.is_over() {
+        if convoy.status.as_ref().is_some_and(|status| status.phase.is_terminal()) {
             return Ok(VesselPrepared::none());
         }
-        let placement_decision = flotilla_resources::vessel_placement_decision(&convoy, obj.work()).cloned();
+        let placement_decision = flotilla_resources::vessel_placement_decision(&convoy, obj.work());
         if self.local_host_ref.as_ref().zip(placement_decision.as_ref()).is_some_and(|(local_host_ref, decision)| {
             &decision.target_host.reference != local_host_ref && !self.additional_host_refs.contains(&decision.target_host.reference)
         }) {
@@ -705,7 +699,18 @@ impl VesselPlanning {
         }
         let mut declared_agent_adapters = BTreeSet::new();
 
-        let Some(requirement) = convoy.workflow().vessels.iter().find(|vessel| vessel.name == obj.work()) else {
+        // A convoy read without its snapshot is not ready yet: admission has
+        // not frozen it, or a replica briefly holds an older body (#4137).
+        let Some(snapshot) = convoy.status.as_ref().and_then(|status| status.workflow_snapshot.as_ref()) else {
+            let waited = flotilla_resources::clock::now() - obj.launch.requested_at;
+            if waited > VESSEL_SNAPSHOT_WAIT_WARN_AFTER {
+                warn!(vessel = %obj.launch.name, convoy = %obj.launch.convoy, %waited, "vessel still waiting for its convoy's workflow snapshot");
+            } else {
+                debug!(vessel = %obj.launch.name, convoy = %obj.launch.convoy, "vessel waiting for its convoy's workflow snapshot");
+            }
+            return Ok(VesselPrepared::waiting());
+        };
+        let Some(requirement) = snapshot.vessels.iter().find(|vessel| vessel.name == obj.work()) else {
             return Ok(VesselPrepared::failed(format!("vessel {} missing from convoy snapshot", obj.work())));
         };
         let required_adapters = match required_agent_adapters(&requirement.crew) {
@@ -721,22 +726,22 @@ impl VesselPlanning {
         let repository_refs = requirement
             .repository_refs
             .clone()
-            .unwrap_or_else(|| convoy.launch.admission.repositories.iter().map(|repository| repository.repo_ref.clone()).collect());
+            .unwrap_or_else(|| convoy.spec.repositories.iter().map(|repository| repository.repo_ref.clone()).collect());
         if repository_refs.is_empty() && requirement.repository_refs.is_some() {
             return Ok(VesselPrepared::failed(format!("vessel {} has an empty repository scope", obj.work())));
         }
         let adopted_checkout_refs: BTreeMap<_, _> =
-            convoy.launch.admission.adopted_checkout_refs.iter().filter(|(repo_ref, _)| repository_refs.contains(repo_ref)).collect();
+            convoy.spec.adopted_checkout_refs.iter().filter(|(repo_ref, _)| repository_refs.contains(repo_ref)).collect();
         let git_ref = if repository_refs.is_empty() {
             None
         } else {
-            match convoy.launch.admission.r#ref.clone() {
+            match convoy.spec.r#ref.clone() {
                 Some(git_ref) => Some(git_ref),
                 None => return Ok(VesselPrepared::failed("convoy ref is missing".to_string())),
             }
         };
         let checkout_slug = git_ref.as_deref().map(checkout_path_component);
-        let convoy_checkout_slug = checkout_path_component(convoy.name());
+        let convoy_checkout_slug = checkout_path_component(&convoy.metadata.name);
         // Only checkouts mounted each at its own path can sit apart from the vessel's workspace.
         if repository_refs.len() > 1
             && !adopted_checkout_refs.is_empty()
@@ -746,7 +751,7 @@ impl VesselPlanning {
         }
         let mut convoy_repositories = Vec::new();
         for repo_ref in &repository_refs {
-            let Some(repository) = convoy.launch.admission.repositories.iter().find(|repository| &repository.repo_ref == repo_ref) else {
+            let Some(repository) = convoy.spec.repositories.iter().find(|repository| &repository.repo_ref == repo_ref) else {
                 return Ok(VesselPrepared::failed(format!("vessel {} references repository {repo_ref} outside its convoy", obj.work())));
             };
             if convoy_repositories.iter().any(|existing: &&flotilla_resources::ConvoyRepositorySpec| existing.repo_ref == *repo_ref) {
@@ -754,7 +759,7 @@ impl VesselPlanning {
             }
             convoy_repositories.push(repository);
         }
-        let multi_repository = convoy.launch.admission.repositories.len() > 1;
+        let multi_repository = convoy.spec.repositories.len() > 1;
         let workspace_slugs = convoy_repositories
             .iter()
             .map(|repository| (repository.repo_ref.clone(), repository.workspace_slug.clone()))
@@ -931,7 +936,7 @@ impl VesselPlanning {
             };
             let checkout_name = adopted_checkout_ref.clone().unwrap_or_else(|| match &strategy {
                 PlacementStrategy::HostDirect { .. } | PlacementStrategy::HostCheckoutAndMount { .. } => checkout_name(
-                    convoy.name(),
+                    &convoy.metadata.name,
                     &convoy_repository.workspace_slug,
                     multi_repository,
                     checkout_placement_scope(&convoy, self.local_host_ref.as_ref().map(|_| strategy.host_ref())).as_deref(),
@@ -1013,8 +1018,9 @@ impl VesselPlanning {
             let spec = if adopted_checkout_ref.is_some() {
                 // The checkout the convoy adopts, as admission recorded it on the convoy.
                 match flotilla_resources::convoy::adopted_checkout(&convoy) {
-                    Some(spec) if spec.repo_ref() == &repository_key => spec,
-                    _ => return Ok(VesselPrepared::failed(format!("adopted checkout {checkout_name} not found"))),
+                    Ok(Some(spec)) if spec.repo_ref() == &repository_key => spec,
+                    Ok(_) => return Ok(VesselPrepared::failed(format!("adopted checkout {checkout_name} not found"))),
+                    Err(message) => return Ok(VesselPrepared::failed(message)),
                 }
             } else {
                 match &strategy {
@@ -1054,7 +1060,10 @@ impl VesselPlanning {
             // Held for the engine launch the convoy's generation became: the Checkout controller
             // releases it once that launch has ended. The convoy supplies its inputs (branch policy,
             // credentials) too. Until the engine admits it, its checkouts wait.
-            let holder = flotilla_resources::convoy::engine::checkout_holder(&convoy);
+            let Some(holder) = flotilla_resources::convoy::engine::checkout_holder(&convoy) else {
+                waiting_for_checkouts.push(format!("{checkout_name} (convoy {} {HOLDER_NOT_OPEN})", convoy.metadata.name));
+                continue;
+            };
             match self.checkouts()?.request(&checkout_name, &spec, Some(&holder)) {
                 Ok(_) => {
                     held.extend(self.checkouts()?.get(&checkout_name, None).map_err(ResourceError::other)?.as_ref().map(held_checkout));
@@ -1256,7 +1265,7 @@ impl VesselPlanning {
             PlacementStrategy::CloneInVessel { .. } => precreated_environment.expect("a cloning strategy resolves its environment first"),
         };
         let terminal_cwd = strategy.terminal_cwd(&workspace_root, has_repositories);
-        let issue_repository_refs = convoy.launch.admission.issues().map(|issue| issue.repository_ref.as_ref()).collect::<Vec<_>>();
+        let issue_repository_refs = convoy.spec.issues().map(|issue| issue.repository_ref.as_ref()).collect::<Vec<_>>();
         let copy_to_all_repositories = issue_repository_refs.iter().any(|repository_ref| repository_ref.is_none());
         let brief_copies = checkout_paths
             .iter()
@@ -1466,7 +1475,7 @@ enum ConvoyWoken {
     /// A brief artifact of convoy `0` was written, or one of its crews' account bindings changed:
     /// its vessels plan, and seat their crews, again.
     Convoy(String),
-    /// A launch, or a record it is read with (a vessel launch of its
+    /// Launch `0` held at home `1`, or a record its view is composed from (a vessel launch of its
     /// works, a session of its crews), changed: read to judge whether what its vessels' plans read
     /// of it moved.
     Launch(Composed),
@@ -1474,33 +1483,49 @@ enum ConvoyWoken {
     Every,
 }
 
-/// A record a convoy is read from, as a change names it.
+/// A record a convoy's view is composed from, as a change names it.
 enum Composed {
     Convoy { name: String, home: String },
     Vessel { name: String, home: String },
     Session { name: String, home: String },
 }
 
-/// What a vessel's plan reads of its convoy to decide what to do next: what admission froze
-/// for it, its phase, and each work's and crew's phase. A change of
+/// What a vessel's plan reads of its convoy to decide what to do next: its spec, its phase, its
+/// workflow snapshot's arrival, its placement, and each work's and crew's phase. A change of
 /// anything else, such as a promise, a stall reading or a note, gives no vessel plan anything
 /// new; a brief written when a crew starts reads the convoy as it is then.
 #[derive(Debug, PartialEq)]
 struct PlanningFacts {
-    admission: AdmissionDocument,
-    phase: flotilla_resources::ConvoyPhase,
+    spec: flotilla_resources::ConvoySpec,
+    labels: BTreeMap<String, String>,
+    annotations: BTreeMap<String, String>,
+    phase: Option<flotilla_resources::ConvoyPhase>,
+    snapshot: bool,
+    placement: Option<PlacementDecision>,
     work: BTreeMap<String, flotilla_resources::WorkPhase>,
-    crew: BTreeMap<String, BTreeMap<String, flotilla_resources::CrewWorkPhase>>,
+    crew_work: BTreeMap<String, BTreeMap<String, flotilla_resources::CrewWorkPhase>>,
 }
 
 impl PlanningFacts {
-    fn of(convoy: ConvoyRead) -> Box<Self> {
-        let crew = convoy.crew.into_iter().map(|(work, crew)| (work, crew.into_iter().map(|(role, state)| (role, state.phase)).collect()));
+    fn of(convoy: &ResourceObject<Convoy>) -> Box<Self> {
+        let status = convoy.status.as_ref();
         Box::new(PlanningFacts {
-            admission: convoy.launch.admission,
-            phase: convoy.phase,
-            work: convoy.work.into_iter().map(|(work, state)| (work, state.phase)).collect(),
-            crew: crew.collect(),
+            spec: convoy.spec.clone(),
+            labels: convoy.metadata.labels.clone(),
+            annotations: convoy.metadata.annotations.clone(),
+            phase: status.map(|status| status.phase),
+            snapshot: status.is_some_and(|status| status.workflow_snapshot.is_some()),
+            placement: status.and_then(|status| status.placement_decision.clone()),
+            work: status.map(|status| status.work.iter().map(|(work, state)| (work.clone(), state.phase)).collect()).unwrap_or_default(),
+            crew_work: status
+                .map(|status| {
+                    status
+                        .crew_work
+                        .iter()
+                        .map(|(work, crews)| (work.clone(), crews.iter().map(|(role, state)| (role.clone(), state.phase)).collect()))
+                        .collect()
+                })
+                .unwrap_or_default(),
         })
     }
 }
@@ -1513,6 +1538,7 @@ impl PlanningFacts {
 /// it sets no timers.
 #[derive(Clone)]
 pub struct ConvoyVesselWake {
+    namespace: String,
     reads: Arc<dyn LifecycleReads>,
     artifacts: Arc<dyn ArtifactChanges>,
     accounts: Arc<dyn AccountRecords>,
@@ -1545,8 +1571,13 @@ fn broadcast_wakes<T: Clone + Send + 'static>(
 }
 
 impl ConvoyVesselWake {
-    pub fn new(reads: Arc<dyn LifecycleReads>, artifacts: Arc<dyn ArtifactChanges>, accounts: Arc<dyn AccountRecords>) -> Self {
-        Self { reads, artifacts, accounts }
+    pub fn new(
+        namespace: &str,
+        reads: Arc<dyn LifecycleReads>,
+        artifacts: Arc<dyn ArtifactChanges>,
+        accounts: Arc<dyn AccountRecords>,
+    ) -> Self {
+        Self { namespace: namespace.to_owned(), reads, artifacts, accounts }
     }
 
     /// Every source of wakes, merged. A source that fails to read a change reads it again at its
@@ -1556,7 +1587,7 @@ impl ConvoyVesselWake {
         use futures::StreamExt;
 
         let records = self.reads.convoys().map_err(ResourceError::other)?;
-        // This home's notes on its launches are part of what they read as, and are logged nowhere.
+        // This home's notes on its launches are composed into their views too, and are logged nowhere.
         let here = records.home().to_owned();
         let notes = broadcast_wakes(records.memory().subscribe(), move |name| {
             Some(ConvoyWoken::Launch(Composed::Convoy { name, home: here.clone() }))
@@ -1618,7 +1649,7 @@ impl ConvoyVesselWake {
     /// The convoy, and what its vessels' plans read of it now, that changed record `composed`
     /// names; none when it names no convoy, and no facts when the convoy is gone.
     async fn planning(&self, composed: Composed) -> Result<Option<(String, Option<Box<PlanningFacts>>)>, String> {
-        let reads = Arc::clone(&self.reads);
+        let (reads, namespace) = (Arc::clone(&self.reads), self.namespace.clone());
         tokio::task::spawn_blocking(carry(move || {
             let (convoy, home) = match composed {
                 Composed::Convoy { name, home } => (name, home),
@@ -1636,11 +1667,8 @@ impl ConvoyVesselWake {
                     }
                 }
             };
-            let read = convoy_reads::named(reads.as_ref(), &convoy, Some(&home))?;
-            if let Some(launch) = read.unreadable.first() {
-                return Err(format!("convoy {convoy} at {home} cannot be read: {}", launch.reason));
-            }
-            Ok(Some((convoy, read.convoys.into_iter().next().map(PlanningFacts::of))))
+            let view = flotilla_resources::convoy_compose::compose(reads.as_ref(), &namespace, &convoy, Some(&home))?;
+            Ok(Some((convoy, view.map(|view| PlanningFacts::of(&view.object)))))
         }))
         .await
         .map_err(|error| error.to_string())?
@@ -1857,7 +1885,7 @@ mod tests {
     use flotilla_protocol::{PlacementDecision, PlacementTargetHost};
     use flotilla_provisioning_testkit::EngineReads;
     use flotilla_resources::{
-        vessel_reads, vessel_records::VesselLaunchRequest, ConvoySpec, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation,
+        vessel_reads, vessel_records::VesselLaunchRequest, Convoy, ConvoySpec, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation,
         ResourceError, PLACEMENT_SNAPSHOT_KIND, PREPARED_SNAPSHOT_LABEL,
     };
 
@@ -1871,9 +1899,11 @@ mod tests {
     /// A planner over `engine`'s kinds in `namespace`, as the composition root hands them.
     fn planning(engine: &EngineReads, namespace: &str) -> VesselPlanning {
         let reads = super::VesselPlanningReads {
+            convoys: engine.keyed(),
             repositories: engine.keyed(),
             kinds: engine.keyed(),
             artifacts: engine.keyed(),
+            receivers: flotilla_messaging::ReceiverCatalog { convoys: engine.listed(), sessions: engine.lifecycle() },
             cascade: flotilla_store::CascadeCatalog {
                 projects: engine.listed(),
                 designations: engine.keyed(),
@@ -2070,12 +2100,13 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn managed_checkout_names_are_scoped_by_placement_and_dispatch_attempt() {
-        let home = flotilla_engine_convoys_testkit::EngineHome::open("driver");
-        let spec = ConvoySpec::builder().project_ref("flotilla".into()).workflow_ref("scratch".into()).build();
-        let launch = home.admit("same-name", spec, flotilla_engine_convoys_testkit::single_agent("coder")).await;
-        let convoy = home.convoy(&launch);
+        let convoy = flotilla_provisioning_testkit::object::<Convoy>(
+            "same-name",
+            ConvoySpec::builder().project_ref("flotilla".into()).workflow_ref("scratch".to_string()).build(),
+            Default::default(),
+        );
         let mut later_attempt = convoy.clone();
-        later_attempt.launch.admitted_at += chrono::Duration::seconds(1);
+        later_attempt.metadata.creation_timestamp += chrono::Duration::seconds(1);
 
         let feta = checkout_placement_scope(&convoy, Some("feta-host")).expect("feta scope");
         let kiwi = checkout_placement_scope(&convoy, Some("kiwi-host")).expect("kiwi scope");

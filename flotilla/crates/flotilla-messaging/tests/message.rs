@@ -1,8 +1,8 @@
 use chrono::{TimeZone, Utc};
 use flotilla_messaging::*;
 use flotilla_resources::{
-    convoy_records::ConvoyRecord, AdmissionDocument, ConvoySpec, InputMeta, Message, MessageExpectation, MessagePhase, MessageReference,
-    MessageRelation, MessageSpec, MessageStatus, Resource, WorkflowSnapshot,
+    Convoy, ConvoySpec, InputMeta, Message, MessageExpectation, MessagePhase, MessageReference, MessageRelation, MessageSpec,
+    MessageStatus, ObjectMeta, ReadResourceObject, Resource, ResourceObject, ResourceProvenance,
 };
 use hegel::generators as gs;
 
@@ -78,9 +78,32 @@ fn delivery_guards_distinguish_intents() {
     assert!(!current.same_intent(&other));
 }
 
+fn object<R: Resource>(name: &str, spec: R::Spec) -> ResourceObject<R> {
+    ResourceObject {
+        metadata: ObjectMeta {
+            name: name.into(),
+            namespace: "flotilla".into(),
+            resource_version: "1".into(),
+            labels: Default::default(),
+            annotations: Default::default(),
+            owner_references: Vec::new(),
+            finalizers: Vec::new(),
+            deletion_timestamp: None,
+            creation_timestamp: at(0),
+            merge: None,
+        },
+        spec,
+        status: None,
+    }
+}
+
+fn local<R: Resource>(object: ResourceObject<R>) -> ReadResourceObject<R> {
+    ReadResourceObject { object, provenance: ResourceProvenance::Local }
+}
+
 /// A convoy named `name` in `project`, titled `title`, started by the session of `starter`'s
 /// convoy and role when it has one.
-fn titled(name: &str, project: &str, title: Option<&str>, starter: Option<(&str, &str)>) -> ConvoyRecord {
+fn titled(name: &str, project: &str, title: Option<&str>, starter: Option<(&str, &str)>) -> ReadResourceObject<Convoy> {
     use flotilla_address::{Address, Kind};
     let mut spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref(project.into()).build();
     spec.title = title.map(str::to_owned);
@@ -92,16 +115,7 @@ fn titled(name: &str, project: &str, title: Option<&str>, starter: Option<(&str,
             .expect("a session address");
         flotilla_protocol::StartedBy { harness: "claude".into(), thread: "t1".into(), call: None, session: session.to_string() }
     });
-    let workflow = WorkflowSnapshot {
-        cascade: None,
-        exit: None,
-        turn_delivery: Default::default(),
-        stall_nudges: Default::default(),
-        supervision: None,
-        vessels: Vec::new(),
-    };
-    let admission = AdmissionDocument::of(name, &spec, workflow);
-    ConvoyRecord::admitting(name, "home", spec, admission, at(0)).expect("a launch name")
+    local(object(name, spec))
 }
 
 fn resolved_names(contacts: &TitledContacts) -> Vec<&str> {
@@ -115,17 +129,17 @@ fn resolved_names(contacts: &TitledContacts) -> Vec<&str> {
 // over convoys at every level, titled, retitled alike, otherwise, or not at all.
 #[hegel::test]
 fn a_title_resolves_at_the_nearest_level_holding_it(tc: hegel::TestCase) {
-    let caller = TitleCaller { convoy: "c0#1", role: "coder", project: "p" };
+    let caller = TitleCaller { convoy: "c0", role: "coder", project: "p" };
     let count = tc.draw(gs::integers::<usize>().min_value(1).max_value(8));
     let mut convoys = Vec::new();
     let mut expected: Vec<(TitleLevel, String)> = Vec::new();
     for index in 0..count {
-        let name = format!("c{index}#1");
+        let name = format!("c{index}");
         let project = if index == 0 { "p" } else { tc.draw(gs::sampled_from(vec!["p", "q"])) };
         let title = tc.draw(gs::sampled_from(vec![Some("Fix"), Some(" fix "), Some("Other"), None]));
         // The caller's seat, another role of its convoy, a seat elsewhere, or no one.
-        let starter = tc.draw(gs::sampled_from(vec![Some(("c0#1", "coder")), Some(("c0#1", "reviewer")), Some(("c9#1", "coder")), None]));
-        let level = if starter == Some(("c0#1", "coder")) {
+        let starter = tc.draw(gs::sampled_from(vec![Some(("c0", "coder")), Some(("c0", "reviewer")), Some(("c9", "coder")), None]));
+        let level = if starter == Some(("c0", "coder")) {
             TitleLevel::StartedByYou
         } else if index == 0 {
             TitleLevel::OwnConvoy
@@ -143,8 +157,8 @@ fn a_title_resolves_at_the_nearest_level_holding_it(tc: hegel::TestCase) {
     let nearest = expected.iter().map(|(level, _)| *level).min();
     let mut names: Vec<_> = expected.iter().filter(|(level, _)| Some(*level) == nearest).map(|(_, name)| name.as_str()).collect();
     names.sort_by_key(|name| {
-        let convoy = convoys.iter().find(|convoy| convoy.name == *name).expect("generated");
-        flotilla_resources::convoy::engine::convoy_reference_address(name, &convoy.project).expect("address").to_string()
+        let convoy = convoys.iter().find(|convoy| convoy.object.metadata.name == *name).expect("generated");
+        flotilla_resources::convoy::engine::convoy_reference_address(name, &convoy.object.spec.project_ref).expect("address").to_string()
     });
     assert_eq!((resolved.level, resolved_names(&resolved)), (nearest, names));
     for candidate in &resolved.candidates {

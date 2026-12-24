@@ -111,6 +111,13 @@ impl StallSchedule {
         }
     }
 
+    /// Convoy records `names` changed, or every one for `None`. Their seats' messages are read
+    /// again only once the seats or the turns they name differ from the last read's.
+    pub(super) fn convoys_changed(&mut self, names: Option<&HashSet<String>>) {
+        self.changed(names);
+        self.charter = true;
+    }
+
     /// Messages in `inboxes` changed: the seats they hold are read again, and the convoys
     /// `names` judged.
     pub(super) fn inboxes_changed(&mut self, inboxes: &BTreeSet<flotilla_address::Address>, names: &HashSet<String>) {

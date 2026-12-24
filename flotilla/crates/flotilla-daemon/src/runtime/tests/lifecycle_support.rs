@@ -1,5 +1,4 @@
 use super::*;
-use flotilla_resources::convoy_reads;
 
 #[derive(Clone, Copy)]
 pub(super) enum CompletionAction {
@@ -202,14 +201,14 @@ pub(super) async fn run_stage4a_flow_reaches_running_and_completes_convoy(
         .await
         .expect("convoy create command should start");
     let created = wait_for_command_result(&mut rx, create_id).await;
-    let convoy_name = convoy_record_name(&daemon, "convoy-a");
+    let convoy_name = convoy_record_name(&surface, "convoy-a").await;
     assert_eq!(created, created_launch(NAMESPACE, &convoy_name));
 
-    let convoys = daemon.lifecycle_reads();
+    let convoys = surface.listed::<Convoy>();
     let run_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
         if matches!(
-            convoy_reads::held(convoys.as_ref(), &convoy_name).ok().as_ref(),
+            convoys.get(NAMESPACE, &convoy_name).await.ok().and_then(|convoy| convoy.status).as_ref(),
             Some(status)
                 if status.phase == ConvoyPhase::Active
                     && matches!(status.work.get("implement"), Some(task) if task.phase == WorkPhase::Running)
@@ -217,7 +216,7 @@ pub(super) async fn run_stage4a_flow_reaches_running_and_completes_convoy(
             break;
         }
         if tokio::time::Instant::now() >= run_deadline {
-            let convoy = convoy_reads::held(convoys.as_ref(), &convoy_name).expect("convoy should exist");
+            let convoy = convoys.get(NAMESPACE, &convoy_name).await.expect("convoy should exist");
             let workspace =
                 flotilla_resources::vessel_reads::listed(daemon.lifecycle_reads().as_ref()).expect("workspace list should succeed");
             panic!("convoy did not reach running state: convoy={convoy:?} vessels={workspace:?}");
@@ -257,8 +256,8 @@ pub(super) async fn run_stage4a_flow_reaches_running_and_completes_convoy(
 
     if matches!(completion_action, CompletionAction::AbandonLive) {
         // An abandon ends the convoy; what it held is released.
-        let holder =
-            flotilla_resources::convoy::engine::checkout_holder(&convoy_reads::held(convoys.as_ref(), &convoy_name).expect("convoy"));
+        let holder = flotilla_resources::convoy::engine::checkout_holder(&convoys.get(NAMESPACE, &convoy_name).await.expect("convoy"))
+            .expect("held for its launch");
         let reads = daemon.lifecycle_reads();
         assert!(
             reads
@@ -298,8 +297,12 @@ pub(super) async fn run_stage4a_flow_reaches_running_and_completes_convoy(
                 .and_then(|checkouts| checkouts.held(&holder))
                 .is_ok_and(|held| !held.is_empty() && held.iter().all(|checkout| checkout.reading.ended()));
             async move {
-                let abandoned =
-                    convoy_reads::held(convoys.as_ref(), &convoy_name).ok().is_some_and(|status| status.phase == ConvoyPhase::Abandoned);
+                let abandoned = convoys
+                    .get(NAMESPACE, &convoy_name)
+                    .await
+                    .ok()
+                    .and_then(|convoy| convoy.status)
+                    .is_some_and(|status| status.phase == ConvoyPhase::Abandoned);
                 abandoned && vessel_released && checkouts_released && sessions_stopped
             }
         })
@@ -313,8 +316,8 @@ pub(super) async fn run_stage4a_flow_reaches_running_and_completes_convoy(
 
     let teardown_checkout_path = if matches!(completion_action, CompletionAction::Land) {
         // The convoy's checkout, held for the launch its record names.
-        let convoy = convoy_reads::held(convoys.as_ref(), &convoy_name).expect("convoy");
-        let holder = flotilla_resources::convoy::engine::checkout_holder(&convoy);
+        let convoy = convoys.get(NAMESPACE, &convoy_name).await.expect("convoy");
+        let holder = flotilla_resources::convoy::engine::checkout_holder(&convoy).expect("held for its launch");
         let checkout = daemon
             .lifecycle_reads()
             .checkouts()
@@ -362,7 +365,7 @@ pub(super) async fn run_stage4a_flow_reaches_running_and_completes_convoy(
         let convoy_name = convoy_name.clone();
         async move {
             matches!(
-                convoy_reads::held(convoys.as_ref(), &convoy_name).ok().as_ref(),
+                convoys.get(NAMESPACE, &convoy_name).await.ok().and_then(|convoy| convoy.status).as_ref(),
                 Some(status)
                     if status.phase == ConvoyPhase::Landed
                         && matches!(status.work.get("implement"), Some(task) if task.phase == WorkPhase::Complete)
@@ -383,7 +386,12 @@ pub(super) async fn run_stage4a_flow_reaches_running_and_completes_convoy(
                 .and_then(|vessels| vessels.get(&launch, None))
                 .is_ok_and(|record| record.is_some_and(|record| record.reading.ended()));
             async move {
-                convoy_reads::held(convoys.as_ref(), &convoy_name).ok().is_some_and(|status| status.phase == ConvoyPhase::Landed)
+                convoys
+                    .get(NAMESPACE, &convoy_name)
+                    .await
+                    .ok()
+                    .and_then(|convoy| convoy.status)
+                    .is_some_and(|status| status.phase == ConvoyPhase::Landed)
                     && released
                     && !Path::new(&checkout_path).exists()
             }
@@ -409,10 +417,12 @@ pub(super) async fn run_stage4a_flow_reaches_running_and_completes_convoy(
 pub(super) async fn record_successful_empty_branch_scan(daemon: &InProcessDaemon, convoy: &str) {
     flotilla_store::note_convoy(
         &daemon.convoy_engine_path(),
-        daemon.lifecycle_reads().as_ref(),
+        &*daemon.resource_reads().keyed::<Convoy>(),
+        NAMESPACE,
         convoy,
-        &flotilla_resources::convoy_notes::NotePatch::RecordBranchSubjectScan { at: flotilla_resources::clock::now() },
+        &flotilla_resources::ConvoyStatusPatch::RecordBranchSubjectScan { at: flotilla_resources::clock::now() },
     )
+    .await
     .expect("record empty branch discovery for test provider");
 }
 
@@ -424,7 +434,14 @@ pub(super) fn created_launch(project: &str, launch: &str) -> CommandValue {
     }
 }
 
-pub(super) fn convoy_record_name(daemon: &InProcessDaemon, role: &str) -> String {
-    let convoys = convoy_reads::live(daemon.lifecycle_reads().as_ref()).expect("list convoys").convoys;
-    convoys.into_iter().find(|convoy| convoy.role() == role).unwrap_or_else(|| panic!("convoy role {role}")).launch.name
+pub(super) async fn convoy_record_name(surface: &ResourceReads, role: &str) -> String {
+    surface
+        .listed::<Convoy>()
+        .newest_labelled(NAMESPACE, &BTreeMap::from([(flotilla_resources::ROLE_LABEL.to_string(), role.to_string())]))
+        .await
+        .expect("list convoy by role")
+        .unwrap_or_else(|| panic!("convoy role {role}"))
+        .object
+        .metadata
+        .name
 }

@@ -25,9 +25,9 @@ use flotilla_provisioning::engine::access_deliveries::HeldDelivery;
 use flotilla_resources::{
     access_delivery::convoy_of_access,
     account_access::{requester_home, requester_material, AccessName},
-    convoy_reads, vessel_reads,
+    vessel_reads,
     vessel_records::VesselRecord,
-    PinUnpack,
+    Convoy, PinUnpack,
 };
 use flotilla_schema::Timestamp;
 use flotilla_vessel_delivery::{
@@ -297,22 +297,28 @@ struct FrozenCrew {
 }
 
 async fn frozen_crew(state: &ControllerRuntimeState, launch: &AccountLaunch<'_>, vessel_ref: &str) -> Result<FrozenCrew, String> {
+    let reads = state.daemon.resource_reads();
     let lifecycles = state.daemon.lifecycle_reads();
     let vessel = lifecycles
         .vessels()?
         .find(vessel_ref)?
         .ok_or_else(|| format!("vessel `{vessel_ref}` of crew `{}` is not held here", launch.role))?;
-    let convoy = convoy_reads::held(lifecycles.as_ref(), launch.convoy)
+    let convoy = reads
+        .keyed::<Convoy>()
+        .get_read(launch.namespace, launch.convoy)
+        .await
         .map_err(|error| format!("read convoy `{}` for crew `{}`: {error}", launch.convoy, launch.role))?;
     let crew = convoy
-        .workflow()
-        .vessels
-        .iter()
-        .find(|requirement| requirement.name == vessel.work())
+        .object
+        .status
+        .as_ref()
+        .and_then(|status| status.workflow_snapshot.as_ref())
+        .and_then(|snapshot| snapshot.vessels.iter().find(|vessel_requirement| vessel_requirement.name == vessel.work()))
         .and_then(|requirement| requirement.crew.iter().find(|crew| crew.role == launch.role))
         .ok_or_else(|| format!("crew `{}` is missing from convoy `{}`'s frozen vessel `{}`", launch.role, launch.convoy, vessel_ref))?;
     // The crew's Role Address, its access key until the #3108 cut-over.
-    let access = flotilla_resources::access_delivery::access_key(&convoy.launch.project, launch.convoy, vessel.work(), launch.role);
+    let access =
+        flotilla_resources::access_delivery::access_key(&convoy.object.spec.project_ref, launch.convoy, vessel.work(), launch.role);
     Ok(FrozenCrew { access, skills: crew.skills.selected.clone() })
 }
 

@@ -5,8 +5,7 @@
 use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
 use flotilla_dummy_fleet::catalog::{self, CrewMix, DUMMY_FULFILMENT_KIND};
 use flotilla_protocol::{commands::CommandValue, CommandAction};
-use flotilla_resources::convoy_reads::ConvoyRead;
-use flotilla_resources::{ConvoyPhase, CrewWorkPhase, Repository, RepositoryRelation};
+use flotilla_resources::{Convoy, ConvoyPhase, CrewWorkPhase, Repository, RepositoryRelation, ResourceObject};
 
 /// The start command of a convoy of `mix` onto the dummy kind, for a test to change before it runs.
 fn start_of(role: &str, mix: CrewMix) -> Box<flotilla_protocol::ConvoyStartIntent> {
@@ -32,7 +31,7 @@ async fn an_ad_hoc_matrix_need_is_refused_before_placement() {
     intent.needs.push("platform:$matrix".to_string());
     let refused = fleet.execute(CommandAction::ConvoyStart { intent }).await;
     assert!(error_message(&refused).contains("platform:$matrix is only valid on workflow roles or Project role needs"), "{refused:?}");
-    assert!(fleet.convoys().is_empty(), "nothing was admitted");
+    assert!(fleet.list::<Convoy>().await.is_empty(), "nothing was admitted");
 }
 
 // A repository declared as a fork refuses a workflow with no review inside the crew, until its
@@ -122,7 +121,11 @@ async fn deleting_a_name_this_home_does_not_hold_is_not_found() {
 async fn an_operators_forced_completion_settles_a_crew_that_submitted_nothing() {
     let fleet = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
     let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    fleet.wait_convoy("a supervisable stall", |convoy: &ConvoyRead| convoy.launch.name == name && convoy.stalled().is_some()).await;
+    fleet
+        .wait("a supervisable stall", |convoy: &ResourceObject<Convoy>| {
+            convoy.metadata.name == name && convoy.status.as_ref().is_some_and(|status| status.stalled.is_some())
+        })
+        .await;
     let session = crate::crew_terminal(&fleet, &name, "coder").await;
     let completed = fleet
         .execute(CommandAction::CrewComplete {
@@ -139,11 +142,13 @@ async fn an_operators_forced_completion_settles_a_crew_that_submitted_nothing() 
         .await;
     assert_eq!(completed, CommandValue::Ok);
     let convoy = fleet
-        .wait_convoy("Landing or Landed", |convoy: &ConvoyRead| {
-            convoy.launch.name == name && matches!(convoy.phase, ConvoyPhase::Landing | ConvoyPhase::Landed)
+        .wait("Landing or Landed", |convoy: &ResourceObject<Convoy>| {
+            convoy.metadata.name == name
+                && convoy.status.as_ref().is_some_and(|status| matches!(status.phase, ConvoyPhase::Landing | ConvoyPhase::Landed))
         })
         .await;
-    assert_eq!(convoy.crew["coder"]["coder"].phase, CrewWorkPhase::Done);
+    let status = convoy.status.expect("status");
+    assert_eq!(status.crew_work["coder"]["coder"].phase, CrewWorkPhase::Done);
 }
 
 // An applied document holding a field its kind does not declare is refused, each such field
@@ -177,7 +182,7 @@ async fn differently_named_convoys_without_a_branch_get_their_own_fallback_branc
         let started = fleet.execute(CommandAction::ConvoyStart { intent }).await;
         assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
     }
-    let mut branches: Vec<_> = fleet.convoys().into_iter().map(|convoy| convoy.launch.admission.r#ref.expect("a branch")).collect();
+    let mut branches: Vec<_> = fleet.list::<Convoy>().await.into_iter().map(|convoy| convoy.spec.r#ref.expect("a branch")).collect();
     branches.sort();
     assert_eq!(branches, ["first", "second"]);
 }
@@ -193,5 +198,5 @@ async fn a_branch_a_live_convoy_holds_is_refused_naming_it() {
     let refused = fleet.execute(CommandAction::ConvoyStart { intent }).await;
     let message = error_message(&refused);
     assert!(message.contains("dummy/holder") && message.contains("holder@fleet") && message.contains("choose another branch"), "{message}");
-    assert_eq!(fleet.convoys().len(), 1, "the refused convoy was not created");
+    assert_eq!(fleet.list::<Convoy>().await.len(), 1, "the refused convoy was not created");
 }

@@ -14,8 +14,8 @@ use flotilla_protocol::{
 };
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
-    ChangeRequestStatus, Clock, CrewWorkPhase, FulfilmentKind, FulfilmentRealisation, HostStatus as ResourceHostStatus, Project,
-    ReadResourceObject, ResourceProvenance, WorkflowSnapshot,
+    ChangeRequestStatus, Clock, ConvoyStatus, CrewWorkPhase, FulfilmentKind, FulfilmentRealisation, HostStatus as ResourceHostStatus,
+    Project, ReadResourceObject, ResourceProvenance, WorkPhase as ResourceWorkPhase, PROJECT_LABEL, ROLE_LABEL,
 };
 
 use flotilla_projections::fleet::FleetService;
@@ -27,7 +27,9 @@ pub(super) async fn crew_message_views(
     sessions: &Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>,
     namespace: &str,
 ) -> Result<Vec<flotilla_protocol::query::CrewMessageView>, String> {
-    let receivers = flotilla_messaging::MessageReceiverSnapshot::load(sessions.as_ref()).map_err(|error| error.to_string())?;
+    let receiver_reads = flotilla_messaging::ReceiverCatalog { convoys: reads.listed(), sessions: Arc::clone(sessions) };
+    let receivers =
+        flotilla_messaging::MessageReceiverSnapshot::load(&receiver_reads, namespace).await.map_err(|error| error.to_string())?;
     message_views(
         &*reads.listed::<flotilla_resources::Message>(),
         namespace,
@@ -44,7 +46,7 @@ mod tests {
     use flotilla_discovery_api::EnvironmentBag;
     use flotilla_protocol::{qualified_path::HostId, EvidenceFreshness, HostSummary, IssueSource, NodeInfo, Relationship, SystemInfo};
     use flotilla_provider_runtime::ProcessCommandRunner;
-    use flotilla_resources::{convoy_notes::NotePatch, convoy_reads::ConvoyRead, terminal_reads};
+    use flotilla_resources::terminal_reads;
     use flotilla_resources::{
         ChangeRequest, ChangeRequestReviewObservation, ChangeRequestSpec, ConvoyPhase, ConvoySpec, CrewWorkState, DeclaredSubject,
         DispatchQueueEntry, FulfilmentKindSpec, HostSpec, InputMeta, Observation, ObservedChangeRequestState, ObservedChecks,
@@ -110,61 +112,60 @@ mod tests {
                             [leaf.clone(), leaf]
                         })
                         .collect();
-                    path.memory().update(&launch, |notes| {
-                        notes.stalls = std::iter::once(flotilla_resources::StalledCondition {
-                            leaves,
-                            maker: None,
-                            evidence: if shared {
-                                if index % 2 == 0 {
-                                    "rate limit".into()
+                    flotilla_resources::convoy::engine::set_notes(
+                        &path,
+                        &launch,
+                        &ConvoyStatus {
+                            stalls: std::iter::once(flotilla_resources::StalledCondition {
+                                leaves,
+                                maker: None,
+                                evidence: if shared {
+                                    if index % 2 == 0 {
+                                        "rate limit".into()
+                                    } else {
+                                        " rate\n limit ".into()
+                                    }
                                 } else {
-                                    " rate\n limit ".into()
-                                }
-                            } else {
-                                format!("cause {index}")
-                            },
-                            source: flotilla_resources::StallEvidenceSource::Crew,
-                            cause: None,
-                            began_at,
-                            rung: [
-                                flotilla_resources::StallRung::Nudge,
-                                flotilla_resources::StallRung::Supervisor,
-                                flotilla_resources::StallRung::Bosun,
-                                flotilla_resources::StallRung::Governor,
-                                flotilla_resources::StallRung::Operator,
-                            ][rung],
-                            supervisor: (rung != 4).then(|| flotilla_resources::StallSupervisor {
-                                convoy: "governor".into(),
-                                vessel: "control".into(),
-                                role: "governor".into(),
-                            }),
-                            supervision_message: None,
-                            supervision_index: None,
-                            supervision_exhausted: false,
-                            reason: Some(flotilla_protocol::StallReason::Infra),
-                            proposed_disposition: Some(flotilla_protocol::StallProposedDisposition::Resume),
-                            nudge_history: vec![],
-                        })
-                        .collect()
-                    });
+                                    format!("cause {index}")
+                                },
+                                source: flotilla_resources::StallEvidenceSource::Crew,
+                                cause: None,
+                                began_at,
+                                rung: [
+                                    flotilla_resources::StallRung::Nudge,
+                                    flotilla_resources::StallRung::Supervisor,
+                                    flotilla_resources::StallRung::Bosun,
+                                    flotilla_resources::StallRung::Governor,
+                                    flotilla_resources::StallRung::Operator,
+                                ][rung],
+                                supervisor: (rung != 4).then(|| flotilla_resources::StallSupervisor {
+                                    convoy: "governor".into(),
+                                    vessel: "control".into(),
+                                    role: "governor".into(),
+                                }),
+                                supervision_message: None,
+                                supervision_index: None,
+                                supervision_exhausted: false,
+                                reason: Some(flotilla_protocol::StallReason::Infra),
+                                proposed_disposition: Some(flotilla_protocol::StallProposedDisposition::Resume),
+                                nudge_history: vec![],
+                            })
+                            .collect(),
+                            ..Default::default()
+                        },
+                    );
                     if terminal {
-                        flotilla_engine_convoys_testkit::land(&path, &home.convoy(&launch).launch).await;
+                        flotilla_engine_convoys_testkit::land(&path, &home.convoy(&launch).await).await;
                     } else {
                         stalled_launches.insert(launch, name);
                     }
                 }
             }
             for full in [false, true] {
-                let response = ReadProjections::crew_stalls(
-                    &ProjectionReads::live(&resources),
-                    home.convoys.reads().as_ref(),
-                    &*home.messages.attentions(),
-                    "flotilla",
-                    full,
-                    now,
-                )
-                .await
-                .expect("stalls");
+                let response =
+                    ReadProjections::crew_stalls(&ProjectionReads::live(&resources), &*home.messages.attentions(), "flotilla", full, now)
+                        .await
+                        .expect("stalls");
                 let obligations_per_convoy = if unrecognized { 1 } else { roles };
                 assert_eq!(response.rows.len(), count * obligations_per_convoy);
                 assert_eq!(response.full, full);
@@ -216,19 +217,28 @@ mod tests {
             supervision: None,
         };
         let launch = home
-            .admit("stalled", ConvoySpec::builder().workflow_ref("scratch".into()).project_ref("flotilla".into()).build(), snapshot)
+            .admit(
+                "stalled",
+                ConvoySpec::builder().workflow_ref("scratch".into()).project_ref("flotilla".into()).build(),
+                ConvoyStatus { workflow_snapshot: Some(snapshot), ..Default::default() },
+            )
             .await;
+        let convoys = home.reads().listed::<flotilla_resources::Convoy>();
         let path = home.convoys.path();
-        let declare = |role: &str, report: &str| NotePatch::StallCrew {
-            vessel: "work".into(),
-            role: role.into(),
-            at: flotilla_resources::clock::now(),
-            reason: flotilla_protocol::StallReason::Infra,
-            proposed_disposition: None,
-            message: report.into(),
+        let declare = |role: &str, report: &str| {
+            flotilla_resources::external_patches::mark_crew_stalled(
+                launch.clone(),
+                "work".into(),
+                role.into(),
+                flotilla_resources::clock::now(),
+                flotilla_protocol::StallReason::Infra,
+                None,
+                report.into(),
+            )
         };
         // The coder declares a stall, and its supervision opens the stall record about its seat.
-        flotilla_store::note_convoy(&path, home.convoys.reads().as_ref(), &launch, &declare("coder", "rate limit"))
+        flotilla_store::note_convoy(&path, &*convoys, "flotilla", &launch, &declare("coder", "rate limit"))
+            .await
             .expect("the coder declares");
         let project = flotilla_address::Address::project("flotilla").expect("project");
         let seat = flotilla_resources::convoy::engine::seat_address(&project, &launch, "coder").expect("the coder's seat");
@@ -252,13 +262,13 @@ mod tests {
             .expect("the stall record");
         // The reviewer declares too, and the home's note of the coder's stall ends while its record
         // stays open.
-        flotilla_store::note_convoy(&path, home.convoys.reads().as_ref(), &launch, &declare("reviewer", "needs a review"))
+        flotilla_store::note_convoy(&path, &*convoys, "flotilla", &launch, &declare("reviewer", "needs a review"))
+            .await
             .expect("the reviewer declares");
-        let end = NotePatch::EndStall { seat: Some(("work".into(), "coder".into())) };
-        flotilla_store::note_convoy(&path, home.convoys.reads().as_ref(), &launch, &end).expect("the coder's note ends");
+        let end = flotilla_resources::ConvoyStatusPatch::EndStall { seat: Some(("work".into(), "coder".into())) };
+        flotilla_store::note_convoy(&path, &*convoys, "flotilla", &launch, &end).await.expect("the coder's note ends");
         let response = ReadProjections::crew_stalls(
             &ProjectionReads::live(home.reads()),
-            home.convoys.reads().as_ref(),
             &*home.messages.attentions(),
             "flotilla",
             false,
@@ -291,23 +301,28 @@ mod tests {
             supervision: None,
         };
         let launch = home
-            .admit("stalled", ConvoySpec::builder().workflow_ref("scratch".into()).project_ref("flotilla".into()).build(), snapshot)
+            .admit(
+                "stalled",
+                ConvoySpec::builder().workflow_ref("scratch".into()).project_ref("flotilla".into()).build(),
+                ConvoyStatus { workflow_snapshot: Some(snapshot), ..Default::default() },
+            )
             .await;
+        let convoys = home.reads().listed::<flotilla_resources::Convoy>();
         let path = home.convoys.path();
         for (role, report) in [("coder", "rate limit"), ("reviewer", "needs a review")] {
-            let declare = NotePatch::StallCrew {
-                vessel: "work".into(),
-                role: role.into(),
-                at: flotilla_resources::clock::now(),
-                reason: flotilla_protocol::StallReason::Infra,
-                proposed_disposition: None,
-                message: report.into(),
-            };
-            flotilla_store::note_convoy(&path, home.convoys.reads().as_ref(), &launch, &declare).expect("the seat declares");
+            let declare = flotilla_resources::external_patches::mark_crew_stalled(
+                launch.clone(),
+                "work".into(),
+                role.into(),
+                flotilla_resources::clock::now(),
+                flotilla_protocol::StallReason::Infra,
+                None,
+                report.into(),
+            );
+            flotilla_store::note_convoy(&path, &*convoys, "flotilla", &launch, &declare).await.expect("the seat declares");
         }
         let response = ReadProjections::crew_stalls(
             &ProjectionReads::live(home.reads()),
-            home.convoys.reads().as_ref(),
             &*home.messages.attentions(),
             "flotilla",
             false,
@@ -339,16 +354,17 @@ mod tests {
                 flotilla_engine_convoys_testkit::single_agent("coder"),
             )
             .await;
-        let declare = NotePatch::StallCrew {
-            vessel: "work".into(),
-            role: "coder".into(),
-            at: flotilla_resources::clock::now(),
-            reason: flotilla_protocol::StallReason::Scope,
-            proposed_disposition: Some(flotilla_protocol::StallProposedDisposition::ReduceScope),
-            message: "needs scope".into(),
-        };
-        flotilla_store::note_convoy(&home_a.convoys.path(), home_a.convoys.reads().as_ref(), &launch, &declare)
-            .expect("the coder declares");
+        let convoys = home_a.reads().listed::<flotilla_resources::Convoy>();
+        let declare = flotilla_resources::external_patches::mark_crew_stalled(
+            launch.clone(),
+            "work".into(),
+            "coder".into(),
+            flotilla_resources::clock::now(),
+            flotilla_protocol::StallReason::Scope,
+            Some(flotilla_protocol::StallProposedDisposition::ReduceScope),
+            "needs scope".into(),
+        );
+        flotilla_store::note_convoy(&home_a.convoys.path(), &*convoys, "flotilla", &launch, &declare).await.expect("the coder declares");
         // Its supervision opens the stall record about its seat, carrying what the coder declared.
         let project = flotilla_address::Address::project("flotilla").expect("project");
         let seat = flotilla_resources::convoy::engine::seat_address(&project, &launch, "coder").expect("the coder's seat");
@@ -379,7 +395,6 @@ mod tests {
         let here = row_at(
             ReadProjections::crew_stalls(
                 &ProjectionReads::live(home_a.reads()),
-                home_a.convoys.reads().as_ref(),
                 &*home_a.messages.attentions(),
                 "flotilla",
                 false,
@@ -391,7 +406,6 @@ mod tests {
         let there = row_at(
             ReadProjections::crew_stalls(
                 &ProjectionReads::live(home_b.reads()),
-                home_b.convoys.reads().as_ref(),
                 &*home_b.messages.attentions(),
                 "flotilla",
                 false,
@@ -438,14 +452,17 @@ mod tests {
             proposed_disposition: None,
             nudge_history: Vec::new(),
         };
-        home.convoys.note(&launch, |notes| notes.stalls = std::iter::once(stall).collect());
+        flotilla_resources::convoy::engine::set_notes(
+            &home.convoys.path(),
+            &launch,
+            &ConvoyStatus { stalls: std::iter::once(stall).collect(), ..Default::default() },
+        );
         use flotilla_engine_messages::awaiting::AwaitingReplies;
         let records = AwaitingReplies::open("home-a", home.service()).expect("records");
         let seat: flotilla_address::Address = "project:flotilla/convoy:demo/role:coder".parse().expect("seat");
         assert!(!records.stalled(&seat).expect("read"), "no engine stall record at the operator rung");
         let response = ReadProjections::crew_stalls(
             &ProjectionReads::live(home.reads()),
-            home.convoys.reads().as_ref(),
             &*home.messages.attentions(),
             "flotilla",
             false,
@@ -520,7 +537,7 @@ mod tests {
                 flotilla_observation::change_request_observer::ChangeRequestObserverReads {
                     namespace: "flotilla".to_owned(),
                     change_requests: resources.listed(),
-                    convoys: Arc::clone(home.convoys.reads()),
+                    convoys: resources.listed(),
                     ownership: ownership.clone(),
                 },
                 node_id.to_string(),
@@ -530,6 +547,7 @@ mod tests {
             let subscriptions = super::super::projection_ports::LeafSubscriptionDiagnostics(LeafSubscriptionTable::new(
                 flotilla_crew::leaf_engine::LeafReads {
                     home: node_id.clone(),
+                    convoys: resources.queried(),
                     sessions: Arc::clone(home.convoys.reads()),
                     change_requests: resources.queried(),
                     issues: resources.queried(),
@@ -573,9 +591,9 @@ mod tests {
             }
         }
 
-        /// Admits convoy `name` with `spec` on this node's engine; returns the launch.
-        async fn admit(&self, name: &str, spec: ConvoySpec, workflow: WorkflowSnapshot) -> String {
-            self.home.admit(name, spec, workflow).await
+        /// Admits convoy `name` with `spec` and `status` on this node's engine; returns the launch.
+        async fn admit(&self, name: &str, spec: ConvoySpec, status: ConvoyStatus) -> String {
+            self.home.admit(name, spec, status).await
         }
 
         fn projections(&self) -> ReadProjections<'_> {
@@ -1309,7 +1327,7 @@ mod tests {
                 flotilla_engine_convoys_testkit::single_agent("coder"),
             )
             .await;
-        flotilla_engine_convoys_testkit::land(&fixture.convoy_engine, &fixture.home.convoy(&previous).launch).await;
+        flotilla_engine_convoys_testkit::land(&fixture.convoy_engine, &fixture.home.convoy(&previous).await).await;
         let explanation = fixture.projections().explain_convoy("flotilla", &launch).await.expect("explain");
         // Subject rows preserve declaration order: one, two, missing. Resource
         // list/map order does not choose these identities or their order.
@@ -1329,10 +1347,9 @@ mod tests {
             .admit(
                 "finished",
                 ConvoySpec::builder().workflow_ref("review".to_string()).project_ref("flotilla".to_string()).build(),
-                flotilla_engine_convoys_testkit::single_agent("coder"),
+                ConvoyStatus { phase: ConvoyPhase::Failed, ..flotilla_engine_convoys_testkit::single_agent("coder") },
             )
             .await;
-        fixture.convoy_engine.fail(&fixture.home.convoy(&launch).launch, "operator", "failed").await.expect("end the launch");
         let response = fixture.projections().explain_convoy("flotilla", &launch).await.expect("explanation");
         assert_eq!(response.convoy, launch);
         assert_eq!(response.phase, "Failed");
@@ -1356,22 +1373,24 @@ mod tests {
                         .project_ref("flotilla".to_string())
                         .role("start-fail".to_string())
                         .build(),
-                    flotilla_engine_convoys_testkit::single_agent("coder"),
+                    ConvoyStatus { phase, ..flotilla_engine_convoys_testkit::single_agent("coder") },
                 )
                 .await;
-            let (engine, launch) = (&fixture.convoy_engine, fixture.home.convoy(&newest).launch);
-            match phase {
-                ConvoyPhase::Abandoned => engine.abandon(&launch, "operator", "abandoned").await,
-                _ => engine.fail(&launch, "operator", "failed").await,
-            }
-            .expect("end the launch");
             let now = flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now());
             let retired = fixture.home.convoys.convoys().retire(&newest, now).expect("retire");
             assert_eq!(retired, flotilla_engine_convoys::convoys::Retirement::Retired);
         }
 
         // A verb on one convoy resolves the plain name to its newest launch.
-        assert_eq!(flotilla_store::resolve_convoy_record(fixture.lifecycles.as_ref(), "start-fail@flotilla"), Ok(newest));
+        assert_eq!(
+            flotilla_store::resolve_convoy_record(
+                &*fixture.resources.listed::<flotilla_resources::Convoy>(),
+                "flotilla",
+                "start-fail@flotilla"
+            )
+            .await,
+            Ok(newest)
+        );
         // Its project is its namespace, as admission gives a convoy of no project ref.
         let explanation =
             fixture.projections().explain_convoy("flotilla", "start-fail@flotilla").await.expect("explained by its plain name");
@@ -1382,7 +1401,9 @@ mod tests {
             .and_then(|project| project.child(flotilla_address::Kind::Convoy, "start-fail"))
             .expect("address");
         assert_eq!(
-            flotilla_store::subject_record_name(fixture.lifecycles.as_ref(), "flotilla", &address).expect("read"),
+            flotilla_store::subject_record_name(&*fixture.resources.listed::<flotilla_resources::Convoy>(), "flotilla", &address)
+                .await
+                .expect("read"),
             None,
             "a role address names no retired convoy"
         );
@@ -1409,7 +1430,7 @@ mod tests {
             .await;
         // Its crew submits the change request it opened to its pr promise.
         let engine = &fixture.convoy_engine;
-        let convoy = fixture.home.convoy(&launch).launch;
+        let convoy = fixture.home.convoy(&launch).await;
         let submission = Submission {
             reference: "cr/github.com/owner/one/42".into(),
             metadata: Default::default(),
@@ -1426,7 +1447,7 @@ mod tests {
 
         // Its merge keeps the promise and it lands; the change request has no record (the observer
         // collected it), and none is read.
-        flotilla_engine_convoys_testkit::land(&fixture.convoy_engine, &fixture.home.convoy(&launch).launch).await;
+        flotilla_engine_convoys_testkit::land(&fixture.convoy_engine, &fixture.home.convoy(&launch).await).await;
         assert_eq!(held_by().await, Some(ExplainedHolds::Ended { holds: Vec::new() }), "nothing holds it");
 
         let retired = fixture.home.convoys.convoys().retire(&launch, flotilla_schema::Timestamp::from_datetime(&now)).expect("retire");
@@ -1514,26 +1535,25 @@ mod tests {
         }
     }
 
-    /// A convoy read with `crew`, for the projections of a read alone.
-    fn read_with_crew(name: &str, crew: BTreeMap<String, BTreeMap<String, CrewWorkState>>) -> ConvoyRead {
-        let spec = ConvoySpec::builder().workflow_ref("review".into()).project_ref("flotilla".into()).build();
-        let launch = flotilla_engine_convoys_testkit::convoy(name, spec, flotilla_engine_convoys_testkit::single_agent("coder"));
-        let mut convoy = ConvoyRead::derived(launch, &BTreeMap::new(), &BTreeSet::new(), None, true);
-        convoy.crew = crew;
-        convoy
-    }
-
-    // A terminal convoy has no working crew obligations, whatever its seats read as.
+    // A terminal convoy has no working crew obligations, even when its stored
+    // record predates crew settlement. The pure projection is the consumer seam.
     #[test]
     fn terminal_convoy_has_no_unclaimed_work() {
-        let working = CrewWorkState::builder().phase(CrewWorkPhase::Working).build();
-        let mut convoy = read_with_crew("job", BTreeMap::from([("work".into(), BTreeMap::from([("coder".into(), working)]))]));
-        convoy.phase = ConvoyPhase::Active;
-        convoy.work.insert("work".into(), flotilla_resources::WorkState::builder().phase(flotilla_resources::WorkPhase::Complete).build());
-        assert_eq!(explained_unclaimed_work(&convoy, &[]).len(), 1);
-        for phase in [ConvoyPhase::Abandoned, ConvoyPhase::Landed, ConvoyPhase::Failed] {
-            convoy.phase = phase;
-            assert!(explained_unclaimed_work(&convoy, &[]).is_empty());
+        let mut status = ConvoyStatus {
+            phase: flotilla_resources::ConvoyPhase::Active,
+            work: BTreeMap::from([("work".into(), flotilla_resources::WorkState::builder().phase(ResourceWorkPhase::Complete).build())]),
+            crew_work: BTreeMap::from([(
+                "work".into(),
+                BTreeMap::from([("coder".into(), CrewWorkState::builder().phase(CrewWorkPhase::Working).build())]),
+            )]),
+            ..Default::default()
+        };
+        assert_eq!(explained_unclaimed_work(Some(&status), &[], "job").len(), 1);
+        for phase in
+            [flotilla_resources::ConvoyPhase::Abandoned, flotilla_resources::ConvoyPhase::Landed, flotilla_resources::ConvoyPhase::Failed]
+        {
+            status.phase = phase;
+            assert!(explained_unclaimed_work(Some(&status), &[], "job").is_empty());
         }
     }
 
@@ -1564,7 +1584,7 @@ mod tests {
             )
             .await;
         // The coder's work is kept: its seat is Done, the claim its ledger is owed for.
-        flotilla_engine_convoys_testkit::keep_all(&fixture.convoy_engine, &fixture.home.convoy(&launch).launch).await;
+        flotilla_engine_convoys_testkit::keep_all(&fixture.convoy_engine, &fixture.home.convoy(&launch).await).await;
         let mut summary = BTreeMap::new();
         if projection_failure {
             summary.insert("projection_error".into(), serde_json::json!("forge unavailable"));
@@ -1609,28 +1629,50 @@ mod tests {
         assert_eq!(ledger.projection_error.as_deref(), projection_failure.then_some("forge unavailable"));
     }
 
-    // Review #2681: a handed-back seat still shows its ledger, and local evidence wins over a
-    // replica regardless of list order.
+    // Review #2681: HandedBack claims must not borrow a later turn's body; local evidence
+    // wins over a replica regardless of list order. Every combination of known/legacy claim
+    // identity, matching/different bodies, before/after recording times, and both source
+    // orderings: a claim with a known digest has its ledger only if the bodies match; a legacy
+    // claim without one only if the body was recorded before the claim finished.
     #[tokio::test(start_paused = true)]
-    async fn a_handed_back_seats_ledger_is_the_local_artifact() {
-        for replica_first in [false, true] {
+    async fn ledger_artifact_selection_respects_claim_identity_and_local_authority() {
+        // (known_digest, matching, later, replica_first, present)
+        for (known_digest, matching, later, replica_first, present) in [
+            (false, false, false, false, true),
+            (false, false, false, true, true),
+            (false, false, true, false, false),
+            (false, false, true, true, false),
+            (false, true, false, false, true),
+            (false, true, false, true, true),
+            (false, true, true, false, false),
+            (false, true, true, true, false),
+            (true, false, false, false, false),
+            (true, false, false, true, false),
+            (true, false, true, false, false),
+            (true, false, true, true, false),
+            (true, true, false, false, true),
+            (true, true, false, true, true),
+            (true, true, true, false, true),
+            (true, true, true, true, true),
+        ] {
+            let row = format!("known_digest={known_digest} matching={matching} later={later} replica_first={replica_first}");
             let resources = flotilla_provisioning_testkit::EngineReads::open("home");
             let at = Utc.with_ymd_and_hms(2026, 10, 5, 12, 0, 0).single().expect("timestamp");
             let name = flotilla_resources::address::record_name(
-                &flotilla_resources::address::artifact_address("claimed#1", "coder", "decision-ledger", "claimed#1")
-                    .expect("artifact address"),
+                &flotilla_resources::address::artifact_address("claimed", "coder", "decision-ledger", "claimed").expect("artifact address"),
             )
             .expect("record name");
             let mut spec = flotilla_resources::ArtifactSpec::builder()
-                .convoy("claimed#1".into())
+                .convoy("claimed".into())
                 .producer("coder".into())
                 .kind("decision-ledger".into())
-                .subject("claimed#1".into())
-                .digest(flotilla_resources::artifact::blob_digest_of(b"ledger"))
+                .subject("claimed".into())
+                .digest(flotilla_resources::artifact::blob_digest_of(if matching { "admitted" } else { "later-body" }.as_bytes()))
                 .size(1)
                 .media_type("text/markdown".into())
                 .expires_at(at + ChronoDuration::days(1))
                 .build();
+            spec.recorded_at = Some(at + ChronoDuration::seconds(if later { 1 } else { -1 }));
             spec.summary.insert("comment_url".into(), serde_json::json!("https://example.test/local"));
             let object = resources
                 .keyed::<flotilla_resources::Artifact>()
@@ -1644,12 +1686,16 @@ mod tests {
             };
             replica.object.spec.summary.insert("comment_url".into(), serde_json::json!("https://example.test/replica"));
             let artifacts = if replica_first { vec![replica, local] } else { vec![local, replica] };
-            let claim = CrewWorkState::builder().phase(CrewWorkPhase::HandedBack).finished_at(at).build();
-            let convoy = read_with_crew("claimed", BTreeMap::from([("work".into(), BTreeMap::from([("coder".into(), claim)]))]));
-            let ledgers = explained_decision_ledgers(&convoy, &artifacts);
-            assert!(!ledgers[0].missing, "replica first: {replica_first}");
-            assert!(ledgers[0].artifact_address.is_some());
-            assert_eq!(ledgers[0].comment_url.as_deref(), Some("https://example.test/local"), "replica first: {replica_first}");
+            let mut claim = CrewWorkState::builder().phase(CrewWorkPhase::HandedBack).finished_at(at).build();
+            claim.decision_ledger_digest = known_digest.then(|| flotilla_resources::artifact::blob_digest_of(b"admitted"));
+            let status = ConvoyStatus {
+                crew_work: BTreeMap::from([("work".into(), BTreeMap::from([("coder".into(), claim)]))]),
+                ..Default::default()
+            };
+            let ledgers = explained_decision_ledgers("claimed", Some(&status), &artifacts);
+            assert_eq!(ledgers[0].missing, !present, "{row}");
+            assert_eq!(ledgers[0].artifact_address.is_some(), present, "{row}");
+            assert_eq!(ledgers[0].comment_url.as_deref(), present.then_some("https://example.test/local"), "{row}");
         }
     }
 
@@ -1658,21 +1704,25 @@ mod tests {
     #[test]
     fn comment_projection_without_artifact_remains_missing_in_explanations() {
         let claimed_at = chrono::Utc.with_ymd_and_hms(2026, 8, 21, 12, 0, 0).single().expect("timestamp");
-        let crew = BTreeMap::from([(
-            "work".to_string(),
-            BTreeMap::from([
-                ("coder".to_string(), CrewWorkState::builder().phase(CrewWorkPhase::Done).finished_at(claimed_at).build()),
-                (
-                    "reviewer".to_string(),
-                    CrewWorkState::builder()
-                        .phase(CrewWorkPhase::Done)
-                        .finished_at(claimed_at)
-                        .decision_ledger_ref("https://example.test/pull/1#comment-2".to_string())
-                        .build(),
-                ),
-            ]),
-        )]);
-        let ledgers = explained_decision_ledgers(&read_with_crew("test", crew), &[]);
+        let status = ConvoyStatus {
+            crew_work: BTreeMap::from([(
+                "work".to_string(),
+                BTreeMap::from([
+                    ("coder".to_string(), CrewWorkState::builder().phase(CrewWorkPhase::Done).finished_at(claimed_at).build()),
+                    (
+                        "reviewer".to_string(),
+                        CrewWorkState::builder()
+                            .phase(CrewWorkPhase::Done)
+                            .finished_at(claimed_at)
+                            .decision_ledger_ref("https://example.test/pull/1#comment-2".to_string())
+                            .build(),
+                    ),
+                ]),
+            )]),
+            ..Default::default()
+        };
+
+        let ledgers = explained_decision_ledgers("test", Some(&status), &[]);
         assert_eq!(ledgers.len(), 2);
         assert!(ledgers.iter().any(|ledger| ledger.role == "coder" && ledger.missing && ledger.comment_url.is_none()));
         assert!(ledgers.iter().any(|ledger| {
@@ -1811,12 +1861,14 @@ mod tests {
             let fixture = ProjectionFixture::new();
             flotilla_engine_messages_testkit::designate_fleet(&fixture.resources, "flotilla").await;
             let mut target = flotilla_engine_convoys_testkit::convoy(
+                "flotilla",
                 "target",
                 ConvoySpec::builder().workflow_ref("scratch".into()).project_ref("flotilla".into()).role("guide".into()).build(),
                 flotilla_engine_convoys_testkit::single_agent("coder"),
             );
+            target.metadata.labels = BTreeMap::from([(PROJECT_LABEL.into(), "flotilla".into()), (ROLE_LABEL.into(), "guide".into())]);
             // It is the current generation of the standing role.
-            target.admission.provenance = BTreeMap::from([(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "guide".into())]);
+            target.metadata.annotations = BTreeMap::from([(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "guide".into())]);
             let launch = fixture.home.convoys.launch(target).await;
             let primitives = fixture.home.messages.primitives();
             let admit = |name: String, receiver: String| {

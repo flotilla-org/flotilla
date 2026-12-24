@@ -2,7 +2,6 @@
 //! or a drydockd (#5159). Each behaviour is written once and run over both.
 
 use crate::{message_delivery::operator_message, text};
-use flotilla_resources::convoy_reads::ConvoyRead;
 use std::time::Duration;
 
 use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
@@ -10,7 +9,7 @@ use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_CLOUD_FULFILMENT_KIND, DUMMY_
 use flotilla_environment::environment::dummy::{AGENT_HELLO, DUMMY_MEMORY_BYTES, DUMMY_MEMORY_LIMIT_BYTES};
 use flotilla_protocol::{environment::EnvironmentRuntimeObservation, table::Row, CommandAction, CommandValue};
 use flotilla_provider_runtime::probe::PROBE_TIMEOUT;
-use flotilla_resources::ConvoyPhase;
+use flotilla_resources::{Convoy, ConvoyPhase, ResourceObject};
 
 /// Runs each behaviour, given the fulfilment kind its vessels are placed by, over both providers.
 macro_rules! over_both_providers {
@@ -67,8 +66,10 @@ async fn a_leftover_environment_is_reclaimed_after_its_grace(kind: &str) {
 }
 
 async fn landed(daemon: &TestDaemon, convoy: &str) {
-    let in_phase = |found: &ConvoyRead| found.launch.name == convoy && found.phase == ConvoyPhase::Landed;
-    daemon.wait_convoy("Landed", in_phase).await;
+    let in_phase = |found: &ResourceObject<Convoy>| {
+        found.metadata.name == convoy && found.status.as_ref().is_some_and(|status| status.phase == ConvoyPhase::Landed)
+    };
+    daemon.wait("Landed", in_phase).await;
 }
 
 // A restarted daemon finds its running vessels again: the vendor's backings and
@@ -78,9 +79,7 @@ async fn a_restarted_daemon_adopts_its_running_vessels(kind: &str) {
     let daemon = TestDaemon::builder().agent("turn_delay_ms = 5000").start().await;
     let convoy = daemon.dispatch(CrewMix::Coder, kind).await;
     let name = realised(&daemon).await;
-    // Its first hook has been answered, so none is under way when the daemon restarts.
-    let working = |row: &crate::Row| text(row, "convoy") == convoy && text(row, "activity") == "Working";
-    daemon.wait_row("a working coder", "agent_session", "", working).await;
+    daemon.wait("a launched coder", |_: &ResourceObject<Convoy>| daemon.counts().sessions_launched == 1).await;
     let daemon = daemon.restart().await;
     landed(&daemon, &convoy).await;
     let counts = daemon.counts();
@@ -117,7 +116,8 @@ impl WaitingCrew {
         let builder = TestDaemon::builder().agent("stall_rate = 1.0").change_request("merge_after_ms = 86400000");
         let daemon = builder.session_log_store(true).start().await;
         let convoy = daemon.dispatch(CrewMix::Coder, kind).await;
-        daemon.wait_convoy("a stalled crew", |found: &ConvoyRead| found.stalls().next().is_some()).await;
+        let stalled = |found: &ResourceObject<Convoy>| found.status.as_ref().is_some_and(|status| status.stalled.is_some());
+        daemon.wait("a stalled crew", stalled).await;
         // Its turn ends with its Stop hook, after the stall: a restart before then would cut that hook off.
         let idle = |row: &Row| (text(row, "activity"), text(row, "activity_cause")) == ("Idle", "Stop");
         daemon.wait_row("the crew's hooks report it idle", "agent_session", "", idle).await;
@@ -207,8 +207,10 @@ async fn a_silent_agent_holds_up_no_other_crew_at_a_daemon_start(kind: &str) {
     };
     let beside = crew.daemon.wait_row("a second vessel", "environment", "", other).await;
     let beside = text(&beside, "resource.name").to_owned();
-    let settled = |found: &ConvoyRead| found.name() == silent && found.stalls().next().is_some();
-    crew.daemon.wait_convoy("the second crew stalled", settled).await;
+    let settled = |found: &ResourceObject<Convoy>| {
+        found.metadata.name == silent && found.status.as_ref().is_some_and(|status| status.stalled.is_some())
+    };
+    crew.daemon.wait("the second crew stalled", settled).await;
     crew.daemon.wait_row("both idle", "agent_session", "", |row| text(row, "convoy") == silent && text(row, "activity") == "Idle").await;
     assert!(crew.daemon.vendor().silence_agent(&beside, true));
     let turns = crew.daemon.counts().turns_received;

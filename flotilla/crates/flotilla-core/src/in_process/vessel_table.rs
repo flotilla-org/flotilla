@@ -7,16 +7,14 @@ use flotilla_protocol::table::Row;
 use flotilla_resources::{
     lifecycle_reads::LifecycleReads,
     vessel_reads::{self, VesselRead},
+    Convoy, Resource,
 };
-use flotilla_schema::{ColumnType, Described, TableSet};
-use flotilla_store::{ConvoyIdentity, CONVOYS, VESSELS};
+use flotilla_schema::{ColumnType, Described, Layout, TableSet};
+use flotilla_store::{ConvoyIdentity, VESSELS};
 use serde_json::json;
 use tokio::sync::watch;
 
-use super::{
-    crew_changes_count::CrewChangesCount,
-    memory_tables::{layout, Column, MemoryTable},
-};
+use super::{crew_changes_count::CrewChangesCount, memory_tables::MemoryTable};
 
 const NAME: &str = "metadata.name";
 const CONVOY: &str = "convoy";
@@ -26,7 +24,8 @@ const WORK: &str = "spec.vessel_name";
 const PHASE: &str = "status.phase";
 const CREATED: &str = "metadata.creationTimestamp";
 
-const COLUMNS: &[Column] = &[
+/// The columns beside the key, each with its title and whether every row has it.
+const COLUMNS: &[(&str, ColumnType, bool, &str)] = &[
     (ADDRESS, ColumnType::Text, false, "Address"),
     (CONVOY, ColumnType::Text, false, "Parent"),
     (CONVOY_NAME, ColumnType::Text, true, "Convoy"),
@@ -54,14 +53,25 @@ impl VesselTable {
 
 impl MemoryTable for VesselTable {
     fn description(&self) -> TableSet {
-        let mut layout = layout(VESSELS, NAME, COLUMNS, &[ADDRESS, CONVOY]);
+        let mut layout = Layout::description(VESSELS);
+        layout.key(|layout| {
+            layout.column(NAME, ColumnType::Text, true);
+            layout.property("title", json!("Name"));
+        });
+        for (name, ty, required, title) in COLUMNS {
+            layout.column(name, ty.clone(), *required);
+            layout.property("title", json!(title));
+            if matches!(*name, ADDRESS | CONVOY) {
+                layout.address();
+            }
+        }
         layout.subject(flotilla_address::Kind::Vessel, ADDRESS);
         let mut set = layout.finish();
         set.kind = "Vessel".into();
         set.tables[0].described.extend([
             Described::Role { column: PHASE, role: "state" },
             Described::Role { column: WORK, role: "caption" },
-            Described::Parent { column: CONVOY_NAME, table: CONVOYS, key: NAME },
+            Described::Parent { column: CONVOY_NAME, table: Convoy::API_PATHS.plural, key: NAME },
         ]);
         set
     }

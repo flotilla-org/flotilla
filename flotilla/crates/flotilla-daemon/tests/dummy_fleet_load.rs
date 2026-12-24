@@ -41,7 +41,6 @@
 //! It measures real throughput, latency and memory on a multi-thread runtime, so every
 //! wait, deadline and timestamp in it reads the real clock by design.
 
-use flotilla_resources::convoy_reads::ConvoyRead;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     path::PathBuf,
@@ -73,11 +72,8 @@ use flotilla_observation::forge_observation::NO_READY_FORGE_OBSERVER;
 use flotilla_protocol::{commands::CommandValue, CommandAction, HostName};
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
-    checkout_records::Launches,
-    convoy_reads,
-    crew_changes::{self, CrewChange},
-    lifecycle_reads::LifecycleReads,
-    terminal_reads, vessel_reads, ConvoyPhase, Host, Message, ReadWatchEvent, Repository,
+    checkout_records::Launches, terminal_reads, vessel_reads, Convoy, ConvoyPhase, Host, Message, ReadWatchEvent, Repository,
+    ResourceProvenance,
 };
 use flotilla_schema::{Cause, CodeEnum, KindCode, KindSpec};
 use flotilla_schema_sqlite::stream::{Frame, Service};
@@ -233,7 +229,7 @@ async fn start_home(root: &std::path::Path, index: usize, dummy_fleet: &str, opt
     // What the harness reads to seed and observe the fleet counts for it, apart from the fleet's own work.
     attributed(caller("load harness"), async {
         seed(&reads, &operator, fleet.config()).await;
-        watch_convoys(daemon.lifecycle_reads(), Arc::clone(&view), admissions);
+        watch_convoys(&reads, Arc::clone(&view), admissions).await;
         watch_messages(&reads, Arc::clone(&view)).await;
     })
     .await;
@@ -302,39 +298,48 @@ async fn seed(reads: &ResourceReads, port: &Operator, config: &flotilla_config::
 }
 
 /// Track the driver's local convoys, and time replicas arriving from other homes.
-fn watch_convoys(reads: Arc<dyn LifecycleReads>, view: Arc<HomeView>, admissions: Admissions) {
-    let mut changes = crew_changes::changes(Arc::clone(&reads));
+async fn watch_convoys(reads: &ResourceReads, view: Arc<HomeView>, admissions: Admissions) {
+    let mut events = reads.listed::<Convoy>().watch(NAMESPACE).await.expect("convoy watch");
+    let convoys = reads.keyed::<Convoy>();
     tokio::spawn(inherit(async move {
         let mut replicated = HashSet::new();
-        while let Some(change) = changes.next().await {
-            // One that ended and retired is read by name, with how it ended.
-            let changed = match (&change, change.convoy()) {
-                (CrewChange::Every, _) => convoy_reads::listed(reads.as_ref()).map(|read| read.convoys),
-                (_, Some(name)) => convoy_reads::get(reads.as_ref(), name).map(|convoy| convoy.into_iter().collect()),
+        while let Some(event) = events.next().await {
+            let source = match event {
+                Ok(ReadWatchEvent::Added(source) | ReadWatchEvent::Modified(source)) => source,
+                // A convoy that ended and retired between two of the watch's reads leaves the
+                // listing without its end being listed: read by name, it reads with how it ended.
+                Ok(ReadWatchEvent::Deleted(source)) if source.provenance == ResourceProvenance::Local => {
+                    match convoys.get_read(NAMESPACE, &source.object.metadata.name).await {
+                        Ok(ended) => ended,
+                        Err(_) => continue,
+                    }
+                }
                 _ => continue,
             };
-            for convoy in changed.expect("the changed convoys") {
-                if convoy.here {
-                    if let Some(stalled) = convoy.stalled() {
+            let convoy = source.object;
+            match source.provenance {
+                ResourceProvenance::Local => {
+                    if let Some(stalled) = convoy.status.as_ref().and_then(|status| status.stalled.as_ref()) {
                         if stalled.evidence.contains(NO_READY_FORGE_OBSERVER) {
                             view.observer_failure_sightings.fetch_add(1, Ordering::Relaxed);
-                            println!("observer_failure convoy={} evidence={}", convoy.launch.name, stalled.evidence);
+                            println!("observer_failure convoy={} evidence={}", convoy.metadata.name, stalled.evidence);
                         }
                     }
-                    admissions.lock().expect("admissions").entry(convoy.launch.name.clone()).or_insert_with(tokio::time::Instant::now);
-                    let state = state_of(convoy.phase);
+                    admissions.lock().expect("admissions").entry(convoy.metadata.name.clone()).or_insert_with(tokio::time::Instant::now);
+                    let state = convoy.status.as_ref().map_or(ConvoyState::Open, |status| state_of(status.phase));
                     // An ended convoy's progress says why it ended, for an unexpected end's report.
-                    let ending = if state.ended() {
-                        let (message, disposition) = (convoy.message(), convoy.disposition());
-                        format!(" message={message:?} disposition={disposition:?} work={:?} crew={:?}", convoy.work, convoy.crew)
-                    } else {
-                        String::new()
+                    let ending = match convoy.status.as_ref().filter(|_| state.ended()) {
+                        Some(status) => format!(
+                            " message={:?} disposition={:?} work={:?} crew={:?}",
+                            status.message, status.disposition, status.work, status.crew_work
+                        ),
+                        None => String::new(),
                     };
                     let observation = ConvoyObservation {
-                        name: convoy.role().to_owned(),
+                        name: convoy.spec.role.clone(),
                         state,
-                        progress: format!("resource={} {}{ending}", convoy.launch.name, place_of(&convoy)),
-                        stall: convoy.stalled().map(|stall| stall.evidence.clone()),
+                        progress: format!("resource={} {}{ending}", convoy.metadata.name, place_of(&convoy)),
+                        stall: convoy.status.as_ref().and_then(|status| status.stalled.as_ref()).map(|stall| stall.evidence.clone()),
                         expects_stall: false,
                         expected_end: ConvoyState::Delivered,
                     };
@@ -343,20 +348,23 @@ fn watch_convoys(reads: Arc<dyn LifecycleReads>, view: Arc<HomeView>, admissions
                     }
                     {
                         let mut convoys = view.convoys.lock().expect("convoys");
-                        if convoys.get(convoy.role()).is_none_or(|(_, previous)| *previous != observation) {
+                        if convoys.get(&convoy.spec.role).is_none_or(|(_, previous)| *previous != observation) {
                             view.changes.lock().expect("changes").push(observation.clone());
                         }
-                        convoys.insert(convoy.role().to_owned(), (convoy.launch.name.clone(), observation));
+                        convoys.insert(convoy.spec.role.clone(), (convoy.metadata.name.clone(), observation));
                     }
                     let mut places = view.places.lock().expect("places");
                     if state.ended() {
-                        places.remove(convoy.role());
+                        places.remove(&convoy.spec.role);
                     } else {
-                        places.insert(convoy.role().to_owned(), place_of(&convoy));
+                        places.insert(convoy.spec.role.clone(), place_of(&convoy));
                     }
-                } else if replicated.insert(convoy.launch.name.clone()) {
-                    if let Some(admitted) = admissions.lock().expect("admissions").get(&convoy.launch.name) {
-                        view.replication_lag.record(admitted.elapsed());
+                }
+                ResourceProvenance::Replica { .. } => {
+                    if replicated.insert(convoy.metadata.name.clone()) {
+                        if let Some(admitted) = admissions.lock().expect("admissions").get(&convoy.metadata.name) {
+                            view.replication_lag.record(admitted.elapsed());
+                        }
                     }
                 }
             }
@@ -457,13 +465,14 @@ fn watch_engine_messages(service: Arc<Service>, view: Arc<HomeView>) {
     });
 }
 
-fn place_of(convoy: &ConvoyRead) -> String {
-    let mut place = format!("{:?}", convoy.phase);
-    if convoy.stalled().is_some() {
+fn place_of(convoy: &flotilla_resources::ResourceObject<Convoy>) -> String {
+    let Some(status) = convoy.status.as_ref() else { return "admitted".into() };
+    let mut place = format!("{:?}", status.phase);
+    if status.stalled.is_some() {
         place.push_str(" · stalled");
     }
     let crews =
-        convoy.crew.values().flat_map(|roles| roles.iter().map(|(role, work)| format!("{role} {:?}", work.phase))).collect::<Vec<_>>();
+        status.crew_work.values().flat_map(|roles| roles.iter().map(|(role, work)| format!("{role} {:?}", work.phase))).collect::<Vec<_>>();
     if !crews.is_empty() {
         place.push_str(" · ");
         place.push_str(&crews.join(", "));
@@ -914,15 +923,17 @@ async fn receiver_snapshot_decode_measurement() {
     assert!(report.ramp.reached, "{:?}", report.ramp);
     assert!(report.window.delivered >= 3, "{:?}", report.window);
     // The receiver reads count under their own caller, apart from controller traffic.
+    let reads = fleet.homes[0].daemon.resource_reads();
     let sessions = fleet.homes[0].daemon.lifecycle_reads();
+    let receivers = flotilla_messaging::ReceiverCatalog { convoys: reads.listed(), sessions: Arc::clone(&sessions) };
     let crew = terminal_reads::listed(sessions.as_ref()).expect("terminals").into_iter().find(|session| session.convoy().is_some());
     let crew = crew.expect("crew terminal");
     let (convoy, work) = (crew.convoy().expect("its convoy"), crew.work().expect("its work"));
     let address = format!("{NAMESPACE}/{convoy}/{work}/{}", crew.role());
     let full = Arc::new(CallerReads::default());
-    attributed(Arc::clone(&full), async { MessageReceiverSnapshot::load(sessions.as_ref()) }).await.expect("full snapshot");
+    attributed(Arc::clone(&full), MessageReceiverSnapshot::load(&receivers, NAMESPACE)).await.expect("full snapshot");
     let targeted = Arc::new(CallerReads::default());
-    attributed(Arc::clone(&targeted), async { MessageReceiverSnapshot::load_for_addresses(sessions.as_ref(), &[address]) })
+    attributed(Arc::clone(&targeted), MessageReceiverSnapshot::load_for_addresses(&receivers.reads(), NAMESPACE, &[address]))
         .await
         .expect("scoped snapshot");
     let rows = |reads: &CallerReads| -> u64 {

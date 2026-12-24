@@ -1,7 +1,6 @@
 //! A started convoy's result or question reaches the seat that started it as its next turn, and
 //! `convoy.wait` answers an outside caller with the same (#4969). Every test drives a real daemon
 //! as an operator through the verb route, on virtual time.
-use flotilla_resources::convoy_reads::ConvoyRead;
 use std::time::Duration;
 
 use flotilla_client::DaemonEndpoint;
@@ -13,7 +12,7 @@ use flotilla_dummy_fleet::{
     catalog::{self, DUMMY_FULFILMENT_KIND},
     SCRIPT_LINE_PREFIX,
 };
-use flotilla_resources::{ConvoyPhase, ResourceObject};
+use flotilla_resources::{Convoy, ConvoyPhase, ResourceObject};
 use serde_json::{json, Value};
 
 /// A daemon whose main socket an operator's verbs are sent through, and that socket.
@@ -111,9 +110,9 @@ impl Fleet {
     }
 
     /// The convoy record of task `name`.
-    async fn convoy(&self, name: &str) -> ConvoyRead {
-        let convoys = self.fleet.convoys();
-        convoys.into_iter().find(|convoy| convoy.role() == name).unwrap_or_else(|| panic!("no convoy {name}"))
+    async fn convoy(&self, name: &str) -> ResourceObject<Convoy> {
+        let convoys = self.fleet.list::<Convoy>().await;
+        convoys.into_iter().find(|convoy| convoy.spec.role == name).unwrap_or_else(|| panic!("no convoy {name}"))
     }
 
     /// The bodies of the messages whose body begins with `headline`.
@@ -126,8 +125,8 @@ impl Fleet {
     }
 }
 
-fn landed(name: &str) -> impl Fn(&ConvoyRead) -> bool + '_ {
-    move |convoy| convoy.launch.name == name && convoy.phase == ConvoyPhase::Landed
+fn landed(name: &str) -> impl Fn(&ResourceObject<Convoy>) -> bool + '_ {
+    move |convoy| convoy.metadata.name == name && convoy.status.as_ref().is_some_and(|status| status.phase == ConvoyPhase::Landed)
 }
 
 // Behaviour (#4969): a crew starts a child task and ends its turn. The child asks a question by
@@ -139,8 +138,8 @@ fn landed(name: &str) -> impl Fn(&ConvoyRead) -> bool + '_ {
 async fn a_starting_seat_is_told_its_childs_question_and_then_its_report() {
     let fleet = fleet().await;
     let parent = fleet.start("parent", "delegator ask=Which-file-decides-X?").await;
-    let parent_record = fleet.convoy("parent").await.launch.name;
-    fleet.fleet.wait_convoy("the starter Landed", landed(&parent_record)).await;
+    let parent_record = fleet.convoy("parent").await.metadata.name;
+    fleet.fleet.wait("the starter Landed", landed(&parent_record)).await;
 
     let asked = fleet.told("Child ").await.into_iter().filter(|body| body.contains(" asks: ")).collect::<Vec<_>>();
     let [asked] = asked.try_into().unwrap_or_else(|asked| panic!("one question turn: {asked:?}"));
@@ -234,7 +233,7 @@ async fn a_wait_answers_a_question_at_once_and_otherwise_at_its_timeout() {
 async fn an_outside_caller_answers_a_waited_question_and_the_child_receives_it() {
     let fleet = fleet().await;
     let asking = fleet.start("asking", "reporter ask=Which-file?").await;
-    let record = fleet.convoy("asking").await.launch.name;
+    let record = fleet.convoy("asking").await.metadata.name;
     let mut asked = Value::Null;
     for _ in 0..40 {
         let began = tokio::time::Instant::now();
@@ -293,8 +292,8 @@ async fn a_person_at_another_home_waits_on_a_convoy_answers_it_and_reads_its_rep
     let (here, there) = two_homes().await;
     TestDaemon::trust(&here.fleet, &there.fleet).await;
     let asking = there.start("asking", "reporter ask=Which-file?").await;
-    let record = there.convoy("asking").await.launch.name;
-    here.fleet.wait_convoy("the convoy's copy here", |convoy: &ConvoyRead| convoy.launch.name == record).await;
+    let record = there.convoy("asking").await.metadata.name;
+    here.fleet.wait("the convoy's copy here", |convoy: &ResourceObject<Convoy>| convoy.metadata.name == record).await;
     let mut asked = Value::Null;
     for _ in 0..40 {
         asked = here.wait(&asking, 30).await;
@@ -337,8 +336,8 @@ async fn one_wait_spans_convoys_of_two_homes() {
     let own = here.start("own", "reporter ask=Which-line?").await;
     let quiet = here.start("quiet", "supervisor").await;
     TestDaemon::trust(&here.fleet, &there.fleet).await;
-    let copy = here.fleet.wait_convoy("the convoy's copy here", |convoy: &ConvoyRead| convoy.role() == "elsewhere").await;
-    let home = |convoy: &ConvoyRead| convoy.origin().map(str::to_owned);
+    let copy = here.fleet.wait("the convoy's copy here", |convoy: &ResourceObject<Convoy>| convoy.spec.role == "elsewhere").await;
+    let home = |convoy: &ResourceObject<Convoy>| convoy.metadata.annotations.get(flotilla_resources::ORIGIN_ROOT_ANNOTATION).cloned();
     assert_eq!((home(&copy), home(&here.convoy("own").await)), (Some(there.fleet.home()), None), "each at its own home");
     for (named, asks) in
         [([&quiet, &elsewhere], [None, Some("Which file?")]), ([&own, &elsewhere], [Some("Which line?"), Some("Which file?")])]
@@ -375,8 +374,8 @@ async fn a_wait_whose_convoys_home_is_unreachable_says_so_and_answers_from_its_c
     // Linked without trust: each home's records replicate, but Tender holds no way to call it.
     let _linked = TestDaemon::link(&here.fleet, &there.fleet).await;
     let child = there.start("child", "reporter").await;
-    let record = there.convoy("child").await.launch.name;
-    here.fleet.wait_convoy("the child's copy Landed here", landed(&record)).await;
+    let record = there.convoy("child").await.metadata.name;
+    here.fleet.wait("the child's copy Landed here", landed(&record)).await;
     let answer = here.wait(&child, 1).await;
     assert_eq!(answer["phase"], json!("Landed"), "{answer}");
     assert!(answer["unreached"].as_str().unwrap_or_default().contains("there's front door"), "names the home: {answer}");
@@ -396,7 +395,7 @@ async fn a_wait_takes_durations_and_says_when_it_cut_one() {
     TestDaemon::trust(&here.fleet, &there.fleet).await;
     // A crew that waits for turns and never acts: once settled, its convoy stops changing.
     let quiet = there.start("quiet", "supervisor").await;
-    here.fleet.wait_convoy("the convoy's copy here", |convoy: &ConvoyRead| convoy.role() == "quiet").await;
+    here.fleet.wait("the convoy's copy here", |convoy: &ResourceObject<Convoy>| convoy.spec.role == "quiet").await;
     for (at, timeout, seconds, cut) in [(&there, "90s", 90, false), (&here, "5m", 180, true)] {
         let mut ran = false;
         for _ in 0..20 {
@@ -429,7 +428,7 @@ async fn a_wait_that_answers_failed_says_why() {
     here.fleet.vendor().refuse_provisioning(true);
     for (at, name) in [(&there, "failing-there"), (&here, "failing-here")] {
         let failing = there.start(name, "reporter").await;
-        here.fleet.wait_convoy("the convoy's copy here", |convoy: &ConvoyRead| convoy.role() == name).await;
+        here.fleet.wait("the convoy's copy here", |convoy: &ResourceObject<Convoy>| convoy.spec.role == name).await;
         let mut answer = Value::Null;
         for _ in 0..40 {
             answer = at.wait(&failing, 30).await;

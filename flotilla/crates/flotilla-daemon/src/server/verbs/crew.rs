@@ -24,10 +24,7 @@ use flotilla_address::{Address, Kind};
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_messaging::MessageReceiverSnapshot;
 use flotilla_protocol::{CallerCrew, CommandCaller};
-use flotilla_resources::{
-    convoy_reads::{self, ConvoyRead},
-    terminal_reads, Project, StallSupervisor,
-};
+use flotilla_resources::{terminal_reads, Convoy, Project, ReadResourceObject, StallSupervisor};
 use flotilla_store::{CascadeDeclarations, ConvoyName};
 use flotilla_verbs::{CrewGrant, VerbDeclaration};
 
@@ -65,8 +62,7 @@ impl Subjects<'_> {
     async fn allows(&self, grants: &[CrewGrant], subject: &Address) -> Result<(), String> {
         match subject.kind() {
             Kind::Convoy => {
-                let reads = self.daemon.lifecycle_reads();
-                let convoy = ConvoyName::of(subject).lookup(reads.as_ref())?.ok_or_else(|| NOT_HELD.to_string())?;
+                let convoy = self.convoy(subject).await?.ok_or_else(|| NOT_HELD.to_string())?;
                 self.convoy_allows(grants, &convoy).await
             }
             Kind::Project => self.project_allows(grants, subject.name()).await,
@@ -76,24 +72,24 @@ impl Subjects<'_> {
     }
 
     /// The first grant that admits `convoy`, else the reason the most specific one gives.
-    async fn convoy_allows(&self, grants: &[CrewGrant], convoy: &ConvoyRead) -> Result<(), String> {
+    async fn convoy_allows(&self, grants: &[CrewGrant], convoy: &ReadResourceObject<Convoy>) -> Result<(), String> {
         let mut reasons = Vec::new();
         for grant in grants {
             let reason = match grant {
-                CrewGrant::Own if convoy.name() == self.crew.convoy => return Ok(()),
+                CrewGrant::Own if convoy.object.metadata.name == self.crew.convoy => return Ok(()),
                 CrewGrant::Own => "not this crew's convoy",
-                CrewGrant::Started => match self.started(convoy)? {
+                CrewGrant::Started => match self.started(convoy).await? {
                     Started::Yes => return Ok(()),
                     Started::No => NOT_STARTED,
                     Started::Unknown => STARTER_NOT_HELD,
                 },
-                CrewGrant::Project => match self.own_project()? {
-                    Some(project) if project == convoy.launch.project => return Ok(()),
+                CrewGrant::Project => match self.own_project().await? {
+                    Some(project) if project == convoy.object.spec.project_ref => return Ok(()),
                     Some(_) => "foreign project",
                     None => OWN_NOT_HELD,
                 },
-                CrewGrant::Supervised => match supervised_project(self.daemon, self.crew, Some(convoy.name())).await {
-                    Some(project) if project == convoy.launch.project => return Ok(()),
+                CrewGrant::Supervised => match supervised_project(self.daemon, self.crew, Some(&convoy.object.metadata.name)).await {
+                    Some(project) if project == convoy.object.spec.project_ref => return Ok(()),
                     Some(_) => "foreign project",
                     None => "not the project's current supervisor",
                 },
@@ -108,7 +104,7 @@ impl Subjects<'_> {
         let mut reasons = Vec::new();
         for grant in grants {
             let reason = match grant {
-                CrewGrant::Project => match self.own_project()? {
+                CrewGrant::Project => match self.own_project().await? {
                     Some(own) if own == project => return Ok(()),
                     Some(_) => "not this crew's project",
                     None => OWN_NOT_HELD,
@@ -144,16 +140,15 @@ impl Subjects<'_> {
     /// ends at a convoy no seat started. The seat's own convoy is not one it started. A convoy's
     /// starter is fixed when it is admitted, so a held convoy with none was started by no seat;
     /// a convoy up the chain that this host holds no copy of yet leaves it unknown (#5113).
-    fn started(&self, convoy: &ConvoyRead) -> Result<Started, String> {
-        let mut seen = BTreeSet::from([convoy.launch.name.clone()]);
-        let reads = self.daemon.lifecycle_reads();
-        let mut current = convoy.clone();
+    async fn started(&self, convoy: &ReadResourceObject<Convoy>) -> Result<Started, String> {
+        let mut seen = BTreeSet::from([convoy.object.metadata.name.clone()]);
+        let mut current = convoy.object.clone();
         // Followed to any depth: a convoy seen twice is a cycle in damaged records, and ends it.
         loop {
-            if current.launch.name == self.crew.convoy {
+            if current.metadata.name == self.crew.convoy {
                 return Ok(Started::No);
             }
-            let Some(starter) = current.launch.started_by.as_ref() else { return Ok(Started::No) };
+            let Some(starter) = current.spec.started_by.as_ref() else { return Ok(Started::No) };
             let Ok(session) = starter.session.parse::<Address>() else { return Ok(Started::No) };
             let Some(parent) = session.get(Kind::Convoy) else { return Ok(Started::No) };
             if parent == self.crew.convoy {
@@ -164,16 +159,30 @@ impl Subjects<'_> {
             if !seen.insert(parent.to_owned()) {
                 return Ok(Started::No);
             }
-            // Its starter's convoy not held here, who started that one is not known here.
-            let Some(parent) = convoy_reads::get(reads.as_ref(), parent)? else { return Ok(Started::Unknown) };
-            current = parent;
+            let reads = self.daemon.resource_reads();
+            match reads.keyed::<Convoy>().get_read(&self.crew.namespace, parent).await {
+                Ok(parent) => current = parent.object,
+                // Its starter's convoy is not held here: who started that one is not known here.
+                Err(flotilla_resources::ResourceError::NotFound { .. }) => return Ok(Started::Unknown),
+                Err(error) => return Err(error.to_string()),
+            }
         }
+    }
+
+    async fn convoy(&self, address: &Address) -> Result<Option<ReadResourceObject<Convoy>>, String> {
+        let convoys = self.daemon.resource_reads().queried::<Convoy>();
+        ConvoyName::of(address).lookup(convoys.as_ref(), &self.crew.namespace).await
     }
 
     /// The project this crew's convoy works in, as this host holds the convoy: its own record or
     /// its home's copy. None where it holds neither.
-    fn own_project(&self) -> Result<Option<String>, String> {
-        convoy_reads::project_of(self.daemon.lifecycle_reads().as_ref(), &self.crew.convoy)
+    async fn own_project(&self) -> Result<Option<String>, String> {
+        let reads = self.daemon.resource_reads();
+        match reads.keyed::<Convoy>().get_read(&self.crew.namespace, &self.crew.convoy).await {
+            Ok(convoy) => Ok(Some(convoy.object.spec.project_ref)),
+            Err(flotilla_resources::ResourceError::NotFound { .. }) => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
     }
 }
 
@@ -227,19 +236,21 @@ async fn binding(daemon: &InProcessDaemon, crew: &CallerCrew, target: Option<&st
     let reads = daemon.resource_reads();
     // The crew's convoy and session as this host holds them, their homes' copies included: the
     // crew runs where its vessel is placed, which need not be either's home (#5078).
-    let lifecycles = daemon.lifecycle_reads();
-    let project = convoy_reads::held(lifecycles.as_ref(), &crew.convoy)?.launch.project;
+    let convoy = reads.keyed::<Convoy>().get_read(&crew.namespace, &crew.convoy).await.map_err(|e| e.to_string())?.object;
+    let project = convoy.spec.project_ref;
     let Some(terminal) = crew.terminal_session.as_ref() else { return Ok(None) };
-    let session = terminal_reads::get(lifecycles.as_ref(), terminal)?;
+    let session = terminal_reads::get(daemon.lifecycle_reads().as_ref(), terminal)?;
     let session = session.ok_or_else(|| format!("terminal session {terminal} is not held here"))?;
     let (Some(holder_convoy), Some(work)) = (session.convoy(), session.work()) else { return Ok(None) };
     let seat = StallSupervisor { convoy: holder_convoy.into(), vessel: work.into(), role: session.role().into() };
     let projects = reads.listed::<Project>().listed(&crew.namespace).await.map_err(|e| e.to_string())?;
-    let convoys = convoy_reads::listed(lifecycles.as_ref())?.convoys;
+    let convoys = reads.listed::<Convoy>().listed(&crew.namespace).await.map_err(|e| e.to_string())?;
     let declarations =
         CascadeDeclarations::load(&crate::kind_reads::cascade_catalog(&reads), &crew.namespace).await.map_err(|e| e.to_string())?;
-    let receivers = MessageReceiverSnapshot::load(lifecycles.as_ref()).map_err(|e| e.to_string())?;
-    let target = target.and_then(|name| convoys.iter().find(|convoy| convoy.name() == name));
+    let receivers = MessageReceiverSnapshot::load(&crate::kind_reads::receiver_catalog(&reads, daemon.lifecycle_reads()), &crew.namespace)
+        .await
+        .map_err(|e| e.to_string())?;
+    let target = target.and_then(|name| convoys.iter().map(|source| &source.object).find(|convoy| convoy.metadata.name == name));
     let supervises = flotilla_crew::leaf_engine::supervises(&receivers, &declarations, &project, &projects, &convoys, target, &seat)?;
     Ok(supervises.then_some(project))
 }

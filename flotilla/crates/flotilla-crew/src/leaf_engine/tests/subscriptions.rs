@@ -57,26 +57,32 @@ fn coder_needs_input(case: &Case) {
 #[tokio::test(start_paused = true)]
 async fn missing_resumed_session_does_not_suppress_supervision_forever() {
     let case = project_supervision_case(&[("governor", 1, ConvoyPhase::Active)]).await;
-    case.patch(&NotePatch::ResumeCrewWork {
-        vessel: "work".into(),
-        role: "coder".into(),
-        resumed_at: flotilla_resources::clock::now() - chrono::Duration::minutes(3),
-        brief_id: Some("lost-resume-brief".into()),
-        intent: ResumeIntent::Reopen,
-    });
+    case.note(|status| {
+        flotilla_resources::external_patches::resume_crew_work(
+            "work".into(),
+            "coder".into(),
+            flotilla_resources::clock::now() - chrono::Duration::minutes(3),
+            "Continue with the operator's guidance".into(),
+            Some("lost-resume-brief".into()),
+            ResumeIntent::Reopen,
+        )
+        .apply(status)
+    })
+    .await;
     // The resumed session is missing: the coder works in a session started since.
     coder_needs_input(&case);
     let governor = case.governor("governor");
-    let mut objects = case.objects();
-    objects.insert(governor.clone(), Arc::new(case.home.view(&governor)));
+    let mut objects = case.objects().await;
+    objects.insert(governor.clone(), case.home.view(&governor).await);
+    case.caught_up(&case.wake).await;
     case.wake.judge_stalls("flotilla", &objects).await.expect("judge missing session");
-    let read = case.convoy();
+    let status = case.status().await;
     let requests = case.delivery.requests.lock().expect("supervisor requests");
     assert!(
         !requests.is_empty(),
         "missing session should be supervised: {:?}, its coder {:?}",
-        read.stalled(),
-        read.crew.get("work").and_then(|crew| crew.get("coder"))
+        status.stalled,
+        status.crew_work.get("work").and_then(|crew| crew.get("coder"))
     );
     assert_eq!(requests[0].convoy, governor);
     // Escalations retain the fully-qualified source crew, including its convoy.
@@ -95,12 +101,19 @@ async fn operator_only_supervision_is_consumed_once() {
         workflow.supervision = Some(policy.clone());
         let case = supervised_case(workflow, &[]).await;
         coder_needs_input(&case);
+        let convoys = case.surface.listed::<Convoy>();
         let mut notes = case.home.engine().memory().subscribe();
         for tick in 0..3 {
-            let objects = case.wake.local_convoys().expect("convoys");
+            let objects = convoys
+                .local("flotilla")
+                .await
+                .expect("convoys")
+                .into_iter()
+                .map(|object| (object.metadata.name.clone(), object))
+                .collect();
             case.wake.sync_rows("flotilla", &objects).await.expect("rows");
             case.wake.judge_stalls("flotilla", &objects).await.expect("judge operator policy");
-            let stalled = case.stalled().expect("stall");
+            let stalled = case.status().await.stalled.expect("stall");
             assert!(stalled.supervision_exhausted, "policy {policy:?} at tick {tick}: {stalled:?}");
             assert!(stalled.supervision_index.is_some());
             assert!(stalled.supervisor.is_none());
@@ -164,9 +177,9 @@ fn unchanged_subscription_decisions_log_once() {
     let (logging, logs) = flotilla_log_testkit::capture(tracing::Level::DEBUG);
     tracing::dispatcher::with_default(&logging, || {
         tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("tracing scenario").block_on(async {
-            let (_, home) = engine_backend().await;
+            let (surface, home) = engine_backend().await;
             let wake = supervision_wake(&home);
-            let status = stock_snapshot("single-agent");
+            let status = ConvoyStatus { workflow_snapshot: Some(stock_snapshot("single-agent")), ..Default::default() };
             let launch = home
                 .admit(
                     "checks-wake",
@@ -175,14 +188,11 @@ fn unchanged_subscription_decisions_log_once() {
                 )
                 .await;
             let vessel = home.vessel(&launch, "work", "env");
-            let convoy = home.view(&launch);
-            home.engine()
-                .link(&convoy.launch, &produced_pr(), SubjectDiscoverySource::Claim, "crew")
-                .await
-                .expect("the crew claims its PR");
+            let convoy = home.view(&launch).await;
+            home.engine().link(&convoy, &produced_pr(), SubjectDiscoverySource::Claim, "crew").await.expect("the crew claims its PR");
             let sync = async || {
-                let current = home.view(&launch);
-                wake.sync_rows("flotilla", &HashMap::from([(launch.clone(), Arc::new(current))])).await.expect("subscriptions");
+                let current = surface.keyed::<Convoy>().get("flotilla", &launch).await.expect("launch");
+                wake.sync_rows("flotilla", &HashMap::from([(launch.clone(), current)])).await.expect("subscriptions");
             };
             sync().await;
             sync().await;
@@ -203,7 +213,7 @@ fn unchanged_subscription_decisions_log_once() {
 
 #[tokio::test(start_paused = true)]
 async fn declared_exit_entry_name_is_recorded_when_its_instantiated_leaf_fires() {
-    let (_, home) = engine_backend().await;
+    let (surface, home) = engine_backend().await;
     let (event_tx, _) = broadcast::channel(16);
     let source = Arc::new(ControlledChangeRequests { merged: AtomicBool::new(false) });
     let cadence = flotilla_observation::change_request_observer::ChangeRequestRefreshCadence {
@@ -236,6 +246,7 @@ async fn declared_exit_entry_name_is_recorded_when_its_instantiated_leaf_fires()
         "shipped".to_string(),
         flotilla_resources::parse_leaf_template("$cr.state == merged").expect("custom leaf template"),
     )]));
+    let convoys = surface.listed::<Convoy>();
     let custom = landing_launch(&home, "custom", spec, exit).await;
 
     let controller = convoy_controller(&home, &table, Some(cadence.stale_after));
@@ -253,7 +264,8 @@ async fn declared_exit_entry_name_is_recorded_when_its_instantiated_leaf_fires()
     source.merged.store(true, Ordering::SeqCst);
     let settled = tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            let status = home.view(&custom);
+            let convoy = convoys.get("flotilla", &custom).await.expect("convoy");
+            let status = convoy.status.expect("status");
             if status.phase == ConvoyPhase::Landed {
                 break status;
             }
@@ -262,7 +274,7 @@ async fn declared_exit_entry_name_is_recorded_when_its_instantiated_leaf_fires()
     })
     .await
     .expect("custom exit leaf should settle through the engine");
-    assert_eq!(settled.disposition(), Some("shipped"));
+    assert_eq!(settled.disposition.as_deref(), Some("shipped"));
     controller.abort();
 }
 
@@ -290,8 +302,6 @@ async fn routing_count_contract(changes: &[usize]) {
             objects.insert(*index, active_launch(&home, &format!("object-{index}")).await);
         }
     }
-    // What launching them changed is told before the table follows any.
-    tokio::time::sleep(Duration::from_millis(10)).await;
     let (events, mut fires) = broadcast::channel(16);
     let refresher = refresher_at(&home, Arc::new(UnavailableChangeRequests), Default::default());
     let table = engine_table(&home, broadcast_test_sink(events), refresher);

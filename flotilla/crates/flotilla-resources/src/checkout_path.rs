@@ -1,8 +1,7 @@
 //! Shared checkout path selection from durable and observed facts.
-use crate::convoy_reads::ConvoyRead;
 use sha2::{Digest, Sha256};
 
-use crate::{convoy::engine::launch_slug, CheckoutSpec, CheckoutStatus, ACTUATOR_SOURCE_ROOT_ANNOTATION};
+use crate::{convoy::engine::launch_slug, CheckoutSpec, CheckoutStatus, Convoy, ResourceObject, ACTUATOR_SOURCE_ROOT_ANNOTATION};
 
 /// The name of a managed checkout for `vessel_name`, scoped by
 /// [`checkout_placement_scope`] when it has one.
@@ -22,15 +21,15 @@ pub fn vessel_launch_slug(launch: &str) -> String {
 /// The scope of `convoy`'s managed checkouts on `host_ref`: it hashes the convoy's creation
 /// timestamp's RFC 3339 form, so a convoy keeps its checkout names only while that stamp is
 /// served exactly.
-pub fn checkout_placement_scope(convoy: &ConvoyRead, host_ref: Option<&str>) -> Option<String> {
+pub fn checkout_placement_scope(convoy: &ResourceObject<Convoy>, host_ref: Option<&str>) -> Option<String> {
     let host_ref = host_ref?;
     let mut hash = Sha256::new();
     hash.update(b"managed-checkout-placement-v1\0");
     hash.update(host_ref.as_bytes());
     hash.update([0]);
-    hash.update(convoy.launch.admitted_at.to_rfc3339().as_bytes());
+    hash.update(convoy.metadata.creation_timestamp.to_rfc3339().as_bytes());
     hash.update([0]);
-    if let Some(origin_root) = convoy.launch.admission.provenance.get(ACTUATOR_SOURCE_ROOT_ANNOTATION) {
+    if let Some(origin_root) = convoy.metadata.annotations.get(ACTUATOR_SOURCE_ROOT_ANNOTATION) {
         hash.update(origin_root.as_bytes());
     }
     let digest = format!("{:x}", hash.finalize());

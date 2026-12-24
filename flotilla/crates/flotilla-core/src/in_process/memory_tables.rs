@@ -1,10 +1,8 @@
 //! Tables a host reads whole from its memory, whose count of changes starts again when its daemon
 //! restarts: neither stored nor replicated as tables.
 
-use flotilla_address::Address;
 use flotilla_protocol::table::Row;
-use flotilla_schema::{ColumnType, Layout, TableSet};
-use serde_json::json;
+use flotilla_schema::TableSet;
 use tokio::sync::watch;
 
 /// One table read from this host's memory.
@@ -13,36 +11,6 @@ pub trait MemoryTable: Send + Sync {
     fn description(&self) -> TableSet;
     /// Its rows now, and how many times it had changed when they were read.
     fn rows(&self) -> Result<(Vec<Row>, u64), String>;
-    /// The row of the subject at `address`, one its rows leave out included.
-    fn subject(&self, address: &Address) -> Result<Option<Row>, String> {
-        Ok(subject_row(self.rows()?.0, address))
-    }
     /// How many times it has changed, moving on with each change.
     fn changes(&self) -> watch::Receiver<u64>;
-}
-
-/// A column beside the key: its name, its type, whether every row has it, and its title.
-pub(super) type Column = (&'static str, ColumnType, bool, &'static str);
-
-/// The layout of table `name`, keyed by the text column `key` and with `columns` beside it, those
-/// `addresses` names holding addresses.
-pub(super) fn layout(name: &'static str, key: &'static str, columns: &[Column], addresses: &[&str]) -> Layout {
-    let mut layout = Layout::description(name);
-    layout.key(|layout| {
-        layout.column(key, ColumnType::Text, true);
-        layout.property("title", json!("Name"));
-    });
-    for (name, ty, required, title) in columns {
-        layout.column(name, ty.clone(), *required);
-        layout.property("title", json!(title));
-        if addresses.contains(name) {
-            layout.address();
-        }
-    }
-    layout
-}
-
-/// The one of `rows` whose own address is `address`.
-pub(super) fn subject_row(rows: Vec<Row>, address: &Address) -> Option<Row> {
-    rows.into_iter().find(|row| row.get("address").and_then(serde_json::Value::as_str) == Some(address.as_str()))
 }

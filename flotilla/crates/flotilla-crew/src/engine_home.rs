@@ -17,13 +17,10 @@ use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
     agent_activity::AgentSessionReads,
     attentions::Attentions,
-    convoy::engine::{note, EngineConvoyPath, EngineConvoys, VerdictScope},
-    convoy_notes::NotePatch,
-    convoy_reads::ConvoyRead,
-    convoy_records::ConvoyNotes,
+    convoy::engine::{set_notes, EngineConvoyPath, EngineConvoys, VerdictScope},
     lifecycle_reads::LifecycleReads,
     terminal_records::{AgentLaunch, TerminalLaunchFacts, TerminalLaunchRequest, TerminalLaunchSource},
-    Clock, ConvoyPhase, ConvoySpec, CrewWorkPhase, WorkflowSnapshot,
+    Clock, Convoy, ConvoyPhase, ConvoySpec, ConvoyStatus, CrewWorkPhase, ResourceObject,
 };
 use flotilla_schema_sqlite::stream::Service;
 use flotilla_store::Followed;
@@ -84,6 +81,7 @@ impl EngineHome {
     pub fn crew_reads(&self) -> CrewReads {
         let reads = self.surface();
         CrewReads {
+            convoys: reads.queried(),
             projects: reads.keyed(),
             designations: reads.keyed(),
             crew_defaults: reads.queried(),
@@ -101,6 +99,7 @@ impl EngineHome {
         let reads = self.surface();
         LeafReads {
             home: flotilla_protocol::NodeId::new(&self.host),
+            convoys: reads.queried(),
             sessions: self.reads(),
             change_requests: reads.queried(),
             issues: reads.queried(),
@@ -112,6 +111,7 @@ impl EngineHome {
                 crew_defaults: Followed::new(reads.listed()),
                 designations: Followed::new(reads.listed()),
                 projects: Followed::new(reads.listed()),
+                convoys: Followed::new(reads.listed()),
                 change_requests: Followed::new(reads.listed()),
                 forges: Followed::new(reads.listed()),
             },
@@ -122,7 +122,7 @@ impl EngineHome {
     /// The records a capability card reads.
     pub fn card_records(&self) -> CardRecords {
         let reads = self.surface();
-        CardRecords { fulfilment_kinds: reads.keyed() }
+        CardRecords { convoys: reads.keyed(), fulfilment_kinds: reads.keyed() }
     }
 
     /// Which forge sources this home observes, as the daemon judges them.
@@ -143,7 +143,7 @@ impl EngineHome {
         ChangeRequestObserverReads {
             namespace: self.namespace.clone(),
             change_requests: reads.listed(),
-            convoys: self.reads(),
+            convoys: reads.listed(),
             ownership: self.ownership(),
         }
     }
@@ -192,7 +192,6 @@ impl EngineHome {
             LifecycleReadPort::new(StoreReads::new(self.service().store()), self.host.clone())
                 .with_environments(Arc::clone(&engine.environments.environments) as _)
                 .with_clones(Arc::clone(&engine.clones.clones) as _)
-                .with_image_builds(Arc::clone(&engine.image_builds.builds) as _)
                 .with_checkouts(Arc::clone(&engine.checkouts.checkouts) as _)
                 .with_terminals(Arc::clone(&engine.terminals.terminals) as _)
                 .with_vessels(Arc::clone(&engine.vessels.vessels) as _)
@@ -200,16 +199,16 @@ impl EngineHome {
         ))
     }
 
-    /// Admits convoy `name` with `spec` to run `workflow` as the next launch of `name`; returns the launch.
-    pub async fn admit(&self, name: &str, spec: ConvoySpec, workflow: WorkflowSnapshot) -> String {
-        self.home.admit(name, spec, workflow).await
+    /// Admits convoy `name` with `spec` and `status` as the next launch of `name`; returns the launch.
+    pub async fn admit(&self, name: &str, spec: ConvoySpec, status: ConvoyStatus) -> String {
+        self.home.admit(name, spec, status).await
     }
 
     /// Admits convoy `name` as [`Self::admit`] does, as a generation of the standing role ensured
     /// from `ensure`; returns the launch.
-    pub async fn admit_ensured(&self, name: &str, ensure: &str, spec: ConvoySpec, workflow: WorkflowSnapshot) -> String {
-        let mut convoy = flotilla_engine_convoys_testkit::convoy(name, spec, workflow);
-        convoy.admission.provenance.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.to_owned(), ensure.to_owned());
+    pub async fn admit_ensured(&self, name: &str, ensure: &str, spec: ConvoySpec, status: ConvoyStatus) -> String {
+        let mut convoy = flotilla_engine_convoys_testkit::convoy(&self.namespace, name, spec, status);
+        convoy.metadata.annotations.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.to_owned(), ensure.to_owned());
         self.home.convoys.launch(convoy).await
     }
 
@@ -219,15 +218,16 @@ impl EngineHome {
         self.engine().reserve(name).await.expect("reserve a launch")
     }
 
-    /// Admits launch `launch`, which [`Self::reserve`] reserved, with `spec` to run `workflow`.
-    pub async fn admit_reserved(&self, launch: &str, spec: ConvoySpec, workflow: WorkflowSnapshot) {
-        let convoy = flotilla_engine_convoys_testkit::convoy(launch, spec, workflow);
+    /// Admits launch `launch`, which [`Self::reserve`] reserved, with `spec` and `status`.
+    pub async fn admit_reserved(&self, launch: &str, spec: ConvoySpec, status: ConvoyStatus) {
+        let convoy = flotilla_engine_convoys_testkit::convoy(&self.namespace, launch, spec, status.clone());
         self.engine().admit_reserved(&convoy, &[]).await.expect("admit the launch");
+        set_notes(&self.path(), launch, &status);
     }
 
-    /// Launch `launch` as it reads.
-    pub fn view(&self, launch: &str) -> ConvoyRead {
-        self.home.convoy(launch)
+    /// Launch `launch` as its view reads.
+    pub async fn view(&self, launch: &str) -> ResourceObject<Convoy> {
+        self.home.convoy(launch).await
     }
 
     /// Work `work` of launch `launch`'s vessel, requested at this home and realised in
@@ -265,7 +265,7 @@ impl EngineHome {
     }
 
     /// Brings `role`'s seat in work `work` of launch `launch`, whose Vessel is `vessel`, to the
-    /// phase it reads as, `phase`, by the facts that make it so: Pending starts nothing;
+    /// phase its view reads as `phase`, by the facts that make it so: Pending starts nothing;
     /// Working starts its agent session `session`; Interrupted loses that session; Done keeps the
     /// seat's promises; Failed is a supervisor's ruling; HandedBack hands its work to a seat
     /// `successor`. Returns the session's launch, once one started.
@@ -279,73 +279,74 @@ impl EngineHome {
         if phase == CrewWorkPhase::Pending {
             return None;
         }
-        let convoy = self.view(launch);
-        let eager = convoy
-            .workflow()
-            .vessels
-            .iter()
-            .any(|requirement| requirement.name == work && requirement.eagerly_started_roles().contains(role));
+        let convoy = self.view(launch).await;
+        let snapshot = convoy.status.as_ref().and_then(|status| status.workflow_snapshot.as_ref()).expect("a launch's workflow");
+        let eager =
+            snapshot.vessels.iter().any(|requirement| requirement.name == work && requirement.eagerly_started_roles().contains(role));
         if !eager {
             // A latent role works once its task is delivered.
-            self.note(launch, |notes| notes.seat_mut(work, role).task_assigned = true);
+            self.note(launch, |status| {
+                status.crew_work.get_mut(work).and_then(|roles| roles.get_mut(role)).expect("the seat").task_assigned = true;
+            })
+            .await;
         }
         let started = self.session(vessel, role, session, "env");
-        let convoy = self.view(launch);
+        let convoy = self.view(launch).await;
         let engine = self.engine();
         match phase {
             CrewWorkPhase::Working => {}
             CrewWorkPhase::Interrupted => self.fixture().terminals.lost(&started, "pool lost the session"),
             CrewWorkPhase::Done => self.keep(launch, work, role).await,
-            CrewWorkPhase::Failed => engine.fail_seat(&convoy.launch, work, role, "supervisor", "failed").await.expect("fail the seat"),
+            CrewWorkPhase::Failed => engine.fail_seat(&convoy, work, role, "supervisor", "failed").await.expect("fail the seat"),
             CrewWorkPhase::HandedBack => {
                 // A seat is handed back once it has handed every open promise on.
-                let open: Vec<String> = flotilla_resources::promises::owned(&convoy.launch.promises, work, role)
+                let status = convoy.status.as_ref().expect("status");
+                let open: Vec<String> = flotilla_resources::promises::owned(status, work, role)
                     .iter()
                     .filter(|promise| !promise.state.terminal())
                     .map(|promise| promise.id.clone())
                     .collect();
-                engine.reassign(&convoy.launch, (work, role), (work, "successor"), &open).await.expect("hand the work back")
+                engine.reassign(&convoy, (work, role), (work, "successor"), &open).await.expect("hand the work back")
             }
             other => panic!("no facts make a {other:?} seat"),
         }
-        let read = self.view(launch).crew[work][role].phase;
+        let read = self.view(launch).await.status.expect("status").crew_work[work][role].phase;
         assert_eq!(read, phase, "the seat's facts read as its phase");
         Some(started)
     }
 
     /// An operator keeps every open promise of `role` in `work` of launch `launch` by verdict.
     pub async fn keep(&self, launch: &str, work: &str, role: &str) {
-        let convoy = self.view(launch);
+        let convoy = self.view(launch).await;
         let scope = VerdictScope { vessel: work.to_owned(), role: Some(role.to_owned()) };
-        self.engine().keep_by_verdict(&convoy.launch, &scope, "operator", "done").await.expect("keep by verdict");
+        self.engine().keep_by_verdict(&convoy, &scope, "operator", "done").await.expect("keep by verdict");
     }
 
     /// Ends launch `launch` as `phase` says: Landed is its delivery, Failed and Abandoned an
     /// operator's ending.
     pub async fn end(&self, launch: &str, phase: ConvoyPhase) {
-        let convoy = self.view(launch);
+        let convoy = self.view(launch).await;
         let engine = self.engine();
         match phase {
             ConvoyPhase::Landed => {
                 let evidence = flotilla_resources::convoy::engine::SettlementEvidence::after(engine.position().expect("position"));
-                engine.deliver(&convoy.launch, "claim", &evidence).await.map(drop)
+                engine.deliver(&convoy, "claim", &evidence).await.map(drop)
             }
-            ConvoyPhase::Failed => engine.fail(&convoy.launch, "operator", "failed").await,
-            ConvoyPhase::Abandoned => engine.abandon(&convoy.launch, "operator", "abandoned").await,
+            ConvoyPhase::Failed => engine.fail(&convoy, "operator", "failed").await,
+            ConvoyPhase::Abandoned => engine.abandon(&convoy, "operator", "abandoned").await,
             other => panic!("{other:?} is no ending"),
         }
         .expect("end the launch");
     }
 
-    /// Changes this home's notes on launch `launch` as `change` does; returns it with them.
-    pub fn note(&self, launch: &str, change: impl FnOnce(&mut ConvoyNotes)) -> ConvoyRead {
-        self.home.note(launch, change);
-        self.view(launch)
-    }
-
-    /// Notes `patch` on launch `launch`, as this home's code does; returns it with its notes.
-    pub fn patch(&self, launch: &str, patch: &NotePatch) -> ConvoyRead {
-        note(&self.path(), &self.view(launch), patch).expect("a launch of this home")
+    /// Changes this home's notes on launch `launch` as `change` changes its view's status; returns
+    /// the view with them. Only what the home notes is kept: the rest of a view is derived.
+    pub async fn note(&self, launch: &str, change: impl FnOnce(&mut ConvoyStatus)) -> ResourceObject<Convoy> {
+        let convoy = self.view(launch).await;
+        let mut status = convoy.status.unwrap_or_default();
+        change(&mut status);
+        set_notes(&self.path(), launch, &status);
+        self.view(launch).await
     }
 
     /// The Convoy path's engine.

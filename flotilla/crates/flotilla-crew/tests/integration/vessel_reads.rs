@@ -5,7 +5,7 @@ use std::sync::Arc;
 use flotilla_engine_convoys_testkit::{convoy, single_agent, EngineConvoysHome};
 use flotilla_provisioning_testkit::{EngineFixture, OtherHome};
 use flotilla_read_surface::ResourceReads;
-use flotilla_resources::{vessel_reads, vessel_records::VesselStep, ConvoySpec};
+use flotilla_resources::{vessel_reads, vessel_records::VesselStep, Convoy, ConvoySpec};
 
 const NAMESPACE: &str = "flotilla";
 
@@ -27,7 +27,7 @@ async fn a_listing_leaves_out_ended_work_a_read_by_name_finds() {
     };
     let admit = |name: &'static str| {
         let spec = ConvoySpec::builder().project_ref(NAMESPACE.into()).workflow_ref("workflow".into()).build();
-        convoys.launch(convoy(name, spec, single_agent("coder")))
+        convoys.launch(convoy(NAMESPACE, name, spec, single_agent("coder")))
     };
 
     let launch = admit("convoy-a").await;
@@ -35,7 +35,8 @@ async fn a_listing_leaves_out_ended_work_a_read_by_name_finds() {
     engine.vessels.ready(&lost, "env");
     engine.vessels.step(&lost, VesselStep::Lost { reason: "gone".into() });
     assert_eq!(listed(), std::slice::from_ref(&lost), "a lost launch is listed while its convoy is live");
-    convoys.path().abandon(&convoys.convoy(&launch).launch, "operator", "abandoned").await.expect("abandon");
+    let ended = surface.keyed::<Convoy>().get(NAMESPACE, &launch).await.expect("convoy");
+    convoys.path().abandon(&ended, "operator", "abandoned").await.expect("abandon");
     assert!(listed().is_empty(), "the convoy's end is read at the listing");
 
     let released = engine.vessels.request(&admit("convoy-b").await, "work", "host");

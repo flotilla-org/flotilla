@@ -1,6 +1,6 @@
 use flotilla_resources::{
     image_build_name, image_build_records::ImageBuildRecords, single_agent_workflow_spec, FulfilmentGrant, FulfilmentRealisation,
-    ImageDelivery, ImageLayer, ImageLayerSource, ImageLayerSpec, ImageLayerTier, PlacementImageSource, Project,
+    ImageDelivery, ImageLayer, ImageLayerSource, ImageLayerSpec, ImageLayerTier, PlacementImageSource, Project, ResourceObject,
 };
 
 use super::*;
@@ -21,8 +21,10 @@ fn layer(name: &str, tier: ImageLayerTier, provides: &[&str]) -> ImageLayerSpec 
 }
 
 /// The composed image a convoy's vessel placement froze.
-async fn frozen_image(reads: &ResourceReads, convoy: &ConvoyRead) -> PlacementImageSource {
-    let snapshot = flotilla_resources::convoy::vessel_fulfilment_kind(convoy, "work");
+async fn frozen_image(reads: &ResourceReads, convoy: &ResourceObject<Convoy>) -> PlacementImageSource {
+    let snapshot = flotilla_resources::vessel_placement_pin(convoy, "work")
+        .map(|pin| pin.kind_ref)
+        .unwrap_or_else(|| convoy.metadata.annotations[flotilla_resources::PLACEMENT_SNAPSHOT_ANNOTATION].clone());
     let kind = reads.keyed::<FulfilmentKind>().get("flotilla", &snapshot).await.expect("placement snapshot");
     let FulfilmentRealisation::DockerPerVessel { image } = kind.spec.realisation else {
         panic!("the composed kind freezes as a Docker kind: {:?}", kind.spec.realisation);
@@ -177,7 +179,7 @@ async fn composed_image_routing_row(issuer: usize, satisfiable: bool) {
         let CommandValue::Error { message } = result else { panic!("an unresolvable need refuses admission: {result:?}") };
         assert!(message.contains("unresolvable image need `display:missing`"), "{message}");
         for (host, engine) in mesh.hosts.iter().zip(&engines) {
-            assert!(convoys_at(host).is_empty());
+            assert!(host.resource_reads().listed::<Convoy>().local("flotilla").await.expect("convoys").is_empty());
             assert!(engine.image_builds.demands().is_empty());
         }
         return;
@@ -189,8 +191,9 @@ async fn composed_image_routing_row(issuer: usize, satisfiable: bool) {
     let CommandValue::ConvoyStarted { warnings, .. } = result else { panic!("{result:?}") };
     assert_eq!(warnings.len(), 1);
     assert!(warnings[0].contains("3397") && warnings[0].contains("needs:multi-host"), "{warnings:?}");
-    let convoys = convoys_at(&mesh.hosts[0]);
+    let convoys = reads.listed::<Convoy>().local("flotilla").await.expect("convoys");
     assert_eq!(convoys.len(), 1);
+    assert!(!convoys[0].metadata.annotations.contains_key("flotilla.work/frozen-image-layers"), "the retired annotation is never written");
     let PlacementImageSource::Built { identity, image_build_ref } = frozen_image(&reads, &convoys[0]).await else {
         panic!("composed placement freezes a Built source");
     };
@@ -209,7 +212,7 @@ async fn composed_image_routing_row(issuer: usize, satisfiable: bool) {
 
     let command_id = mesh.clients[issuer].execute(Command::builder().action(start("composed-work-second")).build()).await.expect("second");
     assert!(matches!(await_command_result(&mut events, command_id).await, CommandValue::ConvoyStarted { .. }));
-    let convoys = convoys_at(&mesh.hosts[0]);
+    let convoys = reads.listed::<Convoy>().local("flotilla").await.expect("both admitted");
     assert_eq!(convoys.len(), 2);
     for convoy in &convoys {
         assert!(
@@ -233,7 +236,14 @@ async fn composed_image_routing_row(issuer: usize, satisfiable: bool) {
     let command_id = mesh.clients[0].execute(Command::builder().action(create).build()).await.expect("create admission");
     let result = await_command_result(&mut create_events, command_id).await;
     assert!(matches!(result, CommandValue::ConvoyCreated { .. }), "{result:?}");
-    let created = convoys_at(&mesh.hosts[0]).into_iter().find(|convoy| convoy.role() == "created-composed-work").expect("created role");
+    let created = reads
+        .listed::<Convoy>()
+        .local("flotilla")
+        .await
+        .expect("created convoy")
+        .into_iter()
+        .find(|convoy| convoy.spec.role == "created-composed-work")
+        .expect("created role");
     assert_eq!(frozen_image(&reads, &created).await, PlacementImageSource::Built { identity, image_build_ref });
     assert_eq!(engines[0].image_builds.demands().len(), 1, "a shared create build");
 
@@ -257,7 +267,7 @@ async fn composed_image_routing_row(issuer: usize, satisfiable: bool) {
     assert_eq!(engines[0].image_builds.demands().len(), 1, "no orphan builds");
 
     assert!(engines[1].image_builds.demands().is_empty(), "the issuer demands no build");
-    assert!(convoys_at(&mesh.hosts[1]).is_empty());
+    assert!(mesh.hosts[1].resource_reads().listed::<Convoy>().local("flotilla").await.expect("issuer authored convoys").is_empty());
 }
 
 const COMPOSED_IMAGE_ROWS: [(usize, bool); 4] = [(1, true), (0, true), (1, false), (0, false)];

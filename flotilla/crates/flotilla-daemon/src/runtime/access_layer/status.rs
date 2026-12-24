@@ -25,7 +25,6 @@ use flotilla_resources::{
     access_delivery::{convoy_of_access, record_name, DeliveredNeed, DeliveryMechanism, DeliveryRetry},
     account_access::{requester_convoy_dir, REQUESTER_HOME_DIR, REQUESTER_MATERIAL_DIR},
     attentions::Reclaiming,
-    convoy_reads::{self, ConvoyRead},
     AccessDeliverySpec,
 };
 use flotilla_schema::{Identity, Kind, KindCode, Timestamp};
@@ -413,12 +412,15 @@ pub(in crate::runtime) async fn sweep_requester_orphans(state: &ControllerRuntim
     if state.ssh_host.is_empty() {
         return Vec::new();
     }
-    let reads = state.daemon.lifecycle_reads();
-    let listed = reads.convoys().and_then(|convoys| convoy_reads::of(reads.as_ref(), convoys.at(convoys.home())?));
-    let ended = match listed {
-        Ok(listed) => listed.convoys.into_iter().filter(ConvoyRead::is_over).map(|convoy| convoy.launch.name).collect::<Vec<_>>(),
+    let convoys = match state.daemon.resource_reads().listed::<flotilla_resources::Convoy>().local(&state.namespace).await {
+        Ok(convoys) => convoys,
         Err(error) => return vec![format!("list convoys: {error}")],
     };
+    let ended = convoys
+        .into_iter()
+        .filter(|convoy| convoy.status.as_ref().is_some_and(|status| status.phase.is_terminal()))
+        .map(|convoy| convoy.metadata.name)
+        .collect::<Vec<_>>();
     let served = match state.access_deliveries().here() {
         Ok(here) => here
             .into_iter()

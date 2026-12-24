@@ -3,7 +3,6 @@ use super::*;
 use flotilla_resources::unreadable::UnreadableRecord;
 
 use crate::testkits::engine::{admit_convoy, engine};
-use flotilla_resources::convoy_reads;
 
 #[test]
 fn live_github_scope_expands_only_project_grants_without_explicit_repositories() {
@@ -188,16 +187,17 @@ async fn standing_ensure_dependency_changes_emit_wakes() {
                         .build()
                 };
                 let mut generation = flotilla_engine_convoys_testkit::convoy(
-                    &flotilla_resources::convoy::engine::standing_name(NAMESPACE, "governor").expect("standing name"),
+                    NAMESPACE,
+                    "governor-generation",
                     spec(),
                     flotilla_engine_convoys_testkit::single_agent("governor"),
                 );
-                generation.admission.provenance.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "ensure-governor".into());
+                generation.metadata.annotations.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "ensure-governor".into());
                 let launch = home.convoys.launch(generation).await;
                 let standing = EnsureWake::Standing(NAMESPACE.into(), "governor".into());
                 assert_eq!(next_wake(&mut wakes, "a generation's admission").await, std::slice::from_ref(&standing));
-                let view = home.convoy(&launch);
-                home.convoys.path().abandon(&view.launch, "operator", "abandoned").await.expect("end the launch");
+                let view = home.convoy(&launch).await;
+                home.convoys.path().abandon(&view, "operator", "abandoned").await.expect("end the launch");
                 assert!(next_wake(&mut wakes, "a generation's end").await.iter().all(|wake| *wake == standing));
                 // A finite convoy is no ensure's generation: its admission wakes none.
                 home.admit("finite", spec(), flotilla_engine_convoys_testkit::single_agent("coder")).await;
@@ -516,20 +516,24 @@ async fn checkout_authority_observes_replicated_landing_and_convoy_authority_set
     let at_checkout_host = flotilla_provisioning_testkit::CheckoutFixture::over("checkout-root", checkout_home.service.store());
 
     // The convoy, admitted at authority A, its coder owing a decision ledger.
-    let status = flotilla_resources::WorkflowSnapshot {
-        cascade: None,
-        stall_nudges: Default::default(),
-        supervision: None,
-        exit: Some(flotilla_resources::ExitDeclaration::standard_table()),
-        turn_delivery: Default::default(),
-        vessels: vec![VesselRequirement::builder()
-            .name("work".to_string())
-            .crew(vec![CrewSpec::builder()
-                .role("coder".to_string())
-                .promises(vec![flotilla_resources::TemplatePromise::decision_ledger("coder")])
-                .source(CrewSource::Tool { command: "true".to_string() })
-                .build()])
-            .build()],
+    let status = ConvoyStatus {
+        workflow_snapshot: Some(flotilla_resources::WorkflowSnapshot {
+            cascade: None,
+            stall_nudges: Default::default(),
+            supervision: None,
+            exit: Some(flotilla_resources::ExitDeclaration::standard_table()),
+            turn_delivery: Default::default(),
+            vessels: vec![VesselRequirement::builder()
+                .name("work".to_string())
+                .crew(vec![CrewSpec::builder()
+                    .role("coder".to_string())
+                    .promises(vec![flotilla_resources::TemplatePromise::decision_ledger("coder")])
+                    .source(CrewSource::Tool { command: "true".to_string() })
+                    .build()])
+                .build()],
+        }),
+        observed_workflow_ref: Some("review-and-fix".to_string()),
+        ..Default::default()
     };
     let spec = ConvoySpec::builder()
         .workflow_ref("review-and-fix".to_string())
@@ -544,16 +548,16 @@ async fn checkout_authority_observes_replicated_landing_and_convoy_authority_set
             .build()])
         .adopted_checkout_refs(BTreeMap::from([(repository_key.clone(), "checkout-b".to_string())]))
         .build();
-    let convoy_name = admit_convoy(&authority_daemon, flotilla_engine_convoys_testkit::convoy("cross-host", spec, status)).await;
+    let convoy_name = admit_convoy(&authority_daemon, flotilla_engine_convoys_testkit::convoy(NAMESPACE, "cross-host", spec, status)).await;
     // Its branch's change request is linked and its work done: it lands once evidence settles it.
-    let convoys = authority_daemon.lifecycle_reads();
+    let convoys = authority_daemon.resource_reads().listed::<Convoy>();
     let engine_path = authority_daemon.convoy_engine_path();
     let engine = &engine_path;
-    let admitted = convoy_reads::held(convoys.as_ref(), &convoy_name).expect("admitted convoy");
+    let admitted = convoys.get(NAMESPACE, &convoy_name).await.expect("admitted convoy");
 
     engine
         .link(
-            &admitted.launch,
+            &admitted,
             &flotilla_protocol::Subject {
                 kind: flotilla_protocol::SubjectKind::ChangeRequest,
                 source: flotilla_protocol::provider_data::IssueSource {
@@ -569,7 +573,7 @@ async fn checkout_authority_observes_replicated_landing_and_convoy_authority_set
         .expect("link the branch's change request");
     engine
         .keep_by_verdict(
-            &admitted.launch,
+            &admitted,
             &flotilla_resources::convoy::engine::VerdictScope { vessel: "work".to_string(), role: None },
             "operator",
             "done",
@@ -578,12 +582,14 @@ async fn checkout_authority_observes_replicated_landing_and_convoy_authority_set
         .expect("work done");
     flotilla_store::note_convoy(
         &engine_path,
-        convoys.as_ref(),
+        &*convoys,
+        NAMESPACE,
         &convoy_name,
-        &flotilla_resources::convoy_notes::NotePatch::RecordBranchSubjectScan { at: flotilla_resources::clock::now() },
+        &flotilla_resources::ConvoyStatusPatch::RecordBranchSubjectScan { at: flotilla_resources::clock::now() },
     )
+    .await
     .expect("branch scanned");
-    assert_eq!(convoy_reads::held(convoys.as_ref(), &convoy_name).expect("landing convoy").phase, ConvoyPhase::Landing);
+    assert_eq!(convoys.get(NAMESPACE, &convoy_name).await.expect("landing convoy").status.expect("status").phase, ConvoyPhase::Landing);
     // A's launch reaches B, which holds its adopted checkout for it.
     flotilla_provisioning_testkit::replicate_home(&decided, decided.home(), &checkout_home.service);
 
@@ -650,7 +656,6 @@ async fn checkout_authority_observes_replicated_landing_and_convoy_authority_set
         authority_daemon.host_records(),
         Arc::clone(&engine_path),
         authority_daemon.crew_message_path(),
-        NAMESPACE,
     )
     .with_change_requests(
         authority_daemon.resource_reads().keyed::<flotilla_resources::ChangeRequest>(),
@@ -658,15 +663,15 @@ async fn checkout_authority_observes_replicated_landing_and_convoy_authority_set
     );
     // Fresh replicated evidence settles it: the reconciler observes the branch's change request,
     // one edge a pass as the controller runs it, then delivers the launch.
-    let mut current = convoy_reads::held(convoys.as_ref(), &convoy_name).expect("get Landing convoy");
+    let mut current = convoys.get(NAMESPACE, &convoy_name).await.expect("get Landing convoy");
     for _ in 0..4 {
         reconciler.pass(&current).await.expect("consume replicated checkout evidence");
-        current = convoy_reads::held(convoys.as_ref(), &convoy_name).expect("get convoy");
-        if engine.delivered(&current.launch).is_some() {
+        current = convoys.get(NAMESPACE, &convoy_name).await.expect("get convoy");
+        if engine.delivered(&current).is_some() {
             break;
         }
     }
-    if engine.delivered(&current.launch).is_none() {
+    if engine.delivered(&current).is_none() {
         let explained = authority_daemon
             .execute_query(
                 Command::builder()
@@ -677,7 +682,10 @@ async fn checkout_authority_observes_replicated_landing_and_convoy_authority_set
             .await;
         panic!("fresh replicated evidence should deliver the convoy: {explained:?}");
     }
-    assert_eq!(convoy_reads::held(convoys.as_ref(), &convoy_name).expect("settled convoy").phase, ConvoyPhase::Landed);
+    assert_eq!(
+        convoys.get(NAMESPACE, &convoy_name).await.expect("settled convoy").status.expect("convoy status").phase,
+        ConvoyPhase::Landed
+    );
     {
         assert!(
             authority_daemon

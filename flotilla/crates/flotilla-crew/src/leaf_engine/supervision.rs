@@ -2,11 +2,14 @@ use super::stalls::{crew_role_address, stalled_source_actor};
 use flotilla_messaging::MessageReceiverSnapshot;
 use flotilla_resources::ResourceError;
 use flotilla_resources::{
-    convoy_reads::{self, ConvoyRead},
-    Project, ReadResourceObject, StallRung, StallSupervisor, StalledCondition, SupervisionTarget,
+    Convoy, Project, ReadResourceObject, ResourceObject, StallRung, StallSupervisor, StalledCondition, SupervisionTarget,
+    ENSURED_FROM_ANNOTATION,
 };
-use flotilla_store::CascadeDeclarations;
-use std::{borrow::Borrow, collections::BTreeSet};
+use flotilla_store::{CascadeDeclarations, StoreQuery};
+use std::{
+    borrow::Borrow,
+    collections::{BTreeMap, BTreeSet},
+};
 
 /// What supervision routing reads, read once for a pass over many convoys: the declared
 /// cascades and the current receivers.
@@ -20,15 +23,16 @@ pub(super) struct SupervisionRoutes<'a> {
 /// convoy's role for none.
 pub(super) fn supervision_policy(
     routes: SupervisionRoutes<'_>,
-    convoy: &ConvoyRead,
+    convoy: &ResourceObject<Convoy>,
     projects: &[impl Borrow<ReadResourceObject<Project>>],
     seat: Option<(&str, &str)>,
 ) -> Result<Vec<SupervisionTarget>, String> {
-    let project = convoy.launch.project.as_str();
-    let workflow_policy = convoy.workflow().supervision.clone();
+    let status = convoy.status.as_ref().ok_or("convoy has no status")?;
+    let project = convoy.spec.project_ref.as_str();
+    let workflow_policy = status.workflow_snapshot.as_ref().and_then(|workflow| workflow.supervision.clone());
     let sender = seat
-        .map(|(vessel, role)| crew_role_address(project, convoy.name(), vessel, role))
-        .unwrap_or_else(|| format!("{project}/{}", convoy.role()));
+        .map(|(vessel, role)| crew_role_address(project, &convoy.metadata.name, vessel, role))
+        .unwrap_or_else(|| format!("{project}/{}", convoy.spec.role));
     ladder(routes, project, projects, workflow_policy, Some(&sender))
 }
 
@@ -79,30 +83,31 @@ type SupervisorCandidate = (String, String, String, StallRung);
 
 pub(super) fn resolve_target(
     receivers: &MessageReceiverSnapshot,
-    convoy: &ConvoyRead,
+    convoy: &ResourceObject<Convoy>,
     condition: &mut StalledCondition,
     target: &SupervisionTarget,
-    available_convoys: &[impl Borrow<ConvoyRead>],
+    available_convoys: &[impl Borrow<ReadResourceObject<Convoy>>],
 ) -> Result<Option<SupervisorCandidate>, String> {
+    let status = convoy.status.as_ref().ok_or("convoy has no status")?;
     let candidate = match target {
         SupervisionTarget::ConvoyCrew { vessel, role } => {
-            let found = convoy.crew.iter().find(|(name, crew)| (vessel.is_empty() || *name == vessel) && crew.contains_key(role));
-            found.map(|(name, _)| (convoy.name().to_owned(), name.clone(), role.clone(), StallRung::Bosun))
+            let found = status.crew_work.iter().find(|(name, crew)| (vessel.is_empty() || *name == vessel) && crew.contains_key(role));
+            found.map(|(name, _)| (convoy.metadata.name.clone(), name.clone(), role.clone(), StallRung::Bosun))
         }
         SupervisionTarget::ProjectCrew { convoy_role, vessel, role } => {
             let (candidate, seat) =
-                project_crew(&convoy.launch.project, (convoy_role, vessel, role), available_convoys, Some(convoy.name()));
+                project_crew(&convoy.spec.project_ref, (convoy_role, vessel, role), available_convoys, Some(&convoy.metadata.name));
             let supervisor = seat.map(|seat| (seat.convoy, seat.vessel, seat.role, StallRung::Governor));
             if supervisor.is_none() {
-                let project = &convoy.launch.project;
+                let project = &convoy.spec.project_ref;
                 let missing = if candidate.is_some() { " crew" } else { "" };
                 let detail = if candidate.is_some() {
                     format!("required crew {vessel}/{role} is absent")
                 } else {
                     let matching = available_convoys
                         .iter()
-                        .map(Borrow::borrow)
-                        .filter(|source: &&ConvoyRead| source.launch.project == *project && source.role() == convoy_role)
+                        .map(|source| source.borrow())
+                        .filter(|source| source.object.spec.project_ref == *project && source.object.spec.role == *convoy_role)
                         .count();
                     if matching == 0 {
                         "no matching convoy in replica view".to_string()
@@ -118,7 +123,7 @@ pub(super) fn resolve_target(
         target if super::stalls::named_person(target).is_some() => None,
         SupervisionTarget::Address { address } => receivers.resolve(address).map_err(|error| error.to_string())?.map(|holder| {
             (
-                holder.convoy().map_or_else(|| convoy.name().to_owned(), str::to_owned),
+                holder.convoy().map_or_else(|| convoy.metadata.name.clone(), str::to_owned),
                 holder.work().unwrap_or_default().to_owned(),
                 holder.role().to_owned(),
                 StallRung::Governor,
@@ -135,23 +140,29 @@ pub(super) fn resolve_target(
 fn project_crew<'a>(
     project: &str,
     (convoy_role, vessel, role): (&str, &str, &str),
-    available_convoys: &'a [impl Borrow<ConvoyRead>],
+    available_convoys: &'a [impl Borrow<ReadResourceObject<Convoy>>],
     excluding: Option<&str>,
-) -> (Option<&'a ConvoyRead>, Option<StallSupervisor>) {
+) -> (Option<&'a ResourceObject<Convoy>>, Option<StallSupervisor>) {
     let candidate = available_convoys
         .iter()
-        .map(Borrow::borrow)
-        .filter(|candidate: &&ConvoyRead| {
-            candidate.launch.project == project
-                && candidate.role() == convoy_role
-                && excluding != Some(candidate.name())
-                && !candidate.is_over()
+        .map(|source| &source.borrow().object)
+        .filter(|candidate| {
+            candidate.spec.project_ref == project
+                && candidate.spec.role == convoy_role
+                && excluding != Some(candidate.metadata.name.as_str())
+                && candidate.status.as_ref().is_some_and(|status| !status.phase.is_terminal())
         })
-        .max_by_key(|candidate| (candidate.launch.ensured_from().is_some(), candidate.launch.launch, candidate.name()));
-    let seat = candidate.and_then(|candidate| {
-        let seated = candidate.crew.iter().find(|(name, crew)| (vessel.is_empty() || *name == vessel) && crew.contains_key(role));
-        seated.map(|(name, _)| StallSupervisor { convoy: candidate.name().to_owned(), vessel: name.clone(), role: role.to_string() })
-    });
+        .max_by_key(|candidate| {
+            (candidate.metadata.annotations.contains_key(ENSURED_FROM_ANNOTATION), candidate.spec.generation, &candidate.metadata.name)
+        });
+    let seat =
+        candidate.and_then(|candidate| {
+            candidate.status.as_ref().and_then(|status| {
+                status.crew_work.iter().find(|(name, crew)| (vessel.is_empty() || *name == vessel) && crew.contains_key(role)).map(
+                    |(name, _)| StallSupervisor { convoy: candidate.metadata.name.clone(), vessel: name.clone(), role: role.to_string() },
+                )
+            })
+        });
     (candidate, seat)
 }
 
@@ -164,11 +175,13 @@ pub fn supervises(
     declarations: &CascadeDeclarations,
     project: &str,
     projects: &[impl Borrow<ReadResourceObject<Project>>],
-    available_convoys: &[impl Borrow<ConvoyRead>],
-    convoy: Option<&ConvoyRead>,
+    available_convoys: &[impl Borrow<ReadResourceObject<Convoy>>],
+    convoy: Option<&ResourceObject<Convoy>>,
     seat: &StallSupervisor,
 ) -> Result<bool, String> {
-    let recorded = convoy.is_some_and(|convoy| convoy.stalls().any(|stall| stall.supervisor.as_ref() == Some(seat)));
+    let recorded = convoy
+        .and_then(|convoy| convoy.status.as_ref())
+        .is_some_and(|status| status.stalls.iter().any(|stall| stall.supervisor.as_ref() == Some(seat)));
     if recorded {
         return Ok(true);
     }
@@ -210,7 +223,7 @@ impl super::LeafSubscriptionTable {
     pub(crate) async fn escalate_stall(
         &self,
         namespace: &str,
-        convoy: &ConvoyRead,
+        convoy: &ResourceObject<Convoy>,
         (sender, party): (&str, &super::Party),
         message: &str,
         source_vessel: &str,
@@ -219,14 +232,15 @@ impl super::LeafSubscriptionTable {
         use flotilla_protocol::CommandValue;
         use flotilla_resources::{LeafMaker, StallSupervisor};
         let reads = &self.inner.reads;
-        let project = convoy.launch.project.as_str();
+        let project = convoy.spec.project_ref.as_str();
         let projects = match reads.projects.get_read(namespace, project).await {
             Ok(found) => vec![found],
             Err(ResourceError::NotFound { .. }) => Vec::new(),
             Err(error) => return Err(error.to_string()),
         };
         let declarations = reads.cascade_sources().chain(namespace, project).await.map_err(|error| error.to_string())?;
-        let workflow_policy = convoy.workflow().supervision.clone();
+        let workflow_policy =
+            convoy.status.as_ref().and_then(|status| status.workflow_snapshot.as_ref()).and_then(|workflow| workflow.supervision.clone());
         let declared = declared_policy(project, &projects, workflow_policy);
         // The Project's convoys of each role its ladder names, through the launch index.
         let roles: BTreeSet<_> = declared
@@ -236,10 +250,16 @@ impl super::LeafSubscriptionTable {
                 _ => None,
             })
             .collect();
-        let mut convoys = Vec::new();
-        for role in &roles {
-            convoys.extend(convoy_reads::live_of_role(self.inner.lifecycle_reads.as_ref(), project, role)?.convoys);
-        }
+        let convoys = if roles.is_empty() {
+            Vec::new()
+        } else {
+            let of_role = |role: String| StoreQuery {
+                fields: BTreeMap::from([("spec.project_ref".into(), project.to_owned()), ("spec.role".into(), role)]),
+                ..Default::default()
+            };
+            let query = StoreQuery { any_of: Some(roles.into_iter().map(of_role).collect()), include_replicas: true, ..Default::default() };
+            reads.convoys.query(namespace, &query).await.map_err(|error| error.to_string())?
+        };
         // The receivers the ladder can reach: its subscribed and declared addresses, and the seats
         // of the convoys that can hold a rung.
         let mut addresses = flotilla_messaging::supervision_addresses(&declarations, project).map_err(|error| error.to_string())?;
@@ -247,17 +267,19 @@ impl super::LeafSubscriptionTable {
             SupervisionTarget::Address { address } if !address.starts_with("principal:") => Some(address.clone()),
             _ => None,
         }));
-        for candidate in std::iter::once(convoy).chain(&convoys) {
-            for (vessel, crew) in &candidate.crew {
-                addresses.extend(crew.keys().map(|role| crew_role_address(&candidate.launch.project, candidate.name(), vessel, role)));
+        for candidate in std::iter::once(convoy).chain(convoys.iter().map(|source| &source.object)) {
+            for (vessel, crew) in candidate.status.iter().flat_map(|status| &status.crew_work) {
+                addresses
+                    .extend(crew.keys().map(|role| crew_role_address(&candidate.spec.project_ref, &candidate.metadata.name, vessel, role)));
             }
         }
-        let receivers = MessageReceiverSnapshot::load_for_addresses(self.inner.lifecycle_reads.as_ref(), &addresses)
+        let receivers = MessageReceiverSnapshot::load_for_addresses(&reads.receiver_reads(), namespace, &addresses)
+            .await
             .map_err(|error| error.to_string())?;
         let stalled = convoy
-            .notes
-            .stalls
-            .naming(source_vessel, source_role)
+            .status
+            .as_ref()
+            .and_then(|status| status.stalls.naming(source_vessel, source_role))
             .ok_or_else(|| format!("crew `{source_vessel}/{source_role}` is not stalled"))?;
         let policy = supervision_policy(
             SupervisionRoutes { declarations: &declarations, receivers: &receivers },
@@ -309,7 +331,7 @@ impl super::LeafSubscriptionTable {
                 .supervisor
                 .as_ref()
                 .is_some_and(|owner| owner.convoy == target_convoy && owner.vessel == vessel && owner.role == role)
-                || (target_convoy == convoy.name() && stalled_source_actor(stalled).is_some_and(|(v, r)| v == vessel && r == role))
+                || (target_convoy == convoy.metadata.name && stalled_source_actor(stalled).is_some_and(|(v, r)| v == vessel && r == role))
             {
                 continue;
             }
@@ -317,9 +339,9 @@ impl super::LeafSubscriptionTable {
                 SupervisionTarget::Address { address } => (address.clone(), super::Party::of_policy_address(address)?),
                 _ => {
                     let target_project = std::iter::once(convoy)
-                        .chain(&convoys)
-                        .find(|candidate| candidate.name() == target_convoy)
-                        .map(|candidate| candidate.launch.project.as_str())
+                        .chain(convoys.iter().map(|candidate| &candidate.object))
+                        .find(|candidate| candidate.metadata.name == target_convoy)
+                        .map(|candidate| candidate.spec.project_ref.as_str())
                         .ok_or_else(|| format!("supervising convoy `{target_convoy}` is not in the replica view"))?;
                     (
                         crew_role_address(target_project, &target_convoy, &vessel, &role),
@@ -343,7 +365,7 @@ impl super::LeafSubscriptionTable {
                 .receiver(addressed)
                 .namespace(namespace.to_string())
                 .convoy(target_convoy.clone())
-                .source(super::stalls::supervision_message_source(convoy.name(), stalled.seat(), index))
+                .source(super::stalls::supervision_message_source(&convoy.metadata.name, stalled.seat(), index))
                 .vessel(vessel.clone())
                 .role(role.clone())
                 .brief(super::stalls::stall_escalation_brief(convoy, stalled, sender, Some(message)))

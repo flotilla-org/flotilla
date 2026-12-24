@@ -1,11 +1,11 @@
 //! A message reaches its crew on the events its delivery follows, never on a timer.
 
-use flotilla_resources::convoy_reads::ConvoyRead;
 use std::time::Duration;
 
 use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
 use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FULFILMENT_KIND};
 use flotilla_protocol::{commands::CommandValue, CommandAction};
+use flotilla_resources::{Convoy, ResourceObject};
 
 /// Longer than the wait the scenario allows: a resync firing would be seen as a delivery slower
 /// than any event-driven one.
@@ -22,7 +22,11 @@ async fn a_message_to_a_crew_is_typed_confirmed_and_received_without_a_timer() {
     let agent = "stall_rate = 1.0\nhooks_per_turn = 2.0\nhooks_per_turn_median = 2.0";
     let fleet = TestDaemon::builder().agent(agent).resync(RESYNC).start().await;
     let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    fleet.wait_convoy("a stalled crew", |convoy: &ConvoyRead| convoy.launch.name == name && convoy.stalled().is_some()).await;
+    fleet
+        .wait("a stalled crew", |convoy: &ResourceObject<Convoy>| {
+            convoy.metadata.name == name && convoy.status.as_ref().is_some_and(|status| status.stalled.is_some())
+        })
+        .await;
     let turns = fleet.counts().turns_received;
     let project = flotilla_address::Address::project("fleet").expect("the fleet project");
     let inbox = flotilla_resources::convoy::engine::seat_address(&project, &name, "coder").expect("the coder's seat");
@@ -80,7 +84,11 @@ pub(crate) fn operator_message(name: &str, inbox: &str) -> serde_json::Value {
 /// Dispatches a coder that stalls at once, and waits for the stall: its convoy's name.
 async fn stalled_coder(fleet: &TestDaemon) -> String {
     let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    fleet.wait_convoy("a stalled crew", |convoy: &ConvoyRead| convoy.launch.name == name && convoy.stalled().is_some()).await;
+    fleet
+        .wait("a stalled crew", |convoy: &ResourceObject<Convoy>| {
+            convoy.metadata.name == name && convoy.status.as_ref().is_some_and(|status| status.stalled.is_some())
+        })
+        .await;
     name
 }
 

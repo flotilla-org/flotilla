@@ -11,7 +11,7 @@ use binnacle_core::Key;
 use binnacle_described::{DescribedSource, Opening, Wire};
 use binnacle_format::Value;
 use flotilla_address::{Address, BuiltinForges, Kind};
-use flotilla_resources::{convoy::launch_of, convoy_address::RoleAddress, vessel_records::work_of, ConvoyPhase};
+use flotilla_resources::{convoy::launch_of, convoy_address::RoleAddress, vessel_records::work_of, ConvoyPhase, CrewWorkPhase};
 use serde::Serialize;
 
 use super::tables::Tables;
@@ -156,13 +156,28 @@ impl Convoy {
         let record = text(convoys, row, "metadata.name")?;
         let mut places: Vec<Address> = convoys.row_subject(row).and_then(|subject| subject.parse().ok()).into_iter().collect();
         places.extend(Address::convoy(&record).ok());
-        let entry = text(convoys, row, "entry.vessel").zip(text(convoys, row, "entry.role"));
+        let status = nested(convoys, row, "status");
+        let entry = status.as_ref().and_then(|status| {
+            let vessel = status.pointer("/workflow_snapshot/vessels/0")?;
+            Some((vessel.get("name")?.as_str()?.to_owned(), vessel.pointer("/crew/0/role")?.as_str()?.to_owned()))
+        });
+        // Only an agent's work is tracked to its end: a tool entry is never held out for.
+        let agent_entry = status
+            .as_ref()
+            .and_then(|status| status.pointer("/workflow_snapshot/vessels/0/crew/0"))
+            .is_some_and(|crew| crew.get("command").is_none());
+        let entry_due = agent_entry
+            && entry.as_ref().is_some_and(|(vessel, role)| {
+                let crew = status.as_ref().and_then(|status| status.pointer(&format!("/crew_work/{vessel}/{role}/phase")));
+                let phase = crew.and_then(|phase| serde_json::from_value::<CrewWorkPhase>(phase.clone()).ok());
+                !phase.is_some_and(CrewWorkPhase::is_terminal)
+            });
         let phase_text = text(convoys, row, "status.phase").unwrap_or_default();
         Some(Convoy {
-            entry_due: nested(convoys, row, "entry.due").and_then(|due| due.as_bool()).unwrap_or_default(),
+            entry_due,
             phase: serde_json::from_value(serde_json::Value::String(phase_text.clone())).ok(),
             phase_text,
-            message: text(convoys, row, "status.message"),
+            message: status.as_ref().and_then(|status| status.get("message")?.as_str().map(str::to_owned)),
             entry,
             places,
             record,
@@ -423,7 +438,7 @@ fn candidates(tables: &Tables, convoys: &[Convoy]) -> Vec<Candidate> {
 }
 
 /// `field` of `row`, as text.
-pub fn text(source: &DescribedSource, row: Key, field: &str) -> Option<String> {
+fn text(source: &DescribedSource, row: Key, field: &str) -> Option<String> {
     let value = match source.cell(row, source.column_key(field)?)? {
         Value::Text(text) => text.clone(),
         Value::Category { value, .. } => value.clone(),
@@ -432,13 +447,10 @@ pub fn text(source: &DescribedSource, row: Key, field: &str) -> Option<String> {
     (!value.is_empty()).then_some(value)
 }
 
-/// The JSON value of `row`'s `field`: a nested one, a number or a flag.
-pub fn nested(source: &DescribedSource, row: Key, field: &str) -> Option<serde_json::Value> {
+/// `field` of `row`, a nested document.
+fn nested(source: &DescribedSource, row: Key, field: &str) -> Option<serde_json::Value> {
     match source.cell(row, source.column_key(field)?)? {
         Value::Nested(value) => Some(value.clone()),
-        Value::Int(value) => Some((*value).into()),
-        Value::UInt(value) => Some((*value).into()),
-        Value::Bool(value) => Some((*value).into()),
         _ => None,
     }
 }

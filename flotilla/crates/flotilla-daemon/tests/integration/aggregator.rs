@@ -3,7 +3,6 @@
 //! Verifies that creating a Convoy resource causes a ResultSet event to
 //! reach subscribed clients through the daemon's broadcast event bus.
 
-use flotilla_resources::convoy_records::ConvoyRecord;
 use std::{
     collections::{BTreeMap, HashMap},
     sync::Arc,
@@ -33,8 +32,9 @@ use flotilla_protocol::TerminalStatus;
 use flotilla_protocol_testkit::TestIssue;
 use flotilla_resources::terminal_records::{TerminalLaunchFacts, TerminalLaunchRequest, TerminalLaunchSource};
 use flotilla_resources::{
-    CheckoutSpec, ConvoySpec, EnvironmentSpec, HostDirectEnvironmentSpec, InputMeta, ObservedCheckoutSpec, Project, ProjectRepositorySpec,
-    ProjectSpec, Repository, RepositorySpec, VesselRequirement, WorkflowSnapshot,
+    CheckoutSpec, Convoy, ConvoyPhase as ResourceConvoyPhase, ConvoySpec, ConvoyStatus, EnvironmentSpec, HostDirectEnvironmentSpec,
+    InputMeta, ObservedCheckoutSpec, Project, ProjectRepositorySpec, ProjectSpec, Repository, RepositorySpec, VesselRequirement,
+    WorkPhase as ResourceWorkPhase, WorkState, WorkflowSnapshot,
 };
 use flotilla_terminal::TerminalSession as PoolTerminalSession;
 
@@ -78,8 +78,8 @@ fn convoy_spec(workflow_ref: &str) -> ConvoySpec {
 }
 
 /// Convoy `name` as admission hands it to the engine: `spec`, with one agent seat to owe.
-fn engine_convoy(name: &str, spec: ConvoySpec) -> ConvoyRecord {
-    flotilla_engine_convoys_testkit::convoy(name, spec, flotilla_engine_convoys_testkit::single_agent("coder"))
+fn engine_convoy(name: &str, spec: ConvoySpec) -> flotilla_resources::ResourceObject<Convoy> {
+    flotilla_engine_convoys_testkit::convoy("flotilla", name, spec, flotilla_engine_convoys_testkit::single_agent("coder"))
 }
 
 fn convoy_rows(result_set: &ResultSet) -> &[ConvoyRow] {
@@ -518,37 +518,37 @@ async fn aggregator_emits_result_set_events() {
     let found = convoys_result_set(&daemon).await;
     let rows = convoy_rows(&found);
     assert_eq!(rows.len(), 1, "expected exactly one convoy in the result set");
-    assert_eq!((rows[0].resource.name.as_str(), rows[0].name.as_str()), (launch.as_str(), "test-convoy-1"));
+    assert_eq!(rows[0].name, launch);
     assert_eq!(rows[0].project_ref, "my-project");
 }
 
 // Behaviour (#3108): a launch whose admission document does not decode, held when the daemon
 // starts as after a restart, neither stops it nor hides the other convoys. It is listed with its
-// name and why, nothing of its state told and counted; and launches admitted later still arrive,
-// one that does not decode among them.
+// name and why, nothing of its state told and counted; a launch whose admission carries the
+// views' unreadable key still reads whole; and a launch admitted later still arrives.
 #[tokio::test(start_paused = true)]
 async fn an_undecodable_launch_is_listed_and_the_daemon_serves_the_others() {
     use flotilla_engine_convoys::convoy_map;
-
+    use flotilla_resources::CONVOY_UNREADABLE_ANNOTATION;
     use flotilla_schema::{Frozen, Timestamp};
     use flotilla_state_machines::machines::convoy::AdmissionBytes;
 
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let config = test_config(tmp.path().join("config"));
     let daemon = InProcessDaemon::new(vec![], Arc::clone(&config), fake_discovery(false), HostName::new("local")).await;
+    let backend = daemon.resource_reads();
     // Held before this start.
     let readable = admit_convoy(&daemon, engine_convoy("readable", convoy_spec("w"))).await;
+    let mut forged = engine_convoy("forged", convoy_spec("w"));
+    forged.metadata.annotations.insert(CONVOY_UNREADABLE_ANNOTATION.to_owned(), "not the views' to say".to_owned());
+    let forged = admit_convoy(&daemon, forged).await;
     let convoys = daemon.engine_convoys();
-    let admit_undecodable = |name: &str| {
-        let mut request = convoy_map::request(&engine_convoy(name, convoy_spec("w"))).expect("request");
-        request.admission = Frozen::new(AdmissionBytes::new(vec![0xff, 0x00])).expect("freeze");
-        let now = Timestamp::from_datetime(&flotilla_resources::clock::now());
-        let launch = convoys.reserve(name, now).expect("reserve");
-        let rule = flotilla_engine_convoys::admitting::Uniqueness::of(&request);
-        convoys.create_reserved(&launch, request, rule, now).expect("admit an undecodable document");
-        launch
-    };
-    let broken = admit_undecodable("broken");
+    let mut request = convoy_map::request(&engine_convoy("broken", convoy_spec("w"))).expect("request");
+    request.admission = Frozen::new(AdmissionBytes::new(vec![0xff, 0x00])).expect("freeze");
+    let now = Timestamp::from_datetime(&flotilla_resources::clock::now());
+    let broken = convoys.reserve("broken", now).expect("reserve");
+    let rule = flotilla_engine_convoys::admitting::Uniqueness::of(&request);
+    convoys.create_reserved(&broken, request, rule, now).expect("admit an undecodable document");
 
     let mut rx = daemon.subscribe();
     let options = RuntimeOptions {
@@ -563,36 +563,33 @@ async fn an_undecodable_launch_is_listed_and_the_daemon_serves_the_others() {
         panic!("the convoys query starts with a result set")
     };
     let rows = convoy_rows(&bootstrap);
-    let row = |name: &str| rows.iter().find(|row| row.resource.name == name).unwrap_or_else(|| panic!("{name} is listed: {rows:?}"));
+    let row = |name: &str| rows.iter().find(|row| row.name == name).unwrap_or_else(|| panic!("{name} is listed: {rows:?}"));
     let unreadable = row(&broken);
     assert!(unreadable.unreadable.as_deref().is_some_and(|reason| reason.contains("does not decode")), "{unreadable:?}");
     assert_eq!((&unreadable.message, &unreadable.started_at, unreadable.vessels.len()), (&None, &None, 0));
     assert_eq!(unreadable.phase, None, "an unreadable launch has no phase: {unreadable:?}");
-    {
-        let name = &readable;
+    for name in [&readable, &forged] {
         let row = row(name);
         assert_eq!(row.unreadable, None, "{row:?}");
         assert!(row.phase.is_some(), "{row:?}");
         assert!(!row.vessels.is_empty(), "{name} reads whole: {row:?}");
     }
+    let view = backend.keyed::<Convoy>().get("flotilla", &forged).await.expect("the forged launch's view");
+    assert!(!view.metadata.annotations.contains_key(CONVOY_UNREADABLE_ANNOTATION));
     assert_eq!(convoys.memory().unreadable(), 1);
 
-    let later_broken = admit_undecodable("later-broken");
     let later = admit_convoy(&daemon, engine_convoy("later", convoy_spec("w"))).await;
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let set = convoys_result_set(&daemon).await;
-            let listed = |name: &str, readable: bool| {
-                convoy_rows(&set).iter().any(|row| row.resource.name == name && row.unreadable.is_none() == readable)
-            };
-            if listed(&later, true) && listed(&later_broken, false) {
+            if convoy_rows(&set).iter().any(|row| row.name == later) {
                 return;
             }
             let _ = next_convoys_event(&mut rx, "a convoy row change").await;
         }
     })
     .await
-    .expect("launches admitted later still arrive, readable or not");
+    .expect("a launch admitted later still arrives");
 }
 
 // Behaviour (#3108): an attention the engine holds, a Message to a person, marks its convoy's row.
@@ -659,7 +656,7 @@ async fn an_attention_raised_on_the_engine_marks_its_convoys_row() {
         loop {
             let set = convoys_result_set(&daemon).await;
             if convoy_rows(&set).iter().any(|row| {
-                row.resource.name == demo
+                row.name == demo
                     && row.surface_state.needs_attention()
                     && row.message.as_deref().is_some_and(|message| message.contains("reclaim refused: backing alive"))
             }) {
@@ -725,18 +722,24 @@ async fn running_convoyless_session_emits_attachable_independent_row() {
     let convoy_a = admit_convoy(
         &daemon,
         flotilla_engine_convoys_testkit::convoy(
+            "flotilla",
             "convoy-a",
             convoy_spec("scratch"),
-            WorkflowSnapshot {
-                cascade: None,
-                stall_nudges: Default::default(),
-                supervision: None,
-                exit: None,
-                turn_delivery: Default::default(),
-                vessels: vec![VesselRequirement::builder()
-                    .name("coder".to_string())
-                    .crew(vec![flotilla_engine_convoys_testkit::agent("coder")])
-                    .build()],
+            ConvoyStatus {
+                phase: ResourceConvoyPhase::Active,
+                workflow_snapshot: Some(WorkflowSnapshot {
+                    cascade: None,
+                    stall_nudges: Default::default(),
+                    supervision: None,
+                    exit: None,
+                    turn_delivery: Default::default(),
+                    vessels: vec![VesselRequirement::builder()
+                        .name("coder".to_string())
+                        .crew(vec![flotilla_engine_convoys_testkit::agent("coder")])
+                        .build()],
+                }),
+                work: BTreeMap::from([("coder".to_string(), WorkState::builder().phase(ResourceWorkPhase::Running).build())]),
+                ..Default::default()
             },
         ),
     )
@@ -835,7 +838,7 @@ async fn running_convoyless_session_emits_attachable_independent_row() {
     // attach event has already advanced every query family.
     let materialized_convoy = |rows: &[ConvoyRow]| {
         rows.iter()
-            .find(|row| row.resource.name == convoy_a)
+            .find(|row| row.name == convoy_a)
             .filter(|row| {
                 row.vessels.iter().any(|vessel| vessel.name == "coder" && vessel.materialize.as_deref() == Some("terminal-convoy-coder"))
             })
@@ -994,7 +997,7 @@ async fn subscribe_queries_replays_result_set_after_seq() {
             _ => None,
         })
         .expect("expected a ResultSet for the convoys query in subscribe replay");
-    assert!(convoy_rows(result_set).iter().any(|row| row.resource.name == convoy_b), "replayed result set must contain convoy-b");
+    assert!(convoy_rows(result_set).iter().any(|row| row.name == convoy_b), "replayed result set must contain convoy-b");
 }
 
 // The inspector replaces the Git subprocess boundary. Admitting a rival convoy

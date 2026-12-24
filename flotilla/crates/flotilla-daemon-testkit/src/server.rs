@@ -6,7 +6,7 @@ use flotilla_protocol::{
     result_set::{ConvoyPhase, ConvoyRow},
     CommandCaller, HostName, ResourceRef, SurfaceDeclaration,
 };
-use flotilla_resources::{convoy_reads, InputMeta, Project, ProjectSpec, WorkflowTemplate};
+use flotilla_resources::{api_version, Convoy, InputMeta, Project, ProjectSpec, Resource, WorkflowTemplate};
 use tokio::sync::{mpsc, watch, Notify};
 
 use flotilla_daemon::blobs::TieredBlobStore;
@@ -18,15 +18,15 @@ use flotilla_daemon::server::{
 /// Feeds `daemon`'s aggregator the row of convoy `name` homed at `home`, once `daemon` holds the
 /// convoy's record: its own, or the replica its home's change stream brought.
 pub async fn apply_convoy_replica_feed(daemon: &InProcessDaemon, namespace: &str, name: &str, home: HostName) {
-    let convoys = daemon.lifecycle_reads();
+    let convoys = daemon.resource_reads().keyed::<Convoy>();
     tokio::time::timeout(Duration::from_secs(30), async {
-        while !matches!(convoy_reads::get(convoys.as_ref(), name), Ok(Some(_))) {
+        while convoys.get_read(namespace, name).await.is_err() {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
     .unwrap_or_else(|_| panic!("{} never held convoy {namespace}/{name} homed at {home}", daemon.host_name()));
-    let resource = ResourceRef::new("flotilla.work/v1", "Convoy", namespace, name).on_host(home.clone());
+    let resource = ResourceRef::new(api_version(Convoy::API_PATHS), Convoy::API_PATHS.kind, namespace, name).on_host(home.clone());
     let row = ConvoyRow::builder()
         .home(home.clone())
         .resource(resource)

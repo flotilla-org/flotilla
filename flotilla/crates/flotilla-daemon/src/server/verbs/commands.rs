@@ -156,7 +156,7 @@ impl ConvoyCommands for RoutedCommands {
     async fn wait_reads(&self) -> Result<flotilla_crew::verbs::WaitReads, String> {
         let reads = self.daemon.resource_reads();
         Ok(flotilla_crew::verbs::WaitReads {
-            convoys: self.daemon.lifecycle_reads(),
+            convoys: reads.queried(),
             artifacts: reads.queried(),
             bodies: self.daemon.artifact_bodies().await,
             questions: self.daemon.question_messages(),

@@ -9,7 +9,6 @@ import tempfile
 import threading
 import unittest
 from unittest.mock import patch
-from urllib.parse import unquote
 
 loader = importlib.machinery.SourceFileLoader('staging_scenario', str(Path(__file__).resolve().parents[1] / 'staging-lane' / 'scenario'))
 spec = importlib.util.spec_from_loader(loader.name, loader)
@@ -203,115 +202,6 @@ class Seed(unittest.TestCase):
             with patch.object(scenario, "DAEMON_TOML", daemon_toml), patch.object(run, "catalog_emitter", lambda: str(emitter)):
                 run.seed()
             self.assertIn(f"--home {'a' * 64} --home {'b' * 64}", emitted.read_text())
-
-
-class Tables(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
-    """The daemon's socket, answering one watch: `rows` as they are, then each message of `after`
-    once `created` is set."""
-    daemon_threads = True
-
-    def __init__(self, path, rows, after):
-        self.rows, self.after, self.created, self.asked = rows, after, threading.Event(), []
-        super().__init__(str(path), Watched)
-
-
-class Watched(http.server.BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.server.asked.append(unquote(self.path))
-        self.send_response(200)
-        self.end_headers()
-        self.say({"type": "rows", "rows": self.server.rows, "partial": False}, {"type": "synced"}, {"type": "progress"})
-        self.server.created.wait(10)
-        self.say(*self.server.after)
-
-    def say(self, *messages):
-        for message in messages:
-            self.wfile.write(json.dumps(message).encode() + b"\n")
-
-    def log_message(self, *_):
-        pass
-
-
-class CreatingDaemon:
-    """A daemon that admits what it is asked to create, and explains its launch as `explained`."""
-
-    def __init__(self, tables=None, explained=None):
-        self.tables, self.explained, self.waited = tables, explained, []
-
-    def run(self, *args, limit=60):
-        if args[2] == "create":
-            self.tables.created.set()
-            return 0, json.dumps({"kind": "convoy_started", "name": f"{args[1]}@fleet"}), ""
-        assert args[2] == "explain", args
-        return 0, json.dumps(self.explained), ""
-
-    def wait(self, leaf, deadline, what):
-        self.waited.append(leaf)
-
-
-class Dispatch(unittest.TestCase):
-    """The launch the scenario follows is the one its create admitted, read from the `convoys` table."""
-
-    def dispatch(self, rows=(), after=()):
-        with tempfile.TemporaryDirectory() as home:
-            path = Path(home, "flotilla.sock")
-            tables = Tables(path, list(rows), list(after))
-            serving = threading.Thread(target=tables.serve_forever)
-            serving.start()
-            try:
-                run = scenario.Scenario({"name": "b3", "peer": "b5"}, "g", 60)
-                run.here, run.kind = CreatingDaemon(tables), "dummy-crews-b3"
-                with patch.object(scenario, "DAEMON_SOCKET", path):
-                    run.dispatch()
-                return run, tables
-            finally:
-                tables.created.set()
-                tables.shutdown()
-                serving.join()
-                tables.server_close()
-
-    def test_launch_is_the_row_that_arrives_after_the_create(self):
-        run, tables = self.dispatch(after=[{"type": "upsert", "key": ["convoy-7#1"], "row": {"metadata.name": "convoy-7#1"}}])
-        self.assertEqual(run.launch, "convoy-7#1")
-        self.assertEqual(tables.asked, [f'/tables/convoys/rows?watch=true&where=spec.role == "{run.convoy}"'])
-
-    def test_a_launch_already_holding_the_role_is_refused_before_the_create(self):
-        with self.assertRaisesRegex(scenario.StepFailed, "already launched as convoy-6#1"):
-            self.dispatch(rows=[{"metadata.name": "convoy-6#1"}])
-
-    def test_a_watch_that_ends_or_resyncs_fails_the_step(self):
-        with self.assertRaisesRegex(scenario.StepFailed, "ended"):
-            self.dispatch()
-        with self.assertRaisesRegex(scenario.StepFailed, "resynced: replaced"):
-            self.dispatch(after=[{"type": "resync", "reason": "replaced"}])
-
-
-class Lands(unittest.TestCase):
-    def lands(self, disposition="merged", state="kept", accepted=True):
-        run = scenario.Scenario({"name": "b3", "peer": "b5", "seed": True}, "g", 60)
-        run.launch = "convoy-7#1"
-        run.here = CreatingDaemon(explained={
-            "settlement": {"mode": "world_terminal", "satisfied": True, "disposition": disposition},
-            "promises": [
-                {"id": "template/decision-ledger", "kind": "decision-ledger", "state": "kept",
-                 "submissions": [{"reference": "artifact-1", "verdict": {"accepted": True}}]},
-                {"id": "template/pr", "kind": "pr", "state": state,
-                 "submissions": [{"reference": "cr/f/s/1", "verdict": {"accepted": False}},
-                                 {"reference": "cr/f/s/2", "verdict": {"accepted": accepted} if accepted is not None else None}]},
-            ],
-        })
-        return run.lands(), run
-
-    def test_landed_convoy_names_the_change_request_its_kept_promise_accepted(self):
-        said, run = self.lands()
-        self.assertIn("cr/f/s/2", said)
-        self.assertNotIn("cr/f/s/1", said)
-        self.assertEqual(run.here.waited[0], "convoy/convoy-7#1 .status.phase == Landed")
-
-    def test_other_ends_fail(self):
-        for ended in ({"disposition": "closed-unmerged"}, {"disposition": None}, {"state": "open"}, {"accepted": None}):
-            with self.subTest(ended), self.assertRaises(scenario.StepFailed):
-                self.lands(**ended)
 
 
 class FailedRun(unittest.TestCase):

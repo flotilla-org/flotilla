@@ -13,7 +13,7 @@ use flotilla_engine_messages_testkit::{designate_fleet, person_messages};
 use flotilla_provisioning_testkit::{EngineFixture, OtherHome, TerminalsFixture};
 use flotilla_resources::{
     artifact::blob_digest_of, attentions::Attentions, terminal_records::TerminalLaunchFacts, vessel_records::VesselLaunchRequest, Artifact,
-    ArtifactSpec, ConvoyEnsure, ConvoyEnsureSpec, ConvoySpec, InputMeta, Project, ProjectSpec, Repository, RepositorySpec,
+    ArtifactSpec, Convoy, ConvoyEnsure, ConvoyEnsureSpec, ConvoySpec, InputMeta, Project, ProjectSpec, Repository, RepositorySpec,
     ENSURED_FROM_ANNOTATION,
 };
 use flotilla_store::{
@@ -38,11 +38,13 @@ struct Home {
     _placed: EngineFixture,
 }
 
-/// The reads one call made: launches read by listing, index or scan, keyed gets through the lifecycle reads, and the engine stores' reads by kind and shape.
+/// The reads one call made: launches read by listing, index or scan, convoy views converted,
+/// keyed gets through the lifecycle reads, and the engine stores' reads by kind and shape.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Cost {
     terminal_launches: u64,
     vessel_launches: u64,
+    convoys_converted: u64,
     gets: KeyedGets,
     reads: flotilla_store::load_metrics::ReadCounts,
 }
@@ -65,12 +67,12 @@ impl Home {
             _placed: placed,
         };
         let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref(NAMESPACE.into()).build();
-        let crew = home.home.convoys.launch(convoy("crew", spec, single_agent("coder"))).await;
+        let crew = home.home.convoys.launch(convoy(NAMESPACE, "crew", spec, single_agent("coder"))).await;
         home.session = home.crew_here(&crew);
         home.crew = crew;
         for n in 0..others {
             let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref(NAMESPACE.into()).build();
-            let launch = home.home.convoys.launch(convoy(&format!("other-{n}"), spec, single_agent("coder"))).await;
+            let launch = home.home.convoys.launch(convoy(NAMESPACE, &format!("other-{n}"), spec, single_agent("coder"))).await;
             home.crew_at_third(&launch);
             unrelated(&home.home, n).await;
         }
@@ -78,8 +80,9 @@ impl Home {
             unrelated_project(&home.home, n).await;
         }
         home._third.replicate_to(home.home.service());
-        // The held joins role routing reads are filled once, at their first read, as a running
-        // daemon's already are.
+        // The views are filled once, at their first read, as a running daemon's already are.
+        home.home.listed::<Convoy>().local(NAMESPACE).await.expect("the convoy views");
+        // So are the held joins role routing reads.
         home.holders().await;
         home
     }
@@ -128,22 +131,30 @@ impl Home {
             .repositories(Vec::new())
             .build();
         let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref(NAMESPACE.into()).role("coder".into()).build();
-        let mut generation = convoy("standing", spec, single_agent("coder"));
-        generation.admission.ensure_admission = Some(ensure);
-        generation.admission.provenance.insert(ENSURED_FROM_ANNOTATION.into(), "ensure-coder".into());
+        let mut status = single_agent("coder");
+        status.ensure_admission = Some(ensure);
+        let mut generation = convoy(NAMESPACE, "standing", spec, status);
+        generation.metadata.annotations.insert(ENSURED_FROM_ANNOTATION.into(), "ensure-coder".into());
         self.home.convoys.launch(generation).await
     }
 
     /// Ends `launch` failed, as a standing generation ends before its successor is admitted.
     async fn end(&self, launch: &str) {
-        self.home.convoys.path().fail(&self.home.convoy(launch).launch, "operator", "failed").await.expect("end the launch");
+        let convoy = self.home.reads().keyed::<Convoy>().get(NAMESPACE, launch).await.expect("the launch");
+        self.home.convoys.path().fail(&convoy, "operator", "failed").await.expect("end the launch");
     }
 
-    fn meters(&self) -> (u64, u64, KeyedGets, flotilla_store::load_metrics::ReadCounts) {
+    fn meters(&self) -> (u64, u64, u64, KeyedGets, flotilla_store::load_metrics::ReadCounts) {
         let mut gets = self.home.convoys.keyed_gets();
         gets.convoys += self.engine().vessels.vessels.convoys_read();
         let reads = self.reads.snapshot();
-        (self.engine().terminals.terminals.launches_read(), self.engine().vessels.vessels.launches_read(), gets, reads)
+        (
+            self.engine().terminals.terminals.launches_read(),
+            self.engine().vessels.vessels.launches_read(),
+            reads.get("Convoy").map_or(0, |counts| counts.converted),
+            gets,
+            reads,
+        )
     }
 
     /// `work`, with its engine reads counted for this home's meters.
@@ -151,13 +162,14 @@ impl Home {
         attributed(Arc::clone(&self.reads), work).await
     }
 
-    fn spent(&self, before: (u64, u64, KeyedGets, flotilla_store::load_metrics::ReadCounts)) -> Cost {
+    fn spent(&self, before: (u64, u64, u64, KeyedGets, flotilla_store::load_metrics::ReadCounts)) -> Cost {
         let after = self.meters();
         Cost {
             terminal_launches: after.0 - before.0,
             vessel_launches: after.1 - before.1,
-            gets: after.2 - before.2,
-            reads: flotilla_store::load_metrics::counts_since(&after.3, &before.3),
+            convoys_converted: after.2 - before.2,
+            gets: after.3 - before.3,
+            reads: flotilla_store::load_metrics::counts_since(&after.4, &before.4),
         }
     }
 
@@ -242,7 +254,8 @@ async fn holders_read(others: usize) -> (BTreeMap<String, BTreeSet<String>>, Cos
 // the records they name, not from every convoy, session, artifact, repository and project held.
 #[tokio::test(start_paused = true)]
 async fn role_holders_are_read_from_this_homes_running_sessions() {
-    assert_flat_reads([0, 32], holders_read).await;
+    let (_, cost) = assert_flat_reads([0, 32], holders_read).await;
+    assert_eq!(cost.convoys_converted, 0, "the crew's convoy is read as the engine's record, never as an old view: {cost:#?}");
 }
 
 /// What finding the role holders read with `ended` ended agent launches retained at this home

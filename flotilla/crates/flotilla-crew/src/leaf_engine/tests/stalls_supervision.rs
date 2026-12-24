@@ -37,7 +37,7 @@ fn coder_session(case: &Case) -> TerminalRead {
 /// with `workflow`, its actor rows cleared.
 async fn working_coder(workflow: WorkflowSnapshot) -> Case {
     let case = supervised_case(workflow, &[]).await;
-    case.note(|notes| notes.stalls.clear());
+    case.note(|status| status.stalls.clear()).await;
     case.wake.subscriptions.inner.rows.lock().await.clear();
     case
 }
@@ -68,7 +68,8 @@ async fn actor_armed(case: &Case) -> bool {
 
 /// Rebuilds the work's rows from its view, once the case's views have heard it.
 async fn sync_work_rows(case: &Case) {
-    let objects = case.objects();
+    let objects = case.objects().await;
+    case.caught_up(&case.wake).await;
     case.wake.sync_rows("flotilla", &objects).await.expect("sync rows");
 }
 
@@ -78,24 +79,24 @@ async fn coder_promise(case: &Case, number: u64, state: PromiseState) {
     let engine = case.home.engine();
     let id = &format!("pr-{number}");
     let declare = PromiseOperation::Declare { id: id.into(), kind: PromiseKind::Pr, source: PromiseSource::Crew };
-    engine.promise(&case.convoy().launch, "work", "coder", &declare, Actor::Crew).await.expect("the coder declares");
+    engine.promise(&case.convoy().await, "work", "coder", &declare, Actor::Crew).await.expect("the coder declares");
     let reference = format!("cr/github.com/team/one/{number}");
     let submitted_at = flotilla_resources::clock::now();
     match state {
         PromiseState::Open => {}
         PromiseState::Retracted => {
             let retract = PromiseOperation::Retract { id: id.into(), reason: "not needed".into() };
-            engine.promise(&case.convoy().launch, "work", "coder", &retract, Actor::Crew).await.expect("the coder retracts");
+            engine.promise(&case.convoy().await, "work", "coder", &retract, Actor::Crew).await.expect("the coder retracts");
         }
         PromiseState::Submitted | PromiseState::Kept => {
             let submission =
                 Submission { reference: reference.clone(), metadata: BTreeMap::new(), submitted_at: Some(submitted_at), verdict: None };
             let submit = PromiseOperation::Submit { id: id.into(), kind: PromiseKind::Pr, source: PromiseSource::Crew, submission };
-            engine.promise(&case.convoy().launch, "work", "coder", &submit, Actor::Crew).await.expect("the coder submits");
+            engine.promise(&case.convoy().await, "work", "coder", &submit, Actor::Crew).await.expect("the coder submits");
             if state == PromiseState::Kept {
                 let verdict = SubmissionVerdict { accepted: true, who: "forge".into(), at: submitted_at, why: "PR merged".into() };
                 let verdict = PromiseOperation::Verdict { id: id.into(), reference, submitted_at: Some(submitted_at), verdict };
-                engine.promise(&case.convoy().launch, "work", "coder", &verdict, Actor::Observer).await.expect("the forge accepts");
+                engine.promise(&case.convoy().await, "work", "coder", &verdict, Actor::Observer).await.expect("the forge accepts");
             }
         }
     }
@@ -104,23 +105,28 @@ async fn coder_promise(case: &Case, number: u64, state: PromiseState) {
 /// Records the `review-fix` rule's new turn to the coder, accepted now, as turn delivery notes it.
 async fn deliver_review_fix(case: &Case) {
     let accepted_at = flotilla_resources::clock::now();
-    case.patch(&NotePatch::RecordTurnDelivery {
-        source: "review-fix".into(),
-        episode: TurnDeliveryEpisode {
-            subject_revision: "review-1".into(),
-            evidence_at: accepted_at,
-            judged_claim_at: accepted_at,
-            owes: true,
-            outcome: TurnDeliveryOutcome::MessageAccepted {
-                new_turn: true,
-                message: flotilla_protocol::ResourceRef::new("flotilla.work/v1", "Message", "flotilla", "review-fix"),
-                rung: TurnDeliveryRung::WarmSession,
-                accepted_at,
+    case.note(|status| {
+        flotilla_resources::ConvoyStatusPatch::RecordTurnDelivery {
+            source: "review-fix".into(),
+            episode: TurnDeliveryEpisode {
+                subject_revision: "review-1".into(),
+                evidence_at: accepted_at,
+                judged_claim_at: accepted_at,
+                owes: true,
+                outcome: TurnDeliveryOutcome::MessageAccepted {
+                    new_turn: true,
+                    message: flotilla_protocol::ResourceRef::new("flotilla.work/v1", "Message", "flotilla", "review-fix"),
+                    rung: TurnDeliveryRung::WarmSession,
+                    accepted_at,
+                },
             },
-        },
-        vessel: "work".into(),
-        role: "coder".into(),
-    });
+            vessel: "work".into(),
+            role: "coder".into(),
+            prompt: "Address the review.".into(),
+        }
+        .apply(status)
+    })
+    .await;
 }
 
 /// Launches generation `generation` of wheelhouse's governor role at `home`, as `name`, its
@@ -134,7 +140,7 @@ pub(super) async fn governor_at(home: &EngineHome, name: &str, ensure: Option<&s
         .generation(generation)
         .build();
     let mut status = single_agent("governor");
-    status.vessels[0].name = "govern".into();
+    status.workflow_snapshot.as_mut().expect("workflow").vessels[0].name = "govern".into();
     let launch = match ensure {
         Some(ensure) => home.admit_ensured(name, ensure, spec, status).await,
         None => home.admit(name, spec, status).await,
@@ -223,33 +229,33 @@ fn missing_turn_hook_is_visible_and_recovers(tc: hegel::TestCase) {
 
 async fn missing_turn_hook_case(age: i64, claude: bool, other_attention: bool) {
     let case = project_supervision_case(&[]).await;
-    case.note(|notes| notes.stalls.clear());
+    case.note(|status| status.stalls.clear()).await;
     resume_coder_under(&case, if claude { "claude-code" } else { "codex" });
     let start = coder_session_started(&case);
     let now = start + chrono::Duration::seconds(age);
     let other = ConvoyAttention { source: "settlement".into(), reason: "keep this".into(), raised_at: start };
     if other_attention {
-        case.note(|notes| notes.attention = Some(other.clone()));
+        case.note(|status| status.attention = Some(other.clone())).await;
     }
     for _ in 0..2 {
         observe_actor(&case, &case.wake, TerminalAttentionState::Working, now).await;
-        let convoy = case.convoy();
+        let status = case.status().await;
         if other_attention {
-            assert_eq!(convoy.notes.attention, Some(other.clone()));
+            assert_eq!(status.attention, Some(other.clone()));
         } else {
-            assert_eq!(convoy.notes.attention.as_ref().map(|a| a.source.as_str()), (age >= 900).then_some("missing-turn-hook"));
-            if let Some(attention) = &convoy.notes.attention {
+            assert_eq!(status.attention.as_ref().map(|a| a.source.as_str()), (age >= 900).then_some("missing-turn-hook"));
+            if let Some(attention) = status.attention {
                 assert_eq!(attention.raised_at, now);
                 assert!(attention.reason.contains("no hook"));
             }
         }
-        assert!(convoy.stalled().is_none(), "missing hooks alone never stall a working crew");
+        assert!(status.stalled.is_none(), "missing hooks alone never stall a working crew");
     }
     let hook_at = now + chrono::Duration::seconds(1);
     observe_actor_source(&case, &case.wake, TerminalAttentionState::Idle, TerminalAttentionSource::Hook, hook_at).await;
-    assert_eq!(case.convoy().notes.attention, other_attention.then_some(other));
+    assert_eq!(case.status().await.attention, other_attention.then_some(other));
     observe_actor(&case, &case.wake, TerminalAttentionState::Working, hook_at + chrono::Duration::seconds(120)).await;
-    assert!(case.convoy().notes.attention.is_none_or(|a| a.source != "missing-turn-hook"));
+    assert!(case.status().await.attention.is_none_or(|a| a.source != "missing-turn-hook"));
 }
 
 // A real crew stall resolves the supervision topic through an unoccupied
@@ -284,7 +290,7 @@ async fn subscribed_fleet_holder_receives_stall_through_empty_parent() {
             .expect("project");
     }
     // The coder declared its stall (the case's own). The fleet's guide is at work.
-    assert_eq!(case.convoy().crew["work"]["coder"].phase, CrewWorkPhase::Stalled);
+    assert_eq!(case.status().await.crew_work["work"]["coder"].phase, CrewWorkPhase::Stalled);
     let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("root".into()).role("guide".into()).build();
     // The guide is the standing role's generation: the role's holder.
     let guide = case.home.admit_ensured("fleet-guide", "root-guide", spec, single_agent("guide")).await;
@@ -324,7 +330,7 @@ async fn declared_stall_waits_on_supervision_while_working_crew_is_nudged() {
     for declared in [false, true] {
         let case = project_supervision_case(&[]).await;
         if !declared {
-            case.note(|notes| notes.stalls.clear());
+            case.note(|status| status.stalls.clear()).await;
         }
         resume_coder(&case);
         let start = flotilla_resources::clock::now();
@@ -362,7 +368,7 @@ async fn nudge_reply_restarts_idle_clock_and_allows_second_nudge_after_backoff()
     assert_eq!(delivery.requests.lock().expect("deliveries").len(), 1, "the reply's Stop restarts the quiet clock");
     observe_actor(&case, wake, TerminalAttentionState::Idle, start + chrono::Duration::seconds(539)).await;
     assert_eq!(delivery.requests.lock().expect("deliveries").len(), 2, "continued idle gets the second backed-off nudge");
-    assert_eq!(case.convoy().notes.nudge_obligations[0].history.len(), 2, "a reply does not replenish the budget");
+    assert_eq!(case.status().await.nudge_obligations[0].history.len(), 2, "a reply does not replenish the budget");
 }
 
 #[tokio::test(start_paused = true)]
@@ -386,7 +392,7 @@ async fn actual_tool_work_after_nudge_cancels_idle_without_replenishing_budget()
         observe_actor(&case, wake, TerminalAttentionState::Idle, start + chrono::Duration::seconds(second)).await;
     }
     assert_eq!(delivery.requests.lock().expect("deliveries").len(), 2);
-    assert_eq!(case.convoy().notes.nudge_obligations[0].history.len(), 2, "commands alone do not reset the obligation budget");
+    assert_eq!(case.status().await.nudge_obligations[0].history.len(), 2, "commands alone do not reset the obligation budget");
 }
 
 #[tokio::test(start_paused = true)]
@@ -415,9 +421,9 @@ async fn genuine_idle_has_obligation_budget_backoff_and_operator_escalation() {
         observe_actor(&case, wake, TerminalAttentionState::Idle, start + chrono::Duration::seconds(second)).await;
     }
     assert_eq!(delivery.requests.lock().expect("deliveries").len(), 2);
-    assert_eq!(case.stalled().expect("stall").rung, StallRung::Nudge);
+    assert_eq!(case.status().await.stalled.expect("stall").rung, StallRung::Nudge);
     observe_actor(&case, wake, TerminalAttentionState::Idle, start + chrono::Duration::seconds(732)).await;
-    assert_eq!(case.stalled().expect("stall").rung, StallRung::Operator);
+    assert_eq!(case.status().await.stalled.expect("stall").rung, StallRung::Operator);
     observe_actor(&case, wake, TerminalAttentionState::Working, start + chrono::Duration::seconds(733)).await;
     for second in [734, 780, 840, 900, 960, 1020] {
         observe_actor(&case, wake, TerminalAttentionState::Idle, start + chrono::Duration::seconds(second)).await;
@@ -465,7 +471,7 @@ async fn operator_message_reply_restarts_clock_without_replenishing_budget() {
     observe_actor_source(&case, wake, TerminalAttentionState::Idle, TerminalAttentionSource::Hook, start + chrono::Duration::seconds(660))
         .await;
     assert_eq!(delivery.requests.lock().expect("deliveries").len(), 2, "continued idle can receive the second nudge after owner reply");
-    assert_eq!(case.convoy().notes.nudge_obligations[0].history.len(), 2);
+    assert_eq!(case.status().await.nudge_obligations[0].history.len(), 2);
 }
 
 #[tokio::test(start_paused = true)]
@@ -476,7 +482,7 @@ async fn observed_commit_resets_budget_but_refresh_does_not() {
     let mut workflow = supervised_workflow();
     workflow.vessels[0].repository_refs = Some(vec![repo.clone()]);
     let case = supervised_case(workflow, &[]).await;
-    case.note(|notes| notes.stalls.clear());
+    case.note(|status| status.stalls.clear()).await;
     resume_coder(&case);
     let checkouts = &case.home.fixture().checkouts;
     let launch = checkouts.put_ready(
@@ -503,7 +509,7 @@ async fn observed_commit_resets_budget_but_refresh_does_not() {
     assert_eq!(delivery.requests.lock().expect("deliveries").len(), 1);
     checkouts.checkouts.inspected(&launch, inspection("before")).expect("same HEAD refresh");
     observe_actor(&case, wake, TerminalAttentionState::Idle, start + chrono::Duration::seconds(240)).await;
-    assert_eq!(case.convoy().notes.nudge_obligations[0].history.len(), 1);
+    assert_eq!(case.status().await.nudge_obligations[0].history.len(), 1);
     checkouts.checkouts.inspected(&launch, inspection("after")).expect("new commit");
     for second in [241, 300, 360, 420, 421] {
         observe_actor(&case, wake, TerminalAttentionState::Idle, start + chrono::Duration::seconds(second)).await;
@@ -517,13 +523,18 @@ async fn observed_commit_resets_budget_but_refresh_does_not() {
 async fn resumed_stalled_crew_is_not_nudged_until_its_briefed_turn_ends() {
     let case = project_supervision_case(&[]).await;
     let resumed_at = flotilla_resources::clock::now();
-    case.patch(&NotePatch::ResumeCrewWork {
-        vessel: "work".into(),
-        role: "coder".into(),
-        resumed_at,
-        brief_id: Some("resume-brief".into()),
-        intent: ResumeIntent::Reopen,
-    });
+    case.note(|status| {
+        external_patches::resume_crew_work(
+            "work".into(),
+            "coder".into(),
+            resumed_at,
+            "Continue with the operator's guidance".into(),
+            Some("resume-brief".into()),
+            ResumeIntent::Reopen,
+        )
+        .apply(status)
+    })
+    .await;
     resume_coder(&case);
     message_to_coder(&case, "resume-brief", "Continue with the operator's guidance").await;
     let observe = |state: TerminalAttentionState, source: TerminalAttentionSource, at: DateTime<Utc>, attention: bool| {
@@ -577,8 +588,8 @@ async fn unavailable_governor_tells_the_operator_once() {
         match unavailable {
             GovernorUnavailable::DeliveryError => case.delivery.unavailable.store(true, Ordering::SeqCst),
             GovernorUnavailable::NoLiveGeneration => {
-                let governor = case.home.view(&governor);
-                case.home.engine().abandon(&governor.launch, "operator", "abandoned").await.expect("abandon the governor");
+                let governor = case.home.view(&governor).await;
+                case.home.engine().abandon(&governor, "operator", "abandoned").await.expect("abandon the governor");
             }
             GovernorUnavailable::CrewMissing => {}
         }
@@ -586,7 +597,7 @@ async fn unavailable_governor_tells_the_operator_once() {
         for tick in 0..3 {
             case.judge(&case.wake, now + chrono::Duration::seconds(tick)).await;
         }
-        let stall = case.stalled().expect("stall");
+        let stall = case.status().await.stalled.expect("stall");
         assert_eq!((stall.rung, stall.supervisor.as_ref()), (StallRung::Operator, None), "{unavailable:?}");
         let told = case.home.attentions().open("flotilla", Some(Sender::StallJudge), None).await.expect("open attentions");
         let [attention] = told.as_slice() else { panic!("{unavailable:?}: one attention for the stalled seat: {told:?}") };
@@ -623,31 +634,32 @@ async fn unavailable_governor_preserves_consumed_bosun_rung() {
     let now = flotilla_resources::clock::now();
     sync_work_rows(&case).await;
     case.judge(&case.wake, now).await;
-    assert_eq!(case.stalled().expect("stall").rung, StallRung::Bosun);
+    assert_eq!(case.status().await.stalled.expect("stall").rung, StallRung::Bosun);
     // Same transition as crew supervise ... escalate: clear ownership,
     // preserve the consumed index, and restore the original actor as maker.
-    case.note(|notes| {
-        let mut condition = notes.stalls.oldest().cloned().expect("stall");
+    case.note(|status| {
+        let mut condition = status.stalls.oldest().cloned().expect("stall");
         condition.supervisor = None;
         condition.maker = Some(LeafMaker::Actor { vessel: "work".into(), role: "coder".into() });
         condition.rung = StallRung::Operator;
-        notes.stalls.set(condition);
-    });
+        status.stalls.set(condition);
+    })
+    .await;
     delivery.unavailable.store(true, Ordering::SeqCst);
     let mut wake = case.wake.clone();
     for _ in 0..2 {
         wake = case.restarted_wake().await;
-        wake.sync_rows("flotilla", &case.objects()).await.expect("rebuild rows");
+        wake.sync_rows("flotilla", &case.objects().await).await.expect("rebuild rows");
         case.judge(&wake, now).await;
-        let stalled = case.stalled().expect("stall");
+        let stalled = case.status().await.stalled.expect("stall");
         assert_eq!(stalled.rung, StallRung::Operator);
         assert_eq!(stalled.supervision_index, Some(0));
         assert!(!stalled.supervision_exhausted);
     }
     delivery.unavailable.store(false, Ordering::SeqCst);
-    wake.sync_rows("flotilla", &case.objects()).await.expect("rows");
+    wake.sync_rows("flotilla", &case.objects().await).await.expect("rows");
     case.judge(&wake, now).await;
-    let stalled = case.stalled().expect("stall");
+    let stalled = case.status().await.stalled.expect("stall");
     assert_eq!(stalled.rung, StallRung::Governor);
     assert_eq!(stalled.supervision_index, Some(1));
     let requests = delivery.requests.lock().expect("deliveries");
@@ -671,15 +683,14 @@ async fn two_declared_seats_climb_their_own_ladders() {
     workflow.vessels[0].crew.push(bosun);
     let case = supervised_case(workflow, &[("governor", 1, ConvoyPhase::Active)]).await;
     let now = flotilla_resources::clock::now();
-    case.patch(&NotePatch::StallCrew {
-        vessel: "work".into(),
-        role: "reviewer".into(),
-        at: now,
-        reason: flotilla_resources::StallReason::Scope,
-        proposed_disposition: Some(flotilla_resources::StallProposedDisposition::Fail),
-        message: "needs scope".into(),
-    });
-    let stall = |convoy: &ConvoyRead, role: &str| convoy.notes.stalls.about(Some(("work", role))).cloned().expect("the seat's stall");
+    let work = case.work.clone();
+    case.note(|status| {
+        let (reason, disposition) = (flotilla_resources::StallReason::Scope, Some(flotilla_resources::StallProposedDisposition::Fail));
+        external_patches::mark_crew_stalled(work, "work".into(), "reviewer".into(), now, reason, disposition, "needs scope".into())
+            .apply(status)
+    })
+    .await;
+    let stall = |status: &ConvoyStatus, role: &str| status.stalls.about(Some(("work", role))).cloned().expect("the seat's stall");
     // Each seat's stall, as the deliveries to `role` name it with its evidence; each delivery is
     // its own message.
     let delivered_to = |role: &str| {
@@ -716,11 +727,11 @@ async fn two_declared_seats_climb_their_own_ladders() {
     ]);
     sync_work_rows(&case).await;
     case.judge(&case.wake, now).await;
-    let first = case.convoy();
+    let first = case.status().await;
     for role in ["coder", "reviewer"] {
         assert_eq!(stall(&first, role).rung, StallRung::Bosun, "{role}");
     }
-    let messages = |convoy: &ConvoyRead| ["coder", "reviewer"].map(|role| stall(convoy, role).supervision_message.expect("its message"));
+    let messages = |status: &ConvoyStatus| ["coder", "reviewer"].map(|role| stall(status, role).supervision_message.expect("its message"));
     let [coder, reviewer] = messages(&first);
     assert_ne!(coder, reviewer, "each seat has its own supervision message");
     assert_eq!(delivered_to("bosun"), seats);
@@ -729,12 +740,12 @@ async fn two_declared_seats_climb_their_own_ladders() {
     // Before the bosun rows time out, both stalls wait on the bosun.
     sync_work_rows(&case).await;
     case.judge(&case.wake, now + chrono::Duration::seconds(3)).await;
-    assert_eq!(case.convoy().notes.stalls, first.notes.stalls);
+    assert_eq!(case.status().await.stalls, first.stalls);
     assert_eq!(case.delivery.requests.lock().expect("deliveries").len(), 2);
 
     // Each seat's bosun row times out: each climbs to the governor with its own message.
     case.judge(&case.wake, now + chrono::Duration::seconds(6)).await;
-    let second = case.convoy();
+    let second = case.status().await;
     for role in ["coder", "reviewer"] {
         let climbed = stall(&second, role);
         assert_eq!(climbed.rung, StallRung::Governor, "{role}");
@@ -754,9 +765,9 @@ async fn two_unable_rows_stall_both_seats() {
     let now = flotilla_resources::clock::now();
     let case = coder_beside_governor(false, Some(TerminalAttentionState::NeedsInput), now).await;
     observe_actor_source(&case, &case.wake, TerminalAttentionState::NeedsInput, TerminalAttentionSource::Hook, now).await;
-    let read = case.convoy();
-    let coder = read.notes.stalls.about(Some(("work", "coder"))).cloned().expect("the coder's stall");
-    let governor = read.notes.stalls.about(Some(("supervise", "governor"))).cloned().expect("the governor's stall");
+    let status = case.status().await;
+    let coder = status.stalls.about(Some(("work", "coder"))).cloned().expect("the coder's stall");
+    let governor = status.stalls.about(Some(("supervise", "governor"))).cloned().expect("the governor's stall");
     assert_eq!(coder.source, StallEvidenceSource::Hook);
     assert_eq!(governor.source, StallEvidenceSource::Hook);
     assert_eq!(coder.evidence, "NeedsInput");
@@ -764,14 +775,14 @@ async fn two_unable_rows_stall_both_seats() {
     // The coder's stall goes up to its supervisor, who is stalled on its own ladder.
     let supervisor = coder.supervisor.as_ref().expect("the coder's supervisor");
     assert_eq!((supervisor.vessel.as_str(), supervisor.role.as_str()), ("supervise", "governor"));
-    assert_eq!(read.notes.stalls.iter().count(), 2, "{:?}", read.notes.stalls);
+    assert_eq!(status.stalls.iter().count(), 2, "{:?}", status.stalls);
     let delivered = case.delivery.requests.lock().expect("deliveries").len();
     sync_work_rows(&case).await;
     case.judge(&case.wake, now + chrono::Duration::seconds(1)).await;
     assert_eq!(case.delivery.requests.lock().expect("deliveries").len(), delivered, "neither stall is escalated again");
-    let later = case.convoy();
-    assert_eq!(later.notes.stalls.about(Some(("work", "coder"))).map(|stall| stall.began_at), Some(coder.began_at));
-    assert_eq!(later.notes.stalls.about(Some(("supervise", "governor"))).map(|stall| stall.began_at), Some(governor.began_at));
+    let later = case.status().await;
+    assert_eq!(later.stalls.about(Some(("work", "coder"))).map(|stall| stall.began_at), Some(coder.began_at));
+    assert_eq!(later.stalls.about(Some(("supervise", "governor"))).map(|stall| stall.began_at), Some(governor.began_at));
 }
 
 // Explicit escalation by the last governor consumes the whole policy.
@@ -780,16 +791,17 @@ async fn two_unable_rows_stall_both_seats() {
 async fn governor_escalation_exhausts_default_policy_once() {
     let case = project_supervision_case(&[("governor", 1, ConvoyPhase::Active)]).await;
     case.judge(&case.wake, flotilla_resources::clock::now()).await;
-    case.note(|notes| {
-        let mut condition = notes.stalls.oldest().cloned().expect("stall");
+    case.note(|status| {
+        let mut condition = status.stalls.oldest().cloned().expect("stall");
         condition.supervisor = None;
         condition.maker = Some(LeafMaker::Actor { vessel: "work".into(), role: "coder".into() });
         condition.rung = StallRung::Operator;
-        notes.stalls.set(condition);
-    });
+        status.stalls.set(condition);
+    })
+    .await;
     for _ in 0..2 {
         case.judge(&case.wake, flotilla_resources::clock::now()).await;
-        let stalled = case.stalled().expect("stall");
+        let stalled = case.status().await.stalled.expect("stall");
         assert_eq!(stalled.rung, StallRung::Operator);
         assert!(stalled.supervision_exhausted);
         assert_eq!(stalled.supervision_index, Some(2));
@@ -816,7 +828,7 @@ fn generated_unavailable_governor_recovers(tc: hegel::TestCase) {
 async fn stalled_work_routes_to_live_governor_after_abandoned_generation() {
     let case = project_supervision_case(&[("governor-one", 1, ConvoyPhase::Abandoned), ("governor-two", 2, ConvoyPhase::Active)]).await;
     case.judge(&case.wake, flotilla_resources::clock::now()).await;
-    let stalled = case.stalled().expect("stalled");
+    let stalled = case.status().await.stalled.expect("stalled");
     assert_eq!(stalled.supervisor.expect("supervisor").convoy, case.governor("governor-two"));
     assert_eq!(case.delivery.requests.lock().expect("deliveries")[0].convoy, case.governor("governor-two"));
 }
@@ -835,7 +847,7 @@ async fn replicated_governor_receives_stall_in_one_pass() {
     flotilla_provisioning_testkit::replicate_home(remote.service(), "remote", case.home.service());
     flotilla_provisioning_testkit::replicate_home(other.service(), "other-remote", case.home.service());
     case.judge(&case.wake, flotilla_resources::clock::now()).await;
-    assert_eq!(case.stalled().expect("stall").supervisor.expect("supervisor").convoy, governor);
+    assert_eq!(case.status().await.stalled.expect("stall").supervisor.expect("supervisor").convoy, governor);
     let requests = case.delivery.requests.lock().expect("deliveries");
     assert_eq!(requests.len(), 1, "remote governor must receive its escalation");
     assert_eq!(requests[0].convoy, governor);
@@ -851,8 +863,8 @@ async fn replicated_governor_receives_stall_in_one_pass() {
 async fn stall_supervision_commands_quote_role_and_vessel_identifiers() {
     let case = project_supervision_case(&[]).await;
     case.judge(&case.wake, flotilla_resources::clock::now()).await;
-    let source = case.convoy();
-    let mut condition = source.stalled().cloned().expect("stall");
+    let source = case.convoy().await;
+    let mut condition = source.status.as_ref().expect("status").stalled.clone().expect("stall");
     let leaf = condition.leaves.first_mut().expect("actor leaf");
     let LeafAddress::Work { work, .. } = &mut leaf.address else { panic!("work leaf") };
     *work = "work space".to_string();
@@ -870,8 +882,8 @@ async fn stall_supervision_commands_quote_role_and_vessel_identifiers() {
 async fn unattributed_stall_brief_preserves_identity_without_inventing_commands() {
     let case = project_supervision_case(&[]).await;
     case.judge(&case.wake, flotilla_resources::clock::now()).await;
-    let source = case.convoy();
-    let mut condition = source.stalled().cloned().expect("stall");
+    let source = case.convoy().await;
+    let mut condition = source.status.as_ref().expect("status").stalled.clone().expect("stall");
     condition.leaves.clear();
     let brief = stall_supervision_brief(&source, &condition);
     let identity = format!("unidentified crew in convoy graphql-budget@wheelhouse (resource ref: {})", case.work);
@@ -885,11 +897,11 @@ async fn unattributed_stall_brief_preserves_identity_without_inventing_commands(
 async fn stalled_work_without_live_governor_names_reason_at_operator_rung() {
     let case = project_supervision_case(&[("governor-one", 1, ConvoyPhase::Abandoned)]).await;
     case.judge(&case.wake, flotilla_resources::clock::now()).await;
-    let stalled = case.stalled().expect("stalled");
+    let stalled = case.status().await.stalled.expect("stalled");
     assert_eq!(stalled.rung, StallRung::Operator);
     assert!(!stalled.supervision_exhausted);
     // #2592: the operator backstop uses the same actionable description as a supervisor turn.
-    let brief = stall_supervision_brief(&case.convoy(), &stalled);
+    let brief = stall_supervision_brief(&case.convoy().await, &stalled);
     let identity = format!("coder@work in convoy graphql-budget@wheelhouse (resource ref: {})", case.work);
     assert!(brief.contains(&identity), "{brief}");
     assert!(brief.contains(&format!("--convoy '{}' --vessel 'work' --role 'coder' resume", case.work)), "{brief}");
@@ -905,7 +917,7 @@ async fn stalled_work_prefers_governor_owned_by_ensure_over_higher_live_generati
     let owned = governor_at(&remote, "governor-two", Some("wheelhouse-governor"), 2).await;
     flotilla_provisioning_testkit::replicate_home(remote.service(), "remote", case.home.service());
     case.judge(&case.wake, flotilla_resources::clock::now()).await;
-    let stalled = case.stalled().expect("stalled");
+    let stalled = case.status().await.stalled.expect("stalled");
     assert_eq!(stalled.supervisor.expect("supervisor").convoy, owned);
     assert_eq!(case.delivery.requests.lock().expect("deliveries")[0].convoy, owned);
 }
@@ -916,7 +928,7 @@ async fn stalled_work_names_missing_governor_crew_at_operator_rung() {
     // A governor whose workflow crews no governor seat is a governor without its crew.
     admit_governor(&case, "governor-two", 2, "deputy").await;
     case.judge(&case.wake, flotilla_resources::clock::now()).await;
-    let stalled = case.stalled().expect("stalled");
+    let stalled = case.status().await.stalled.expect("stalled");
     assert_eq!(stalled.rung, StallRung::Operator);
     assert!(stalled.evidence.contains("no live governor crew for project wheelhouse"), "{}", stalled.evidence);
     assert!(case.delivery.requests.lock().expect("deliveries").is_empty());
@@ -933,7 +945,7 @@ async fn stalled_work_ignores_terminal_ensure_attempt_and_uses_highest_live_gene
     governor_at(&remote, "governor-two", None, 2).await;
     flotilla_provisioning_testkit::replicate_home(remote.service(), "remote", case.home.service());
     case.judge(&case.wake, flotilla_resources::clock::now()).await;
-    let stalled = case.stalled().expect("stalled");
+    let stalled = case.status().await.stalled.expect("stalled");
     assert_eq!(stalled.supervisor.expect("supervisor").convoy, highest);
     assert_eq!(case.delivery.requests.lock().expect("deliveries")[0].convoy, highest);
 }
@@ -950,7 +962,7 @@ async fn stale_busy_screen_does_not_stall() {
         Some(TerminalAttention { state: TerminalAttentionState::Working, source: TerminalAttentionSource::Screen, as_of: stale }),
     );
     case.judge(&case.wake, flotilla_resources::clock::now()).await;
-    assert!(case.stalled().is_none());
+    assert!(case.status().await.stalled.is_none());
 }
 
 // A failing clone stands as one controller row while it retries, stalling nothing; once it gives up
@@ -986,11 +998,12 @@ async fn clone_controller_rows_stand_while_a_clone_retries() {
     let clones = &home.fixture().clones;
     let first = clones.request(&repository, &clone_spec, false);
     let judge_clone = || async {
-        let convoy = home.view(&launch);
-        let objects = HashMap::from([(launch.clone(), Arc::new(convoy))]);
+        let convoy = home.view(&launch).await;
+        caught_up(&wake, &convoy).await;
+        let objects = HashMap::from([(launch.clone(), convoy)]);
         wake.sync_rows("flotilla", &objects).await.expect("arm clone controller row");
         wake.judge_stalls("flotilla", &objects).await.expect("judge clone controller row");
-        home.view(&launch).stalled().cloned()
+        home.view(&launch).await.status.expect("status").stalled
     };
     let clone_row = || async {
         wake.subscriptions
@@ -1067,11 +1080,12 @@ async fn landing_observation_cooldown_waits_until_deadline_without_stalling() {
     let wake = ReconcilerWake::new(table);
     let deadline = retry_at + chrono::Duration::seconds(15);
     for at in [now, retry_at, deadline - chrono::Duration::nanoseconds(1), deadline] {
-        let convoy = home.view(&launch);
-        wake.judge_stalls_at("flotilla", &HashMap::from([(launch.clone(), Arc::new(convoy))]), at).await.expect("judge");
-        let status = home.view(&launch);
+        let convoy = home.view(&launch).await;
+        caught_up(&wake, &convoy).await;
+        wake.judge_stalls_at("flotilla", &HashMap::from([(launch.clone(), convoy)]), at).await.expect("judge");
+        let status = home.view(&launch).await.status.expect("status");
         assert_eq!(status.phase, ConvoyPhase::Landing, "missing merge evidence must never land");
-        assert_eq!(status.stalled().is_some(), at >= deadline, "only the expired refresh plus cadence can stall");
+        assert_eq!(status.stalled.is_some(), at >= deadline, "only the expired refresh plus cadence can stall");
     }
 }
 
@@ -1085,7 +1099,7 @@ async fn read_by_one_judgement(others: usize) -> (u64, u64, u64) {
         let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("flotilla".into()).build();
         let launch = home.admit(&format!("convoy-{index}"), spec, single_agent("coder")).await;
         home.vessel(&launch, "work", "env");
-        let convoy = home.view(&launch);
+        let convoy = home.view(&launch).await;
         let seat = flotilla_resources::convoy_crew_seats(&convoy).remove(0);
         let intent = flotilla_messaging::Intent::new(
             flotilla_engine_messages_testkit::party("system:turn-rules"),
@@ -1094,7 +1108,10 @@ async fn read_by_one_judgement(others: usize) -> (u64, u64, u64) {
             format!("turn {index}"),
         );
         home.messages().primitives().admit(&format!("turn-{index}"), &intent).await.expect("admit the turn");
-        objects.insert(launch, Arc::new(convoy));
+        objects.insert(launch, convoy);
+    }
+    for convoy in objects.values() {
+        caught_up(&wake, convoy).await;
     }
     let now = flotilla_resources::clock::now();
     wake.judge_stalls_at("flotilla", &objects, now).await.expect("bootstrap");
@@ -1158,31 +1175,39 @@ async fn stall_message_scenario(repeat_report: bool, restart: bool) {
         Arc::clone(case.home.convoys().reads()),
     )));
     let now = flotilla_resources::clock::now();
-    let stale_objects = case.objects();
+    let stale_objects = case.objects().await;
     let mut wake = case.wake.clone();
     for step in 0..3 {
         if repeat_report {
-            case.patch(&NotePatch::StallCrew {
-                vessel: "work".into(),
-                role: "coder".into(),
-                at: now + chrono::Duration::seconds(step),
-                reason: StallReason::Scope,
-                proposed_disposition: None,
-                message: "needs decision".into(),
-            });
+            let work = case.work.clone();
+            case.note(|status| {
+                external_patches::mark_crew_stalled(
+                    work,
+                    "work".into(),
+                    "coder".into(),
+                    now + chrono::Duration::seconds(step),
+                    StallReason::Scope,
+                    None,
+                    "needs decision".into(),
+                )
+                .apply(status)
+            })
+            .await;
         }
         if restart {
             wake = case.restarted_wake().await;
         }
         wake.subscriptions.set_turn_delivery_actuator(delivery.clone()).await;
-        let objects = if repeat_report { case.objects() } else { stale_objects.clone() };
+        let objects = if repeat_report { case.objects().await } else { stale_objects.clone() };
+        case.caught_up(&wake).await;
         wake.sync_rows("flotilla", &objects).await.expect("rows");
         wake.judge_stalls_at("flotilla", &objects, now + chrono::Duration::seconds(step)).await.expect("judge");
         let messages = delivery.0.views().await.expect("inbox");
         assert_eq!(messages.len(), 1, "one episode must not create a burst of copies");
     }
     // Catching up the outer watch rebuilds rows and continues judging normally.
-    let current = case.objects();
+    let current = case.objects().await;
+    case.caught_up(&wake).await;
     wake.sync_rows("flotilla", &current).await.expect("current rows");
     wake.judge_stalls_at("flotilla", &current, now + chrono::Duration::seconds(4)).await.expect("current judge");
     assert_eq!(delivery.0.views().await.expect("inbox").len(), 1);
@@ -1210,21 +1235,29 @@ async fn replica_only_convoy_in_caller_snapshot_is_not_judged() {
     let case = project_supervision_case(&[("governor", 1, ConvoyPhase::Active)]).await;
     let remote = EngineHome::open("flotilla", "remote");
     let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("wheelhouse".into()).build();
-    let launch = remote.admit("replicated-work", spec, supervised_workflow()).await;
+    let launch =
+        remote.admit("replicated-work", spec, ConvoyStatus { workflow_snapshot: Some(supervised_workflow()), ..Default::default() }).await;
     remote.vessel(&launch, "work", "env");
     flotilla_provisioning_testkit::replicate_home(remote.service(), "remote", case.home.service());
-    let replica = case.home.view(&launch);
-    assert!(!replica.here);
-    let (at, reason) = (flotilla_resources::clock::now(), flotilla_resources::StallReason::Other);
-    let (vessel, role, message) = ("work".into(), "coder".into(), "needs decision".into());
-    let mut notes = replica.notes.clone();
-    NotePatch::StallCrew { vessel, role, at, reason, proposed_disposition: None, message }.apply(&replica, &mut notes);
-    let source = replica.noted(notes);
-    let objects = HashMap::from([(launch.clone(), Arc::new(source))]);
+    let visible = case.surface.keyed::<Convoy>().get_read("flotilla", &launch).await.expect("visible replica");
+    assert!(matches!(visible.provenance, flotilla_resources::ResourceProvenance::Replica { .. }));
+    let mut source = visible.object.clone();
+    external_patches::mark_crew_stalled(
+        launch.clone(),
+        "work".into(),
+        "coder".into(),
+        flotilla_resources::clock::now(),
+        flotilla_resources::StallReason::Other,
+        None,
+        "needs decision".into(),
+    )
+    .apply(source.status.as_mut().expect("status"));
+    let objects = HashMap::from([(launch.clone(), source)]);
     case.wake.sync_rows("flotilla", &objects).await.expect("old rows");
     case.wake.judge_stalls_at("flotilla", &objects, flotilla_resources::clock::now()).await.expect("judge obsolete caller map");
     assert!(case.delivery.requests.lock().expect("requests").is_empty(), "a replica must never emit a supervision turn");
-    assert!(case.home.view(&launch).stalled().is_none(), "judging must not note a stall on another home's launch");
+    let heard = case.surface.keyed::<Convoy>().get_read("flotilla", &launch).await.expect("visible replica");
+    assert!(heard.object.status.expect("status").stalled.is_none(), "judging must not note a stall on another home's launch");
 }
 
 // #3439: a handoff is an outstanding report even without a declared claim.
@@ -1238,7 +1271,7 @@ async fn claim_less_working_crew_stalls_with_actor_evidence() {
     ] {
         let case = working_coder(claim_less_workflow()).await;
         // The coder handed its follow-up task to itself: it has a task.
-        case.note(|notes| notes.seat_mut("work", "coder").task_assigned = true);
+        case.note(|status| status.crew_work.get_mut("work").expect("work").get_mut("coder").expect("crew").task_assigned = true).await;
         case.home.seat(&case.work, (&case.vessel, "work"), ("coder", "resumed-coder"), phase).await;
         sync_work_rows(&case).await;
         let now = flotilla_resources::clock::now();
@@ -1250,12 +1283,12 @@ async fn claim_less_working_crew_stalls_with_actor_evidence() {
                 observe_actor(&case, &case.wake, attention, at).await;
             }
             if second == 0 || (attention == TerminalAttentionState::Working && second < 900) {
-                assert!(case.stalled().is_none(), "fresh work and the idle grace must remain able/unknown");
+                assert!(case.status().await.stalled.is_none(), "fresh work and the idle grace must remain able/unknown");
             }
         }
-        let convoy = case.convoy();
-        assert_eq!(convoy.stalled().is_some(), phase == CrewWorkPhase::Working, "{phase:?}: {convoy:?}");
-        if let Some(stalled) = convoy.stalled() {
+        let status = case.status().await;
+        assert_eq!(status.stalled.is_some(), phase == CrewWorkPhase::Working, "{phase:?}: {status:?}");
+        if let Some(stalled) = status.stalled {
             assert!(!stalled.evidence.is_empty());
             assert!(!stalled.leaves.is_empty());
             if attention == TerminalAttentionState::Working {
@@ -1273,13 +1306,13 @@ async fn claim_less_working_crew_stalls_with_actor_evidence() {
 async fn freshly_launched_claim_less_role_stays_unjudged() {
     let case = working_coder(claim_less_workflow()).await;
     resume_coder(&case);
-    assert_eq!(case.convoy().crew["work"]["coder"].phase, CrewWorkPhase::Working);
+    assert_eq!(case.status().await.crew_work["work"]["coder"].phase, CrewWorkPhase::Working);
     sync_work_rows(&case).await;
     assert!(!actor_armed(&case).await, "launch alone must not arm an actor obligation");
     let now = flotilla_resources::clock::now();
     for second in [0, 60, 120, 1800] {
         observe_actor(&case, &case.wake, TerminalAttentionState::Idle, now + chrono::Duration::seconds(second)).await;
-        assert!(case.stalled().is_none());
+        assert!(case.status().await.stalled.is_none());
     }
 }
 
@@ -1296,7 +1329,7 @@ async fn a_launched_role_that_declares_a_promise_owes_a_report() {
     for second in [0, 60, 120, 180, 900, 1800] {
         observe_actor(&case, &case.wake, TerminalAttentionState::Idle, now + chrono::Duration::seconds(second)).await;
     }
-    assert!(case.stalled().is_some());
+    assert!(case.status().await.stalled.is_some());
 }
 
 // Resolving an explicit stall with guidance assigns a report even if the role
@@ -1305,27 +1338,39 @@ async fn a_launched_role_that_declares_a_promise_owes_a_report() {
 async fn resumed_explicit_stall_without_claim_still_owes_a_report() {
     let case = working_coder(claim_less_workflow()).await;
     resume_coder(&case);
-    let at = flotilla_resources::clock::now();
-    let stalled = case.patch(&NotePatch::StallCrew {
-        vessel: "work".into(),
-        role: "coder".into(),
-        at,
-        reason: flotilla_resources::StallReason::Decision,
-        proposed_disposition: None,
-        message: "Need guidance".into(),
-    });
-    assert!(!stalled.crew["work"]["coder"].task_assigned);
-    let intent = ResumeIntent::Reopen;
-    let resumed =
-        case.patch(&NotePatch::ResumeCrewWork { vessel: "work".into(), role: "coder".into(), resumed_at: at, brief_id: None, intent });
-    assert!(resumed.crew["work"]["coder"].task_assigned);
-    assert_eq!(case.convoy().crew["work"]["coder"].phase, CrewWorkPhase::Working);
+    let work = case.work.clone();
+    case.note(|status| {
+        let at = flotilla_resources::clock::now();
+        flotilla_resources::ConvoyStatusPatch::MarkCrewStalled {
+            convoy: work,
+            vessel: "work".into(),
+            role: "coder".into(),
+            at,
+            reason: flotilla_resources::StallReason::Decision,
+            proposed_disposition: None,
+            message: "Need guidance".into(),
+        }
+        .apply(status);
+        assert!(!status.crew_work["work"]["coder"].task_assigned);
+        flotilla_resources::ConvoyStatusPatch::ResumeCrewWork {
+            vessel: "work".into(),
+            role: "coder".into(),
+            resumed_at: at,
+            prompt: "Continue with this guidance".into(),
+            brief_id: None,
+            intent: ResumeIntent::Reopen,
+        }
+        .apply(status);
+        assert!(status.crew_work["work"]["coder"].task_assigned);
+    })
+    .await;
+    assert_eq!(case.status().await.crew_work["work"]["coder"].phase, CrewWorkPhase::Working);
     sync_work_rows(&case).await;
     let now = flotilla_resources::clock::now();
     for second in [0, 60, 120, 180, 900, 1800] {
         observe_actor(&case, &case.wake, TerminalAttentionState::Idle, now + chrono::Duration::seconds(second)).await;
     }
-    assert!(case.stalled().is_some());
+    assert!(case.status().await.stalled.is_some());
 }
 
 // #3572: standing convoys never owe settlement claims. For ordinary convoys,
@@ -1367,7 +1412,7 @@ async fn settlement_claim_arming_respects_exit_and_pending_promises() {
                         deliver_review_fix(&case).await;
                     }
                     sync_work_rows(&case).await;
-                    let phase = case.convoy().crew["work"]["coder"].phase;
+                    let phase = case.status().await.crew_work["work"]["coder"].phase;
                     // On the engine a seat whose promises are all kept or retracted is done, and a
                     // done seat owes nothing whatever its task or completion conditions.
                     let done = phase == CrewWorkPhase::Done;
@@ -1395,7 +1440,7 @@ async fn settlement_claim_arming_respects_exit_and_pending_promises() {
                         // A submitted PR arms a row on its change request, which stalls on the
                         // observation here because no observer runs: that is the observer's, not
                         // the seat's.
-                        let stalled = case.stalled();
+                        let stalled = case.status().await.stalled;
                         assert!(
                             stalled.as_ref().is_none_or(|stalled| stalled.source == StallEvidenceSource::Observation),
                             "standing={standing}, state={state:?}, count={count}, task={task}, completion={completion}, phase={phase:?}: {stalled:?}"
@@ -1414,8 +1459,8 @@ async fn standing_stalled_role_has_no_settlement_obligation() {
     workflow.exit = None;
     let case = supervised_case(workflow, &[]).await;
     case.wake.subscriptions.inner.rows.lock().await.clear();
-    case.note(|notes| notes.seat_mut("work", "coder").task_assigned = true);
-    assert_eq!(case.convoy().crew["work"]["coder"].phase, CrewWorkPhase::Stalled);
+    case.note(|status| status.crew_work.get_mut("work").unwrap().get_mut("coder").unwrap().task_assigned = true).await;
+    assert_eq!(case.status().await.crew_work["work"]["coder"].phase, CrewWorkPhase::Stalled);
     sync_work_rows(&case).await;
     assert!(!actor_armed(&case).await);
 }
@@ -1432,46 +1477,46 @@ fn pending_launch_progress_is_bounded_and_recovers(tc: hegel::TestCase) {
         let mut workflow = supervised_workflow();
         workflow.vessels[0].crew.push(flotilla_engine_convoys_testkit::agent("latent"));
         let case = working_coder(workflow).await;
-        let read = case.convoy();
-        assert_eq!(read.crew["work"]["coder"].phase, CrewWorkPhase::Pending);
-        let start = read.launch.admitted_at;
+        let status = case.status().await;
+        assert_eq!(status.crew_work["work"]["coder"].phase, CrewWorkPhase::Pending);
+        let start = status.started_at.expect("the launch started");
         let judge = |seconds: i64| {
             let case = &case;
             async move {
                 case.judge(&case.wake, start + chrono::Duration::seconds(seconds)).await;
-                case.convoy()
+                case.status().await
             }
         };
         for seconds in [0, 899] {
             let status = judge(seconds).await;
-            assert!(status.stalled().is_none());
-            assert!(status.attention().is_none());
+            assert!(status.stalled.is_none());
+            assert!(status.attention.is_none());
         }
         // Requesting the session is real launch progress even after a long queue wait.
         let request = TerminalLaunchRequest { session: "resumed-coder".into(), ..TerminalsFixture::agent(&case.vessel, "coder", "env") };
         let session = case.home.fixture().terminals.request(&request);
-        assert!(judge(899).await.notes.attention.is_none());
+        assert!(judge(899).await.attention.is_none());
         for seconds in [1798] {
             let status = judge(seconds).await;
-            assert!(status.stalled().is_none());
-            assert!(status.attention().is_none());
+            assert!(status.stalled.is_none());
+            assert!(status.attention.is_none());
         }
         let overdue = judge(1799).await;
-        assert!(overdue.stalled().is_none(), "Pending remains startup-unknown");
-        let attention = overdue.notes.attention.expect("bounded launch diagnostic");
+        assert!(overdue.stalled.is_none(), "Pending remains startup-unknown");
+        let attention = overdue.attention.expect("bounded launch diagnostic");
         assert_eq!(attention.source, "launch-progress");
         assert!(attention.reason.contains("coder@work"), "{}", attention.reason);
         assert!(!attention.reason.contains("latent@work"), "latent roles await handoff");
         let repeated = judge(1799 + repeat).await;
-        assert_eq!(repeated.notes.attention, Some(attention.clone()));
+        assert_eq!(repeated.attention, Some(attention.clone()));
         let other = ConvoyAttention { source: "operator".into(), reason: "keep this decision".into(), raised_at: start };
-        case.note(|notes| notes.attention = Some(other.clone()));
-        assert_eq!(judge(1900).await.notes.attention, Some(other), "launch health must preserve unrelated attention");
-        case.note(|notes| notes.attention = None);
+        case.note(|status| status.attention = Some(other.clone())).await;
+        assert_eq!(judge(1900).await.attention, Some(other), "launch health must preserve unrelated attention");
+        case.note(|status| status.attention = None).await;
         // Retry failures are diagnostic evidence, not successful progress: a launch that is
         // retrying shows its reading's reason, as the session does.
         case.home.fixture().terminals.retry(&session, "launcher retry failed");
-        assert!(judge(1901).await.notes.attention.expect("retry stays overdue").reason.contains("launcher retry failed"));
+        assert!(judge(1901).await.attention.expect("retry stays overdue").reason.contains("launcher retry failed"));
         // The session runs: the coder works, and the launch's attention clears.
         let agent = AgentLaunch { adapter: "claude".into(), model: None, stance: "trusted-implicit".into(), home: None, version: None };
         case.home.fixture().terminals.ready(
@@ -1479,8 +1524,8 @@ fn pending_launch_progress_is_bounded_and_recovers(tc: hegel::TestCase) {
             "resumed-coder-runtime",
             &TerminalLaunchFacts { agent: Some(agent), ..Default::default() },
         );
-        assert_eq!(case.convoy().crew["work"]["coder"].phase, CrewWorkPhase::Working);
-        assert!(judge(1902).await.notes.attention.is_none(), "recovery clears launch attention");
+        assert_eq!(case.status().await.crew_work["work"]["coder"].phase, CrewWorkPhase::Working);
+        assert!(judge(1902).await.attention.is_none(), "recovery clears launch attention");
     });
 }
 
@@ -1490,16 +1535,18 @@ async fn engine_vessel_progress_resets_the_launch_bound() {
     let (surface, home) = engine_backend().await;
     let wake = supervision_wake(&home);
     let spec = ConvoySpec::builder().workflow_ref("workflow".into()).role("graphql-budget".into()).project_ref("wheelhouse".into()).build();
-    let launch = home.admit("stalled-work", spec, supervised_workflow()).await;
+    let launch =
+        home.admit("stalled-work", spec, ConvoyStatus { workflow_snapshot: Some(supervised_workflow()), ..Default::default() }).await;
     // The work's vessel is requested, not yet realised; no session starts before it is.
     let vessel = home.fixture().vessels.request(&launch, "work", "test-host");
-    let start = home.view(&launch).launch.admitted_at;
+    let start = home.view(&launch).await.status.and_then(|status| status.started_at).expect("the launch started");
     let judge = |at: DateTime<Utc>| {
         let (_, home, wake, launch) = (&surface, &home, &wake, &launch);
         async move {
-            let convoy = home.view(launch);
-            wake.judge_stalls_at("flotilla", &HashMap::from([(launch.clone(), Arc::new(convoy))]), at).await.expect("judge");
-            home.view(launch).notes.attention
+            let convoy = home.view(launch).await;
+            caught_up(wake, &convoy).await;
+            wake.judge_stalls_at("flotilla", &HashMap::from([(launch.clone(), convoy)]), at).await.expect("judge");
+            home.view(launch).await.status.expect("status").attention
         }
     };
     assert!(judge(start).await.is_none());
@@ -1521,8 +1568,8 @@ async fn engine_vessel_progress_resets_the_launch_bound() {
 async fn supervision_records_are_about_a_crew_or_its_convoy() {
     let case = project_supervision_case(&[("governor", 1, ConvoyPhase::Active)]).await;
     case.judge(&case.wake, flotilla_resources::clock::now()).await;
-    let source = case.convoy();
-    let mut condition = source.stalled().cloned().expect("stall");
+    let source = case.convoy().await;
+    let mut condition = source.status.as_ref().expect("status").stalled.clone().expect("stall");
     assert_eq!(super::super::stalls::stall_subject(&source, &condition), case.coder());
     condition.leaves.clear();
     let launch = flotilla_resources::convoy::engine::launch_address(&flotilla_address::Address::project("wheelhouse").unwrap(), &case.work)

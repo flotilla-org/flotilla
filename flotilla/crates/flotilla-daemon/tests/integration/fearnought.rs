@@ -2,7 +2,6 @@
 //! and its test feeder on a host-direct vessel, through the daemon's production paths.
 
 use crate::text;
-use flotilla_resources::convoy_reads::ConvoyRead;
 use std::time::Duration;
 
 use flotilla_daemon_testkit::daemon::TestDaemon;
@@ -73,8 +72,9 @@ async fn a_feeder_starts_its_vessels_server_on_demand_and_the_last_one_gone_stop
     let kind = host_direct_kind(&daemon).await;
     let started = start(&daemon, "fed", &kind, "coding=dummy:feeder").await;
     let CommandValue::ConvoyStarted { .. } = &started else { panic!("the feeder convoy was refused: {started:?}") };
-    let convoy = daemon.convoys().into_iter().find(|convoy| convoy.role().starts_with("fed")).expect("convoy");
-    let convoy = convoy.launch.name;
+    let convoy =
+        daemon.list::<flotilla_resources::Convoy>().await.into_iter().find(|convoy| convoy.spec.role.starts_with("fed")).expect("convoy");
+    let convoy = convoy.metadata.name;
 
     let running = daemon.wait_row("the coder's feeder running", "process", "", |row| text(row, "state") == "Realised").await;
     assert_eq!((text(&running, "harness"), text(&running, "shape"), text(&running, "kind")), ("dummy", "feeder", "Feeder"));
@@ -287,11 +287,11 @@ async fn a_failed_feeders_server_log_is_kept_as_an_artifact_of_its_convoy() {
     let kind = host_direct_kind(&daemon).await;
     let started = start(&daemon, "kept", &kind, "coding=dummy:no-model:feeder").await;
     let CommandValue::ConvoyStarted { name: convoy, .. } = started else { panic!("the convoy was refused: {started:?}") };
-    let record = daemon.convoys().into_iter().find(|record| record.role() == "kept").expect("convoy");
+    let record = daemon.list::<flotilla_resources::Convoy>().await.into_iter().find(|record| record.spec.role == "kept").expect("convoy");
     daemon.wait_row("the feeder's launch failed", "process", "", |row| text(row, "state") == "GaveUp").await;
     let kept = daemon
         .wait::<flotilla_resources::Artifact>("the server's log kept", |artifact| {
-            artifact.spec.convoy == record.launch.name && artifact.spec.kind == "server-log"
+            artifact.spec.convoy == record.metadata.name && artifact.spec.kind == "server-log"
         })
         .await;
     assert_eq!((kept.spec.producer.as_str(), kept.spec.media_type.as_str()), ("fearnought", "text/plain"));
@@ -351,8 +351,9 @@ async fn a_feeders_conversation_is_a_facet_follows_its_status_and_takes_messages
     intent.agent_overrides = vec!["coding=dummy:feeder".parse().expect("the dummy harness declares it")];
     let started = daemon.execute(start).await;
     assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
-    let convoy = daemon.convoys().into_iter().find(|convoy| convoy.role().starts_with("talk")).expect("convoy");
-    let convoy = convoy.launch.name;
+    let convoy =
+        daemon.list::<flotilla_resources::Convoy>().await.into_iter().find(|convoy| convoy.spec.role.starts_with("talk")).expect("convoy");
+    let convoy = convoy.metadata.name;
     let of_role =
         |role: &'static str| move |row: &Row| text(row, "launch_of").ends_with(&format!("-{role}")) && text(row, "state") == "Realised";
 
@@ -517,9 +518,13 @@ async fn the_codex_app_server_shape_declares_its_thread_and_takes_runs() {
 /// bound has passed in virtual time.
 async fn launch_attention_after_the_bound(daemon: &TestDaemon, role: &str) -> Option<String> {
     tokio::time::sleep(Duration::from_secs(20 * 60)).await;
-    let convoys = daemon.convoys();
-    let convoy = convoys.into_iter().find(|convoy| convoy.role().starts_with(role)).expect("convoy");
-    convoy.attention().filter(|attention| attention.source == "launch-progress").map(|attention| attention.reason.clone())
+    let convoys = daemon.list::<flotilla_resources::Convoy>().await;
+    let convoy = convoys.into_iter().find(|convoy| convoy.spec.role.starts_with(role)).expect("convoy");
+    convoy
+        .status
+        .and_then(|status| status.attention)
+        .filter(|attention| attention.source == "launch-progress")
+        .map(|attention| attention.reason)
 }
 
 // A crew run as a feeder runs in no terminal: once its feeder runs, its AgentSession identified
@@ -540,8 +545,8 @@ async fn a_running_feeder_is_no_launch_stall() {
 }
 
 /// The phase of the coder's work in convoy `convoy`.
-fn coder_phase(convoy: &ConvoyRead) -> Option<flotilla_resources::CrewWorkPhase> {
-    let crew = convoy.crew.values().find_map(|roles| roles.get("coder"))?;
+fn coder_phase(convoy: &flotilla_resources::ResourceObject<flotilla_resources::Convoy>) -> Option<flotilla_resources::CrewWorkPhase> {
+    let crew = convoy.status.as_ref()?.crew_work.values().find_map(|roles| roles.get("coder"))?;
     Some(crew.phase)
 }
 
@@ -559,18 +564,18 @@ async fn kill_server(socket: &std::path::Path) {
 // runs, and Interrupted once its feeder is lost with its vessel's server while it is wanted running.
 #[tokio::test(start_paused = true)]
 async fn a_feeder_seat_reads_working_then_interrupted_when_its_server_is_lost() {
-    use flotilla_resources::CrewWorkPhase;
+    use flotilla_resources::{Convoy, CrewWorkPhase};
     let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
     let kind = host_direct_kind(&daemon).await;
     let started = start(&daemon, "seat", &kind, "coding=dummy:feeder").await;
     assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
-    let ours = |convoy: &ConvoyRead| convoy.role().starts_with("seat");
-    daemon.wait_convoy("the coder Working", |convoy| ours(convoy) && coder_phase(convoy) == Some(CrewWorkPhase::Working)).await;
+    let ours = |convoy: &flotilla_resources::ResourceObject<Convoy>| convoy.spec.role.starts_with("seat");
+    daemon.wait::<Convoy>("the coder Working", |convoy| ours(convoy) && coder_phase(convoy) == Some(CrewWorkPhase::Working)).await;
     let socket =
         servers_until(&daemon, "the vessel's server published", |listed| !listed.is_empty()).await[0].endpoint.clone().expect("a socket");
 
     let interrupted =
-        daemon.wait_convoy("the coder Interrupted", |convoy| ours(convoy) && coder_phase(convoy) == Some(CrewWorkPhase::Interrupted));
+        daemon.wait::<Convoy>("the coder Interrupted", |convoy| ours(convoy) && coder_phase(convoy) == Some(CrewWorkPhase::Interrupted));
     tokio::join!(interrupted, kill_server(&socket));
 }
 
@@ -581,7 +586,7 @@ async fn a_feeder_seat_reads_working_then_interrupted_when_its_server_is_lost() 
 // again.
 #[tokio::test(start_paused = true)]
 async fn a_feeder_that_ended_is_relaunched_and_continues_its_thread() {
-    use flotilla_resources::CrewWorkPhase;
+    use flotilla_resources::{Convoy, CrewWorkPhase};
     let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
     let kind = host_direct_kind(&daemon).await;
     let fed = Fed::start(&daemon, "continued", &kind).await;
@@ -608,11 +613,8 @@ async fn a_feeder_that_ended_is_relaunched_and_continues_its_thread() {
             })
             .await;
         assert_eq!(text(&continued, "thread_id"), fed.thread, "the relaunch continues the thread ({ending})");
-        daemon
-            .wait_convoy("the coder Working again", |convoy| {
-                convoy.name() == fed.convoy && coder_phase(convoy) == Some(CrewWorkPhase::Working)
-            })
-            .await;
+        let working = |convoy: &flotilla_resources::ResourceObject<Convoy>| coder_phase(convoy) == Some(CrewWorkPhase::Working);
+        daemon.wait::<Convoy>("the coder Working again", |convoy| convoy.metadata.name == fed.convoy && working(convoy)).await;
     }
 }
 
@@ -634,9 +636,10 @@ async fn a_feeder_that_exits_at_every_launch_stops_and_says_why() {
         assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
         let convoy = convoy_named(&daemon, &name).await;
         daemon
-            .wait_convoy("the convoy failed, saying why", |found| {
-                let message = found.message().unwrap_or_default();
-                found.name() == convoy
+            .wait::<flotilla_resources::Convoy>("the convoy failed, saying why", |found| {
+                let status = found.status.as_ref();
+                let message = status.and_then(|status| status.message.as_deref()).unwrap_or_default();
+                found.metadata.name == convoy
                     && message.contains(&format!("exited with code {code} at launch, 3 times in a row"))
                     && message.contains(&format!("test feeder: told to exit {code}"))
             })
@@ -681,8 +684,9 @@ async fn a_feeder_waits_for_its_programs_probe_and_the_wait_is_no_failed_launch(
 
     answers.store(true, std::sync::atomic::Ordering::SeqCst);
     daemon
-        .wait_convoy("the convoy failed after its feeder's exits", |found| {
-            found.name() == convoy && found.message().unwrap_or_default().contains("exited with code 7 at launch, 3 times in a row")
+        .wait::<flotilla_resources::Convoy>("the convoy failed after its feeder's exits", |found| {
+            let message = found.status.as_ref().and_then(|status| status.message.as_deref()).unwrap_or_default();
+            found.metadata.name == convoy && message.contains("exited with code 7 at launch, 3 times in a row")
         })
         .await;
     let launches = launches().await;
@@ -847,7 +851,10 @@ async fn a_feeder_crews_failed_turn_stalls_at_once_with_the_harness_notice() {
 
         let stopped_at = tokio::time::Instant::now();
         daemon
-            .wait_convoy("the stall", |convoy| convoy.name() == fed.convoy && convoy.stalls().any(|stall| stall.evidence.contains(notice)))
+            .wait::<flotilla_resources::Convoy>("the stall", |convoy| {
+                let stalled = convoy.status.as_ref().and_then(|status| status.stalled.as_ref());
+                convoy.metadata.name == fed.convoy && stalled.is_some_and(|stall| stall.evidence.contains(notice))
+            })
             .await;
         // An inactive crew is judged after many minutes; a stopped one says so itself.
         assert!(stopped_at.elapsed() < Duration::from_secs(60), "stalled at once: {:?}", stopped_at.elapsed());
@@ -925,8 +932,8 @@ fn members(agents: &binnacle_described::DescribedSource, convoy: &str) -> Vec<St
 
 /// The record name of the convoy whose role starts with `role`.
 async fn convoy_named(daemon: &TestDaemon, role: &str) -> String {
-    let convoys = daemon.convoys();
-    convoys.into_iter().find(|convoy| convoy.role().starts_with(role)).expect("convoy").launch.name
+    let convoys = daemon.list::<flotilla_resources::Convoy>().await;
+    convoys.into_iter().find(|convoy| convoy.spec.role.starts_with(role)).expect("convoy").metadata.name
 }
 
 // Behaviour (#4668): a convoy's agents are its sessions. The convoys table describes no way to

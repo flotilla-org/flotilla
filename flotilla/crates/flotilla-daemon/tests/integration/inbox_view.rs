@@ -180,7 +180,7 @@ async fn each_waiting_line_says_what_its_problem_is() {
     let fleet = TestDaemon::builder().environment(&environment).resync(resync).start().await;
     let convoy = fleet.dispatch(catalog::CrewMix::Coder, catalog::DUMMY_FULFILMENT_KIND).await;
     // What it was started as: its record's own name says nothing to a person.
-    let called = fleet.convoy(&convoy).expect("the convoy").role().to_owned();
+    let called = fleet.get::<flotilla_resources::Convoy>(&convoy).await.expect("the convoy").spec.role;
     let project = flotilla_address::Address::project(catalog::FLEET_PROJECT).expect("project");
     let seat = |role: &str| flotilla_resources::convoy::engine::seat_address(&project, &convoy, role).expect("the seat").to_string();
     send(&fleet, "unread", ("fleet:lab/role:standing", &seat("coder")), "Read the second part.\nThen stop.", "nothing").await;

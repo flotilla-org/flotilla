@@ -1,13 +1,12 @@
 //! A project's convoys are admitted, numbered and homed at the project's home, whichever host a
 //! start is typed at.
 
-use flotilla_resources::convoy_reads::ConvoyRead;
 use std::time::Duration;
 
 use flotilla_daemon_testkit::daemon::TestDaemon;
 use flotilla_dummy_fleet::catalog::{self, CrewMix, DUMMY_FULFILMENT_KIND};
 use flotilla_protocol::{table::Row, CommandAction, CommandValue};
-use flotilla_resources::{ConvoyPhase, FulfilmentKind, Host, ResourceObject};
+use flotilla_resources::{Convoy, ConvoyPhase, FulfilmentKind, Host, ResourceObject};
 
 /// `there`, the Fleet project's home since its copy of the project is the earliest, and `here`,
 /// trusting each other and each holding what the other has written.
@@ -149,8 +148,10 @@ async fn a_role_address_verb_reaches_a_convoy_homed_away_from_the_projects_home(
     let (status, answer) =
         flotilla_daemon_testkit::front_door::invoke_verb(&socket, "convoy.abandon", subject, serde_json::json!({ "reason": "done" })).await;
     assert_eq!((status, &answer["outcomes"]), (200, &serde_json::json!([{ "subject": subject, "status": "done" }])), "{answer}");
-    here.wait_convoy("abandoned at its home", |record: &ConvoyRead| record.role() == "elder" && record.phase == ConvoyPhase::Abandoned)
-        .await;
+    here.wait("abandoned at its home", |record: &ResourceObject<Convoy>| {
+        record.spec.role == "elder" && record.status.as_ref().is_some_and(|status| status.phase == ConvoyPhase::Abandoned)
+    })
+    .await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -168,6 +169,6 @@ async fn a_convoy_admitted_at_the_projects_home_runs_its_crew_on_the_host_its_ve
     let (here, there) = here_and_there().await;
     let travelled = placed_here(&here, &there, "travelled").await;
     started(&there.execute(travelled).await);
-    here.wait_convoy("the crew here run its brief", |_: &ConvoyRead| here.counts().crews_completed > 0).await;
+    here.wait("the crew here run its brief", |_: &ResourceObject<Convoy>| here.counts().crews_completed > 0).await;
     assert_eq!(there.counts().sessions_launched, 0, "the crew runs where its vessel is placed");
 }

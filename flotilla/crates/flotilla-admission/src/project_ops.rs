@@ -1284,9 +1284,11 @@ impl ProjectService<'_> {
             ensure.metadata.annotations.get(MATERIALIZED_PROJECT_ANNOTATION).map(String::as_str) == Some(project_name)
                 && !ensures.contains_key(&ensure.metadata.name)
         }) {
-            let current = flotilla_store::standing_convoys(self.kinds.crews.as_ref(), [stale.metadata.name.clone()])?;
+            let current = flotilla_store::standing_convoys(&*self.kinds.convoys, &namespace, [stale.metadata.name.clone()])
+                .await
+                .map_err(|error| error.to_string())?;
             if let Some(convoy) = current.get(&stale.metadata.name) {
-                reap_ensured_convoy(self.kinds.crews.as_ref(), self.teardown, &namespace, &stale.metadata.name, convoy.name()).await?;
+                reap_ensured_convoy(&*self.kinds.convoys, self.teardown, &namespace, &stale.metadata.name, &convoy.metadata.name).await?;
             }
             convoy_ensures.delete(&namespace, &stale.metadata.name).await.map(drop).map_err(|error| error.to_string())?;
             changes.push(format!("deleted ConvoyEnsure/{}", stale.metadata.name));

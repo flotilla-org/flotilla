@@ -34,7 +34,7 @@ pub fn run_vessels(
 ) -> RunningVessels {
     let planning = Arc::new(planning);
     let artifacts = Arc::new(flotilla_provisioning::engine::artifacts::EngineArtifactChanges::new(Arc::clone(&service)));
-    let wake = ConvoyVesselWake::new(reads, artifacts, accounts);
+    let wake = ConvoyVesselWake::new(namespace, reads, artifacts, accounts);
     let (rechecks, recheck_events) = tokio::sync::mpsc::channel(64);
     let controller = Controller::start(
         lifecycles,

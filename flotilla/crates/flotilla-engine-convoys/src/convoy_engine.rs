@@ -1,11 +1,17 @@
-//! This home's Convoy writer (#3587 layer 6).
+//! The engine-first Convoy writer (#3587 layer 6).
 //!
-//! [`ConvoyEngine`] implements [`flotilla_resources::convoy::engine::EngineConvoys`] over this
-//! home's engine Convoys ([`super::convoys::Convoys`]). Each method maps the crew `(vessel, role)`
-//! and promise ids its callers use through [`super::convoy_map`], records what the gates take as
-//! given (a project's existence, a reference's durability, an operator's authority) in the world,
-//! applies the edges under one writer lock, and returns the machine's refusal to the caller. Each
-//! edit publishes the convoy's name ([`EngineConvoys::changes`]), so its followers run again.
+//! [`ConvoyEngine`] implements the old-shaped port
+//! ([`flotilla_resources::convoy::engine::EngineConvoys`]) over this home's
+//! engine Convoys ([`super::convoys::Convoys`]). Each method maps the old
+//! crew and promise names through [`super::convoy_map`], records what the
+//! gates take as given (a project's existence, a reference's durability, an
+//! operator's authority) in the world, applies the edges under one writer
+//! lock, and returns the machine's refusal to the caller. Readers see the
+//! engine's promises in the old shape through [`EngineConvoys::promises`]
+//! (#3587 layer 8): one keyed read of this home's record, or of the replica
+//! of another home's in the decided store. Nothing is written to the old
+//! status for them; each edit publishes the convoy's name instead
+//! ([`EngineConvoys::changes`]), so its followers run again.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -19,13 +25,12 @@ use flotilla_resources::account_access::PendingBinding;
 use flotilla_resources::{
     address::subject_address,
     convoy::engine::{
-        Actor, ConvoyEnder, CrewRelaunch, Delivery, EngineConvoys, RelaunchCause as OldCause, SettlementEvidence, VerdictScope,
-        ENDED_DISPOSITION,
+        Actor, ConvoyEnder, CrewRelaunch, Delivery, EngineConvoys, OldPromises, RelaunchCause as OldCause, SettlementEvidence,
+        VerdictScope, ENDED_DISPOSITION,
     },
-    convoy_records::ConvoyRecord,
-    promises::{PromiseKind as OldKind, PromiseOperation, PromiseSource as OldSource, Promises as OldPromises},
+    promises::{PromiseKind as OldKind, PromiseOperation, PromiseSource as OldSource},
     relaunches::launch_name,
-    Forge, ForgeSpec, SubjectDiscoverySource,
+    Convoy as OldConvoy, Forge, ForgeSpec, ResourceObject, SubjectDiscoverySource,
 };
 use flotilla_schema::{reads::carry, Identity, Kind, Timestamp};
 use flotilla_state_machines::{
@@ -52,8 +57,6 @@ pub struct ConvoyEngine {
     convoys: Arc<Convoys>,
     /// The declared Forges a subject's spelling resolves through.
     forges: Arc<dyn KindListed<Forge>>,
-    /// The namespace they are declared in.
-    namespace: String,
     clock: Arc<dyn flotilla_resources::Clock>,
     changes: tokio::sync::broadcast::Sender<String>,
 }
@@ -64,43 +67,49 @@ pub struct ConvoyEngine {
 const CHANGES: usize = 1024;
 
 impl ConvoyEngine {
-    /// The writer of `convoys`, resolving subjects through the `forges` declared in `namespace`.
-    pub fn new(
-        convoys: Arc<Convoys>,
-        forges: Arc<dyn KindListed<Forge>>,
-        namespace: &str,
-        clock: Arc<dyn flotilla_resources::Clock>,
-    ) -> Self {
-        Self { convoys, forges, namespace: namespace.to_owned(), clock, changes: tokio::sync::broadcast::channel(CHANGES).0 }
+    pub fn new(convoys: Arc<Convoys>, forges: Arc<dyn KindListed<Forge>>, clock: Arc<dyn flotilla_resources::Clock>) -> Self {
+        Self { convoys, forges, clock, changes: tokio::sync::broadcast::channel(CHANGES).0 }
     }
 
     /// What `convoy`'s launch must hold alone among this home's open convoys: its project's role,
     /// its branches and, for a continuation, the change requests it continues.
-    async fn uniqueness(&self, convoy: &ConvoyRecord, request: &ConvoyRequest) -> Result<Uniqueness, String> {
-        let admission = &convoy.admission;
-        let continues = admission.subjects.iter().filter(|entry| entry.relationship == flotilla_protocol::Relationship::Produces);
-        let produced: Vec<&Subject> = continues.filter(|_| admission.continuation.is_some()).map(|entry| &entry.subject).collect();
-        let forges = if produced.is_empty() { Vec::new() } else { self.forges().await? };
+    async fn uniqueness(&self, convoy: &ResourceObject<OldConvoy>, request: &ConvoyRequest) -> Result<Uniqueness, String> {
+        let produced: Vec<Subject> = match convoy.spec.continuation {
+            Some(_) => convoy
+                .spec
+                .subjects
+                .clone()
+                .into_iter()
+                .filter(|entry| entry.relationship == flotilla_protocol::Relationship::Produces)
+                .map(|entry| entry.subject)
+                .collect(),
+            None => Vec::new(),
+        };
+        let forges = if produced.is_empty() { Vec::new() } else { self.forges(&convoy.metadata.namespace).await? };
         Ok(Uniqueness {
             project: request.project.clone(),
             role: (!request.role.is_empty()).then(|| request.role.as_str().into()),
-            address: flotilla_resources::convoy_address::convoy_address(&admission.role, &convoy.project),
-            continues: produced.into_iter().map(|subject| subject_address(subject, &forges)).collect::<Result<_, _>>()?,
+            address: flotilla_resources::convoy_address::convoy_address(&convoy.spec.role, &convoy.spec.project_ref),
+            continues: produced.iter().map(|subject| subject_address(subject, &forges)).collect::<Result<_, _>>()?,
             branches: request.branches.clone(),
-            continuation: admission.continuation.is_some(),
+            continuation: convoy.spec.continuation.is_some(),
         })
     }
 
-    /// The engine's own record of launch `convoy`, at its home or as replicated from it: one keyed
-    /// read, and the name its log is kept under.
-    fn engine_record(&self, convoy: &ConvoyRecord) -> Result<Option<(Resource<Convoy>, Identity)>, String> {
-        // This home's own launch is read as its writer holds it, every write made here in it.
-        let record = match convoy.home == self.convoys.home() {
-            true => self.convoys.launch(&convoy.name)?,
-            false => self.convoys.replica(&convoy.name, &convoy.home)?,
-        };
-        let identity = Identity { kind: <Resource<Convoy> as Kind>::CODE, name: convoy.name.clone(), home: convoy.home.clone() };
-        Ok(record.map(|record| (record, identity)))
+    /// The engine record of `convoy` at `home` (`None` for this one): one keyed read.
+    fn engine_record(&self, convoy: &ResourceObject<OldConvoy>, home: Option<&str>) -> Result<Option<Resource<Convoy>>, String> {
+        // This home named as the convoy's home is deliberately the local read: its views hold
+        // every write made here, and its own records are never replicas here.
+        Ok(match home.filter(|home| *home != self.convoys.home()) {
+            None => match self.convoys.launch(&convoy.metadata.name)? {
+                Some(launch) => Some(launch),
+                None => self.convoys.get(&map::engine_name(convoy)?)?,
+            },
+            Some(home) => self
+                .convoys
+                .replica(&map::engine_name(convoy)?, &map::project(convoy)?, home)
+                .map_err(|error| format!("convoy `{}` at {home}: the engine replica did not read: {error}", convoy.metadata.name))?,
+        })
     }
 
     fn changed(&self, name: &str) {
@@ -118,7 +127,7 @@ impl ConvoyEngine {
     /// as the value.
     async fn edit<T: Send + 'static>(
         &self,
-        convoy: &ConvoyRecord,
+        convoy: &ResourceObject<OldConvoy>,
         plan: impl FnMut(
                 &Resource<Convoy>,
                 &mut flotilla_state_machines::machines::convoy::MemoryConvoyWorld,
@@ -132,7 +141,7 @@ impl ConvoyEngine {
     /// [`ConvoyEngine::edit`], opening `bindings` with its first edge ([`Convoys::edit_opening`]).
     async fn edit_opening<T: Send + 'static>(
         &self,
-        convoy: &ConvoyRecord,
+        convoy: &ResourceObject<OldConvoy>,
         bindings: LaunchBindings,
         plan: impl FnMut(
                 &Resource<Convoy>,
@@ -142,7 +151,7 @@ impl ConvoyEngine {
             + 'static,
     ) -> Result<T, String> {
         let convoys = Arc::clone(&self.convoys);
-        let name = convoy.name.clone();
+        let name = self.target(convoy)?;
         let now = self.now();
         let edited = tokio::task::spawn_blocking(carry(move || convoys.edit_opening(&name, now, bindings, plan)))
             .await
@@ -152,13 +161,31 @@ impl ConvoyEngine {
             Err(error) => error.applied(),
         };
         if applied > 0 {
-            self.changed(&convoy.name);
+            self.changed(&convoy.metadata.name);
         }
         edited.map(|(_, output)| output).map_err(|error: EditError| error.to_string())
     }
 
-    async fn forges(&self) -> Result<Vec<ForgeSpec>, String> {
-        Ok(self.forges.definitions(&self.namespace).await.map_err(|error| error.to_string())?.into_iter().map(|forge| forge.spec).collect())
+    /// The launch an edit of `convoy` writes: the launch it is named by, read from the engine, else
+    /// (an old record) the newest launch of what it is a launch of.
+    fn target(&self, convoy: &ResourceObject<OldConvoy>) -> Result<String, String> {
+        if self.convoys.launch(&convoy.metadata.name)?.is_some() {
+            return Ok(convoy.metadata.name.clone());
+        }
+        map::engine_name(convoy)
+    }
+
+    /// The launch held here that `convoy` reads as, when one is.
+    fn held(&self, convoy: &ResourceObject<OldConvoy>) -> Result<Option<Resource<Convoy>>, String> {
+        if let Some(launch) = self.convoys.launch(&convoy.metadata.name)? {
+            return Ok(Some(launch));
+        }
+        let Ok(name) = map::engine_name(convoy) else { return Ok(None) };
+        Ok(self.convoys.get(&name)?.filter(|current| holds_generation(convoy, current)))
+    }
+
+    async fn forges(&self, namespace: &str) -> Result<Vec<ForgeSpec>, String> {
+        Ok(self.forges.definitions(namespace).await.map_err(|error| error.to_string())?.into_iter().map(|forge| forge.spec).collect())
     }
 }
 
@@ -182,6 +209,10 @@ fn relaunched_configuration(spec: &flotilla_state_machines::machines::convoy::Co
     }
 }
 
+fn crews(convoy: &ResourceObject<OldConvoy>) -> Crews {
+    convoy.status.as_ref().map(Crews::of).unwrap_or_default()
+}
+
 fn operator(principal: &str) -> SeatName {
     SeatName::new(OPERATOR, principal)
 }
@@ -202,10 +233,19 @@ fn open(promise: &Promise) -> bool {
     matches!(promise.progress.value, Progress::Pending | Progress::Submitted)
 }
 
+// A new standing generation must reach admission when its stable record has
+// ended; terminal old records still read the engine view. Admission and routing
+// use the same predicate so they cannot disagree about a held generation.
+fn holds_generation(convoy: &ResourceObject<OldConvoy>, current: &Resource<Convoy>) -> bool {
+    !flotilla_resources::convoy::reconcile::is_ensured(convoy)
+        || current.label() == ConvoyLabel::Open
+        || convoy.status.as_ref().is_some_and(|status| status.phase.is_terminal())
+}
+
 impl ConvoyEngine {
     /// Ends `convoy` without delivering it, for `cause`; an ended convoy is left as it is.
-    async fn end(&self, convoy: &ConvoyRecord, principal: &str, reason: &str, cause: AbandonCause) -> Result<(), String> {
-        let (name, by, reason) = (convoy.name.clone(), operator(principal), reason.to_owned());
+    async fn end(&self, convoy: &ResourceObject<OldConvoy>, principal: &str, reason: &str, cause: AbandonCause) -> Result<(), String> {
+        let (name, by, reason) = (map::engine_name(convoy)?, operator(principal), reason.to_owned());
         self.edit(convoy, move |current, world| {
             // An ended engine convoy has nothing left to abandon.
             if current.label() != ConvoyLabel::Open {
@@ -229,8 +269,15 @@ impl ConvoyEngine {
     /// is left to the home's retirement follower ([`super::retire`]), which tries it again as its
     /// holds release. A failed try is left to the follower too, and returns no holds: the end has
     /// been written.
-    async fn retire(&self, convoy: &ConvoyRecord) -> BTreeSet<String> {
-        let name = convoy.name.clone();
+    async fn retire(&self, convoy: &ResourceObject<OldConvoy>) -> BTreeSet<String> {
+        let name = match self.held(convoy) {
+            Ok(Some(launch)) => launch.name().to_owned(),
+            Ok(None) => return BTreeSet::new(),
+            Err(error) => {
+                tracing::warn!(convoy = %convoy.metadata.name, %error, "an ended convoy was not read; its home's follower tries it again");
+                return BTreeSet::new();
+            }
+        };
         let (convoys, now, named) = (Arc::clone(&self.convoys), self.now(), name.clone());
         match tokio::task::spawn_blocking(carry(move || convoys.retire(&named, now))).await {
             Ok(Ok(Retirement::Held(holds))) => holds,
@@ -249,9 +296,10 @@ impl ConvoyEngine {
 
 #[async_trait]
 impl EngineConvoys for ConvoyEngine {
-    fn holds(&self, convoy: &ConvoyRecord) -> bool {
-        // A launch that cannot be read is held: the edit it is routed to returns why.
-        convoy.home == self.convoys.home() && !matches!(self.convoys.launch(&convoy.name), Ok(None))
+    fn holds(&self, convoy: &ResourceObject<OldConvoy>) -> bool {
+        // Fail closed: route an invalid identity to this writer, whose edits return
+        // the naming error, rather than falling back to the legacy writer.
+        map::engine_name(convoy).is_err() || !matches!(self.held(convoy), Ok(None))
     }
 
     async fn reserve(&self, launch_of: &str) -> Result<String, String> {
@@ -262,8 +310,8 @@ impl EngineConvoys for ConvoyEngine {
             .map_err(|error| format!("reserve a launch of `{launch_of}`: {error:?}"))
     }
 
-    async fn admit_reserved(&self, convoy: &ConvoyRecord, bindings: &[PendingBinding]) -> Result<(), String> {
-        let launch = convoy.name.clone();
+    async fn admit_reserved(&self, convoy: &ResourceObject<OldConvoy>, bindings: &[PendingBinding]) -> Result<(), String> {
+        let launch = convoy.metadata.name.clone();
         let request = map::request(convoy)?;
         if let Some(clash) = map::clash(&request) {
             return Err(format!("convoy `{launch}`: {clash}"));
@@ -295,18 +343,18 @@ impl EngineConvoys for ConvoyEngine {
 
     async fn promise(
         &self,
-        convoy: &ConvoyRecord,
+        convoy: &ResourceObject<OldConvoy>,
         vessel: &str,
         role: &str,
         operation: &PromiseOperation,
         actor: Actor,
     ) -> Result<(), String> {
-        let name = convoy.name.clone();
-        let seat = Crews::of(convoy).seat(vessel, role);
+        let name = convoy.metadata.name.clone();
+        let seat = crews(convoy).seat(vessel, role);
         let target = map::address(convoy)?;
         let submitted = match operation {
             PromiseOperation::Submit { kind, submission, .. } => {
-                let forges = if *kind == OldKind::Pr { self.forges().await? } else { Vec::new() };
+                let forges = if *kind == OldKind::Pr { self.forges(&convoy.metadata.namespace).await? } else { Vec::new() };
                 Some(map::submission(&name, role, *kind, submission, &forges)?)
             }
             _ => None,
@@ -399,10 +447,16 @@ impl EngineConvoys for ConvoyEngine {
         .await
     }
 
-    async fn reassign(&self, convoy: &ConvoyRecord, from: (&str, &str), to: (&str, &str), promises: &[String]) -> Result<(), String> {
-        let crews = Crews::of(convoy);
+    async fn reassign(
+        &self,
+        convoy: &ResourceObject<OldConvoy>,
+        from: (&str, &str),
+        to: (&str, &str),
+        promises: &[String],
+    ) -> Result<(), String> {
+        let crews = crews(convoy);
         let (from, to) = (crews.seat(from.0, from.1), crews.seat(to.0, to.1));
-        let name = convoy.name.clone();
+        let name = map::engine_name(convoy)?;
         let promises = promises.to_vec();
         self.edit(convoy, move |current, world| {
             let mut edges: Vec<ConvoyEdge> = Vec::new();
@@ -447,12 +501,12 @@ impl EngineConvoys for ConvoyEngine {
 
     async fn keep_by_verdict(
         &self,
-        convoy: &ConvoyRecord,
+        convoy: &ResourceObject<OldConvoy>,
         scope: &VerdictScope,
         principal: &str,
         reason: &str,
     ) -> Result<Vec<String>, String> {
-        let crews = Crews::of(convoy);
+        let crews = crews(convoy);
         let scope = scope.clone();
         let by = operator(principal);
         let reason = reason.to_owned();
@@ -476,7 +530,14 @@ impl EngineConvoys for ConvoyEngine {
         .await
     }
 
-    async fn verdict(&self, convoy: &ConvoyRecord, label: &str, keep: bool, principal: &str, reason: &str) -> Result<(), String> {
+    async fn verdict(
+        &self,
+        convoy: &ResourceObject<OldConvoy>,
+        label: &str,
+        keep: bool,
+        principal: &str,
+        reason: &str,
+    ) -> Result<(), String> {
         let (label, by, reason) = (label.to_owned(), operator(principal), reason.to_owned());
         self.edit(convoy, move |current, _| {
             let promises: Vec<&Promise> = current.spec().promises.iter().map(|row| &row.record).collect();
@@ -506,24 +567,29 @@ impl EngineConvoys for ConvoyEngine {
         self.convoys.position()
     }
 
-    async fn deliver(&self, convoy: &ConvoyRecord, disposition: &str, evidence: &SettlementEvidence) -> Result<Delivery, String> {
+    async fn deliver(
+        &self,
+        convoy: &ResourceObject<OldConvoy>,
+        disposition: &str,
+        evidence: &SettlementEvidence,
+    ) -> Result<Delivery, String> {
         let convoys = Arc::clone(&self.convoys);
-        let (name, now, disposition, evidence) = (convoy.name.clone(), self.now(), disposition.to_owned(), evidence.clone());
+        let (name, now, disposition, evidence) = (self.target(convoy)?, self.now(), disposition.to_owned(), evidence.clone());
         let delivered = tokio::task::spawn_blocking(carry(move || convoys.deliver(&name, now, &disposition, evidence)))
             .await
             .map_err(|error| error.to_string())?
             .map_err(|error| error.to_string())?;
         if delivered == Delivery::Delivered {
-            self.changed(&convoy.name);
+            self.changed(&convoy.metadata.name);
         }
         Ok(delivered)
     }
 
-    fn delivered(&self, convoy: &ConvoyRecord) -> Option<String> {
-        let held = match self.convoys.launch(&convoy.name) {
+    fn delivered(&self, convoy: &ResourceObject<OldConvoy>) -> Option<String> {
+        let held = match self.held(convoy) {
             Ok(held) => held?,
             Err(error) => {
-                tracing::warn!(convoy = %convoy.name, %error, "the convoy's delivery was not read");
+                tracing::warn!(convoy = %convoy.metadata.name, %error, "the convoy's delivery was not read");
                 return None;
             }
         };
@@ -533,12 +599,12 @@ impl EngineConvoys for ConvoyEngine {
         }
     }
 
-    async fn abandon(&self, convoy: &ConvoyRecord, principal: &str, reason: &str) -> Result<(), String> {
+    async fn abandon(&self, convoy: &ResourceObject<OldConvoy>, principal: &str, reason: &str) -> Result<(), String> {
         self.end(convoy, principal, reason, AbandonCause::Operator).await
     }
 
-    async fn end_delivered(&self, convoy: &ConvoyRecord, ender: &ConvoyEnder, reason: &str) -> Result<(), String> {
-        let (name, crews, ender, reason) = (convoy.name.clone(), Crews::of(convoy), ender.clone(), reason.to_owned());
+    async fn end_delivered(&self, convoy: &ResourceObject<OldConvoy>, ender: &ConvoyEnder, reason: &str) -> Result<(), String> {
+        let (name, crews, ender, reason) = (map::engine_name(convoy)?, crews(convoy), ender.clone(), reason.to_owned());
         self.edit(convoy, move |current, world| {
             match current.label() {
                 // Ending an ended convoy changes nothing.
@@ -590,17 +656,25 @@ impl EngineConvoys for ConvoyEngine {
         .await
     }
 
-    async fn delete(&self, convoy: &ConvoyRecord, principal: &str) -> Result<BTreeSet<String>, String> {
+    async fn delete(&self, convoy: &ResourceObject<OldConvoy>, principal: &str) -> Result<BTreeSet<String>, String> {
         self.end(convoy, principal, "deleted", AbandonCause::Operator).await?;
         Ok(self.retire(convoy).await)
     }
 
-    async fn fail(&self, convoy: &ConvoyRecord, principal: &str, reason: &str) -> Result<(), String> {
+    async fn fail(&self, convoy: &ResourceObject<OldConvoy>, principal: &str, reason: &str) -> Result<(), String> {
         self.end(convoy, principal, reason, AbandonCause::Failed).await
     }
 
-    async fn fail_seat(&self, convoy: &ConvoyRecord, vessel: &str, role: &str, principal: &str, reason: &str) -> Result<(), String> {
-        let (name, seat, by, reason) = (convoy.name.clone(), Crews::of(convoy).seat(vessel, role), operator(principal), reason.to_owned());
+    async fn fail_seat(
+        &self,
+        convoy: &ResourceObject<OldConvoy>,
+        vessel: &str,
+        role: &str,
+        principal: &str,
+        reason: &str,
+    ) -> Result<(), String> {
+        let (name, seat, by, reason) =
+            (map::engine_name(convoy)?, crews(convoy).seat(vessel, role), operator(principal), reason.to_owned());
         self.edit(convoy, move |current, world| {
             if current.spec().seat(&seat).is_some_and(|(_, seat)| seat.failed.is_some()) {
                 return Ok((Vec::new(), ()));
@@ -613,15 +687,21 @@ impl EngineConvoys for ConvoyEngine {
         .await
     }
 
-    async fn link(&self, convoy: &ConvoyRecord, subject: &Subject, source: SubjectDiscoverySource, principal: &str) -> Result<(), String> {
+    async fn link(
+        &self,
+        convoy: &ResourceObject<OldConvoy>,
+        subject: &Subject,
+        source: SubjectDiscoverySource,
+        principal: &str,
+    ) -> Result<(), String> {
         let source = match source {
             SubjectDiscoverySource::Claim => LinkSource::Claim,
             SubjectDiscoverySource::Operator => LinkSource::Operator,
             SubjectDiscoverySource::Relay => LinkSource::Relay,
             SubjectDiscoverySource::Branch => LinkSource::Branch,
         };
-        let address = subject_address(subject, &self.forges().await?)?;
-        let (name, by) = (convoy.name.clone(), operator(principal));
+        let address = subject_address(subject, &self.forges(&convoy.metadata.namespace).await?)?;
+        let (name, by) = (map::engine_name(convoy)?, operator(principal));
         self.edit(convoy, move |current, world| {
             if current.spec().linked().contains(&&address) {
                 return Ok((Vec::new(), ()));
@@ -633,9 +713,9 @@ impl EngineConvoys for ConvoyEngine {
         .await
     }
 
-    async fn unlink(&self, convoy: &ConvoyRecord, subject: &Subject, principal: &str) -> Result<(), String> {
-        let address = subject_address(subject, &self.forges().await?)?;
-        let (name, by) = (convoy.name.clone(), operator(principal));
+    async fn unlink(&self, convoy: &ResourceObject<OldConvoy>, subject: &Subject, principal: &str) -> Result<(), String> {
+        let address = subject_address(subject, &self.forges(&convoy.metadata.namespace).await?)?;
+        let (name, by) = (map::engine_name(convoy)?, operator(principal));
         self.edit(convoy, move |current, world| {
             if !current.spec().linked().contains(&&address) {
                 return Ok((Vec::new(), ()));
@@ -647,8 +727,8 @@ impl EngineConvoys for ConvoyEngine {
         .await
     }
 
-    async fn rename(&self, convoy: &ConvoyRecord, title: &str, principal: &str) -> Result<(), String> {
-        let (name, by, title) = (convoy.name.clone(), operator(principal), title.trim().to_owned());
+    async fn rename(&self, convoy: &ResourceObject<OldConvoy>, title: &str, principal: &str) -> Result<(), String> {
+        let (name, by, title) = (map::engine_name(convoy)?, operator(principal), title.trim().to_owned());
         self.edit(convoy, move |current, world| {
             let rename = Rename { title: title.clone(), by: by.clone(), authority: Ref::new(input(&name, "rename")) };
             // Renaming to the title it has writes nothing, so a repeat is done again.
@@ -669,13 +749,17 @@ impl EngineConvoys for ConvoyEngine {
         self.convoys.memory()
     }
 
+    fn promises(&self, convoy: &ResourceObject<OldConvoy>, home: Option<&str>) -> Result<Option<OldPromises>, String> {
+        Ok(self.engine_record(convoy, home)?.map(|engine| map::old_promises(&engine, &crews(convoy), None)))
+    }
+
     async fn relaunch(
         &self,
-        convoy: &ConvoyRecord,
+        convoy: &ResourceObject<OldConvoy>,
         works: &[String],
         cause: OldCause,
         reason: &str,
-        configured: Option<&ConvoyRecord>,
+        configured: Option<&ResourceObject<OldConvoy>>,
         bindings: &[PendingBinding],
     ) -> Result<Vec<String>, String> {
         let bindings = LaunchBindings::of(bindings);
@@ -686,7 +770,7 @@ impl EngineConvoys for ConvoyEngine {
         };
         // The crew as the convoy will run it: a roll's configuration's, else its own.
         let request = configured.map(map::request).transpose()?;
-        let after = Crews::of(configured.unwrap_or(convoy));
+        let after = crews(configured.unwrap_or(convoy));
         let works: BTreeSet<String> = works.iter().cloned().collect();
         let reason = reason.to_owned();
         self.edit_opening(convoy, bindings, move |current, _| {
@@ -718,19 +802,24 @@ impl EngineConvoys for ConvoyEngine {
         .await
     }
 
-    fn relaunches(&self, convoy: &ConvoyRecord) -> Result<Vec<CrewRelaunch>, String> {
-        let Some((_, identity)) = self.engine_record(convoy)? else { return Ok(Vec::new()) };
-        let crews = Crews::of(convoy);
+    fn relaunches(&self, convoy: &ResourceObject<OldConvoy>, home: Option<&str>) -> Result<Vec<CrewRelaunch>, String> {
+        let Some(engine) = self.engine_record(convoy, home)? else { return Ok(Vec::new()) };
+        let at = home.unwrap_or(self.convoys.home()).to_owned();
+        let identity = Identity { kind: <Resource<Convoy> as Kind>::CODE, name: engine.name().to_owned(), home: at.clone() };
+        let crews = crews(convoy);
         flotilla_engine_store::views::Views::of(&self.convoys.service().store())
             .and_then(|views| views.history(&identity, |log| crate::convoy_records::relaunch_history(log, &crews)))
-            .map_err(|error| format!("convoy `{}` at {}: its relaunches' log entries did not read: {error}", convoy.name, convoy.home))
+            .map_err(|error| format!("convoy `{}` at {at}: its relaunches' log entries did not read: {error}", convoy.metadata.name))
     }
 
-    fn recorded_promises(&self, convoy: &ConvoyRecord) -> Result<Option<OldPromises>, String> {
-        let Some((engine, identity)) = self.engine_record(convoy)? else { return Ok(None) };
+    fn recorded_promises(&self, convoy: &ResourceObject<OldConvoy>, home: Option<&str>) -> Result<Option<OldPromises>, String> {
+        let Some(engine) = self.engine_record(convoy, home)? else { return Ok(None) };
+        let at = home.unwrap_or(self.convoys.home()).to_owned();
+        let identity = Identity { kind: <Resource<Convoy> as Kind>::CODE, name: engine.name().to_owned(), home: at.clone() };
         let history = flotilla_engine_store::views::Views::of(&self.convoys.service().store())
             .and_then(|views| views.history(&identity, |log| crate::convoy_records::promise_history(log, &engine)))
-            .map_err(|error| format!("convoy `{}` at {}: its promises' log entries did not read: {error}", convoy.name, convoy.home))?;
-        Ok(Some(map::old_promises(&engine, &Crews::of(convoy), Some(&history))))
+            .map(Some)
+            .map_err(|error| format!("convoy `{}` at {at}: its promises' log entries did not read: {error}", convoy.metadata.name))?;
+        Ok(Some(map::old_promises(&engine, &crews(convoy), history.as_ref())))
     }
 }

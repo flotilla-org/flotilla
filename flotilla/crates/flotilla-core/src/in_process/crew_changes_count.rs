@@ -1,4 +1,4 @@
-//! How many times what a convoy, a vessel or its crew reads from has changed: the count the tables read from
+//! How many times what a vessel or its crew reads from has changed: the count the tables read from
 //! those records move by.
 
 use std::sync::{Arc, OnceLock};
@@ -21,7 +21,7 @@ impl CrewChangesCount {
         self.following.get_or_init(|| {
             let mut followed = crew_changes::changes(reads).ready_chunks(256);
             let count = Arc::clone(&self.count);
-            tokio::spawn(attributed(caller("convoy, vessel and crew tables"), async move {
+            tokio::spawn(attributed(caller("vessel and crew tables"), async move {
                 while followed.next().await.is_some() {
                     count.send_modify(|count| *count += 1);
                 }

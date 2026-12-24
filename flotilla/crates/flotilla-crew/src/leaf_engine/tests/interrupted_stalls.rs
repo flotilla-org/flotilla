@@ -9,15 +9,16 @@ async fn interrupted_launch(armed: &[&str]) -> Case {
     let wake = supervision_wake(&home);
     let delivery = Arc::new(RecordingTurnDelivery::default());
     wake.subscriptions.set_turn_delivery_actuator(delivery.clone()).await;
-    let mut workflow = single_agent("coder");
-    workflow.vessels[0].crew.push(flotilla_engine_convoys_testkit::agent("reviewer"));
+    let mut status = single_agent("coder");
+    let snapshot = status.workflow_snapshot.as_mut().expect("workflow");
+    snapshot.vessels[0].crew.push(flotilla_engine_convoys_testkit::agent("reviewer"));
     let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("wheelhouse".into()).build();
-    let work = home.admit("interrupted-work", spec, workflow).await;
+    let work = home.admit("interrupted-work", spec, status).await;
     let vessel = home.vessel(&work, "work", "env");
     home.seat(&work, (&vessel, "work"), ("coder", "coder-session"), CrewWorkPhase::Working).await;
     home.seat(&work, (&vessel, "work"), ("reviewer", "reviewer-session"), CrewWorkPhase::Interrupted).await;
     let case = Case { surface, home, wake, delivery, work, vessel, governors: BTreeMap::new() };
-    assert_eq!(case.convoy().phase, ConvoyPhase::Interrupted);
+    assert_eq!(case.status().await.phase, ConvoyPhase::Interrupted);
     for role in armed {
         let id = uuid::Uuid::new_v4();
         let leaf = leaf(LeafAddress::Work { convoy: case.work.clone(), work: "work".into() }, &format!(".crew.{role}.phase"), "Done");
@@ -54,10 +55,10 @@ async fn live_seat_of_interrupted_launch_stalls() {
     for second in [0, 120, 600] {
         coder_reads(&case, TerminalAttentionState::Idle, start + chrono::Duration::seconds(second)).await;
     }
-    let convoy = case.convoy();
-    assert_eq!(convoy.phase, ConvoyPhase::Interrupted);
-    let stall = convoy.stalled().expect("the idle coder stalls");
-    assert_eq!(stalled_source_actor(stall), Some(("work", "coder")), "{stall:?}");
+    let status = case.status().await;
+    assert_eq!(status.phase, ConvoyPhase::Interrupted);
+    let stall = status.stalled.expect("the idle coder stalls");
+    assert_eq!(stalled_source_actor(&stall), Some(("work", "coder")), "{stall:?}");
     assert!(!stall.evidence.contains("session dead"), "the interrupted seat is not the stall's evidence: {}", stall.evidence);
 }
 
@@ -70,10 +71,10 @@ async fn interrupted_seat_does_not_read_stalled() {
     for second in [0, 120, 600] {
         coder_reads(&case, TerminalAttentionState::Idle, start + chrono::Duration::seconds(second)).await;
     }
-    let convoy = case.convoy();
-    assert_eq!(convoy.phase, ConvoyPhase::Interrupted);
-    assert!(convoy.stalled().is_none(), "{:?}", convoy.stalled());
-    assert_eq!(convoy.crew["work"]["reviewer"].phase, CrewWorkPhase::Interrupted);
+    let status = case.status().await;
+    assert_eq!(status.phase, ConvoyPhase::Interrupted);
+    assert!(status.stalled.is_none(), "{:?}", status.stalled);
+    assert_eq!(status.crew_work["work"]["reviewer"].phase, CrewWorkPhase::Interrupted);
 }
 
 // #3108: a seat whose session failed is interrupted as a lost one is, and the judge skips it the
@@ -84,10 +85,11 @@ async fn failed_session_seat_is_interrupted_not_stalled() {
     let wake = supervision_wake(&home);
     let delivery = Arc::new(RecordingTurnDelivery::default());
     wake.subscriptions.set_turn_delivery_actuator(delivery.clone()).await;
-    let mut workflow = single_agent("coder");
-    workflow.vessels[0].crew.push(flotilla_engine_convoys_testkit::agent("reviewer"));
+    let mut status = single_agent("coder");
+    let snapshot = status.workflow_snapshot.as_mut().expect("workflow");
+    snapshot.vessels[0].crew.push(flotilla_engine_convoys_testkit::agent("reviewer"));
     let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("wheelhouse".into()).build();
-    let work = home.admit("failed-session-work", spec, workflow).await;
+    let work = home.admit("failed-session-work", spec, status).await;
     let vessel = home.vessel(&work, "work", "env");
     home.seat(&work, (&vessel, "work"), ("coder", "coder-session"), CrewWorkPhase::Working).await;
     let reviewer = home.seat(&work, (&vessel, "work"), ("reviewer", "reviewer-session"), CrewWorkPhase::Working).await;
@@ -111,8 +113,8 @@ async fn failed_session_seat_is_interrupted_not_stalled() {
     for second in [0, 120, 600] {
         coder_reads(&case, TerminalAttentionState::Idle, start + chrono::Duration::seconds(second)).await;
     }
-    let convoy = case.convoy();
-    assert_eq!(convoy.phase, ConvoyPhase::Interrupted);
-    assert_eq!(convoy.crew["work"]["reviewer"].phase, CrewWorkPhase::Interrupted);
-    assert!(convoy.stalled().is_none(), "{:?}", convoy.stalled());
+    let status = case.status().await;
+    assert_eq!(status.phase, ConvoyPhase::Interrupted);
+    assert_eq!(status.crew_work["work"]["reviewer"].phase, CrewWorkPhase::Interrupted);
+    assert!(status.stalled.is_none(), "{:?}", status.stalled);
 }

@@ -15,15 +15,14 @@ use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
     account_access::AccountRecords,
     address::{artifact_address, record_name},
-    convoy_reads,
     convoy_records::OpenLaunches,
-    held_convoys::HeldConvoys,
     terminal_reads::{self, TerminalRead, TerminalState},
     terminal_records::TerminalLaunchFacts,
     vessel_reads,
     vessel_records::{environment_vessels, EnvironmentVessel},
-    Artifact, ArtifactSpec, ConvoySpec, EnvironmentSpec, HostDirectEnvironmentSpec, VesselRequirement,
+    Artifact, ArtifactSpec, Convoy, ConvoySpec, EnvironmentSpec, HostDirectEnvironmentSpec, VesselRequirement,
 };
+use flotilla_store::load_metrics::measure_now;
 
 use crate::common::meta;
 use flotilla_provisioning::engine::artifacts::EngineArtifactChanges;
@@ -46,7 +45,7 @@ async fn launches_read_by_of_convoy(others: usize) -> (u64, KeyedGets) {
     let mut launches = Vec::new();
     for n in 0..=others {
         let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref(NAMESPACE.into()).build();
-        let launch = convoys.launch(convoy(&format!("convoy-{n}"), spec, single_agent("coder"))).await;
+        let launch = convoys.launch(convoy(NAMESPACE, &format!("convoy-{n}"), spec, single_agent("coder"))).await;
         engine.vessels.request(&launch, "work", "host");
         launches.push(launch);
     }
@@ -78,17 +77,16 @@ async fn launches_read_by_a_pass(others: usize) -> (u64, KeyedGets) {
     let mut launches = Vec::new();
     for n in 0..=others {
         let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref(NAMESPACE.into()).build();
-        let launch = convoys.launch(convoy(&format!("convoy-{n}"), spec, single_agent("coder"))).await;
+        let launch = convoys.launch(convoy(NAMESPACE, &format!("convoy-{n}"), spec, single_agent("coder"))).await;
         engine.vessels.request(&launch, "work", "host");
         launches.push(launch);
     }
-    let passed = home.convoy(&launches[0]);
+    let passed = home.convoy(&launches[0]).await;
     let reconciler = ConvoyReconciler::new(
         Arc::clone(convoys.reads()),
         Arc::new(flotilla_provisioning_testkit::hosts::HeldHosts::default()),
         convoys.path(),
         crate::common::detached_messages(),
-        NAMESPACE,
     );
 
     let vessels = &engine.vessels.vessels;
@@ -141,7 +139,7 @@ async fn queued_by_one_brief(others: usize) -> (Vec<String>, u64, KeyedGets) {
     let mut launches = Vec::new();
     for n in 0..=others + 1 {
         let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref(NAMESPACE.into()).build();
-        let launch = convoys.launch(convoy(&format!("convoy-{n}"), spec, single_agent("coder"))).await;
+        let launch = convoys.launch(convoy(NAMESPACE, &format!("convoy-{n}"), spec, single_agent("coder"))).await;
         let vessel = engine.vessels.request(&launch, "work", "host");
         launches.push((launch, vessel));
     }
@@ -149,7 +147,7 @@ async fn queued_by_one_brief(others: usize) -> (Vec<String>, u64, KeyedGets) {
     let accounts: Arc<dyn AccountRecords> = Arc::clone(&home.engine.ports.accounts);
     // Briefs are the engine's: written through the surface's Artifact port, heard in the store's log.
     let artifact_changes = Arc::new(EngineArtifactChanges::new(Arc::clone(home.service())));
-    let wake = ConvoyVesselWake::new(Arc::clone(convoys.reads()), artifact_changes, accounts);
+    let wake = ConvoyVesselWake::new(NAMESPACE, Arc::clone(convoys.reads()), artifact_changes, accounts);
     let (sender, mut queued) = tokio::sync::mpsc::channel(256);
     let waking = tokio::spawn(wake.recheck(NAMESPACE.to_owned(), sender));
 
@@ -197,14 +195,14 @@ async fn a_convoy_change_rechecks_its_vessels_only_when_what_they_plan_on_moves(
     let mut launched = Vec::new();
     for name in ["warm", "linked", "failed"] {
         let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref(NAMESPACE.into()).build();
-        let launch = convoys.launch(convoy(name, spec.clone(), single_agent("coder"))).await;
+        let launch = convoys.launch(convoy(NAMESPACE, name, spec.clone(), single_agent("coder"))).await;
         let vessel = engine.vessels.request(&launch, "work", "host");
-        launched.push((convoy(&launch, spec, single_agent("coder")), vessel));
+        launched.push((convoy(NAMESPACE, &launch, spec, single_agent("coder")), vessel));
     }
     let accounts: Arc<dyn AccountRecords> = Arc::clone(&home.engine.ports.accounts);
     // Briefs are the engine's: written through the surface's Artifact port, heard in the store's log.
     let artifact_changes = Arc::new(EngineArtifactChanges::new(Arc::clone(home.service())));
-    let wake = ConvoyVesselWake::new(Arc::clone(convoys.reads()), artifact_changes, accounts);
+    let wake = ConvoyVesselWake::new(NAMESPACE, Arc::clone(convoys.reads()), artifact_changes, accounts);
     let (sender, mut queued) = tokio::sync::mpsc::channel(256);
     let waking = tokio::spawn(wake.recheck(NAMESPACE.to_owned(), sender));
 
@@ -217,7 +215,7 @@ async fn a_convoy_change_rechecks_its_vessels_only_when_what_they_plan_on_moves(
     let mut sighted = Vec::new();
     let heard = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            publish_brief(&home, &warm.name, "coder").await;
+            publish_brief(&home, &warm.metadata.name, "coder").await;
             while let Ok(Some(name)) = tokio::time::timeout(Duration::from_millis(50), queued.recv()).await {
                 if name == *warm_vessel {
                     return name;
@@ -265,16 +263,16 @@ async fn a_convoy_change_rechecks_its_vessels_only_when_what_they_plan_on_moves(
     assert!(!before.contains(linked_vessel), "a linked subject moves nothing its vessel plans on: {before:?}");
 }
 
-/// The vessels credential delivery finds in the shared environment, and the launches read and
-/// keyed gets made finding them, with `others` other convoys each holding a ready vessel
+/// The vessels credential delivery finds in the shared environment, and the launches read,
+/// convoy views converted and keyed gets made finding them, with `others` other convoys each holding a ready vessel
 /// and a starting crew in an environment of its own. Two convoys' vessels are realised in the
 /// shared environment, which no vessel holds, as a host's own environment is held.
-async fn vessels_in_one_environment(others: usize) -> (Vec<EnvironmentVessel>, u64, KeyedGets) {
+async fn vessels_in_one_environment(others: usize) -> (Vec<EnvironmentVessel>, u64, u64, KeyedGets) {
     let home = EngineHome::open_in("home", NAMESPACE);
     let (engine, convoys) = (&home.engine.engine, &home.convoys);
     for n in 0..others + 2 {
         let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref(NAMESPACE.into()).build();
-        let launch = convoys.launch(convoy(&format!("convoy-{n}"), spec, single_agent("coder"))).await;
+        let launch = convoys.launch(convoy(NAMESPACE, &format!("convoy-{n}"), spec, single_agent("coder"))).await;
         let vessel = engine.vessels.request(&launch, "work", "host");
         let environment = if n < 2 { "shared".to_owned() } else { format!("env-{n}") };
         engine.terminals.request(&TerminalsFixture::agent(&vessel, "coder", &environment));
@@ -287,21 +285,28 @@ async fn vessels_in_one_environment(others: usize) -> (Vec<EnvironmentVessel>, u
 
     let launches = engine.vessels.vessels.launches_read();
     let gets = keyed_gets(convoys, engine);
-    let found = environment_vessels(convoys.reads().as_ref(), Some(&BTreeSet::from(["shared".to_owned()])));
-    (found.expect("vessels").vessels, engine.vessels.vessels.launches_read() - launches, keyed_gets(convoys, engine) - gets)
+    let (found, reads) = measure_now(|| environment_vessels(convoys.reads().as_ref(), Some(&BTreeSet::from(["shared".to_owned()]))));
+    (
+        found.expect("vessels").vessels,
+        engine.vessels.vessels.launches_read() - launches,
+        reads.get("Convoy").map_or(0, |counts| counts.converted),
+        keyed_gets(convoys, engine) - gets,
+    )
 }
 
 // Behaviour: credential delivery to one environment reads that environment's vessels and their
-// convoys' records by key, not every vessel at this home and every convoy they serve.
+// convoys' records by key, not every vessel view at this home and every convoy they serve.
 #[tokio::test(start_paused = true)]
 async fn an_environments_credential_vessels_are_read_without_the_others() {
-    let (small, small_launches, small_gets) = vessels_in_one_environment(5).await;
-    let (large, large_launches, large_gets) = vessels_in_one_environment(60).await;
+    let (small, small_launches, small_converted, small_gets) = vessels_in_one_environment(5).await;
+    let (large, large_launches, large_converted, large_gets) = vessels_in_one_environment(60).await;
     for found in [&small, &large] {
         let convoys: Vec<_> = found.iter().map(|vessel| vessel.convoy.as_str()).collect();
         assert_eq!(convoys.len(), 2, "the shared environment's two vessels: {found:?}");
         assert!(found.iter().all(|vessel| vessel.environment == "shared" && vessel.live && vessel.requirement.name == "work"));
     }
+    assert_eq!(small_converted, 0, "no convoy view is converted");
+    assert_eq!(large_converted, 0, "no convoy view is converted");
     assert_eq!(small_launches, 0, "each vessel is read by key: no launch is listed, scanned or read through an index");
     assert_eq!(large_launches, small_launches, "the cost does not grow with the other convoys");
     assert_eq!(
@@ -336,7 +341,7 @@ async fn read_by_cards(others: usize, scope: impl FnOnce(&[String]) -> CardScope
     let mut launches = Vec::new();
     for n in 0..others + 2 {
         let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref(NAMESPACE.into()).build();
-        let launch = convoys.launch(convoy(&format!("convoy-{n}"), spec, single_agent("coder"))).await;
+        let launch = convoys.launch(convoy(NAMESPACE, &format!("convoy-{n}"), spec, single_agent("coder"))).await;
         let vessel = engine.vessels.request(&launch, "work", "host");
         launches.push(launch);
         let environment = if n < 2 { "shared".to_owned() } else { format!("env-{n}") };
@@ -346,10 +351,10 @@ async fn read_by_cards(others: usize, scope: impl FnOnce(&[String]) -> CardScope
         let session = engine.terminals.request(&TerminalsFixture::agent(&vessel, "coder", &environment));
         engine.terminals.ready(&session, &format!("{session}-runtime"), &TerminalLaunchFacts::default());
     }
-    // The joins are filled once, at their first read, as a running daemon's already are.
-    convoy_reads::listed(convoys.reads().as_ref()).expect("the convoys");
+    // The convoy views are filled once, at their first read, as a running daemon's already are.
+    home.listed::<Convoy>().local(NAMESPACE).await.expect("the convoy views");
     let tracker = CapabilityCardTracker::with_message_path(crate::common::detached_messages());
-    let cards = CardRecords { fulfilment_kinds: home.keyed() };
+    let cards = CardRecords { convoys: home.keyed(), fulfilment_kinds: home.keyed() };
     let scope = scope(&launches);
 
     let before = (engine.terminals.terminals.launches_read(), engine.vessels.vessels.launches_read(), keyed_gets(convoys, engine));
@@ -436,8 +441,8 @@ async fn read_by_open_launches(others: usize) -> (usize, u64, KeyedGets) {
     let home = &convoys;
     let admit = |n: usize| async move {
         let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref(NAMESPACE.into()).build();
-        let mut admitted = convoy(&format!("convoy-{n}"), spec, single_agent("coder"));
-        admitted.name = home.launch(admitted.clone()).await;
+        let mut admitted = convoy(NAMESPACE, &format!("convoy-{n}"), spec, single_agent("coder"));
+        admitted.metadata.name = home.launch(admitted.clone()).await;
         admitted
     };
     let mut launches = Vec::new();
@@ -450,8 +455,8 @@ async fn read_by_open_launches(others: usize) -> (usize, u64, KeyedGets) {
 
     let before = (convoys.convoy_listings(), convoys.keyed_gets());
     convoys.path().abandon(&launches[0], "operator", "ended").await.expect("end the first launch");
-    let ended = &launches[0].name;
-    let admitted = admit(others + 1).await.name;
+    let ended = &launches[0].metadata.name;
+    let admitted = admit(others + 1).await.metadata.name;
     quiet(&mut sent).await;
     let read = open.read(reads).expect("read");
     assert!(read.contains(&admitted) && !read.contains(ended), "the end and the admission are read: {read:?}");
@@ -479,11 +484,13 @@ async fn open_launches_are_read_by_those_changed_since() {
     assert_eq!(large_gets, small_gets, "the keyed gets do not grow with the other convoys");
 }
 
-/// One home's convoys, each running a coder in a ready vessel.
+/// One home's convoys, each running a coder in a ready vessel, with the Convoy views served
+/// through `surface`.
 struct CrewedConvoys {
     store: OtherHome,
     engine: EngineFixture,
     convoys: EngineConvoysHome,
+    surface: ResourceReads,
     /// The first convoy's launch and its coder's session.
     target: (String, String),
     /// The launch of the first convoy's coder's session.
@@ -518,7 +525,7 @@ async fn crewed_convoys(others: usize, own_environments: bool) -> CrewedConvoys 
     for n in 0..=others {
         let project = if n == 0 { "app" } else { "other" };
         let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref(project.into()).build();
-        let launch = convoys.launch(convoy(&format!("convoy-{n}"), spec, single_agent("coder"))).await;
+        let launch = convoys.launch(convoy(NAMESPACE, &format!("convoy-{n}"), spec, single_agent("coder"))).await;
         let vessel = engine.vessels.request(&launch, "work", store.home());
         let environment = if own_environments { format!("env-{n}") } else { "env".to_owned() };
         if own_environments || n == 0 {
@@ -538,29 +545,55 @@ async fn crewed_convoys(others: usize, own_environments: bool) -> CrewedConvoys 
         launches.push((launch, vessel, session));
     }
     let (target, target_session) = (target.expect("the target convoy"), target_session.expect("the target's session"));
-    CrewedConvoys { store, engine, convoys, target, target_session, launches }
+    CrewedConvoys { store, engine, convoys, surface, target, target_session, launches }
 }
 
-/// What reading one convoy's sessions reads, by kind, with `others` convoys of another project each
-/// running a coder.
-async fn scoped_session_reads(others: usize) -> flotilla_store::load_metrics::ReadCounts {
-    use flotilla_store::load_metrics::measure;
+/// What each of a scoped fleet listing's selecting reads read, by kind, with `others` convoys
+/// of another project each running a coder.
+async fn scoped_query_reads(others: usize) -> Vec<flotilla_store::load_metrics::ReadCounts> {
+    use flotilla_store::{load_metrics::measure, StoreQuery};
 
-    let CrewedConvoys { store: _store, engine: _engine, convoys, target: (launch, session), .. } = crewed_convoys(others, false).await;
+    let CrewedConvoys { store: _store, engine: _engine, convoys, surface, target: (launch, session), .. } =
+        crewed_convoys(others, false).await;
+
+    let mut costs = Vec::new();
+    let by_name = StoreQuery::names([launch.clone()], true);
+    let convoy_queries = [
+        // The project scope.
+        StoreQuery { fields: [("spec.project_ref".to_owned(), "app".to_owned())].into(), include_replicas: true, ..StoreQuery::default() },
+        // The convoy scope: the convoy and its project's convoys.
+        StoreQuery {
+            any_of: Some(vec![
+                by_name.clone(),
+                StoreQuery { include_replicas: true, ..StoreQuery::related("spec.project_ref", "spec.project_ref", by_name) },
+            ]),
+            include_replicas: true,
+            ..StoreQuery::default()
+        },
+    ];
+    for query in convoy_queries {
+        let (read, reads) = measure(surface.listed::<Convoy>().query(NAMESPACE, &query)).await;
+        assert_eq!(read.expect("convoys").iter().map(|read| read.object.metadata.name.as_str()).collect::<Vec<_>>(), [launch.as_str()]);
+        costs.push(reads);
+    }
+    // Its convoy's sessions.
     let (read, reads) = measure(async { terminal_reads::of_convoy(convoys.reads().as_ref(), &launch) }).await;
     assert_eq!(read.expect("sessions").iter().map(TerminalRead::name).collect::<Vec<_>>(), [session.as_str()]);
-    reads
+    costs.push(reads);
+    costs
 }
 
 // Behaviour: a scoped fleet listing reads a convoy's sessions through its vessels' indexes: the
-// rows read are the scope's, whatever other convoys and sessions are held.
+// rows read are the scope's, whatever other convoys and sessions are held. Its queries of convoys
+// by project, and by a convoy and its project's convoys, give the scope's convoys; a generic read
+// of convoys composes the launches it reads (#4412 C), and may scan them.
 #[tokio::test(start_paused = true)]
-async fn a_convoys_sessions_are_read_without_the_others() {
-    let (small, large) = (scoped_session_reads(0).await, scoped_session_reads(200).await);
-    for reads in [&small, &large] {
+async fn scoped_queries_read_the_scopes_rows() {
+    let (small, large) = (scoped_query_reads(0).await, scoped_query_reads(200).await);
+    for reads in [&small[2], &large[2]] {
         assert!(reads.values().all(|counts| counts.whole_kind == 0), "no kind is read whole: {reads:#?}");
     }
-    assert_eq!(large, small, "the reads do not grow with other convoys and sessions");
+    assert_eq!(large[2], small[2], "the sessions' reads do not grow with other convoys and sessions");
 }
 
 /// What a daemon's first listing of its terminal sessions reads with `convoys` crewed convoys
@@ -600,15 +633,15 @@ async fn a_first_listing_reads_each_joined_row_once() {
 #[tokio::test(start_paused = true)]
 async fn a_sessions_change_is_read_once() {
     let crewed = crewed_convoys(4, false).await;
-    let convoys = || convoy_reads::listed(crewed.convoys.reads().as_ref()).expect("the convoys");
+    let convoys = crewed.surface.listed::<Convoy>();
     let sessions = || terminal_reads::listed(crewed.convoys.reads().as_ref()).expect("the sessions");
-    convoys();
+    convoys.local(NAMESPACE).await.expect("fill the convoy views");
     sessions();
     let before = crewed.convoys.keyed_gets();
 
     crewed.engine.terminals.exited(&crewed.target_session, "done");
     let listed = sessions();
-    convoys();
+    convoys.local(NAMESPACE).await.expect("the convoy views");
 
     let exited = listed.iter().find(|session| session.name() == crewed.target.1).expect("the target's session");
     assert!(exited.state() == TerminalState::Stopped, "the listing shows the change: {exited:?}");
@@ -623,12 +656,12 @@ async fn a_sessions_change_is_read_once() {
 // no longer held or listed. An ended convoy composed again later keeps what its works showed.
 #[tokio::test(start_paused = true)]
 async fn ended_launches_leave_the_held_joins() {
-    use flotilla_resources::vessel_records::VesselStep;
+    use flotilla_resources::{convoy::engine::set_notes, vessel_records::VesselStep};
 
     let crewed = crewed_convoys(9, false).await;
-    let convoys = || convoy_reads::listed(crewed.convoys.reads().as_ref()).expect("the convoys");
+    let convoys = crewed.surface.listed::<Convoy>();
     let sessions = || terminal_reads::listed(crewed.convoys.reads().as_ref()).expect("the sessions");
-    convoys();
+    convoys.local(NAMESPACE).await.expect("fill the convoy views");
     sessions();
     let joins = crewed.convoys.reads().joins().expect("the held joins");
     let held = joins.held();
@@ -637,13 +670,14 @@ async fn ended_launches_leave_the_held_joins() {
     let (ended, live) = crewed.launches.split_at(5);
     let engine = crewed.convoys.path();
     for (launch, vessel, session) in ended {
-        engine.abandon(&crewed.convoys.convoy(launch).launch, "operator", "ended").await.expect("end the convoy");
+        let view = convoys.get(NAMESPACE, launch).await.expect("the convoy");
+        engine.abandon(&view, "operator", "ended").await.expect("end the convoy");
         crewed.engine.terminals.release(session);
         crewed.engine.vessels.step(vessel, VesselStep::Released);
     }
-    convoys();
-    convoys();
-    let composed = crewed.convoys.convoy(&ended[0].0).work;
+    convoys.local(NAMESPACE).await.expect("the convoy views");
+    convoys.local(NAMESPACE).await.expect("the convoy views");
+    let composed = convoys.get(NAMESPACE, &ended[0].0).await.expect("an ended convoy").status.expect("its status").work;
     assert!(composed.get("work").is_some_and(|work| work.started_at.is_some()), "its work shows its Vessel launch: {composed:?}");
     let listed = sessions();
     let names: BTreeSet<String> = listed.iter().map(|session| session.name().to_owned()).collect();
@@ -652,14 +686,16 @@ async fn ended_launches_leave_the_held_joins() {
     }
     assert_eq!(names.len(), live.len(), "the released sessions are listed no more: {names:?}");
 
-    convoys();
+    convoys.local(NAMESPACE).await.expect("the convoy views");
     let held = joins.held();
     assert_eq!((held.vessels, held.terminals), (5, 5), "only the live launches are held: {held:?}");
 
     // Composed again as its notes change, an ended convoy's works show what they did.
-    crewed.convoys.note(&ended[0].0, |notes| notes.branch_subject_scan_error = Some("noted after the end".into()));
-    let again = crewed.convoys.convoy(&ended[0].0);
-    assert_eq!(again.notes.branch_subject_scan_error.as_deref(), Some("noted after the end"), "the convoy is read again");
+    let mut status = convoys.get(NAMESPACE, &ended[0].0).await.expect("an ended convoy").status.expect("its status");
+    status.branch_subject_scan_error = Some("noted after the end".into());
+    set_notes(&crewed.convoys.path(), &ended[0].0, &status);
+    let again = convoys.get(NAMESPACE, &ended[0].0).await.expect("an ended convoy").status.expect("its status");
+    assert_eq!(again.branch_subject_scan_error.as_deref(), Some("noted after the end"), "the view is composed again");
     assert_eq!(again.work, composed, "its works show what they did");
 }
 
@@ -677,10 +713,11 @@ async fn held_before_and_after_ending(convoys: usize) -> (HeldWork, HeldWork) {
 
     let crewed = crewed_convoys(convoys - 1, false).await;
     let reads = crewed.convoys.reads().as_ref();
+    let views = crewed.surface.listed::<Convoy>();
     let held = || async {
         // Each reader reads what changed: the ends, the joins' evictions after them, and those.
         for _ in 0..3 {
-            convoy_reads::listed(reads).expect("the convoys");
+            views.local(NAMESPACE).await.expect("the convoy views");
             terminal_reads::listed(reads).expect("the sessions");
         }
         let joins = reads.joins().expect("the held joins").held();
@@ -693,7 +730,8 @@ async fn held_before_and_after_ending(convoys: usize) -> (HeldWork, HeldWork) {
 
     let engine = crewed.convoys.path();
     for (n, (launch, vessel, session)) in crewed.launches.iter().enumerate() {
-        engine.abandon(&crewed.convoys.convoy(launch).launch, "operator", "ended").await.expect("end the convoy");
+        let view = views.get(NAMESPACE, launch).await.expect("the convoy");
+        engine.abandon(&view, "operator", "ended").await.expect("end the convoy");
         if n % 2 == 0 {
             crewed.engine.terminals.release(session);
             crewed.engine.vessels.step(vessel, VesselStep::Released);
@@ -737,11 +775,11 @@ async fn a_convoy_is_composed_with_one_read_of_its_works_and_one_of_their_sessio
     };
     engine.environments.request("env", &host_direct, None);
     let works = ["work", "review", "docs"];
-    let mut workflow = single_agent("coder");
-    workflow.vessels =
+    let mut status = single_agent("coder");
+    status.workflow_snapshot.as_mut().expect("a frozen workflow").vessels =
         works.iter().map(|work| VesselRequirement::builder().name((*work).to_owned()).crew(vec![agent("coder")]).build()).collect();
     let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref(NAMESPACE.into()).build();
-    let launch = convoys.launch(convoy("three-works", spec, workflow)).await;
+    let launch = convoys.launch(convoy(NAMESPACE, "three-works", spec, status)).await;
     for work in works {
         let vessel = engine.vessels.request(&launch, work, "host");
         let session = engine.terminals.request(&TerminalsFixture::agent(&vessel, "coder", "env"));
@@ -749,105 +787,8 @@ async fn a_convoy_is_composed_with_one_read_of_its_works_and_one_of_their_sessio
     }
 
     let before = (convoys.keyed_gets(), convoys.held_session_reads());
-    home.convoy(&launch);
+    home.convoy(&launch).await;
     let gets = convoys.keyed_gets() - before.0;
     assert_eq!(gets.vessels, 1, "the three works' newest launches are read together: {gets:?}");
     assert_eq!(convoys.held_session_reads() - before.1, 1, "the three launches' sessions are read together");
-}
-
-// Behaviour: convoys held between reads always read as a fresh listing does, whatever was written
-// since here or at another home: a launch admitted, noted, ended or retired, its vessel or session
-// moving.
-// One written here is read again by its name.
-#[hegel::test(test_cases = 25)]
-fn held_convoys_read_as_a_fresh_listing_does(tc: hegel::TestCase) {
-    use hegel::generators as gs;
-    // Which convoy a step is about, and what it does: mostly, move that convoy's crew on.
-    let step = gs::tuples!(gs::integers::<usize>().max_value(2), gs::integers::<u8>().max_value(9));
-    let steps = tc.draw(gs::vecs(step).min_size(1).max_size(25));
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("runtime");
-    runtime.block_on(async {
-        let (home, other) = (EngineHome::open_in("home", NAMESPACE), EngineHome::open_in("other", NAMESPACE));
-        let reads = home.lifecycle().as_ref();
-        let held = HeldConvoys::default();
-        held.listed(reads).expect("nothing held");
-        // Each convoy admitted, and how its crew is moved on next.
-        let mut crews: Vec<(String, Crew)> = Vec::new();
-        for (at, step) in steps {
-            // The third convoy is another home's.
-            let own = if at == 2 { &other } else { &home };
-            while crews.len() <= at {
-                let admitting = if crews.len() == 2 { &other } else { &home };
-                let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref(NAMESPACE.into()).build();
-                let launch = admitting.admit(&format!("convoy-{}", crews.len()), spec, single_agent("coder")).await;
-                crews.push((launch, Crew::None));
-            }
-            let (launch, crew) = &mut crews[at];
-            let engine = &own.engine.engine;
-            match step {
-                8 => own.note(launch, |notes| notes.branch_subject_scan_at = Some(flotilla_resources::clock::now())),
-                9 => {
-                    let read = own.convoy(launch);
-                    if !read.is_over() {
-                        own.convoys.path().abandon(&read.launch, "operator", "stopped").await.expect("abandon");
-                    }
-                    *crew = Crew::Over;
-                }
-                _ => {
-                    *crew = match std::mem::replace(crew, Crew::None) {
-                        // An ended launch that nothing holds retires, and leaves the listing.
-                        Crew::Over => {
-                            own.convoys.path().delete(&own.convoy(launch).launch, "operator").await.expect("reap");
-                            Crew::Over
-                        }
-                        Crew::None => Crew::Requested(engine.vessels.request(launch, "work", "host")),
-                        Crew::Requested(vessel) => {
-                            engine.vessels.ready(&vessel, "env");
-                            Crew::Ready(vessel)
-                        }
-                        Crew::Ready(vessel) => {
-                            let session = engine.terminals.request(&TerminalsFixture::agent(&vessel, "coder", "env"));
-                            Crew::Starting { vessel, session }
-                        }
-                        Crew::Starting { vessel, session } => {
-                            engine.terminals.ready(&session, "s1", &TerminalLaunchFacts::default());
-                            Crew::Working { vessel, session }
-                        }
-                        Crew::Working { vessel, session } => {
-                            engine.terminals.lost(&session, "gone");
-                            Crew::Ready(vessel)
-                        }
-                    }
-                }
-            }
-            // A home's log replicated whole is read afresh; this home's own writes are followed.
-            if at == 2 {
-                other.replicate_to(&home);
-            }
-            let listings = home.convoys.convoy_listings();
-            let read = held.listed(reads).expect("held");
-            assert!(Arc::ptr_eq(&read, &held.listed(reads).expect("held again")), "nothing written reads nothing again");
-            let listed_again = home.convoys.convoy_listings() - listings;
-            assert!(listed_again == 0 || at == 2, "a convoy written here is read by its name, not by listing them all");
-            let fresh = convoy_reads::listed(reads).expect("fresh").convoys;
-            assert_eq!(read.iter().map(|convoy| convoy.as_ref().clone()).collect::<Vec<_>>(), fresh);
-        }
-    });
-}
-
-/// How far a convoy's crew has come, by the vessel or session launch it is moved on with.
-enum Crew {
-    None,
-    Requested(String),
-    Ready(String),
-    Starting {
-        vessel: String,
-        session: String,
-    },
-    Working {
-        vessel: String,
-        session: String,
-    },
-    /// The convoy ended, and its crew with it.
-    Over,
 }

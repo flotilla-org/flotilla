@@ -28,7 +28,6 @@ flotilla-resources = {workspace = true}
 flotilla-store = {workspace = true}
 flotilla-vcs = {workspace = true}
 rigging-tls = {workspace = true}
-base64 = {workspace = true}
 chrono = {workspace = true, features = ["clock"]}
 clap = {workspace = true, features = ["derive", "string"]}
 color-eyre = {workspace = true}

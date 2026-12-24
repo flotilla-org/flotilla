@@ -4,7 +4,6 @@
 //! module, whose vessels declare an agent reached over SSH, and drydock's
 //! in-process gateway, which serves a real agent under that reach's forwarding
 //! rules. The stand-in vessel is this host, so guest paths land here.
-use flotilla_resources::convoy_reads;
 use std::{
     future::Future,
     sync::atomic::{AtomicBool, Ordering},
@@ -641,10 +640,10 @@ async fn an_environment_refused_a_handle_is_destroyed_by_its_release_when_its_co
     assert!(cause.contains("guest platform unknown"), "{cause}");
     assert_eq!(backings().await.len(), 1, "drydock made the environment before its handle was refused");
 
-    let convoy = convoy_reads::held(daemon.lifecycle_reads().as_ref(), &stand_in.convoy).expect("convoy");
-    daemon.convoy_engine_path().abandon(&convoy.launch, "operator", "abandoned").await.expect("abandoned");
+    let convoy = daemon.resource_reads().keyed::<Convoy>().get(NAMESPACE, &stand_in.convoy).await.expect("convoy");
+    daemon.convoy_engine_path().abandon(&convoy, "operator", "abandoned").await.expect("abandoned");
     let requests = VesselRequests::new(
-        Arc::new(EngineConvoyWorks::new(daemon.lifecycle_reads())),
+        Arc::new(EngineConvoyWorks::new(daemon.lifecycle_reads(), NAMESPACE)),
         daemon.lifecycle_reads(),
         flotilla_protocol::CanonicalHostId::resolved(daemon.local_host_id().expect("this host").as_str()),
         [],

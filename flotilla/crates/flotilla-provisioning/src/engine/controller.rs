@@ -58,10 +58,7 @@ use std::{
     sync::Arc,
 };
 
-use crate::stored::{
-    host::HostRecord, launch_facts::EnvironmentLaunchFacts, process::ProcessKind, repository::RepositoryRecord,
-    terminal_session::TerminalSessionKind,
-};
+use crate::stored::{host::HostRecord, launch_facts::EnvironmentLaunchFacts, repository::RepositoryRecord};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use flotilla_engine_store::follow::Followed;
@@ -73,11 +70,7 @@ use flotilla_resources::{
 use flotilla_schema::{reads::carry, Identity, Kind, KindCode, Timestamp};
 use flotilla_schema_sqlite::{stream::Service, StoreError};
 use flotilla_state_machines::{
-    machines::{
-        convoy::Convoy,
-        lifecycle::{Lifecycle, LifecycleKind, LifecycleState, VanishCause},
-        vessel::VesselKind,
-    },
+    machines::lifecycle::{Lifecycle, LifecycleKind, LifecycleState, VanishCause},
     Cause, Outcome, Resource,
 };
 use futures::StreamExt;
@@ -520,18 +513,11 @@ struct LifecyclePolicy<K: LifecycleKind, A: Actuator<K>> {
     release_wakes: BTreeMap<String, Arc<tokio::sync::Notify>>,
 }
 
-/// What `actuator` follows, and what any actuator's work may be refused for while it does not read
-/// (#5339): the records an environment, a clone or a checkout is made and looked at with, and a
-/// convoy's and its crew's, which are read together.
+/// What `actuator` follows, and the records an environment, a clone or a checkout is made and
+/// looked at with, which any actuator's work may be refused for while one does not read (#5339).
 fn followed<K: LifecycleKind>(actuator: &impl Actuator<K>) -> Vec<KindCode> {
     let made_with = [EnvironmentLaunchFacts::CODE, HostRecord::CODE, RepositoryRecord::CODE];
-    let convoy = [
-        <Resource<Convoy> as Kind>::CODE,
-        <Resource<Lifecycle<VesselKind>> as Kind>::CODE,
-        <Resource<Lifecycle<TerminalSessionKind>> as Kind>::CODE,
-        <Resource<Lifecycle<ProcessKind>> as Kind>::CODE,
-    ];
-    let kinds: BTreeSet<KindCode> = actuator.followed().into_iter().chain(made_with).chain(convoy).collect();
+    let kinds: BTreeSet<KindCode> = actuator.followed().into_iter().chain(made_with).collect();
     kinds.into_iter().collect()
 }
 

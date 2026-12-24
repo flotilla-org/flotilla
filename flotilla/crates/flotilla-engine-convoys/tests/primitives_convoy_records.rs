@@ -17,8 +17,7 @@ use flotilla_protocol::{PrincipalRef, Relationship};
 use flotilla_resources::{
     address::{stored_change_request_address, subject_for},
     convoy::{admission::AdmissionDocument, engine::seat_address},
-    convoy_reads::ConvoyRead,
-    convoy_records::{ConvoyEnd, ConvoyRecord, ConvoyRecords, Ending, SeatRecord, SeatStall},
+    convoy_records::{ConvoyEnd, ConvoyJoins, ConvoyRecord, ConvoyRecords, Ending, SeatRecord, SeatStall},
     workflow_template::single_agent_workflow_spec,
     ConvoyPhase, SubjectDiscoverySource, WorkflowSnapshot,
 };
@@ -417,8 +416,8 @@ async fn a_replica_resumes_past_a_carried_end_and_an_expunge_takes_it() {
 
 // Behaviour (#3108): a replica restored from a snapshot that carries no end entry (one an earlier
 // generation served) holds a retired launch without the entry saying how it ended. Retired is
-// ended: the launch reads as ended, how not held here, in a read by name and
-// joined for its readers, whose phase is terminal, so nothing counts it as live.
+// ended: the launch reads as ended, how not held here, in a read by name and in its old-shape
+// view, whose phase is terminal, so nothing counts it as live.
 #[tokio::test]
 async fn a_retired_launch_whose_end_is_not_held_reads_as_ended() {
     let (dir_b, dir_a) = (tempfile::tempdir().expect("tempdir"), tempfile::tempdir().expect("tempdir"));
@@ -441,11 +440,12 @@ async fn a_retired_launch_whose_end_is_not_held_reads_as_ended() {
     assert_eq!((named.records.len(), named.unreadable.len()), (1, 0), "{named:?}");
 
     assert!(record.is_terminal(&[]), "a retired launch is not live");
-    let read = ConvoyRead::derived(record, &BTreeMap::new(), &BTreeSet::new(), None, false);
-    assert_eq!(read.phase, ConvoyPhase::Ended);
-    assert!(read.is_over());
-    assert_eq!((read.disposition(), read.finished_at()), (None, None), "how and when it ended are not held here");
-    assert_eq!(read.message(), Some(ConvoyRecord::END_NOT_HELD));
+    let view = record.read_view("flotilla", ConvoyJoins { works: &BTreeMap::new(), working: &BTreeSet::new(), notes: None });
+    let status = view.status.expect("an ended launch's view has a status");
+    assert_eq!(status.phase, ConvoyPhase::Ended);
+    assert!(status.phase.is_terminal());
+    assert_eq!((status.disposition, status.finished_at), (None, None), "how and when it ended are not held here");
+    assert_eq!(status.message.as_deref(), Some(ConvoyRecord::END_NOT_HELD));
 }
 
 // Behaviour: a crew that hands its work to a crew it fans out reads as handed back, under its old

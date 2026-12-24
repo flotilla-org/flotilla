@@ -1024,7 +1024,7 @@ mod tests {
             Command::builder()
                 .action(CommandAction::ResourceWatch {
                     namespace: "flotilla".into(),
-                    kind: "project".into(),
+                    kind: "convoy".into(),
                     name: None,
                     include_replicas: false,
                     cursor: None,

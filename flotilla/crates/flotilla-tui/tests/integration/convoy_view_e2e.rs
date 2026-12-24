@@ -18,13 +18,26 @@ use flotilla_daemon::runtime::{DaemonRuntime, RuntimeOptions};
 use flotilla_daemon_api::daemon::DaemonHandle;
 use flotilla_discovery_testkit::fake_discovery;
 use flotilla_protocol::HostName;
-use flotilla_resources::{ConvoySpec, VesselRequirement, WorkflowSnapshot};
+use flotilla_resources::{
+    Convoy, ConvoySpec, ConvoyStatus, ResourceObject, VesselRequirement, WorkflowSnapshot, GENERATION_LABEL, PROJECT_LABEL, ROLE_LABEL,
+};
 use flotilla_tui::{app::App, theme::Theme};
 
 fn test_config(dir: std::path::PathBuf) -> Arc<ConfigStore> {
     std::fs::create_dir_all(&dir).expect("create config dir");
     std::fs::write(dir.join("daemon.toml"), "machine_id = \"tui-convoy-e2e\"\n").expect("write daemon config");
     Arc::new(ConfigStore::with_base(dir))
+}
+
+/// Convoy `name` as admission hands it to the engine, with `status`'s frozen workflow.
+fn convoy(name: &str, spec: ConvoySpec, status: ConvoyStatus) -> ResourceObject<Convoy> {
+    let mut convoy = flotilla_engine_convoys_testkit::convoy("flotilla", name, spec, status);
+    convoy.metadata.labels = BTreeMap::from([
+        (PROJECT_LABEL.to_string(), "flotilla".to_string()),
+        (ROLE_LABEL.to_string(), name.to_string()),
+        (GENERATION_LABEL.to_string(), "1".to_string()),
+    ]);
+    convoy
 }
 
 fn convoy_spec(workflow_ref: &str, role: &str) -> ConvoySpec {
@@ -101,11 +114,7 @@ async fn tui_shows_convoys_from_daemon() {
     // Admit a Convoy on the engine — the Aggregator should broadcast a panel snapshot.
     flotilla_daemon_testkit::engine::admit_convoy(
         &daemon,
-        flotilla_engine_convoys_testkit::convoy(
-            "my-convoy",
-            convoy_spec("my-workflow", "my-convoy"),
-            flotilla_engine_convoys_testkit::single_agent("coder"),
-        ),
+        convoy("my-convoy", convoy_spec("my-workflow", "my-convoy"), flotilla_engine_convoys_testkit::single_agent("coder")),
     )
     .await;
 
@@ -166,11 +175,9 @@ async fn generated_table_action_completes_work() {
             crew: vec![flotilla_engine_convoys_testkit::agent("coder")],
         }],
     };
-    flotilla_daemon_testkit::engine::admit_convoy(
-        &daemon,
-        flotilla_engine_convoys_testkit::convoy("fix-bug-123", convoy_spec("review-and-fix", "fix-bug-123"), snapshot),
-    )
-    .await;
+    let status = ConvoyStatus { workflow_snapshot: Some(snapshot), ..ConvoyStatus::default() };
+    flotilla_daemon_testkit::engine::admit_convoy(&daemon, convoy("fix-bug-123", convoy_spec("review-and-fix", "fix-bug-123"), status))
+        .await;
 
     wait_for(&mut app, &mut daemon_rx, |app| app.convoys("flotilla").iter().any(|convoy| !convoy.vessels.is_empty()), "the convoy vessel")
         .await;
@@ -206,7 +213,7 @@ async fn generated_table_action_completes_work() {
             app.convoys("flotilla")
                 .first()
                 .and_then(|convoy| convoy.vessels.iter().find(|vessel| vessel.name == "implement"))
-                .is_some_and(|vessel| vessel.phase == flotilla_protocol::result_set::WorkPhase::Complete)
+                .is_some_and(|vessel| vessel.phase == flotilla_tui::convoy_model::WorkPhase::Complete)
         },
         "the work to complete",
     )

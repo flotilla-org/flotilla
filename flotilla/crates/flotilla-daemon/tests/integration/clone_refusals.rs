@@ -3,7 +3,6 @@
 //! the host changes. Two hosts on virtual time: `closed`, whose git holds no access to the private
 //! repository, and `open`, whose git has it.
 use crate::text;
-use flotilla_resources::convoy_reads::ConvoyRead;
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -20,8 +19,8 @@ use flotilla_dummy_fleet::catalog::{self, CrewMix, DUMMY_FULFILMENT_KIND};
 use flotilla_protocol::{table::Row, CommandAction, CommandValue, ConvoyExplanation, PersonInboxItem};
 use flotilla_provider_runtime::{ChannelLabel, CommandOutput, CommandRunner, HttpClient, ProcessCommandRunner};
 use flotilla_resources::{
-    ConvoyPhase, CredentialConsumer, CredentialLifecycle, CredentialSource, CredentialSpec, CredentialSpecSpec, FulfilmentKind, Host,
-    Project, ProjectRepositorySpec, ProjectSpec, Repository, RepositorySpec, ResourceObject,
+    Convoy, ConvoyPhase, CredentialConsumer, CredentialLifecycle, CredentialSource, CredentialSpec, CredentialSpecSpec, FulfilmentKind,
+    Host, Project, ProjectRepositorySpec, ProjectSpec, Repository, RepositorySpec, ResourceObject,
 };
 
 use crate::dummy_fleet::convoy_named;
@@ -145,17 +144,18 @@ impl Hosts {
     }
 
     /// Starts the private project's convoy `name` on `closed`, and waits until it has failed.
-    async fn refused(&self, name: &str) -> ConvoyRead {
+    async fn refused(&self, name: &str) -> ResourceObject<Convoy> {
         let convoy = self.start(name, SECRET_PROJECT, Some(DUMMY_FULFILMENT_KIND)).await;
         self.ended(&convoy).await
     }
 
     /// Convoy `name` once it has ended Failed. It is read by name: nothing holds an ended launch
     /// that made nothing, so it may leave the listings before they show its end.
-    async fn ended(&self, name: &str) -> ConvoyRead {
+    async fn ended(&self, name: &str) -> ResourceObject<Convoy> {
         for _ in 0..600 {
-            let convoy = self.closed.convoy(name).expect("the convoy by name");
-            if convoy.phase == ConvoyPhase::Failed && convoy.finished_at().is_some() {
+            let convoy = self.closed.get::<Convoy>(name).await.expect("the convoy by name");
+            let status = convoy.status.as_ref().expect("its status");
+            if status.phase == ConvoyPhase::Failed && status.finished_at.is_some() {
                 return convoy;
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -183,8 +183,8 @@ impl Hosts {
 async fn a_refused_clone_fails_its_convoy_frees_its_slot_and_tells_a_person() {
     let hosts = hosts().await;
     let failed = hosts.refused("refused").await;
-    let name = failed.launch.name.clone();
-    let reason = failed.message().unwrap_or_default();
+    let name = failed.metadata.name;
+    let reason = failed.status.and_then(|status| status.message).unwrap_or_default();
     for part in [PRIVATE, "closed", REFUSED] {
         assert!(reason.contains(part), "the convoy names {part}: {reason}");
     }
@@ -226,7 +226,12 @@ async fn a_host_refused_a_repository_is_offered_only_to_projects_not_needing_it(
     assert!(message.contains(REFUSED), "{message}");
 
     let other = hosts.start("other", catalog::FLEET_PROJECT, Some(DUMMY_FULFILMENT_KIND)).await;
-    hosts.closed.wait_convoy("Landed", |convoy: &ConvoyRead| convoy.launch.name == other && convoy.phase == ConvoyPhase::Landed).await;
+    hosts
+        .closed
+        .wait("Landed", |convoy: &ResourceObject<Convoy>| {
+            convoy.metadata.name == other && convoy.status.as_ref().is_some_and(|status| status.phase == ConvoyPhase::Landed)
+        })
+        .await;
 }
 
 /// What gives a host access to the repository again.

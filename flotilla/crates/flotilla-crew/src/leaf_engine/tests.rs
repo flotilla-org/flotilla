@@ -22,24 +22,21 @@ use flotilla_protocol::{LeafAddress, LeafOperator};
 use flotilla_provider_runtime::ObservationError;
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::checkout_records::CheckoutRecords as _;
-use flotilla_resources::convoy_notes::NotePatch;
-use flotilla_resources::convoy_reads::{self, ConvoyRead};
-use flotilla_resources::convoy_records::ConvoyNotes;
 use flotilla_resources::lifecycle_reads::LifecycleReads;
-use flotilla_resources::promises::DueObservation;
 use flotilla_resources::terminal_records::TerminalRecords as _;
+use flotilla_resources::StatusPatch;
+use flotilla_resources::{
+    external_patches, Artifact, ChangeRequest, Convoy, ConvoyAttention, HoldAct, Issue, LeafMaker, NudgeObligation, ObservedChecks,
+    Project, ResourceError, RetryCeiling, StallEvidenceSource, StallRung, SupervisionTarget, TerminalAttention, TerminalAttentionSource,
+    TerminalAttentionState, TurnDeliveryEpisode, TurnDeliveryOutcome, TurnDeliveryRule, TurnDeliveryRung,
+};
 use flotilla_resources::{
     lifecycle_reads::RecordChange,
     vessel_records::{VesselRecords as _, VesselStep},
 };
 use flotilla_resources::{
-    Artifact, ChangeRequest, ConvoyAttention, HoldAct, Issue, LeafMaker, NudgeObligation, ObservedChecks, Project, ResourceError,
-    RetryCeiling, StallEvidenceSource, StallRung, StalledCondition, SupervisionTarget, TerminalAttention, TerminalAttentionSource,
-    TerminalAttentionState, TurnDeliveryEpisode, TurnDeliveryOutcome, TurnDeliveryRule, TurnDeliveryRung,
-};
-use flotilla_resources::{
-    BoundChangeRequest, CheckoutSpec, ControllerRetry, ConvoyPhase, ConvoyRepositorySpec, ConvoySpec, CrewWorkPhase, ExitDeclaration,
-    InputMeta, ObservedCheckoutSpec, RepositoryKey, WorkPhase, WorkflowSnapshot,
+    BoundChangeRequest, CheckoutSpec, ControllerRetry, ConvoyPhase, ConvoyRepositorySpec, ConvoySpec, ConvoyStatus, CrewWorkPhase,
+    ExitDeclaration, InputMeta, ObservedCheckoutSpec, RepositoryKey, WorkPhase, WorkflowSnapshot,
 };
 use flotilla_resources::{ResourceObject, SubjectDiscoverySource};
 use futures::StreamExt;
@@ -192,15 +189,16 @@ async fn overload_demand(table: &LeafSubscriptionTable, id: uuid::Uuid) {
     assert_eq!(table.inner.change_requests.active_demands().await, 1);
 }
 
-/// Changes launch `launch`'s notes, through a note no leaf reads: an event on it.
+/// Changes launch `launch` as its view reads, through a note no leaf reads: an event on it.
 async fn touch(home: &EngineHome, launch: &str) {
     // A touch is a change only when its stamp differs from the last.
     tokio::time::advance(Duration::from_secs(1)).await;
-    home.note(launch, |notes| notes.branch_subject_scan_at = Some(flotilla_resources::clock::now()));
+    home.note(launch, |status| status.branch_subject_scan_at = Some(flotilla_resources::clock::now())).await;
 }
 
 /// Waits until `ready` holds, for at most two seconds of virtual time. A wait polled by hand is
-/// polled in `ready` until it parks on its changes.
+/// polled in `ready` until it parks on its changes: one left inside a read holds the engine's
+/// Convoy views.
 async fn until(what: &str, mut ready: impl AsyncFnMut() -> bool) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     while !ready().await {
@@ -233,16 +231,16 @@ async fn engine_backend() -> (ResourceReads, Arc<EngineHome>) {
     (surface, home)
 }
 
-/// A frozen workflow of one vessel, `work`, crewed by an agent `role`: the least a
+/// A status whose frozen workflow has one vessel, `work`, crewed by an agent `role`: the least a
 /// convoy owes to be admitted.
-fn single_agent(role: &str) -> WorkflowSnapshot {
+fn single_agent(role: &str) -> ConvoyStatus {
     flotilla_engine_convoys_testkit::single_agent(role)
 }
 
-/// Admits convoy `name` with [`convoy_spec`] and `workflow`, the way admission does; returns its
+/// Admits convoy `name` with [`convoy_spec`] and `status`, the way admission does; returns its
 /// launch.
-async fn create_convoy(home: &EngineHome, name: &str, workflow: WorkflowSnapshot) -> String {
-    home.admit(name, convoy_spec(), workflow).await
+async fn create_convoy(home: &EngineHome, name: &str, status: ConvoyStatus) -> String {
+    home.admit(name, convoy_spec(), status).await
 }
 
 fn supervision_wake(home: &EngineHome) -> ReconcilerWake {
@@ -289,19 +287,19 @@ struct Case {
 }
 
 impl Case {
-    /// The work's launch as it reads.
-    fn convoy(&self) -> ConvoyRead {
-        self.home.view(&self.work)
+    /// The work's launch as its view reads.
+    async fn convoy(&self) -> ResourceObject<Convoy> {
+        self.home.view(&self.work).await
     }
 
-    /// The work's launch as it reads, keyed for a judge.
-    fn objects(&self) -> HashMap<String, Arc<ConvoyRead>> {
-        HashMap::from([(self.work.clone(), Arc::new(self.convoy()))])
+    /// The work's launch as its view reads, keyed for a judge.
+    async fn objects(&self) -> HashMap<String, ResourceObject<Convoy>> {
+        HashMap::from([(self.work.clone(), self.convoy().await)])
     }
 
-    /// The oldest stall of the work.
-    fn stalled(&self) -> Option<StalledCondition> {
-        self.convoy().stalled().cloned()
+    /// The work's status as its view reads.
+    async fn status(&self) -> ConvoyStatus {
+        self.convoy().await.status.expect("status")
     }
 
     /// The coder's address, as a Message names its receiver.
@@ -316,14 +314,9 @@ impl Case {
         wake
     }
 
-    /// Changes the home's notes on the work.
-    fn note(&self, change: impl FnOnce(&mut ConvoyNotes)) -> ConvoyRead {
-        self.home.note(&self.work, change)
-    }
-
-    /// Notes `patch` on the work.
-    fn patch(&self, patch: &NotePatch) -> ConvoyRead {
-        self.home.patch(&self.work, patch)
+    /// Changes the home's notes on the work as `change` changes its status.
+    async fn note(&self, change: impl FnOnce(&mut ConvoyStatus)) -> ResourceObject<Convoy> {
+        self.home.note(&self.work, change).await
     }
 
     /// The launch session `session` serves now.
@@ -331,9 +324,27 @@ impl Case {
         self.home.fixture().terminals.record(session).name
     }
 
-    /// `wake` judges the work's launch as it reads, at `now`.
+    /// Waits until `wake`'s views have heard the work's launch as it now reads: a judge skips a
+    /// launch whose view lags, until the watch catches up.
+    async fn caught_up(&self, wake: &ReconcilerWake) {
+        caught_up(wake, &self.convoy().await).await;
+    }
+
+    /// Every launch as it reads, keyed for a judge, once `wake`'s views have heard each of them:
+    /// the judge finds a supervisor in those views, and skips a launch whose view lags.
+    async fn heard(&self, wake: &ReconcilerWake) -> HashMap<String, ResourceObject<Convoy>> {
+        let convoys = self.surface.listed::<Convoy>().local("flotilla").await.expect("convoys");
+        for convoy in &convoys {
+            caught_up(wake, convoy).await;
+        }
+        convoys.into_iter().map(|convoy| (convoy.metadata.name.clone(), convoy)).collect()
+    }
+
+    /// `wake` judges the work's launch at `now`, once its views have heard the launch as it reads.
     async fn judge(&self, wake: &ReconcilerWake, now: DateTime<Utc>) {
-        wake.judge_stalls_at("flotilla", &self.objects(), now).await.expect("judge scenario");
+        let convoy = self.convoy().await;
+        caught_up(wake, &convoy).await;
+        wake.judge_stalls_at("flotilla", &HashMap::from([(self.work.clone(), convoy)]), now).await.expect("judge scenario");
     }
 
     /// The launch of the governor the case was given as `name`.
@@ -379,7 +390,7 @@ async fn supervised_case(workflow: WorkflowSnapshot, governors: &[(&str, u64, Co
     let delivery = Arc::new(RecordingTurnDelivery::default());
     wake.subscriptions.set_turn_delivery_actuator(delivery.clone()).await;
     let spec = ConvoySpec::builder().workflow_ref("workflow".into()).role("graphql-budget".into()).project_ref("wheelhouse".into()).build();
-    let work = home.admit("stalled-work", spec, workflow).await;
+    let work = home.admit("stalled-work", spec, ConvoyStatus { workflow_snapshot: Some(workflow), ..Default::default() }).await;
     let vessel = home.vessel(&work, "work", "env");
     let mut case = Case { surface, home, wake, delivery, work, vessel, governors: BTreeMap::new() };
     for (name, generation, phase) in governors {
@@ -390,14 +401,19 @@ async fn supervised_case(workflow: WorkflowSnapshot, governors: &[(&str, u64, Co
         case.governors.insert((*name).to_owned(), launch);
     }
     let now = flotilla_resources::clock::now();
-    case.patch(&NotePatch::StallCrew {
-        vessel: "work".into(),
-        role: "coder".into(),
-        at: now,
-        reason: flotilla_resources::StallReason::Other,
-        proposed_disposition: None,
-        message: "needs decision".into(),
-    });
+    case.note(|status| {
+        external_patches::mark_crew_stalled(
+            case.work.clone(),
+            "work".into(),
+            "coder".into(),
+            now,
+            flotilla_resources::StallReason::Other,
+            None,
+            "needs decision".into(),
+        )
+        .apply(status)
+    })
+    .await;
     let leaf = Leaf {
         address: LeafAddress::Work { convoy: case.work.clone(), work: "work".into() },
         field_path: ".crew.coder.phase".into(),
@@ -451,7 +467,7 @@ async fn idle_nudge_scenario() -> Case {
 /// session, `resumed-coder`, running in the work's vessel.
 async fn actor_nudge_scenario(governors: &[(&str, u64, ConvoyPhase)]) -> Case {
     let case = project_supervision_case(governors).await;
-    case.note(|notes| notes.stalls.clear());
+    case.note(|status| status.stalls.clear()).await;
     resume_coder(&case);
     case
 }
@@ -543,8 +559,8 @@ async fn unavailable_governor_scenario(unavailable: GovernorUnavailable, restart
     match unavailable {
         GovernorUnavailable::DeliveryError => delivery.unavailable.store(true, Ordering::SeqCst),
         GovernorUnavailable::NoLiveGeneration => {
-            let governor = case.home.view(&first);
-            case.home.engine().abandon(&governor.launch, "operator", "abandoned").await.expect("abandon the governor");
+            let governor = case.home.view(&first).await;
+            case.home.engine().abandon(&governor, "operator", "abandoned").await.expect("abandon the governor");
         }
         GovernorUnavailable::CrewMissing => {}
     }
@@ -553,10 +569,10 @@ async fn unavailable_governor_scenario(unavailable: GovernorUnavailable, restart
         if *restart {
             wake = case.restarted_wake().await;
         }
-        let objects = case.wake.local_convoys().expect("convoys");
+        let objects = case.heard(&wake).await;
         wake.sync_rows("flotilla", &objects).await.expect("rebuild rows");
         wake.judge_stalls_at("flotilla", &objects, now).await.expect("judge unavailable governor");
-        let stalled = case.stalled().expect("stall");
+        let stalled = case.status().await.stalled.expect("stall");
         assert_eq!(stalled.rung, StallRung::Operator);
         assert!(stalled.supervisor.is_none());
         assert!(stalled.evidence.starts_with("needs decision"));
@@ -573,24 +589,24 @@ async fn unavailable_governor_scenario(unavailable: GovernorUnavailable, restart
         );
         assert!(delivery.requests.lock().expect("deliveries").is_empty());
     }
-    let began_at = case.stalled().expect("stall").began_at;
+    let began_at = case.status().await.stalled.as_ref().expect("stall").began_at;
     let reachable = if crewed && !matches!(unavailable, GovernorUnavailable::NoLiveGeneration) {
         first
     } else {
         // An abandoned generation stays terminal, and a crewless one stays crewless until it ends.
         // A new live generation follows rather than resurrecting the old one.
         if !crewed {
-            let governor = case.home.view(&first);
-            case.home.engine().abandon(&governor.launch, "operator", "abandoned").await.expect("end the crewless governor");
+            let governor = case.home.view(&first).await;
+            case.home.engine().abandon(&governor, "operator", "abandoned").await.expect("end the crewless governor");
         }
         admit_governor(&case, "governor", 2, "governor").await
     };
     delivery.unavailable.store(false, Ordering::SeqCst);
     for _ in 0..2 {
-        let objects = case.wake.local_convoys().expect("convoys");
+        let objects = case.heard(&wake).await;
         wake.sync_rows("flotilla", &objects).await.expect("rebuild rows");
         wake.judge_stalls_at("flotilla", &objects, now).await.expect("judge reachable governor");
-        let stalled = case.stalled().expect("stall");
+        let stalled = case.status().await.stalled.expect("stall");
         assert_eq!(stalled.rung, StallRung::Governor, "unavailability {unavailable:?}");
         assert_eq!(stalled.began_at, began_at);
         assert_eq!(stalled.supervisor.expect("supervisor").convoy, reachable);
@@ -607,9 +623,9 @@ async fn admit_governor(case: &Case, name: &str, generation: u64, seat: &str) ->
         .role("governor".into())
         .generation(generation)
         .build();
-    let mut workflow = single_agent(seat);
-    workflow.vessels[0].name = "govern".into();
-    let launch = case.home.admit(name, spec, workflow).await;
+    let mut status = single_agent(seat);
+    status.workflow_snapshot.as_mut().expect("workflow").vessels[0].name = "govern".into();
+    let launch = case.home.admit(name, spec, status).await;
     let vessel = case.home.vessel(&launch, "govern", "env");
     case.home.session(&vessel, seat, &format!("{name}-{generation}-{seat}"), "env");
     launch
@@ -643,7 +659,7 @@ async fn coder_beside_governor(declared: bool, governor: Option<TerminalAttentio
     ]);
     let case = supervised_case(workflow, &[]).await;
     if !declared {
-        case.note(|notes| notes.stalls.clear());
+        case.note(|status| status.stalls.clear()).await;
         resume_coder(&case);
     }
     let supervise = case.home.vessel(&case.work, "supervise", "env");
@@ -677,8 +693,8 @@ async fn a_declared_crew_stall_reaches_its_supervisor_beside_other_rows() {
         for _ in 0..16 {
             let now = flotilla_resources::clock::now();
             let case = coder_beside_governor(true, governor, now).await;
-            case.wake.judge_stalls_at("flotilla", &case.objects(), now).await.expect("judge");
-            let stalled = case.convoy().notes.stalls.about(Some(("work", "coder"))).cloned().expect("the coder's stall");
+            case.wake.judge_stalls_at("flotilla", &case.objects().await, now).await.expect("judge");
+            let stalled = case.status().await.stalls.about(Some(("work", "coder"))).cloned().expect("the coder's stall");
             assert_eq!(stalled.source, StallEvidenceSource::Crew, "governor {governor:?}");
             let supervisor = stalled.supervisor.expect("the crew rung");
             assert_eq!((supervisor.vessel.as_str(), supervisor.role.as_str()), ("supervise", "governor"), "governor {governor:?}");
@@ -696,8 +712,8 @@ async fn an_undeclared_unable_row_beside_an_able_row_still_holds() {
         let now = flotilla_resources::clock::now();
         let case = coder_beside_governor(false, Some(TerminalAttentionState::Working), now).await;
         observe_actor_source(&case, &case.wake, TerminalAttentionState::NeedsInput, TerminalAttentionSource::Hook, now).await;
-        let convoy = case.convoy();
-        assert!(convoy.stalled().is_none(), "an able neighbour holds an undeclared stall: {:?}", convoy.stalled());
+        let status = case.status().await;
+        assert!(status.stalled.is_none(), "an able neighbour holds an undeclared stall: {:?}", status.stalled);
         assert!(case.delivery.requests.lock().expect("deliveries").is_empty(), "nothing escalated");
     }
 }
@@ -715,19 +731,21 @@ async fn promise_less_crew_stall_survives_judge_ticks() {
         case.wake.subscriptions.inner.rows.lock().await.clear();
         let now = flotilla_resources::clock::now();
         for tick in 0..4 {
-            let objects = case.objects();
+            let objects = case.objects().await;
+            case.caught_up(&case.wake).await;
             case.wake.sync_rows("flotilla", &objects).await.expect("sync actor rows");
             case.wake.judge_stalls_at("flotilla", &objects, now + chrono::Duration::seconds(tick)).await.expect("judge tick");
-            let convoy = case.convoy();
-            assert!(convoy.stalled().is_some(), "crew stall erased at tick {tick}");
-            assert_eq!(convoy.crew["work"]["coder"].phase, CrewWorkPhase::Stalled);
+            let status = case.status().await;
+            assert!(status.stalled.is_some(), "crew stall erased at tick {tick}");
+            assert_eq!(status.crew_work["work"]["coder"].phase, CrewWorkPhase::Stalled);
         }
         case.home.seat(&case.work, (&case.vessel, "work"), ("coder", "resumed-coder"), resolved).await;
-        let objects = case.objects();
+        let objects = case.objects().await;
+        case.caught_up(&case.wake).await;
         case.wake.sync_rows("flotilla", &objects).await.expect("sync resolved rows");
         case.wake.judge_stalls_at("flotilla", &objects, now + chrono::Duration::seconds(5)).await.expect("judge resolution");
-        let convoy = case.convoy();
-        assert!(convoy.stalled().is_none(), "resolved {resolved:?} at {:?}: {:?}", convoy.phase, convoy.stalled());
+        let status = case.status().await;
+        assert!(status.stalled.is_none(), "resolved {resolved:?} at {:?}: {:?}", status.phase, status.stalled);
     }
 }
 
@@ -777,9 +795,12 @@ async fn assert_leaf_subscription_contract() {
     assert!(tokio::time::timeout(Duration::from_millis(40), events.recv()).await.is_err(), "absent record must remain unknown");
 
     // The coder owes a decision ledger, so its launch lands once that is kept.
-    home.admit_reserved(&demo, convoy_spec(), ledger_owed()).await;
+    let mut status = single_agent("coder");
+    status.workflow_snapshot.as_mut().expect("workflow").vessels[0].crew[0].promises =
+        vec![flotilla_resources::TemplatePromise::decision_ledger("coder")];
+    home.admit_reserved(&demo, convoy_spec(), status).await;
     home.vessel(&demo, "work", "env");
-    assert_eq!(home.view(&demo).phase, ConvoyPhase::Active);
+    assert_eq!(home.view(&demo).await.status.expect("status").phase, ConvoyPhase::Active);
     assert!(tokio::time::timeout(Duration::from_millis(40), events.recv()).await.is_err(), "false leaf must not fire");
     home.keep(&demo, "work", "coder").await;
     home.end(&demo, ConvoyPhase::Landed).await;
@@ -850,6 +871,7 @@ async fn merged_unclaimed_scenario(repeats: usize, unknown_head: bool, stalled: 
     let table = &wake.subscriptions;
     let actuator = Arc::new(RecordingTurnDelivery::default());
     table.set_turn_delivery_actuator(actuator.clone()).await;
+    let convoys = surface.listed::<Convoy>();
     let base = flotilla_resources::clock::now() - chrono::Duration::seconds(2);
     let records = surface.listed::<ChangeRequest>();
     let name = cr_name("github.com", "flotilla-org/flotilla", 2596);
@@ -865,8 +887,8 @@ async fn merged_unclaimed_scenario(repeats: usize, unknown_head: bool, stalled: 
     // Pending and terminal crews do not owe an active settlement turn.
     for phase in [CrewWorkPhase::Pending, CrewWorkPhase::Done, CrewWorkPhase::Failed, CrewWorkPhase::HandedBack] {
         let launch = produced_pr_launch(&home, "single-agent", "coder", phase).await;
-        let updated = home.view(&launch);
-        wake.sync_rows("flotilla", &HashMap::from([(launch, Arc::new(updated))])).await.expect("inactive subscriptions");
+        let updated = convoys.get("flotilla", &launch).await.expect("inactive crew");
+        wake.sync_rows("flotilla", &HashMap::from([(launch, updated)])).await.expect("inactive subscriptions");
         assert!(
             !table
                 .rows()
@@ -906,15 +928,27 @@ async fn merged_unclaimed_scenario(repeats: usize, unknown_head: bool, stalled: 
             ));
         }
         for (actor, operation) in operations {
-            let convoy = home.view(launch);
-            engine.promise(&convoy.launch, "work", "coder", &operation, actor).await.expect("the promise edit");
+            let convoy = convoys.get("flotilla", launch).await.expect("convoy");
+            engine.promise(&convoy, "work", "coder", &operation, actor).await.expect("the promise edit");
         }
-        let reason = flotilla_resources::StallReason::Infra;
-        let (vessel, role, message) = ("work".into(), "coder".into(), "waiting on PR".into());
-        home.patch(launch, &NotePatch::StallCrew { vessel, role, at: base, reason, proposed_disposition: None, message });
-        let convoy = home.view(launch);
-        assert_eq!(convoy.crew["work"]["coder"].phase, CrewWorkPhase::Stalled);
-        assert_eq!(convoy.stalled().expect("crew stall").rung, StallRung::Operator);
+        let status = home
+            .note(launch, |status| {
+                external_patches::mark_crew_stalled(
+                    launch.into(),
+                    "work".into(),
+                    "coder".into(),
+                    base,
+                    flotilla_resources::StallReason::Infra,
+                    None,
+                    "waiting on PR".into(),
+                )
+                .apply(status)
+            })
+            .await
+            .status
+            .expect("status");
+        assert_eq!(status.crew_work["work"]["coder"].phase, CrewWorkPhase::Stalled);
+        assert_eq!(status.stalled.as_ref().expect("crew stall").rung, StallRung::Operator);
     }
     let observed = flotilla_resources::ChangeRequestStatus {
         failing_checks: Vec::new(),
@@ -936,7 +970,7 @@ async fn merged_unclaimed_scenario(repeats: usize, unknown_head: bool, stalled: 
     // rows, and the record they alone demanded is collected; the observer writes it again when it
     // next observes the PR, as below. Disarm their watches so the merged observation fires only
     // through the deterministic evaluation below.
-    let objects = HashMap::from([(launch.to_owned(), Arc::new(home.view(launch)))]);
+    let objects = HashMap::from([(launch.to_owned(), convoys.get("flotilla", launch).await.expect("convoy"))]);
     wake.sync_rows("flotilla", &objects).await.expect("active subscriptions");
     for task in table.inner.tasks.lock().await.drain().map(|(_, task)| task) {
         task.abort();
@@ -952,8 +986,8 @@ async fn merged_unclaimed_scenario(repeats: usize, unknown_head: bool, stalled: 
     if stalled {
         let observed = observe_promise(&home, launch, &BTreeMap::from([(name.clone(), record.clone())]), &BTreeMap::new()).await;
         assert!(observed, "PR merge keeps submitted promise");
-        let convoy = home.view(launch);
-        let submitted = flotilla_resources::promises::owned(&convoy.launch.promises, "work", "coder")
+        let status = convoys.get("flotilla", launch).await.expect("convoy").status.expect("status");
+        let submitted = flotilla_resources::promises::owned(&status, "work", "coder")
             .iter()
             .find(|promise| promise.id == "template/pr")
             .expect("submitted promise")
@@ -962,8 +996,8 @@ async fn merged_unclaimed_scenario(repeats: usize, unknown_head: bool, stalled: 
         if !open_ledger {
             // With the ledger waived, the merge keeps the last promise the crew owed: that is its
             // claim, so the launch lands and no merged-unclaimed turn is armed.
-            assert_eq!(convoy.phase, ConvoyPhase::Landing);
-            let objects = HashMap::from([(launch.to_owned(), Arc::new(home.view(launch)))]);
+            assert_eq!(status.phase, ConvoyPhase::Landing);
+            let objects = HashMap::from([(launch.to_owned(), convoys.get("flotilla", launch).await.expect("convoy"))]);
             wake.sync_rows("flotilla", &objects).await.expect("subscriptions");
             assert!(!table
                 .rows()
@@ -974,7 +1008,7 @@ async fn merged_unclaimed_scenario(repeats: usize, unknown_head: bool, stalled: 
         }
     }
     for _ in 0..repeats {
-        let objects = HashMap::from([(launch.to_owned(), Arc::new(home.view(launch)))]);
+        let objects = HashMap::from([(launch.to_owned(), convoys.get("flotilla", launch).await.expect("convoy"))]);
         wake.sync_rows("flotilla", &objects).await.expect("subscriptions");
         for task in table.inner.tasks.lock().await.drain().map(|(_, task)| task) {
             task.abort();
@@ -1020,8 +1054,8 @@ async fn merged_unclaimed_scenario(repeats: usize, unknown_head: bool, stalled: 
         let LeafWatcher::TurnDelivery { source, rule, .. } = &row.watcher else { unreachable!() };
         table.deliver_turn(row.id, launch, source, rule, &row.leaves[0]).await.expect("duplicate delivery");
         assert_eq!(actuator.requests.lock().expect("requests").len(), 1);
-        let current = home.view(launch);
-        assert_eq!(current.notes.turn_deliveries["merged-unclaimed"].episodes.len(), 1);
+        let current = convoys.get("flotilla", launch).await.expect("convoy");
+        assert_eq!(current.status.expect("status").turn_deliveries["merged-unclaimed"].episodes.len(), 1);
     }
     let brief = actuator.requests.lock().expect("requests")[0].brief.clone();
     // With no pending promises, merged settlement preserves the existing brief
@@ -1032,8 +1066,8 @@ async fn merged_unclaimed_scenario(repeats: usize, unknown_head: bool, stalled: 
     if stalled {
         assert_eq!(brief.contains("- `template/decision-ledger` (decision-ledger)"), open_ledger);
         assert!(!brief.contains("- `template/pr`"));
-        let current = home.view(launch);
-        assert_eq!(current.crew["work"]["coder"].phase, CrewWorkPhase::Working);
+        let current = convoys.get("flotilla", launch).await.expect("resumed");
+        assert_eq!(current.status.as_ref().expect("status").crew_work["work"]["coder"].phase, CrewWorkPhase::Working);
     }
     let (kind, _, revision) = turn_subject(&actuator.requests.lock().unwrap()[0]);
     assert_eq!(kind, flotilla_address::Kind::ChangeRequest);
@@ -1077,32 +1111,36 @@ async fn merged_unclaimed_scenario(repeats: usize, unknown_head: bool, stalled: 
                 }
             }
         }
-        let read = home.view(launch);
-        assert!(flotilla_resources::promises::pending(&read.launch.promises, "work", "coder").is_empty());
+        let status = convoys.get("flotilla", launch).await.expect("convoy").status.expect("status");
+        assert!(flotilla_resources::promises::pending(&status, "work", "coder").is_empty());
         // Every promise kept is the crew's settlement: the launch lands once delivered.
-        assert_eq!(read.phase, ConvoyPhase::Landing);
-        let reconciler = ConvoyReconciler::new(home.reads(), Arc::new(HeldHosts::default()), home.path(), home.message_path(), "flotilla")
+        assert_eq!(status.phase, ConvoyPhase::Landing);
+        let reconciler = ConvoyReconciler::new(home.reads(), Arc::new(HeldHosts::default()), home.path(), home.message_path())
             .with_change_requests(surface.keyed::<ChangeRequest>(), Duration::from_secs(60));
-        let passing = home.reads();
+        let passing = convoys.clone();
         let passed = launch.to_owned();
         // Its own edits are what pass it again, as the controller's log follows them.
         let controller = tokio::spawn(async move {
             loop {
-                let convoy = convoy_reads::held(passing.as_ref(), &passed).expect("convoy");
+                let convoy = passing.get("flotilla", &passed).await.expect("convoy");
                 reconciler.pass(&convoy).await.expect("pass");
                 tokio::task::yield_now().await;
             }
         });
         let landed = tokio::time::timeout(Duration::from_secs(2), async {
             loop {
-                if home.view(launch).phase == ConvoyPhase::Landed {
+                if convoys.get("flotilla", launch).await.expect("convoy").status.expect("status").phase == ConvoyPhase::Landed {
                     break;
                 }
                 tokio::task::yield_now().await;
             }
         })
         .await;
-        assert!(landed.is_ok(), "merged stalled crew completes and convoy lands: {:?}", home.view(launch));
+        assert!(
+            landed.is_ok(),
+            "merged stalled crew completes and convoy lands: {:?}",
+            convoys.get("flotilla", launch).await.expect("held convoy").status
+        );
         controller.abort();
         // The stalled scenario ends at Landed; cached-row and claimed-crew
         // assertions below exercise the non-stalled path before landing.
@@ -1110,7 +1148,7 @@ async fn merged_unclaimed_scenario(repeats: usize, unknown_head: bool, stalled: 
     }
     // The crew settles: an operator keeps what it owes.
     home.keep(launch, "work", "coder").await;
-    assert_eq!(home.view(launch).phase, ConvoyPhase::Landing);
+    assert_eq!(convoys.get("flotilla", launch).await.expect("convoy").status.expect("status").phase, ConvoyPhase::Landing);
     let stale_row = table
         .rows()
         .await
@@ -1120,11 +1158,11 @@ async fn merged_unclaimed_scenario(repeats: usize, unknown_head: bool, stalled: 
     let LeafWatcher::TurnDelivery { source, rule, .. } = &stale_row.watcher else { unreachable!() };
     // A cached firing must recheck the parked settlement claim. Clear the episode to prove
     // eligibility, rather than deduplication, prevents reopening a claimed crew.
-    home.note(launch, |notes| notes.turn_deliveries.clear());
+    home.note(launch, |status| status.turn_deliveries.clear()).await;
     table.deliver_turn(stale_row.id, launch, source, rule, &stale_row.leaves[0]).await.expect("cached firing after claim");
     assert_eq!(actuator.requests.lock().expect("requests").len(), 1);
-    let updated = home.view(launch);
-    wake.sync_rows("flotilla", &HashMap::from([(launch.to_owned(), Arc::new(updated))])).await.expect("settled subscriptions");
+    let updated = convoys.get("flotilla", launch).await.expect("claimed convoy");
+    wake.sync_rows("flotilla", &HashMap::from([(launch.to_owned(), updated)])).await.expect("settled subscriptions");
     assert!(!table
         .rows()
         .await
@@ -1151,20 +1189,22 @@ async fn observe_promise(
     change_requests: &BTreeMap<String, ResourceObject<ChangeRequest>>,
     artifacts: &BTreeMap<String, ResourceObject<Artifact>>,
 ) -> bool {
-    let convoy = home.view(launch);
-    let due = flotilla_resources::promises::due_observations(
-        &convoy,
+    let convoy = home.view(launch).await;
+    let status = convoy.status.as_ref().expect("status");
+    let observation = flotilla_resources::promises::next_observation(
+        status,
+        launch,
         change_requests,
         artifacts,
         &[],
         flotilla_resources::clock::now(),
         Duration::from_secs(60),
     );
-    let Some(DueObservation { vessel, role, operation }) = due.into_iter().next() else {
+    let Some(flotilla_resources::ConvoyStatusPatch::ObservePromise { vessel, role, operation }) = observation else {
         return false;
     };
     let observer = flotilla_resources::convoy::engine::Actor::Observer;
-    home.engine().promise(&convoy.launch, &vessel, &role, &operation, observer).await.expect("the observed promise edge");
+    home.engine().promise(&convoy, &vessel, &role, &operation, observer).await.expect("the observed promise edge");
     true
 }
 
@@ -1185,19 +1225,16 @@ fn stock_snapshot(workflow_ref: &str) -> WorkflowSnapshot {
     }
 }
 
-/// A launch on stock workflow `workflow_ref`, named for `phase`, running in its vessel, whose crew
+/// A launch of `checks-wake` on stock workflow `workflow_ref`, running in its vessel, whose crew
 /// claimed [`produced_pr`] as what it produces, and whose `role` seat reads `phase`.
 async fn produced_pr_launch(home: &EngineHome, workflow_ref: &str, role: &str, phase: CrewWorkPhase) -> String {
+    let status = ConvoyStatus { workflow_snapshot: Some(stock_snapshot(workflow_ref)), ..Default::default() };
     let launch = home
-        .admit(
-            &format!("checks-wake-{phase:?}").to_lowercase(),
-            ConvoySpec::builder().workflow_ref(workflow_ref.into()).project_ref("flotilla".into()).build(),
-            stock_snapshot(workflow_ref),
-        )
+        .admit("checks-wake", ConvoySpec::builder().workflow_ref(workflow_ref.into()).project_ref("flotilla".into()).build(), status)
         .await;
     let vessel = home.vessel(&launch, "work", "env");
-    let convoy = home.view(&launch);
-    home.engine().link(&convoy.launch, &produced_pr(), SubjectDiscoverySource::Claim, "crew").await.expect("the crew claims its PR");
+    let convoy = home.view(&launch).await;
+    home.engine().link(&convoy, &produced_pr(), SubjectDiscoverySource::Claim, "crew").await.expect("the crew claims its PR");
     let session = format!("{}-{role}", launch.replace('#', "-"));
     home.seat(&launch, (&vessel, "work"), (role, &session), phase).await;
     // What is observed of the PR comes after the work started: evidence no newer asks for nothing.
@@ -1205,19 +1242,20 @@ async fn produced_pr_launch(home: &EngineHome, workflow_ref: &str, role: &str, p
     launch
 }
 
-/// The single-agent workflow [`launch_at`] admits: its coder owes a decision ledger.
-fn ledger_owed() -> WorkflowSnapshot {
-    let mut workflow = single_agent("coder");
-    workflow.vessels[0].crew[0].promises = vec![flotilla_resources::TemplatePromise::decision_ledger("coder")];
-    workflow
+/// The single-agent status [`launch_at`] admits: its coder owes a decision ledger.
+fn ledger_owed() -> ConvoyStatus {
+    let mut status = single_agent("coder");
+    status.workflow_snapshot.as_mut().expect("workflow").vessels[0].crew[0].promises =
+        vec![flotilla_resources::TemplatePromise::decision_ledger("coder")];
+    status
 }
 
-/// Admits `name` with `workflow` (a [`ledger_owed`] one) and brings the launch to
+/// Admits `name` with `status` (a [`ledger_owed`] one, or with more noted) and brings the launch to
 /// `phase` by the facts that make it so: Active runs its vessel; Interrupted loses it; Landing
 /// keeps what the coder owes; Landed then delivers it; Failed and Abandoned end it so. (No launch
 /// reads Pending: one with no work to start is refused.) Returns the launch.
-async fn launch_at(home: &EngineHome, name: &str, workflow: WorkflowSnapshot, phase: ConvoyPhase) -> String {
-    let launch = home.admit(name, convoy_spec(), workflow).await;
+async fn launch_at(home: &EngineHome, name: &str, status: ConvoyStatus, phase: ConvoyPhase) -> String {
+    let launch = home.admit(name, convoy_spec(), status).await;
     let vessel = home.vessel(&launch, "work", "env");
     match phase {
         ConvoyPhase::Interrupted => {
@@ -1229,7 +1267,7 @@ async fn launch_at(home: &EngineHome, name: &str, workflow: WorkflowSnapshot, ph
     if phase.is_terminal() {
         home.end(&launch, phase).await;
     }
-    assert_eq!(home.view(&launch).phase, phase, "the launch's facts read as its phase");
+    assert_eq!(home.view(&launch).await.status.expect("status").phase, phase, "the launch's facts read as its phase");
     launch
 }
 
@@ -1238,7 +1276,7 @@ async fn launch_at(home: &EngineHome, name: &str, workflow: WorkflowSnapshot, ph
 async fn landing_launch(home: &EngineHome, name: &str, spec: ConvoySpec, exit: ExitDeclaration) -> String {
     let (launch, vessel) = landing_launch_with_vessel(home, name, spec, exit).await;
     home.fixture().vessels.step(&vessel, VesselStep::Released);
-    assert_eq!(home.view(&launch).phase, ConvoyPhase::Landing);
+    assert_eq!(home.view(&launch).await.status.expect("status").phase, ConvoyPhase::Landing);
     launch
 }
 
@@ -1246,14 +1284,14 @@ async fn landing_launch(home: &EngineHome, name: &str, spec: ConvoySpec, exit: E
 /// coder, and keeps its ledger: the launch is Landing, its vessel live. Returns the launch and
 /// its vessel.
 async fn landing_launch_with_vessel(home: &EngineHome, name: &str, spec: ConvoySpec, exit: ExitDeclaration) -> (String, String) {
-    let mut workflow = ledger_owed();
-    workflow.exit = Some(exit);
-    let launch = home.admit(name, spec, workflow).await;
+    let mut status = ledger_owed();
+    status.workflow_snapshot.as_mut().expect("workflow").exit = Some(exit);
+    let launch = home.admit(name, spec, status).await;
     let vessel = home.vessel(&launch, "work", "env");
     let session = format!("{}-coder", launch.replace('#', "-"));
     home.seat(&launch, (&vessel, "work"), ("coder", &session), CrewWorkPhase::Working).await;
     home.keep(&launch, "work", "coder").await;
-    assert_eq!(home.view(&launch).phase, ConvoyPhase::Landing);
+    assert_eq!(home.view(&launch).await.status.expect("status").phase, ConvoyPhase::Landing);
     (launch, vessel)
 }
 
@@ -1267,7 +1305,7 @@ fn convoy_controller(
     stale_after: Option<Duration>,
 ) -> tokio::task::JoinHandle<Result<(), ResourceError>> {
     // These convoys place on no host: no Host is read and no Host change wakes them.
-    let reconciler = ConvoyReconciler::new(home.reads(), Arc::new(HeldHosts::default()), home.path(), home.message_path(), "flotilla");
+    let reconciler = ConvoyReconciler::new(home.reads(), Arc::new(HeldHosts::default()), home.path(), home.message_path());
     let reconciler = match stale_after {
         Some(stale_after) => reconciler.with_change_requests(home.keyed::<ChangeRequest>(), stale_after),
         None => reconciler,
@@ -1277,24 +1315,21 @@ fn convoy_controller(
     let vessels = Arc::clone(&home.fixture().vessels.vessels);
     let follower = vessels.follow(Arc::clone(home.service())).expect("follow the vessels");
     let mut vessel_changes = vessels.changes();
-    let reads = home.reads();
+    let convoys = home.listed::<Convoy>();
     tokio::spawn(async move {
         let _follower = tokio_util::task::AbortOnDropHandle::new(follower);
         let pass = |name: String| {
-            let (reads, reconciler) = (Arc::clone(&reads), reconciler.clone());
+            let (convoys, reconciler) = (convoys.clone(), reconciler.clone());
             async move {
-                match convoy_reads::get(reads.as_ref(), &name).map_err(ResourceError::other)? {
-                    Some(convoy) => reconciler.pass(&convoy).await.map(drop),
-                    None => Ok(()),
+                match convoys.get("flotilla", &name).await {
+                    Ok(convoy) => reconciler.pass(&convoy).await.map(drop),
+                    Err(ResourceError::NotFound { .. }) => Ok(()),
+                    Err(error) => Err(error),
                 }
             }
         };
-        let local = || {
-            let listed = convoy_reads::listed(reads.as_ref()).map_err(ResourceError::other)?;
-            Ok::<_, ResourceError>(listed.convoys.into_iter().filter(|convoy| convoy.here).map(|convoy| convoy.launch.name))
-        };
-        for name in local()? {
-            pass(name).await?;
+        for convoy in convoys.local("flotilla").await? {
+            pass(convoy.metadata.name).await?;
         }
         loop {
             let name = tokio::select! {
@@ -1314,8 +1349,8 @@ fn convoy_controller(
                         None => continue,
                     },
                     Ok(RecordChange::Rescanned) | Err(broadcast::error::RecvError::Lagged(_)) => {
-                        for name in local()? {
-                            pass(name).await?;
+                        for convoy in convoys.local("flotilla").await? {
+                            pass(convoy.metadata.name).await?;
                         }
                         continue;
                     }
@@ -1330,8 +1365,8 @@ fn convoy_controller(
 /// The coder of launch `launch` submits the decision ledger it owes, at `reference`, at `at`.
 async fn submit_ledger(home: &EngineHome, launch: &str, reference: &str, at: DateTime<Utc>) {
     use flotilla_resources::promises::{owned, PromiseKind, PromiseOperation, Submission};
-    let convoy = home.view(launch);
-    let ledger = owned(&convoy.launch.promises, "work", "coder")
+    let convoy = home.view(launch).await;
+    let ledger = owned(convoy.status.as_ref().expect("status"), "work", "coder")
         .iter()
         .find(|promise| promise.kind == PromiseKind::DecisionLedger)
         .expect("the ledger the coder owes")
@@ -1343,10 +1378,18 @@ async fn submit_ledger(home: &EngineHome, launch: &str, reference: &str, at: Dat
         submission: Submission { reference: reference.into(), metadata: BTreeMap::new(), submitted_at: Some(at), verdict: None },
     };
     let crew = flotilla_resources::convoy::engine::Actor::Crew;
-    home.engine().promise(&convoy.launch, "work", "coder", &operation, crew).await.expect("the coder submits its ledger");
+    home.engine().promise(&convoy, "work", "coder", &operation, crew).await.expect("the coder submits its ledger");
 }
 
-/// Whether this home's notes changed since `notes` last looked: a write.
+/// Whether this home's notes changed since `notes` last looked: a write the old store counted
+/// as a status update.
+/// Waits until `wake`'s views have heard `convoy` at its version, on their change events: a judge
+/// skips a launch whose view lags, until the watch catches up.
+async fn caught_up(wake: &ReconcilerWake, convoy: &ResourceObject<Convoy>) {
+    let cell = wake.views("flotilla").await.expect("views");
+    view_heard(&cell.get().expect("initialized views").convoys, convoy).await;
+}
+
 /// Waits until `wake`'s views have heard change request `record` as it now reads: a judge reads
 /// a change request through them.
 async fn change_request_heard(wake: &ReconcilerWake, record: &ResourceObject<ChangeRequest>) {
@@ -1392,6 +1435,7 @@ async fn active_checks_scenario(outcomes: &[bool], watch_events: bool, role: &st
     let actuator = Arc::new(RecordingTurnDelivery::default());
     table.set_turn_delivery_actuator(actuator.clone()).await;
     let workflow = if role == "reviewer" { "implement-review" } else { "single-agent" };
+    let convoys = surface.listed::<Convoy>();
     let records = surface.listed::<ChangeRequest>();
     let name = cr_name("github.com", "flotilla-org/flotilla", 2596);
     records
@@ -1414,25 +1458,25 @@ async fn active_checks_scenario(outcomes: &[bool], watch_events: bool, role: &st
     let mut inactive = Vec::new();
     for phase in [CrewWorkPhase::Pending, CrewWorkPhase::Done, CrewWorkPhase::HandedBack, CrewWorkPhase::Failed] {
         let launch = produced_pr_launch(&home, workflow, role, phase).await;
-        let updated = home.view(&launch);
-        wake.sync_rows("flotilla", &HashMap::from([(launch.clone(), Arc::new(updated))])).await.expect("inactive subscriptions");
+        let updated = convoys.get("flotilla", &launch).await.expect("inactive crew");
+        wake.sync_rows("flotilla", &HashMap::from([(launch.clone(), updated)])).await.expect("inactive subscriptions");
         let armed = table.rows().await.iter().any(|row| {
             matches!(&row.watcher, LeafWatcher::TurnDelivery { rule, .. }
             if matches!(flotilla_resources::legacy_field_path(&rule.on.path).as_str(), ".checks" | ".review.actionable-at-head"))
         });
         // A Done reviewer beside a coder still pending leaves its launch Active, where a claimed
         // seat is not probed.
-        let landing = home.view(&launch).phase == ConvoyPhase::Landing;
+        let landing = convoys.get("flotilla", &launch).await.expect("inactive crew").status.expect("status").phase == ConvoyPhase::Landing;
         assert_eq!(armed, phase == CrewWorkPhase::Done && landing, "{phase:?}");
         inactive.push((phase, launch, landing));
     }
     // A working crew. (An Interrupted crew's launch is Interrupted too, and arms no rows.)
     let launch = produced_pr_launch(&home, workflow, role, CrewWorkPhase::Working).await;
-    let updated = home.view(&launch);
-    wake.sync_rows("flotilla", &HashMap::from([(launch.clone(), Arc::new(updated))])).await.expect("active subscriptions");
+    let updated = convoys.get("flotilla", &launch).await.expect("active crew");
+    wake.sync_rows("flotilla", &HashMap::from([(launch.clone(), updated)])).await.expect("active subscriptions");
     assert!(table.rows().await.iter().any(|row| matches!(&row.watcher, LeafWatcher::TurnDelivery { rule, .. } if rule.to.role == role && flotilla_resources::legacy_field_path(&rule.on.path) == ".checks")));
     let launch = launch.as_str();
-    let objects = HashMap::from([(launch.to_owned(), Arc::new(home.view(launch)))]);
+    let objects = HashMap::from([(launch.to_owned(), convoys.get("flotilla", launch).await.expect("convoy"))]);
     // Drive each evaluation deterministically, using the same evaluator and
     // firing path as the resource watch, rather than scheduling background watches.
     if !watch_events {
@@ -1453,7 +1497,7 @@ async fn active_checks_scenario(outcomes: &[bool], watch_events: bool, role: &st
     let LeafWatcher::TurnDelivery { source, rule, .. } = &row.watcher else { unreachable!() };
     // Subscribe before writing observations so a delivery racing the status
     // read remains buffered, with no polling or missed notification.
-    let mut noted = home.engine().memory().subscribe();
+    let mut convoy_watch = convoys.watch("flotilla").await.expect("delivery watch");
     for (index, pass) in outcomes.iter().enumerate() {
         for checks in [None, Some(ObservedChecks::Pending), Some(if *pass { ObservedChecks::Pass } else { ObservedChecks::Fail })] {
             let observed = flotilla_resources::ChangeRequestStatus {
@@ -1496,15 +1540,15 @@ async fn active_checks_scenario(outcomes: &[bool], watch_events: bool, role: &st
                 if watch_events {
                     tokio::time::timeout(Duration::from_secs(2), async {
                         loop {
-                            let current = home.view(launch);
-                            if current.notes.turn_deliveries.get(source).is_some_and(|state| state.episodes.len() == index + 1) {
+                            let current = convoys.get("flotilla", launch).await.expect("convoy").status.expect("status");
+                            if current.turn_deliveries.get(source).is_some_and(|state| state.episodes.len() == index + 1) {
                                 break;
                             }
-                            noted.recv().await.expect("delivery event");
+                            convoy_watch.next().await.expect("delivery watch open").expect("delivery event");
                         }
                     })
                     .await
-                    .expect("the leaf's watch delivers settled checks");
+                    .expect("resource watch delivers settled checks");
                 } else {
                     table.fire(row.id, fire).await;
                 }
@@ -1514,14 +1558,14 @@ async fn active_checks_scenario(outcomes: &[bool], watch_events: bool, role: &st
                 // delivery after this one is written, and finds nothing settled to deliver.
                 table.deliver_turn(row.id, launch, source, rule, &row.leaves[0]).await.expect("stale firing");
             }
-            let convoy = home.view(launch);
+            let status = convoys.get("flotilla", launch).await.expect("convoy").status.expect("status");
             let settled = checks.is_some_and(|value| value != ObservedChecks::Pending);
             // Each new head is progress: the episode limit never holds a
             // crew that keeps pushing review rounds (#3565).
-            assert_eq!(convoy.notes.turn_deliveries.get(source).map_or(0, |state| state.episodes.len()), index + usize::from(settled));
+            assert_eq!(status.turn_deliveries.get(source).map_or(0, |state| state.episodes.len()), index + usize::from(settled));
             assert_eq!(actuator.requests.lock().expect("requests").len(), index + usize::from(settled));
             if settled {
-                // Agent-facing observations use the same plain convoy words
+                // Agent-facing observations use the same plain status words
                 // as the leaf vocabulary, including unknown review evidence.
                 let requests = actuator.requests.lock().expect("requests");
                 let brief = &requests.last().expect("settled turn").brief;
@@ -1564,8 +1608,8 @@ async fn active_checks_scenario(outcomes: &[bool], watch_events: bool, role: &st
         requests_before += usize::from(*phase == CrewWorkPhase::Done && *landing);
         assert_eq!(actuator.requests.lock().expect("requests").len(), requests_before, "{phase:?}");
         assert_eq!(actuator.holds.load(Ordering::SeqCst), holds_before, "{phase:?}");
-        let current = home.view(inactive);
-        assert_eq!(current.crew["work"][role].phase, *phase);
+        let current = convoys.get("flotilla", inactive).await.expect("convoy").status.expect("status");
+        assert_eq!(current.crew_work["work"][role].phase, *phase);
     }
     loop {
         let current = records.get("flotilla", &name).await.expect("record");
@@ -1656,6 +1700,7 @@ async fn assert_turn_delivery_enforces_head_identity_and_records_rungs(
             Some(BoundChangeRequest::builder().id("1392".to_string()).repository_ref(repo_ref).title("wake".to_string()).build()),
         )
         .expect("subjects");
+    let convoys = surface.listed::<Convoy>();
     let cr_name = cr_name("github.com", "flotilla-org/flotilla", 1392);
     let records = surface.listed::<ChangeRequest>();
     let record = records
@@ -1695,11 +1740,12 @@ async fn assert_turn_delivery_enforces_head_identity_and_records_rungs(
     tokio::time::advance(Duration::from_secs(1)).await;
     let base = flotilla_resources::clock::now();
     // The coder's work is done: it kept the decision ledger it owed, and the launch is landing.
-    let mut snapshot = single_agent("coder");
+    let mut status = single_agent("coder");
+    let snapshot = status.workflow_snapshot.as_mut().expect("workflow");
     snapshot.exit = Some(ExitDeclaration::standard_table());
     snapshot.turn_delivery = indexmap::IndexMap::from([(source.to_string(), rule.clone())]);
     snapshot.vessels[0].crew[0].promises = vec![flotilla_resources::TemplatePromise::decision_ledger("coder")];
-    let launch = home.admit("wake-turn", convoy_spec, snapshot).await;
+    let launch = home.admit("wake-turn", convoy_spec, status).await;
     let launch = launch.as_str();
     let vessel = home.vessel(launch, "work", "env");
     home.seat(launch, (&vessel, "work"), ("coder", "wake-turn-coder"), CrewWorkPhase::Working).await;
@@ -1707,7 +1753,7 @@ async fn assert_turn_delivery_enforces_head_identity_and_records_rungs(
     // The claim lands after the submission, as it does in a running daemon.
     tokio::time::advance(Duration::from_secs(1)).await;
     home.keep(launch, "work", "coder").await;
-    assert_eq!(home.view(launch).phase, ConvoyPhase::Landing);
+    assert_eq!(convoys.get("flotilla", launch).await.expect("convoy").status.expect("status").phase, ConvoyPhase::Landing);
     let leaf = Leaf {
         address: LeafAddress::ChangeRequest { service: "github.com".to_string(), scope: "flotilla-org/flotilla".to_string(), number: 1392 },
         field_path: field_path.to_string(),
@@ -1731,7 +1777,7 @@ async fn assert_turn_delivery_enforces_head_identity_and_records_rungs(
 
     table.deliver_turn(subscription_id, launch, source, &rule, &leaf).await.expect("ignore stale firing");
     assert_eq!(table.inner.rows.lock().await[&subscription_id].episode_key.subject_revision, None);
-    assert!(home.view(launch).notes.turn_deliveries.is_empty());
+    assert!(convoys.get("flotilla", launch).await.expect("convoy").status.expect("status").turn_deliveries.is_empty());
 
     for (index, head) in ["aaa", "bbb", "ccc", "ddd"].into_iter().enumerate() {
         tokio::time::advance(Duration::from_secs(2)).await;
@@ -1762,8 +1808,8 @@ async fn assert_turn_delivery_enforces_head_identity_and_records_rungs(
         }
     }
 
-    let read = home.view(launch);
-    let episodes = &read.notes.turn_deliveries[source].episodes;
+    let status = convoys.get("flotilla", launch).await.expect("convoy").status.expect("status");
+    let episodes = &status.turn_deliveries[source].episodes;
     assert_eq!(episodes.len(), 4, "same-head redelivery must not create an episode");
     // Message admission is a workflow latch, not confirmation of an agent turn.
     assert_eq!(serde_json::to_value(&episodes[0].outcome).unwrap()["kind"], "message-accepted");
@@ -1774,8 +1820,8 @@ async fn assert_turn_delivery_enforces_head_identity_and_records_rungs(
     assert!(episodes.iter().all(|episode| matches!(episode.outcome, TurnDeliveryOutcome::MessageAccepted { .. })));
     assert_eq!(actuator.requests.lock().expect("requests").len(), 4);
     assert_eq!(actuator.holds.load(Ordering::SeqCst), 0);
-    assert!(read.notes.attention.is_none());
-    assert!(read.turn_delivery_holds().is_empty());
+    assert!(status.attention.is_none());
+    assert!(status.turn_delivery_holds().is_empty());
     let last_brief = actuator.requests.lock().expect("requests")[3].brief.clone();
     assert!(last_brief.contains("Head SHA: `ddd`") && last_brief.contains("- Checks: Some(Pass)"), "{last_brief}");
     let first_brief = &actuator.requests.lock().expect("requests")[0].brief;

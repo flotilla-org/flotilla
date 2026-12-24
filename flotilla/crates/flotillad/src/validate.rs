@@ -359,7 +359,8 @@ async fn validate_daemon_with_preview(
                     failed = true;
                 }
             }
-            let frozen_collection = store_base == base && matches!(kind.as_str(), "credentialspecs" | "hosts" | "workflowtemplates");
+            let frozen_collection =
+                store_base == base && matches!(kind.as_str(), "convoys" | "credentialspecs" | "hosts" | "workflowtemplates");
             let skill_collection =
                 store_base == base && catalog.is_some() && matches!(kind.as_str(), "projects" | "crewdefaults" | "fleetdesignations");
             if retirement_collection || frozen_collection || skill_collection {
@@ -402,11 +403,11 @@ async fn validate_daemon_with_preview(
     }
     let retirement_inventory =
         (!retirement_inventory_failed).then_some((retirement_templates, retirement_projects, retirement_designations));
-    // The live convoys and their vessels, which the engine serves as tables.
-    let mut frozen = (Vec::new(), Vec::new());
-    if !frozen_inventory_failed {
-        match frozen_convoys(&daemon, base).await {
-            Ok(read) => frozen = read,
+    // The vessels of the frozen convoys, which the engine serves as tables.
+    let mut vessels = Vec::new();
+    if !frozen_inventory_failed && frozen_inventory.iter().any(|document| document["kind"] == "Convoy") {
+        match frozen_vessels(&daemon, base).await {
+            Ok(read) => vessels = read,
             Err(error) => {
                 eprintln!("frozen validation inventory: {error:#}");
                 frozen_inventory_failed = true;
@@ -414,7 +415,7 @@ async fn validate_daemon_with_preview(
             }
         }
     }
-    failed |= semantic_gates(retirement_inventory, &frozen_inventory, &frozen, frozen_inventory_failed, probes, &mut report).await?;
+    failed |= semantic_gates(retirement_inventory, &frozen_inventory, &vessels, frozen_inventory_failed, probes, &mut report).await?;
     for namespace in charter_namespaces {
         let response = daemon.get(format!("{base}/apis/flotilla.work/v1/namespaces/{namespace}/charterinputs")).await?;
         if !response.status().is_success() {
@@ -491,7 +492,7 @@ async fn validate_daemon_with_preview(
 async fn semantic_gates(
     retirement_inventory: Option<(Vec<Value>, Vec<Value>, Vec<Value>)>,
     frozen_inventory: &[Value],
-    (convoys, vessels): &(Vec<frozen::FrozenConvoy>, Vec<frozen::FrozenVessel>),
+    vessels: &[frozen::FrozenVessel],
     frozen_inventory_failed: bool,
     probes: &ValidationOptions,
     report: &mut impl FnMut(&retirement::RetirementPreview) -> Result<()>,
@@ -502,9 +503,12 @@ async fn semantic_gates(
     if let Some((templates, projects, designations)) = retirement_inventory {
         match retirement::preview(&templates, &projects, &designations) {
             Ok(preview) => {
-                retired.extend(
-                    preview.definitions.iter().map(|definition| definition["metadata"]["name"].as_str().unwrap_or("<unnamed>").to_string()),
-                );
+                retired.extend(preview.definitions.iter().map(|definition| {
+                    (
+                        definition["metadata"]["namespace"].as_str().unwrap_or("flotilla").to_string(),
+                        definition["metadata"]["name"].as_str().unwrap_or("<unnamed>").to_string(),
+                    )
+                }));
                 if let Err(error) = report(&preview) {
                     eprintln!("workflow retirement report: {error:#}");
                     failed = true;
@@ -519,7 +523,6 @@ async fn semantic_gates(
     let image_cache = command_image_cache(Arc::new(ProcessCommandRunner));
     let mut frozen_report = frozen::check(
         frozen_inventory,
-        convoys,
         vessels,
         &retired,
         &frozen::CandidateProbes::new(probes, frozen_inventory, Arc::new(ProcessCommandRunner), image_cache.as_ref()),
@@ -537,18 +540,12 @@ async fn semantic_gates(
     Ok(failed)
 }
 
-/// The live convoys of every home and their vessels, from the tables the daemon's engine serves.
-async fn frozen_convoys(daemon: &Daemon, base: &str) -> Result<(Vec<frozen::FrozenConvoy>, Vec<frozen::FrozenVessel>)> {
-    let convoys = table_rows(daemon, base, frozen::CONVOY_TABLE).await?;
-    let convoys = frozen::FrozenConvoy::from_rows(&convoys).map_err(|error| eyre!(error))?;
-    if convoys.is_empty() {
-        return Ok((convoys, Vec::new()));
-    }
+/// The live vessels of every home, from the tables the daemon's engine serves.
+async fn frozen_vessels(daemon: &Daemon, base: &str) -> Result<Vec<frozen::FrozenVessel>> {
     let vessels = table_rows(daemon, base, frozen::VESSEL_TABLE).await?;
     let environments = table_rows(daemon, base, frozen::ENVIRONMENT_TABLE).await?;
     let facts = table_rows(daemon, base, frozen::LAUNCH_FACTS_TABLE).await?;
-    let vessels = frozen::FrozenVessel::from_rows(&vessels, &environments, &facts).map_err(|error| eyre!(error))?;
-    Ok((convoys, vessels))
+    frozen::FrozenVessel::from_rows(&vessels, &environments, &facts).map_err(|error| eyre!(error))
 }
 
 /// Every row of the daemon's table `name`, read page by page.
@@ -918,7 +915,9 @@ mod tests {
     use flotilla_config::ConfigStore;
     use flotilla_daemon::server::DaemonServer;
     use flotilla_discovery_testkit::fake_discovery;
-    use flotilla_resources::{ConvoySpec, InputMeta, ObjectMeta, Project, ProjectSpec, Resource, ResourceObject, ORIGIN_ROOT_ANNOTATION};
+    use flotilla_resources::{
+        ConvoySpec, ConvoyStatus, InputMeta, ObjectMeta, Project, ProjectSpec, Resource, ResourceObject, ORIGIN_ROOT_ANNOTATION,
+    };
     use flotilla_store::replica::LAST_SYNCED_AT_ANNOTATION;
     use flotilla_store::validate_resource_document;
     use flotilla_test_support::{TestDir, TestSocketDir};
@@ -1027,16 +1026,17 @@ mod tests {
     }
 
     #[test]
-    fn reports_an_unknown_field_nested_in_a_status() {
+    fn reports_an_unknown_field_in_embedded_status() {
+        let mut status = serde_json::to_value(ConvoyStatus::default()).expect("encode convoy status");
+        status["workflow_snapshot"] = serde_json::json!({"vessels": [{"name": "work", "crew": [], "retired_field": true}]});
         let document = serde_json::json!({
-            "apiVersion": "flotilla.work/v1", "kind": "Project",
+            "apiVersion": "flotilla.work/v1", "kind": "Convoy",
             "metadata": {"name": "sample"},
-            "spec": ProjectSpec::builder().display_name("Sample".into()).default_workflow_ref("default".into()).build(),
-            "status": {"declaration_refused": {"entry_path": "project.yaml", "message": "refused",
-                "since": "2026-10-07T00:00:00Z", "observed_at": "2026-10-07T00:00:00Z", "retired_field": true}}
+            "spec": serde_json::to_value(ConvoySpec::builder().project_ref("flotilla".into()).workflow_ref("default".to_string()).build()).expect("encode convoy spec"),
+            "status": status
         });
-        let error = validate_resource_document(&document).expect_err("an unknown nested status field must fail");
-        assert!(error.to_string().contains("status.declaration_refused"), "{error}");
+        let error = validate_resource_document(&document).expect_err("unknown nested status field must fail");
+        assert!(error.to_string().contains("status.workflow_snapshot.vessels[0]"), "{error}");
         assert!(error.to_string().contains("retired_field"), "{error}");
     }
 
@@ -1067,7 +1067,6 @@ mod tests {
                         "/apis/flotilla.work/v1/namespaces/flotilla/repositories?replicaSources=true",
                         serde_json::json!({"items":[document]}),
                     ),
-                    ("/tables/convoy/rows?format=jsonl&limit=10000", serde_json::json!({"type": "rows", "rows": []})),
                 ] {
                     let (mut stream, _) = listener.accept().await.unwrap();
                     let mut request = Vec::new();
@@ -1155,8 +1154,6 @@ mod tests {
                             3 => serde_json::json!({}),
                             _ => serde_json::json!({"items":[template.clone()]}),
                         }
-                    } else if path.starts_with("/tables/convoy/rows?") {
-                        serde_json::json!({"type":"rows","rows":[]})
                     } else {
                         assert!(path.ends_with("/operationalentries"), "unexpected request {path}");
                         serde_json::json!({"entries":[],"unavailable":[]})
@@ -1301,6 +1298,7 @@ mod tests {
         flotilla_daemon_testkit::engine::admit_convoy(
             &server.daemon(),
             flotilla_engine_convoys_testkit::convoy(
+                "flotilla",
                 "sample-convoy",
                 ConvoySpec::builder().project_ref("flotilla".into()).workflow_ref("default".to_string()).build(),
                 flotilla_engine_convoys_testkit::single_agent("coder"),
@@ -1629,8 +1627,6 @@ mod tests {
                         project["metadata"]["namespace"] = serde_json::json!("other");
                     }
                     ("200 OK", serde_json::json!({"items":[project]}))
-                } else if path == "/tables/convoy/rows" {
-                    ("200 OK", serde_json::json!({"type":"rows","rows":[]}))
                 } else {
                     assert!(path.ends_with("/operationalentries"), "{path}");
                     reads.fetch_add(1, Ordering::SeqCst);
@@ -1759,8 +1755,6 @@ mod tests {
                     ("200 OK", serde_json::json!({"kinds":["projects"], "namespaces":{"projects":["flotilla"]}}))
                 } else if path.ends_with("/projects") {
                     ("200 OK", serde_json::json!({"items":[document.clone()]}))
-                } else if path == "/tables/convoy/rows" {
-                    ("200 OK", serde_json::json!({"type":"rows","rows":[]}))
                 } else {
                     assert!(path.ends_with("/operationalentries"), "{path}");
                     (
@@ -1842,14 +1836,80 @@ mod tests {
 }
 
 #[cfg(test)]
+mod frozen_reference_regression {
+    use flotilla_resources::{ConvoySpec, ConvoyStatus};
+    use flotilla_test_support::TestSocketDir;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::UnixListener,
+    };
+
+    // #2901/#2875: a schema-valid admitted governor with frozen skill pins must
+    // refuse when the candidate cannot resolve/authorize its skill supply.
+    // The true resource HTTP boundary is injected; records use the real decoder.
+    #[tokio::test]
+    async fn candidate_refuses_schema_valid_unresolvable_governor_pin() {
+        rigging_tls::install_default_provider();
+        let mut status = serde_json::to_value(ConvoyStatus::default()).expect("status");
+        status["phase"] = serde_json::json!("Active");
+        status["workflow_snapshot"] = serde_json::json!({"vessels":[{"name":"work","crew":[{
+            "role":"governor", "selector":{"capability":"cli.agent"},
+            "skills":{"selected":[{"source":"sdlc", "repository":"owner/skills", "revision":"1111111111111111111111111111111111111111", "name":"research", "path":"skills/research"}],"provenance":[]}
+        }]}]});
+        let document = serde_json::json!({"apiVersion":"flotilla.work/v1", "kind":"Convoy",
+            "metadata":{"name":"governor","namespace":"fleet","resourceVersion":"1","creationTimestamp":"2026-10-07T00:00:00Z"},
+            "spec":ConvoySpec::builder().project_ref("flotilla".into()).workflow_ref("single-agent".into()).build(), "status":status});
+        super::validate_resource_document(&document).expect("previous decode-only gate accepts this pin");
+        let directory = TestSocketDir::new();
+        let socket = directory.socket_path("frozen.sock");
+        let listener = UnixListener::bind(&socket).expect("stand-in socket");
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.expect("accept");
+                let mut request = Vec::new();
+                while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    let mut bytes = [0; 1024];
+                    let count = stream.read(&mut bytes).await.expect("read");
+                    assert!(count > 0);
+                    request.extend_from_slice(&bytes[..count]);
+                }
+                let request = String::from_utf8(request).expect("HTTP text");
+                let mut words = request.split_whitespace();
+                assert_eq!(words.next(), Some("GET"));
+                let path = words.next().expect("path");
+                let body = if path == "/apis/flotilla.work/v1" {
+                    serde_json::json!({"kinds":["convoys"],"namespaces":{"convoys":["fleet"]}})
+                } else {
+                    assert!(path.starts_with("/apis/flotilla.work/v1/namespaces/fleet/convoys?"));
+                    serde_json::json!({"items":[document.clone()]})
+                }
+                .to_string();
+                stream
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .await
+                    .expect("response");
+            }
+        });
+        let result = super::validate_daemon(&socket, Some(&[]), None).await;
+        server.abort();
+        assert!(result.is_err(), "a schema-valid frozen skill pin without resolvable candidate supply must refuse");
+    }
+}
+
+#[cfg(test)]
 mod busy_daemon_retry {
     use std::{
         sync::{Arc, Mutex},
         time::Duration,
     };
 
-    use base64::{engine::general_purpose::STANDARD, Engine as _};
-    use flotilla_resources::{AdmissionDocument, ConvoySpec, CrewSource, CrewSpec, ResolvedSkills, ResourceError, SkillCatalogEntry};
+    use flotilla_resources::{InputMeta, ResourceError};
     use flotilla_test_support::TestSocketDir;
     use serde_json::{json, Value};
     use tokio::{
@@ -1857,6 +1917,8 @@ mod busy_daemon_retry {
         net::UnixListener,
         task::JoinHandle,
     };
+
+    use super::tests::object;
 
     const BUSY_INTERACTIVE: &str = "resource store busy: interactive request deadline exceeded";
 
@@ -1866,23 +1928,6 @@ mod busy_daemon_retry {
 
     fn discovery() -> (&'static str, Value) {
         ("200 OK", json!({"kinds":["artifacts"],"namespaces":{"artifacts":["flotilla"]}}))
-    }
-
-    const CONVOYS: &str = "/tables/convoy/rows";
-
-    /// One page of a table read, with the `cursor` of the page after it.
-    fn page(rows: Value, cursor: Option<&str>) -> (&'static str, Value) {
-        ("200 OK", json!([{"type": "table"}, {"type": "rows", "rows": rows, "cursor": cursor}]))
-    }
-
-    /// The `convoy` table's row for open convoy `name`, whose workflow has one work crewed by `crew`.
-    fn open_convoy(name: &str, crew: CrewSpec) -> Value {
-        let mut workflow = flotilla_engine_convoys_testkit::single_agent("coder");
-        workflow.vessels[0].crew = vec![crew];
-        let spec = ConvoySpec::builder().project_ref("flotilla".into()).workflow_ref("default".into()).build();
-        let admission = AdmissionDocument::of(name, &spec, workflow).encode().expect("admission");
-        json!({"resource.home": "kiwi", "resource.name": name, "state": "Open", "workflow_ref": "default",
-            "admission": STANDARD.encode(admission)})
     }
 
     fn empty_list() -> (&'static str, Value) {
@@ -1959,37 +2004,55 @@ mod busy_daemon_retry {
                 ("/apis/flotilla.work/v1", discovery()),
                 (list, ("500 Internal Server Error", json!({"code":"command_error","message":BUSY_INTERACTIVE}))),
                 (list, empty_list()),
-                (CONVOYS, page(json!([]), None)),
             ],
         );
         let result = super::validate_daemon(&socket, None, None).await;
         server.abort();
         assert_eq!(result.expect("validation waits out the busy refusals"), 0);
-        assert_eq!(requests.lock().unwrap().len(), 6);
+        assert_eq!(requests.lock().unwrap().len(), 5);
     }
 
     // The roll gate (#5086, #5273): a candidate that no longer serves these kinds as resources
-    // validates a previous-generation daemon that still lists them without asking for them. Its
-    // live convoys and their vessels, environments and launch facts are read from the engine's
-    // tables, page by page: a table it cannot read fails the gate, and so does a vessel whose
-    // environment is missing.
+    // validates a previous-generation daemon that still lists them without asking for them. The
+    // vessels of its live convoys, with their environments and launch facts, are read from the
+    // engine's tables, page by page: a table it cannot read fails the gate, and so does a vessel
+    // whose environment is missing.
     #[tokio::test]
     async fn a_daemon_still_serving_the_retired_kinds_validates() {
+        use flotilla_resources::{api_version, Convoy, ConvoySpec, ConvoyStatus, CrewSource, CrewSpec, Resource, VesselRequirement};
         rigging_tls::install_default_provider();
         let directory = TestSocketDir::new();
-        let retired = ["clones", "environments", "checkouts", "imagebuilds", "terminalsessions", "vessels", "convoys"];
-        let namespaces = retired.iter().map(|kind| (kind.to_string(), json!(["flotilla"]))).collect::<serde_json::Map<_, _>>();
-        let discovery = ("200 OK", json!({"kinds": retired, "namespaces": namespaces}));
-        let tool = CrewSpec::builder().role("tool".into()).source(CrewSource::Tool { command: "true".into() }).build();
-        let convoys = page(json!([open_convoy("convoy", tool)]), None);
+        let retired = ["clones", "environments", "checkouts", "imagebuilds", "terminalsessions", "vessels"];
+        let kinds = retired.iter().copied().chain(["convoys"]).collect::<Vec<_>>();
+        let namespaces = kinds.iter().map(|kind| (kind.to_string(), json!(["flotilla"]))).collect::<serde_json::Map<_, _>>();
+        let discovery = ("200 OK", json!({"kinds": kinds, "namespaces": namespaces}));
+        let convoy = object::<Convoy>(
+            "flotilla",
+            &InputMeta::builder().name("convoy".into()).build(),
+            &ConvoySpec::builder().project_ref("flotilla".into()).workflow_ref("default".to_string()).build(),
+        );
+        let mut convoy = serde_json::to_value(convoy.to_k8s_object()).expect("convoy document");
+        convoy["apiVersion"] = json!(api_version(Convoy::API_PATHS));
+        let work = VesselRequirement::builder()
+            .name("work".into())
+            .crew(vec![CrewSpec::builder().role("tool".into()).source(CrewSource::Tool { command: "true".into() }).build()])
+            .build();
+        let mut status = serde_json::to_value(ConvoyStatus::default()).expect("status");
+        status["phase"] = json!("Active");
+        status["workflow_snapshot"] = json!({"vessels": [work]});
+        convoy["status"] = status;
+        let convoys = ("200 OK", json!({"items": [convoy]}));
+        let page =
+            |rows: Value, cursor: Option<&str>| ("200 OK", json!([{"type": "table"}, {"type": "rows", "rows": rows, "cursor": cursor}]));
         let vessel = json!([{"resource.home": "kiwi", "resource.name": "vessel#1", "convoy": "convoy", "host": "kiwi",
             "state": "Realised", "identity": "environment"}]);
         let environment = json!([{"resource.home": "kiwi", "resource.name": "environment", "state": "Realised",
             "recipe": {"repo_default_dir": "/work"}}]);
+        let list = "/apis/flotilla.work/v1/namespaces/flotilla/convoys";
+        let listed = [("/apis/flotilla.work/v1", discovery), (list, convoys.clone()), (list, convoys)];
         let serve_tables = |name: &str, tables: Vec<(&'static str, (&'static str, Value))>| {
             let socket = directory.socket_path(name);
-            let discovery = ("/apis/flotilla.work/v1", discovery.clone());
-            let (server, requests) = serve(&socket, std::iter::once(discovery).chain(tables).collect());
+            let (server, requests) = serve(&socket, listed.iter().cloned().chain(tables).collect());
             (socket, server, requests)
         };
         let vessels = "/tables/vessel/rows";
@@ -1999,7 +2062,6 @@ mod busy_daemon_retry {
             let (socket, server, requests) = serve_tables(
                 name,
                 vec![
-                    (CONVOYS, convoys.clone()),
                     (vessels, page(vessel.clone(), None)),
                     (environments, page(held, Some("next"))),
                     (environments, page(json!([]), None)),
@@ -2009,53 +2071,19 @@ mod busy_daemon_retry {
             let result = super::validate_daemon(&socket, None, None).await;
             server.abort();
             let requests = requests.lock().unwrap().clone();
-            assert_eq!(requests.len(), 6, "every table is read: {requests:?}");
+            assert!(requests.iter().all(|path| retired.iter().all(|kind| !path.ends_with(kind))), "{requests:?}");
+            assert_eq!(requests.len(), 7, "every table is read: {requests:?}");
             match result {
-                Ok(count) => assert!(passes && count == 0),
+                Ok(count) => assert!(passes && count == 1),
                 Err(error) => assert!(!passes, "{error:#}"),
             }
         }
 
-        let refused = ("404 Not Found", json!({"code": "not_found", "message": "no such table"}));
-        for tables in [vec![(CONVOYS, refused.clone())], vec![(CONVOYS, convoys), (vessels, refused)]] {
-            let (socket, server, _) = serve_tables(&format!("tableless-{}.sock", tables.len()), tables);
-            let result = super::validate_daemon(&socket, None, None).await;
-            server.abort();
-            assert!(result.is_err(), "the live convoys and their vessels are not known");
-        }
-    }
-
-    // #2901/#2875: an admitted governor with frozen skill pins must refuse when the candidate
-    // cannot resolve its skill supply.
-    #[tokio::test]
-    async fn a_live_convoys_unresolvable_skill_pin_fails_the_gate() {
-        rigging_tls::install_default_provider();
-        let directory = TestSocketDir::new();
-        let socket = directory.socket_path("frozen.sock");
-        let selected = SkillCatalogEntry::builder()
-            .source("sdlc".into())
-            .repository("owner/skills".into())
-            .revision("1".repeat(40))
-            .name("research".into())
-            .path("skills/research".into())
-            .build();
-        let governor = CrewSpec::builder()
-            .role("governor".into())
-            .source(CrewSource::Tool { command: "true".into() })
-            .skills(ResolvedSkills { selected: vec![selected], provenance: vec![] })
-            .build();
-        let script = vec![
-            ("/apis/flotilla.work/v1", ("200 OK", json!({"kinds":[],"namespaces":{}}))),
-            (CONVOYS, page(json!([open_convoy("governor", governor)]), None)),
-            ("/tables/vessel/rows", page(json!([]), None)),
-            ("/tables/environment/rows", page(json!([]), None)),
-            ("/tables/environment_launch_facts/rows", page(json!([]), None)),
-        ];
-        let (server, requests) = serve(&socket, script);
-        let result = super::validate_daemon(&socket, Some(&[]), None).await;
+        let refused = ("404 Not Found", json!({"code": "not_found", "message": "no table vessel"}));
+        let (socket, server, _) = serve_tables("tableless.sock", vec![(vessels, refused)]);
+        let result = super::validate_daemon(&socket, None, None).await;
         server.abort();
-        assert!(result.is_err(), "a frozen skill pin without resolvable candidate supply must refuse");
-        assert_eq!(requests.lock().unwrap().len(), 5);
+        assert!(result.is_err(), "the frozen convoys' vessels are not known");
     }
 
     // A store that stays busy past the retry budget fails with the daemon's own message.
@@ -2100,7 +2128,7 @@ mod busy_daemon_retry {
         use clap::Parser;
         use flotilla_daemon_testkit::daemon::TestDaemon;
         use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FULFILMENT_KIND};
-        use flotilla_resources::{ConvoyPhase, CrewDefaults, CrewDefaultsSpec};
+        use flotilla_resources::{Convoy, ConvoyPhase, CrewDefaults, CrewDefaultsSpec};
 
         #[derive(Parser)]
         struct Validate {
@@ -2125,7 +2153,11 @@ mod busy_daemon_retry {
 
         let daemon = TestDaemon::builder().start().await;
         let name = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-        daemon.wait_convoy("Landed", |convoy| convoy.launch.name == name && convoy.phase == ConvoyPhase::Landed).await;
+        daemon
+            .wait::<Convoy>("Landed", |convoy| {
+                convoy.metadata.name == name && convoy.status.as_ref().is_some_and(|status| status.phase == ConvoyPhase::Landed)
+            })
+            .await;
         let dir = daemon.config_dir();
         let socket = flotilla_paths::path_policy::daemon_socket_path(&dir);
         std::fs::create_dir_all(socket.parent().expect("a socket directory")).expect("socket directory");

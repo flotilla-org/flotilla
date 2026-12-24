@@ -1,7 +1,6 @@
 //! A person hears of each Message addressed to them through ntfy, and answers it on the answer
 //! page (#4961).
 
-use flotilla_resources::convoy_reads::ConvoyRead;
 use std::{
     sync::{Arc, Mutex},
     time::Duration,
@@ -12,7 +11,7 @@ use tokio::sync::watch;
 use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
 use flotilla_protocol::{commands::CommandValue, CommandAction, PersonInboxItem};
 use flotilla_provider_runtime::{ChannelLabel, HttpClient};
-use flotilla_resources::{Message, ResourceObject};
+use flotilla_resources::{Convoy, Message, ResourceObject};
 use serde_json::Value;
 
 const NTFY: &str = "https://ntfy.test/";
@@ -138,7 +137,11 @@ async fn each_question_to_a_person_pushes_once_and_the_answer_page_answers_it() 
 
     // A coder whose stall escalates past its governor to the person.
     let name = crate::dummy_fleet::stalling_convoy_in(&fleet, "unheld", &[], "to-the-person").await;
-    fleet.wait_convoy("a stalled crew", |convoy: &ConvoyRead| convoy.launch.name == name && convoy.stalled().is_some()).await;
+    fleet
+        .wait("a stalled crew", |convoy: &ResourceObject<Convoy>| {
+            convoy.metadata.name == name && convoy.status.as_ref().is_some_and(|status| status.stalled.is_some())
+        })
+        .await;
     let question = waiting_with(&fleet, "the coder's stall", "Supervise stalled crew coder@").await;
     assert_eq!(question.sender, "fleet:lab/role:stall-judge", "{question:?}");
     let [push] = ntfy.wait_for(1).await.try_into().expect("one push");

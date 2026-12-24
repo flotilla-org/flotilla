@@ -10,16 +10,10 @@ use std::{
 };
 
 use flotilla_resources::{
-    artifact_records::ArtifactRecords,
-    convoy_reads::{self, ConvoyRead},
-    forge_records::ForgeRecords,
-    lifecycle_reads::LifecycleReads,
-    observation_records::ObservationRecords,
-    project_records::ProjectRecords,
-    repository_records::RepositoryRecords,
-    terminal_records::newest_launches,
-    vessel_records::VesselRecord,
-    ConvoyEnsure, FleetDesignation, Project, ResourceError, ResourceObject,
+    artifact_records::ArtifactRecords, forge_records::ForgeRecords, lifecycle_reads::LifecycleReads,
+    observation_records::ObservationRecords, project_records::ProjectRecords, repository_records::RepositoryRecords,
+    terminal_records::newest_launches, vessel_records::VesselRecord, Convoy, ConvoyEnsure, FleetDesignation, Project, ResourceError,
+    ResourceObject, ResourceProvenance,
 };
 use flotilla_schema::reads::carry;
 use flotilla_schema_sqlite::stream::Service;
@@ -27,11 +21,13 @@ use flotilla_store::kind_ports::{KindKeyed, KindListed};
 
 use crate::ports::SeatLaunch;
 
-/// A convoy as this home holds it: its own launch, else the first another home's replica holds.
+/// A convoy as this home holds it: this home's copy, else the first another home's replica lists.
 #[derive(Debug, Clone)]
 pub struct HeldConvoy {
-    pub convoy: ConvoyRead,
-    /// Whether any home's launch of the name is not over.
+    pub object: ResourceObject<Convoy>,
+    /// The home whose copy `object` is.
+    pub home: String,
+    /// Whether any copy has not ended.
     pub live: bool,
 }
 
@@ -46,10 +42,11 @@ pub struct KeyedReads {
     records: OnceLock<RecordPorts>,
 }
 
-/// The declarations a message's delivery reads, each by its name; the Projects and
+/// The declarations and convoys a message's delivery reads, each by its name; the Projects and
 /// ensures are also read whole, for the person roles and the standing roles they declare.
 #[derive(Clone)]
 pub struct MessageKinds {
+    pub convoys: Arc<dyn KindKeyed<Convoy>>,
     pub projects: Arc<dyn KindKeyed<Project>>,
     pub project_declarations: Arc<dyn KindListed<Project>>,
     pub designations: Arc<dyn KindKeyed<FleetDesignation>>,
@@ -113,16 +110,29 @@ impl KeyedReads {
         self.service.homes().into_iter().chain([self.home.clone()]).collect()
     }
 
-    /// Convoy `name`: this home's launch, else the first another home holds, a retired one with how
-    /// it ended, and whether any is live.
-    pub async fn convoy(&self, name: &str) -> Result<Option<HeldConvoy>, String> {
-        let name = name.to_owned();
-        self.blocking(move |reads| {
-            let convoys = convoy_reads::named(reads, &name, None)?.convoys;
-            let live = convoys.iter().any(|convoy| !convoy.is_over());
-            Ok(convoy_reads::one_of_each(convoys).pop().map(|convoy| HeldConvoy { convoy, live }))
-        })
-        .await
+    /// Convoy `name`: this home's copy, else the first listed, and whether any copy is live.
+    pub async fn convoy(&self, namespace: &str, name: &str) -> Result<Option<HeldConvoy>, ResourceError> {
+        let copies = self.convoy_copies(namespace, name).await?;
+        let live = copies.iter().any(|copy| !copy.object.status.as_ref().is_some_and(|status| status.phase.is_terminal()));
+        let held =
+            copies.iter().position(|copy| matches!(copy.provenance, ResourceProvenance::Local)).or((!copies.is_empty()).then_some(0));
+        Ok(held.map(|index| {
+            let copy = copies[index].clone();
+            let home = match &copy.provenance {
+                ResourceProvenance::Local => self.home.clone(),
+                ResourceProvenance::Replica { origin_root, .. } => origin_root.to_string(),
+            };
+            HeldConvoy { object: copy.object, home, live }
+        }))
+    }
+
+    /// Every home's copy of convoy `name`, as replica reads.
+    pub async fn convoy_copies(
+        &self,
+        namespace: &str,
+        name: &str,
+    ) -> Result<Vec<flotilla_resources::ReadResourceObject<Convoy>>, ResourceError> {
+        self.kinds.convoys.get_all(namespace, name).await
     }
 
     /// Project `name`'s declaration.

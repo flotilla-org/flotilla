@@ -9,14 +9,15 @@ use async_trait::async_trait;
 use flotilla_protocol::ConvoyStartIntent;
 use flotilla_resources::account_access::{BindingRecord, PendingBinding, Selection};
 use flotilla_resources::convoy::engine::{
-    Actor, ConvoyEnder, CrewRelaunch, Delivery, EngineConvoyPath, EngineConvoys, RelaunchCause, SettlementEvidence, VerdictScope,
+    Actor, ConvoyEnder, CrewRelaunch, Delivery, EngineConvoyPath, EngineConvoys, OldPromises, RelaunchCause, SettlementEvidence,
+    VerdictScope,
 };
-use flotilla_resources::convoy::promises::{PromiseOperation, Promises};
-use flotilla_resources::convoy_records::{ConvoyMemory, ConvoyRecord};
+use flotilla_resources::convoy::promises::PromiseOperation;
+use flotilla_resources::convoy_records::ConvoyMemory;
 use flotilla_resources::{
-    CredentialConsumer, CredentialGrant, CredentialGrantSelector, CredentialGrantSpec, CredentialLifecycle,
+    Convoy, CredentialConsumer, CredentialGrant, CredentialGrantSelector, CredentialGrantSpec, CredentialLifecycle,
     CredentialPlacementRequirements, CredentialSource, CredentialSpec, CredentialSpecSpec, CrewSource, CrewSpec, InputMeta, PrincipalRef,
-    Project, ProjectRepositorySpec, ProjectSpec, Repository, RepositorySpec, Selector, VesselRequirement, WorkflowTemplate,
+    Project, ProjectRepositorySpec, ProjectSpec, Repository, RepositorySpec, ResourceObject, Selector, VesselRequirement, WorkflowTemplate,
     WorkflowTemplateSpec,
 };
 
@@ -47,20 +48,20 @@ impl Interleaved {
 
 #[async_trait]
 impl EngineConvoys for Interleaved {
-    fn holds(&self, convoy: &ConvoyRecord) -> bool {
+    fn holds(&self, convoy: &ResourceObject<Convoy>) -> bool {
         self.inner.holds(convoy)
     }
     async fn reserve(&self, launch_of: &str) -> Result<String, String> {
         self.inner.reserve(launch_of).await
     }
-    async fn admit_reserved(&self, convoy: &ConvoyRecord, bindings: &[PendingBinding]) -> Result<(), String> {
+    async fn admit_reserved(&self, convoy: &ResourceObject<Convoy>, bindings: &[PendingBinding]) -> Result<(), String> {
         self.inner.admit_reserved(convoy, bindings).await?;
-        self.hold(&convoy.name).await;
+        self.hold(&convoy.metadata.name).await;
         Ok(())
     }
     async fn promise(
         &self,
-        convoy: &ConvoyRecord,
+        convoy: &ResourceObject<Convoy>,
         vessel: &str,
         role: &str,
         operation: &PromiseOperation,
@@ -68,76 +69,92 @@ impl EngineConvoys for Interleaved {
     ) -> Result<(), String> {
         self.inner.promise(convoy, vessel, role, operation, actor).await
     }
-    async fn reassign(&self, convoy: &ConvoyRecord, from: (&str, &str), to: (&str, &str), promises: &[String]) -> Result<(), String> {
+    async fn reassign(
+        &self,
+        convoy: &ResourceObject<Convoy>,
+        from: (&str, &str),
+        to: (&str, &str),
+        promises: &[String],
+    ) -> Result<(), String> {
         self.inner.reassign(convoy, from, to, promises).await
     }
     async fn keep_by_verdict(
         &self,
-        convoy: &ConvoyRecord,
+        convoy: &ResourceObject<Convoy>,
         scope: &VerdictScope,
         principal: &str,
         reason: &str,
     ) -> Result<Vec<String>, String> {
         self.inner.keep_by_verdict(convoy, scope, principal, reason).await
     }
-    async fn verdict(&self, convoy: &ConvoyRecord, label: &str, keep: bool, principal: &str, reason: &str) -> Result<(), String> {
+    async fn verdict(&self, convoy: &ResourceObject<Convoy>, label: &str, keep: bool, principal: &str, reason: &str) -> Result<(), String> {
         self.inner.verdict(convoy, label, keep, principal, reason).await
     }
     fn position(&self) -> Result<BTreeMap<String, u64>, String> {
         self.inner.position()
     }
-    async fn deliver(&self, convoy: &ConvoyRecord, disposition: &str, evidence: &SettlementEvidence) -> Result<Delivery, String> {
+    async fn deliver(&self, convoy: &ResourceObject<Convoy>, disposition: &str, evidence: &SettlementEvidence) -> Result<Delivery, String> {
         self.inner.deliver(convoy, disposition, evidence).await
     }
-    fn delivered(&self, convoy: &ConvoyRecord) -> Option<String> {
+    fn delivered(&self, convoy: &ResourceObject<Convoy>) -> Option<String> {
         self.inner.delivered(convoy)
     }
-    async fn abandon(&self, convoy: &ConvoyRecord, principal: &str, reason: &str) -> Result<(), String> {
+    async fn abandon(&self, convoy: &ResourceObject<Convoy>, principal: &str, reason: &str) -> Result<(), String> {
         self.inner.abandon(convoy, principal, reason).await
     }
-    async fn end_delivered(&self, convoy: &ConvoyRecord, ender: &ConvoyEnder, reason: &str) -> Result<(), String> {
+    async fn end_delivered(&self, convoy: &ResourceObject<Convoy>, ender: &ConvoyEnder, reason: &str) -> Result<(), String> {
         self.inner.end_delivered(convoy, ender, reason).await
     }
-    async fn delete(&self, convoy: &ConvoyRecord, principal: &str) -> Result<BTreeSet<String>, String> {
+    async fn delete(&self, convoy: &ResourceObject<Convoy>, principal: &str) -> Result<BTreeSet<String>, String> {
         self.inner.delete(convoy, principal).await
     }
-    async fn fail(&self, convoy: &ConvoyRecord, principal: &str, reason: &str) -> Result<(), String> {
+    async fn fail(&self, convoy: &ResourceObject<Convoy>, principal: &str, reason: &str) -> Result<(), String> {
         self.inner.fail(convoy, principal, reason).await
     }
-    async fn fail_seat(&self, convoy: &ConvoyRecord, vessel: &str, role: &str, principal: &str, reason: &str) -> Result<(), String> {
+    async fn fail_seat(
+        &self,
+        convoy: &ResourceObject<Convoy>,
+        vessel: &str,
+        role: &str,
+        principal: &str,
+        reason: &str,
+    ) -> Result<(), String> {
         self.inner.fail_seat(convoy, vessel, role, principal, reason).await
     }
     async fn link(
         &self,
-        convoy: &ConvoyRecord,
+        convoy: &ResourceObject<Convoy>,
         subject: &flotilla_protocol::Subject,
         source: flotilla_resources::convoy::SubjectDiscoverySource,
         principal: &str,
     ) -> Result<(), String> {
         self.inner.link(convoy, subject, source, principal).await
     }
-    async fn unlink(&self, convoy: &ConvoyRecord, subject: &flotilla_protocol::Subject, principal: &str) -> Result<(), String> {
+    async fn unlink(&self, convoy: &ResourceObject<Convoy>, subject: &flotilla_protocol::Subject, principal: &str) -> Result<(), String> {
         self.inner.unlink(convoy, subject, principal).await
     }
-    async fn rename(&self, convoy: &ConvoyRecord, title: &str, principal: &str) -> Result<(), String> {
+    async fn rename(&self, convoy: &ResourceObject<Convoy>, title: &str, principal: &str) -> Result<(), String> {
         self.inner.rename(convoy, title, principal).await
     }
-    fn recorded_promises(&self, convoy: &ConvoyRecord) -> Result<Option<Promises>, String> {
-        self.inner.recorded_promises(convoy)
+    fn promises(&self, convoy: &ResourceObject<Convoy>, home: Option<&str>) -> Result<Option<OldPromises>, String> {
+        self.inner.promises(convoy, home)
+    }
+    fn recorded_promises(&self, convoy: &ResourceObject<Convoy>, home: Option<&str>) -> Result<Option<OldPromises>, String> {
+        self.inner.recorded_promises(convoy, home)
     }
     async fn relaunch(
         &self,
-        convoy: &ConvoyRecord,
+        convoy: &ResourceObject<Convoy>,
         works: &[String],
         cause: RelaunchCause,
         reason: &str,
-        configured: Option<&ConvoyRecord>,
+        configured: Option<&ResourceObject<Convoy>>,
         bindings: &[PendingBinding],
     ) -> Result<Vec<String>, String> {
         self.inner.relaunch(convoy, works, cause, reason, configured, bindings).await
     }
-    fn relaunches(&self, convoy: &ConvoyRecord) -> Result<Vec<CrewRelaunch>, String> {
-        self.inner.relaunches(convoy)
+    fn relaunches(&self, convoy: &ResourceObject<Convoy>, home: Option<&str>) -> Result<Vec<CrewRelaunch>, String> {
+        self.inner.relaunches(convoy, home)
     }
     fn changes(&self) -> tokio::sync::broadcast::Receiver<String> {
         self.inner.changes()

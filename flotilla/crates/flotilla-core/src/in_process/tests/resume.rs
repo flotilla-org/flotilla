@@ -1,18 +1,18 @@
-use flotilla_resources::convoy_notes::NotePatch;
 use flotilla_resources::ResumeIntent;
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use flotilla_resources::{
+    external_patches as convoy_external_patches,
     terminal_records::{AgentLaunch, TerminalLaunchFacts, TerminalLaunchRequest},
-    Clock, ConvoySpec, CrewWorkPhase, TerminalAttention, TerminalAttentionSource, TerminalAttentionState,
+    Clock, Convoy as ResourceConvoy, ConvoySpec, CrewWorkPhase, TerminalAttention, TerminalAttentionSource, TerminalAttentionState,
 };
 
 use flotilla_state_machines::machines::agent_session::Activity;
 
 use super::support::{
-    crew_messages, ensure_vessel, held, observe_attention, resume_staging_fixture, resume_staging_fixture_open,
-    resume_staging_fixture_shaped, test_meta,
+    crew_messages, ensure_vessel, observe_attention, resume_staging_fixture, resume_staging_fixture_open, resume_staging_fixture_shaped,
+    test_meta,
 };
 use flotilla_crew::crew_ops::{ConvoyResumeOutcome, CrewSupervisionRequest};
 
@@ -20,13 +20,13 @@ use flotilla_crew::crew_ops::{ConvoyResumeOutcome, CrewSupervisionRequest};
 // durable intent; ordinary attention changes cannot fabricate its delivery receipt.
 #[tokio::test(start_paused = true)]
 async fn working_resume_uses_message_delivery_instead_of_pending_brief_release() {
-    let (daemon, _resources, probe) = resume_staging_fixture_open().await;
-    let lifecycles = daemon.lifecycle_reads();
+    let (daemon, resources, probe) = resume_staging_fixture_open().await;
+    let convoys = resources.listed::<ResourceConvoy>();
     // The coder's session runs: it is at work.
     let launch = probe.engine.terminals.record("resume-staging-session").name;
     probe.engine.terminals.ready(&launch, "resume-staging-pool-session", &Default::default());
-    let read = held(&lifecycles, &probe.convoy);
-    assert_eq!(read.crew["work"]["coder"].phase, CrewWorkPhase::Working);
+    let status = convoys.get("flotilla", &probe.convoy).await.expect("convoy").status.expect("status");
+    assert_eq!(status.crew_work["work"]["coder"].phase, CrewWorkPhase::Working);
     daemon
         .convoy_resume_internal("flotilla", &probe.convoy, "operator guidance", Some("work"), Some("coder"), ResumeIntent::Reminder)
         .await
@@ -43,11 +43,14 @@ async fn working_resume_uses_message_delivery_instead_of_pending_brief_release()
 
 #[tokio::test(start_paused = true)]
 async fn resume_stages_credentials_before_message_and_retries_failure() {
-    let (daemon, _resources, probe) = resume_staging_fixture().await;
-    let lifecycles = daemon.lifecycle_reads();
+    let (daemon, resources, probe) = resume_staging_fixture().await;
+    let convoys = resources.listed::<ResourceConvoy>();
     let resume = || daemon.convoy_resume_internal("flotilla", &probe.convoy, "continue", Some("work"), Some("coder"), ResumeIntent::Reopen);
     assert!(resume().await.expect_err("staging should fail").contains("credential staging failed"));
-    assert_eq!(held(&lifecycles, &probe.convoy).crew["work"]["coder"].phase, CrewWorkPhase::Done);
+    assert_eq!(
+        convoys.get("flotilla", &probe.convoy).await.expect("convoy").status.expect("status").crew_work["work"]["coder"].phase,
+        CrewWorkPhase::Done
+    );
     assert_eq!(probe.staged.load(std::sync::atomic::Ordering::SeqCst), 0);
     resume().await.expect("retry resume");
     assert_eq!(probe.staged.load(std::sync::atomic::Ordering::SeqCst), 1);
@@ -132,11 +135,14 @@ async fn declared_access_stall_routes_to_project_governor_and_resumes() {
         )
         .await
         .expect("project");
-    let lifecycles = daemon.lifecycle_reads();
+    let convoys = resources.listed::<ResourceConvoy>();
     let engine_path = daemon.convoy_engine_path();
-    let note = |patch: NotePatch| flotilla_store::note_convoy(&engine_path, lifecycles.as_ref(), &probe.convoy, &patch);
+    let note = |patch: flotilla_resources::ConvoyStatusPatch| {
+        let (engine_path, convoys, convoy) = (engine_path.clone(), convoys.clone(), probe.convoy.clone());
+        async move { flotilla_store::note_convoy(&engine_path, &*convoys, "flotilla", &convoy, &patch).await }
+    };
     // The project's governor: its work `watch` crewed by the governor agent.
-    let governor = super::admit(
+    let governor = super::admit_snapshot(
         &daemon,
         "governor",
         ConvoySpec::builder().workflow_ref("workflow".to_string()).role("governor".to_string()).project_ref("project".to_string()).build(),
@@ -187,19 +193,21 @@ async fn declared_access_stall_routes_to_project_governor_and_resumes() {
         }
         Ok::<(), flotilla_resources::ResourceError>(())
     });
-    note(NotePatch::StallCrew {
-        vessel: "work".to_string(),
-        role: "coder".to_string(),
-        at: clock.now(),
-        reason: flotilla_resources::StallReason::Access,
-        proposed_disposition: Some(flotilla_resources::StallProposedDisposition::ReduceScope),
-        message: "repository permission missing".to_string(),
-    })
+    note(convoy_external_patches::mark_crew_stalled(
+        probe.convoy.clone(),
+        "work".to_string(),
+        "coder".to_string(),
+        clock.now(),
+        flotilla_resources::StallReason::Access,
+        Some(flotilla_resources::StallProposedDisposition::ReduceScope),
+        "repository permission missing".to_string(),
+    ))
+    .await
     .expect("declare stall");
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
-            let convoy = held(&lifecycles, &probe.convoy);
-            if convoy.stalled().is_some_and(|stalled| stalled.rung == flotilla_resources::StallRung::Governor) {
+            let status = convoys.get("flotilla", &probe.convoy).await.expect("source").status.expect("status");
+            if status.stalled.as_ref().is_some_and(|stalled| stalled.rung == flotilla_resources::StallRung::Governor) {
                 break;
             }
             tokio::task::yield_now().await;
@@ -207,8 +215,8 @@ async fn declared_access_stall_routes_to_project_governor_and_resumes() {
     })
     .await
     .expect("governor rung");
-    let stalled = held(&lifecycles, &probe.convoy);
-    let condition = stalled.stalled().expect("stall condition");
+    let stalled = convoys.get("flotilla", &probe.convoy).await.expect("source").status.expect("status");
+    let condition = stalled.stalled.expect("stall condition");
     assert_eq!(condition.reason, Some(flotilla_resources::StallReason::Access));
     assert_eq!(condition.proposed_disposition, Some(flotilla_resources::StallProposedDisposition::ReduceScope));
     assert_eq!(condition.supervisor.as_ref().expect("governor").convoy, governor);
@@ -269,13 +277,13 @@ async fn declared_access_stall_routes_to_project_governor_and_resumes() {
                 // The governor's crew id is its launch's name.
                 .actor_crew_id(&governor_launch)
                 .build(),
-            &super::super::cascade_catalog(&daemon.resource_reads),
+            &super::super::crew_catalog(&daemon.resource_reads, daemon.lifecycle_reads()),
         )
         .await
         .expect("governor resume");
-    let resumed = held(&lifecycles, &probe.convoy);
-    assert_eq!(resumed.crew["work"]["coder"].phase, CrewWorkPhase::Working);
-    assert!(resumed.stalled().is_none());
+    let resumed = convoys.get("flotilla", &probe.convoy).await.expect("source").status.expect("status");
+    assert_eq!(resumed.crew_work["work"]["coder"].phase, CrewWorkPhase::Working);
+    assert!(resumed.stalled.is_none());
     let guidance = crew_messages(&daemon, "flotilla")
         .await
         .into_iter()
@@ -294,22 +302,25 @@ async fn declared_access_stall_routes_to_project_governor_and_resumes() {
         agents.observe(session, activity, cause.into(), super::support::engine_at(clock.now())).expect("hook activity");
     };
     hook(&governor_launch, Activity::Idle, "Stop");
-    note(NotePatch::StallCrew {
-        vessel: "work".to_string(),
-        role: "coder".to_string(),
-        at: clock.now(),
-        reason: flotilla_resources::StallReason::Access,
-        proposed_disposition: None,
-        message: "repository permission still missing".to_string(),
-    })
+    note(convoy_external_patches::mark_crew_stalled(
+        probe.convoy.clone(),
+        "work".to_string(),
+        "coder".to_string(),
+        clock.now(),
+        flotilla_resources::StallReason::Access,
+        None,
+        "repository permission still missing".to_string(),
+    ))
+    .await
     .expect("stall again");
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {
             // Skip through the idle governor's attention debounce at ten times real speed.
             clock.skip(chrono::Duration::milliseconds(500));
-            let convoy = held(&lifecycles, &probe.convoy);
-            if convoy
-                .stalled()
+            let status = convoys.get("flotilla", &probe.convoy).await.expect("source").status.expect("status");
+            if status
+                .stalled
+                .as_ref()
                 .is_some_and(|stalled| stalled.rung == flotilla_resources::StallRung::Operator && stalled.supervision_exhausted)
             {
                 break;
@@ -319,13 +330,15 @@ async fn declared_access_stall_routes_to_project_governor_and_resumes() {
     })
     .await
     .expect("idle governor escalates to operator");
-    note(NotePatch::ResumeCrewWork {
-        vessel: "work".to_string(),
-        role: "coder".to_string(),
-        resumed_at: clock.now(),
-        brief_id: None,
-        intent: ResumeIntent::Reopen,
-    })
+    note(convoy_external_patches::resume_crew_work(
+        "work".to_string(),
+        "coder".to_string(),
+        clock.now(),
+        "implicit stall test".to_string(),
+        None,
+        ResumeIntent::Reopen,
+    ))
+    .await
     .expect("reset crew to working");
     observe_attention(&probe.engine, &governor_launch, working(clock.now()));
     hook(&governor_launch, Activity::Working, "UserPromptSubmit");
@@ -337,9 +350,10 @@ async fn declared_access_stall_routes_to_project_governor_and_resumes() {
     hook(&source_launch, Activity::NeedsInput, "PermissionRequest");
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
-            let convoy = held(&lifecycles, &probe.convoy);
-            if convoy
-                .stalled()
+            let status = convoys.get("flotilla", &probe.convoy).await.expect("source").status.expect("status");
+            if status
+                .stalled
+                .as_ref()
                 .is_some_and(|stalled| stalled.rung == flotilla_resources::StallRung::Governor && stalled.evidence == "NeedsInput")
             {
                 break;
@@ -353,7 +367,7 @@ async fn declared_access_stall_routes_to_project_governor_and_resumes() {
     hook(&source_launch, Activity::Working, "PostToolUse");
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
-            if held(&lifecycles, &probe.convoy).stalled().is_none() {
+            if convoys.get("flotilla", &probe.convoy).await.expect("source").status.expect("status").stalled.is_none() {
                 break;
             }
             tokio::task::yield_now().await;
@@ -369,12 +383,12 @@ async fn declared_access_stall_routes_to_project_governor_and_resumes() {
 #[tokio::test(start_paused = true)]
 async fn claimed_resume_delivers_information_without_reopening() {
     let (daemon, resources, probe) = resume_staging_fixture().await;
-    let lifecycles = daemon.lifecycle_reads();
-    let claimed = held(&lifecycles, &probe.convoy);
+    let convoys = resources.listed::<ResourceConvoy>();
+    let claimed = convoys.get("flotilla", &probe.convoy).await.unwrap().status.unwrap();
     let outcome =
         daemon.convoy_resume_internal("flotilla", &probe.convoy, "please complete", None, None, ResumeIntent::Reminder).await.unwrap();
     assert_eq!(outcome, ConvoyResumeOutcome::Informational);
-    assert_eq!(held(&lifecycles, &probe.convoy), claimed);
+    assert_eq!(convoys.get("flotilla", &probe.convoy).await.unwrap().status.unwrap(), claimed);
     assert_eq!(probe.staged.load(std::sync::atomic::Ordering::SeqCst), 0);
     let messages = resources.listed::<flotilla_resources::Message>().local("flotilla").await.unwrap();
     assert_eq!(messages.len(), 1);
@@ -386,7 +400,7 @@ async fn claimed_resume_delivers_information_without_reopening() {
     terminals.ready(&launch, "resume-staging-pool-session", &Default::default());
     terminals.failed(&launch, "pool lost the session");
     daemon.convoy_resume_internal("flotilla", &probe.convoy, "duplicate reminder", None, None, ResumeIntent::Reminder).await.unwrap();
-    assert_eq!(held(&lifecycles, &probe.convoy), claimed);
+    assert_eq!(convoys.get("flotilla", &probe.convoy).await.unwrap().status.unwrap(), claimed);
 }
 
 // #3145: the command reports information-only delivery without a lifecycle
@@ -395,7 +409,7 @@ async fn claimed_resume_delivers_information_without_reopening() {
 async fn claimed_resume_command_reports_outcome_and_audits_explicit_reopen() {
     use flotilla_daemon_api::daemon::DaemonHandle;
     use flotilla_protocol::{Command, CommandAction, CommandCaller, CommandValue, DaemonEvent, PrincipalRef};
-    let (daemon, _resources, probe) = resume_staging_fixture().await;
+    let (daemon, resources, probe) = resume_staging_fixture().await;
     probe.fail_next.store(false, std::sync::atomic::Ordering::SeqCst);
     let caller = CommandCaller {
         principal_ref: PrincipalRef::implicit_for_namespace("flotilla"),
@@ -435,19 +449,19 @@ async fn claimed_resume_command_reports_outcome_and_audits_explicit_reopen() {
         })
         .await
         .unwrap();
-        let convoy = held(&daemon.lifecycle_reads(), &probe.convoy);
+        let status = resources.keyed::<ResourceConvoy>().get("flotilla", &probe.convoy).await.unwrap().status.unwrap();
         if reopen {
             assert!(matches!(result, CommandValue::ConvoyBriefQueued { .. }), "{result:?}");
             // The reopen is the home's note of the resumed brief. The engine has no edge that
             // reopens a kept promise, so the kept work stays Landing; the audit is a log line.
-            assert!(convoy.crew["work"]["coder"].resume_brief_id.is_some());
-            assert_eq!(convoy.phase, flotilla_resources::ConvoyPhase::Landing);
+            assert!(status.crew_work["work"]["coder"].resume_brief_id.is_some());
+            assert_eq!(status.phase, flotilla_resources::ConvoyPhase::Landing);
         } else {
             assert_eq!(
                 result,
                 CommandValue::ConvoyBriefInformational { message: "crew already claimed; delivered without reopening".into() }
             );
-            assert_eq!(convoy.phase, flotilla_resources::ConvoyPhase::Landing);
+            assert_eq!(status.phase, flotilla_resources::ConvoyPhase::Landing);
         }
     }
 }

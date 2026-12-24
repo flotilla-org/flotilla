@@ -19,7 +19,7 @@ use flotilla_resources::{
     terminal_session_name,
     vessel_planning::{Held, HeldKind},
     vessel_reads::VesselRead,
-    CrewSource, CrewWorkPhase, ResourceError, TerminalBrief, WorkPhase,
+    CrewSource, CrewWorkPhase, ResourceError, TerminalBrief, WorkPhase, BRIEF_ARTIFACTS_ANNOTATION,
 };
 
 use super::{legible_waiting_for, Seating, VesselPlanning};
@@ -56,7 +56,10 @@ impl VesselPlanning {
         let starts_active = |index: usize, process: &flotilla_resources::CrewSpec| {
             requirement.starts_eagerly(index)
                 || convoy
-                    .seat(obj.work(), &process.role)
+                    .status
+                    .as_ref()
+                    .and_then(|status| status.crew_work.get(obj.work()))
+                    .and_then(|crew| crew.get(&process.role))
                     .is_some_and(|work| matches!(work.phase, CrewWorkPhase::Working | CrewWorkPhase::Interrupted))
         };
         for (crew_index, process) in requirement.crew.iter().enumerate() {
@@ -257,13 +260,16 @@ impl VesselPlanning {
         };
         let mut render_options = self.brief_templates.render_options_with_fork_stance(
             brief_template,
-            Some(&convoy.launch.project),
+            Some(&convoy.spec.project_ref),
             seating.checkout_paths.iter().map(PathBuf::from),
             seating.fork_stance,
         );
-        render_options.apply_cascade(convoy.workflow().cascade.as_deref(), role);
+        render_options.apply_cascade(
+            convoy.status.as_ref().and_then(|status| status.workflow_snapshot.as_ref()).and_then(|workflow| workflow.cascade.as_deref()),
+            role,
+        );
         render_options.has_credential_scope = !requirement.credential_scopes.is_empty();
-        let brief = if convoy.launch.admission.brief_artifacts {
+        let brief = if convoy.metadata.annotations.contains_key(BRIEF_ARTIFACTS_ANNOTATION) {
             let name = artifact_slot_record_name(&context.convoy, role, "brief", &context.convoy).map_err(ResourceError::invalid)?;
             let artifact = match self.reads.artifacts.get_read(&self.namespace, &name).await {
                 Ok(artifact) => artifact.object,
@@ -279,11 +285,10 @@ impl VesselPlanning {
                 copies: Vec::new(),
             }
         } else {
-            let address = flotilla_resources::crew_role_address(&convoy.launch.project, convoy.name(), obj.work(), role);
-            let book = flotilla_messaging::crew_address_book(self.lifecycle_reads.as_ref(), &self.reads.cascade, &self.namespace, &address)
-                .await?;
+            let address = flotilla_resources::crew_role_address(&convoy.spec.project_ref, &convoy.metadata.name, obj.work(), role);
+            let book = flotilla_messaging::crew_address_book(&self.reads.receivers, &self.reads.cascade, &self.namespace, &address).await?;
             let brief = SeatBrief {
-                convoy: &convoy.launch,
+                convoy,
                 context: &context,
                 vessel: obj.work(),
                 role,
@@ -310,7 +315,9 @@ fn crew_members(
     vessel_name: &str,
     starts_active: &(dyn Fn(usize, &flotilla_resources::CrewSpec) -> bool + Sync),
 ) -> Vec<CrewBriefMember> {
-    seat_members(Some(&seating.requirement), vessel_name, &seating.convoy.workflow().vessels, starts_active)
+    let vessels =
+        seating.convoy.status.as_ref().and_then(|status| status.workflow_snapshot.as_ref()).map_or(&[][..], |workflow| &workflow.vessels);
+    seat_members(Some(&seating.requirement), vessel_name, vessels, starts_active)
 }
 
 /// The choice a crew agent runs as a feeder by: its harness, model and shape, every segment its
@@ -342,8 +349,9 @@ fn held_feeder(record: &FeederRecord) -> Held {
 /// Whether crew `role` aboard work `vessel` is wanted running, being Working or Interrupted or
 /// starting with its work while it launches or runs; and the work's phase.
 fn wanted_running(seating: &Seating, vessel: &str, role: &str, should_start: bool) -> (bool, Option<WorkPhase>) {
-    let work_phase = seating.convoy.work.get(vessel).map(|work| work.phase);
-    let crew_phase = seating.convoy.seat(vessel, role).map(|work| work.phase);
+    let status = seating.convoy.status.as_ref();
+    let work_phase = status.and_then(|status| status.work.get(vessel)).map(|work| work.phase);
+    let crew_phase = status.and_then(|status| status.crew_work.get(vessel)).and_then(|crew| crew.get(role)).map(|work| work.phase);
     let active = matches!(crew_phase, Some(CrewWorkPhase::Working | CrewWorkPhase::Interrupted))
         || (matches!(crew_phase, None | Some(CrewWorkPhase::Pending))
             && should_start

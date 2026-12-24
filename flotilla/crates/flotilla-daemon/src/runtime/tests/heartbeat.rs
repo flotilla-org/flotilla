@@ -814,13 +814,19 @@ async fn capped_docker_kind_publishes_free_slots_from_the_hosts_vessels() {
         viable_not_selected: Vec::new(),
         allocation: None,
     };
-    let mut convoy = flotilla_engine_convoys_testkit::convoy(
-        "host-direct-work",
-        flotilla_resources::ConvoySpec::builder().project_ref(NAMESPACE.into()).workflow_ref("missing".to_string()).build(),
-        flotilla_engine_convoys_testkit::single_agent("coder"),
-    );
-    convoy.admission.placement_decision = Some(decision);
-    admit_convoy(&daemon, convoy).await;
+    admit_convoy(
+        &daemon,
+        flotilla_engine_convoys_testkit::convoy(
+            NAMESPACE,
+            "host-direct-work",
+            flotilla_resources::ConvoySpec::builder().project_ref(NAMESPACE.into()).workflow_ref("missing".to_string()).build(),
+            flotilla_resources::ConvoyStatus {
+                placement_decision: Some(decision),
+                ..flotilla_engine_convoys_testkit::single_agent("coder")
+            },
+        ),
+    )
+    .await;
     let reused = observe(first.clone()).await;
     assert_eq!(reused["docker-feta"].observed_at, first["docker-feta"].observed_at, "the recent probe is reused");
     assert_eq!(reused["docker-feta"].free_vessel_slots, Some(1));

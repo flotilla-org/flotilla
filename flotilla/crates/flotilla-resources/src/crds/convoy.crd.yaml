@@ -1,0 +1,374 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: convoys.flotilla.work
+spec:
+  group: flotilla.work
+  scope: Namespaced
+  names:
+    plural: convoys
+    singular: convoy
+    kind: Convoy
+    shortNames: [cvy]
+  versions:
+    - name: v1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - name: Workflow
+          type: string
+          jsonPath: .spec.workflow_ref
+        - name: Phase
+          type: string
+          jsonPath: .status.phase
+        - name: Age
+          type: date
+          jsonPath: .metadata.creationTimestamp
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              required: [workflow_ref]
+              properties:
+                workflow_ref:
+                  type: string
+                  minLength: 1
+                  x-kubernetes-validations:
+                    - rule: "self == oldSelf"
+                      message: "workflow_ref is immutable after creation"
+                inputs:
+                  type: object
+                  additionalProperties: true
+                  x-kubernetes-validations:
+                    - rule: "self == oldSelf"
+                      message: "inputs are immutable after creation"
+                placement_policy:
+                  type: string
+                  minLength: 1
+                repositories:
+                  type: array
+                  items:
+                    type: object
+                    required: [url, repo_ref, source_ref, target_ref, workspace_slug]
+                    properties:
+                      url:
+                        type: string
+                        minLength: 1
+                      repo_ref:
+                        type: string
+                        minLength: 1
+                      source_ref:
+                        type: string
+                        minLength: 1
+                      target_ref:
+                        type: string
+                        minLength: 1
+                      workspace_slug:
+                        type: string
+                        minLength: 1
+                      subpaths:
+                        type: array
+                        items:
+                          type: string
+                ref:
+                  type: string
+                  minLength: 1
+                project_ref:
+                  type: string
+                  minLength: 1
+                adopted_checkout_refs:
+                  type: object
+                  additionalProperties:
+                    type: string
+                    minLength: 1
+                change_request:
+                  type: object
+                  required: [id, repository_ref, title]
+                  properties:
+                    id:
+                      type: string
+                      minLength: 1
+                    repository_ref:
+                      type: string
+                      minLength: 1
+                    title:
+                      type: string
+                      minLength: 1
+                  x-kubernetes-validations:
+                    - rule: "self == oldSelf"
+                      message: "change_request is immutable after creation"
+                issue:
+                  type: object
+                  required: [reference, snapshot]
+                  properties:
+                    reference:
+                      type: object
+                      required: [source, id]
+                      properties:
+                        source:
+                          type: object
+                          required: [service, scope]
+                          properties:
+                            service:
+                              type: string
+                              minLength: 1
+                            scope:
+                              type: string
+                              minLength: 1
+                        id:
+                          type: string
+                          minLength: 1
+                    repository_ref:
+                      type: string
+                      minLength: 1
+                    snapshot:
+                      type: object
+                      required: [title, state, labels, as_of]
+                      properties:
+                        title:
+                          type: string
+                          minLength: 1
+                        body:
+                          type: string
+                        state:
+                          type: string
+                          enum: [open, closed]
+                        labels:
+                          type: array
+                          items:
+                            type: string
+                        as_of:
+                          type: string
+                          format: date-time
+                instruction:
+                  type: string
+                promises:
+                  type: array
+                  items:
+                    type: object
+                    required: [label, kind, vessel, role]
+                    properties:
+                      label:
+                        type: string
+                        pattern: "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+                      kind:
+                        type: string
+                        enum: [pr, decision-ledger]
+                      vessel:
+                        type: string
+                        minLength: 1
+                      role:
+                        type: string
+                        minLength: 1
+                  x-kubernetes-validations:
+                    - rule: "self == oldSelf"
+                      message: "promises are frozen at admission"
+            status:
+              type: object
+              properties:
+                ensure_admission:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
+                phase:
+                  type: string
+                  enum: [Pending, Active, Interrupted, Anchored, Landing, Landed, Failed, Cancelled, Abandoned]
+                nudge_obligations:
+                  type: array
+                  items:
+                    type: object
+                    x-kubernetes-preserve-unknown-fields: true
+                stalled:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
+                observed_workflow_ref:
+                  type: string
+                observed_workflows:
+                  type: object
+                  additionalProperties:
+                    type: string
+                target_mismatches:
+                  type: array
+                  items:
+                    type: object
+                    required: [repo_ref, change_request_id, declared_target_ref, observed_target_ref]
+                    properties:
+                      repo_ref:
+                        type: string
+                        minLength: 1
+                      change_request_id:
+                        type: string
+                        minLength: 1
+                      declared_target_ref:
+                        type: string
+                        minLength: 1
+                      observed_target_ref:
+                        type: string
+                        minLength: 1
+                turn_deliveries:
+                  type: object
+                  additionalProperties:
+                    type: object
+                    x-kubernetes-preserve-unknown-fields: true
+                attention:
+                  type: object
+                  required: [source, reason, raised_at]
+                  properties:
+                    source:
+                      type: string
+                    reason:
+                      type: string
+                    raised_at:
+                      type: string
+                      format: date-time
+                workflow_snapshot:
+                  type: object
+                  x-kubernetes-preserve-unknown-fields: true
+                  properties:
+                    exit:
+                      oneOf:
+                        - type: string
+                          enum: [claim]
+                        - type: object
+                          additionalProperties:
+                            type: string
+                    turn_delivery:
+                      type: object
+                      additionalProperties:
+                        type: object
+                        x-kubernetes-preserve-unknown-fields: true
+                    stall_nudges:
+                      type: object
+                      additionalProperties:
+                        type: object
+                        required: [max_per_episode]
+                        properties:
+                          max_per_episode:
+                            type: integer
+                            minimum: 0
+                          idle_grace_seconds:
+                            type: integer
+                            minimum: 0
+                    supervision:
+                      type: array
+                      items:
+                        type: object
+                        x-kubernetes-preserve-unknown-fields: true
+                    vessels:
+                      type: array
+                      items:
+                        type: object
+                        required: [name, crew]
+                        properties:
+                          name:
+                            type: string
+                            minLength: 1
+                          stance:
+                            type: string
+                            enum: [trusted, workspace-write, contained]
+                            default: trusted
+                          repository_refs:
+                            type: array
+                            minItems: 1
+                            items:
+                              type: string
+                              minLength: 1
+                          credential_refs:
+                            type: array
+                            uniqueItems: true
+                            items:
+                              type: string
+                              minLength: 1
+                          credential_scopes:
+                            type: object
+                            additionalProperties:
+                              type: array
+                              uniqueItems: true
+                              items:
+                                type: string
+                                minLength: 1
+                          credential_permissions:
+                            type: object
+                            additionalProperties:
+                              type: object
+                              additionalProperties:
+                                type: string
+                          depends_on:
+                            type: array
+                            items:
+                              type: string
+                          crew:
+                            type: array
+                            items:
+                              type: object
+                              x-kubernetes-preserve-unknown-fields: true
+                message:
+                  type: string
+                started_at:
+                  type: string
+                  format: date-time
+                finished_at:
+                  type: string
+                  format: date-time
+                disposition:
+                  type: string
+                work:
+                  type: object
+                  additionalProperties:
+                    type: object
+                    required: [phase]
+                    properties:
+                      phase:
+                        type: string
+                        enum: [Pending, Ready, Launching, Running, Stalled, Interrupted, Complete, Failed, Cancelled, Abandoned]
+                      completion_authority:
+                        oneOf:
+                          - type: string
+                            enum: [CrewRollup, HumanOverride, Promises, Unattributed]
+                          - type: object
+                            required: [Principal]
+                            properties:
+                              Principal:
+                                type: object
+                                required: [namespace, name]
+                                properties:
+                                  namespace:
+                                    type: string
+                                  name:
+                                    type: string
+                      ready_at:
+                        type: string
+                        format: date-time
+                      started_at:
+                        type: string
+                        format: date-time
+                      finished_at:
+                        type: string
+                        format: date-time
+                      message:
+                        type: string
+                      placement:
+                        type: object
+                        x-kubernetes-preserve-unknown-fields: true
+                crew_work:
+                  type: object
+                  additionalProperties:
+                    type: object
+                    additionalProperties:
+                      type: object
+                      required: [phase]
+                      properties:
+                        phase:
+                          type: string
+                          enum: [Pending, Working, Interrupted, Stalled, Done, HandedBack, Failed]
+                        started_at:
+                          type: string
+                          format: date-time
+                        finished_at:
+                          type: string
+                          format: date-time
+                        message:
+                          type: string

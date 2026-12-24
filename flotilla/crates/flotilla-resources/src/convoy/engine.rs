@@ -1,9 +1,17 @@
-//! The engine's Convoys, as the code that names a crew by `(vessel, role)` and a promise by its id
-//! reaches them (#3587 layer 6).
+//! The engine's Convoys, as the code that still speaks the old shape reaches them
+//! (#3587 layer 6).
 //!
 //! The engine Convoy decides (owner ruling, 2026-10-22, layer 6 question 1): crew verbs and
-//! observers write it through [`EngineConvoys`] and return its refusals. The implementation owns
-//! the mapping onto seats and labels. What a home observes of its convoys it [`note`]s.
+//! observers write the engine through [`EngineConvoys`] and return its refusals. Readers see a
+//! convoy through [`viewed_read`] (layer 8): the engine's promises in the old shape, read keyed
+//! at the convoy's home, when the engine holds it, else the stored status's. No old status is
+//! written for the engine's promises.
+//!
+//! The port speaks the old shape: a crew is `(vessel, role)` and a promise is
+//! its old id, so callers keep their validation and the implementation owns
+//! the mapping onto seats and labels. A convoy the engine does not hold (one
+//! admitted before the engine took over, until the cut-over import) stays on the old
+//! path: [`EngineConvoys::holds`] is the one question callers ask first.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -12,13 +20,9 @@ use std::{
 
 use async_trait::async_trait;
 
-use super::promises::{PromiseOperation, Promises};
-use crate::{
-    account_access::PendingBinding,
-    convoy_notes::NotePatch,
-    convoy_reads::ConvoyRead,
-    convoy_records::{ConvoyNotes, ConvoyRecord},
-};
+use super::{promises::PromiseOperation, Convoy};
+use crate::account_access::PendingBinding;
+use crate::{ReadResourceObject, ResourceObject, ResourceProvenance};
 
 /// Who makes a promise write, which the engine's authority rules read.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -122,25 +126,27 @@ pub enum ConvoyEnder {
 /// The engine-first Convoy writer, in the old shape.
 #[async_trait]
 pub trait EngineConvoys: Send + Sync {
-    /// Whether this home holds this convoy.
-    fn holds(&self, convoy: &ConvoyRecord) -> bool;
+    /// Whether the engine decides this convoy. An invalid engine identity also
+    /// selects this path so an operation reports its error instead of using the old writer.
+    fn holds(&self, convoy: &ResourceObject<Convoy>) -> bool;
 
     /// Reserves the next launch number of `launch_of` at this home and returns the launch's name
     /// (`<launch_of>#<n>`), so admission keys what it writes by the launch before creating it.
     async fn reserve(&self, launch_of: &str) -> Result<String, String>;
 
     /// Admits `convoy`, named by a launch [`EngineConvoys::reserve`] returned, as admission froze
-    /// it, its promises the ones it declares. The account `bindings` admission chose
+    /// it: its spec, the status admission seeds (workflow snapshot, placement, ensure, naming) and
+    /// the annotations naming what admission wrote for it. The account `bindings` admission chose
     /// for its requesters open in the launch's own write (#5052), so no reader sees the launch
     /// without them; a requester already holding an open binding refuses the launch. The
     /// machine's refusal is the `Err`.
-    async fn admit_reserved(&self, convoy: &ConvoyRecord, bindings: &[PendingBinding]) -> Result<(), String>;
+    async fn admit_reserved(&self, convoy: &ResourceObject<Convoy>, bindings: &[PendingBinding]) -> Result<(), String>;
 
     /// One promise operation by `(vessel, role)`'s seat, as the old patch
     /// would have carried it. Refusals come back as `Err`.
     async fn promise(
         &self,
-        convoy: &ConvoyRecord,
+        convoy: &ResourceObject<Convoy>,
         vessel: &str,
         role: &str,
         operation: &PromiseOperation,
@@ -150,20 +156,26 @@ pub trait EngineConvoys: Send + Sync {
     /// Handoff from crew `from` to crew `to`, each `(vessel, role)`: the open promises of `from`
     /// named by their ids in `promises` move to `to`, and no other. A named promise that is not
     /// `from`'s, or not open, refuses the whole reassignment.
-    async fn reassign(&self, convoy: &ConvoyRecord, from: (&str, &str), to: (&str, &str), promises: &[String]) -> Result<(), String>;
+    async fn reassign(
+        &self,
+        convoy: &ResourceObject<Convoy>,
+        from: (&str, &str),
+        to: (&str, &str),
+        promises: &[String],
+    ) -> Result<(), String>;
 
     /// An operator keeps every open promise in `scope` by verdict, with a
     /// reason; returns the labels kept.
     async fn keep_by_verdict(
         &self,
-        convoy: &ConvoyRecord,
+        convoy: &ResourceObject<Convoy>,
         scope: &VerdictScope,
         principal: &str,
         reason: &str,
     ) -> Result<Vec<String>, String>;
 
     /// An operator keeps or retracts one promise by its label, with a reason.
-    async fn verdict(&self, convoy: &ConvoyRecord, label: &str, keep: bool, principal: &str, reason: &str) -> Result<(), String>;
+    async fn verdict(&self, convoy: &ResourceObject<Convoy>, label: &str, keep: bool, principal: &str, reason: &str) -> Result<(), String>;
 
     /// Each home's log sequence now: a settlement reads its evidence after it, so the delivery it
     /// chooses can be refused if any of it is written in between.
@@ -172,59 +184,73 @@ pub trait EngineConvoys: Send + Sync {
     /// Landing's delivery as `disposition`, the exit-table entry settlement chose (claim, merged,
     /// closed-unmerged or a workflow's declared name), on what settlement read: refused while
     /// anything is open, and not written if any of `evidence` was written after it was read.
-    async fn deliver(&self, convoy: &ConvoyRecord, disposition: &str, evidence: &SettlementEvidence) -> Result<Delivery, String>;
+    async fn deliver(&self, convoy: &ResourceObject<Convoy>, disposition: &str, evidence: &SettlementEvidence) -> Result<Delivery, String>;
 
     /// The disposition the engine delivered `convoy` with, once it has: the convoy's outcome is
     /// decided, and nothing the old path observes afterwards (a work failing as its vessels find
     /// the convoy ended) changes it. `None` while it is open, or not held here.
-    fn delivered(&self, convoy: &ConvoyRecord) -> Option<String>;
+    fn delivered(&self, convoy: &ResourceObject<Convoy>) -> Option<String>;
 
     /// An operator's abandonment, with a reason.
-    async fn abandon(&self, convoy: &ConvoyRecord, principal: &str, reason: &str) -> Result<(), String>;
+    async fn abandon(&self, convoy: &ResourceObject<Convoy>, principal: &str, reason: &str) -> Result<(), String>;
 
     /// Ends `convoy` as delivered, with disposition [`ENDED_DISPOSITION`] (#4958): an operator's
     /// end retracts every promise still open, with `reason`, and retires the duties holding
     /// delivery; a crew's end retracts only what its own seat may retract, and refuses, naming
     /// them, while anything else is open. A convoy already delivered is left as it is; an
     /// abandoned one refuses.
-    async fn end_delivered(&self, convoy: &ConvoyRecord, ender: &ConvoyEnder, reason: &str) -> Result<(), String>;
+    async fn end_delivered(&self, convoy: &ResourceObject<Convoy>, ender: &ConvoyEnder, reason: &str) -> Result<(), String>;
 
     /// A reap: `convoy` is abandoned if it is open, and retired in this call when nothing holds
     /// it, so a read after the reap does not list it. One still held retires as its holds release;
     /// what still holds it is returned, empty once it retired.
-    async fn delete(&self, convoy: &ConvoyRecord, principal: &str) -> Result<BTreeSet<String>, String>;
+    async fn delete(&self, convoy: &ResourceObject<Convoy>, principal: &str) -> Result<BTreeSet<String>, String>;
 
     /// Ends `convoy` as failed, as `principal` judged its work, with a reason. An ended convoy is
     /// left as it is.
-    async fn fail(&self, convoy: &ConvoyRecord, principal: &str, reason: &str) -> Result<(), String>;
+    async fn fail(&self, convoy: &ResourceObject<Convoy>, principal: &str, reason: &str) -> Result<(), String>;
 
     /// `(vessel, role)`'s seat failed, as `principal` ruled, with a reason.
-    async fn fail_seat(&self, convoy: &ConvoyRecord, vessel: &str, role: &str, principal: &str, reason: &str) -> Result<(), String>;
+    async fn fail_seat(
+        &self,
+        convoy: &ResourceObject<Convoy>,
+        vessel: &str,
+        role: &str,
+        principal: &str,
+        reason: &str,
+    ) -> Result<(), String>;
 
     /// Links `subject`, as `source` found it, on behalf of `principal`; a subject linked now is
     /// left as it is.
     async fn link(
         &self,
-        convoy: &ConvoyRecord,
+        convoy: &ResourceObject<Convoy>,
         subject: &flotilla_protocol::Subject,
         source: super::SubjectDiscoverySource,
         principal: &str,
     ) -> Result<(), String>;
 
     /// Unlinks `subject` on behalf of `principal`; a subject not linked now is left as it is.
-    async fn unlink(&self, convoy: &ConvoyRecord, subject: &flotilla_protocol::Subject, principal: &str) -> Result<(), String>;
+    async fn unlink(&self, convoy: &ResourceObject<Convoy>, subject: &flotilla_protocol::Subject, principal: &str) -> Result<(), String>;
 
     /// Renames the convoy in place, on behalf of `principal` (#4959): `title` is its new title,
     /// and an empty one removes it. Its name and address never change. A rename to the title it
     /// has changes nothing.
-    async fn rename(&self, convoy: &ConvoyRecord, title: &str, principal: &str) -> Result<(), String>;
+    async fn rename(&self, convoy: &ResourceObject<Convoy>, title: &str, principal: &str) -> Result<(), String>;
 
-    /// `convoy`'s promises with what its log records beyond its record: each submission's time, the
-    /// verdict that settled it and a retraction's reason (run 3 F7); `None` when its home's engine
-    /// does not hold it. It reads the convoy's log entries, so it serves keyed reads of one convoy
-    /// (explain), never listings. An engine that keeps no log gives the record's.
-    fn recorded_promises(&self, convoy: &ConvoyRecord) -> Result<Option<Promises>, String> {
-        Ok(Some(convoy.promises.clone()))
+    /// The engine's promises of `convoy` in the old status's shape:
+    /// `Ok(Some)` when the engine at `home` (the convoy's home; `None` for
+    /// this one) holds it, `Ok(None)` when it does not, and `Err` when the
+    /// read failed. One keyed read: this home's records are in memory and
+    /// never fail; another home's is its replica in the decided store.
+    fn promises(&self, convoy: &ResourceObject<Convoy>, home: Option<&str>) -> Result<Option<OldPromises>, String>;
+
+    /// [`Self::promises`], with what the convoy's log records beyond its record: each
+    /// submission's time, the verdict that settled it and a retraction's reason (run 3 F7). It
+    /// reads the convoy's log entries, so it serves keyed reads of one convoy (explain), never
+    /// listings. An engine that keeps no log gives the record's promises.
+    fn recorded_promises(&self, convoy: &ResourceObject<Convoy>, home: Option<&str>) -> Result<Option<OldPromises>, String> {
+        self.promises(convoy, home)
     }
 
     /// Relaunches standing convoy `convoy`'s crew in place (#4957): each live seat of `works` (its
@@ -237,21 +263,22 @@ pub trait EngineConvoys: Send + Sync {
     /// relaunched work's crew launch now (`<work>#<n>`).
     async fn relaunch(
         &self,
-        convoy: &ConvoyRecord,
+        convoy: &ResourceObject<Convoy>,
         works: &[String],
         cause: RelaunchCause,
         reason: &str,
-        configured: Option<&ConvoyRecord>,
+        configured: Option<&ResourceObject<Convoy>>,
         bindings: &[PendingBinding],
     ) -> Result<Vec<String>, String> {
         let _ = (works, cause, reason, configured, bindings);
-        Err(format!("convoy `{}`: this engine relaunches no crew in place", convoy.name))
+        Err(format!("convoy `{}`: this engine relaunches no crew in place", convoy.metadata.name))
     }
 
-    /// The relaunches of `convoy`'s crew its log records, oldest first, at its home: keyed reads of one convoy (explain), never listings. An engine that keeps no log has
+    /// The relaunches of `convoy`'s crew its log records, oldest first, at `home` (`None` for this
+    /// one): keyed reads of one convoy (explain), never listings. An engine that keeps no log has
     /// none.
-    fn relaunches(&self, convoy: &ConvoyRecord) -> Result<Vec<CrewRelaunch>, String> {
-        let _ = convoy;
+    fn relaunches(&self, convoy: &ResourceObject<Convoy>, home: Option<&str>) -> Result<Vec<CrewRelaunch>, String> {
+        let _ = (convoy, home);
         Ok(Vec::new())
     }
 
@@ -264,43 +291,85 @@ pub trait EngineConvoys: Send + Sync {
     fn memory(&self) -> &crate::convoy_records::ConvoyMemory;
 }
 
-/// Writes `patch` to this home's notes on `convoy`, and returns `convoy` with the notes as they now
-/// stand. A convoy held at another home is refused: its notes are that home's.
-pub fn note(path: &EngineConvoyPath, convoy: &ConvoyRead, patch: &NotePatch) -> Result<ConvoyRead, String> {
-    note_with(path, convoy, |notes| patch.apply(convoy, notes))
-}
-
-/// [`note`] for a change told from the notes as they stand, as one write.
-pub fn note_with(path: &EngineConvoyPath, convoy: &ConvoyRead, change: impl FnOnce(&mut ConvoyNotes)) -> Result<ConvoyRead, String> {
-    if !path.holds(&convoy.launch) {
-        return Err(format!("convoy `{}` is not held at this home; its notes are its home's", convoy.name()));
+/// Writes `patch` to this home's notes on `convoy` (#3108 C3'): the old status patch, kept only
+/// where it changes what the home observes ([`ConvoyNotes::apply`](crate::convoy_records::ConvoyNotes::apply)).
+/// Returns `convoy` with the notes as they now stand, which its view shows once it follows them.
+/// A convoy held at another home is refused: its notes are that home's.
+pub fn note<P: crate::StatusPatch<super::ConvoyStatus> + ?Sized>(
+    path: &EngineConvoyPath,
+    convoy: &ResourceObject<Convoy>,
+    patch: &P,
+) -> Result<ResourceObject<Convoy>, String> {
+    if !path.holds(convoy) {
+        return Err(format!("convoy `{}` is not held at this home; its notes are its home's", convoy.metadata.name));
     }
-    let (notes, _) = path.memory().update(convoy.name(), |notes| {
-        change(notes);
+    let mut status = convoy.status.clone().unwrap_or_default();
+    let (notes, _) = path.memory().update(&convoy.metadata.name, |notes| {
+        notes.apply(&status, patch);
         notes.clone()
     });
-    Ok(convoy.clone().noted(notes))
+    notes.write_into(&mut status);
+    let mut noted = convoy.clone();
+    noted.status = Some(status);
+    Ok(noted)
 }
 
-/// `convoy` with its promises as its home's log records them ([`EngineConvoys::recorded_promises`]).
-pub fn recorded(path: &EngineConvoyPath, mut convoy: ConvoyRead) -> Result<ConvoyRead, String> {
-    if let Some(promises) = path.recorded_promises(&convoy.launch)? {
-        convoy.launch.promises = promises;
-    }
-    Ok(convoy)
+/// Sets this home's notes on convoy `name` to those `status` holds: a view read before a write
+/// that failed to finish, put back, or one a writer changed whole.
+pub fn set_notes(path: &EngineConvoyPath, name: &str, status: &super::ConvoyStatus) {
+    path.memory().update(name, |notes| notes.read_from(status));
 }
+
+/// The old status's promises: by vessel, then role.
+pub type OldPromises = BTreeMap<String, BTreeMap<String, Vec<super::promises::Promise>>>;
 
 /// The engine's Convoys, which every convoy reader and writer goes through.
 pub type EngineConvoyPath = Arc<dyn EngineConvoys>;
 
 /// The engine's Convoys for `convoy`, when the engine holds it.
-pub fn deciding<'a>(path: &'a EngineConvoyPath, convoy: &ConvoyRead) -> Option<&'a Arc<dyn EngineConvoys>> {
-    Some(path).filter(|engine| engine.holds(&convoy.launch))
+pub fn deciding<'a>(path: &'a EngineConvoyPath, convoy: &ResourceObject<Convoy>) -> Option<&'a Arc<dyn EngineConvoys>> {
+    Some(path).filter(|engine| engine.holds(convoy))
 }
 
-/// The holder of `convoy`'s checkouts: its launch, never a predecessor's or successor's.
-pub fn checkout_holder(convoy: &ConvoyRead) -> crate::checkout_records::CheckoutHolder {
-    crate::checkout_records::CheckoutHolder::Convoy(convoy.name().to_owned())
+/// A convoy as its readers see it (#3587 layer 8), read at its home (a
+/// replica's origin home): with the engine's promises in place of the stored
+/// ones when the engine holds it, else as stored. A failed read is an error,
+/// never the stored record: an engine-held convoy's stored promises were
+/// handed over, and would read as none.
+pub fn viewed_read(path: &EngineConvoyPath, read: &ReadResourceObject<Convoy>) -> Result<ResourceObject<Convoy>, String> {
+    viewed(path, read, false)
+}
+
+/// [`viewed_read`] for a keyed read of one convoy: its promises carry what the log records of
+/// them ([`EngineConvoys::recorded_promises`]).
+pub fn recorded_read(path: &EngineConvoyPath, read: &ReadResourceObject<Convoy>) -> Result<ResourceObject<Convoy>, String> {
+    viewed(path, read, true)
+}
+
+fn viewed(path: &EngineConvoyPath, read: &ReadResourceObject<Convoy>, recorded: bool) -> Result<ResourceObject<Convoy>, String> {
+    let home = match &read.provenance {
+        ResourceProvenance::Replica { origin_root, .. } => Some(origin_root.as_str()),
+        _ => None,
+    };
+    let held = if recorded { path.recorded_promises(&read.object, home)? } else { path.promises(&read.object, home)? };
+    Ok(match held {
+        Some(promises) => with_promises(&read.object, promises),
+        None => read.object.clone(),
+    })
+}
+
+fn with_promises(convoy: &ResourceObject<Convoy>, promises: OldPromises) -> ResourceObject<Convoy> {
+    let mut viewed = convoy.clone();
+    viewed.status.get_or_insert_with(Default::default).promises = promises;
+    viewed
+}
+
+/// The holder of `convoy`'s checkouts: the engine launch its generation became at admission
+/// (`host:<home>/convoy:<launch_of>%23<n>` once stored), never a predecessor's or successor's.
+/// `None` until the engine admits it, when nothing is held for it.
+pub fn checkout_holder(convoy: &ResourceObject<Convoy>) -> Option<crate::checkout_records::CheckoutHolder> {
+    let launch = convoy.status.as_ref()?.engine_launch.clone()?;
+    Some(crate::checkout_records::CheckoutHolder::Convoy(launch))
 }
 
 /// Stable engine identity of a standing role; independent of its old generation record.
@@ -404,13 +473,144 @@ pub fn convoy_reference_address(name: &str, project: &str) -> Result<flotilla_ad
 
 /// The address a message refers to `convoy` by: [`convoy_reference_address`] under its project,
 /// as its seats are.
-pub fn convoy_address(convoy: &ConvoyRead) -> Result<flotilla_address::Address, String> {
-    convoy_reference_address(convoy.name(), &convoy.launch.project)
+pub fn convoy_address(convoy: &ResourceObject<Convoy>) -> Result<flotilla_address::Address, String> {
+    convoy_reference_address(&convoy.metadata.name, &convoy.spec.project_ref)
+}
+
+/// What `convoy` is a launch of. A launch read from the engine is named by its launch. An old
+/// record (the import's) keeps its name when finite; a standing one uses its ensure's frozen role
+/// and project, including old generations admitted before spec.role.
+pub fn engine_name(convoy: &ResourceObject<Convoy>) -> Result<String, String> {
+    if let Some((of, _)) = split_launch(&convoy.metadata.name) {
+        return Ok(of.to_owned());
+    }
+    if !super::reconcile::is_ensured(convoy) {
+        return Ok(convoy.metadata.name.clone());
+    }
+    let role = convoy
+        .status
+        .as_ref()
+        .and_then(|status| status.ensure_admission.as_ref())
+        .map(|ensure| ensure.role.as_str())
+        .filter(|role| !role.is_empty())
+        .or_else(|| (!convoy.spec.role.is_empty()).then_some(convoy.spec.role.as_str()))
+        .ok_or_else(|| format!("standing convoy `{}` has no recorded ensure role", convoy.metadata.name))?;
+    standing_name(&convoy.spec.project_ref, role)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Mutex;
+
     use super::*;
+    use crate::{
+        promises::{Promise, PromiseKind, PromiseSource, PromiseState},
+        ConvoySpec, ConvoyStatus, ObjectMeta,
+    };
+
+    /// An engine holding one convoy at home `here`, and a replica of another
+    /// home's, recording the homes it was asked about.
+    struct Holding {
+        asked: Mutex<Vec<Option<String>>>,
+        memory: crate::convoy_records::ConvoyMemory,
+    }
+
+    fn kept() -> OldPromises {
+        let promise = Promise {
+            id: "template/pr".into(),
+            vessel: "work".into(),
+            role: "coder".into(),
+            source: PromiseSource::Template,
+            kind: PromiseKind::Pr,
+            state: PromiseState::Kept,
+            retraction_reason: None,
+            submissions: Vec::new(),
+        };
+        [("work".to_owned(), [("coder".to_owned(), vec![promise])].into())].into()
+    }
+
+    #[async_trait]
+    impl EngineConvoys for Holding {
+        fn holds(&self, _: &ResourceObject<Convoy>) -> bool {
+            true
+        }
+        async fn reserve(&self, launch_of: &str) -> Result<String, String> {
+            Ok(format!("{launch_of}#1"))
+        }
+        async fn admit_reserved(&self, _: &ResourceObject<Convoy>, _: &[PendingBinding]) -> Result<(), String> {
+            Ok(())
+        }
+        async fn promise(&self, _: &ResourceObject<Convoy>, _: &str, _: &str, _: &PromiseOperation, _: Actor) -> Result<(), String> {
+            Ok(())
+        }
+        async fn reassign(&self, _: &ResourceObject<Convoy>, _: (&str, &str), _: (&str, &str), _: &[String]) -> Result<(), String> {
+            Ok(())
+        }
+        async fn keep_by_verdict(&self, _: &ResourceObject<Convoy>, _: &VerdictScope, _: &str, _: &str) -> Result<Vec<String>, String> {
+            Ok(Vec::new())
+        }
+        async fn verdict(&self, _: &ResourceObject<Convoy>, _: &str, _: bool, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn position(&self) -> Result<BTreeMap<String, u64>, String> {
+            Ok(BTreeMap::new())
+        }
+        async fn deliver(&self, _: &ResourceObject<Convoy>, _: &str, _: &SettlementEvidence) -> Result<Delivery, String> {
+            Ok(Delivery::Delivered)
+        }
+        fn delivered(&self, _: &ResourceObject<Convoy>) -> Option<String> {
+            None
+        }
+        async fn fail(&self, _: &ResourceObject<Convoy>, _: &str, _: &str) -> Result<(), String> {
+            unreachable!()
+        }
+        async fn abandon(&self, _: &ResourceObject<Convoy>, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        async fn end_delivered(&self, _: &ResourceObject<Convoy>, _: &ConvoyEnder, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+        async fn delete(&self, _: &ResourceObject<Convoy>, _: &str) -> Result<BTreeSet<String>, String> {
+            Ok(BTreeSet::new())
+        }
+        fn promises(&self, convoy: &ResourceObject<Convoy>, home: Option<&str>) -> Result<Option<OldPromises>, String> {
+            self.asked.lock().expect("asked").push(home.map(str::to_owned));
+            match convoy.metadata.name.as_str() {
+                "unheld" => Ok(None),
+                "unreadable" => Err("replica read failed".into()),
+                _ => Ok(Some(kept())),
+            }
+        }
+        fn changes(&self) -> tokio::sync::broadcast::Receiver<String> {
+            tokio::sync::broadcast::channel(1).1
+        }
+
+        fn memory(&self) -> &crate::convoy_records::ConvoyMemory {
+            &self.memory
+        }
+
+        async fn fail_seat(&self, _: &ResourceObject<Convoy>, _: &str, _: &str, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+
+        async fn link(
+            &self,
+            _: &ResourceObject<Convoy>,
+            _: &flotilla_protocol::Subject,
+            _: crate::convoy::SubjectDiscoverySource,
+            _: &str,
+        ) -> Result<(), String> {
+            Ok(())
+        }
+
+        async fn unlink(&self, _: &ResourceObject<Convoy>, _: &flotilla_protocol::Subject, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+
+        async fn rename(&self, _: &ResourceObject<Convoy>, _: &str, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
 
     // Behaviour: two launches at one home have different numbers, so their slugs differ even
     // where their launch_of slugs coincide (`project:x-convoy/convoy:y` and
@@ -451,5 +651,49 @@ mod tests {
             assert!(convoy_records(&parent).iter().any(|record| record == convoy), "{convoy}: {:?}", convoy_records(&parent));
         }
         assert_eq!(seat_address(&project, &standing, "coder").expect("seat").as_str(), "project:p/convoy:coder%234/role:coder");
+    }
+
+    fn convoy(name: &str) -> ResourceObject<Convoy> {
+        ResourceObject {
+            metadata: ObjectMeta {
+                name: name.into(),
+                namespace: "flotilla".into(),
+                resource_version: "1".into(),
+                labels: BTreeMap::new(),
+                annotations: BTreeMap::new(),
+                owner_references: Vec::new(),
+                finalizers: Vec::new(),
+                deletion_timestamp: None,
+                creation_timestamp: crate::clock::fixed(),
+                merge: None,
+            },
+            spec: ConvoySpec::builder().workflow_ref("w".to_string()).project_ref("flotilla".to_string()).build(),
+            status: Some(ConvoyStatus::default()),
+        }
+    }
+
+    // Behaviour (#3587 layer 8): readers see the engine's promises in place of the stored ones when
+    // the engine holds the convoy, asked at the convoy's own home; for a convoy the engine does not
+    // hold, they see the record as stored.
+    #[test]
+    fn readers_see_the_engines_promises_only_where_it_holds_the_convoy() {
+        let local = |name: &str| ReadResourceObject { object: convoy(name), provenance: ResourceProvenance::Local };
+        let engine = Arc::new(Holding { asked: Mutex::new(Vec::new()), memory: Default::default() });
+        let on: EngineConvoyPath = engine.clone();
+        assert_eq!(viewed_read(&on, &local("c")).expect("read").status.expect("status").promises, kept());
+        assert!(viewed_read(&on, &local("unheld")).expect("read").status.expect("status").promises.is_empty(), "not held: as stored");
+
+        let replica = ReadResourceObject {
+            object: convoy("c"),
+            provenance: ResourceProvenance::Replica {
+                origin_root: flotilla_protocol::NodeId::new("home-b"),
+                last_synced_at: crate::clock::fixed(),
+            },
+        };
+        assert_eq!(viewed_read(&on, &replica).expect("read").status.expect("status").promises, kept());
+        assert_eq!(*engine.asked.lock().expect("asked"), vec![None, None, Some("home-b".to_owned())]);
+        // A failed replica read is an error, never the stored record (whose promises were handed over).
+        let unreadable = ReadResourceObject { object: convoy("unreadable"), provenance: replica.provenance.clone() };
+        assert_eq!(viewed_read(&on, &unreadable).expect_err("failed"), "replica read failed");
     }
 }

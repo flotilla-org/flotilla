@@ -10,23 +10,21 @@ use flotilla_protocol::HostName;
 use flotilla_provider_runtime::ObservationError;
 use flotilla_resources::terminal_records::{TerminalLaunchRequest, TerminalLaunchSource};
 use flotilla_resources::{
-    convoy_notes::NotePatch,
-    convoy_reads::{self, ConvoyRead},
-    lifecycle_reads::LifecycleReads,
-    terminal_reads, ChangeRequestStatus, ConvoySpec, CrewSource, CrewWorkPhase, Selector, TerminalBrief, WorkflowSnapshot,
+    lifecycle_reads::LifecycleReads, terminal_reads, ChangeRequestStatus, Convoy as ResourceConvoy, ConvoySpec, ConvoyStatus, CrewSource,
+    CrewWorkPhase, InputMeta, Selector, TerminalBrief, WorkflowSnapshot,
 };
 
 use crate::engine_home::EngineHome;
 use flotilla_read_surface::ResourceReads;
+use flotilla_store::kind_ports::KindKeyed;
 use tokio::sync::RwLock;
 
-use crate::crew_ops::CrewService;
+use crate::crew_ops::{CrewCatalog, CrewService};
 use crate::leaf_engine::LeafSubscriptionTable;
 use crate::ports::WorkCredentialReconciler;
 use flotilla_observation::change_request_observer::ChangeRequestRefreshCadence;
 use flotilla_observation::change_request_observer::ChangeRequestRefresher;
 use flotilla_protocol_testkit::event_sink::RecordingEventSink;
-use flotilla_store::CascadeCatalog;
 
 /// Admits a Message at this home, as the composition root's publisher does for a receiver homed
 /// here: every receiver of these fixtures is.
@@ -62,7 +60,7 @@ impl ChangeRequestObservationSource for UnusedForge {
 
 // Stand-in for credential controller I/O. Assert staging precedes terminal delivery.
 struct StagingProbe {
-    convoys: Arc<dyn LifecycleReads>,
+    convoys: Arc<dyn KindKeyed<ResourceConvoy>>,
     /// The fixture's convoy launch.
     launch: std::sync::OnceLock<String>,
     fail: AtomicBool,
@@ -71,14 +69,14 @@ struct StagingProbe {
 
 #[async_trait]
 impl WorkCredentialReconciler for StagingProbe {
-    async fn reconcile(&self, _: &str, environment: &str) -> Result<(), String> {
+    async fn reconcile(&self, namespace: &str, environment: &str) -> Result<(), String> {
         assert_eq!(environment, "resume-env");
         let launch = self.launch.get().expect("the fixture's launch");
-        let convoy = convoy_reads::held(self.convoys.as_ref(), launch).expect("convoy");
+        let convoy = self.convoys.get(namespace, launch).await.expect("convoy");
         // The coder's work is reopened first: its home notes the resume it is staging for. A
         // stalled coder's seat reads as its stall, which a turn that is not guidance leaves, and
         // staging for another seat in the environment finds it so.
-        let coder = &convoy.crew["work"]["coder"];
+        let coder = &convoy.status.expect("status").crew_work["work"]["coder"];
         assert!(
             coder.phase == CrewWorkPhase::Stalled || (coder.task_assigned && coder.resume_brief_id.is_some()),
             "staging follows the noted reopen: {coder:?}"
@@ -116,13 +114,15 @@ impl Held {
         self.engine.messages()
     }
 
-    /// The fixture's convoy.
-    fn convoy(&self) -> ConvoyRead {
-        self.engine.view(&self.launch)
+    /// The fixture convoy's view.
+    async fn convoy(&self) -> flotilla_resources::ResourceObject<ResourceConvoy> {
+        self.engine.view(&self.launch).await
     }
 
-    /// `crew`'s stall pass.
+    /// `crew`'s stall pass, once its views have heard the fixture convoy as it reads: a pass
+    /// skips a launch whose view lags.
     async fn reconcile_stalls(&self, crew: &CrewService) -> Result<(), String> {
+        crew.leaf_subscriptions.heard("flotilla", &self.convoy().await).await;
         crew.reconcile_crew_stalls_once("flotilla").await
     }
 
@@ -146,31 +146,40 @@ impl Held {
     }
 
     /// `member` of `work` has its task, as a delivered turn notes it: it is wanted running.
-    fn assign(&self, work: &str, member: &str) {
-        self.engine.note(&self.launch, |notes| {
-            notes.seat_mut(work, member).task_assigned = true;
-        });
+    async fn assign(&self, work: &str, member: &str) {
+        self.engine
+            .note(&self.launch, |status| {
+                status.crew_work.get_mut(work).and_then(|crew| crew.get_mut(member)).expect("a declared member").task_assigned = true;
+            })
+            .await;
     }
 
     /// The coder declared itself stalled for `scope`, as its stall verb notes it; `change` then
     /// changes the noted stall.
-    fn stall(&self, change: impl FnOnce(&mut flotilla_resources::StalledCondition)) -> ConvoyRead {
-        self.engine.patch(
-            &self.launch,
-            &NotePatch::StallCrew {
-                vessel: "work".into(),
-                role: "coder".into(),
-                at: flotilla_resources::clock::now(),
-                reason: flotilla_protocol::StallReason::Scope,
-                proposed_disposition: None,
-                message: "blocked".into(),
-            },
-        );
-        self.engine.note(&self.launch, |notes| {
-            let mut stall = notes.stalls.about(Some(("work", "coder"))).cloned().expect("the coder's stall");
-            change(&mut stall);
-            notes.stalls.set(stall);
-        })
+    async fn stall(
+        &self,
+        change: impl FnOnce(&mut flotilla_resources::StalledCondition),
+    ) -> flotilla_resources::ResourceObject<ResourceConvoy> {
+        let launch = self.launch.clone();
+        self.engine
+            .note(&self.launch, |status| {
+                flotilla_resources::StatusPatch::apply(
+                    &flotilla_resources::external_patches::mark_crew_stalled(
+                        launch,
+                        "work".into(),
+                        "coder".into(),
+                        flotilla_resources::clock::now(),
+                        flotilla_protocol::StallReason::Scope,
+                        None,
+                        "blocked".into(),
+                    ),
+                    status,
+                );
+                let mut stall = status.stalls.about(Some(("work", "coder"))).cloned().expect("the coder's stall");
+                change(&mut stall);
+                status.stalls.set(stall);
+            })
+            .await
     }
 }
 
@@ -187,17 +196,20 @@ struct Crewed<'a> {
 /// Admits `crewed` at `engine`, its vessel realised in `resume-env` and its member's session
 /// running there; returns the launch and the session's launch (its crew id).
 async fn admit_crewed(engine: &EngineHome, crewed: &Crewed<'_>) -> (String, String) {
-    let mut workflow = flotilla_engine_convoys_testkit::single_agent(crewed.member);
-    workflow.vessels[0].name = crewed.work.into();
-    let launch = engine.admit(crewed.name, crew_spec_for(crewed.role), workflow).await;
+    let mut status = flotilla_engine_convoys_testkit::single_agent(crewed.member);
+    status.workflow_snapshot.as_mut().expect("workflow").vessels[0].name = crewed.work.into();
+    let launch = engine.admit(crewed.name, crew_spec_for(crewed.role), status).await;
     let vessel = engine.vessel(&launch, crewed.work, "resume-env");
     let session = engine.session(&vessel, crewed.member, crewed.session, "resume-env");
     (launch, session)
 }
 
-/// Every cascade declaration `reads` serves, as the crew commands take them.
-fn catalog(reads: &ResourceReads) -> CascadeCatalog {
-    CascadeCatalog { projects: reads.listed(), designations: reads.keyed(), crew_defaults: reads.listed() }
+/// Every receiver and cascade declaration `reads` serves, as the crew commands take them.
+fn catalog(reads: &ResourceReads, sessions: Arc<dyn LifecycleReads>) -> CrewCatalog {
+    CrewCatalog {
+        receivers: flotilla_messaging::ReceiverCatalog { convoys: reads.listed(), sessions },
+        cascade: flotilla_store::CascadeCatalog { projects: reads.listed(), designations: reads.keyed(), crew_defaults: reads.listed() },
+    }
 }
 
 async fn fixture(phase: CrewWorkPhase) -> (Arc<CrewService>, ResourceReads, Arc<StagingProbe>, Held) {
@@ -285,7 +297,7 @@ async fn build_fixture(
         crate::leaf_engine::Engines { messages: message_path.clone(), convoys: engine.path() },
     );
     let probe = Arc::new(StagingProbe {
-        convoys: engine.reads(),
+        convoys: reads.keyed(),
         launch: std::sync::OnceLock::new(),
         fail: AtomicBool::new(true),
         calls: AtomicUsize::new(0),
@@ -338,7 +350,7 @@ async fn build_fixture(
         admitted.push(admit_crewed(&engine, crewed).await);
     }
     shape(&mut snapshot, &admitted);
-    let launch = engine.admit("crew", spec, snapshot).await;
+    let launch = engine.admit("crew", spec, ConvoyStatus { workflow_snapshot: Some(snapshot), ..Default::default() }).await;
     probe.launch.set(launch.clone()).expect("one launch");
     // The coder works in its vessel's agent session: the first agent of a vessel starts with it.
     let vessel = engine.vessel(&launch, "work", "resume-env");
@@ -367,7 +379,7 @@ async fn build_fixture(
     let publisher: Arc<dyn crate::leaf_engine::ResourceIntentPublisher> = Arc::new(HomePublisher(published_on));
     crew.set_resource_intent_publisher(Arc::downgrade(&publisher));
     let held = Held { _config: config_dir, engine, launch, vessel, session, prelude: admitted, publisher };
-    assert_eq!(held.convoy().crew["work"]["coder"].phase, phase);
+    assert_eq!(held.convoy().await.status.expect("status").crew_work["work"]["coder"].phase, phase);
     (crew, reads, probe, held)
 }
 
@@ -379,6 +391,8 @@ mod message_admission;
 mod orientation;
 mod sender_contract;
 mod supervision;
+
+mod read_queries;
 
 // Resume uses the Environment its vessel's launch realised in, by its ending and cause: requested
 // and realised environments may resume.

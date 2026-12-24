@@ -3,13 +3,15 @@
 use std::sync::Arc;
 
 use flotilla_agent::account_access::AccountDeclarations;
+use flotilla_messaging::ReceiverCatalog;
 use flotilla_resources::{
-    lifecycle_reads::LifecycleReads, ChangeRequest, ConvoyEnsure, CredentialGrant, CredentialSpec, CrewDefaults, DispatchWeights,
+    lifecycle_reads::LifecycleReads, ChangeRequest, Convoy, ConvoyEnsure, CredentialGrant, CredentialSpec, CrewDefaults, DispatchWeights,
     FleetDesignation, Forge, FulfilmentKind, Host, ImageLayer, Project, ReadResourceObject, Repository, Resource, ResourceError,
     ResourceObject, ResourceProvenance, WorkflowTemplate,
 };
 use flotilla_store::{
     kind_ports::{KindKeyed, KindListed, KindQueried},
+    occupancy::OccupancyReads,
     CascadeCatalog, CascadeSources, ViewSnapshot,
 };
 
@@ -24,6 +26,7 @@ pub struct AdmissionKinds {
     pub hosts: Arc<dyn KindListed<Host>>,
     pub fulfilment_kinds: Arc<dyn KindListed<FulfilmentKind>>,
     pub workflow_templates: Arc<dyn KindListed<WorkflowTemplate>>,
+    pub convoys: Arc<dyn KindListed<Convoy>>,
     pub convoy_ensures: Arc<dyn KindListed<ConvoyEnsure>>,
     pub crew_defaults: Arc<dyn KindListed<CrewDefaults>>,
     pub designations: Arc<dyn KindKeyed<FleetDesignation>>,
@@ -31,7 +34,7 @@ pub struct AdmissionKinds {
     pub credentials: Arc<dyn KindQueried<CredentialSpec>>,
     pub image_layers: Arc<dyn KindListed<ImageLayer>>,
     pub change_requests: Arc<dyn KindQueried<ChangeRequest>>,
-    /// The convoys, vessels and terminal sessions held.
+    /// The vessels and terminal sessions held.
     pub crews: Arc<dyn LifecycleReads>,
     /// The fleet's dispatch weights (#4783).
     pub dispatch_weights: Arc<dyn KindListed<DispatchWeights>>,
@@ -48,6 +51,7 @@ impl AdmissionKinds {
             hosts: snapshot.listed(),
             fulfilment_kinds: snapshot.listed(),
             workflow_templates: snapshot.listed(),
+            convoys: snapshot.listed(),
             convoy_ensures: snapshot.listed(),
             crew_defaults: snapshot.listed(),
             designations: snapshot.keyed(),
@@ -72,6 +76,10 @@ impl AdmissionKinds {
         }
     }
 
+    pub fn receiver_catalog(&self) -> ReceiverCatalog {
+        ReceiverCatalog { convoys: Arc::clone(&self.convoys), sessions: Arc::clone(&self.crews) }
+    }
+
     /// What account access is resolved from, for harnesses that declare `declarations`.
     pub fn account_access(&self, declarations: AccountDeclarations) -> AccountAccessReads {
         AccountAccessReads {
@@ -80,7 +88,12 @@ impl AdmissionKinds {
             credentials: Arc::clone(&self.credentials),
             repositories: Arc::clone(&self.repositories),
             hosts: Arc::clone(&self.hosts),
+            templates: Arc::clone(&self.workflow_templates) as Arc<dyn KindKeyed<WorkflowTemplate>>,
         }
+    }
+
+    pub fn occupancy(&self) -> OccupancyReads {
+        OccupancyReads { convoys: Arc::clone(&self.convoys), templates: Arc::clone(&self.workflow_templates) }
     }
 }
 

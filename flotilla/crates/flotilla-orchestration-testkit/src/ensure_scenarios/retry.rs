@@ -3,7 +3,7 @@
 use super::*;
 
 pub async fn standing_ensure_holds_after_three_failed_generations_and_resumes_when_attention_is_cleared() {
-    let (daemon, _reads, clock, _temp) = standing_ensure_fixture().await;
+    let (daemon, reads, clock, _temp) = standing_ensure_fixture().await;
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("initial admission");
 
     for delay in [30, 60] {
@@ -37,18 +37,18 @@ pub async fn standing_ensure_holds_after_three_failed_generations_and_resumes_wh
         .expect("remain held")
         .is_empty());
     assert_eq!(daemon.convoy_ensures().next_due("flotilla"), None, "a hold waits for a person, not a time");
-    assert_eq!(generations(&daemon).len(), 3);
+    assert_eq!(reads.listed::<ResourceConvoy>().local("flotilla").await.expect("generations").len(), 3);
 
     assert_eq!(acknowledge_waiting(&daemon).await, 1, "operator acknowledges escalation");
     daemon.reconcile_convoy_ensures_once_with_backing_inspector("flotilla", &VerifiedDeadBacking).await.expect("clear hold");
     daemon.reconcile_convoy_ensures_once_with_backing_inspector("flotilla", &VerifiedDeadBacking).await.expect("schedule fresh episode");
     clock.advance(ChronoDuration::seconds(30));
     daemon.reconcile_convoy_ensures_once_with_backing_inspector("flotilla", &VerifiedDeadBacking).await.expect("resume admission");
-    assert_eq!(generations(&daemon).len(), 4);
+    assert_eq!(reads.listed::<ResourceConvoy>().local("flotilla").await.expect("generations").len(), 4);
 }
 
 pub async fn reconcile_now_resets_backoff_and_admits_the_next_ensure_generation_immediately() {
-    let (daemon, _reads, _clock, _temp) = standing_ensure_fixture().await;
+    let (daemon, reads, _clock, _temp) = standing_ensure_fixture().await;
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("initial admission");
     fail_ensured_generation(&daemon).await;
     daemon.reconcile_convoy_ensures_once_with_backing_inspector("flotilla", &VerifiedDeadBacking).await.expect("record backoff");
@@ -61,7 +61,7 @@ pub async fn reconcile_now_resets_backoff_and_admits_the_next_ensure_generation_
     assert_eq!(outcome, "started quartermaster@standing-project");
     let reconciled = quartermaster(&daemon).await;
     assert_eq!(reconciled.next_attempt, None);
-    assert_eq!(generations(&daemon).len(), 2);
+    assert_eq!(reads.listed::<ResourceConvoy>().local("flotilla").await.expect("generations").len(), 2);
     // ConvoyEnsure B: reconcile-now skips the wait but does not erase the failed generation the
     // strike count is derived from: the new generation failing is the run's second strike.
     let live = reconciled.convoy_ref.expect("the admitted generation");
@@ -70,7 +70,7 @@ pub async fn reconcile_now_resets_backoff_and_admits_the_next_ensure_generation_
 }
 
 pub async fn reconcile_now_clears_an_active_restart_limit_and_admits_in_one_pass() {
-    let (daemon, _reads, clock, _temp) = standing_ensure_fixture().await;
+    let (daemon, reads, clock, _temp) = standing_ensure_fixture().await;
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("initial admission");
     for delay in [30, 60] {
         fail_ensured_generation(&daemon).await;
@@ -86,7 +86,7 @@ pub async fn reconcile_now_clears_an_active_restart_limit_and_admits_in_one_pass
     assert_eq!(outcome, "started quartermaster@standing-project");
     let running = quartermaster(&daemon).await;
     assert_eq!((running.hold, running.next_attempt), (None, None));
-    assert_eq!(generations(&daemon).len(), 4);
+    assert_eq!(reads.listed::<ResourceConvoy>().local("flotilla").await.expect("generations").len(), 4);
     assert!(open_holds(&daemon).await.is_empty());
     // ConvoyEnsure B: reconcile-now admits whatever the strikes say; only an acknowledgement ends
     // the run, so the three failed generations still count when the forced one fails too.
@@ -97,7 +97,7 @@ pub async fn reconcile_now_clears_an_active_restart_limit_and_admits_in_one_pass
 }
 
 pub async fn concurrent_periodic_and_explicit_ensure_admission_creates_only_one_live_generation() {
-    let (daemon, _reads, _clock, _temp) = standing_ensure_fixture().await;
+    let (daemon, reads, _clock, _temp) = standing_ensure_fixture().await;
     let (left, right) = tokio::join!(
         daemon.reconcile_convoy_ensures_once("flotilla"),
         daemon.reconcile_convoy_ensure_now("flotilla", "quartermaster", &RecordlessBacking)
@@ -105,9 +105,16 @@ pub async fn concurrent_periodic_and_explicit_ensure_admission_creates_only_one_
     left.expect("left reconcile");
     right.expect("right reconcile");
 
-    let live = generations(&daemon).into_iter().filter(|convoy| !convoy.is_over()).collect::<Vec<_>>();
+    let live = reads
+        .listed::<ResourceConvoy>()
+        .local("flotilla")
+        .await
+        .expect("convoys")
+        .into_iter()
+        .filter(|convoy| convoy.status.as_ref().is_none_or(|status| !status.phase.is_terminal()))
+        .collect::<Vec<_>>();
     assert_eq!(live.len(), 1);
-    assert_eq!(quartermaster(&daemon).await.convoy_ref, Some(live[0].launch.name.clone()));
+    assert_eq!(quartermaster(&daemon).await.convoy_ref, Some(live[0].metadata.name.clone()));
 }
 
 pub async fn admission_refusals_retry_indefinitely_without_strikes_or_human_gate() {
@@ -157,7 +164,7 @@ pub async fn admission_refusals_retry_indefinitely_without_strikes_or_human_gate
         .await
         .expect("repair admission");
     assert_eq!(daemon.reconcile_convoy_ensures_once("flotilla").await.expect("workflow dependency change resumes admission").len(), 1);
-    assert_eq!(generations(&daemon).len(), 1);
+    assert_eq!(reads.listed::<ResourceConvoy>().local("flotilla").await.expect("recovered convoy").len(), 1);
 }
 
 pub async fn resolved_default_branch_dependency_change_retries_admission_before_deadline() {
@@ -232,7 +239,7 @@ pub async fn changing_ensure_config_starts_a_fresh_retry_episode() {
     assert_eq!(fresh.strikes, 0);
     assert_eq!(fresh.hold, None);
     assert!(open_attentions(&daemon).await.is_empty());
-    assert_eq!(generations(&daemon).len(), 4);
+    assert_eq!(reads.listed::<ResourceConvoy>().local("flotilla").await.expect("generations").len(), 4);
 }
 
 pub async fn standing_ensure_retries_convoy_that_failed_before_provisioning() {

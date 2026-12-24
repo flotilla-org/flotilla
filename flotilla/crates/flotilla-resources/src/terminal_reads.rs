@@ -6,7 +6,6 @@
 //! its vessel launch has not: what ended with its vessel, and an ended tool held for none, reads as
 //! absent.
 
-use crate::convoy_reads::ConvoyRead;
 use std::{cmp::Reverse, collections::BTreeMap};
 
 use flotilla_protocol::LifecycleReading;
@@ -16,6 +15,7 @@ use crate::{
     lifecycle_reads::LifecycleReads,
     terminal_records::{newest_launches, TerminalObservation, TerminalRecord},
     vessel_records::VesselRecord,
+    Convoy, ResourceObject,
 };
 
 /// What a session's launch is doing.
@@ -199,19 +199,23 @@ pub fn seats(reads: &dyn LifecycleReads, vessel: &str) -> Result<BTreeMap<String
 
 /// The sessions of `convoy`'s crews among `sessions`, one of each name: the one on the host its
 /// placement chose, else this home's, else another's. Each is judged where its vessel runs.
-pub fn crew<'a>(convoy: &ConvoyRead, sessions: impl IntoIterator<Item = &'a TerminalRead>) -> BTreeMap<String, TerminalRead> {
-    let of_convoy = sessions.into_iter().filter(|session| session.convoy() == Some(convoy.name()));
+pub fn crew<'a>(convoy: &ResourceObject<Convoy>, sessions: impl IntoIterator<Item = &'a TerminalRead>) -> BTreeMap<String, TerminalRead> {
+    let of_convoy = sessions.into_iter().filter(|session| session.convoy() == Some(convoy.metadata.name.as_str()));
     chosen(convoy, of_convoy, |session| (session.name(), session.holder.as_ref(), session.here))
 }
 
 /// Of `children` of `convoy`, one of each name: by what `described` reads of each, its name, its
 /// vessel launch and whether this home holds it.
 pub(crate) fn chosen<'a, T: Clone + 'a>(
-    convoy: &ConvoyRead,
+    convoy: &ResourceObject<Convoy>,
     children: impl IntoIterator<Item = &'a T>,
     described: impl Fn(&T) -> (&str, Option<&VesselRecord>, bool),
 ) -> BTreeMap<String, T> {
-    let target = convoy.launch.admission.placement_decision.as_ref().map(|decision| decision.target_host.reference.as_str());
+    let target = convoy
+        .status
+        .as_ref()
+        .and_then(|status| status.placement_decision.as_ref())
+        .map(|decision| decision.target_host.reference.as_str());
     let mut selected = BTreeMap::<String, (Reverse<u8>, &T)>::new();
     for child in children {
         let (name, vessel, here) = described(child);
@@ -309,9 +313,9 @@ mod tests {
     use flotilla_protocol::{CanonicalHostId, PlacementDecision, PlacementTargetHost};
 
     use super::*;
-    use crate::convoy_reads::{self, sample_workflow};
+    use crate::{ConvoySpec, ConvoyStatus, ObjectMeta};
 
-    fn convoy(target: Option<&str>) -> ConvoyRead {
+    fn convoy(target: Option<&str>) -> ResourceObject<Convoy> {
         let decision = target.map(|host| PlacementDecision {
             provider_instance: None,
             provider_storage_host: None,
@@ -325,9 +329,22 @@ mod tests {
             allocation: None,
             provider_workspace_root: None,
         });
-        let mut convoy = convoy_reads::sample("c#1", sample_workflow(&["coder"]));
-        convoy.launch.admission.placement_decision = decision;
-        convoy
+        ResourceObject {
+            metadata: ObjectMeta {
+                name: "c".into(),
+                namespace: "flotilla".into(),
+                resource_version: "1".into(),
+                labels: BTreeMap::new(),
+                annotations: BTreeMap::new(),
+                owner_references: Vec::new(),
+                finalizers: Vec::new(),
+                deletion_timestamp: None,
+                creation_timestamp: crate::clock::fixed(),
+                merge: None,
+            },
+            spec: ConvoySpec::builder().workflow_ref("wf".into()).project_ref("flotilla".into()).build(),
+            status: Some(ConvoyStatus { placement_decision: decision, ..Default::default() }),
+        }
     }
 
     /// The session of `convoy`'s crew that `home` holds, read at home `kiwi`.
@@ -355,7 +372,7 @@ mod tests {
     #[test]
     fn a_crews_session_is_judged_where_its_vessel_runs() {
         for (target, home) in [(Some("pear"), "pear"), (Some("kiwi"), "kiwi"), (None, "kiwi")] {
-            for sessions in [[held("c#1", "kiwi"), held("c#1", "pear")], [held("c#1", "pear"), held("c#1", "kiwi")]] {
+            for sessions in [[held("c", "kiwi"), held("c", "pear")], [held("c", "pear"), held("c", "kiwi")]] {
                 let crew = crew(&convoy(target), &sessions);
                 assert_eq!(crew.len(), 1);
                 assert_eq!(crew["crew-session"].launch.home, home, "{target:?}");

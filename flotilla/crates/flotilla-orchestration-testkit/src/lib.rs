@@ -8,11 +8,10 @@ use flotilla_config::ConfigStore;
 use flotilla_engine_messages_testkit::{acknowledge, person_messages};
 use flotilla_protocol::{CommandAction, HostName, NodeId};
 use flotilla_read_surface::ResourceReads;
+use flotilla_resources::BRIEF_ARTIFACTS_ANNOTATION;
 use flotilla_resources::{
-    convoy_reads::{self, ConvoyRead},
-    convoy_records::ConvoyRecord,
-    CheckoutSpec as ResourceCheckoutSpec, Clock, ConvoyEnsure, InputMeta, Project, ProjectSpec, Repository, RepositoryKey, RepositorySpec,
-    ResourceObject, WorkflowTemplate,
+    CheckoutSpec as ResourceCheckoutSpec, Clock, Convoy as ResourceConvoy, ConvoyEnsure, InputMeta, Project, ProjectSpec, Repository,
+    RepositoryKey, RepositorySpec, ResourceObject, WorkflowTemplate,
 };
 use flotilla_store::kind_ports::ApplyMeta;
 use std::{sync::Arc, time::Duration};
@@ -27,8 +26,10 @@ use flotilla_discovery_testkit::fake_discovery;
 use flotilla_projections::ports::{StandingRoleReading, StandingRoles};
 use flotilla_protocol::StandingRoleHold;
 use flotilla_resources::attentions::{OpenAttention, Sender};
+use flotilla_resources::controller_patches;
 use flotilla_resources::ConvoyEnsureSpec;
 use flotilla_resources::ConvoyPhase;
+use flotilla_resources::ConvoyStatus;
 use flotilla_resources::CrewSource;
 use flotilla_resources::CrewSpec;
 use flotilla_resources::EnvironmentSpec as ResourceEnvironmentSpec;
@@ -43,6 +44,9 @@ use flotilla_resources::RepositoryStatus;
 use flotilla_resources::Selector;
 use flotilla_resources::VesselRequirement;
 use flotilla_resources::WorkflowTemplateSpec;
+use flotilla_resources::GENERATION_LABEL;
+use flotilla_resources::PROJECT_LABEL;
+use flotilla_resources::ROLE_LABEL;
 use flotilla_store_testkit::VirtualClock;
 
 #[path = "ensure_scenarios/admission.rs"]
@@ -134,7 +138,7 @@ async fn assert_independent_placement_snapshots(replica_before_admission: bool) 
         // The first origin's live launch holds the role wherever it is seen: no second launch is
         // admitted beside it (#4861).
         second.reconcile_convoy_ensures_once("flotilla").await.expect("the role is held");
-        assert!(generations(&second).is_empty(), "no second launch");
+        assert!(second_reads.listed::<ResourceConvoy>().local("flotilla").await.expect("second convoys").is_empty(), "no second launch");
         return;
     }
     second.reconcile_convoy_ensures_once("flotilla").await.expect("second admission");
@@ -142,35 +146,42 @@ async fn assert_independent_placement_snapshots(replica_before_admission: bool) 
     replicate(&second, &first);
     // A remote reference may still be in flight when the first origin releases
     // its convoy. The second admission must retain its own frozen placement.
-    let first_convoy = generations(&first).remove(0);
-    flotilla_store::PreparedSnapshotGarbageCollector::new(first.lifecycle_reads(), first_reads.listed(), first_reads.listed(), "flotilla")
-        .collect(&first_convoy.launch.name)
+    let first_convoy = first_reads.listed::<ResourceConvoy>().local("flotilla").await.expect("first convoys").remove(0);
+    flotilla_store::PreparedSnapshotGarbageCollector::new(first_reads.listed(), first_reads.listed(), first_reads.listed(), "flotilla")
+        .collect(&first_convoy.metadata.name)
         .await
         .expect("collect first origin snapshots");
-    let second_convoy = generations(&second).remove(0);
+    let second_convoy = second_reads.listed::<ResourceConvoy>().local("flotilla").await.expect("second convoys").remove(0);
     assert_ne!(
-        first_convoy.launch.admission.placement_snapshot, second_convoy.launch.admission.placement_snapshot,
+        first_convoy.metadata.annotations[flotilla_resources::PLACEMENT_SNAPSHOT_ANNOTATION],
+        second_convoy.metadata.annotations[flotilla_resources::PLACEMENT_SNAPSHOT_ANNOTATION],
         "origins must own distinct snapshot identities even when replicas are visible"
     );
-    let snapshot = second_convoy.launch.admission.placement_snapshot.as_deref().expect("a frozen placement");
+    let snapshot = &second_convoy.metadata.annotations[flotilla_resources::PLACEMENT_SNAPSHOT_ANNOTATION];
     second_reads.keyed::<FulfilmentKind>().get("flotilla", snapshot).await.expect("second origin retains its placement");
 }
 
 /// Admits convoy `record` at `daemon`'s home with `role`'s identity in `project`; returns its launch.
 async fn create_identity_convoy(daemon: &InProcessDaemon, record: &str, role: &str, project: &str) -> String {
+    let labels = BTreeMap::from([
+        (PROJECT_LABEL.to_string(), project.to_string()),
+        (ROLE_LABEL.to_string(), role.to_string()),
+        (GENERATION_LABEL.to_string(), "1".to_string()),
+    ]);
     let spec = ConvoySpec::builder()
         .workflow_ref("review".to_string())
         .project_ref(project.to_string())
         .role(role.to_string())
         .generation(1)
         .build();
-    let convoy = flotilla_engine_convoys_testkit::convoy(record, spec, flotilla_engine_convoys_testkit::single_agent(role));
+    let mut convoy = flotilla_engine_convoys_testkit::convoy("flotilla", record, spec, flotilla_engine_convoys_testkit::single_agent(role));
+    convoy.metadata.labels = labels;
     flotilla_engine_convoys_testkit::launch(&daemon.convoy_engine_path(), convoy).await
 }
 
 /// Lands convoy `name` at `daemon`'s home: an operator keeps its work, and it is delivered.
 async fn land_convoy(daemon: &InProcessDaemon, name: &str) {
-    let convoy = generation(daemon, name).launch;
+    let convoy = daemon.resource_reads().keyed::<ResourceConvoy>().get("flotilla", name).await.expect("convoy");
     let engine = convoy_engine(daemon);
     let scope = flotilla_resources::convoy::engine::VerdictScope { vessel: "work".to_string(), role: None };
     engine.keep_by_verdict(&convoy, &scope, "operator", "landed").await.expect("keep the work");
@@ -433,7 +444,7 @@ struct VerifiedDeadBacking;
 
 #[async_trait]
 impl StandingConvoyBackingInspector for VerifiedDeadBacking {
-    async fn verify_backing_dead(&self, _convoy: &ConvoyRecord) -> Result<(), String> {
+    async fn verify_backing_dead(&self, _convoy: &ResourceObject<ResourceConvoy>) -> Result<(), String> {
         Ok(())
     }
 }
@@ -442,7 +453,7 @@ struct RecordlessBacking;
 
 #[async_trait]
 impl StandingConvoyBackingInspector for RecordlessBacking {
-    async fn verify_backing_dead(&self, _convoy: &ConvoyRecord) -> Result<(), String> {
+    async fn verify_backing_dead(&self, _convoy: &ResourceObject<ResourceConvoy>) -> Result<(), String> {
         Err("no backing environment evidence is available".to_string())
     }
 }
@@ -461,40 +472,25 @@ fn landed(engine: &dyn flotilla_resources::convoy::engine::EngineConvoys) -> flo
 /// work of vessel `work`, and ends it as `phase` says when that is Failed or Abandoned. Returns
 /// its launch's name: on the engine an operator's convoy is a launch (#3108).
 async fn launch_convoy(daemon: &InProcessDaemon, name: &str, spec: ConvoySpec, phase: ConvoyPhase) -> String {
-    let path = daemon.convoy_engine_path();
-    let convoy = flotilla_engine_convoys_testkit::convoy(name, spec, flotilla_engine_convoys_testkit::single_agent("governor"));
-    let launch = flotilla_engine_convoys_testkit::launch(&path, convoy).await;
-    match phase {
-        ConvoyPhase::Failed => fail_generation(daemon, &launch, "failed").await,
-        ConvoyPhase::Abandoned => abandon_generation(daemon, &launch).await,
-        _ => {}
-    }
-    launch
-}
-
-/// Convoy `name` as `daemon` reads it, retired or not.
-fn generation(daemon: &InProcessDaemon, name: &str) -> ConvoyRead {
-    convoy_reads::held(daemon.lifecycle_reads().as_ref(), name).expect("the convoy reads")
-}
-
-/// The convoys of `daemon`'s home that have not retired.
-fn generations(daemon: &InProcessDaemon) -> Vec<ConvoyRead> {
-    let reads = daemon.lifecycle_reads();
-    let convoys = reads.convoys().expect("convoys");
-    convoy_reads::of(reads.as_ref(), convoys.at(convoys.home()).expect("the home's launches")).expect("the convoys read").convoys
+    let status = ConvoyStatus { phase, ..flotilla_engine_convoys_testkit::single_agent("governor") };
+    flotilla_engine_convoys_testkit::launch(
+        &daemon.convoy_engine_path(),
+        flotilla_engine_convoys_testkit::convoy("flotilla", name, spec, status),
+    )
+    .await
 }
 
 /// Ends generation `name` Failed at `daemon`'s home now, as its work failing would. Status is
 /// derived on the engine (#3108), so the failure is the engine's edge, not a status write.
 async fn fail_generation(daemon: &InProcessDaemon, name: &str, reason: &str) {
-    let convoy = generation(daemon, name).launch;
+    let convoy = daemon.resource_reads().keyed::<ResourceConvoy>().get("flotilla", name).await.expect("generation");
     convoy_engine(daemon).fail(&convoy, "operator", reason).await.expect("fail generation");
 }
 
 /// An operator abandons generation `name` at `daemon`'s home: on the engine a convoy ends and is
 /// never deleted (#3108), so this is what reaping a live generation is.
 async fn abandon_generation(daemon: &InProcessDaemon, name: &str) {
-    let convoy = generation(daemon, name).launch;
+    let convoy = daemon.resource_reads().keyed::<ResourceConvoy>().get("flotilla", name).await.expect("generation");
     convoy_engine(daemon).abandon(&convoy, "operator", "operator reap").await.expect("abandon generation");
 }
 
@@ -536,8 +532,15 @@ fn governor() -> CrewSpec {
 async fn admitted_standing_workflow(daemon: &InProcessDaemon) -> WorkflowTemplateSpec {
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("admit standing convoy");
     let reads = daemon.resource_reads();
-    let convoy = generations(daemon).into_iter().next().expect("admitted convoy");
-    let snapshot = convoy.launch.admission.workflow_template.as_deref().expect("a frozen workflow template");
+    let convoy = reads
+        .listed::<ResourceConvoy>()
+        .local("flotilla")
+        .await
+        .expect("list admitted convoys")
+        .into_iter()
+        .next()
+        .expect("admitted convoy");
+    let snapshot = convoy.metadata.annotations.get(flotilla_resources::WORKFLOW_SNAPSHOT_ANNOTATION).expect("workflow snapshot annotation");
     reads.keyed::<WorkflowTemplate>().get("flotilla", snapshot).await.expect("workflow snapshot").spec
 }
 

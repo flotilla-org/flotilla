@@ -81,13 +81,6 @@ impl Watched {
     }
 }
 
-/// `table`'s rows on `daemon`, as they are now.
-pub async fn read(daemon: &DaemonEndpoint, table: &str) -> Result<DescribedSource, Failure> {
-    let mut watched = Watched::new(table);
-    watched.read(daemon).await?;
-    Ok(watched.source)
-}
-
 /// The terminal sessions, agent sessions and convoys, as their watches last said.
 pub struct Tables {
     daemon: DaemonEndpoint,

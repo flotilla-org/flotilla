@@ -1,11 +1,8 @@
 use flotilla_protocol::{IssueRef, IssueSource};
 use flotilla_resources::{
     address::{issue_reference_address, issue_subject_source, leaf_for},
-    admit_leaf,
-    convoy_reads::ConvoyRead,
-    convoy_records::ConvoyRecord,
-    implement_review_workflow_spec, interactive_single_workflow_spec, single_agent_shepherd_workflow_spec, single_agent_workflow_spec,
-    validate, AdmissionDocument, ConvoySpec, ExitDeclaration, InterpolationField, InterpolationLocation, RepositoryKey, ValidationError,
+    admit_leaf, implement_review_workflow_spec, interactive_single_workflow_spec, single_agent_shepherd_workflow_spec,
+    single_agent_workflow_spec, validate, ExitDeclaration, InterpolationField, InterpolationLocation, RepositoryKey, ValidationError,
     WorkflowTemplateSpec,
 };
 use flotilla_store_testkit::fixtures::{valid_workflow_template_spec, valid_workflow_template_yaml};
@@ -434,14 +431,15 @@ fn turn_delivery_can_subscribe_to_an_artifact_leaf() {
         turn_delivery: workflow.turn_delivery,
         vessels: workflow.vessels,
     };
-    let spec = ConvoySpec::builder().workflow_ref("review".into()).project_ref("flotilla".into()).build();
-    let admission = AdmissionDocument::of("artifact-turn", &spec, snapshot);
-    let launch = ConvoyRecord::admitting("artifact-turn#1", "home", spec, admission, flotilla_resources::clock::now()).expect("a launch");
-    let convoy = ConvoyRead::derived(launch, &Default::default(), &Default::default(), None, true);
+    let convoy = flotilla_store_testkit::fixtures::convoy_object(
+        "artifact-turn",
+        flotilla_store_testkit::fixtures::task_provisioning_convoy_spec(),
+        Some(flotilla_resources::ConvoyStatus { workflow_snapshot: Some(snapshot), ..Default::default() }),
+    );
     let turns = flotilla_resources::instantiate_turn_delivery(&convoy, &Default::default(), &[]).expect("instantiate artifact leaf");
     let leaf = &turns.iter().find(|turn| turn.source == "actionable-review").expect("artifact turn").leaf;
     assert!(matches!(&leaf.address, flotilla_protocol::LeafAddress::Artifact { convoy, producer, kind, subject }
-        if convoy == "artifact-turn#1" && producer == "reviewer" && kind == "review-round" && subject == "artifact-turn#1"));
+        if convoy == "artifact-turn" && producer == "reviewer" && kind == "review-round" && subject == "artifact-turn"));
     assert_eq!(leaf.field_path, ".summary.disposition");
 }
 

@@ -3,14 +3,6 @@ use std::sync::Arc;
 use color_eyre::Result;
 use flotilla_protocol::{commands::CommandValue, output::OutputFormat, Command, CommandAction};
 
-use binnacle_described::DescribedSource;
-use flotilla_protocol::ConvoyPhase;
-use flotilla_resources::ConvoyEnsureSpec;
-
-use super::attach::{
-    select::{nested, text},
-    tables,
-};
 use crate::cli::args::{Cli, EnsureSubCommand, ManifestSubCommand, ResourceManifestResolutionArgs};
 
 use super::connection::{cli_surface_from, connect_daemon, reset_sigpipe};
@@ -118,57 +110,29 @@ fn format_manifest_status_row(row: &serde_json::Value, resolution_action: Option
     )
 }
 
-/// A standing role's live convoy, as the `convoys` table's row reads.
-#[derive(Clone, Debug)]
-struct Generation {
-    ensure: String,
-    launch: i64,
-    /// The configuration that admitted it.
-    admitted: Option<ConvoyEnsureSpec>,
-    branch: Option<String>,
-}
-
-impl Generation {
-    /// The live convoys of `convoys` that a standing role was admitted as.
-    fn listed(convoys: &DescribedSource) -> Result<Vec<Generation>> {
-        let mut generations = Vec::new();
-        for &row in convoys.row_keys() {
-            let Some(ensure) = text(convoys, row, "ensured_from") else { continue };
-            let phase = text(convoys, row, "status.phase").unwrap_or_default();
-            if serde_json::from_value::<ConvoyPhase>(serde_json::Value::String(phase)).is_ok_and(ConvoyPhase::is_terminal) {
-                continue;
-            }
-            let launch = nested(convoys, row, "launch").and_then(|launch| launch.as_i64());
-            generations.push(Generation {
-                launch: launch.ok_or_else(|| color_eyre::eyre::eyre!("a convoy of {ensure} has no launch"))?,
-                admitted: nested(convoys, row, "ensure_admission").map(serde_json::from_value).transpose()?,
-                branch: text(convoys, row, "spec.ref"),
-                ensure,
-            });
-        }
-        Ok(generations)
-    }
-}
-
 /// The ensures whose current generation (newest live convoy ensured from them) was admitted under
 /// another configuration than they declare now. Drift is derived from the generation, never held.
 fn drifted_ensure_names(
     ensures: impl IntoIterator<Item = serde_json::Value>,
-    generations: impl IntoIterator<Item = Generation>,
+    convoys: impl IntoIterator<Item = serde_json::Value>,
 ) -> Result<std::collections::BTreeSet<String>> {
-    use flotilla_resources::{ConvoyEnsure, K8sResourceObject, ResourceObject};
-    let mut current = std::collections::BTreeMap::<String, Generation>::new();
-    for generation in generations {
-        if current.get(&generation.ensure).is_none_or(|held| held.launch < generation.launch) {
-            current.insert(generation.ensure.clone(), generation);
+    use flotilla_resources::{Convoy, ConvoyEnsure, K8sResourceObject, ResourceObject, ENSURED_FROM_ANNOTATION};
+    let mut current = std::collections::BTreeMap::<String, ResourceObject<Convoy>>::new();
+    for object in convoys {
+        let convoy = ResourceObject::from_k8s_object(serde_json::from_value::<K8sResourceObject<Convoy>>(object)?)?;
+        let Some(ensure) = convoy.metadata.annotations.get(ENSURED_FROM_ANNOTATION).cloned() else { continue };
+        if convoy.status.as_ref().is_some_and(|status| status.phase.is_terminal()) {
+            continue;
+        }
+        if current.get(&ensure).is_none_or(|held| held.spec.generation < convoy.spec.generation) {
+            current.insert(ensure, convoy);
         }
     }
     let mut names = std::collections::BTreeSet::new();
     for object in ensures {
         let ensure = ResourceObject::from_k8s_object(serde_json::from_value::<K8sResourceObject<ConvoyEnsure>>(object)?)?;
         let Some(generation) = current.get(&ensure.metadata.name) else { continue };
-        let changes = flotilla_resources::admission_changes(&ensure.spec, generation.admitted.as_ref(), generation.branch.as_deref());
-        if !changes.is_empty() {
+        if !flotilla_resources::generation_changes(&ensure.spec, generation).is_empty() {
             // Replicas share namespace/name identity. Authority routing resolves
             // the active generation and rejects ambiguous multiple admissions.
             names.insert(ensure.metadata.name);
@@ -184,16 +148,22 @@ pub async fn run_ensure_command(cli: &Cli, command: EnsureSubCommand, format: Ou
     let daemon = connect_daemon(cli).await?;
     let names = if drifted {
         let client = ResourceClient::new(daemon.clone());
-        let request = ResourceListRequest::builder()
-            .kind("ConvoyEnsure".to_string())
-            .namespace(namespace.clone())
-            .maybe_node_id(node_id.clone())
-            .include_replicas(true)
-            .build();
-        let ensures = client.list(request).await.map_err(|error| color_eyre::eyre::eyre!(error))?;
-        let at = cli.daemon_endpoint().map_err(|error| color_eyre::eyre::eyre!(error))?;
-        let convoys = tables::read(&at, tables::CONVOYS).await.map_err(|error| color_eyre::eyre::eyre!(error))?;
-        drifted_ensure_names(ensures.records.into_iter().filter_map(|record| record.object), Generation::listed(&convoys)?)?
+        let list = |kind: &str| {
+            client.list(
+                ResourceListRequest::builder()
+                    .kind(kind.to_string())
+                    .namespace(namespace.clone())
+                    .maybe_node_id(node_id.clone())
+                    .include_replicas(true)
+                    .build(),
+            )
+        };
+        let ensures = list("ConvoyEnsure").await.map_err(|error| color_eyre::eyre::eyre!(error))?;
+        let convoys = list("Convoy").await.map_err(|error| color_eyre::eyre::eyre!(error))?;
+        drifted_ensure_names(
+            ensures.records.into_iter().filter_map(|record| record.object),
+            convoys.records.into_iter().filter_map(|record| record.object),
+        )?
     } else {
         std::collections::BTreeSet::from([name.expect("clap requires a name without --drifted")])
     };
@@ -262,9 +232,6 @@ pub async fn run_manifest_resolution(
 #[cfg(test)]
 mod tests {
     use flotilla_resources::{InputMeta, ObjectMeta, Resource, ResourceObject};
-    use serde_json::json;
-
-    use super::{tables, Generation};
 
     /// A record as a store lists it: the selection only reads objects.
     fn object<T: Resource>(meta: InputMeta, spec: T::Spec) -> ResourceObject<T> {
@@ -286,32 +253,13 @@ mod tests {
         }
     }
 
-    /// The standing roles' live convoys among `rows` of the `convoys` table, as its watch sends them.
-    fn generations(rows: &[serde_json::Value]) -> color_eyre::Result<Vec<Generation>> {
-        let field = |(name, ty): (&str, &str)| json!({ "name": name, "type": ty });
-        let columns = [
-            ("metadata.name", "string"),
-            ("ensured_from", "string"),
-            ("launch", "integer"),
-            ("status.phase", "string"),
-            ("ensure_admission", "object"),
-            ("spec.ref", "string"),
-        ];
-        let mut read = tables::Tables::fed();
-        let schema = json!({ "fields": columns.map(field), "primaryKey": ["metadata.name"] });
-        read.receive(tables::CONVOYS, json!({ "type": "table", "schema": schema }));
-        read.receive(tables::CONVOYS, json!({ "type": "rows", "rows": rows }));
-        Generation::listed(read.convoys())
-    }
-
     // Behaviour (#3108): an ensure is drifted when its current generation, the newest live convoy
     // ensured from it, was admitted under another configuration or works on another branch than
     // its project and role name (#4818); older or ended generations and replica copies do not
     // count twice, and a malformed record is an error, not a silent skip.
     #[test]
     fn drifted_batch_selection_reads_each_roles_current_generation() {
-        use flotilla_protocol::ConvoyPhase;
-        use flotilla_resources::{ConvoyEnsure, ConvoyEnsureSpec};
+        use flotilla_resources::{Convoy, ConvoyEnsure, ConvoyEnsureSpec, ConvoyPhase, ConvoySpec, ENSURED_FROM_ANNOTATION};
         let declared = |role: &str, workflow: &str| {
             ConvoyEnsureSpec::builder()
                 .project_ref("demo".to_string())
@@ -325,14 +273,26 @@ mod tests {
             let ensure = object::<ConvoyEnsure>(InputMeta::builder().name(role.to_string()).build(), declared(role, "standing"));
             ensures.push(serde_json::to_value(ensure.to_k8s_object()).expect("ensure record"));
         }
-        let on_branch = |name: &str, ensure: &str, launch: u64, phase: ConvoyPhase, admitted: &ConvoyEnsureSpec, branch: &str| {
-            json!({
-                "metadata.name": name, "ensured_from": ensure, "launch": launch, "status.phase": phase,
-                "ensure_admission": admitted, "spec.ref": branch,
-            })
+        let on_branch = |name: &str, ensure: &str, generation: u64, phase: ConvoyPhase, admitted: &ConvoyEnsureSpec, branch: &str| {
+            let mut convoy = object::<Convoy>(
+                InputMeta::builder()
+                    .name(name.to_string())
+                    .annotations(std::collections::BTreeMap::from([(ENSURED_FROM_ANNOTATION.to_string(), ensure.to_string())]))
+                    .build(),
+                ConvoySpec::builder()
+                    .workflow_ref("standing".into())
+                    .project_ref("demo".into())
+                    .generation(generation)
+                    .r#ref(branch.into())
+                    .build(),
+            );
+            let status = convoy.status.get_or_insert_with(Default::default);
+            status.phase = phase;
+            status.ensure_admission = Some(admitted.clone());
+            serde_json::to_value(convoy.to_k8s_object()).expect("convoy record")
         };
-        let generation = |name: &str, ensure: &str, launch: u64, phase: ConvoyPhase, admitted: &ConvoyEnsureSpec| {
-            on_branch(name, ensure, launch, phase, admitted, &format!("demo/{ensure}"))
+        let generation = |name: &str, ensure: &str, generation: u64, phase: ConvoyPhase, admitted: &ConvoyEnsureSpec| {
+            on_branch(name, ensure, generation, phase, admitted, &format!("demo/{ensure}"))
         };
         let convoys = vec![
             // The governor's current generation predates a workflow change; an ended newer one does not count.
@@ -346,12 +306,12 @@ mod tests {
         ];
         let replicated = ensures.iter().chain(ensures.iter()).cloned();
         assert_eq!(
-            super::drifted_ensure_names(replicated, generations(&convoys).expect("typed rows")).expect("typed selection"),
+            super::drifted_ensure_names(replicated, convoys.clone()).expect("typed selection"),
             std::collections::BTreeSet::from(["governor".to_string(), "keeper".to_string()])
         );
         let mut malformed = convoys[0].clone();
-        malformed["ensure_admission"] = json!({ "role": 7 });
-        assert!(generations(&[malformed]).is_err(), "malformed records must not silently disappear");
+        malformed["status"]["ensure_admission"] = serde_json::json!("invalid admission");
+        assert!(super::drifted_ensure_names(ensures, [malformed]).is_err(), "malformed records must not silently disappear");
     }
 
     #[test]

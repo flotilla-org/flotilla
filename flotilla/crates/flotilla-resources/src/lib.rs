@@ -31,8 +31,6 @@ mod controller_retry;
 pub mod convoy;
 pub mod convoy_compose;
 mod convoy_ensure;
-pub mod convoy_notes;
-pub mod convoy_reads;
 pub mod convoy_records;
 mod credential;
 pub mod crew_defaults;
@@ -85,7 +83,6 @@ mod fleet_designation;
 mod forge;
 pub mod forge_records;
 mod fulfilment_kind;
-pub mod held_convoys;
 pub mod held_joins;
 #[doc(hidden)]
 pub mod host;
@@ -160,21 +157,25 @@ pub use controller_retry::{
     PROVISIONING_RETRY_BACKOFF, RELEASE_RETRY_BACKOFF, RELEASE_TOLD_AFTER,
 };
 pub use convoy::{
-    active_change_request_subjects, bound_change_request_address, change_request_record_names, convoy_change_request_names,
-    convoy_reference_context, convoy_subject_rows, evaluate_landing_settlement, expected_change_request_leaves, expected_checkout_refs,
-    instantiate_exit, instantiate_turn_delivery, leaves_seat, observed_change_request_subjects, pinned_placement_ref, pinned_workflow_ref,
-    subject_relationship_conflicts, vessel_placement_decision, vessel_placement_pin, BoundChangeRequest, ConvoyAttention, ConvoyIssue,
-    ConvoyPhase, ConvoyRepositorySpec, ConvoySpec, CrewCompletionRefusalCause, CrewWorkPhase, CrewWorkState, DeclaredSubject,
-    DiscoveredSubject, InputValue, InstantiatedExit, InstantiatedExitEntry, InstantiatedTurnDelivery, IssueSnapshot, LeafMaker,
+    active_change_request_subjects, bound_change_request_address, change_request_record_names, controller_patches,
+    convoy_change_request_names, convoy_reference_context, convoy_subject_rows, evaluate_landing_settlement,
+    expected_change_request_leaves, expected_checkout_refs, external_patches, instantiate_exit, instantiate_turn_delivery, leaves_seat,
+    observed_change_request_subjects, observed_digest_claims, pinned_placement_ref, pinned_workflow_ref, provisioning_patches,
+    subject_relationship_conflicts, vessel_placement_decision, vessel_placement_pin, BoundChangeRequest, Convoy, ConvoyAttention,
+    ConvoyIssue, ConvoyPhase, ConvoyProvisioningState, ConvoyRepositorySpec, ConvoySpec, ConvoyStatus, ConvoyStatusPatch,
+    CrewCompletionOverride, CrewCompletionRefusalCause, CrewWorkPhase, CrewWorkState, DeclaredSubject, DiscoveredSubject, InputValue,
+    InstantiatedExit, InstantiatedExitEntry, InstantiatedTurnDelivery, IssueSnapshot, LandingClaim, LandingEntry, LandingTurn, LeafMaker,
     NudgeObligation, QueuedTurnObservation, ResumeIntent, SettlementEvaluation, SettlementMode, SettlementSubject, StallCause,
     StallEvidenceSource, StallNudge, StallProposedDisposition, StallReason, StallRung, StallSupervisor, StalledCondition, Stalls,
-    SubjectDiscovery, SubjectDiscoverySource, TargetMismatch, TurnDeliveryEpisode, TurnDeliveryFailure, TurnDeliveryFailureKind,
-    TurnDeliveryOutcome, TurnDeliveryRung, TurnDeliveryStatus, UnmetSettlementExpectation, UnresolvedChangeRequestSubject,
-    VesselPlacementPin, WorkCompletionAuthority, WorkPhase, WorkState, WorkflowSnapshot, ENSURED_FROM_ANNOTATION,
+    SubjectDiscovery, SubjectDiscoverySource, SupersededCrewClaim, TargetMismatch, TurnDeliveryEpisode, TurnDeliveryFailure,
+    TurnDeliveryFailureKind, TurnDeliveryOutcome, TurnDeliveryRung, TurnDeliveryStatus, UnmetSettlementExpectation,
+    UnresolvedChangeRequestSubject, VesselPlacementPin, WorkCompletionAuthority, WorkPhase, WorkState, WorkflowSnapshot,
+    ADOPTED_CHECKOUT_ANNOTATION, CONVOY_UNREADABLE_ANNOTATION, ENSURED_FROM_ANNOTATION, PLACEMENT_SNAPSHOT_ANNOTATION,
+    VESSEL_PLACEMENTS_ANNOTATION, WORKFLOW_SNAPSHOT_ANNOTATION,
 };
 pub use convoy_ensure::{
-    admission_changes, distinct_repositories, ensure_roll_command, generation_changes, membership_changes, standing_branch, ConvoyEnsure,
-    ConvoyEnsureSpec, ConvoyEnsureStatus,
+    distinct_repositories, ensure_roll_command, generation_changes, membership_changes, standing_branch, ConvoyEnsure, ConvoyEnsureSpec,
+    ConvoyEnsureStatus,
 };
 pub use credential::{
     capped_github_app_permissions, permission_level_rank, validate_matching_grant_permissions, CloneCredentials, CredentialConsumer,
@@ -209,7 +210,8 @@ pub use host::{
 pub use issue::{Issue, IssueSpec, IssueStatus, ObservedIssueState};
 pub use labels::{
     label_value, labels_match, LifecycleAuthority, AUTHORITY_LABEL, CHANGE_REQUEST_ID_LABEL, CONVOY_LABEL, CREW_ORDINAL_LABEL,
-    MANAGED_BY_LABEL, REPO_KEY_LABEL, REPO_LABEL, RESERVED_PREFIX, VESSEL_LABEL, VESSEL_ORDINAL_LABEL, VESSEL_REF_LABEL,
+    GENERATION_LABEL, MANAGED_BY_LABEL, PROJECT_LABEL, REPO_KEY_LABEL, REPO_LABEL, RESERVED_PREFIX, ROLE_LABEL, VESSEL_LABEL,
+    VESSEL_ORDINAL_LABEL, VESSEL_REF_LABEL,
 };
 pub use leaf::{
     actor_obligation, admit_leaf, evaluate_leaf, ArtifactLeafSubject, ChangeRequestLeafSubject, ConvoyLeafSubject, IssueLeafSubject,
@@ -269,7 +271,7 @@ pub use terminal_session::{
     TerminalAttentionState, TerminalBrief, TerminalCrewContext, TerminalOccupancy,
 };
 pub use vessel::{vessel_resource_name, VesselPhase, VesselPower, VesselPowerState, VesselStorage, ACTUATOR_SOURCE_ROOT_ANNOTATION};
-pub use vessel_occupancy::HostOccupancy;
+pub use vessel_occupancy::{home_copies_first, HostOccupancy};
 pub use watch::{ResourceList, ResourcePosition, ResourceTombstone, WatchEvent, WatchStart, WatchStream};
 pub use workflow_template::{
     builtin_workflow_templates, conversation_workflow_spec, implement_review_workflow_spec, interactive_single_workflow_spec,
@@ -309,7 +311,12 @@ pub mod convoy_address;
 mod host_projection;
 pub use host_projection::canonical_placement_host_ref_from_sources;
 
+/// Marks a convoy whose admission briefs were persisted as artifacts.
+pub const BRIEF_ARTIFACTS_ANNOTATION: &str = "flotilla.work/brief-artifacts";
+
 pub mod image_architecture;
+
+pub mod convoy_accounting;
 
 pub mod checkout_integration;
 pub mod checkout_path;

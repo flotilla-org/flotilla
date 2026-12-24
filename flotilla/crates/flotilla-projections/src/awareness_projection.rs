@@ -70,7 +70,7 @@ pub fn project_awareness(input: AwarenessInput) -> (Vec<AwarenessNode>, ResultSe
                 .id(format!("convoy/{}/{}", convoy.resource.namespace, convoy.resource.name))
                 .kind(AwarenessKind::Convoy)
                 .label(convoy.name.clone())
-                .state(convoy_state(convoy.phase))
+                .state(convoy_state(convoy.phase, convoy.initializing))
                 .maybe_phase(convoy.phase.map(AwarenessPhase::Convoy))
                 .as_of(as_of)
                 .refs(vec![convoy.resource.clone()])
@@ -318,9 +318,12 @@ fn project_ref_key(default_namespace: &str, value: &str) -> GroupKey {
     GroupKey::scoped(QueryScope::new(default_namespace, value))
 }
 
-fn convoy_state(phase: Option<ConvoyPhase>) -> AwarenessState {
+fn convoy_state(phase: Option<ConvoyPhase>, initializing: bool) -> AwarenessState {
     // An unreadable launch's state is unknown.
     let Some(phase) = phase else { return AwarenessState::Unknown };
+    if initializing {
+        return AwarenessState::Waiting;
+    }
     match phase {
         ConvoyPhase::Pending => AwarenessState::Pending,
         ConvoyPhase::Active => AwarenessState::Active,

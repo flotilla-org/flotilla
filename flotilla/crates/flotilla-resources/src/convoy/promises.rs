@@ -4,11 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use super::WorkflowSnapshot;
-use crate::{
-    address::{Address, AddressKind, ForgeDirectory},
-    convoy_reads::ConvoyRead,
-};
+use super::ConvoyStatus;
+use crate::address::{Address, AddressKind, ForgeDirectory};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -127,19 +124,57 @@ impl Submission {
     }
 }
 
+/// Commands check the persisted effect after an optimistic patch, because a
+/// concurrent verdict, completion or retraction can make the operation stale.
+pub fn effect_present(status: &ConvoyStatus, vessel: &str, role: &str, operation: &PromiseOperation) -> bool {
+    let id = match operation {
+        PromiseOperation::Declare { id, .. }
+        | PromiseOperation::Submit { id, .. }
+        | PromiseOperation::Retract { id, .. }
+        | PromiseOperation::Verdict { id, .. } => id,
+    };
+    let Some(promise) = owned(status, vessel, role).iter().find(|p| &p.id == id) else {
+        return false;
+    };
+    match operation {
+        PromiseOperation::Declare { kind, source, .. } => promise.kind == *kind && promise.source == *source,
+        PromiseOperation::Submit { kind, submission, .. } => {
+            promise.kind == *kind
+                && matches!(promise.state, PromiseState::Submitted | PromiseState::Kept)
+                && promise.submissions.last().is_some_and(|prior| {
+                    prior.same_subject(submission, &[])
+                        && submission.metadata.iter().all(|(key, value)| prior.metadata.get(key) == Some(value))
+                })
+        }
+        PromiseOperation::Retract { reason, .. } => {
+            promise.state == PromiseState::Retracted && promise.retraction_reason.as_ref() == Some(reason)
+        }
+        PromiseOperation::Verdict { reference, submitted_at, verdict, .. } => promise
+            .submissions
+            .last()
+            .is_some_and(|s| s.reference == *reference && s.submitted_at == *submitted_at && s.verdict.as_ref() == Some(verdict)),
+    }
+}
+
 /// Include produced subjects that have not yet entered the state machine, even
 /// when the owner has not declared any promises. Finished history needs no IO.
-pub fn needs_observation(convoy: &ConvoyRead, kind: PromiseKind) -> bool {
-    if convoy.is_over() {
+pub fn needs_observation(status: &ConvoyStatus, kind: PromiseKind) -> bool {
+    if status.phase.is_terminal() {
         return false;
     }
-    convoy.promises().any(|p| p.kind == kind && !p.state.terminal())
+    status.promises.values().any(|crew| crew.values().any(|ps| ps.iter().any(|p| p.kind == kind && !p.state.terminal())))
         || (kind == PromiseKind::Pr
-            && convoy.launch.subjects.iter().any(|subject| {
+            && status.subjects.iter().any(|subject| {
                 subject.relationship == flotilla_protocol::Relationship::Produces
                     && subject.subject.kind == flotilla_protocol::SubjectKind::ChangeRequest
-                    && crate::address::subject_address(&subject.subject, &[])
-                        .is_ok_and(|address| !convoy.promises().any(|p| p.submissions.iter().any(|s| s.names(&address, &[]))))
+                    && crate::address::subject_address(&subject.subject, &[]).is_ok_and(|address| {
+                        !status
+                            .promises
+                            .values()
+                            .flat_map(BTreeMap::values)
+                            .flatten()
+                            .any(|p| p.submissions.iter().any(|s| s.names(&address, &[])))
+                    })
             }))
 }
 
@@ -158,17 +193,35 @@ pub enum PromiseOperation {
     Verdict { id: String, reference: String, submitted_at: Option<DateTime<Utc>>, verdict: SubmissionVerdict },
 }
 
-/// Promises by work, then role.
-pub type Promises = BTreeMap<String, BTreeMap<String, Vec<Promise>>>;
-
-/// The promises seat `(vessel, role)` owns.
-pub fn owned<'a>(promises: &'a Promises, vessel: &str, role: &str) -> &'a [Promise] {
-    promises.get(vessel).and_then(|crew| crew.get(role)).map(Vec::as_slice).unwrap_or_default()
+pub fn owned<'a>(status: &'a ConvoyStatus, vessel: &str, role: &str) -> &'a [Promise] {
+    status.promises.get(vessel).and_then(|crew| crew.get(role)).map(Vec::as_slice).unwrap_or_default()
 }
 
-/// The ids of the promises seat `(vessel, role)` owns that are neither kept nor retracted.
-pub fn pending(promises: &Promises, vessel: &str, role: &str) -> Vec<String> {
-    owned(promises, vessel, role).iter().filter(|p| !p.state.terminal()).map(|p| p.id.clone()).collect()
+/// Only a nonempty set of settled promises ends a nonterminal crew's part.
+pub fn next_completion(status: &ConvoyStatus, now: DateTime<Utc>) -> Option<super::ConvoyStatusPatch> {
+    if status.phase.is_terminal() {
+        return None;
+    }
+    let landing_ready = super::ready_for_landing(status);
+    status.crew_work.iter().find_map(|(vessel, crew)| {
+        crew.iter().find_map(|(role, work)| {
+            let promises = owned(status, vessel, role);
+            let due = !work.phase.is_terminal()
+                || (landing_ready
+                    && work.phase == super::CrewWorkPhase::Done
+                    && work.completion_authority == super::WorkCompletionAuthority::Promises);
+            (due && !promises.is_empty() && promises.iter().all(|p| p.state.terminal())).then(|| super::ConvoyStatusPatch::DeriveCrewDone {
+                vessel: vessel.clone(),
+                role: role.clone(),
+                at: now,
+                engine: false,
+            })
+        })
+    })
+}
+
+pub fn pending(status: &ConvoyStatus, vessel: &str, role: &str) -> Vec<String> {
+    owned(status, vessel, role).iter().filter(|p| !p.state.terminal()).map(|p| p.id.clone()).collect()
 }
 
 /// The deliverer minimum follows PR evidence even when a named obligation owns it.
@@ -181,6 +234,159 @@ pub fn submission_candidates(promises: &[Promise], kind: PromiseKind) -> Vec<&Pr
     let open = promises.iter().filter(|p| p.kind == kind && p.state == PromiseState::Open).collect::<Vec<_>>();
     let named = kind == PromiseKind::Pr && open.iter().any(|p| !is_default_pr(p));
     open.into_iter().filter(|p| !named || !is_default_pr(p)).collect()
+}
+
+pub fn apply(status: &mut ConvoyStatus, vessel: &str, role: &str, operation: &PromiseOperation) {
+    if status.phase.is_terminal() {
+        return;
+    }
+    match operation {
+        PromiseOperation::Declare { id, kind, source } | PromiseOperation::Submit { id, kind, source, .. } => {
+            let promises = status.promises.entry(vessel.to_string()).or_default().entry(role.to_string()).or_default();
+            if !promises.iter().any(|p| p.id == *id) {
+                promises.push(Promise {
+                    id: id.clone(),
+                    vessel: vessel.into(),
+                    role: role.into(),
+                    source: *source,
+                    kind: *kind,
+                    state: PromiseState::Open,
+                    retraction_reason: None,
+                    submissions: Vec::new(),
+                });
+            }
+            let promise = promises.iter_mut().find(|p| p.id == *id).expect("inserted promise");
+            if let PromiseOperation::Submit { submission, .. } = operation {
+                let reused = if promise.kind == *kind && matches!(promise.state, PromiseState::Submitted | PromiseState::Kept) {
+                    let Some(prior) = promise.submissions.last_mut().filter(|prior| prior.same_subject(submission, &[])) else {
+                        return;
+                    };
+                    prior.metadata.extend(submission.metadata.clone());
+                    true
+                } else {
+                    false
+                };
+                if !reused {
+                    // Optimistic patches may have outlived command validation.
+                    if promise.kind != *kind || promise.state.terminal() {
+                        return;
+                    }
+                    if promise.submissions.iter().any(|prior| {
+                        prior.reference == submission.reference
+                            && prior.submitted_at == submission.submitted_at
+                            && prior.metadata == submission.metadata
+                    }) {
+                        return;
+                    }
+                    promise.submissions.push(submission.clone());
+                    promise.state = PromiseState::Submitted;
+                }
+            }
+        }
+        PromiseOperation::Retract { id, reason } => {
+            let Some(promises) = status.promises.get_mut(vessel).and_then(|crew| crew.get_mut(role)) else {
+                return;
+            };
+            if let Some(promise) = promises
+                .iter_mut()
+                .find(|p| p.id == *id && !p.state.terminal() && p.source == PromiseSource::Crew && p.submissions.is_empty())
+            {
+                promise.state = PromiseState::Retracted;
+                promise.retraction_reason = Some(reason.clone());
+            }
+        }
+        PromiseOperation::Verdict { id, reference, submitted_at, verdict } => {
+            let Some(promises) = status.promises.get_mut(vessel).and_then(|crew| crew.get_mut(role)) else {
+                return;
+            };
+            if let Some(promise) = promises.iter_mut().find(|p| p.id == *id && p.state == PromiseState::Submitted) {
+                if let Some(submission) = promise
+                    .submissions
+                    .last_mut()
+                    .filter(|s| s.reference == *reference && s.submitted_at == *submitted_at && s.verdict.is_none())
+                {
+                    submission.verdict = Some(verdict.clone());
+                    promise.state = if verdict.accepted { PromiseState::Kept } else { PromiseState::Open };
+                }
+            }
+        }
+    }
+    if let PromiseOperation::Submit { kind: PromiseKind::Pr, submission, .. } = operation {
+        // A named PR also fulfils the deliverer's admission minimum. Binding
+        // the same evidence atomically leaves every named obligation intact.
+        if let Some(id) =
+            owned(status, vessel, role).iter().find(|p| is_default_pr(p) && p.state == PromiseState::Open).map(|p| p.id.clone())
+        {
+            apply(
+                status,
+                vessel,
+                role,
+                &PromiseOperation::Submit { id, kind: PromiseKind::Pr, source: PromiseSource::Template, submission: submission.clone() },
+            );
+        }
+        // Status patches apply without a Forge list: a forge-id or public
+        // GitHub spelling resolves, and an existing subject in another
+        // spelling of the same request is not discovered twice.
+        // A submission applied here is always timed; one without a time is discovered by nothing.
+        if let (Ok(subject), Some(at)) =
+            (submission.subject_address(&[]).and_then(|address| crate::address::subject_for(&address)), submission.submitted_at)
+        {
+            if !status.produces_any(|produced| crate::address::same_subject(produced, &subject, &[])) {
+                status.discover_subject(subject, flotilla_protocol::Relationship::Produces, super::SubjectDiscoverySource::Claim, at);
+            }
+        }
+    }
+}
+
+/// The ID an old-store handoff's rename (`handoff/{sender}/{original}/{sequence}`) wrapped, one
+/// level deep, as statuses stored before the engine's Reassign still hold. Role names contain no
+/// `/`, so the sender is the first segment and the sequence the last.
+fn handoff_origin(id: &str) -> Option<&str> {
+    let (_sender, rest) = id.strip_prefix("handoff/")?.split_once('/')?;
+    rest.rsplit_once('/').map(|(original, _sequence)| original)
+}
+
+/// Seeding never declares obligations for crew whose work is already finished.
+fn seeds_open_promises(status: &ConvoyStatus, vessel: &str, role: &str) -> bool {
+    status
+        .crew_work
+        .get(vessel)
+        .and_then(|roles| roles.get(role))
+        .is_none_or(|work| !matches!(work.phase, super::CrewWorkPhase::Done | super::CrewWorkPhase::HandedBack))
+}
+
+/// Seed the admitted, frozen template declarations. Exclusions remain in the
+/// snapshot for explainability, but never become open promises.
+pub fn template_declarations(status: &ConvoyStatus) -> Vec<(String, String, PromiseOperation)> {
+    status
+        .workflow_snapshot
+        .iter()
+        .flat_map(|snapshot| &snapshot.vessels)
+        .flat_map(|vessel| {
+            vessel.crew.iter().filter(|crew| seeds_open_promises(status, &vessel.name, &crew.role)).flat_map(move |crew| {
+                [PromiseKind::Pr, PromiseKind::DecisionLedger, PromiseKind::Report]
+                    .into_iter()
+                    .filter(move |kind| {
+                        crew.promises.iter().any(|promise| promise.kind == *kind) || (crew.deliverer && *kind == PromiseKind::Pr)
+                    })
+                    .filter_map(move |kind| {
+                        if crew.promise_exclusions.contains(&kind) {
+                            return None;
+                        }
+                        let name = kind.as_str();
+                        let id = format!("template/{name}");
+                        if owned(status, &vessel.name, &crew.role).iter().any(|p| p.id == id) {
+                            return None;
+                        }
+                        Some((
+                            vessel.name.clone(),
+                            crew.role.clone(),
+                            PromiseOperation::Declare { id, kind, source: PromiseSource::Template },
+                        ))
+                    })
+            })
+        })
+        .collect()
 }
 
 /// A dispatch-supplied promise, resolved against the admitted workflow and
@@ -342,63 +548,96 @@ fn resolve_explicit_owner<'w>(
     }
 }
 
-/// The promises admission gives a convoy that runs `workflow`: what its template declares, the
-/// `dispatch` ones, and (owner ruling, #3108) a decision ledger for each agent seat of a convoy
-/// that is not `standing` that would owe nothing, unless its dispatch excluded the template
-/// ledger, so a convoy never reads Landing while one of its agents owes nothing. A standing
-/// convoy's seats owe nothing by default: it stays open across tasks.
-pub fn admitted_promises(workflow: &WorkflowSnapshot, dispatch: &[DispatchPromise], standing: bool) -> Promises {
-    let mut admitted = Promises::new();
-    for vessel in &workflow.vessels {
-        for crew in &vessel.crew {
-            let template = |kind: PromiseKind| (format!("template/{}", kind.as_str()), kind, PromiseSource::Template);
-            // An exclusion remains in the snapshot for explain, but is never an open promise.
-            let mut owed: Vec<_> = [PromiseKind::Pr, PromiseKind::DecisionLedger, PromiseKind::Report]
-                .into_iter()
-                .filter(|kind| crew.promises.iter().any(|promise| promise.kind == *kind) || (crew.deliverer && *kind == PromiseKind::Pr))
-                .filter(|kind| !crew.promise_exclusions.contains(kind))
-                .map(template)
-                .collect();
-            owed.extend(
-                dispatch
-                    .iter()
-                    .filter(|promise| promise.vessel == vessel.name && promise.role == crew.role)
-                    .map(|promise| (promise.label.clone(), promise.kind, PromiseSource::Dispatch)),
-            );
-            let agent = matches!(crew.source, crate::CrewSource::Agent { .. });
-            if owed.is_empty() && agent && !standing && !crew.promise_exclusions.contains(&PromiseKind::DecisionLedger) {
-                owed.push(template(PromiseKind::DecisionLedger));
-            }
-            if owed.is_empty() {
-                continue;
-            }
-            let open = owed.into_iter().map(|(id, kind, source)| Promise {
-                id,
-                vessel: vessel.name.clone(),
-                role: crew.role.clone(),
-                source,
-                kind,
-                state: PromiseState::Open,
-                retraction_reason: None,
-                submissions: Vec::new(),
-            });
-            admitted.entry(vessel.name.clone()).or_default().entry(crew.role.clone()).or_default().extend(open);
-        }
+/// The dispatched label behind any number of handoff renames.
+fn dispatch_origin(mut id: &str) -> &str {
+    while let Some(original) = handoff_origin(id) {
+        id = original;
     }
-    admitted
+    id
 }
 
-/// An observation due on a promise of seat `(vessel, role)`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DueObservation {
-    pub vessel: String,
-    pub role: String,
-    pub operation: PromiseOperation,
+/// Every admitted declaration the status still lacks: the frozen template
+/// declarations plus the spec's dispatch promises, all opening as `open`.
+/// Idempotent: a dispatch promise already present anywhere in its vessel,
+/// including after a handoff moved it to another role, is never re-declared,
+/// nor is an ID its owner already holds from another source.
+pub fn admitted_declarations(
+    dispatch: &[DispatchPromise],
+    status: &ConvoyStatus,
+    standing: bool,
+) -> Vec<(String, String, PromiseOperation)> {
+    let mut declarations = template_declarations(status);
+    declarations.extend(
+        dispatch
+            .iter()
+            .filter(|promise| {
+                status.workflow_snapshot.as_ref().is_some_and(|snapshot| {
+                    snapshot
+                        .vessels
+                        .iter()
+                        .any(|vessel| vessel.name == promise.vessel && vessel.crew.iter().any(|crew| crew.role == promise.role))
+                })
+            })
+            .filter(|promise| seeds_open_promises(status, &promise.vessel, &promise.role))
+            // Bootstrap seeds dispatch promises before any crew runs, so an
+            // owner already holding this ID holds this dispatch promise: a
+            // later same-ID `crew promise` is a no-op against it.
+            .filter(|promise| {
+                !owned(status, &promise.vessel, &promise.role).iter().any(|p| p.id == promise.label)
+                    && !status.promises.get(&promise.vessel).is_some_and(|crew| {
+                        crew.values().flatten().any(|p| p.source == PromiseSource::Dispatch && dispatch_origin(&p.id) == promise.label)
+                    })
+            })
+            .map(|promise| {
+                (
+                    promise.vessel.clone(),
+                    promise.role.clone(),
+                    PromiseOperation::Declare { id: promise.label.clone(), kind: promise.kind, source: PromiseSource::Dispatch },
+                )
+            }),
+    );
+    if !standing {
+        let ledgers = default_ledgers(status, &declarations);
+        declarations.extend(ledgers);
+    }
+    declarations
+}
+
+/// Owner ruling (#3108): admission gives every agent seat of a non-standing
+/// convoy a promise, so a convoy never reads Landing while one of its agents
+/// owes nothing. A seat the template and dispatch declare nothing for, and
+/// that owns nothing yet, owes a template decision ledger, unless its dispatch
+/// excluded the template ledger. A standing convoy's seats owe nothing: it
+/// stays open across tasks.
+fn default_ledgers(status: &ConvoyStatus, declared: &[(String, String, PromiseOperation)]) -> Vec<(String, String, PromiseOperation)> {
+    status
+        .workflow_snapshot
+        .iter()
+        .flat_map(|snapshot| &snapshot.vessels)
+        .flat_map(|vessel| {
+            vessel
+                .crew
+                .iter()
+                .filter(|crew| matches!(crew.source, crate::CrewSource::Agent { .. }))
+                .filter(|crew| !crew.promise_exclusions.contains(&PromiseKind::DecisionLedger))
+                .filter(|crew| seeds_open_promises(status, &vessel.name, &crew.role))
+                .filter(|crew| !declared.iter().any(|(owner, role, _)| owner == &vessel.name && role == &crew.role))
+                .filter(|crew| owned(status, &vessel.name, &crew.role).is_empty())
+                .map(|crew| {
+                    let kind = PromiseKind::DecisionLedger;
+                    (
+                        vessel.name.clone(),
+                        crew.role.clone(),
+                        PromiseOperation::Declare { id: format!("template/{}", kind.as_str()), kind, source: PromiseSource::Template },
+                    )
+                })
+        })
+        .collect()
 }
 
 /// Discovery and explicit claim attribution share the same submission transition.
 pub fn discovered_submission(
-    convoy: &ConvoyRead,
+    status: &ConvoyStatus,
     vessel: &str,
     role: &str,
     subject: &flotilla_protocol::Subject,
@@ -406,11 +645,11 @@ pub fn discovered_submission(
     now: DateTime<Utc>,
 ) -> Option<PromiseOperation> {
     let address = crate::address::subject_address(subject, forges).ok()?;
-    if convoy.promises().any(|p| p.submissions.iter().any(|s| s.names(&address, forges))) {
+    if status.promises.values().flat_map(BTreeMap::values).flatten().any(|p| p.submissions.iter().any(|s| s.names(&address, forges))) {
         return None;
     }
     let reference = crate::address::submission_subject_text(&address).ok()?;
-    let open = submission_candidates(owned(&convoy.launch.promises, vessel, role), PromiseKind::Pr);
+    let open = submission_candidates(owned(status, vessel, role), PromiseKind::Pr);
     let id = match open.as_slice() {
         [p] => p.id.clone(),
         _ => reference.clone(),
@@ -423,46 +662,64 @@ pub fn discovered_submission(
     })
 }
 
-/// Every observation due on `status`, each an edge of its own: at most one per promise, and a
-/// discovered submission only for the discovery owner's seat when none of its promises has one
-/// due, since a submission names the promise it lands on. Each edit is made against the record
-/// as it then is, so one pass applies them all.
-pub fn due_observations(
-    convoy: &ConvoyRead,
+/// The first of [`due_observations`].
+pub fn next_observation(
+    status: &ConvoyStatus,
+    convoy: &str,
     change_requests: &BTreeMap<String, crate::ResourceObject<crate::ChangeRequest>>,
     artifacts: &BTreeMap<String, crate::ResourceObject<crate::Artifact>>,
     forges: &[crate::ForgeSpec],
     now: DateTime<Utc>,
     stale_after: std::time::Duration,
-) -> Vec<DueObservation> {
-    if convoy.is_over() {
+) -> Option<super::ConvoyStatusPatch> {
+    due_observations(status, convoy, change_requests, artifacts, forges, now, stale_after).into_iter().next()
+}
+
+/// Every observation due on `status`, each an edge of its own: at most one per promise, and a
+/// discovered submission only for the discovery owner's seat when none of its promises has one
+/// due, since a submission names the promise it lands on. Each edit is made against the record
+/// as it then is, so one pass applies them all.
+pub fn due_observations(
+    status: &ConvoyStatus,
+    convoy: &str,
+    change_requests: &BTreeMap<String, crate::ResourceObject<crate::ChangeRequest>>,
+    artifacts: &BTreeMap<String, crate::ResourceObject<crate::Artifact>>,
+    forges: &[crate::ForgeSpec],
+    now: DateTime<Utc>,
+    stale_after: std::time::Duration,
+) -> Vec<super::ConvoyStatusPatch> {
+    if status.phase.is_terminal() {
         return Vec::new();
     }
-    let due_on = |vessel: &str, role: &str, operation| DueObservation { vessel: vessel.into(), role: role.into(), operation };
+    let patch = |vessel: &str, role: &str, operation| super::ConvoyStatusPatch::ObservePromise {
+        vessel: vessel.into(),
+        role: role.into(),
+        operation,
+    };
     let mut due = Vec::new();
     let mut seats = BTreeSet::new();
-    for (vessel, crew) in &convoy.launch.promises {
+    for (vessel, crew) in &status.promises {
         for (role, promises) in crew {
             for promise in promises {
-                let operation = ledger_submission(promise, convoy.name(), role, artifacts, now)
+                let operation = ledger_submission(promise, convoy, role, artifacts, now)
                     .or_else(|| observed_verdict(promise, role, change_requests, artifacts, forges, now, Some(stale_after)));
                 if let Some(operation) = operation {
                     seats.insert((vessel.as_str(), role.as_str()));
-                    due.push(due_on(vessel, role, operation));
+                    due.push(patch(vessel, role, operation));
                 }
             }
         }
     }
     // Every produced PR participates. Explicit submissions retain their owner;
     // branch discovery uses the workflow's PR owner when it is unambiguous.
-    let Some((vessel, role)) = discovery_owner(convoy) else { return due };
+    let Some((vessel, role)) = discovery_owner(status) else { return due };
     if seats.contains(&(vessel, role)) {
         return due;
     }
-    for subject in convoy.launch.subjects.iter().filter(|s| {
+    for subject in status.subjects.iter().filter(|s| {
         s.relationship == flotilla_protocol::Relationship::Produces && s.subject.kind == flotilla_protocol::SubjectKind::ChangeRequest
     }) {
-        if let Some(mut operation) = discovered_submission(convoy, vessel, role, &subject.subject, forges, now) {
+        if let Some(mut operation) = discovered_submission(status, vessel, role, &subject.subject, forges, now) {
             if let PromiseOperation::Submit { submission, .. } = &mut operation {
                 if let Some(name) =
                     crate::address::subject_address(&subject.subject, forges).ok().and_then(|address| crate::address::record_name(&address))
@@ -476,7 +733,7 @@ pub fn due_observations(
                     }
                 }
             }
-            due.push(due_on(vessel, role, operation));
+            due.push(patch(vessel, role, operation));
             break;
         }
     }
@@ -485,13 +742,16 @@ pub fn due_observations(
 
 /// The change requests an ended convoy's Submitted pr promises name, each its current submission's
 /// (#3108 ruling 1): the world still resolves them, and until it does they hold the convoy. None
-/// for a convoy still open, whose observations [`due_observations`] makes.
-pub fn ended_submissions(convoy: &ConvoyRead, forges: &[crate::ForgeSpec]) -> BTreeSet<Address> {
-    if !convoy.is_over() {
+/// for a convoy still open, whose observations [`next_observation`] makes.
+pub fn ended_submissions(status: &ConvoyStatus, forges: &[crate::ForgeSpec]) -> BTreeSet<Address> {
+    if !status.phase.is_terminal() {
         return BTreeSet::new();
     }
-    convoy
-        .promises()
+    status
+        .promises
+        .values()
+        .flat_map(BTreeMap::values)
+        .flatten()
         .filter(|promise| promise.kind == PromiseKind::Pr && promise.state == PromiseState::Submitted)
         .filter_map(|promise| promise.submissions.last()?.subject_address(forges).ok())
         .filter(|address| address.kind() == AddressKind::ChangeRequest)
@@ -504,38 +764,38 @@ pub fn ended_submissions(convoy: &ConvoyRead, forges: &[crate::ForgeSpec]) -> BT
 /// keeps nothing observing its change request fresh, and its close may predate the pass that
 /// reads it. Nothing else is observed of an ended convoy.
 pub fn next_ended_observation(
-    convoy: &ConvoyRead,
+    status: &ConvoyStatus,
     change_requests: &BTreeMap<String, crate::ResourceObject<crate::ChangeRequest>>,
     forges: &[crate::ForgeSpec],
     now: DateTime<Utc>,
-) -> Option<DueObservation> {
-    if !convoy.is_over() {
+) -> Option<super::ConvoyStatusPatch> {
+    if !status.phase.is_terminal() {
         return None;
     }
     let artifacts = BTreeMap::new();
-    convoy.launch.promises.iter().find_map(|(vessel, crew)| {
+    status.promises.iter().find_map(|(vessel, crew)| {
         crew.iter().find_map(|(role, promises)| {
             promises.iter().filter(|promise| promise.kind == PromiseKind::Pr).find_map(|promise| {
                 let operation = observed_verdict(promise, role, change_requests, &artifacts, forges, now, None)?;
-                Some(DueObservation { vessel: vessel.clone(), role: role.clone(), operation })
+                Some(super::ConvoyStatusPatch::ObservePromise { vessel: vessel.clone(), role: role.clone(), operation })
             })
         })
     })
 }
 
-/// The artifacts [`due_observations`] reads for `convoy`'s decision ledger and report promises:
+/// The artifacts [`next_observation`] reads for `convoy`'s decision ledger and report promises:
 /// each open ledger promise's slot, and each submitted ledger's or report's submitted artifact.
-pub fn ledger_artifact_names(convoy: &ConvoyRead) -> BTreeSet<String> {
+pub fn ledger_artifact_names(status: &ConvoyStatus, convoy: &str) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
-    if convoy.is_over() {
+    if status.phase.is_terminal() {
         return names;
     }
-    for crew in convoy.launch.promises.values() {
+    for crew in status.promises.values() {
         for (role, promises) in crew {
             for promise in promises.iter().filter(|promise| matches!(promise.kind, PromiseKind::DecisionLedger | PromiseKind::Report)) {
                 match promise.state {
                     PromiseState::Open if promise.kind == PromiseKind::DecisionLedger => {
-                        names.extend(crate::address::artifact_slot_record_name(convoy.name(), role, "decision-ledger", convoy.name()).ok())
+                        names.extend(crate::address::artifact_slot_record_name(convoy, role, "decision-ledger", convoy).ok())
                     }
                     PromiseState::Submitted => {
                         names.extend(promise.submissions.last().map(|submission| submitted_artifact(submission).to_owned()))
@@ -684,20 +944,19 @@ fn observed_verdict(
     })
 }
 
-fn discovery_owner(convoy: &ConvoyRead) -> Option<(&str, &str)> {
-    let candidates = convoy
-        .launch
+fn discovery_owner(status: &ConvoyStatus) -> Option<(&str, &str)> {
+    let candidates = status
         .promises
         .iter()
         .flat_map(|(vessel, crew)| {
             crew.iter().filter(|(_, ps)| ps.iter().any(|p| p.kind == PromiseKind::Pr)).map(move |(role, _)| (vessel, role))
         })
         .collect::<Vec<_>>();
-    let fallback = convoy.crew.iter().flat_map(|(vessel, crew)| crew.keys().map(move |role| (vessel, role))).collect::<Vec<_>>();
-    let declared = convoy
-        .workflow()
-        .vessels
+    let fallback = status.crew_work.iter().flat_map(|(vessel, crew)| crew.keys().map(move |role| (vessel, role))).collect::<Vec<_>>();
+    let declared = status
+        .workflow_snapshot
         .iter()
+        .flat_map(|snapshot| &snapshot.vessels)
         .flat_map(|vessel| {
             vessel
                 .crew
@@ -729,41 +988,14 @@ fn discovery_owner(convoy: &ConvoyRead) -> Option<(&str, &str)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::convoy_reads::{sample, sample_workflow};
-
-    /// Convoy `demo` whose coder owes `promises` and nothing else.
-    fn owing(promises: Vec<Promise>) -> ConvoyRead {
-        let mut convoy = sample("demo#1", sample_workflow(&["coder"]));
-        convoy.launch.promises = BTreeMap::from([("work".into(), BTreeMap::from([("coder".into(), promises)]))]);
-        convoy
-    }
-
-    /// Promise `id` of the coder, with one submission of `reference` awaiting its verdict, if any.
-    fn promise(id: &str, kind: PromiseKind, reference: Option<&str>) -> Promise {
-        Promise {
-            id: id.into(),
-            vessel: "work".into(),
-            role: "coder".into(),
-            source: PromiseSource::Crew,
-            kind,
-            state: if reference.is_some() { PromiseState::Submitted } else { PromiseState::Open },
-            retraction_reason: None,
-            submissions: reference.map(submission).into_iter().collect(),
-        }
-    }
-
-    fn produces(convoy: &mut ConvoyRead, subject: flotilla_protocol::Subject) {
-        let source = crate::SubjectDiscovery { source: crate::SubjectDiscoverySource::Branch, at: crate::clock::fixed() };
-        let relationship = flotilla_protocol::Relationship::Produces;
-        convoy.launch.subjects.push(crate::DiscoveredSubject { subject, relationship, sources: vec![source] });
-    }
+    use crate::StatusPatch;
 
     // Behaviour (#4968): a submitted report is kept once the store holds the Markdown artifact of
     // kind `report` its own seat put in this convoy, at the submitted digest; anything else leaves it
     // submitted, and submission is refused for the same reasons, each named.
     #[test]
     fn a_report_is_kept_on_its_seats_markdown_report_artifact() {
-        use crate::{Artifact, ArtifactSpec, ObjectMeta, ResourceObject};
+        use crate::{Artifact, ArtifactSpec, ConvoyPhase, ObjectMeta, ResourceObject};
         let digest = "a1".repeat(32);
         let artifact = |kind: &str, media_type: &str, producer: &str, digest: &str| ResourceObject::<Artifact> {
             metadata: ObjectMeta {
@@ -779,10 +1011,10 @@ mod tests {
                 merge: None,
             },
             spec: ArtifactSpec::builder()
-                .convoy("demo#1".into())
+                .convoy("demo".into())
                 .producer(producer.into())
                 .kind(kind.into())
-                .subject("demo#1".into())
+                .subject("demo".into())
                 .digest(digest.into())
                 .size(1)
                 .media_type(media_type.into())
@@ -790,28 +1022,35 @@ mod tests {
                 .build(),
             status: None,
         };
-        let mut report = promise("template/report", PromiseKind::Report, Some("artifact/artifact-report"));
-        report.submissions[0].metadata = BTreeMap::from([("producer".into(), "coder".into()), ("digest".into(), digest.clone())]);
-        let convoy = owing(vec![report]);
+        let mut status = ConvoyStatus { phase: ConvoyPhase::Active, ..Default::default() };
+        let submission = Submission {
+            reference: "artifact/artifact-report".into(),
+            metadata: BTreeMap::from([("producer".into(), "worker".into()), ("digest".into(), digest.clone())]),
+            submitted_at: Some(crate::clock::fixed()),
+            verdict: None,
+        };
+        let (id, kind, source) = ("template/report".to_owned(), PromiseKind::Report, PromiseSource::Template);
+        apply(&mut status, "work", "worker", &PromiseOperation::Declare { id: id.clone(), kind, source });
+        apply(&mut status, "work", "worker", &PromiseOperation::Submit { id, kind, source, submission });
         let kept = |artifact: ResourceObject<Artifact>| {
             let artifacts = BTreeMap::from([(artifact.metadata.name.clone(), artifact)]);
-            due_observations(&convoy, &BTreeMap::new(), &artifacts, &[], crate::clock::fixed(), std::time::Duration::MAX)
-                .iter()
-                .any(|due| matches!(&due.operation, PromiseOperation::Verdict { verdict, .. } if verdict.accepted))
+            due_observations(&status, "demo", &BTreeMap::new(), &artifacts, &[], crate::clock::fixed(), std::time::Duration::MAX)
+                .into_iter()
+                .any(|patch| matches!(patch, super::super::ConvoyStatusPatch::ObservePromise { operation: PromiseOperation::Verdict { verdict, .. }, .. } if verdict.accepted))
         };
-        assert!(kept(artifact("report", REPORT_MEDIA_TYPE, "coder", &digest)), "the seat's Markdown report keeps it");
+        assert!(kept(artifact("report", REPORT_MEDIA_TYPE, "worker", &digest)), "the seat's Markdown report keeps it");
         for (refused, named) in [
-            (artifact("decision-ledger", REPORT_MEDIA_TYPE, "coder", &digest), "kind"),
-            (artifact("report", "text/html", "coder", &digest), "Markdown"),
-            (artifact("report", REPORT_MEDIA_TYPE, "reviewer", &digest), "put by `reviewer`"),
+            (artifact("decision-ledger", REPORT_MEDIA_TYPE, "worker", &digest), "kind"),
+            (artifact("report", "text/html", "worker", &digest), "Markdown"),
+            (artifact("report", REPORT_MEDIA_TYPE, "coder", &digest), "put by `coder`"),
         ] {
-            let refusal = report_refusal(&refused, "demo#1", "coder");
+            let refusal = report_refusal(&refused, "demo", "worker");
             assert!(refusal.as_deref().is_some_and(|refusal| refusal.contains(named)), "{refusal:?} names {named}");
             assert!(!kept(refused), "{named}: not kept");
         }
-        assert!(!kept(artifact("report", REPORT_MEDIA_TYPE, "coder", &"b2".repeat(32))), "another digest is not the one submitted");
+        assert!(!kept(artifact("report", REPORT_MEDIA_TYPE, "worker", &"b2".repeat(32))), "another digest is not the one submitted");
         assert!(
-            report_refusal(&artifact("report", REPORT_MEDIA_TYPE, "coder", &digest), "other", "coder").is_some(),
+            report_refusal(&artifact("report", REPORT_MEDIA_TYPE, "worker", &digest), "other", "worker").is_some(),
             "another convoy's report"
         );
     }
@@ -826,10 +1065,235 @@ mod tests {
         assert!("unknown".parse::<PromiseKind>().is_err());
         assert_eq!("report".parse::<PromiseKind>(), Ok(PromiseKind::Report));
     }
+    // #3586: a nonempty, wholly settled promise set ends a nonterminal role,
+    // without a crew claim. Cover every promise state, role phase, empty sets,
+    // multiple promises and duplicate reconciliation.
+    #[hegel::test]
+    fn done_is_derived_only_from_nonempty_settled_promises(tc: hegel::TestCase) {
+        use crate::{ConvoyPhase, CrewWorkPhase, CrewWorkState, WorkCompletionAuthority, WorkPhase, WorkState};
+        let phases = [
+            CrewWorkPhase::Pending,
+            CrewWorkPhase::Working,
+            CrewWorkPhase::Interrupted,
+            CrewWorkPhase::Stalled,
+            CrewWorkPhase::Done,
+            CrewWorkPhase::HandedBack,
+            CrewWorkPhase::Failed,
+        ];
+        let variants = [PromiseState::Open, PromiseState::Submitted, PromiseState::Kept, PromiseState::Retracted];
+        // Draw mixed promise sets, then cross every crew phase, empty/nonempty
+        // sets, and raw/settled states. Positive paths run even in the 12-case
+        // development profile rather than relying on a rare combination.
+        let generated = (0..tc.draw(hegel::generators::integers::<usize>().min_value(1).max_value(4)))
+            .map(|_| variants[tc.draw(hegel::generators::integers::<usize>().min_value(0).max_value(3))])
+            .collect::<Vec<_>>();
+        for phase in phases {
+            for count in [0, generated.len()] {
+                for all_settled in [false, true] {
+                    let mut status = ConvoyStatus { phase: ConvoyPhase::Active, ..Default::default() };
+                    status.work.insert("work".into(), WorkState::builder().phase(WorkPhase::Running).build());
+                    status
+                        .crew_work
+                        .insert("work".into(), BTreeMap::from([("coder".into(), CrewWorkState::builder().phase(phase).build())]));
+                    for (i, state) in generated.iter().copied().take(count).enumerate() {
+                        apply(
+                            &mut status,
+                            "work",
+                            "coder",
+                            &PromiseOperation::Declare { id: i.to_string(), kind: PromiseKind::Pr, source: PromiseSource::Crew },
+                        );
+                        let state = if all_settled {
+                            match state {
+                                PromiseState::Open | PromiseState::Kept => PromiseState::Kept,
+                                PromiseState::Submitted | PromiseState::Retracted => PromiseState::Retracted,
+                            }
+                        } else {
+                            state
+                        };
+                        status.promises.get_mut("work").unwrap().get_mut("coder").unwrap()[i].state = state;
+                    }
+                    let expected = !phase.is_terminal() && count > 0 && owned(&status, "work", "coder").iter().all(|p| p.state.terminal());
+                    let now = DateTime::from_timestamp(1, 0).unwrap();
+                    let patch = next_completion(&status, now);
+                    assert_eq!(patch.is_some(), expected);
+                    // The patch must also reject stale, no-longer-settled promises.
+                    if let Some(patch) = patch {
+                        let mut concurrent = status.clone();
+                        concurrent.promises.get_mut("work").unwrap().get_mut("coder").unwrap()[0].state = PromiseState::Open;
+                        patch.apply(&mut concurrent);
+                        assert_eq!(concurrent.crew_work["work"]["coder"].phase, phase);
+                        patch.apply(&mut status);
+                        let done = &status.crew_work["work"]["coder"];
+                        assert_eq!(done.phase, CrewWorkPhase::Done);
+                        assert_eq!(done.completion_authority, WorkCompletionAuthority::Promises);
+                        assert!(done.finished_at.is_none() && done.message.is_none());
+                        assert_eq!(status.phase, ConvoyPhase::Landing);
+                        assert!(status.landing_entry.as_ref().unwrap().claims.is_empty(), "derived Done is not a claim");
+                        let settled = status.clone();
+                        patch.apply(&mut status);
+                        assert_eq!(status, settled);
+                        assert!(next_completion(&status, now).is_none());
+                        // An explicit work override keeps its own authority even when a
+                        // member previously ended through promises; it is a real claim.
+                        let mut overridden = status.clone();
+                        overridden.phase = ConvoyPhase::Active;
+                        super::super::ConvoyStatusPatch::ForceWorkCompleted {
+                            work: "work".into(),
+                            finished_at: now,
+                            message: Some("operator override".into()),
+                        }
+                        .apply(&mut overridden);
+                        let claims = &overridden.landing_entry.as_ref().unwrap().claims;
+                        assert_eq!(claims.len(), 1);
+                        assert_eq!(claims[0].message.as_deref(), Some("operator override"));
+                    }
+                }
+            }
+        }
+    }
+
+    // #3586: admission gives deliverers a template PR promise. A kept ledger
+    // cannot finish the role until a PR is submitted and merged. Explicit and
+    // implicit PR declarations converge on the same slot, including retries.
+    #[hegel::test]
+    fn deliverer_admission_requires_a_submitted_pr_even_with_a_kept_ledger(tc: hegel::TestCase) {
+        use crate::{ConvoyPhase, CrewWorkPhase, CrewWorkState, WorkflowSnapshot};
+        let explicit = tc.draw(hegel::generators::booleans());
+        for named in [false, true] {
+            let mut workflow = crate::single_agent_workflow_spec();
+            if explicit {
+                workflow.vessels[0].crew[0].promises.push(crate::TemplatePromise { owner: "coder".into(), kind: PromiseKind::Pr });
+            }
+            let mut status = ConvoyStatus {
+                phase: ConvoyPhase::Active,
+                workflow_snapshot: Some(WorkflowSnapshot {
+                    cascade: None,
+                    stall_nudges: Default::default(),
+                    supervision: None,
+                    exit: workflow.exit,
+                    turn_delivery: workflow.turn_delivery,
+                    vessels: workflow.vessels,
+                }),
+                crew_work: BTreeMap::from([(
+                    "work".into(),
+                    BTreeMap::from([("coder".into(), CrewWorkState::builder().phase(CrewWorkPhase::Working).build())]),
+                )]),
+                ..Default::default()
+            };
+            for (vessel, role, operation) in admitted_declarations(&[], &status, false) {
+                apply(&mut status, &vessel, &role, &operation);
+            }
+            assert_eq!(owned(&status, "work", "coder").iter().filter(|p| p.kind == PromiseKind::Pr).count(), 1);
+            assert!(admitted_declarations(&[], &status, false).is_empty());
+            status
+                .promises
+                .get_mut("work")
+                .unwrap()
+                .get_mut("coder")
+                .unwrap()
+                .iter_mut()
+                .find(|p| p.kind == PromiseKind::DecisionLedger)
+                .unwrap()
+                .state = PromiseState::Kept;
+            if named {
+                apply(
+                    &mut status,
+                    "work",
+                    "coder",
+                    &PromiseOperation::Declare { id: "implementation".into(), kind: PromiseKind::Pr, source: PromiseSource::Dispatch },
+                );
+            }
+            let now = DateTime::from_timestamp(1, 0).unwrap();
+            assert!(next_completion(&status, now).is_none());
+            let operation = discovered_submission(&status, "work", "coder", &pr_subject(1), &[], now).unwrap();
+            apply(&mut status, "work", "coder", &operation);
+            assert_eq!(owned(&status, "work", "coder").len(), if named { 3 } else { 2 });
+            let pr = owned(&status, "work", "coder").iter().find(|p| p.kind == PromiseKind::Pr).unwrap();
+            assert_eq!(pr.id, "template/pr");
+            assert_eq!(pr.source, PromiseSource::Template);
+            assert_eq!(pr.state, PromiseState::Submitted);
+            assert_eq!(pr.submissions.len(), 1);
+            assert!(next_completion(&status, now).is_none());
+            let evidence = owned(&status, "work", "coder")
+                .iter()
+                .filter(|p| p.kind == PromiseKind::Pr)
+                .map(|p| (p.id.clone(), p.submissions[0].clone()))
+                .collect::<Vec<_>>();
+            for (id, attempt) in evidence {
+                apply(
+                    &mut status,
+                    "work",
+                    "coder",
+                    &PromiseOperation::Verdict {
+                        id,
+                        reference: attempt.reference,
+                        submitted_at: attempt.submitted_at,
+                        verdict: SubmissionVerdict { accepted: true, who: "forge".into(), at: now, why: "merged".into() },
+                    },
+                );
+            }
+            assert!(next_completion(&status, now).is_some());
+        }
+    }
+
+    // #3586: submission history, including a rejected attempt, requires a
+    // supplier's retraction decision; an unsent crew declaration is retractable.
+    #[hegel::test]
+    fn submitted_promises_cannot_be_unilaterally_retracted(tc: hegel::TestCase) {
+        let submitted = tc.draw(hegel::generators::booleans());
+        let rejected = tc.draw(hegel::generators::booleans());
+        let mut status = ConvoyStatus::default();
+        apply(
+            &mut status,
+            "work",
+            "coder",
+            &PromiseOperation::Declare { id: "pr".into(), kind: PromiseKind::Pr, source: PromiseSource::Crew },
+        );
+        if submitted {
+            apply(&mut status, "work", "coder", &submit("pr", 1));
+            if rejected {
+                apply(&mut status, "work", "coder", &verdict("pr", 1, false));
+            }
+        }
+        let before = owned(&status, "work", "coder")[0].clone();
+        apply(&mut status, "work", "coder", &PromiseOperation::Retract { id: "pr".into(), reason: "no longer needed".into() });
+        let after = &owned(&status, "work", "coder")[0];
+        if submitted {
+            assert_eq!(after, &before);
+        } else {
+            assert_eq!(after.state, PromiseState::Retracted);
+        }
+    }
 
     fn pr_subject(number: u64) -> flotilla_protocol::Subject {
         let address = crate::address::stored_change_request_address("github.com", "org/repo", number, &[]).expect("address");
         crate::address::subject_for(&address).expect("subject")
+    }
+    fn submit(id: &str, attempt: i64) -> PromiseOperation {
+        PromiseOperation::Submit {
+            id: id.into(),
+            kind: PromiseKind::Pr,
+            source: PromiseSource::Crew,
+            submission: Submission {
+                reference: format!("cr/github.com/org/repo/{attempt}"),
+                metadata: BTreeMap::new(),
+                submitted_at: DateTime::from_timestamp(attempt, 0),
+                verdict: None,
+            },
+        }
+    }
+    fn verdict(id: &str, attempt: i64, accepted: bool) -> PromiseOperation {
+        PromiseOperation::Verdict {
+            id: id.into(),
+            reference: format!("cr/github.com/org/repo/{attempt}"),
+            submitted_at: DateTime::from_timestamp(attempt, 0),
+            verdict: SubmissionVerdict {
+                accepted,
+                who: "forge".into(),
+                at: DateTime::from_timestamp(attempt + 1, 0).unwrap(),
+                why: if accepted { "merged" } else { "closed unmerged" }.into(),
+            },
+        }
     }
     fn submission(reference: &str) -> Submission {
         Submission { reference: reference.into(), metadata: BTreeMap::new(), submitted_at: DateTime::from_timestamp(1, 0), verdict: None }
@@ -868,6 +1332,234 @@ mod tests {
         assert!(submission("decision-ledger-record").subject_address(&[]).is_err(), "a ledger record names no PR");
     }
 
+    // ADR 0061 with ADR 0066: a discovered submission for a subject recorded
+    // in an older spelling is the same submission, so discovery neither
+    // resubmits nor adds a second produced subject for it.
+    // `apply` compares a resubmission with the prior one with no Forge list,
+    // because a status patch carries none. A previous-generation submission
+    // spelled by an undeclared-to-`apply` host (`cr/forgejo.lab.example/...`)
+    // has no address there, so it falls back to text equality: the same text
+    // merges metadata, while a forge-id respelling of the same change request
+    // is not recognised and leaves the prior untouched. This is a narrow,
+    // accepted limitation tracked by #3370; the test pins it so a change is
+    // deliberate.
+    #[test]
+    fn apply_matches_a_host_spelled_prior_submission_by_text_only() {
+        let resubmit = |reference: &str, key: &str| PromiseOperation::Submit {
+            id: "feature".into(),
+            kind: PromiseKind::Pr,
+            source: PromiseSource::Crew,
+            submission: Submission {
+                reference: reference.into(),
+                metadata: BTreeMap::from([(key.to_string(), "yes".to_string())]),
+                submitted_at: DateTime::from_timestamp(1, 0),
+                verdict: None,
+            },
+        };
+        let host_spelled = "cr/forgejo.lab.example/team/repo/3";
+        let mut status = ConvoyStatus::default();
+        apply(&mut status, "work", "coder", &resubmit(host_spelled, "first"));
+        assert_eq!(owned(&status, "work", "coder")[0].state, PromiseState::Submitted);
+
+        apply(&mut status, "work", "coder", &resubmit(host_spelled, "same-text"));
+        apply(&mut status, "work", "coder", &resubmit("cr/lab/team/repo/3", "forge-id"));
+        let promise = &owned(&status, "work", "coder")[0];
+        assert_eq!(promise.submissions.len(), 1);
+        let metadata = &promise.submissions[0].metadata;
+        assert!(metadata.contains_key("first") && metadata.contains_key("same-text"), "identical text merges: {metadata:?}");
+        assert!(!metadata.contains_key("forge-id"), "a respelling is not matched without Forges (#3370): {metadata:?}");
+    }
+
+    #[test]
+    fn discovery_matches_older_spellings_of_one_subject() {
+        let mut status = ConvoyStatus::default();
+        let old = flotilla_protocol::Subject {
+            kind: flotilla_protocol::SubjectKind::ChangeRequest,
+            source: flotilla_protocol::IssueSource { service: "github.com".into(), scope: "Org/repo".into() },
+            id: "1".into(),
+        };
+        status.discover_subject(
+            old,
+            flotilla_protocol::Relationship::Produces,
+            super::super::SubjectDiscoverySource::Branch,
+            crate::clock::fixed(),
+        );
+        let operation = discovered_submission(&status, "work", "coder", &status.subjects[0].subject.clone(), &[], crate::clock::fixed())
+            .expect("submission");
+        apply(&mut status, "work", "coder", &operation);
+        assert_eq!(status.subjects.len(), 1, "one subject per change request");
+        let old = status.subjects[0].subject.clone();
+        assert!(discovered_submission(&status, "work", "coder", &old, &[], crate::clock::fixed()).is_none());
+        assert!(discovered_submission(&status, "work", "coder", &pr_subject(1), &[], crate::clock::fixed()).is_none());
+    }
+
+    // ADR 0061: successive rejected attempts remain in history, replayed verdicts
+    // cannot change later attempts, and kept promises never reopen. Generate
+    // one through five rejections before acceptance and every source variant.
+    #[hegel::test]
+    fn rejection_history_and_replay(tc: hegel::TestCase) {
+        let rejected = tc.draw(hegel::generators::integers::<i64>().min_value(1).max_value(5));
+        let mut status = ConvoyStatus::default();
+        for attempt in 1..=rejected {
+            apply(&mut status, "work", "coder", &submit("feature", attempt));
+            assert_eq!(owned(&status, "work", "coder")[0].state, PromiseState::Submitted);
+            let rejection = verdict("feature", attempt, false);
+            apply(&mut status, "work", "coder", &rejection);
+            apply(&mut status, "work", "coder", &rejection);
+            assert_eq!(pending(&status, "work", "coder"), vec!["feature"]);
+            assert_eq!(owned(&status, "work", "coder")[0].submissions.len(), attempt as usize);
+            assert!(owned(&status, "work", "coder")[0].submissions.iter().all(|s| s.verdict.as_ref().is_some_and(|v| !v.accepted)));
+        }
+        apply(&mut status, "work", "coder", &submit("feature", rejected + 1));
+        apply(&mut status, "work", "coder", &verdict("feature", rejected, true));
+        assert_eq!(owned(&status, "work", "coder")[0].state, PromiseState::Submitted);
+        apply(&mut status, "work", "coder", &verdict("feature", rejected + 1, true));
+        apply(&mut status, "work", "coder", &submit("feature", rejected + 2));
+        assert!(pending(&status, "work", "coder").is_empty());
+        let encoded = serde_json::to_value(&status).unwrap();
+        assert_eq!(serde_json::from_value::<ConvoyStatus>(encoded).unwrap(), status);
+    }
+    // ADR 0061: an unpromised submission creates a crew-owned promise; a crew
+    // can retract only a crew-sourced promise, with its reason retained.
+    #[hegel::test]
+    fn retraction_by_source(tc: hegel::TestCase) {
+        let source = [PromiseSource::Template, PromiseSource::Dispatch, PromiseSource::Crew]
+            [tc.draw(hegel::generators::integers::<usize>().max_value(2))];
+        let mut status = ConvoyStatus::default();
+        apply(&mut status, "work", "coder", &PromiseOperation::Declare { id: "feature".into(), kind: PromiseKind::Pr, source });
+        apply(&mut status, "work", "coder", &PromiseOperation::Retract { id: "feature".into(), reason: "scope reduced".into() });
+        let promise = &owned(&status, "work", "coder")[0];
+        assert_eq!(promise.state == PromiseState::Retracted, source == PromiseSource::Crew);
+        assert_eq!(promise.retraction_reason.as_deref(), (source == PromiseSource::Crew).then_some("scope reduced"));
+        let mut unpromised = ConvoyStatus::default();
+        apply(&mut unpromised, "work", "coder", &submit("unplanned", 1));
+        assert_eq!(owned(&unpromised, "work", "coder")[0].source, PromiseSource::Crew);
+        assert_eq!(owned(&unpromised, "work", "coder")[0].state, PromiseState::Submitted);
+    }
+    // ADR 0061: an explicit submission can enrich a branch-discovered attempt
+    // without duplicating it or resetting its immutable verdict or timestamp.
+    #[test]
+    fn explicit_submission_enriches_discovered_attempt() {
+        let mut status = ConvoyStatus::default();
+        apply(&mut status, "work", "coder", &submit("feature", 1));
+        let mut enriched = submit("feature", 1);
+        if let PromiseOperation::Submit { submission, .. } = &mut enriched {
+            submission.metadata.insert("commit".into(), "head".into());
+        }
+        apply(&mut status, "work", "coder", &enriched);
+        assert_eq!(owned(&status, "work", "coder")[0].submissions.len(), 1);
+        assert_eq!(owned(&status, "work", "coder")[0].submissions[0].metadata["commit"], "head");
+        apply(&mut status, "work", "coder", &verdict("feature", 1, true));
+        apply(&mut status, "work", "coder", &enriched);
+        assert!(owned(&status, "work", "coder")[0].submissions[0].verdict.as_ref().unwrap().accepted);
+    }
+    // ADR 0021: settled history cannot propose patches that terminal status
+    // ignores, including previous-generation records with unpromised subjects.
+    #[test]
+    fn terminal_history_has_no_observation_patch() {
+        let mut status = ConvoyStatus { phase: super::super::ConvoyPhase::Landed, ..Default::default() };
+        status.discover_subject(
+            pr_subject(1),
+            flotilla_protocol::Relationship::Produces,
+            super::super::SubjectDiscoverySource::Claim,
+            crate::clock::fixed(),
+        );
+        assert!(next_observation(
+            &status,
+            "convoy",
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &[],
+            crate::clock::fixed(),
+            std::time::Duration::from_secs(180)
+        )
+        .is_none());
+    }
+    // ADR 0047: missing additive fields decode as an empty promise set.
+    #[test]
+    fn previous_generation_decodes_without_promises() {
+        let mut value = serde_json::to_value(ConvoyStatus::default()).unwrap();
+        value.as_object_mut().unwrap().remove("promises");
+        assert!(serde_json::from_value::<ConvoyStatus>(value).unwrap().promises.is_empty());
+        let evaluation = serde_json::json!({"mode":"claim_exit", "satisfied": true, "unmet": []});
+        assert!(serde_json::from_value::<crate::SettlementEvaluation>(evaluation).unwrap().promises.is_empty());
+        let submission = serde_json::json!({"reference":"cr/github.com/org/repo/1", "submitted_at":"2026-01-01T00:00:00Z"});
+        let decoded: Submission = serde_json::from_value(submission).unwrap();
+        assert!(decoded.metadata.is_empty());
+        assert!(decoded.verdict.is_none());
+    }
+    // ADR 0061: direct completion and landing patches cannot bypass unfinished
+    // promises, even if preparation happened before the promise was declared.
+    #[test]
+    fn patches_recheck_promises() {
+        let mut status = ConvoyStatus::default();
+        apply(&mut status, "work", "coder", &submit("feature", 1));
+        super::super::controller_patches::settle_with_evidence("merged".into(), Vec::new(), crate::clock::fixed(), None).apply(&mut status);
+        assert_ne!(status.phase, super::super::ConvoyPhase::Landed);
+    }
+    // ADR 0061: ambiguous branch discovery cannot guess which declaration was
+    // fulfilled. The owner explicitly binds a submission to each declared ID.
+    #[test]
+    fn ambiguous_discovery_keeps_declared_obligations_open() {
+        let mut status = ConvoyStatus::default();
+        for id in ["a", "b"] {
+            apply(
+                &mut status,
+                "work",
+                "coder",
+                &PromiseOperation::Declare { id: id.into(), kind: PromiseKind::Pr, source: PromiseSource::Crew },
+            );
+        }
+        let subject = pr_subject(1);
+        let operation = discovered_submission(&status, "work", "coder", &subject, &[], crate::clock::fixed()).unwrap();
+        apply(&mut status, "work", "coder", &operation);
+        assert_eq!(pending(&status, "work", "coder").len(), 3);
+        assert!(owned(&status, "work", "coder").iter().filter(|p| p.id == "a" || p.id == "b").all(|p| p.state == PromiseState::Open));
+        for id in ["a", "b"] {
+            apply(&mut status, "work", "coder", &submit(id, 1));
+        }
+        assert!(owned(&status, "work", "coder").iter().all(|p| p.state == PromiseState::Submitted));
+    }
+
+    // ADR 0061: optimistic preparation never admits completion over a promise,
+    // and a previously prepared command cannot add work after completion won.
+    #[hegel::test]
+    fn promise_completion_patch_races(tc: hegel::TestCase) {
+        let complete_first = tc.draw(hegel::generators::booleans());
+        let mut status = ConvoyStatus::default();
+        status.crew_work.insert(
+            "work".into(),
+            BTreeMap::from([("coder".into(), crate::CrewWorkState::builder().phase(super::super::CrewWorkPhase::Working).build())]),
+        );
+        let completion =
+            super::super::external_patches::mark_crew_completed("work".into(), "coder".into(), crate::clock::fixed(), None, None, None);
+        let submission = submit("feature", 1);
+        if complete_first {
+            completion.apply(&mut status);
+        }
+        let command =
+            super::super::ConvoyStatusPatch::Promise { vessel: "work".into(), role: "coder".into(), operation: submission.clone() };
+        command.apply(&mut status);
+        completion.apply(&mut status);
+        assert_eq!(effect_present(&status, "work", "coder", &submission), !complete_first);
+        assert_eq!(status.crew_work["work"]["coder"].phase == super::super::CrewWorkPhase::Done, complete_first);
+        if !complete_first {
+            apply(&mut status, "work", "coder", &verdict("feature", 1, true));
+            completion.apply(&mut status);
+            assert_eq!(status.crew_work["work"]["coder"].phase, super::super::CrewWorkPhase::Done);
+        }
+        let mut retracted = ConvoyStatus::default();
+        apply(
+            &mut retracted,
+            "work",
+            "coder",
+            &PromiseOperation::Declare { id: "feature".into(), kind: PromiseKind::Pr, source: PromiseSource::Crew },
+        );
+        apply(&mut retracted, "work", "coder", &PromiseOperation::Retract { id: "feature".into(), reason: "reduced".into() });
+        apply(&mut retracted, "work", "coder", &submission);
+        assert!(!effect_present(&retracted, "work", "coder", &submission));
+    }
+
     // ADR 0061: stale forge evidence neither keeps nor rejects an open convoy's
     // submission; refreshing the same resource is sufficient to produce the next
     // verdict. An ended convoy takes the recorded merge or close however old it is.
@@ -878,7 +1570,8 @@ mod tests {
         } else {
             crate::ObservedChangeRequestState::Closed
         };
-        let convoy = owing(vec![promise("feature", PromiseKind::Pr, Some("cr/github.com/org/repo/1"))]);
+        let mut status = ConvoyStatus::default();
+        apply(&mut status, "work", "coder", &submit("feature", 1));
         let now = crate::clock::fixed();
         let name = crate::address::record_name(
             &crate::address::stored_change_request_address("github.com", "org/repo", 1, &[]).expect("change request address"),
@@ -916,73 +1609,31 @@ mod tests {
                 review: crate::ChangeRequestReviewObservation { actionable_at_head: Default::default() },
             }),
         };
-        let due = |record: &crate::ResourceObject<crate::ChangeRequest>| {
-            let recorded = BTreeMap::from([(name.clone(), record.clone())]);
-            due_observations(&convoy, &recorded, &BTreeMap::new(), &[], now, std::time::Duration::from_secs(180))
-        };
-        assert!(due(&record).is_empty(), "stale evidence decides nothing");
-        let ended = ConvoyRead { phase: crate::ConvoyPhase::Abandoned, ..convoy.clone() };
+        let promise = &owned(&status, "work", "coder")[0];
+        assert!(observed_verdict(
+            promise,
+            "coder",
+            &BTreeMap::from([(name.clone(), record.clone())]),
+            &BTreeMap::new(),
+            &[],
+            now,
+            Some(std::time::Duration::from_secs(180))
+        )
+        .is_none());
+        let ended = ConvoyStatus { phase: crate::ConvoyPhase::Abandoned, ..status.clone() };
         let recorded = BTreeMap::from([(name.clone(), record.clone())]);
         assert!(next_ended_observation(&ended, &recorded, &[], now).is_some(), "an ended convoy reads the record as recorded");
-        assert!(next_ended_observation(&convoy, &recorded, &[], now).is_none(), "an open one's is not due that way");
         record.status.as_mut().unwrap().state.observed_at = now;
-        let [due] = due(&record).try_into().expect("one verdict");
-        let accepted = matches!(due.operation, PromiseOperation::Verdict { verdict, .. } if verdict.accepted);
-        assert_eq!(accepted, state == crate::ObservedChangeRequestState::Merged);
-    }
-
-    // ADR 0061 with ADR 0066: a produced change request is submitted against its owner's one open
-    // pr promise, under its own reference where none or several are open, since it cannot say
-    // which was meant. One already submitted in any spelling of its subject is submitted no more.
-    #[test]
-    fn a_produced_change_request_is_submitted_once_where_its_promise_is_clear() {
-        let reference = "cr/github.com/org/repo/1";
-        for (open, id) in [(vec![], reference), (vec!["a"], "a"), (vec!["a", "b"], reference), (vec!["template/pr", "b"], "b")] {
-            let promises = open.iter().map(|id| {
-                let source = if id.starts_with("template") { PromiseSource::Template } else { PromiseSource::Dispatch };
-                Promise { source, ..promise(id, PromiseKind::Pr, None) }
-            });
-            let mut convoy = owing(promises.collect());
-            let mut respelled = pr_subject(1);
-            respelled.source.scope = "Org/repo".into();
-            produces(&mut convoy, respelled.clone());
-            let submitted = |convoy: &ConvoyRead, subject: &flotilla_protocol::Subject| {
-                discovered_submission(convoy, "work", "coder", subject, &[], crate::clock::fixed())
-            };
-            let Some(PromiseOperation::Submit { id: submitted_to, submission: made, .. }) = submitted(&convoy, &respelled) else {
-                panic!("{open:?}: a submission")
-            };
-            assert_eq!((submitted_to.as_str(), made.reference.as_str()), (id, reference), "{open:?}");
-            convoy = owing(vec![promise(id, PromiseKind::Pr, Some(&made.reference))]);
-            for subject in [respelled, pr_subject(1)] {
-                assert_eq!(submitted(&convoy, &subject), None, "{open:?}: submitted already");
-            }
-        }
-    }
-
-    // ADR 0021: an over convoy is observed no further, whatever it produced.
-    #[test]
-    fn an_over_convoy_has_no_observation_due() {
-        let mut convoy = owing(vec![promise("template/pr", PromiseKind::Pr, None)]);
-        convoy.launch.admission.workflow_snapshot.vessels[0].crew[0].deliverer = true;
-        produces(&mut convoy, pr_subject(1));
-        let due = |convoy: &ConvoyRead| {
-            due_observations(convoy, &BTreeMap::new(), &BTreeMap::new(), &[], crate::clock::fixed(), std::time::Duration::from_secs(180))
-                .len()
-        };
-        assert_eq!(due(&convoy), 1);
-        convoy.phase = crate::ConvoyPhase::Landed;
-        assert_eq!(due(&convoy), 0);
-    }
-
-    // ADR 0047: fields added since read as absent from what an older build wrote.
-    #[test]
-    fn an_older_builds_evaluation_and_submission_decode() {
-        let evaluation = serde_json::json!({"mode":"claim_exit", "satisfied": true, "unmet": []});
-        assert!(serde_json::from_value::<crate::SettlementEvaluation>(evaluation).unwrap().promises.is_empty());
-        let submission = serde_json::json!({"reference":"cr/github.com/org/repo/1", "submitted_at":"2026-01-01T00:00:00Z"});
-        let decoded: Submission = serde_json::from_value(submission).unwrap();
-        assert!(decoded.metadata.is_empty() && decoded.verdict.is_none());
+        assert!(observed_verdict(
+            promise,
+            "coder",
+            &BTreeMap::from([(name, record)]),
+            &BTreeMap::new(),
+            &[],
+            now,
+            Some(std::time::Duration::from_secs(180))
+        )
+        .is_some());
     }
 
     fn request(raw: &str) -> flotilla_protocol::DispatchPromiseRequest {
@@ -1158,38 +1809,164 @@ mod tests {
         assert!(error.contains("`work/reviewer` is a tool crew member"), "{error}");
     }
 
-    // ADR 0061 and the owner ruling of #3108: admission gives a seat the promises its template
-    // declares and the dispatch ones addressed to it, a deliverer a PR among them. An agent seat
-    // that would owe nothing owes a template decision ledger, unless its dispatch excluded that or
-    // the convoy is standing; a tool seat and a seat the workflow lacks owe nothing.
+    // Owner ruling (#3108): admission gives every agent seat of a non-standing convoy a promise.
+    // An agent the template and dispatch declare nothing for owes a template decision ledger; a
+    // tool seat, a seat whose dispatch excluded the ledger, and a standing convoy's seats do not.
+    // Seeding again adds nothing.
     #[test]
-    fn admission_gives_each_seat_its_promises() {
-        let mut workflow = sample_workflow(&["idle", "excluded", "tool", "coder", "dispatched"]);
-        let crew = &mut workflow.vessels[0].crew;
-        crew[1].promise_exclusions.push(PromiseKind::DecisionLedger);
-        crew[2].source = crate::CrewSource::Tool { command: "sleep infinity".into() };
-        crew[3].deliverer = true;
-        crew[3].promises.push(crate::TemplatePromise { owner: "coder".into(), kind: PromiseKind::DecisionLedger });
-        let dispatch = [
-            dispatched("api-split", PromiseKind::Pr, "coder"),
-            dispatched("notes", PromiseKind::Pr, "dispatched"),
-            dispatched("stray", PromiseKind::Pr, "designer"),
-        ];
-        for standing in [false, true] {
-            let admitted = admitted_promises(&workflow, &dispatch, standing);
-            let owed = |role: &str| {
-                let owed = owned(&admitted, "work", role);
-                assert!(owed.iter().all(|promise| promise.state == PromiseState::Open && promise.role == role));
-                owed.iter().map(|promise| (promise.id.as_str(), promise.source, promise.kind)).collect::<Vec<_>>()
-            };
-            let ledger = ("template/decision-ledger", PromiseSource::Template, PromiseKind::DecisionLedger);
-            assert_eq!(owed("idle"), if standing { vec![] } else { vec![ledger] });
-            for role in ["excluded", "tool", "designer"] {
-                assert_eq!(owed(role), vec![], "{role}");
-            }
-            let pr = ("template/pr", PromiseSource::Template, PromiseKind::Pr);
-            assert_eq!(owed("coder"), vec![pr, ledger, ("api-split", PromiseSource::Dispatch, PromiseKind::Pr)]);
-            assert_eq!(owed("dispatched"), vec![("notes", PromiseSource::Dispatch, PromiseKind::Pr)]);
+    fn an_agent_seat_owing_nothing_gets_a_template_decision_ledger() {
+        let agent = |role: &str| {
+            crate::CrewSpec::builder()
+                .role(role.to_string())
+                .source(crate::CrewSource::Agent { selector: crate::Selector::for_capability("code"), prompt: None, brief_template: None })
+                .build()
+        };
+        let mut excluded = agent("excluded");
+        excluded.promise_exclusions.push(PromiseKind::DecisionLedger);
+        let tool = crate::CrewSpec::builder()
+            .role("tool".to_string())
+            .source(crate::CrewSource::Tool { command: "sleep infinity".into() })
+            .build();
+        let mut owing = agent("owing");
+        owing.promises.push(crate::TemplatePromise { owner: "owing".into(), kind: PromiseKind::Pr });
+        let status = ConvoyStatus {
+            workflow_snapshot: Some(crate::WorkflowSnapshot {
+                cascade: None,
+                exit: None,
+                turn_delivery: Default::default(),
+                stall_nudges: Default::default(),
+                supervision: None,
+                vessels: vec![crate::VesselRequirement::builder()
+                    .name("work".to_string())
+                    .crew(vec![agent("idle"), excluded, tool, owing, agent("dispatched")])
+                    .build()],
+            }),
+            ..Default::default()
+        };
+        let dispatch = vec![dispatched("notes", PromiseKind::Pr, "dispatched")];
+        let seeded = |standing| {
+            admitted_declarations(&dispatch, &status, standing)
+                .into_iter()
+                .map(|(_, role, operation)| match operation {
+                    PromiseOperation::Declare { id, kind, source } => (role, id, kind, source),
+                    other => panic!("{other:?}"),
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            seeded(false),
+            vec![
+                ("owing".into(), "template/pr".into(), PromiseKind::Pr, PromiseSource::Template),
+                ("dispatched".into(), "notes".into(), PromiseKind::Pr, PromiseSource::Dispatch),
+                ("idle".into(), "template/decision-ledger".into(), PromiseKind::DecisionLedger, PromiseSource::Template),
+            ]
+        );
+        assert!(seeded(true).iter().all(|(role, ..)| role != "idle"), "a standing convoy's seats owe nothing by default");
+        let mut admitted = status.clone();
+        for (vessel, role, operation) in admitted_declarations(&dispatch, &status, false) {
+            apply(&mut admitted, &vessel, &role, &operation);
         }
+        assert!(admitted_declarations(&dispatch, &admitted, false).is_empty());
+    }
+
+    // ADR 0061: Bootstrap seeds frozen dispatch promises beside template ones,
+    // open and dispatch-sourced, under the label the crew submits against.
+    // Re-seeding is idempotent, including after handoff moves (and renames)
+    // the promise, and finished crew never receive new obligations.
+    #[test]
+    fn bootstrap_seeds_dispatch_promises_idempotently() {
+        let workflow = crate::implement_review_workflow_spec();
+        let dispatch =
+            vec![dispatched("api-split", PromiseKind::Pr, "coder"), dispatched("notes", PromiseKind::DecisionLedger, "reviewer")];
+        let pending = || crate::CrewWorkState::builder().phase(super::super::CrewWorkPhase::Pending).build();
+        let mut status = ConvoyStatus::default();
+        super::super::controller_patches::bootstrap(
+            crate::WorkflowSnapshot {
+                cascade: None,
+                exit: workflow.exit,
+                turn_delivery: workflow.turn_delivery,
+                stall_nudges: workflow.stall_nudges,
+                supervision: workflow.supervision,
+                vessels: workflow.vessels,
+            },
+            "implement-review".into(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            BTreeMap::from([("work".into(), BTreeMap::from([("coder".into(), pending()), ("reviewer".into(), pending())]))]),
+            dispatch.clone(),
+            false,
+            super::super::ConvoyPhase::Pending,
+            None,
+        )
+        .apply(&mut status);
+        let summary = |status: &ConvoyStatus, role: &str| {
+            owned(status, "work", role).iter().map(|p| (p.id.clone(), p.source, p.kind, p.state)).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            summary(&status, "coder"),
+            vec![
+                ("template/pr".into(), PromiseSource::Template, PromiseKind::Pr, PromiseState::Open),
+                ("template/decision-ledger".into(), PromiseSource::Template, PromiseKind::DecisionLedger, PromiseState::Open),
+                ("api-split".into(), PromiseSource::Dispatch, PromiseKind::Pr, PromiseState::Open),
+            ]
+        );
+        assert_eq!(
+            summary(&status, "reviewer"),
+            vec![
+                ("template/decision-ledger".into(), PromiseSource::Template, PromiseKind::DecisionLedger, PromiseState::Open),
+                ("notes".into(), PromiseSource::Dispatch, PromiseKind::DecisionLedger, PromiseState::Open),
+            ]
+        );
+        assert!(admitted_declarations(&dispatch, &status, false).is_empty());
+        // An old-store handoff renamed a moved promise that collided at its target, as statuses
+        // stored before the engine's Reassign hold; it is still seeded.
+        let mut collided = status.clone();
+        apply(
+            &mut collided,
+            "work",
+            "reviewer",
+            &PromiseOperation::Declare { id: "api-split".into(), kind: PromiseKind::Pr, source: PromiseSource::Crew },
+        );
+        let crew = collided.promises.get_mut("work").unwrap();
+        let coder = crew.get_mut("coder").unwrap();
+        let mut moved = coder.remove(coder.iter().position(|p| p.id == "api-split").unwrap());
+        (moved.id, moved.role) = ("handoff/coder/api-split/1".into(), "reviewer".into());
+        crew.get_mut("reviewer").unwrap().push(moved);
+        assert!(owned(&collided, "work", "reviewer")
+            .iter()
+            .any(|p| p.id == "handoff/coder/api-split/1" && p.source == PromiseSource::Dispatch));
+        assert!(admitted_declarations(&dispatch, &collided, false)
+            .iter()
+            .all(|(_, _, operation)| !matches!(operation, PromiseOperation::Declare { source: PromiseSource::Dispatch, .. })));
+        // Finished crew are skipped; promises outside the snapshot are ignored.
+        let mut fresh = status.clone();
+        fresh.promises.clear();
+        fresh.crew_work.get_mut("work").unwrap().get_mut("coder").unwrap().phase = super::super::CrewWorkPhase::Done;
+        let stray = DispatchPromise { label: "stray".into(), kind: PromiseKind::Pr, vessel: "work".into(), role: "designer".into() };
+        let seeded = admitted_declarations(&[dispatch.clone(), vec![stray]].concat(), &fresh, false);
+        assert_eq!(
+            seeded.iter().map(|(vessel, role, _)| format!("{vessel}/{role}")).collect::<Vec<_>>(),
+            vec!["work/reviewer", "work/reviewer"]
+        );
+    }
+
+    // ADR 0061: unknown retractions/verdicts and stale replay are true no-ops,
+    // preserving status equality for optimistic write suppression.
+    #[hegel::test]
+    fn unknown_and_stale_operations_preserve_status(tc: hegel::TestCase) {
+        let target = tc.draw(hegel::generators::integers::<usize>().max_value(2));
+        let retract = tc.draw(hegel::generators::booleans());
+        let mut status = ConvoyStatus::default();
+        apply(&mut status, "work", "coder", &submit("feature", 1));
+        let (vessel, role) = [("unknown", "coder"), ("work", "unknown"), ("work", "coder")][target];
+        let before = status.clone();
+        let operation =
+            if retract { PromiseOperation::Retract { id: "unknown".into(), reason: "unused".into() } } else { verdict("unknown", 1, true) };
+        apply(&mut status, vessel, role, &operation);
+        assert_eq!(status, before);
+        apply(&mut status, "work", "coder", &verdict("feature", 1, true));
+        let before = status.clone();
+        apply(&mut status, "work", "coder", &verdict("feature", 1, true));
+        assert_eq!(status, before);
     }
 }

@@ -37,12 +37,11 @@ use flotilla_engine_convoys::convoys::Convoys;
 use flotilla_engine_store::follow::Followed;
 use flotilla_provisioning::engine::controller::{homed_here, Policy, Runner, Trigger};
 use flotilla_resources::{
-    convoy_reads,
     convoy_records::{ConvoyMemory, ConvoyNotes},
     host_records::HostRecords,
     lifecycle_reads::LifecycleReads,
     lifecycle_reads::RecordChange,
-    unreadable::refused_by,
+    unreadable::{no_convoy, refused_by},
     Host, Resource, ResourceError,
 };
 use flotilla_schema::{reads::carry, Identity, KindCode, Timestamp};
@@ -81,6 +80,7 @@ pub(super) struct FollowedKinds {
 
 pub(super) struct ConvoyPolicy {
     reconciler: Arc<ConvoyReconciler>,
+    namespace: String,
     home: Arc<Convoys>,
     /// What a followed launch is read through.
     reads: Arc<dyn LifecycleReads>,
@@ -111,6 +111,7 @@ impl ConvoyPolicy {
 
     pub(super) fn new(
         reconciler: ConvoyReconciler,
+        namespace: String,
         home: Arc<Convoys>,
         reads: Arc<dyn LifecycleReads>,
         evidence: Vec<(KindCode, &'static str)>,
@@ -124,6 +125,7 @@ impl ConvoyPolicy {
         };
         Ok(Self {
             reconciler: Arc::new(reconciler),
+            namespace,
             home,
             reads,
             codes,
@@ -218,19 +220,23 @@ impl ConvoyPolicy {
 
     fn pass(&mut self, runner: &mut Runner<Pass>, name: &str) {
         self.running += 1;
-        let (reconciler, reads, owned) = (Arc::clone(&self.reconciler), Arc::clone(&self.reads), name.to_owned());
+        let (reconciler, reads, namespace, owned) =
+            (Arc::clone(&self.reconciler), Arc::clone(&self.reads), self.namespace.clone(), name.to_owned());
         let cause = self.causes.remove(name).unwrap_or("unknown");
         let span = info_span!("engine_controller.pass", kind = "Convoy", name, cause);
         runner.spawn(
             name,
             async move {
-                // This home's launch, read by key.
-                let read = tokio::task::spawn_blocking(carry(move || convoy_reads::here(reads.as_ref(), &owned)))
-                    .await
-                    .map_err(|error| ResourceError::other(error.to_string()))?
-                    .map_err(ResourceError::other)?;
+                // This home's launch, composed from its records by key.
+                let read = tokio::task::spawn_blocking(carry(move || {
+                    flotilla_resources::convoy_compose::compose(reads.as_ref(), &namespace, &owned, None)
+                }))
+                .await
+                .map_err(|error| ResourceError::other(error.to_string()))?
+                .map_err(ResourceError::other)?;
                 let Some(convoy) = read else { return Ok(None) };
-                Ok(Some(reconciler.pass(&convoy).await?.requeue_after()))
+                no_convoy([&convoy.object]).map_err(ResourceError::other)?;
+                Ok(Some(reconciler.pass(&convoy.object).await?.requeue_after()))
             }
             .instrument(span),
         );

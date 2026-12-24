@@ -8,23 +8,22 @@
 //! at this home over a temp-file decided store (WAL, as the daemon opens it). Each has two crews,
 //! a deliverer `coder` with `template/pr` and a `reviewer` with nothing.
 //!
-//! Per-event cost, each through [`ConvoyEngine`] and so including the mapping of its record and the
+//! Per-event cost, each through [`ConvoyEngine`] and so including the old-shape mapping and the
 //! engine edges under one writer lock: admission, the crew's `Submit`, the observed `Keep` and
-//! `Deliver`. Per-query cost: one keyed read of a convoy's record.
+//! `Deliver`. Per-query cost: a reader's view of one convoy's promises, one keyed engine read
+//! mapped into the old shape (#3587 layer 8).
 //!
 //! The write path never lists: each step is a keyed engine read; peak memory is the process's
 //! `VmHWM`.
 
 use std::{collections::BTreeMap, sync::Arc, time::Instant};
 
-use flotilla_engine_convoys::{convoy_engine::ConvoyEngine, convoy_records::EngineConvoyRecords, convoys::Convoys};
-use flotilla_engine_convoys_testkit::{convoy, workflow};
-use flotilla_engine_messages::awaiting::OpenAwaiting;
+use flotilla_engine_convoys::{convoy_engine::ConvoyEngine, convoys::Convoys};
 use flotilla_resources::{
     convoy::engine::{Actor, EngineConvoys},
-    convoy_records::{ConvoyRecord, ConvoyRecords},
-    promises::{PromiseKind, PromiseOperation, PromiseSource, Submission, SubmissionVerdict},
-    ConvoySpec, CrewSource, CrewSpec, Forge, ReadResourceList, VesselRequirement, WorkflowSnapshot,
+    promises::{self, PromiseKind, PromiseOperation, PromiseSource, Submission, SubmissionVerdict},
+    Convoy, ConvoyPhase, ConvoySpec, ConvoyStatus, CrewSource, CrewSpec, CrewWorkPhase, CrewWorkState, Forge, ObjectMeta, ReadResourceList,
+    ResourceObject, VesselRequirement, WorkflowSnapshot,
 };
 use flotilla_schema_sqlite::stream::Service;
 use flotilla_store::ViewSnapshot;
@@ -32,11 +31,36 @@ use flotilla_store_testkit::{fixed_now, VirtualClock};
 
 const NAMESPACE: &str = "flotilla";
 
-fn template() -> WorkflowSnapshot {
+fn status() -> ConvoyStatus {
     let crew = |role: &str, deliverer| {
         CrewSpec::builder().role(role.to_string()).source(CrewSource::Tool { command: "bench".into() }).deliverer(deliverer).build()
     };
-    workflow(vec![VesselRequirement::builder().name("work".to_string()).crew(vec![crew("coder", true), crew("reviewer", false)]).build()])
+    let mut status = ConvoyStatus {
+        phase: ConvoyPhase::Active,
+        workflow_snapshot: Some(WorkflowSnapshot {
+            cascade: None,
+            exit: None,
+            turn_delivery: Default::default(),
+            stall_nudges: Default::default(),
+            supervision: None,
+            vessels: vec![VesselRequirement::builder()
+                .name("work".to_string())
+                .crew(vec![crew("coder", true), crew("reviewer", false)])
+                .build()],
+        }),
+        crew_work: BTreeMap::from([(
+            "work".to_string(),
+            ["coder", "reviewer"]
+                .into_iter()
+                .map(|role| (role.to_string(), CrewWorkState::builder().phase(CrewWorkPhase::Working).build()))
+                .collect(),
+        )]),
+        ..Default::default()
+    };
+    for (vessel, role, operation) in promises::admitted_declarations(&[], &status, false) {
+        promises::apply(&mut status, &vessel, &role, &operation);
+    }
+    status
 }
 
 fn peak_kib() -> u64 {
@@ -66,21 +90,32 @@ async fn convoy_write_path_at_the_ceiling() {
     // The built-in forges alone.
     let mut forges = ViewSnapshot::new(None);
     forges.insert::<Forge>(NAMESPACE, ReadResourceList { items: Vec::new() }).expect("forges");
-    let engine = ConvoyEngine::new(Arc::clone(&convoys), forges.listed(), NAMESPACE, Arc::new(VirtualClock::new(fixed_now())));
+    let engine = ConvoyEngine::new(Arc::clone(&convoys), forges.listed(), Arc::new(VirtualClock::new(fixed_now())));
 
-    let stalls = OpenAwaiting::open(&service).expect("open awaiting");
-    let records = EngineConvoyRecords::new("home-a", Arc::clone(&service), Arc::default(), stalls).expect("records");
-    let mut local: Vec<ConvoyRecord> = (0..total)
-        .map(|index| {
-            let spec = ConvoySpec::builder().workflow_ref("w".to_string()).project_ref(format!("project-{}", index % 100)).build();
-            ConvoyRecord { home: "home-a".into(), ..convoy(&format!("convoy-{index:05}"), spec, template()) }
+    let template = status();
+    let mut local: Vec<ResourceObject<Convoy>> = (0..total)
+        .map(|index| ResourceObject {
+            metadata: ObjectMeta {
+                name: format!("convoy-{index:05}"),
+                namespace: NAMESPACE.to_owned(),
+                resource_version: "1".to_owned(),
+                labels: Default::default(),
+                annotations: Default::default(),
+                owner_references: Vec::new(),
+                finalizers: Vec::new(),
+                deletion_timestamp: None,
+                creation_timestamp: fixed_now(),
+                merge: None,
+            },
+            spec: ConvoySpec::builder().workflow_ref("w".to_string()).project_ref(format!("project-{}", index % 100)).build(),
+            status: Some(template.clone()),
         })
         .collect();
 
     let started = Instant::now();
     for convoy in &mut local {
         // Each convoy is admitted as its reserved launch, and read by it from then on.
-        convoy.name = engine.reserve(&convoy.launch_of).await.expect("reserve");
+        convoy.metadata.name = engine.reserve(&convoy.metadata.name).await.expect("reserve");
         engine.admit_reserved(convoy, &[]).await.expect("admit");
     }
     report("admit", started, local.len());
@@ -116,9 +151,9 @@ async fn convoy_write_path_at_the_ceiling() {
 
     let started = Instant::now();
     for convoy in &local {
-        assert!(records.get(&convoy.name, None).expect("read").is_some(), "held");
+        assert!(engine.promises(convoy, None).expect("read").is_some(), "held");
     }
-    report("read the convoy's record", started, local.len());
+    report("read the engine's promises", started, local.len());
 
     let started = Instant::now();
     for convoy in &local {

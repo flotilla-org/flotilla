@@ -128,6 +128,7 @@ pub(crate) fn kinds_of(engine: &flotilla_provisioning_testkit::EngineReads) -> c
         hosts: reads.listed(),
         fulfilment_kinds: reads.listed(),
         workflow_templates: reads.listed(),
+        convoys: reads.listed(),
         convoy_ensures: reads.listed(),
         crew_defaults: reads.listed(),
         designations: reads.listed(),
@@ -138,9 +139,4 @@ pub(crate) fn kinds_of(engine: &flotilla_provisioning_testkit::EngineReads) -> c
         crews: engine.lifecycle(),
         dispatch_weights: reads.listed(),
     }
-}
-
-/// [`kinds_of`] a home that admits convoys: its crews are read beside its convoys.
-pub(crate) fn home_kinds(home: &flotilla_engine_convoys_testkit::EngineHome) -> crate::kinds::AdmissionKinds {
-    crate::kinds::AdmissionKinds { crews: Arc::clone(home.convoys.reads()), ..kinds_of(&home.engine) }
 }

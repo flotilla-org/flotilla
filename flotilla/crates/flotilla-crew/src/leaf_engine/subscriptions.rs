@@ -3,17 +3,14 @@ use std::sync::atomic::Ordering;
 use std::{
     collections::{HashMap, HashSet},
     future::Future,
-    sync::Arc,
     time::Duration,
 };
 
 use flotilla_protocol::{DaemonEvent, LeafAddress, LeafFire, LeafWaitFailure, WaitSubscriptionRequest};
 use flotilla_resources::{
-    admit_leaf,
-    convoy_reads::{self, ConvoyRead},
-    evaluate_leaf,
+    admit_leaf, evaluate_leaf,
     vessel_reads::{self, VesselRead},
-    Artifact, ArtifactLeafSubject, ChangeRequest, ChangeRequestLeafSubject, ConvoyLeafSubject, ForgeSpec, Issue, IssueLeafSubject,
+    Artifact, ArtifactLeafSubject, ChangeRequest, ChangeRequestLeafSubject, Convoy, ConvoyLeafSubject, ForgeSpec, Issue, IssueLeafSubject,
     LeafMaker, ReadResourceList, ResourceError, ResourceObject, ThreeValue, VesselLeafSubject, WorkLeafSubject,
 };
 
@@ -228,7 +225,8 @@ impl LeafSubscriptionTable {
                 LeafWatcher::TurnDelivery { convoy, source, .. } => subjects
                     .convoys
                     .get(convoy)
-                    .and_then(|convoy| convoy.notes.turn_deliveries.get(source))
+                    .and_then(|convoy| convoy.status.as_ref())
+                    .and_then(|status| status.turn_deliveries.get(source))
                     .and_then(|delivery| delivery.failure.as_ref())
                     .filter(|failure| failure.kind == flotilla_resources::TurnDeliveryFailureKind::Transient)
                     .map(|failure| failure.retry_at)
@@ -269,10 +267,7 @@ impl LeafSubscriptionTable {
                 };
             }
             match address.kind {
-                ObjectKind::Convoy => {
-                    let convoy = convoy_reads::get(self.inner.lifecycle_reads.as_ref(), &address.name).map_err(ResourceError::other)?;
-                    subjects.convoys.extend(convoy.map(|convoy| (address.name.clone(), Arc::new(convoy))));
-                }
+                ObjectKind::Convoy => load!(convoys, convoys),
                 ObjectKind::Vessel => {
                     let vessel = vessel_reads::get(self.inner.lifecycle_reads.as_ref(), &address.name).map_err(ResourceError::other)?;
                     subjects.vessels.extend(vessel.map(|vessel| (address.name.clone(), vessel)));
@@ -327,7 +322,7 @@ impl LeafSubscriptionTable {
 }
 #[derive(Default)]
 pub(super) struct OwnedLeafSubjects {
-    convoys: HashMap<String, Arc<ConvoyRead>>,
+    convoys: HashMap<String, ResourceObject<Convoy>>,
     vessels: HashMap<String, VesselRead>,
     change_requests: HashMap<String, ResourceObject<ChangeRequest>>,
     issues: HashMap<String, ResourceObject<Issue>>,
@@ -347,7 +342,7 @@ impl OwnedLeafSubjects {
 }
 
 pub(super) struct LeafSubjects<'a> {
-    pub(super) convoys: &'a HashMap<String, Arc<ConvoyRead>>,
+    pub(super) convoys: &'a HashMap<String, ResourceObject<Convoy>>,
     pub(super) vessels: &'a HashMap<String, VesselRead>,
     pub(super) change_requests: &'a HashMap<String, ResourceObject<ChangeRequest>>,
     pub(super) issues: &'a HashMap<String, ResourceObject<Issue>>,
@@ -369,7 +364,7 @@ pub(super) fn evaluate_row(
     for leaf in &row.leaves {
         let evaluation = match &leaf.address {
             LeafAddress::Convoy { name } => {
-                let subject = convoys.get(name).map(|convoy| ConvoyLeafSubject(convoy));
+                let subject = convoys.get(name).map(ConvoyLeafSubject);
                 evaluate_leaf(leaf, subject.as_ref().map(|subject| subject as &dyn flotilla_resources::LeafSubject), row.freshness_demand)?
             }
             LeafAddress::Vessel { name } => {
@@ -377,9 +372,9 @@ pub(super) fn evaluate_row(
                 evaluate_leaf(leaf, subject.as_ref().map(|subject| subject as &dyn flotilla_resources::LeafSubject), row.freshness_demand)?
             }
             LeafAddress::Work { convoy, work } => {
-                let subject = convoys
-                    .get(convoy)
-                    .and_then(|convoy| convoy.work.get(work).map(|state| WorkLeafSubject { work: state, crew: convoy.crew.get(work) }));
+                let subject = convoys.get(convoy).and_then(|convoy| convoy.status.as_ref()).and_then(|status| {
+                    status.work.get(work).map(|work_state| WorkLeafSubject { work: work_state, crew: status.crew_work.get(work) })
+                });
                 evaluate_leaf(leaf, subject.as_ref().map(|subject| subject as &dyn flotilla_resources::LeafSubject), row.freshness_demand)?
             }
             LeafAddress::ChangeRequest { .. } => {

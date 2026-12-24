@@ -1,5 +1,4 @@
 use super::*;
-use flotilla_resources::convoy_reads;
 
 /// Sends everything `source`'s decided store holds of its own home to `target`'s, as its log
 /// arrives at a peer.
@@ -231,20 +230,20 @@ pub(super) async fn remote_shared_clone_placement_reaches_running(docker: bool) 
         .expect("convoy create command should start");
     let created = wait_for_command_result(&mut rx, create_id).await;
     assert!(matches!(created, CommandValue::ConvoyCreated { .. }), "{created:?}");
-    let convoy_name = convoy_record_name(&kiwi, "remote-placement");
+    let convoy_name = convoy_record_name(&kiwi.resource_reads(), "remote-placement").await;
     assert_eq!(created, created_launch("remote-placement", &convoy_name));
-    let convoys = kiwi.lifecycle_reads();
+    let convoys = kiwi.resource_reads().listed::<Convoy>();
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
-        let running = convoy_reads::held(convoys.as_ref(), &convoy_name).ok().is_some_and(|status| {
+        let running = convoys.get(NAMESPACE, &convoy_name).await.ok().and_then(|convoy| convoy.status).is_some_and(|status| {
             status.phase == ConvoyPhase::Active && status.work.get("work").is_some_and(|work| work.phase == WorkPhase::Running)
         });
         if running {
             break;
         }
         if tokio::time::Instant::now() >= deadline {
-            let kiwi_convoy = convoy_reads::held(convoys.as_ref(), &convoy_name).expect("kiwi Convoy");
+            let kiwi_convoy = convoys.get(NAMESPACE, &convoy_name).await.expect("kiwi Convoy");
             let kiwi_vessels = flotilla_resources::vessel_reads::listed(kiwi.lifecycle_reads().as_ref()).expect("kiwi Vessels");
             let feta_vessels = flotilla_resources::vessel_reads::listed(feta.lifecycle_reads().as_ref()).expect("feta Vessels");
             let feta_clones = feta.lifecycle_reads().clones().and_then(|clones| clones.here());

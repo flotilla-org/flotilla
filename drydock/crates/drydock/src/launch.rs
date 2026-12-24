@@ -17,7 +17,7 @@ use std::{
 pub fn build_tools_digest() -> Result<&'static str, Error> {
     match env!("DRYDOCK_TOOLS_IMAGE") {
         "unpublished" => Err(refused(
-            "the tools image has not been published yet; run the operator tools-image publish workflow and merge its pin PR, or rebuild with DRYDOCK_TOOLS_IMAGE set to a published registry/name@sha256 reference",
+            "the tools image has not been published yet; run the operator tools-image publish workflow and check in the address it names, or rebuild with DRYDOCK_TOOLS_IMAGE set to a published registry/name@sha256 reference",
         )),
         reference => Ok(reference),
     }

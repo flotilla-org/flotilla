@@ -213,7 +213,7 @@ impl TrackerDelivery {
             .build()
             .with_subjects(vec![issue], None)
             .expect("subjects");
-        let launch = admit_convoy(&self.daemon, convoy(name, spec, credential_work(requirement))).await;
+        let launch = admit_convoy(&self.daemon, convoy(NAMESPACE, name, spec, credential_work(requirement))).await;
         let fixture = engine(&self.daemon);
         let host = self.daemon.local_host_id().expect("local host").to_string();
         let vessel = fixture.vessels.request(&launch, "work", &host);
@@ -412,13 +412,16 @@ async fn a_containers_own_environment_names_the_bot_of_its_app() {
 }
 
 /// A frozen workflow whose one vessel is `requirement`.
-fn credential_work(requirement: VesselRequirement) -> flotilla_resources::WorkflowSnapshot {
-    flotilla_resources::WorkflowSnapshot {
-        cascade: None,
-        stall_nudges: Default::default(),
-        supervision: None,
-        exit: None,
-        turn_delivery: Default::default(),
-        vessels: vec![requirement],
+fn credential_work(requirement: VesselRequirement) -> ConvoyStatus {
+    ConvoyStatus {
+        workflow_snapshot: Some(flotilla_resources::WorkflowSnapshot {
+            cascade: None,
+            stall_nudges: Default::default(),
+            supervision: None,
+            exit: None,
+            turn_delivery: Default::default(),
+            vessels: vec![requirement],
+        }),
+        ..ConvoyStatus::default()
     }
 }

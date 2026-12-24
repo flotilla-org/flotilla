@@ -4,12 +4,10 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use flotilla_protocol::{CrewCommandContext, PrincipalRef, ResourceRef};
+use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
     convoy::engine::{EngineConvoyPath, EngineConvoys},
-    convoy_notes::NotePatch,
-    convoy_reads::{self, ConvoyRead},
-    lifecycle_reads::LifecycleReads,
-    ConvoyPhase, CrewWorkPhase, HoldAct, WorkflowSnapshot,
+    external_patches as convoy_external_patches, Convoy as ResourceConvoy, ConvoyPhase, CrewWorkPhase, HoldAct, WorkflowSnapshot,
 };
 use tokio::sync::RwLock;
 
@@ -79,7 +77,7 @@ async fn cross_vessel_handoff_case(remote: bool, publication_fails: bool, receiv
     if receiver_phase == CrewWorkPhase::Done {
         held.engine.keep(&launch, "review", "reviewer").await;
     }
-    assert_eq!(held.convoy().crew["review"]["reviewer"].phase, receiver_phase);
+    assert_eq!(held.convoy().await.status.expect("status").crew_work["review"]["reviewer"].phase, receiver_phase);
     // A remote receiver home keeps its own Message store; it reads the same declarations.
     let messages = if remote {
         EngineMessagesHome::open_reading("remote", "flotilla", &surface, Arc::clone(held.engine.convoys().reads()))
@@ -94,34 +92,36 @@ async fn cross_vessel_handoff_case(remote: bool, publication_fails: bool, receiv
         crew.set_resource_intent_publisher(Arc::downgrade(&publisher));
     }
     let context = CrewCommandContext::builder().convoy(launch.clone()).vessel_ref(held.vessel.clone()).role("coder".into()).build();
-    let convoy = held.convoy();
+    let convoy = held.convoy().await;
     let carry = MessageReference::ControlRecord {
         resource: ResourceRef::new("flotilla.work/v1", "Convoy", "flotilla", &launch),
-        revision: convoy.revision(),
+        revision: convoy.metadata.resource_version.clone(),
     };
     // What the handoff carries, typed: the convoy at its revision, which the view spells as `carry`.
     let carried = flotilla_address::Reference {
         address: flotilla_resources::convoy::engine::convoy_reference_address(&launch, "flotilla").expect("convoy address"),
-        revision: flotilla_address::Revision::new(convoy.revision()).expect("revision"),
+        revision: flotilla_address::Revision::new(convoy.metadata.resource_version.clone()).expect("revision"),
     };
     let reviewer = held.receiver("review", "reviewer");
     let short = format!("{launch}/review/reviewer");
     if publication_fails {
-        let before = held.convoy();
+        let before = held.convoy().await.status;
         for _ in 0..repeats {
-            crew.handoff_with(&context, &short, "review this", vec![carried.clone()], &[], &catalog(&surface))
+            crew.handoff_with(&context, &short, "review this", vec![carried.clone()], &[], &catalog(&surface, held.engine.reads()))
                 .await
                 .expect_err("receiver publication fails");
-            assert_eq!(held.convoy(), before);
+            assert_eq!(held.convoy().await.status, before);
             assert!(home.messages.views().await.expect("inbox").is_empty());
         }
         return;
     }
     for index in 0..repeats {
         let target = if index % 2 == 0 { short.as_str() } else { reviewer.as_str() };
-        crew.handoff_with(&context, target, "review this", vec![carried.clone()], &[], &catalog(&surface)).await.expect("handoff");
+        crew.handoff_with(&context, target, "review this", vec![carried.clone()], &[], &catalog(&surface, held.engine.reads()))
+            .await
+            .expect("handoff");
         // The handoff delivers the reviewer its task: it is wanted running, and its vessel starts it.
-        assert!(held.convoy().crew["review"]["reviewer"].task_assigned);
+        assert!(held.convoy().await.status.expect("status").crew_work["review"]["reviewer"].task_assigned);
         // The crew's view of a local Message spells its receiver by the vessel that holds it.
         let records: Vec<_> = home.messages.views().await.expect("receiver inbox").into_iter().map(|read| read.object).collect();
         assert_eq!(records.len(), index + 1, "each handoff is distinct even when its body repeats");
@@ -134,9 +134,9 @@ async fn cross_vessel_handoff_case(remote: bool, publication_fails: bool, receiv
         }
     }
     for invalid in [format!("{launch}/missing/reviewer"), "other/review/reviewer".into(), "principal:operator".into(), "coder".into()] {
-        crew.handoff(&context, &invalid, "review", &catalog(&surface)).await.expect_err("invalid crew target");
+        crew.handoff(&context, &invalid, "review", &catalog(&surface, held.engine.reads())).await.expect_err("invalid crew target");
     }
-    crew.handoff(&context, &short, "", &catalog(&surface)).await.expect_err("empty handoff");
+    crew.handoff(&context, &short, "", &catalog(&surface, held.engine.reads())).await.expect_err("empty handoff");
     assert_eq!(home.messages.views().await.expect("inbox").len(), repeats);
 }
 
@@ -164,14 +164,17 @@ async fn a_handoff_passes_a_given_up_launch_for_its_relaunch() {
     engine.fixture().terminals.give_up(&gave_up, "provider registry unavailable for environment resume-env");
     let context = CrewCommandContext::builder().convoy(held.launch.clone()).vessel_ref(held.vessel.clone()).role("coder".into()).build();
     let target = format!("{}/review/reviewer", held.launch);
-    let error = crew.handoff(&context, &target, "review this", &catalog(&reads)).await.expect_err("a lone given-up holder");
+    let error =
+        crew.handoff(&context, &target, "review this", &catalog(&reads, held.engine.reads())).await.expect_err("a lone given-up holder");
     assert!(error.contains("failed provisioning and cannot be revived"), "{error}");
 
     engine.fixture().vessels.step(&first, VesselStep::Lost { reason: "its environment disappeared".into() });
     let relaunched = engine.vessel(&held.launch, "review", "resume-env");
     assert_ne!(relaunched, first);
     engine.launch_session(&TerminalsFixture::agent(&relaunched, "reviewer", "resume-env"));
-    crew.handoff(&context, &target, "review this", &catalog(&reads)).await.expect("the relaunch's live session holds the role");
+    crew.handoff(&context, &target, "review this", &catalog(&reads, held.engine.reads()))
+        .await
+        .expect("the relaunch's live session holds the role");
 }
 
 // Behaviour: a handoff no holder will come for is refused, and its sender's seat stalls with the
@@ -187,12 +190,13 @@ async fn a_handoff_no_holder_will_come_for_stalls_its_sender() {
     engine.fixture().terminals.give_up(&gave_up, "provider registry unavailable for environment resume-env");
     let context = CrewCommandContext::builder().convoy(held.launch.clone()).vessel_ref(held.vessel.clone()).role("coder".into()).build();
     let target = format!("{}/review/reviewer", held.launch);
-    let error = crew.handoff(&context, &target, "review this", &catalog(&reads)).await.expect_err("no holder will come");
+    let error =
+        crew.handoff(&context, &target, "review this", &catalog(&reads, held.engine.reads())).await.expect_err("no holder will come");
     assert!(error.contains("failed provisioning and cannot be revived"), "{error}");
 
-    let convoy = held.convoy();
-    assert_eq!(convoy.crew["work"]["coder"].phase, CrewWorkPhase::Stalled);
-    let stalled = convoy.notes.stalls.about(Some(("work", "coder"))).cloned().expect("the sender's own stall");
+    let status = held.convoy().await.status.expect("status");
+    assert_eq!(status.crew_work["work"]["coder"].phase, CrewWorkPhase::Stalled);
+    let stalled = status.stalls.about(Some(("work", "coder"))).cloned().expect("the sender's own stall");
     assert_eq!(stalled.source, flotilla_resources::StallEvidenceSource::Crew);
     assert_eq!(stalled.reason, Some(flotilla_protocol::StallReason::Other));
     assert!(stalled.leaves.iter().any(|leaf| leaf.field_path == ".crew.coder.phase"), "{stalled:?}");
@@ -206,7 +210,7 @@ async fn a_handoff_no_holder_will_come_for_stalls_its_sender() {
 async fn a_system_turn_no_holder_will_come_for_tells_the_operator() {
     let (crew, _reads, _probe, held) = shaped_fixture(CrewWorkPhase::Working, with_review(true)).await;
     held.engine.keep(&held.launch, "review", "reviewer").await;
-    assert_eq!(held.convoy().crew["review"]["reviewer"].phase, CrewWorkPhase::Done);
+    assert_eq!(held.convoy().await.status.expect("status").crew_work["review"]["reviewer"].phase, CrewWorkPhase::Done);
     let request = crate::leaf_engine::CrewTurnIntent::builder()
         .namespace("flotilla".into())
         .convoy(held.launch.clone())
@@ -233,8 +237,8 @@ async fn a_system_turn_no_holder_will_come_for_tells_the_operator() {
     assert_eq!(told.len(), 1, "{told:?}");
     assert!(told[0].receiver.contains("operator"), "{}", told[0].receiver);
     assert!(told[0].body.contains("review/reviewer"), "{}", told[0].body);
-    let convoy = held.convoy();
-    assert_eq!(convoy.crew["work"]["coder"].phase, CrewWorkPhase::Working, "a system sender stalls no seat");
+    let status = held.convoy().await.status.expect("status");
+    assert_eq!(status.crew_work["work"]["coder"].phase, CrewWorkPhase::Working, "a system sender stalls no seat");
 }
 
 // An authenticated operator can send supervisor guidance to crew that has no stall.
@@ -253,7 +257,7 @@ async fn operator_supervision_messages_working_crew() {
             actor_crew_id: None,
             principal: Some(&principal),
         },
-        &catalog(&surface),
+        &catalog(&surface, held.engine.reads()),
     )
     .await
     .expect("operator guidance");
@@ -266,7 +270,7 @@ async fn operator_supervision_messages_working_crew() {
     assert_eq!(viewed[0].object.spec.receiver, held.receiver("work", "coder"));
     assert_eq!(messages[0].spec.relation, flotilla_resources::MessageRelation::Supervisor);
     assert_eq!(messages[0].spec.body, "please follow up");
-    assert!(held.convoy().stalled().is_none());
+    assert!(held.convoy().await.status.expect("status").stalled.is_none());
 }
 
 /// Supervision by the operator alone, the last rung.
@@ -294,10 +298,12 @@ fn governor_rulings_reply_to_the_source_escalation(tc: hegel::TestCase) {
         probe.fail.store(false, Ordering::SeqCst);
         crew.set_turn_delivery_actuator(Arc::new(CrewTurnDeliveryActuator { crew: Arc::downgrade(&crew) })).await;
         let (governor, governor_crew) = held.admit_crewed("governor", "governor", "watch", "governor", "governor-session").await;
-        let convoy = held.stall(|stalled| {
-            stalled.rung = StallRung::Governor;
-            stalled.supervisor = Some(StallSupervisor { convoy: governor.clone(), vessel: "watch".into(), role: "governor".into() });
-        });
+        let convoy = held
+            .stall(|stalled| {
+                stalled.rung = StallRung::Governor;
+                stalled.supervisor = Some(StallSupervisor { convoy: governor.clone(), vessel: "watch".into(), role: "governor".into() });
+            })
+            .await;
         let coder = held.receiver("work", "coder");
         let governor_address = flotilla_resources::crew_role_address("flotilla", &governor, "watch", "governor");
         let mut escalation = flotilla_messaging::Intent::new(
@@ -309,7 +315,7 @@ fn governor_rulings_reply_to_the_source_escalation(tc: hegel::TestCase) {
         escalation.expectation = flotilla_messaging::IntentExpectation::Reply;
         escalation.references = vec![flotilla_messaging::IntentReference::new(
             flotilla_resources::convoy::engine::convoy_reference_address(&held.launch, "flotilla").expect("the convoy's address"),
-            flotilla_address::Revision::new(convoy.revision()).expect("revision"),
+            flotilla_address::Revision::new(convoy.metadata.resource_version).expect("revision"),
         )];
         let messages = held.messages().messages();
         if escalation_visible {
@@ -328,7 +334,7 @@ fn governor_rulings_reply_to_the_source_escalation(tc: hegel::TestCase) {
                 actor_crew_id: Some(&governor_crew),
                 principal: None,
             },
-            &catalog(&reads),
+            &catalog(&reads, held.engine.reads()),
         )
         .await
         .expect("governor ruling");
@@ -343,11 +349,11 @@ fn governor_rulings_reply_to_the_source_escalation(tc: hegel::TestCase) {
         assert_eq!(reply.spec.receiver, coder);
         assert_eq!(reply.spec.in_reply_to.as_deref(), escalation_visible.then_some("source-escalation"));
         assert_eq!(reply.spec.relation, MessageRelation::Supervisor);
-        let convoy = held.convoy();
+        let status = held.convoy().await.status.expect("status");
         match action {
-            CrewSupervisionAction::Resume => assert_eq!(convoy.crew["work"]["coder"].phase, CrewWorkPhase::Working),
-            CrewSupervisionAction::Fail => assert_eq!(convoy.crew["work"]["coder"].phase, CrewWorkPhase::Failed),
-            CrewSupervisionAction::Escalate => assert_eq!(convoy.stalled().expect("escalated stall").rung, StallRung::Operator),
+            CrewSupervisionAction::Resume => assert_eq!(status.crew_work["work"]["coder"].phase, CrewWorkPhase::Working),
+            CrewSupervisionAction::Fail => assert_eq!(status.crew_work["work"]["coder"].phase, CrewWorkPhase::Failed),
+            CrewSupervisionAction::Escalate => assert_eq!(status.stalled.expect("escalated stall").rung, StallRung::Operator),
         }
     });
 }
@@ -363,7 +369,7 @@ async fn supervisor_decision_survives_authority_disappearing_after_publication()
     // Boundary stand-in: the receiver admits intent, then an operator abandons the convoy before
     // the supervisor's state change can apply to it.
     struct ReceiverAndTeardown {
-        reads: Arc<dyn LifecycleReads>,
+        surface: ResourceReads,
         messages: Arc<dyn EngineMessages>,
         engine: Arc<dyn EngineConvoys>,
         launch: String,
@@ -374,19 +380,19 @@ async fn supervisor_decision_survives_authority_disappearing_after_publication()
             let name = document["metadata"]["name"].as_str().expect("name").to_string();
             let intent: flotilla_messaging::Intent = serde_json::from_value(document["spec"].clone()).expect("intent");
             self.messages.admit(&name, &intent).await.map_err(|error| error.to_string())?;
-            let convoy = convoy_reads::held(self.reads.as_ref(), &self.launch)?;
-            self.engine.abandon(&convoy.launch, "operator", "torn down").await?;
+            let convoy = self.surface.keyed::<ResourceConvoy>().get(namespace, &self.launch).await.map_err(|error| error.to_string())?;
+            self.engine.abandon(&convoy, "operator", "torn down").await?;
             Ok(ResourceRef::new("flotilla.work/v1", "Message", namespace, name))
         }
     }
     for action in [flotilla_protocol::CrewSupervisionAction::Fail, flotilla_protocol::CrewSupervisionAction::Escalate] {
         let (crew, surface, probe, held) = shaped_fixture(CrewWorkPhase::Working, operator_supervision).await;
-        held.stall(|stalled| stalled.rung = flotilla_resources::StallRung::Governor);
+        held.stall(|stalled| stalled.rung = flotilla_resources::StallRung::Governor).await;
         probe.fail.store(false, Ordering::SeqCst);
         crew.set_turn_delivery_actuator(Arc::new(super::super::CrewTurnDeliveryActuator { crew: Arc::downgrade(&crew) })).await;
         let messages = held.messages().messages();
         let publisher: Arc<dyn ResourceIntentPublisher> = Arc::new(ReceiverAndTeardown {
-            reads: held.engine.reads(),
+            surface: surface.clone(),
             messages: messages.clone(),
             engine: held.engine.engine(),
             launch: held.launch.clone(),
@@ -404,7 +410,7 @@ async fn supervisor_decision_survives_authority_disappearing_after_publication()
                 actor_crew_id: None,
                 principal: Some(&principal),
             },
-            &catalog(&surface),
+            &catalog(&surface, held.engine.reads()),
         )
         .await
         .expect_err("the ruling cannot apply to an ended convoy");
@@ -440,8 +446,8 @@ fn hold_state_and_single_supervisor_message(tc: hegel::TestCase) {
         .await;
         if local_supervisor {
             held.crew_session("bosun", "bosun-session");
-            held.assign("work", "bosun");
-            assert_eq!(held.convoy().crew["work"]["bosun"].phase, CrewWorkPhase::Working);
+            held.assign("work", "bosun").await;
+            assert_eq!(held.convoy().await.status.expect("status").crew_work["work"]["bosun"].phase, CrewWorkPhase::Working);
         }
         let mut request = crate::leaf_engine::CrewTurnIntent::builder()
             .namespace("flotilla".into()).convoy(held.launch.clone()).source("checks-settled".into())
@@ -451,8 +457,8 @@ fn hold_state_and_single_supervisor_message(tc: hegel::TestCase) {
             request.subject_revision = format!("head-{retry}");
             crew.execute_turn_delivery_hold(&request, &HoldAct::State, "episode limit").await.expect("hold");
         }
-        let convoy = held.convoy();
-        assert_eq!(convoy.notes.attention.expect("attention").reason, "episode limit");
+        let convoy = held.convoy().await;
+        assert_eq!(convoy.status.expect("status").attention.expect("attention").reason, "episode limit");
         let messages: Vec<_> =
             held.messages().views().await.expect("messages").into_iter().map(|read| read.object).collect();
         assert_eq!(messages.len(), 2, "retries cannot duplicate the supervisor signal or the crew notice");
@@ -523,8 +529,8 @@ async fn terminal_convoys_refuse_resume_and_turn_delivery() {
     for phase in [ConvoyPhase::Landed, ConvoyPhase::Failed, ConvoyPhase::Abandoned] {
         let (crew, surface, probe, held) = fixture(CrewWorkPhase::Done).await;
         held.engine.end(&held.launch, phase).await;
-        let settled = held.convoy();
-        assert_eq!(settled.phase, phase);
+        let settled = held.convoy().await;
+        assert_eq!(settled.status.as_ref().expect("status").phase, phase);
         let error =
             crew.resume("flotilla", &held.launch, "resume", Some("work"), Some("coder")).await.expect_err("terminal resume refuses");
         assert!(error.contains("--continue-pr") && error.contains("new generation"), "{error}");
@@ -540,8 +546,9 @@ async fn terminal_convoys_refuse_resume_and_turn_delivery() {
             .build();
         let error = crew.deliver_turn(&request).await.expect_err("terminal delivery refuses");
         assert!(error.contains("--continue-pr") && error.contains("new generation"), "{error}");
-        let after = held.convoy();
-        assert_eq!(after, settled);
+        let after = held.convoy().await;
+        assert_eq!(after.status, settled.status);
+        assert_eq!(after.metadata.resource_version, settled.metadata.resource_version);
         assert!(surface.listed::<flotilla_resources::Message>().local("flotilla").await.expect("inbox").is_empty());
         assert_eq!(probe.calls.load(Ordering::SeqCst), 0);
     }
@@ -561,13 +568,14 @@ async fn lost_vessel_resume_explains_rehydration() {
         caller_role: "coder".into(),
         caller_session: None,
     };
-    let convoy = held.convoy();
+    let convoy = held.convoy().await;
     let view = crew.crew_state(&context, &convoy).await.expect("crew state");
     assert_eq!(view.members[0].state, "lost");
     assert_eq!(view.members[0].reason.as_deref(), Some("lost, recoverable: host reboot"));
     // The lost vessel interrupts its work: the view derives it from the vessel's record.
-    assert_eq!(convoy.phase, ConvoyPhase::Interrupted);
-    assert_eq!(convoy.crew["work"]["coder"].phase, CrewWorkPhase::Interrupted);
+    let status = convoy.status.expect("status");
+    assert_eq!(status.phase, ConvoyPhase::Interrupted);
+    assert_eq!(status.crew_work["work"]["coder"].phase, CrewWorkPhase::Interrupted);
     // A new daemon service has no remembered interruption. It must refuse resume from the lost
     // vessel's record.
     let restarted = CrewService::builder()
@@ -587,12 +595,13 @@ async fn lost_vessel_resume_explains_rehydration() {
         .build();
     restarted.set_resource_intent_publisher(Arc::downgrade(&held.publisher));
     drop(crew);
-    let before = held.convoy();
+    let before = held.convoy().await;
     let error = restarted.resume("flotilla", &held.launch, "resume", Some("work"), Some("coder")).await.expect_err("no rehydration");
     assert!(error.contains("lost, recoverable") && error.contains("host reboot") && error.contains("#2872"), "{error}");
     assert!(!error.contains("failed provisioning"), "{error}");
-    let after = held.convoy();
-    assert_eq!(after, before);
+    let after = held.convoy().await;
+    assert_eq!(after.status, before.status);
+    assert_eq!(after.metadata.resource_version, before.metadata.resource_version);
     assert!(surface.listed::<flotilla_resources::Message>().local("flotilla").await.expect("inbox").is_empty());
     assert_eq!(probe.calls.load(Ordering::SeqCst), 0);
 }
@@ -628,8 +637,9 @@ async fn settled_crew_on_a_lost_vessel_keeps_its_outcome() {
             caller_role: "coder".into(),
             caller_session: None,
         };
-        let mut convoy = held.convoy();
-        convoy.crew.get_mut("work").expect("work").get_mut("coder").expect("coder").phase = crew_phase;
+        let mut convoy = held.convoy().await;
+        convoy.status.as_mut().expect("status").crew_work.get_mut("work").expect("work").get_mut("coder").expect("coder").phase =
+            crew_phase;
         let view = crew.crew_state(&context, &convoy).await.expect("view");
         assert_eq!(view.members[0].state, expected, "{session_ending:?}, {crew_phase:?}");
         // A failed session says why it failed (#5169), a lost one why it is lost, any other nothing.
@@ -646,12 +656,15 @@ async fn settled_crew_on_a_lost_vessel_keeps_its_outcome() {
 #[tokio::test(start_paused = true)]
 async fn escalation_without_receiver_preserves_owner() {
     let (crew, reads, _, held) = fixture(CrewWorkPhase::Working).await;
-    let before = held.stall(|stalled| {
-        stalled.rung = flotilla_resources::StallRung::Governor;
-        stalled.supervision_index = Some(1);
-        stalled.supervisor =
-            Some(flotilla_resources::StallSupervisor { convoy: "governor".into(), vessel: "watch".into(), role: "governor".into() });
-    });
+    let before = held
+        .stall(|stalled| {
+            stalled.rung = flotilla_resources::StallRung::Governor;
+            stalled.supervision_index = Some(1);
+            stalled.supervisor =
+                Some(flotilla_resources::StallSupervisor { convoy: "governor".into(), vessel: "watch".into(), role: "governor".into() });
+        })
+        .await
+        .status;
     let result = crew
         .supervise(
             CrewSupervisionRequest {
@@ -664,14 +677,14 @@ async fn escalation_without_receiver_preserves_owner() {
                 actor_crew_id: None,
                 principal: Some(&PrincipalRef { namespace: "flotilla".into(), name: "alice".into() }),
             },
-            &catalog(&reads),
+            &catalog(&reads, held.engine.reads()),
         )
         .await;
     assert!(
         matches!(result, Ok(flotilla_protocol::CommandValue::CrewEscalationRefused { rung: flotilla_resources::StallRung::Operator, .. })),
         "missing receiver must refuse: {result:?}"
     );
-    assert_eq!(held.convoy(), before);
+    assert_eq!(held.convoy().await.status, before);
 }
 
 // Escalation either transfers the obligation to a bound receiver, or refuses
@@ -702,7 +715,7 @@ use flotilla_resources::{Message, MessageExpectation, MessageRelation, StallRung
 // Boundary fake: receiver-home publication may be unreachable. Successful
 // admissions go through the home's Message path, not an accepting mock.
 struct Delivery {
-    reads: Arc<dyn LifecycleReads>,
+    surface: ResourceReads,
     messages: Arc<dyn flotilla_messaging::EngineMessages>,
     path: EngineConvoyPath,
     launch: String,
@@ -727,42 +740,49 @@ impl TurnDeliveryActuator for Delivery {
         let name = flotilla_resources::message_record_name(inbox.as_str(), sender.as_str(), &request.source);
         let intent = crate::crew_ops::turn_intent(request, sender, inbox);
         let record = self.messages.admit(&name, &intent).await.map_err(|error| error.to_string())?;
+        let convoys = self.surface.keyed::<ResourceConvoy>();
         if request.convoy == self.launch && request.vessel == "work" && request.role == "deputy" {
             // The receiver's home delivers it the turn: its task is noted.
             flotilla_store::note_convoy(
                 &self.path,
-                self.reads.as_ref(),
+                &*convoys,
+                &request.namespace,
                 &self.launch,
-                &NotePatch::ResumeCrewWork {
-                    vessel: request.vessel.clone(),
-                    role: request.role.clone(),
-                    resumed_at: flotilla_resources::clock::now(),
-                    brief_id: Some(record.record.clone()),
-                    intent: ResumeIntent::Reopen,
-                },
+                &convoy_external_patches::resume_crew_work(
+                    request.vessel.clone(),
+                    request.role.clone(),
+                    flotilla_resources::clock::now(),
+                    request.brief.clone(),
+                    Some(record.record.clone()),
+                    ResumeIntent::Reopen,
+                ),
             )
+            .await
             .expect("local receiver activation");
         }
         // Inject a concurrent source-authority ruling at the publication
         // boundary; escalation must not overwrite it when committing ownership.
         if self.conflict {
-            let source = convoy_reads::held(self.reads.as_ref(), &self.launch).expect("the launch");
+            let source = convoys.get(&request.namespace, &self.launch).await.expect("source authority");
             let engine = &self.path;
-            engine.fail_seat(&source.launch, "work", "coder", "operator", "concurrent ruling").await.expect("concurrent ruling");
+            engine.fail_seat(&source, "work", "coder", "operator", "concurrent ruling").await.expect("concurrent ruling");
         }
         if self.resume_coder {
             flotilla_store::note_convoy(
                 &self.path,
-                self.reads.as_ref(),
+                &*convoys,
+                &request.namespace,
                 &self.launch,
-                &NotePatch::ResumeCrewWork {
-                    vessel: "work".into(),
-                    role: "coder".into(),
-                    resumed_at: flotilla_resources::clock::now(),
-                    brief_id: None,
-                    intent: ResumeIntent::Reopen,
-                },
+                &convoy_external_patches::resume_crew_work(
+                    "work".into(),
+                    "coder".into(),
+                    flotilla_resources::clock::now(),
+                    "concurrent resume".into(),
+                    None,
+                    ResumeIntent::Reopen,
+                ),
             )
+            .await
             .expect("concurrent resume");
         }
         Ok(CrewTurnAdmission {
@@ -818,7 +838,7 @@ async fn run_escalation_scenarios(
             flotilla_resources::crew_role_address("flotilla", next.as_deref().unwrap_or("next#1"), "watch", "governor")
         };
         crew.set_turn_delivery_actuator(Arc::new(Delivery {
-            reads: held.engine.reads(),
+            surface: surface.clone(),
             messages: held.messages().messages(),
             path: held.engine.path(),
             launch: held.launch.clone(),
@@ -831,7 +851,7 @@ async fn run_escalation_scenarios(
         if collocated && bound && !missing_terminal {
             held.crew_session("deputy", "deputy-session");
         }
-        let before = held.convoy().stalled().cloned();
+        let before = held.convoy().await.status.expect("status").stalled;
         let result = crew
             .supervise(
                 CrewSupervisionRequest {
@@ -844,10 +864,10 @@ async fn run_escalation_scenarios(
                     actor_crew_id: Some(&bosun),
                     principal: None,
                 },
-                &catalog(&surface),
+                &catalog(&surface, held.engine.reads()),
             )
             .await;
-        let after = held.convoy().stalled().cloned();
+        let after = held.convoy().await.status.expect("status").stalled;
         let records: Vec<_> = held.messages().views().await.expect("messages").into_iter().map(|read| read.object).collect();
         if bound && reachable && conflict {
             assert!(result.is_err(), "a concurrent ruling must refuse the ownership transfer: {result:?}");
@@ -855,7 +875,10 @@ async fn run_escalation_scenarios(
             // the home's note of it is the stall as it was.
             assert_eq!(after, None);
             assert_eq!(held.engine.engine().memory().get(&held.launch).stalls.oldest().cloned(), before);
-            assert_eq!(held.convoy().crew["work"]["coder"].message.as_deref(), Some("concurrent ruling"));
+            assert_eq!(
+                held.convoy().await.status.expect("status").crew_work["work"]["coder"].message.as_deref(),
+                Some("concurrent ruling")
+            );
             assert_eq!(records.len(), 2, "both admitted escalation and durable ruling survive the failed transfer");
             assert_ruling_unlinked(&records, &held);
             continue;
@@ -866,7 +889,7 @@ async fn run_escalation_scenarios(
             assert_escalation_transferred(&result, &after, &records, &receiver, operator, &owner);
             assert_ruling_unlinked(&records, &held);
             if collocated {
-                assert_eq!(held.convoy().crew["work"]["deputy"].phase, CrewWorkPhase::Working);
+                assert_eq!(held.convoy().await.status.expect("status").crew_work["work"]["deputy"].phase, CrewWorkPhase::Working);
                 continue;
             }
             for _ in 0..repeats {
@@ -882,12 +905,12 @@ async fn run_escalation_scenarios(
                             actor_crew_id: Some(&bosun),
                             principal: None,
                         },
-                        &catalog(&surface),
+                        &catalog(&surface, held.engine.reads()),
                     )
                     .await;
                 assert!(duplicate.is_err(), "the old supervisor no longer owns the stall");
                 held.reconcile_stalls(&crew).await.expect("judge");
-                let judged = held.convoy().stalled().cloned().expect("still stalled");
+                let judged = held.convoy().await.status.expect("status").stalled.expect("still stalled");
                 if operator {
                     assert!(judged.supervisor.is_none());
                     assert_eq!(judged.rung, StallRung::Operator);
@@ -910,7 +933,7 @@ async fn collocated_escalation_refuses_a_concurrent_change_to_the_seat() {
         let (crew, surface, _, held) =
             prelude_fixture(CrewWorkPhase::Working, &[], |snapshot, _| escalation_shape(snapshot, false, true, true, "")).await;
         crew.set_turn_delivery_actuator(Arc::new(Delivery {
-            reads: held.engine.reads(),
+            surface: surface.clone(),
             messages: held.messages().messages(),
             path: held.engine.path(),
             launch: held.launch.clone(),
@@ -933,13 +956,13 @@ async fn collocated_escalation_refuses_a_concurrent_change_to_the_seat() {
                     actor_crew_id: Some(&bosun),
                     principal: None,
                 },
-                &catalog(&surface),
+                &catalog(&surface, held.engine.reads()),
             )
             .await;
         let error = result.expect_err("a concurrent change to the coder's seat refuses the transfer");
         assert!(error.contains("stall changed during escalation"), "{error}");
-        let convoy = held.convoy();
-        assert!(convoy.stalled().is_none_or(|stall| stall.supervisor.as_ref().is_none_or(|owner| owner.role != "deputy")));
+        let status = held.convoy().await.status.expect("status");
+        assert!(status.stalled.as_ref().is_none_or(|stall| stall.supervisor.as_ref().is_none_or(|owner| owner.role != "deputy")));
         let records: Vec<_> = held.messages().views().await.expect("messages").into_iter().map(|read| read.object).collect();
         assert_ruling_unlinked(&records, &held);
     }
@@ -975,7 +998,7 @@ fn escalation_shape(snapshot: &mut WorkflowSnapshot, operator: bool, collocated:
 /// The coder's stall, owned by its working bosun at the bosun rung; returns the bosun's crew id.
 async fn seed_escalation_stall(held: &Held, cursor: bool, operator: bool) -> String {
     let bosun = held.crew_session("bosun", "bosun-session");
-    held.assign("work", "bosun");
+    held.assign("work", "bosun").await;
     let launch = held.launch.clone();
     held.stall(|stall| {
         // Mixed inferred leaves can put a non-crew leaf first. The request still
@@ -989,7 +1012,8 @@ async fn seed_escalation_stall(held: &Held, cursor: bool, operator: bool) -> Str
         stall.supervision_index = cursor.then_some(0);
         stall.supervisor = Some(StallSupervisor { convoy: launch.clone(), vessel: "work".into(), role: "bosun".into() });
         stall.maker = Some(flotilla_resources::LeafMaker::Supervisor { convoy: launch, vessel: "work".into(), role: "bosun".into() });
-    });
+    })
+    .await;
     bosun
 }
 
@@ -1004,7 +1028,8 @@ async fn resume_with_an_unreadable_recorded_escalation_goes_unlinked() {
     held.stall(|stall| {
         stall.supervision_message =
             Some(flotilla_protocol::ResourceRef::new("flotilla.work/v1", "Message", "flotilla", "escalation-never-sent"));
-    });
+    })
+    .await;
     crew.supervise(
         CrewSupervisionRequest {
             namespace: "flotilla",
@@ -1016,7 +1041,7 @@ async fn resume_with_an_unreadable_recorded_escalation_goes_unlinked() {
             actor_crew_id: Some(&bosun),
             principal: None,
         },
-        &catalog(&reads),
+        &catalog(&reads, held.engine.reads()),
     )
     .await
     .expect("the ruling is admitted without its link");
@@ -1031,7 +1056,7 @@ async fn escalation_resolution_error_is_not_a_receiver_refusal() {
     let (crew, surface, _, held) =
         shaped_fixture(CrewWorkPhase::Working, |snapshot| escalation_shape(snapshot, false, false, true, "invalid-address")).await;
     seed_escalation_stall(&held, true, false).await;
-    let before = held.convoy();
+    let before = held.convoy().await;
     let error = crew
         .leaf_subscriptions
         .escalate_stall(
@@ -1046,7 +1071,7 @@ async fn escalation_resolution_error_is_not_a_receiver_refusal() {
         .err()
         .expect("lookup error must not become a typed refusal");
     assert!(error.contains("invalid"), "{error}");
-    assert_eq!(held.convoy(), before);
+    assert_eq!(held.convoy().await.status, before.status);
     assert!(surface.listed::<Message>().local("flotilla").await.expect("messages").is_empty());
 }
 
@@ -1187,18 +1212,21 @@ async fn the_governor_resumes_a_stall_escalated_past_the_crew_rungs() {
     crew.set_turn_delivery_actuator(Arc::new(CrewTurnDeliveryActuator { crew: Arc::downgrade(&crew) })).await;
     let (governor, governor_crew) = held.admit_crewed("governor", "governor", "watch", "governor", "governor-session").await;
     let (_, bystander_crew) = held.admit_crewed("bystander", "reviewer", "watch", "reviewer", "bystander-session").await;
-    let convoy = held.stall(|stalled| {
-        stalled.rung = StallRung::Operator;
-        stalled.supervision_exhausted = true;
-        stalled.supervision_index = Some(2);
-        stalled.supervisor = None;
-    });
+    let convoy = held
+        .stall(|stalled| {
+            stalled.rung = StallRung::Operator;
+            stalled.supervision_exhausted = true;
+            stalled.supervision_index = Some(2);
+            stalled.supervisor = None;
+        })
+        .await;
 
     // Delivery's rule: the escalated stall's turns reach the governor, and not the bystander.
     let projects = surface.listed::<flotilla_resources::Project>().listed("flotilla").await.expect("projects");
-    let convoys = convoy_reads::listed(held.engine.reads().as_ref()).expect("convoys").convoys;
-    let declarations = flotilla_store::CascadeDeclarations::load(&catalog(&surface), "flotilla").await.expect("declarations");
-    let receivers = flotilla_messaging::MessageReceiverSnapshot::load(held.engine.reads().as_ref()).expect("receivers");
+    let convoys = surface.listed::<ResourceConvoy>().listed("flotilla").await.expect("convoys");
+    let whole = catalog(&surface, held.engine.reads());
+    let declarations = flotilla_store::CascadeDeclarations::load(&whole.cascade, "flotilla").await.expect("declarations");
+    let receivers = flotilla_messaging::MessageReceiverSnapshot::load(&whole.receivers, "flotilla").await.expect("receivers");
     let reaches = |seat: StallSupervisor| {
         crate::leaf_engine::supervises(&receivers, &declarations, "flotilla", &projects, &convoys, Some(&convoy), &seat).expect("ladder")
     };
@@ -1219,10 +1247,11 @@ async fn the_governor_resumes_a_stall_escalated_past_the_crew_rungs() {
     for (actor, refusal) in
         [(bystander_crew.as_str(), "supervision does not reach the bystander"), ("unrelated-crew", "a crew with no seat")]
     {
-        let error = crew.supervise(resume(&held.launch, actor), &catalog(&surface)).await.expect_err(refusal);
+        let error = crew.supervise(resume(&held.launch, actor), &catalog(&surface, held.engine.reads())).await.expect_err(refusal);
         assert!(error.contains("does not own this supervision rung"), "{refusal}: {error}");
     }
-    let accepted = crew.supervise(resume(&held.launch, &governor_crew), &catalog(&surface)).await.expect("the governor's resume");
+    let accepted =
+        crew.supervise(resume(&held.launch, &governor_crew), &catalog(&surface, held.engine.reads())).await.expect("the governor's resume");
     assert_eq!(accepted, flotilla_protocol::CommandValue::Ok);
 }
 
@@ -1236,14 +1265,16 @@ async fn a_peer_handoff_leaves_its_receivers_stall_for_guidance() {
     let context =
         |role: &str| CrewCommandContext::builder().convoy(held.launch.clone()).vessel_ref(held.vessel.clone()).role(role.into()).build();
     crew.stall(&context("coder"), StallReason::Other, None, "a command kept failing".into()).await.expect("the coder stalls");
-    let stall = |convoy: &ConvoyRead| convoy.notes.stalls.about(Some(("work", "coder"))).cloned();
-    let stalled = stall(&held.convoy()).expect("the coder's stall");
+    let stall = |status: &flotilla_resources::ConvoyStatus| status.stalls.about(Some(("work", "coder"))).cloned();
+    let stalled = stall(&held.convoy().await.status.expect("status")).expect("the coder's stall");
 
-    crew.handoff(&context("aide"), &format!("{}/work/coder", held.launch), "Done.", &catalog(&reads)).await.expect("the aide's handoff");
-    let convoy = held.convoy();
-    assert!(convoy.crew["work"]["coder"].task_assigned, "the handoff gives the coder its work");
-    assert_eq!(stall(&convoy), Some(stalled), "a peer's turn is not guidance: the stall stays as it was");
-    assert_eq!(convoy.crew["work"]["coder"].phase, CrewWorkPhase::Stalled);
+    crew.handoff(&context("aide"), &format!("{}/work/coder", held.launch), "Done.", &catalog(&reads, held.engine.reads()))
+        .await
+        .expect("the aide's handoff");
+    let status = held.convoy().await.status.expect("status");
+    assert!(status.crew_work["work"]["coder"].task_assigned, "the handoff gives the coder its work");
+    assert_eq!(stall(&status), Some(stalled), "a peer's turn is not guidance: the stall stays as it was");
+    assert_eq!(status.crew_work["work"]["coder"].phase, CrewWorkPhase::Stalled);
 }
 
 // d10's 58 escalations left awaiting the governor: a stall the operator's resume ends withdraws
@@ -1284,7 +1315,7 @@ async fn a_stall_resumed_by_the_operator_withdraws_its_escalation() {
             actor_crew_id: None,
             principal: Some(&principal),
         },
-        &catalog(&reads),
+        &catalog(&reads, held.engine.reads()),
     )
     .await
     .expect("the operator's resume");

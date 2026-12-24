@@ -1,11 +1,11 @@
 //! The engine Convoy controller (#3108 C4'), kept apart from crew operations.
 //!
-//! A convoy is its engine launch, as it reads here. This controller turns what its home
+//! A convoy is its engine launch, read through its view. This controller turns what its home
 //! observes of a launch into the launch's edges and the home's notes on it: observed promises
 //! become the engine's Observer edges, change requests found on its branches are linked, landing's
 //! settlement delivers it, and a convoy whose work failed ends Failed, a person told when its
-//! vessel failed. It writes no phase: each read derives them from the launch and its joins, and a
-//! capacity wait is a note in the home's memory. Once the launch has ended
+//! vessel failed. It writes no status: the view derives phases from the launch and its joins, and a
+//! capacity wait or settlement attention is a note in the home's memory. Once the launch has ended
 //! and its checkouts are released, its prepared snapshots are collected and its notes dropped. It
 //! creates and deletes no vessels; the vessel requester does, from the convoys' works.
 //!
@@ -15,13 +15,8 @@ use flotilla_messaging::DeliveryHold;
 use flotilla_protocol::{LeafAddress, Subject};
 use flotilla_resources::address::record_name;
 use flotilla_resources::attentions::{Attention, Attentions, Fact};
-use flotilla_resources::convoy::engine::{
-    checkout_holder, deciding, note, Actor, Delivery, EngineConvoyPath, EngineConvoys, SettlementEvidence,
-};
-use flotilla_resources::convoy::promises;
+use flotilla_resources::convoy::engine::{deciding, note, Actor, Delivery, EngineConvoyPath, EngineConvoys, SettlementEvidence};
 use flotilla_resources::convoy::reconcile::*;
-use flotilla_resources::convoy_notes::NotePatch;
-use flotilla_resources::convoy_reads::ConvoyRead;
 use flotilla_resources::host_records::HostRecords;
 use flotilla_resources::*;
 use flotilla_store::{kind_ports::KindKeyed, load_metrics::carry, PreparedSnapshotGarbageCollector};
@@ -40,6 +35,7 @@ pub struct ConvoyReconciler {
     /// The planners' Host port: a host by name, and its changes.
     hosts: Arc<dyn HostRecords>,
     change_request_stale_after: std::time::Duration,
+    landing_evidence_stale_after: std::time::Duration,
     clock: Arc<dyn Clock>,
     prepared_snapshot_gc: Option<PreparedSnapshotGarbageCollector>,
     /// The engine's convoys.
@@ -47,8 +43,6 @@ pub struct ConvoyReconciler {
     /// The engine's Messages.
     messages: crate::ports::MessagePath,
     lifecycle_reads: Arc<dyn lifecycle_reads::LifecycleReads>,
-    /// The namespace its Messages, Artifacts and change requests are kept in.
-    namespace: String,
     /// Where a person is told of a convoy that failed with its vessel; none tells no one.
     attentions: Option<Arc<dyn Attentions>>,
 }
@@ -69,13 +63,12 @@ impl ConvoyPass {
 impl ConvoyReconciler {
     /// Reads the engine's lifecycle readings of vessels, sessions and checkouts through
     /// `lifecycle_reads`, and the hosts its placements chose through `hosts`, and decides on the
-    /// engine's `engine` convoys and `messages`; the kinds kept by namespace are read in `namespace`.
+    /// engine's `engine` convoys and `messages`.
     pub fn new(
         lifecycle_reads: Arc<dyn lifecycle_reads::LifecycleReads>,
         hosts: Arc<dyn HostRecords>,
         engine: EngineConvoyPath,
         messages: crate::ports::MessagePath,
-        namespace: &str,
     ) -> Self {
         Self {
             artifacts: None,
@@ -83,12 +76,12 @@ impl ConvoyReconciler {
             forges: None,
             hosts,
             change_request_stale_after: std::time::Duration::from_secs(180),
+            landing_evidence_stale_after: std::time::Duration::from_secs(30),
             clock: Arc::new(SystemClock),
             prepared_snapshot_gc: None,
             engine,
             messages,
             lifecycle_reads,
-            namespace: namespace.to_owned(),
             attentions: None,
         }
     }
@@ -98,13 +91,13 @@ impl ConvoyReconciler {
         self
     }
 
-    /// Every home's artifacts, read by name.
+    /// Every home's artifacts, read by name in a convoy's namespace.
     pub fn with_artifacts(mut self, artifacts: Arc<dyn KindKeyed<Artifact>>) -> Self {
         self.artifacts = Some(artifacts);
         self
     }
 
-    /// Every home's change requests, read by name.
+    /// Every home's change requests, read by name in a convoy's namespace.
     pub fn with_change_requests(mut self, change_requests: Arc<dyn KindKeyed<ChangeRequest>>, stale_after: std::time::Duration) -> Self {
         self.change_requests = Some(change_requests);
         self.change_request_stale_after = stale_after;
@@ -121,6 +114,11 @@ impl ConvoyReconciler {
         self
     }
 
+    pub fn with_landing_evidence_stale_after(mut self, stale_after: std::time::Duration) -> Self {
+        self.landing_evidence_stale_after = stale_after;
+        self
+    }
+
     pub fn with_prepared_snapshot_gc(mut self, collector: PreparedSnapshotGarbageCollector) -> Self {
         self.prepared_snapshot_gc = Some(collector);
         self
@@ -128,16 +126,16 @@ impl ConvoyReconciler {
 
     /// A crew's inbox, and until when a turn in it not yet delivered to the crew's live session
     /// holds the convoy's delivery (#3894). The inbox is read whether or not a session runs.
-    async fn seat_hold(&self, convoy: &ConvoyRead, vessel: &str, role: &str) -> Result<DeliveryHold, ResourceError> {
+    async fn seat_hold(&self, obj: &ResourceObject<Convoy>, vessel: &str, role: &str) -> Result<DeliveryHold, ResourceError> {
         let messages = &self.messages;
         // The seat's sessions here, read by the launches of its work: a session runs while its
         // newest launch is ready.
         let reads = Arc::clone(&self.lifecycle_reads);
-        let (name, work, seat) = (convoy.name().to_owned(), vessel.to_owned(), role.to_owned());
+        let (convoy, work, seat) = (obj.metadata.name.clone(), vessel.to_owned(), role.to_owned());
         let live = tokio::task::spawn_blocking(carry(move || -> Result<bool, String> {
-            let launch_of = vessel_resource_name(flotilla_resources::convoy::launch_of(&name), &work);
+            let launch_of = vessel_resource_name(flotilla_resources::convoy::launch_of(&convoy), &work);
             let terminals = reads.terminals()?;
-            for launch in reads.vessels()?.of_convoy(&name)?.into_iter().filter(|launch| launch.launch_of == launch_of) {
+            for launch in reads.vessels()?.of_convoy(&convoy)?.into_iter().filter(|launch| launch.launch_of == launch_of) {
                 let sessions = terminal_records::newest_launches(terminals.of_vessel(&launch.name)?);
                 if sessions.values().any(|session| {
                     session.home == terminals.home()
@@ -152,34 +150,39 @@ impl ConvoyReconciler {
         .await
         .map_err(|error| ResourceError::other(format!("read the seat's sessions: {error}")))?
         .map_err(ResourceError::other)?;
-        let receiver = crate::leaf_engine::crew_role_address(&convoy.launch.project, convoy.name(), vessel, role);
-        let hold = messages.delivery_hold(&self.namespace, &receiver).await.map_err(ResourceError::other)?;
+        let namespace = &obj.metadata.namespace;
+        let receiver = crate::leaf_engine::crew_role_address(&obj.spec.project_ref, &obj.metadata.name, vessel, role);
+        let hold = messages.delivery_hold(namespace, &receiver).await.map_err(ResourceError::other)?;
         Ok(DeliveryHold { until: hold.until.filter(|_| live), ..hold })
     }
 
-    /// Until when some crew of `convoy` has a turn not yet delivered to its live session (#3894):
+    /// Until when some crew of `obj` has a turn not yet delivered to its live session (#3894):
     /// delivering the convoy before then would let teardown drop the turn and its receipt. The
     /// crews' inboxes are recorded in `evidence`.
     async fn delivery_held_until(
         &self,
-        convoy: &ConvoyRead,
+        obj: &ResourceObject<Convoy>,
         evidence: &mut SettlementEvidence,
     ) -> Result<Option<DateTime<Utc>>, ResourceError> {
+        let seats = obj
+            .status
+            .iter()
+            .flat_map(|status| status.crew_work.iter())
+            .flat_map(|(vessel, roles)| roles.keys().map(move |role| (vessel.clone(), role.clone())))
+            .collect::<Vec<_>>();
         let mut until = None;
-        for (vessel, roles) in &convoy.crew {
-            for role in roles.keys() {
-                let hold = self.seat_hold(convoy, vessel, role).await?;
-                evidence.inboxes.extend(hold.inbox.map(|inbox| inbox.to_string()));
-                until = until.max(hold.until);
-            }
+        for (vessel, role) in seats {
+            let hold = self.seat_hold(obj, &vessel, &role).await?;
+            evidence.inboxes.extend(hold.inbox.map(|inbox| inbox.to_string()));
+            until = until.max(hold.until);
         }
         Ok(until)
     }
 
-    /// The capacity `convoy` waits for, if it does. Host, vessel, environment and convoy changes wake
+    /// The capacity `obj` waits for, if it does. Host, vessel, environment and convoy changes wake
     /// it; a sleeping host also by the time it sleeps until.
-    async fn capacity(&self, convoy: &ConvoyRead) -> Result<Option<CapacityWait>, ResourceError> {
-        for selected in chosen_candidates(convoy) {
+    async fn capacity(&self, obj: &ResourceObject<Convoy>) -> Result<Option<CapacityWait>, ResourceError> {
+        for selected in chosen_candidates(obj) {
             // Admission names the candidate's host by its canonical name, the name its changes carry.
             let waits_on = BTreeSet::from([selected.host.clone()]);
             let host = self.hosts.get(&selected.host).map_err(ResourceError::other)?;
@@ -207,13 +210,13 @@ impl ConvoyReconciler {
 
     /// Notes `wait` as the convoy's capacity stall, or clears a capacity stall that has passed. The
     /// stall is the home's note; its count is the convoys-waiting-for-capacity gauge.
-    fn note_capacity(&self, convoy: &ConvoyRead, wait: Option<&String>, now: DateTime<Utc>) -> Result<(), String> {
-        let prior = convoy.notes.stalls.about(None).filter(|_| !convoy.is_over());
+    fn note_capacity(&self, obj: &ResourceObject<Convoy>, wait: Option<&String>, now: DateTime<Utc>) -> Result<(), String> {
+        let prior = obj.status.as_ref().and_then(|status| status.stalls.about(None));
         let patch = match wait {
             Some(evidence) if prior.is_some_and(|stalled| stalled.cause == Some(StallCause::Capacity) && stalled.evidence == *evidence) => {
                 return Ok(());
             }
-            Some(evidence) => NotePatch::SetStall {
+            Some(evidence) => ConvoyStatusPatch::SetStall {
                 condition: StalledCondition {
                     leaves: Vec::new(),
                     maker: Some(LeafMaker::Controller {
@@ -236,18 +239,18 @@ impl ConvoyReconciler {
                     nudge_history: Vec::new(),
                 },
             },
-            None if prior.is_some_and(|stalled| stalled.cause == Some(StallCause::Capacity)) => NotePatch::EndStall { seat: None },
+            None if prior.is_some_and(|stalled| stalled.cause == Some(StallCause::Capacity)) => ConvoyStatusPatch::EndStall { seat: None },
             None => return Ok(()),
         };
-        note(&self.engine, convoy, &patch).map(drop)
+        note(&self.engine, obj, &patch).map(drop)
     }
 
-    /// The checkouts held for `convoy`, at any home, each its latest launch.
+    /// The checkouts held for `obj`'s launch, at any home, each its latest launch.
     async fn held_checkouts(
         &self,
-        convoy: &ConvoyRead,
+        obj: &ResourceObject<Convoy>,
     ) -> Result<BTreeMap<String, flotilla_resources::checkout_records::CheckoutRecord>, ResourceError> {
-        let holder = checkout_holder(convoy);
+        let Some(holder) = flotilla_resources::convoy::engine::checkout_holder(obj) else { return Ok(BTreeMap::new()) };
         let reads = Arc::clone(&self.lifecycle_reads);
         let held = tokio::task::spawn_blocking(carry(move || reads.checkouts()?.held(&holder)))
             .await
@@ -256,21 +259,28 @@ impl ConvoyReconciler {
         Ok(flotilla_resources::checkout_records::latest_launches(held))
     }
 
-    /// Every vessel launch of `convoy`'s works, at any home, ended or not.
-    async fn launch_vessels(&self, convoy: &ConvoyRead) -> Result<Vec<flotilla_resources::vessel_records::VesselRecord>, ResourceError> {
+    /// Every vessel launch of `obj`'s works, at any home, ended or not; none for a convoy the
+    /// engine has not launched.
+    async fn launch_vessels(
+        &self,
+        obj: &ResourceObject<Convoy>,
+    ) -> Result<Vec<flotilla_resources::vessel_records::VesselRecord>, ResourceError> {
+        if obj.status.as_ref().is_none_or(|status| status.engine_launch.is_none()) {
+            return Ok(Vec::new());
+        }
         let reads = Arc::clone(&self.lifecycle_reads);
-        let name = convoy.name().to_owned();
-        tokio::task::spawn_blocking(carry(move || reads.vessels()?.of_convoy(&name)))
+        let convoy = obj.metadata.name.clone();
+        tokio::task::spawn_blocking(carry(move || reads.vessels()?.of_convoy(&convoy)))
             .await
             .map_err(|error| ResourceError::other(format!("read the convoy's vessels: {error}")))?
             .map_err(ResourceError::other)
     }
 
-    /// Whether a vessel of `convoy` is placed at any home: the newest launch of one of its works at a
+    /// Whether a vessel of `obj` is placed at any home: the newest launch of one of its works at a
     /// home that is not released, as the vessel listing shows a live convoy's vessels.
-    async fn has_vessel(&self, convoy: &ConvoyRead) -> Result<bool, ResourceError> {
+    async fn has_vessel(&self, obj: &ResourceObject<Convoy>) -> Result<bool, ResourceError> {
         let mut newest = BTreeMap::<(String, String, String), flotilla_resources::vessel_records::VesselRecord>::new();
-        for record in self.launch_vessels(convoy).await? {
+        for record in self.launch_vessels(obj).await? {
             let work = (record.home.clone(), record.convoy_home.clone(), record.launch_of.clone());
             if newest.get(&work).is_none_or(|held| held.launch_number() < record.launch_number()) {
                 newest.insert(work, record);
@@ -279,19 +289,19 @@ impl ConvoyReconciler {
         Ok(newest.values().any(|record| record.reading != flotilla_protocol::LifecycleReading::Released))
     }
 
-    /// Notes and traces each repository of `convoy` whose change request landed on a target other
+    /// Notes and traces each repository of `obj` whose change request landed on a target other
     /// than the one it declared, as its checkout's landing evidence shows. Nothing decides on it:
     /// it explains the convoy until its notes are dropped, and the trace keeps it.
     fn note_target_mismatches(
         &self,
         engine: &dyn EngineConvoys,
-        convoy: &ConvoyRead,
+        obj: &ResourceObject<Convoy>,
         checkouts: &BTreeMap<String, flotilla_resources::checkout_records::CheckoutRecord>,
     ) {
-        let mismatches = target_mismatches(convoy, checkouts);
+        let mismatches = target_mismatches(obj, checkouts);
         for mismatch in &mismatches {
             tracing::warn!(
-                convoy = %convoy.name(),
+                convoy = %obj.metadata.name,
                 repository = %mismatch.repo_ref.0,
                 change_request = %mismatch.change_request_id,
                 declared = %mismatch.declared_target_ref,
@@ -299,41 +309,41 @@ impl ConvoyReconciler {
                 "a delivered convoy's change request landed on a target other than the one its repository declared"
             );
         }
-        engine.memory().update(convoy.name(), |notes| notes.target_mismatches = mismatches);
+        engine.memory().update(&obj.metadata.name, |notes| notes.target_mismatches = mismatches);
     }
 
-    /// Tells a person that `convoy` fails for `reason` when a vessel of it failed: no seat of it is left
+    /// Tells a person that `obj` fails for `reason` when a vessel of it failed: no seat of it is left
     /// to stall. It is told before the launch ends, so a crash between the two tells it again, which
     /// changes nothing. A seat a supervisor failed was a ruling, and a standing role's own hold says
     /// when its launches keep failing.
-    async fn tell_vessel_failed(&self, convoy: &ConvoyRead, reason: &str) {
-        let Some(attentions) = self.attentions.as_ref().filter(|_| !is_standing(convoy)) else {
+    async fn tell_vessel_failed(&self, obj: &ResourceObject<Convoy>, status: &ConvoyStatus, reason: &str) {
+        let Some(attentions) = self.attentions.as_ref().filter(|_| !flotilla_resources::convoy::reconcile::is_standing(obj)) else {
             return;
         };
         // The convoy ends all the same, whatever cannot be read or told: its slot is not held for a message.
-        let vessels = match self.launch_vessels(convoy).await {
+        let vessels = match self.launch_vessels(obj).await {
             Ok(vessels) => vessels,
             Err(error) => {
-                tracing::warn!(convoy = %convoy.name(), %error, "a failed convoy's vessels could not be read to tell a person");
+                tracing::warn!(convoy = %obj.metadata.name, %error, "a failed convoy's vessels could not be read to tell a person");
                 return;
             }
         };
         let failed = vessels.into_iter().find(|vessel| {
-            vessel.phase() == VesselPhase::Failed && convoy.work.get(vessel.work()).is_some_and(|work| work.phase == WorkPhase::Failed)
+            vessel.phase() == VesselPhase::Failed && status.work.get(vessel.work()).is_some_and(|work| work.phase == WorkPhase::Failed)
         });
         let Some(vessel) = failed else { return };
-        let fact = Fact::VesselFailed { convoy: convoy.name().to_owned(), vessel: vessel.work().to_owned() };
-        let reason = format!("{} failed: {reason}", convoy.name());
-        if let Err(error) = attentions.raise(&self.namespace, &Attention::new(fact, reason, vessel.since)).await {
-            tracing::warn!(convoy = %convoy.name(), %error, "a failed convoy could not be told to a person");
+        let fact = Fact::VesselFailed { convoy: obj.metadata.name.clone(), vessel: vessel.work().to_owned() };
+        let reason = format!("{} failed: {reason}", obj.metadata.name);
+        if let Err(error) = attentions.raise(&obj.metadata.namespace, &Attention::new(fact, reason, vessel.since)).await {
+            tracing::warn!(convoy = %obj.metadata.name, %error, "a failed convoy could not be told to a person");
         }
     }
 
     /// An ended launch's teardown: once the checkouts held for it are released, its prepared
     /// snapshots are collected and its home's notes on it dropped.
-    async fn tear_down(&self, engine: &dyn EngineConvoys, convoy: &ConvoyRead) -> Result<(), ResourceError> {
+    async fn tear_down(&self, engine: &dyn EngineConvoys, obj: &ResourceObject<Convoy>) -> Result<(), ResourceError> {
         let holding = self
-            .held_checkouts(convoy)
+            .held_checkouts(obj)
             .await?
             .into_values()
             .any(|checkout| !checkout.reading.ended() && !matches!(checkout.spec, CheckoutSpec::Observed(_)));
@@ -342,9 +352,9 @@ impl ConvoyReconciler {
             return Ok(());
         }
         if let Some(collector) = &self.prepared_snapshot_gc {
-            collector.collect(convoy.name()).await?;
+            collector.collect(&obj.metadata.name).await?;
         }
-        engine.memory().forget(convoy.name());
+        engine.memory().forget(&obj.metadata.name);
         Ok(())
     }
 
@@ -352,22 +362,28 @@ impl ConvoyReconciler {
     /// requests its Submitted pr promises name are noted, so their changes wake it, and read, and
     /// one recorded merge or close a pass is the engine's edge, however long ago it was recorded.
     /// Nothing else of an ended convoy is read.
-    async fn resolve_ended_submissions(&self, engine: &dyn EngineConvoys, convoy: &ConvoyRead) -> Result<(), ResourceError> {
+    async fn resolve_ended_submissions(
+        &self,
+        engine: &dyn EngineConvoys,
+        obj: &ResourceObject<Convoy>,
+        status: &flotilla_resources::ConvoyStatus,
+    ) -> Result<(), ResourceError> {
         if self.change_requests.is_none() {
             return Ok(());
         }
-        let forges = self.forge_specs(convoy).await?;
-        let names: BTreeSet<String> = promises::ended_submissions(convoy, &forges).iter().filter_map(record_name).collect();
-        engine.memory().note_evidence(convoy.name(), ChangeRequest::API_PATHS.kind, names.clone());
+        let forges = self.forge_specs(obj).await?;
+        let names: BTreeSet<String> =
+            flotilla_resources::convoy::promises::ended_submissions(status, &forges).iter().filter_map(record_name).collect();
+        engine.memory().note_evidence(&obj.metadata.name, ChangeRequest::API_PATHS.kind, names.clone());
         if names.is_empty() {
             return Ok(());
         }
-        let change_requests = self.read_change_requests(&self.namespace, names, &forges).await?;
-        if let Some(promises::DueObservation { vessel, role, operation }) =
-            promises::next_ended_observation(convoy, &change_requests, &forges, self.clock.now())
+        let change_requests = self.read_change_requests(&obj.metadata.namespace, names, &forges).await?;
+        if let Some(ConvoyStatusPatch::ObservePromise { vessel, role, operation }) =
+            flotilla_resources::convoy::promises::next_ended_observation(status, &change_requests, &forges, self.clock.now())
         {
-            if let Err(error) = engine.promise(&convoy.launch, &vessel, &role, &operation, Actor::Observer).await {
-                tracing::info!(convoy = %convoy.name(), %vessel, %role, %error, "the engine refused an ended convoy's observed promise edge");
+            if let Err(error) = engine.promise(obj, &vessel, &role, &operation, Actor::Observer).await {
+                tracing::info!(convoy = %obj.metadata.name, %vessel, %role, %error, "the engine refused an ended convoy's observed promise edge");
             }
         }
         Ok(())
@@ -376,15 +392,19 @@ impl ConvoyReconciler {
     /// The specs of the forges `convoy`'s records name, each read by key: a source's `service` is a
     /// forge's id or its service URL. None without a Forge reader. A service no forge answers to
     /// adds none, and an address resolved through it fails as an undeclared forge.
-    async fn forge_specs(&self, convoy: &ConvoyRead) -> Result<Vec<flotilla_resources::ForgeSpec>, ResourceError> {
+    async fn forge_specs(&self, convoy: &ResourceObject<Convoy>) -> Result<Vec<flotilla_resources::ForgeSpec>, ResourceError> {
         let Some(forges) = &self.forges else { return Ok(Vec::new()) };
         let mut services = BTreeSet::new();
-        let launch = &convoy.launch;
-        services.extend(launch.subjects.iter().map(|linked| linked.subject.source.service.clone()));
-        services.extend(launch.unlinked.iter().map(|subject| subject.source.service.clone()));
-        for submission in convoy.promises().flat_map(|promise| &promise.submissions) {
-            if let Ok(LeafAddress::ChangeRequest { service, .. } | LeafAddress::Issue { service, .. }) = submission.subject().parse() {
-                services.insert(service);
+        services.extend(convoy.spec.subjects.iter().cloned().map(|declared| declared.subject.source.service));
+        services.extend(convoy.spec.issues().map(|issue| issue.reference.source.service.clone()));
+        if let Some(status) = &convoy.status {
+            services.extend(status.subjects.iter().map(|linked| linked.subject.source.service.clone()));
+            services.extend(status.unlinked_subjects.iter().map(|subject| subject.source.service.clone()));
+            let submissions = status.promises.values().flat_map(BTreeMap::values).flatten().flat_map(|promise| &promise.submissions);
+            for submission in submissions {
+                if let Ok(LeafAddress::ChangeRequest { service, .. } | LeafAddress::Issue { service, .. }) = submission.subject().parse() {
+                    services.insert(service);
+                }
             }
         }
         let mut found = BTreeMap::new();
@@ -429,12 +449,12 @@ struct CapacityWait {
     hosts: BTreeSet<String>,
 }
 
-/// Why a convoy that reads Failed failed: the first failed work's reason, as its vessel
+/// Why a convoy whose view derived Failed failed: the first failed work's reason, as its vessel
 /// or failed seat says it. The convoy's end keeps it after the vessel that said it is gone.
-pub(crate) fn failed_work_reason(convoy: &ConvoyRead) -> String {
-    let failed = convoy.work.iter().filter(|(_, work)| work.phase == WorkPhase::Failed);
+pub(crate) fn failed_work_reason(status: &ConvoyStatus) -> String {
+    let failed = status.work.iter().filter(|(_, work)| work.phase == WorkPhase::Failed);
     for (name, work) in failed {
-        let seat = convoy.crew.get(name).into_iter().flatten().find(|(_, crew)| crew.phase == CrewWorkPhase::Failed);
+        let seat = status.crew_work.get(name).into_iter().flatten().find(|(_, crew)| crew.phase == CrewWorkPhase::Failed);
         let reason = seat
             .and_then(|(role, crew)| crew.message.as_deref().map(|message| format!("crew {role} failed: {message}")))
             .or_else(|| work.message.clone());
@@ -442,15 +462,16 @@ pub(crate) fn failed_work_reason(convoy: &ConvoyRead) -> String {
             return format!("work {name} failed: {reason}");
         }
     }
-    format!("the convoy's work {:?}", convoy.phase)
+    format!("the convoy's work {:?}", status.phase)
 }
 
-/// The candidate each of `convoy`'s placement decisions chose: the convoy's and each vessel pin's.
-fn chosen_candidates(convoy: &ConvoyRead) -> Vec<flotilla_protocol::FulfilmentAllocationCandidate> {
-    flotilla_resources::convoy::placement_decisions(convoy)
+/// The candidate each of `obj`'s placement decisions chose: the convoy's and each vessel pin's.
+fn chosen_candidates(obj: &ResourceObject<Convoy>) -> Vec<flotilla_protocol::FulfilmentAllocationCandidate> {
+    flotilla_resources::convoy::placement_decisions(obj)
+        .into_iter()
         .filter_map(|decision| {
-            let allocation = decision.allocation.as_ref()?;
-            allocation.candidates.iter().find(|candidate| candidate.kind == allocation.chosen_kind).cloned()
+            let allocation = decision.allocation?;
+            allocation.candidates.into_iter().find(|candidate| candidate.kind == allocation.chosen_kind)
         })
         .collect()
 }
@@ -476,25 +497,26 @@ pub fn session_launch_convoy(
 }
 
 impl ConvoyReconciler {
-    /// One pass over `convoy`, as it reads now: its edges written and its home's notes
+    /// One pass over launch `obj`, as its view reads now: its edges written and its home's notes
     /// made, and when it must look again without a change.
-    pub async fn pass(&self, convoy: &ConvoyRead) -> Result<ConvoyPass, ResourceError> {
+    pub async fn pass(&self, obj: &ResourceObject<Convoy>) -> Result<ConvoyPass, ResourceError> {
         // Another home's convoy is its home's to judge.
-        let Some(engine) = deciding(&self.engine, convoy) else { return Ok(ConvoyPass::default()) };
+        let Some(engine) = deciding(&self.engine, obj) else { return Ok(ConvoyPass::default()) };
+        let Some(status) = obj.status.as_ref() else { return Ok(ConvoyPass::default()) };
         let now = self.clock.now();
-        if convoy.is_over() {
+        if status.phase.is_terminal() {
             // An ended convoy waits on no host, and of its evidence reads only the change requests
             // its submitted PRs name, so no other change wakes it.
-            engine.memory().drop_evidence(convoy.name());
-            if convoy.launch.ended.is_none() {
-                // It reads Failed from a failed work; the launch has not ended yet.
-                let reason = failed_work_reason(convoy);
-                self.tell_vessel_failed(convoy, &reason).await;
-                engine.fail(&convoy.launch, CONVOY_CONTROLLER, &reason).await.map_err(ResourceError::other)?;
+            engine.memory().drop_evidence(&obj.metadata.name);
+            if status.finished_at.is_none() {
+                // The view derived the failure from a failed work; the launch has not ended yet.
+                let reason = status.message.clone().unwrap_or_else(|| failed_work_reason(status));
+                self.tell_vessel_failed(obj, status, &reason).await;
+                engine.fail(obj, CONVOY_CONTROLLER, &reason).await.map_err(ResourceError::other)?;
                 return Ok(ConvoyPass::default());
             }
-            self.tear_down(engine.as_ref(), convoy).await?;
-            self.resolve_ended_submissions(engine.as_ref(), convoy).await?;
+            self.tear_down(engine.as_ref(), obj).await?;
+            self.resolve_ended_submissions(engine.as_ref(), obj, status).await?;
             return Ok(ConvoyPass::default());
         }
 
@@ -505,55 +527,62 @@ impl ConvoyReconciler {
         // by any change request.
         let memory = engine.memory();
         // A report's artifact is read the way a ledger's is (#4968).
-        let needs_ledger = [promises::PromiseKind::DecisionLedger, promises::PromiseKind::Report]
-            .into_iter()
-            .any(|kind| promises::needs_observation(convoy, kind));
+        let needs_ledger =
+            [flotilla_resources::convoy::promises::PromiseKind::DecisionLedger, flotilla_resources::convoy::promises::PromiseKind::Report]
+                .into_iter()
+                .any(|kind| flotilla_resources::convoy::promises::needs_observation(status, kind));
         let artifact_names = match &self.artifacts {
-            Some(_) if needs_ledger => promises::ledger_artifact_names(convoy),
+            Some(_) if needs_ledger => flotilla_resources::convoy::promises::ledger_artifact_names(status, &obj.metadata.name),
             _ => BTreeSet::new(),
         };
-        memory.note_evidence(convoy.name(), Artifact::API_PATHS.kind, artifact_names.clone());
+        memory.note_evidence(&obj.metadata.name, Artifact::API_PATHS.kind, artifact_names.clone());
         if self.change_requests.is_some() {
-            memory.note_evidence_unread(convoy.name(), ChangeRequest::API_PATHS.kind, convoy_change_request_names(convoy, &[]));
+            memory.note_evidence_unread(&obj.metadata.name, ChangeRequest::API_PATHS.kind, convoy_change_request_names(obj, &[]));
         }
 
         // A convoy waits for capacity until its first vessel is placed. The hosts its placement
         // chose are noted before they are read, so a change of one after the read wakes it, and
         // after the read only the host it waits on stays noted.
-        let capacity = if !self.has_vessel(convoy).await? {
-            let chosen = chosen_candidates(convoy).into_iter().map(|candidate| candidate.host).collect();
-            memory.note_evidence(convoy.name(), Host::API_PATHS.kind, chosen);
-            self.capacity(convoy).await?
+        let capacity = if !self.has_vessel(obj).await? {
+            let chosen = chosen_candidates(obj).into_iter().map(|candidate| candidate.host).collect();
+            memory.note_evidence(&obj.metadata.name, Host::API_PATHS.kind, chosen);
+            self.capacity(obj).await?
         } else {
             None
         };
-        memory.note_evidence(convoy.name(), Host::API_PATHS.kind, capacity.as_ref().map(|wait| wait.hosts.clone()).unwrap_or_default());
-        self.note_capacity(convoy, capacity.as_ref().map(|wait| &wait.reason), now).map_err(ResourceError::other)?;
+        memory.note_evidence(
+            &obj.metadata.name,
+            Host::API_PATHS.kind,
+            capacity.as_ref().map(|wait| wait.hosts.clone()).unwrap_or_default(),
+        );
+        self.note_capacity(obj, capacity.as_ref().map(|wait| &wait.reason), now).map_err(ResourceError::other)?;
         if let Some(wait) = capacity {
             // A waiting convoy reads no change request.
-            memory.settle_evidence(convoy.name(), ChangeRequest::API_PATHS.kind);
+            memory.settle_evidence(&obj.metadata.name, ChangeRequest::API_PATHS.kind);
             return Ok(ConvoyPass { requeue_after: wait.until.and_then(|until| until.signed_duration_since(now).to_std().ok()) });
         }
 
-        let is_landing = convoy.phase == ConvoyPhase::Landing;
+        let is_landing = status.phase == ConvoyPhase::Landing;
         // Landing's evidence is read after this position, so its delivery can be refused if any
         // of it is written in between.
         let mut evidence =
             SettlementEvidence::after(if is_landing { engine.position().map_err(ResourceError::other)? } else { BTreeMap::new() });
-        let checkouts = self.held_checkouts(convoy).await?;
-        let forges = self.forge_specs(convoy).await?;
+        let checkouts = self.held_checkouts(obj).await?;
+        let forges = self.forge_specs(obj).await?;
         // A checkout's inspection names the change request its branch is associated with; what
         // that request came to is the forge observation's.
         let names_change_request =
             checkouts.values().any(|checkout| checkout.inspection().is_some_and(|inspection| inspection.change_request.is_some()));
-        let needs_pr = is_landing || names_change_request || promises::needs_observation(convoy, promises::PromiseKind::Pr);
+        let needs_pr = is_landing
+            || names_change_request
+            || flotilla_resources::convoy::promises::needs_observation(status, flotilla_resources::convoy::promises::PromiseKind::Pr);
         let change_request_names = match &self.change_requests {
-            Some(_) if needs_pr => change_request_record_names(convoy, &checkouts, &forges),
+            Some(_) if needs_pr => change_request_record_names(obj, &checkouts, &forges),
             _ => BTreeSet::new(),
         };
-        engine.memory().note_evidence(convoy.name(), ChangeRequest::API_PATHS.kind, change_request_names.clone());
+        engine.memory().note_evidence(&obj.metadata.name, ChangeRequest::API_PATHS.kind, change_request_names.clone());
         let change_requests = if needs_pr {
-            self.read_change_requests(&self.namespace, change_request_names.clone(), &forges).await?
+            self.read_change_requests(&obj.metadata.namespace, change_request_names.clone(), &forges).await?
         } else {
             BTreeMap::new()
         };
@@ -566,12 +595,12 @@ impl ConvoyReconciler {
         };
 
         // Change requests found on the convoy's branches are linked as what it produces.
-        for subject in observed_change_request_subjects(convoy, &checkouts, &forges, &state_of).map_err(ResourceError::other)? {
-            if convoy.launch.unlinked.contains(&subject) || convoy.produces_any(|held| *held == subject) {
+        for subject in observed_change_request_subjects(obj, &checkouts, &forges, &state_of).map_err(ResourceError::other)? {
+            if status.unlinked_subjects.contains(&subject) || status.produces(&subject) {
                 continue;
             }
-            if let Err(error) = engine.link(&convoy.launch, &subject, SubjectDiscoverySource::Branch, CONVOY_CONTROLLER).await {
-                tracing::debug!(convoy = %convoy.name(), ?subject, %error, "the engine did not link a branch's change request");
+            if let Err(error) = engine.link(obj, &subject, SubjectDiscoverySource::Branch, CONVOY_CONTROLLER).await {
+                tracing::debug!(convoy = %obj.metadata.name, ?subject, %error, "the engine did not link a branch's change request");
             }
         }
 
@@ -580,7 +609,7 @@ impl ConvoyReconciler {
             Some(artifacts) if needs_ledger => {
                 let mut held = BTreeMap::new();
                 for name in artifact_names {
-                    match artifacts.get_read(&self.namespace, &name).await {
+                    match artifacts.get_read(&obj.metadata.namespace, &name).await {
                         Ok(read) => {
                             held.insert(name, read.object);
                         }
@@ -594,45 +623,79 @@ impl ConvoyReconciler {
         };
         // Every observation due, each its own edge made against the record as it then is: an
         // observation a pass would wake a pass per edge.
-        for observation in promises::due_observations(convoy, &change_requests, &artifacts, &forges, now, self.change_request_stale_after) {
-            let promises::DueObservation { vessel, role, operation } = observation;
-            if let Err(error) = engine.promise(&convoy.launch, &vessel, &role, &operation, Actor::Observer).await {
-                tracing::info!(convoy = %convoy.name(), %vessel, %role, %error, "the engine refused an observed promise edge");
+        for observation in flotilla_resources::convoy::promises::due_observations(
+            status,
+            &obj.metadata.name,
+            &change_requests,
+            &artifacts,
+            &forges,
+            now,
+            self.change_request_stale_after,
+        ) {
+            let ConvoyStatusPatch::ObservePromise { vessel, role, operation } = observation else { continue };
+            if let Err(error) = engine.promise(obj, &vessel, &role, &operation, Actor::Observer).await {
+                tracing::info!(convoy = %obj.metadata.name, %vessel, %role, %error, "the engine refused an observed promise edge");
             }
         }
 
         let mut pass = ConvoyPass::default();
-        let launch_vessels = if is_landing { self.launch_vessels(convoy).await? } else { Vec::new() };
+        let launch_vessels = if is_landing { self.launch_vessels(obj).await? } else { Vec::new() };
         let settlement = is_landing.then(|| {
             evaluate_landing_settlement_with_disposition(
-                convoy,
+                obj,
                 &checkouts,
                 &launch_vessels,
                 &change_requests,
                 &forges,
                 self.change_request_stale_after,
+                self.landing_evidence_stale_after,
                 now,
             )
         });
         if let Some(disposition) = settlement.as_ref().and_then(|settlement| settlement.disposition.as_deref()) {
-            let held_until = self.delivery_held_until(convoy, &mut evidence).await?;
-            engine.memory().update(convoy.name(), |notes| notes.delivery_held_until = held_until);
+            let held_until = self.delivery_held_until(obj, &mut evidence).await?;
+            engine.memory().update(&obj.metadata.name, |notes| notes.delivery_held_until = held_until);
             if let Some(until) = held_until {
                 // A Message change wakes it sooner; the hold's end is its one deadline.
                 pass.requeue_after = Some(until.signed_duration_since(now).to_std().unwrap_or_default());
             } else {
                 evidence.checkouts = checkouts.values().map(|checkout| checkout.name.clone()).collect();
                 evidence.change_requests = change_request_names;
-                match engine.deliver(&convoy.launch, disposition, &evidence).await {
-                    Ok(Delivery::Delivered) => self.note_target_mismatches(engine.as_ref(), convoy, &checkouts),
+                match engine.deliver(obj, disposition, &evidence).await {
+                    Ok(Delivery::Delivered) => self.note_target_mismatches(engine.as_ref(), obj, &checkouts),
                     Ok(Delivery::Moved(why)) => {
                         // Its write may not wake it: what was written is judged again now.
-                        tracing::info!(convoy = %convoy.name(), %why, "landing's evidence moved before delivery; it is judged again");
+                        tracing::info!(convoy = %obj.metadata.name, %why, "landing's evidence moved before delivery; it is judged again");
                         pass.requeue_after = Some(std::time::Duration::ZERO);
                     }
-                    Err(error) => tracing::info!(convoy = %convoy.name(), %error, "the engine refused delivery; landing holds"),
+                    Err(error) => tracing::info!(convoy = %obj.metadata.name, %error, "the engine refused delivery; landing holds"),
                 }
             }
+        }
+        let attention = settlement.as_ref().and_then(|settlement| {
+            settlement.evaluation.unmet.iter().find_map(|unmet| match unmet {
+                UnmetSettlementExpectation::ObservedDigestMismatch { reference, claimed, observed } => Some(
+                    ConvoyAttention::builder()
+                        .source("observed-digest".to_string())
+                        .reason(format!("remote ref {reference} is at {observed}, but the approved claim names {claimed}"))
+                        .raised_at(now)
+                        .build(),
+                ),
+                _ => None,
+            })
+        });
+        let held = status.attention.as_ref();
+        let attention_patch = match attention {
+            Some(attention) if held.is_none_or(|held| held.source != attention.source || held.reason != attention.reason) => {
+                Some(ConvoyStatusPatch::SetSettlementAttention { attention: Some(attention) })
+            }
+            None if held.is_some_and(|held| held.source == "observed-digest") => {
+                Some(ConvoyStatusPatch::SetSettlementAttention { attention: None })
+            }
+            _ => None,
+        };
+        if let Some(patch) = attention_patch {
+            note(&self.engine, obj, &patch).map_err(ResourceError::other)?;
         }
         Ok(pass)
     }

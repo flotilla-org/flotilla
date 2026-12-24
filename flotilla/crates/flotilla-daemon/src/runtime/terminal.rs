@@ -22,8 +22,6 @@ use flotilla_provisioning::engine::terminal_actuator::{
 };
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
-    convoy_reads,
-    lifecycle_reads::LifecycleReads,
     terminal_records::{AgentLaunch, TerminalLaunchFacts, TerminalLaunchSource, TerminalRecord},
     vessel_reads,
     vessel_records::{launched, work_of, VesselRecord},
@@ -307,26 +305,19 @@ pub(super) async fn submit(
 /// within-convoy name. Resolve that identity before looking up agent grants.
 pub(super) async fn fulfilment_grants_for_terminal(
     cards: &CardRecords,
-    reads: &dyn LifecycleReads,
     context: &flotilla_resources::TerminalCrewContext,
 ) -> Option<BTreeSet<flotilla_resources::FulfilmentGrant>> {
     let vessel = work_of(&context.convoy, launched(&context.vessel_ref));
-    placed_kind(cards, reads, &context.namespace, &context.convoy, Some(vessel)).await.map(|kind| kind.spec.grants)
+    placed_kind(cards, &context.namespace, &context.convoy, Some(vessel)).await.map(|kind| kind.spec.grants)
 }
 
 /// The fulfilment kind convoy `convoy`'s vessel `vessel`, by its within-convoy name, was placed
 /// on: its pin's, else the convoy's.
-async fn placed_kind(
-    cards: &CardRecords,
-    reads: &dyn LifecycleReads,
-    namespace: &str,
-    convoy: &str,
-    vessel: Option<&str>,
-) -> Option<ResourceObject<FulfilmentKind>> {
-    let convoy = convoy_reads::get(reads, convoy).ok()??;
+async fn placed_kind(cards: &CardRecords, namespace: &str, convoy: &str, vessel: Option<&str>) -> Option<ResourceObject<FulfilmentKind>> {
+    let convoy = cards.convoys.get_read(namespace, convoy).await.ok()?.object;
     let decision = match vessel {
         Some(vessel) => flotilla_resources::vessel_placement_decision(&convoy, vessel),
-        None => convoy.launch.admission.placement_decision.as_ref(),
+        None => convoy.status.and_then(|status| status.placement_decision),
     };
     cards.fulfilment_kinds.get_read(namespace, &decision?.kind).await.ok().map(|source| source.object)
 }
@@ -336,13 +327,12 @@ async fn placed_kind(
 /// harness reported. None where they observed none.
 pub(super) async fn placed_harness_version(
     reads: &ResourceReads,
-    lifecycles: &dyn LifecycleReads,
     namespace: &str,
     convoy: &str,
     vessel: Option<&str>,
     harness: &str,
 ) -> Option<String> {
-    let kind = placed_kind(&card_records(reads), lifecycles, namespace, convoy, vessel).await?;
+    let kind = placed_kind(&card_records(reads), namespace, convoy, vessel).await?;
     let host = reads.keyed::<Host>().get_read(namespace, &kind.spec.host_ref).await.ok()?.object;
     host.status?.fulfilment_facts.remove(&kind.metadata.name)?.harnesses.remove(harness).map(|facts| facts.version)
 }
@@ -543,19 +533,11 @@ impl TerminalControllerRuntime {
                 }
                 let reads = self.state.daemon.resource_reads();
                 let cards = card_records(&reads);
-                let fulfilment_grants = fulfilment_grants_for_terminal(&cards, self.state.daemon.lifecycle_reads().as_ref(), context).await;
+                let fulfilment_grants = fulfilment_grants_for_terminal(&cards, context).await;
                 let named = (context.namespace.as_str(), context.convoy.as_str(), context.vessel_ref.as_str(), launch.role.as_str());
                 crew_environment(&mut credential_env, &launch.name, git_identity, named);
                 let vessel_name = Some(work_of(&context.convoy, launched(&context.vessel_ref)));
-                let version = placed_harness_version(
-                    &reads,
-                    self.state.daemon.lifecycle_reads().as_ref(),
-                    &context.namespace,
-                    &context.convoy,
-                    vessel_name,
-                    &requirement.adapter,
-                )
-                .await;
+                let version = placed_harness_version(&reads, &context.namespace, &context.convoy, vessel_name, &requirement.adapter).await;
                 let home = self.state.launched_home(&launch.environment, &credential_env, |environment| adapter.harness_home(environment));
                 // Its AgentSession is named as the launch, as its earlier launches' were.
                 let launching = Launching {

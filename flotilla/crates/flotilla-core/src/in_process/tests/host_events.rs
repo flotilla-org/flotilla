@@ -54,7 +54,7 @@ async fn event_publication_preserves_spawned_watch_order() {
             Command::builder()
                 .action(CommandAction::ResourceWatch {
                     namespace: "flotilla".into(),
-                    kind: "project".into(),
+                    kind: "convoy".into(),
                     name: None,
                     include_replicas: false,
                     cursor: None,

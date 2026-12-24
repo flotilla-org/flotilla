@@ -1,22 +1,21 @@
 //! The engine-first Convoy write path (#3587 layer 6):
 //! admission, crew verbs, observers, verdicts, handoff and delivery write the
-//! engine, its refusals come back to the caller, and readers see each write in the launch's record.
+//! engine, its refusals come back to the caller, and every engine write is
+//! copied one way into the old status.
 
 use std::{collections::BTreeMap, sync::Arc};
 
 use flotilla_engine_convoys::{convoy_engine::ConvoyEngine, convoy_map, convoy_records::EngineConvoyRecords, convoys::Convoys};
-use flotilla_engine_convoys_testkit::{convoy, workflow};
 use flotilla_engine_messages::awaiting::OpenAwaiting;
 use flotilla_engine_messages_testkit::{designate_fleet, intent, EngineMessagesHome};
 use flotilla_provisioning::stored::checkout::CheckoutIntegration;
 use flotilla_provisioning_testkit::EngineReads;
 use flotilla_resources::{
     convoy::engine::{Actor, Delivery, EngineConvoys, SettlementEvidence, VerdictScope},
-    convoy_records::{ConvoyEnd, ConvoyRecord, ConvoyRecords, SeatRecord},
-    promises::{
-        self, DispatchPromise, PromiseKind, PromiseOperation, PromiseSource as OldSource, PromiseState, Submission, SubmissionVerdict,
-    },
-    Clock, ConvoySpec, CrewSource, CrewSpec, Forge, MessageRelation, ReadResourceList, VesselRequirement, WorkflowSnapshot,
+    convoy_records::{ConvoyEnd, ConvoyRecords},
+    promises::{self, PromiseKind, PromiseOperation, PromiseSource as OldSource, PromiseState, Submission, SubmissionVerdict},
+    Clock, Convoy, ConvoyPhase, ConvoySpec, ConvoyStatus, CrewSource, CrewSpec, CrewWorkPhase, CrewWorkState, Forge, MessageRelation,
+    ObjectMeta, ReadResourceList, ResourceObject, VesselRequirement, WorkflowSnapshot,
 };
 use flotilla_schema::{NewChange, Timestamp};
 use flotilla_schema_sqlite::stream::Service;
@@ -33,7 +32,14 @@ struct Fixture {
     convoys: Arc<Convoys>,
     engine: ConvoyEngine,
     clock: Arc<VirtualClock>,
-    records: EngineConvoyRecords,
+    /// Each convoy as admission handed it to the engine, by name.
+    handed: std::sync::Mutex<BTreeMap<String, ResourceObject<Convoy>>>,
+}
+
+impl Fixture {
+    fn handed(&self, name: &str) -> ResourceObject<Convoy> {
+        self.handed.lock().expect("handed").get(name).cloned().expect("handed to the engine")
+    }
 }
 
 fn fixture() -> Fixture {
@@ -58,10 +64,8 @@ fn fixture_over(home: &str, registry: flotilla_schema::KindRegistry) -> Fixture 
     let mut forges = ViewSnapshot::new(None);
     forges.insert::<Forge>(NAMESPACE, ReadResourceList { items: Vec::new() }).expect("forges");
     let clock = Arc::new(VirtualClock::new(fixed_now()));
-    let engine = ConvoyEngine::new(Arc::clone(&convoys), forges.listed(), NAMESPACE, clock.clone());
-    let stalls = OpenAwaiting::open(&service).expect("open awaiting");
-    let records = EngineConvoyRecords::new(home, Arc::clone(&service), Arc::default(), stalls).expect("records");
-    Fixture { _dir: dir, service, convoys, engine, clock, records }
+    let engine = ConvoyEngine::new(Arc::clone(&convoys), forges.listed(), clock.clone());
+    Fixture { _dir: dir, service, convoys, engine, clock, handed: Default::default() }
 }
 
 /// What settlement read when it judged a convoy landed: nothing yet, from the log as it is now.
@@ -73,34 +77,71 @@ fn crew(role: &str, deliverer: bool) -> CrewSpec {
     CrewSpec::builder().role(role.to_string()).source(CrewSource::Tool { command: "test".into() }).deliverer(deliverer).build()
 }
 
-/// The workflow admission froze: each vessel with its crew.
-fn bootstrapped(vessels: Vec<(&str, Vec<CrewSpec>)>) -> WorkflowSnapshot {
-    workflow(vessels.into_iter().map(|(name, crew)| VesselRequirement::builder().name(name.to_owned()).crew(crew).build()).collect())
+/// Old status as Bootstrap leaves it: the snapshot, every crew Working, and
+/// the admitted declarations seeded Open.
+fn bootstrapped(vessels: Vec<(&str, Vec<CrewSpec>)>) -> ConvoyStatus {
+    let mut status = ConvoyStatus {
+        phase: ConvoyPhase::Active,
+        workflow_snapshot: Some(WorkflowSnapshot {
+            cascade: None,
+            exit: None,
+            turn_delivery: Default::default(),
+            stall_nudges: Default::default(),
+            supervision: None,
+            vessels: vessels
+                .iter()
+                .map(|(name, crew)| VesselRequirement::builder().name(name.to_string()).crew(crew.clone()).build())
+                .collect(),
+        }),
+        crew_work: vessels
+            .iter()
+            .map(|(name, crew)| {
+                (
+                    name.to_string(),
+                    crew.iter().map(|crew| (crew.role.clone(), CrewWorkState::builder().phase(CrewWorkPhase::Working).build())).collect(),
+                )
+            })
+            .collect(),
+        ..Default::default()
+    };
+    for (vessel, role, operation) in promises::admitted_declarations(&[], &status, false) {
+        promises::apply(&mut status, &vessel, &role, &operation);
+    }
+    status
 }
 
-fn spec() -> ConvoySpec {
-    ConvoySpec::builder().workflow_ref("w".to_string()).project_ref("fleet".to_string()).build()
+/// Convoy `name` with `status`, as admission hands it to the engine.
+fn convoy_of(name: &str, status: ConvoyStatus) -> ResourceObject<Convoy> {
+    ResourceObject {
+        metadata: ObjectMeta {
+            name: name.to_owned(),
+            namespace: NAMESPACE.to_owned(),
+            resource_version: "1".to_owned(),
+            labels: Default::default(),
+            annotations: Default::default(),
+            owner_references: Vec::new(),
+            finalizers: Vec::new(),
+            deletion_timestamp: None,
+            creation_timestamp: fixed_now(),
+            merge: None,
+        },
+        spec: ConvoySpec::builder().workflow_ref("w".to_string()).project_ref("fleet".to_string()).build(),
+        status: Some(status),
+    }
 }
 
-/// Convoy `name` running `workflow`, as admission hands it to the engine.
-fn convoy_of(name: &str, workflow: WorkflowSnapshot) -> ConvoyRecord {
-    convoy(name, spec(), workflow)
+/// The convoy as readers see it: the convoy admitted with the engine's promises in place
+/// (#3587 layer 8).
+async fn reread(fixture: &Fixture, name: &str) -> ResourceObject<Convoy> {
+    let stored = fixture.handed(name);
+    let promises = fixture.engine.promises(&stored, None).expect("read").expect("the engine holds it");
+    let mut viewed = stored;
+    viewed.status.get_or_insert_with(Default::default).promises = promises;
+    viewed
 }
 
-/// The newest launch of `name` as its home's readers see it once they hold every write.
-async fn reread(fixture: &Fixture, name: &str) -> ConvoyRecord {
-    settled(fixture).await;
-    let launch = fixture.convoys.get(name).expect("the log reads").expect("held").name().to_owned();
-    fixture.records.get(&launch, None).expect("read").expect("held")
-}
-
-/// Once the views hold every write made so far.
-async fn settled(fixture: &Fixture) {
-    flotilla_engine_store::views::Views::of(&fixture.service.store()).expect("views").caught_up().await;
-}
-
-fn old_promise<'a>(convoy: &'a ConvoyRecord, vessel: &str, role: &str, id: &str) -> &'a promises::Promise {
-    promises::owned(&convoy.promises, vessel, role).iter().find(|promise| promise.id == id).expect("old promise")
+fn old_promise<'a>(convoy: &'a ResourceObject<Convoy>, vessel: &str, role: &str, id: &str) -> &'a promises::Promise {
+    promises::owned(convoy.status.as_ref().expect("status"), vessel, role).iter().find(|promise| promise.id == id).expect("old promise")
 }
 
 fn submit(id: &str, reference: &str) -> PromiseOperation {
@@ -123,33 +164,37 @@ fn merged(id: &str) -> PromiseOperation {
 
 /// Admits `convoy` as admission does: a launch of what it is a launch of is reserved, then
 /// created as `convoy` describes it. Returns the launch as admitted.
-async fn admit(fixture: &Fixture, convoy: &ConvoyRecord) -> Result<ConvoyRecord, String> {
-    let name = fixture.engine.reserve(&convoy.launch_of).await?;
-    let launch = ConvoyRecord { name, home: fixture.convoys.home().to_owned(), ..convoy.clone() };
+async fn admit(fixture: &Fixture, convoy: &ResourceObject<Convoy>) -> Result<ResourceObject<Convoy>, String> {
+    let mut launch = convoy.clone();
+    launch.metadata.name = fixture.engine.reserve(&convoy_map::engine_name(convoy)?).await?;
     fixture.engine.admit_reserved(&launch, &[]).await?;
     Ok(launch)
 }
 
-async fn admitted(fixture: &Fixture, name: &str, workflow: WorkflowSnapshot) -> ConvoyRecord {
-    admit(fixture, &convoy_of(name, workflow)).await.expect("admit");
+async fn admitted(fixture: &Fixture, name: &str, status: ConvoyStatus) -> ResourceObject<Convoy> {
+    let convoy = convoy_of(name, status);
+    admit(fixture, &convoy).await.expect("admit");
+    fixture.handed.lock().expect("handed").insert(name.to_owned(), convoy);
     reread(fixture, name).await
 }
 
 // Behaviour: a freshly bootstrapped convoy is admitted on the engine with one seat per crew and
-// its seeded promises under their old ids as labels; its record reproduces the seeded promises
-// exactly, and a launch is admitted once.
+// its seeded promises under their old ids as labels; the engine's view reproduces the seeded old
+// promises exactly, and a launch is admitted once.
 #[tokio::test]
 async fn a_fresh_convoy_is_admitted_with_its_seeded_promises() {
     let fixture = fixture();
-    let workflow = bootstrapped(vec![("work", vec![crew("coder", true), crew("reviewer", false)])]);
-    let seeded = convoy_of("c", workflow.clone()).promises;
-    let convoy = admitted(&fixture, "c", workflow).await;
+    let status = bootstrapped(vec![("work", vec![crew("coder", true), crew("reviewer", false)])]);
+    let seeded = status.promises.clone();
+    let convoy = admitted(&fixture, "c", status).await;
     let engine = fixture.convoys.get("c").expect("the log reads").expect("held");
     let promises: Vec<_> = engine.spec().promises.iter().map(|row| (row.record.label.clone(), row.record.owner.clone())).collect();
     assert_eq!(promises, vec![("template/coder/pr".into(), SeatName::new("coder", ""))]);
     assert_eq!(engine.spec().seats.len(), 2);
-    assert_eq!(convoy.promises, seeded, "the launch's record reproduces the seeded promises");
-    assert!(fixture.engine.admit_reserved(&convoy, &[]).await.is_err(), "its reservation was taken by the first");
+    assert_eq!(convoy.status.as_ref().expect("status").promises, seeded, "the engine's view reproduces the seeded promises");
+    let launch = engine.name().to_owned();
+    let again = ResourceObject { metadata: flotilla_resources::ObjectMeta { name: launch, ..convoy.metadata.clone() }, ..convoy };
+    assert!(fixture.engine.admit_reserved(&again, &[]).await.is_err(), "its reservation was taken by the first");
 }
 
 // Behaviour: delivery is written only on the evidence settlement read. A turn admitted to a crew's
@@ -224,7 +269,7 @@ fn inspect(fixture: &Fixture, launch: &str) {
 }
 
 // Behaviour: the crew's submission and the forge's merge observation become the engine's Submit
-// and observed Keep; the launch's record follows each, and delivery is refused until nothing is open.
+// and observed Keep; the old status follows each, and delivery is refused until nothing is open.
 #[tokio::test]
 async fn a_submitted_pr_is_kept_by_its_merge_and_the_convoy_delivers() {
     let fixture = fixture();
@@ -287,8 +332,9 @@ async fn a_keyed_read_carries_the_logged_submission_rejection_and_retraction() {
     };
     fixture.engine.promise(&convoy, "work", "coder", &closed, Actor::Observer).await.expect("rejected");
     fixture.engine.verdict(&convoy, "template/coder/pr", false, "alice", "closed unmerged; retraction accepted").await.expect("retracted");
-    let stored = reread(&fixture, "c").await;
-    let recorded = fixture.engine.recorded_promises(&stored).expect("read").expect("held");
+    let stored = fixture.handed("c");
+
+    let recorded = fixture.engine.recorded_promises(&stored, None).expect("read").expect("held");
     let promise = recorded["work"]["coder"].iter().find(|promise| promise.id == "template/pr").expect("promise");
     assert_eq!(promise.state, PromiseState::Retracted);
     assert_eq!(promise.retraction_reason.as_deref(), Some("closed unmerged; retraction accepted"));
@@ -298,7 +344,8 @@ async fn a_keyed_read_carries_the_logged_submission_rejection_and_retraction() {
     let verdict = submission.verdict.as_ref().expect("the rejection");
     assert!(!verdict.accepted && verdict.why == "rejected" && verdict.at >= at, "{verdict:?}");
 
-    let promise = stored.promises["work"]["coder"].iter().find(|promise| promise.id == "template/pr").expect("promise");
+    let listed = fixture.engine.promises(&stored, None).expect("read").expect("held");
+    let promise = listed["work"]["coder"].iter().find(|promise| promise.id == "template/pr").expect("promise");
     assert_eq!(promise.retraction_reason, None, "the record holds no reason");
     assert_eq!((promise.submissions[0].submitted_at, &promise.submissions[0].verdict), (None, &None), "nor a time or a rejection");
 }
@@ -388,7 +435,7 @@ async fn handoff_moves_only_the_promises_it_names() {
     fixture.engine.reassign(&convoy, reviewer, coder, &["follow-up".into()]).await.expect("reassigned");
     let convoy = reread(&fixture, "c").await;
     assert_eq!(old_promise(&convoy, "work", "coder", "follow-up").state, PromiseState::Open);
-    assert!(promises::owned(&convoy.promises, "work", "reviewer").iter().all(|p| p.id != "follow-up"));
+    assert!(promises::owned(convoy.status.as_ref().expect("status"), "work", "reviewer").iter().all(|p| p.id != "follow-up"));
 
     fixture.engine.reassign(&convoy, coder, ("work", "fixer"), &[]).await.expect("handed off to a new seat");
     let engine = fixture.convoys.get("c").expect("the log reads").expect("held");
@@ -445,7 +492,13 @@ async fn abandonment_ends_the_engine_convoy() {
 async fn a_delete_retires_a_convoy_nothing_holds() {
     let fixture = decided_fixture();
     let convoy = admitted(&fixture, "c", bootstrapped(vec![("work", vec![crew("coder", true)])])).await;
-    let records = &fixture.records;
+    let records = EngineConvoyRecords::new(
+        "home-a",
+        Arc::clone(&fixture.service),
+        Arc::default(),
+        OpenAwaiting::open(&fixture.service).expect("open awaiting"),
+    )
+    .expect("records");
     let views = flotilla_engine_store::views::Views::of(&fixture.service.store()).expect("views");
     views.caught_up().await;
     assert_eq!(records.at("home-a").expect("listing").records.len(), 1);
@@ -546,11 +599,11 @@ async fn a_taken_label_is_refused_at_declaration() {
 #[tokio::test]
 async fn an_admission_with_a_label_clash_is_refused() {
     let fixture = fixture();
-    let workflow = bootstrapped(vec![("work", vec![crew("coder", true), crew("reviewer", false)])]);
-    let promises = ["coder", "reviewer"]
-        .map(|role| DispatchPromise { label: "api-split".into(), kind: PromiseKind::Pr, vessel: "work".into(), role: role.into() })
-        .to_vec();
-    let convoy = convoy("c", ConvoySpec { promises, ..spec() }, workflow);
+    let mut status = bootstrapped(vec![("work", vec![crew("coder", true), crew("reviewer", false)])]);
+    let api = PromiseOperation::Declare { id: "api-split".into(), kind: PromiseKind::Pr, source: OldSource::Dispatch };
+    promises::apply(&mut status, "work", "coder", &api);
+    promises::apply(&mut status, "work", "reviewer", &api);
+    let convoy = convoy_of("c", status);
     let reason = admit(&fixture, &convoy).await.expect_err("a clash is refused");
     assert!(reason.contains("`api-split`") && reason.contains("coder, reviewer"), "{reason}");
     assert!(!fixture.engine.holds(&convoy));
@@ -565,7 +618,7 @@ async fn followers_hear_of_an_engine_edge() {
     let mut changes = fixture.engine.changes();
     fixture.engine.promise(&convoy, "work", "coder", &submit("template/pr", PR), Actor::Crew).await.expect("submitted");
     assert_eq!(old_promise(&reread(&fixture, "c").await, "work", "coder", "template/pr").state, PromiseState::Submitted);
-    assert_eq!(changes.try_recv().expect("a change"), convoy.name, "followers hear of the engine edge");
+    assert_eq!(changes.try_recv().expect("a change"), "c", "followers hear of the engine edge");
 }
 
 // Behaviour (#3587 layer 8): a reader at another home sees a replicated convoy's promises from
@@ -597,9 +650,8 @@ async fn a_replica_is_read_at_its_home() {
             })
         })
         .expect("follow");
-    settled(&home_a).await;
-    assert!(home_a.records.get(&convoy.name, None).expect("read").is_none(), "not this home's");
-    let seen = home_a.records.get(&convoy.name, Some("home-b")).expect("read").expect("the replica").promises;
+    assert!(home_a.engine.promises(&convoy, None).expect("read").is_none(), "not this home's");
+    let seen = home_a.engine.promises(&convoy, Some("home-b")).expect("read").expect("the replica");
     assert_eq!(seen["work"]["coder"][0].state, PromiseState::Submitted);
     assert!(!home_a.engine.holds(&convoy), "a replica is read, never decided, here");
 }
@@ -636,11 +688,11 @@ async fn an_ambiguous_verdict_is_refused_with_the_labels() {
 // another vessel later is seated under its vessel, and the admitted crew keeps its seat.
 #[test]
 fn a_later_crew_of_a_seated_role_never_renames_the_seat() {
-    let mut convoy = convoy_of("c", bootstrapped(vec![("a", vec![crew("coder", true)])]));
-    let crews = convoy_map::Crews::of(&convoy);
+    let mut status = bootstrapped(vec![("a", vec![crew("coder", true)])]);
+    let crews = convoy_map::Crews::of(&status);
     assert_eq!(crews.seat("a", "coder"), SeatName::new("coder", ""));
-    convoy.seats.entry("b".into()).or_default().insert("coder".into(), SeatRecord::default());
-    let crews = convoy_map::Crews::of(&convoy);
+    status.crew_work.entry("b".into()).or_default().insert("coder".into(), CrewWorkState::builder().phase(CrewWorkPhase::Working).build());
+    let crews = convoy_map::Crews::of(&status);
     assert_eq!(crews.seat("a", "coder"), SeatName::new("coder", ""), "unchanged");
     assert_eq!(crews.seat("b", "coder"), SeatName::new("coder", "b"));
     assert_eq!(crews.crew(&SeatName::new("coder", "")), Some(("a", "coder")));
@@ -745,18 +797,21 @@ async fn an_edit_raced_by_another_write_plans_again() {
 #[tokio::test]
 async fn standing_admission_uses_the_ensure_role_identity() {
     use flotilla_resources::{Selector, ENSURED_FROM_ANNOTATION};
+    use flotilla_schema::Timestamp;
     use flotilla_state_machines::Ref;
     let fixture = fixture();
     let governor = CrewSpec::builder()
         .role("governor".to_string())
         .source(CrewSource::Agent { selector: Selector::for_capability("code"), prompt: None, brief_template: None })
         .build();
+    let mut old = convoy_of("old-generation-id", bootstrapped(vec![("work", vec![governor])]));
+    old.spec.role = "governor".into();
+    old.metadata.annotations.insert(ENSURED_FROM_ANNOTATION.into(), "ensure-governor".into());
     let name = "project:fleet/convoy:governor";
-    let workflow = bootstrapped(vec![("work", vec![governor])]);
-    let mut standing = convoy(name, ConvoySpec { role: "governor".into(), ..spec() }, workflow);
-    standing.admission.provenance.insert(ENSURED_FROM_ANNOTATION.into(), "ensure-governor".into());
-    assert_eq!(convoy_map::address(&standing).unwrap().as_str(), name);
-    let first = admit(&fixture, &standing).await.expect("admitted");
+    assert_eq!(convoy_map::engine_name(&old).unwrap(), name);
+    assert_eq!(convoy_map::address(&old).unwrap().as_str(), name);
+    let first = admit(&fixture, &old).await.expect("admitted");
+    assert!(fixture.convoys.get("old-generation-id").expect("the log reads").is_none());
     assert_eq!(fixture.convoys.get(name).expect("the log reads").unwrap().spec().duties.len(), 1);
     let authority = Ref::new("ensure-governor");
     fixture.convoys.world(|world| world.authority.put(&authority, true));
@@ -765,11 +820,11 @@ async fn standing_admission_uses_the_ensure_role_identity() {
     fixture
         .convoys
         .apply(
-            &first.name,
+            &first.metadata.name,
             flotilla_state_machines::machines::convoy::AddSeat {
                 seat: SeatName::new("aaa", ""),
                 parent: SeatName::new("governor", ""),
-                supervised_by: convoy_map::address(&standing).unwrap(),
+                supervised_by: convoy_map::address(&old).unwrap(),
                 by: SeatName::new("governor", ""),
                 authority: authority.clone(),
             },
@@ -779,15 +834,32 @@ async fn standing_admission_uses_the_ensure_role_identity() {
     assert_eq!(fixture.convoys.get(name).expect("the log reads").unwrap().spec().duties, duties);
     assert!(fixture.engine.holds(&first));
     let held = fixture.convoys.get(name).expect("the log reads").unwrap();
-    assert_eq!(held.name(), first.name);
+    assert_eq!(held.name(), first.metadata.name);
     assert_eq!(held.name(), format!("{name}#{}", held.spec().launch), "a launch of the role's name");
+    assert!(fixture.engine.promises(&first, None).unwrap().is_some());
 
     fixture.engine.abandon(&first, "operator", "replace generation").await.expect("end engine generation");
-    let second = admit(&fixture, &standing).await.expect("next generation");
-    assert_ne!(second.name, first.name, "the next generation is a launch of its own");
+    let second = admit(&fixture, &old).await.expect("next generation");
+    assert_ne!(second.metadata.name, first.metadata.name, "the next generation is a launch of its own");
     assert!(fixture.engine.holds(&second));
-    let ended = fixture.convoys.launch(&first.name).expect("the log reads").expect("first generation");
+    let ended = fixture.convoys.launch(&first.metadata.name).expect("the log reads").expect("first generation");
     fixture.engine.abandon(&second, "operator", "end newer generation").await.expect("end newer engine generation");
-    assert_eq!(fixture.convoys.launch(&first.name).expect("the log reads").expect("first generation").version(), ended.version());
+    assert_eq!(fixture.convoys.launch(&first.metadata.name).expect("the log reads").expect("first generation").version(), ended.version());
     assert_ne!(fixture.convoys.get(name).expect("the log reads").expect("newest").label(), ConvoyLabel::Open);
+}
+
+#[tokio::test]
+async fn invalid_standing_identity_refuses_admission_and_reads_without_legacy_fallback() {
+    let fixture = fixture();
+    let mut old = convoy_of("invalid-standing", bootstrapped(vec![]));
+    old.metadata.annotations.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "ensure".into());
+    old.spec.role.clear();
+    assert!(fixture.engine.holds(&old), "invalid identity must stay on the error-returning engine path");
+    assert!(admit(&fixture, &old).await.is_err());
+    assert!(fixture.engine.promises(&old, None).is_err());
+    assert!(fixture.convoys.get("invalid-standing").expect("the log reads").is_none());
+    let path: flotilla_resources::convoy::engine::EngineConvoyPath = Arc::new(fixture.engine);
+    let read = flotilla_resources::ReadResourceObject { object: old, provenance: flotilla_resources::ResourceProvenance::Local };
+    let Err(error) = flotilla_resources::convoy::engine::viewed_read(&path, &read) else { panic!("public read must return the error") };
+    assert!(error.contains("no recorded ensure role"), "{error}");
 }

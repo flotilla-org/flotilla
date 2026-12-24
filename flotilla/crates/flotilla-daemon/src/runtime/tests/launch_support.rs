@@ -90,19 +90,22 @@ pub(super) async fn freeze_crew(
             brief_template: None,
         })
         .build();
-    let status = flotilla_resources::WorkflowSnapshot {
-        cascade: None,
-        vessels: vec![VesselRequirement::builder().name("work".to_string()).crew(vec![crew]).build()],
-        exit: None,
-        turn_delivery: Default::default(),
-        stall_nudges: Default::default(),
-        supervision: None,
+    let status = flotilla_resources::ConvoyStatus {
+        workflow_snapshot: Some(flotilla_resources::WorkflowSnapshot {
+            cascade: None,
+            vessels: vec![VesselRequirement::builder().name("work".to_string()).crew(vec![crew]).build()],
+            exit: None,
+            turn_delivery: Default::default(),
+            stall_nudges: Default::default(),
+            supervision: None,
+        }),
+        ..Default::default()
     };
     let engine = engine(daemon);
     let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("flotilla".into()).build();
     let convoy = flotilla_engine_convoys_testkit::launch(
         &daemon.convoy_engine_path(),
-        flotilla_engine_convoys_testkit::convoy(convoy, spec, status),
+        flotilla_engine_convoys_testkit::convoy(NAMESPACE, convoy, spec, status),
     )
     .await;
     let vessel = engine.vessels.request(&convoy, "work", daemon.local_host_id().expect("local host").as_str());

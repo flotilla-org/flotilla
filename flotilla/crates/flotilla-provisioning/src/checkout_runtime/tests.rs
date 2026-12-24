@@ -406,13 +406,13 @@ impl Launches {
 }
 
 impl flotilla_resources::convoy_records::ConvoyRecords for Launches {
-    fn codes(&self) -> Vec<flotilla_schema::KindCode> {
-        Vec::new()
-    }
     fn home(&self) -> &str {
         "home"
     }
 
+    fn codes(&self) -> Vec<flotilla_schema::KindCode> {
+        Vec::new()
+    }
     fn get(&self, _: &str, _: Option<&str>) -> Result<Option<flotilla_resources::convoy_records::ConvoyRecord>, String> {
         unreachable!("the sweep lists every launch")
     }

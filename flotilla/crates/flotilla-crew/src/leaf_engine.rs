@@ -183,6 +183,7 @@ pub trait TurnDeliveryActuator: Send + Sync {
 #[derive(Clone)]
 pub struct LeafReads {
     pub home: flotilla_protocol::NodeId,
+    pub convoys: Arc<dyn KindQueried<flotilla_resources::Convoy>>,
     pub sessions: Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>,
     pub change_requests: Arc<dyn KindQueried<flotilla_resources::ChangeRequest>>,
     pub issues: Arc<dyn KindQueried<flotilla_resources::Issue>>,
@@ -201,6 +202,7 @@ pub struct LeafFollowed {
     pub crew_defaults: Followed<flotilla_resources::CrewDefaults>,
     pub designations: Followed<flotilla_resources::FleetDesignation>,
     pub projects: Followed<flotilla_resources::Project>,
+    pub convoys: Followed<flotilla_resources::Convoy>,
     pub change_requests: Followed<flotilla_resources::ChangeRequest>,
     pub forges: Followed<flotilla_resources::Forge>,
 }
@@ -212,6 +214,10 @@ impl LeafReads {
             designations: Arc::clone(&self.designations),
             crew_defaults: Arc::clone(&self.crew_defaults),
         }
+    }
+
+    fn receiver_reads(&self) -> flotilla_messaging::ReceiverReads {
+        flotilla_messaging::ReceiverReads { convoys: Arc::clone(&self.convoys), sessions: Arc::clone(&self.sessions) }
     }
 }
 
@@ -228,8 +234,6 @@ pub struct LeafSubscriptionTable {
 }
 
 struct LeafSubscriptionTableInner {
-    /// The convoys every pass reads.
-    convoys: flotilla_resources::held_convoys::HeldConvoys,
     lifecycle_reads: Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>,
     clock: Arc<dyn flotilla_resources::Clock>,
     reads: LeafReads,
@@ -259,7 +263,7 @@ struct LeafSubscriptionTableInner {
     /// Ended launches that retired before a pass told their starters, read by name with how they
     /// ended, by namespace and name: each pass tells them, as it does the convoys it holds, and
     /// leaves out each once told (#4969).
-    retired_children: std::sync::Mutex<HashMap<(String, String), flotilla_resources::convoy_reads::ConvoyRead>>,
+    retired_children: std::sync::Mutex<HashMap<(String, String), flotilla_resources::ResourceObject<flotilla_resources::Convoy>>>,
     /// Which vessels may be suspended while their crews wait.
     vessel_suspension: Mutex<Arc<dyn crate::ports::VesselSuspension>>,
     /// Each vessel's last activity sample read, by vessel launch.
@@ -361,7 +365,6 @@ impl LeafSubscriptionTable {
         Self {
             inner: Arc::new(LeafSubscriptionTableInner {
                 lifecycle_reads,
-                convoys: Default::default(),
                 clock: Arc::new(flotilla_resources::SystemClock),
                 reads,
                 watch_views: Default::default(),
@@ -405,7 +408,7 @@ impl LeafSubscriptionTable {
     /// from the replica view during judgement; replica convoys are never actuated.
     pub async fn reconcile_stalls_once(&self, namespace: &str) -> Result<(), String> {
         let wake = ReconcilerWake::new(self.clone());
-        let convoys = wake.local_convoys()?;
+        let convoys = wake.local_convoys(namespace).await?;
         wake.sync_rows(namespace, &convoys).await?;
         wake.judge_stalls(namespace, &convoys).await
     }
@@ -520,3 +523,29 @@ pub(crate) use turn_delivery::turn_message_producer_key;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+impl LeafSubscriptionTable {
+    /// Waits until the table's views have heard `convoy` at its version: a stall pass skips a
+    /// launch whose view lags, until the surface's watch catches up.
+    pub(crate) async fn heard(&self, namespace: &str, convoy: &flotilla_resources::ResourceObject<flotilla_resources::Convoy>) {
+        let (name, current) = (&convoy.metadata.name, &convoy.metadata.resource_version);
+        let cell = ReconcilerWake::new(self.clone()).views(namespace).await.expect("views");
+        let views = cell.get().expect("initialized views");
+        let mut changes = views.convoys.subscribe_local_keys();
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                let heard = views.convoys.shared_named(name).await.expect("view");
+                if heard.iter().any(|read| read.object.metadata.resource_version == *current) {
+                    return;
+                }
+                match changes.recv().await {
+                    Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => panic!("the convoy view stopped"),
+                }
+            }
+        })
+        .await
+        .expect("the views hear the launch");
+    }
+}

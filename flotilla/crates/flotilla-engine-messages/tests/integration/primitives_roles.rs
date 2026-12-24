@@ -200,7 +200,7 @@ async fn the_sweep_settles_held_outcomes_and_withdraws_on_a_false_delivery_condi
     flotilla_engine_messages_testkit::designate_fleet(home.reads(), NAMESPACE).await;
     let spec = ConvoySpec::builder().project_ref(NAMESPACE.into()).workflow_ref("w".into()).build();
     let launch = home.admit("demo", spec, flotilla_engine_convoys_testkit::single_agent("coder")).await;
-    let phase = format!("{:?}", home.convoy(&launch).phase);
+    let phase = format!("{:?}", home.convoy(&launch).await.status.expect("a status").phase);
     let crew = flotilla_resources::crew_role_address(NAMESPACE, &launch, "work", "coder");
     let primitives = home.messages.primitives();
     // A condition as the crew's project reads it.

@@ -8,7 +8,7 @@ use flotilla_protocol::{CanonicalHostId, LifecycleReading, PlacementDecision, Pl
 use flotilla_provisioning_testkit::VesselsFixture;
 use flotilla_resources::{
     vessel_records::{HostCap, LeaseRealisation, VesselRecords},
-    ConvoySpec, WorkflowSnapshot,
+    ConvoyPhase, ConvoySpec, ConvoyStatus, WorkPhase, WorkState, WorkflowSnapshot,
 };
 use flotilla_store::load_metrics::{measure, KindReadCounts};
 use std::collections::BTreeSet;
@@ -31,26 +31,30 @@ fn decision(host: &str) -> PlacementDecision {
     }
 }
 
-/// Convoy `name` admitted at `home`, its one work ready, placed on `host` when given; returns the
-/// launch.
-async fn admit(home: &EngineHome, name: &str, host: Option<&str>) -> String {
+/// Convoy `name` admitted at `home`, its one work in `work`, placed on `host` when given; returns
+/// the launch.
+async fn admit(home: &EngineHome, name: &str, host: Option<&str>, work: WorkPhase) -> String {
     let workflow = flotilla_resources::single_agent_workflow_spec();
-    let workflow = WorkflowSnapshot {
-        cascade: None,
-        stall_nudges: Default::default(),
-        supervision: None,
-        exit: workflow.exit,
-        turn_delivery: workflow.turn_delivery,
-        vessels: workflow.vessels,
+    let status = ConvoyStatus {
+        phase: ConvoyPhase::Active,
+        placement_decision: host.map(decision),
+        workflow_snapshot: Some(WorkflowSnapshot {
+            cascade: None,
+            stall_nudges: Default::default(),
+            supervision: None,
+            exit: workflow.exit,
+            turn_delivery: workflow.turn_delivery,
+            vessels: workflow.vessels,
+        }),
+        work: BTreeMap::from([("work".to_owned(), WorkState::builder().phase(work).build())]),
+        ..ConvoyStatus::default()
     };
     let spec = ConvoySpec::builder()
         .project_ref(NAMESPACE.into())
         .workflow_ref("workflow".to_owned())
         .placement_policy("host-direct".to_owned())
         .build();
-    let mut convoy = flotilla_engine_convoys_testkit::convoy(name, spec, workflow);
-    convoy.admission.placement_decision = host.map(decision);
-    home.launch(convoy).await
+    home.admit(name, spec, status).await
 }
 
 // A convoy admitted at kiwi and placed on feta's host is launched at feta, as a launch of its work
@@ -59,12 +63,15 @@ async fn admit(home: &EngineHome, name: &str, host: Option<&str>) -> String {
 async fn a_placed_work_is_launched_at_the_home_that_serves_its_host() {
     let kiwi = EngineHome::open("kiwi");
     let feta = EngineHome::open("feta");
-    let convoy = admit(&kiwi, "remote", Some("feta-host")).await;
+    let convoy = admit(&kiwi, "remote", Some("feta-host"), WorkPhase::Ready).await;
     kiwi.replicate_to(&feta);
 
     let kiwi_vessels = VesselsFixture::at("kiwi");
     let kiwi_requests = VesselRequests::new(
-        std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(Arc::clone(kiwi.convoys.reads()))),
+        std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(
+            Arc::clone(kiwi.convoys.reads()),
+            NAMESPACE,
+        )),
         kiwi_vessels.reads.clone(),
         CanonicalHostId::resolved("kiwi-host"),
         [],
@@ -73,7 +80,10 @@ async fn a_placed_work_is_launched_at_the_home_that_serves_its_host() {
 
     let feta_vessels = VesselsFixture::at("feta");
     let feta_requests = VesselRequests::new(
-        std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(Arc::clone(feta.convoys.reads()))),
+        std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(
+            Arc::clone(feta.convoys.reads()),
+            NAMESPACE,
+        )),
         feta_vessels.reads.clone(),
         CanonicalHostId::resolved("feta-host"),
         [],
@@ -94,12 +104,15 @@ async fn a_placed_work_is_launched_at_the_home_that_serves_its_host() {
 async fn a_daemon_launches_the_works_placed_on_its_ssh_hosts() {
     let admitting = EngineHome::open("admitting");
     let owner = EngineHome::open("owner");
-    admit(&admitting, "ssh", Some("ssh-host")).await;
+    admit(&admitting, "ssh", Some("ssh-host"), WorkPhase::Ready).await;
     admitting.replicate_to(&owner);
 
     let vessels = VesselsFixture::at("owner");
     let requests = VesselRequests::new(
-        std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(Arc::clone(owner.convoys.reads()))),
+        std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(
+            Arc::clone(owner.convoys.reads()),
+            NAMESPACE,
+        )),
         vessels.reads.clone(),
         CanonicalHostId::resolved("owner-host"),
         [CanonicalHostId::resolved("ssh-host")],
@@ -114,10 +127,13 @@ async fn a_daemon_launches_the_works_placed_on_its_ssh_hosts() {
 #[tokio::test(start_paused = true)]
 async fn an_unplaced_local_work_runs_here_until_its_convoy_ends() {
     let home = EngineHome::open("home");
-    let convoy = admit(&home, "local", None).await;
+    let convoy = admit(&home, "local", None, WorkPhase::Ready).await;
     let vessels = VesselsFixture::at("home");
     let requests = VesselRequests::new(
-        std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(Arc::clone(home.convoys.reads()))),
+        std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(
+            Arc::clone(home.convoys.reads()),
+            NAMESPACE,
+        )),
         Arc::clone(&vessels.reads),
         CanonicalHostId::resolved("home-host"),
         [],
@@ -125,7 +141,7 @@ async fn an_unplaced_local_work_runs_here_until_its_convoy_ends() {
     let launch = requests.sync_once(flotilla_resources::clock::now()).await.expect("pass").requested.pop().expect("requested");
     assert_eq!(vessels.vessels.get(&launch, None).expect("read").expect("launch").host, "home-host");
 
-    flotilla_engine_convoys_testkit::land(&home.convoys.path(), &home.convoy(&convoy).launch).await;
+    flotilla_engine_convoys_testkit::land(&home.convoys.path(), &home.convoy(&convoy).await).await;
 
     let pass = requests.sync_once(flotilla_resources::clock::now()).await.expect("pass");
     assert_eq!(pass.released, vec![launch.clone()]);
@@ -337,12 +353,15 @@ async fn a_convoy_pass_reads_as_much_with_twenty_convoys_as_with_two() {
 async fn a_convoy_not_read_here_keeps_its_launches_until_its_end_is() {
     let kiwi = EngineHome::open("kiwi");
     let launched = EngineHome::open("feta");
-    let convoy = admit(&kiwi, "remote", Some("feta-host")).await;
+    let convoy = admit(&kiwi, "remote", Some("feta-host"), WorkPhase::Ready).await;
     kiwi.replicate_to(&launched);
     let vessels = VesselsFixture::at("feta");
     let requests = |home: &EngineHome| {
         VesselRequests::new(
-            std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(Arc::clone(home.convoys.reads()))),
+            std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(
+                Arc::clone(home.convoys.reads()),
+                NAMESPACE,
+            )),
             Arc::clone(&vessels.reads),
             CanonicalHostId::resolved("feta-host"),
             [],
@@ -356,7 +375,7 @@ async fn a_convoy_not_read_here_keeps_its_launches_until_its_end_is() {
     assert!(pass.released.is_empty(), "{pass:?}");
     assert_eq!(vessels.vessels.get(&launch, None).expect("read").expect("launch").reading, LifecycleReading::InProgress);
 
-    flotilla_engine_convoys_testkit::land(&kiwi.convoys.path(), &kiwi.convoy(&convoy).launch).await;
+    flotilla_engine_convoys_testkit::land(&kiwi.convoys.path(), &kiwi.convoy(&convoy).await).await;
     kiwi.replicate_to(&missing);
     let pass = requests(&missing).sync_convoys(&key, flotilla_resources::clock::now()).await;
     assert_eq!(pass.released, vec![launch.clone()]);
