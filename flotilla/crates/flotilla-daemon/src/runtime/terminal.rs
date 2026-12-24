@@ -840,8 +840,22 @@ impl TerminalControllerRuntime {
         )))
     }
 
+    /// Makes the AgentSession of an agent's `launch` before its harness starts, as a feeder's is
+    /// made with its request: a harness that exits before message delivery sees its launch running
+    /// has one too, so [`Self::exited_at_every_launch`] can tell it did nothing.
+    async fn make_agent_session(&self, launch: &TerminalRecord) -> Result<(), String> {
+        let (Some(name), Some(vessel)) = (launch.agent_session.clone(), launch.vessel.clone()) else { return Ok(()) };
+        let sessions = Arc::clone(self.state.daemon.message_primitives().sessions());
+        let (reads, role) = (self.state.daemon.lifecycle_reads(), launch.role.clone());
+        let now = flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now());
+        // A SQLite write: off the async workers.
+        let make = move || sessions.ensure_crew(&name, reads.as_ref(), Some(&vessel), &role, now);
+        tokio::task::spawn_blocking(flotilla_schema::reads::carry(make)).await.map_err(|error| error.to_string())?
+    }
+
     /// Whether `launch`, which exited, and the launches of its session before it each exited before
-    /// their harness did anything, [`LAUNCH_EXIT_LIMIT`] in a row.
+    /// their harness did anything, [`LAUNCH_EXIT_LIMIT`] in a row. A launch with no AgentSession is not
+    /// counted: its record was archived, or an older build started it, so what it did is not known.
     fn exited_at_every_launch(&self, launch: &TerminalRecord) -> Result<bool, String> {
         let Some(vessel) = &launch.vessel else { return Ok(false) };
         let reads = self.state.daemon.lifecycle_reads();
@@ -1145,6 +1159,7 @@ impl TerminalProvider for TerminalControllerRuntime {
         if let Some(gone) = backing_gone_now(&self.state, &launch.environment).await {
             return Err(LaunchFailure::waits(gone));
         }
+        self.make_agent_session(launch).await.map_err(LaunchFailure::waits)?;
         let started = async {
             let tags = self.launch_tags(launch)?;
             self.ensure_session(launch, &tags).await
