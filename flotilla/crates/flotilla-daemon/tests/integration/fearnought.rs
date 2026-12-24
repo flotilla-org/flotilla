@@ -7,9 +7,10 @@ use std::time::Duration;
 use flotilla_daemon_testkit::daemon::TestDaemon;
 use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FEEDER_FULFILMENT_KIND, FLEET_PROJECT};
 use flotilla_protocol::{commands::CommandValue, table::Row, CommandAction};
+use flotilla_resources::DispatchWeightsSpec;
 use tender_types::{api::PublicationEntry, Availability};
 
-use crate::host_direct_kind;
+use crate::{dummy_accounts::declare, host_direct_kind};
 
 /// Starts a convoy of the coder mix on `kind`, its coder chosen as `choice`.
 async fn start(daemon: &TestDaemon, name: &str, kind: &str, choice: &str) -> CommandValue {
@@ -37,6 +38,26 @@ async fn servers_until(daemon: &TestDaemon, what: &str, done: impl Fn(&[Publicat
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
     panic!("{what}: Tender lists {:?}", servers(daemon).await);
+}
+
+// The fleet release puts `fearnought` on a host's PATH without its feeders (#5411): such a host's
+// own vessels are still refused a role fed to Fearnought, for the reason a host without it gives,
+// and one with the feeders too takes it.
+#[tokio::test(start_paused = true)]
+async fn a_host_takes_an_sdk_role_only_with_the_feeders_beside_the_server() {
+    for feeders in [false, true] {
+        let daemon = TestDaemon::builder().host_direct(true).fearnought(true).feeders(feeders).claude_code(true).start().await;
+        // Claude Code's crews need a subscription; without one the refusal is another.
+        declare(&daemon, DispatchWeightsSpec::builtin()).await;
+        let kind = host_direct_kind(&daemon).await;
+        match start(&daemon, "sdk", &kind, "coding=claude-code:opus:sdk").await {
+            CommandValue::ConvoyStarted { .. } if feeders => {}
+            CommandValue::Error { message } if !feeders => {
+                assert!(message.contains(&format!("{kind}: uncovered `tool:fearnought`")), "{message}")
+            }
+            answer => panic!("with feeders: {feeders}: {answer:?}"),
+        }
+    }
 }
 
 // A role chosen as `dummy:feeder` starts its vessel's Fearnought server for its first feeder and
