@@ -24,12 +24,29 @@ Production images are produced by CI from a merged revision. The script archives
 that exact revision rather than sending the working tree to the builder. Publish
 refuses revisions not reachable from the fetched origin/main.
 
-CI rebuilds only when something the agent build reads has changed since the
-previous push or the pull request's base. `ci/tools_inputs.py` decides this from
-the agent's workspace path dependencies, the lockfile, the toolchain pin and the
-image build files; Markdown never counts. Any other merge keeps the published
-image. Run the workflow by hand (`workflow_dispatch`) to
-rebuild from main anyway, for example after a failed publish.
+### An image is named by its inputs
+
+`python3 ci/tools_inputs.py --head HEAD --key` prints a key for what the image is
+built from at a commit: the contents of the agent's and the init's workspace
+crates, the lockfile, the toolchain pin and the image build files. Markdown never
+counts. Once an image has passed every check, the publish job tags it
+`inputs-<key>`.
+
+CI builds only when no image has the commit's key, so a merge that leaves the
+inputs alone reuses the image that exists, a revert finds its old one, and a
+failed publish is tried again by the next push. Runs on main go one at a time;
+of several pushes waiting, GitHub runs only the last. Run the workflow by hand
+(`workflow_dispatch`) to build again anyway, for example for a newer builder
+image. The tag then moves to the new image; nothing already released changes,
+because a release records the digest.
+
+### A fleet release takes its agent from this image
+
+A fleet candidate built from a commit on main finds the image by its key, pulls it
+without a login, ships the agent it holds and records its address in the release.
+A new vessel then starts with the agent its host expects. No pull request is
+needed. See "The agent and the tools image" in
+[the fleet candidates README](../../../flotilla/ci/fleet-candidates/README.md).
 
 CI builds each platform on a runner of that architecture (`ubuntu-24.04` and
 `ubuntu-24.04-arm`), so nothing is compiled or tested under emulation. Each
@@ -56,8 +73,10 @@ digest from the registry's bytes.
 uses Buildx's push-by-digest output for each platform image; assembly tags the
 index `rev-<commit>` while reading its digest back, then creates a
 `rev-<commit>-<index-sha256>` retention tag for that same index. Including the index hash also retains earlier images if a
-revision is rebuilt against an updated builder image. Never prune these revision tags or their manifests while
-any drydock release references them. No mutable tag is used for tools selection.
+revision is rebuilt against an updated builder image. **Never delete an image from this package.** A fleet release, one a host may roll
+back to, or an address once checked in can name any of them, and an image is about
+12 MB for both platforms. The platform images have no tag of their own, so a clean-up
+of "untagged" versions breaks the indexes that list them. No mutable tag is used for tools selection.
 If tagging fails after the digest push, rerunning the same command is safe:
 metadata is emitted only after the retention tag succeeds. With unchanged builder
 inputs it reuses the same content-addressed index and tag. If the builder changed,
@@ -84,7 +103,10 @@ acceptance; the image's existence does not imply public visibility.
 published registry/name@sha256 reference. Every drydock build reads this file
 relative to the crate manifest, including `cargo install` and a Git dependency
 built in another workspace. A build-time `DRYDOCK_TOOLS_IMAGE` overrides the pin;
-runtime environment cannot replace the compiled selection. The crate includes
+runtime environment cannot replace the compiled selection. An installed fleet
+release's flotillad asks for the image its release names instead, and uses the pin
+only when the release names none. `drydockd`'s own launch API (`drydock launch`)
+always uses the pin. The crate includes
 the file so consumers need no CI release metadata.
 
 Before the first publish the file contains the explicit sentinel `unpublished`.
@@ -103,12 +125,12 @@ and verification of the new hello. The host pushes configuration only afterwards
 Raw `Client::connect` is for tooling that explicitly manages this upgrade flow;
 its generation-specific methods remain gated until fingerprints match.
 
-The publish job's summary names the new address and the command that checks it in;
-the workflow opens no pull request. An older pin still works, at the cost of a push
-on first connect, so checking in each new address is optional. It is needed only
-when an agent that old can no longer be upgraded by the current host. A pin-only
-merge is
-excluded from the publication trigger, since it changes nothing the image holds.
+The pin is for builds outside a release, such as a developer's own, and for a
+candidate that builds its own agent. Change it only when an agent that old can no
+longer be upgraded by the current host. The publish job's summary names the new
+address and the command that checks it in: run it and open a pull request changing
+only `drydock/crates/drydock/tools-image.txt`. A pin-only merge is excluded from
+the publication trigger, since it changes nothing the image holds.
 
 **The first GHCR push creates a private package. The anonymous pull check fails
 until the operator makes the package public, once.** Then rerun the publication

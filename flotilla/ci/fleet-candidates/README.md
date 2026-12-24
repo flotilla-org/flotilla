@@ -806,6 +806,32 @@ and embeds the declaration in the catalog as `layers`. That key is additive, so
 the catalog stays schema 1 and installed validators accept it. Production also
 refuses a catalog whose embedded copy differs from the source.
 
+#### The agent and the tools image
+
+A new Docker vessel, and one on a drydock module that bakes its images, starts with
+the agent in the drydock tools image. The host replaces that agent on first connect
+unless its bytes are the release's own. So the Linux build takes the release's agent
+from the tools image published for its commit
+([how images are named](../../../drydock/ci/tools-image/README.md#an-image-is-named-by-its-inputs)),
+and the catalog names that image as `tools_image` (#5465). flotillad asks for the
+image by that address. `release_agent.py` finds it, without a login:
+
+| Commit | Its image is published | It is not |
+| --- | --- | --- |
+| on main | used | waits up to 30 minutes, then the build fails |
+| not on main (a staging batch, a branch) | used | builds its own agent; the catalog has no `tools_image` and hosts use the address compiled into the release |
+| from before images were named by their inputs | - | builds its own agent, as it did then |
+
+`FLEET_TOOLS_IMAGE=registry/name@sha256:...` names an image for a commit that is not
+on main, for example to try this on the staging lane before the image is published.
+The release then ships that image's agent, whatever the commit's own agent sources
+are, so use one published from the same sources. A commit on main refuses it.
+
+Promotion pulls the image again before it publishes anything. It refuses the release
+when the image can't be pulled without a login, or when the agent in it isn't the one
+the release ships. So the build's worker and the promoting host both need to reach
+`ghcr.io` and the host it serves layers from, `pkg-containers.githubusercontent.com`.
+
 Later doors check every member against the embedded copy, which the archive
 digest authenticates. Those checks cover missing members, undeclared files,
 native machine, loader dependencies, compiled terminfo and digests. A catalog

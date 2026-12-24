@@ -40,7 +40,7 @@ def on_main(repository, commit):
 
 def tools_image(tree, commit, repository, named, wait):
     """The address of the image to take the agent from, or None to build one."""
-    drydock = Path(tree) / "drydock"
+    drydock = Path(tree).resolve() / "drydock"
     script = drydock / "ci/tools_inputs.py"
     if not script.is_file() or "--key" not in script.read_text():
         if named:
