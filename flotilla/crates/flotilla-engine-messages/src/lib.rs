@@ -13,6 +13,7 @@ pub mod admission;
 pub mod attention;
 pub mod attentions;
 pub mod awaiting;
+pub mod crews;
 pub mod framing;
 pub mod held_roles;
 pub mod inbox_view;
@@ -496,13 +497,13 @@ impl Sessions {
         self.home.log().resources_unless::<AgentSession>(concerns).map_err(|error| format!("AgentSession home: {error}"))
     }
 
-    /// The other sessions at this home of the crew that session `name` is of.
-    fn crewmates(&self, name: &str) -> Result<Vec<String>, String> {
-        let Some(session) = self.get(name)? else { return Ok(Vec::new()) };
-        let (Some(convoy), role) = (&session.spec().convoy, &session.spec().role) else { return Ok(Vec::new()) };
-        let sessions = self.of_seats(&convoy.name, &[role.as_deref().unwrap_or_default()])?;
-        let of_crew = sessions.iter().filter(|other| other.spec().convoy.as_ref() == Some(convoy) && other.spec().role == *role);
-        Ok(of_crew.map(|other| other.name().to_owned()).filter(|other| other != name).collect())
+    /// Records on session `name` its receipt for `message`, stored at another home.
+    fn receive_from(&self, name: &str, message: &MessageRef, transport: Transport, now: Timestamp) -> Result<(), String> {
+        let about = self.home.log().about_messages_at(&message.home);
+        let home = Home::<AgentSession, _>::with_log(self.home.writer(), about).map_err(|error| format!("AgentSession home: {error:?}"))?;
+        home.apply(name, Receive { message: message.name.to_string(), transport }, &MemoryAgentSessionWorld::default(), now)
+            .map(drop)
+            .map_err(|error| format!("{error:?}"))
     }
 
     /// One keyed read of a session; absence means no such record.
@@ -535,6 +536,29 @@ impl Sessions {
     /// The Ended record `name`, if this home holds one.
     pub fn ended_one(&self, name: &str) -> Result<Option<Resource<AgentSession>>, String> {
         Ok(self.get(name)?.filter(|session| session.label() == AgentSessionLabel::Ended))
+    }
+
+    /// The messages session `name` here has a receipt for, wherever each is stored, as `service`'s
+    /// log holds them.
+    pub fn received(&self, service: &Service, name: &str) -> Result<Vec<MessageRef>, StoreError> {
+        let written = service.with_reader(|store| {
+            let mut read = store.read()?;
+            let id = read.resolve(<Resource<AgentSession> as StoredKind>::CODE, name, self.home.log().home())?;
+            id.map(|id| read.written_about(id)).transpose()
+        })?;
+        let about = written.into_iter().flatten().filter_map(|event| event.about);
+        Ok(about
+            .filter(|about| about.kind == <Resource<Message> as StoredKind>::CODE)
+            .map(|about| MessageRef::new(about.name.as_str(), about.home.as_str()))
+            .collect())
+    }
+
+    /// The sessions here with a receipt for `message`, as `service`'s log holds them.
+    pub fn receivers_here(&self, service: &Service, message: &MessageRef) -> Result<Vec<String>, String> {
+        let home = self.home.log().home();
+        let received = crews::receivers(service, self.home.log(), message)?;
+        let here = received.into_iter().filter(|(receiver, _)| receiver.kind == ConsumerKind::AgentSession && *receiver.host == *home);
+        Ok(here.map(|(receiver, _)| receiver.id.to_string()).collect())
     }
 
     /// Retires ended session `name` with the holds its home read: the log records why it retired,
@@ -913,6 +937,10 @@ pub struct MessagePrimitives {
     /// The observers' freshness windows the conditions judge by, once installed.
     observation_staleness: Arc<std::sync::OnceLock<(std::time::Duration, std::time::Duration)>>,
     home_reads: std::sync::OnceLock<Arc<dyn ports::HomeReads>>,
+    /// How a home is named to a person, once installed.
+    host_names: std::sync::OnceLock<HostNames>,
+    /// The messages this host holds back from each session here, each with why, by session.
+    held_back: Mutex<BTreeMap<String, BTreeMap<MessageRef, String>>>,
     /// How a message reaches its inbox at another home, once installed.
     delivery: std::sync::OnceLock<Arc<dyn ports::Delivery>>,
     /// The records messages name, each read by its key; the ports read through them too.
@@ -927,6 +955,9 @@ pub struct MessagePrimitives {
     /// The service roles this home serves, by inbox, and how each stands (#4800).
     served: Mutex<BTreeMap<Address, RoleState>>,
 }
+
+/// The name a person knows a home by: its host's, where this home holds it.
+pub type HostNames = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 /// How a service role at this home stands (#4800), as its consumer says.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -967,6 +998,7 @@ impl MessagePrimitives {
         let dead_letters = Arc::new(DeadLetters::default());
         let inbox = SqliteInbox::open(home, log, world.clone(), Arc::clone(&dead_letters) as Arc<dyn Supervision>)
             .map_err(|error| error.to_string())?;
+        service.carry_receipts(<Resource<AgentSession> as StoredKind>::CODE, Arc::new(crews::needs_receipts));
         let sessions =
             Arc::new(Sessions::over(Home::with_log(home, receipts.clone()).map_err(|error| format!("AgentSession home: {error:?}"))?)?);
         let people = Arc::new(People { home: Home::with_log(home, receipts.clone()).map_err(|error| format!("Person home: {error:?}"))? });
@@ -1008,6 +1040,8 @@ impl MessagePrimitives {
             }),
             observation_staleness,
             home_reads: std::sync::OnceLock::new(),
+            host_names: std::sync::OnceLock::new(),
+            held_back: Mutex::default(),
             delivery: std::sync::OnceLock::new(),
             keyed,
             attention_changes,
@@ -1103,10 +1137,6 @@ impl MessagePrimitives {
             last_run_at: newest.home.to_string(),
         }))
     }
-    /// The other AgentSessions at this home of the crew that session `name` is of.
-    pub fn crewmates(&self, name: &str) -> Result<Vec<String>, String> {
-        self.sessions.crewmates(name)
-    }
 
     /// The newest AgentSession of `role`'s crew in `convoy` aboard one of `vessels`, each its name
     /// and home: the session's own name and home.
@@ -1166,6 +1196,56 @@ impl MessagePrimitives {
     /// The homes this host follows, as the installed home reads know them; none before they are.
     pub fn followed_homes(&self) -> std::collections::BTreeSet<String> {
         self.home_reads.get().map(|reads| reads.followed()).unwrap_or_default()
+    }
+
+    /// Installs how homes are named to a person; the composition root reads their Host records.
+    pub fn install_host_names(&self, names: HostNames) -> Result<(), String> {
+        self.host_names.set(names).map_err(|_| "the host names are already installed".to_owned())
+    }
+
+    /// How home `home` is named to a person.
+    pub fn host_named(&self, home: &str) -> String {
+        self.host_names.get().and_then(|names| names(home)).unwrap_or_else(|| home.to_owned())
+    }
+
+    /// Says why this host holds `messages` back from session `session` here, in place of what it
+    /// held back from it before.
+    pub fn hold_back(&self, session: &str, messages: BTreeMap<MessageRef, String>) {
+        let mut held = self.held_back.lock().expect("held back");
+        match messages.is_empty() {
+            true => held.remove(session),
+            false => held.insert(session.to_owned(), messages),
+        };
+    }
+
+    /// What a pending message waits for, where that is more than its consumer.
+    fn waits_for(&self, read: &ViewRead, home: &str, created: CreatedAt, resource: &Resource<Message>) -> Option<String> {
+        if *resource.state() != MessageState::Pending {
+            return None;
+        }
+        let message = MessageRef::new(resource.name(), home);
+        let held = self.held_back.lock().expect("held back").values().find_map(|held| held.get(&message).cloned());
+        held.or_else(|| {
+            self.waits_on_host(read, home, created, resource).unwrap_or_else(|error| {
+                tracing::debug!(message_name = resource.name(), %error, "what a message waits for could not be read");
+                None
+            })
+        })
+    }
+
+    /// `view`, of `resource` stored at `home`, saying what it waits for.
+    fn saying_what_it_waits_for(
+        &self,
+        read: &ViewRead,
+        home: &str,
+        created: CreatedAt,
+        resource: &Resource<Message>,
+        mut view: ResourceObject<OldMessage>,
+    ) -> ReadResourceObject<OldMessage> {
+        if let (Some(why), Some(status)) = (self.waits_for(read, home, created, resource), view.status.as_mut()) {
+            status.reason = Some(why);
+        }
+        ReadResourceObject { object: view, provenance: self.provenance(home) }
     }
 
     /// Installs the delivery of messages to other homes; the daemon's server owns the way there.
@@ -1290,6 +1370,14 @@ impl MessagePrimitives {
         let name = session.to_owned();
         // A SQLite write: off the async workers.
         tokio::task::spawn_blocking(carry(move || sessions.ensure(&name, request, now))).await.map_err(|error| error.to_string())??;
+        self.register_receipts(session, &consumer).await?;
+        Ok(consumer)
+    }
+
+    /// Registers a crew session whose record exists as a consumer, as one whose launch ended before
+    /// this daemon started is not when it was never held here.
+    pub async fn register_recorded(&self, session: &str) -> Result<Receiver, String> {
+        let consumer = self.consumer(session);
         self.register_receipts(session, &consumer).await?;
         Ok(consumer)
     }
@@ -1649,14 +1737,16 @@ impl MessagePrimitives {
                 // The delivery loop registers each holder as it routes it; a crew acknowledging
                 // before that pass registers its session the same way.
                 let consumer = self.register_held(&launch, self.world.now()).await.map_err(|error| error.to_string())?;
-                let seat = |name: &str| -> Option<(Option<Text>, Option<Text>)> {
-                    let spec = self.sessions.get(name).ok().flatten()?.spec().clone();
-                    Some((spec.convoy.map(|convoy| convoy.name), spec.role))
+                let read = self.read().map_err(|error| error.to_string())?;
+                let seat = |name: &str, home: &str| -> Option<(Option<Text>, Option<Text>)> {
+                    let session = read.get::<Resource<AgentSession>>(name, home).ok().flatten()?;
+                    let spec = session.spec();
+                    Some((spec.convoy.as_ref().map(|convoy| convoy.name.clone()), spec.role.clone()))
                 };
-                let own = seat(&agent);
+                let own = seat(&agent, &self.home);
                 let of_seat = |receiver: &Receiver| {
                     receiver == &consumer
-                        || (receiver.kind == ConsumerKind::AgentSession && own.is_some() && seat(receiver.id.as_str()) == own)
+                        || (receiver.kind == ConsumerKind::AgentSession && own.is_some() && seat(&receiver.id, &receiver.host) == own)
                 };
                 self.take(&id, &home, message.as_str(), &consumer, of_seat).await
             }
@@ -1715,16 +1805,25 @@ impl MessagePrimitives {
         taker: &Receiver,
         taken_by_taker: impl Fn(&Receiver) -> bool,
     ) -> Result<Resource<Message>, String> {
-        if home != self.home {
+        let here = home == self.home;
+        if !here && taker.kind != ConsumerKind::AgentSession {
             return Err(format!("message `{shown}` is homed at {home}; acknowledge it there"));
         }
-        let message =
-            self.inbox.get_async(id).await.map_err(|error| error.to_string())?.ok_or_else(|| format!("message `{shown}` is gone"))?;
+        let message = match here {
+            true => self.inbox.get_async(id).await.map_err(|error| error.to_string())?,
+            false => self.load_at(id.to_owned(), home.to_owned()).map_err(|error| error.to_string())?.map(|(_, _, message)| message),
+        };
+        let message = message.ok_or_else(|| format!("message `{shown}` is gone"))?;
         match message.state() {
             MessageState::Pending => {}
             // Acknowledged before: answering it takes nothing more.
             taken if taken.receiver().is_some_and(&taken_by_taker) => return Ok(message),
             taken => return Err(format!("message `{shown}` was already taken: {taken:?}")),
+        }
+        if !here {
+            // Its home records the delivery on this receipt.
+            self.receive(taker, &MessageRef::new(id, home), Transport::Turn).await.map_err(|error| error.to_string())?;
+            return Ok(message);
         }
         if !self.receive_delivered(taker, id, Transport::Turn).await? {
             return Err(format!("message `{shown}` ended before it was taken"));
@@ -2366,7 +2465,7 @@ impl MessagePrimitives {
             messages.sort_by_key(|message| message.arrival);
             for message in messages {
                 let object = view::stored_view(&message.value, message.created_at, namespace).map_err(ResourceError::invalid)?;
-                out.push(ReadResourceObject { object, provenance: self.provenance(home) });
+                out.push(self.saying_what_it_waits_for(&read, home, message.created_at, &message.value, object));
             }
         }
         Ok(out)
@@ -2379,14 +2478,11 @@ impl MessagePrimitives {
         if record_name(name).is_none() {
             return Ok(self.verb_listing(namespace)?.into_iter().find(|read| read.object.metadata.name == name));
         }
-        let homes: Vec<String> = self.read().map_err(|error| ResourceError::other(error.to_string()))?.homes().map(str::to_owned).collect();
-        for home in homes {
-            if let Some((home, created, resource)) = self.load_at(name.to_owned(), home)? {
-                let object = view::stored_view(&resource, created, namespace).map_err(ResourceError::invalid)?;
-                return Ok(Some(ReadResourceObject { object, provenance: self.provenance(&home) }));
-            }
-        }
-        Ok(None)
+        let read = self.read().map_err(|error| ResourceError::other(error.to_string()))?;
+        let held = read.homes().find_map(|home| read.found::<Resource<Message>>(name, home).transpose()).transpose();
+        let Some(found) = held.map_err(|error| ResourceError::other(error.to_string()))? else { return Ok(None) };
+        let object = view::stored_view(&found.value, found.created_at, namespace).map_err(ResourceError::invalid)?;
+        Ok(Some(self.saying_what_it_waits_for(&read, &found.home, found.created_at, &found.value, object)))
     }
 
     /// The open messages to `receiver`, as [`Self::verb_listing`] shows them: Pending then Awaiting,
@@ -2397,17 +2493,18 @@ impl MessagePrimitives {
         let mut rows = self.readable_in(&inbox, MessageLabel::Pending).map_err(ResourceError::other)?;
         rows.extend(self.readable_in(&inbox, MessageLabel::Awaiting).map_err(ResourceError::other)?);
         let created = self.created_of(&rows)?;
+        let read = self.read().map_err(|error| ResourceError::other(error.to_string()))?;
         rows.into_iter()
             .zip(created)
             .map(|((home, resource), created)| {
                 let object = view::stored_view(&resource, created, namespace).map_err(ResourceError::invalid)?;
-                Ok(ReadResourceObject { object, provenance: self.provenance(&home) })
+                Ok(self.saying_what_it_waits_for(&read, &home, created, &resource, object))
             })
             .collect()
     }
 
     /// The message `id` homed at `home`, with its home and when it was created.
-    fn load_at(&self, id: String, home: String) -> Result<Option<(String, CreatedAt, Resource<Message>)>, ResourceError> {
+    pub fn load_at(&self, id: String, home: String) -> Result<Option<(String, CreatedAt, Resource<Message>)>, ResourceError> {
         let read = self.read().map_err(|error| ResourceError::other(error.to_string()))?;
         let found = read.found::<Resource<Message>>(&id, &home).map_err(|error| ResourceError::other(error.to_string()))?;
         Ok(found.map(|found| (home, found.created_at, Resource::clone(&found.value))))
@@ -2423,7 +2520,8 @@ impl MessagePrimitives {
     ) -> Result<Option<ReadResourceObject<OldMessage>>, ResourceError> {
         let Some((home, created, resource)) = self.load_at(id, home)? else { return Ok(None) };
         let object = self.view_of(created, &resource, namespace, roles).await?.map_err(ResourceError::invalid)?;
-        Ok(Some(ReadResourceObject { object, provenance: self.provenance(&home) }))
+        let read = self.read().map_err(|error| ResourceError::other(error.to_string()))?;
+        Ok(Some(self.saying_what_it_waits_for(&read, &home, created, &resource, object)))
     }
 
     /// The message `record` in `receiver`'s inbox (an old address), read by its exact identity.
@@ -2557,10 +2655,14 @@ impl MessagePrimitives {
         }
         let rows = self.seat_rows(&inboxes, &named)?;
         let created = self.created_of(&rows)?;
+        let read = self.read().map_err(|error| ResourceError::other(error.to_string()))?;
         Ok(rows
             .into_iter()
             .zip(created)
-            .filter_map(|((home, resource), created)| standing(seats.get(&resource.spec().inbox)?.clone(), &home, &resource, created))
+            .filter_map(|((home, resource), created)| {
+                let seat = seats.get(&resource.spec().inbox)?.clone();
+                standing(seat, &home, &resource, created, self.waits_for(&read, &home, created, &resource))
+            })
             .collect())
     }
 
@@ -2577,7 +2679,7 @@ impl MessagePrimitives {
         for (inbox, receiver, record) in named_inboxes(&roles, named) {
             let Some((id, home)) = self.locate_in(&inbox, record).map_err(ResourceError::other)? else { continue };
             let Some((home, created, resource)) = self.load_at(id, home)? else { continue };
-            sent.extend(sent_message(receiver.to_owned(), &home, &resource, created));
+            sent.extend(self.sent_message(receiver.to_owned(), &home, &resource, created)?);
         }
         Ok(sent)
     }
@@ -2593,7 +2695,10 @@ impl MessagePrimitives {
             .collect();
         let Some(row) = self.latest_admitted(from)? else { return Ok(None) };
         let created = self.created_of(std::slice::from_ref(&row))?;
-        Ok(created.into_iter().next().and_then(|created| sent_message(intent.inbox.to_string(), &row.0, &row.1, created)))
+        match created.into_iter().next() {
+            Some(created) => self.sent_message(intent.inbox.to_string(), &row.0, &row.1, created),
+            None => Ok(None),
+        }
     }
 
     /// The latest open message admitted to `inbox` from `sender` that expects a reply and refers
@@ -2636,11 +2741,9 @@ impl MessagePrimitives {
                 })
                 .collect();
             let created = self.created_of(&rows)?;
-            briefs.extend(
-                rows.iter()
-                    .zip(created)
-                    .filter_map(|((home, message), created)| Some((home.clone(), sent_message(seat.clone(), home, message, created)?))),
-            );
+            for ((home, message), created) in rows.iter().zip(created) {
+                briefs.extend(self.sent_message(seat.clone(), home, message, created)?.map(|brief| (home.clone(), brief)));
+            }
         }
         self.in_admission_order(&mut briefs, |brief| brief.standing.accepted_sequence);
         Ok(briefs.into_iter().map(|(_, brief)| brief).collect())
@@ -2679,7 +2782,7 @@ impl MessagePrimitives {
         .map_err(ResourceError::other)?;
         let Some(row) = found else { return Ok(None) };
         let created = self.created_of(std::slice::from_ref(&row))?;
-        Ok(created.into_iter().next().and_then(|created| standing(seat.to_owned(), &row.0, &row.1, created)))
+        Ok(created.into_iter().next().and_then(|created| standing(seat.to_owned(), &row.0, &row.1, created, None)))
     }
 
     /// Each of `inboxes`' open messages, each home's last admitted among those settled and the one
@@ -2771,12 +2874,14 @@ impl MessagePrimitives {
         let messages: Vec<(CreatedAt, Resource<Message>)> =
             created.into_iter().zip(&rows).map(|(created, (_, resource))| (created, resource.clone())).collect();
         let views = self.old_views(namespace, roles, &messages).await?;
+        let read = self.read().map_err(|error| ResourceError::other(error.to_string()))?;
         Ok(rows
             .into_iter()
+            .zip(&messages)
             .zip(views)
-            .filter_map(|((home, resource), view)| match view {
+            .filter_map(|(((home, resource), (created, _)), view)| match view {
                 Ok(object) if receivers.contains(&object.spec.receiver) => {
-                    Some(ReadResourceObject { object, provenance: self.provenance(&home) })
+                    Some(self.saying_what_it_waits_for(&read, &home, *created, &resource, object))
                 }
                 Ok(_) => None,
                 Err(error) => {
@@ -2969,8 +3074,14 @@ fn inbox_change(followed: Vec<flotilla_engine_store::follow::Followed>) -> Optio
     (!touched.is_empty()).then_some(flotilla_messaging::InboxChange::Touched(touched))
 }
 
-/// Where a message created at `created` stands, read as in `seat`'s inbox.
-fn standing(seat: String, home: &str, resource: &Resource<Message>, created: CreatedAt) -> Option<flotilla_messaging::SeatMessage> {
+/// Where a message created at `created` stands, read as in `seat`'s inbox, with what it `waits_for`.
+fn standing(
+    seat: String,
+    home: &str,
+    resource: &Resource<Message>,
+    created: CreatedAt,
+    waits_for: Option<String>,
+) -> Option<flotilla_messaging::SeatMessage> {
     let Some(name) = record_name(resource.name()) else {
         tracing::debug!(message_name = resource.name(), "an engine message with no record name is not read at a seat");
         return None;
@@ -2979,7 +3090,7 @@ fn standing(seat: String, home: &str, resource: &Resource<Message>, created: Cre
         seat,
         name,
         phase: view::old_phase(resource),
-        reason: view::old_reason(resource),
+        reason: waits_for.or_else(|| view::old_reason(resource)),
         home: home.to_owned(),
         accepted_sequence: resource.spec().admitted_seq,
         created: created.to_datetime(),
@@ -2988,15 +3099,24 @@ fn standing(seat: String, home: &str, resource: &Resource<Message>, created: Cre
     })
 }
 
-/// A message read as in `seat`: where it stands, with its body and the message it supersedes.
-fn sent_message(seat: String, home: &str, resource: &Resource<Message>, created: CreatedAt) -> Option<flotilla_messaging::SentMessage> {
-    let standing = standing(seat, home, resource, created)?;
-    let spec = resource.spec();
-    Some(flotilla_messaging::SentMessage {
-        standing,
-        body: view::body_text(spec.body.value()),
-        supersedes: spec.supersedes.as_ref().and_then(|older| record_name(&older.name)),
-    })
+impl MessagePrimitives {
+    /// A message read as in `seat`: where it stands, with its body and the message it supersedes.
+    fn sent_message(
+        &self,
+        seat: String,
+        home: &str,
+        resource: &Resource<Message>,
+        created: CreatedAt,
+    ) -> Result<Option<flotilla_messaging::SentMessage>, ResourceError> {
+        let read = self.read().map_err(|error| ResourceError::other(error.to_string()))?;
+        let spec = resource.spec();
+        let standing = standing(seat, home, resource, created, self.waits_for(&read, home, created, resource));
+        Ok(standing.map(|standing| flotilla_messaging::SentMessage {
+            standing,
+            body: view::body_text(spec.body.value()),
+            supersedes: spec.supersedes.as_ref().and_then(|older| record_name(&older.name)),
+        }))
+    }
 }
 
 fn named_inboxes<'a>(roles: &FleetRoles, named: &'a [(String, String)]) -> Vec<(Address, &'a str, &'a str)> {

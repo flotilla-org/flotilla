@@ -9,7 +9,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use flotilla_address::{Address, Kind};
 use flotilla_state_machines::{
-    machines::message::{DropReason, Message, MessageState},
+    machines::{
+        agent_session::AgentSession,
+        message::{DropReason, Message, MessageState},
+    },
     Resource,
 };
 
@@ -25,9 +28,17 @@ pub struct Unconfirmable {
     /// Its AgentSession.
     pub session: String,
     pub why: String,
-    /// Whether the messages are known to have been typed; else they may have been, before the
-    /// daemon restarted.
-    pub typed: bool,
+    pub typed: Typed,
+}
+
+/// What is known of whether the messages were typed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Typed {
+    Known,
+    /// They may have been, before the daemon restarted.
+    BeforeRestart,
+    /// They may have been, at the other home the session ran at.
+    Elsewhere,
 }
 
 impl Unconfirmable {
@@ -35,8 +46,9 @@ impl Unconfirmable {
     fn detail(&self) -> String {
         let Self { session, why, typed } = self;
         let how = match typed {
-            true => format!("it was typed into {session}"),
-            false => format!("it may have been typed into {session} before the daemon restarted"),
+            Typed::Known => format!("it was typed into {session}"),
+            Typed::BeforeRestart => format!("it may have been typed into {session} before the daemon restarted"),
+            Typed::Elsewhere => format!("it may have been typed into {session} on another host"),
         };
         format!(
             "{how}; {why}. The crew may have taken it up, so it is not typed again: look at what the crew did, and send it again if it did not"
@@ -93,7 +105,10 @@ impl MessagePrimitives {
         session: &str,
         message: &Resource<Message>,
     ) -> Result<(Read, Address), String> {
-        let recorded = self.sessions().get(session)?;
+        // A crew's session is recorded at the home of the host it ran on.
+        let read = self.read().map_err(|error| error.to_string())?;
+        let recorded = read.named::<Resource<AgentSession>>(session).whole().map_err(|error| error.to_string())?;
+        let recorded = recorded.into_iter().next().map(|session| session.value);
         if let Some((convoy, role)) = recorded.as_ref().and_then(|session| session.spec().convoy.as_ref().zip(session.spec().role.as_ref()))
         {
             if let Some((held, convoy)) = self.convoy_read(namespace, &convoy.name).await? {

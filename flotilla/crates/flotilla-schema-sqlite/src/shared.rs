@@ -194,6 +194,7 @@ pub(crate) const SHARED_STATEMENTS: &[(&str, &str)] = &[
     ("log_by_resource", LOG_BY_RESOURCE),
     ("log_by_home", LOG_BY_HOME),
     ("log_last_edge", LOG_LAST_EDGE),
+    ("log_written_about", LOG_WRITTEN_ABOUT),
     ("log_about_first", LOG_ABOUT_FIRST),
     ("log_about_after", LOG_ABOUT_AFTER),
     ("log_expunge", LOG_EXPUNGE),
@@ -264,6 +265,9 @@ pub(crate) const LOG_BY_RESOURCE: &str = log_select!("WHERE l.resource = ?1 AND 
 pub(crate) const LOG_BY_HOME: &str = log_select!("WHERE l.home = ?1 AND l.home_seq > ?2 ORDER BY l.home_seq LIMIT ?3");
 /// A resource's newest entry of one edge, by `log_by_resource`: what a snapshot carries of it.
 pub(crate) const LOG_LAST_EDGE: &str = log_select!("WHERE l.resource = ?1 AND l.edge = ?2 ORDER BY l.home_seq DESC LIMIT 1");
+/// The entries a resource wrote about others, by `log_by_resource`.
+pub(crate) const LOG_WRITTEN_ABOUT: &str =
+    log_select!("WHERE l.resource = ?1 AND l.home_seq > ?2 AND l.about IS NOT NULL ORDER BY l.home_seq LIMIT ?3");
 /// The shared statements that sort their result through a temporary b-tree, by their labels in
 /// `Store::statements`. Entries about one master page in their changes' time order, the same on
 /// every replica; the time is the change's (#4024), so the sort follows the `log_about` search,

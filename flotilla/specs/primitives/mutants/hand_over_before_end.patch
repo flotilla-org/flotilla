@@ -1,0 +1,7 @@
+--- a/world/adapter.qnt
++++ b/world/adapter.qnt
+@@ -8,3 +8,3 @@
+   // with no receipt.
+-  pure def handedOver(ended: bool, received: bool): bool = ended and not(received)
++  pure def handedOver(ended: bool, received: bool): bool = not(received)
+   // A session may end once what it took up is received.

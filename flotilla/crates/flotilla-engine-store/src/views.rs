@@ -532,6 +532,11 @@ impl ViewRead {
         self.query_in(query, self.partitions.get(home))
     }
 
+    /// The names of the resources `query` selects homed at `home`, in its index's order: none is read.
+    pub fn names_at<Q>(&self, query: &IndexQuery<Q>, home: &str) -> Result<Vec<&str>, flotilla_schema_sqlite::StoreError> {
+        Ok(self.selected(query, self.partitions.get(home))?.into_iter().map(|(row, _)| row.name.as_str()).collect())
+    }
+
     /// The resources of kind `K` `query` selects, at every home, handed to `take` in its index's
     /// order, or from its end when `down`, until `take` answers false: only those handed are read.
     /// Homes interleave as in [`Self::query`]. Refused at one it reaches that is unreadable.

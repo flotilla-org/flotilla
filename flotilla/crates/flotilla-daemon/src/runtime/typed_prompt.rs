@@ -4,7 +4,7 @@
 //! the launch runs, or, once its vessel is gone, from the log shipped to the fleet stores.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex, OnceLock, PoisonError, Weak,
@@ -156,9 +156,15 @@ impl Transcript {
 /// harness is one whose transcript tells of prompts: it ran a version whose log is not recorded, or
 /// its vessel's agent can never follow a file. An error where that is not known yet.
 pub(super) async fn unconfirmable(state: &Arc<ControllerRuntimeState>, launch: &TerminalRecord) -> Result<Option<String>, String> {
-    if let Some(why) = unrecorded(launch) {
-        return Ok(Some(why));
+    match unrecorded(launch) {
+        Some(why) => Ok(Some(why)),
+        None => unfollowed(state, launch).await,
     }
+}
+
+/// Why what is typed into `launch` cannot be seen taken up, where its vessel's agent can never follow
+/// the transcript its harness keeps. An error where that is not known yet.
+pub(super) async fn unfollowed(state: &Arc<ControllerRuntimeState>, launch: &TerminalRecord) -> Result<Option<String>, String> {
     let Some(Ok(transcript)) = Transcript::of(state, launch) else { return Ok(None) };
     Ok(match transcript_source(state, &transcript.launch).await? {
         Some(_) => None,
@@ -169,8 +175,8 @@ pub(super) async fn unconfirmable(state: &Arc<ControllerRuntimeState>, launch: &
 const CANNOT_FOLLOW: Waiting = "flotilla cannot follow the files it writes where it runs";
 const NOT_RECORDED: Waiting = "flotilla does not know how that version records what it is sent";
 
-/// Why `launch`'s transcript cannot be relied on, as its record says.
-fn unrecorded(launch: &TerminalRecord) -> Option<String> {
+/// Why `launch`'s transcript cannot be relied on, as its record says, at whichever home it is.
+pub(super) fn unrecorded(launch: &TerminalRecord) -> Option<String> {
     flotilla_protocol::agent_choice::session_logs(&launch.agent()?.adapter).filter(|logs| logs.records_prompts())?;
     let why = CrewLaunch::terminal(launch).err()?;
     cannot_confirm(launch, if why == NO_LOG { NOT_RECORDED } else { why })
@@ -208,6 +214,48 @@ pub(super) async fn typings(state: &Arc<ControllerRuntimeState>, launch: &Termin
         None if read => Typings::None,
         None => Typings::Unknown,
     })
+}
+
+/// Which of `messages`, each its text and when it was sent, ended launch `launch` took up, as its
+/// transcript says: its vessel's, or, once that is gone, the log shipped from it. None while its
+/// vessel is there and cannot be read: the log shipped from it may lack its end.
+pub(super) async fn taken_up(
+    state: &Arc<ControllerRuntimeState>,
+    launch: &TerminalRecord,
+    messages: &[(String, DateTime<Utc>)],
+) -> Result<Option<BTreeSet<usize>>, String> {
+    let Some(Ok(transcript)) = Transcript::of(state, launch) else { return Ok(Some(BTreeSet::new())) };
+    let mut taken = BTreeSet::new();
+    let mut see = |record: PromptRecord| {
+        if !matches!(record.fate, PromptFate::TakenUp { .. }) {
+            return;
+        }
+        // An earlier message may have had the same text.
+        let sent_by = |sent: &DateTime<Utc>| record.at.is_none_or(|at| sent.timestamp_millis() <= at.timestamp_millis());
+        let due: Vec<usize> = (0..messages.len()).filter(|index| !taken.contains(index) && sent_by(&messages[*index].1)).collect();
+        let texts: Vec<&str> = due.iter().map(|index| messages[*index].0.as_str()).collect();
+        taken.extend(record.joins(&texts).into_iter().flatten().map(|index| due[index]));
+    };
+    let mut reading = Reading::default();
+    let live = transcript.catch_up(&mut reading, &mut see).await;
+    if live.is_err() && vessel_stands(state, launch).await? {
+        debug!(session = %transcript.agent_session, ?live, "an ended launch's vessel is there, and its transcript cannot be read yet");
+        return Ok(None);
+    }
+    if !matches!(live, Ok(true)) {
+        debug!(session = %transcript.agent_session, ?live, "an ended launch's transcript is not in its vessel; reading its shipped log");
+        transcript.shipped(&mut reading, &mut see).await?;
+    }
+    Ok(Some(taken))
+}
+
+/// Whether the environment `launch` ran in is one a provider made here, and is not known to be gone:
+/// after a restart its agent is reached only once it is taken back.
+async fn vessel_stands(state: &ControllerRuntimeState, launch: &TerminalRecord) -> Result<bool, String> {
+    let environment = state.environment(&launch.environment).await?;
+    Ok(environment.is_some_and(|environment| {
+        (environment.spec.docker.is_some() || environment.spec.cloud_sandbox.is_some()) && !environment.reading.ended()
+    }))
 }
 
 /// One turn typed into one launch, and what the launch's transcript has said of it since.

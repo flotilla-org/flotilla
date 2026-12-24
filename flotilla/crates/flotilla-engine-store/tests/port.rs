@@ -100,7 +100,7 @@ async fn port_round_trips_every_message_edge_at_the_home_sequence() {
     let receipts = {
         let mut locked = store.lock().expect("store");
         let mut read = locked.read().expect("read");
-        log.receipt_log(&mut read, [answered.as_str(), dropped.as_str()]).expect("receipts from about")
+        log.receipt_log(&mut read, HOME, [answered.as_str(), dropped.as_str()]).expect("receipts from about")
     };
     assert_eq!(
         receipts.lookup(&Ref::<Receipts>::new(answered.as_str())).map(|(_, rows)| rows.clone()),
@@ -256,6 +256,6 @@ async fn poisoned_writer_does_not_take_down_other_homes() {
     let mut locked = store.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut read = locked.read().unwrap();
     assert_eq!(read.last_sequence(HOME).unwrap(), 10, "five committed writes, each a change and its entry");
-    let receipts = log.receipt_log(&mut read, [message.as_str()]).unwrap();
+    let receipts = log.receipt_log(&mut read, HOME, [message.as_str()]).unwrap();
     assert!(receipts.lookup(&Ref::<Receipts>::new(message.as_str())).is_some());
 }

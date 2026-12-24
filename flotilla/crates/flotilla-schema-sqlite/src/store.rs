@@ -33,9 +33,9 @@ use crate::{
         FLOOR_RAISE, FLOOR_SET, HOME_IDS_RESET, HOME_LOG_CLEAR, HOME_MARK_RESET, HOME_SEQ_RESET, IDENTITIES_PAGE, IDENTITY_CREATED,
         IDENTITY_DELETE, IDENTITY_INSERT, IDENTITY_NAMED, IDENTITY_OF, IDENTITY_RESOLVE, IDENTITY_RESTORE_CREATED, IDENTITY_SEQ,
         IDENTITY_SET_CREATED, IDENTITY_SET_SEQ, LOG_ABOUT_AFTER, LOG_ABOUT_FIRST, LOG_APPEND, LOG_BY_HOME, LOG_BY_RESOURCE, LOG_CAUSE,
-        LOG_EXPUNGE, LOG_EXPUNGED_AFTER, LOG_LAST_CHANGE, LOG_LAST_EDGE, OBJECT_BYTES, OBJECT_EXISTS, OBJECT_PUT, REMOVED_MAX,
-        SEQUENCE_LAST, SEQUENCE_NEXT, SEQUENCE_RAISE, SHARED_STATEMENTS, SNAPSHOT_CAUSE_DELETE, SNAPSHOT_CAUSE_GET, SNAPSHOT_CAUSE_PUT,
-        STRING_ID, STRING_INSERT, WATERMARK_PUT,
+        LOG_EXPUNGE, LOG_EXPUNGED_AFTER, LOG_LAST_CHANGE, LOG_LAST_EDGE, LOG_WRITTEN_ABOUT, OBJECT_BYTES, OBJECT_EXISTS, OBJECT_PUT,
+        REMOVED_MAX, SEQUENCE_LAST, SEQUENCE_NEXT, SEQUENCE_RAISE, SHARED_STATEMENTS, SNAPSHOT_CAUSE_DELETE, SNAPSHOT_CAUSE_GET,
+        SNAPSHOT_CAUSE_PUT, STRING_ID, STRING_INSERT, WATERMARK_PUT,
     },
     sql::{KindSql, TableSql},
 };
@@ -122,6 +122,9 @@ pub struct Snapshot {
     /// records each as an entry of the resource, so a replica reads it as the home does.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub entries: Vec<CarriedEntry>,
+    /// The receipts this resource wrote that a reader elsewhere may still need.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub receipts: Vec<CarriedEntry>,
     /// A closed kind's record marked unread: an entry named a part this build does not declare,
     /// so its rows are not the record.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -142,7 +145,7 @@ pub struct TableHeader {
     pub columns: Vec<String>,
 }
 
-/// An earlier entry a [`Snapshot`] carries, with the change it belongs to.
+/// An entry a [`Snapshot`] carries, with the change it belongs to.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CarriedEntry {
     pub event: Event,
@@ -153,8 +156,19 @@ pub struct CarriedEntry {
 /// what a reader of the resource needs that its rows do not hold. See [`Store::carry`].
 pub type CarriedEdges = dyn Fn(&Snapshot) -> Result<Vec<Code>, StoreError> + Send + Sync;
 
-/// Each kind's [`CarriedEdges`], shared by a store and the readers its service opens.
-pub(crate) type Carriers = std::sync::Arc<std::sync::RwLock<BTreeMap<KindCode, std::sync::Arc<CarriedEdges>>>>;
+/// Whether a record, of which this is the snapshot, still needs the receipts for it. See
+/// [`crate::stream::Service::carry_receipts`].
+pub type NeedsReceipts = dyn Fn(&Snapshot) -> bool + Send + Sync;
+
+/// What each kind's snapshots carry beside their rows.
+#[derive(Default)]
+pub(crate) struct Carried {
+    pub(crate) edges: BTreeMap<KindCode, std::sync::Arc<CarriedEdges>>,
+    pub(crate) receipts: BTreeMap<KindCode, std::sync::Arc<NeedsReceipts>>,
+}
+
+/// [`Carried`], shared by a store and the readers its service opens.
+pub(crate) type Carriers = std::sync::Arc<std::sync::RwLock<Carried>>;
 
 impl Snapshot {
     pub fn decode<K: Kind>(&self) -> Result<K, StoreError> {
@@ -290,7 +304,7 @@ impl Store {
     /// `edges` names for it ([`Snapshot::entries`]), here and in the readers this store's service
     /// opens to serve snapshots: what a reader needs that the rows do not hold.
     pub fn carry(&self, kind: KindCode, edges: std::sync::Arc<CarriedEdges>) {
-        self.runtime.carriers.write().unwrap_or_else(std::sync::PoisonError::into_inner).insert(kind, edges);
+        self.runtime.carriers.write().unwrap_or_else(std::sync::PoisonError::into_inner).edges.insert(kind, edges);
     }
 
     pub(crate) fn carriers(&self) -> Carriers {
@@ -706,6 +720,11 @@ impl Read<'_> {
     /// read here once this store holds it. Limits as for [`Read::changes`].
     pub fn about(&mut self, id: ResourceId, after: Option<&AboutCursor>, limit: u32) -> Result<AboutPage, StoreError> {
         self.ctx().about(id, after, limit)
+    }
+
+    /// The entries resource `id` wrote about others, in order: a consumer's receipts.
+    pub fn written_about(&mut self, id: ResourceId) -> Result<Vec<Event>, StoreError> {
+        self.ctx().written_about(id)
     }
 
     /// The newest entry of resource `id` that edge `edge` made, if this store holds it: logged
@@ -2444,10 +2463,13 @@ impl Ctx<'_> {
             let seq = i64::try_from(cause.seq).map_err(|_| Malformed::Sequence { home_seq: cause.seq })?;
             self.conn.prepare_cached(SNAPSHOT_CAUSE_PUT)?.execute(params![id.0, home, seq])?;
         }
-        for CarriedEntry { event, change } in &snapshot.entries {
-            // An entry carried is an earlier one of this resource, at its home, in its change.
-            if event.identity() != identity || event.home_seq >= snapshot.version || change.home != event.home || change.seq != event.change
-            {
+        // The snapshot's version is its newest entry's sequence: `entries` are earlier ones, while a
+        // receipt may be that one.
+        let entries = snapshot.entries.iter().map(|entry| (entry, snapshot.version.saturating_sub(1)));
+        let receipts = snapshot.receipts.iter().map(|entry| (entry, snapshot.version));
+        for (CarriedEntry { event, change }, newest) in entries.chain(receipts) {
+            // An entry carried is one of this resource, at its home, in its change.
+            if event.identity() != identity || event.home_seq > newest || change.home != event.home || change.seq != event.change {
                 return Err(Malformed::ChangeMismatch { home: event.home.clone(), seq: event.home_seq }.into());
             }
             let seq = i64::try_from(event.home_seq).map_err(|_| Malformed::Sequence { home_seq: event.home_seq })?;
@@ -2683,6 +2705,20 @@ impl Ctx<'_> {
         let Some(home) = self.string_id(HOME_DOMAIN, home)? else { return Ok(Vec::new()) };
         let after = i64::try_from(after).unwrap_or(i64::MAX);
         self.events(LOG_BY_HOME, params![home, after, limit]).map(|events| events.into_iter().map(|(_, _, event)| event).collect())
+    }
+
+    /// The entries resource `id` wrote about others, in order, by `log_by_resource`.
+    fn written_about(&mut self, id: ResourceId) -> Result<Vec<Event>, StoreError> {
+        let mut written: Vec<Event> = Vec::new();
+        loop {
+            let after = written.last().map_or(0, |event| event.home_seq);
+            let after = i64::try_from(after).unwrap_or(i64::MAX);
+            let page = self.events(LOG_WRITTEN_ABOUT, params![id.0, after, crate::MAX_PAGE])?;
+            if page.is_empty() {
+                return Ok(written);
+            }
+            written.extend(page.into_iter().map(|(_, _, event)| event));
+        }
     }
 
     /// Entries about resource `id`, in time order, by `log_about`.
@@ -2976,6 +3012,7 @@ impl Ctx<'_> {
             cause: None,
             created_at: None,
             entries: Vec::new(),
+            receipts: Vec::new(),
             unread,
             tables: Vec::new(),
         }))
@@ -2988,17 +3025,35 @@ impl Ctx<'_> {
         snapshot.tables = self.sql(snapshot.kind)?.headers();
         snapshot.cause = self.last_change(id)?;
         snapshot.created_at = self.created(id)?;
-        let carried = self.runtime.carriers.read().unwrap_or_else(std::sync::PoisonError::into_inner).get(&snapshot.kind).cloned();
-        if let Some(carried) = carried {
+        let (edges, needed) = {
+            let carried = self.runtime.carriers.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+            (carried.edges.get(&snapshot.kind).cloned(), carried.receipts.get(&snapshot.kind).cloned())
+        };
+        if let Some(carried) = edges {
             for edge in carried(&snapshot)? {
                 let Some(event) = self.last_edge(id, &edge)? else { continue };
-                let change = self
-                    .change(&event.home, event.change)?
-                    .ok_or_else(|| StoreError::Corrupt { table: "change".into(), column: "seq".into() })?;
-                snapshot.entries.push(CarriedEntry { event, change });
+                snapshot.entries.push(self.carried_entry(event)?);
+            }
+        }
+        if let Some(needed) = needed {
+            for event in self.written_about(id)? {
+                let Some(about) = event.about.as_ref() else { continue };
+                if about.home == snapshot.home {
+                    let record = self.resolve(about)?.map(|id| self.snapshot(id)).transpose()?.flatten();
+                    if !record.is_some_and(|record| needed(&record)) {
+                        continue;
+                    }
+                }
+                snapshot.receipts.push(self.carried_entry(event)?);
             }
         }
         Ok(Some(snapshot))
+    }
+
+    fn carried_entry(&mut self, event: Event) -> Result<CarriedEntry, StoreError> {
+        let change =
+            self.change(&event.home, event.change)?.ok_or_else(|| StoreError::Corrupt { table: "change".into(), column: "seq".into() })?;
+        Ok(CarriedEntry { event, change })
     }
 
     /// Maps stored values back to logical ones, collecting the objects the row names.
