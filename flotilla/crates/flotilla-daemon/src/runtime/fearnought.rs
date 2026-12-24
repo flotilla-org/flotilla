@@ -315,7 +315,8 @@ pub(super) struct FearnoughtServers {
     host: Arc<dyn CommandRunner>,
     /// Serialises the start and stop of each vessel's server.
     vessels: Mutex<HashMap<String, Arc<Mutex<()>>>>,
-    /// The launches waiting for each environment this daemon has yet to take up.
+    /// The launches waiting for each environment: for this daemon to take it up, or for a probe
+    /// there that has not answered.
     waiting: std::sync::Mutex<HashMap<String, BTreeSet<String>>>,
 }
 
@@ -334,11 +335,44 @@ impl FearnoughtServers {
             || self.state.provisioned_environments.lock().await.values().any(|active| active.handle.id().as_str() == environment)
     }
 
+    /// Notes that `record`'s launch waits for its environment.
+    fn wait(&self, record: &FeederRecord) {
+        self.waiting().entry(record.environment.clone()).or_default().insert(record.name.clone());
+    }
+
+    /// Where this host's discovery found `program`, which `record`'s launch runs here: the launch
+    /// waits while the probe for it has not answered, as it is then unknown and not missing.
+    fn host_program(&self, record: &FeederRecord, program: &str) -> Result<PathBuf, LaunchFailure> {
+        let look = || {
+            let bag = self.state.daemon.local_environment_bag().ok_or("this host's discovery is unavailable")?;
+            Ok::<_, String>((bag.find_binary(program).map(|path| path.as_path().to_path_buf()), bag.is_unanswered(program)))
+        };
+        let mut looked = look()?;
+        if let (None, true) = looked {
+            self.wait(record);
+            // Answered meanwhile, it may have been missed by the retry.
+            looked = look()?;
+        }
+        match looked {
+            (Some(path), _) => Ok(path),
+            (None, true) => Err(LaunchFailure::waits(format!("whether `{program}` is on this host's PATH is not known yet"))),
+            (None, false) => Err(LaunchFailure::refused(format!("`{program}` is not on this host's PATH"))),
+        }
+    }
+
     /// Asks on `rechecks` for the next try of each launch that waited for an environment, as this
-    /// daemon takes it up. Ends once the controller has stopped.
+    /// daemon takes it up or a probe of this host answers. Ends once the controller has stopped.
     pub(super) async fn retry_on_take_up(self: Arc<Self>, rechecks: tokio::sync::mpsc::Sender<String>) {
         let mut registered = self.state.environment_registered.subscribe();
-        while registered.changed().await.is_ok() {
+        let mut facts = self.state.daemon.environment_manager().local_facts();
+        loop {
+            let changed = tokio::select! {
+                changed = registered.changed() => changed,
+                changed = facts.changed() => changed,
+            };
+            if changed.is_err() {
+                return;
+            }
             let environments = self.waiting().keys().cloned().collect::<Vec<_>>();
             for environment in environments {
                 if !self.taken_up(&environment).await {
@@ -502,23 +536,28 @@ impl FearnoughtServers {
     /// Starts the feeder on the thread of its crew's earlier launch where there is one, and on a
     /// new thread when there is none or the harness cannot continue it: a resume that fails (its
     /// transcript lost, its thread still held) leaves the crew working as before #4742.
-    async fn start_continued(&self, record: &FeederRecord) -> Result<FeederLaunched, String> {
+    async fn start_continued(&self, record: &FeederRecord) -> Result<FeederLaunched, LaunchFailure> {
         let mut rebuilt = None;
         let error = match self.start_feeder(record, &mut rebuilt).await {
             Ok(launched) => return Ok(launched),
+            // One that waits tried no resume.
+            Err(error) if error.retryable => return Err(error),
             Err(error) => error,
         };
         let Some(home) = &mut rebuilt else { return Err(error) };
         let Some(resumed) = home.resume.take() else { return Err(error) };
-        let reason = format!("{}:{} could not be resumed: {error}", record.harness, resumed.thread);
+        let reason = format!("{}:{} could not be resumed: {}", record.harness, resumed.thread, error.message);
         log_fresh_thread(&record.name, &record.harness, home.conversation.as_ref(), &reason);
         self.start_feeder(record, &mut rebuilt).await
     }
 
     /// Starts the feeder in its crew's harness home, `rebuilt` where an earlier try already did.
-    async fn start_feeder(&self, record: &FeederRecord, rebuilt: &mut Option<Rebuilt>) -> Result<FeederLaunched, String> {
+    async fn start_feeder(&self, record: &FeederRecord, rebuilt: &mut Option<Rebuilt>) -> Result<FeederLaunched, LaunchFailure> {
         let launcher = launcher(&record.harness).ok_or_else(|| format!("no connector launches {}", record.harness))?;
         let role = Self::role(record)?.to_owned();
+        if record.environment == self.state.host_direct_environment_name {
+            self.host_program(record, FEARNOUGHT)?;
+        }
         self.state.start_directory(&record.environment, None, Some(&record.vessel), Path::new(&record.cwd)).await?;
         let vessel = self.vessel(record).await?;
         let convoy = vessel.convoy.clone();
@@ -598,14 +637,7 @@ impl FearnoughtServers {
         };
         let program = match &place.at {
             // A host-direct feeder is the one this host's discovery found, beside its server.
-            At::Host { .. } => {
-                let bag = self.state.daemon.local_environment_bag().ok_or("this host's discovery is unavailable")?;
-                bag.find_binary(&plan.program)
-                    .ok_or_else(|| format!("`{}` is not on this host's PATH", plan.program))?
-                    .as_path()
-                    .display()
-                    .to_string()
-            }
+            At::Host { .. } => self.host_program(record, &plan.program)?.display().to_string(),
             At::Vessel(_) => plan.program.clone(),
         };
         let argv: Vec<String> = std::iter::once(program).chain(plan.args).collect();
@@ -616,7 +648,7 @@ impl FearnoughtServers {
         let started: FeederEntry = request_json(&local, Method::POST, "/feeders", Some(body)).await?;
         drop(held);
         if let FeederState::Exited { why } = &started.state {
-            return Err(self.failure(record, &place, format!("the feeder exited before it declared a thread: {why}")).await);
+            return Err(self.failure(record, &place, format!("the feeder exited before it declared a thread: {why}")).await.into());
         }
         let brief = match thread(&started, plan.thread) {
             Ok(thread) => self.brief_feeder(record, &prompt, &local, &started, thread).await,
@@ -628,7 +660,7 @@ impl FearnoughtServers {
             if let Err(stopping) = self::request(&local, Method::DELETE, &format!("/feeders/{}", started.id), None).await {
                 warn!(feeder = %record.name, error = %stopping, "a feeder whose launch failed could not be stopped");
             }
-            return Err(error);
+            return Err(error.into());
         }
         Ok(FeederLaunched { feeder: started.id.to_string(), agent })
     }
@@ -668,8 +700,11 @@ impl FearnoughtServers {
     /// [`super::agent_exit`].
     async fn exited(&self, record: &FeederRecord, place: &Place, local: &Path, why: &str) -> Result<FeederLiveness, String> {
         let session = record.agent_session.as_deref().map(|session| self.state.daemon.message_primitives().sessions().get(session));
-        let thread = session.transpose()?.flatten().and_then(|session| session.state().identity().map(|(_, thread)| thread.to_owned()));
-        let did = match thread {
+        // Its record is gone, so what it did is not known.
+        let Some(session) = session.transpose()?.flatten() else {
+            return Ok(FeederLiveness::Exited(format!("{FEEDER_EXITED}: {why}")));
+        };
+        let did = match session.state().identity().map(|(_, thread)| thread.to_owned()) {
             Some(thread) => {
                 let page = |before| {
                     let (local, path) = (local.to_owned(), format!("/threads/{thread}/events?before={before}&limit=500"));
@@ -695,7 +730,10 @@ impl FearnoughtServers {
             .filter(|launch| launch.launch_number() <= record.launch_number())
             .map(|launch| (launch.launch_number(), launch))
             .collect();
-        if exited_at_every_launch(launches, |launch| Ok(launch.name == record.name || launch.exited_unused()))? {
+        if exited_at_every_launch(launches, |launch| {
+            // One recorded as unused had a session to say so.
+            Ok(Some(launch.name == record.name || launch.exited_unused()))
+        })? {
             let exited = code.map_or_else(|| format!("exited ({why})"), |code| format!("exited with code {code}"));
             return Ok(FeederLiveness::Failed(gave_up(&record.harness, &exited, self.last_output(record, place).await?)));
         }
@@ -808,7 +846,7 @@ impl FearnoughtServers {
 impl FeederProvider for FearnoughtServers {
     async fn launch(&self, record: &FeederRecord) -> Result<FeederLaunched, LaunchFailure> {
         if !self.taken_up(&record.environment).await {
-            self.waiting().entry(record.environment.clone()).or_default().insert(record.name.clone());
+            self.wait(record);
             // Taken up meanwhile, it may have been missed by the retry: this try goes on.
             if !self.taken_up(&record.environment).await {
                 return Err(LaunchFailure::waits(format!("environment {} is not registered on this host yet", record.environment)));
@@ -818,7 +856,7 @@ impl FeederProvider for FearnoughtServers {
         if started.is_err() {
             self.ended(record).await;
         }
-        started.map_err(LaunchFailure::refused)
+        started
     }
 
     async fn liveness(&self, record: &FeederRecord, feeder: &str) -> FeederLiveness {

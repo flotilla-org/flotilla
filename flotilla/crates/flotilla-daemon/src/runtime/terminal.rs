@@ -743,8 +743,7 @@ impl TerminalControllerRuntime {
     }
 
     /// Whether `launch`, which exited, and the launches of its session before it each exited before
-    /// their harness did anything: before any activity was read of it. A launch with no AgentSession is
-    /// not counted: its record was archived, or an older build started it, so what it did is not known.
+    /// their harness did anything: before any activity was read of it.
     fn exited_at_every_launch(&self, launch: &TerminalRecord) -> Result<bool, String> {
         let Some(vessel) = &launch.vessel else { return Ok(false) };
         let reads = self.state.daemon.lifecycle_reads();
@@ -759,8 +758,8 @@ impl TerminalControllerRuntime {
             .collect();
         exited_at_every_launch(launches, |record| {
             let session = record.crew_id().map(|crew| sessions.read(crew, None)).transpose()?.flatten();
-            let did_nothing = session.is_some_and(|session| session.reading.activity.is_none());
-            Ok(did_nothing && (record.name == launch.name || record.exited()))
+            let exited = record.name == launch.name || record.exited();
+            Ok(session.map(|session| exited && session.reading.activity.is_none()))
         })
     }
 

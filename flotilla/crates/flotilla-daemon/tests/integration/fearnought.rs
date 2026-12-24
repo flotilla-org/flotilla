@@ -652,6 +652,45 @@ async fn a_feeder_that_exits_at_every_launch_stops_and_says_why() {
     }
 }
 
+// A feeder launched while the probe for its program has given no answer waits, however long that
+// takes: the program is unknown, not missing. The wait is no launch that failed: once the probe
+// answers, the same launch runs, and only what then exits counts towards the limit.
+#[tokio::test(start_paused = true)]
+async fn a_feeder_waits_for_its_programs_probe_and_the_wait_is_no_failed_launch() {
+    let answers = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).test_feeder_answers(answers.clone()).tender(true).start().await;
+    let kind = host_direct_kind(&daemon).await;
+    let mut start = flotilla_dummy_fleet::catalog::dispatch("late", CrewMix::Coder.workflow_name(), &kind);
+    let CommandAction::ConvoyStart { intent } = &mut start else { unreachable!("a convoy start") };
+    intent.agent_overrides = vec!["coding=dummy:feeder".parse().expect("the dummy harness declares it")];
+    intent.instruction = Some("exit 7".to_owned());
+    let started = daemon.execute(start).await;
+    assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
+    let convoy = convoy_named(&daemon, "late").await;
+    let vessel = convoy.split('#').next().expect("a name").to_owned();
+    let launches = || async {
+        let held = daemon.rows("process", "").await;
+        let mut launches: Vec<_> =
+            held.iter().map(|row| text(row, "resource.name").to_owned()).filter(|name| name.contains(&vessel)).collect();
+        launches.sort_unstable();
+        launches.dedup();
+        launches
+    };
+    let waiting = daemon.wait_row("the coder's feeder launched", "process", "", |row| text(row, "resource.name").contains(&vessel)).await;
+    tokio::time::sleep(Duration::from_secs(3600)).await;
+    assert_eq!(launches().await, [text(&waiting, "resource.name")], "one launch, waiting");
+
+    answers.store(true, std::sync::atomic::Ordering::SeqCst);
+    daemon
+        .wait::<flotilla_resources::Convoy>("the convoy failed after its feeder's exits", |found| {
+            let message = found.status.as_ref().and_then(|status| status.message.as_deref()).unwrap_or_default();
+            found.metadata.name == convoy && message.contains("exited with code 7 at launch, 3 times in a row")
+        })
+        .await;
+    let launches = launches().await;
+    assert!(launches.len() == 3 && launches.iter().any(|launch| launch == text(&waiting, "resource.name")), "{launches:?}");
+}
+
 /// A convoy whose coder runs as a feeder, idle after its brief.
 struct Fed {
     convoy: String,

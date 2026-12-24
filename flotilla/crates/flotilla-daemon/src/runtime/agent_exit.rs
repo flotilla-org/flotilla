@@ -8,15 +8,17 @@ use std::cmp::Reverse;
 pub(super) const LAUNCH_EXIT_LIMIT: usize = 3;
 
 /// Whether the newest [`LAUNCH_EXIT_LIMIT`] of one agent's `launches`, each with its number, all
-/// exited before the agent did anything, as `did_nothing` says of each.
+/// exited before the agent did anything, as `did_nothing` says of each. It says nothing of a launch
+/// with no AgentSession: its record was archived, or an older build started it, so what it did is
+/// not known, and it is not counted.
 pub(super) fn exited_at_every_launch<T>(
     mut launches: Vec<(u64, T)>,
-    did_nothing: impl Fn(&T) -> Result<bool, String>,
+    did_nothing: impl Fn(&T) -> Result<Option<bool>, String>,
 ) -> Result<bool, String> {
     launches.sort_by_key(|(number, _)| Reverse(*number));
     launches.truncate(LAUNCH_EXIT_LIMIT);
     for (_, launch) in &launches {
-        if !did_nothing(launch)? {
+        if did_nothing(launch)? != Some(true) {
             return Ok(false);
         }
     }
