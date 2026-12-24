@@ -47,8 +47,6 @@ fn a_wait_ends_with_the_code_of_the_moment_reached() {
     assert_eq!(ran(&served, "wait", &[]).code, 0, "idle before anything is asked");
     assert_eq!(ran(&served, "send", &["ask", "--wait"]).code, 3);
     assert_eq!(ran(&served, "wait", &["--for", "failed,needs-input"]).code, 3);
-    let held = ran(&served, "send", &["later", "--queue", "--wait", "--timeout", "20"]);
-    assert_eq!(held.code, 3, "a message queued behind a question waits on its answer: {}", held.err);
     assert_eq!(ran(&served, "wait", &["--for", "idle", "--timeout", "1"]).code, 5);
     // A follow that is watching as the answer comes ends on what follows it.
     let mut follow = command(&served, "follow", &["--until", "idle"]).stdout(Stdio::piped()).spawn().unwrap();
@@ -112,6 +110,16 @@ fn a_queued_message_dropped_by_a_stop_is_said_to_be() {
     assert_eq!(ran(&served, "stop", &["--json"]).out, "{\"stopped\":true}\n");
     assert_eq!(finished(&mut queued), 1);
     assert_eq!(ran(&served, "stop", &["--json"]).out, "{\"stopped\":false}\n");
+}
+
+// A harness may hold a message until its open question is answered, so the
+// question ends the wait: going on would hang on an answer nobody was told of.
+#[test]
+fn a_message_sent_at_a_question_is_not_waited_for_past_it() {
+    let served = served("--thread t1");
+    assert_eq!(ran(&served, "send", &["ask", "--wait"]).code, 3);
+    let held = ran(&served, "send", &["later", "--queue", "--wait", "--timeout", "20"]);
+    assert!(held.code == 3 && held.out.contains("Run the tests?"), "{}{}", held.out, held.err);
 }
 
 fn finished(child: &mut Child) -> i32 {
