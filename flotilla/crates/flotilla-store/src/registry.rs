@@ -85,7 +85,7 @@ pub const REGISTERED_RESOURCE_KINDS: &[RegisteredResourceKind] = &[
 
 /// A kind the resource API served once and no longer does: the engine holds its records, and
 /// operators read them as tables (#5086). Asking the resource API, `resource list` or
-/// `resource get` for one is refused, naming its table, and a candidate's `resource validate`
+/// `resource get` for one is refused, naming its table, and a candidate's `flotillad validate`
 /// skips it when an older daemon still lists it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetiredResourceKind {

@@ -73,9 +73,9 @@ fn hash_file(mut hash: u64, path: &str, contents: &[u8]) -> u64 {
     hash_bytes(hash, &[0xff])
 }
 
-// The binaries that share one build id: `flotilla` and the sibling binaries it hands off to. The
+// The binaries that share one build id: `flotilla`, `flotillad` and the sibling binaries `flotilla` hands off to. The
 // vessel CLI (`flotilla-cli`'s `flotilla-vessel`) shares it too; `flotilla` compiles its packages.
-const BINARIES: &[&str] = &["flotilla", "flotilla-tui", "flotilla-table", "flotilla-mcp"];
+const BINARIES: &[&str] = &["flotilla", "flotillad", "flotilla-tui", "flotilla-table", "flotilla-mcp"];
 
 fn cargo(directory: &Path, args: &[&str]) -> Result<String, String> {
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());

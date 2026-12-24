@@ -15,9 +15,9 @@ This project is the `flotilla/` directory of the flotilla-org tree (see the root
 - **Interfaces between builds carry version ranges**: the client socket, hosts (the front door, its command call and replication through it), the vessel socket and the resource API (`flotilla.work/vN`) each declare an oldest and current version, bumped by hand in `crates/flotilla-protocol/src/versions.rs`. Each side states its range on connect; the newest shared version is spoken, and no overlap is refused naming both ranges and the older side. Only `flotilla-tui` and `flotilla-table` must match their parent's build exactly.
 - **A break is a new interface version beside the old**: when a change cannot be additive, raise that interface's current version and serve the new shape beside the old one until the oldest version moves past it. Never change a shape in place.
 - **Retirement by accounting**: code that reads an old shape (a serde `alias`, a decoder for a retired field, an old protocol version's handling) is a shim. Name each one in its comment and list it in [docs/compatibility-shims.md](docs/compatibility-shims.md) with what retires it. Remove shims in batched cleanups that raise an interface's oldest version, or once no stored record or out-of-repo manifest holds the old shape, never piecemeal.
-- **Authoring surfaces stay strict**: `flotilla resource apply`, `flotilla resource validate` (resource documents and ops entries) and `flotilla project register` (`project.yaml`) refuse unknown fields, naming each, so a typo is caught where it is written. The daemon rereading an ops entry, a project-map manifest or a registered `project.yaml` applies it without the unknown fields and logs each by name. Host-local config (`daemon.toml`, `config.toml`, `hosts.toml`) stays strict.
+- **Authoring surfaces stay strict**: `flotilla resource apply`, `flotillad validate` (resource documents and ops entries) and `flotilla project register` (`project.yaml`) refuse unknown fields, naming each, so a typo is caught where it is written. The daemon rereading an ops entry, a project-map manifest or a registered `project.yaml` applies it without the unknown fields and logs each by name. Host-local config (`daemon.toml`, `config.toml`, `hosts.toml`) stays strict.
 - **Out-of-repo manifests**: a change to a kind's authored shape names the out-of-repo sources that author it (see Resource schema changes below).
-- **Enforcement**: before each roll, the candidate decodes every host's engine store (`flotilla resource validate --from-store`, or `--from-daemon` on a running host) and parses registered projects' operational entries; a refusal fails the gate.
+- **Enforcement**: before each roll, the candidate decodes every host's engine store (`flotillad validate --from-store`, or `--from-daemon` on a running host) and parses registered projects' operational entries; a refusal fails the gate.
 
 ### Plane-A freeze (transition in progress)
 
@@ -203,7 +203,8 @@ User actions flow: **TableIntent/UI action → Command → daemon executor → p
 | `flotilla-replay-testkit` | GitHub replay channel over `rigging-replay-testkit` scheduling, masks and test helpers |
 | `flotilla-commands` | Resource-oriented command preparation and execution |
 | `flotilla-transport` | Framed message sessions over Unix sockets or in-memory channels for daemon client connections |
-| `flotilla` (root) | Thin `src/main.rs` entry point |
+| `flotillad` | The daemon's binary, and `flotillad validate`: a candidate's check of a host's stored records and of authored documents before a roll |
+| `flotilla` (root) | The CLI's `src/main.rs` entry point: client code only, with no daemon, core, engine, store or SQLite crate in its normal and build dependencies |
 
 ### Key Modules
 

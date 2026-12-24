@@ -148,7 +148,7 @@ jobs:
           # validate with the binary from the archive that will be promoted.
           candidate_root="$(mktemp -d)"
           tar -C "$candidate_root" -xzf dist/fleet-candidate-linux-x86_64-gnu2.36.tar.gz
-          "$candidate_root/fleet-candidate-linux-x86_64-gnu2.36/bin/flotilla" resource validate project-map/flotilla-manifests/ \
+          "$candidate_root/fleet-candidate-linux-x86_64-gnu2.36/bin/flotillad" validate project-map/flotilla-manifests/ \
             --skill-catalog "$candidate_root/fleet-candidate-linux-x86_64-gnu2.36/share/flotilla/skills/.flotilla-skill-catalog.json"
 
       - name: Upload seven-day Linux candidate

@@ -14,7 +14,7 @@ buck2/fetch-tools.sh                      # pinned buck2, reindeer and rust-proj
 export PATH="$PWD/.tools/bin:$PATH"
 buck2 build //...                        # everything that builds on this platform
 buck2 test //cleat/... //flotilla/...    # tests, by project or target
-buck2 run //flotilla:flotilla-bin-flotillad -- --help
+buck2 run //flotilla:flotillad-bin-flotillad -- --help
 ```
 
 Building needs what the Cargo build needs: rustup (the toolchain comes from

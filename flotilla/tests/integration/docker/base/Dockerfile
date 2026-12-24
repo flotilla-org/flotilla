@@ -31,7 +31,7 @@ COPY . .
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/cargo-target,sharing=locked \
-    cargo build --release --locked -p flotilla --bin flotilla --bin flotillad \
+    cargo build --release --locked -p flotilla --bin flotilla -p flotillad --bin flotillad \
     && cargo build --release --locked -p tender --bin tender \
     && mkdir -p /out \
     && cp /cargo-target/release/flotilla /cargo-target/release/flotillad /cargo-target/release/tender /out/

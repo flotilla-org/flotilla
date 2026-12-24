@@ -164,7 +164,7 @@ def targets():
             srcs = native.glob(["scripts/**", "ci/fleet-candidates/**"]),
             env = {
                 "FLEET_CANARY_FLOTILLA": "$(location :flotilla-bin-flotilla)",
-                "FLEET_CANARY_FLOTILLAD": "$(location :flotilla-bin-flotillad)",
+                "FLEET_CANARY_FLOTILLAD": "$(location :flotillad-bin-flotillad)",
             } if part == "canary" else {},
             target_compatible_with = ["prelude//os:linux"],
         )

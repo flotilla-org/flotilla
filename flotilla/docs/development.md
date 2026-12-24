@@ -470,7 +470,7 @@ leave a gap. The ordinary ensure reconciliation loop recovers admission, using
 its backing verification and retry backoff. Driver moves recover on the new
 driver rather than immediately on the retiring host.
 
-Before a fleet roll, run the candidate's `resource validate --from-daemon` on
+Before a fleet roll, run the candidate's `flotillad validate --from-daemon` on
 each host. It decodes the live store and parses the registered projects' committed
 ops entries with the candidate parser. The resource API exports raw declaration
 inputs, so forwarded `--host` validation also uses the candidate parser. An older
