@@ -3,10 +3,7 @@
 use flotilla_environment::environment::docker::{DockerAgentSettings, DockerEnvironmentProvider};
 
 use super::*;
-use crate::runtime::{
-    environments::reconcile_provisioned_environments, tasks::spawn_provisioned_environment_reconciliation_task,
-    tests::vessel_agent::memory::MemoryAgent,
-};
+use crate::runtime::{tasks::spawn_provisioned_environment_reconciliation_task, tests::vessel_agent::memory::MemoryAgent};
 
 /// The Docker CLI, a process boundary, of a host with one running container.
 struct OneContainer {
@@ -94,7 +91,6 @@ impl Container {
             engine.profile.host_direct_environment_name(),
         );
         let state = Arc::new(state.with_environment_tools(EnvironmentToolProvisioner::new(Vec::new())));
-        let _ = reconcile_provisioned_environments(&state, NAMESPACE).await;
         self.passes = Some(spawn_provisioned_environment_reconciliation_task(Arc::clone(&state), NAMESPACE.into(), interval));
         let delivery = MessageDelivery::new(state, Arc::clone(&engine.primitives), NAMESPACE.into(), RuntimeHealth::default());
         crew.start(delivery).await;

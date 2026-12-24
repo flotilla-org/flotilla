@@ -65,6 +65,9 @@ struct Asked {
     protected: Vec<String>,
     /// How many inspections read the branch's ref on its remote.
     remote_reads: usize,
+    /// Why nothing can be made in the environment yet, and how often that was answered.
+    missing: Option<&'static str>,
+    waits: usize,
 }
 
 #[derive(Default)]
@@ -87,6 +90,12 @@ impl RecordingProvider {
 
 #[async_trait]
 impl CheckoutProvider for RecordingProvider {
+    fn waits_for(&self, _: &str) -> Option<String> {
+        let mut asked = self.asked();
+        asked.waits += usize::from(asked.missing.is_some());
+        asked.missing.map(str::to_owned)
+    }
+
     async fn path_exists(&self, _: &str, path: &str) -> Result<Option<bool>, String> {
         Ok(Some(self.asked().paths.contains(path)))
     }
@@ -380,6 +389,27 @@ async fn a_worktree_waits_for_its_clone_then_is_made_once() {
         vec![(CLONE_PATH.into(), "feature".into(), "/work/c/feature".into(), "flotilla-managed: c1/feature".into())]
     );
     assert_eq!(world.reading(&launch), Some(LifecycleReading::Ready { identity: "/work/c/feature".into() }));
+}
+
+// Behaviour: a checkout in an environment its restarted host has yet to take up waits, however
+// often it is looked at, saying what for, and is made once the host names it again.
+#[tokio::test(start_paused = true)]
+async fn a_checkout_waits_for_its_environment_to_be_taken_up_then_is_made() {
+    let provider = RecordingProvider::default();
+    provider.asked().missing = Some("its environment is not registered on this host yet");
+    let world = World::start(provider);
+    world.checkouts.open_convoy("c1");
+    let clone = world.clone(true);
+    let launch = world.checkouts.request("feature", &world.worktree(&clone, "feature"), Some(&world.checkouts.holder("c1")));
+    for looked in 1..=5 {
+        world.until("looked at", |world| world.provider.asked().waits >= looked).await;
+        tokio::time::sleep(Duration::from_secs(120)).await;
+        assert_eq!(world.reading(&launch), Some(LifecycleReading::InProgress), "after {looked} looks");
+        world.rechecks.send(launch.clone()).await.expect("recheck");
+    }
+    world.provider.asked().missing = None;
+    world.rechecks.send(launch.clone()).await.expect("recheck");
+    world.until("ready", |world| world.ready(&launch)).await;
 }
 
 // Behaviour: a checkout is requested only under an open engine Convoy: one not held here, or one

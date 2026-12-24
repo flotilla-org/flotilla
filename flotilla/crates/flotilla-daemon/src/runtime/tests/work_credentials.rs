@@ -139,13 +139,21 @@ async fn convoy_work_state_reconciles_credentials_after_resume_and_review_delive
     )
     .await;
     let unavailable_vessel = vessels.request(&unavailable_launch, "unavailable", &host);
+    engine_environments(&daemon).request(
+        "aaa-unavailable",
+        &EnvironmentSpec {
+            host_direct: Some(HostDirectEnvironmentSpec { host_ref: "local".into(), repo_default_dir: "/tmp".into() }),
+            ..Default::default()
+        },
+        None,
+    );
     vessels.ready(&unavailable_vessel, "aaa-unavailable");
     let unavailable =
         create_credential_test_session(&engine(&daemon).terminals, "unavailable-work-session", &unavailable_vessel, "aaa-unavailable");
-    // The start pass stages the target environment despite the unrelated environment's failure.
+    // The start pass stages the target environment, and leaves the one not registered here yet to be
+    // delivered to once it is.
     let mut delivery = CredentialDelivery::new(Arc::clone(&state)).expect("a credential store");
-    let error = delivery.start().await.expect_err("the unavailable environment fails");
-    assert!(error.contains("aaa-unavailable"), "{error}");
+    delivery.start().await.expect("an environment not registered here yet fails no start");
     assert!(can_fill_git_credential().await, "unavailable placement must not block another environment's delivery");
     let _controller = AbortOnDropHandle::new(tokio::spawn(delivery.run(state.controller_metrics.for_kind("CredentialDelivery"))));
     let deliver = |environment: &'static str| {

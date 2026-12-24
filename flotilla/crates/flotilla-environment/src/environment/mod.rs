@@ -648,6 +648,13 @@ pub trait ProvisionedEnvironment: Send + Sync {
     /// host-direct. A handle whose agent is not live returns one that is not
     /// ready, so callers ask its readiness, never its presence.
     fn agent(&self) -> Arc<dyn VesselAgent>;
+    /// [`agent`](Self::agent) once it answers, connecting to it first where nothing has yet: a
+    /// restarted daemon's providers list their vessels without waiting for any agent.
+    async fn reach_agent(&self) -> Result<Arc<dyn VesselAgent>, String> {
+        let agent = self.agent();
+        agent.ready().await?;
+        Ok(agent)
+    }
     /// Suspend and resume with the backing's memory kept, where its provider can.
     fn power(&self) -> Option<Arc<dyn power::VesselPower>> {
         None

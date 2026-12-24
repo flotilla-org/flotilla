@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use flotilla_config::ConfigStore;
 use flotilla_credentials::{compose_agent_environment, crew_git_identity_fragments, AgentMaterialRegistry, CredentialStore};
 use flotilla_discovery::registry::ProviderRegistry;
-use flotilla_discovery::{run_provisioned_host_detectors, ProvisionedDetection};
+use flotilla_discovery::{rerun_unanswered_detectors, run_provisioned_host_detectors, ProvisionedDetection};
 use flotilla_discovery_api::EnvironmentBag;
 use flotilla_environment::environment::{
     contained_daemon_socket_path, CreateOpts, EnvironmentHandle, EnvironmentProvider, EnvironmentProvisionError, EnvironmentTool,
@@ -792,13 +792,13 @@ pub(super) struct ProbedEnvironment {
 }
 
 impl ProbedEnvironment {
-    /// The probe of a running environment taken up again, whole or not at all: it is registered
-    /// once, so a tool whose command gave no answer would stay missing from its crew.
-    pub(super) fn whole(self) -> Result<Self, String> {
-        if self.unanswered.is_empty() {
+    /// The probe of a running environment taken up again, which needs only its crew's sessions. A
+    /// tool that gave no answer is unknown, and is [asked for again](find_unanswered_tools).
+    pub(super) fn with_sessions(self) -> Result<Self, String> {
+        if self.unanswered.is_empty() || !self.registry.terminal_pools.is_empty() {
             Ok(self)
         } else {
-            Err(format!("detect its tools: {}", self.unanswered.join("; ")))
+            Err(format!("detect what runs its sessions: {}", self.unanswered.join("; ")))
         }
     }
 
@@ -824,10 +824,43 @@ pub(super) async fn probe_provisioned_environment(
     if !unanswered.is_empty() {
         warn!(environment = %env_id, unanswered = %unanswered.join("; "), "commands gave no answer while its tools were detected");
     }
-    let probe_root = ExecutionEnvironmentPath::new(handle.capabilities().workspace_root);
-    let config = ConfigStore::with_base(state.config.base_path().as_path().join(format!("env-discovery/{env_id}")));
+    let (config, probe_root) = interior_probes(state, env_id, handle);
     let registry = discovery.factories.probe_all(&bag, &config, &probe_root, handle.runner()).await;
     Ok(ProbedEnvironment { bag, registry: Arc::new(registry), unanswered })
+}
+
+/// What the providers inside environment `env_id` are configured by, and probed from.
+fn interior_probes(
+    state: &ControllerRuntimeState,
+    env_id: &EnvironmentId,
+    handle: &EnvironmentHandle,
+) -> (ConfigStore, ExecutionEnvironmentPath) {
+    let config = state.config.base_path().as_path().join(format!("env-discovery/{env_id}"));
+    (ConfigStore::with_base(config), ExecutionEnvironmentPath::new(handle.capabilities().workspace_root))
+}
+
+/// Asks again for the tools of registered environment `env_id` that gave no answer when it was
+/// last looked at, and adds those that answer now to what its crew has.
+pub(super) async fn find_unanswered_tools(state: &ControllerRuntimeState, env_id: &EnvironmentId) {
+    let environments = state.daemon.environment_manager();
+    let Ok(known) = environments.provisioned_environment(env_id) else { return };
+    let asked = known.env_bag.unanswered().clone();
+    if asked.is_empty() {
+        return;
+    }
+    let env_vars = known.env_bag.provisioned_environment().cloned().unwrap_or_default();
+    let discovery = state.daemon.discovery_runtime();
+    let runner = known.handle.runner();
+    let ProvisionedDetection { bag, .. } = rerun_unanswered_detectors(&discovery.host_detectors, &*runner, &env_vars, known.env_bag).await;
+    let answered = asked.difference(bag.unanswered()).cloned().collect::<Vec<_>>();
+    if answered.is_empty() {
+        return;
+    }
+    let (config, probe_root) = interior_probes(state, env_id, &known.handle);
+    let mut registry = known.registry.as_deref().cloned().unwrap_or_default();
+    discovery.factories.activate(&mut registry, &bag, &config, &probe_root, &runner).await;
+    environments.update_provisioned_environment_discovery(env_id, &known.handle, bag, Some(Arc::new(registry)));
+    info!(environment = %env_id, answered = %answered.join("; "), "commands that had given no answer did, and its crew has what they found");
 }
 
 // Agent material chooses a transport independently of executable/tool delivery.

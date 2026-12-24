@@ -541,6 +541,83 @@ async fn a_running_container_that_seems_to_lack_a_declared_adapter_is_taken_up()
     assert!(daemon.environment_registry_for_environment(&orphaned_id).is_none());
 }
 
+/// A vessel's commands, of which `git` never ends while `hangs`. Stands in for the container's
+/// process boundary.
+struct HangingGit {
+    inner: DiscoveryMockRunner,
+    hangs: AtomicBool,
+}
+
+#[async_trait]
+impl CommandRunner for HangingGit {
+    async fn run(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<String, String> {
+        self.run_output(cmd, args, cwd, label).await?.into_result(cmd)
+    }
+
+    async fn run_output(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<CommandOutput, String> {
+        if cmd == "git" && self.hangs.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        self.inner.run_output(cmd, args, cwd, label).await
+    }
+
+    async fn exists(&self, cmd: &str, args: &[&str]) -> bool {
+        self.inner.exists(cmd, args).await
+    }
+}
+
+// A tool that gave no answer as its running vessel was taken up is unknown, and keeps the crew's
+// sessions from nothing. Each pass asks for it again, and once it answers the crew has it, beside
+// what it had, with no restart.
+#[tokio::test(start_paused = true)]
+async fn a_tool_that_had_not_answered_is_added_by_the_pass_after_it_does() {
+    let temp = TempDir::new().expect("tempdir");
+    let config_base = temp.path().join("config");
+    fs::create_dir_all(&config_base).expect("config directory");
+    fs::write(config_base.join("daemon.toml"), "machine_id = \"late-tool-test\"\n").expect("daemon config");
+    let config = Arc::new(ConfigStore::with_base(config_base));
+    let pool = Arc::new(flotilla_discovery_testkit::FakeTerminalPool::always_running());
+    let mut discovery = fake_discovery_with_provider_set(FakeDiscoveryProviders::new().with_terminal_pool(pool));
+    discovery.host_detectors = flotilla_discovery_testkit::fake_discovery(false).host_detectors;
+    discovery.factories.vcs.push(Box::new(flotilla_vcs::factory::GitVcsFactory));
+    let daemon = InProcessDaemon::new(Vec::new(), Arc::clone(&config), discovery, HostName::new("udder")).await;
+    let env_id = EnvironmentId::new("env-late-tool");
+    create_ready_docker_environment(&daemon, env_id.as_str(), "test-interior", BTreeSet::new()).await;
+    let git = Arc::new(HangingGit {
+        inner: DiscoveryMockRunner::builder().on_run("git", &["--version"], Ok("git version 2.43.0".into())).build(),
+        hangs: AtomicBool::new(true),
+    });
+    let handle = Arc::new(TestInteriorEnvironment {
+        id: env_id.clone(),
+        image: ImageId::new("contained-image"),
+        runner: Arc::clone(&git) as Arc<dyn CommandRunner>,
+        env_vars: HashMap::new(),
+        destroyed: Arc::new(AtomicBool::new(false)),
+    }) as EnvironmentHandle;
+    let state = Arc::new(ControllerRuntimeState::new(
+        Arc::clone(&daemon),
+        config,
+        adoption_registry(vec![handle]),
+        None,
+        daemon.local_host_id().expect("local host identity").to_string(),
+        "host-direct-test".to_string(),
+    ));
+    let held = || {
+        let registry = daemon.environment_registry_for_environment(&env_id).expect("taken up");
+        let known = daemon.environment_manager().provisioned_environment(&env_id).expect("taken up");
+        (registry.terminal_pools.len(), registry.vcs.len(), known.env_bag.is_unanswered("git"))
+    };
+
+    // Each pass reports only that the vessel's agent is not ready.
+    for _ in 0..2 {
+        let _ = reconcile_provisioned_environments(&state, NAMESPACE).await;
+        assert_eq!(held(), (1, 0, true), "its sessions, and git not known yet");
+    }
+    git.hangs.store(false, Ordering::SeqCst);
+    let _ = reconcile_provisioned_environments(&state, NAMESPACE).await;
+    assert_eq!(held(), (1, 1, false), "git beside its sessions");
+}
+
 // An agent its provider's supervision restores is reconciled at once: its environment is taken up
 // on the signal, long before the liveness poll's next pass.
 #[tokio::test(start_paused = true)]

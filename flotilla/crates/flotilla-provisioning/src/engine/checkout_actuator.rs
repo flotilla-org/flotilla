@@ -66,6 +66,11 @@ use crate::{
 /// A checkout's provider work in its environment: what the Checkout controller asks of the host.
 #[async_trait]
 pub trait CheckoutProvider: Send + Sync + 'static {
+    /// Why nothing can be made in `environment` yet, such as a running vessel this host has still
+    /// to take up after a restart; its host names the checkouts there again once it can.
+    fn waits_for(&self, _environment: &str) -> Option<String> {
+        None
+    }
     /// Whether `path` exists in `environment`; `None` when this host cannot say with authority.
     async fn path_exists(&self, environment: &str, path: &str) -> Result<Option<bool>, String>;
     /// Makes a worktree of the clone at `clone_path` on `branch`, from `base` when the branch is
@@ -819,6 +824,10 @@ where
 
     async fn realise(&self, name: &str, request: &CheckoutRequest) -> Result<String, ProviderFailure> {
         let environment = &request.environment.name;
+        if let Some(missing) = self.provider.waits_for(environment) {
+            let record = Identity { kind: ENVIRONMENT, name: environment.to_string(), home: request.environment.home.to_string() };
+            return Err(ProviderFailure::awaiting(transient_cause(missing), record));
+        }
         let spec = spec_of(request);
         let holder = request.holder.as_ref().and_then(super::checkouts::checkout_holder);
         let inputs =
