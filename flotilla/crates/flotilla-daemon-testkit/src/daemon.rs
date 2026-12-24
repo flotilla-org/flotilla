@@ -143,7 +143,8 @@ pub struct TestDaemon {
 #[bon::bon]
 impl TestDaemon {
     /// Start a daemon whose `daemon.toml` enables the dummy fleet with these
-    /// sections, then seed the dummy catalog and wait until its kinds can admit.
+    /// sections, then seed the dummy catalog and wait until its kinds can admit; one that shares
+    /// another's Tender takes the catalog from it instead.
     #[builder(start_fn = builder, finish_fn = start)]
     pub async fn start_daemon(
         /// `[dummy_fleet.agent]`, such as `stall_rate = 1.0`.
@@ -185,7 +186,9 @@ impl TestDaemon {
         /// Run the account's Tender beside the daemon, which publishes its endpoints there.
         #[builder(default)]
         tender: bool,
-        /// Share this daemon's Tender, as a second flotillad of the same account does.
+        /// Share this daemon's Tender, as a second flotillad of the same account does. It joins that
+        /// daemon's fleet: it follows the other's front door from its start, so it takes the catalog
+        /// from there and applies none of its own, and has started once it holds the designation.
         tender_of: Option<&TestDaemon>,
         /// Ship crews' session logs to an in-memory store, read back with
         /// [`TestDaemon::session_log`], as a host with a `[[blob_stores]]` store ships them.
@@ -240,7 +243,15 @@ impl TestDaemon {
             dispatched: AtomicU64::new(0),
             dir,
         };
-        started.seed().await;
+        match tender_of {
+            // A catalog applied here too would race the other's arriving: a document whose record
+            // has arrived is the other home's to write, and a daemon sharing its Tender, a local
+            // caller there, may not write it for its operator.
+            Some(_) => {
+                started.wait("the fleet's designation", |_: &ResourceObject<FleetDesignation>| true).await;
+            }
+            None => started.seed().await,
+        }
         started
     }
 }
