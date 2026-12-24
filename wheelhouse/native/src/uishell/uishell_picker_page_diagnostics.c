@@ -428,6 +428,7 @@ uishell_picker_diag_layout(UIShell_PickerDiag *d, U64 *cut, U64 *moved)
   // A pick of each kind and its Undo, before and after flotilla answers.
   struct { char *row; char *choice; char *what; } picks[] =
   {
+    {"project", "wheelhouse", "a project"},
     {"model=code", "opus", "a model"},
     {"harness=code", "claude-code", "a harness"},
     {"placement", "b3 (dedicated box)", "a machine"},
