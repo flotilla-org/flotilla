@@ -26,6 +26,7 @@ use binnacle_memory::{
     FindCount, FindStep, MemorySource, Moved, PumpSource, TextMatcher, TypedKey, Viewed,
 };
 
+use crate::answer::{VerbAnswer, not_done, std_random};
 use crate::clause::{clauses, native_sent};
 use crate::facet::{self, ADDRESS, Endpoint, Facet, Relation};
 use crate::keys::StableKeys;
@@ -992,20 +993,13 @@ impl DescribedSource {
         let Some(at) = self.running.iter().position(|r| r.invocation == invocation) else {
             return;
         };
-        let answered = format!("the server answered {status}");
-        let outcomes = match status {
-            202 => match serde_json::from_slice::<rigging_verbs::wire::Accepted>(body) {
-                Ok(accepted) => {
-                    self.running[at].command = Some(accepted.command);
-                    Vec::new()
-                }
-                Err(_) => return self.verb_failed(grid, at, answered),
-            },
-            200 => match serde_json::from_slice::<rigging_verbs::wire::Invoked>(body) {
-                Ok(invoked) => invoked.outcomes,
-                Err(_) => return self.verb_failed(grid, at, answered),
-            },
-            _ => return self.verb_failed(grid, at, answered),
+        let outcomes = match VerbAnswer::read(status, body) {
+            VerbAnswer::Accepted(command) => {
+                self.running[at].command = Some(command);
+                Vec::new()
+            }
+            VerbAnswer::Outcomes(outcomes) => outcomes,
+            VerbAnswer::Failed(why) => return self.verb_failed(grid, at, why),
         };
         for outcome in outcomes {
             use rigging_verbs::wire::Status;
@@ -1016,12 +1010,7 @@ impl DescribedSource {
             if done.is_empty() {
                 continue;
             }
-            let reason = match outcome.status {
-                Status::Done => None,
-                Status::NotApplicable => Some(outcome.condition.unwrap_or("not applicable".into())),
-                Status::Refused => Some(outcome.reason.unwrap_or("refused".into())),
-                Status::Failed => Some(outcome.error.unwrap_or("failed".into())),
-            };
+            let reason = not_done(&outcome);
             for &(_, row) in &done {
                 let mark = (reason.clone()).map(|reason| ActionMark::Failed { reason });
                 grid.set_action_mark(row, mark);
@@ -2340,19 +2329,6 @@ fn param_json(value: &ParamValue) -> serde_json::Value {
         ParamValue::Number(n) if n.fract() == 0.0 && n.abs() < 2f64.powi(53) => (n as i64).into(),
         ParamValue::Number(n) => n.into(),
     }
-}
-
-/// Random bytes from std's per-process keys.
-fn std_random() -> [u8; 16] {
-    use std::hash::{BuildHasher, Hasher, RandomState};
-    let state = RandomState::new();
-    let mut random = [0; 16];
-    for (half, bytes) in random.chunks_mut(8).enumerate() {
-        let mut hasher = state.build_hasher();
-        hasher.write_usize(half);
-        bytes.copy_from_slice(&hasher.finish().to_le_bytes());
-    }
-    random
 }
 
 /// The role a column formats by: `time` wherever the field lists it, as

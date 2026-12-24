@@ -76,12 +76,21 @@ entity's details come from its card, asked for by entity with
 `wheelhouse_effects_take` drains them. An `WheelhouseEffect` carries
 `workspace_id` (FOCUS, OPEN_WORKSPACE, CLOSE_WORKSPACE, SHOW_WORKSPACE, and
 a MATERIALIZE's Kept Workspace when `kept`), `entity` with provider
-(MATERIALIZE, INSPECT), the recipe or URL, `name` (MATERIALIZE,
-OPEN_WORKSPACE), `kept` (CLOSE_WORKSPACE), and
+(MATERIALIZE, INSPECT, INVOKE_VERB), the recipe, URL or an INVOKE_VERB's
+reason, `name` (MATERIALIZE, OPEN_WORKSPACE, and an INVOKE_VERB's verb), `kept` (CLOSE_WORKSPACE), and
 `has_primary_target`/`primary_target` (MATERIALIZE).
 `wheelhouse_complete(h, request_id, outcome, workspace_id, message)` completes
-every FOCUS and MATERIALIZE request. `wheelhouse_copy_subject_url` takes an
-entity.
+every FOCUS, MATERIALIZE and INVOKE_VERB request. `wheelhouse_copy_subject_url`
+takes an entity.
+
+An INVOKE_VERB runs a verb of the fleet its entity was read from: Dismiss runs
+`convoy.abandon`. The host gives it to that subscription's tables provider
+(`wheelhouse_tables_provider_run`), which sends it over the connection the
+tables are read on, so this machine needs no `flotilla`. The answer comes back
+from `wheelhouse_tables_provider_answer`, and the host completes the request
+with it. A dismissal that failed, or that the fleet says is done while the
+convoy is still failed, is one of the sidebar's errors, the newest first, until the
+convoy goes, it is dismissed again, or `wheelhouse_clear_errors`.
 
 ## Records
 
