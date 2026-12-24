@@ -47,9 +47,9 @@ fn service_domain() -> String {
 
 /// Whether the fleet launchd agent owns startup for this daemon identity.
 ///
-/// An explicitly disabled installed agent is the durable dev-mode marker and
-/// returns client spawn authority. Any failure to inspect an installed agent
-/// is reported instead of risking a competing direct daemon process.
+/// An explicitly disabled installed agent is the durable dev-mode marker:
+/// clients then ask it for nothing. Any failure to inspect an installed agent
+/// is reported.
 pub fn agent_manages_daemon(socket_path: &Path, config_dir: &Path, state_dir: &Path) -> Result<bool, String> {
     #[cfg(not(target_os = "macos"))]
     {

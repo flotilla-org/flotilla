@@ -1,16 +1,22 @@
-//! The verbs and tables of a daemon reached over its Unix socket, called with the agent's own credentials:
+//! The verbs and tables of a daemon reached over its Unix socket, or over this machine's Binding of
+//! a home's front door, called with the agent's own credentials:
 //! the socket's peer is the agent's process, and in a vessel the crew's claims ride in the claims
 //! header, as the vessel CLI states them (#4967). The daemon records whoever that resolves to as
 //! the caller. Nothing here assumes flotillad is the only service serving verbs.
-use std::{collections::BTreeMap, path::PathBuf};
+use std::collections::BTreeMap;
 
 use async_trait::async_trait;
 use flotilla_address::{Address, Kind};
-use flotilla_client::crew_verbs::{self, Ask, Seat};
+use flotilla_client::{
+    crew_verbs::{self, Ask, Seat},
+    DaemonEndpoint,
+};
 use flotilla_protocol::{
     verbs::{Invocation, Invoked},
     SessionCall, SessionOpen,
 };
+#[cfg(unix)]
+use rigging_stream::ByteStream;
 use serde_json::Value;
 use tokio::{sync::Mutex, task::JoinHandle};
 
@@ -19,7 +25,7 @@ use crate::tools::Context;
 
 /// A daemon's verbs and tables over its socket, as the caller its claims name.
 pub struct SocketVerbs {
-    socket: PathBuf,
+    daemon: DaemonEndpoint,
     claims: BTreeMap<String, String>,
     /// The name of the person the agent says it works for (`--for`).
     works_for: Option<String>,
@@ -42,9 +48,9 @@ impl Drop for OpenSession {
 }
 
 impl SocketVerbs {
-    /// The verbs at `socket`, called stating `claims` (empty for the user).
-    pub fn new(socket: PathBuf, claims: BTreeMap<String, String>) -> Self {
-        Self { socket, claims, works_for: None, session: Mutex::default() }
+    /// The verbs of `daemon`, called stating `claims` (empty for the user).
+    pub fn new(daemon: DaemonEndpoint, claims: BTreeMap<String, String>) -> Self {
+        Self { daemon, claims, works_for: None, session: Mutex::default() }
     }
 
     /// These verbs, called by an agent that says it works for person `name`.
@@ -54,10 +60,8 @@ impl SocketVerbs {
     }
 
     #[cfg(unix)]
-    async fn stream(&self) -> Result<tokio::net::UnixStream, String> {
-        tokio::net::UnixStream::connect(&self.socket)
-            .await
-            .map_err(|error| format!("could not reach the daemon at {}: {error}", self.socket.display()))
+    async fn stream(&self) -> Result<ByteStream, String> {
+        self.daemon.open().await
     }
 }
 

@@ -9,9 +9,10 @@ server; in Claude Code's `.mcp.json`:
 ```
 
 It is the `flotilla-mcp` sibling binary (#4249): `flotilla` runs it from its own directory and
-passes this host's daemon socket and config directory, so `flotilla` itself carries no MCP code.
+passes the daemon it resolved, so `flotilla` itself carries no MCP code.
 Hosts ship it; vessels and the crew harness config follow in #5022.
-It starts no daemon, and serves only this host's: `flotilla mcp` refuses `--daemon` and `FLOTILLA_DAEMON`.
+It serves [the daemon the command names](configuration.md#the-daemon-a-client-uses), this host's or a
+fleet's through this machine's Tender, and refuses one reached over `ssh://`. It starts no daemon.
 
 ## Who is calling
 

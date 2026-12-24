@@ -1,43 +1,13 @@
 use std::{
     path::{Path, PathBuf},
-    sync::Arc,
     time::Duration,
 };
 
 use color_eyre::Result;
-use flotilla_client::{DaemonEndpoint, SshEndpoint};
-use flotilla_daemon_api::daemon::DaemonHandle;
-
 use flotilla_cli::cli::args::{Cli, CliPaths, DevModeSubCommand};
 
-pub(super) fn host_daemon_socket_required(contained_marker: Option<&std::ffi::OsStr>) -> bool {
-    contained_marker.is_some()
-}
-
-pub(super) async fn connect_cli_socket(
-    remote: Option<&SshEndpoint>,
-    socket_path: &Path,
-    config_dir: &Path,
-    state_dir: &Path,
-    require_host_daemon: bool,
-) -> Result<Arc<flotilla_client::SocketDaemon>, String> {
-    let surface =
-        cli_surface_from(std::env::var("FLOTILLA_CREW_ROLE").ok().as_deref(), std::env::var("FLOTILLA_NAMESPACE").ok().as_deref());
-    let endpoint = remote.cloned().map(DaemonEndpoint::Ssh).unwrap_or_else(|| DaemonEndpoint::Local(socket_path.to_path_buf()));
-    flotilla_client::connect_endpoint_or_spawn_with_surface(&endpoint, config_dir, state_dir, require_host_daemon, surface).await
-}
-
-pub(super) fn cli_surface_from(crew_role: Option<&str>, namespace: Option<&str>) -> flotilla_protocol::SurfaceDeclaration {
-    let namespace = namespace.unwrap_or("flotilla");
-    let principal_ref = match crew_role.filter(|role| !role.trim().is_empty()) {
-        Some(role) => flotilla_protocol::PrincipalRef { namespace: namespace.to_string(), name: format!("{role} agent") },
-        None => flotilla_protocol::PrincipalRef::implicit_for_namespace(namespace),
-    };
-    flotilla_protocol::SurfaceDeclaration { principal_ref }
-}
-
 /// The remote half of `--daemon ssh://...`: copy stdio to this host's daemon
-/// socket. It never spawns a daemon; a missing one is reported to the client.
+/// socket. A missing daemon is reported to the client.
 pub(crate) async fn run_daemon_bridge(cli: &Cli) -> Result<()> {
     cli.require_local_daemon("daemon-bridge")?;
     #[cfg(unix)]
@@ -179,58 +149,4 @@ fn resolve_flotillad_binary() -> Result<PathBuf> {
         .into_iter()
         .find(|candidate| candidate.exists())
         .ok_or_else(|| color_eyre::eyre::eyre!("failed to locate flotillad next to {}", current.display()))
-}
-
-/// Reset SIGPIPE so piped CLI commands (e.g. `watch | head`) exit cleanly.
-/// Only called for CLI subcommands — not the TUI (which needs terminal restore on exit)
-/// or the daemon (which shouldn't be killed by a broken stdout pipe).
-#[cfg(unix)]
-pub(super) fn reset_sigpipe() {
-    // SAFETY: libc::signal is safe to call before I/O begins. Tokio does not configure SIGPIPE.
-    unsafe {
-        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
-    }
-}
-
-#[cfg(not(unix))]
-pub(super) fn reset_sigpipe() {}
-
-pub(super) async fn connect_daemon(cli: &Cli) -> Result<Arc<dyn DaemonHandle>> {
-    let CliPaths { config_dir, state_dir, socket_path } = cli.client_paths().map_err(|error| color_eyre::eyre::eyre!(error))?;
-    let remote = cli.remote_daemon().map_err(|error| color_eyre::eyre::eyre!(error))?;
-    let daemon = connect_cli_socket(
-        remote.as_ref(),
-        &socket_path,
-        &config_dir,
-        &state_dir,
-        host_daemon_socket_required(std::env::var_os(flotilla_environment::environment::CONTAINED_DAEMON_REQUIRED_ENV).as_deref()),
-    )
-    .await
-    .map_err(|e| color_eyre::eyre::eyre!(e))?;
-    Ok(daemon as Arc<dyn DaemonHandle>)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn crew_cli_surface_identifies_the_agent_role() {
-        let surface = cli_surface_from(Some("governor"), Some("fleet"));
-
-        assert_eq!(surface.principal_ref.namespace, "fleet");
-        assert_eq!(surface.principal_ref.name, "governor agent");
-    }
-
-    #[test]
-    fn human_cli_surface_uses_the_implicit_principal() {
-        let surface = cli_surface_from(None, Some("fleet"));
-
-        assert_eq!(surface.principal_ref, flotilla_protocol::PrincipalRef::implicit_for_namespace("fleet"));
-    }
-
-    #[test]
-    fn contained_cli_socket_environment_requires_the_host_daemon() {
-        assert!(host_daemon_socket_required(Some(std::ffi::OsStr::new("1"))));
-        assert!(!host_daemon_socket_required(None));
-    }
 }

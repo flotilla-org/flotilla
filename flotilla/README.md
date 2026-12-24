@@ -34,13 +34,13 @@ Tools are auto-detected from your environment, with configurable overrides.
 
 ## CLI
 
-Flotilla runs as a background daemon with a socket interface. The CLI provides direct access to the same operations available in the TUI.
+A flotilla daemon serves the CLI and the TUI, which give access to the same operations. Neither starts one: run one here with `flotilla daemon`, or [name a fleet to connect to](docs/configuration.md#the-daemon-a-client-uses).
 
 ### Daemon & state
 
 ```
-flotilla                                          # launch TUI (starts daemon if needed)
-flotilla daemon [--timeout <seconds>]             # run daemon standalone
+flotilla                                          # launch TUI
+flotilla daemon [--timeout <seconds>]             # run a daemon on this machine
 flotilla status [--json]                          # show repos and their state
 flotilla watch [--json]                           # stream daemon events
 flotilla refresh [<repo>] [--json]                # trigger refresh (all or one repo)
