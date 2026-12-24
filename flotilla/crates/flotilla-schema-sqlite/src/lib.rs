@@ -66,8 +66,8 @@ pub use handle::{Hold, HoldTimer, Reader, StoreGuard, StoreHandle, WaitingFor};
 pub use query::{Cursor, Page, MAX_PAGE};
 pub use shared::{schema_ddl, SORTED_STATEMENTS};
 pub use store::{
-    AboutCursor, AboutPage, Applied, CarriedEdges, CarriedEntry, ChangeId, InChange, Loaded, LogReads, Observed, Observer, Read,
-    ResourceId, Snapshot, Staged, Stamp, Store, StoreOptions, TableHeader, Write, MAX_CHANGES_PAGE_BYTES,
+    AboutCursor, AboutPage, Applied, CarriedEdges, CarriedEntry, ChangeId, InChange, Loaded, LogReads, NeedsReceipts, Observed, Observer,
+    Read, ResourceId, Snapshot, Staged, Stamp, Store, StoreOptions, TableHeader, Write, MAX_CHANGES_PAGE_BYTES,
 };
 
 mod table_read;

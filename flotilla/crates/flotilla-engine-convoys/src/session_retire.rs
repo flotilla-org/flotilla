@@ -3,14 +3,18 @@
 //! so no timer runs. The ended sessions still held are kept by name with their seat, and a write
 //! of a hold kind is mapped to the held sessions its record names; when nothing is held, no record
 //! is read for it. A dependent deleted outright names nothing any more, so its deletion tries every
-//! held session. A rescan of the log, which passes over the entries written since the last pass,
-//! tries every ended session at this home, as the start does.
+//! held session, as does a change of the homes the fleet is known to list. A rescan of the log,
+//! which passes over the entries written since the last pass, tries every ended session at this
+//! home, as the start does.
 //!
 //! A session flotilla did not start (#5323) ends here too: nothing else observes its end. Once
 //! disconnected it is tried as an ended one is, and ends, then retires, when no convoy it started
 //! is open and no message to it waits.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use flotilla_address::{Address, Kind as AddressKind};
 use flotilla_engine_messages::{outside_address, SessionRetirement, Sessions};
@@ -29,12 +33,15 @@ use flotilla_state_machines::{
         awaiting_reply::AwaitingReply,
         consumer::ConsumerKind,
         convoy::{Convoy, ConvoyId},
-        message::Message,
+        message::{Message, MessageRef},
     },
     Resource,
 };
 
 use super::session_holds::{holds, holds_disconnected, started_by};
+
+/// The homes the fleet lists, as this host knows them: `None` while it does not know them all.
+pub type FleetHomes = tokio::sync::watch::Receiver<Option<BTreeSet<String>>>;
 
 /// The kinds whose writes can retire a session: its own, which ends it, and each hold's.
 fn followed_kinds() -> [KindCode; 6] {
@@ -79,7 +86,12 @@ impl Seat {
 
 /// Retires this home's sessions as they end and as their holds release, from the store's log.
 /// Every ended session at this home is tried once at the start.
-pub fn follow(sessions: Arc<Sessions>, service: Arc<Service>, clock: Arc<dyn Clock>) -> Result<tokio::task::JoinHandle<()>, String> {
+pub fn follow(
+    sessions: Arc<Sessions>,
+    service: Arc<Service>,
+    clock: Arc<dyn Clock>,
+    mut fleet: FleetHomes,
+) -> Result<tokio::task::JoinHandle<()>, String> {
     let caller = reads::caller(FOLLOWER);
     let mut watch = EngineWatch::start(Arc::clone(&service), followed_kinds()).map_err(|error| error.to_string())?;
     let home = service.home().to_owned();
@@ -87,18 +99,29 @@ pub fn follow(sessions: Arc<Sessions>, service: Arc<Service>, clock: Arc<dyn Clo
     sessions.detach_unconnected(Timestamp::from_datetime(&clock.now()))?;
     let ended = to_try(&sessions)?;
     // Tried before the follower starts, so what is held at the start is known when it does.
-    held.keep(reads::within(&caller, || retire_each(&sessions, &service, Timestamp::from_datetime(&clock.now()), ended)));
+    let known = fleet.borrow_and_update().clone();
+    held.keep(reads::within(&caller, || {
+        retire_each(&sessions, &service, Timestamp::from_datetime(&clock.now()), known.as_ref(), Found::of(ended), &BTreeMap::new())
+    }));
     let views = Views::of(&service.store()).map_err(|error| error.to_string())?;
     Ok(tokio::spawn(reads::attributed(caller, async move {
         // What a pass took and could not read, read at the next.
         let mut unread = Vec::new();
         loop {
-            watch.woken().await;
-            unread.extend(watch.take());
+            tokio::select! {
+                () = watch.woken() => unread.extend(watch.take()),
+                Ok(()) = fleet.changed() => {
+                    let every_held = Found { every_held: true, ..Found::default() };
+                    let known = fleet.borrow_and_update().clone();
+                    try_retire(&sessions, &service, &clock, known, every_held, &mut held).await;
+                    continue;
+                }
+            }
             match views.read() {
                 Ok(read) => {
-                    let names = candidates(&read, std::mem::take(&mut unread), &home, &held.seats).names(&held.seats, &sessions);
-                    try_retire(&sessions, &service, &clock, names, &mut held).await
+                    let found = candidates(&read, std::mem::take(&mut unread), &home, &held.seats);
+                    let known = fleet.borrow().clone();
+                    try_retire(&sessions, &service, &clock, known, found, &mut held).await
                 }
                 Err(error) => tracing::warn!(%error, "the sessions' holds could not be read from the views; retrying at the next write"),
             }
@@ -158,6 +181,8 @@ struct Tried {
 struct Found {
     /// Sessions by name.
     sessions: Vec<String>,
+    /// Messages written: each held session with a receipt for one is to be tried.
+    messages: Vec<MessageRef>,
     /// Every held session is to be tried.
     every_held: bool,
     /// Every ended or disconnected session is to be tried.
@@ -165,8 +190,25 @@ struct Found {
 }
 
 impl Found {
-    fn names(self, held: &BTreeMap<String, Option<Seat>>, sessions: &Sessions) -> Vec<String> {
+    fn of(sessions: Vec<String>) -> Self {
+        Self { sessions, ..Self::default() }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.sessions.is_empty() && self.messages.is_empty() && !self.every_held && !self.every_ended
+    }
+
+    fn names(mut self, held: &BTreeMap<String, Option<Seat>>, sessions: &Sessions, service: &Service) -> Vec<String> {
         let mut names = self.sessions;
+        for message in std::mem::take(&mut self.messages) {
+            match sessions.receivers_here(service, &message) {
+                Ok(receivers) => names.extend(receivers.into_iter().filter(|name| held.contains_key(name))),
+                Err(error) => {
+                    tracing::warn!(message = %message.name, %error, "a message's receipts were not read; trying every held session");
+                    self.every_held = true;
+                }
+            }
+        }
         if self.every_held {
             names.extend(held.keys().cloned());
         }
@@ -183,23 +225,39 @@ impl Found {
     }
 }
 
-async fn try_retire(sessions: &Arc<Sessions>, service: &Arc<Service>, clock: &Arc<dyn Clock>, names: Vec<String>, held: &mut Held) {
-    if names.is_empty() {
+async fn try_retire(
+    sessions: &Arc<Sessions>,
+    service: &Arc<Service>,
+    clock: &Arc<dyn Clock>,
+    fleet: Option<BTreeSet<String>>,
+    found: Found,
+    held: &mut Held,
+) {
+    if found.is_empty() {
         return;
     }
     let (sessions, service, now) = (Arc::clone(sessions), Arc::clone(service), Timestamp::from_datetime(&clock.now()));
-    match tokio::task::spawn_blocking(reads::carry(move || retire_each(&sessions, &service, now, names))).await {
+    let seats = held.seats.clone();
+    let pass = move || retire_each(&sessions, &service, now, fleet.as_ref(), found, &seats);
+    match tokio::task::spawn_blocking(reads::carry(pass)).await {
         Ok(tried) => held.keep(tried),
         Err(error) => tracing::warn!(%error, "retiring sessions did not finish"),
     }
 }
 
 /// Ends each disconnected session flotilla did not start that nothing holds, then reads each ended
-/// session's holds and retires it when none remain.
-fn retire_each(sessions: &Sessions, service: &Service, now: Timestamp, names: Vec<String>) -> Vec<Tried> {
+/// session's holds and retires it when none remain: those `found` names, of which `held` are held.
+fn retire_each(
+    sessions: &Sessions,
+    service: &Service,
+    now: Timestamp,
+    fleet: Option<&BTreeSet<String>>,
+    found: Found,
+    held: &BTreeMap<String, Option<Seat>>,
+) -> Vec<Tried> {
     let home = service.home().to_owned();
     let mut tried = Vec::new();
-    for name in names {
+    for name in found.names(held, sessions, service) {
         if let Some(address) = outside_address(&home, &name) {
             let held = sessions.end_disconnected(
                 &name,
@@ -229,7 +287,7 @@ fn retire_each(sessions: &Sessions, service: &Service, now: Timestamp, names: Ve
         };
         let seat = Seat::of(&session, &home);
         let outcome = Views::of(&service.store())
-            .and_then(|views| holds(&views.read()?, &session, &home))
+            .and_then(|views| holds(&views.read()?, &session, &home, &sessions.received(service, &name)?, fleet))
             .map_err(|error| format!("session `{name}`'s holds: {error}"))
             .and_then(|read| read.map(|held| sessions.retire(&name, held, now)).transpose());
         tried.push(Tried { name, seat, outcome });
@@ -259,6 +317,9 @@ fn candidates(read: &ViewRead, followed: Vec<Followed>, home: &str, held: &BTree
         }
         if held.is_empty() || found.every_held {
             continue;
+        }
+        if identity.kind == <Resource<Message> as Kind>::CODE {
+            found.messages.push(MessageRef::new(identity.name.as_str(), identity.home.as_str()));
         }
         match named(read, &identity, home, held) {
             Some(names) => found.sessions.extend(names),

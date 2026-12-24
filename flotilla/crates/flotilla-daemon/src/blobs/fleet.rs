@@ -93,6 +93,12 @@ impl FleetStore {
         }
     }
 
+    /// `store` as it is, known as `location`.
+    pub fn at(location: String, store: Arc<dyn ObjectStore>) -> Self {
+        let id = format!("{:x}", Sha256::digest(location.as_bytes()));
+        Self { objects: store, location, id, part_bytes: None }
+    }
+
     /// Names the store among this host's: its sync markers are kept under it.
     pub(super) fn id(&self) -> &str {
         &self.id

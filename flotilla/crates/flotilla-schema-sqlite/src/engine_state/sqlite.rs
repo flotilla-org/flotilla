@@ -279,6 +279,7 @@ impl EngineState for SqliteState {
                     cause,
                     created_at: held.record.created,
                     entries: Vec::new(),
+                    receipts: Vec::new(),
                     unread: held.marked,
                     tables: Vec::new(),
                 };

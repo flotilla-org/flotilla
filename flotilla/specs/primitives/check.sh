@@ -75,7 +75,7 @@ step_log() {
     return "$status"
   fi
 }
-scenarios=(agent_activity convoy_deliver inbox_delivery message_race service_delivery machine_edges admission_placement reply_exchange)
+scenarios=(agent_activity convoy_deliver inbox_delivery message_race service_delivery machine_edges admission_placement reply_exchange crew_handover)
 if [[ "$part" = all || "$part" = scenarios ]]; then
   if [ "$shard" -eq 0 ]; then
     quint test tests/stream_properties.qnt --backend typescript
@@ -102,9 +102,10 @@ if [[ "$part" = all || "$part" = scenarios ]]; then
 fi
 if [[ "$part" = all || "$part" = traces ]]; then
   # The engine and the store backends replay these traces. Activity has full-graph
-  # conformance; the shared replay runner handles the existing compositions.
+  # conformance; the shared replay runner handles the existing compositions. A crew's
+  # hand-over takes only edges inbox_delivery's traces replay.
   for scenario in "${scenarios[@]}"; do
-    if [ "$scenario" != agent_activity ]; then
+    if [ "$scenario" != agent_activity ] && [ "$scenario" != crew_handover ]; then
       step_log "$run/$scenario.replay.log" quint run "scenarios/$scenario.qnt" --backend typescript --mbt --invariant safety --seed 3220 \
         --max-samples 128 --n-traces 128 --max-steps 80 --out-itf "$run/$scenario-{seq}.itf.json"
     fi

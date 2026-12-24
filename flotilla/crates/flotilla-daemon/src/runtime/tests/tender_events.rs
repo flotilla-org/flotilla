@@ -199,7 +199,7 @@ async fn a_binding_of_another_homes_front_door_tells_that_home() {
 // While the stored designation cannot be read at start, this host follows nobody: not even a door of
 // its fleet that an instance it trusts publishes to it, since the designation may list homes that
 // instance is not among. Once it is read, listing that instance, the home is followed, and stays followed when
-// the designation cannot be read again.
+// the designation cannot be read again, while which homes the fleet lists is then not known.
 #[tokio::test]
 async fn a_host_that_cannot_read_its_designation_at_start_follows_nobody_until_it_can() {
     let dir = TestSocketDir::new();
@@ -222,10 +222,15 @@ async fn a_host_that_cannot_read_its_designation_at_start_follows_nobody_until_i
     let designation = Arc::new(Designation(watch::Sender::new(None)));
     daemon.resource_reads().install::<FleetDesignation>(Arc::clone(&designation) as _);
     let members = FleetMembers::new(Arc::clone(&daemon));
-    let replication = Arc::new(Replication::new(daemon, Default::default(), Arc::default()));
+    let replication = Arc::new(Replication::new(Arc::clone(&daemon), Default::default(), Arc::default()));
     let doors = DoorChanges::default();
     let (_listener, mut changed) = told_of(&doors, &replication);
     let following = spawn_door_changes(here.paths.runtime.clone(), "lab".to_owned(), members, doors, Arc::clone(&replication));
+    let known = async |homes: Option<BTreeSet<String>>| {
+        let mut told = daemon.fleet_homes();
+        let same = tokio::time::timeout(Duration::from_secs(10), told.wait_for(|known| *known == homes)).await;
+        assert!(same.is_ok_and(|told| told.is_ok()), "the fleet's homes are {:?}", *daemon.fleet_homes().borrow());
+    };
     let mut next =
         async || tokio::time::timeout(Duration::from_secs(10), changed.recv()).await.expect("told in time").expect("the feed is followed");
 
@@ -234,8 +239,10 @@ async fn a_host_that_cannot_read_its_designation_at_start_follows_nobody_until_i
     let listed = FleetDesignationSpec { fleet: Some("lab".into()), project: "fleet".into(), image_cache: None, homes, people: Vec::new() };
     designation.0.send_replace(Some(listed));
     while next().await != ("there-node".to_owned(), true) {}
+    known(Some(BTreeSet::from(["there-node".to_owned()]))).await;
     // Unreadable again, it keeps the homes it last read.
     designation.0.send_replace(None);
     assert_eq!(next().await, ("there-node".to_owned(), true), "a home last read is still followed");
+    known(None).await;
     following.abort();
 }

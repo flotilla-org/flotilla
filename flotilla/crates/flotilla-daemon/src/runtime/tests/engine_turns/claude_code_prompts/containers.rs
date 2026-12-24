@@ -40,7 +40,10 @@ impl CommandRunner for OneContainer {
 struct Container {
     root: TempDir,
     agent: Arc<MemoryAgent>,
-    passes: Option<tokio::task::JoinHandle<()>>,
+    /// The crew's launch in it.
+    launch: String,
+    /// The running daemon's state, and its passes over its containers.
+    daemon: Option<(Arc<ControllerRuntimeState>, tokio::task::JoinHandle<()>)>,
 }
 
 impl Container {
@@ -57,8 +60,8 @@ impl Container {
         engine(&crew.crew.daemon).terminals.exited(&crew.crew.launch, "moved");
         create_ready_docker_environment(&crew.crew.daemon, Self::ENVIRONMENT, "container", BTreeSet::new()).await;
         crew.session = "next-agent";
-        crew.launch_in(Self::ENVIRONMENT, crew.session);
-        Self { root, agent: MemoryAgent::in_container(run), passes: None }
+        let launch = crew.launch_in(Self::ENVIRONMENT, crew.session);
+        Self { root, agent: MemoryAgent::in_container(run), launch, daemon: None }
     }
 
     /// The daemon starts, as `restore` starts it: a first pass over its containers, then one each
@@ -91,9 +94,17 @@ impl Container {
             engine.profile.host_direct_environment_name(),
         );
         let state = Arc::new(state.with_environment_tools(EnvironmentToolProvisioner::new(Vec::new())));
-        self.passes = Some(spawn_provisioned_environment_reconciliation_task(Arc::clone(&state), NAMESPACE.into(), interval));
+        let passes = spawn_provisioned_environment_reconciliation_task(Arc::clone(&state), NAMESPACE.into(), interval);
+        self.daemon = Some((Arc::clone(&state), passes));
         let delivery = MessageDelivery::new(state, Arc::clone(&engine.primitives), NAMESPACE.into(), RuntimeHealth::default());
         crew.start(delivery).await;
+    }
+
+    async fn stop_daemon(&mut self, crew: &mut Playback) {
+        let (state, passes) = self.daemon.take().expect("a running daemon");
+        passes.abort();
+        assert!(state.delivery_stop.settle(Duration::from_secs(10)).await, "delivery answers the stop");
+        (&mut crew.delivery).await.expect("delivery ends at the stop");
     }
 
     /// Whether the agent serves flotillad in the container.
@@ -104,7 +115,7 @@ impl Container {
 
 impl Drop for Container {
     fn drop(&mut self) {
-        if let Some(passes) = &self.passes {
+        if let Some((_, passes)) = &self.daemon {
             passes.abort();
         }
     }
@@ -144,4 +155,36 @@ async fn messages_wait_for_a_containers_agent_and_are_then_typed_once() {
         tokio::time::sleep(INTERVAL * 2).await;
         assert_eq!(crew.typed().await.len(), 1, "{case}: no later pass types them again");
     }
+}
+
+// A launch takes a message up and ends while no daemon runs, and the next one starts in the same
+// container before its agent answers. What the first took is not known until then, so the next waits.
+#[tokio::test(start_paused = true)]
+async fn a_launch_beside_an_ended_ones_unread_transcript_is_not_typed_what_that_took_up() {
+    const INTERVAL: Duration = Duration::from_secs(10 * 60);
+    let mut crew = Playback::of("absorbed_mid_turn").await;
+    let mut container = Container::holding(&mut crew).await;
+    container.start_daemon(&mut crew, INTERVAL).await;
+    crew.play_through("PreToolUse").await;
+    crew.send("taken-up", "Waiting message 1.").await;
+    crew.play_through("enqueue").await;
+    container.stop_daemon(&mut crew).await;
+    crew.play_through("attachment").await;
+    engine(&crew.crew.daemon).terminals.exited(&container.launch, "killed");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    container.agent.stop();
+    container.start_daemon(&mut crew, INTERVAL).await;
+    let next = crew.launch_in(Container::ENVIRONMENT, crew.session);
+    tokio::time::sleep(HOLD).await;
+    assert_eq!(crew.typed().await.len(), 1, "the next launch is not typed it");
+    assert_eq!(crew.crew.phase("taken-up").await, Some(MessagePhase::Deliverable), "it waits");
+
+    container.agent.restart();
+    tokio::time::sleep(INTERVAL).await;
+    assert_eq!(crew.received_by("taken-up").await, Some(container.launch.clone()));
+    crew.crew.send("later", "principal:operator", MessageRelation::Supervisor, "Another message.").await;
+    crew.settle().await;
+    let typed = crew.typed().await;
+    assert_eq!(typed.len(), 2, "{typed:?}");
+    assert!(typed[1].contains("Another message.") && !typed[1].contains("Waiting"), "to {next}: {typed:?}");
 }
