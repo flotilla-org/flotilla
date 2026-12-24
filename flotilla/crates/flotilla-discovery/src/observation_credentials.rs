@@ -8,11 +8,14 @@ use std::{
 
 use async_trait::async_trait;
 use flotilla_discovery_api::{EnvironmentAssertion, EnvironmentBag};
-use flotilla_provider_runtime::{default_channel_label, CommandRunner};
+use flotilla_provider_runtime::{default_channel_label, is_program_missing, CommandRunner};
 use flotilla_resources::{ForgeKind, ForgeSpec, RepositoryIdentity, RepositorySpec};
 use tokio::time::Instant;
 
 const MAX_AGE: Duration = Duration::from_secs(30);
+/// How long a check that did not finish stands before the next is made: long enough that the reads
+/// waiting on a slow `gh` do not each wait out another one.
+const UNCHECKED_AGE: Duration = Duration::from_secs(5);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// What a check of this host's GitHub login found.
@@ -21,6 +24,8 @@ pub enum HostLogin {
     Available,
     /// The check completed and there is no valid login.
     Unavailable,
+    /// There is no `gh` on this host to hold one.
+    NoGh,
     /// The check did not complete, so whether there is a login is not known.
     Unchecked,
 }
@@ -42,6 +47,7 @@ impl ObservationCredentialProbe for GhAuthProbe {
                 HostLogin::Unchecked
             }
             Ok(_) => HostLogin::Unavailable,
+            Err(error) if is_program_missing(&error) => HostLogin::NoGh,
             Err(_) => HostLogin::Unchecked,
         }
     }
@@ -115,15 +121,42 @@ type CheckedKey = (String, Option<String>);
 
 struct CheckedCredential {
     at: Instant,
-    result: Result<(), String>,
+    found: Found,
 }
 
-/// A credential whose last check failed.
+/// What the last check of a credential found.
+#[derive(Clone)]
+enum Found {
+    Usable,
+    Refused(String),
+    /// Whether it can read is not known, which refuses nothing: a read made with it says for itself.
+    Unchecked(String),
+}
+
+impl Found {
+    fn age(&self) -> Duration {
+        match self {
+            Self::Usable | Self::Refused(_) => MAX_AGE,
+            Self::Unchecked(_) => UNCHECKED_AGE,
+        }
+    }
+
+    fn admits(&self) -> Result<(), String> {
+        match self {
+            Self::Usable | Self::Unchecked(_) => Ok(()),
+            Self::Refused(error) => Err(error.clone()),
+        }
+    }
+}
+
+/// A credential whose last check failed, or did not finish.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CredentialFailure {
     pub service: String,
     pub credential: Option<String>,
     pub error: String,
+    /// The check did not finish, so nothing is refused for it.
+    pub unchecked: bool,
 }
 
 pub struct ObservationCredentials {
@@ -221,7 +254,8 @@ impl ObservationCredentials {
         Some((service.trim_end_matches('/').to_owned(), format!("{owner}/{repository}")))
     }
 
-    /// Refuses a read that `reader` cannot make now, saying which credential and why.
+    /// Refuses a read that `reader` cannot make now, saying which credential and why. A check of the
+    /// host's login that did not finish refuses nothing, and is made again soon.
     pub async fn require(&self, host: &dyn CommandRunner, service: &str, reader: &GithubReader) -> Result<(), String> {
         let service = service.trim_end_matches('/');
         let result = match reader {
@@ -233,38 +267,48 @@ impl ObservationCredentials {
                 let _flight = self.flight.lock().await;
                 let key = (service.to_owned(), None);
                 if let Some(cached) =
-                    self.checked.lock().expect("credential checks").get(&key).filter(|cached| cached.at.elapsed() < MAX_AGE)
+                    self.checked.lock().expect("credential checks").get(&key).filter(|cached| cached.at.elapsed() < cached.found.age())
                 {
-                    return cached.result.clone();
+                    return cached.found.admits();
                 }
-                let result = self.check_host_login(host, service).await;
-                self.record(key, result.clone());
-                return result;
+                let found = self.check_host_login(host, service).await;
+                let admitted = found.admits();
+                self.record(key, found);
+                return admitted;
             }
         };
-        self.record((service.to_owned(), reader.credential().map(str::to_owned)), result.clone());
+        let found = result.clone().map_or_else(Found::Refused, |()| Found::Usable);
+        self.record((service.to_owned(), reader.credential().map(str::to_owned)), found);
         result
     }
 
-    async fn check_host_login(&self, runner: &dyn CommandRunner, service: &str) -> Result<(), String> {
+    async fn check_host_login(&self, runner: &dyn CommandRunner, service: &str) -> Found {
         let host = service.strip_prefix("https://").and_then(|rest| rest.split('/').next()).unwrap_or("");
         let login = if host.is_empty() {
             HostLogin::Unavailable
         } else {
             tokio::time::timeout(PROBE_TIMEOUT, self.probe.check(runner, host)).await.unwrap_or(HostLogin::Unchecked)
         };
-        let found = match login {
-            HostLogin::Available => return Ok(()),
-            HostLogin::Unavailable => {
-                "unavailable for {service}: controller gh login is missing or invalid; configure or repair the controller's GitHub observation credential"
-            }
-            HostLogin::Unchecked => "not checked for {service}: whether the controller's gh login is valid could not be checked; it is tried again",
+        let missing = |what: &str| {
+            Found::Refused(format!(
+                "GitHub observation credential unavailable for {service}: {what}; configure or repair the controller's GitHub observation credential"
+            ))
         };
-        Err(format!("GitHub observation credential {}", found.replace("{service}", service)))
+        match login {
+            HostLogin::Available => Found::Usable,
+            HostLogin::Unavailable => missing("controller gh login is missing or invalid"),
+            HostLogin::NoGh => missing("the controller's host has no gh"),
+            HostLogin::Unchecked => {
+                tracing::warn!(service, "the check of the controller's gh login did not finish; reads go ahead and it is checked again");
+                Found::Unchecked(format!(
+                    "GitHub observation credential not checked for {service}: the check of the controller's gh login did not finish; reads go ahead and it is checked again"
+                ))
+            }
+        }
     }
 
-    fn record(&self, key: CheckedKey, result: Result<(), String>) {
-        self.checked.lock().expect("credential checks").insert(key, CheckedCredential { at: Instant::now(), result });
+    fn record(&self, key: CheckedKey, found: Found) {
+        self.checked.lock().expect("credential checks").insert(key, CheckedCredential { at: Instant::now(), found });
     }
 
     /// Checks again each service the host login has been checked for. A named credential is
@@ -289,9 +333,93 @@ impl ObservationCredentials {
             .expect("credential checks")
             .iter()
             .filter_map(|((service, credential), check)| {
-                let error = check.result.as_ref().err()?.clone();
-                Some(CredentialFailure { service: service.clone(), credential: credential.clone(), error })
+                let (error, unchecked) = match &check.found {
+                    Found::Usable => return None,
+                    Found::Refused(error) => (error.clone(), false),
+                    Found::Unchecked(error) => (error.clone(), true),
+                };
+                Some(CredentialFailure { service: service.clone(), credential: credential.clone(), error, unchecked })
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+
+    use flotilla_provider_runtime::{ChannelLabel, CommandOutput};
+
+    use super::*;
+
+    /// What a `gh auth status` does next. The process boundary: each entry is one call.
+    enum Gh {
+        SignedIn,
+        SignedOut,
+        Stalls,
+        CannotStart,
+        Absent,
+    }
+
+    struct GhRunner(Mutex<VecDeque<Gh>>);
+
+    #[async_trait]
+    impl CommandRunner for GhRunner {
+        async fn run(&self, _: &str, _: &[&str], _: &Path, _: &ChannelLabel) -> Result<String, String> {
+            unreachable!("the check reads the whole output")
+        }
+
+        async fn run_output(&self, _: &str, _: &[&str], _: &Path, _: &ChannelLabel) -> Result<CommandOutput, String> {
+            let ended = |code| Ok(CommandOutput { stdout: String::new(), stderr: "private detail".into(), exit_code: Some(code) });
+            let next = self.0.lock().expect("gh").pop_front().expect("a check that was not expected");
+            match next {
+                Gh::SignedIn => ended(0),
+                Gh::SignedOut => ended(1),
+                Gh::Stalls => std::future::pending().await,
+                Gh::CannotStart => Err("Resource temporarily unavailable (os error 11)".into()),
+                Gh::Absent => Err(std::io::Error::from_raw_os_error(2).to_string()),
+            }
+        }
+
+        async fn exists(&self, _: &str, _: &[&str]) -> bool {
+            unreachable!("the check reads the whole output")
+        }
+    }
+
+    // Behaviour (#4181): only a check that completed refuses, saying what it found, and stands for
+    // MAX_AGE. One that did not finish refuses nothing, is reported as not known, and is made again
+    // soon, but not by each of the reads that arrive together. A check made when none is expected
+    // panics the runner, so the rows also say when none is made.
+    #[tokio::test(start_paused = true)]
+    async fn only_a_completed_check_refuses_and_an_unfinished_one_is_made_again_soon() {
+        const SERVICE: &str = "https://github.com";
+        let credentials = ObservationCredentials::default();
+        let runner = GhRunner(Mutex::default());
+        // Seconds since the last read, the check made if any, and what the read is refused with.
+        let steps: [(u64, Option<Gh>, Option<&str>, Option<bool>); 9] = [
+            (0, Some(Gh::Stalls), None, Some(true)),
+            (1, None, None, Some(true)),
+            (5, Some(Gh::CannotStart), None, Some(true)),
+            (5, Some(Gh::SignedOut), Some("missing or invalid"), Some(false)),
+            (29, None, Some("missing or invalid"), Some(false)),
+            (1, Some(Gh::Stalls), None, Some(true)),
+            (5, Some(Gh::Absent), Some("has no gh"), Some(false)),
+            (30, Some(Gh::SignedIn), None, None),
+            (29, None, None, None),
+        ];
+        for (index, (after, check, refused, unchecked)) in steps.into_iter().enumerate() {
+            tokio::time::advance(Duration::from_secs(after)).await;
+            runner.0.lock().expect("gh").extend(check);
+            let read = credentials.require(&runner, SERVICE, &GithubReader::HostLogin).await;
+            match refused {
+                Some(reason) => {
+                    let error = read.expect_err("a completed check refuses");
+                    assert!(error.contains(reason) && !error.contains("private detail"), "step {index}: {error}");
+                }
+                None => assert_eq!(read, Ok(()), "step {index}"),
+            }
+            assert!(runner.0.lock().expect("gh").is_empty(), "step {index} made no check");
+            assert_eq!(credentials.failures().first().map(|failure| failure.unchecked), unchecked, "step {index}");
+        }
     }
 }

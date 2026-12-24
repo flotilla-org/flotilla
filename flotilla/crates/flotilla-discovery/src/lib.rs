@@ -19,6 +19,7 @@ use flotilla_agent::adapter::{built_in_harnesses, AgentAdapterFactory, AgentAdap
 use flotilla_discovery_api::provider_config::ProviderConfigView;
 use flotilla_discovery_api::EnvironmentAssertion;
 use flotilla_discovery_api::EnvironmentBag;
+use flotilla_discovery_api::NoAnswer;
 use flotilla_discovery_api::VcsKind;
 use flotilla_discovery_api::{Factory, HostDetector, ProviderCategory, ProviderDescriptor, RepoDetector, UnmetRequirement};
 use flotilla_provider_runtime::{execution_context::AccountVariables, EnvVars, ProcessEnvVars};
@@ -35,7 +36,6 @@ pub mod registry;
 
 use std::{
     collections::HashMap,
-    path::Path,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -52,7 +52,7 @@ use flotilla_cloud_agent::CloudAgentService;
 use flotilla_issue_tracker::IssueProvider;
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_provider_runtime::available_space::{system_available_space_probe, AvailableSpaceProbe};
-use flotilla_provider_runtime::{command_timeout_message, ChannelLabel, CommandOutput, CommandRunner};
+use flotilla_provider_runtime::{command_timeout_message, CommandRunner};
 use flotilla_terminal::{scan_cache::SharedTerminalPool, TerminalPool};
 use flotilla_vcs::vcs::Vcs;
 
@@ -122,49 +122,55 @@ impl FactoryRegistry {
         repo_root: &ExecutionEnvironmentPath,
         runner: Arc<dyn CommandRunner>,
     ) -> ProviderRegistry {
-        async fn probe_category<T: ?Sized + Send + Sync + 'static>(
+        let mut registry = ProviderRegistry::new();
+        self.activate(&mut registry, env, config, repo_root, &runner).await;
+        for factory in &self.environment_providers {
+            if let Ok(provider) = probe_factory(factory.as_ref(), env, config, repo_root, Arc::clone(&runner)).await {
+                let descriptor = factory.descriptor();
+                registry.environment_providers.insert(descriptor.implementation.clone(), descriptor, provider);
+            }
+        }
+        registry
+    }
+
+    /// Add to `registry` the providers `env` has everything for and it does not hold yet, keeping
+    /// those it holds. Environment providers are not among them: the daemon registers each by its
+    /// address when it starts.
+    pub async fn activate(
+        &self,
+        registry: &mut ProviderRegistry,
+        env: &EnvironmentBag,
+        config: &dyn ProviderConfigView,
+        repo_root: &ExecutionEnvironmentPath,
+        runner: &Arc<dyn CommandRunner>,
+    ) {
+        async fn activate_category<T: ?Sized + Send + Sync + 'static>(
+            held: &mut ProviderSet<T>,
             factories: &[Box<dyn Factory<Descriptor = ProviderDescriptor, Output = T>>],
             env: &EnvironmentBag,
             config: &dyn ProviderConfigView,
             repo_root: &ExecutionEnvironmentPath,
             runner: &Arc<dyn CommandRunner>,
-        ) -> Vec<(ProviderDescriptor, Arc<T>)> {
-            let mut results = Vec::new();
+        ) {
+            let already = held.clone();
             for factory in factories {
-                if let Ok(provider) = probe_factory(factory.as_ref(), env, config, repo_root, runner.clone()).await {
-                    results.push((factory.descriptor(), provider));
+                let descriptor = factory.descriptor();
+                if already.contains_key(&descriptor.implementation) {
+                    continue;
+                }
+                if let Ok(provider) = probe_factory(factory.as_ref(), env, config, repo_root, Arc::clone(runner)).await {
+                    held.insert(descriptor.implementation.clone(), descriptor, provider);
                 }
             }
-            results
         }
 
-        let mut registry = ProviderRegistry::new();
-        registry.agent_adapters = AgentAdapterRegistry::discover_with(env, Arc::clone(&runner), &self.agent_adapters);
-
-        for (desc, p) in probe_category(&self.vcs, env, config, repo_root, &runner).await {
-            registry.vcs.insert(desc.implementation.clone(), desc, p);
-        }
-        for (desc, p) in probe_category(&self.change_requests, env, config, repo_root, &runner).await {
-            registry.change_requests.insert(desc.implementation.clone(), desc, p);
-        }
-        for (desc, p) in probe_category(&self.issue_trackers, env, config, repo_root, &runner).await {
-            registry.issue_trackers.insert(desc.implementation.clone(), desc, p);
-        }
-        for (desc, p) in probe_category(&self.cloud_agents, env, config, repo_root, &runner).await {
-            registry.cloud_agents.insert(desc.implementation.clone(), desc, p);
-        }
-        for (desc, p) in probe_category(&self.ai_utilities, env, config, repo_root, &runner).await {
-            registry.ai_utilities.insert(desc.implementation.clone(), desc, p);
-        }
-
-        for (desc, p) in probe_category(&self.terminal_pools, env, config, repo_root, &runner).await {
-            registry.terminal_pools.insert(desc.implementation.clone(), desc, p);
-        }
-        for (desc, p) in probe_category(&self.environment_providers, env, config, repo_root, &runner).await {
-            registry.environment_providers.insert(desc.implementation.clone(), desc, p);
-        }
-
-        registry
+        registry.agent_adapters.add_missing(AgentAdapterRegistry::discover_with(env, Arc::clone(runner), &self.agent_adapters));
+        activate_category(&mut registry.vcs, &self.vcs, env, config, repo_root, runner).await;
+        activate_category(&mut registry.change_requests, &self.change_requests, env, config, repo_root, runner).await;
+        activate_category(&mut registry.issue_trackers, &self.issue_trackers, env, config, repo_root, runner).await;
+        activate_category(&mut registry.cloud_agents, &self.cloud_agents, env, config, repo_root, runner).await;
+        activate_category(&mut registry.ai_utilities, &self.ai_utilities, env, config, repo_root, runner).await;
+        activate_category(&mut registry.terminal_pools, &self.terminal_pools, env, config, repo_root, runner).await;
     }
 }
 
@@ -199,8 +205,26 @@ pub struct DiscoveryRuntime {
 
 const HOST_SCAN_CACHE_TTL: Duration = Duration::from_secs(10);
 
+/// How long providers are kept when one's own probe gave no answer, before all are probed again.
+const HOST_SCOPED_RETRY: Duration = Duration::from_secs(30);
+
 /// An environment's providers, with the facts they were probed from.
-type ProbedEnvironment = (EnvironmentBag, Arc<AsyncOnceCell<HostScopedDiscovery>>);
+struct ProbedEnvironment {
+    facts: EnvironmentBag,
+    at: tokio::time::Instant,
+    providers: Arc<AsyncOnceCell<HostScopedDiscovery>>,
+}
+
+impl ProbedEnvironment {
+    /// A binary with no answer changes the facts when it answers; a provider's own probe does not.
+    fn holds_for(&self, facts: &EnvironmentBag) -> bool {
+        let unanswered =
+            |requirement: &UnmetRequirement| matches!(requirement, UnmetRequirement::Unanswered(name) if !facts.is_unanswered(name));
+        self.facts == *facts
+            && (self.at.elapsed() < HOST_SCOPED_RETRY
+                || !self.providers.get().is_some_and(|found| found.unmet.iter().any(|(_, requirement)| unanswered(requirement))))
+    }
+}
 
 #[derive(Default)]
 struct HostScopedProviderCache {
@@ -298,11 +322,13 @@ impl HostScopedProviderCache {
         let cell = {
             let mut environments = self.environments.lock().expect("host-scoped provider cache lock poisoned");
             match environments.get(environment_id) {
-                Some((probed, cell)) if probed == host_bag => Arc::clone(cell),
+                Some(probed) if probed.holds_for(host_bag) => Arc::clone(&probed.providers),
                 _ => {
-                    let cell = Arc::new(AsyncOnceCell::new());
-                    environments.insert(environment_id.clone(), (host_bag.clone(), Arc::clone(&cell)));
-                    cell
+                    let providers = Arc::new(AsyncOnceCell::new());
+                    let probed =
+                        ProbedEnvironment { facts: host_bag.clone(), at: tokio::time::Instant::now(), providers: Arc::clone(&providers) };
+                    environments.insert(environment_id.clone(), probed);
+                    providers
                 }
             }
         };
@@ -415,24 +441,30 @@ async fn probe_factory<T: ?Sized + Send + Sync + 'static>(
     config.load_config_for_probe().await.map_err(|error| vec![UnmetRequirement::MissingConfig(error)])?;
     tokio::time::timeout(flotilla_provider_runtime::probe::PROBE_TIMEOUT, factory.probe(env, config, repo_root, runner))
         .await
-        .map_err(|_| vec![UnmetRequirement::MissingConfig(format!("{} discovery probe timed out", factory.descriptor().implementation))])?
+        .map_err(|_| vec![UnmetRequirement::Unanswered(factory.descriptor().implementation)])?
 }
 
-/// Delay before re-running a detector whose probe timed out; doubles per attempt up to the cap.
+/// Delay before re-running a detector that gave no answer; doubles per attempt up to the cap.
 const DETECTOR_RETRY_INITIAL: std::time::Duration = std::time::Duration::from_secs(1);
 const DETECTOR_RETRY_CAP: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// One bounded run of a probe; `None` means it did not answer in time, which leaves its facts unknown rather than absent.
-async fn detect_once(detector: &dyn HostDetector, runner: &dyn CommandRunner, env: &dyn EnvVars) -> Option<Vec<EnvironmentAssertion>> {
+/// One bounded run of a probe. One that does not finish in time gives no answer, as one that fails.
+async fn detect_once(
+    detector: &dyn HostDetector,
+    runner: &dyn CommandRunner,
+    env: &dyn EnvVars,
+) -> Result<Vec<EnvironmentAssertion>, NoAnswer> {
     let timeout = flotilla_provider_runtime::probe::PROBE_TIMEOUT;
-    let answered = tokio::time::timeout(timeout, detector.detect(runner, env)).await.ok();
-    if answered.is_none() {
-        tracing::warn!(detector = %detector.describe(), ?timeout, "discovery detector timed out; its facts are unknown until it answers");
+    let answer = tokio::time::timeout(timeout, detector.detect(runner, env))
+        .await
+        .unwrap_or_else(|_| Err(NoAnswer(command_timeout_message(&format!("`{}`", detector.describe()), timeout))));
+    if let Err(reason) = &answer {
+        tracing::warn!(detector = %detector.describe(), %reason, "host detector gave no answer; what it looks for is unknown until it does");
     }
-    answered
+    answer
 }
 
-/// Keep asking a probe that has not answered, with backoff, until it does.
+/// Keep asking a probe that gave no answer, with backoff, until it does.
 pub async fn detect_until_answered(
     detector: &dyn HostDetector,
     runner: &dyn CommandRunner,
@@ -440,31 +472,27 @@ pub async fn detect_until_answered(
 ) -> Vec<EnvironmentAssertion> {
     let mut delay = DETECTOR_RETRY_INITIAL;
     loop {
-        if let Some(assertions) = detect_once(detector, runner, env).await {
-            return assertions;
-        }
         tokio::time::sleep(delay).await;
+        if let Ok(facts) = detect_once(detector, runner, env).await {
+            return facts;
+        }
         delay = (delay * 2).min(DETECTOR_RETRY_CAP);
     }
 }
 
-/// The bag from the detectors that answered, and the indices of those that did not.
+/// Each detector's answer, in the detectors' order.
 pub async fn run_host_detectors_once(
     detectors: &[Box<dyn HostDetector>],
     runner: &dyn CommandRunner,
     env: &dyn EnvVars,
-) -> (EnvironmentBag, Vec<usize>) {
+) -> Vec<Result<Vec<EnvironmentAssertion>, NoAnswer>> {
     // Concurrent, so one stalled probe never delays another's answer.
-    let results = futures::future::join_all(detectors.iter().map(|detector| detect_once(detector.as_ref(), runner, env))).await;
-    let mut bag = EnvironmentBag::new();
-    let mut unanswered = Vec::new();
-    for (index, result) in results.into_iter().enumerate() {
-        match result {
-            Some(assertions) => bag = bag.extend(assertions),
-            None => unanswered.push(index),
-        }
-    }
-    (bag, unanswered)
+    futures::future::join_all(detectors.iter().map(|detector| detect_once(detector.as_ref(), runner, env))).await
+}
+
+/// What a bag holds for a detector that has given no answer.
+pub(crate) fn unanswered_facts(detector: &dyn HostDetector) -> Vec<EnvironmentAssertion> {
+    detector.binary().map(|name| EnvironmentAssertion::BinaryUnanswered { name: name.to_owned() }).into_iter().collect()
 }
 
 /// Repository detection reruns with every refresh, so a timed-out probe is skipped until the next one.
@@ -489,7 +517,7 @@ mod timeout_tests {
     struct PendingDetector;
     #[async_trait::async_trait]
     impl HostDetector for PendingDetector {
-        async fn detect(&self, _: &dyn CommandRunner, _: &dyn EnvVars) -> Vec<EnvironmentAssertion> {
+        async fn detect(&self, _: &dyn CommandRunner, _: &dyn EnvVars) -> Result<Vec<EnvironmentAssertion>, NoAnswer> {
             std::future::pending().await
         }
     }
@@ -510,9 +538,14 @@ mod timeout_tests {
 #[cfg(test)]
 mod testing;
 
-/// Detect what answers within the probe deadline; a probe that does not answer contributes nothing.
+/// Detect what answers within the probe deadline, once. What a probe with no answer looks for is
+/// held as unanswered.
 pub async fn run_host_detectors(detectors: &[Box<dyn HostDetector>], runner: &dyn CommandRunner, env: &dyn EnvVars) -> EnvironmentBag {
-    run_host_detectors_once(detectors, runner, env).await.0
+    let answers = run_host_detectors_once(detectors, runner, env).await;
+    detectors
+        .iter()
+        .zip(answers)
+        .fold(EnvironmentBag::new(), |bag, (detector, answer)| bag.extend(answer.unwrap_or_else(|_| unanswered_facts(detector.as_ref()))))
 }
 
 /// What detection found in a provisioned environment.
@@ -543,48 +576,16 @@ pub async fn run_provisioned_host_detectors(
     let bag = env_vars.iter().fold(EnvironmentBag::provisioned(env_vars.clone()), |bag, (key, value)| {
         bag.with(EnvironmentAssertion::env_var(key.clone(), value.clone()))
     });
-    let runner = AnswerRecorder { inner: runner, unanswered: Mutex::default() };
-    let (detected, timed_out) = run_host_detectors_once(detectors, &runner, &ProvisionedEnvVars { values: env_vars }).await;
-    let bag =
-        bag.extend(detected.assertions().iter().filter(|assertion| !matches!(assertion, EnvironmentAssertion::EnvVarSet { .. })).cloned());
-    let mut unanswered = runner.unanswered.into_inner().expect("unanswered commands lock poisoned");
-    let timeout = flotilla_provider_runtime::probe::PROBE_TIMEOUT;
-    unanswered.extend(timed_out.into_iter().map(|index| command_timeout_message(&format!("`{}`", detectors[index].describe()), timeout)));
+    let answers = run_host_detectors_once(detectors, runner, &ProvisionedEnvVars { values: env_vars }).await;
+    let mut unanswered = Vec::new();
+    let bag = detectors.iter().zip(answers).fold(bag, |bag, (detector, answer)| {
+        let facts = answer.unwrap_or_else(|NoAnswer(reason)| {
+            unanswered.push(reason);
+            unanswered_facts(detector.as_ref())
+        });
+        bag.extend(facts.into_iter().filter(|fact| !matches!(fact, EnvironmentAssertion::EnvVarSet { .. })))
+    });
     ProvisionedDetection { bag, unanswered }
-}
-
-/// Keeps the commands that never answered, since a detector reports them as nothing found. A
-/// command that ran and failed is an answer.
-struct AnswerRecorder<'a> {
-    inner: &'a dyn CommandRunner,
-    unanswered: Mutex<Vec<String>>,
-}
-
-#[async_trait::async_trait]
-impl CommandRunner for AnswerRecorder<'_> {
-    async fn run(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<String, String> {
-        self.run_output(cmd, args, cwd, label).await?.into_result(cmd)
-    }
-
-    async fn run_output(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<CommandOutput, String> {
-        let command = std::iter::once(cmd).chain(args.iter().copied()).collect::<Vec<_>>().join(" ");
-        let answered = match self.inner.run_output(cmd, args, cwd, label).await {
-            Ok(output) if output.ran_to_its_end() => return Ok(output),
-            Ok(output) => output.into_result(&command).map(drop),
-            Err(error) => Err(format!("`{command}`: {error}")),
-        };
-        let error = answered.expect_err("a command that did not run to its end failed");
-        self.unanswered.lock().expect("unanswered commands lock poisoned").push(error.clone());
-        Err(error)
-    }
-
-    async fn exists(&self, cmd: &str, args: &[&str]) -> bool {
-        self.run(cmd, args, Path::new("/"), &ChannelLabel::Default).await.is_ok()
-    }
-
-    async fn same_filesystem(&self, source: &Path, destination: &Path) -> Result<bool, String> {
-        self.inner.same_filesystem(source, destination).await
-    }
 }
 
 pub async fn discover_providers(
@@ -845,6 +846,63 @@ mod orchestrator_tests {
 
         let again = runtime.discover_host_scoped(&environment, &with, &config, &root, runner).await;
         assert!(Arc::ptr_eq(&pool, &cleat_pool(&again).expect("still discovered")), "the same facts reuse the probed pool");
+    }
+
+    /// The process boundary of a loaded host: `docker` first cannot be started.
+    struct LateDocker(std::sync::atomic::AtomicBool);
+
+    #[async_trait::async_trait]
+    impl CommandRunner for LateDocker {
+        async fn run(
+            &self,
+            _: &str,
+            _: &[&str],
+            _: &std::path::Path,
+            _: &flotilla_provider_runtime::ChannelLabel,
+        ) -> Result<String, String> {
+            Err("not asked".into())
+        }
+
+        async fn run_output(
+            &self,
+            cmd: &str,
+            _: &[&str],
+            _: &std::path::Path,
+            _: &flotilla_provider_runtime::ChannelLabel,
+        ) -> Result<flotilla_provider_runtime::CommandOutput, String> {
+            assert_eq!(cmd, "docker");
+            if !self.0.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                return Err("Resource temporarily unavailable (os error 11)".into());
+            }
+            Ok(flotilla_provider_runtime::CommandOutput { stdout: "Docker version 28".into(), stderr: String::new(), exit_code: Some(0) })
+        }
+
+        async fn exists(&self, _: &str, _: &[&str]) -> bool {
+            false
+        }
+    }
+
+    // Behaviour (#4378): a provider whose own probe gave no answer is reported so, not as missing,
+    // and is probed again after a while though the environment's facts are the same.
+    #[tokio::test(start_paused = true)]
+    async fn a_provider_whose_probe_gave_no_answer_is_probed_again() {
+        let dir = tempdir().expect("tempdir");
+        let config = TestConfig::new(&dir.path().join("config"));
+        let runtime = DiscoveryRuntime::for_process();
+        let (environment, facts, root) = (EnvironmentId::new("host"), EnvironmentBag::new(), ExecutionEnvironmentPath::new("/"));
+        let runner: Arc<dyn CommandRunner> = Arc::new(LateDocker(Default::default()));
+        let docker = |found: HostScopedDiscovery| {
+            let (mut registry, mut unmet) = (ProviderRegistry::new(), Vec::new());
+            found.install(&mut registry, &mut unmet);
+            let lacks = unmet.into_iter().find_map(|(name, requirement)| (name == "docker").then_some(requirement));
+            (registry.environment_providers.contains_key("docker"), lacks)
+        };
+        let unanswered = (false, Some(UnmetRequirement::Unanswered("docker".into())));
+        for (after, expected) in [(0, &unanswered), (29, &unanswered), (1, &(true, None))] {
+            tokio::time::advance(Duration::from_secs(after)).await;
+            let found = runtime.discover_host_scoped(&environment, &facts, &config, &root, Arc::clone(&runner)).await;
+            assert_eq!(&docker(found), expected);
+        }
     }
 
     #[tokio::test]

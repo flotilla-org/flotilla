@@ -18,13 +18,14 @@ use flotilla_provisioning::engine::controller::Runner;
 use flotilla_resources::lifecycle_reads::LifecycleReads;
 use flotilla_resources::lifecycle_reads::RecordChange;
 
+use super::local_host::LocalHostReads;
 use super::vessel_requests_controller::VesselRequestsPolicy;
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_projections::aggregator_projection::AggregatorProjectionState;
 use flotilla_provisioning::checkout_runtime::sweep_host_empty_convoy_directories;
 
 use flotilla_credentials::CredentialStore;
-use flotilla_discovery::registry::{command_provider_registry, ProviderRegistry};
+use flotilla_discovery::registry::command_provider_registry;
 use flotilla_environment::environment::EnvironmentInput;
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
@@ -44,9 +45,7 @@ use tokio::{
 };
 use tracing::{debug, error, info, warn, Instrument};
 
-use super::discovery::{
-    observe_fulfilment_facts, BagEnvVars, FulfilmentProbeContext, FulfilmentReads, LocalProvisioningProfile, ProbeListings, SshHostProfile,
-};
+use super::discovery::{observe_fulfilment_facts, BagEnvVars, FulfilmentProbeContext, FulfilmentReads, ProbeListings, SshHostProfile};
 use super::docker::{DockerControllerRuntime, SweptProvider};
 use super::environments::{reconcile_agent_ready_environment, reconcile_provisioned_environments};
 use super::health::{apply_host_heartbeat_with_credentials, DaemonHealthIdentity, HostObservations, RuntimeHealth};
@@ -624,14 +623,13 @@ pub(super) const FULFILMENT_CHANGE_CHECK_INTERVAL: Duration = Duration::from_sec
 pub(super) fn spawn_local_fulfilment_probe_task(
     daemon: Arc<InProcessDaemon>,
     namespace: String,
-    profile: LocalProvisioningProfile,
-    providers: Arc<ProviderRegistry>,
+    host: LocalHostReads,
     images: Option<Arc<dyn flotilla_environment::environment::LocalImageCache>>,
     scratch: PathBuf,
     observations: HostObservations,
     interval: Duration,
 ) -> JoinHandle<()> {
-    let probe = Arc::new(LocalFulfilmentProbe::new(daemon, namespace, profile, providers, images, scratch, observations));
+    let probe = Arc::new(LocalFulfilmentProbe::new(daemon, namespace, host, images, scratch, observations));
     spawn_periodic_task("local fulfilment probe", interval, PeriodicTaskStart::Immediate, move || {
         let probe = Arc::clone(&probe);
         async move { probe.tick().await }
@@ -642,8 +640,7 @@ pub(super) fn spawn_local_fulfilment_probe_task(
 pub(super) struct LocalFulfilmentProbe {
     daemon: Arc<InProcessDaemon>,
     namespace: String,
-    profile: LocalProvisioningProfile,
-    providers: Arc<ProviderRegistry>,
+    host: LocalHostReads,
     images: Option<Arc<dyn flotilla_environment::environment::LocalImageCache>>,
     scratch: PathBuf,
     observations: HostObservations,
@@ -655,27 +652,18 @@ impl LocalFulfilmentProbe {
     pub(super) fn new(
         daemon: Arc<InProcessDaemon>,
         namespace: String,
-        profile: LocalProvisioningProfile,
-        providers: Arc<ProviderRegistry>,
+        host: LocalHostReads,
         images: Option<Arc<dyn flotilla_environment::environment::LocalImageCache>>,
         scratch: PathBuf,
         observations: HostObservations,
     ) -> Self {
-        Self {
-            daemon,
-            namespace,
-            profile,
-            providers,
-            images,
-            scratch,
-            observations,
-            local_observation: StdMutex::default(),
-            listings: Mutex::default(),
-        }
+        Self { daemon, namespace, host, images, scratch, observations, local_observation: StdMutex::default(), listings: Mutex::default() }
     }
 
     pub(super) async fn tick(&self) {
-        let Self { daemon, namespace, profile, providers, images, scratch, observations, local_observation, listings } = self;
+        let Self { daemon, namespace, host, images, scratch, observations, local_observation, listings } = self;
+        let host = Arc::clone(&host.borrow());
+        let (profile, providers) = (&host.profile, &host.registry);
         observations.record_provider_advertisements(super::discovery::observe_provider_advertisements(providers).await).await;
         // Image probes run with the scratch directory as their working directory.
         if let Err(error) = tokio::fs::create_dir_all(scratch).await {
@@ -851,7 +839,7 @@ pub(super) fn spawn_ssh_fulfilment_probe_task(daemon: Arc<InProcessDaemon>, name
 pub(super) fn spawn_heartbeat_task_with_credentials(
     daemon: Arc<InProcessDaemon>,
     namespace: String,
-    profile: LocalProvisioningProfile,
+    host: LocalHostReads,
     credential_store: Arc<Option<Arc<CredentialStore>>>,
     health: DaemonHealthIdentity,
     runtime_health: RuntimeHealth,
@@ -889,9 +877,16 @@ pub(super) fn spawn_heartbeat_task_with_credentials(
                     }
                 }
             }
-            if let Err(err) =
-                apply_host_heartbeat_with_credentials(&daemon, &namespace, &profile, credential_store.as_deref(), &health, &runtime_health)
-                    .await
+            let host = Arc::clone(&host.borrow());
+            if let Err(err) = apply_host_heartbeat_with_credentials(
+                &daemon,
+                &namespace,
+                &host.profile,
+                credential_store.as_deref(),
+                &health,
+                &runtime_health,
+            )
+            .await
             {
                 if own_unreadable(daemon.lifecycle_reads().as_ref(), &err) {
                     debug!(%err, "this host's record does not read; its heartbeat is not published");
@@ -907,7 +902,7 @@ pub(super) fn spawn_heartbeat_task_with_credentials(
 pub(super) async fn apply_host_heartbeat(
     daemon: &Arc<InProcessDaemon>,
     namespace: &str,
-    profile: &LocalProvisioningProfile,
+    profile: &super::discovery::LocalProvisioningProfile,
     health: &DaemonHealthIdentity,
 ) -> Result<(), String> {
     // As at startup, the profile's providers are this process's first probe of them.

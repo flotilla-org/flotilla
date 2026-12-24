@@ -1,5 +1,5 @@
 use super::*;
-use crate::runtime::discovery::crew_pool_available;
+use crate::runtime::{discovery::crew_pool_available, local_host::LocalHost};
 use crate::testkits::engine::engine;
 
 #[cfg(unix)]
@@ -455,4 +455,104 @@ fn crew_pool_availability_follows_runtime_ownership() {
             "host pool={host_has_pool}, per-vessel={per_vessel}, receives host tools={receives_host_tools}",
         );
     }
+}
+
+/// The process boundary of a loaded host: the probes for `cleat` and `claude` do not finish until
+/// `answering`.
+struct LateTools {
+    inner: NoPrProcessRunner,
+    answering: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait]
+impl CommandRunner for LateTools {
+    async fn run(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<String, String> {
+        self.inner.run(cmd, args, cwd, label).await
+    }
+
+    async fn run_output(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<CommandOutput, String> {
+        let found = match (cmd, args) {
+            ("cleat", ["--version"]) => "cleat 1.0.0",
+            ("sh", [_, _, "flotilla-binary-discovery", "claude"]) => "/tools/claude",
+            _ => return self.inner.run_output(cmd, args, cwd, label).await,
+        };
+        if !self.answering.load(std::sync::atomic::Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        Ok(CommandOutput { stdout: found.into(), stderr: String::new(), exit_code: Some(0) })
+    }
+
+    async fn exists(&self, cmd: &str, args: &[&str]) -> bool {
+        self.inner.exists(cmd, args).await
+    }
+}
+
+// Behaviour (#4378): the terminal pool and agent adapter of tools whose startup probes did not
+// finish are activated once they answer: the host then runs crews on itself, says so in its status
+// and drops the regression it reported, with no restart.
+#[tokio::test(start_paused = true)]
+async fn tools_whose_probes_answer_late_are_activated_without_a_restart() {
+    let temp = TempDir::new().expect("tempdir");
+    fs::write(temp.path().join("daemon.toml"), "machine_id = \"late-tools-test\"\n").expect("daemon config");
+    let config = Arc::new(ConfigStore::with_base(temp.path()));
+    let tools = Arc::new(LateTools { inner: NoPrProcessRunner, answering: Default::default() });
+    let mut discovery = git_process_discovery(false);
+    discovery.runner = Arc::clone(&tools) as Arc<dyn CommandRunner>;
+    discovery.factories.terminal_pools = flotilla_discovery::FactoryRegistry::default_all().terminal_pools;
+    let mut detectors = flotilla_discovery::detectors::default_host_detectors();
+    detectors.retain(|detector| matches!(detector.binary(), Some("cleat" | "claude")));
+    discovery.host_detectors = Arc::new(detectors);
+    let daemon =
+        InProcessDaemon::new_with_resource_backend(Vec::new(), Arc::clone(&config), discovery, flotilla_protocol::HostName::new("late"))
+            .await;
+    let host_id = daemon.local_host_id().expect("local host ID").to_string();
+    let hosts = daemon.resource_reads().listed::<Host>();
+    // The generation before this one had the adapter.
+    let before =
+        LocalProvisioningProfile { available_agent_adapters: BTreeSet::from(["claude-code".into()]), ..own_host_profile(&daemon, false) };
+    ensure_host_exists(&*daemon.resource_reads().keyed::<Host>(), NAMESPACE, &host_id, &before.display_name, None).await.expect("host");
+    apply_host_heartbeat(&daemon, NAMESPACE, &before, &test_health_identity()).await.expect("the earlier generation's heartbeat");
+
+    let runtime = DaemonRuntime::start_with_options(
+        Arc::clone(&daemon),
+        config,
+        None,
+        RuntimeOptions { start_controllers: false, ..RuntimeOptions::default() },
+    )
+    .await
+    .expect("startup does not wait for the probes");
+    let kind = format!("host-direct-{host_id}");
+    let kinds = daemon.resource_reads().keyed::<FulfilmentKind>();
+    let state = || async {
+        let status = hosts.get(NAMESPACE, &host_id).await.expect("host").status.expect("status");
+        let regressed = status.conditions.iter().any(|condition| condition.condition_type == "CapabilityRegression");
+        let summary = daemon.local_host_description().await;
+        let pool = summary.providers.iter().any(|provider| provider.implementation == "cleat");
+        (status.agent_adapters().expect("adapters"), kinds.get(NAMESPACE, &kind).await.is_ok(), pool, regressed)
+    };
+    assert_eq!(state().await, (BTreeSet::new(), false, false, true));
+
+    tools.answering.store(true, std::sync::atomic::Ordering::SeqCst);
+    wait_until_with_timeout(Duration::from_secs(60), || async {
+        state().await == (BTreeSet::from(["claude-code".to_string()]), true, true, false)
+    })
+    .await;
+    runtime.shutdown().await;
+}
+
+// Behaviour (#4378): the controllers launch this host's own crews with the providers detection has
+// activated since the start.
+#[tokio::test(start_paused = true)]
+async fn controllers_use_the_providers_activated_since_the_start() {
+    let temp = TempDir::new().expect("tempdir");
+    let config = Arc::new(ConfigStore::with_base(temp.path()));
+    let daemon = in_memory_daemon(Vec::new(), Arc::clone(&config)).await;
+    let profile = own_host_profile(&daemon, false);
+    let startup = Arc::new(ProviderRegistry::new());
+    let host = LocalHost::published(Arc::clone(&startup), profile.clone());
+    let state = ControllerRuntimeState::new(daemon, config, startup, None, "local".into(), "env".into()).with_local_host(host.subscribe());
+    let runtime = TerminalControllerRuntime { state: Arc::new(state) };
+    let gained = pooled_registry();
+    host.send_replace(Arc::new(LocalHost { registry: Arc::clone(&gained), profile }));
+    assert!(Arc::ptr_eq(&runtime.registry_for_env("env").expect("this host's registry"), &gained));
 }

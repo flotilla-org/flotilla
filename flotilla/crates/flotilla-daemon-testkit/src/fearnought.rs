@@ -8,7 +8,7 @@ use std::{
 };
 
 use async_trait::async_trait;
-use flotilla_discovery_api::{EnvironmentAssertion, HostDetector};
+use flotilla_discovery_api::{EnvironmentAssertion, HostDetector, NoAnswer};
 use flotilla_protocol::agent_choice::FEARNOUGHT_PROGRAMS;
 use flotilla_provider_runtime::{CommandRunner, EnvVars};
 
@@ -65,12 +65,12 @@ pub struct OnPath;
 
 #[async_trait]
 impl HostDetector for OnPath {
-    async fn detect(&self, _runner: &dyn CommandRunner, _env: &dyn EnvVars) -> Vec<EnvironmentAssertion> {
-        binaries()
+    async fn detect(&self, _runner: &dyn CommandRunner, _env: &dyn EnvVars) -> Result<Vec<EnvironmentAssertion>, NoAnswer> {
+        Ok(binaries()
             .iter()
             .filter(|(name, _)| FEARNOUGHT_PROGRAMS.contains(&name.as_str()))
             .map(|(name, path)| EnvironmentAssertion::binary(name, path.clone()))
-            .collect()
+            .collect())
     }
 }
 

@@ -42,7 +42,7 @@ impl Factory for ClaudeCodingAgentFactory {
             let http = Arc::new(ReqwestHttpClient::new());
             Ok(Arc::new(ClaudeCodingAgent::new("claude".into(), runner, http)))
         } else {
-            Err(vec![UnmetRequirement::MissingBinary("claude".into())])
+            Err(vec![env.lacks_binary("claude")])
         }
     }
 }

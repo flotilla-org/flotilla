@@ -981,7 +981,7 @@ impl TerminalControllerRuntime {
 
     pub(super) fn registry_for_env(&self, env_ref: &str) -> Result<Arc<ProviderRegistry>, String> {
         if env_ref == self.state.host_direct_environment_name {
-            return Ok(Arc::clone(&self.state.local_registry));
+            return Ok(self.state.current_local_registry());
         }
         self.state
             .daemon

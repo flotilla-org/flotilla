@@ -749,15 +749,21 @@ async fn from_local_state_uses_supplied_runner_and_bag() {
     assert_eq!(manager.environment_bag(&env_id).expect("bag").find_env_var("SEEDED"), Some("true"));
 }
 
-/// Answers nothing for the first `stalls` runs of any command, then delegates.
+/// How a command can end without an answer.
+enum Unfinished {
+    Stalls,
+    CannotStart,
+}
+
+/// The process boundary of a loaded host: leaves its next commands unfinished as told, then delegates.
 struct StallingRunner {
     inner: DiscoveryMockRunner,
-    stalls: std::sync::atomic::AtomicUsize,
+    unfinished: std::sync::Mutex<std::collections::VecDeque<Unfinished>>,
 }
 
 impl StallingRunner {
-    fn new(inner: DiscoveryMockRunner, stalls: usize) -> Self {
-        Self { inner, stalls: std::sync::atomic::AtomicUsize::new(stalls) }
+    fn leave_unfinished(&self, next: impl IntoIterator<Item = Unfinished>) {
+        self.unfinished.lock().expect("unfinished").extend(next);
     }
 }
 
@@ -770,10 +776,7 @@ impl CommandRunner for StallingRunner {
         cwd: &std::path::Path,
         label: &flotilla_provider_runtime::ChannelLabel,
     ) -> Result<String, String> {
-        if self.stalls.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1)).is_ok() {
-            std::future::pending::<()>().await;
-        }
-        self.inner.run(cmd, args, cwd, label).await
+        self.run_output(cmd, args, cwd, label).await?.into_result(cmd)
     }
 
     async fn run_output(
@@ -783,7 +786,12 @@ impl CommandRunner for StallingRunner {
         cwd: &std::path::Path,
         label: &flotilla_provider_runtime::ChannelLabel,
     ) -> Result<flotilla_provider_runtime::CommandOutput, String> {
-        self.inner.run_output(cmd, args, cwd, label).await
+        let next = self.unfinished.lock().expect("unfinished").pop_front();
+        match next {
+            Some(Unfinished::Stalls) => std::future::pending().await,
+            Some(Unfinished::CannotStart) => Err("Resource temporarily unavailable (os error 11)".into()),
+            None => self.inner.run_output(cmd, args, cwd, label).await,
+        }
     }
 
     async fn exists(&self, cmd: &str, args: &[&str]) -> bool {
@@ -791,26 +799,61 @@ impl CommandRunner for StallingRunner {
     }
 }
 
-// A probe that cannot finish leaves its binary unknown, not absent: startup
-// does not wait for it, and the fact arrives once the runner answers.
-#[tokio::test(start_paused = true)]
-async fn local_detection_learns_a_binary_whose_probe_first_timed_out() {
-    use flotilla_discovery_api::detectors::{parse_first_dotted_version, CommandDetector, EnvVarDetector};
+fn gh_detector() -> Box<dyn flotilla_discovery_api::HostDetector> {
+    use flotilla_discovery_api::detectors::{parse_first_dotted_version, CommandDetector};
+    Box::new(CommandDetector::new("gh", &["--version"], parse_first_dotted_version))
+}
 
+// A probe that cannot finish, whether it times out or cannot be started, leaves its binary unknown,
+// not absent: startup does not wait for it, and the fact arrives and is announced once it answers.
+#[tokio::test(start_paused = true)]
+async fn local_detection_learns_a_binary_whose_probe_first_gave_no_answer() {
     let mut discovery = fake_discovery(false);
-    discovery.host_detectors = Arc::new(vec![
-        Box::new(CommandDetector::new("gh", &["--version"], parse_first_dotted_version)),
-        Box::new(EnvVarDetector::new("HOME")),
-    ]);
+    discovery.host_detectors = Arc::new(vec![gh_detector()]);
     let runner = DiscoveryMockRunner::builder().on_run("gh", &["--version"], Ok("gh version 2.49.0".into())).build();
-    discovery.runner = Arc::new(StallingRunner::new(runner, 2));
+    let runner = Arc::new(StallingRunner { inner: runner, unfinished: Default::default() });
+    runner.leave_unfinished([Unfinished::Stalls, Unfinished::CannotStart]);
+    discovery.runner = runner;
 
     let manager = EnvironmentManager::new_local(&discovery, test_local_environment_id(), test_local_host_id()).await;
-    assert!(manager.local_environment_bag().find_binary("gh").is_none());
+    let mut facts = manager.local_facts();
+    let bag = manager.local_environment_bag();
+    assert!(bag.is_unanswered("gh") && bag.find_binary("gh").is_none());
 
+    tokio::time::timeout(std::time::Duration::from_secs(60), facts.changed()).await.expect("it is asked again").expect("the manager");
+    let bag = manager.local_environment_bag();
+    assert!(!bag.is_unanswered("gh") && bag.find_binary("gh").is_some());
+}
+
+// Detecting again replaces what each detector found with its new answer. One that gives no answer
+// takes nothing away, and is asked again until it does.
+#[tokio::test(start_paused = true)]
+async fn detecting_again_replaces_answers_and_keeps_facts_without_one() {
+    let mut discovery = fake_discovery(false);
+    discovery.host_detectors = Arc::new(vec![Box::new(Quick), gh_detector()]);
+    let version = |version: &str| Ok(format!("gh version {version}"));
+    let runner = DiscoveryMockRunner::builder()
+        .on_run("gh", &["--version"], version("2.49.0"))
+        .on_run("gh", &["--version"], version("2.50.0"))
+        .build();
+    let runner = Arc::new(StallingRunner { inner: runner, unfinished: Default::default() });
+    discovery.runner = Arc::clone(&runner) as Arc<dyn CommandRunner>;
+    let manager = EnvironmentManager::new_local(&discovery, test_local_environment_id(), test_local_host_id()).await;
+    let held = |gh: Option<&str>| {
+        let gh = gh.map(|version| EnvironmentAssertion::versioned_binary("gh", "gh", version));
+        std::iter::once(EnvironmentAssertion::env_var("QUICK", "1")).chain(gh).collect::<Vec<_>>()
+    };
+    assert_eq!(manager.local_environment_bag().assertions(), held(Some("2.49.0")));
+
+    runner.leave_unfinished([Unfinished::Stalls]);
+    manager.redetect_local(&discovery).await;
+    assert_eq!(manager.local_environment_bag().assertions(), held(Some("2.49.0")), "no answer says nothing new");
     tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+    assert_eq!(manager.local_environment_bag().assertions(), held(Some("2.50.0")));
 
-    assert!(manager.local_environment_bag().find_binary("gh").is_some());
+    // The mock has no more answers, so `gh` is gone.
+    manager.redetect_local(&discovery).await;
+    assert_eq!(manager.local_environment_bag().assertions(), held(None));
 }
 
 struct Quick;
@@ -819,18 +862,26 @@ static SLOW_ANSWERED_ONCE: AtomicBool = AtomicBool::new(false);
 
 #[async_trait]
 impl flotilla_discovery_api::HostDetector for Quick {
-    async fn detect(&self, _: &dyn CommandRunner, _: &dyn flotilla_provider_runtime::EnvVars) -> Vec<EnvironmentAssertion> {
-        vec![EnvironmentAssertion::env_var("QUICK", "1")]
+    async fn detect(
+        &self,
+        _: &dyn CommandRunner,
+        _: &dyn flotilla_provider_runtime::EnvVars,
+    ) -> Result<Vec<EnvironmentAssertion>, flotilla_discovery_api::NoAnswer> {
+        Ok(vec![EnvironmentAssertion::env_var("QUICK", "1")])
     }
 }
 
 #[async_trait]
 impl flotilla_discovery_api::HostDetector for Slow {
-    async fn detect(&self, _: &dyn CommandRunner, _: &dyn flotilla_provider_runtime::EnvVars) -> Vec<EnvironmentAssertion> {
+    async fn detect(
+        &self,
+        _: &dyn CommandRunner,
+        _: &dyn flotilla_provider_runtime::EnvVars,
+    ) -> Result<Vec<EnvironmentAssertion>, flotilla_discovery_api::NoAnswer> {
         if !SLOW_ANSWERED_ONCE.swap(true, Ordering::SeqCst) {
             std::future::pending::<()>().await;
         }
-        vec![EnvironmentAssertion::env_var("SLOW", "1")]
+        Ok(vec![EnvironmentAssertion::env_var("SLOW", "1")])
     }
 }
 

@@ -914,7 +914,6 @@ pub struct InProcessDaemon {
     ssh_host_vessels: std::sync::RwLock<Option<Arc<dyn SshHostVesselAccess>>>,
     /// Process-lifetime host discovery, independent of tracked-root membership.
     /// Heartbeats publish these observations into Host status.
-    local_provider_statuses: Vec<HostProviderStatus>,
     local_placement_provider_statuses: RwLock<Vec<HostProviderStatus>>,
 }
 
@@ -1532,7 +1531,7 @@ impl InProcessDaemon {
             &host_name,
             EnvironmentId::host(environment_manager.local_host_id().clone()),
             &projection_ports::ProjectionEnvironmentSummaries(&environment_manager),
-            local_provider_statuses.clone(),
+            local_provider_statuses,
             &*discovery.env,
         )
         .await;
@@ -1857,7 +1856,6 @@ impl InProcessDaemon {
             operator_reconciler: RwLock::new(None),
             convoy_wakes: tokio::sync::broadcast::channel(64).0,
             ssh_host_vessels: std::sync::RwLock::new(None),
-            local_provider_statuses,
             local_placement_provider_statuses: RwLock::new(Vec::new()),
         });
         daemon.observe_decided_store()?;
@@ -5450,7 +5448,19 @@ impl InProcessDaemon {
     }
 
     async fn refresh_local_host_summary(&self) -> HostSummary {
-        let mut providers = self.local_provider_statuses.clone();
+        // The environment's facts change as detection learns more of the host; the same facts reuse
+        // the providers already probed.
+        let mut providers = self
+            .discovery
+            .discover_host_scoped(
+                &self.local_environment_id,
+                &self.environment_manager.local_environment_bag(),
+                &self.config,
+                &ExecutionEnvironmentPath::new(self.config.base_path().as_ref()),
+                self.environment_manager.environment_runner(&self.local_environment_id).expect("the local environment has a runner"),
+            )
+            .await
+            .provider_statuses();
         for advertised in self.local_placement_provider_statuses.read().await.iter() {
             if !providers
                 .iter()
@@ -5993,12 +6003,17 @@ impl InProcessDaemon {
             .observation_credentials
             .failures()
             .into_iter()
-            .map(|flotilla_discovery::observation_credentials::CredentialFailure { service, credential, error }| {
+            .map(|flotilla_discovery::observation_credentials::CredentialFailure { service, credential, error, unchecked }| {
+                let (value, reason) = if unchecked {
+                    (flotilla_resources::ConditionValue::Unknown, "ObservationCredentialUnchecked")
+                } else {
+                    (flotilla_resources::ConditionValue::False, "ObservationCredentialUnavailable")
+                };
                 let subject = credential.map_or_else(|| service.clone(), |credential| format!("{service}/{credential}"));
                 flotilla_resources::HostCondition::builder()
                     .condition_type(format!("ForgeObservationCredential/{subject}"))
-                    .value(flotilla_resources::ConditionValue::False)
-                    .reason("ObservationCredentialUnavailable")
+                    .value(value)
+                    .reason(reason)
                     .message(error)
                     .observed_at(self.clock.now())
                     .blocks_readiness(false)
@@ -6268,6 +6283,9 @@ impl executor_actions::ExecutorActionPort for InProcessDaemon {
     }
     async fn forget_home(&self, home: &NodeId) -> Result<(), String> {
         InProcessDaemon::forget_home(self, home).await
+    }
+    async fn redetect_host(&self) {
+        self.environment_manager.redetect_local(&self.discovery).await;
     }
     async fn refresh(&self, repo: &flotilla_protocol::RepoSelector) -> Result<Option<RepositoryIdentityChange>, String> {
         InProcessDaemon::refresh(self, repo).await

@@ -141,14 +141,14 @@ async fn extended_session_drives_builtin_wrappers() {
 }
 
 // Generic discovery probes execute in the injected runner environment. Missing,
-// relative and empty binary resolutions are rejected; probe failures propagate.
+// relative and empty binary resolutions are rejected.
 #[tokio::test]
 async fn discovery_uses_injected_environment_and_parses_versions() {
     use crate::testing::MockRunner;
-    use rigging_process::discovery::{command_version, parse_first_dotted_version, resolve_binary_path, resolve_binary_path_with_marker};
+    use rigging_process::discovery::{parse_first_dotted_version, resolve_binary_path, resolve_binary_path_with_marker};
     for (output, expected) in [("/tools/tool\n", Some("/tools/tool")), ("relative/tool", None), ("", None)] {
         let runner = MockRunner::new(vec![Ok(output.into())]);
-        assert_eq!(resolve_binary_path(&runner, "tool").await, expected.map(PathBuf::from));
+        assert_eq!(resolve_binary_path(&runner, "tool").await, Ok(expected.map(PathBuf::from)));
         assert_eq!(
             runner.calls(),
             vec![("sh".into(), vec!["-c".into(), "command -v \"$1\"".into(), "rigging-binary-discovery".into(), "tool".into()])]
@@ -157,11 +157,9 @@ async fn discovery_uses_injected_environment_and_parses_versions() {
     // Glue: caller markers are opaque argv data, including empty and shell syntax.
     for marker in ["", "legacy-binary-discovery", "marker; '$0' \"quoted\""] {
         let runner = MockRunner::new(vec![Ok("/tools/tool\n".into())]);
-        assert_eq!(resolve_binary_path_with_marker(&runner, "tool", marker).await, Some(PathBuf::from("/tools/tool")));
+        assert_eq!(resolve_binary_path_with_marker(&runner, "tool", marker).await, Ok(Some(PathBuf::from("/tools/tool"))));
         assert_eq!(runner.calls()[0].1[2], marker);
     }
-    let runner = MockRunner::new(vec![Err("missing".into())]);
-    assert!(resolve_binary_path(&runner, "tool").await.is_none());
     for (output, expected) in [
         ("tool 2.43.0\n", Some("2.43.0")),
         ("1.0.20 (Tool)", Some("1.0.20")),
@@ -170,12 +168,33 @@ async fn discovery_uses_injected_environment_and_parses_versions() {
         ("42.", None),
         ("", None),
     ] {
-        let runner = MockRunner::new(vec![Ok(output.into())]);
-        assert_eq!(command_version(&runner, "tool", &["--version"], parse_first_dotted_version).await.unwrap().as_deref(), expected);
-        assert_eq!(runner.calls(), vec![("tool".into(), vec!["--version".into()])]);
+        assert_eq!(parse_first_dotted_version(output).as_deref(), expected);
     }
-    let runner = MockRunner::new(vec![Err("missing".into())]);
-    assert_eq!(command_version(&runner, "tool", &[], parse_first_dotted_version).await, Err("missing".into()));
+}
+
+// A probe that ran to its end, or whose program is not there, has answered; one that was killed,
+// lost its connection or could not be started has not, and says which command and why (#4378).
+#[tokio::test]
+async fn a_probe_that_did_not_finish_is_told_from_one_that_answered_no() {
+    use crate::testing::MockRunner;
+    use rigging_process::{
+        ProcessCommandRunner,
+        discovery::{NoAnswer, ask},
+    };
+    let ended = |exit_code| Ok(CommandOutput { stdout: "out".into(), stderr: "err".into(), exit_code });
+    for (result, expected) in [
+        (ended(Some(0)), Ok(Some("out".to_owned()))),
+        (ended(Some(1)), Ok(None)),
+        (ended(Some(127)), Ok(None)),
+        (ended(Some(137)), Err(NoAnswer("`tool -V` exited with code 137: err".into()))),
+        (ended(Some(255)), Err(NoAnswer("`tool -V` exited with code 255: err".into()))),
+        (ended(None), Err(NoAnswer("`tool -V` was killed by a signal: err".into()))),
+        (Err("Resource temporarily unavailable".into()), Err(NoAnswer("`tool -V`: Resource temporarily unavailable".into()))),
+    ] {
+        assert_eq!(ask(&MockRunner::with_outputs(vec![result]), "tool", &["-V"]).await, expected);
+    }
+    // The process boundary's own words for a program that is not there.
+    assert_eq!(ask(&ProcessCommandRunner, "no-such-program-4378", &[]).await, Ok(None));
 }
 
 // The real reqwest executor preserves status, headers and binary bodies. Its

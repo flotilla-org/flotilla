@@ -72,6 +72,8 @@ pub trait ExecutorActionPort: Send + Sync {
     /// Removes every record this host holds of `home`, which must be neither this host's own home
     /// nor one it still follows.
     async fn forget_home(&self, home: &NodeId) -> Result<(), String>;
+    /// Runs this host's detectors again; what they learn is held and followed.
+    async fn redetect_host(&self);
     async fn refresh(&self, repo: &RepoSelector) -> Result<Option<RepositoryIdentityChange>, String>;
     async fn remove_repo(&self, path: &Path) -> Result<(), String>;
     async fn repository_for_selector(
@@ -311,6 +313,8 @@ impl ExecutorActions<'_> {
             .await
             .map_err(|error| error.to_string())?;
         self.run_action(id, command, async {
+            // First, so the repositories are read with the tools the host has now.
+            self.port.redetect_host().await;
             let mut refreshed = Vec::new();
             let mut identity_changes = Vec::new();
             let refreshing = async {
