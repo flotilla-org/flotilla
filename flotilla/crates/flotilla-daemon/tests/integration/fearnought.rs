@@ -5,7 +5,7 @@ use crate::text;
 use std::time::Duration;
 
 use flotilla_daemon_testkit::daemon::TestDaemon;
-use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FEEDER_FULFILMENT_KIND};
+use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FEEDER_FULFILMENT_KIND, FLEET_PROJECT};
 use flotilla_protocol::{commands::CommandValue, table::Row, CommandAction};
 use tender_types::{api::PublicationEntry, Availability};
 
@@ -762,4 +762,50 @@ async fn a_feeder_only_convoy_offers_its_conversation_and_no_attach() {
     assert!(matches!(reachable.as_slice(), [only] if only.starts_with("agent-session Conversation")), "{opened:?}");
     let attach = opened.iter().find(|opening| opening.starts_with("command")).expect("its Attach");
     assert!(attach.contains("reachable=false") && attach.contains("this session has no terminal"), "{attach}");
+}
+
+// A crew's conversation is read and driven from a shell on the fleet by the crew's address: the
+// daemon's tables name its server's publication and its thread, and Tender's Binding reaches it.
+#[tokio::test(start_paused = true)]
+async fn a_crews_conversation_is_read_and_driven_by_its_address() {
+    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
+    let kind = host_direct_kind(&daemon).await;
+    let started = start(&daemon, "spoken", &kind, "coding=dummy:feeder").await;
+    assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
+    daemon
+        .wait_row("the coder's feeder running, its thread observed", "process", "", |row| {
+            text(row, "state") == "Realised" && !text(row, "thread").is_empty()
+        })
+        .await;
+    servers_until(&daemon, "the vessel's server published", |listed| !listed.is_empty()).await;
+    let sockets = tempfile::tempdir().expect("a directory");
+    let socket = sockets.path().join("d.sock");
+    let _served = daemon.serve_socket(&socket);
+    let runtime = daemon.tender_runtime();
+    let fearnought = |args: &[&str]| {
+        let (_, program) = flotilla_daemon_testkit::fearnought::binaries().iter().find(|(name, _)| name == "fearnought").expect("built");
+        let mut command = std::process::Command::new(program);
+        command.args(args).env("FLOTILLA_DAEMON_SOCKET", &socket).env("TENDER_ROOT", runtime.parent().expect("Tender's root"));
+        async move {
+            let output = tokio::task::spawn_blocking(move || command.output()).await.expect("joined").expect("it runs");
+            let text = |bytes| String::from_utf8(bytes).expect("text");
+            (output.status.code(), text(output.stdout), text(output.stderr))
+        }
+    };
+
+    let (code, listed, why) = fearnought(&["list", "--json"]).await;
+    assert_eq!(code, Some(0), "{why}");
+    let listed: serde_json::Value = serde_json::from_str(&listed).expect("the one conversation");
+    let crew = listed["crew"].as_str().expect("its crew");
+    assert!(crew.starts_with(FLEET_PROJECT) && crew.ends_with("/coder"), "{crew}");
+    let (code, _, why) = fearnought(&["send", crew, "ask", "--wait"]).await;
+    assert_eq!(code, Some(3), "{why}");
+    let (code, _, why) = fearnought(&["answer", crew, "approve"]).await;
+    assert_eq!(code, Some(0), "{why}");
+    let (code, _, why) = fearnought(&["wait", crew]).await;
+    assert_eq!(code, Some(0), "{why}");
+    let (_, page, why) = fearnought(&["read", crew]).await;
+    assert!(page.contains("answered: allow"), "{page}{why}");
+    let (code, _, why) = fearnought(&["read", "no-such-crew"]).await;
+    assert!(code == Some(1) && why.contains("no-such-crew"), "{why}");
 }

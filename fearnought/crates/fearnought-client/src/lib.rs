@@ -5,22 +5,26 @@ mod completion;
 mod forward;
 mod output;
 mod search;
+mod standing;
+mod tail;
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, Mutex, Weak};
+use std::sync::{mpsc, Arc, Condvar, Mutex, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use conversation_events::{Event, Hello, Page};
+use conversation_events::{Event, Hello, Page, Parent, ResumeEntry};
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use reqwest::{Method, Request, StatusCode, Url};
 use rigging_http_client::{http_channel_label, HttpClient, ReqwestHttpClient};
 use rigging_http_wire::{Encoding, Items, LIMITS};
 use serde::de::DeserializeOwned;
-use serde_json::Value;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use tokio::runtime::{Builder, Handle};
 use tokio::sync::{oneshot, Notify};
 use tokio::time::{sleep, timeout};
@@ -29,6 +33,8 @@ pub use completion::{Completion, Edit, Key, Popup, Row, RowKind, FILE_LIMIT, VIS
 use forward::Forward;
 pub use output::{Output, OutputRead, TAIL_EVERY};
 pub use search::{Search, SearchAnswer, SEARCH_DEBOUNCE};
+pub use standing::{Moment, Standing};
+pub use tail::{Step, Tail};
 
 /// Called from the endpoint's thread when something arrives.
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
@@ -136,10 +142,20 @@ impl Endpoint {
     /// Follows `thread` from its newest page; `wake` is called whenever
     /// updates wait in the watch.
     pub fn watch(&self, thread: &str, wake: Wake) -> Watch {
+        self.watch_from(thread, None, wake)
+    }
+
+    /// Follows `thread` from just after the event `after`, or from a snapshot
+    /// if the producer no longer keeps what follows it.
+    pub fn watch_after(&self, thread: &str, after: u64, wake: Wake) -> Watch {
+        self.watch_from(thread, Some(after), wake)
+    }
+
+    fn watch_from(&self, thread: &str, after: Option<u64>, wake: Wake) -> Watch {
         let (sender, updates) = mpsc::channel();
         let sink = Sink { sender, woken: Arc::new(AtomicBool::new(false)), wake, pending: Arc::default(), taken: Arc::default() };
         let (stop, stopped) = oneshot::channel();
-        let follow = follow(self.0.link.clone(), thread.to_owned(), sink.clone());
+        let follow = follow(self.0.link.clone(), thread.to_owned(), after, sink.clone());
         self.0.runtime.spawn(async move {
             tokio::select! {
                 _ = stopped => {}
@@ -164,29 +180,100 @@ impl Endpoint {
     /// Asks the producer to stop one of `thread`'s Agent Tasks; the post
     /// settles as the producer answers.
     pub fn stop_task(&self, thread: &str, task: &str) -> Post {
+        self.post_at(&["threads", thread, "tasks", task, "stop"], b"{}".to_vec())
+    }
+
+    /// Asks the producer to stop `thread`'s turn; the reply says whether one
+    /// was running (`{"stopped": bool}`).
+    pub fn stop(&self, thread: &str) -> Post {
+        self.post_at(&["threads", thread, "stop"], b"{}".to_vec())
+    }
+
+    /// Sends `text` to `thread` as the user message `id`. No `mode` leaves
+    /// what a running turn makes of it to the producer.
+    pub fn prompt(&self, thread: &str, id: &str, text: &str, mode: Option<&str>) -> Post {
+        let mut input = json!({"messages": [{"id": id, "role": "user", "content": text}]});
+        if let Some(mode) = mode {
+            input["mode"] = Value::from(mode);
+        }
+        self.post_at(&["threads", thread, "run"], input.to_string().into_bytes())
+    }
+
+    /// Answers one of the interrupts `thread` waits on.
+    pub fn answer(&self, thread: &str, entry: &ResumeEntry) -> Post {
+        self.post_at(&["threads", thread, "run"], json!({"resume": [entry]}).to_string().into_bytes())
+    }
+
+    fn post_at(&self, path: &[&str], body: Vec<u8>) -> Post {
         // A URL drops a `.` or `..` segment rather than encoding it.
-        if let Some(id) = [thread, task].into_iter().find(|id| matches!(*id, "" | "." | "..")) {
+        if let Some(id) = path.iter().find(|id| matches!(**id, "" | "." | "..")) {
             let settled = Settled { status: PostStatus::Failed(format!("{id:?} can't name a thread or task in a path")), reply: None };
-            return Post { _endpoint: self.clone(), settled: Arc::new(Mutex::new(settled)) };
+            return Post { _endpoint: self.clone(), settled: Arc::new((Mutex::new(settled), Condvar::new())) };
         }
         let mut url = base();
-        url.path_segments_mut().expect("the base URL has a path").extend(["threads", thread, "tasks", task, "stop"]);
-        self.post_to(url, b"{}".to_vec())
+        url.path_segments_mut().expect("the base URL has a path").extend(path);
+        self.post_to(url, body)
+    }
+
+    /// The producer's threads, in the order they appeared. Blocks until it
+    /// answers, as [`Endpoint::page`] does.
+    pub fn threads(&self) -> Result<Vec<Thread>, String> {
+        let mut url = base();
+        url.set_path("/threads");
+        self.blocking(|link| async move { decoded(&link, url).await })
+    }
+
+    /// Up to `limit` completed items of `thread` before `before`, or its
+    /// newest, from the start of their turn. A page of the newest goes up to
+    /// the last event, so an open item comes with its content so far.
+    pub fn page(&self, thread: &str, before: Option<u64>, limit: u32) -> Result<Page, String> {
+        // The largest `seq` JSON's numbers carry whole.
+        let url = thread_url(thread, &format!("before={}&limit={limit}", before.unwrap_or((1 << 53) - 1)));
+        self.blocking(|link| async move { page(&link, url).await })
+    }
+
+    /// Runs `ask` on the endpoint's thread and waits for it here.
+    fn blocking<T, F>(&self, ask: impl FnOnce(Arc<Link>) -> F) -> Result<T, String>
+    where
+        T: Send + 'static,
+        F: Future<Output = Result<T, String>> + Send + 'static,
+    {
+        let (answer, answered) = mpsc::channel();
+        let asking = ask(self.0.link.clone());
+        self.0.runtime.spawn(async move {
+            let _ = answer.send(asking.await);
+        });
+        answered.recv().map_err(|_| "the endpoint's thread ended".to_owned())?
     }
 
     fn post_to(&self, url: Url, body: Vec<u8>) -> Post {
-        let settled = Arc::new(Mutex::new(Settled { status: PostStatus::Sending, reply: None }));
+        let settled = Arc::new((Mutex::new(Settled { status: PostStatus::Sending, reply: None }), Condvar::new()));
         let settling = settled.clone();
         let link = self.0.link.clone();
         self.0.runtime.spawn(async move {
             let outcome = post(&link, url, body).await;
-            *settling.lock().unwrap() = match outcome {
+            *settling.0.lock().unwrap() = match outcome {
                 Ok(reply) => Settled { status: PostStatus::Accepted, reply: Some(reply) },
                 Err(why) => Settled { status: PostStatus::Failed(why), reply: None },
             };
+            settling.1.notify_all();
         });
         Post { _endpoint: self.clone(), settled }
     }
+}
+
+/// An entry of the producer's `GET /threads`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Thread {
+    pub thread_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    /// Set on a subagent's thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<Parent>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -200,7 +287,7 @@ pub enum PostStatus {
 /// A post in flight or settled; it keeps its endpoint open until dropped.
 pub struct Post {
     _endpoint: Endpoint,
-    settled: Arc<Mutex<Settled>>,
+    settled: Arc<(Mutex<Settled>, Condvar)>,
 }
 
 /// One lock, so an accepted status is never read without its reply.
@@ -211,12 +298,22 @@ struct Settled {
 
 impl Post {
     pub fn status(&self) -> PostStatus {
-        self.settled.lock().unwrap().status.clone()
+        self.settled.0.lock().unwrap().status.clone()
     }
 
     /// The body the producer answered an accepted post with, as it came.
     pub fn reply(&self) -> Option<Vec<u8>> {
-        self.settled.lock().unwrap().reply.clone()
+        self.settled.0.lock().unwrap().reply.clone()
+    }
+
+    /// Blocks until the producer answers: its reply's body, or why it failed.
+    pub fn wait(self) -> Result<Vec<u8>, String> {
+        let (settled, changed) = &*self.settled;
+        let settled = changed.wait_while(settled.lock().unwrap(), |settled| settled.status == PostStatus::Sending).unwrap();
+        match &settled.status {
+            PostStatus::Failed(why) => Err(why.clone()),
+            _ => Ok(settled.reply.clone().unwrap_or_default()),
+        }
     }
 }
 
@@ -260,11 +357,23 @@ impl Watch {
     /// What came since the last look; anything after wakes the host again.
     pub fn take(&self) -> impl Iterator<Item = Update> + '_ {
         self.sink.woken.store(false, Ordering::Release);
-        self.updates.try_iter().inspect(|update| {
-            if matches!(update, Update::Event(_)) && self.sink.pending.fetch_sub(1, Ordering::AcqRel) == MOST_PENDING / 2 + 1 {
-                self.sink.taken.notify_one();
-            }
-        })
+        self.updates.try_iter().inspect(|update| self.took(update))
+    }
+
+    /// The next update, waited for until `deadline`, if there is one.
+    pub fn next(&self, deadline: Option<Instant>) -> Option<Update> {
+        let update = match deadline {
+            Some(deadline) => self.updates.recv_timeout(deadline.saturating_duration_since(Instant::now())).ok(),
+            None => self.updates.recv().ok(),
+        }?;
+        self.took(&update);
+        Some(update)
+    }
+
+    fn took(&self, update: &Update) {
+        if matches!(update, Update::Event(_)) && self.sink.pending.fetch_sub(1, Ordering::AcqRel) == MOST_PENDING / 2 + 1 {
+            self.sink.taken.notify_one();
+        }
     }
 
     /// Asks, after `delay`, for up to `limit` completed items before `seq`;
@@ -315,8 +424,8 @@ impl Sink {
 
 /// The stream, connected again after each drop: `?after=` the last `seq`
 /// read, so nothing repeats unless the producer re-snapshots.
-async fn follow(link: Arc<Link>, thread: String, sink: Sink) {
-    let mut last = None;
+async fn follow(link: Arc<Link>, thread: String, after: Option<u64>, sink: Sink) {
+    let mut last = after;
     let mut attempt = 0;
     loop {
         let mut opened = None;
