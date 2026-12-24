@@ -684,6 +684,105 @@ async fn a_failed_vessel_layer_discards_only_a_vessel_it_created() {
     held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
 }
 
+// A flotillad that starts beside a running vessel takes it back as it is, though its image was
+// composed and what is stored names only the build. Whether it has the last
+// one's tools or a newer generation, the vessel keeps its settings and its crew reaches the new
+// flotillad on the socket it knows; only the tools that differ are sent, a newer generation
+// beside the last one and selected in its place. An adoption that fails says why, and keeps the
+// vessel for the next.
+#[tokio::test(start_paused = true)]
+async fn a_restarted_flotillad_takes_back_its_vessel_and_sends_only_what_differs() {
+    use std::os::unix::fs::MetadataExt;
+    let mut stand_in = stand_in(Some("/opt/image/bin:/usr/bin:/bin"), true).await;
+    let env_id = EnvironmentId::new(format!("{}-composed", stand_in.env_id));
+    stand_in.env_id = env_id.clone();
+    stand_in.guest.env_id = env_id.clone();
+    let mut stored = stand_in.spec.clone();
+    let composed = stored.cloud_sandbox.as_mut().expect("a cloud sandbox");
+    composed.image = String::new();
+    composed.image_build_ref = Some(demand_image_build(&stand_in).await);
+    engine_environments(&stand_in.state.daemon).request(env_id.as_str(), &stored, Some(stand_in.vessel.as_str()));
+    let runtime = DockerControllerRuntime { state: Arc::clone(&stand_in.state) };
+    let provisioned = held(runtime.provision_environment(env_id.as_str(), &stand_in.spec)).await.expect("provision");
+    drop(runtime);
+    let flotilla_provisioning::reconcilers::EnvironmentProvisioning::Cloud(cloud) = provisioned else { panic!("a cloud sandbox") };
+    let launched = flotilla_resources::environment_records::LaunchFacts {
+        image_ref: Some(cloud.image_ref.clone()),
+        provider_descriptor: Some(*cloud.provider_descriptor.clone()),
+        ..Default::default()
+    };
+    engine_environments(&stand_in.state.daemon).ready(env_id.as_str(), &cloud.backing_id, launched);
+    let agent = stand_in.handle().await.expect("provisioned handle").agent();
+    held(agent.extend_environment(BTreeMap::from([("SET_ABOARD".into(), "kept".into())]))).await.expect("a setting");
+    let layer = stand_in.root().join("vessel/opt/flotilla");
+    let (cli, tools) = (layer.join("bin/flotilla"), layer.join("tools"));
+    let inode = |path: &Path| fs::symlink_metadata(path).expect("a tool").ino();
+    let settings = |agent: Arc<dyn flotilla_environment::environment::VesselAgent>| async move {
+        let script = format!("printf '%s\n' \"$PATH\" \"$LANG\" \"$SET_ABOARD\" \"${DAEMON_SOCKET_ENV}\" \"$CLEAT_RUNTIME_DIR\"");
+        held(agent.commands().run("sh", &["-c", &script], Path::new("/"), &ChannelLabel::Default)).await.expect("vessel command")
+    };
+    let (first, second) = ("1".repeat(64), "2".repeat(64));
+    let set = settings(agent).await;
+    let sent = [inode(&cli), inode(&tools.join("current")), inode(&tools.join(&first).join("cleat"))];
+
+    for generation in [&first, &second] {
+        generation.clone_into(&mut stand_in.generation.lock().expect("generation"));
+        stand_in.restart();
+        stand_in.refuse_tools.store(true, Ordering::SeqCst);
+        let refused = held(reconcile_provisioned_environments(&stand_in.state, NAMESPACE)).await.expect_err("tools refused");
+        assert!(refused.contains("the generation's tools are refused"), "{refused}");
+        assert!(stand_in.handle().await.is_none(), "not taken back yet");
+        stand_in.refuse_tools.store(false, Ordering::SeqCst);
+        held(reconcile_provisioned_environments(&stand_in.state, NAMESPACE)).await.expect("the vessel is taken back");
+
+        let handle = stand_in.handle().await.expect("the vessel's handle");
+        assert_eq!(handle.backing_id(), cloud.backing_id, "the vessel it had");
+        assert!(stand_in.state.daemon.environment_registry_for_environment(&env_id).is_some(), "registered");
+        assert_eq!(settings(handle.agent()).await, set, "the vessel's settings");
+        let guest = PathBuf::from(set.lines().nth(3).expect("the crew socket"));
+        let connected = held(async {
+            let _guest = tokio::net::UnixStream::connect(&guest).await.expect("guest crew socket");
+            stand_in.crew_connections.recv().await.map(|(environment, reach, _)| (environment, reach))
+        });
+        assert_eq!(connected.await, Some((env_id.clone(), SocketReach::Forwarded)), "its crew reaches the new flotillad");
+        assert_eq!(fs::read_link(tools.join("current")).expect("current"), Path::new(generation), "its tools are selected");
+        assert_eq!(fs::read_to_string(tools.join("current/cleat")).expect("cleat"), *generation);
+        let kept = [inode(&cli), inode(&tools.join(&first).join("cleat"))];
+        assert_eq!(kept, [sent[0], sent[2]], "what the vessel had is not sent again");
+        assert_eq!(inode(&tools.join("current")) == sent[1], *generation == first, "nothing is sent for the tools it has");
+    }
+
+    held(stand_in.handle().await.expect("its handle").destroy()).await.expect("destroy");
+}
+
+/// Demands an image build at this home, as admitting a crew on a composed image does, and names it.
+async fn demand_image_build(stand_in: &StandIn) -> String {
+    use flotilla_resources::{ImageBuildReservation, ImageBuildSpec, ImageDelivery, ImageLayerSource, ImageLayerSpec, ImageLayerTier};
+    let host = stand_in.state.daemon.local_host_id().expect("this host").to_string();
+    let hosts = stand_in.surface.keyed::<flotilla_resources::Host>();
+    hosts.create(NAMESPACE, &empty_meta(&host), Default::default()).await.expect("the builder host");
+    let base = ImageLayerSpec::builder()
+        .name("base-ubuntu-24.04".into())
+        .version("1.0.0".into())
+        .tier(ImageLayerTier::Base)
+        .source(ImageLayerSource::Installation)
+        .from(format!("ubuntu@sha256:{}", "a".repeat(64)))
+        .fragment("FROM ${BASE}\n".into())
+        .probe("true".into())
+        .build();
+    let spec = ImageBuildSpec::builder()
+        .identity(flotilla_resources::image_identity(std::slice::from_ref(&base)))
+        .architecture("amd64".into())
+        .layers(vec![base])
+        .host_ref(host.clone())
+        .delivery(ImageDelivery::Local)
+        .reservation(ImageBuildReservation { cpu: 1, disk_bytes: 1 })
+        .build();
+    let planned = flotilla_admission::image_build::PlannedImageBuild { name: spec.resource_name(), spec };
+    let demanded = flotilla_admission::image_build::demand_planned_builds(stand_in.state.daemon.lifecycle_reads(), &[planned]).await;
+    demanded.expect("the image build is demanded").remove(0)
+}
+
 // #4401: a provisioned vessel's Cleat daemon is published from the inward exposure drydock keeps
 // for it on this machine, and the Binding computed from its identity reaches the daemon inside
 // the vessel.
@@ -1219,8 +1318,10 @@ struct StandIn {
     pool: Arc<FakeTerminalPool>,
     /// Held for its lifetime: dropping the gateway stops the vessel's agent.
     _gateway: Arc<Gateway>,
-    crew_connections: tokio::sync::mpsc::UnboundedReceiver<(EnvironmentId, SocketReach, tokio::net::UnixStream)>,
+    crew_connections: tokio::sync::mpsc::UnboundedReceiver<CrewConnection>,
     refuse_tools: Arc<AtomicBool>,
+    /// The generation of tools this host has.
+    generation: Arc<StdMutex<String>>,
     drydock: Arc<Daemon>,
     provider: Arc<DrydockEnvironmentProvider>,
     temp: TempDir,
@@ -1260,6 +1361,32 @@ impl StandIn {
     async fn handle(&self) -> Option<EnvironmentHandle> {
         let provisioned = self.state.provisioned_environments.lock().await;
         provisioned.values().find(|active| active.handle.id() == &self.env_id).map(|active| active.handle.clone())
+    }
+
+    /// Replaces flotillad with one that has just started beside the running vessel: it knows what
+    /// is stored and holds no handle, connection or socket of the last one's.
+    fn restart(&mut self) {
+        self.state.daemon.remove_provisioned_environment(&self.env_id);
+        self.provider = stand_in_provider(flotilla_drydock::api::provider_api(self.drydock.clone()), self.temp.path());
+        let (sockets, crew_connections) = crew_sockets(self.temp.path());
+        let last = &self.state;
+        let mut state = ControllerRuntimeState::new(
+            Arc::clone(&last.daemon),
+            Arc::clone(&last.config),
+            Arc::new(ProviderRegistry::new()),
+            None,
+            last.local_host_ref.clone(),
+            last.host_direct_environment_name.clone(),
+        )
+        .with_credential_store(Arc::clone(last.credential_store.as_ref().expect("a credential store")))
+        .with_agent_material(Arc::clone(last.agent_material.as_ref().expect("agent material")))
+        .with_environment_sockets(Some(sockets));
+        let address = self.spec.provider_address.clone().expect("a provider address");
+        state.environment_providers.insert(address, self.provider.clone()).expect("provider address");
+        state.skill_trees = Arc::clone(&last.skill_trees);
+        state.environment_tools = generation_tools(self.temp.path(), &self.refuse_tools, &self.generation);
+        self.state = Arc::new(state);
+        self.crew_connections = crew_connections;
     }
 }
 
@@ -1339,6 +1466,37 @@ impl ::drydock::launch::ImageResolver for Digests {
     async fn resolve(&self, image: &str) -> Result<String, ::drydock::client::Error> {
         Ok(image.into())
     }
+}
+
+/// The provider flotillad composes for the stand-in's instance, over `api`.
+fn stand_in_provider(api: Arc<dyn ProviderApi>, root: &Path) -> Arc<DrydockEnvironmentProvider> {
+    Arc::new(
+        DrydockEnvironmentProvider::new(api, flotilla_drydock::agent::link(), "stand-in".into(), "reference".into())
+            .with_publication(Some((tokio::sync::watch::Sender::new(Some(lab().scope)).subscribe(), lab().name)))
+            .with_agent_build(BUILD.to_vec())
+            .with_guest_agent_socket(root.join("vessel/agent.sock")),
+    )
+}
+
+/// A connection to an environment's crew socket: whose, how it came and the controller's end.
+type CrewConnection = (EnvironmentId, SocketReach, tokio::net::UnixStream);
+
+/// One flotillad's crew sockets below `root`, and the connections they accept.
+fn crew_sockets(root: &Path) -> (EnvironmentSocketService, tokio::sync::mpsc::UnboundedReceiver<CrewConnection>) {
+    let (accepted, crew_connections) = tokio::sync::mpsc::unbounded_channel();
+    let sockets = EnvironmentSocketService::new(
+        Arc::new(tokio::sync::Mutex::new(EnvironmentSocketRegistry::new())),
+        DaemonHostPath::new(root.join("sockets")),
+        move |listener, environment, reach| {
+            let accepted = accepted.clone();
+            tokio::spawn(async move {
+                while let Ok((stream, _)) = listener.accept().await {
+                    let _ = accepted.send((environment.clone(), reach, stream));
+                }
+            })
+        },
+    );
+    (sockets, crew_connections)
 }
 
 async fn stand_in(declared_path: Option<&str>, harness_in_image: bool) -> StandIn {
@@ -1464,12 +1622,7 @@ async fn stand_in_built(
     if refusing_handles {
         api = Arc::new(NoPlatform(api));
     }
-    let provider = Arc::new(
-        DrydockEnvironmentProvider::new(api, flotilla_drydock::agent::link(), "stand-in".into(), "reference".into())
-            .with_publication(Some((tokio::sync::watch::Sender::new(Some(lab().scope)).subscribe(), lab().name)))
-            .with_agent_build(BUILD.to_vec())
-            .with_guest_agent_socket(root.join("vessel/agent.sock")),
-    );
+    let provider = stand_in_provider(api, root);
 
     // The daemon: interior discovery finds the harness and the terminal pool.
     let config_base = root.join("config");
@@ -1537,19 +1690,7 @@ async fn stand_in_built(
         (FLOTILLA_SKILLS_DIR_ENV, source.supply.display().to_string()),
         ("HOME", root.join("daemon-home").display().to_string()),
     ]))));
-    let (accepted, crew_connections) = tokio::sync::mpsc::unbounded_channel();
-    let sockets = EnvironmentSocketService::new(
-        Arc::new(tokio::sync::Mutex::new(EnvironmentSocketRegistry::new())),
-        DaemonHostPath::new(root.join("sockets")),
-        move |listener, environment, reach| {
-            let accepted = accepted.clone();
-            tokio::spawn(async move {
-                while let Ok((stream, _)) = listener.accept().await {
-                    let _ = accepted.send((environment.clone(), reach, stream));
-                }
-            })
-        },
-    );
+    let (sockets, crew_connections) = crew_sockets(root);
     let mut state = ControllerRuntimeState::new(
         Arc::clone(&daemon),
         Arc::clone(&config),
@@ -1564,8 +1705,8 @@ async fn stand_in_built(
     .with_environment_sockets(Some(sockets));
     state.environment_providers.insert(address, provider.clone()).expect("provider address");
     let refuse_tools = Arc::new(AtomicBool::new(false));
-    let tools = GenerationCli { root: root.to_path_buf(), refused: Arc::clone(&refuse_tools) };
-    state.environment_tools = EnvironmentToolProvisioner::new(vec![Arc::new(tools)]);
+    let generation = Arc::new(StdMutex::new("1".repeat(64)));
+    state.environment_tools = generation_tools(root, &refuse_tools, &generation);
     let state = Arc::new(state);
     StandIn {
         guest: Guest { host, env_id: env_id.clone(), convoys: StdMutex::new(vec![convoy.clone()]) },
@@ -1579,6 +1720,7 @@ async fn stand_in_built(
         _gateway: gateway,
         crew_connections,
         refuse_tools,
+        generation,
         drydock,
         provider,
         temp,
@@ -1621,6 +1763,12 @@ fn seed_pinned_harness(vessel: &Path, adapter: &str) -> String {
 struct GenerationCli {
     root: PathBuf,
     refused: Arc<AtomicBool>,
+    generation: Arc<StdMutex<String>>,
+}
+
+fn generation_tools(root: &Path, refused: &Arc<AtomicBool>, generation: &Arc<StdMutex<String>>) -> EnvironmentToolProvisioner {
+    let cli = GenerationCli { root: root.to_path_buf(), refused: Arc::clone(refused), generation: Arc::clone(generation) };
+    EnvironmentToolProvisioner::new(vec![Arc::new(cli)])
 }
 
 #[async_trait]
@@ -1648,6 +1796,13 @@ impl EnvironmentToolFactory for GenerationCli {
                 "the flotilla CLI",
             )));
         }
+        // The host keeps its earlier generations beside the one `current` selects.
+        let generation = self.generation.lock().expect("generation").clone();
+        let tools = self.root.join("generation/tools");
+        fs::create_dir_all(tools.join(&generation)).map_err(|error| error.to_string())?;
+        fs::write(tools.join(&generation).join("cleat"), &generation).map_err(|error| error.to_string())?;
+        let _ = fs::remove_file(tools.join("current"));
+        std::os::unix::fs::symlink(&generation, tools.join("current")).map_err(|error| error.to_string())?;
         let guest = self.root.join("vessel/opt/flotilla/bin");
         let cleat_state = self.root.join("contained-cleat");
         fs::create_dir_all(&cleat_state).map_err(|error| error.to_string())?;
@@ -1659,6 +1814,13 @@ impl EnvironmentToolFactory for GenerationCli {
                 EnvironmentToolAssetKind::File,
                 EnvironmentToolAssetAccess::ReadOnly,
                 "the flotilla CLI",
+            ))
+            .with_asset(EnvironmentToolAsset::new(
+                tools,
+                self.root.join("vessel/opt/flotilla/tools"),
+                EnvironmentToolAssetKind::Directory,
+                EnvironmentToolAssetAccess::ReadOnly,
+                "the generation's tools",
             ))
             .with_asset(EnvironmentToolAsset::new(
                 "/tmp/flotilla.sock",
