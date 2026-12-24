@@ -7,9 +7,10 @@
 // `subagent`, which runs one to its end, its messages tagged with the call
 // that started it; `task`, `task big` and `task empty`, which each run a background task to
 // its end, with an output of that size; `hang`, which waits to be
-// interrupted; and `hold`, which waits up to five seconds for
+// interrupted; `recorded NAME`, which sends what the SDK sent for that turn of
+// Claude Code (recordings/); and `hold`, which waits up to five seconds for
 // FAKE_SDK_RECORD's `.release` file, and removes it.
-import { appendFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -45,6 +46,7 @@ function channel() {
 export function query({ prompt, options }) {
   current = options.sessionId ?? options.resume;
   note({ call: 'query', cwd: options.cwd, sessionId: options.sessionId, resume: options.resume, permissionMode: options.permissionMode,
+    systemPrompt: options.systemPrompt, settingSources: options.settingSources, settings: options.settings, claude: options.pathToClaudeCodeExecutable,
     apiKey: 'ANTHROPIC_API_KEY' in (options.env ?? process.env) });
   const out = channel();
   let interrupted = null;
@@ -98,6 +100,10 @@ export function query({ prompt, options }) {
     } else if (said === 'hang') {
       await new Promise((resolve) => { interrupted = resolve; });
       out.push({ type: 'result', subtype: 'error_during_execution' });
+      return;
+    } else if (said.startsWith('recorded ')) {
+      const recording = new URL(`./recordings/claude-code-2.1.354/${said.slice('recorded '.length)}.jsonl`, import.meta.url);
+      for (const line of readFileSync(recording, 'utf-8').split('\n').filter(Boolean)) out.push(JSON.parse(line));
       return;
     } else if (said === 'hold') {
       const release = `${process.env.FAKE_SDK_RECORD}.release`;

@@ -241,6 +241,23 @@ test('a terminal left running is a task until it ends', async () => {
   assert.equal((await feeder.ask({ control: 'read-output', threadId: MAIN, taskId: 'cmd-dev' })).result.data, 'listening on 3000\nterminated\n');
 });
 
+test('a failed turn ends in an error in Codex\'s words, and its name for it', async () => {
+  const failures = [
+    ["You've hit your usage limit.", 'usageLimitExceeded', 'usageLimitExceeded'],
+    ['stream disconnected', { responseStreamDisconnected: { httpStatusCode: 502 } }, 'responseStreamDisconnected'],
+    ['something else', null, undefined],
+  ];
+  for (const [i, [message, codexErrorInfo, code]] of failures.entries()) {
+    const id = `t-failed-${i}`;
+    app.notify('turn/started', { threadId: MAIN, turn: { id, items: [], status: 'inProgress' } });
+    app.notify('turn/completed', { threadId: MAIN, turn: { id, items: [], status: 'failed', error: { message, codexErrorInfo, additionalDetails: null } } });
+    const failed = await until(() => feeder.thread(MAIN).find((e) => e.type === 'RunError' && e.message === message), 'the error');
+    assert.deepEqual(failed, { type: 'RunError', threadId: MAIN, message, ...(code ? { code } : {}) });
+    assert.ok(!feeder.thread(MAIN).some((e) => e.type === 'RunFinished' && e.runId === id), 'it did not finish too');
+    await latest(MAIN, 'status', (s) => s === 'idle');
+  }
+});
+
 test('the root search goes to fuzzyFileSearch', async () => {
   const found = await feeder.ask({ control: 'search', threadId: MAIN, query: 'lib', limit: 50 });
   assert.deepEqual(found.result, [{ path: 'src/lib.rs', kind: 'file' }, { path: 'src', kind: 'dir' }]);

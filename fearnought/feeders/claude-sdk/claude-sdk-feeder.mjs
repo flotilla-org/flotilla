@@ -5,12 +5,19 @@
 //
 //   npm ci --prefix feeders/claude-sdk
 //   node feeders/claude-sdk/claude-sdk-feeder.mjs (--new [--session-id UUID] [--cwd DIR] | --session ID)
-//     [--permission-mode default|acceptEdits|plan|...] [--settings user,project,local] [--model M] [--trace FILE]
+//     [--permission-mode default|acceptEdits|plan|...] [--model M] [--claude PATH]
+//     [--settings user,project,local] [--settings-file FILE] [--trace FILE]
+//
+// Its session is Claude Code's own, as in a terminal: its system prompt, the
+// settings, CLAUDE.md, skills, agents and commands it loads from its home and
+// working directory, and the `claude` on PATH, or `--claude`'s, where there is
+// one. `--settings` names fewer sources (`--settings ''` none), and
+// `--settings-file` a settings file laid over them, as `claude --settings` does.
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, readFileSync, readdirSync } from 'node:fs';
+import { accessSync, appendFileSync, constants, existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -23,9 +30,20 @@ const args = process.argv.slice(2);
 const opt = (name) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
 let cwd = opt('--cwd') ?? process.cwd();
 const permissionMode = opt('--permission-mode') ?? 'default';
-// No settings by default, so a developer's allow rules don't answer the
-// approvals this is here to show.
-const settingSources = (opt('--settings') ?? '').split(',').filter(Boolean);
+const sources = opt('--settings');
+// The Claude Code a terminal here would run, so one version serves both; the
+// SDK's own only where there is none.
+function claudeOnPath() {
+  for (const dir of (process.env.PATH ?? '').split(delimiter).filter(Boolean)) {
+    const file = join(dir, 'claude');
+    try {
+      accessSync(file, constants.X_OK);
+      if (statSync(file).isFile()) return file;
+    } catch {}
+  }
+  return undefined;
+}
+const claude = opt('--claude') ?? claudeOnPath();
 const resumed = opt('--session');
 const chosen = opt('--session-id');
 // The caller fixes a new session's id before launch, so it knows the thread
@@ -172,6 +190,12 @@ const startRun = (input = {}) => {
   // Claude starts turns of its own too, as when a background task ends.
   if (!inChild && !turnOpen) { turnOpen = true; setStatus('running'); }
 };
+// The API error a turn met, held until its result says whether that ended it.
+let refusal = null;
+const failRun = (message, code, resetsAt) => {
+  emit('RunError', { message, ...(code ? { code } : {}), ...(resetsAt ? { resetsAt } : {}) });
+  runOpen = false;
+};
 const finishRun = (outcome) => { if (runOpen) emit('RunFinished', { runId, ...(outcome ? { outcome } : {}) }); runOpen = false; };
 
 // One API message is spread over stream events; blocks are keyed by index.
@@ -301,6 +325,15 @@ function toolResult(block, structured) {
   if (!inChild) checklistCall(call.name, call.input, side);
 }
 
+// What ended a turn: Claude Code's own words, its name for the error, and when
+// a usage limit resets, which the SDK gives in seconds.
+function failure(result) {
+  const said = result.result || result.errors?.join('\n') || resultText(refusal?.message.content);
+  const named = [result.api_error, refusal?.error, result.api_error_type, result.subtype].find((name) => name && !['unknown', 'success'].includes(name));
+  const resetsAt = refusal?.api_error_params?.rate_limit_info?.resetsAt;
+  return [said || `the turn ended: ${named ?? 'no reason given'}`, named, resetsAt && resetsAt * 1000];
+}
+
 // Every SDK message as received, to see what the harness sends.
 const trace = opt('--trace');
 
@@ -315,7 +348,9 @@ function onMessage(m) {
   }
   switch (m.type) {
     case 'stream_event': streamEvent(m.event); break;
-    case 'assistant': unstreamed(m.message); break;
+    // Claude Code says an API error as a message of its own; its turn's end says it.
+    case 'assistant': if (m.is_api_error_message) refusal = m; else unstreamed(m.message); break;
+    case 'rate_limit_event': if (m.rate_limit_info?.unifiedWindows) publish('rate-limits', 'application/json', m.rate_limit_info); break;
     case 'user':
       if (Array.isArray(m.message?.content)) for (const b of m.message.content) if (b.type === 'tool_result') toolResult(b, m.tool_use_result);
       break;
@@ -323,9 +358,16 @@ function onMessage(m) {
       // What still waits when the turn ends will never be answered.
       if (waits.size) answer([...waits.keys()].map((interruptId) => ({ interruptId, status: 'cancelled' })), false);
       if (!runOpen) startRun();
-      finishRun(stopping ? { type: 'cancelled' } : undefined);
-      if (m.subtype !== 'success') say(`\n[turn ended: ${m.subtype}]\n`);
-      turnOpen = false; stopping = false;
+      // A turn an API error ended is still a `success` with `is_error`.
+      const failed = m.is_error || m.subtype !== 'success';
+      if (stopping) finishRun({ type: 'cancelled' });
+      else if (failed) failRun(...failure(m));
+      else {
+        if (refusal) unstreamed(refusal.message);
+        finishRun();
+      }
+      if (failed) say(`\n[turn ended: ${m.terminal_reason ?? m.subtype}]\n`);
+      turnOpen = false; stopping = false; refusal = null;
       say('\n[turn done]\n');
       startQueued();
       break;
@@ -576,7 +618,12 @@ setStatus('idle');
 const { ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, ...env } = process.env;
 
 const session = query({ prompt: prompts(), options: {
-  cwd, permissionMode, settingSources, canUseTool, includePartialMessages: true, env,
+  cwd, permissionMode, canUseTool, includePartialMessages: true, env,
+  systemPrompt: { type: 'preset', preset: 'claude_code' },
+  // Left out, the SDK loads every source, as Claude Code does.
+  ...(sources === undefined ? {} : { settingSources: sources.split(',').filter(Boolean) }),
+  ...(opt('--settings-file') ? { settings: opt('--settings-file') } : {}),
+  ...(claude ? { pathToClaudeCodeExecutable: claude } : {}),
   ...(resumed ? { resume: threadId } : { sessionId: threadId }),
   ...(opt('--model') ? { model: opt('--model') } : {}),
   stderr: (data) => process.stderr.write(data),
