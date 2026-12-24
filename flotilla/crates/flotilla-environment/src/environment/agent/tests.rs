@@ -86,7 +86,9 @@ fn a_push_brings_any_vessel_to_its_layer_and_repeats_nothing(tc: hegel::TestCase
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
     runtime.block_on(async {
         let mut runner = handle();
-        for _ in 0..tc.draw(gs::integers::<usize>().min_value(1).max_value(5)) {
+        // Few layers, each pushed often: an interrupted push shows once an earlier layer returns.
+        let layers = [Generation::draw(&tc), Generation::draw(&tc)];
+        for _ in 0..tc.draw(gs::integers::<usize>().min_value(1).max_value(10)) {
             if tc.draw(gs::booleans()) {
                 runner = handle();
                 let current = vessel.join("tools/current");
@@ -94,7 +96,7 @@ fn a_push_brings_any_vessel_to_its_layer_and_repeats_nothing(tc: hegel::TestCase
                     std::os::unix::fs::symlink("0".repeat(64), &current).unwrap();
                 }
             }
-            let generation = Generation::draw(&tc);
+            let generation = &layers[tc.draw(gs::integers::<usize>().max_value(1))];
             let tool = generation.tool(&host, &vessel);
             let blocked = tc.draw(gs::booleans()).then(|| vessel.join("bin").join(generation.files.keys().next_back().unwrap()));
             // A directory in a file's place refuses that file, after those before it were sent. The
