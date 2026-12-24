@@ -1420,6 +1420,46 @@ mod tests {
         );
     }
 
+    // Behaviour (#5339): the issues of a convoy that does not read are not known, so its own project
+    // proposes nothing and says why; every other project's queue is kept.
+    #[tokio::test(start_paused = true)]
+    async fn an_unreadable_convoy_pauses_its_own_projects_dispatch_alone() {
+        use flotilla_engine_convoys::{admitting::Uniqueness, convoy_map};
+        use flotilla_schema::{Frozen, Timestamp};
+        use flotilla_state_machines::{machines::convoy::AdmissionBytes, Ref};
+
+        let ready = issue("2", &[READY_ISSUE_LABEL], None, IssueState::Open);
+        let (backend, _, clock, reconciler) = harness(vec![ready], vec![], policy(300)).await;
+        let widgets = projects(&backend).get(NAMESPACE, "widgets").await.expect("widgets project");
+        projects(&backend)
+            .create(NAMESPACE, &InputMeta::builder().name("gadgets".to_string()).build(), widgets.spec.clone())
+            .await
+            .expect("another project");
+        assert_eq!(reconciler.reconcile_once().await.expect("first pass").project_errors, 0);
+
+        let spec = ConvoySpec::builder().workflow_ref("review-and-fix".into()).project_ref("widgets".into()).role("work".into()).build();
+        let admitted = flotilla_engine_convoys_testkit::convoy("broken", spec, flotilla_engine_convoys_testkit::single_agent("coder"));
+        let mut request = convoy_map::request(&admitted).expect("request");
+        request.admission = Frozen::new(AdmissionBytes::new(vec![0xff, 0x00])).expect("freeze");
+        let (convoys, now) = (backend.convoys.convoys(), Timestamp::from_datetime(&clock.now()));
+        let launch = convoys.reserve("broken", now).expect("reserve");
+        let rule = Uniqueness::of(&request);
+        let mut wake = follow(&backend);
+        convoys.world(|world| world.projects.put(&Ref::new(request.project.as_str()), ()));
+        convoys.create_reserved(&launch, request, rule, now).expect("admit an undecodable document");
+        wake.recv().await.expect("told of the launch");
+
+        let outcome = reconciler.reconcile_once().await.expect("isolated pass");
+        assert_eq!((outcome.project_errors, outcome.queued), (1, 1));
+        let status = |name: &'static str| {
+            let projects = projects(&backend);
+            async move { projects.get(NAMESPACE, name).await.expect("project").status.expect("status") }
+        };
+        let error = status("widgets").await.dispatch_queue_error.expect("why it is paused");
+        assert!(error.contains(&launch) && error.contains("does not decode"), "{error}");
+        assert_eq!(status("gadgets").await.dispatch_queue_error, None);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn disabled_policy_clears_queue_immediately_without_observing_or_querying() {
         let (backend, issues, _, reconciler) =
