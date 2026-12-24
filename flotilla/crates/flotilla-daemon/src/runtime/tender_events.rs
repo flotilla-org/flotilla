@@ -130,7 +130,7 @@ impl Doors {
     /// The homes of the instances the designation lists, by the doors told of. `None` while it does
     /// not read or lists none, or while an instance it lists has no door: that one may be any home's.
     fn listed_homes(&self) -> Option<BTreeSet<String>> {
-        let listed = self.homes.as_ref().filter(|homes| self.readable && !homes.is_empty())?;
+        let listed = self.homes.as_ref().filter(|_| self.readable)?;
         let mut homes = BTreeSet::new();
         for instance in listed {
             let published = |publication: &PublicationId| publication.scope.owner().is_some_and(|publisher| publisher.0 == *instance);

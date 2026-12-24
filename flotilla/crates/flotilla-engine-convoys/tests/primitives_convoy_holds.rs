@@ -11,7 +11,7 @@ use flotilla_engine_convoys::{
     convoy_records::EngineConvoyRecords,
     convoys::{Convoys, Retirement},
     holds::holds,
-    retire,
+    retire, session_retire,
 };
 use flotilla_engine_messages::{
     awaiting::{AwaitingReplies, OpenAwaiting, STALL},
@@ -33,7 +33,10 @@ use flotilla_provisioning::{
         Holder,
     },
 };
-use flotilla_provisioning_testkit::EngineReads;
+use flotilla_provisioning_testkit::{
+    other_home::{replicate_home, replicate_home_tail},
+    EngineReads,
+};
 use flotilla_resources::{
     access_delivery::access_key,
     account_access::{
@@ -59,6 +62,7 @@ use flotilla_schema_sqlite::stream::{Service, Watermark};
 use flotilla_state_machines::{
     kinds::{stock, Catalog},
     machines::{
+        agent_session::{AgentSession, AgentSessionLabel, AgentSessionRequest, EndReason},
         awaiting_reply::{Awaited, AwaitingReplySpec},
         convoy::{
             Abandon, AbandonCause, AdmissionBytes, AdmittedPromise, Authority, Convoy, ConvoyId, ConvoyLabel, ConvoyRequest, Deliver, Keep,
@@ -68,7 +72,7 @@ use flotilla_state_machines::{
         vessel::{VesselKind, VesselSpec},
     },
     placement::{Host, Lease, Request},
-    Home, Ref, Resource,
+    Home, Ref, Resource, Transport,
 };
 use flotilla_store_testkit::{fixed_now, VirtualClock};
 
@@ -667,6 +671,48 @@ async fn a_convoys_end_withdraws_the_messages_pending_to_its_seats() {
     admit("m-late", "fleet/operator".into(), seat.clone()).await;
     assert_eq!(sweep(primitives, &mut open).await, 1);
     assert!(matches!(state(fixture.seat(), "m-late").await, MessageState::Dropped { reason, .. } if reason == withdrawn));
+}
+
+// Behaviour: an ended session is kept while a message it received looks pending at the home that
+// stores it. That home, which has not heard of the receipt, drops the message as superseded, naming no
+// receiver: the session retires, woken by that write.
+#[tokio::test(start_paused = true)]
+async fn a_session_retires_once_another_home_drops_the_message_it_received() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fixture = Fixture::new(&dir);
+    let definitions = EngineReads::open_in("home-b", NAMESPACE);
+    designate_fleet(&definitions, NAMESPACE).await;
+    let there = EngineMessagesHome::open("home-b", NAMESPACE, &definitions);
+    let here = EngineMessagesHome::over(Arc::clone(&fixture.service), NAMESPACE, &definitions);
+    let seat = format!("fleet/{}/work/coder", fixture.launch);
+    there.primitives().admit("m", &intent("fleet/operator", &seat, MessageRelation::Supervisor, "hello")).await.expect("admitted");
+    let (id, _) = there.primitives().locate_in(&fixture.seat(), "m").expect("locate").expect("the message");
+    replicate_home(there.service(), "home-b", &fixture.service);
+
+    let convoy = flotilla_schema::Ref::new(fixture.launch.as_str(), HOME);
+    let request = AgentSessionRequest { started_by: None, convoy, role: "coder".into(), vessel: None };
+    let session = here.primitives().register("coder#1", request, Timestamp(0)).await.expect("session");
+    here.primitives().receive(&session, &MessageRef::new(id.as_str(), "home-b"), Transport::Turn).await.expect("received");
+    let sessions = here.primitives().sessions();
+    sessions.end("coder#1", EndReason::Completed, Timestamp(1)).expect("ended");
+    let label = || sessions.get("coder#1").expect("read").expect("the session").label();
+    let mut session_writes = EngineWatch::start(Arc::clone(&fixture.service), [<Resource<AgentSession> as Kind>::CODE]).expect("watch");
+    let (_fleet, unknown) = tokio::sync::watch::channel(None);
+    let follower = session_retire::follow(Arc::clone(sessions), Arc::clone(&fixture.service), clock(), unknown).expect("follow");
+    assert_eq!(label(), AgentSessionLabel::Ended, "held by the message");
+
+    there.primitives().admit("newer", &intent("fleet/operator", &seat, MessageRelation::Supervisor, "instead")).await.expect("admitted");
+    let (newer, _) = there.primitives().locate_in(&fixture.seat(), "newer").expect("locate").expect("the message");
+    there.primitives().supersede(&id, &newer, false).await;
+    replicate_home_tail(there.service(), "home-b", &fixture.service);
+    let retired = async {
+        while label() != AgentSessionLabel::Retired {
+            session_writes.woken().await;
+            session_writes.take();
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(30), retired).await.expect("retired once the message dropped");
+    follower.abort();
 }
 
 /// Sweeps the home's open messages now; how many an ended convoy withdrew.

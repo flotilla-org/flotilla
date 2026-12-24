@@ -14,6 +14,7 @@ mod primitives_awaiting;
 mod primitives_roles;
 mod primitives_services;
 mod read_costs;
+mod receipts;
 mod receivers;
 mod registration;
 mod seat_starters;
