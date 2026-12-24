@@ -145,7 +145,7 @@ pub enum Stage {
     /// Premultiplied over [Stage::World]. Tests depth without writing it and
     /// keeps the inverse depth already in alpha.
     Glaze,
-    /// The sun map. Usually without a fragment entry.
+    /// Forward sun map. Use [sun_cutout] for coverage without a colour attachment.
     Sun(DepthBiasState),
     /// Replaces a whole single-sample HDR image. No depth.
     Cover,
@@ -220,6 +220,60 @@ pub fn draw_with_lens_depth(
     module: &ShaderModule,
     vs: &str,
     fs: Option<&str>,
+    stage: Stage,
+    vertices: Option<VertexBufferLayout<'_>>,
+    groups: &[Option<&BindGroupLayout>],
+    raster: Raster,
+    reversed: bool,
+) -> RenderPipeline {
+    pipeline(
+        d,
+        module,
+        vs,
+        fs.map(Fragment::Color),
+        stage,
+        vertices,
+        groups,
+        raster,
+        reversed,
+    )
+}
+
+/// Sun depth with alpha testing and no colour target. The fragment entry
+/// must return no colour and discard the uncovered samples.
+pub fn sun_cutout(
+    d: &Device,
+    module: &ShaderModule,
+    vs: &str,
+    coverage: &str,
+    vertices: Option<VertexBufferLayout<'_>>,
+    groups: &[Option<&BindGroupLayout>],
+    bias: DepthBiasState,
+) -> RenderPipeline {
+    pipeline(
+        d,
+        module,
+        vs,
+        Some(Fragment::Coverage(coverage)),
+        Stage::Sun(bias),
+        vertices,
+        groups,
+        Raster::default(),
+        false,
+    )
+}
+
+enum Fragment<'a> {
+    Color(&'a str),
+    Coverage(&'a str),
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pipeline(
+    d: &Device,
+    module: &ShaderModule,
+    vs: &str,
+    fs: Option<Fragment<'_>>,
     stage: Stage,
     vertices: Option<VertexBufferLayout<'_>>,
     groups: &[Option<&BindGroupLayout>],
@@ -314,11 +368,17 @@ pub fn draw_with_lens_depth(
             },
             ..Default::default()
         },
-        fragment: fs.map(|entry| FragmentState {
-            module,
-            entry_point: Some(entry),
-            targets: &targets,
-            compilation_options: Default::default(),
+        fragment: fs.map(|kind| {
+            let (entry, outputs) = match kind {
+                Fragment::Color(entry) => (entry, targets.as_slice()),
+                Fragment::Coverage(entry) => (entry, &[][..]),
+            };
+            FragmentState {
+                module,
+                entry_point: Some(entry),
+                targets: outputs,
+                compilation_options: Default::default(),
+            }
         }),
         multiview_mask: None,
         cache: None,

@@ -1,6 +1,49 @@
-//! Linear-light mipmaps for sRGB pictures used by custom layers.
+//! Texture coordinates and linear-light mipmaps for custom layers.
 //! The caller owns decoding, worker scheduling and sampler policy.
 use wgpu::*;
+
+/// Optional coordinates for an indexed mesh with both textured and plain faces.
+/// Record the textured vertices in creation order. Duplicate shared corners at
+/// UV seams and material boundaries.
+#[derive(Default)]
+pub struct UvStream {
+    ids: Vec<u32>,
+    uv: Vec<[f32; 2]>,
+}
+
+impl UvStream {
+    /// Vertex IDs must be strictly increasing.
+    pub fn push(&mut self, vertex: u32, uv: [f32; 2]) {
+        assert!(self.ids.last().is_none_or(|&last| last < vertex));
+        self.ids.push(vertex);
+        self.uv.push(uv);
+    }
+
+    /// Move textured vertices to the front without changing triangle order.
+    /// Upload the result as a float2 storage array. Only textured vertices
+    /// fetch from it, using the mesh-local vertex ID (base vertex zero).
+    /// Pack before constructing other vertex-indexed data.
+    pub fn pack<T>(self, vertices: &mut [T], indices: &mut [u32]) -> Box<[[f32; 2]]> {
+        if let Some(&last) = self.ids.last() {
+            assert!((last as usize) < vertices.len());
+            if last as usize + 1 != self.ids.len() {
+                // Ascending sources leave all later textured vertices intact.
+                for (to, &from) in self.ids.iter().enumerate() {
+                    vertices.swap(to, from as usize);
+                }
+                // Undo those swaps on the new IDs to find each old ID's destination.
+                let mut destination: Vec<_> = (0..u32::try_from(vertices.len()).unwrap()).collect();
+                for (to, &from) in self.ids.iter().enumerate().rev() {
+                    destination.swap(to, from as usize);
+                }
+                for i in indices {
+                    *i = destination[*i as usize];
+                }
+            }
+        }
+        self.uv.into_boxed_slice()
+    }
+}
 
 /// The fourth channel is always linear, independent of sRGB colour.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,6 +234,39 @@ pub fn upload_array(d: &Device, q: &Queue, chains: &[MipChain]) -> Option<Textur
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plain_and_prepacked_meshes_retain_vertex_ids() {
+        for count in 0..=3 {
+            let mut vertices = *b"abc";
+            let mut indices = [2, 0, 1];
+            let mut stream = UvStream::default();
+            for i in 0..count {
+                stream.push(i, [0., 1.]);
+            }
+            let uv = stream.pack(&mut vertices, &mut indices);
+            assert_eq!(uv.len(), count as usize);
+            assert_eq!(vertices, *b"abc");
+            assert_eq!(indices, [2, 0, 1]);
+        }
+    }
+
+    #[test]
+    fn mixed_faces_keep_draw_order_and_independent_uvs() {
+        let mut vertices = *b"abcdefghi";
+        let mut indices = [0, 5, 6, 1, 2, 4, 5, 6, 8, 4, 7, 1];
+        let before = indices.map(|i| vertices[i as usize]);
+        let mut stream = UvStream::default();
+        for i in [1, 2, 4, 7] {
+            stream.push(i, [i as f32, -2.5]);
+        }
+        let uv = stream.pack(&mut vertices, &mut indices);
+        assert_eq!(indices.map(|i| vertices[i as usize]), before);
+        assert_eq!(&vertices[..uv.len()], b"bceh");
+        for (i, &coord) in uv.iter().enumerate() {
+            assert_eq!(coord, [(vertices[i] - b'a') as f32, -2.5]);
+        }
+    }
 
     #[test]
     fn rejects_incomplete_or_unsupported_rows() {

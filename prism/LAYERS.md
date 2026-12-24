@@ -39,15 +39,47 @@ Advance the token before composition whenever output changes.
   index a storage buffer by instance ID and draw an instance range.
 * **Opaque or translucent** — Match `LAYER_FORMATS`. `Stage::World` tests and
   writes depth. `Stage::Glaze` tests depth and blends premultiplied RGB,
-  preserving destination alpha and depth. Both helpers use forward
-  `LessEqual`. For a reversed lens supply matching world pipelines with
-  `GreaterEqual`. The sun map stays forward.
+  preserving destination alpha and depth. `gpu::draw` uses forward
+  `LessEqual`. For lenses that can reverse, use `gpu::draw_with_lens_depth`
+  with the matching raster settings and select the variant for `lens.reversed`.
+  Change sky clip depth and the sign of depth offsets too. The sun stays forward.
 * **Post effects** — `Stage::Cover` replaces a single-sample HDR image.
   `CoverTo(format)` writes a data image. To draw sparks after a blur,
   write the blurred target first, then load it with `e.draw(label, target, None)`
   and draw premultiplied `Stage::Over`. It preserves alpha and has no depth
   test. Sample depth yourself for occlusion. A `Glaze` draw would already
   be in the blur input.
+
+## Pictures in a custom material
+
+Decode on a worker and give [`picture::MipChain::from_srgba8`](crates/world/src/picture.rs)
+tightly packed RGBA8 rows. Width and height must each be a power of two.
+The chain averages colour in linear light. Choose `Alpha::Data` for terrain
+height or lit windows. For foliage, extend the leaf colour under transparent
+pixels and choose `Alpha::Cutout`. Test against 0.5 in the fragment shader.
+A bounded alpha scale approximates the original solid fraction where both
+dimensions are at least four texels. Ties can prevent an exact match.
+Smaller levels use unscaled averages.
+
+Call `picture::upload_array(device, queue, &chains)` once per device with
+equal-sized layers in shader index order. Bind the returned sRGB view as
+a filterable 2D array with your own sampler. You can drop the CPU chains
+after upload. The layer owns UVs, material shading and any shadow cut-out.
+
+### Optional texture coordinates
+
+On an indexed mesh with a mixture of plain and textured faces, create
+`picture::UvStream::default()`. As you append vertices, call
+`push(vertex_id, [u, v])` for each textured vertex in order. Split corners
+at seams and where faces require different attributes. Call
+`pack(&mut vertices, &mut indices)` before building any other data keyed
+by vertex ID. The textured vertices move to the front. Triangle order
+and the vertex format stay the same.
+
+Upload the returned pairs once as a read-only storage array. In the vertex
+shader, use `SV_VertexID` with base vertex zero and fetch only for materials
+with coordinates. Instances of a mesh can share this array. When no faces
+need UVs, skip the array and its binding. The stock renderer stays unchanged.
 
 ## Depth, motion and optics
 

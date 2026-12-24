@@ -109,3 +109,60 @@ fn authored_depth_follows_the_lens_except_for_sun() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires GPU"]
+fn cutout_sun_discards_only_the_hole() {
+    let adapter = crate::block_on(
+        Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+            .request_adapter(&Default::default()),
+    )
+    .unwrap();
+    let (d, q) = crate::block_on(adapter.request_device(&Default::default())).unwrap();
+    let shader = gpu::module(
+        &d,
+        "Leaf witness",
+        r#"
+        @vertex fn face(@builtin(vertex_index) i:u32)->@builtin(position) vec4f {
+            return vec4f(array(vec2f(-1,-1),vec2f(-1,3),vec2f(3,-1))[i],0.25,1.);
+        }
+        @fragment fn mask(@builtin(position) p:vec4f) {
+            if p.x < 1. { discard; }
+        }
+    "#,
+    );
+    let pipeline = gpu::sun_cutout(&d, &shader, "face", "mask", None, &[], Default::default());
+    let depth = target_view(&d, 2, 1, DEPTH, 1, TextureUsages::COPY_SRC);
+    let mut e = d.create_command_encoder(&Default::default());
+    {
+        let mut pass = e.begin_render_pass(&RenderPassDescriptor {
+            depth_stencil_attachment: Some(RenderPassDepthStencilAttachment {
+                view: &depth,
+                depth_ops: Some(Operations {
+                    load: LoadOp::Clear(1.),
+                    store: StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        pass.set_pipeline(&pipeline);
+        pass.draw(0..3, 0..1);
+    }
+    let buf = gpu::buffer(&d, "Leaf depth", 8, BufferUsages::MAP_READ);
+    let mut from = depth.texture().as_image_copy();
+    from.aspect = TextureAspect::DepthOnly;
+    e.copy_texture_to_buffer(
+        from,
+        TexelCopyBufferInfo {
+            buffer: &buf,
+            layout: Default::default(),
+        },
+        depth.texture().size(),
+    );
+    q.submit([e.finish()]);
+    buf.slice(..).map_async(MapMode::Read, |r| r.unwrap());
+    d.poll(PollType::wait_indefinitely()).unwrap();
+    let result = buf.slice(..).get_mapped_range().unwrap();
+    assert_eq!(&*result, bytemuck::bytes_of(&[1f32, 0.25]));
+}
