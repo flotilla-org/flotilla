@@ -1309,6 +1309,13 @@ typedef struct BinnacleGrid BinnacleGrid;
 
 #define WHEELHOUSE_ROLE_PASS_THROUGH 5
 
+// What choosing a table section's heading or a row of it opens
+// (`WheelhouseStreamNode.opens`): nothing, or the inbox of whoever is here, at
+// the row chosen.
+#define WHEELHOUSE_OPENS_NONE 0
+
+#define WHEELHOUSE_OPENS_INBOX 1
+
 // wheelhouse_apply_intent's result: the intent was malformed, or the
 // sidebar unusable (error_out says why), and nothing changed.
 #define WHEELHOUSE_INTENT_INVALID 0
@@ -3396,6 +3403,11 @@ typedef struct {
   // It is on the line down to an open subject: it shows even under a
   // collapsed row, where its siblings don't.
   uint32_t open_line;
+  // The link of the table whose rows a section lists in place of nodes
+  // (wheelhouse_tables_provider_open_table), else empty; and what choosing one
+  // opens (WHEELHOUSE_OPENS_*).
+  WheelhouseText table;
+  uint32_t opens;
 } WheelhouseStreamNode;
 
 // A list op (WHEELHOUSE_LIST_*): INSERT reads `at` and `key`, REMOVE `at`,
@@ -4131,17 +4143,14 @@ uint32_t wheelhouse_table_message_send(WheelhouseTable *table,
 // longer offered.
 uint32_t wheelhouse_table_message_sending(WheelhouseTable *table);
 
-// The table's first most rows into lines, one each, and how many rows it has in
-// all. Returns how many lines it wrote, valid until the next call on table. Read each
-// frame it is shown: an idle one allocates nothing.
+// The table's first rows into lines, one each, as many as room lines hold, and how
+// many rows it has in all: when that is more than room, one line fewer, so that the last
+// can say how many more there are. Returns how many lines it wrote, valid until the next
+// call on table. Read each frame it is shown: an idle one allocates nothing.
 size_t wheelhouse_table_lines(WheelhouseTable *table,
                               WheelhouseTableLine *lines,
-                              size_t most,
+                              size_t room,
                               uint64_t *total);
-
-// The table link of what waits on whoever is reading. Free it with
-// wheelhouse_string_free.
-char *wheelhouse_inbox_waiting_link(void);
 
 // 1 when an entity has an inbox: messages can be sent to it.
 uint32_t wheelhouse_has_inbox(WheelhouseText kind, WheelhouseText id);

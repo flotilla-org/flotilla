@@ -11,7 +11,7 @@ use wheelhouse_core::{
     presentation::{Content, PresentationState, Presented as CorePresented, Role as CoreRole},
     sidebar::{HostEffect, Intent as CoreIntent, IntentReceipt},
     stream::{ListOp as CoreListOp, NodeContent, Parent, SectionContent, SidebarDelta, SidebarOp, StreamView},
-    template_config::{TemplateConfigFieldClass, TemplateControlKind},
+    template_config::{self, TemplateConfigFieldClass, TemplateControlKind},
     DisplayVariableValue, EntityRef, PlacementKey, WorkspaceId,
 };
 
@@ -258,7 +258,32 @@ pub struct Section {
     pub order: Option<i64>,
     pub pinned: bool,
     pub role: Role,
+    pub table: Option<SectionTable>,
     pub content: Rendered,
+}
+
+/// The rows a section lists in place of nodes: the table, as a link says it,
+/// and what choosing its heading or a row opens.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Tsify)]
+#[serde(rename_all = "camelCase")]
+pub struct SectionTable {
+    pub link: String,
+    pub opens: SectionOpens,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Tsify)]
+#[serde(rename_all = "camelCase")]
+pub enum SectionOpens {
+    Inbox,
+}
+
+impl From<&template_config::SectionTable> for SectionTable {
+    fn from(t: &template_config::SectionTable) -> Self {
+        let opens = match t.opens {
+            template_config::SectionOpens::Inbox => SectionOpens::Inbox,
+        };
+        Self { link: t.link.clone(), opens }
+    }
 }
 
 impl From<&SectionContent> for Section {
@@ -269,6 +294,7 @@ impl From<&SectionContent> for Section {
             order: s.order,
             pinned: s.pinned,
             role: s.role.into(),
+            table: s.table.as_ref().map(Into::into),
             content: (&s.content).into(),
         }
     }

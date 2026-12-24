@@ -84,6 +84,8 @@ wm_window_focus(WM_Window window)
 
 // Whether the windows have the keys, for a test that types.
 global B32 wm_stub_focused;
+// Where the pointer is in a focused one.
+global Vec2F32 wm_stub_mouse;
 
 internal B32
 wm_window_is_focused(WM_Window window)
@@ -346,7 +348,7 @@ wm_key_is_down(WM_Key key)
 internal Vec2F32
 wm_mouse_from_window(WM_Window window)
 {
-  return v2f32(0, 0);
+  return wm_stub_mouse;
 }
 
 ////////////////////////////////

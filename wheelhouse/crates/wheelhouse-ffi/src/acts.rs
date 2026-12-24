@@ -335,14 +335,15 @@ pub struct WheelhouseTableLine {
     pub text: Text,
 }
 
-/// The table's first most rows into lines, one each, and how many rows it has in
-/// all. Returns how many lines it wrote, valid until the next call on table. Read each
-/// frame it is shown: an idle one allocates nothing.
+/// The table's first rows into lines, one each, as many as room lines hold, and how
+/// many rows it has in all: when that is more than room, one line fewer, so that the last
+/// can say how many more there are. Returns how many lines it wrote, valid until the next
+/// call on table. Read each frame it is shown: an idle one allocates nothing.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_table_lines(
     table: *mut WheelhouseTable,
     lines: *mut WheelhouseTableLine,
-    most: usize,
+    room: usize,
     total: *mut u64,
 ) -> usize {
     // SAFETY: the caller's contract.
@@ -351,20 +352,13 @@ pub unsafe extern "C" fn wheelhouse_table_lines(
     };
     // SAFETY: the caller's contract.
     unsafe { total.write(t.table.total()) };
-    let read = if lines.is_null() { &[] } else { t.table.lines(most) };
+    let read = if lines.is_null() { &[] } else { t.table.lines(room) };
     for (at, line) in read.iter().enumerate() {
         let line = WheelhouseTableLine { address: Text::borrowed(&line.address), text: Text::borrowed(&line.text) };
-        // SAFETY: lines has room for most.
+        // SAFETY: lines has space for room.
         unsafe { lines.add(at).write(line) };
     }
     read.len()
-}
-
-/// The table link of what waits on whoever is reading. Free it with
-/// wheelhouse_string_free.
-#[no_mangle]
-pub extern "C" fn wheelhouse_inbox_waiting_link() -> *mut c_char {
-    string(inbox::waiting())
 }
 
 /// 1 when an entity has an inbox: messages can be sent to it.

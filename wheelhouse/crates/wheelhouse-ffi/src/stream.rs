@@ -11,6 +11,7 @@ use wheelhouse_core::{
     presentation::{Content, Presented, Role},
     sidebar::{Intent, IntentReceipt, LevelMenuKind},
     stream::{ListOp, NodeContent, Parent, SectionContent, SidebarDelta, SidebarOp, SubscriptionId},
+    template_config::SectionOpens,
 };
 
 /// A section's content, new or changed (`node` is its content).
@@ -82,6 +83,12 @@ pub const WHEELHOUSE_ROLE_CHIP: u32 = 2;
 pub const WHEELHOUSE_ROLE_SECTION: u32 = 3;
 pub const WHEELHOUSE_ROLE_CONTAINER: u32 = 4;
 pub const WHEELHOUSE_ROLE_PASS_THROUGH: u32 = 5;
+
+/// What choosing a table section's heading or a row of it opens
+/// (`WheelhouseStreamNode.opens`): nothing, or the inbox of whoever is here, at
+/// the row chosen.
+pub const WHEELHOUSE_OPENS_NONE: u32 = 0;
+pub const WHEELHOUSE_OPENS_INBOX: u32 = 1;
 
 /// wheelhouse_apply_intent's result: the intent was malformed, or the
 /// sidebar unusable (error_out says why), and nothing changed.
@@ -162,6 +169,8 @@ struct StreamNode {
     collapsed: bool,
     pinned: bool,
     default_host: String,
+    table: String,
+    opens: u32,
     order: Option<i64>,
     fields: (usize, usize),
     details: (usize, usize),
@@ -328,6 +337,8 @@ impl WheelhouseDelta {
             collapsed: false,
             pinned: section.pinned,
             default_host: section.default_host.clone().unwrap_or_default(),
+            table: section.table.as_ref().map(|table| table.link.clone()).unwrap_or_default(),
+            opens: section.table.as_ref().map_or(WHEELHOUSE_OPENS_NONE, |table| opens_code(table.opens)),
             order: section.order,
             fields,
             details: (self.fields.len(), 0),
@@ -367,6 +378,8 @@ impl WheelhouseDelta {
             collapsed: node.collapsed,
             pinned: false,
             default_host: String::new(),
+            table: String::new(),
+            opens: WHEELHOUSE_OPENS_NONE,
             order: None,
             fields,
             details,
@@ -510,6 +523,11 @@ pub struct StreamNodeView {
     /// It is on the line down to an open subject: it shows even under a
     /// collapsed row, where its siblings don't.
     pub open_line: u32,
+    /// The link of the table whose rows a section lists in place of nodes
+    /// (wheelhouse_tables_provider_open_table), else empty; and what choosing one
+    /// opens (WHEELHOUSE_OPENS_*).
+    pub table: Text,
+    pub opens: u32,
 }
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_delta_node(d: *const WheelhouseDelta, index: usize, out: *mut StreamNodeView) -> u32 {
@@ -556,6 +574,8 @@ pub unsafe extern "C" fn wheelhouse_delta_node(d: *const WheelhouseDelta, index:
         reference: n.reference as u32,
         revealed: n.revealed as u32,
         open_line: n.open_line as u32,
+        table: Text::borrowed(&n.table),
+        opens: n.opens,
     };
     1
 }
@@ -879,6 +899,12 @@ pub unsafe extern "C" fn wheelhouse_level_menu_choose(
             WHEELHOUSE_INTENT_REFUSED
         }
         None => WHEELHOUSE_INTENT_INVALID,
+    }
+}
+
+fn opens_code(opens: SectionOpens) -> u32 {
+    match opens {
+        SectionOpens::Inbox => WHEELHOUSE_OPENS_INBOX,
     }
 }
 

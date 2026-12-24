@@ -26,7 +26,8 @@ The rules the core applies, as Wheelhouse's C reconciliation did before:
   omitted order is the declaration index, ties keep declaration order, and an
   unhinted `.unplaced` goes last;
 - a new section goes before the subtree of its next hinted neighbour in the
-  same host, keeping saved nested splits, selection and weights;
+  same host, keeping saved nested splits, selection and weights; the section
+  that is first by default goes above everything;
 - duplicate tabs: the first in the dock wins, and a panel the removal empties
   goes; unrelated empty panels stay;
 - the first commit of a sidebar saved before the core kept it adopts it,
