@@ -68,6 +68,8 @@ PLATFORMS = {
             ("//wheelhouse:wheelhouse-tables-test-binding", []),
             ("//wheelhouse:wheelhouse-tables-test-subjects", []),
             ("//wheelhouse:wheelhouse-text-test-parity", []),
+            # Wheelhouse.app's setup: ditto and quarantine, and starting from a bundle.
+            "wheelhouse-suite", ("//wheelhouse:wheelhouse-ffi-test-suite", []),
             # cleat's transfer primitives without ghostty-vt; the lab's Darwin
             # runner tests cleat with it (.forgejo/workflows/cleat-ci.yml).
             ("//cleat:cleat--no-vt-test-fd_transfer", []),

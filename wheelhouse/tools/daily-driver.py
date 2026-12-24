@@ -158,7 +158,7 @@ def run(args, binary, template, state):
                 subscription_args.append('--flotilla_subscription:' + args.publication)
             elif env.get('FLOTILLA_DAEMON'):
                 print('daily-driver: a daemon over ssh (' + env['FLOTILLA_DAEMON'] + ') no longer subscribes the Dashboard; '
-                      'name its host\'s Tender publication with --publication tender/<fingerprint>:flotilla/http',
+                      'name its host\'s Tender publication with --publication tender/<fingerprint>:flotilla/http/<fleet>/<home>',
                       file=sys.stderr, flush=True)
             else:
                 subscription_args.append('--flotilla_subscription')
@@ -204,7 +204,7 @@ def main():
     parser.add_argument('--git-only', action='store_true',
                         help='add no Flotilla subscription; publish local git facts (the Dashboard\'s own subscriptions still connect)')
     parser.add_argument('--publication', default=os.environ.get('WHEELHOUSE_PUBLICATION') or None,
-                        help='Tender publication of the flotillad the Dashboard subscribes to, tender/<fingerprint>:flotilla/http '
+                        help='Tender publication of the flotillad the Dashboard subscribes to, tender/<fingerprint>:flotilla/http/<fleet>/<home> '
                              '(default: $WHEELHOUSE_PUBLICATION, else Flotilla\'s own on this machine)')
     parser.add_argument('--daemon', help='daemon endpoint the UI\'s processes inherit as FLOTILLA_DAEMON; overrides it')
     parser.add_argument('--dashboard', default=os.environ.get('WHEELHOUSE_DASHBOARD', 'daily'),
@@ -221,7 +221,7 @@ def main():
     if WINDOWS and (args.repo or args.git_only):
         parser.error('local git discovery on Windows awaits andamento#123; omit --repo/--git-only')
     if WINDOWS and not args.publication:
-        parser.error('Windows requires --publication tender/<fingerprint>:flotilla/http or WHEELHOUSE_PUBLICATION; '
+        parser.error('Windows requires --publication tender/<fingerprint>:flotilla/http/<fleet>/<home> or WHEELHOUSE_PUBLICATION; '
                      'no local flotillad runs')
     args.repo = [] if args.no_git or WINDOWS else [repo.resolve() for repo in (args.repo or [Path.cwd()])]
     binary = Path(os.environ.get('WHEELHOUSE_BIN', ROOT / ('build/wheelhouse' + EXE))).resolve()

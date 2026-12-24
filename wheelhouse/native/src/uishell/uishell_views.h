@@ -45,6 +45,7 @@ WH_VIEW_UI_FUNCTION_DEF(watch);
 WH_VIEW_UI_FUNCTION_DEF(getting_started);
 WH_VIEW_UI_FUNCTION_DEF(pending);
 WH_VIEW_UI_FUNCTION_DEF(picker);
+WH_VIEW_UI_FUNCTION_DEF(connect);
 // What + opens: a workspace whose one View is the picker (uishell_picker.c).
 internal CFG_Node *uishell_picker_open(CFG_Node *window, String8 group, String8 project);
 WH_SLOT_PLACEHOLDER_FUNCTION_DEF(terminal);
@@ -82,6 +83,15 @@ struct UIShell_PickerViewState
   // Why the last Start could not be made.
   U8 refusal[256];
   U64 refusal_size;
+  B32 copied;
+};
+
+// What is typed in the connecting screen (uishell_connect.c).
+typedef struct UIShell_ConnectViewState UIShell_ConnectViewState;
+struct UIShell_ConnectViewState
+{
+  UIShell_PageFocus focus;
+  UIShell_TextBox publication;
   B32 copied;
 };
 

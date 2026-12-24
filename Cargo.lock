@@ -11679,10 +11679,12 @@ dependencies = [
  "porthole-protocol",
  "prism-overview",
  "serde_json",
+ "tempfile",
  "tender-types",
  "tokio",
  "wheelhouse-core",
  "wheelhouse-rich-text",
+ "wheelhouse-suite",
  "wheelhouse-tables",
  "wheelhouse-testkit",
  "wheelhouse-text",
@@ -11756,6 +11758,13 @@ version = "0.1.0"
 dependencies = [
  "hegeltest 0.49.2",
  "serde",
+]
+
+[[package]]
+name = "wheelhouse-suite"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
 ]
 
 [[package]]
