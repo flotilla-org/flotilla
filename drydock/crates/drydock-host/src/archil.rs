@@ -1070,6 +1070,14 @@ mod tests {
         Destination::Cidr { cidr: Cidr::try_from(c.to_owned()).unwrap() }
     }
 
+    // Archil runs a process that names no user as the image's own, so a start names root, in the
+    // field Archil's own types give it (6, a string).
+    #[test]
+    fn a_process_starts_as_root() {
+        let sent = prost::Message::encode_to_vec(&wire::Start::as_root("id".into()));
+        assert!(sent.ends_with(b"\x32\x04root"), "{sent:?}");
+    }
+
     // Archil sizes in whole vCPUs and MiB in its ranges, and takes no disk size.
     #[test]
     fn sizes() {

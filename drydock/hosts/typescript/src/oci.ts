@@ -142,8 +142,9 @@ export type Composed = {
  * Appends the tools image's layers to the base image's manifest. The base's
  * entrypoint, command and environment are untouched: the root filesystem and
  * history grow, and the user becomes root, since the vendor takes the user its
- * services run as, drydock's agent among them, from the image. Output is a function of the inputs alone, so
- * the composed digest is stable across hosts and retries.
+ * services run as, drydock's agent among them, from the image. Output is a
+ * function of the inputs alone, so the composed digest is stable across hosts
+ * and retries.
  */
 export function compose(
   base: Manifest,

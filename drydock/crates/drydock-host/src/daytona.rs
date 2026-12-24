@@ -818,6 +818,16 @@ mod tests {
         assert_eq!(named(Platform::new("linux", "amd64")), named(platform()));
         assert_ne!(named(platform()), named(Platform::new("linux", "arm64")));
     }
+    // A built snapshot's processes are root's whatever user the base declares, and one built before
+    // that, or a pushed base, never stands in for it.
+    #[test]
+    fn a_built_snapshot_runs_as_root() {
+        let last_user = |file: &str| file.lines().rfind(|line| line.starts_with("USER")).map(str::to_owned);
+        assert_eq!(last_user(&dockerfile("image", &platform())).as_deref(), Some("USER root"));
+        let size = Size { cpus: 2.0, memory_bytes: 4 << 30, disk_bytes: None };
+        let named = |route| snapshot_name("image", &platform(), &size, 10 << 30, route);
+        assert_ne!(named(ImageRouteKind::RegistryPull), named(ImageRouteKind::ProviderPush));
+    }
     // One Daytona control per request: domains, addresses, or block-all.
     #[test]
     fn egress_translation() {
