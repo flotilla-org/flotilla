@@ -1859,6 +1859,13 @@ typedef struct {
   WheelhouseEditOutcome source_outcome;
 } WheelhouseEditResult;
 
+// `panel` is hidden for want of space, and its sibling `by` shows with the
+// room of both.
+typedef struct {
+  uint64_t panel;
+  uint64_t by;
+} WheelhouseHeldRoom;
+
 // One edit: `kind` and the fields it reads.
 typedef struct {
   // WHEELHOUSE_EDIT_*.
@@ -1880,6 +1887,11 @@ typedef struct {
   float floor;
   uint32_t select;
   uint32_t may_close;
+  // The panels hidden for want of space, `held_count` of them (NULL:
+  // none): the edit is of the arrangement as shown, and those that share a
+  // room keep their shares of it (core: Arrangement::with_held_room).
+  const WheelhouseHeldRoom *held;
+  size_t held_count;
 } WheelhouseEdit;
 
 // Which tabs a settle passes over (the native shell's: Views the current
@@ -1904,6 +1916,9 @@ typedef struct {
   WheelhouseTab after;
   float delta;
   float floor;
+  // As an edit's.
+  const WheelhouseHeldRoom *held;
+  size_t held_count;
 } WheelhouseArrangementIntent;
 
 // A card's summary. now_ms is the core's clock when the card was taken, in
