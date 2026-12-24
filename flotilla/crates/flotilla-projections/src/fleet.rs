@@ -9,7 +9,7 @@ use flotilla_protocol::{
     FleetStaleness, HostName, NodeId,
 };
 use flotilla_resources::canonical_placement_host_ref_from_sources;
-use flotilla_resources::checkout_records::latest_launches;
+use flotilla_resources::checkout_records::{latest_launches, CheckoutHolder};
 use flotilla_resources::LifecycleAuthority;
 use flotilla_resources::{
     crew_attention,
@@ -289,12 +289,8 @@ impl FleetService {
         let mut authority_by_convoy = HashMap::new();
         if !crewed.is_empty() {
             let checkouts = lifecycles.checkouts()?;
-            for source in reads.convoys.listed(namespace).await.map_err(|err| err.to_string())? {
-                let convoy = source.object;
-                if !crewed.contains(convoy.metadata.name.as_str()) {
-                    continue;
-                }
-                let Some(holder) = flotilla_resources::convoy::engine::checkout_holder(&convoy) else { continue };
+            for convoy in crewed {
+                let holder = CheckoutHolder::Convoy(convoy.to_owned());
                 let held = latest_launches(checkouts.held(&holder)?);
                 let authority = if held.values().any(|checkout| matches!(checkout.spec, flotilla_resources::CheckoutSpec::Observed(_))) {
                     Some(LifecycleAuthority::Adopted)
@@ -302,7 +298,7 @@ impl FleetService {
                     (!held.is_empty()).then_some(LifecycleAuthority::Managed)
                 };
                 if let Some(authority) = authority {
-                    authority_by_convoy.insert(convoy.metadata.name.clone(), Some(authority.as_label_value().to_string()));
+                    authority_by_convoy.insert(convoy.to_owned(), Some(authority.as_label_value().to_string()));
                 }
             }
         }

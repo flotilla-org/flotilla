@@ -481,9 +481,10 @@ mod tests {
 
     use super::*;
     use crate::{
-        convoy_model::{ConvoyId, ConvoyPhase, ConvoySummary, VesselSummary, WorkPhase},
+        convoy_model::{ConvoyId, ConvoySummary, VesselSummary},
         table_view::{Alignment, CellValue, ProjectedColumn, ProjectedRow, TableState},
     };
+    use flotilla_protocol::result_set::{ConvoyPhase, WorkPhase};
 
     fn view() -> TableView {
         TableView {

@@ -4,8 +4,8 @@
 //! publishing host. The tables are read from the daemon the command names.
 
 pub(crate) mod http;
-mod select;
-mod tables;
+pub(super) mod select;
+pub(super) mod tables;
 mod view;
 
 use color_eyre::{eyre::eyre, Result};

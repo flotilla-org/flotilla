@@ -456,8 +456,9 @@ mod tests {
     use super::*;
     use crate::{
         app::{test_support::stub_app_with_repos, NamespaceModel},
-        convoy_model::{ConvoyId, ConvoyPhase, ConvoySummary},
+        convoy_model::{ConvoyId, ConvoySummary},
     };
+    use flotilla_protocol::result_set::ConvoyPhase;
 
     // ── Click hit-testing ──
 

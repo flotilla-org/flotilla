@@ -23,7 +23,7 @@ use flotilla_resources::{
     lifecycle_reads::{record_codes, LifecycleReads, RecordSet},
     terminal_records::TerminalRecord,
     vessel_records::VesselRecord,
-    ArtifactLeafSubject, ChangeRequestLeafSubject, Convoy, ConvoyLeafSubject, IssueLeafSubject, LeafSubject, ResourceObject, ThreeValue,
+    ArtifactLeafSubject, ChangeRequestLeafSubject, ConvoyLeafSubject, IssueLeafSubject, LeafSubject, ThreeValue,
     WorkLeafSubject,
 };
 use tracing::{info_span, Instrument};
@@ -370,20 +370,6 @@ impl RecordConditions {
         }
         Err(format!("no vessel holds `{role}` in convoy `{convoy}`"))
     }
-
-    /// Convoy launch `name`, its phases composed from the engine's records: this home's, else the
-    /// first another home holds.
-    async fn convoy(&self, namespace: &str, name: &str) -> Result<Option<ResourceObject<Convoy>>, String> {
-        let (namespace, name) = (namespace.to_owned(), name.to_owned());
-        self.keyed
-            .blocking(move |reads| {
-                let mut composed = flotilla_resources::convoy_compose::compose_named(reads, &namespace, &name, None)?;
-                let here = reads.convoys()?.home().to_owned();
-                let held = composed.iter().position(|launch| launch.home == here).or((!composed.is_empty()).then_some(0));
-                Ok(held.map(|index| composed.swap_remove(index).view.object))
-            })
-            .await
-    }
 }
 
 #[async_trait]
@@ -402,13 +388,14 @@ impl ConditionReads for RecordConditions {
         let named = || flotilla_resources::address::record_name(address).ok_or_else(|| format!("`{address}` names no record"));
         match &leaf.address {
             LeafAddress::Convoy { name } => {
-                let convoy = self.convoy(namespace, name).await?;
-                evaluate(convoy.as_ref().map(ConvoyLeafSubject).as_ref().map(|subject| subject as &dyn LeafSubject))
+                let held = self.keyed.convoy(name).await?;
+                evaluate(held.as_ref().map(|held| ConvoyLeafSubject(&held.convoy)).as_ref().map(|subject| subject as &dyn LeafSubject))
             }
             LeafAddress::Work { convoy, work } => {
-                let convoy = self.convoy(namespace, convoy).await?;
-                let subject = convoy.as_ref().and_then(|convoy| convoy.status.as_ref()).and_then(|status| {
-                    status.work.get(work).map(|state| WorkLeafSubject { work: state, crew: status.crew_work.get(work) })
+                let held = self.keyed.convoy(convoy).await?;
+                let subject = held.as_ref().and_then(|held| {
+                    let state = held.convoy.work.get(work)?;
+                    Some(WorkLeafSubject { work: state, crew: held.convoy.crew.get(work) })
                 });
                 evaluate(subject.as_ref().map(|subject| subject as &dyn LeafSubject))
             }

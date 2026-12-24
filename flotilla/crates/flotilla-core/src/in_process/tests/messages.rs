@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use flotilla_config::ConfigStore;
 use flotilla_protocol::{CommandAction, HostName, NodeId};
-use flotilla_resources::{Convoy as ResourceConvoy, ConvoySpec};
+use flotilla_resources::ConvoySpec;
 
-use super::support::{designate_fleet, install_engine_messages, test_meta};
+use super::support::{designate_fleet, held, install_engine_messages, test_meta};
 use crate::in_process::InProcessDaemon;
 use crate::testkits::discovery::fake_discovery;
 
@@ -184,7 +184,7 @@ async fn message_routing_refuses_unknown_homes_and_finished_convoys() {
     assert_eq!(daemon.message_creation_origin("flotilla", &reply).await.expect("system reply home"), Some(daemon.node_id().clone()));
     let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("flotilla".into()).build();
     let finished = super::support::admit(&daemon, "finished", spec.clone(), flotilla_engine_convoys_testkit::single_agent("coder")).await;
-    let convoy = resources.keyed::<ResourceConvoy>().get("flotilla", &finished).await.unwrap();
+    let convoy = held(&daemon.lifecycle_reads(), &finished).launch;
     flotilla_engine_convoys_testkit::land(&daemon.convoy_engine_path(), &convoy).await;
     assert!(daemon.message_creation_origin("flotilla", &document(&coder_inbox(&finished))).await.unwrap_err().contains("terminal convoy"));
     // Its next launch is live, and crews no coder.
@@ -204,7 +204,7 @@ async fn explaining_a_standing_launch_lists_its_crews_messages() {
     let resources = daemon.resource_reads();
     super::test_engine(&daemon);
     designate_fleet(&resources).await;
-    let snapshot = flotilla_engine_convoys_testkit::single_agent("coder").workflow_snapshot.expect("workflow");
+    let snapshot = flotilla_engine_convoys_testkit::single_agent("coder");
     let launch = super::support::admit_standing(&daemon, "flotilla", "guide", snapshot).await;
     assert!(flotilla_resources::convoy::engine::split_launch(&launch).is_some(), "{launch} is a numbered launch");
     let seat = flotilla_resources::crew_role_address("flotilla", &launch, "work", "coder");

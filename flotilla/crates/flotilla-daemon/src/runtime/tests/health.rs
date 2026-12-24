@@ -3,6 +3,7 @@ use crate::runtime::tasks::AGGREGATOR_CONTROLLER;
 use crate::testkits::engine::{admit_convoy, engine};
 use flotilla_engine_convoys_testkit::single_agent;
 use flotilla_resources::clone_records::CloneRecords as _;
+use flotilla_resources::convoy_reads;
 
 // Behaviour (#3108): reconcile-now on a convoy queues its launch at the Convoy controller and
 // writes nothing; a launch this home does not hold is refused as not found.
@@ -19,21 +20,20 @@ async fn reconcile_now_queues_the_launch_at_the_convoy_controller() {
     let launch = admit_convoy(
         &daemon,
         flotilla_engine_convoys_testkit::convoy(
-            NAMESPACE,
             "teardown",
             ConvoySpec::builder().project_ref(NAMESPACE.into()).workflow_ref("workflow".to_string()).build(),
             single_agent("coder"),
         ),
     )
     .await;
-    let convoys = daemon.resource_reads().listed::<Convoy>();
-    let admitted = convoys.get(NAMESPACE, &launch).await.expect("admitted convoy");
+    let convoys = daemon.lifecycle_reads();
+    let admitted = convoy_reads::held(convoys.as_ref(), &launch).expect("admitted convoy");
     let mut queue = daemon.convoy_wakes();
 
     assert_eq!(daemon.reconcile_now(NAMESPACE, "Convoy", &launch).await.expect("wake convoy"), format!("Convoy/{launch} woken"));
     let queued = tokio::time::timeout(Duration::from_secs(5), queue.recv()).await.expect("queued in time").expect("queue open");
     assert_eq!(queued, launch.to_string());
-    assert_eq!(convoys.get(NAMESPACE, &launch).await.expect("convoy").metadata.resource_version, admitted.metadata.resource_version);
+    assert_eq!(convoy_reads::held(convoys.as_ref(), &launch).expect("convoy").revision(), admitted.revision());
 
     let missing = daemon.reconcile_now(NAMESPACE, "Convoy", "never-admitted").await.expect_err("an unknown launch");
     assert!(missing.contains("not found"), "{missing}");
@@ -64,13 +64,14 @@ async fn clone_controller_failure_is_visible_in_convoy_explain() {
     fs::write(config_base.join("daemon.toml"), "machine_id = \"clone-failure-explain-test\"\n").expect("daemon config");
     let config = Arc::new(ConfigStore::with_base(config_base));
     let daemon = in_memory_daemon(Vec::new(), config).await;
-    let engine = flotilla_provisioning_testkit::clones::RunningClones::start("local", Arc::new(MissingRepositoryCloneRuntime));
+    let engine =
+        flotilla_provisioning_testkit::clones::RunningClones::over_service(daemon.decided_store(), Arc::new(MissingRepositoryCloneRuntime));
     // The clones' readings, with the vessels explain reads beside them, on the same store.
     let vessels = flotilla_provisioning_testkit::VesselsFixture::over_service(&engine.service);
     let reads: Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads> = Arc::new(
         flotilla_provisioning::engine::reads::LifecycleReadPort::new(
             flotilla_provisioning::engine::reads::StoreReads::new(engine.service.store()),
-            "local".to_owned(),
+            engine.service.home().to_owned(),
         )
         .with_environments(Arc::clone(&engine.environments.environments) as _)
         .with_clones(Arc::clone(&engine.clones) as _)
@@ -78,7 +79,6 @@ async fn clone_controller_failure_is_visible_in_convoy_explain() {
         .with_terminals(Arc::clone(&engine.terminals.terminals) as _)
         .with_vessels(Arc::clone(&vessels.vessels) as _),
     );
-    daemon.install_lifecycle_reads(Arc::clone(&reads)).expect("engine reads");
     // Explain reads the convoy's messages too.
     let clone_path = temp.path().join("clone").display().to_string();
     engine.environments.put_ready(
@@ -100,40 +100,34 @@ async fn clone_controller_failure_is_visible_in_convoy_explain() {
         .await
         .expect("repository");
     // The convoy, admitted with its adopted checkout.
-    let status = ConvoyStatus {
-        observed_workflow_ref: Some("missing-workflow".into()),
-        workflow_snapshot: Some(flotilla_resources::WorkflowSnapshot {
-            cascade: None,
-            exit: None,
-            turn_delivery: Default::default(),
-            stall_nudges: Default::default(),
-            supervision: None,
-            vessels: vec![VesselRequirement::builder()
-                .name("work".into())
-                .repository_refs(vec![repository_key.clone()])
-                .crew(vec![CrewSpec::builder()
-                    .role("shell".into())
-                    .promises(vec![flotilla_resources::TemplatePromise::decision_ledger("shell")])
-                    .source(CrewSource::Tool { command: "true".into() })
-                    .build()])
-                .build()],
-        }),
-        ..Default::default()
+    let status = flotilla_resources::WorkflowSnapshot {
+        cascade: None,
+        exit: None,
+        turn_delivery: Default::default(),
+        stall_nudges: Default::default(),
+        supervision: None,
+        vessels: vec![VesselRequirement::builder()
+            .name("work".into())
+            .repository_refs(vec![repository_key.clone()])
+            .crew(vec![CrewSpec::builder()
+                .role("shell".into())
+                .promises(vec![flotilla_resources::TemplatePromise::decision_ledger("shell")])
+                .source(CrewSource::Tool { command: "true".into() })
+                .build()])
+            .build()],
     };
     let spec = ConvoySpec::builder()
         .project_ref(NAMESPACE.into())
         .workflow_ref("missing-workflow".to_string())
         .adopted_checkout_refs(BTreeMap::from([(repository_key.clone(), "clone-failure-checkout".to_string())]))
         .build();
+    daemon.install_lifecycle_reads(reads).expect("engine reads");
     // The convoys are on the clones' store too, so the checkout's holder is open where it is held.
-    let convoys = flotilla_engine_convoys_testkit::EngineConvoysHome::over(
-        &engine.service,
-        NAMESPACE,
-        &surface,
-        Arc::new(flotilla_store_testkit::PausedClock::start()),
-        Arc::clone(&reads),
-    );
-    let convoy = convoys.launch(flotilla_engine_convoys_testkit::convoy(NAMESPACE, "clone-failure-convoy", spec, status)).await;
+    let convoy = flotilla_engine_convoys_testkit::launch(
+        &daemon.convoy_engine_path(),
+        flotilla_engine_convoys_testkit::convoy("clone-failure-convoy", spec, status),
+    )
+    .await;
     let launch = engine
         .clones
         .request(

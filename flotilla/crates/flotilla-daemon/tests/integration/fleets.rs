@@ -45,7 +45,7 @@ async fn as_host_of(door: &Path, fleet: &str, method: hyper::Method, target: &st
 
 /// The hosts `daemon` holds records of, by name: its own and those of the homes it follows.
 async fn hosts(daemon: &TestDaemon) -> BTreeSet<String> {
-    daemon.every::<Host>().await.into_iter().map(|host| host.spec.display_name).collect()
+    daemon.list::<Host>().await.into_iter().map(|host| host.spec.display_name).collect()
 }
 
 // Three hosts whose Tenders all trust each other, so each holds a Binding of every other's front
@@ -117,7 +117,7 @@ async fn hosts_whose_tenders_trust_each_other_follow_only_their_own_fleets_doors
     alpha
         .wait("also's later write followed", |template: &ResourceObject<WorkflowTemplate>| template.metadata.name == "after-the-refusal")
         .await;
-    let held = alpha.every::<FleetDesignation>().await;
+    let held = alpha.list::<FleetDesignation>().await;
     assert!(
         held.iter().all(|designation| designation.spec.fleet.as_deref() == Some("a") && !designation.spec.homes.is_empty()),
         "a refused designation replicated: {held:?}"

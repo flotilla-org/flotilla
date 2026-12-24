@@ -138,8 +138,7 @@ async fn dispatch_escalated(daemon: &TestDaemon, kind: &str) -> String {
     intent.escalation_reason = Some("the crew's host publishes the session the test opens".to_owned());
     let started = daemon.execute(start).await;
     assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "dispatch {role}: {started:?}");
-    let convoys = daemon.list::<flotilla_resources::Convoy>().await;
-    convoys.into_iter().find(|convoy| convoy.spec.role == role).unwrap_or_else(|| panic!("no convoy {role}")).metadata.name
+    daemon.convoy_of(role).launch.name
 }
 
 /// A directory for sockets, short enough for their paths.
@@ -253,8 +252,7 @@ async fn role_at_project_names_the_projects_convoy_of_that_role() {
 
     let selected = select_once(&reach, &format!("{role}@{FLEET_PROJECT}")).await.expect("the tables are read").expect("one facet");
 
-    let convoys = daemon.list::<flotilla_resources::Convoy>().await;
-    let convoy = &convoys.iter().find(|convoy| convoy.spec.role == role).expect("the role's convoy").metadata.name;
+    let convoy = &daemon.convoy_of(&role).launch.name;
     let ours = terminals.iter().find(|terminal| text(terminal, "convoy") == *convoy).expect("the role's terminal");
     assert_eq!(selected.address, agent_address(&daemon, ours).await);
 }
@@ -289,9 +287,8 @@ async fn a_convoy_selects_its_entry_whichever_session_runs_first() {
         let convoy = daemon.dispatch(CrewMix::CoderSupervisor, &host_direct_kind(&daemon).await).await;
         let sessions = running_sessions(&daemon, 2).await;
         daemon
-            .wait("both crews stalled", |convoy: &flotilla_resources::ResourceObject<flotilla_resources::Convoy>| {
-                let crews: Vec<_> =
-                    convoy.status.iter().flat_map(|status| status.crew_work.values().flat_map(|crew| crew.values())).collect();
+            .wait_convoy("both crews stalled", |convoy| {
+                let crews: Vec<_> = convoy.crew.values().flat_map(|crew| crew.values()).collect();
                 crews.len() == 2 && crews.iter().all(|crew| crew.phase == flotilla_resources::CrewWorkPhase::Stalled)
             })
             .await;

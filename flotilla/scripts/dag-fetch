@@ -39,76 +39,42 @@ def github_ref(url: str) -> str | None:
     return None
 
 
-def resource_version_rank(value: Any) -> tuple[bool, int, str]:
-    text = str(value or "")
-    try:
-        return True, int(text), ""
-    except ValueError:
-        return False, 0, text
+# `flotilla table` prints only its view's columns, which leave out the issues, unless told which.
+CONVOY_COLUMNS = ("metadata.name", "status.phase", "host", "spec.issues")
 
 
 def convoy_facts() -> dict[str, list[dict[str, Any]]]:
-    resources = command_json(["flotilla", "resource", "list", "convoys", "--json"])
+    # The table holds one row per convoy, whichever home answers for it.
+    convoys = command_json(["flotilla", "table", "convoys", "--json", "--no-interactive", "--columns", ",".join(CONVOY_COLUMNS)])
     fleet_list = command_json(["flotilla", "ls", "--json"])
     rows_by_convoy: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for row in fleet_list.get("rows", []):
-        if row.get("convoy"):
-            rows_by_convoy[row["convoy"]].append(row)
-
-    # A peer can expose the same convoy through more than one provenance. Prefer
-    # local authority, then the newest replica, without depending on input order.
-    records: dict[str, tuple[tuple[Any, ...], dict[str, Any]]] = {}
-    for record in resources.get("records", []):
-        obj = record.get("object", {})
-        name = obj.get("metadata", {}).get("name")
-        if not name:
-            continue
-        provenance = record.get("provenance", {})
-        rank = (
-            provenance.get("source") == "local",
-            provenance.get("lastSyncedAt", ""),
-            resource_version_rank(obj.get("metadata", {}).get("resourceVersion")),
-        )
-        old = records.get(name)
-        if old is None or rank > old[0]:
-            records[name] = (rank, record)
+        if row.get("convoy_ref"):
+            rows_by_convoy[row["convoy_ref"]].append(row)
 
     by_issue: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for name, (_, record) in sorted(records.items()):
-        obj = record["object"]
-        status = obj.get("status", {})
-        provenance = record.get("provenance", {})
-        rows = rows_by_convoy.get(name, [])
-        freshness = {"stale": 1, "current": 2, "local": 3}
-        row = (
-            max(
-                rows,
-                key=lambda item: (
-                    freshness.get(item.get("staleness", {}).get("kind", ""), 0),
-                    json.dumps(item, sort_keys=True),
-                ),
-            )
-            if rows
-            else {}
+    freshness = {"stale": 1, "current": 2, "local": 3}
+    for convoy in convoys:
+        name = convoy["metadata.name"]
+        row = max(
+            rows_by_convoy.get(name, []),
+            key=lambda item: (
+                freshness.get((item.get("staleness") or {}).get("kind", ""), 0),
+                json.dumps(item, sort_keys=True),
+            ),
+            default={},
         )
-        host = status.get("placement_decision", {}).get("target_host", {}).get("display_name") or row.get("host")
-        # Ages and sync timestamps advance even when the observation does not
-        # change. Persist the semantic category only so refreshes stay stable.
-        staleness = {"kind": (row.get("staleness") or {}).get("kind") or provenance.get("source", "unknown")}
         fact = {
             "name": name,
-            "phase": status.get("phase", "Unknown"),
-            "host": host,
-            "staleness": staleness,
+            "phase": convoy["status.phase"] or "Unknown",
+            "host": convoy["host"] or row.get("host"),
+            # Ages and sync timestamps advance even when the observation does not
+            # change. Persist the semantic category only so refreshes stay stable.
+            "staleness": {"kind": (row.get("staleness") or {}).get("kind") or "unknown"},
         }
-        for carried in obj.get("spec", {}).get("issues") or []:
-            reference = carried.get("reference", {})
-            source = reference.get("source", {})
-            if source.get("service", "").rstrip("/") != "https://github.com":
-                continue
-            scope, issue_id = source.get("scope"), reference.get("id")
-            if scope in REPOSITORIES and issue_id is not None:
-                by_issue[f"{scope}#{issue_id}"].append(fact)
+        for issue in convoy["spec.issues"] or []:
+            if issue["service"].rstrip("/") == "https://github.com" and issue["scope"] in REPOSITORIES:
+                by_issue[f"{issue['scope']}#{issue['id']}"].append(fact)
     return {ref: sorted(facts, key=lambda fact: fact["name"]) for ref, facts in sorted(by_issue.items())}
 
 

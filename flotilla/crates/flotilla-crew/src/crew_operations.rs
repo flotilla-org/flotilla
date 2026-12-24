@@ -9,17 +9,22 @@ use flotilla_protocol::{
 };
 use flotilla_resources::{
     convoy::engine::{deciding, EngineConvoyPath, VerdictScope},
-    Convoy as ResourceConvoy, Forge, Project, Repository, ResourceObject, ResumeIntent, WorkPhase,
+    convoy_reads::{self, ConvoyRead},
+    lifecycle_reads::LifecycleReads,
+    Forge, Project, Repository, ResumeIntent, WorkPhase,
 };
-use flotilla_store::kind_ports::{KindKeyed, KindListed, KindQueried};
+use flotilla_store::{
+    kind_ports::{KindKeyed, KindListed},
+    CascadeCatalog,
+};
 
-use crate::crew_ops::{resolve_convoy_record, ConvoyResumeOutcome, CrewCatalog, CrewService, CrewSupervisionRequest, MessageAttribution};
+use crate::crew_ops::{resolve_convoy_record, ConvoyResumeOutcome, CrewService, CrewSupervisionRequest, MessageAttribution};
 
 /// An operator's edits of a convoy's subjects and title, on the engine at the convoy's home. A
 /// subject reference resolves against the convoy's repositories, project and the forges.
 #[derive(Clone)]
 pub struct ConvoySubjects {
-    pub convoys: Arc<dyn KindKeyed<ResourceConvoy>>,
+    pub reads: Arc<dyn LifecycleReads>,
     pub forges: Arc<dyn KindListed<Forge>>,
     pub projects: Arc<dyn KindKeyed<Project>>,
     pub repositories: Arc<dyn KindListed<Repository>>,
@@ -28,7 +33,7 @@ pub struct ConvoySubjects {
 
 impl ConvoySubjects {
     /// The context subject references in convoy `convoy` resolve in.
-    async fn reference_context(&self, namespace: &str, convoy: &ResourceObject<ResourceConvoy>) -> Result<ReferenceContext, String> {
+    async fn reference_context(&self, namespace: &str, convoy: &ConvoyRead) -> Result<ReferenceContext, String> {
         let forges = self
             .forges
             .definitions(namespace)
@@ -37,12 +42,12 @@ impl ConvoySubjects {
             .into_iter()
             .map(|forge| forge.spec)
             .collect::<Vec<_>>();
-        let project = self.projects.get_read(namespace, &convoy.spec.project_ref).await.ok().map(|project| project.object);
+        let project = self.projects.get_read(namespace, &convoy.launch.project).await.ok().map(|project| project.object);
         let repositories = self.repositories.listed(namespace).await.map_err(|error| error.to_string())?;
         let repository_specs = repositories.iter().map(|record| (record.object.spec.key(), &record.object.spec)).collect::<HashMap<_, _>>();
         Ok(flotilla_resources::convoy_reference_context(
-            &convoy.spec.repositories,
-            Some(&convoy.spec.project_ref),
+            &convoy.launch.admission.repositories,
+            Some(&convoy.launch.project),
             project.as_ref().map(|project| &project.spec),
             &forges,
             |key| repository_specs.get(key).copied(),
@@ -52,7 +57,7 @@ impl ConvoySubjects {
     /// Links the subject `reference` names to convoy `convoy_name`, as an operator. How it relates
     /// to the convoy follows from its kind: an issue is worked on, anything else produced.
     pub async fn link(&self, namespace: &str, convoy_name: &str, reference: &str) -> Result<(), String> {
-        let convoy = self.convoys.get(namespace, convoy_name).await.map_err(|error| error.to_string())?;
+        let convoy = convoy_reads::held(self.reads.as_ref(), convoy_name)?;
         let context = self.reference_context(namespace, &convoy).await?;
         let subject = context.parse(reference)?;
         // Produced and adopted PRs participate in settlement. Reject a
@@ -64,30 +69,30 @@ impl ConvoySubjects {
         }
         flotilla_resources::convoy::engine::deciding(&self.engine, &convoy)
             .ok_or_else(|| format!("convoy `{convoy_name}` is not held at this home"))?
-            .link(&convoy, &subject, flotilla_resources::SubjectDiscoverySource::Operator, "operator")
+            .link(&convoy.launch, &subject, flotilla_resources::SubjectDiscoverySource::Operator, "operator")
             .await
     }
 
     /// Unlinks the subject `reference` names from convoy `convoy_name`, as an operator.
     pub async fn unlink(&self, namespace: &str, convoy_name: &str, reference: &str) -> Result<(), String> {
-        let convoy = self.convoys.get(namespace, convoy_name).await.map_err(|error| error.to_string())?;
+        let convoy = convoy_reads::held(self.reads.as_ref(), convoy_name)?;
         let subject = self.reference_context(namespace, &convoy).await?.parse(reference)?;
-        if convoy.spec.subjects.iter().any(|entry| entry.subject == subject) {
+        if convoy.launch.admission.subjects.iter().any(|entry| entry.subject == subject) {
             return Err("declared convoy subjects cannot be unlinked; change the convoy spec".to_string());
         }
         flotilla_resources::convoy::engine::deciding(&self.engine, &convoy)
             .ok_or_else(|| format!("convoy `{convoy_name}` is not held at this home"))?
-            .unlink(&convoy, &subject, "operator")
+            .unlink(&convoy.launch, &subject, "operator")
             .await
     }
 
     /// Renames convoy `convoy_name` in place, on behalf of `principal` (#4959): an empty `title`
     /// removes its title. Renaming to the title it has changes nothing.
-    pub async fn rename(&self, namespace: &str, convoy_name: &str, title: &str, principal: &str) -> Result<(), String> {
-        let convoy = self.convoys.get(namespace, convoy_name).await.map_err(|error| error.to_string())?;
+    pub async fn rename(&self, convoy_name: &str, title: &str, principal: &str) -> Result<(), String> {
+        let convoy = convoy_reads::held(self.reads.as_ref(), convoy_name)?;
         flotilla_resources::convoy::engine::deciding(&self.engine, &convoy)
             .ok_or_else(|| format!("convoy `{convoy_name}` is not held at this home"))?
-            .rename(&convoy, title, principal)
+            .rename(&convoy.launch, title, principal)
             .await
     }
 }
@@ -97,10 +102,10 @@ impl ConvoySubjects {
 pub struct CrewOperations {
     pub crew: Arc<CrewService>,
     pub subjects: ConvoySubjects,
-    /// Convoys, selected to resolve the convoy an operator names.
-    pub convoys: Arc<dyn KindQueried<ResourceConvoy>>,
-    /// Every receiver and cascade declaration, for the operations that resolve them all.
-    pub catalog: CrewCatalog,
+    /// The convoys an operator's name resolves among.
+    pub reads: Arc<dyn LifecycleReads>,
+    /// Every cascade declaration, for the operations that resolve them all.
+    pub catalog: CascadeCatalog,
 }
 
 /// A prompt to a convoy's crew.
@@ -145,7 +150,7 @@ impl CrewOperations {
             Some(namespace) => namespace.to_owned(),
             None => self.crew.provisioning_namespace().await,
         };
-        let record = resolve_convoy_record(&*self.convoys, &namespace, name).await?;
+        let record = resolve_convoy_record(self.reads.as_ref(), name)?;
         Ok((namespace, record))
     }
 
@@ -167,9 +172,9 @@ impl CrewOperations {
         // A crew sends as its own seat (#4967); anyone else as the principal dispatching.
         let sender = match caller.and_then(|caller| caller.crew.as_ref()) {
             Some(crew) => {
-                let own = self.convoys.get_all(&crew.namespace, &crew.convoy).await.map_err(|error| error.to_string())?;
-                let own = own.first().ok_or_else(|| format!("the sending crew's convoy `{}` is not read here", crew.convoy))?;
-                MessageAttribution::seat(&own.object.spec.project_ref, &crew.convoy, &crew.role)
+                let own = convoy_reads::get(self.reads.as_ref(), &crew.convoy)?;
+                let own = own.ok_or_else(|| format!("the sending crew's convoy `{}` is not read here", crew.convoy))?;
+                MessageAttribution::seat(&own.launch.project, &crew.convoy, &crew.role)
             }
             None => MessageAttribution::operator(principal(caller).as_ref()),
         };
@@ -256,14 +261,14 @@ impl CrewOperations {
     /// Renames a convoy in place (#4959). Renaming to the title it has answers as a rename that
     /// changed it does.
     pub async fn rename(&self, namespace: Option<&str>, convoy: &str, title: &str, caller: Option<&CommandCaller>) -> Result<(), String> {
-        let (namespace, record) = self.record(namespace, convoy).await?;
+        let (_, record) = self.record(namespace, convoy).await?;
         let principal = caller.map_or_else(|| "operator".to_owned(), ToString::to_string);
-        self.subjects.rename(&namespace, &record, title, &principal).await
+        self.subjects.rename(&record, title, &principal).await
     }
 
     pub async fn abandon(&self, namespace: Option<&str>, convoy: &str, reason: &str, caller: Option<&CommandCaller>) -> Result<(), String> {
         let (namespace, record) = self.record(namespace, convoy).await?;
-        self.crew.abandon(&namespace, &record, reason, principal(caller).as_ref()).await?;
+        self.crew.abandon(&record, reason, principal(caller).as_ref()).await?;
         self.crew.record_lifecycle_mutation(&namespace, &record, "convoy_abandon", caller);
         Ok(())
     }
@@ -281,7 +286,7 @@ impl CrewOperations {
         let (namespace, record) = self.record(namespace, convoy).await?;
         let ender = convoy_ender(caller, &namespace, convoy, &record);
         let reason = reason.map(str::trim).filter(|reason| !reason.is_empty()).unwrap_or("ended");
-        self.crew.end(&namespace, &record, &ender, reason).await?;
+        self.crew.end(&record, &ender, reason).await?;
         self.crew.record_lifecycle_mutation(&namespace, &record, "convoy_end", caller);
         Ok(())
     }
@@ -289,10 +294,9 @@ impl CrewOperations {
     /// Forcing work complete is an operator's attributed verdict on its crews' open promises
     /// (#3574 decision 8): the work completes as its promises do.
     async fn force_work(&self, convoy: &str, work: &str, message: Option<&str>, caller: Option<&CommandCaller>) -> Result<(), String> {
-        let (namespace, record) = self.record(None, convoy).await?;
-        let current = self.convoys.get(&namespace, &record).await.map_err(|error| error.to_string())?;
-        let status = current.status.as_ref().ok_or_else(|| format!("convoy {convoy} has no status"))?;
-        match status.work.get(work) {
+        let (_, record) = self.record(None, convoy).await?;
+        let current = convoy_reads::held(self.reads.as_ref(), &record)?;
+        match current.work.get(work) {
             None => return Err(format!("convoy {convoy} does not contain work {work}")),
             Some(state) if matches!(state.phase, WorkPhase::Failed | WorkPhase::Cancelled | WorkPhase::Abandoned) => {
                 return Err(format!("convoy {convoy} work {work} is already terminal"));
@@ -302,7 +306,7 @@ impl CrewOperations {
         let engine = deciding(&self.crew.convoy_engine, &current).ok_or_else(|| format!("convoy `{convoy}` is not held at this home"))?;
         let principal = principal(caller).map_or_else(|| "unattributed".to_owned(), |principal| principal.name);
         let scope = VerdictScope { vessel: work.to_owned(), role: None };
-        engine.keep_by_verdict(&current, &scope, &principal, message.unwrap_or("operator forced work completion")).await.map(drop)
+        engine.keep_by_verdict(&current.launch, &scope, &principal, message.unwrap_or("operator forced work completion")).await.map(drop)
     }
 
     /// An operator's verdict on one promise (#3587 layer 6): the engine's
@@ -320,11 +324,11 @@ impl CrewOperations {
         if reason.trim().is_empty() {
             return Err("a promise verdict requires a non-empty reason".to_string());
         }
-        let (namespace, record) = self.record(None, convoy).await?;
-        let current = self.convoys.get(&namespace, &record).await.map_err(|error| error.to_string())?;
+        let (_, record) = self.record(None, convoy).await?;
+        let current = convoy_reads::held(self.reads.as_ref(), &record)?;
         let engine =
             deciding(&self.crew.convoy_engine, &current).ok_or_else(|| format!("convoy `{convoy}` is not decided by the engine here"))?;
-        engine.verdict(&current, promise, keep, &principal.name, reason).await
+        engine.verdict(&current.launch, promise, keep, &principal.name, reason).await
     }
 
     /// The address book of the crew member `context` names, as text and as data.

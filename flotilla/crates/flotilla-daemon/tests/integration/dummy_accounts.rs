@@ -1,6 +1,7 @@
 //! Accounts on a dummy fleet (#5140): dummy crews that need an account are bound, delivered,
 //! limited and rebound as a real harness's are, with placeholder credentials.
 
+use flotilla_resources::convoy_reads::ConvoyRead;
 use std::collections::BTreeSet;
 
 use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
@@ -10,7 +11,7 @@ use flotilla_protocol::{
     CommandAction, CrewAttention, CrewCommandContext,
 };
 use flotilla_resources::{
-    dispatch_weights::FLEET_WEIGHTS, AtLimit, Convoy, ConvoyPhase, CredentialGrant, CredentialSpec, DispatchWeights, DispatchWeightsSpec,
+    dispatch_weights::FLEET_WEIGHTS, AtLimit, ConvoyPhase, CredentialGrant, CredentialSpec, DispatchWeights, DispatchWeightsSpec,
     FulfilmentKind, Host, Message, ResourceObject, Weight,
 };
 
@@ -127,10 +128,8 @@ pub(crate) async fn account(fleet: &TestDaemon, convoy: &str) -> String {
 }
 
 async fn landed(fleet: &TestDaemon, convoy: &str) {
-    let done = |found: &ResourceObject<Convoy>| {
-        found.metadata.name == convoy && found.status.as_ref().is_some_and(|status| status.phase == ConvoyPhase::Landed)
-    };
-    fleet.wait("the convoy landed", done).await;
+    let done = |found: &ConvoyRead| found.launch.name == convoy && found.phase == ConvoyPhase::Landed;
+    fleet.wait_convoy("the convoy landed", done).await;
 }
 
 /// Whether `body` tells a person that the coder stopped at `account`'s limit.
@@ -165,7 +164,15 @@ async fn a_dummy_crew_works_on_an_account_it_was_granted() {
         let pinned = start(&fleet, &format!("pinned-{pin}"), Some(pin)).await;
         assert_eq!(account(&fleet, &pinned).await, pin);
         landed(&fleet, &pinned).await;
-        let bound = bindings(&fleet, &pinned).await;
+        // Its seat's binding is closed as the crew is released, after the convoy lands.
+        let mut bound = bindings(&fleet, &pinned).await;
+        for _ in 0..60 {
+            if bound[0].delivered_until.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            bound = bindings(&fleet, &pinned).await;
+        }
         assert!(bound[0].delivered_until.is_some(), "the account was delivered to its crew: {bound:?}");
     }
 }
@@ -453,9 +460,7 @@ async fn a_launch_without_a_login_is_refused_and_the_crew_says_why() {
 
     std::fs::write(fleet.config_dir().join("claude-a.token"), "").expect("the login is emptied");
     assert!(fleet.end_crew(&convoy, "coder"));
-    let refused = fleet.wait::<Convoy>("the refused launch", |found| {
-        found.metadata.name == convoy && found.status.as_ref().is_some_and(|status| status.phase == ConvoyPhase::Failed)
-    });
+    let refused = fleet.wait_convoy("the refused launch", |found| found.launch.name == convoy && found.phase == ConvoyPhase::Failed);
     refused.await;
     let context = CrewCommandContext {
         namespace: Some(NAMESPACE.into()),

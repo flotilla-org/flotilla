@@ -94,40 +94,36 @@ pub async fn convoy_explain_surfaces_queued_turn_age_and_blocker() {
     let (daemon, _reads, _clock, _temp) = standing_ensure_fixture().await;
     let queued_at = daemon.clock_for_scenarios().now() - chrono::Duration::seconds(601);
     // The queued turn is the home's note on the convoy, which its launch keeps.
-    let status = ConvoyStatus {
-        phase: ConvoyPhase::Active,
-        turn_deliveries: BTreeMap::from([(
-            "review".into(),
-            flotilla_resources::TurnDeliveryStatus {
-                episodes: vec![flotilla_resources::TurnDeliveryEpisode {
-                    subject_revision: "head".into(),
-                    evidence_at: queued_at,
-                    judged_claim_at: queued_at,
-                    owes: true,
-                    outcome: flotilla_resources::TurnDeliveryOutcome::Queued {
-                        rung: flotilla_resources::TurnDeliveryRung::WarmSession,
-                        queued_at,
-                        vessel: "work".into(),
-                        role: "coder".into(),
-                        message_id: "turn".into(),
-                        blocking_reason: "old readiness".into(),
-                    },
-                }],
-                ..Default::default()
-            },
-        )]),
-        ..flotilla_engine_convoys_testkit::single_agent("coder")
-    };
+    let turn_deliveries = BTreeMap::from([(
+        "review".into(),
+        flotilla_resources::TurnDeliveryStatus {
+            episodes: vec![flotilla_resources::TurnDeliveryEpisode {
+                subject_revision: "head".into(),
+                evidence_at: queued_at,
+                judged_claim_at: queued_at,
+                owes: true,
+                outcome: flotilla_resources::TurnDeliveryOutcome::Queued {
+                    rung: flotilla_resources::TurnDeliveryRung::WarmSession,
+                    queued_at,
+                    vessel: "work".into(),
+                    role: "coder".into(),
+                    message_id: "turn".into(),
+                    blocking_reason: "old readiness".into(),
+                },
+            }],
+            ..Default::default()
+        },
+    )]);
     let queued = flotilla_engine_convoys_testkit::launch(
         &daemon.convoy_engine_path(),
         flotilla_engine_convoys_testkit::convoy(
-            "flotilla",
             "queued",
             ConvoySpec::builder().project_ref("flotilla".into()).workflow_ref("review".into()).build(),
-            status,
+            flotilla_engine_convoys_testkit::single_agent("coder"),
         ),
     )
     .await;
+    daemon.convoy_engine_path().memory().update(&queued, |notes| notes.turn_deliveries = turn_deliveries);
     let explanation = daemon.explain_convoy_internal(Some("flotilla"), &queued).await.unwrap();
     let turns = explanation.queued_turns;
     assert_eq!(turns.len(), 1);
@@ -162,33 +158,30 @@ pub async fn convoy_explain_refuses_multiple_terminal_generations() {
 // listing does. Once every generation has retired, the plain name names the newest, and each is
 // reached by its record name, which reports how it ended.
 pub async fn convoy_explain_names_retired_generations_by_record_only() {
-    let (daemon, reads, _clock, _temp) = standing_ensure_fixture().await;
-    let convoys = reads.listed::<ResourceConvoy>();
-    let mut watch = convoys.watch("flotilla").await.expect("watch");
+    let (daemon, _reads, _clock, _temp) = standing_ensure_fixture().await;
+    let mut changes = flotilla_resources::crew_changes::changes(daemon.lifecycle_reads());
     let one = create_identity_convoy(&daemon, "convoy-one", "reviewer", "flotilla").await;
     land_convoy(&daemon, &one).await;
     let two = create_identity_convoy(&daemon, "convoy-two", "reviewer", "flotilla").await;
     land_convoy(&daemon, &two).await;
-    // Each leaves the listing as it retires. A watch reads what the views hold when it is read,
-    // so a launch that came and went before its first read shows no event in it: the listing is
-    // read again at each event, and at least every 50 ms, until it holds neither.
+    // Each leaves the listing as it retires: it is read again at each change, and at least every
+    // 50 ms, until it holds neither.
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
-        let listed: BTreeSet<String> =
-            convoys.listed("flotilla").await.expect("listing").into_iter().map(|read| read.object.metadata.name).collect();
+        let listed: BTreeSet<String> = generations(&daemon).into_iter().map(|convoy| convoy.launch.name).collect();
         if !listed.contains(&one) && !listed.contains(&two) {
             break;
         }
         assert!(tokio::time::Instant::now() < deadline, "retired in time: still listed {listed:?}");
-        let _ = tokio::time::timeout(std::time::Duration::from_millis(50), futures::StreamExt::next(&mut watch)).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(50), futures::StreamExt::next(&mut changes)).await;
     }
 
     // `name@project` is a plain name: once every launch has retired it names the newest (#3108).
-    assert_eq!(flotilla_store::resolve_convoy_record(&*convoys, "flotilla", "reviewer@flotilla").await, Ok(two.clone()));
+    assert_eq!(flotilla_store::resolve_convoy_record(daemon.lifecycle_reads().as_ref(), "reviewer@flotilla"), Ok(two.clone()));
     let newest = daemon.explain_convoy_internal(None, "reviewer@flotilla").await.expect("the newest explains by the plain name");
     assert_eq!(newest.phase, "Landed");
     // A bare name places the role in the one project its retired launches hold it in (run 3 F6).
-    assert_eq!(flotilla_store::resolve_convoy_record(&*convoys, "flotilla", "reviewer").await, Ok(two.clone()));
+    assert_eq!(flotilla_store::resolve_convoy_record(daemon.lifecycle_reads().as_ref(), "reviewer"), Ok(two.clone()));
     let bare = daemon.explain_convoy_internal(None, "reviewer").await.expect("the newest explains by the bare name");
     assert_eq!(bare.phase, "Landed");
     for record in [&one, &two] {
@@ -203,20 +196,19 @@ pub async fn convoy_explain_names_retired_generations_by_record_only() {
 pub async fn convoy_explain_places_a_bare_role_in_its_one_project() {
     let (daemon, _reads, _clock, _temp) = standing_ensure_fixture().await;
     let one = create_identity_convoy(&daemon, "convoy-one", "reviewer", "flotilla").await;
-    let convoys = daemon.resource_reads().listed::<ResourceConvoy>();
     let explained = daemon.explain_convoy_internal(None, "reviewer").await.map(|explanation| explanation.phase);
     assert!(explained.is_ok(), "one project holds the role: {explained:?}");
-    assert_eq!(flotilla_store::resolve_convoy_record(&*convoys, "flotilla", "reviewer").await.as_ref(), Ok(&one));
+    assert_eq!(flotilla_store::resolve_convoy_record(daemon.lifecycle_reads().as_ref(), "reviewer").as_ref(), Ok(&one));
 
     let two = create_identity_convoy(&daemon, "convoy-two", "reviewer", "beta").await;
     for (address, record) in [("reviewer@flotilla", &one), ("reviewer@beta", &two)] {
         daemon.explain_convoy_internal(None, address).await.expect("explained");
-        let found = flotilla_store::resolve_convoy_record(&*convoys, "flotilla", address).await;
+        let found = flotilla_store::resolve_convoy_record(daemon.lifecycle_reads().as_ref(), address);
         assert_eq!(found.as_ref(), Ok(record), "{address}");
     }
     let several = "convoy `reviewer` is held in several projects; name one: reviewer@beta, reviewer@flotilla".to_string();
     assert_eq!(daemon.explain_convoy_internal(None, "reviewer").await.map(|explanation| explanation.phase), Err(several.clone()));
-    assert_eq!(flotilla_store::resolve_convoy_record(&*convoys, "flotilla", "reviewer").await, Err(several));
+    assert_eq!(flotilla_store::resolve_convoy_record(daemon.lifecycle_reads().as_ref(), "reviewer"), Err(several));
 }
 
 pub async fn ensure_roll_targets_the_running_convoy_home_over_an_explicit_other_host() {

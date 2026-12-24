@@ -1,7 +1,7 @@
-//! Convoys in the old Convoy shape, read from the engine's launches (#3108).
+//! Convoys as the engine's launches hold them (#3108).
 //!
 //! The engine holds each convoy as a launch (`<launch_of>#<n>`, [`ConvoyRecord`]). Nothing about
-//! a convoy's phases is stored: [`ConvoyRecord::read_view`] derives its phase, each work's and
+//! a convoy's phases is stored: [`ConvoyRead`](crate::convoy_reads::ConvoyRead) derives its phase, each work's and
 //! each crew member's with [`super::convoy::view::derive`] from the launch, the Vessels of its
 //! works and its seats' readings, so every reader sees the same phases at the same inputs.
 //!
@@ -21,16 +21,13 @@ use std::{
 
 use chrono::{DateTime, Utc};
 
-use crate::{
-    convoy::{
-        admission::AdmissionDocument,
-        promises,
-        view::{self, ConvoyFacts, CrewReading, Ended, VesselReading},
-        ConvoyAttention, ConvoyPhase, ConvoySpec, ConvoyStatus, CrewWorkPhase, CrewWorkState, DiscoveredSubject, NudgeObligation,
-        StalledCondition, TurnDeliveryStatus, WorkCompletionAuthority, WorkPhase, WorkState,
-    },
-    labels::{PROJECT_LABEL, ROLE_LABEL},
-    Convoy, ObjectMeta, ResourceObject,
+use crate::convoy::{
+    admission::AdmissionDocument,
+    engine::split_launch,
+    promises,
+    view::{self, ConvoyFacts, CrewReading, Ended, VesselReading},
+    ConvoyAttention, ConvoySpec, CrewWorkPhase, CrewWorkState, DiscoveredSubject, NudgeObligation, StalledCondition, TurnDeliveryStatus,
+    WorkCompletionAuthority, WorkPhase, WorkState,
 };
 
 /// How a launch ended.
@@ -150,6 +147,8 @@ pub struct UnreadableLaunch {
     pub workflow_ref: String,
     /// When it was created: its record's creation time.
     pub created_at: DateTime<Utc>,
+    /// Whether it retired, where that reads: no listing holds one that did.
+    pub retired: bool,
     pub reason: String,
 }
 
@@ -170,6 +169,12 @@ pub struct ConvoyListing {
     pub unreadable: Vec<UnreadableLaunch>,
 }
 
+impl std::fmt::Display for UnreadableLaunch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "convoy {} at {} cannot be read: {}", self.name, self.home, self.reason)
+    }
+}
+
 impl ConvoyListing {
     pub fn extend(&mut self, other: ConvoyListing) {
         self.records.extend(other.records);
@@ -179,39 +184,6 @@ impl ConvoyListing {
     /// Every launch's name, read or not.
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.records.iter().map(|record| record.name.as_str()).chain(self.unreadable.iter().map(|launch| launch.name.as_str()))
-    }
-}
-
-impl UnreadableLaunch {
-    /// The launch as an old Convoy object in `namespace`: its name, project, role and workflow, the
-    /// reason under [`crate::CONVOY_UNREADABLE_ANNOTATION`], and no status.
-    pub fn read_view(&self, namespace: &str) -> ResourceObject<Convoy> {
-        let mut labels = BTreeMap::from([
-            (PROJECT_LABEL.to_owned(), self.project.clone()),
-            (crate::labels::LAUNCH_OF_LABEL.to_owned(), self.launch_of.clone()),
-            (ROLE_LABEL.to_owned(), self.role.clone().unwrap_or_default()),
-        ]);
-        labels.retain(|_, value| !value.is_empty());
-        ResourceObject {
-            metadata: ObjectMeta {
-                name: self.name.clone(),
-                namespace: namespace.to_owned(),
-                resource_version: self.version.to_string(),
-                labels,
-                annotations: BTreeMap::from([(crate::CONVOY_UNREADABLE_ANNOTATION.to_owned(), self.reason.clone())]),
-                owner_references: Vec::new(),
-                finalizers: Vec::new(),
-                deletion_timestamp: None,
-                creation_timestamp: self.created_at,
-                merge: None,
-            },
-            spec: ConvoySpec::builder()
-                .workflow_ref(self.workflow_ref.clone())
-                .generation(self.launch)
-                .project_ref(self.project.clone())
-                .build(),
-            status: None,
-        }
     }
 }
 
@@ -275,76 +247,6 @@ impl ConvoyNotes {
     pub fn holds_delivery(&self) -> bool {
         self.delivery_held_until.is_some()
     }
-
-    /// Applies `patch` as the old status patch changed the stored status, keeping only what the
-    /// notes hold (#3108 C3'). The patch runs on `view`, the launch as its readers see it, with
-    /// these notes in place of the view's, and the notes are read back from the result. The rest
-    /// of a view is derived from the launch's records, so a patch's change to it is dropped.
-    pub fn apply<P: crate::StatusPatch<ConvoyStatus> + ?Sized>(&mut self, view: &ConvoyStatus, patch: &P) {
-        let mut status = view.clone();
-        self.write_into(&mut status);
-        patch.apply(&mut status);
-        self.read_from(&status);
-    }
-
-    /// Puts these notes into `status`, over whatever it held of them.
-    pub fn write_into(&self, status: &mut ConvoyStatus) {
-        status.attention.clone_from(&self.attention);
-        status.turn_deliveries.clone_from(&self.turn_deliveries);
-        status.nudge_obligations.clone_from(&self.nudge_obligations);
-        status.stalls.clone_from(&self.stalls);
-        status.stalled = self.stalls.oldest().cloned();
-        status.branch_subject_scan_at = self.branch_subject_scan_at;
-        status.branch_subject_scan_error.clone_from(&self.branch_subject_scan_error);
-        status.target_mismatches.clone_from(&self.target_mismatches);
-        for (work, roles) in &mut status.crew_work {
-            for (role, state) in roles {
-                let noted = self.crew.get(work).and_then(|roles| roles.get(role)).cloned().unwrap_or_default();
-                state.task_assigned = noted.task_assigned;
-                state.pending_follow_up = noted.pending_follow_up;
-                state.resumed_at = noted.resumed_at;
-                state.resume_brief_id = noted.resume_brief_id;
-                if state.phase == CrewWorkPhase::Stalled {
-                    state.message = noted.stall_report.or(state.message.take());
-                }
-            }
-        }
-    }
-
-    /// Takes these notes from `status`, as a view held them.
-    pub fn read_from(&mut self, status: &ConvoyStatus) {
-        self.attention.clone_from(&status.attention);
-        self.turn_deliveries.clone_from(&status.turn_deliveries);
-        self.nudge_obligations.clone_from(&status.nudge_obligations);
-        self.stalls.clone_from(&status.stalls);
-        self.branch_subject_scan_at = status.branch_subject_scan_at;
-        self.branch_subject_scan_error.clone_from(&status.branch_subject_scan_error);
-        self.target_mismatches.clone_from(&status.target_mismatches);
-        // A stalled crew keeps its report while it stays stalled, though another crew's declaration
-        // has since replaced the convoy's condition.
-        self.crew = status
-            .crew_work
-            .iter()
-            .map(|(work, roles)| {
-                let roles = roles
-                    .iter()
-                    .map(|(role, state)| {
-                        let noted = CrewNotes {
-                            task_assigned: state.task_assigned,
-                            pending_follow_up: state.pending_follow_up.clone(),
-                            resumed_at: state.resumed_at,
-                            resume_brief_id: state.resume_brief_id.clone(),
-                            stall_report: state.message.clone().filter(|_| state.phase == CrewWorkPhase::Stalled),
-                        };
-                        (role.clone(), noted)
-                    })
-                    .filter(|(_, noted)| *noted != CrewNotes::default())
-                    .collect::<BTreeMap<_, _>>();
-                (work.clone(), roles)
-            })
-            .filter(|(_, roles)| !roles.is_empty())
-            .collect();
-    }
 }
 
 /// The facts a read view joins to a launch.
@@ -359,6 +261,43 @@ pub struct ConvoyJoins<'a> {
 }
 
 impl ConvoyRecord {
+    /// Launch `name` as `home` asks its engine to admit it, for `spec` and as `admission` froze it:
+    /// open, unwritten, owing what its workflow and `spec`'s dispatch give its seats.
+    pub fn admitting(name: &str, home: &str, spec: ConvoySpec, admission: AdmissionDocument, at: DateTime<Utc>) -> Result<Self, String> {
+        let (of, launch) = split_launch(name).ok_or_else(|| format!("`{name}` names no reserved launch"))?;
+        let ensured = admission.provenance.contains_key(crate::ENSURED_FROM_ANNOTATION);
+        Ok(Self {
+            name: name.to_owned(),
+            home: home.to_owned(),
+            version: 0,
+            launch_of: of.to_owned(),
+            launch,
+            project: spec.project_ref,
+            workflow_ref: spec.workflow_ref,
+            promises: promises::admitted_promises(&admission.workflow_snapshot, &spec.promises, ensured),
+            admission,
+            admitted_at: at,
+            ended: None,
+            retired: false,
+            seats: BTreeMap::new(),
+            subjects: Vec::new(),
+            unlinked: Vec::new(),
+            features: spec.features,
+            title: spec.title,
+            started_by: spec.started_by,
+        })
+    }
+
+    /// The ensure it was admitted or adopted under, by name.
+    pub fn ensured_from(&self) -> Option<&str> {
+        self.admission.provenance.get(crate::ENSURED_FROM_ANNOTATION).map(String::as_str)
+    }
+
+    /// What people call it: its title, else its name.
+    pub fn called(&self) -> &str {
+        self.title.as_deref().filter(|title| !title.is_empty()).unwrap_or(&self.name)
+    }
+
     /// Whether this is a standing role's convoy.
     pub fn standing(&self) -> bool {
         self.admission.ensure_admission.is_some()
@@ -377,7 +316,7 @@ impl ConvoyRecord {
         }
     }
 
-    /// The launch as one that cannot be read, for `reason`: a record its view is composed from does
+    /// The launch as one that cannot be read, for `reason`: a record it is joined with does
     /// not decode, so its state is not known.
     pub fn unread(&self, reason: String) -> UnreadableLaunch {
         UnreadableLaunch {
@@ -390,6 +329,7 @@ impl ConvoyRecord {
             role: Some(self.role().to_owned()),
             workflow_ref: self.workflow_ref.clone(),
             created_at: self.admitted_at,
+            retired: self.retired,
             reason,
         }
     }
@@ -418,7 +358,7 @@ impl ConvoyRecord {
     }
 
     /// Whether its phase is terminal with `launches`, its works' Vessel launches at every home, as
-    /// [`Self::read_view`] derives it. Its home's notes and its live sessions are left out: they
+    /// [`Self::derive`] derives it. Its home's notes and its live sessions are left out: they
     /// never make a phase terminal.
     pub fn is_terminal(&self, launches: &[crate::vessel_records::VesselRecord]) -> bool {
         let snapshot = &self.admission.workflow_snapshot;
@@ -511,18 +451,14 @@ impl ConvoyRecord {
         view::derive(&ConvoyFacts { ended: self.end(), snapshot, vessels: &vessels, crew: &crew, standing: self.standing() })
     }
 
-    /// The launch as an old Convoy object in `namespace`, its phases derived from `joins`.
-    pub fn read_view(&self, namespace: &str, joins: ConvoyJoins<'_>) -> ResourceObject<Convoy> {
-        let snapshot = &self.admission.workflow_snapshot;
-        let derived = self.derive(&joins);
-        let notes = joins.notes.cloned().unwrap_or_default();
+    /// Each work's state: its phase as `derived`, and what its Vessel, in `works`, says of it.
+    pub fn work_states(&self, derived: &view::ConvoyReading, works: &BTreeMap<String, WorkFacts>) -> BTreeMap<String, WorkState> {
         let finished_at = self.held_end().map(|(_, at)| at);
-
-        let work = derived
+        derived
             .work
             .iter()
             .map(|(name, phase)| {
-                let facts = joins.works.get(name);
+                let facts = works.get(name);
                 let state = WorkState {
                     phase: *phase,
                     completion_authority: if *phase == WorkPhase::Complete {
@@ -537,8 +473,13 @@ impl ConvoyRecord {
                 };
                 (name.clone(), state)
             })
-            .collect();
-        let crew_work = derived
+            .collect()
+    }
+
+    /// Each seat's state, by work, then role: its phase as `derived`, with what its promises, its
+    /// record and its home's `notes` say of it.
+    pub fn crew_states(&self, derived: &view::ConvoyReading, notes: &ConvoyNotes) -> BTreeMap<String, BTreeMap<String, CrewWorkState>> {
+        derived
             .crew
             .iter()
             .map(|(work, roles)| {
@@ -586,104 +527,7 @@ impl ConvoyRecord {
                     .collect();
                 (work.clone(), roles)
             })
-            .collect();
-
-        let (disposition, message) = match &self.ended {
-            Some(Ending::Held(ConvoyEnd::Delivered { disposition }, _)) => (Some(disposition.clone()), None),
-            Some(Ending::Held(ConvoyEnd::Failed { reason } | ConvoyEnd::Abandoned { reason }, _)) => (None, Some(reason.clone())),
-            Some(Ending::NotHeld) => (None, Some(Self::END_NOT_HELD.to_owned())),
-            None => (None, None),
-        };
-        let status = ConvoyStatus {
-            naming: self.admission.naming.clone(),
-            ensure_admission: self.admission.ensure_admission.clone(),
-            phase: derived.phase,
-            subjects: self.subjects.clone(),
-            branch_subject_scan_at: notes.branch_subject_scan_at,
-            branch_subject_scan_error: notes.branch_subject_scan_error.clone(),
-            unlinked_subjects: self.unlinked.clone(),
-            stalled: notes.stalls.oldest().cloned().filter(|_| !derived.phase.is_terminal()),
-            stalls: if derived.phase.is_terminal() { crate::Stalls::default() } else { notes.stalls.clone() },
-            nudge_obligations: notes.nudge_obligations.clone(),
-            placement_decision: self.admission.placement_decision.clone(),
-            workflow_snapshot: Some(snapshot.clone()),
-            work,
-            crew_work,
-            promises: self.promises.clone(),
-            message,
-            started_at: Some(self.admitted_at),
-            finished_at,
-            disposition,
-            observed_workflow_ref: Some(self.workflow_ref.clone()),
-            turn_deliveries: notes.turn_deliveries.clone(),
-            attention: notes.attention.clone().filter(|_| derived.phase != ConvoyPhase::Landed),
-            engine_launch: Some(self.name.clone()),
-            ..ConvoyStatus::default()
-        };
-
-        let mut labels = BTreeMap::from([
-            (PROJECT_LABEL.to_owned(), self.project.clone()),
-            (ROLE_LABEL.to_owned(), self.role().to_owned()),
-            (crate::labels::LAUNCH_OF_LABEL.to_owned(), self.launch_of.clone()),
-        ]);
-        labels.retain(|_, value| !value.is_empty());
-        let document = &self.admission;
-        // What admission wrote for the launch, under the annotations its readers find it by.
-        let mut annotations = document.provenance.clone();
-        // Only an unreadable launch's view says why it is unreadable.
-        annotations.remove(crate::CONVOY_UNREADABLE_ANNOTATION);
-        if let Some(workflow) = &document.workflow_template {
-            annotations.insert(crate::WORKFLOW_SNAPSHOT_ANNOTATION.to_owned(), workflow.clone());
-        }
-        if let Some(placement) = &document.placement_snapshot {
-            annotations.insert(crate::PLACEMENT_SNAPSHOT_ANNOTATION.to_owned(), placement.clone());
-        }
-        if !document.vessel_placements.is_empty() {
-            let pins = serde_json::to_string(&document.vessel_placements).expect("vessel placement pins encode as JSON");
-            annotations.insert(crate::VESSEL_PLACEMENTS_ANNOTATION.to_owned(), pins);
-        }
-        if document.brief_artifacts {
-            annotations.insert(crate::BRIEF_ARTIFACTS_ANNOTATION.to_owned(), "true".to_owned());
-        }
-        if let Some(adopted) = &document.adopted_checkout {
-            let adopted = serde_json::to_string(adopted).expect("an observed checkout encodes as JSON");
-            annotations.insert(crate::ADOPTED_CHECKOUT_ANNOTATION.to_owned(), adopted);
-        }
-        let spec = ConvoySpec {
-            title: self.title.clone(),
-            started_by: self.started_by.clone(),
-            continuation: document.continuation.clone(),
-            workflow_ref: self.workflow_ref.clone(),
-            role: self.role().to_owned(),
-            generation: self.launch,
-            dispatching_principal_ref: document.dispatching_principal_ref.clone(),
-            inputs: document.inputs.clone(),
-            placement_policy: document.placement_policy.clone(),
-            repositories: document.repositories.clone(),
-            r#ref: document.r#ref.clone(),
-            project_ref: self.project.clone(),
-            adopted_checkout_refs: document.adopted_checkout_refs.clone(),
-            subjects: document.subjects.clone(),
-            instruction: document.instruction.clone(),
-            promises: Vec::new(),
-            features: self.features.clone(),
-        };
-        ResourceObject {
-            metadata: ObjectMeta {
-                name: self.name.clone(),
-                namespace: namespace.to_owned(),
-                resource_version: self.version.to_string(),
-                labels,
-                annotations,
-                owner_references: Vec::new(),
-                finalizers: Vec::new(),
-                deletion_timestamp: None,
-                creation_timestamp: self.admitted_at,
-                merge: None,
-            },
-            spec,
-            status: Some(status),
-        }
+            .collect()
     }
 }
 

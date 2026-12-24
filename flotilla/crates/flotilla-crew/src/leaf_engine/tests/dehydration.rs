@@ -154,7 +154,7 @@ async fn a_vessel_at_work_is_not_suspended() {
 async fn a_crew_mid_turn_is_not_suspended() {
     let (case, provider, loop_task) = metered_coder(Processes::Harness, TerminalAttentionState::Working).await;
     elapse(u64::try_from(TURN_INACTIVITY_BOUND.num_seconds()).expect("bound") + 10, &loop_task).await;
-    let stalls = case.status().await.stalls;
+    let stalls = case.convoy().notes.stalls;
     assert!(
         stalls.iter().any(|stall| stall.evidence.starts_with("turn inactivity bound exceeded")),
         "the hung turn was not judged: {stalls:?}"

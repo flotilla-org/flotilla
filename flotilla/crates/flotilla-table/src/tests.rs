@@ -27,6 +27,8 @@ fn convoys(table: &str) -> DescribedSource {
     decoder.feed(&fixture("convoys.ndjson"));
     while let Some(message) = decoder.next().or_else(|| decoder.finish()) {
         let _ = source.receive(message.expect("recorded message decodes"));
+        // Its columns known, the source asks for the watch again, for its lists of values.
+        let _ = source.poll_request();
     }
     assert!(source.status().synced, "the recording ends synced");
     source
@@ -60,13 +62,13 @@ fn names(text: &str) -> Vec<&str> {
 /// A budget no test run reaches: each drain stops when its events run out, never on the clock.
 const NO_BUDGET: Duration = Duration::from_secs(3600);
 
-const NEWEST_FIRST: [&str; 6] = ["convoy-5f6a", "convoy-4e5b", "convoy-3d4c", "convoy-2c3d", "convoy-1b2e", "convoy-0a1f"];
+const NEWEST_FIRST: [&str; 6] = ["convoy-5f6a#16", "convoy-4e5b#13", "convoy-3d4c#10", "convoy-2c3d#7", "convoy-1b2e#4", "convoy-0a1f#1"];
 
 #[test]
 fn convoys_print_with_the_view_files_columns_and_sort() {
     let text = printed(&mut convoys("convoys"), "convoys", &["--format", "aligned"]);
     let header: Vec<&str> = text.lines().next().unwrap().split_whitespace().collect();
-    assert_eq!(header, ["Name", "Phase", "Namespace", "Created"], "{text}");
+    assert_eq!(header, ["Name", "Phase", "Namespace", "Created", "Project", "Title", "Role", "Message", "Host"], "{text}");
     assert_eq!(names(&text), NEWEST_FIRST, "{text}");
     let failed = text.lines().find(|line| line.starts_with("convoy-3d4c")).unwrap();
     assert_eq!(failed.split_whitespace().collect::<Vec<_>>()[1..3], ["Failed", "flotilla"], "{text}");
@@ -75,11 +77,11 @@ fn convoys_print_with_the_view_files_columns_and_sort() {
 
     let tsv = printed(&mut convoys("convoys"), "convoys", &["--format", "tsv"]);
     let lines: Vec<&str> = tsv.lines().collect();
-    assert_eq!(lines[0], "metadata.name\tstatus.phase\tmetadata.namespace\tmetadata.creationTimestamp");
+    assert_eq!(lines[0], "metadata.name\tstatus.phase\tmetadata.namespace\tmetadata.creationTimestamp\tspec.project_ref\tspec.title\tspec.role\tstatus.message\thost");
     assert_eq!(names(&tsv), NEWEST_FIRST, "{tsv}");
-    let landed: Vec<&str> = lines.iter().find(|line| line.starts_with("convoy-1b2e")).unwrap().split('\t').collect();
-    assert_eq!(landed[..3], ["convoy-1b2e", "Landed", "flotilla"]);
-    assert!(landed[3].starts_with("20") && landed[3].ends_with('Z'), "raw RFC 3339: {landed:?}");
+    let landing: Vec<&str> = lines.iter().find(|line| line.starts_with("convoy-1b2e")).unwrap().split('\t').collect();
+    assert_eq!(landing[..3], ["convoy-1b2e#4", "Landing", "flotilla"]);
+    assert!(landing[3].starts_with("20") && landing[3].ends_with('Z'), "raw RFC 3339: {landing:?}");
 
     let json: Json = serde_json::from_str(&printed(&mut convoys("convoys"), "convoys", &["--format", "json"])).expect("json");
     // The global `--json` asks for the same; an explicit `--format` wins.
@@ -91,17 +93,17 @@ fn convoys_print_with_the_view_files_columns_and_sort() {
     let rows = json.as_array().expect("an array of rows");
     assert_eq!(rows.len(), 6);
     let fields: Vec<&String> = rows[0].as_object().unwrap().keys().collect();
-    assert_eq!(fields.len(), 4, "{json}");
-    assert_eq!(rows[0]["metadata.name"], "convoy-5f6a");
+    assert_eq!(fields.len(), 9, "{json}");
+    assert_eq!(rows[0]["metadata.name"], "convoy-5f6a#16");
 }
 
 #[test]
 fn flags_patch_the_view() {
     let text =
-        printed(&mut convoys("convoys"), "convoys", &["--format", "tsv", "--sort", "metadata.name", "--where", "status.phase==Landed"]);
-    assert_eq!(names(&text), ["convoy-1b2e"], "{text}");
-    let text = printed(&mut convoys("convoys"), "convoys", &["--format", "tsv", "--columns", "metadata.name,metadata.labels"]);
-    assert!(text.starts_with("metadata.name\tmetadata.labels\n"), "{text}");
+        printed(&mut convoys("convoys"), "convoys", &["--format", "tsv", "--sort", "metadata.name", "--where", "status.phase==Landing"]);
+    assert_eq!(names(&text), ["convoy-1b2e#4"], "{text}");
+    let text = printed(&mut convoys("convoys"), "convoys", &["--format", "tsv", "--columns", "metadata.name,spec.issues"]);
+    assert!(text.starts_with("metadata.name\tspec.issues\n"), "{text}");
     // The default view by name is the view file; a view the table lacks is an error.
     let text = printed(&mut convoys("convoys"), "convoys", &["--format", "tsv", "--view", "default"]);
     assert_eq!(names(&text), NEWEST_FIRST, "{text}");
@@ -119,10 +121,10 @@ fn a_table_with_no_view_file_prints_binnacles_default_view() {
     // The same rows under a table name with no view file: the nested columns hidden, the key
     // and state columns leading, the rest in the description's order, the rows as served.
     let text = printed(&mut convoys("vessels"), "vessels", &["--format", "tsv"]);
-    assert_eq!(
-        text.lines().next().unwrap(),
-        "metadata.name\tstatus.phase\tmetadata.namespace\tmetadata.resourceVersion\tmetadata.creationTimestamp\tmetadata.deletionTimestamp"
-    );
+    let header: Vec<&str> = text.lines().next().unwrap().split('\t').collect();
+    assert_eq!(header[..4], ["metadata.name", "status.phase", "address", "metadata.namespace"], "{text}");
+    assert_eq!(header.last(), Some(&"unreadable"), "{text}");
+    assert!(!header.contains(&"spec.issues") && !header.contains(&"ensure_admission"), "{text}");
     let mut served = NEWEST_FIRST;
     served.sort();
     assert_eq!(names(&text), served, "{text}");
@@ -216,10 +218,10 @@ fn inline(events: Vec<Option<TermEvent>>) -> (Exit, Vec<String>, String) {
 fn inline_enter_chooses_the_focused_row_and_q_leaves_choosing_nothing() {
     let (exit, chosen, screen) = inline(vec![key(KeyCode::Enter)]);
     assert!(matches!(exit, Exit::Chosen(_)));
-    assert_eq!(chosen, ["convoy-5f6a"], "the newest convoy is first");
+    assert_eq!(chosen, ["convoy-5f6a#16"], "the newest convoy is first");
     assert!(screen.contains("convoy-0a1f"), "the rows stay behind: {screen}");
     let (_, chosen, _) = inline(vec![key(KeyCode::Down), key(KeyCode::Down), key(KeyCode::Enter)]);
-    assert_eq!(chosen, ["convoy-3d4c"]);
+    assert_eq!(chosen, ["convoy-3d4c#10"]);
     let (exit, chosen, screen) = inline(vec![key(KeyCode::Char('q'))]);
     assert_eq!(exit, Exit::Left);
     assert!(chosen.is_empty());
@@ -247,7 +249,7 @@ fn inline_sorts_by_the_focused_column() {
     let (_, chosen, screen) = inline(vec![key(KeyCode::Char('s')), key(KeyCode::Char('s')), key(KeyCode::Enter)]);
     ascending.reverse();
     assert_eq!(shown(&screen), ascending, "{screen}");
-    assert_eq!(chosen, ["convoy-5f6a"], "focus stays on its row through the sort");
+    assert_eq!(chosen, ["convoy-5f6a#16"], "focus stays on its row through the sort");
 }
 
 #[test]
@@ -256,6 +258,6 @@ fn inline_filters_the_rows_to_the_quick_filters_matches() {
     events.extend(typed("3d4c"));
     events.extend([key(KeyCode::Enter), key(KeyCode::Enter)]);
     let (exit, chosen, screen) = inline(events);
-    assert_eq!(shown(&screen), ["convoy-3d4c"], "{screen}");
-    assert_eq!(chosen, ["convoy-3d4c"], "{exit:?}: {screen}");
+    assert_eq!(shown(&screen), ["convoy-3d4c#10"], "{screen}");
+    assert_eq!(chosen, ["convoy-3d4c#10"], "{exit:?}: {screen}");
 }

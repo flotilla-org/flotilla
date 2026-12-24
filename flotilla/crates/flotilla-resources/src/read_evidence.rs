@@ -115,21 +115,6 @@ pub fn explain_unmet_expectation(expectation: UnmetSettlementExpectation) -> Exp
         UnmetSettlementExpectation::InvalidCondition { subject, message } => {
             ExplainedUnmetExpectation { reason: "invalid_condition".to_string(), subject, detail: message }
         }
-        UnmetSettlementExpectation::MissingObservedRef { reference } => ExplainedUnmetExpectation {
-            reason: "missing_observation".to_string(),
-            subject: format!("remote_ref/{reference}"),
-            detail: "the claimed ref has not been observed through Git transport".to_string(),
-        },
-        UnmetSettlementExpectation::StaleObservedRef { reference, observed_at } => ExplainedUnmetExpectation {
-            reason: "stale_evidence".to_string(),
-            subject: format!("remote_ref/{reference}"),
-            detail: format!("observed at {observed_at}"),
-        },
-        UnmetSettlementExpectation::ObservedDigestMismatch { reference, claimed, observed } => ExplainedUnmetExpectation {
-            reason: "digest_mismatch".to_string(),
-            subject: format!("remote_ref/{reference}"),
-            detail: format!("claim names {claimed}, observed {observed}"),
-        },
     }
 }
 /// Maximum age of checkout evidence used to settle or tear down a convoy.

@@ -83,7 +83,6 @@ async fn launch_crew(
     let convoy = admit_convoy(
         daemon,
         flotilla_engine_convoys_testkit::convoy(
-            NAMESPACE,
             name,
             ConvoySpec::builder().workflow_ref("test".into()).project_ref(NAMESPACE.into()).build(),
             flotilla_engine_convoys_testkit::single_agent("coder"),
@@ -645,7 +644,6 @@ async fn a_session_made_before_its_launch_runs_stays_live_until_the_launch_ends(
     let convoy = admit_convoy(
         &crew.daemon,
         flotilla_engine_convoys_testkit::convoy(
-            NAMESPACE,
             "early",
             ConvoySpec::builder().workflow_ref("test".into()).project_ref(NAMESPACE.into()).build(),
             flotilla_engine_convoys_testkit::single_agent("coder"),
@@ -1213,7 +1211,6 @@ async fn a_message_waiting_on_a_crews_phase_settles_when_its_session_or_its_note
     let watched = admit_convoy(
         &crew.daemon,
         flotilla_engine_convoys_testkit::convoy(
-            NAMESPACE,
             "watched",
             ConvoySpec::builder().workflow_ref("test".into()).project_ref(NAMESPACE.into()).build(),
             flotilla_engine_convoys_testkit::single_agent("coder"),
