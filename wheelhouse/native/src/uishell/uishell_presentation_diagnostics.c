@@ -402,12 +402,15 @@ uishell_idle_frame_diagnostics(void)
   if(rd_state->first_window_state == &rd_nil_window_state) { return 0; }
   B32 ok = 1;
   rd_state->frame_replay.prepare_window = uishell_idle_frame_prepare;
-  // Startup settles: its loads, layout and animations finish, within 10 s.
+  // Startup settles: its loads, layout and animations finish, within 10 s. A
+  // run can build nothing with an animation unfinished, as the first drops the
+  // requests startup left; the frame that closes the run then asks for more.
   U64 settle_begin = now_time_us(), settle_builds = 0;
   for(;;)
   {
     U64 builds = uishell_idle_frame_run(500000);
-    if(builds == 0 || now_time_us()-settle_begin > 10000000) { break; }
+    B32 settled = builds == 0 && rd_state->frame_requester_file == 0;
+    if(settled || now_time_us()-settle_begin > 10000000) { break; }
     settle_builds += builds;
   }
   fprintf(stderr, "idle frames: startup built %llu frames over %llu ms\n",
