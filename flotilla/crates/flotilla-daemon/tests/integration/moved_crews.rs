@@ -25,6 +25,7 @@ use crate::{
     message_delivery::operator_message,
     session_logs::shipped_log,
     standing_rolls::{Standing, FEEDER, TERMINAL},
+    unreadable_records::session_state,
 };
 
 /// Longer than any wait here.
@@ -288,9 +289,9 @@ fn thread_of(launch: &str) -> String {
 }
 
 /// Sends the crew of `convoy` message `name`, as its operator at `from`.
-pub(crate) async fn tell(from: &TestDaemon, convoy: &str, name: &str, body: &str) {
+async fn tell(from: &TestDaemon, convoy: &str, name: &str, body: &str) {
     let applied = from.execute(message_to(convoy, name, body)).await;
-    assert!(!matches!(applied, CommandValue::Error { .. }), "{name} is admitted: {applied:?}");
+    assert!(matches!(applied, CommandValue::ResourceObject(_)), "{name} is admitted: {applied:?}");
 }
 
 /// The command that sends the crew of `convoy` message `name`.
@@ -320,6 +321,14 @@ async fn status(daemon: &TestDaemon, name: &str) -> (String, String) {
     let shown =
         daemon.list::<Message>().await.into_iter().find(|message| message.metadata.name.ends_with(name)).expect("the message is listed");
     (text(&row, "state").to_owned(), shown.status.and_then(|status| status.reason).unwrap_or_default())
+}
+
+/// `daemon` started again with `state` written as the state of session `name`, and the one it had.
+async fn with_session_state(daemon: TestDaemon, name: &str, state: &str) -> (TestDaemon, String) {
+    let dir = daemon.config_dir();
+    let stopped = daemon.stop().await;
+    let was = session_state(&dir, name, state);
+    (stopped.start().await, was)
 }
 
 /// The text of message `name`: its own, as no other message's is part of it.
@@ -560,6 +569,33 @@ async fn a_message_waits_for_a_host_that_went_down_before_its_launch_was_seen_to
     role.old_uplink.now_serves(Serves::Promptly);
     role.old.fleet = old.start().await;
     role.received_once_by(&moved, &["sent-since", "waiting"]).await;
+}
+
+// Behaviour: a crew's earlier launch whose session a build can't read may have taken its messages up,
+// so they wait, and no other crew's do. Once the session reads they are taken up, once.
+#[tokio::test(start_paused = true)]
+async fn an_earlier_launch_that_cannot_be_read_holds_up_its_own_crews_messages_alone() {
+    let mut role = Move::ready(TERMINAL, "").await;
+    let other = role.old.fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    launched(&role.old.fleet, &other, "").await;
+    let (first, _) = role.launched(&role.old.fleet).await;
+    role.roll().await;
+    let (moved, _) = role.launched(&role.new).await;
+    role.send("before").await;
+    assert_eq!(role.received("before").await, moved);
+
+    let ended;
+    (role.old.fleet, ended) = with_session_state(role.old.fleet, &first, "zz").await;
+    (role.new, _) = with_session_state(role.new, &first, "zz").await;
+    role.tell_from(&role.new, "to-the-moved").await;
+    role.send_to(&other, "to-the-other").await;
+    role.received("to-the-other").await;
+    tokio::time::sleep(LONG_TURN * 3).await;
+    role.undelivered("to-the-moved").await;
+
+    (role.old.fleet, _) = with_session_state(role.old.fleet, &first, &ended).await;
+    (role.new, _) = with_session_state(role.new, &first, &ended).await;
+    role.received_once_by(&moved, &["to-the-moved"]).await;
 }
 
 // Behaviour: a launch that could not read its crew's memory files says so, and does not go on to
