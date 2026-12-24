@@ -30,6 +30,9 @@ pub struct PickerChipView {
     /// it stays where it is.
     pub longest: Text,
     pub longest_own: Text,
+    /// No answer changes it, so what is after it on its line can go right
+    /// after it.
+    pub steady: u32,
 }
 
 #[repr(C)]
@@ -184,6 +187,7 @@ impl Shown {
             text: Text::borrowed(&chip.text),
             longest: Text::borrowed(&chip.longest),
             longest_own: Text::borrowed(&chip.longest_own),
+            steady: chip.steady as u32,
             own: chip.own as u32,
             open: chip.open as u32,
         };

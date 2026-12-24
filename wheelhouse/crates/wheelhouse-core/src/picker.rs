@@ -227,6 +227,8 @@ pub struct Form {
     /// The daemon asked, as `flotilla`'s arguments.
     daemon: Vec<String>,
     origin: Option<String>,
+    /// The project flotilla uses when none is chosen and the picker was opened in none.
+    usual_project: Option<String>,
     project: Option<String>,
     workflow: Option<String>,
     chosen: Chosens,
@@ -260,6 +262,7 @@ impl Form {
             place,
             daemon: Vec::new(),
             origin,
+            usual_project: None,
             project: None,
             workflow: None,
             chosen: Chosens::new(),
@@ -304,6 +307,9 @@ impl Form {
         if request == self.request(None) {
             if let Ok(preview) = &answer {
                 self.known = Some(preview.clone());
+                if self.project.is_none() {
+                    self.usual_project = preview.field(PROJECT).and_then(Field::text);
+                }
             }
             self.undone.clear();
             self.answer = Some((request, answer));
@@ -501,8 +507,7 @@ impl Form {
 
     /// The project the start goes to: the one chosen, or `+` was pressed in, or flotilla's own.
     fn project_name(&self) -> Option<String> {
-        let flotillas = || self.known.as_ref().and_then(|known| known.field(PROJECT)).and_then(Field::text);
-        self.project.clone().or_else(|| self.origin.clone()).or_else(flotillas)
+        self.project.clone().or_else(|| self.origin.clone()).or_else(|| self.usual_project.clone())
     }
 
     /// The person's choices, less `without`'s.

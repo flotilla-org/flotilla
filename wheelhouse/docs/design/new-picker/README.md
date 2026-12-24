@@ -43,7 +43,8 @@ Terminal and Empty workspace are Wheelhouse's own, and need no answer.
   colour, here and under the message box. Its row says "your pick", or "from
   last time", and has its Undo. All others are in the secondary grey, and say why they are what they are.
 - Under the message box are the project and the model of each agent, whatever
-  is chosen. A model that is not set says so there.
+  is chosen, the model right after the project. A model that is not set says so
+  there.
 - A model picked with no harness brings the harness that goes with it, which
   flotilla names in the model's option. It is sent with the model, so the start
   uses the one shown. It is no pick: it has no Undo, changes with the model, and
@@ -53,7 +54,7 @@ Terminal and Empty workspace are Wheelhouse's own, and need no answer.
   likelier, until the start settles it.
 - One preview runs at a time. While an answer is due, each value stays as it
   was, dimmed. When flotilla cannot be reached, a value the person did not
-  choose shows as "…".
+  choose shows as "…", but for the project, which no answer changes.
 - A menu lies over the page. What a choice changed, and what a start would be
   refused for, are said under the options, so nothing moves for them.
 - For an open row the person chose, the picker also asks for a preview without

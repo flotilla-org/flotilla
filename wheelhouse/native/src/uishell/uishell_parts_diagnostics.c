@@ -291,9 +291,10 @@ uishell_diag_places(Arena *arena, UI_Box *root)
 
 // How many of the boxes that were at `before` are somewhere else, or are
 // controls that are gone. A box may grow wider where it is, and a link or an
-// arrow goes with the text it follows.
+// arrow goes with the text it follows. What is in `asked`, or the nil box, may
+// move: the person changed what is before it.
 internal U64
-uishell_diag_places_moved(UIShell_DiagPlaces before, UI_Box *root, char *after)
+uishell_diag_places_moved(UIShell_DiagPlaces before, UI_Box *root, UI_Box *asked, char *after)
 {
   U64 moved = 0;
   for(U64 i = 0; i < before.count; i += 1)
@@ -304,6 +305,9 @@ uishell_diag_places_moved(UIShell_DiagPlaces before, UI_Box *root, char *after)
     Rng2F32 was = before.v[i].rect, is = shift_2f32(b->rect, sub_2f32(root->view_off, before.off));
     B32 gone = ui_box_is_nil(b);
     if(gone && !control) { continue; }
+    B32 may_move = 0;
+    for(UI_Box *up = b; !ui_box_is_nil(up) && !may_move; up = up->parent) { may_move = up == asked; }
+    if(may_move) { continue; }
     if(!gone && was.x0 == is.x0 && was.y0 == is.y0 && was.y1 == is.y1) { continue; }
     moved += 1;
     if(moved <= 4)
@@ -522,7 +526,7 @@ uishell_page_parts_diagnostics(RD_WindowState *ws)
       {
         uishell_parts_diag_click(d, center_2f32(uishell_parts_diag_box(clicks[i])->rect));
         cut += uishell_diag_labels_cut(&look, root, after[i]);
-        moved += uishell_diag_places_moved(still, root, after[i]);
+        moved += uishell_diag_places_moved(still, root, &ui_nil_box, after[i]);
       }
       scratch_end(scratch);
     }

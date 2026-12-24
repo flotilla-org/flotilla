@@ -50,6 +50,8 @@ pub struct Chip {
     /// The longest it can show, not picked and picked, so what is after it stays where it is.
     pub longest: String,
     pub longest_own: String,
+    /// No answer changes it, so what is after it on its line can go right after it.
+    pub steady: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -227,6 +229,7 @@ impl Form {
             open,
             longest: said(&if project { longest.clone() } else { format!("Usually {longest}") }),
             longest_own: said(&longest),
+            steady: project,
         }
     }
 
@@ -239,6 +242,7 @@ impl Form {
             Some(chosen) => chosen.values.iter().map(|value| named(field, value)).collect::<Vec<_>>().join(", "),
             None => self.project.as_deref().map(|project| named(field, project)).unwrap_or_default(),
         };
+        let project = self.project_name().filter(|_| key == PROJECT);
         // The last answer's, until the next is here.
         let flotillas = || match (reached, self.goes_with(&key)) {
             (false, _) => UNKNOWN.to_owned(),
@@ -257,7 +261,8 @@ impl Form {
             value: match (own, kind) {
                 (true, _) => own_value(),
                 (false, RowKind::Text) => String::new(),
-                (false, _) => flotillas(),
+                // Undoing a project goes back to one that is known, so no answer changes it.
+                (false, _) => project.map_or_else(flotillas, |project| named(field, &project)),
             },
             ..Row::default()
         };

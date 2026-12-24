@@ -98,7 +98,8 @@ from where the last frame had it, so it is built first of all.
 
 Nothing on a page moves unless the person asked for it. A menu lies over the
 page. A row keeps its height and a chip its place whatever they say: leave room
-for the longest. What a page says about a choice goes under everything else.
+for the longest. What only the person changes needs none, as they
+asked for what moves then. What a page says about a choice goes under everything else.
 
 `uishell_parts_diagnostics.c` has two checks any page's diagnostics can run,
 at the widths, text sizes and display scales it chooses:
@@ -106,4 +107,4 @@ at the widths, text sizes and display scales it chooses:
 | Check | Counts |
 |---|---|
 | `uishell_diag_labels_cut` | The labels cut off while their row has room for them |
-| `uishell_diag_places`, then `uishell_diag_places_moved` | The boxes that are elsewhere, or controls that are gone, after a menu opens, a value is chosen or an answer comes |
+| `uishell_diag_places`, then `uishell_diag_places_moved` | The boxes that are elsewhere, or controls that are gone, after a menu opens, a value is chosen or an answer comes. What is in `asked` may move |

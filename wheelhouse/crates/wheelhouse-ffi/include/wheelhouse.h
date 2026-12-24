@@ -2862,6 +2862,9 @@ typedef struct {
   // it stays where it is.
   WheelhouseText longest;
   WheelhouseText longest_own;
+  // No answer changes it, so what is after it on its line can go right
+  // after it.
+  uint32_t steady;
 } WheelhousePickerChip;
 
 typedef struct {

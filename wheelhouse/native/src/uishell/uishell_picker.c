@@ -426,24 +426,29 @@ uishell_picker_composer(UIShell_PickerPage *p, WheelhousePicker *shown)
   F32 text_h = Max(field.height, 2*l->line), go = l->control_h, room = w - 2*l->space_s;
   String8 options = str8_lit("Options");
   F32 options_w = uishell_chip_width(l, options), end_w = options_w + l->space_s + go;
-  // Each chip's place leaves room for the longest it can say, so choosing
-  // moves neither the ones after it nor Options and Start, at the end.
+  // A line has room for the longest each of its chips can say, so no choice
+  // or answer moves one to another line, nor Options and Start, at the end.
   F32 *needs = push_array(p->scratch, F32, shown->chip_count + 1);
   Vec2F32 *places = push_array(p->scratch, Vec2F32, shown->chip_count + 1);
-  F32 x = 0, y = l->space_m + text_h + l->space_s;
+  F32 x = 0, most = 0, y = l->space_m + text_h + l->space_s;
   for(U64 i = 0; i <= shown->chip_count; i += 1)
   {
-    B32 last = i == shown->chip_count;
+    const WheelhousePickerChip *chip = i < shown->chip_count ? &shown->chips[i] : 0;
     needs[i] = end_w;
-    if(!last)
+    if(chip)
     {
-      const WheelhousePickerChip *chip = &shown->chips[i];
       UIShell_Chip picked = {.label = uishell_sidebar_string(chip->longest_own), .picked = 1};
       needs[i] = Min(room, Max(uishell_chip_width(l, uishell_sidebar_string(chip->longest)), uishell_chip_value_width(l, &picked)));
     }
-    if(x > 0 && x + needs[i] > room) { x = 0; y += l->control_h; }
+    if(most > 0 && most + needs[i] > room) { x = most = 0; y += l->control_h; }
     places[i] = v2f32(l->space_s + x, y);
-    x += needs[i];
+    most += needs[i] + l->space_xs;
+    if(chip && chip->steady)
+    {
+      UIShell_Chip now = {.label = uishell_sidebar_string(chip->text), .picked = chip->own};
+      needs[i] = Min(needs[i], uishell_chip_value_width(l, &now));
+    }
+    x += needs[i] + l->space_xs;
   }
   F32 card_h = y + l->control_h + l->space_s, end_x = w - l->space_s - end_w;
   UI_Box *card = uishell_card(l, p->root, r2f32p(p->x0, p->y, p->x1, p->y + card_h), l->surface, str8_lit("picker_message"), 0);

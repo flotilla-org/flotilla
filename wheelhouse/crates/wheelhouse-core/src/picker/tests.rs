@@ -286,6 +286,25 @@ fn the_chips_are_the_project_and_the_model_whatever_is_chosen() {
 }
 
 #[test]
+fn no_answer_changes_the_project() {
+    for origin in [Origin::Project("flotilla".into()), Origin::Outside] {
+        let mut form = Form::new(&origin, "flotilla".into());
+        answer(&mut form);
+        form.choose_workflow("talk", &Memory::default());
+        form.toggle_options();
+        answer(&mut form);
+        let before = says(&form, "Project").0;
+        form.choose(PROJECT, "fleet", &Memory::default()).unwrap();
+        assert_eq!(says(&form, "Project").0, "Fleet");
+        answer(&mut form);
+        form.undo(PROJECT, &Memory::default());
+        assert_eq!(says(&form, "Project").0, before, "at once");
+        form.answered(form.request(None), Err("no daemon".into()));
+        assert_eq!(says(&form, "Project").0, before, "with flotilla unreachable too");
+    }
+}
+
+#[test]
 fn undoing_a_choice_says_what_it_goes_back_to() {
     let mut form = on("talk", &Memory::default());
     form.choose("harness=code", CLAUDE, &Memory::default()).unwrap();

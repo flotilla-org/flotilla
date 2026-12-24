@@ -422,10 +422,12 @@ uishell_picker_diag_layout(UIShell_PickerDiag *d, U64 *cut, U64 *moved)
   {
     String8 id = i == 0 ? str8_lit("###picker_more_chip") : push_str8f(scratch.arena, "###picker_%s", opens[i]);
     if(!uishell_picker_diag_click(d, id)) { *moved += 1; fprintf(stderr, "  no %s\n", opens[i]); continue; }
-    *moved += uishell_diag_places_moved(still, uishell_parts_diag_box(page), (char *)push_str8f(scratch.arena, "with %s open", opens[i]).str);
+    *moved += uishell_diag_places_moved(still, uishell_parts_diag_box(page), &ui_nil_box, (char *)push_str8f(scratch.arena, "with %s open", opens[i]).str);
     uishell_picker_diag_click(d, id);
   }
-  // A pick of each kind and its Undo, before and after flotilla answers.
+  // A pick of each kind and its Undo, before and after flotilla answers,
+  // refuses or can't be reached. Only the model may move, and only as another
+  // project is picked before it.
   struct { char *row; char *choice; char *what; } picks[] =
   {
     {"project", "wheelhouse", "a project"},
@@ -433,22 +435,25 @@ uishell_picker_diag_layout(UIShell_PickerDiag *d, U64 *cut, U64 *moved)
     {"harness=code", "claude-code", "a harness"},
     {"placement", "b3 (dedicated box)", "a machine"},
   };
-  for EachElement(i, picks) for EachIndex(refused, 2)
+  for EachElement(i, picks) for EachIndex(how, 3)
   {
     uishell_picker_diag_state(d, UIShell_PickerShot_NothingChosen);
     still = uishell_diag_places(scratch.arena, uishell_parts_diag_box(page));
-    char *steps[] = {"picked", "undone"};
+    char *steps[] = {"picked", "undone"}, *says[] = {"answers", "refuses", "is unreachable"};
     for EachElement(s, steps)
     {
       uishell_picker_canned.waiting = 1;
-      uishell_picker_canned.no_machine = refused && s == 0;
+      uishell_picker_canned.no_machine = how == 1 && s == 0;
       B32 done = s == 0 ? uishell_picker_diag_choose(d, push_str8f(scratch.arena, "###picker_%s_setting", picks[i].row), str8_cstring(picks[i].choice))
                         : uishell_picker_diag_click(d, push_str8f(scratch.arena, "###picker_%s_undo_link", picks[i].row));
       if(!done) { *moved += 1; fprintf(stderr, "  %s can't be %s\n", picks[i].what, steps[s]); }
-      *moved += uishell_diag_places_moved(still, uishell_parts_diag_box(page), (char *)push_str8f(scratch.arena, "%s %s, flotilla asked", picks[i].what, steps[s]).str);
+      UI_Box *asked = i == 0 ? uishell_parts_diag_box(str8_lit("###picker_model=code_chip")) : &ui_nil_box;
+      *moved += uishell_diag_places_moved(still, uishell_parts_diag_box(page), asked, (char *)push_str8f(scratch.arena, "%s %s, flotilla asked", picks[i].what, steps[s]).str);
+      still = uishell_diag_places(scratch.arena, uishell_parts_diag_box(page));
       uishell_picker_canned.waiting = 0;
+      uishell_picker_canned.unreachable = how == 2 && s == 0;
       uishell_picker_diag_frames(d, 3);
-      *moved += uishell_diag_places_moved(still, uishell_parts_diag_box(page), (char *)push_str8f(scratch.arena, "%s %s, flotilla %s", picks[i].what, steps[s], refused && s == 0 ? "refuses" : "answered").str);
+      *moved += uishell_diag_places_moved(still, uishell_parts_diag_box(page), &ui_nil_box, (char *)push_str8f(scratch.arena, "%s %s, flotilla %s", picks[i].what, steps[s], says[s == 0 ? how : 0]).str);
     }
   }
   uishell_picker_canned.no_machine = 0;
@@ -532,6 +537,20 @@ uishell_picker_page_diagnostics(RD_WindowState *ws)
               fnt_tag_match(said->next->font, rd_font_from_slot(RD_FontSlot_Icons)), "under the message box a picked model is heavier, with no words after it");
     uishell_picker_diag_click(d, str8_lit("###picker_model=code_undo_link"));
     PageCheck(!uishell_picker_diag_shows(str8_lit("your pick")) && uishell_picker_diag_shows(str8_lit("Usually astra")), "Undo leaves the model to flotilla");
+  }
+
+  uishell_picker_diag_state(d, UIShell_PickerShot_NothingChosen);
+  {
+    char *projects[] = {"flotilla", "wheelhouse"};
+    B32 beside = 1;
+    for EachElement(i, projects)
+    {
+      if(i == 1) { uishell_picker_diag_choose(d, str8_lit("###picker_project_setting"), str8_cstring(projects[i])); uishell_picker_diag_frames(d, 3); }
+      UI_Box *project = uishell_parts_diag_box(str8_lit("###picker_project_chip")), *model = uishell_parts_diag_box(str8_lit("###picker_model=code_chip"));
+      F32 gap = model->rect.x0 - project->rect.x1;
+      beside &= project->rect.y0 == model->rect.y0 && gap >= 0 && gap <= d->font_size;
+    }
+    PageCheck(beside, "the model is right after the project, whichever is picked");
   }
 
   uishell_picker_diag_state(d, UIShell_PickerShot_NothingChosen);
