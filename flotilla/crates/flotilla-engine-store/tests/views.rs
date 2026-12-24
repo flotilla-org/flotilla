@@ -61,7 +61,10 @@ async fn a_read_at_a_writes_token_sees_that_write() {
     sessions.create("before", agent_session_request().into(), &MemoryAgentSessionWorld::default(), Timestamp(1)).expect("session");
     let views = views(&service);
     let partition = views.partition("alpha").expect("alpha's partition");
-    assert_eq!(partition.get::<Resource<AgentSession>>("before").as_deref(), stored::<AgentSession>(&service, "alpha", "before").as_ref());
+    assert_eq!(
+        partition.get::<Resource<AgentSession>>("before").expect("read").as_deref(),
+        stored::<AgentSession>(&service, "alpha", "before").as_ref()
+    );
 
     let created = sessions
         .create("session", agent_session_request().into(), &MemoryAgentSessionWorld::default(), Timestamp(2))
@@ -69,7 +72,7 @@ async fn a_read_at_a_writes_token_sees_that_write() {
         .resource
         .version();
     views.at_least(&Tokens::from_iter([Token::new("alpha", created.0)])).await;
-    let held = views.partition("alpha").expect("partition").get::<Resource<AgentSession>>("session");
+    let held = views.partition("alpha").expect("partition").get::<Resource<AgentSession>>("session").expect("read");
     assert_eq!(held.as_deref(), stored::<AgentSession>(&service, "alpha", "session").as_ref());
 
     let messages = Home::<Message, MessageLog>::with_log("alpha", MessageLog::new(service.store())).expect("message home");
@@ -77,7 +80,7 @@ async fn a_read_at_a_writes_token_sees_that_write() {
     let version = messages.create(&name, spec, &MemoryMessageWorld::default(), Timestamp(3)).expect("message").resource.version();
     views.at_least(&Tokens::from_iter([Token::new("alpha", version.0)])).await;
     let partition = views.partition("alpha").expect("partition");
-    assert_eq!(partition.get::<Resource<Message>>(&name).as_deref(), stored::<Message>(&service, "alpha", &name).as_ref());
+    assert_eq!(partition.get::<Resource<Message>>(&name).expect("read").as_deref(), stored::<Message>(&service, "alpha", &name).as_ref());
     assert!(partition.watermark() >= version.0);
 }
 
@@ -116,9 +119,9 @@ async fn another_homes_records_are_held_in_its_own_partition() {
         .version();
     replicate(&beta, &alpha);
     views.at_least(&Tokens::from_iter([Token::new("beta", version.0)])).await;
-    let held = views.partition("beta").expect("beta's partition").get::<Resource<AgentSession>>("remote");
+    let held = views.partition("beta").expect("beta's partition").get::<Resource<AgentSession>>("remote").expect("read");
     assert_eq!(held.as_deref(), stored::<AgentSession>(&alpha, "beta", "remote").as_ref());
-    assert_eq!(views.partition("alpha").map(|partition| partition.every::<Resource<AgentSession>>().count()).unwrap_or(0), 0);
+    assert!(views.read().expect("read").every::<Resource<AgentSession>>("alpha").is_empty());
 }
 
 // Behaviour: a subscriber woken by the views reads what woke it: the wake names the record and
@@ -147,7 +150,7 @@ async fn a_woken_subscriber_reads_the_change_that_woke_it() {
         [(identity, version.0)],
         "a Message is no AgentSession: only the session wakes it"
     );
-    let held = views.read().expect("read").get::<Resource<AgentSession>>("session", "alpha");
+    let held = views.read().expect("read").get::<Resource<AgentSession>>("session", "alpha").expect("read");
     assert_eq!(held.map(|session| session.version()), Some(version));
 }
 
@@ -262,5 +265,49 @@ async fn a_subscriber_that_waited_for_a_write_takes_it() {
         }
         views.at_least(&Tokens::from_iter([Token::new("alpha", version.0)])).await;
         assert!(subscription.take().changed.values().any(|at| *at == version.0), "write {n} is held but was not told");
+    }
+}
+
+// Behaviour (#5339): a record whose stored form does not decode, whatever part of it does not, is
+// held as there and unreadable: a read of it by name or through an index it is in is refused with
+// its name, a read of every record gives it beside those that read, and a read it is no part of is
+// answered. Its rows are kept as stored.
+#[tokio::test]
+async fn a_record_that_does_not_decode_is_held_as_unreadable() {
+    use flotilla_state_machines::machines::message::MessageLabel;
+    let forms = [
+        ("sender", "UPDATE message SET sender = (SELECT id FROM strings WHERE s = 'berth:later/role:x')", Some("berth:later/role:x")),
+        ("admitted_seq", "UPDATE message SET admitted_seq = -1", None),
+    ];
+    for (column, rewrite, value) in forms {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = service(&dir, "alpha");
+        let messages = Home::<Message, MessageLog>::with_log("alpha", MessageLog::new(home.store())).expect("message home");
+        let other: Address = "project:fleet/convoy:other/role:coder".parse().expect("inbox");
+        let ((name, spec), (beside, mut elsewhere)) = (message(1), message(2));
+        let inbox = spec.inbox.clone();
+        elsewhere.inbox = other.clone();
+        messages.create(&name, spec, &MemoryMessageWorld::default(), Timestamp(1)).expect("message");
+        messages.create(&beside, elsewhere, &MemoryMessageWorld::default(), Timestamp(2)).expect("message");
+        drop((messages, home));
+        let store = rusqlite::Connection::open(dir.path().join("alpha.db")).expect("open the store");
+        store.execute("INSERT OR IGNORE INTO strings (domain, s) VALUES ('ad', 'berth:later/role:x')", []).expect("intern");
+        let of = "WHERE id = (SELECT i.id FROM resource_identity i JOIN strings n ON n.id = i.name WHERE n.s = ?1)";
+        assert_eq!(store.execute(&format!("{rewrite} {of}"), [&name]).expect("rewrite"), 1);
+
+        let home = service(&dir, "alpha");
+        let read = views(&home).read().expect("the views hold the store");
+        let refused = read.get::<Resource<Message>>(&name, "alpha").expect_err("it does not read").to_string();
+        assert!(refused.contains(&name) && refused.contains(column), "{refused}");
+        let pending = |inbox: &Address| read.query::<_, Resource<Message>>(&MessageSpec::by_inbox(inbox, &MessageLabel::Pending));
+        assert!(pending(&inbox).err().expect("the index holds it").to_string().contains(&name));
+        assert_eq!(pending(&other).expect("no part of it").len(), 1);
+        let every = read.every::<Resource<Message>>("alpha");
+        assert_eq!(every.found.iter().map(|found| found.name.clone()).collect::<Vec<_>>(), [beside]);
+        let [held] = every.unreadable.as_slice() else { panic!("one is unreadable: {:?}", every.unreadable) };
+        assert_eq!((held.identity.name.as_str(), held.reason.column()), (name.as_str(), Some(column)));
+        assert!(value.is_none_or(|value| held.reason.value().as_deref() == Some(value)), "{:?}", held.reason);
+        assert_eq!(held.texts.get("inbox").map(String::as_str), Some(inbox.as_str()), "what reads of it is known");
+        assert!(!held.texts.contains_key(column), "and what does not is not");
     }
 }

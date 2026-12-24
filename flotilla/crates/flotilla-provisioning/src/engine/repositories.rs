@@ -17,6 +17,7 @@ use flotilla_resources::repository::forge_service_url_key;
 use flotilla_resources::{
     definition_provenance::{SUPERSEDED_BY_ANNOTATION, VERIFICATION_PROJECT_ANNOTATION, VERIFICATION_PROVENANCE_ANNOTATION},
     engine_records::{IndexCover, KindRecords, LogPosition, Record, Since, Ticks, WriteError},
+    unreadable::UnreadableRecord,
     Repository, RepositoryKey, RepositorySpec, RepositoryStatus,
 };
 use flotilla_schema::{Kind, KindCode, NewChange, Text, Timestamp};
@@ -24,7 +25,7 @@ use flotilla_schema_sqlite::stream::Service;
 use flotilla_store::{record_index_keys, ViewIndex};
 use futures::stream::BoxStream;
 
-use super::reads::{by_name, logged_since, resolved, StoreReads};
+use super::reads::{by_name, logged_since, resolvable, resolved, StoreReads};
 use super::watch::SharedChanges;
 use crate::stored::repository::{RepositoryRecord, VerificationProvenance};
 use chrono::{DateTime, Utc};
@@ -170,11 +171,14 @@ impl flotilla_resources::repository_records::RepositoryRecords for EngineReposit
 
 impl flotilla_resources::repository_records::RepositoryObservations for EngineRepositories {
     fn held_here(&self) -> Result<Vec<String>, String> {
-        Ok(self.reads.viewed()?.every::<RepositoryRecord>(&self.home).into_iter().map(|held| held.name).collect())
+        // One that is unreadable is observed once an entry makes it readable.
+        let here = self.reads.viewed()?.every::<RepositoryRecord>(&self.home);
+        Ok(here.found.into_iter().map(|repository| repository.name).collect())
     }
 
     fn here(&self, name: &str) -> Result<Option<Record<Repository>>, String> {
-        self.reads.viewed()?.found::<RepositoryRecord>(name, &self.home).map(|held| found(&held)).transpose()
+        let held = self.reads.viewed()?.found::<RepositoryRecord>(name, &self.home).map_err(|error| error.to_string())?;
+        held.map(|held| found(&held)).transpose()
     }
 
     fn observe(&self, name: &str, version: u64, status: &RepositoryStatus) -> Result<(), WriteError> {
@@ -216,14 +220,18 @@ impl KindRecords<Repository> for EngineRepositories {
     }
 
     async fn get(&self, name: &str) -> Result<Option<Record<Repository>>, String> {
-        let copies = self.reads.viewed()?.named::<RepositoryRecord>(name);
+        let copies = self.reads.viewed()?.named::<RepositoryRecord>(name).resolving(&self.home).map_err(|error| error.to_string())?;
         let held = copies.iter().find(|copy| *copy.home == self.home).or(copies.first());
         held.map(found).transpose()
     }
 
     async fn list(&self) -> Result<Vec<Record<Repository>>, String> {
-        let held = by_name::<RepositoryRecord>(&self.reads.viewed()?);
+        let held = resolvable::<RepositoryRecord>(&self.reads.viewed()?, &self.home);
         Ok(resolved(&held, &self.home).into_iter().filter_map(|(_, _, held)| encoded(found(held))).collect())
+    }
+
+    async fn unreadable(&self) -> Result<Vec<UnreadableRecord>, String> {
+        self.reads.unreadable(&[CODE])
     }
 
     async fn sources(&self) -> Result<Vec<Record<Repository>>, String> {
@@ -246,7 +254,8 @@ impl KindRecords<Repository> for EngineRepositories {
 
     /// Every home's record `name`.
     async fn copies(&self, name: &str) -> Result<Vec<Record<Repository>>, String> {
-        Ok(self.reads.viewed()?.named::<RepositoryRecord>(name).iter().filter_map(|held| encoded(found(held))).collect())
+        let copies = self.reads.viewed()?.named::<RepositoryRecord>(name).resolving(&self.home).map_err(|error| error.to_string())?;
+        Ok(copies.iter().filter_map(|held| encoded(found(held))).collect())
     }
 
     /// The records `cover` selects, by the index keys each is read with: this home's alone when

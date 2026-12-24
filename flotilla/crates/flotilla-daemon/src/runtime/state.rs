@@ -180,12 +180,17 @@ impl ControllerRuntimeState {
             .map_err(|error| format!("read environment: {error}"))?
     }
 
-    /// This home's environments that have not ended.
-    pub(super) async fn live_environments(&self) -> Result<Vec<EnvironmentRecord>, String> {
+    /// This home's environments that have not ended and read, and whether every one of its
+    /// environments reads: one that does not is judged by nobody, and costs the others nothing.
+    pub(super) async fn readable_environments(&self) -> Result<(Vec<EnvironmentRecord>, bool), String> {
         let reads = self.daemon.lifecycle_reads();
-        tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || reads.environments()?.live()))
-            .await
-            .map_err(|error| format!("read environments: {error}"))?
+        tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
+            let (environments, here) = (reads.environments()?, reads.home()?);
+            let unread = reads.unreadable(&environments.codes())?;
+            Ok((environments.live_readable()?, unread.iter().all(|record| record.home != here)))
+        }))
+        .await
+        .map_err(|error| format!("read environments: {error}"))?
     }
 
     /// Tells the Environment controller what a probe observed of `name`'s backing.

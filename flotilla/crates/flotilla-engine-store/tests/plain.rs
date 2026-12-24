@@ -137,10 +137,10 @@ where
             .iter()
             .map(|(name, (version, spec))| Plain { name: (*name).to_owned(), home: HOME.to_owned(), version: *version, spec: spec.clone() })
             .collect();
-        let mut at_home = log.list::<K>(HOME).expect("list");
+        let mut at_home = log.list::<K>(HOME).and_then(|listed| listed.whole()).expect("list");
         at_home.sort_by(|a, b| a.name.cmp(&b.name));
         assert_eq!(at_home, expected, "the home reads the model");
-        let mut at_replica = mirror.list::<K>(HOME).expect("replica list");
+        let mut at_replica = mirror.list::<K>(HOME).and_then(|listed| listed.whole()).expect("replica list");
         at_replica.sort_by(|a, b| a.name.cmp(&b.name));
         assert_eq!(at_replica, expected, "the replica reads what the home wrote");
         for name in names {

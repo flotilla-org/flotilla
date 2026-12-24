@@ -285,11 +285,11 @@ pub trait CheckoutRecords: Send + Sync {
     fn of_repository(&self, repository: &RepositoryKey) -> Result<Vec<CheckoutRecord>, String>;
     /// Every launch made in environment `environment` homed at `home` (this home when `None`).
     fn in_environment(&self, environment: &str, home: Option<&str>) -> Result<Vec<CheckoutRecord>, String>;
-    /// Every launch held at this home, ended or not.
+    /// Every launch held at this home that can be read, ended or not.
     fn here(&self) -> Result<Vec<CheckoutRecord>, String>;
     /// This home.
     fn home(&self) -> &str;
-    /// Every launch at every home this one follows, ended or not.
+    /// Every launch at every home this one follows that can be read, ended or not.
     fn every(&self) -> Result<Vec<CheckoutRecord>, String>;
     /// The launches `which` selects, as [`CheckoutRecords::get`], [`CheckoutRecords::held`],
     /// [`CheckoutRecords::here`] and [`CheckoutRecords::every`] read them, without reading their

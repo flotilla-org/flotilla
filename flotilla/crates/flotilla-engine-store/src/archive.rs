@@ -229,7 +229,13 @@ impl ArchiveKinds {
         where
             Resource<M>: Kind,
         {
-            Ok(match read.load::<Resource<M>>(id)? {
+            let loaded = match read.load::<Resource<M>>(id) {
+                Ok(loaded) => loaded,
+                // Kept, and not known to have ended.
+                Err(StoreError::Unreadable { .. }) => return Ok(Status::Live),
+                Err(error) => return Err(error),
+            };
+            Ok(match loaded {
                 None => Status::Absent,
                 Some(loaded) if ends.contains(&loaded.value.label().code()) => Status::Ended(loaded.value.since()),
                 Some(_) => Status::Live,

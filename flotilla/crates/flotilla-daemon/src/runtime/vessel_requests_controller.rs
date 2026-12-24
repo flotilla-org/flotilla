@@ -25,9 +25,9 @@ use flotilla_admission::reconcilers::vessel_requests::{ConvoyKey, VesselRequests
 use flotilla_engine_store::follow::Followed;
 use flotilla_provisioning::engine::controller::{Policy, Runner, Trigger};
 use flotilla_provisioning::stored::host::{HostObservation, HostRecord};
-use flotilla_resources::{checkout_records::CheckoutHolder, lifecycle_reads::LifecycleReads};
+use flotilla_resources::{checkout_records::CheckoutHolder, lifecycle_reads::LifecycleReads, unreadable::refused_by};
 use flotilla_schema::{Identity, Kind, KindCode, Timestamp};
-use tracing::{info_span, warn, Instrument};
+use tracing::{debug, info_span, warn, Instrument};
 
 pub(super) struct VesselRequestsPolicy {
     requests: VesselRequests,
@@ -157,26 +157,38 @@ impl Policy for VesselRequestsPolicy {
             runner.unschedule(convoy);
         }
         let span = info_span!("vessel_requests.pass", convoys = convoys.len());
-        match self.requests.sync_convoys(&convoys, runner.clock().now()).instrument(span).await {
-            Ok(pass) => {
-                self.failures = 0;
-                self.waiting.retain(|convoy| !convoys.contains(convoy));
-                self.waiting.extend(pass.waiting);
-                self.held.retain(|convoy| !convoys.contains(convoy));
-                self.held.extend(pass.held);
-                for (convoy, due) in pass.due {
-                    runner.retry_at(&convoy, Timestamp::from_datetime(&due));
+        let pass = self.requests.sync_convoys(&convoys, runner.clock().now()).instrument(span).await;
+        let passed = |convoy: &ConvoyKey| convoys.contains(convoy) && !pass.refused.contains_key(convoy);
+        self.waiting.retain(|convoy| !passed(convoy));
+        self.held.retain(|convoy| !passed(convoy));
+        self.waiting.extend(pass.waiting);
+        self.held.extend(pass.held);
+        for (convoy, due) in pass.due {
+            runner.retry_at(&convoy, Timestamp::from_datetime(&due));
+        }
+        // One refused for an unreadable record waits for that record's next entry.
+        let kinds: Vec<KindCode> =
+            self.reads.convoys().map(|convoys| convoys.codes()).unwrap_or_default().into_iter().chain(self.followed()).collect();
+        let mut failed = Vec::new();
+        for (convoy, error) in pass.refused {
+            match refused_by(self.reads.as_ref(), &kinds, &error) {
+                Some(unreadable) => {
+                    debug!(convoy = %convoy.0, %error, "a vessel request pass waits for a record this build cannot read");
+                    runner.when_record_changes(&convoy, unreadable);
                 }
+                None => failed.push((convoy, error)),
             }
-            Err(error) => {
-                self.failures += 1;
-                warn!(failures = self.failures, %error, "a vessel request pass failed");
-                let after = chrono::Duration::from_std(backoff(self.failures)).unwrap_or(chrono::Duration::MAX);
-                let at = Timestamp::from_datetime(&(runner.clock().now() + after));
-                for convoy in &convoys {
-                    runner.retry_at(convoy, at);
-                }
-            }
+        }
+        if failed.is_empty() {
+            self.failures = 0;
+            return;
+        }
+        self.failures += 1;
+        let after = chrono::Duration::from_std(backoff(self.failures)).unwrap_or(chrono::Duration::MAX);
+        let at = Timestamp::from_datetime(&(runner.clock().now() + after));
+        for (convoy, error) in failed {
+            warn!(convoy = %convoy.0, failures = self.failures, %error, "a vessel request pass failed");
+            runner.retry_at(&convoy, at);
         }
     }
 

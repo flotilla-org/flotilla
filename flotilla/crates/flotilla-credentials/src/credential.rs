@@ -21,6 +21,7 @@ use flotilla_provider_runtime::CommandRunner;
 use flotilla_provider_runtime::EnvVars;
 use flotilla_provider_runtime::HttpClient;
 use flotilla_provider_runtime::ReqwestHttpClient;
+use flotilla_resources::unreadable;
 use flotilla_resources::{
     capped_github_app_permissions, Clock, CredentialConsumer, CredentialExpiry, CredentialGrant, CredentialLifecycle, CredentialSource,
     CredentialSpec, CredentialSpecSpec, Forge, ForgeKind, Host, Project, Repository, RepositoryIdentity, RepositoryKey, ResourceError,
@@ -1532,6 +1533,12 @@ impl CredentialStore {
         }
     }
 
+    /// Refuses, naming it, while a grant that may give `credential` is unreadable (#5339).
+    async fn no_unread_grant(&self, credential: &str) -> Result<(), String> {
+        let unread = self.reads.credential_grants.unreadable().await.map_err(|error| error.to_string())?;
+        unreadable::none(unread.into_iter().filter(|grant| grant.may_select("credentials", credential)))
+    }
+
     /// Mint an opaque in-memory handle after host-action grant admission.
     pub fn registry_auth<'a>(
         &'a self,
@@ -1550,6 +1557,7 @@ impl CredentialStore {
             if !grants.iter().any(|grant| {
                 grant.spec.credentials.contains(credential) && grant.spec.selector.matches_host_action(host, action, declared_builder)
             }) {
+                self.no_unread_grant(credential).await?;
                 return Err(format!("host {host} has no {action:?} grant for credential {credential}"));
             }
             let spec = self.spec(credential).await?;
@@ -1588,6 +1596,7 @@ impl CredentialStore {
                 grant.spec.credentials.contains(credential)
                     && grant.spec.selector.matches_host_action(host, HostImageAction::ImageBuildSecret, false)
             }) {
+                self.no_unread_grant(credential).await.map_err(BuildSecretError::Unavailable)?;
                 return Err(BuildSecretError::Refused(format!("build secret `{credential}` is not granted to host {host}")));
             }
             let spec = match self.reads.credential_specs.get(&self.namespace, credential).await {

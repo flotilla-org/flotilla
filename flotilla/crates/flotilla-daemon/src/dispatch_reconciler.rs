@@ -14,6 +14,7 @@ use flotilla_protocol::{
     issue_query::{IssueQuery, READY_ISSUE_LABEL},
     DispatchIssueFacts, Issue, IssueRef, IssueState, NodeId,
 };
+use flotilla_resources::unreadable;
 use flotilla_resources::{
     lifecycle_reads::LifecycleReads, lifecycle_reads::RecordChange, pinned_workflow_ref, Clock, Convoy, DispatchPolicy,
     DispatchQueueAttention, DispatchQueueEntry, Project, ProjectStatusPatch, ResolvedIssueSourceBinding, ResourceError, ResourceObject,
@@ -382,6 +383,10 @@ impl DispatchReconciler {
 
         let project_convoys = project_convoys.map_err(|error| format!("dispatch pass inventory unavailable: {error}"))?;
         let existing = project_convoys.get(&project.metadata.name).map(Vec::as_slice).unwrap_or_default();
+        // The issues of one that does not read are not known (#5339): dispatching now could start a
+        // second convoy on one of them.
+        let unplaced = project_convoys.get("").into_iter().flatten();
+        unreadable::no_convoy(existing.iter().chain(unplaced).map(AsRef::as_ref))?;
         let previous_queue = project.status.as_ref().map(|status| status.dispatch_queue.as_slice()).unwrap_or_default();
         let live =
             existing.iter().filter(|convoy| !convoy.status.as_ref().is_some_and(|status| status.phase.is_terminal())).collect::<Vec<_>>();

@@ -787,6 +787,14 @@ struct Turns {
 
 #[async_trait]
 impl flotilla_messaging::EngineMessages for Turns {
+    async fn unread_seats(
+        &self,
+        _namespace: &str,
+        _receivers: &[String],
+    ) -> Result<BTreeMap<String, String>, flotilla_resources::ResourceError> {
+        Ok(BTreeMap::new())
+    }
+
     async fn holds(&self, _: &flotilla_address::Address, _: &str) -> Result<bool, flotilla_resources::ResourceError> {
         unreachable!("the convoy reconciler reads no message by name")
     }

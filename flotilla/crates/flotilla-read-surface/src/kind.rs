@@ -10,6 +10,7 @@ use flotilla_protocol::NodeId;
 use flotilla_resources::{
     builtins,
     engine_records::{IndexCover, KindRecords, PatchStatus, Record, WriteError},
+    unreadable::{self, UnreadableRecord},
     FleetDesignation, InputMeta, ObjectMeta, Project, ProjectHierarchy, ReadResourceObject, ReplicationClass, Resource, ResourceError,
     ResourceObject, ResourceProvenance, FLEET_DESIGNATION_NAME,
 };
@@ -190,9 +191,24 @@ impl<R: Resource> KindReads<R> {
         Ok(local.into_iter().map(|object| ReadResourceObject { object, provenance: ResourceProvenance::Local }).collect())
     }
 
-    /// Every home's copy of `name`, with a built-in of that name.
+    /// The kind's records held here, at any home, that this build cannot decode.
+    pub async fn unreadable(&self) -> Result<Vec<UnreadableRecord>, ResourceError> {
+        self.records.unreadable().await.map_err(ResourceError::other)
+    }
+
+    /// Every home's copy of `name`, with a built-in of that name. Refused while one that is there is
+    /// unreadable and so not among them.
     pub async fn copies(&self, namespace: &str, name: &str) -> Result<Vec<ReadResourceObject<R>>, ResourceError> {
-        let records = if self.holds(namespace) { counted::<R, _>(ReadShape::Keyed, self.records.copies(name).await)? } else { Vec::new() };
+        if !self.holds(namespace) {
+            return self.reads(namespace, Vec::new(), Some(name));
+        }
+        // Read on both sides of the copies: one that turned unreadable, or readable, between them
+        // is not missed.
+        let mut unread = self.unreadable().await?;
+        let records = counted::<R, _>(ReadShape::Keyed, self.records.copies(name).await)?;
+        unread.extend(self.unreadable().await?);
+        let missing = |unread: &UnreadableRecord| unread.name == name && !records.iter().any(|copy| copy.home == unread.home);
+        unreadable::none(unread.into_iter().filter(missing)).map_err(ResourceError::other)?;
         self.reads(namespace, records, Some(name))
     }
 
@@ -678,6 +694,10 @@ fn select_reads<R: Resource>(reads: Vec<ReadResourceObject<R>>, query: &StoreQue
 
 #[async_trait::async_trait]
 impl<R: Resource> KindKeyed<R> for KindReads<R> {
+    async fn unreadable(&self) -> Result<Vec<UnreadableRecord>, ResourceError> {
+        KindReads::unreadable(self).await
+    }
+
     async fn get(&self, namespace: &str, name: &str) -> Result<ResourceObject<R>, ResourceError> {
         KindReads::get(self, namespace, name).await
     }

@@ -3,7 +3,10 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use flotilla_engine_convoys_testkit::{convoy, single_agent, EngineConvoysHome};
-use flotilla_provisioning_testkit::{EngineFixture, OtherHome, TerminalsFixture};
+use flotilla_provisioning_testkit::{
+    unreadable::{unreadable, WithUnreadable},
+    EngineFixture, OtherHome, TerminalsFixture,
+};
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
     host_direct_environment_name,
@@ -77,5 +80,34 @@ async fn a_vessel_without_its_convoy_is_named_and_the_others_read() {
         let read = environment_vessels(convoys.reads().as_ref(), environments.as_ref()).expect("vessels");
         assert_eq!(read.vessels.iter().map(|vessel| vessel.name.as_str()).collect::<Vec<_>>(), [kept.as_str()], "{read:?}");
         assert_eq!(read.without_convoy, missing, "the vessel and its missing convoy are named");
+    }
+}
+
+// Behaviour (#5339): a session or a vessel that does not read leaves only the environment it stands
+// in not wholly known, naming it, so what is delivered there waits; one that says no environment may
+// stand in any. The vessels that read are read.
+#[tokio::test(start_paused = true)]
+async fn an_unreadable_record_leaves_only_its_environment_unknown() {
+    let (_store, engine, convoys) = home();
+    let first = vessel_in(&engine, &convoys, "convoy-a", "env-a").await;
+    let second = vessel_in(&engine, &convoys, "convoy-b", "env-b").await;
+    let reads = convoys.reads();
+    let (session, vessel) = (reads.terminals().expect("terminals").codes()[0], reads.vessels().expect("vessels").codes()[0]);
+    let in_a = [("environment", "env-a")];
+    let cases = [
+        (unreadable(session, "terminal-later#1", "home", &in_a), [true, false]),
+        (unreadable(vessel, &first, "home", &[]), [true, false]),
+        (unreadable(vessel, "later#1", "home", &[]), [true, true]),
+        (unreadable(session, "terminal-later#1", "elsewhere", &in_a), [false, false]),
+    ];
+    for (record, unknown) in cases {
+        let reads = WithUnreadable { reads: Arc::clone(reads), unreadable: vec![record.clone()] };
+        for environments in [Some(BTreeSet::from(["env-a".to_owned(), "env-b".to_owned()])), None] {
+            let read = environment_vessels(&reads, environments.as_ref()).expect("vessels");
+            let names: BTreeSet<_> = read.vessels.iter().map(|vessel| &vessel.name).collect();
+            assert_eq!(names, BTreeSet::from([&first, &second]), "{read:?}");
+            let told = ["env-a", "env-b"].map(|environment| read.unread_in(environment).is_some_and(|why| why.contains(&record.name)));
+            assert_eq!(told, unknown, "{record:?}: {read:?}");
+        }
     }
 }

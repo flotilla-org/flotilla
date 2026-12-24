@@ -170,7 +170,13 @@ impl Snapshot {
         if self.unread {
             return Err(StoreError::Unread { kind: self.kind, name: self.name });
         }
-        Ok(Decoder::decode::<K>(self.rows)?.with_identity(&self.name, self.version))
+        match Decoder::decode::<K>(self.rows) {
+            Ok(value) => Ok(value.with_identity(&self.name, self.version)),
+            Err(reason) => {
+                let identity = Box::new(Identity { kind: self.kind, name: self.name, home: self.home });
+                Err(StoreError::Unreadable { kind: K::KIND.to_owned(), identity, reason: Box::new(reason) })
+            }
+        }
     }
 }
 

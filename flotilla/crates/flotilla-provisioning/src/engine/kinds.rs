@@ -22,6 +22,7 @@ use flotilla_resources::{
     definition_provenance::SEEDING_MANAGER,
     definitions::{origin, stamp},
     engine_records::{KindRecords, LogPosition, Record, Since, Ticks, WriteError},
+    unreadable::UnreadableRecord,
     FulfilmentKind, FulfilmentKindSpec, CONVOY_LABEL, MANAGED_BY_LABEL, PLACEMENT_SNAPSHOT_KIND, PREPARED_SNAPSHOT_LABEL,
 };
 use flotilla_schema::{ChangeHeader, ChangeItem, Identity, Kind, KindCode, NewChange, Timestamp};
@@ -29,7 +30,7 @@ use flotilla_schema_sqlite::stream::Service;
 use futures::stream::BoxStream;
 
 use super::provenance;
-use super::reads::{by_name, resolved, written_since, StoreReads};
+use super::reads::{by_name, names_at, resolvable, resolved, written_since, StoreReads};
 use super::watch::SharedChanges;
 use crate::stored::{manifest_root::ManifestRoot, placement::FulfilmentKindDefinition};
 
@@ -95,7 +96,7 @@ fn stamps(read: &ViewRead, roots: &mut provenance::Roots, name: &str, change: Op
 
 /// `found` as the resource, with the stamps its last change says.
 fn object(read: &ViewRead, roots: &mut provenance::Roots, found: &Found<FulfilmentKindDefinition>) -> Held {
-    let change = read.held(CODE, &found.name, &found.home).and_then(|held| held.cause.clone());
+    let change = read.cause(CODE, &found.name, &found.home);
     let (labels, annotations) = stamps(read, roots, &found.name, change.as_deref());
     Record {
         name: found.name.clone(),
@@ -223,14 +224,21 @@ impl KindRecords<FulfilmentKind> for EngineKinds {
 
     async fn get(&self, name: &str) -> Result<Option<Held>, String> {
         let read = self.reads.viewed()?;
-        let copies = read.named::<FulfilmentKindDefinition>(name);
+        let copies = read.named::<FulfilmentKindDefinition>(name).resolving(&self.home).map_err(|error| error.to_string())?;
         let held = copies.iter().find(|copy| *copy.home == self.home).or(copies.first());
         Ok(held.map(|held| object(&read, &mut provenance::Roots::default(), held)))
     }
 
     async fn list(&self) -> Result<Vec<Held>, String> {
-        let records = self.records(&self.reads.viewed()?);
+        let read = self.reads.viewed()?;
+        let roots = &mut provenance::Roots::default();
+        let held = resolvable::<FulfilmentKindDefinition>(&read, &self.home);
+        let records = held.into_iter().map(|(key, found)| (key, object(&read, roots, &found))).collect();
         Ok(resolved(&records, &self.home).into_iter().map(|(_, _, held)| held.clone()).collect())
+    }
+
+    async fn unreadable(&self) -> Result<Vec<UnreadableRecord>, String> {
+        self.reads.unreadable(&[CODE])
     }
 
     async fn sources(&self) -> Result<Vec<Held>, String> {
@@ -256,7 +264,7 @@ impl KindRecords<FulfilmentKind> for EngineKinds {
         let mut names = BTreeSet::new();
         for identity in changed {
             if identity.kind == ROOT {
-                names.extend(read.every::<FulfilmentKindDefinition>(&identity.home).into_iter().map(|held| held.name));
+                names.extend(names_at::<FulfilmentKindDefinition>(&read, &identity.home));
             } else {
                 names.insert(identity.name);
             }
@@ -268,7 +276,8 @@ impl KindRecords<FulfilmentKind> for EngineKinds {
     async fn copies(&self, name: &str) -> Result<Vec<Held>, String> {
         let read = self.reads.viewed()?;
         let roots = &mut provenance::Roots::default();
-        Ok(read.named::<FulfilmentKindDefinition>(name).iter().map(|held| object(&read, roots, held)).collect())
+        let copies = read.named::<FulfilmentKindDefinition>(name).resolving(&self.home).map_err(|error| error.to_string())?;
+        Ok(copies.iter().map(|held| object(&read, roots, held)).collect())
     }
 
     async fn apply(

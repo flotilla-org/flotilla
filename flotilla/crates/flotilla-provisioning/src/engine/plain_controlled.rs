@@ -86,7 +86,8 @@ impl<S: Kind + Clone + Send + Sync + 'static> ControlledRecords<PlainLifecycle<S
         // The index of this home's live records: a plain kind has no state and ends by being
         // deleted, so its rows at this home in `resource_identity_by_home` (home, kind), which
         // `PlainLog::list` pages through, are exactly its live, not-ended records.
-        Ok(self.log.list::<S>(self.log.home()).map_err(|error| error.to_string())?.into_iter().map(|held| held.name).collect())
+        // One this build cannot decode is judged at the change that makes it readable.
+        Ok(self.log.list::<S>(self.log.home()).map_err(|error| error.to_string())?.read.into_iter().map(|held| held.name).collect())
     }
 
     fn step(&self, name: &str, step: &Step, at: Timestamp) -> Result<(), EngineError> {

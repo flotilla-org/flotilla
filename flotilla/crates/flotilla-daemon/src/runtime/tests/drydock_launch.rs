@@ -725,7 +725,7 @@ async fn a_provisioned_vessels_cleat_daemon_is_published_through_its_exposure() 
     let mut tender = TestTender::start(&stand_in.root().join("t")).await;
     let publisher = CleatPublisher::new(Ok(tender.paths.runtime.clone()), "kiwi", RuntimeHealth::default());
 
-    held(publisher.pass(&carried([launch(1, stand_in.env_id.as_str(), &guest_root, "default@1")], "kiwi"), &stand_in.state)).await;
+    held(publisher.pass(&carried([launch(1, stand_in.env_id.as_str(), &guest_root, "default@1")], "kiwi"), None, &stand_in.state)).await;
     let (_, entry) = tender.listed(&publication()).await;
     let endpoint = entry.expect("published").endpoint.expect("its own socket");
     assert_ne!(endpoint, guest, "published from drydock's exposure, not the guest path");
@@ -770,7 +770,7 @@ async fn a_provisioned_vessels_fearnought_server_is_published_through_its_exposu
         agent: None,
     };
 
-    held(publisher.pass(&carried_servers([feeder]), &stand_in.state)).await;
+    held(publisher.pass(&carried_servers([feeder]), None, &stand_in.state)).await;
     let id = tender_types::PublicationId::new(format!("vessel/{}", stand_in.vessel), "agent-view/fearnought");
     let (_, entry) = tender.listed(&id).await;
     let entry = entry.expect("published");

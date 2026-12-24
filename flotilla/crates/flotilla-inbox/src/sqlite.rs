@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 
 pub use flotilla_engine_store::{MessageLog, StoreLog, SubjectRule, Suppressed};
 use flotilla_schema::{Address, Cause, Change as StoredChange, Decoder, Element, Kind, Layout, Row, Rows, Value};
+use flotilla_schema_sqlite::StoreError;
 use flotilla_state_machines::{
     machines::{
         consumer::Receiver,
@@ -18,6 +19,14 @@ use crate::{
 
 fn storage(error: impl std::fmt::Display) -> Error {
     Error::Storage(error.to_string())
+}
+
+/// Why a message was not loaded: one this build cannot decode is told apart from a failed read.
+fn unloaded(error: StoreError) -> Error {
+    match error {
+        StoreError::Unreadable { .. } => Error::Unreadable(error.to_string()),
+        error => storage(error),
+    }
 }
 
 impl ConsumerLog for StoreLog {
@@ -89,11 +98,17 @@ impl InboxLog for MessageLog {
     fn pending(&mut self, inbox: &Address, after: u64) -> Result<Option<Resource<Message>>, Error> {
         let mut store = self.store().reader().map_err(storage)?;
         let mut read = store.read().map_err(storage)?;
-        let after = i64::try_from(after).map_err(storage)?;
-        let keys =
-            read.integer_index_keys(&MessageSpec::by_inbox(inbox, &MessageLabel::Pending), self.home(), after, 1).map_err(storage)?;
-        let Some((id, _)) = keys.first() else { return Ok(None) };
-        Ok(read.load::<Resource<Message>>(*id).map_err(storage)?.map(|loaded| loaded.value))
+        let mut after = i64::try_from(after).map_err(storage)?;
+        loop {
+            let keys =
+                read.integer_index_keys(&MessageSpec::by_inbox(inbox, &MessageLabel::Pending), self.home(), after, 1).map_err(storage)?;
+            let Some((id, sequence)) = keys.first() else { return Ok(None) };
+            match read.load::<Resource<Message>>(*id).map_err(unloaded) {
+                // It waits for a build that can read it; those after it are delivered.
+                Err(Error::Unreadable(_)) => after = *sequence,
+                loaded => return Ok(loaded?.map(|loaded| loaded.value)),
+            }
+        }
     }
     fn consumer_scope(&self) -> Option<ReceiptScope> {
         self.receipt_scope()
@@ -113,7 +128,7 @@ impl InboxLog for MessageLog {
         let mut store = self.store().reader().map_err(storage)?;
         let mut read = store.read().map_err(storage)?;
         let Some(id) = read.resolve(Resource::<Message>::CODE, name, self.home()).map_err(storage)? else { return Ok(None) };
-        let loaded = read.load::<Resource<Message>>(id).map_err(storage)?;
+        let loaded = read.load::<Resource<Message>>(id).map_err(unloaded)?;
         Ok(loaded.map(|r| r.value))
     }
     fn scan(&mut self, after: Option<i64>) -> Result<ScanPage, Error> {
@@ -122,8 +137,11 @@ impl InboxLog for MessageLog {
         let page = read.scan::<Resource<Message>>(self.home(), after.map(flotilla_schema_sqlite::ResourceId), 32).map_err(storage)?;
         let mut messages = Vec::new();
         for id in page.ids {
-            if let Some(loaded) = read.load::<Resource<Message>>(id).map_err(storage)? {
-                messages.push(loaded.value);
+            match read.load::<Resource<Message>>(id).map_err(unloaded) {
+                Ok(loaded) => messages.extend(loaded.map(|loaded| loaded.value)),
+                // Kept in the store as it is; a read by its name says why.
+                Err(Error::Unreadable(_)) => {}
+                Err(error) => return Err(error),
             }
         }
         Ok(ScanPage { messages, next: page.next.map(|id| id.0) })

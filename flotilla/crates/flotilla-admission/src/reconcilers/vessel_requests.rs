@@ -129,6 +129,20 @@ pub struct VesselRequestPass {
     pub waiting: BTreeSet<ConvoyKey>,
     /// The convoys whose launch its host holds, below its free-space floor or at its cap.
     pub held: BTreeSet<ConvoyKey>,
+    /// The convoys whose own pass failed, and why: nothing is known to have been done for them.
+    pub refused: BTreeMap<ConvoyKey, String>,
+}
+
+impl VesselRequestPass {
+    fn extend(&mut self, other: Self) {
+        self.requested.extend(other.requested);
+        self.released.extend(other.released);
+        self.next = self.next.into_iter().chain(other.next).min();
+        self.due.extend(other.due);
+        self.waiting.extend(other.waiting);
+        self.held.extend(other.held);
+        self.refused.extend(other.refused);
+    }
 }
 
 /// A work that needs a vessel launch here.
@@ -169,13 +183,18 @@ impl VesselRequests {
     }
 
     /// Every live convoy, and the convoy of each live launch here: what a pass at the start, or
-    /// after missed changes, is given.
+    /// after missed changes, is given. A launch that does not read names no convoy: its entry does,
+    /// once it reads.
     pub fn live(&self) -> Result<BTreeSet<ConvoyKey>, String> {
         let mut convoys: BTreeSet<ConvoyKey> = self.works.live()?.into_iter().collect();
         let vessels = self.reads.vessels()?;
         let here = vessels.home().to_owned();
         convoys.extend(
-            vessels.at(&here)?.into_iter().filter(|record| !record.reading.ended()).map(|record| (record.convoy, record.convoy_home)),
+            vessels
+                .every()?
+                .into_iter()
+                .filter(|record| record.home == here && !record.reading.ended())
+                .map(|record| (record.convoy, record.convoy_home)),
         );
         Ok(convoys)
     }
@@ -184,13 +203,35 @@ impl VesselRequests {
     pub async fn sync_once(&self, now: DateTime<Utc>) -> Result<VesselRequestPass, ResourceError> {
         let requests = self.clone();
         let convoys = spawn_blocking(flotilla_schema::reads::carry(move || requests.live())).await?;
-        self.sync_convoys(&convoys, now).await
+        let pass = self.sync_convoys(&convoys, now).await;
+        match pass.refused.values().next() {
+            Some(refused) => Err(ResourceError::other(refused.clone())),
+            None => Ok(pass),
+        }
     }
 
     /// One pass over the works of `convoys` and their launches this home holds, at `now`: each
     /// convoy is read by its key, and its launches by the index of each of its works, whatever
     /// else this home holds.
-    pub async fn sync_convoys(&self, convoys: &BTreeSet<ConvoyKey>, now: DateTime<Utc>) -> Result<VesselRequestPass, ResourceError> {
+    ///
+    /// A convoy whose pass fails costs the others nothing: it is among the pass's `refused`.
+    pub async fn sync_convoys(&self, convoys: &BTreeSet<ConvoyKey>, now: DateTime<Utc>) -> VesselRequestPass {
+        if let Ok(pass) = self.sync_together(convoys, now).await {
+            return pass;
+        }
+        let mut every = VesselRequestPass::default();
+        for convoy in convoys {
+            match self.sync_together(&BTreeSet::from([convoy.clone()]), now).await {
+                Ok(pass) => every.extend(pass),
+                Err(error) => {
+                    every.refused.insert(convoy.clone(), error.to_string());
+                }
+            }
+        }
+        every
+    }
+
+    async fn sync_together(&self, convoys: &BTreeSet<ConvoyKey>, now: DateTime<Utc>) -> Result<VesselRequestPass, ResourceError> {
         let mut works = Vec::new();
         // Each convoy with what its launches are launches of; none for a convoy no home holds.
         let mut launch_ofs = Vec::new();

@@ -319,12 +319,21 @@ impl<L: Log<VesselMachine>> Placements<L> {
         home: Home<VesselMachine, L>,
         hosts: impl IntoIterator<Item = (Host, Units)>,
     ) -> Result<(Self, Vec<(VesselId, LedgerError)>), PlacementError> {
+        let vessels = home.resources().map_err(|error| PlacementError::Write(WriteError::Log(error)))?;
+        Self::holding(home, hosts, &vessels)
+    }
+
+    /// [`Placements::new`], over the `vessels` of `home` its caller read.
+    pub fn holding(
+        home: Home<VesselMachine, L>,
+        hosts: impl IntoIterator<Item = (Host, Units)>,
+        vessels: &[Arc<Resource<VesselMachine>>],
+    ) -> Result<(Self, Vec<(VesselId, LedgerError)>), PlacementError> {
         let mut ledger = Ledger::new();
         for (host, capacity) in hosts {
             ledger.add_host(host, capacity).map_err(PlacementError::Ledger)?;
         }
         let mut unplaced = Vec::new();
-        let vessels = home.resources().map_err(|error| PlacementError::Write(WriteError::Log(error)))?;
         for (id, lease) in live_leases(vessels.iter().map(Arc::as_ref)) {
             if let Err(error) = ledger.restore(id.clone(), lease) {
                 unplaced.push((id, error));

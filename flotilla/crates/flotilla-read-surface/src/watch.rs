@@ -3,9 +3,11 @@
 //! position each batch was read through. A watch resumed from a position a list or watch handed out
 //! names each record changed since, then follows on.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use flotilla_protocol::NodeId;
 use flotilla_resources::{
+    clock,
     engine_records::{LogPosition, Record, Since},
     ReadResourceObject, ReadWatchEvent, Resource, ResourceError, ResourceProvenance, ResourceTombstone,
 };
@@ -35,6 +37,8 @@ struct Follower<R: Resource> {
     position: LogPosition,
     /// What it last read of each name, by name and home.
     seen: BTreeMap<String, BTreeMap<String, ReadResourceObject<R>>>,
+    /// The copies that were unreadable when it last read: their homes, by name.
+    unreadable: BTreeMap<String, BTreeSet<String>>,
     pending: VecDeque<Result<Fed<R>, ResourceError>>,
     /// Requests to read what changed now, each answered once its changes are queued.
     catch_ups: Option<tokio::sync::mpsc::UnboundedReceiver<tokio::sync::oneshot::Sender<()>>>,
@@ -66,21 +70,42 @@ impl<R: Resource> Follower<R> {
             false => (Vec::new(), kind.records.position().await.map_err(ResourceError::other)?),
         };
         let seen = by_name(&kind, namespace, records);
+        let unreadable = unreadable_in(&kind).await?;
         Ok(Self {
             kind,
             namespace: namespace.to_owned(),
             ticks,
             position,
             seen,
+            unreadable,
             pending: VecDeque::new(),
             catch_ups: None,
             answering: Vec::new(),
         })
     }
 
-    /// The events that take `name` from what was read to `copies`.
-    fn diff(&mut self, name: &str, copies: BTreeMap<String, ReadResourceObject<R>>) {
-        let before = self.seen.remove(name).unwrap_or_default();
+    /// The events that take `name` from what was read to `copies`. A copy that is not among them
+    /// but is among the `unread` homes is still there: it stands as it was last read, and is no
+    /// event. One that was unreadable, never read here, and is gone is deleted by its name.
+    fn diff(&mut self, name: &str, mut copies: BTreeMap<String, ReadResourceObject<R>>, unread: BTreeSet<String>) {
+        let mut before = self.seen.remove(name).unwrap_or_default();
+        let gone = self.unreadable.remove(name).unwrap_or_default();
+        for home in gone.iter().filter(|home| !unread.contains(*home) && !copies.contains_key(*home) && !before.contains_key(*home)) {
+            let provenance = match *home == self.kind.records.home() {
+                true => ResourceProvenance::Local,
+                false => ResourceProvenance::Replica { origin_root: NodeId::new(home.clone()), last_synced_at: clock::now() },
+            };
+            self.pending.push_back(Ok(Fed::Event(ReadWatchEvent::DeletedByName {
+                tombstone: ResourceTombstone {
+                    name: name.to_owned(),
+                    namespace: self.namespace.clone(),
+                    resource_version: self.position.encode(),
+                    annotations: BTreeMap::new(),
+                },
+                provenance,
+            })));
+        }
+        let kept: Vec<_> = unread.iter().filter(|home| !copies.contains_key(*home)).filter_map(|home| before.remove_entry(home)).collect();
         for (home, read) in &copies {
             match before.get(home) {
                 None => self.pending.push_back(Ok(Fed::Event(ReadWatchEvent::Added(clone_read(read))))),
@@ -95,9 +120,36 @@ impl<R: Resource> Follower<R> {
                 self.pending.push_back(Ok(Fed::Event(ReadWatchEvent::Deleted(read))));
             }
         }
+        copies.extend(kept);
         if !copies.is_empty() {
             self.seen.insert(name.to_owned(), copies);
         }
+        if !unread.is_empty() {
+            self.unreadable.insert(name.to_owned(), unread);
+        }
+    }
+
+    /// Every home's copy of `name` as it reads now, and the homes whose copy is unreadable. One
+    /// that turned readable between the two reads is read again, so it is never missed.
+    async fn copies_now(&mut self, name: &str) -> Result<(BTreeMap<String, ReadResourceObject<R>>, BTreeSet<String>), ResourceError> {
+        let copies = self.read(name).await?;
+        let unread = unreadable_in(&self.kind).await?.remove(name).unwrap_or_default();
+        Ok(match self.misses(name, &copies, &unread) {
+            true => (self.read(name).await?, unread),
+            false => (copies, unread),
+        })
+    }
+
+    async fn read(&mut self, name: &str) -> Result<BTreeMap<String, ReadResourceObject<R>>, ResourceError> {
+        let records = self.kind.listed_copies(name).await?;
+        Ok(records.into_iter().map(|record| (record.home.clone(), self.kind.read_in(&self.namespace, record))).collect())
+    }
+
+    /// Whether a copy of `name` held when it last read is neither among `copies` nor `unread`.
+    fn misses(&self, name: &str, copies: &BTreeMap<String, ReadResourceObject<R>>, unread: &BTreeSet<String>) -> bool {
+        let seen = self.seen.get(name).into_iter().flat_map(|held| held.keys());
+        let mut held = seen.chain(self.unreadable.get(name).into_iter().flatten());
+        held.any(|home| !copies.contains_key(home) && !unread.contains(home))
     }
 
     /// Reads what changed since the follower's position, as events and a bookmark.
@@ -108,10 +160,8 @@ impl<R: Resource> Follower<R> {
         match self.kind.records.changed_since(&self.position).await.map_err(ResourceError::other)? {
             Since::Changed { names, through } => {
                 for name in names.into_iter().filter(|name| !flotilla_resources::builtins::is_builtin(R::API_PATHS.kind, name)) {
-                    let copies = self.kind.listed_copies(&name).await?;
-                    let copies =
-                        copies.into_iter().map(|record| (record.home.clone(), self.kind.read_in(&self.namespace, record))).collect();
-                    self.diff(&name, copies);
+                    let (copies, unread) = self.copies_now(&name).await?;
+                    self.diff(&name, copies, unread);
                 }
                 self.position = through;
             }
@@ -119,11 +169,14 @@ impl<R: Resource> Follower<R> {
                 tracing::info!(kind = R::API_PATHS.kind, %reason, "a resource watch reads its records afresh");
                 let (records, position) = self.kind.records.positioned().await.map_err(ResourceError::other)?;
                 let mut now = by_name(&self.kind, &self.namespace, records);
-                let names: Vec<_> =
-                    self.seen.keys().chain(now.keys()).cloned().collect::<std::collections::BTreeSet<_>>().into_iter().collect();
-                for name in names {
-                    let copies = now.remove(&name).unwrap_or_default();
-                    self.diff(&name, copies);
+                let mut unreadable = unreadable_in(&self.kind).await?;
+                let held = self.seen.keys().chain(self.unreadable.keys()).chain(now.keys());
+                for name in held.cloned().collect::<BTreeSet<_>>() {
+                    let (copies, unread) = match (now.remove(&name), unreadable.remove(&name)) {
+                        (Some(copies), None) if !self.misses(&name, &copies, &BTreeSet::new()) => (copies, BTreeSet::new()),
+                        _ => self.copies_now(&name).await?,
+                    };
+                    self.diff(&name, copies, unread);
                 }
                 self.position = position;
             }
@@ -218,6 +271,15 @@ impl<R: Resource> Names<R> {
     }
 }
 
+/// The records of `kind` that are unreadable now: their homes, by name.
+async fn unreadable_in<R: Resource>(kind: &KindReads<R>) -> Result<BTreeMap<String, BTreeSet<String>>, ResourceError> {
+    let mut unreadable = BTreeMap::<String, BTreeSet<String>>::new();
+    for record in kind.unreadable().await? {
+        unreadable.entry(record.name).or_default().insert(record.home);
+    }
+    Ok(unreadable)
+}
+
 fn clone_read<R: Resource>(read: &ReadResourceObject<R>) -> ReadResourceObject<R> {
     ReadResourceObject {
         object: flotilla_resources::ResourceObject {
@@ -265,6 +327,8 @@ impl<R: Resource> KindReads<R> {
                         follower.pending.push_back(Ok(Fed::Event(ReadWatchEvent::Modified(clone_read(read)))));
                     }
                 }
+                // Changed, still there, and not readable: the resumer keeps what it held.
+                None if follower.unreadable.contains_key(&name) => {}
                 // A name named but not held changed and is gone: whether the resumer held it is not known.
                 None => follower.pending.push_back(Ok(Fed::Event(ReadWatchEvent::DeletedByName {
                     tombstone: ResourceTombstone {

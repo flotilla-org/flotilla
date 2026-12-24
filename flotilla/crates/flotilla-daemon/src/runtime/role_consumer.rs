@@ -17,7 +17,7 @@ use flotilla_address::Address;
 use flotilla_engine_messages::MessagePrimitives;
 use flotilla_inbox::{InboxBackend, Pending};
 use flotilla_schema::Timestamp;
-use flotilla_state_machines::machines::consumer::Receiver;
+use flotilla_state_machines::machines::{consumer::Receiver, message::MessageLabel};
 use futures::{FutureExt, TryStreamExt};
 use tracing::{debug, error, info, warn};
 
@@ -126,7 +126,7 @@ async fn end(primitives: &MessagePrimitives, requests: &dyn RoleRequests, reason
     };
     primitives.role_ended(&address, reason);
     let dropped = format!("the {role} at {home} stopped: {reason}");
-    match primitives.pending_in(&address) {
+    match primitives.readable_in(&address, MessageLabel::Pending) {
         Ok(pending) => {
             for (_, message) in pending.into_iter().filter(|(held, _)| *held == home) {
                 if let Err(error) = primitives.fail_request(message.name(), &dropped).await {

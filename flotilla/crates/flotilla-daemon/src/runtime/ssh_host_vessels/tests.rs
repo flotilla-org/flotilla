@@ -702,6 +702,24 @@ async fn a_replicated_tool_session_keeps_its_vessel_live() {
     assert!(elsewhere.live(&weighed).await.expect("live vessels").is_empty());
 }
 
+// Behaviour (#5339): while a session in an environment does not read, which of its vessels still
+// need their agents is not known, so none is taken for gone; another environment's are weighed.
+#[tokio::test]
+async fn an_unreadable_session_leaves_no_agent_of_its_environment_taken_for_gone() {
+    use flotilla_provisioning_testkit::{
+        unreadable::{unreadable, WithUnreadable},
+        EngineReads,
+    };
+    let home = EngineReads::open_in("home", "flotilla");
+    let reads = home.lifecycle();
+    let session = reads.terminals().expect("terminals").codes()[0];
+    let unreadable = vec![unreadable(session, "terminal-later#1", "home", &[("environment", ENVIRONMENT)])];
+    let reads = WithUnreadable { reads: Arc::clone(&reads), unreadable };
+    let refused = VesselLiveness::read(&reads, ENVIRONMENT).err().expect("not known");
+    assert!(refused.contains("terminal-later#1"), "{refused}");
+    assert!(VesselLiveness::read(&reads, "host-direct-b2").is_ok());
+}
+
 /// A generation layer whose sources are missing.
 struct MissingLayer;
 

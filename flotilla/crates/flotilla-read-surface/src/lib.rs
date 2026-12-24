@@ -26,6 +26,7 @@ pub use watch::{Fed, FedStream};
 
 use flotilla_resources::{
     engine_records::{KindPort, KindRecords},
+    unreadable::UnreadableRecord,
     ReadResourceObject, Resource, ResourceError, ResourceObject, WatchStart,
 };
 use flotilla_store::{
@@ -319,6 +320,10 @@ impl<R: Resource> Late<R> {
 
 #[async_trait::async_trait]
 impl<R: Resource> KindKeyed<R> for Late<R> {
+    async fn unreadable(&self) -> Result<Vec<UnreadableRecord>, ResourceError> {
+        self.kind()?.unreadable().await
+    }
+
     async fn get(&self, namespace: &str, name: &str) -> Result<ResourceObject<R>, ResourceError> {
         self.kind()?.get(namespace, name).await
     }

@@ -267,12 +267,12 @@ pub trait TerminalRecords: Send + Sync {
     /// Session (or launch) `name` at each home holding it, read by key at each: a session's name
     /// reads its newest launch there.
     fn named(&self, name: &str) -> Result<Vec<TerminalRecord>, String>;
-    /// Every launch held at `home`, ended or not.
+    /// Every launch held at `home`, ended or not; refused while one of them cannot be read.
     fn at(&self, home: &str) -> Result<Vec<TerminalRecord>, String>;
     /// This home's launches that have not ended: requested or running. Its cost follows them,
-    /// not the ended launches retained beside them.
+    /// not the ended launches retained beside them. One that cannot be read is left out.
     fn live(&self) -> Result<Vec<TerminalRecord>, String>;
-    /// Every launch at every home this store holds.
+    /// Every launch at every home this store holds that can be read.
     fn every(&self) -> Result<Vec<TerminalRecord>, String>;
     /// Every launch held for `vessel`, across homes.
     fn of_vessel(&self, vessel: &str) -> Result<Vec<TerminalRecord>, String>;
@@ -284,7 +284,7 @@ pub trait TerminalRecords: Send + Sync {
         }
         Ok(records)
     }
-    /// Every launch that runs in environment `environment` at `home`.
+    /// Every launch that runs in environment `environment` at `home` and can be read.
     fn of_environment(&self, environment: &str, home: &str) -> Result<Vec<TerminalRecord>, String>;
     /// The launch that serves `request` at this home: the session's newest launch when that has
     /// not ended, else its next launch, requested now.
