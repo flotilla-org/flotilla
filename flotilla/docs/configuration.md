@@ -1505,8 +1505,9 @@ clone first if a merge has not reached it. A clone with no remote is read at its
 own default branch. While the default branch, or the clone's fetched copy of
 it, is unknown, refresh refuses, names the repository and changes nothing. The
 Project's `flotilla.work/project-bootstrap-commit` annotation is the commit
-read. Registering still reads the clone's `HEAD`. The
-file is written by the daemon and rejects unknown fields:
+read. Registering still reads the clone's `HEAD`.
+
+The daemon writes `project-bootstraps.toml`, which rejects unknown fields:
 
 ```toml
 [[projects]]

@@ -340,6 +340,28 @@ async fn refresh_refuses_while_the_default_branch_head_is_unknown() {
     }
 }
 
+// Behaviour (#4293): a bootstrap repository with no remote has nothing to fetch, so refresh reads
+// its own default branch, whatever branch is checked out.
+#[tokio::test(start_paused = true)]
+async fn refresh_reads_the_default_branch_of_a_repository_without_a_remote() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let clone = Clone::new(dir.path().join("ops"));
+    clone.git(&["remote", "remove", "origin"]);
+    clone.commit(&[("project.yaml", &declaration(true))]);
+    let daemon = daemon().await;
+    daemon.execute(CommandAction::ProjectRegister { target: clone.target() }).await;
+    daemon
+        .wait::<Repository>("a default branch of the local repository", |repository| {
+            repository.spec.live_remote().is_none()
+                && repository.status.as_ref().is_some_and(|status| status.default_branch.as_deref() == Some("main"))
+        })
+        .await;
+    clone.git(&["checkout", "--quiet", "-b", "unmerged"]);
+    clone.commit(&[("project.yaml", &declaration(false))]);
+    let refreshed = refresh_now(&daemon).await;
+    assert!(matches!(refreshed, CommandValue::ProjectRefreshed { members: 2, converged: false, .. }), "{refreshed:?}");
+}
+
 // Behaviour (#4293): between refreshes, reconciling a Project's bound charter rereads its declaring
 // repository's entries at the fetched default branch too, so it never puts back those at `HEAD`.
 #[tokio::test(start_paused = true)]
