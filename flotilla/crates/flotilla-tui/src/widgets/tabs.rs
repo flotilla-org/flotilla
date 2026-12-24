@@ -588,7 +588,6 @@ mod tests {
             .phase(ConvoyPhase::Active)
             .project_ref("first-project".to_string())
             .vessels(Vec::new())
-            .initializing(false)
             .build();
         let mut namespace = NamespaceModel::default();
         namespace.convoys.insert(convoy.id.clone(), convoy);

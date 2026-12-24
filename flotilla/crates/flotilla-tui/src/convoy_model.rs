@@ -124,7 +124,6 @@ pub struct ConvoySummary {
     pub started_at: Option<Timestamp>,
     pub finished_at: Option<Timestamp>,
     pub observed_workflow_ref: Option<String>,
-    pub initializing: bool,
     #[builder(default)]
     pub surface_state: SurfaceState,
 }
@@ -154,7 +153,6 @@ impl From<&wire::ConvoyRow> for ConvoySummary {
             started_at: row.started_at,
             finished_at: row.finished_at,
             observed_workflow_ref: row.observed_workflow_ref.clone(),
-            initializing: row.initializing,
             surface_state: row.surface_state,
         }
     }

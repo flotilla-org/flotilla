@@ -651,8 +651,6 @@ pub struct FleetListRow {
     #[builder(default)]
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub promise_counts: BTreeMap<String, BTreeMap<String, usize>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub landing_reason: Option<String>,
     pub convoy: String,
     /// Opaque record key used for internal joins. Human surfaces render
     /// `convoy`, which is the role address.

@@ -411,5 +411,5 @@ async fn sqlite_backed_runtime_reconciles_convoy_create_into_namespace_view() {
 }
 
 fn sqlite_scratch_ready(row: &flotilla_protocol::result_set::ConvoyRow) -> bool {
-    row.name == "sqlite-scratch" && !row.initializing
+    row.name == "sqlite-scratch"
 }

@@ -590,8 +590,10 @@ async fn a_convoy_rows_address_acts_on_that_rows_convoy() {
     let namespace = daemon.provisioning_namespace().await;
     let reads = daemon.resource_reads();
     let engine = daemon.convoy_engine_path();
-    let mut retired = None;
-    for (record, role, landed) in [("lander", "coder", false), ("convoy-1", "lander", true), ("convoy-2", "lander", false)] {
+    let mut retired = BTreeMap::new();
+    let launches =
+        [("lander", "coder", false), ("convoy-1", "lander", true), ("convoy-2", "lander", false), ("convoy-3", "reviewer", true)];
+    for (record, role, landed) in launches {
         let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("flotilla".into()).role(role.into()).build();
         let convoy = flotilla_engine_convoys_testkit::convoy(record, spec, flotilla_engine_convoys_testkit::single_agent("coder"));
         let launch = admit_convoy(&daemon, convoy).await;
@@ -613,10 +615,9 @@ async fn a_convoy_rows_address_acts_on_that_rows_convoy() {
                 }
             };
             tokio::time::timeout(std::time::Duration::from_secs(30), retirement).await.expect("the follower retires the delivered convoy");
-            retired = Some(launch);
+            retired.insert(role, launch);
         }
     }
-    let retired = retired.expect("the landed convoy");
     let mut registry = VerbRegistry::new();
     flotilla_store::register_subjects(&mut registry).unwrap();
     registry.register(Records).unwrap();
@@ -627,7 +628,7 @@ async fn a_convoy_rows_address_acts_on_that_rows_convoy() {
         .registry(registry)
         .build()
         .into_router();
-    // The landed convoy retired: the table lists the live two, as a listing does.
+    // The landed convoys retired: the table lists the live two, as a listing does.
     let rows = rows(&router, &format!("/tables/convoys/rows?namespace={namespace}")).await;
     assert_eq!(rows.len(), 2);
     for row in rows {
@@ -636,12 +637,17 @@ async fn a_convoy_rows_address_acts_on_that_rows_convoy() {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!((&body["outcomes"][0]["status"], &body["outcomes"][0]["result"]), (&json!("done"), &row["metadata.name"]), "{body}");
     }
-    // Its record address still acts on it, read by name.
-    let identity = flotilla_store::ConvoyIdentity { record: &retired, role: Some("lander"), project: Some("flotilla"), terminal: true };
-    let address = identity.address().expect("the retired convoy's record address").to_string();
-    let (status, body) = invoke(&router, CallerAuth::Bearer, "convoy.record", json!({"invocation": "r", "subjects": [address]})).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!((&body["outcomes"][0]["status"], &body["outcomes"][0]["result"]), (&json!("done"), &json!(retired)), "{body}");
+    // A retired convoy's record address still acts on it, and so does its role's while no other
+    // convoy holds the role: a caller still waiting on it by its role learns how it ended (#5152).
+    let named = |name: &str| Address::project("flotilla").and_then(|project| project.child(Kind::Convoy, name)).expect("an address");
+    for (address, role) in
+        [(named(&retired["lander"]), "lander"), (named(&retired["reviewer"]), "reviewer"), (named("reviewer"), "reviewer")]
+    {
+        let request = json!({"invocation": "r", "subjects": [address.to_string()]});
+        let (status, body) = invoke(&router, CallerAuth::Bearer, "convoy.record", request).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!((&body["outcomes"][0]["status"], &body["outcomes"][0]["result"]), (&json!("done"), &json!(retired[role])), "{body}");
+    }
 }
 
 /// A read verb on an agent session, answering with its session's record name.

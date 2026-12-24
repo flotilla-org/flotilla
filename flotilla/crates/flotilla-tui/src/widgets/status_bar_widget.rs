@@ -339,7 +339,6 @@ mod tests {
             .phase(ConvoyPhase::Active)
             .project_ref("flotilla".to_string())
             .vessels(Vec::new())
-            .initializing(false)
             .surface_state(if needs_attention {
                 flotilla_protocol::result_set::SurfaceState::NeedsYou
             } else {

@@ -66,7 +66,7 @@ impl Subjects<'_> {
         match subject.kind() {
             Kind::Convoy => {
                 let reads = self.daemon.lifecycle_reads();
-                let convoy = ConvoyName::of(subject).lookup_address(reads.as_ref())?.ok_or_else(|| NOT_HELD.to_string())?;
+                let convoy = ConvoyName::of(subject).lookup(reads.as_ref())?.ok_or_else(|| NOT_HELD.to_string())?;
                 self.convoy_allows(grants, &convoy).await
             }
             Kind::Project => self.project_allows(grants, subject.name()).await,
