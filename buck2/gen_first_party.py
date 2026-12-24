@@ -87,7 +87,11 @@ PLATFORM_DEPS = {"cleat": {"windows": ["//cleat:conpty-runtime"]}}
 VARIANTS = {
     "cleat": {"no-vt": {"remove": ["ghostty-vt"]}},
     # The minimal renderer has no scene producers. Test their interactions separately.
-    "prism-world": {"performance": {"add": ["performance"], "tests": ["composition", "circuit", "swell"]}},
+    "prism-world": {
+        "performance": {"add": ["performance"], "tests": ["composition", "circuit", "swell"]},
+        # The GPU tests (#[ignore]d), which prism//:dx12-gpu runs on WARP (#5404).
+        "gpu": {"add": ["performance", "surface-map", "lakeside-shaders"], "platforms": ["windows"], "tests": ["unittest"]},
+    },
     "jackstay": {"no-backend": {"remove": ["backend-linux", "backend-macos", "backend-windows"]}},
     # libvpx from Homebrew on macOS (`brew install libvpx`).
     "jackstay-net": {"vp9": {"add": ["vp9"], "platforms": ["linux", "macos"],

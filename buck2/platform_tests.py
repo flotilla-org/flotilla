@@ -121,11 +121,17 @@ PLATFORMS = {
             ("//flotilla:flotilla-client-unittest", ["windows_tests::", "endpoint::", "reconnect::tests::"]),
             ("//flotilla:flotilla-cli-unittest", ["terminal::tests::"]),
             ("//flotilla:flotilla-manifest-unittest", ["sink::tests::"]),
+            # Prism on DX12, drawn by WARP: the visual check and the GPU tests
+            # (prism/targets.bzl, #5404).
+            ("//prism:dx12-visual", []),
+            ("//prism:dx12-gpu", []),
         ],
     },
 }
 
 RUST = 'kind("rust_library|rust_binary|rust_test", {})'
+# What a change can affect: those, and the script_tests a table names.
+AFFECTED = 'kind("rust_library|rust_binary|rust_test|script_test", {})'
 
 # Variables a provisioning step sets for the tests: Buck's test runner passes
 # them neither from the caller's environment nor from its daemon's.
@@ -180,7 +186,7 @@ def select(os_name, base):
     affected = None
     if base:
         # A change to what this OS runs, or to how it runs it, runs it all.
-        affected = affected_tests.affected(base, "HEAD", RUST, ("buck2/platform_tests.py", "buck2/lint.py"))
+        affected = affected_tests.affected(base, "HEAD", AFFECTED, ("buck2/platform_tests.py", "buck2/lint.py"))
     def keep(targets):
         return sorted(t for t in targets if affected is None or t in affected)
     plain = lambda entries: [e for e in entries if isinstance(e, str)]
