@@ -1,7 +1,7 @@
 //! Run `cargo test --release --offline metal_studies -- --ignored --nocapture`
 //! on macOS. Set PRISM_OPTICS_DIR to save 576×1024 RGBA comparisons.
 use super::block_on;
-use crate::{clay, Mesh, Renderer, Sun};
+use crate::{clay, Camera, LightColors, Mesh, Renderer, Sun};
 use wgpu::*;
 fn reference(name: &str) -> std::io::Result<Vec<u8>> {
     let dir = std::env::var_os("PRISM_REFERENCE_DIR").ok_or_else(|| {
@@ -15,11 +15,23 @@ fn reference(name: &str) -> std::io::Result<Vec<u8>> {
 }
 
 type Check<T> = Result<T, Box<dyn std::error::Error>>;
+type CaptureResult = Check<Vec<u8>>;
 fn capture(
     width: u32,
     height: u32,
     coverage: bool,
 ) -> Check<impl FnMut(&Mesh, crate::Camera, Sun, bool) -> Check<Vec<u8>>> {
+    let mut render = capture_lit(width, height, coverage)?;
+    Ok(move |mesh: &Mesh, camera, sun, original| {
+        render(mesh, camera, sun, original, Default::default())
+    })
+}
+
+fn capture_lit(
+    width: u32,
+    height: u32,
+    coverage: bool,
+) -> Check<impl FnMut(&Mesh, Camera, Sun, bool, LightColors) -> CaptureResult> {
     let adapter = block_on(
         Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
             .request_adapter(&Default::default()),
@@ -53,7 +65,8 @@ fn capture(
         usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
-    Ok(move |mesh: &Mesh, camera, sun, original| {
+    Ok(move |mesh: &Mesh, camera, sun, original, colors| {
+        renderer.light_colors = colors;
         let mut encoder = device.create_command_encoder(&Default::default());
         renderer.draw_with_lens(
             &device,
@@ -647,5 +660,83 @@ fn loaded_finish_matches_baked_contact_on_metal() -> Check<()> {
     eprintln!("loaded vs rigid {signal} pixels, loaded vs CPU {error} pixels");
     assert!(signal > 1000);
     assert!(error * 100 < signal);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn point_strip_and_sun_share_stock_surface() -> Check<()> {
+    use crate::{Camera, LightColors, LocalLight, Material, Vertex};
+    use glam::{vec3, Vec3};
+    let mut mesh = Mesh::default();
+    for (x, y) in [(-2., -1.), (2., -1.), (2., 1.), (-2., 1.)] {
+        mesh.push_vertex(Vertex::world(
+            vec3(x, y, 0.),
+            Vec3::Z,
+            Vec3::splat(0.18),
+            0.45,
+            0.,
+            Material::Opaque,
+        ));
+    }
+    mesh.indices.extend([0, 1, 2, 0, 2, 3]);
+    let camera = Camera {
+        eye: Vec3::Z * 3.,
+        target: Vec3::ZERO,
+        fov_y: 0.72,
+    };
+    let sun = Sun {
+        direction: vec3(0., 1., 1.).normalize(),
+        ..Sun::performance([0.; 8])
+    };
+    let strip = LocalLight::new(vec3(0., 1.2, 1.), 0., [3., 0.6], vec3(0., 0., 4.))?;
+    let point = |x| LocalLight::point(vec3(x, -0.6, 0.7), 0.12, vec3(1.8, 0., 0.));
+    let mut render = capture_lit(512, 256, false)?;
+    let mut draw = |direct: bool, lights: &[LocalLight]| {
+        mesh.set_lights(lights);
+        let colors = LightColors {
+            direct: if direct { [0., 1., 0.] } else { [0.; 3] },
+            ..Default::default()
+        };
+        render(&mesh, camera, sun, false, colors)
+    };
+    let baseline = draw(true, &[strip])?;
+    // Looking down -Z with the stock left-handed lens puts +X on the left.
+    let left = draw(true, &[strip, point(1.)?])?;
+    let right = draw(true, &[strip, point(-1.)?])?;
+    let no_sun = draw(false, &[strip, point(1.)?])?;
+    let no_strip = draw(true, &[point(1.)?])?;
+    assert_eq!(baseline, draw(true, &[strip])?);
+    assert_eq!(baseline, draw(true, &[strip, point(18.)?])?);
+    if let Some(dir) = std::env::var_os("PRISM_OPTICS_DIR").map(std::path::PathBuf::from) {
+        for (name, frame) in [
+            ("off", &baseline),
+            ("left", &left),
+            ("right", &right),
+            ("no-sun", &no_sun),
+            ("no-strip", &no_strip),
+        ] {
+            std::fs::write(dir.join(format!("point-{name}.rgba")), frame)?;
+        }
+    }
+    // Same pixels must respond to all three sources. The point lies below
+    // most of the surface, where a downward strip would contribute nothing.
+    let mut common = 0;
+    let mut moved = [0; 2];
+    for i in 0..512 * 256 {
+        let p = i * 4;
+        if left[p] > baseline[p].saturating_add(2)
+            && left[p + 1] > no_sun[p + 1].saturating_add(2)
+            && left[p + 2] > no_strip[p + 2].saturating_add(2)
+        {
+            common += 1;
+        }
+        let side = usize::from(i % 512 >= 256);
+        if [left[p], right[p]][side] > [right[p], left[p]][side].saturating_add(8) {
+            moved[side] += 1;
+        }
+    }
+    eprintln!("{common} pixels received all three sources, {moved:?} followed the lamp");
+    assert!(common > 1000 && moved.iter().all(|&n| n > 1000));
     Ok(())
 }

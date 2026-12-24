@@ -212,3 +212,26 @@ self.blur.apply(lens, encoder, source, moves, target);
 Run the Metal or Vulkan overlap and camera test with
 `cargo test --locked -p prism-world --lib motion_test -- --ignored`.
 It reads field values. Check final filtered pixels in the consuming scene.
+
+## Local point lights
+
+Use `LocalLight::point(position, radius, intensity)?` alongside
+`StripLight::new(...)?` and the existing sun. Pass world metres and linear
+RGB intensity. The inverse-square falloff is bounded by the source radius
+and fades out between 8 and 12 m. Lights are unshadowed. They share the
+strip material response, including diffuse colour and a blurred highlight.
+Specialized passes such as water, spray and fibre have no point response.
+
+Use `mesh.add_light(lamp)` during extraction or `mesh.set_lights(&[strip, lamp])`
+to replace the entire local list on retained geometry. Remove the lamp with
+`mesh.set_lights(&[strip])`. Submit changed lights with `SceneUpdate::Rebuild`.
+The performance world also accepts persistent named lights in `world.emitters`.
+No extra binding or default lamp is required.
+
+The GPU test compares direct green sunlight, a blue strip and a moving red
+point on a single opaque rectangle. Set `PRISM_OPTICS_DIR` to an existing
+directory to save five 512 × 256 RGBA8 sRGB frames.
+
+```sh
+cargo test --locked -p prism-world --features performance --lib -- point_strip_and_sun named_strip_lights --ignored --nocapture --test-threads=1
+```
