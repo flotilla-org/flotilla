@@ -111,10 +111,9 @@ uishell_remote_terminal_diagnostics(RD_WindowState *ws)
     UIShell_TerminalViewState *tv = rd_view_state(UIShell_TerminalViewState);
     Vec2F32 size = v2f32(640, 480);
     U64 deadline = now_time_us()+15*Million(1);
-    String8 pill = str8_zero();
     for(;;)
     {
-      pill = uishell_remote_diag_build(scratch.arena, ws, view, size);
+      uishell_remote_diag_build(scratch.arena, ws, view, size);
       if(uishell_terminal_connection_state(tv) == CLEAT_SESSION_STREAMING &&
          uishell_terminal_role(tv) == CLEAT_ROLE_CONTROLLER) { break; }
       if(now_time_us() > deadline) { break; }
@@ -122,7 +121,7 @@ uishell_remote_terminal_diagnostics(RD_WindowState *ws)
     }
     // The pill was built before the state that ended the wait was read, and
     // the connection's thread can move it in between (#5360).
-    pill = uishell_remote_diag_build(scratch.arena, ws, view, size);
+    String8 pill = uishell_remote_diag_build(scratch.arena, ws, view, size);
     RemoteCheck(tv->remote_backend && tv->shared && uishell_terminal_connection_state(tv) == CLEAT_SESSION_STREAMING,
                 "attaches over the ssh bridge");
     RemoteCheck(pill.size == 0, "a streaming controller shows no pill");
@@ -173,7 +172,7 @@ uishell_remote_terminal_diagnostics(RD_WindowState *ws)
     deadline = now_time_us()+15*Million(1);
     for(;;)
     {
-      pill = uishell_remote_diag_build(scratch.arena, ws, view, size);
+      uishell_remote_diag_build(scratch.arena, ws, view, size);
       if((connection && connection->opens > opens && uishell_terminal_connection_state(tv) == CLEAT_SESSION_STREAMING) || now_time_us() > deadline) { break; }
       sleep_ms(20);
     }
@@ -188,7 +187,7 @@ uishell_remote_terminal_diagnostics(RD_WindowState *ws)
     deadline = now_time_us()+15*Million(1);
     for(;;)
     {
-      pill = uishell_remote_diag_build(scratch.arena, ws, view, size);
+      uishell_remote_diag_build(scratch.arena, ws, view, size);
       if((connection && connection->opens > opens && uishell_terminal_connection_state(tv) == CLEAT_SESSION_STREAMING &&
           uishell_terminal_role(tv) == CLEAT_ROLE_CONTROLLER) || now_time_us() > deadline) { break; }
       sleep_ms(20);
