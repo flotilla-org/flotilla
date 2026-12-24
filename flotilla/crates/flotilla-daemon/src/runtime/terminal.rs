@@ -1036,7 +1036,7 @@ impl TerminalProvider for TerminalControllerRuntime {
         if let Some(gone) = backing_gone_now(&self.state, &launch.environment).await {
             return Err(LaunchFailure::waits(gone));
         }
-        self.make_agent_session(launch).await.map_err(LaunchFailure::waits)?;
+        self.make_agent_session(launch).await.map_err(LaunchFailure::failed)?;
         let started = async {
             let tags = self.launch_tags(launch)?;
             self.ensure_session(launch, &tags).await

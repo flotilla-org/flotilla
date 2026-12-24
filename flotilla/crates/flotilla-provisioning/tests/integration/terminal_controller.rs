@@ -381,6 +381,19 @@ async fn a_launch_waiting_for_its_environment_is_released_with_its_vessel() {
     world.until("released", |world| world.reading(&launch) == LifecycleReading::Released).await;
 }
 
+// Behaviour: a launch that failed on nothing that will announce its arrival, as when this home's
+// store refused a write, is a counted try, made again on the kind's backoff with no event.
+#[tokio::test(start_paused = true)]
+async fn a_launch_that_failed_for_now_is_tried_again_unasked() {
+    let world = World::start(RecordingProvider::default(), true);
+    world.provider.asked().launch_error = Some(LaunchFailure::failed("the store is busy"));
+    let (launch, _lease) = world.agent("v1");
+    world.until("retrying", |world| matches!(world.reading(&launch), LifecycleReading::Retrying { failures: 1, .. })).await;
+    world.provider.asked().launch_error = None;
+    world.until("ready", |world| world.ready(&launch)).await;
+    assert_eq!(world.provider.asked().launches, vec![launch.clone(), launch]);
+}
+
 // Behaviour: a launch that cannot start gives up at once, tried once; its holder renews it.
 #[tokio::test(start_paused = true)]
 async fn a_launch_that_cannot_start_gives_up() {

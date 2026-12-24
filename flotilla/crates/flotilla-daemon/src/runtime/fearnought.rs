@@ -36,7 +36,7 @@ use flotilla_provider_runtime::execution_context::BoundLayer;
 use flotilla_provider_runtime::{ChannelLabel, CommandRunner, HttpClient, ReqwestHttpClient};
 use flotilla_provisioning::engine::{
     feeder_actuator::{FeederLaunched, FeederLiveness, FeederProvider},
-    terminal_actuator::LaunchFailure,
+    terminal_actuator::{AfterFailure, LaunchFailure},
 };
 use flotilla_resources::{
     feeder_records::{launched, FeederRecord, FEEDER_EXITED, FEEDER_EXITED_UNUSED},
@@ -554,7 +554,7 @@ impl FearnoughtServers {
         let error = match self.start_feeder(record, &mut rebuilt).await {
             Ok(launched) => return Ok(launched),
             // One that waits tried no resume.
-            Err(error) if error.retryable => return Err(error),
+            Err(error) if error.next != AfterFailure::GiveUp => return Err(error),
             Err(error) => error,
         };
         let Some(home) = &mut rebuilt else { return Err(error) };

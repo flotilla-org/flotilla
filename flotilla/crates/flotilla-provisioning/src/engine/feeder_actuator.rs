@@ -39,7 +39,7 @@ use super::{
     environment_actuator::{has_ended, state_of},
     launch_log::StagedFacts,
     reads::{ReadError, Reading, StoreReads},
-    terminal_actuator::{environment_teardown, LaunchFailure},
+    terminal_actuator::{environment_teardown, tried_again, AfterFailure, LaunchFailure},
     terminals::{holder_vessel, stored_agent},
 };
 use crate::stored::{
@@ -143,10 +143,11 @@ where
                 Ok(feeder)
             }
             // Waiting is no failed try, as for a terminal's launch.
-            Err(LaunchFailure { message, retryable: true }) => {
+            Err(LaunchFailure { message, next: AfterFailure::Wait }) => {
                 Err(ProviderFailure::awaiting(transient(message), request.environment.identity()))
             }
-            Err(LaunchFailure { message, retryable: false }) => {
+            Err(LaunchFailure { message, next: AfterFailure::Retry }) => Err(tried_again(message)),
+            Err(LaunchFailure { message, next: AfterFailure::GiveUp }) => {
                 Err(ProviderFailure::new(Cause::new(CauseCategory::External, message), false))
             }
         }
