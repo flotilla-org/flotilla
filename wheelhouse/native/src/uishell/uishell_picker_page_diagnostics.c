@@ -442,7 +442,7 @@ uishell_picker_diag_layout(UIShell_PickerDiag *d, U64 *cut, U64 *moved)
       uishell_picker_canned.waiting = 1;
       uishell_picker_canned.no_machine = refused && s == 0;
       B32 done = s == 0 ? uishell_picker_diag_choose(d, push_str8f(scratch.arena, "###picker_%s_setting", picks[i].row), str8_cstring(picks[i].choice))
-                        : uishell_picker_diag_choose(d, push_str8f(scratch.arena, "###picker_%s_setting", picks[i].row), str8_lit("Undo my choice"));
+                        : uishell_picker_diag_click(d, push_str8f(scratch.arena, "###picker_%s_undo_link", picks[i].row));
       if(!done) { *moved += 1; fprintf(stderr, "  %s can't be %s\n", picks[i].what, steps[s]); }
       *moved += uishell_diag_places_moved(still, uishell_parts_diag_box(page), (char *)push_str8f(scratch.arena, "%s %s, flotilla asked", picks[i].what, steps[s]).str);
       uishell_picker_canned.waiting = 0;
@@ -516,11 +516,18 @@ uishell_picker_page_diagnostics(RD_WindowState *ws)
   uishell_picker_diag_click(d, str8_lit("###picker_message_text"));
   uishell_picker_diag_type(d, str8_lit("Fix the resize"));
   uishell_picker_diag_click(d, start);
-  PageCheck(says_never && d->starts == 1 && uishell_picker_diag_shows(str8_lit("fable")),
+  PageCheck(says_never && d->starts == 1 && uishell_picker_diag_shows(str8_lit("fable")) && uishell_picker_diag_shows(str8_lit("your pick")),
             "a model that is never drawn says so, and can be chosen and started");
 
   uishell_picker_diag_state(d, UIShell_PickerShot_ModelPicked);
-  PageCheck(uishell_picker_diag_shows(str8_lit("goes with opus")) && uishell_picker_diag_shows(str8_lit("your choice")), "a model brings its harness");
+  {
+    UI_Box *model = uishell_parts_diag_box(str8_lit("###picker_model=code_setting_value")), *harness = uishell_parts_diag_box(str8_lit("###picker_harness=code_setting_value"));
+    B32 stands_out = fnt_tag_match(model->font, rd_font_from_slot(RD_FontSlot_MainSemibold)) && !fnt_tag_match(harness->font, model->font) && !uishell_parts_diag_same_color(model->text_color, harness->text_color);
+    B32 undo = !ui_box_is_nil(uishell_parts_diag_box(str8_lit("###picker_model=code_undo_link"))) && ui_box_is_nil(uishell_parts_diag_box(str8_lit("###picker_harness=code_undo_link")));
+    PageCheck(stands_out && undo && uishell_picker_diag_shows(str8_lit("goes with opus")), "a pick is heavier than a default and has an Undo, and the harness it brings is a default");
+    uishell_picker_diag_click(d, str8_lit("###picker_model=code_chip_undo_link"));
+    PageCheck(!uishell_picker_diag_shows(str8_lit("your pick")) && uishell_picker_diag_shows(str8_lit("Usually astra")), "Undo under the message box leaves the model to flotilla");
+  }
 
   uishell_picker_diag_state(d, UIShell_PickerShot_NothingChosen);
   {

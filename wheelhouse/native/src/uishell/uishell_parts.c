@@ -70,6 +70,7 @@ uishell_look_from_font(FNT_Tag font, F32 size)
 {
   UIShell_Look l = {0};
   l.font = font;
+  l.font_strong = rd_font_from_slot(RD_FontSlot_MainSemibold);
   l.size = size;
   // As fnt_metrics_from_tag_size scales the glyphs it lays out.
   l.px = floor_f32(size)*(96.f/72.f);
@@ -951,9 +952,16 @@ uishell_text_width(UIShell_Look *l, FNT_Tag font, String8 text)
 }
 
 internal F32
+uishell_link_width(UIShell_Look *l, String8 label)
+{
+  return uishell_text_width(l, l->font, label) + 2*l->space_xs;
+}
+
+internal F32
 uishell_chip_value_width(UIShell_Look *l, UIShell_Chip *chip)
 {
-  return uishell_text_width(l, l->font, chip->label) + ceil_f32(l->px*2.2f);
+  F32 note = chip->note.size ? l->space_s + uishell_text_width(l, l->font, chip->note) : 0;
+  return uishell_text_width(l, chip->picked ? l->font_strong : l->font, chip->label) + note + ceil_f32(l->px*2.2f);
 }
 
 internal F32
@@ -974,10 +982,16 @@ uishell_chip_value(UIShell_Look *l, Rng2F32 rect, UIShell_Chip *value, String8 i
   }
   UI_Parent(chip) UI_PrefHeight(ui_pct(1, 0)) UI_TextPadding(0)
   {
-    F32 label_w = uishell_text_width(l, l->font, value->label), over = uishell_chip_value_width(l, value) - dim_2f32(rect).x;
+    FNT_Tag font = value->picked ? l->font_strong : l->font;
+    F32 label_w = uishell_text_width(l, font, value->label), over = uishell_chip_value_width(l, value) - dim_2f32(rect).x;
     ui_spacer(ui_px(l->px*0.7f, 1));
-    UI_PrefWidth(ui_px(label_w - Max(over, 0), 1)) UI_TextColor(value->picked ? l->text : value->waiting ? l->waiting : ui_top_text_color())
+    UI_PrefWidth(ui_px(label_w - Max(over, 0), 1)) UI_Font(font) UI_TextColor(value->picked ? l->text : value->waiting ? l->waiting : ui_top_text_color())
     { ui_label(value->label); }
+    if(value->note.size)
+    {
+      ui_spacer(ui_px(l->space_s, 1));
+      UI_PrefWidth(ui_px(uishell_text_width(l, l->font, value->note), 1)) UI_TextColor(l->muted) { ui_label(value->note); }
+    }
     UI_PrefWidth(ui_px(l->px*1.2f, 1)) RD_Font(RD_FontSlot_Icons) UI_FontSize(l->size*0.8f) UI_TextAlignment(UI_TextAlign_Center) UI_TextColor(l->muted)
     {
       ui_build_box_from_stringf(UI_BoxFlag_DrawText, "%S###%S_chip_arrow", rd_icon_kind_text_table[RD_IconKind_DownCaret], id);
@@ -1116,14 +1130,16 @@ uishell_menu_row(UIShell_Look *l, UI_Box *menu, F32 *y, UIShell_MenuRow *row, St
 //~ Settings: a list of values a person can change, on a card
 
 // Where a setting's parts go in a list `w` wide: the source is under the
-// value when there is no room beside it, and has its place whether it shows or
-// not, so a row is as tall whatever it says.
+// value when there is no room beside it, and the Undo at the source's end,
+// which is short for a value that has one. The source has its place whether it
+// shows or not, so a row is as tall whatever it says.
 typedef struct UIShell_SettingColumns UIShell_SettingColumns;
 struct UIShell_SettingColumns
 {
   F32 value_x;
   F32 value_x1;
   F32 source_x;
+  F32 undo_x;
   B32 stacked;
 };
 
@@ -1132,6 +1148,7 @@ uishell_setting_columns(UIShell_Look *l, F32 w)
 {
   UIShell_SettingColumns c = {0};
   c.stacked = w < l->px*32;
+  c.undo_x = w - l->space_xs - uishell_link_width(l, str8_lit("Undo"));
   c.value_x = floor_f32(l->px*(c.stacked ? 8.f : 11.f));
   c.source_x = c.stacked ? l->space_s : floor_f32(c.value_x + (w - c.value_x)*0.41f);
   c.value_x1 = c.stacked ? w - l->space_s : c.source_x - l->space_s;
@@ -1151,8 +1168,9 @@ uishell_setting_texts(UIShell_Look *l, UI_Box *row, F32 w, UIShell_Setting *sett
     { ui_box_equip_display_string(ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawText, "###%S_setting_label", id), setting->label); }
     if(setting->value.size)
     {
-      F32 arrow = floor_f32(l->px*1.2f), x1 = c.value_x + Min(uishell_text_width(l, l->font, setting->value), c.value_x1 - arrow - c.value_x);
-      UI_Rect(r2f32p(c.value_x, y, x1, y + l->line)) UI_TextColor(setting->own ? l->text : setting->waiting ? l->waiting : l->muted)
+      FNT_Tag font = setting->own ? l->font_strong : l->font;
+      F32 arrow = floor_f32(l->px*1.2f), x1 = c.value_x + Min(uishell_text_width(l, font, setting->value), c.value_x1 - arrow - c.value_x);
+      UI_Rect(r2f32p(c.value_x, y, x1, y + l->line)) UI_Font(font) UI_TextColor(setting->own ? l->text : setting->waiting ? l->waiting : l->muted)
       {
         value = ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawText, "###%S_setting_value", id);
         ui_box_equip_display_string(value, setting->value);
@@ -1163,11 +1181,22 @@ uishell_setting_texts(UIShell_Look *l, UI_Box *row, F32 w, UIShell_Setting *sett
     if(c.stacked) { y += value_h; }
     if(setting->source.size)
     {
-      UI_Rect(r2f32p(c.source_x, y, w - l->space_s, y + l->line)) UI_TextColor(setting->waiting && !setting->own ? l->waiting : l->muted)
+      UI_Rect(r2f32p(c.source_x, y, (setting->own ? c.undo_x : w) - l->space_s, y + l->line)) UI_TextColor(setting->waiting && !setting->own ? l->waiting : l->muted)
       { ui_box_equip_display_string(ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawText, "###%S_setting_source", id), setting->source); }
     }
   }
   return value;
+}
+
+// Undoes the person's choice, beside the row rather than in it.
+internal B32
+uishell_setting_undo(UIShell_Look *l, UI_Box *list, F32 y, F32 w, F32 value_h, UIShell_Setting *setting, String8 id)
+{
+  if(!setting->own) { return 0; }
+  UIShell_SettingColumns c = uishell_setting_columns(l, w);
+  Vec2F32 end = v2f32(c.undo_x, y + l->space_xs + (c.stacked ? value_h : 0));
+  F32 foot = 0;
+  return uishell_link(l, list, &end, 0, list->fixed_size.x, &foot, str8_lit("Undo"), push_str8f(ui_build_arena(), "%S_undo", id));
 }
 
 // How tall a setting is with a value `value_h` tall.
@@ -1183,6 +1212,7 @@ uishell_setting(UIShell_Look *l, UI_Box *list, F32 *y, UIShell_Setting *setting,
 {
   UIShell_SettingSignal sig = {0};
   F32 w = list->fixed_size.x - 2*l->space_xs, h = uishell_setting_height(l, w, l->line);
+  sig.undone = uishell_setting_undo(l, list, *y, w, l->line, setting, id);
   UI_Box *row = &ui_nil_box;
   UI_Parent(list) UI_Rect(r2f32p(l->space_xs, *y, l->space_xs + w, *y + h)) UI_CornerRadius(l->radius_small)
     UI_BackgroundColor(open ? l->hover : v4f32(0, 0, 0, 0))
@@ -1207,11 +1237,13 @@ uishell_setting_text_width(UIShell_Look *l, F32 list_w)
   return c.value_x1 - c.value_x - 2*l->space_xs;
 }
 
-internal void
+// Returns whether it was undone.
+internal B32
 uishell_setting_text(UIShell_Look *l, UI_Box *list, F32 *y, UIShell_Setting *setting, UIShell_TextBox *text, UIShell_TextBoxFrame *field, String8 id)
 {
   F32 w = list->fixed_size.x - 2*l->space_xs, box_h = field->height + l->space_xs, h = uishell_setting_height(l, w, box_h);
   UIShell_SettingColumns c = uishell_setting_columns(l, w);
+  B32 undone = uishell_setting_undo(l, list, *y, w, box_h, setting, id);
   UI_Box *row = &ui_nil_box, *box = &ui_nil_box;
   UI_Parent(list) UI_Rect(r2f32p(l->space_xs, *y, l->space_xs + w, *y + h))
   { row = ui_build_box_from_stringf(UI_BoxFlag_Floating, "###%S_setting", id); }
@@ -1222,6 +1254,7 @@ uishell_setting_text(UIShell_Look *l, UI_Box *list, F32 *y, UIShell_Setting *set
   uishell_setting_texts(l, row, w, setting, box_h, id);
   UI_Parent(box) { uishell_text_box_build(l, text, field, r2f32p(l->space_xs, l->space_xs, l->space_xs + field->p.width, l->space_xs + field->height)); }
   *y += h;
+  return undone;
 }
 
 ////////////////////////////////

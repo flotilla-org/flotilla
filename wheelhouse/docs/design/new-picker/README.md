@@ -39,8 +39,9 @@ Terminal and Empty workspace are Wheelhouse's own, and need no answer.
 ## Values
 
 - Only the person's choices are sent, so only those restrict the others; a
-  value flotilla picks moves by itself. The person's are drawn as text, all
-  others in the secondary grey.
+  value flotilla picks moves by itself. The person's are heavier, in the text's
+  colour, and say "your pick", or "from last time"; each has its Undo on its
+  row. All others are in the secondary grey, and say why they are what they are.
 - Under the message box are the project and the model of each agent, whatever
   is chosen. A model that is not set says so there.
 - A model picked with no harness brings the harness that goes with it, which

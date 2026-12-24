@@ -8,6 +8,8 @@ typedef struct UIShell_Look UIShell_Look;
 struct UIShell_Look
 {
   FNT_Tag font;
+  // Heavier, for what a person picked; the same where the font has none.
+  FNT_Tag font_strong;
   F32 size;
   // The text's em as drawn, in pixels: every length below is a share of it.
   F32 px;
@@ -83,7 +85,9 @@ typedef struct UIShell_Chip UIShell_Chip;
 struct UIShell_Chip
 {
   String8 label;
-  // The person's own, in the text's colour.
+  // Muted, after the label.
+  String8 note;
+  // The person's own: heavier, in the text's colour.
   B32 picked;
   B32 waiting;
   B32 open;
@@ -176,7 +180,8 @@ struct UIShell_Setting
   String8 label;
   String8 value;
   String8 source;
-  // The person chose it: it stands out from the values they didn't.
+  // The person chose it: it stands out from the values they didn't, and has
+  // an Undo.
   B32 own;
   B32 waiting;
 };
@@ -187,6 +192,7 @@ struct UIShell_SettingSignal
 {
   // Opens or closes its menu, with uishell_menu_from(control, at).
   B32 clicked;
+  B32 undone;
   UI_Key control;
   UI_Key at;
 };

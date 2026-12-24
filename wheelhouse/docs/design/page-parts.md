@@ -38,6 +38,7 @@ the parts grow with the font.
 | `raised`, `raised_rule` | A menu and its edge, above the page and a card: on a ground in a dark theme, a step from the page toward the text; otherwise the theme's selected-tab fill, lifted past a card's in a dark theme |
 | `muted` | All secondary text, one opaque grey: the least step from the page toward the text that reads at 4.5:1 on a card |
 | `waiting` | A value that may be about to change, until the answer to it is here |
+| `font_strong` | What a person picked, among values they did not |
 | `primary`, `on_primary` | The primary button: the accent, deepened until its light label reads at 4.5:1 |
 | `refusal` | Text that says why something can't be done: the theme's red, shifted until it reads at 4.5:1 on a card |
 | `focus` | The ring of the box the keyboard has reached |
@@ -68,10 +69,10 @@ of measurements. The table of what each look sets is `LOOKS` in
 | Quiet button | `uishell_button_quiet` | Text, with a wash under the pointer |
 | Icon button | `uishell_button_icon`, `uishell_button_icon_width` | An icon, or a sign the text font has, with a wash under the pointer or while it is on, a short text after it (its key), and a tooltip |
 | Handle | `uishell_handle` | A grip, and the name of what it drags where it has room |
-| Chip | `uishell_chip`, `uishell_chip_value` | What is chosen, with an arrow that opens its menu |
+| Chip | `uishell_chip`, `uishell_chip_value` | What is chosen, with an arrow that opens its menu; a value the person picked is heavier, with a note after it |
 | Tab | `uishell_tab` | One of a row that narrows what is under it; the one on is washed |
 | Tile | `uishell_tile` | A larger button: a title and one line under it, with a subtle edge, or the accent's when selected |
-| Setting | `uishell_setting`, `uishell_setting_text` | A row of a card: what a value is, what it is now and where that comes from; its choices in a menu, or typed in place.  The source goes under the value on a narrow card. A row is as tall whatever it says |
+| Setting | `uishell_setting`, `uishell_setting_text` | A row of a card: what a value is, what it is now and where that comes from; its choices in a menu, or typed in place. One the person picked is heavier and has an Undo. The source goes under the value on a narrow card. A row is as tall whatever it says |
 | Menu of choices | `uishell_menu_from`, `uishell_menu_choices`, `uishell_menu_dismissed` | What a chip or a setting opens: its choices, each with a note; dimmed, one can still be chosen unless `refused`. It goes over what it is open from when there is more room there, and scrolls past that room. A choice, Escape or a press elsewhere closes it, and the keyboard goes back where it was |
 | Text, link | `uishell_text`, `uishell_link` | Wrapped text, and text that acts after it |
 | Menu | `uishell_menu_rect`, `uishell_menu`, `uishell_menu_row`, `uishell_menu_rule` | Raised and edged, a small gap from the box or chip it opens from, with flat rows, a line of secondary text per row, and dimmed rows that can still be chosen |

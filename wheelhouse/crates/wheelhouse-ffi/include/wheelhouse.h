@@ -2856,10 +2856,15 @@ typedef struct {
 typedef struct {
   WheelhouseText key;
   WheelhouseText text;
+  // Says that a model is the person's; empty for one that is not.
+  WheelhouseText note;
   uint32_t own;
   uint32_t open;
-  // The longest it can show, so what is after it stays where it is.
+  // The longest it can show, not picked, and picked with its note, so what
+  // is after it stays where it is. One with a note has an Undo beside it.
   WheelhouseText longest;
+  WheelhouseText longest_own;
+  WheelhouseText longest_note;
 } WheelhousePickerChip;
 
 typedef struct {

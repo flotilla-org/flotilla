@@ -24,10 +24,15 @@ pub struct PickerTileView {
 pub struct PickerChipView {
     pub key: Text,
     pub text: Text,
+    /// Says that a model is the person's; empty for one that is not.
+    pub note: Text,
     pub own: u32,
     pub open: u32,
-    /// The longest it can show, so what is after it stays where it is.
+    /// The longest it can show, not picked, and picked with its note, so what
+    /// is after it stays where it is. One with a note has an Undo beside it.
     pub longest: Text,
+    pub longest_own: Text,
+    pub longest_note: Text,
 }
 
 #[repr(C)]
@@ -180,7 +185,10 @@ impl Shown {
         let chip = |chip: &Chip| PickerChipView {
             key: Text::borrowed(&chip.key),
             text: Text::borrowed(&chip.text),
+            note: Text::borrowed(&chip.note),
             longest: Text::borrowed(&chip.longest),
+            longest_own: Text::borrowed(&chip.longest_own),
+            longest_note: Text::borrowed(chip.longest_note),
             own: chip.own as u32,
             open: chip.open as u32,
         };
