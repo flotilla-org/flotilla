@@ -75,6 +75,7 @@ pub struct FakeTables {
     heartbeat: Duration,
     fail: Vec<u16>,
     answer_in: Option<Encoding>,
+    withhold_synced: bool,
     routes: Vec<Route>,
 }
 
@@ -120,6 +121,7 @@ impl FakeTables {
             heartbeat: Duration::from_secs(1),
             fail: Vec::new(),
             answer_in: None,
+            withhold_synced: false,
             routes: Vec::new(),
         }
     }
@@ -182,6 +184,13 @@ impl FakeTables {
         self
     }
 
+    /// Holds back each watch's first `synced`, and what follows it, until
+    /// [`Running::sync`].
+    pub fn withhold_synced(mut self) -> FakeTables {
+        self.withhold_synced = true;
+        self
+    }
+
     /// Answers each `method` request for `path` (its query aside) with the
     /// status and body `handler` gives it, as `application/json`, in place
     /// of the fake's own answer.
@@ -227,6 +236,7 @@ impl FakeTables {
                 sequence: 1,
                 fail: self.fail.into(),
                 answer_in: self.answer_in,
+                withhold_synced: self.withhold_synced,
                 routes: self.routes,
                 page: self.page,
                 heartbeat: self.heartbeat,
@@ -275,6 +285,12 @@ impl Running {
     /// Adds `step` to the end of the script.
     pub fn push(&self, step: Step) {
         self.shared.lock().queue.push_back(step);
+        self.shared.wake.notify_all();
+    }
+
+    /// Lets every watch sync ([`FakeTables::withhold_synced`]).
+    pub fn sync(&self) {
+        self.shared.lock().withhold_synced = false;
         self.shared.wake.notify_all();
     }
 
@@ -385,6 +401,7 @@ struct State {
     fail: VecDeque<u16>,
     /// The encoding every rows request is answered in, if not as asked.
     answer_in: Option<Encoding>,
+    withhold_synced: bool,
     routes: Vec<Route>,
     page: usize,
     heartbeat: Duration,
@@ -1102,6 +1119,12 @@ fn rows(
     let result = (|| {
         http::start_chunked(&mut conn, encoding.content_type())?;
         for message in messages {
+            if watch && matches!(message, Message::Synced { .. }) {
+                let mut state = shared.lock();
+                while state.withhold_synced && !shared.stopped() {
+                    state = shared.wake.wait_timeout(state, TICK).unwrap().0;
+                }
+            }
             write(&mut conn, &Out::Message(message))?;
         }
         if !watch {
