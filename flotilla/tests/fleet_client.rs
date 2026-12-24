@@ -205,7 +205,7 @@ async fn a_listed_person_works_through_a_home_and_runs_no_daemon() {
 }
 
 // Behaviour: on the same machine, `flotilla attach` opens a convoy's session on this machine's own
-// Tender Binding of it.
+// Tender Binding of it, and the person can abandon the convoy at its home.
 #[tokio::test(start_paused = true)]
 async fn a_listed_person_opens_a_terminal_through_a_home() {
     let sessions = tempfile::Builder::new().prefix("fs").tempdir_in("/tmp").expect("sessions directory");
@@ -231,6 +231,16 @@ async fn a_listed_person_opens_a_terminal_through_a_home() {
     let opened = std::fs::read_to_string(machine.home.path().join("opened")).expect("the client ran");
     let socket = opened.lines().nth(2).expect("the socket it opened");
     assert!(Path::new(socket).starts_with(&machine.tender().runtime), "{socket} is this machine's own Binding");
+
+    // As Wheelhouse abandons a row's convoy: at the home the row names.
+    let home = daemon.home();
+    machine
+        .json(&["host", &home, "convoy", "abandon", &format!("{name}@{}", catalog::FLEET_PROJECT), "--reason", "Dismissed from Wheelhouse"])
+        .await;
+    let abandoned = |convoy: &ResourceObject<Convoy>| {
+        convoy.metadata.name == name && convoy.status.as_ref().is_some_and(|status| status.phase == ConvoyPhase::Abandoned)
+    };
+    daemon.wait("the convoy abandoned", abandoned).await;
     assert_eq!(machine.files(), files(["bin/cleat", "opened"]));
 }
 
