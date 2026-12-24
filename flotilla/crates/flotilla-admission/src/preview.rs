@@ -3,7 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use flotilla_protocol::{
-    ConvoyPreview, ConvoyStartIntent, PreviewClash, PreviewField, PreviewOdds, PreviewOption, PreviewRefusal, PreviewSource, SourceKind,
+    ConvoyPreview, ConvoyStartIntent, FulfilmentAllocationCandidate, PreviewClash, PreviewField, PreviewOdds, PreviewOption,
+    PreviewRefusal, PreviewSource, SourceKind,
 };
 use flotilla_resources::{
     CapabilityNeed, CrewSource, DispatchSurface, DispatchWeightsSpec, InputRefusal, InputType, Project, ResolvedCascade, ResourceObject,
@@ -64,6 +65,8 @@ pub struct Machine {
     pub refused: Option<String>,
     /// When it is taken, though it was passed over.
     pub condition: Option<String>,
+    /// Its host is declared single-tenant. Known only of a machine a start could use.
+    pub dedicated: bool,
 }
 
 impl Machine {
@@ -71,7 +74,7 @@ impl Machine {
     /// host's record, which tells a person nothing.
     pub fn new(kind: &str, host_ref: &str, host: String) -> Self {
         let way = kind.strip_suffix(host_ref).map_or(kind, |way| way.trim_end_matches("-on-").trim_end_matches('-'));
-        Self { host, way: way.to_owned(), refused: None, condition: None }
+        Self { host, way: way.to_owned(), ..Self::default() }
     }
 }
 
@@ -276,7 +279,12 @@ pub async fn document(resolved: Resolved<'_>) -> ConvoyPreview {
         let field = Some(format!("inputs.{}", refusal.input));
         preview.refusals.push(PreviewRefusal { field, reason: refusal.to_string(), ..Default::default() });
     }
-    let machines = log.all_machines();
+    let mut machines = log.all_machines();
+    for candidate in prepared.iter().flat_map(|prepared| placement_candidates(prepared)).filter(|candidate| candidate.single_tenant) {
+        if let Some(machine) = machines.get_mut(&candidate.kind) {
+            machine.dedicated = true;
+        }
+    }
     let (account_fields, account_refusals) = account_fields(accounts);
     if let Err(reason) = prepared {
         // Resolved again without its account pins it was not refused: they are why it is.
@@ -503,13 +511,22 @@ fn in_words(need: &CapabilityNeed) -> String {
     }
 }
 
-/// What people call `machine`: its host, and which of the host's ways it is where there are more.
+/// Each machine the start could be placed on, as placement weighed it.
+fn placement_candidates(prepared: &PreparedConvoyAdmission) -> impl Iterator<Item = &FulfilmentAllocationCandidate> {
+    let vessels = prepared.vessel_placements.values().map(|(_, decision)| decision);
+    let decisions = prepared.placement_decision.iter().chain(vessels);
+    decisions.filter_map(|decision| decision.allocation.as_ref()).flat_map(|allocation| &allocation.candidates)
+}
+
+/// What people call `machine`: its host, which of the host's ways it is where there are more, and
+/// whether the host is a dedicated box.
 fn machine_label(machines: &BTreeMap<String, Machine>, machine: &Machine) -> Option<String> {
     if machine.host.is_empty() {
         return None;
     }
     let shared = machines.values().filter(|other| other.host == machine.host).count() > 1;
-    Some(if shared { format!("{} ({})", machine.host, machine.way) } else { machine.host.clone() })
+    let about: Vec<&str> = shared.then_some(machine.way.as_str()).into_iter().chain(machine.dedicated.then_some("dedicated box")).collect();
+    Some(if about.is_empty() { machine.host.clone() } else { format!("{} ({})", machine.host, about.join(", ")) })
 }
 
 /// The first role chosen for `capability`.

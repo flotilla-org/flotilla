@@ -13,7 +13,7 @@ use flotilla_resources::{
         MATERIALIZED_PROJECT_ANNOTATION, SOURCE_COMMIT_ANNOTATION, SOURCE_ENTRY_PATH_ANNOTATION, SOURCE_REPOSITORY_ANNOTATION,
     },
     dispatch_weights::FLEET_WEIGHTS,
-    Convoy, DispatchWeights, FulfilmentKind, InputDefinition, InputType, WorkflowStart, TASK_WORKFLOW,
+    Convoy, DispatchWeights, FulfilmentKind, Host, HostSpec, InputDefinition, InputType, WorkflowStart, TASK_WORKFLOW,
 };
 use serde_json::{json, Value};
 
@@ -491,4 +491,18 @@ async fn a_model_never_drawn_and_chosen_alone_asks_for_its_harness() {
     assert_eq!((refusal.field.as_deref(), refusal.role.as_deref()), (Some("model"), Some("worker")), "{refusal:?}");
     let expected = format!("fam-z is never drawn: choose its harness too ({DUMMY_AGENT_ADAPTER})");
     assert_eq!(refusal.summary.as_deref(), Some(expected.as_str()));
+}
+
+// Behaviour: a machine whose host is declared single-tenant is offered as a dedicated box.
+#[tokio::test(start_paused = true)]
+async fn a_single_tenant_machine_is_called_a_dedicated_box() {
+    let fleet = fleet().await;
+    let label = |preview: &ConvoyPreview| option(field(preview, "placement"), DUMMY_FULFILMENT_KIND).label.clone().expect("a label");
+    let shared = label(&fleet.preview(task(Some(DUMMY_AGENT_ADAPTER))).await);
+    assert!(!shared.contains("dedicated box"), "{shared}");
+
+    let [host] = fleet.fleet.list::<Host>().await.try_into().expect("one host");
+    fleet.fleet.apply::<Host>(&host.metadata.name, HostSpec { single_tenant: true, ..host.spec }).await;
+    let dedicated = label(&fleet.preview(task(Some(DUMMY_AGENT_ADAPTER))).await);
+    assert_eq!(dedicated, shared.replace(')', ", dedicated box)"));
 }
