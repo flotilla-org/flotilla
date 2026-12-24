@@ -79,6 +79,7 @@ use flotilla_schema::{Cause, CodeEnum, KindCode, KindSpec};
 use flotilla_schema_sqlite::stream::{Frame, Service};
 use flotilla_state_machines::machines::{agent_session::AgentSessionEdgeKind, message::MessageSpec};
 use flotilla_store::load_metrics::{attributed, caller, callers, inherit, LatencyHistogram, ReplicationLoadMetrics};
+use flotilla_test_support::TestDir;
 use futures::StreamExt;
 
 const NAMESPACE: &str = "flotilla";
@@ -118,7 +119,7 @@ struct InProcessFleet {
     memory_limit: Option<u64>,
     calls: Calls,
     _mesh: Option<InMemoryRequestMesh>,
-    _dir: tempfile::TempDir,
+    _dir: TestDir,
 }
 
 /// The driver's calls into the target that have not returned, so a run past its
@@ -494,7 +495,7 @@ fn database_bytes(database: &std::path::Path) -> Option<u64> {
 impl InProcessFleet {
     /// `options` are each home's runtime options; the namespace is the fleet's.
     async fn start(homes: usize, dummy_fleet: &str, options: RuntimeOptions) -> Self {
-        let dir = tempfile::TempDir::new().expect("tempdir");
+        let dir = TestDir::new().expect("tempdir");
         let admissions = Admissions::default();
         let mut started = Vec::with_capacity(homes);
         for index in 0..homes {

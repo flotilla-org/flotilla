@@ -92,8 +92,9 @@ impl GitWorktreeStrategy {
                 branch = Some(b.to_string());
             } else if let Some(sha) = line.strip_prefix("HEAD ") {
                 head_sha = Some(sha.to_string());
-            } else if line == "bare" {
-                // Skip bare worktrees — not useful as checkouts.
+            } else if line == "bare" || line == "prunable" || line.starts_with("prunable ") {
+                // Skip bare worktrees, which are not useful as checkouts, and registrations git
+                // would prune, whose worktree is gone.
                 // Clear all state so flush() is a no-op.
                 path = None;
                 branch = None;

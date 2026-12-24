@@ -409,7 +409,7 @@ async fn links_are_atomic_and_an_entry_in_use_is_not_removed() {
 // entries: what one fetched is a lookup for the other, which asks no source.
 #[tokio::test]
 async fn agents_sharing_a_store_fetch_once() {
-    let shared = tempfile::tempdir().unwrap();
+    let shared = TestDir::new();
     let root = shared.path().join("store");
     let content = pattern(9, 100_000);
     let digest = sha256(&content);
@@ -434,7 +434,7 @@ async fn agents_sharing_a_store_fetch_once() {
 // Entries stored, hit or uploaded within the idle time are left for later.
 #[tokio::test]
 async fn a_collection_keeps_what_live_agents_link_and_removes_the_rest() {
-    let shared = tempfile::tempdir().unwrap();
+    let shared = TestDir::new();
     let root = shared.path().join("store");
     let (content, _) = package(7);
     let digest = sha256(&content);
@@ -491,7 +491,7 @@ async fn a_collection_keeps_what_live_agents_link_and_removes_the_rest() {
 // it is looked at, so an entry goes exactly once and neither collection fails.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concurrent_collections_remove_each_entry_once() {
-    let shared = tempfile::tempdir().unwrap();
+    let shared = TestDir::new();
     let root = shared.path().join("store");
     let h = harness_with(false, "test-build", {
         let root = root.clone();

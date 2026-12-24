@@ -920,7 +920,7 @@ mod tests {
     };
     use flotilla_store::replica::LAST_SYNCED_AT_ANNOTATION;
     use flotilla_store::validate_resource_document;
-    use flotilla_test_support::TestSocketDir;
+    use flotilla_test_support::{TestDir, TestSocketDir};
     use serde_json::Value;
 
     use super::{
@@ -1204,7 +1204,8 @@ mod tests {
     #[tokio::test]
     async fn replica_source_list_serves_another_homes_definition() {
         rigging_tls::install_default_provider();
-        let root = std::env::temp_dir().join(format!("flotilla-replica-sources-{}", uuid::Uuid::new_v4()));
+        let root_dir = TestDir::new().expect("daemon directories");
+        let root = root_dir.path();
         for (dir, machine) in [("config", "served-machine"), ("other", "other-machine")] {
             std::fs::create_dir_all(root.join(dir)).expect("create daemon directory");
             std::fs::write(root.join(dir).join("daemon.toml"), format!("machine_id = \"{machine}\"\n")).expect("write daemon identity");
@@ -1271,7 +1272,8 @@ mod tests {
     #[tokio::test]
     async fn validates_mixed_kinds_from_an_in_process_daemon() {
         rigging_tls::install_default_provider();
-        let root = std::env::temp_dir().join(format!("flotilla-live-validate-{}", uuid::Uuid::new_v4()));
+        let root_dir = TestDir::new().expect("daemon directories");
+        let root = root_dir.path();
         std::fs::create_dir_all(root.join("config")).expect("create daemon directory");
         std::fs::write(root.join("config/daemon.toml"), "machine_id = \"test-machine\"\n").expect("write daemon identity");
         let config = Arc::new(ConfigStore::with_base(root.join("config")));
@@ -1424,7 +1426,6 @@ mod tests {
         // the source is validated on the hosts that do, not refused here.
         validate_daemon(&socket, Some(&[]), None).await.expect("a source without a local checkout is reported, not refused");
         task.abort();
-        std::fs::remove_dir_all(root).expect("remove daemon directory");
     }
 
     #[tokio::test]
@@ -1782,17 +1783,15 @@ mod tests {
 
     #[test]
     fn skips_symlinked_directories() {
-        let root = std::env::temp_dir().join(format!("flotilla-validate-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&root).expect("create test directory");
+        let root_dir = TestDir::new().expect("test directory");
+        let root = root_dir.path();
         let manifest = root.join("resource.yaml");
         std::fs::write(&manifest, "kind: FulfilmentKind\n").expect("write manifest");
-        std::os::unix::fs::symlink(&root, root.join("loop")).expect("create directory symlink");
+        std::os::unix::fs::symlink(root, root.join("loop")).expect("create directory symlink");
 
         let mut files = Vec::new();
-        collect_files(&root, &mut files).expect("collect files");
+        collect_files(root, &mut files).expect("collect files");
         assert_eq!(files, vec![manifest]);
-
-        std::fs::remove_dir_all(&root).expect("remove test directory");
     }
     #[test]
     fn pre_roll_refuses_multiple_defaults_in_one_namespace() {

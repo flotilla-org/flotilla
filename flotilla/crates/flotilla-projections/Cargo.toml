@@ -48,6 +48,7 @@ flotilla-github-providers = {workspace = true}
 flotilla-protocol-testkit = {workspace = true}
 flotilla-store-testkit = {workspace = true}
 tokio = {workspace = true, features = ["full", "test-util"]}
+flotilla-test-support = {workspace = true}
 tempfile = {workspace = true}
 hegeltest = {workspace = true}
 

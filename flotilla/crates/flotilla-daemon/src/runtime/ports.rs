@@ -19,8 +19,8 @@ use flotilla_protocol::RepoSelector;
 use flotilla_provider_runtime::ChannelLabel;
 use flotilla_provider_runtime::CommandRunner;
 use flotilla_provisioning::checkout_runtime::{
-    removal_source_path, ChangeRequestObservations, CheckoutControllerRuntime, CheckoutRemoval, CheckoutRemovalOutcome, PreparedCheckout,
-    RemovalOwner,
+    removal_source_path, removal_target_path, ChangeRequestObservations, CheckoutControllerRuntime, CheckoutRemoval,
+    CheckoutRemovalOutcome, PreparedCheckout, RemovalOwner,
 };
 use flotilla_provisioning::reconcilers::clone::runtime::CloneControllerRuntime;
 use flotilla_provisioning::reconcilers::{CloneRuntime, ForgeDefaultBranchResolver};
@@ -485,7 +485,15 @@ impl RoutingCheckoutRuntime {
         };
         let keeper =
             keeping.as_ref().map(|(runner, clone)| flotilla_vcs::vcs::SavedWorkKeeper { runner: runner.as_ref(), clone: clone.as_path() });
-        runtime.remove_checkout_keeping(removal, owner, keeper).await
+        // Discovered checkouts are at physical paths of this host, which one that is gone no longer
+        // resolves to; a path in another environment names nothing on this host.
+        let target = (env_ref == self.state.host_direct_environment_name)
+            .then(|| flotilla_paths::path_context::canonical_or_original(Path::new(removal_target_path(removal))));
+        let outcome = runtime.remove_checkout_keeping(removal, owner, keeper).await?;
+        if let Some(target) = target {
+            self.state.daemon.discovered_checkouts().forget_removed(&target);
+        }
+        Ok(outcome)
     }
 
     /// This host's managed clone of the repository `owner`'s checkout is of, with the runner that

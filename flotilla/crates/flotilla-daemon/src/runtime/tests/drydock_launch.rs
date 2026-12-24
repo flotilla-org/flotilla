@@ -205,8 +205,6 @@ async fn launch_through_the_provider_path(declared_path: Option<&str>, harness_i
     assert_eq!((connection.provider.as_str(), connection.mode.as_str()), ("stand-in", "inward_exposure"));
     assert_eq!(connection.vessel, handle.backing_id());
     held(handle.destroy()).await.expect("destroy");
-    let _ = fs::remove_dir_all(home.parent().and_then(Path::parent).expect("convoy homes"));
-    stand_in.clean_up();
 }
 
 // #5159: a Codex crew in a drydock vessel runs on the host's central login, as one in flotilla's
@@ -233,6 +231,7 @@ async fn a_codex_crew_in_a_drydock_vessel_holds_the_central_login_and_follows_it
         },
     );
     let (convoy, vessel) = freeze_crew(&stand_in.state.daemon, "codex-crew", "coder", "codex", Vec::new()).await;
+    stand_in.guest.convoys.lock().expect("convoys").push(convoy.clone());
     let session = TerminalLaunchRequest {
         session: "terminal-codex-crew-work-coder".to_string(),
         environment: env_id.to_string(),
@@ -276,8 +275,6 @@ async fn a_codex_crew_in_a_drydock_vessel_holds_the_central_login_and_follows_it
     let retry = held(super::super::access_layer::redeliver_central_logins(&stand_in.state, true)).await.expect("redelivery");
     assert_eq!((held_login(), retry), ("access-two".to_owned(), None));
     held(stand_in.handle().await.expect("its handle").destroy()).await.expect("destroy");
-    let _ = fs::remove_dir_all(home.parent().and_then(Path::parent).expect("convoy homes"));
-    stand_in.clean_up();
 }
 
 // A drydock kind's vessel is made by the provider it names, of the drydockd this flotillad
@@ -351,7 +348,6 @@ async fn a_drydock_vessel_is_made_by_its_named_provider_at_its_size_and_image() 
     let granted = made.granted_size.expect("granted size");
     assert_eq!((granted.cpus, granted.memory_bytes, granted.disk_bytes), (f64::from(size.cpus), size.memory_bytes, size.disk_bytes));
     held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
-    stand_in.clean_up();
 }
 
 /// A host worktree and its main repository's Git directory, below the stand-in's root, and
@@ -439,7 +435,6 @@ async fn a_drydock_vessel_mounts_its_host_worktree_and_runs_as_its_owner() {
     let ran = vessel_user(&stand_in, Path::new(&paths[0])).await;
     assert_eq!(ran.expect("a process in the worktree"), format!("{}:{}", owner.uid, owner.gid));
     held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
-    stand_in.clean_up();
 }
 
 // On an engine that remaps users, a drydock vessel runs as the unprivileged user the engine
@@ -456,7 +451,6 @@ async fn on_an_engine_that_remaps_users_a_drydock_vessel_runs_as_the_owner_it_re
     assert_eq!(mounted.len(), 2, "{mounted:?}");
     assert_eq!(vessel_user(&stand_in, &paths[0]).await.expect("a process in the worktree"), this);
     held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
-    stand_in.clean_up();
 }
 
 // Where only root could work in its mounts, or nobody is known to own them, a drydock vessel is
@@ -480,7 +474,6 @@ async fn a_drydock_vessel_whose_mounts_no_crew_could_use_is_made_without_them() 
         assert_eq!(vessels.len(), 1, "the vessel made with its mounts is gone");
         assert_eq!(vessel_user(&stand_in, stand_in.root()).await.expect("a process"), this_user());
         held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
-        stand_in.clean_up();
     }
 }
 
@@ -500,7 +493,6 @@ async fn an_environment_whose_image_declares_no_crew_user_fails_naming_the_image
         assert!(cause.contains(reason) && cause.contains(&stand_in_image()), "{declared:?}: {cause}");
         assert!(held(stand_in.provider.list_backings()).await.expect("inventory").is_empty(), "{declared:?}: nothing is left running");
         controller.abort();
-        stand_in.clean_up();
     }
 }
 
@@ -532,7 +524,6 @@ async fn a_vessel_on_the_host_filesystem_takes_its_layer_below_its_own_prefix() 
     let guest_socket = PathBuf::from(shell(&format!("printf %s \"${DAEMON_SOCKET_ENV}\"")).await);
     tokio::net::UnixStream::connect(&guest_socket).await.expect("guest crew socket");
     held(handle.destroy()).await.expect("destroy");
-    stand_in.clean_up();
 }
 
 // #4750: a drydock container vessel whose processes run as the user its image declares starts its
@@ -626,14 +617,6 @@ async fn a_drydock_container_vessel_running_as_its_images_user_starts_its_crews_
     let (name, home) = login(user.uid);
     assert_eq!(identity, format!("{home}|{name}|{name}"), "the vessel user's login identity, not the agent's");
     held(handle.destroy()).await.expect("destroy");
-    let home = flotilla_resources::account_access::requester_home(
-        Path::new(flotilla_environment::environment::runner::CONTAINED_WRITABLE_CONFIG_BASE),
-        &stand_in.convoy,
-        "coder",
-        "claude",
-    );
-    let _ = fs::remove_dir_all(home.parent().and_then(Path::parent).expect("convoy homes"));
-    stand_in.clean_up();
 }
 
 // #4703: a vessel's environment that drydock made but the adapter refused a handle for (here, a
@@ -671,7 +654,6 @@ async fn an_environment_refused_a_handle_is_destroyed_by_its_release_when_its_co
     settled("the environment released", || async { reading() == Some(LifecycleReading::Released) }).await;
     assert!(backings().await.is_empty(), "the environment drydock made is destroyed");
     running.abort();
-    stand_in.clean_up();
 }
 
 // #3981: a vessel layer that fails discards a vessel this provision created,
@@ -700,7 +682,6 @@ async fn a_failed_vessel_layer_discards_only_a_vessel_it_created() {
     assert!(socket.exists(), "with its crew socket");
 
     held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
-    stand_in.clean_up();
 }
 
 // #4401: a provisioned vessel's Cleat daemon is published from the inward exposure drydock keeps
@@ -735,7 +716,6 @@ async fn a_provisioned_vessels_cleat_daemon_is_published_through_its_exposure() 
 
     tender.stop().await;
     held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
-    stand_in.clean_up();
 }
 
 // A provisioned vessel's Fearnought server is published from the inward exposure named
@@ -780,7 +760,6 @@ async fn a_provisioned_vessels_fearnought_server_is_published_through_its_exposu
 
     tender.stop().await;
     held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
-    stand_in.clean_up();
 }
 
 // A feeder crew's transcript is followed in its vessel through the vessel's agent and shipped to
@@ -792,7 +771,7 @@ async fn a_feeders_transcript_is_followed_in_its_vessel_and_shipped() {
     use flotilla_session_log_shipper::{read, Settings};
 
     let stand_in = stand_in(None, true).await;
-    let SeatedFeeder { session, feeder, home, rollout, key } = seated_feeder(&stand_in).await;
+    let SeatedFeeder { session, feeder, rollout, key } = seated_feeder(&stand_in).await;
     let append = |bytes: &[u8]| append_to(&rollout, bytes);
     append(b"{\"type\":\"session_meta\"}\n{\"type\":\"tu");
 
@@ -852,8 +831,6 @@ async fn a_feeders_transcript_is_followed_in_its_vessel_and_shipped() {
     assert!(closed.iter().any(|row| row["store"] == "memory" && row["closed"] == json!(true)), "{closed:?}");
 
     held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
-    let _ = fs::remove_dir_all(home.parent().and_then(Path::parent).expect("convoy homes"));
-    stand_in.clean_up();
 }
 
 // A vessel's teardown ships its feeder's last lines and closes the generation before the vessel
@@ -864,7 +841,7 @@ async fn a_vessels_teardown_closes_its_feeders_session_log_first() {
     use flotilla_session_log_shipper::{read, Settings};
 
     let stand_in = stand_in(None, true).await;
-    let SeatedFeeder { session, feeder, home, rollout, key } = seated_feeder(&stand_in).await;
+    let SeatedFeeder { session, feeder, rollout, key } = seated_feeder(&stand_in).await;
     append_to(&rollout, b"{\"type\":\"session_meta\"}\n");
     let store = Arc::new(object_store::memory::InMemory::new());
     let settings = Settings { flush_interval: Duration::from_secs(24 * 60 * 60), ..Settings::default() };
@@ -890,9 +867,6 @@ async fn a_vessels_teardown_closes_its_feeders_session_log_first() {
     assert_eq!(shipped[0].bytes, fs::read(&rollout).unwrap());
     let rows = table_rows(&stand_in.state.daemon, "session_logs").await;
     assert!(rows.iter().any(|row| row["store"] == "memory" && row["closed"] == json!(true)), "{rows:?}");
-
-    let _ = fs::remove_dir_all(home.parent().and_then(Path::parent).expect("convoy homes"));
-    stand_in.clean_up();
 }
 
 // A vessel killed out from under its feeder's shipper leaves the generation open, and the row
@@ -903,7 +877,7 @@ async fn a_killed_vessels_session_log_stays_open() {
     use flotilla_session_log_shipper::{read, Settings};
 
     let stand_in = stand_in(None, true).await;
-    let SeatedFeeder { session, feeder, home, rollout, key } = seated_feeder(&stand_in).await;
+    let SeatedFeeder { session, feeder, rollout, key } = seated_feeder(&stand_in).await;
     append_to(&rollout, b"{\"type\":\"session_meta\"}\n");
     let store = Arc::new(object_store::memory::InMemory::new());
     let settings = Settings { flush_interval: Duration::from_secs(24 * 60 * 60), ..Settings::default() };
@@ -921,9 +895,6 @@ async fn a_killed_vessels_session_log_stays_open() {
     assert!(rows.iter().all(|row| row["closed"] == json!(false)), "{rows:?}");
     let shipped = read(store.as_ref(), &key).await.expect("a stream");
     assert!(!shipped[0].closed);
-
-    let _ = fs::remove_dir_all(home.parent().and_then(Path::parent).expect("convoy homes"));
-    stand_in.clean_up();
 }
 
 // A terminal crew's transcript is shipped once its harness's hooks name its thread, as a feeder's
@@ -1018,8 +989,6 @@ async fn a_terminal_crews_threads_are_each_followed_and_shipped() {
     assert_eq!((&rows[0]["harness"], &rows[0]["thread"]), (&json!("claude-code"), &json!(CLEARED)));
 
     held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
-    let _ = fs::remove_dir_all(home.parent().and_then(Path::parent).expect("convoy homes"));
-    stand_in.clean_up();
 }
 
 /// The harness `adapter` as a launch records it, run with `home`.
@@ -1040,7 +1009,6 @@ const THREAD: &str = "0199a7f2-5c1d-7e30-8a4b-3f2e1d0c9b8a";
 struct SeatedFeeder {
     session: String,
     feeder: flotilla_resources::feeder_records::FeederRecord,
-    home: PathBuf,
     rollout: PathBuf,
     key: flotilla_session_log_shipper::StreamKey,
 }
@@ -1083,7 +1051,7 @@ async fn seated_feeder(stand_in: &StandIn) -> SeatedFeeder {
     let rollout = home.join(format!("sessions/2026/12/03/rollout-2026-12-03T11-47-05-{THREAD}.jsonl"));
     fs::create_dir_all(rollout.parent().expect("its directory")).expect("the rollout's directory");
     let key = flotilla_session_log_shipper::StreamKey::new("codex", flotilla_agent_connector::ThreadId::new(THREAD).unwrap()).unwrap();
-    SeatedFeeder { session, feeder, home, rollout, key }
+    SeatedFeeder { session, feeder, rollout, key }
 }
 
 fn append_to(file: &Path, bytes: &[u8]) {
@@ -1239,7 +1207,8 @@ fn controlling_environments(
 /// The drydock stand-in, the provider instance flotilla composes for it, and
 /// a daemon holding a cloud-sandbox Environment for it with one crew frozen.
 struct StandIn {
-    temp: tempfile::TempDir,
+    /// Dropped first: the reference host ends before the directory it serves from goes.
+    guest: Guest,
     convoy: String,
     /// The launch that serves the convoy's work.
     vessel: String,
@@ -1250,11 +1219,37 @@ struct StandIn {
     pool: Arc<FakeTerminalPool>,
     /// Held for its lifetime: dropping the gateway stops the vessel's agent.
     _gateway: Arc<Gateway>,
-    host: tokio::task::JoinHandle<()>,
     crew_connections: tokio::sync::mpsc::UnboundedReceiver<(EnvironmentId, SocketReach, tokio::net::UnixStream)>,
     refuse_tools: Arc<AtomicBool>,
     drydock: Arc<Daemon>,
     provider: Arc<DrydockEnvironmentProvider>,
+    temp: TempDir,
+}
+
+/// What the stand-in's environment leaves at its contained base, which is this host's as the
+/// stand-in vessel is: removed as the test ends, and nothing another test shares there.
+struct Guest {
+    host: tokio::task::JoinHandle<()>,
+    env_id: EnvironmentId,
+    /// The convoys whose crews had homes and material there.
+    convoys: StdMutex<Vec<String>>,
+}
+
+impl Drop for Guest {
+    fn drop(&mut self) {
+        use flotilla_resources::account_access::{requester_convoy_dir, REQUESTER_HOME_DIR, REQUESTER_MATERIAL_DIR};
+        self.host.abort();
+        let base = Path::new(flotilla_environment::environment::runner::CONTAINED_WRITABLE_CONFIG_BASE);
+        for convoy in self.convoys.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter() {
+            for tree in [REQUESTER_HOME_DIR, REQUESTER_MATERIAL_DIR] {
+                flotilla_test_support::remove_dir(&requester_convoy_dir(base, tree, convoy));
+            }
+        }
+        let digest = format!("{:x}", sha2::Sha256::digest(self.env_id.as_str().as_bytes()));
+        for tree in ["crew-sockets", "vessel-layers"] {
+            flotilla_test_support::remove_dir(&base.join(tree).join(&digest[..16]));
+        }
+    }
 }
 
 impl StandIn {
@@ -1265,21 +1260,6 @@ impl StandIn {
     async fn handle(&self) -> Option<EnvironmentHandle> {
         let provisioned = self.state.provisioned_environments.lock().await;
         provisioned.values().find(|active| active.handle.id() == &self.env_id).map(|active| active.handle.clone())
-    }
-
-    /// The stand-in vessel is this host: remove what this environment left at
-    /// its contained base, and nothing another test shares there.
-    fn clean_up(&self) {
-        self.host.abort();
-        let base = Path::new(flotilla_environment::environment::runner::CONTAINED_WRITABLE_CONFIG_BASE);
-        let _ = fs::remove_dir_all(flotilla_resources::account_access::requester_convoy_dir(
-            base,
-            flotilla_resources::account_access::REQUESTER_MATERIAL_DIR,
-            &self.convoy,
-        ));
-        let digest = format!("{:x}", sha2::Sha256::digest(self.env_id.as_str().as_bytes()));
-        let _ = fs::remove_dir_all(base.join("crew-sockets").join(&digest[..16]));
-        let _ = fs::remove_dir_all(base.join("vessel-layers").join(&digest[..16]));
     }
 }
 
@@ -1400,7 +1380,7 @@ async fn stand_in_built(
     image_user: Option<&str>,
     refusing_handles: bool,
 ) -> StandIn {
-    let temp = tempfile::Builder::new().prefix("dl-").tempdir_in("/tmp").expect("tempdir");
+    let temp = TempDir::short("dl-").expect("tempdir");
     let root = temp.path();
     {
         use std::os::unix::fs::PermissionsExt;
@@ -1588,7 +1568,7 @@ async fn stand_in_built(
     state.environment_tools = EnvironmentToolProvisioner::new(vec![Arc::new(tools)]);
     let state = Arc::new(state);
     StandIn {
-        temp,
+        guest: Guest { host, env_id: env_id.clone(), convoys: StdMutex::new(vec![convoy.clone()]) },
         convoy,
         vessel,
         env_id,
@@ -1597,11 +1577,11 @@ async fn stand_in_built(
         surface,
         pool,
         _gateway: gateway,
-        host,
         crew_connections,
         refuse_tools,
         drydock,
         provider,
+        temp,
     }
 }
 
@@ -1707,7 +1687,7 @@ impl EnvironmentToolFactory for GenerationCli {
 #[tokio::test(start_paused = true)]
 async fn drydock_refuses_a_run_directory_it_cannot_trust() {
     use std::os::unix::fs::PermissionsExt;
-    let temp = tempfile::tempdir_in("/tmp").expect("tempdir");
+    let temp = TempDir::short("dl-").expect("tempdir");
     let open = temp.path().join("open");
     fs::create_dir(&open).expect("open directory");
     fs::set_permissions(&open, fs::Permissions::from_mode(0o755)).expect("mode");

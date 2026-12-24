@@ -4,8 +4,10 @@
 use std::env::var;
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
+#[cfg(windows)]
 use std::process::id;
 use std::process::{Child, Command, Stdio};
+#[cfg(windows)]
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
@@ -33,6 +35,9 @@ pub fn test_feeder(args: &str) -> String {
 pub struct Served {
     child: Child,
     pub socket: PathBuf,
+    /// The socket's directory, which goes once the server in it is stopped.
+    #[cfg(unix)]
+    _dir: tempfile::TempDir,
 }
 
 impl Drop for Served {
@@ -42,23 +47,22 @@ impl Drop for Served {
     }
 }
 
+/// Short, for macOS's 104-byte socket paths, and its owner's alone, as the server asks of a socket's
+/// directory.
 #[cfg(unix)]
-fn endpoint(name: &str) -> PathBuf {
-    use std::env::temp_dir;
-    use std::fs::{create_dir_all, remove_dir_all, set_permissions, Permissions};
+fn private_dir() -> tempfile::TempDir {
+    use std::fs::{set_permissions, Permissions};
     use std::os::unix::fs::PermissionsExt;
 
-    // Short, for macOS's 104-byte socket paths.
-    let dir = temp_dir().join(format!("fn-{}-{name}", id()));
-    let _ = remove_dir_all(&dir);
-    create_dir_all(&dir).unwrap();
-    set_permissions(&dir, Permissions::from_mode(0o700)).unwrap();
-    dir.join("s.sock")
+    let dir = tempfile::Builder::new().prefix("fn-").tempdir().unwrap();
+    set_permissions(dir.path(), Permissions::from_mode(0o700)).unwrap();
+    dir
 }
 
 #[cfg(windows)]
-fn endpoint(name: &str) -> PathBuf {
-    PathBuf::from(format!(r"\\.\pipe\fearnought-test-{}-{name}", id()))
+fn endpoint() -> PathBuf {
+    static STARTED: AtomicU32 = AtomicU32::new(0);
+    PathBuf::from(format!(r"\\.\pipe\fearnought-test-{}-{}", id(), STARTED.fetch_add(1, Ordering::Relaxed)))
 }
 
 impl Served {
@@ -69,8 +73,12 @@ impl Served {
 
     /// As [`Served::start`], with `env` set for the server and its feeders.
     pub fn start_with(feeders: &[String], flags: &[&str], env: &[(&str, &str)]) -> Served {
-        static STARTED: AtomicU32 = AtomicU32::new(0);
-        let socket = endpoint(&STARTED.fetch_add(1, Ordering::Relaxed).to_string());
+        #[cfg(unix)]
+        let dir = private_dir();
+        #[cfg(unix)]
+        let socket = dir.path().join("s.sock");
+        #[cfg(windows)]
+        let socket = endpoint();
         let mut command = Command::new(SERVER);
         command.arg("serve").arg("--socket").arg(&socket).args(flags).envs(env.iter().copied());
         for feeder in feeders {
@@ -81,7 +89,12 @@ impl Served {
         let mut line = String::new();
         stdout.read_line(&mut line).unwrap();
         assert!(line.starts_with("fearnought: serving on"), "the server didn't start: {line:?}");
-        Served { child, socket }
+        Served {
+            child,
+            socket,
+            #[cfg(unix)]
+            _dir: dir,
+        }
     }
 
     pub fn endpoint(&self) -> Endpoint {

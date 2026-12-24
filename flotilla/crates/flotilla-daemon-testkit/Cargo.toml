@@ -42,6 +42,7 @@ futures = {workspace = true}
 bon = {workspace = true}
 serde = {workspace = true, features = ["derive", "rc"]}
 serde_json = {workspace = true}
+flotilla-test-support = {workspace = true}
 tempfile = {workspace = true}
 toml = {workspace = true}
 object_store = {workspace = true, features = ["aws"]}

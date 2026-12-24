@@ -4475,6 +4475,25 @@ mod tests {
         }
     }
 
+    // #4202: a registration whose worktree is gone, which git would prune, is no checkout; the main and
+    // the other linked worktree are.
+    #[tokio::test]
+    async fn a_prunable_registration_is_no_checkout() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("physical directory").join("repo");
+        std::fs::create_dir(&root).expect("repository");
+        git(&root, &["init", "-b", "main"]);
+        git(&root, &["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "initial"]);
+        for branch in ["kept", "gone"] {
+            git(&root, &["worktree", "add", "-b", branch, &format!("../{branch}")]);
+        }
+        std::fs::remove_dir_all(root.with_file_name("gone")).expect("remove the worktree behind git's back");
+        let runner = flotilla_provider_runtime::ProcessCommandRunner;
+        let checkouts = GitCliBackend::new(&root, &runner).enumerate_checkouts().await.expect("checkouts");
+        let named = checkouts.iter().map(|checkout| (checkout.git_ref.as_str(), checkout.is_main)).collect::<Vec<_>>();
+        assert_eq!(named, [("main", true), ("kept", false)]);
+    }
+
     // Reusing a reference-clone target requires its own .git entry; a missing
     // entry beneath a valid enclosing repository must never adopt the parent's branch.
     #[tokio::test]

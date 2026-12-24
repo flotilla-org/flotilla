@@ -23,6 +23,7 @@ libc.workspace = true
 rigging-process.workspace = true
 
 [dev-dependencies]
+tempfile = {workspace = true}
 hegeltest = {workspace = true}
 fearnought-client.workspace = true
 reqwest = {workspace = true}
