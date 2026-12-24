@@ -985,8 +985,8 @@ uishell_chip_value(UIShell_Look *l, Rng2F32 rect, UIShell_Chip *value, String8 i
     FNT_Tag font = value->picked ? l->font_strong : l->font;
     F32 label_w = uishell_text_width(l, font, value->label), over = uishell_chip_value_width(l, value) - dim_2f32(rect).x;
     ui_spacer(ui_px(l->px*0.7f, 1));
-    UI_PrefWidth(ui_px(label_w - Max(over, 0), 1)) UI_Font(font) UI_TextColor(value->picked ? l->text : value->waiting ? l->waiting : ui_top_text_color())
-    { ui_label(value->label); }
+    if(value->picked || value->waiting) { ui_set_next_text_color(value->picked ? l->text : l->waiting); }
+    UI_PrefWidth(ui_px(label_w - Max(over, 0), 1)) UI_Font(font) { ui_label(value->label); }
     if(value->note.size)
     {
       ui_spacer(ui_px(l->space_s, 1));

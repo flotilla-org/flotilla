@@ -503,6 +503,7 @@ uishell_page_parts_diagnostics(RD_WindowState *ws)
   //- The checks any page is held to, as the sample is filled in.
   {
     Rng2F32 full = d->rect;
+    UIShell_PartsSample filled = d->sample;
     F32 widths[] = {420, 960}, scales[] = {1, 1.25f, 2}, sizes[] = {11, 12, 16, 20};
     U64 cut = 0, moved = 0;
     for EachElement(wi, widths) for EachElement(si, scales) for EachElement(zi, sizes)
@@ -528,7 +529,8 @@ uishell_page_parts_diagnostics(RD_WindowState *ws)
     PartsCheck(cut == 0, "no label is cut off while its row has room for it");
     PartsCheck(moved == 0, "a menu, a choice and a tile leave every other box where it was");
     d->rect = full;
-    d->scale = 0;
+    d->sample = filled;
+    d->scale = 1;
     d->font_size = 12;
   }
 
@@ -559,6 +561,8 @@ uishell_page_parts_diagnostics(RD_WindowState *ws)
         Vec4F32 dimmed_aside = uishell_parts_diag_text(str8_lit("Not charted yet"))->text_color;
         PartsCheck(one_grey && uishell_parts_diag_same_color(dimmed_label, dimmed_aside) && uishell_look_contrast(look.muted, look.surface) >= 4.5f,
                    push_str8f(scratch.arena, "%s: secondary text is one grey that reads on a card, and a dimmed row's aside is its label's", theme).str);
+        Vec4F32 chip_label = uishell_parts_diag_text(str8_lit("Low tide"))->text_color;
+        PartsCheck(chip_label.w >= 0.99f && uishell_look_contrast(chip_label, look.surface) >= 4.5f, push_str8f(scratch.arena, "%s: a chip's label reads on a card", theme).str);
         UI_Box *start = uishell_parts_diag_box(str8_lit("###parts_start_button"));
         Vec4F32 card = uishell_parts_diag_box(str8_lit("###parts_dock_card"))->background_color;
         Vec4F32 fill = srgba_from_linear(start->background_color), under = srgba_from_linear(card);
