@@ -1,4 +1,7 @@
-use crate::{kind_ports::KindListed, StoreQuery, ViewSnapshot};
+use crate::{
+    kind_ports::{KindKeyed, KindListed},
+    StoreQuery, ViewSnapshot,
+};
 use flotilla_protocol::NodeId;
 use flotilla_resources::{ReadResourceList, ReadResourceObject, Resource, ResourceObject, ResourceProvenance};
 /// Request-local evidence builder. Definition catalogs preserve their merged
@@ -26,7 +29,14 @@ impl<'a> RequestSnapshot<'a> {
             .query(self.namespace, &StoreQuery { include_replicas: true, ..Default::default() })
             .await
             .map_err(|error| error.to_string())?;
-        self.insert(ReadResourceList { items })
+        self.insert(ReadResourceList { items })?;
+        self.copy_unreadable(records).await
+    }
+    /// The records of `T` that `records` holds but cannot read, for a reader that finds one absent
+    /// from the snapshot to name.
+    pub async fn copy_unreadable<T: Resource>(&mut self, records: &(impl KindKeyed<T> + ?Sized)) -> Result<(), String> {
+        self.snapshot.insert_unreadable::<T>(records.unreadable().await.map_err(|error| error.to_string())?);
+        Ok(())
     }
     pub fn finish(self) -> ViewSnapshot {
         self.snapshot

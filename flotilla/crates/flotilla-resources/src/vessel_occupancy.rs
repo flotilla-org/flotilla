@@ -10,8 +10,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use flotilla_protocol::PlacementDecision;
 
 use crate::{
-    vessel_records::VesselRecord, Convoy, ReadResourceObject, Resource, ResourceObject, ResourceProvenance, VesselPlacementPin,
-    VESSEL_PLACEMENTS_ANNOTATION,
+    unreadable::unreadable_reason, vessel_records::VesselRecord, Convoy, ReadResourceObject, Resource, ResourceObject, ResourceProvenance,
+    VesselPlacementPin, VESSEL_PLACEMENTS_ANNOTATION,
 };
 
 /// The vessels one host holds, counted from the convoys and vessels that name it.
@@ -47,11 +47,14 @@ impl HostOccupancy {
         for vessel in &vessels {
             created.entry(vessel.convoy.as_str()).or_default().insert(vessel.work());
             // The vessel reconciler's own lookup: the vessel's pin, else the
-            // convoy's decision. One whose convoy record is gone has none.
-            let decision = convoys_by_name
-                .get(vessel.convoy.as_str())
-                .and_then(|convoy| vessel_decision(convoy, &pins[vessel.convoy.as_str()], vessel.work()));
-            if decision.is_some_and(|decision| targets(decision, host)) {
+            // convoy's decision. One whose convoy record is gone has none; one
+            // whose convoy does not read is on the host that holds it.
+            let on_host = match convoys_by_name.get(vessel.convoy.as_str()) {
+                Some(convoy) if unreadable_reason(convoy).is_some() => vessel.host == host,
+                Some(convoy) => vessel_decision(convoy, &pins[vessel.convoy.as_str()], vessel.work()).is_some_and(|d| targets(d, host)),
+                None => false,
+            };
+            if on_host {
                 placed += 1;
             }
         }

@@ -31,6 +31,7 @@ use flotilla_resources::{
     host_records::{HostFacts, HostRecords, HOST_CHANGES},
     lifecycle_reads::RecordChange,
     ownership::Ownership,
+    unreadable::UnreadableRecord,
     CredentialExpiry, FulfilmentFacts, HarnessFacts, Host, HostCondition, HostConnection, HostSpec, HostStatus, LocalImageInventories,
     AGENT_ADAPTERS_CAPABILITY, CODEX_CENTRAL_LOGIN_CAPABILITY, CREDENTIAL_EXPIRY_CAPABILITY, ENVIRONMENT_PROVIDERS_CAPABILITY,
     HELD_CREDENTIALS_CAPABILITY, IMAGE_DIGESTS_CAPABILITY, OWNING_DAEMON_CAPABILITY, PLACEMENT_CAPABILITY, SSH_HOST_CAPABILITY,
@@ -42,7 +43,7 @@ use futures::stream::BoxStream;
 use serde_json::{json, Value};
 
 use super::host_observation;
-use super::reads::{resolve, written_since, StoreReads};
+use super::reads::{names_at, resolve, written_since, StoreReads};
 use super::watch::{EngineWatch, SharedChanges};
 use crate::stored::host::{Class, Condition, HostObservation, HostRecord, Readiness};
 
@@ -89,25 +90,26 @@ impl Held {
 /// Every home's records, by name and home.
 type Records = BTreeMap<(String, String), Held>;
 
-/// `home`'s records of Host `name`, as `read` holds them; none while it holds neither.
-fn held(read: &ViewRead, name: &str, home: &str) -> Option<Held> {
-    let host = read.found::<HostRecord>(name, home).map(|found| (found.value.spec(), found.version, found.created_at.to_datetime()));
-    let observation = read.found::<HostObservation>(name, home).map(|found| (found.value, found.version));
-    (host.is_some() || observation.is_some()).then(|| Held::new(host, observation))
+/// `home`'s records of Host `name`, as `read` holds them; none while it holds neither. Refused while
+/// one of them is unreadable.
+fn held(read: &ViewRead, name: &str, home: &str) -> Result<Option<Held>, String> {
+    let host = read.found::<HostRecord>(name, home).map_err(|error| error.to_string())?;
+    let host = host.map(|found| (found.value.spec(), found.version, found.created_at.to_datetime()));
+    let observation = read.found::<HostObservation>(name, home).map_err(|error| error.to_string())?;
+    let observation = observation.map(|found| (found.value, found.version));
+    Ok((host.is_some() || observation.is_some()).then(|| Held::new(host, observation)))
 }
 
-/// Every home's records, as `read` holds them.
+/// Every home's records that read, as `read` holds them.
 fn records(read: &ViewRead) -> Records {
     let mut records = Records::new();
     for home in read.homes() {
-        let hosts = read.every::<HostRecord>(home).into_iter().map(|found| found.name);
-        let observations = read.every::<HostObservation>(home).into_iter().map(|found| found.name);
-        for name in hosts.chain(observations) {
+        for name in names_at::<HostRecord>(read, home).into_iter().chain(names_at::<HostObservation>(read, home)) {
             let key = (name, home.to_owned());
             if records.contains_key(&key) {
                 continue;
             }
-            if let Some(held) = held(read, &key.0, home) {
+            if let Ok(Some(held)) = held(read, &key.0, home) {
                 records.insert(key, held);
             }
         }
@@ -115,9 +117,16 @@ fn records(read: &ViewRead) -> Records {
     records
 }
 
-/// Every home's records of Host `name`, by name and home.
-fn named(read: &ViewRead, name: &str) -> Records {
-    read.homes().filter_map(|home| Some(((name.to_owned(), home.to_owned()), held(read, name, home)?))).collect()
+/// Every home's records of Host `name`, by name and home. Refused while one of them is unreadable:
+/// a Host is one machine's, so which home holds it is not known.
+fn named(read: &ViewRead, name: &str) -> Result<Records, String> {
+    let mut records = Records::new();
+    for home in read.homes() {
+        if let Some(held) = held(read, name, home)? {
+            records.insert((name.to_owned(), home.to_owned()), held);
+        }
+    }
+    Ok(records)
 }
 
 /// The observation `status` maps to, with each condition whose value and flags stand kept as
@@ -399,7 +408,7 @@ impl EngineHosts {
 
     /// This home's Host `name`: the views hold this home's own writes.
     fn own_object(&self, name: &str) -> Result<Record<Host>, String> {
-        held(&self.reads.viewed()?, name, &self.home)
+        held(&self.reads.viewed()?, name, &self.home)?
             .and_then(|held| self.object(name, &self.home, &held))
             .ok_or_else(|| format!("{KIND} {name} is not held at {}", self.home))
     }
@@ -441,7 +450,7 @@ impl EngineHosts {
     fn write_status(&self, name: &str, expected: Option<u64>, patch: &PatchStatus<'_, HostStatus>) -> Result<bool, WriteError> {
         for _ in 0..WRITE_ATTEMPTS {
             let (observation, version) = {
-                let held = held(&self.reads.viewed()?, name, &self.home);
+                let held = held(&self.reads.viewed()?, name, &self.home)?;
                 let Some((held, spec)) = held.as_ref().and_then(|held| Some((held, &held.host.as_ref()?.0))) else {
                     return Err(format!("{KIND} {name} is not held at {}", self.home).into());
                 };
@@ -504,7 +513,7 @@ impl KindRecords<Host> for EngineHosts {
     }
 
     async fn get(&self, name: &str) -> Result<Option<Record<Host>>, String> {
-        let records = named(&self.reads.viewed()?, name);
+        let records = named(&self.reads.viewed()?, name)?;
         Ok(resolve(&records, &self.home, name).and_then(|(home, held)| self.object(name, home, held)))
     }
 
@@ -514,6 +523,10 @@ impl KindRecords<Host> for EngineHosts {
             .into_iter()
             .filter_map(|(name, home, held)| self.object(name, home, held))
             .collect())
+    }
+
+    async fn unreadable(&self) -> Result<Vec<UnreadableRecord>, String> {
+        self.reads.unreadable(&[HOST])
     }
 
     async fn sources(&self) -> Result<Vec<Record<Host>>, String> {
@@ -544,7 +557,7 @@ impl KindRecords<Host> for EngineHosts {
 
     /// Every home's Host `name`.
     async fn copies(&self, name: &str) -> Result<Vec<Record<Host>>, String> {
-        Ok(named(&self.reads.viewed()?, name).iter().filter_map(|((name, home), held)| self.object(name, home, held)).collect())
+        Ok(named(&self.reads.viewed()?, name)?.iter().filter_map(|((name, home), held)| self.object(name, home, held)).collect())
     }
 
     async fn apply(
@@ -558,7 +571,7 @@ impl KindRecords<Host> for EngineHosts {
         self.homed_here(name, spec)?;
         let _writing = self.writing.lock().await;
         if version.is_some() {
-            let held = held(&self.reads.viewed()?, name, &self.home).as_ref().and_then(Held::version);
+            let held = held(&self.reads.viewed()?, name, &self.home)?.as_ref().and_then(Held::version);
             WriteError::unless_at(version, held)?;
         }
         self.write_spec(name, &HostRecord::new(spec))?;
@@ -580,7 +593,7 @@ impl KindRecords<Host> for EngineHosts {
 
     async fn delete(&self, name: &str) -> Result<(), String> {
         let _writing = self.writing.lock().await;
-        let Some(held) = held(&self.reads.viewed()?, name, &self.home) else { return Ok(()) };
+        let Some(held) = held(&self.reads.viewed()?, name, &self.home)? else { return Ok(()) };
         let change = self.change(SPEC_WRITER);
         let deleted = |result: Result<(), PlainError>| match result {
             Ok(()) | Err(PlainError::Missing { .. }) => Ok(()),
@@ -603,7 +616,7 @@ impl KindRecords<Host> for EngineHosts {
 /// The planners' reads: one Host by name, from the views.
 impl HostRecords for EngineHosts {
     fn get(&self, name: &str) -> Result<Option<HostFacts>, String> {
-        let records = named(&self.reads.viewed()?, name);
+        let records = named(&self.reads.viewed()?, name)?;
         Ok(resolve(&records, &self.home, name).and_then(|(home, held)| self.object(name, home, held)).map(|host| HostFacts {
             connection: host.spec.connection,
             max_vessels: host.spec.max_vessels,

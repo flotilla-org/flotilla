@@ -101,6 +101,35 @@ impl DecodeError {
         }
     }
 
+    /// The column that did not decode, where the error is one column's.
+    pub fn column(&self) -> Option<&str> {
+        match self {
+            DecodeError::Missing { column }
+            | DecodeError::Type { column, .. }
+            | DecodeError::OutOfRange { column, .. }
+            | DecodeError::Code { column, .. }
+            | DecodeError::Address { column, .. }
+            | DecodeError::RefKind { column, .. }
+            | DecodeError::Exhausted { column }
+            | DecodeError::Cbor { column, .. }
+            | DecodeError::Position { column, .. } => Some(column),
+            _ => None,
+        }
+    }
+
+    /// The stored value that did not decode, where the error holds it.
+    pub fn value(&self) -> Option<String> {
+        match self {
+            DecodeError::OutOfRange { value, .. } => Some(value.to_string()),
+            DecodeError::Code { code, .. } => Some(code.clone()),
+            DecodeError::Address { text, .. } => Some(text.clone()),
+            DecodeError::RefKind { found, .. } => Some(found.to_string()),
+            DecodeError::Position { found, .. } => Some(found.to_string()),
+            DecodeError::Object { hash, .. } | DecodeError::MissingObject { hash } => Some(format!("{hash:?}")),
+            _ => None,
+        }
+    }
+
     pub fn missing(column: &str) -> DecodeError {
         DecodeError::Missing { column: column.to_owned() }
     }

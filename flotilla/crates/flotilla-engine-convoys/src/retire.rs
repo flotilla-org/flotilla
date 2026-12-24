@@ -136,9 +136,11 @@ fn keep(held: &mut BTreeSet<String>, tried: Vec<(Result<Retirement, String>, Str
     }
 }
 
-/// Every launch homed here that has ended and not retired.
+/// Every launch homed here that has ended and not retired: one that is unreadable is not known to
+/// have ended, and is tried once it is written.
 fn ended_here(read: &ViewRead, home: &str) -> BTreeSet<String> {
     read.every::<Resource<Convoy>>(home)
+        .found
         .into_iter()
         .filter(|launch| matches!(launch.value.label(), ConvoyLabel::Delivered | ConvoyLabel::Abandoned))
         .map(|launch| launch.name)
@@ -200,29 +202,39 @@ fn convoy_here(vessel: &Resource<Vessel>, home: &str) -> Vec<String> {
     }
 }
 
-/// The convoys dependent `identity` names; `None` when it is gone.
+/// The convoys dependent `identity` names; `None` when it is gone or cannot be read.
 fn named(read: &ViewRead, identity: &Identity, home: &str) -> Option<Vec<String>> {
     let (kind, name, at) = (identity.kind, identity.name.as_str(), identity.home.as_str());
     if kind == <Resource<Message> as Kind>::CODE {
-        read.get::<Resource<Message>>(name, at).map(|message| convoy_records(&message.spec().inbox))
+        read.get::<Resource<Message>>(name, at).ok().flatten().map(|message| convoy_records(&message.spec().inbox))
     } else if kind == <Resource<AwaitingReply> as Kind>::CODE {
-        read.get::<Resource<AwaitingReply>>(name, at).map(|record| record.spec().subject.as_ref().map(convoy_records).unwrap_or_default())
+        read.get::<Resource<AwaitingReply>>(name, at)
+            .ok()
+            .flatten()
+            .map(|record| record.spec().subject.as_ref().map(convoy_records).unwrap_or_default())
     } else if kind == <Resource<Checkout> as Kind>::CODE {
-        read.get::<Resource<Checkout>>(name, at).map(|checkout| {
+        read.get::<Resource<Checkout>>(name, at).ok().flatten().map(|checkout| {
             let holder = checkout.spec().holder.as_ref().and_then(|holder| holder.0.strip_prefix("convoy:").map(str::to_owned));
             holder.into_iter().collect()
         })
     } else if kind == <Resource<Vessel> as Kind>::CODE {
-        read.get::<Resource<Vessel>>(name, at).map(|vessel| convoy_here(&vessel, home))
+        read.get::<Resource<Vessel>>(name, at).ok().flatten().map(|vessel| convoy_here(&vessel, home))
     } else if kind == <Resource<Environment> as Kind>::CODE {
-        let environment = read.get::<Resource<Environment>>(name, at)?;
+        let environment = read.get::<Resource<Environment>>(name, at).ok().flatten()?;
         // Its vessel's lease is homed with it.
-        let vessel = environment.spec().holder.as_ref().and_then(holder_vessel).and_then(|vessel| read.get::<Resource<Vessel>>(vessel, at));
+        let vessel = environment
+            .spec()
+            .holder
+            .as_ref()
+            .and_then(holder_vessel)
+            .and_then(|vessel| read.get::<Resource<Vessel>>(vessel, at).ok().flatten());
         Some(vessel.map(|vessel| convoy_here(&vessel, home)).unwrap_or_default())
     } else if kind == <AccessDeliverySpec as Kind>::CODE {
-        read.get::<AccessDeliverySpec>(name, at).map(|delivery| convoy_of_access(&delivery.access).into_iter().collect())
+        read.get::<AccessDeliverySpec>(name, at).ok().flatten().map(|delivery| convoy_of_access(&delivery.access).into_iter().collect())
     } else if kind == <Resource<AccountBinding> as Kind>::CODE {
         read.get::<Resource<AccountBinding>>(name, at)
+            .ok()
+            .flatten()
             .map(|binding| requester_parts(&binding.spec().requester).map(|(convoy, _)| convoy).into_iter().collect())
     } else {
         Some(Vec::new())

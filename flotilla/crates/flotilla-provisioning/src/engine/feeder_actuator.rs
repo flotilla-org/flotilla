@@ -179,7 +179,7 @@ where
         }
         if let Some(session) = &request.agent_session {
             let ended = read
-                .get::<Resource<AgentSession>>(&session.name, &session.home)
+                .get::<Resource<AgentSession>>(&session.name, &session.home)?
                 .is_some_and(|found| found.value.state().end_reason().is_some());
             if ended {
                 return Ok(Holding::followed(true, session.identity()));
@@ -198,7 +198,7 @@ where
     fn usability(&self, read: &Reading, request: &ProcessRequest) -> Result<Vec<Usability>, ReadError> {
         let environment = &request.environment;
         let realised =
-            matches!(state_of::<EnvironmentKind>(read, &environment.name, &environment.home), Some(LifecycleState::Realised { .. }));
+            matches!(state_of::<EnvironmentKind>(read, &environment.name, &environment.home)?, Some(LifecycleState::Realised { .. }));
         Ok(vec![Usability { fact: environment.identity(), usable: realised }])
     }
 }

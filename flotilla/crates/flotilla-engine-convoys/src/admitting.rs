@@ -15,6 +15,7 @@ use std::{
 use flotilla_address::Address;
 use flotilla_engine_store::{
     deciding::{self, walk_every, Decide, DecidingLog},
+    unreadable::{Kept, Unreadable},
     StoreLog,
 };
 use flotilla_provisioning::engine::account::{HeldBinding, LaunchBindings};
@@ -134,7 +135,15 @@ fn decide(write: &mut Write<'_>, rule: &Uniqueness) -> Result<(), LogError> {
 /// Shims `convoy-unstored-role` and `convoy-unstored-branches`.
 fn unstored(write: &mut Write<'_>, rule: &Uniqueness) -> Result<(), LogError> {
     let mut refusal = None;
-    walk_every(write, &ConvoySpec::open_by_project(&rule.project), |_, convoy: Resource<Convoy>| {
+    walk_every(write, &ConvoySpec::open_by_project(&rule.project), |kept: Kept<Resource<Convoy>>| {
+        let convoy = match kept {
+            Kept::Read(convoy) => convoy.value,
+            Kept::Unreadable(held) if may_hold_unstored(&held, rule) => {
+                refusal = Some(LogError::new(held.error()));
+                return ControlFlow::Break(());
+            }
+            Kept::Unreadable(_) => return ControlFlow::Continue(()),
+        };
         let spec = convoy.spec();
         let unstored_role = spec.role.as_deref().is_none_or(|role| role.is_empty());
         if convoy.label() != ConvoyLabel::Open || (!unstored_role && !spec.branches.is_empty()) {
@@ -157,6 +166,20 @@ fn unstored(write: &mut Write<'_>, rule: &Uniqueness) -> Result<(), LogError> {
     })
     .map_err(LogError::new)?;
     refusal.map_or(Ok(()), Err)
+}
+
+/// Whether an open convoy this build cannot decode may hold what `rule` needs alone without storing
+/// it: its rows say which of the two it stores, and its admission names the rest.
+fn may_hold_unstored(held: &Unreadable, rule: &Uniqueness) -> bool {
+    let stored_role = held.text::<Resource<Convoy>>("role").is_some_and(|role| !role.is_empty());
+    let stored_branches = !held.children::<Resource<Convoy>>("branches").is_empty();
+    if stored_role && stored_branches {
+        return false;
+    }
+    let admission = held.frozen::<Resource<Convoy>>("admission");
+    let Some(admission) = admission.and_then(|bytes| AdmissionDocument::decode(&held.identity.name, bytes).ok()) else { return true };
+    let role = !stored_role && rule.role.as_deref().is_some_and(|role| !role.is_empty() && *role == *admission.role);
+    role || (!stored_branches && admitted_branches(&admission).iter().any(|branch| rule.branches.contains(branch)))
 }
 
 /// The branches `admission` worked on, in each of its repositories, as admission now stores them.
@@ -186,21 +209,30 @@ fn branch_held(rule: &Uniqueness, branch: &HeldBranch, open: &ConvoySpec) -> Log
     }))
 }
 
-/// The first open convoy, at any home, in `query`'s rows that `holds`.
+/// The first open convoy, at any home, in `query`'s rows that `holds`. The rows are open convoys
+/// stored under what `query` names, so one among them that this build cannot decode holds it too,
+/// and refuses by name.
 fn open(
     write: &mut Write<'_>,
     query: &IndexQuery<ConvoySpec>,
     holds: impl Fn(&Resource<Convoy>) -> bool,
 ) -> Result<Option<Resource<Convoy>>, StoreError> {
-    let mut found = None;
-    walk_every(write, query, |_, convoy: Resource<Convoy>| {
+    let (mut found, mut refused) = (None, None);
+    walk_every(write, query, |kept: Kept<Resource<Convoy>>| {
+        let convoy = match kept {
+            Kept::Read(convoy) => convoy.value,
+            Kept::Unreadable(held) => {
+                refused = Some(held.error());
+                return ControlFlow::Break(());
+            }
+        };
         if convoy.label() == ConvoyLabel::Open && holds(&convoy) {
             found = Some(convoy);
             return ControlFlow::Break(());
         }
         ControlFlow::Continue(())
     })?;
-    Ok(found)
+    refused.map_or(Ok(found), Err)
 }
 
 /// The log a roll's edit writes through (#5052): the store's, with the account bindings admission

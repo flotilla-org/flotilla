@@ -31,6 +31,7 @@ use flotilla_resources::{
         BranchChangeRequest, ChangeRequestBranches, KindRecords, LogPosition, ObservationFailures, Record, Since, Ticks, WriteError,
     },
     ownership::{Owners, Ownership, Subject},
+    unreadable::UnreadableRecord,
     ChangeRequest, ChangeRequestSpec, ChangeRequestStatus, Issue, IssueSpec, IssueStatus, Resource,
 };
 use flotilla_schema::{Address, AddressKind, Kind, KindCode, NewChange, Timestamp};
@@ -67,10 +68,7 @@ struct Held<K> {
 /// `found` as held, last written by `read`'s cause of it, else at its creation.
 fn held<K: Observed>(read: &ViewRead, found: Found<K>) -> Held<K> {
     let created = found.created_at.to_datetime();
-    let written = read
-        .held(K::CODE, &found.name, &found.home)
-        .and_then(|held| held.cause.as_ref().map(|change| change.at))
-        .unwrap_or_else(|| Timestamp::from_datetime(&created));
+    let written = read.cause(K::CODE, &found.name, &found.home).map_or_else(|| Timestamp::from_datetime(&created), |change| change.at);
     Held { home: found.home.to_string(), name: found.name, version: found.version, created, written, record: found.value }
 }
 
@@ -301,7 +299,8 @@ impl EngineObservations {
     /// subject's address, as older builds named them by an encoding of it. The observer writes
     /// each demanded one again under its address. Retires when no store holds a misnamed record.
     fn drop_misnamed<K: Observed>(&self) -> Result<(), String> {
-        for record in self.log.list::<K>(&self.home).map_err(|error| error.to_string())? {
+        // One this build cannot decode is left as it is: what it is of is not known.
+        for record in self.log.list::<K>(&self.home).map_err(|error| error.to_string())?.read {
             let named = record
                 .name
                 .parse::<Address>()
@@ -409,10 +408,10 @@ impl EngineObservations {
     fn positioned_copies<K: Observed>(&self, name: Option<&str>) -> Result<PositionedCopies<K::Resource>, String> {
         let read = self.reads.viewed()?;
         let found = match name {
-            Some(name) => read.named::<K>(name),
+            Some(name) => read.named::<K>(name).resolving(&self.home).map_err(|error| error.to_string())?,
             // By name, then home.
             None => {
-                let mut every: Vec<Found<K>> = read.homes().flat_map(|home| read.every::<K>(home)).collect();
+                let mut every: Vec<Found<K>> = read.homes().flat_map(|home| read.every::<K>(home).found).collect();
                 every.sort_by(|a, b| (&a.name, &a.home).cmp(&(&b.name, &b.home)));
                 every
             }
@@ -512,7 +511,10 @@ impl EngineObservations {
 
     fn written<K: Observed>(&self, name: &str) -> Result<Record<K::Resource>, String> {
         let read = self.reads.viewed()?;
-        let found = read.found::<K>(name, &self.home).ok_or_else(|| format!("{} {name} was not written", K::NAME))?;
+        let found = read
+            .found::<K>(name, &self.home)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("{} {name} was not written", K::NAME))?;
         self.object(&held(&read, found)).map(|(_, object)| object)
     }
 }
@@ -551,6 +553,10 @@ impl<R: ObservedAs> KindRecords<R> for EngineObservations {
 
     async fn list(&self) -> Result<Vec<Record<R>>, String> {
         Ok(self.resolve(self.copies_of::<R::Record>(None)?).into_values().collect())
+    }
+
+    async fn unreadable(&self) -> Result<Vec<UnreadableRecord>, String> {
+        self.reads.unreadable(&[R::Record::CODE])
     }
 
     async fn sources(&self) -> Result<Vec<Record<R>>, String> {

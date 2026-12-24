@@ -508,6 +508,9 @@ pub trait AccountRecords: Send + Sync {
     async fn binding_provisions(&self, namespace: &str, bindings: &[String], local: bool) -> Result<Vec<ProvisionRecord>, String>;
     /// Every provision homed here.
     async fn local_provisions(&self, namespace: &str) -> Result<Vec<ProvisionRecord>, String>;
+    /// This home's provisions delivering into material directory `home` at `place`, for a reader
+    /// that acts on there being none: refused while one held may be of them and cannot be read.
+    async fn provisions_at(&self, namespace: &str, place: &str, home: &str) -> Result<Vec<ProvisionRecord>, String>;
     /// Records provision `name` of `convoy`'s binding at this place, or with `replace` brings an
     /// existing one to `spec`; without it an existing record is kept.
     async fn record_provision(

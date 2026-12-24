@@ -134,6 +134,13 @@ impl EngineMessages for RecordingMessages {
         // Nothing admitted here is ever delivered.
         Ok(None)
     }
+    async fn unread_seats(
+        &self,
+        _namespace: &str,
+        _receivers: &[String],
+    ) -> Result<std::collections::BTreeMap<String, String>, ResourceError> {
+        Ok(Default::default())
+    }
     async fn seat_standings(
         &self,
         _namespace: &str,

@@ -27,6 +27,8 @@ use flotilla_schema_sqlite::{
 };
 use tokio::sync::Notify;
 
+use crate::unreadable::{sets, texts, Selected, Unreadable};
+
 /// Entries read per page.
 const PAGE: u32 = 256;
 
@@ -73,6 +75,9 @@ pub struct Partition {
     loaded_at: u64,
     /// Each closed kind's records marked unread: held so later entries move them, read by no one.
     unread: imbl::OrdMap<KindCode, imbl::OrdMap<String, Held>>,
+    /// Each kind's records this build cannot decode, held as their rows: a read that needs one is
+    /// refused, and the entry that makes one decode places it.
+    unreadable: imbl::OrdMap<KindCode, imbl::OrdMap<String, Arc<Unreadable>>>,
 }
 
 impl Partition {
@@ -86,6 +91,7 @@ impl Partition {
             gone: imbl::OrdMap::new(),
             loaded_at: 0,
             unread: imbl::OrdMap::new(),
+            unreadable: imbl::OrdMap::new(),
         }
     }
 
@@ -98,19 +104,31 @@ impl Partition {
         self.watermark
     }
 
-    /// Resource `name` of kind `kind`, as held.
-    pub fn held(&self, kind: KindCode, name: &str) -> Option<&Held> {
+    /// Resource `name` of kind `kind`, as held; refused while it is unreadable.
+    pub fn held(&self, kind: KindCode, name: &str) -> Result<Option<&Held>, StoreError> {
+        match self.unreadable(kind, name) {
+            Some(unreadable) => Err(unreadable.error()),
+            None => Ok(self.readable(kind, name)),
+        }
+    }
+
+    fn readable(&self, kind: KindCode, name: &str) -> Option<&Held> {
         self.kinds.get(&kind)?.get(name)
     }
 
-    /// Resource `name` of kind `K`.
-    pub fn get<K: Kind + Send + Sync + 'static>(&self, name: &str) -> Option<Arc<K>> {
-        typed(self.held(K::CODE, name)?)
+    /// Resource `name` of kind `kind`, while this build cannot decode it.
+    pub fn unreadable(&self, kind: KindCode, name: &str) -> Option<&Arc<Unreadable>> {
+        self.unreadable.get(&kind)?.get(name)
     }
 
-    /// Every resource of kind `K`, by name.
-    pub fn every<K: Kind + Send + Sync + 'static>(&self) -> impl Iterator<Item = (&str, Arc<K>)> + '_ {
-        self.kinds.get(&K::CODE).into_iter().flatten().filter_map(|(name, held)| Some((name.as_str(), typed::<K>(held)?)))
+    /// Every record of kind `kind` this build cannot decode, by name.
+    pub fn every_unreadable(&self, kind: KindCode) -> impl Iterator<Item = &Arc<Unreadable>> + '_ {
+        self.unreadable.get(&kind).into_iter().flat_map(|names| names.values())
+    }
+
+    /// Resource `name` of kind `K`; refused while it is unreadable.
+    pub fn get<K: Kind + Send + Sync + 'static>(&self, name: &str) -> Result<Option<Arc<K>>, StoreError> {
+        Ok(self.held(K::CODE, name)?.and_then(typed))
     }
 }
 
@@ -123,12 +141,33 @@ impl Partition {
     fn place(&mut self, kind: KindCode, name: String, held: Held) {
         self.unplace(kind, &name);
         self.forget_gone(kind, &name);
-        let rows = self.indexes.entry(kind).or_default();
-        for (index, key) in held.keys.iter() {
-            rows.insert(IndexRow { index: *index, key: key.clone(), arrival: held.arrival, name: name.clone() });
-        }
+        self.index(kind, &name, &held.keys, held.arrival);
         self.changes.entry(kind).or_default().insert(held.version, name.clone());
         self.kinds.entry(kind).or_default().insert(name, held);
+    }
+
+    /// Holds `held`, which this build cannot decode, in its place, its index rows with it.
+    fn place_unreadable(&mut self, held: Arc<Unreadable>) {
+        let Identity { kind, name, .. } = held.identity.clone();
+        self.unplace(kind, &name);
+        self.forget_gone(kind, &name);
+        self.index(kind, &name, &held.keys, held.arrival);
+        self.changes.entry(kind).or_default().insert(held.version, name.clone());
+        self.unreadable.entry(kind).or_default().insert(name, held);
+    }
+
+    fn index(&mut self, kind: KindCode, name: &str, keys: &[(usize, Vec<Value>)], arrival: u64) {
+        let rows = self.indexes.entry(kind).or_default();
+        for (index, key) in keys {
+            rows.insert(IndexRow { index: *index, key: key.clone(), arrival, name: name.to_owned() });
+        }
+    }
+
+    fn unindex(&mut self, kind: KindCode, name: &str, keys: &[(usize, Vec<Value>)], arrival: u64) {
+        let Some(rows) = self.indexes.get_mut(&kind) else { return };
+        for (index, key) in keys {
+            rows.remove(&IndexRow { index: *index, key: key.clone(), arrival, name: name.to_owned() });
+        }
     }
 
     /// Holds `held` as resource `name` of `kind`, marked unread: no reader finds it, and its write
@@ -142,7 +181,7 @@ impl Partition {
 
     /// Resource `name` of `kind` as the views move it, marked unread or not, and whether it is.
     fn moved(&self, kind: KindCode, name: &str) -> Option<(&Held, bool)> {
-        match self.held(kind, name) {
+        match self.readable(kind, name) {
             Some(held) => Some((held, false)),
             None => self.unread.get(&kind)?.get(name).map(|held| (held, true)),
         }
@@ -150,17 +189,19 @@ impl Partition {
 
     /// Takes resource `name` of `kind` out, with its index rows and its place among the changes.
     fn unplace(&mut self, kind: KindCode, name: &str) -> Option<Held> {
+        if let Some(unreadable) = self.unreadable.get_mut(&kind).and_then(|names| names.remove(name)) {
+            self.unindex(kind, name, &unreadable.keys, unreadable.arrival);
+            if let Some(changes) = self.changes.get_mut(&kind) {
+                changes.remove(&unreadable.version);
+            }
+        }
         if let Some(unread) = self.unread.get_mut(&kind).and_then(|unread| unread.remove(name)) {
             if let Some(changes) = self.changes.get_mut(&kind) {
                 changes.remove(&unread.version);
             }
         }
         let held = self.kinds.get_mut(&kind)?.remove(name)?;
-        if let Some(rows) = self.indexes.get_mut(&kind) {
-            for (index, key) in held.keys.iter() {
-                rows.remove(&IndexRow { index: *index, key: key.clone(), arrival: held.arrival, name: name.to_owned() });
-            }
-        }
+        self.unindex(kind, name, &held.keys, held.arrival);
         if let Some(changes) = self.changes.get_mut(&kind) {
             changes.remove(&held.version);
         }
@@ -331,12 +372,32 @@ impl ViewRead {
         self.partitions.keys().map(String::as_str)
     }
 
-    /// Resource `name` of `kind` homed at `home`, as held.
-    pub fn held(&self, kind: KindCode, name: &str, home: &str) -> Option<&Held> {
-        self.partition(home)?.held(kind, name)
+    /// Resource `name` of `kind` homed at `home`, as held; refused while it is unreadable.
+    pub fn held(&self, kind: KindCode, name: &str, home: &str) -> Result<Option<&Held>, StoreError> {
+        self.partition(home).map_or(Ok(None), |partition| partition.held(kind, name))
     }
 
-    /// Every resource of `kind` held, at every home: its home, its name and how it is held.
+    /// The change that last wrote resource `name` of `kind` homed at `home`, readable or not.
+    pub fn cause(&self, kind: KindCode, name: &str, home: &str) -> Option<Arc<ChangeHeader>> {
+        let partition = self.partition(home)?;
+        match partition.unreadable(kind, name) {
+            Some(unreadable) => unreadable.cause.clone(),
+            None => partition.readable(kind, name)?.cause.clone(),
+        }
+    }
+
+    /// Record `name` of `kind` homed at `home`, where this build cannot decode it.
+    pub fn unreadable(&self, kind: KindCode, name: &str, home: &str) -> Option<&Arc<Unreadable>> {
+        self.partition(home)?.unreadable(kind, name)
+    }
+
+    /// Every record of `kind` this build cannot decode, at every home.
+    pub fn every_unreadable(&self, kind: KindCode) -> impl Iterator<Item = &Arc<Unreadable>> {
+        self.partitions.values().flat_map(move |partition| partition.every_unreadable(kind))
+    }
+
+    /// Every resource of `kind` held readable, at every home: its home, its name and how it is
+    /// held. Those unreadable are [`Self::every_unreadable`].
     pub fn every_held(&self, kind: KindCode) -> impl Iterator<Item = (&str, &str, &Held)> {
         self.partitions.values().flat_map(move |partition| {
             partition.kinds.get(&kind).into_iter().flatten().map(move |(name, held)| (partition.home(), name.as_str(), held))
@@ -385,88 +446,113 @@ impl ViewRead {
         Ok(changed)
     }
 
-    /// Resource `name` of kind `K` homed at `home`.
-    pub fn get<K: Kind + Send + Sync + 'static>(&self, name: &str, home: &str) -> Option<Arc<K>> {
-        let value = self.partition(home).and_then(|partition| partition.get::<K>(name));
-        counted::<K>(ReadShape::Keyed, usize::from(value.is_some()));
-        value
+    /// Resource `name` of kind `K` homed at `home`; refused while it is unreadable.
+    pub fn get<K: Kind + Send + Sync + 'static>(&self, name: &str, home: &str) -> Result<Option<Arc<K>>, StoreError> {
+        Ok(self.found(name, home)?.map(|found| found.value))
     }
 
-    /// Resource `name` of kind `K` homed at `home`, with its version and when it was created.
-    pub fn found<K: Kind + Send + Sync + 'static>(&self, name: &str, home: &str) -> Option<Found<K>> {
-        let value = self.partitions.get(home).and_then(|partition| found(partition, name, partition.held(K::CODE, name)?));
+    /// Resource `name` of kind `K` homed at `home`, with its version and when it was created;
+    /// refused while it is unreadable.
+    pub fn found<K: Kind + Send + Sync + 'static>(&self, name: &str, home: &str) -> Result<Option<Found<K>>, StoreError> {
+        let value = match self.partition(home) {
+            Some(partition) => partition.held(K::CODE, name)?.and_then(|held| found(partition, name, held)),
+            None => None,
+        };
         counted::<K>(ReadShape::Keyed, usize::from(value.is_some()));
-        value
+        Ok(value)
     }
 
-    /// The version of resource `name` of `kind` homed at `home`.
+    /// The version of resource `name` of `kind` homed at `home`, unreadable or not.
     pub fn version(&self, kind: KindCode, name: &str, home: &str) -> Option<u64> {
-        Some(self.partition(home)?.held(kind, name)?.version)
+        let partition = self.partition(home)?;
+        let unreadable = || partition.unreadable(kind, name).map(|held| held.version);
+        partition.readable(kind, name).map(|held| held.version).or_else(unreadable)
     }
 
     /// Every resource of kind `K` homed at `home`.
-    pub fn every<K: Kind + Send + Sync + 'static>(&self, home: &str) -> Vec<Found<K>> {
-        let every: Vec<Found<K>> = match self.partitions.get(home) {
-            Some(partition) => {
-                let held = partition.kinds.get(&K::CODE).into_iter().flatten();
-                held.filter_map(|(name, held)| found(partition, name, held)).collect()
-            }
-            None => Vec::new(),
-        };
-        counted::<K>(ReadShape::WholeKind, every.len());
-        every
+    pub fn every<K: Kind + Send + Sync + 'static>(&self, home: &str) -> Selected<Found<K>> {
+        self.named_from(home, "", ReadShape::WholeKind)
     }
 
     /// Every resource of kind `K` homed at `home` whose name begins with `prefix`, in name order.
-    pub fn prefixed<K: Kind + Send + Sync + 'static>(&self, prefix: &str, home: &str) -> Vec<Found<K>> {
-        let prefixed: Vec<Found<K>> = match self.partitions.get(home) {
-            Some(partition) => {
-                let held = partition.kinds.get(&K::CODE).into_iter().flat_map(|names| names.range(prefix.to_owned()..));
-                held.take_while(|(name, _)| name.starts_with(prefix)).filter_map(|(name, held)| found(partition, name, held)).collect()
-            }
-            None => Vec::new(),
-        };
-        counted::<K>(ReadShape::Index, prefixed.len());
-        prefixed
+    pub fn prefixed<K: Kind + Send + Sync + 'static>(&self, prefix: &str, home: &str) -> Selected<Found<K>> {
+        self.named_from(home, prefix, ReadShape::Index)
+    }
+
+    fn named_from<K: Kind + Send + Sync + 'static>(&self, home: &str, prefix: &str, shape: ReadShape) -> Selected<Found<K>> {
+        let mut selected = Selected { found: Vec::new(), unreadable: Vec::new() };
+        if let Some(partition) = self.partition(home) {
+            let held = partition.kinds.get(&K::CODE).into_iter().flat_map(|names| names.range(prefix.to_owned()..));
+            let held = held.take_while(|(name, _)| name.starts_with(prefix));
+            selected.found.extend(held.filter_map(|(name, held)| found(partition, name, held)));
+            let unreadable = partition.every_unreadable(K::CODE).filter(|held| held.identity.name.starts_with(prefix));
+            selected.unreadable.extend(unreadable.cloned());
+        }
+        counted::<K>(shape, selected.found.len());
+        selected
     }
 
     /// Every resource of kind `K` named `name`, at whichever home holds one.
-    pub fn named<K: Kind + Send + Sync + 'static>(&self, name: &str) -> Vec<Found<K>> {
-        let named: Vec<Found<K>> =
-            self.partitions.values().filter_map(|partition| found(partition, name, partition.held(K::CODE, name)?)).collect();
-        counted::<K>(ReadShape::Keyed, named.len());
+    pub fn named<K: Kind + Send + Sync + 'static>(&self, name: &str) -> Selected<Found<K>> {
+        let partitions = || self.partitions.values();
+        let named = Selected {
+            found: partitions().filter_map(|partition| found(partition, name, partition.readable(K::CODE, name)?)).collect(),
+            unreadable: partitions().filter_map(|partition| partition.unreadable(K::CODE, name).cloned()).collect(),
+        };
+        counted::<K>(ReadShape::Keyed, named.found.len());
         named
     }
 
     /// The resources of kind `K` `query` selects, at every home, in its index's order: different
     /// homes' rows interleave by its key, so where that orders by a home's own sequence the
-    /// interleaving orders nothing; read such an index a home at a time.
-    pub fn query<Q, K: Kind + Send + Sync + 'static>(
-        &self,
-        query: &IndexQuery<Q>,
-    ) -> Result<Vec<Found<K>>, flotilla_schema_sqlite::StoreError> {
+    /// interleaving orders nothing; read such an index a home at a time. Refused while one it
+    /// selects is unreadable; [`Self::select`] tells them apart.
+    pub fn query<Q, K: Kind + Send + Sync + 'static>(&self, query: &IndexQuery<Q>) -> Result<Vec<Found<K>>, StoreError> {
+        self.select(query)?.whole()
+    }
+
+    /// The resources of kind `K` `query` selects homed at `home`, in its index's order, refused as
+    /// [`Self::query`] is.
+    pub fn query_at<Q, K: Kind + Send + Sync + 'static>(&self, query: &IndexQuery<Q>, home: &str) -> Result<Vec<Found<K>>, StoreError> {
+        self.select_at(query, home)?.whole()
+    }
+
+    /// What `query` selects, at every home, in its index's order: the resources of kind `K` that
+    /// read, and those unreadable, whose index keys are their rows'.
+    pub fn select<Q, K: Kind + Send + Sync + 'static>(&self, query: &IndexQuery<Q>) -> Result<Selected<Found<K>>, StoreError> {
         self.query_in(query, self.partitions.values())
     }
 
-    /// The resources of kind `K` `query` selects homed at `home`, in its index's order.
-    pub fn query_at<Q, K: Kind + Send + Sync + 'static>(
+    /// [`Self::select`] of the resources homed at `home`.
+    pub fn select_at<Q, K: Kind + Send + Sync + 'static>(
         &self,
         query: &IndexQuery<Q>,
         home: &str,
-    ) -> Result<Vec<Found<K>>, flotilla_schema_sqlite::StoreError> {
+    ) -> Result<Selected<Found<K>>, StoreError> {
         self.query_in(query, self.partitions.get(home))
     }
 
     /// The resources of kind `K` `query` selects, at every home, handed to `take` in its index's
     /// order, or from its end when `down`, until `take` answers false: only those handed are read.
-    /// Homes interleave as in [`Self::query`].
+    /// Homes interleave as in [`Self::query`]. Refused at one it reaches that is unreadable.
     pub fn walk<Q, K: Kind + Send + Sync + 'static>(
         &self,
         query: &IndexQuery<Q>,
         down: bool,
         take: impl FnMut(Found<K>) -> bool,
     ) -> Result<(), flotilla_schema_sqlite::StoreError> {
-        self.walk_in(query, self.partitions.values(), down, take)
+        self.walk_in(query, self.partitions.values(), down, take, Err)
+    }
+
+    /// [`Self::walk`] past each that is unreadable, for a reader that decides nothing on the ones it
+    /// is not handed.
+    pub fn walk_readable<Q, K: Kind + Send + Sync + 'static>(
+        &self,
+        query: &IndexQuery<Q>,
+        down: bool,
+        take: impl FnMut(Found<K>) -> bool,
+    ) -> Result<(), StoreError> {
+        self.walk_in(query, self.partitions.values(), down, take, |_| Ok(()))
     }
 
     /// [`Self::walk`] of the resources homed at `home`.
@@ -477,7 +563,7 @@ impl ViewRead {
         down: bool,
         take: impl FnMut(Found<K>) -> bool,
     ) -> Result<(), flotilla_schema_sqlite::StoreError> {
-        self.walk_in(query, self.partitions.get(home), down, take)
+        self.walk_in(query, self.partitions.get(home), down, take, Err)
     }
 
     fn walk_in<'a, Q, K: Kind + Send + Sync + 'static>(
@@ -486,6 +572,7 @@ impl ViewRead {
         partitions: impl IntoIterator<Item = &'a Arc<Partition>>,
         down: bool,
         mut take: impl FnMut(Found<K>) -> bool,
+        unread: impl Fn(StoreError) -> Result<(), StoreError>,
     ) -> Result<(), flotilla_schema_sqlite::StoreError> {
         let mut rows = self.selected(query, partitions)?;
         if down {
@@ -493,7 +580,11 @@ impl ViewRead {
         }
         let mut handed = 0;
         for (row, partition) in rows {
-            let Some(found) = partition.held(query.kind(), &row.name).and_then(|held| found(partition, &row.name, held)) else { continue };
+            if let Some(unreadable) = partition.unreadable(query.kind(), &row.name) {
+                unread(unreadable.error())?;
+            }
+            let held = partition.readable(query.kind(), &row.name);
+            let Some(found) = held.and_then(|held| found(partition, &row.name, held)) else { continue };
             handed += 1;
             if !take(found) {
                 break;
@@ -507,13 +598,17 @@ impl ViewRead {
         &'a self,
         query: &IndexQuery<Q>,
         partitions: impl IntoIterator<Item = &'a Arc<Partition>>,
-    ) -> Result<Vec<Found<K>>, flotilla_schema_sqlite::StoreError> {
-        let selected: Vec<Found<K>> = self
-            .selected(query, partitions)?
-            .into_iter()
-            .filter_map(|(row, partition)| found(partition, &row.name, partition.held(query.kind(), &row.name)?))
-            .collect();
-        counted::<K>(ReadShape::Index, selected.len());
+    ) -> Result<Selected<Found<K>>, StoreError> {
+        let mut selected = Selected { found: Vec::new(), unreadable: Vec::new() };
+        for (row, partition) in self.selected(query, partitions)? {
+            match partition.unreadable(query.kind(), &row.name) {
+                Some(unreadable) => selected.unreadable.push(Arc::clone(unreadable)),
+                None => {
+                    selected.found.extend(partition.readable(query.kind(), &row.name).and_then(|held| found(partition, &row.name, held)))
+                }
+            }
+        }
+        counted::<K>(ReadShape::Index, selected.found.len());
         Ok(selected)
     }
 
@@ -728,6 +823,15 @@ struct Moved {
     following: bool,
 }
 
+/// What a record keeps as entries move it, readable or not.
+struct Prior {
+    created_at: CreatedAt,
+    cause: Option<Arc<ChangeHeader>>,
+    arrival: u64,
+    /// Marked unread: its home wrote a part this build does not declare.
+    unread: bool,
+}
+
 struct Inner {
     source: Arc<dyn LogSource>,
     kinds: Arc<KindRegistry>,
@@ -738,6 +842,8 @@ struct Inner {
     /// The next resource's arrival.
     arrivals: std::sync::atomic::AtomicU64,
     partitions: RwLock<BTreeMap<String, Arc<Partition>>>,
+    /// Why each unreadable record held does not read, as last logged: each is logged once.
+    logged: Mutex<BTreeMap<Identity, flotilla_schema::DecodeError>>,
     /// Where the materialiser runs: its blocking threads.
     runtime: tokio::runtime::Handle,
     moved: Mutex<Moved>,
@@ -770,6 +876,7 @@ impl Views {
             interners: Mutex::default(),
             arrivals: Default::default(),
             partitions: RwLock::default(),
+            logged: Mutex::default(),
             runtime: tokio::runtime::Handle::try_current()
                 .map_err(|error| StoreError::Stream(format!("the views' materialiser has no runtime: {error}")))?,
             moved: Mutex::default(),
@@ -1070,55 +1177,93 @@ impl Inner {
         let (position, snapshots) = self.source.checkpoint(home)?;
         let mut partition = Partition::empty(home);
         for snapshot in snapshots {
-            let Some(typed) = self.kinds.typed(snapshot.kind) else { continue };
-            let keys = self.plans.keys(snapshot.kind, &snapshot.rows);
-            let value = (typed.decode)(snapshot.rows, &snapshot.name, snapshot.version).map_err(decode_error)?;
-            let arrival = self.arrivals.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let created_at = snapshot.created_at.unwrap_or(CreatedAt(0));
-            let cause = snapshot.cause.map(Arc::new);
-            let held = Held { version: snapshot.version, value, created_at, cause, arrival, keys };
-            match snapshot.unread {
-                true => partition.place_unread(snapshot.kind, snapshot.name, held),
-                false => partition.place(snapshot.kind, snapshot.name, held),
-            }
+            let identity = Identity { kind: snapshot.kind, name: snapshot.name, home: home.to_owned() };
+            let held = Prior {
+                created_at: snapshot.created_at.unwrap_or(CreatedAt(0)),
+                cause: snapshot.cause.map(Arc::new),
+                arrival: self.arrivals.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+                unread: snapshot.unread,
+            };
+            self.settle(&mut partition, identity, snapshot.version, snapshot.rows, held);
         }
         partition.watermark = position;
         partition.loaded_at = position;
         Ok(partition)
     }
 
+    /// Places `rows`, resource `identity` at `version`, in `partition`: decoded, or as they are
+    /// where this build cannot decode them.
+    fn settle(&self, partition: &mut Partition, identity: Identity, version: u64, rows: Rows, prior: Prior) {
+        let Some(typed) = self.kinds.typed(identity.kind) else { return };
+        let Prior { created_at, cause, arrival, unread } = prior;
+        let keys = self.plans.keys(identity.kind, &rows);
+        match (typed.decode)(rows.clone(), &identity.name, version) {
+            Ok(value) => {
+                self.logged.lock().unwrap_or_else(PoisonError::into_inner).remove(&identity);
+                let held = Held { version, value, created_at, cause, arrival, keys };
+                match unread {
+                    true => partition.place_unread(identity.kind, identity.name, held),
+                    false => partition.place(identity.kind, identity.name, held),
+                }
+            }
+            Err(reason) => {
+                let Some(set) = self.kinds.get(identity.kind) else { return };
+                let (kind, texts, sets) = (set.kind.clone(), texts(set, &rows, &reason), sets(set, &rows));
+                let held = Unreadable { identity, kind, version, created_at, cause, reason, texts, sets, rows, arrival, keys, unread };
+                self.log_once(&held);
+                partition.place_unreadable(Arc::new(held));
+            }
+        }
+    }
+
+    fn log_once(&self, held: &Unreadable) {
+        let before = self.logged.lock().unwrap_or_else(PoisonError::into_inner).insert(held.identity.clone(), held.reason.clone());
+        if before.as_ref() == Some(&held.reason) {
+            return;
+        }
+        tracing::warn!(
+            kind = %held.kind,
+            name = %held.identity.name,
+            home = %held.identity.home,
+            column = held.reason.column().unwrap_or_default(),
+            value = held.reason.value().unwrap_or_default(),
+            reason = %held.reason,
+            "this build cannot read a stored record; it is kept as it is, and what needs it waits for a build that can"
+        );
+    }
+
     /// Moves `partition` by `entry`, the next of its home's log, written by `change`.
     fn apply(&self, partition: &mut Partition, entry: &Event, change: Option<&Arc<ChangeHeader>>) -> Result<(), StoreError> {
         partition.watermark = partition.watermark.max(entry.home_seq);
         let Some(typed) = self.kinds.typed(entry.kind) else { return Ok(()) };
-        let (held, was_unread) = match partition.moved(entry.kind, &entry.name) {
-            Some((held, unread)) => (Some(held.clone()), unread),
-            None => (None, false),
+        let before: Option<(Rows, Prior)> = match (partition.unreadable(entry.kind, &entry.name), partition.moved(entry.kind, &entry.name))
+        {
+            (Some(held), _) => {
+                let (created_at, cause) = (held.created_at, held.cause.clone());
+                Some((held.rows.clone(), Prior { created_at, cause, arrival: held.arrival, unread: held.unread }))
+            }
+            (None, Some((held, unread))) => {
+                let rows = (typed.encode)(held.value.as_ref() as &(dyn Any + Send + Sync)).map_err(encode_error)?;
+                Some((rows, Prior { created_at: held.created_at, cause: held.cause.clone(), arrival: held.arrival, unread }))
+            }
+            (None, None) => None,
         };
-        let before: Option<Rows> = match &held {
-            Some(held) => Some((typed.encode)(held.value.as_ref() as &(dyn Any + Send + Sync)).map_err(encode_error)?),
-            None => None,
-        };
+        let (before, prior) = before.unzip();
         match self.lowering.apply(before, entry)? {
             Some(Lowered { rows, unread }) => {
-                let keys = self.plans.keys(entry.kind, &rows);
-                let value = (typed.decode)(rows, &entry.name, entry.home_seq).map_err(decode_error)?;
                 let created = matches!(entry.cause, flotilla_schema::Cause::Create);
-                let arrival = match &held {
-                    Some(held) if !created => held.arrival,
+                let arrival = match &prior {
+                    Some(prior) if !created => prior.arrival,
                     _ => self.arrivals.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
                 };
-                let created_at = match (&held, created) {
-                    (Some(held), false) => held.created_at,
+                let created_at = match (&prior, created) {
+                    (Some(prior), false) => prior.created_at,
                     _ => entry.effect.created.or_else(|| change.map(|change| CreatedAt::from(change.at))).unwrap_or(CreatedAt(0)),
                 };
-                let cause = change.cloned().or_else(|| held.and_then(|held| held.cause));
-                let held = Held { version: entry.home_seq, value, created_at, cause, arrival, keys };
                 // A mark stays until the record is deleted: the part it named is still held.
-                match unread || was_unread {
-                    true => partition.place_unread(entry.kind, entry.name.clone(), held),
-                    false => partition.place(entry.kind, entry.name.clone(), held),
-                }
+                let unread = unread || prior.as_ref().is_some_and(|prior| prior.unread);
+                let cause = change.cloned().or_else(|| prior.and_then(|prior| prior.cause));
+                self.settle(partition, entry.identity(), entry.home_seq, rows, Prior { created_at, cause, arrival, unread });
             }
             None if matches!(entry.cause, flotilla_schema::Cause::Expunge) => {
                 partition.unplace(entry.kind, &entry.name);
@@ -1157,10 +1302,6 @@ impl Inner {
             subscriber.notify.notify_one();
         }
     }
-}
-
-fn decode_error(error: flotilla_schema::DecodeError) -> StoreError {
-    StoreError::Stream(format!("a view could not decode a record: {error}"))
 }
 
 fn encode_error(error: flotilla_schema::EncodeError) -> StoreError {

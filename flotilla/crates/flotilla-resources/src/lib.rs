@@ -295,6 +295,7 @@ pub use actuation::Actuation;
 
 #[doc(hidden)]
 pub mod project_hierarchy;
+pub mod unreadable;
 pub use project_hierarchy::ProjectHierarchy;
 
 mod leaf_diagnostics;

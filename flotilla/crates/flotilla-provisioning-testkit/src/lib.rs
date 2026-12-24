@@ -12,6 +12,7 @@ pub mod served;
 pub mod served_corpus;
 pub mod store_corpus;
 pub mod terminals;
+pub mod unreadable;
 pub mod vessels;
 pub use agent_sessions::AgentSessionsFixture;
 pub use checkouts::CheckoutFixture;

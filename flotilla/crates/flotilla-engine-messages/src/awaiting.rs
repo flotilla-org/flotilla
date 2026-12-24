@@ -106,7 +106,7 @@ impl OpenAwaiting {
 
     /// Open record `name` homed at `home`.
     pub fn get(&self, home: &str, name: &str) -> Result<Option<Resource<AwaitingReply>>, StoreError> {
-        let record = self.read()?.get::<Resource<AwaitingReply>>(name, home);
+        let record = self.read()?.get::<Resource<AwaitingReply>>(name, home)?;
         Ok(record.filter(|record| record.label() == AwaitingReplyLabel::Open).map(|record| Resource::clone(&record)))
     }
 
@@ -121,11 +121,14 @@ impl OpenAwaiting {
     }
 
     /// The stall about `subject` with the evidence its record carries: the newest open stall
-    /// record about it, of any home. None while `subject` is not stalled.
+    /// record about it, of any home. None while `subject` is not stalled. A stall record this
+    /// build cannot decode stalls its subject, which its rows name; its report says it was not read.
     pub fn stall(&self, subject: &Address) -> Result<Option<SeatStall>, StoreError> {
-        let about = self.about(subject)?;
-        let Some(newest) = about.iter().filter(|record| record.spec().kind == STALL).max_by_key(|record| record.since()) else {
-            return Ok(None);
+        let about = self.read()?.select::<_, Resource<AwaitingReply>>(&AwaitingReplySpec::open_by_subject(subject))?;
+        let unread = about.unreadable.iter().find(|held| held.text::<Resource<AwaitingReply>>("kind").is_none_or(|kind| kind == STALL));
+        let read = about.found.iter().map(|record| &record.value).filter(|record| record.spec().kind == STALL);
+        let Some(newest) = read.max_by_key(|record| record.since()) else {
+            return Ok(unread.map(|held| SeatStall { report: Some(held.error().to_string()), reason: None, proposed_disposition: None }));
         };
         let spec = newest.spec();
         Ok(Some(SeatStall {
@@ -208,7 +211,7 @@ impl AwaitingReplies {
         if let Some(record) = self.open_record(&name)? {
             let awaited = record.spec().message.clone();
             let read = self.open.read().map_err(|error| error.to_string())?;
-            if let Some(message) = read.get::<Resource<Message>>(&awaited.name, &awaited.home) {
+            if let Some(message) = read.get::<Resource<Message>>(&awaited.name, &awaited.home).map_err(|error| error.to_string())? {
                 self.withdraw_dropped(&awaited.home, &message, now)?;
             }
         }
@@ -255,7 +258,8 @@ impl AwaitingReplies {
     /// A record homed here as the views hold it: one keyed read.
     fn stored(&self, name: &str) -> Result<Option<Resource<AwaitingReply>>, String> {
         let read = self.open.read().map_err(|error| error.to_string())?;
-        Ok(read.get::<Resource<AwaitingReply>>(name, &self.home_name).map(|record| Resource::clone(&record)))
+        let record = read.get::<Resource<AwaitingReply>>(name, &self.home_name).map_err(|error| error.to_string())?;
+        Ok(record.map(|record| Resource::clone(&record)))
     }
 
     /// Applies `edge` to the open record `name`, under the version read.
@@ -322,12 +326,14 @@ impl AwaitingReplies {
         self.end(name, withdraw, &world, now).map_err(|error| format!("AwaitingReply `{name}`: {error:?}"))
     }
 
-    /// Whether any stall record homed here is open: what lets a caller skip
-    /// [`Self::end_stalls`].
+    /// Whether any stall record homed here is open, or cannot be read and may be: what lets a
+    /// caller skip [`Self::end_stalls`].
     pub fn any_open_stall(&self) -> Result<bool, String> {
         let read = self.open.read().map_err(|error| error.to_string())?;
         let records = read.every::<Resource<AwaitingReply>>(&self.home_name);
-        Ok(records.iter().any(|record| record.value.label() == AwaitingReplyLabel::Open && record.value.spec().kind == STALL))
+        let mut read = records.found.iter();
+        Ok(!records.unreadable.is_empty()
+            || read.any(|record| record.value.label() == AwaitingReplyLabel::Open && record.value.spec().kind == STALL))
     }
 
     /// Withdraws the open stall records homed here about any of `subjects`,
