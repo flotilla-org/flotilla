@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use chrono::DateTime;
 use flotilla_agent_connector::{
     push_turn, Fork, FormatTraits, LaunchPlan, LaunchRequest, Launcher, LogFilePattern, LogRole, MemoryTree, PromptFate, PromptRecord,
     SessionLog, SessionLogs, SessionShape, ShapeId, Speaker, ThreadId, Turn, TUI_SHAPE,
@@ -173,11 +174,17 @@ impl SessionLog for Transcripts {
     /// attachment) or given a turn of its own once it ends (a `user` line). The `remove` before an
     /// attachment and the `dequeue` before a `user` line, which names no prompt, say no more than
     /// those lines do; `popAll` returns the prompt to the composer.
+    ///
+    /// A prompt sent while no turn could take it, as while an earlier prompt's `UserPromptSubmit`
+    /// hooks run or behind `/compact`, is queued before its own hooks have run. Its `enqueue` and
+    /// `popAll` then have no `content`, and its hooks run as it gets a turn of its own. That turn's
+    /// `sentAtMs` is its `enqueue`'s time; an attachment's time is when its prompt was sent too.
     fn prompt(&self, line: &[u8]) -> Option<PromptRecord> {
         let line = serde_json::from_slice::<Value>(line).ok()?;
         if line["isSidechain"] == true || line["isMeta"] == true || line["isCompactSummary"] == true {
             return None;
         }
+        let queue_operation = line["type"] == "queue-operation";
         let (fate, content) = match line["type"].as_str()? {
             "queue-operation" => match line["operation"].as_str()? {
                 "enqueue" => (PromptFate::Queued, &line["content"]),
@@ -191,8 +198,13 @@ impl SessionLog for Transcripts {
             "user" => (PromptFate::TakenUp { queued: line["promptSource"] == "queued" }, &line["message"]["content"]),
             _ => return None,
         };
-        let text = unpasted(&text_of(content)?);
-        let at = line["timestamp"].as_str().and_then(|at| at.parse().ok());
+        let text = text_of(content).map(|text| unpasted(&text));
+        // Without its text, a lone `remove` does not say which prompt left; `popAll` is of them all.
+        if text.is_none() && (!queue_operation || line["operation"] == "remove") {
+            return None;
+        }
+        let sent = line["sentAtMs"].as_i64().and_then(DateTime::from_timestamp_millis);
+        let at = sent.or_else(|| line["timestamp"].as_str()?.parse().ok());
         Some(PromptRecord { fate, text, at })
     }
 

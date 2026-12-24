@@ -3215,6 +3215,7 @@ dependencies = [
 name = "flotilla-connector-claude-code"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "flotilla-agent-connector",
  "flotilla-build-features",
  "flotilla-build-features-base",

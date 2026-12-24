@@ -1,6 +1,8 @@
 //! What Claude Code 2.1.354 wrote as prompts were typed into its TUI, recorded from the real
 //! harness with its ids replaced (`fixtures/prompts-2.1.354.json`): each scenario holds the hooks
 //! it fired and the transcript lines it wrote, in the order they arrived.
+//! `fixtures/untexted-prompts-2.1.354.json` is recorded the same way, of prompts typed while an earlier
+//! one's `UserPromptSubmit` hook had yet to answer.
 
 use flotilla_agent_connector::{PromptFate, PromptRecord, SessionLogs};
 use flotilla_connector_claude_code::ClaudeCode;
@@ -18,7 +20,11 @@ fn turn(body: &str) -> String {
 
 /// Every prompt record in `scenario`'s transcript.
 fn records(scenario: &str) -> Vec<PromptRecord> {
-    let fixture: Value = serde_json::from_str(include_str!("fixtures/prompts-2.1.354.json")).expect("the recording");
+    records_in(include_str!("fixtures/prompts-2.1.354.json"), scenario)
+}
+
+fn records_in(recording: &str, scenario: &str) -> Vec<PromptRecord> {
+    let fixture: Value = serde_json::from_str(recording).expect("the recording");
     let log = ClaudeCode.session_log(fixture["version"].as_str().expect("a version")).expect("the recorded version is declared");
     let events = fixture["scenarios"][scenario].as_array().expect("a recorded scenario");
     events.iter().filter_map(|event| log.prompt(event.get("line")?.to_string().as_bytes())).collect()
@@ -49,8 +55,29 @@ fn a_transcript_tells_what_became_of_each_prompt() {
 // Claude Code wraps a long paste in tags and rewrites its whitespace; it is still the prompt typed.
 #[test]
 fn a_long_paste_is_the_prompt_that_was_typed() {
-    let pasted = records("long_paste").into_iter().find(|record| record.fate == QUEUED).expect("a queued paste").text;
+    let pasted = records("long_paste").into_iter().find(|record| record.fate == QUEUED).expect("a queued paste").text.expect("its text");
     assert!(!pasted.contains("pasted_content"), "{pasted}");
     let typed = pasted.trim().replace('\n', "\r\n").replace("    ", "\t");
     assert_eq!(fates("long_paste", &typed), [TYPED, QUEUED, TAKEN_UP]);
+}
+
+// A prompt queued before its own hooks ran is queued by a line without its text. The line that takes
+// it up has the text and the time the first has, which tells two prompts of the same text apart.
+#[test]
+fn a_prompt_queued_without_its_text_is_told_by_when_it_was_sent() {
+    let recording = include_str!("fixtures/untexted-prompts-2.1.354.json");
+    for (scenario, bodies) in [
+        ("queued_before_its_hooks", ["Waiting message 1.", "Waiting message 2."]),
+        ("equal_prompts_in_a_new_session", ["Waiting message 1.", "Waiting message 1."]),
+    ] {
+        let records = records_in(recording, scenario);
+        let of = |fate| records.iter().filter(move |record| record.fate == fate);
+        assert!(of(QUEUED).all(|record| record.text.is_none() && record.at.is_some()), "{scenario}: {records:?}");
+        assert!(of(QUEUED).map(|record| record.at).eq(of(TAKEN_UP).map(|record| record.at)), "{scenario}: {records:?}");
+        assert!(of(TAKEN_UP).map(|record| record.text.clone()).eq(bodies.map(|body| Some(turn(body)))), "{scenario}: {records:?}");
+        assert_eq!(of(QUEUED).count(), 2, "{scenario}");
+    }
+    let taken_back = records_in(recording, "taken_back_before_its_hooks");
+    let untexted: Vec<PromptFate> = taken_back.iter().filter(|record| record.text.is_none()).map(|record| record.fate).collect();
+    assert_eq!(untexted, [QUEUED, WITHDRAWN]);
 }
