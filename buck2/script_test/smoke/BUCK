@@ -1,6 +1,15 @@
-load("//buck2/script_test:defs.bzl", "script_test")
+load("//buck2/script_test:defs.bzl", "script_test", "test_slots")
 
 script_test(
     name = "smoke",
     cmd = ["{python}", "-c", "import os, sys; sys.exit(0 if os.path.isfile(sys.argv[1]) and os.getcwd().endswith('smoke') else 1)", "$(location //buck2/script_test:run.py)"],
+)
+
+# A test that names `slots` is given one, on each host (#5441).
+test_slots(name = "one-slot")
+
+script_test(
+    name = "slot",
+    cmd = ["{python}", "-c", "import os, sys; sys.exit(os.environ.get('BUCK_TEST_SLOT') != '0')"],
+    slots = ":one-slot",
 )

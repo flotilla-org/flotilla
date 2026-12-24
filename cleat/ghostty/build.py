@@ -13,7 +13,15 @@ instead, as lib/libghostty-vt.so.0 (its soname), which fleet candidates ship
 beside Cleat (flotilla/stdlib/guest-layers). Windows builds the gnu ABI's DLL
 and import library, as tools/prepare-ghostty-vt.ps1 does (Zig's msvc ABI
 compiles the vendored C++ against the host's MSVC STL, which its Clang rejects).
+
+On Windows Zig works outside the checkout (#5208). Buck's daemon watches the
+whole checkout, buck-out too, and opens each new file there for a moment to see
+what it is. Windows refuses to rename a directory while a file in it is open,
+and Zig 0.16 renames each directory of its caches into place, taking a refusal
+to mean that the entry is there already (renameTmpIntoCache in its
+src/Package/Fetch.zig): it deletes its own and fails on the missing file.
 """
+import hashlib
 import os
 import shutil
 import subprocess
@@ -23,6 +31,12 @@ from pathlib import Path
 srcdir, out, tmp = (Path(os.environ[name]).resolve() for name in ("SRCDIR", "OUT", "TMP"))
 windows = "--windows" in sys.argv[1:]
 zig = srcdir / "zig" / ("zig.exe" if windows else "zig")
+if windows:
+    # Buck points TEMP into buck-out, so not tempfile's directory. The name is fixed
+    # for the output, as the library embeds the path; a stopped build may have left it.
+    tmp = Path(os.environ["LOCALAPPDATA"], "Temp", "ghostty-vt-" + hashlib.sha256(str(out).encode()).hexdigest()[:16])
+    if tmp.exists():
+        shutil.rmtree(tmp)
 src = tmp / "ghostty"
 shutil.copytree(srcdir / "src", src, symlinks=False, dirs_exist_ok=True)
 for path in src.rglob("*"):
@@ -65,3 +79,4 @@ else:
     if not dll.exists() and (out / "lib" / "ghostty-vt.dll").exists():
         dll.parent.mkdir(exist_ok=True)
         shutil.move(out / "lib" / "ghostty-vt.dll", dll)
+    shutil.rmtree(tmp, ignore_errors=True)
