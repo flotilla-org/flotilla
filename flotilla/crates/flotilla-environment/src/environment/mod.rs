@@ -569,11 +569,10 @@ pub trait EnvironmentProvider: Send + Sync {
     async fn adopt(
         &self,
         id: &EnvironmentId,
-        spec: &flotilla_resources::EnvironmentSpec,
-        launched: &flotilla_resources::environment_records::LaunchFacts,
+        _spec: &flotilla_resources::EnvironmentSpec,
+        _launched: &flotilla_resources::environment_records::LaunchFacts,
     ) -> Result<EnvironmentHandle, String> {
-        let _ = (spec, launched);
-        self.inspect(id).await?.ok_or_else(|| format!("environment {id} has no backing to adopt"))
+        Err(format!("this provider does not adopt environment {id}"))
     }
     async fn inspect(&self, id: &EnvironmentId) -> Result<Option<EnvironmentHandle>, String> {
         Ok(self.list().await?.into_iter().find(|handle| handle.id() == id))

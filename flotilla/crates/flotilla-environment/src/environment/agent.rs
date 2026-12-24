@@ -136,10 +136,8 @@ impl std::fmt::Display for ForwardFailure {
 
 impl std::error::Error for ForwardFailure {}
 
-/// Files flotilla ensures are small configuration.
+/// What flotilla reads back whole is small: configuration it ensures, and the record of a layer.
 pub(crate) const ENSURED_FILE_LIMIT: u64 = 16 * 1024 * 1024;
-/// A layer records a line's worth of each of its files.
-const LAYER_RECORD_LIMIT: u64 = 16 * 1024 * 1024;
 /// Command output collected in memory, per stream. Generous, but finite.
 pub(crate) const OUTPUT_LIMIT: usize = 256 * 1024 * 1024;
 /// How long `healthy` waits to restore a restarted agent's configuration
@@ -586,7 +584,7 @@ impl AgentRunner {
     /// read. Its links are left out, so each new handle sends them: a daemon that keeps no record
     /// may have selected another generation since.
     async fn recorded_layer(&self, path: &Path) -> Result<LayerRecord, String> {
-        match self.client().await?.read_bytes(path, LAYER_RECORD_LIMIT).await {
+        match self.client().await?.read_bytes(path, ENSURED_FILE_LIMIT).await {
             Ok(bytes) => {
                 let mut recorded = serde_json::from_slice(&bytes).unwrap_or_else(|error| {
                     tracing::warn!(path = %path.display(), %error, "the vessel's record of its tools is unreadable; sending them all");
