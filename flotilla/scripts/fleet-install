@@ -501,10 +501,14 @@ run_after_install() {
 
 # A canary runner's reading of its `from` channel. A generation not yet probed here is staged,
 # never activated, and its own canary run; a pass moves the `to` channel to the same generations,
-# a failure leaves it where it is. Either result is posted.
+# a failure leaves it where it is. Either result is posted. With `again`, the generation is probed
+# although this host probed it before. Sets CANARY_PASSED once `to` has moved.
 canary_step() {
   local from="$FOLLOW_CANARY_FROM" to="$FOLLOW_CANARY_TO" file="$WORK_DIR/canary-channel.json" response etag position recorded
-  if ! response="$(fetch_channel "$from" "$file" "$CANARY_ETAG")"; then
+  local again="${1:-}" known_etag="$CANARY_ETAG"
+  CANARY_PASSED=0
+  [[ -z "$again" ]] || known_etag=""
+  if ! response="$(fetch_channel "$from" "$file" "$known_etag")"; then
     printf 'fleet-install: cannot read channel %s; reading it again on the next message or reconnect\n' "$from" >&2
     return 0
   fi
@@ -519,7 +523,7 @@ canary_step() {
   position="$(channel_position "$CANARY_STATE" "$from" "$CHANNEL_SEQUENCE")" || die "cannot read $CANARY_STATE"
   read -r position recorded <<<"$position"
   printf '%s\n' "$etag" >"$CANARY_ETAG"
-  [[ "$position" == newer ]] || return 0
+  [[ "$position" == newer || ( -n "$again" && "$position" == same ) ]] || return 0
   local log="$WORK_DIR/canary.log" body="$WORK_DIR/canary-status.txt" host result=0
   host="$(hostname -s)"
   printf 'fleet-install: channel %s sequence %s names %s; running its canary\n' "$from" "$CHANNEL_SEQUENCE" "$CHANNEL_GENERATION"
@@ -533,17 +537,29 @@ canary_step() {
     } >"$body"
   elif ! python3 "$GENERATION_VALIDATOR" channel-promote -- "$file" "$from" "$to" "$FOLLOW_CANARY_PUSH_URL" "$FOLLOW_CHANNEL_REF" \
     "$FOLLOW_CANARY_DEPLOY_KEY" "$FOLLOW_CANARY_KNOWN_HOSTS" "fleet-canary@$host" 7<&- </dev/null >"$log" 2>&1; then
+    cat "$log" >&2
     {
       printf '%s: UNHEALTHY: generation %s from channel %s sequence %s passed its canary, but moving channel %s failed\n' \
         "$host" "$CHANNEL_GENERATION" "$from" "$CHANNEL_SEQUENCE" "$to"
       tail -n 40 "$log"
     } >"$body"
   else
+    CANARY_PASSED=1
     cat "$log"
     printf '%s: HEALTHY: generation %s from channel %s sequence %s passed its canary; %s\n' \
       "$host" "$CHANNEL_GENERATION" "$from" "$CHANNEL_SEQUENCE" "$(tail -n 1 "$log")" >"$body"
   fi
   post_follow_status "fleet-canary $host" "$body"
+}
+
+# `fleet-install rerun-canary`, by an operator on the canary runner: the follower's canary step once
+# more, for the generation `from` names now, in the operator's environment (FLEET_CANARY_IMAGE).
+rerun_canary() {
+  use_follow_source
+  [[ -n "$FOLLOW_CANARY_FROM" ]] || die "this host is no canary runner: $FOLLOW_CONFIG has no canary"
+  make_work_dir
+  canary_step again
+  ((CANARY_PASSED)) || die "channel $FOLLOW_CANARY_TO was not moved; see above"
 }
 
 stop_stream() {
@@ -2180,12 +2196,13 @@ host_preflight() {
 }
 
 usage() {
-  echo 'usage: fleet-install [--min-free-bytes N] [--max-wait-seconds N] [--from DIR] [--rollback --reason WHY] [--offline [--start]] [--no-rollback] <generation> | channel <name> | --canary <generation> | follow <channel> | status | rollback | --prune-dry-run | --prune' >&2
+  echo 'usage: fleet-install [--min-free-bytes N] [--max-wait-seconds N] [--from DIR] [--rollback --reason WHY] [--offline [--start]] [--no-rollback] <generation> | channel <name> | --canary <generation> | rerun-canary | follow <channel> | status | rollback | --prune-dry-run | --prune' >&2
   echo '--offline installs onto a stopped host: it refuses a running daemon, validates the stores on disk with the candidate (records decoded, retirement, frozen references, operational entries), switches current, and does not start flotillad; --start then starts it and confirms its health and drains cleat as an online install does' >&2
   echo '--no-rollback: a failed health confirmation is reported as UNHEALTHY and the new generation stays installed and current; without it, the previous generation is restored' >&2
   echo '--rollback --reason WHY installs a generation whose flotilla commit is older than the live one (on a forward install the flag is ignored and no reason is recorded); every install compares commits, which needs github.com (override: FLEET_INSTALL_FLOTILLA_REPOSITORY, for tests)' >&2
   echo 'defaults: --min-free-bytes 5368709120 (5 GiB); --max-wait-seconds 600; ordinary confirmation 90 seconds' >&2
   echo 'channel NAME installs, once, the generation channel NAME names for this platform (the channel file is read from Forgejo with ~/.config/flotilla/fleet-channel-token); follow NAME runs as the fleet-follow user service and installs each generation the channel moves to' >&2
+  echo 'rerun-canary, on the canary runner, probes again the generation its `from` channel names and moves `to` on a pass; FLEET_CANARY_IMAGE selects the crew image' >&2
   echo '--from DIR installs a named generation from a pushed package directory (DIR/<generation>/generation.json and archive) instead of Forgejo; no package token is read' >&2
   exit 2
 }
@@ -2213,14 +2230,14 @@ main() {
     [[ -n "$ROLLBACK_REASON" ]] || die '--rollback needs --reason "<why>"'
     # The operand is last: no subcommand takes a trailing argument.
     case "${*: -1}" in
-      status|rollback|--prune|--prune-dry-run|--canary|-h|--help|__*) die '--rollback only goes with installing a generation' ;;
+      status|rollback|rerun-canary|--prune|--prune-dry-run|--canary|-h|--help|__*) die '--rollback only goes with installing a generation' ;;
     esac
   else
     [[ -z "$ROLLBACK_REASON" ]] || die '--reason only goes with --rollback'
   fi
   if ((mode_flags)); then
     case "${*: -1}" in
-      ''|status|rollback|--prune|--prune-dry-run|-h|--help|__*) die '--offline, --start and --no-rollback only go with installing a generation' ;;
+      ''|status|rollback|rerun-canary|--prune|--prune-dry-run|-h|--help|__*) die '--offline, --start and --no-rollback only go with installing a generation' ;;
     esac
     [[ "${1:-}" != --canary ]] || die '--offline, --start and --no-rollback only go with installing a generation'
   fi
@@ -2232,7 +2249,7 @@ main() {
     # Forgejo, and the other commands never fetch.
     local operand="${*: -1}"
     case "$operand" in
-      ''|status|rollback|--prune|--prune-dry-run|-h|--help|__*) die "--from installs a named generation only" ;;
+      ''|status|rollback|rerun-canary|--prune|--prune-dry-run|-h|--help|__*) die "--from installs a named generation only" ;;
     esac
     [[ "${1:-}" != channel && "${1:-}" != follow ]] || die "--from installs a named generation only"
     [[ "${1:-}" != --canary ]] || die '--from cannot stage a canary'
@@ -2255,6 +2272,12 @@ main() {
     [[ $# -eq 2 ]] || usage
     ((!rollback_requested && !mode_flags)) || die 'follow takes no install flags: it installs what the channel names'
     follow_channel "$2"
+    return
+  fi
+  if [[ "${1:-}" == rerun-canary ]]; then
+    [[ $# -eq 1 ]] || usage
+    PLATFORM="$(host_platform)"
+    rerun_canary
     return
   fi
   if [[ "${1:-}" == channel ]]; then

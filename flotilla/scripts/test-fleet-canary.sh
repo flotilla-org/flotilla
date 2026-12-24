@@ -3,7 +3,7 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # The actual CLI and daemon, as Buck builds them (flotilla/targets.bzl's fleet-install):
 # admission must never be covered only by fakes.
-for variable in FLEET_CANARY_FLOTILLA FLEET_CANARY_FLOTILLAD; do
+for variable in FLEET_CANARY_FLOTILLA FLEET_CANARY_FLOTILLAD FLEET_CANARY_FLOTILLA_TABLE FLEET_CANARY_DUMMY_CATALOG; do
   if [ ! -x "${!variable:-}" ]; then
     echo "$variable must name the built executable (buck2 test //flotilla:fleet-install sets it)" >&2
     exit 2
@@ -12,6 +12,8 @@ done
 root="$(mktemp -d)"
 trap 'rm -rf "$root"' EXIT
 python3 "$repo_root/scripts/test-fleet-canary.py"
+python3 "$repo_root/scripts/test-fleet-canary-tables.py" \
+  "$FLEET_CANARY_FLOTILLA" "$FLEET_CANARY_FLOTILLAD" "$FLEET_CANARY_FLOTILLA_TABLE" "$FLEET_CANARY_DUMMY_CATALOG"
 python3 - "$repo_root" "$root" "$FLEET_CANARY_FLOTILLA" "$FLEET_CANARY_FLOTILLAD" <<'PYTHON'
 import os
 from pathlib import Path
