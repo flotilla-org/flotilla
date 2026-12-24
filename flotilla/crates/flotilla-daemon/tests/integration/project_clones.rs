@@ -363,9 +363,10 @@ async fn refresh_reads_the_default_branch_of_a_repository_without_a_remote() {
 }
 
 // Behaviour (#4293): between refreshes, reconciling a Project's bound charter rereads its declaring
-// repository's entries at the fetched default branch too, so it never puts back those at `HEAD`.
+// repository's entries at the commit the Project records: neither the clone's `HEAD`, behind it, nor
+// a later fetch, ahead of it, changes them.
 #[tokio::test(start_paused = true)]
-async fn reconciling_a_bound_charter_keeps_the_fetched_entries() {
+async fn reconciling_a_bound_charter_keeps_the_entries_of_the_recorded_commit() {
     let dir = tempfile::tempdir().expect("tempdir");
     let clone = Clone::new(dir.path().join("ops"));
     let charter = dir.path().join("charter");
@@ -389,6 +390,10 @@ async fn reconciling_a_bound_charter_keeps_the_fetched_entries() {
     assert!(matches!(refreshed, CommandValue::ProjectRefreshed { .. }), "{refreshed:?}");
     assert_eq!(workflows(&daemon).await, named(&[("governor", "november"), ("zulu", "first")]), "{refreshed:?}");
 
+    // The remote moves on again, and is fetched but not refreshed.
+    clone.commit(&[("governor.md", &workflow("governor", "december"))]);
+    clone.fetched();
+    clone.git(&["reset", "--quiet", "--hard", &behind]);
     // Another Repository's record is a change bound charters are reconciled at: the pass takes the
     // charter's new entry after those of the declaring repository.
     std::fs::write(charter.join("zulu.md"), workflow("zulu", "second")).expect("charter entry");

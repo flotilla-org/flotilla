@@ -1098,13 +1098,18 @@ impl ProjectService<'_> {
                 let spec = self.kinds.repositories.get(&namespace, &member.repo.to_string()).await.map_err(|error| error.to_string())?.spec;
                 RepositoryInspection { spec, checkout, transport_url: None, replaces_prior_repository: false }
             };
-            // The declaring repository's entries are its declaration's: at the commit it was just
-            // read at, or, between refreshes, at its default branch's fetched head (#4293).
+            // The declaring repository's entries are read at its declaration's commit: the one just
+            // read, or, between refreshes, the one the Project records (#4293). A later fetch
+            // changes nothing until a refresh.
             let checkout = &repository.checkout.path;
+            let annotations = &project.metadata.annotations;
             let declared_at = match bootstrap {
                 Some(bootstrap) if member.repo == bootstrap.repository.key() => Some(bootstrap.commit.clone()),
-                None if project.metadata.annotations.get(BOOTSTRAP_REPOSITORY_ANNOTATION) == Some(&member.repo.0) => {
-                    Some(self.declaring_head(&namespace, &project, &member.repo, &*inspector, checkout).await?)
+                None if annotations.get(BOOTSTRAP_REPOSITORY_ANNOTATION) == Some(&member.repo.0) => {
+                    let commit = annotations
+                        .get(BOOTSTRAP_COMMIT_ANNOTATION)
+                        .ok_or_else(|| format!("project {project_name} does not record the commit it was declared at; refresh it"))?;
+                    Some(commit.clone())
                 }
                 _ => None,
             };
