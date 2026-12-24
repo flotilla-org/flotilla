@@ -517,8 +517,9 @@ pub fn dummy_draw(seed: u64, domain: &str, subject: &str) -> f64 {
     (hash >> 11) as f64 / (1u64 << 53) as f64
 }
 
+/// `image`'s ID, of a real one's length: readers check that an image is pinned by a whole digest.
 fn dummy_image_id(image: &str) -> String {
-    format!("sha256:{:016x}", (dummy_draw(0, "image", image) * u64::MAX as f64) as u64)
+    format!("sha256:{:064x}", (dummy_draw(0, "image", image) * u64::MAX as f64) as u64)
 }
 
 #[async_trait]

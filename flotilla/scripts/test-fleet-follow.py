@@ -395,6 +395,19 @@ class FollowTests(unittest.TestCase):
         self.ended(follower, events)
         self.assertTrue(self.stand_in.posts.empty())
         self.assertEqual(Path(f"{self.home}.canary.log").read_text().count("\n"), 1)
+        # An operator runs it again without touching the records, as often as it takes: a rerun that
+        # fails says so and leaves dev, one that passes moves it.
+        for probe_exit, status, sequence in (("1", "UNHEALTHY", 1), ("0", "HEALTHY", 2)):
+            rerun = subprocess.run([INSTALLER, "rerun-canary"], env=self.environment(FLEET_CANARY_EXIT=probe_exit),
+                                   capture_output=True, text=True)
+            self.assertEqual(rerun.returncode, int(probe_exit), rerun.stdout + rerun.stderr)
+            self.assertIn(f"{status}: ", self.post()[1])
+            self.assertEqual(committed_dev()["sequence"], sequence)
+        self.assertEqual(committed_dev()["generations"], self.stand_in.candidate["generations"])
+
+    def test_only_a_canary_runner_reruns_a_canary(self):
+        self.install_from_channel(1, GENERATION_ONE)
+        self.assertIn("this host is no canary runner", self.install("rerun-canary", expect=1))
 
     def source_dir(self, after_install=None):
         """Makes this host follow from a local source directory (a staging lane's), with no Forgejo or ntfy."""
