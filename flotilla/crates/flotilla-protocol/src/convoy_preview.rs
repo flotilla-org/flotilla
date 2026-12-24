@@ -108,6 +108,9 @@ pub struct PreviewOption {
     /// Why a start choosing this option would be refused now, whatever else it chose.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,
+    /// Why no draw settles on this option, though a start may choose it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub never_drawn: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

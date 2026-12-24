@@ -69,6 +69,8 @@ pub struct Offer {
     #[serde(default)]
     pub clashes: Vec<Clash>,
     pub refused: Option<String>,
+    /// Why no draw settles on it, though it can be chosen.
+    pub never_drawn: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]

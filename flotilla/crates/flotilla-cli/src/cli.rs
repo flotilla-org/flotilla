@@ -1405,6 +1405,9 @@ fn format_convoy_preview(preview: &flotilla_protocol::ConvoyPreview) -> String {
         for (value, reason) in field.options.iter().filter_map(|option| Some((&option.value, option.refused.as_ref()?))) {
             let _ = writeln!(output, "    {value}: {reason}");
         }
+        for (value, reason) in field.options.iter().filter_map(|option| Some((&option.value, option.never_drawn.as_ref()?))) {
+            let _ = writeln!(output, "    {value}: never drawn, though it can be chosen: {reason}");
+        }
     }
     for refusal in &preview.refusals {
         let at = match (&refusal.field, &refusal.role) {

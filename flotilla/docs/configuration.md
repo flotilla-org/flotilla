@@ -274,7 +274,8 @@ Semantics worth knowing:
 use, where each value comes from and what it would refuse, without starting
 anything; a draw is shown as its odds. Each value lists its options: one that
 does not go with a choice you made names it, and one no start here can use says
-why. A start no machine takes is refused in one line that names what is missing,
+why. One the weights never draw says that too, and can still be chosen: a model
+with the harness that runs it. A start no machine takes is refused in one line that names what is missing,
 with each machine's own reason under it; the JSON has them as `summary` and
 `details` beside the start's own `reason`. Without `--project` it previews the fleet's designated project, which
 `convoy start` never assumes.

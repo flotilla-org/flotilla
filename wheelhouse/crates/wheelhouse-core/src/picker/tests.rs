@@ -217,6 +217,20 @@ fn undoing_a_choice_says_what_it_goes_back_to() {
 }
 
 #[test]
+fn what_no_draw_settles_on_can_be_chosen_and_says_so() {
+    let mut form = on("talk", &Memory::default());
+    let request = form.request(None);
+    let mut document: Value = serde_json::from_str(&preview(&request)).unwrap();
+    let models = document["fields"].as_array_mut().unwrap().iter_mut().find(|field| field["name"] == "model").unwrap();
+    models["options"][0]["never_drawn"] = json!("the weights give it none");
+    form.answered(request, Ok(&document.to_string()));
+    let opus = row(&form, "Model").choices.into_iter().find(|choice| choice.value == "opus").unwrap();
+    assert_eq!((opus.note.as_str(), opus.dimmed, opus.refused), ("never drawn, only chosen: the weights give it none", false, false));
+    form.choose("model=code", "opus", &Memory::default()).unwrap();
+    assert_eq!(row(&form, "Model").value, "opus");
+}
+
+#[test]
 fn a_clashing_choice_wins_and_undo_restores_both() {
     let mut form = on("talk", &Memory::default());
     form.choose("harness=code", CLAUDE, &Memory::default()).unwrap();

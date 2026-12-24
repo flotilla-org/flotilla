@@ -52,8 +52,8 @@ uishell_picker_canned_field(Arena *arena, char *name, char *label, String8 value
   return push_str8f(arena, "{'name':'%s','label':'%s','value':%S,%s,'options':[%S]}", name, label, held, source, options);
 }
 
-// `convoy preview` of a fleet with two harnesses, three models and three
-// machines, of which one is full.
+// `convoy preview` of a fleet with two harnesses, four models, of which
+// one is never drawn, and three machines, of which one is full.
 internal uint32_t
 uishell_picker_canned_preview(const WheelhouseText *argv, size_t count, WheelhouseText *answer)
 {
@@ -74,7 +74,7 @@ uishell_picker_canned_preview(const WheelhouseText *argv, size_t count, Wheelhou
   String8 harness = str8_prefix(agent, colon), model = str8_skip(agent, colon + 1);
   B32 change = str8_match(workflow, str8_lit("change"), 0);
 
-  String8 models[] = {str8_lit("opus"), str8_lit("sonnet"), str8_lit("astra")};
+  String8 models[] = {str8_lit("opus"), str8_lit("sonnet"), str8_lit("astra"), str8_lit("fable")};
   String8 harnesses[] = {str8_lit("claude-code"), str8_lit("codex")};
   String8 harness_options = {0}, model_options = {0};
   for EachElement(h, harnesses)
@@ -87,7 +87,8 @@ uishell_picker_canned_preview(const WheelhouseText *argv, size_t count, Wheelhou
   {
     B32 runs = !harness.size || str8_match(harness, harnesses[m == 2], 0);
     String8 clash = runs ? str8_zero() : push_str8f(arena, ",'clashes':[{'field':'harness','role':'coder','reason':'%S does not run %S'}]", harness, models[m]);
-    model_options = push_str8f(arena, "%S%s{'value':'%S'%S}", model_options, m ? "," : "", models[m], clash);
+    char *undrawn = m == 3 ? ",'never_drawn':'the dispatch weights give it none for `code`'" : "";
+    model_options = push_str8f(arena, "%S%s{'value':'%S'%S%s}", model_options, m ? "," : "", models[m], clash, undrawn);
   }
   char *of_coder = "'role':'coder','capability':'code'";
   char *harness_source = "'source':{'kind':'draw'},'odds':[{'value':'codex','chance':0.7},{'value':'claude-code','chance':0.3}]";
@@ -419,6 +420,15 @@ uishell_picker_page_diagnostics(RD_WindowState *ws)
   uishell_picker_diag_click(d, str8_lit("###picker_changed_link"));
   PageCheck(uishell_parts_diag_same_color(uishell_parts_diag_box(str8_lit("###picker_harness=code_setting_value"))->text_color, uishell_parts_diag_text(str8_lit("Make a change"))->text_color) &&
             str8_match(ui_box_display_string(uishell_parts_diag_box(str8_lit("###picker_model=code_setting_value"))), str8_lit("opus"), 0), "Undo restores both choices");
+
+  uishell_picker_diag_state(d, UIShell_PickerShot_ChoseHarness);
+  B32 says_never = uishell_picker_diag_shows(str8_lit("never drawn, only chosen: the dispatch weights give it none for `code`"));
+  uishell_picker_diag_click(d, str8_lit("###picker_model=code_3_choice"));
+  uishell_picker_diag_click(d, str8_lit("###picker_message_text"));
+  uishell_picker_diag_type(d, str8_lit("Fix the resize"));
+  uishell_picker_diag_click(d, start);
+  PageCheck(says_never && d->starts == 1 && str8_match(ui_box_display_string(uishell_parts_diag_box(str8_lit("###picker_model=code_setting_value"))), str8_lit("fable"), 0),
+            "a model that is never drawn says so, and can be chosen and started");
 
   uishell_picker_diag_state(d, UIShell_PickerShot_NothingChosen);
   {

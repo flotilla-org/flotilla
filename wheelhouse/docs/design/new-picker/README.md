@@ -52,6 +52,8 @@ Terminal and Empty workspace are Wheelhouse's own, and need no answer.
 - An option flotilla refuses whatever else is chosen, such as a machine with
   no room, stays listed with its reason and cannot be chosen. One remembered
   from last time can still be held, and is then what the start is refused for.
+- An option no draw settles on, such as a model the fleet's weights give
+  nothing, says so and can be chosen.
 - A refusal is flotilla's one line. What stands behind it, such as each
   machine's own reason, shows under it once "Why?" is pressed.
 

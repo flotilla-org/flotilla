@@ -444,19 +444,51 @@ async fn a_machine_beyond_the_need_asks_for_a_reason() {
     assert!(preview.ready, "{preview:?}");
 }
 
-// Behaviour: a harness the weights give no share is offered with why it cannot be chosen, and so is
-// a model only it runs.
+// Behaviour: what the weights never draw, a model or a harness, is offered as never drawn and not as
+// refused: a start that chooses it is ready, and runs it.
 #[tokio::test(start_paused = true)]
-async fn a_harness_with_no_weight_says_so() {
+async fn a_start_may_choose_what_the_weights_never_draw() {
+    for (model, harness) in [(0.0, 1.0), (1.0, 0.0)] {
+        let fleet = fleet().await;
+        let weights = json!({
+            "models": { "code": { "fam-a": 1.0, "fam-b": model } },
+            "harnesses": {
+                DUMMY_AGENT_ADAPTER: { "weight": harness, "models": { "fam-b": "b" } },
+                "codex": { "weight": 1.0, "models": { "fam-a": "a" } },
+            },
+        });
+        fleet.fleet.apply::<DispatchWeights>(FLEET_WEIGHTS, serde_json::from_value(weights).expect("weights")).await;
+        let chosen = task(Some(&format!("{DUMMY_AGENT_ADAPTER}:fam-b")));
+        let preview = fleet.preview(chosen.clone()).await;
+        assert!(preview.ready, "{preview:?}");
+        let (fam_b, fam_a) = (option(field(&preview, "model"), "fam-b"), option(field(&preview, "model"), "fam-a"));
+        assert!(fam_b.refused.is_none() && fam_b.never_drawn.is_some() && fam_a.never_drawn.is_none(), "{preview:?}");
+        let dummy = option(field(&preview, "harness"), DUMMY_AGENT_ADAPTER);
+        assert_eq!((&dummy.refused, dummy.never_drawn.is_some()), (&None, harness == 0.0), "{dummy:?}");
+
+        let outcome = fleet.on_project("convoy.start", chosen).await;
+        assert_eq!(outcome["status"], json!("done"), "{outcome}");
+        let [convoy] = fleet.fleet.list::<Convoy>().await.try_into().expect("one convoy");
+        let cascade = convoy.status.expect("status").workflow_snapshot.expect("workflow").cascade.expect("cascade");
+        assert_eq!(cascade.settings["roles.worker.model"].value, "fam-b");
+        assert_eq!(cascade.settings["roles.worker.agent"].value, DUMMY_AGENT_ADAPTER);
+    }
+}
+
+// Behaviour: a model no draw settles on, chosen with no harness, is refused with the harnesses that
+// would run it.
+#[tokio::test(start_paused = true)]
+async fn a_model_never_drawn_and_chosen_alone_asks_for_its_harness() {
     let fleet = fleet().await;
     fleet
         .weigh(json!({
-            DUMMY_AGENT_ADAPTER: { "weight": 1.0, "models": { "fam-a": "a" } },
-            "codex": { "weight": 0.0, "models": { "fam-c": "" } },
+            DUMMY_AGENT_ADAPTER: { "weight": 1.0, "models": { "fam-a": "a", "fam-z": "z" } },
+            "codex": { "weight": 1.0, "models": { "fam-a": "x" } },
         }))
         .await;
-    let preview = fleet.preview(task(None)).await;
-    assert_eq!(option(field(&preview, "harness"), "codex").refused.as_deref(), Some("weight 0"));
-    assert_eq!(option(field(&preview, "model"), "fam-c").refused.as_deref(), Some("no harness that can be used runs it"));
-    assert_eq!(option(field(&preview, "model"), "fam-a").refused, None);
+    let preview = fleet.preview(task(Some(":fam-z"))).await;
+    let [refusal] = preview.refusals.as_slice() else { panic!("one refusal: {preview:?}") };
+    assert_eq!((refusal.field.as_deref(), refusal.role.as_deref()), (Some("model"), Some("worker")), "{refusal:?}");
+    let expected = format!("fam-z is never drawn: choose its harness too ({DUMMY_AGENT_ADAPTER})");
+    assert_eq!(refusal.summary.as_deref(), Some(expected.as_str()));
 }

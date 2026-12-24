@@ -386,7 +386,11 @@ fn resolution_refusal(
         .filter_map(|(kind, machine)| Some((kind.as_str(), machine.refused.as_deref().or(machine.condition.as_deref())?)))
         .collect();
     let told = (log.stage == Stage::Placement && !log.escalates).then(|| placement_told(intent, &refused, machines, "No machine here"));
-    let (summary, details) = told.flatten().unzip();
+    let told = told.flatten().or_else(|| match log.stage {
+        Stage::Agents => Some((undrawn_model(intent, log, role.as_deref()?)?, vec![reason.clone()])),
+        _ => None,
+    });
+    let (summary, details) = told.unzip();
     let field = match log.stage {
         Stage::Project => "project",
         Stage::Workflow => "workflow",
@@ -412,6 +416,18 @@ fn resolution_refusal(
         },
     };
     PreviewRefusal { field: Some(field.to_owned()), role, reason, summary, details: details.unwrap_or_default() }
+}
+
+/// What `role`'s model needs beside it, where it was chosen alone and no draw settles on it.
+fn undrawn_model(intent: &ConvoyStartIntent, log: &PreviewLog, role: &str) -> Option<String> {
+    let drawing = log.drawing.as_ref()?;
+    let role = agent_roles(&drawing.workflow).into_iter().find(|held| held.role == role)?;
+    let choice = intent.agent_overrides.iter().find(|choice| choice.capability == role.capability && choice.adapter.is_none())?;
+    let model = choice.model.as_deref()?;
+    crate::agent_draw::model_never_drawn(&drawing.weights, &role.capability, model)?;
+    let accounts = drawing.accounts.get(&role.role).cloned().unwrap_or_default();
+    let runs = crate::agent_draw::harnesses_running(&drawing.weights, model, drawing.surface, &declared_shapes, &accounts);
+    (!runs.is_empty()).then(|| format!("{model} is never drawn: choose its harness too ({})", runs.join(" or ")))
 }
 
 /// The needs a machine's refusal says it does not cover; none for one refused for another reason.
@@ -663,7 +679,7 @@ fn workflow_option(intent: &ConvoyStartIntent, value: &str, spec: &WorkflowTempl
         prompt: start.and_then(|start| start.prompt.clone()),
         offered: Some(start.is_some()),
         clashes: capability_clashes(intent, spec),
-        refused: None,
+        ..Default::default()
     }
 }
 
@@ -733,14 +749,13 @@ fn role_fields(
                 clashes.push(clash_with("account", &role.role, reason));
             }
             // Refused whatever else is chosen, unless that is by a choice it clashes with.
-            let refused = clashes
-                .is_empty()
-                .then(|| crate::agent_draw::harness_refusal(weights, name, drawing.surface, &declared_shapes, accounts))
-                .flatten();
+            let refused =
+                clashes.is_empty().then(|| crate::agent_draw::harness_refusal(name, drawing.surface, &declared_shapes, accounts)).flatten();
             if let Some(reason) = machine_clashes.harnesses.get(&(role.capability.clone(), name.clone())).filter(|_| refused.is_none()) {
                 clashes.push(PreviewClash { field: "placement".into(), role: None, reason: reason.clone() });
             }
-            PreviewOption { value: name.clone(), clashes, refused, ..Default::default() }
+            let never_drawn = crate::agent_draw::harness_never_drawn(weights, name);
+            PreviewOption { value: name.clone(), clashes, refused, never_drawn, ..Default::default() }
         })
         .collect();
     if let Some(requested) = requested_harness.filter(|harness| !weights.harnesses.contains_key(*harness)) {
@@ -763,9 +778,10 @@ fn role_fields(
                 .and_then(|harness| crate::agent_draw::clash(weights, harness, Some(family), None, &declared_shapes))
                 .map(|reason| clash_with("harness", &role.role, reason));
             let refused = (clash.is_none() && !account_pinned)
-                .then(|| crate::agent_draw::model_refusal(weights, &role.capability, family, drawing.surface, &declared_shapes, accounts))
+                .then(|| crate::agent_draw::model_refusal(weights, family, drawing.surface, &declared_shapes, accounts))
                 .flatten();
-            PreviewOption { value: family.clone(), clashes: clash.into_iter().collect(), refused, ..Default::default() }
+            let never_drawn = crate::agent_draw::model_never_drawn(weights, &role.capability, family);
+            PreviewOption { value: family.clone(), clashes: clash.into_iter().collect(), refused, never_drawn, ..Default::default() }
         })
         .collect();
     if let Some(requested) = requested_model.filter(|model| !crate::agent_draw::known_model(weights, model)) {

@@ -171,10 +171,12 @@ impl Form {
                 let mended = own.and_then(|(field, key)| {
                     let other = self.without(&key)?;
                     let refused = other.refusals.iter().any(|held| held.field == refusal.field && held.role == refusal.role);
-                    let value = value(other.field(&key)?).filter(|_| !refused)?;
-                    let fix = match kind(field) {
-                        RowKind::One => format!("Use {value} instead"),
-                        RowKind::Many | RowKind::Text => "Undo my choice".to_owned(),
+                    let back = other.field(&key).filter(|_| !refused)?;
+                    let value = value(back)?;
+                    // A draw's "Usually X" is nothing to use.
+                    let fix = match (kind(field), back.value.is_null()) {
+                        (RowKind::One, false) => format!("Use {value} instead"),
+                        _ => "Undo my choice".to_owned(),
                     };
                     Some((key, fix))
                 });
@@ -282,7 +284,10 @@ impl Form {
         if let Some(refused) = &offer.refused {
             return (refused.clone(), true);
         }
-        let Some(first) = offer.clashes.first() else { return (offer.help.clone().unwrap_or_default(), false) };
+        let Some(first) = offer.clashes.first() else {
+            let undrawn = offer.never_drawn.as_ref().map(|why| format!("never drawn, only chosen: {why}"));
+            return (undrawn.or_else(|| offer.help.clone()).unwrap_or_default(), false);
+        };
         let mut dropped: Vec<String> = offer.clashes.iter().flat_map(|clash| self.clashing(clash)).collect();
         dropped.dedup();
         let names: Vec<String> = dropped.iter().filter_map(|key| known.field(key)).map(|field| field.label.to_lowercase()).collect();
