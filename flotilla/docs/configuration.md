@@ -83,7 +83,8 @@ in place.
 2. To add a home, pair its Tender with the first host's, and add its fingerprint to `homes` in the
    charter. The first host's door is then published to it. A host that lists no homes follows each
    door of its fleet published to it, so it takes the designation from there, and opens its own
-   door to the homes it lists. It needs no charter of its own.
+   door to the homes it lists. It needs no charter of its own. A host that cannot read the
+   designation it holds when it starts follows nobody until it can.
 
 Until it holds its first designation, a new host takes the fleet's definitions from any instance in
 its Trusted Group that publishes a front door of its fleet. Pair a new host with its fleet's homes
