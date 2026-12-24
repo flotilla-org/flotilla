@@ -117,14 +117,14 @@ fn door(home: &Instance, daemon: &TestDaemon) -> String {
     format!("tender/{}:{}", home.fingerprint.0, front_door_publication_name("lab", &daemon.home()))
 }
 
-async fn list_members(daemon: &TestDaemon, home: &Instance, people: &[(&str, &Instance)]) {
+async fn list_members(daemon: &TestDaemon, homes: &[&Instance], people: &[(&str, &Instance)]) {
     let person =
         |(name, instance): &(&str, &Instance)| FleetPerson { name: (*name).to_owned(), instances: vec![instance.fingerprint.0.clone()] };
     let designation = FleetDesignationSpec {
         fleet: Some("lab".into()),
         project: catalog::FLEET_PROJECT.into(),
         image_cache: None,
-        homes: vec![home.fingerprint.0.clone()],
+        homes: homes.iter().map(|home| home.fingerprint.0.clone()).collect(),
         people: people.iter().map(person).collect(),
     };
     daemon.apply::<FleetDesignation>(FLEET_DESIGNATION_NAME, designation).await;
@@ -143,16 +143,18 @@ async fn refused_with(machine: &Machine, args: &[&str], text: &str) -> String {
     panic!("never refused with {text:?}: {refusal}");
 }
 
-/// A machine with Tender and nothing else, whose person `daemon`'s fleet lists as james, using
-/// that daemon.
-async fn james_at(daemon: &TestDaemon) -> Machine {
-    let mut machine = Machine::with_tender();
-    let (home, person) = (daemon.account_tender().identity().await, machine.tender().identity().await);
-    list_members(daemon, &home, &[("james", &person)]).await;
-    daemon.account_tender().trust(&person, "studio").await;
-    machine.tender().trust(&home, "lab").await;
-    machine.tender().bound_to_front_door_of(&home).await;
-    machine.daemon = Some(door(&home, daemon));
+/// A machine with Tender and nothing else, whose person the fleet of each of `homes` lists as
+/// james, its Tender calling each home as given. No fleet is chosen there.
+async fn james_at(homes: &[(&TestDaemon, &str)]) -> Machine {
+    let machine = Machine::with_tender();
+    let person = machine.tender().identity().await;
+    for (daemon, name) in homes {
+        let home = daemon.account_tender().identity().await;
+        list_members(daemon, &[&home], &[("james", &person)]).await;
+        daemon.account_tender().trust(&person, "studio").await;
+        machine.tender().trust(&home, name).await;
+        machine.tender().bound_to_front_door_of(&home).await;
+    }
     machine
 }
 
@@ -165,13 +167,14 @@ async fn start(machine: &Machine, daemon: &TestDaemon, name: &str, kind: &str, s
     daemon.wait("the convoy", |convoy: &ResourceObject<Convoy>| convoy.spec.role == name).await
 }
 
-// Behaviour: with nothing here but Tender and `flotilla`, a person the fleet lists starts a convoy
+// Behaviour: with nothing here but Tender and `flotilla`, and nothing set, a person the one fleet
+// lists starts a convoy
 // as themselves, lists it, answers its question and reads its result, the artifact written on this
 // machine. Nothing of a daemon appears here.
 #[tokio::test(start_paused = true)]
 async fn a_listed_person_works_through_a_home_and_runs_no_daemon() {
     let daemon = TestDaemon::builder().tender(true).start().await;
-    let machine = james_at(&daemon).await;
+    let machine = james_at(&[(&daemon, "kiwi")]).await;
     let convoy = start(&machine, &daemon, "asking", DUMMY_FULFILMENT_KIND, "reporter ask=Which-file?").await;
     assert_eq!(convoy.spec.dispatching_principal_ref, PrincipalRef { namespace: NAMESPACE.into(), name: "james".into() });
     let name = convoy.metadata.name;
@@ -204,7 +207,7 @@ async fn a_listed_person_opens_a_terminal_through_a_home() {
     let _sessions = tokio::net::UnixListener::bind(sessions.path().join("default/socket")).expect("session daemon's socket");
     let root = format!("runtime_root = \"{}\"", sessions.path().display());
     let daemon = TestDaemon::builder().host_direct(true).tender(true).terminal(&root).start().await;
-    let machine = james_at(&daemon).await;
+    let machine = james_at(&[(&daemon, "kiwi")]).await;
     // A cleat client that records what it was asked to open.
     let bin = machine.home.path().join("bin");
     std::fs::create_dir(&bin).expect("bin");
@@ -225,13 +228,108 @@ async fn a_listed_person_opens_a_terminal_through_a_home() {
     assert_eq!(machine.files(), files(["bin/cleat", "opened"]));
 }
 
+// Behaviour: two fleets of one name are two. With none chosen a command lists them, says how to
+// choose and does nothing; `--fleet` or the default a person set chooses, and the command says which
+// it acted on. `FLOTILLA_DAEMON` wins over the default, and a default that cannot be reached is an
+// error, not a reason to use the other.
+#[tokio::test(start_paused = true)]
+async fn a_person_of_two_fleets_chooses_and_is_never_guessed_for() {
+    let kiwi = TestDaemon::builder().tender(true).start().await;
+    let feta = TestDaemon::builder().tender(true).start().await;
+    let mut machine = james_at(&[(&kiwi, "kiwi"), (&feta, "feta")]).await;
+
+    let listed = machine.json(&["fleet", "list"]).await;
+    let names: Vec<_> = listed["fleets"].as_array().expect("fleets").iter().map(|fleet| fleet["name"].as_str().expect("name")).collect();
+    assert_eq!(names, ["lab@feta", "lab@kiwi"]);
+    let start =
+        ["convoy", "start", "--project", catalog::FLEET_PROJECT, "--workflow", TASK_WORKFLOW, "--no-attach", "--instruction", "Look."];
+    for args in [&start[..], &["convoy", "list"], &["--fleet", "lab", "convoy", "list"]] {
+        let refused = machine.refusal(args).await;
+        for said in ["lab@feta", "lab@kiwi", "--fleet", "flotilla fleet use"] {
+            assert!(refused.contains(said), "{args:?}: {said}: {refused}");
+        }
+    }
+    for daemon in [&kiwi, &feta] {
+        assert!(daemon.list::<Convoy>().await.iter().all(|convoy| convoy.spec.dispatching_principal_ref.name != "james"), "one started");
+    }
+    let unknown = machine.refusal(&["fleet", "use", "prod"]).await;
+    assert!(unknown.contains("prod") && machine.files().is_empty(), "{unknown}");
+
+    machine.json(&["fleet", "use", "lab@kiwi"]).await;
+    assert_eq!(machine.files(), files([".config/flotilla/config.toml"]));
+    // Which fleet a command acted on: what it says, and the home whose record it read.
+    let acted = |output: Output| {
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let said = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        (said, String::from_utf8_lossy(&output.stdout).into_owned())
+    };
+    let designation = ["--json", "resource", "get", "FleetDesignation", FLEET_DESIGNATION_NAME];
+    let (at_kiwi, at_feta) = (kiwi.account_tender().identity().await.fingerprint.0, feta.account_tender().identity().await.fingerprint.0);
+    let (said, read) = acted(machine.run(&designation).await);
+    assert!(said == "fleet: lab@kiwi" && read.contains(&at_kiwi), "{said}: {read}");
+    let (said, read) = acted(machine.run(&[&designation[..], &["--fleet", "lab@feta"]].concat()).await);
+    assert!(said == "fleet: lab@feta" && read.contains(&at_feta), "{said}: {read}");
+    machine.daemon = Some(door(&feta.account_tender().identity().await, &feta));
+    let (_, read) = acted(machine.run(&designation).await);
+    assert!(read.contains(&at_feta), "FLOTILLA_DAEMON wins: {read}");
+    let refused = machine.refusal(&[&designation[..], &["--fleet", "lab@kiwi"]].concat()).await;
+    assert!(refused.contains("FLOTILLA_DAEMON"), "never quietly the other: {refused}");
+    machine.daemon = None;
+
+    drop(kiwi);
+    refused_with(&machine, &designation, "kiwi").await;
+}
+
+// Behaviour: a machine whose own flotillad is down has not thereby chosen the only other fleet it can
+// use.
+#[tokio::test(start_paused = true)]
+async fn a_command_does_not_go_to_another_fleet_because_this_machines_is_down() {
+    let kiwi = TestDaemon::builder().tender(true).start().await;
+    let machine = james_at(&[(&kiwi, "kiwi")]).await;
+    let config = machine.home.path().join(".config/flotilla");
+    std::fs::create_dir_all(&config).expect("config directory");
+    std::fs::write(config.join("daemon.toml"), "fleet = \"mine\"\n").expect("daemon.toml");
+    let refused = machine.refusal(&["convoy", "list"]).await;
+    assert!(refused.contains("mine: here (not reachable)") && refused.contains("lab: kiwi"), "{refused}");
+    machine.json(&["convoy", "list", "--fleet", "lab"]).await;
+    let refused = machine.refusal(&["convoy", "list", "--fleet", "mine"]).await;
+    assert!(refused.contains("no flotillad runs"), "{refused}");
+}
+
+// Behaviour: a fleet's two homes, each listing the other, are one fleet: nothing needs choosing, and
+// when the home in use goes, the other is used.
+#[tokio::test(start_paused = true)]
+async fn a_fleet_of_two_homes_is_one_and_either_serves() {
+    let kiwi = TestDaemon::builder().tender(true).start().await;
+    let feta = TestDaemon::builder().tender(true).start().await;
+    let machine = james_at(&[(&kiwi, "kiwi"), (&feta, "feta")]).await;
+    let person = machine.tender().identity().await;
+    let homes = [&kiwi.account_tender().identity().await, &feta.account_tender().identity().await];
+    for daemon in [&kiwi, &feta] {
+        list_members(daemon, &homes, &[("james", &person)]).await;
+    }
+    let listed = machine.json(&["fleet", "list"]).await;
+    assert_eq!(listed["fleets"].as_array().map(Vec::len), Some(1), "{listed}");
+    assert_eq!(listed["fleets"][0]["homes"].as_array().map(Vec::len), Some(2), "{listed}");
+    machine.json(&["convoy", "list"]).await;
+
+    drop(feta);
+    for _ in 0..300 {
+        if machine.run(&["convoy", "list"]).await.status.success() {
+            return;
+        }
+        let _ = tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(50))).await;
+    }
+    panic!("the other home never served: {}", machine.refusal(&["convoy", "list"]).await);
+}
+
 // Behaviour: no Tender here, no Binding yet, no route to the home and not being listed are told
 // apart, however the home was named; the last gives this machine's fingerprint to ask with.
 #[tokio::test(start_paused = true)]
 async fn each_reason_a_front_door_cannot_be_used_is_told_apart() {
     let daemon = TestDaemon::builder().tender(true).start().await;
     let home = daemon.account_tender().identity().await;
-    list_members(&daemon, &home, &[]).await;
+    list_members(&daemon, &[&home], &[]).await;
     let door = door(&home, &daemon);
 
     let bare = Machine::new();

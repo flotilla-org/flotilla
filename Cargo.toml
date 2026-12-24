@@ -209,6 +209,7 @@ errno = "0.3"
 fearnought = {path = "fearnought/crates/fearnought"}
 fearnought-client = {path = "fearnought/crates/fearnought-client"}
 flate2 = "1"
+fleet-doors = {path = "rigging/crates/fleet-doors"}
 flotilla-address = {path = "flotilla/crates/flotilla-address"}
 flotilla-admission = {path = "flotilla/crates/flotilla-admission"}
 flotilla-agent = {path = "flotilla/crates/flotilla-agent"}
