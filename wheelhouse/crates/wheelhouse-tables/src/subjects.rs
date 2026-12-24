@@ -15,7 +15,8 @@ use binnacle_core::Key;
 use binnacle_described::{decoded, deterministic_cbor, DescribedSource, HostRequest, Listing, Message, Related, Scope, Wire};
 use binnacle_format::Value;
 use wheelhouse_core::presentation::{
-    KEY_CONVOY_HOME, KEY_CONVOY_NAME, KEY_CONVOY_PROJECT_REF, KEY_FLOTILLA_DAEMON, KEY_SUBJECT_NUMBER, KEY_SUBJECT_REPOSITORY,
+    KEY_CONVOY_HOME, KEY_CONVOY_MESSAGE, KEY_CONVOY_NAME, KEY_CONVOY_PROJECT_REF, KEY_FLOTILLA_DAEMON, KEY_SUBJECT_NUMBER,
+    KEY_SUBJECT_REPOSITORY,
 };
 use wheelhouse_core::suggested_layout::default_primary_role;
 use wheelhouse_core::{EntityRef, MetadataPatch, MetadataTarget, MetadataValue, MetadataValueUpdate};
@@ -49,8 +50,12 @@ const KEY_LABEL: &str = "display.label";
 /// lives and what names it there, which the verbs that change it need.
 const CONVOY_KIND: &str = "convoy";
 const PROJECT_KIND: &str = "project";
-const CONVOY_FIELDS: [(&str, &str); 3] =
-    [("resource.home", KEY_CONVOY_HOME), ("metadata.name", KEY_CONVOY_NAME), ("spec.project_ref", KEY_CONVOY_PROJECT_REF)];
+const CONVOY_FIELDS: [(&str, &str); 4] = [
+    ("resource.home", KEY_CONVOY_HOME),
+    ("metadata.name", KEY_CONVOY_NAME),
+    ("spec.project_ref", KEY_CONVOY_PROJECT_REF),
+    ("status.message", KEY_CONVOY_MESSAGE),
+];
 
 pub(crate) type Facts = BTreeMap<String, MetadataValue>;
 

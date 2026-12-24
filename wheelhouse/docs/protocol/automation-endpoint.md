@@ -296,7 +296,7 @@ the terminal's, so a Jackstay or web View has it too.
 | Field | |
 | --- | --- |
 | `state` | `none` (attached), `unavailable` (its provider hasn't said what it is or how to reach it), `held` (its provider is holding it) or `failed` (starting or updating it failed; it waits for the user to retry) |
-| `title`, `detail` | the placeholder's words, as drawn, only while a placeholder shows |
+| `title`, `detail` | the placeholder's words, as drawn, only while a placeholder shows. A crew that failed says so here, with the reason flotilla published; one that has finished says that |
 
 **Key on `state`, never on the words.** The words are for people: they
 change (#918) and will be translated (#557). A machine-readable `reason`

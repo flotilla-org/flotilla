@@ -108,6 +108,12 @@ pub struct PreviewOption {
     /// Why a start choosing this option would be refused now, whatever else it chose.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,
+    /// Why no draw settles on this option, though a start may choose it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub never_drawn: Option<String>,
+    /// For a model: the harness that goes with it where a start chooses the model and no harness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub harness: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,11 +125,17 @@ pub struct PreviewClash {
 }
 
 /// What a start would refuse now, in the start's own words, tied to its field where it has one.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PreviewRefusal {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
     pub reason: String,
+    /// The reason in one line for a person, where the start's own words are more than that.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// What stands behind `summary`, a line each: every machine, and why it does not take it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub details: Vec<String>,
 }

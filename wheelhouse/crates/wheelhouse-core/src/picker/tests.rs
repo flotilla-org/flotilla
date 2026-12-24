@@ -16,6 +16,7 @@ fn preview(request: &[String]) -> String {
     let agent = flag(request, "agent").and_then(|agent| agent.strip_prefix("code=")).unwrap_or_default();
     let (harness, model) = agent.split_once(':').unwrap_or((agent, ""));
     let runs = |harness: &str, model: &str| RUNS.iter().any(|(name, models)| *name == harness && models.contains(&model));
+    let runner = |model: &str| RUNS.iter().find(|(_, models)| models.contains(&model)).expect("a model").0;
     let clash = |field: &str, a: &str, b: &str| json!([{ "field": field, "role": "coder", "reason": format!("{a} does not run {b}") }]);
     let harnesses: Vec<Value> = RUNS
         .iter()
@@ -27,8 +28,8 @@ fn preview(request: &[String]) -> String {
     let models: Vec<Value> = ["opus", "sonnet", "astra"]
         .iter()
         .map(|name| match harness.is_empty() || runs(harness, name) {
-            true => json!({ "value": name }),
-            false => json!({ "value": name, "clashes": clash("harness", harness, name) }),
+            true => json!({ "value": name, "harness": runner(name) }),
+            false => json!({ "value": name, "harness": runner(name), "clashes": clash("harness", harness, name) }),
         })
         .collect();
     let chosen = |value: &str| json!({ "value": value, "source": { "kind": "request" } });
@@ -42,8 +43,8 @@ fn preview(request: &[String]) -> String {
             (chosen(harness), json!({ "value": models[0], "source": { "kind": "project", "name": "flotilla" } }))
         }
         ("", model) => {
-            let (runner, _) = RUNS.iter().find(|(_, models)| models.contains(&model)).expect("a model");
-            (json!({ "value": runner, "source": { "kind": "draw" }, "odds": [{ "value": runner, "chance": 1.0 }] }), chosen(model))
+            let odds = json!([{ "value": runner(model), "chance": 1.0 }]);
+            (json!({ "value": runner(model), "source": { "kind": "draw" }, "odds": odds }), chosen(model))
         }
         (harness, model) => (chosen(harness), chosen(model)),
     };
@@ -179,15 +180,15 @@ fn each_value_shows_where_it_comes_from_and_a_draw_never_as_settled() {
     assert_eq!(row(&form, "Title").placeholder, "");
     assert_eq!(row(&form, "Title").source, "the first message, cut short");
     let chips: Vec<_> = form.view().chips.into_iter().map(|chip| (chip.text, chip.own)).collect();
-    assert_eq!(chips, [("Flotilla".into(), false), ("Usually codex".into(), false), ("Usually astra".into(), false)]);
+    assert_eq!(chips, [("Flotilla".into(), false), ("Usually astra".into(), false)]);
 }
 
 #[test]
-fn until_flotilla_answers_its_values_are_not_shown() {
+fn until_flotilla_answers_each_value_stays_what_it_was() {
     let mut form = on("talk", &Memory::default());
     form.choose("harness=code", CLAUDE, &Memory::default()).unwrap();
-    assert_eq!(says(&form, "Harness"), pair(CLAUDE, "your choice"));
-    assert_eq!(says(&form, "Model"), pair("…", "asking flotilla"));
+    assert_eq!(says(&form, "Harness"), pair(CLAUDE, "your pick"));
+    assert_eq!(says(&form, "Model"), pair("Usually astra", "drawn at start: astra 70%, opus 30%"));
     assert!(form.view().asking && !form.view().ready);
     assert!(form.start("Go").is_err(), "nothing starts before flotilla says it would be admitted");
 
@@ -198,8 +199,109 @@ fn until_flotilla_answers_its_values_are_not_shown() {
     form.answered(request, Ok(&stale));
     assert!(form.view().asking);
     answer(&mut form);
-    assert_eq!(says(&form, "Model"), pair("sonnet", "your choice"));
+    assert_eq!(says(&form, "Model"), pair("sonnet", "your pick"));
     assert!(form.start("Go").is_ok());
+}
+
+#[test]
+fn a_model_picked_alone_brings_the_harness_that_goes_with_it() {
+    let mut form = on("talk", &Memory::default());
+    let options = |form: &Form, label: &str| -> Vec<(String, String, bool)> {
+        row(form, label).choices.into_iter().map(|choice| (choice.value, choice.note, choice.dimmed)).collect()
+    };
+    form.choose("model=code", "opus", &Memory::default()).unwrap();
+    assert_eq!(says(&form, "Harness"), pair(CLAUDE, "goes with opus"), "before flotilla has answered");
+    answer(&mut form);
+    assert_eq!((says(&form, "Harness"), row(&form, "Harness").own), (pair(CLAUDE, "goes with opus"), false));
+    assert!(form.start("Go").unwrap().argv(&[], "go").contains(&"--agent=code=claude-code:opus".to_owned()));
+    let codex = ("codex".to_owned(), "codex does not run opus · will change model".to_owned(), true);
+    assert_eq!(options(&form, "Harness")[1], codex, "one that cannot run it stays, and says why");
+    assert_eq!(
+        options(&form, "Model")[2],
+        ("astra".to_owned(), String::new(), false),
+        "it changes with the model, so it clashes with none"
+    );
+
+    form.choose("model=code", "astra", &Memory::default()).unwrap();
+    answer(&mut form);
+    assert_eq!((says(&form, "Harness"), form.view().changed), (pair("codex", "goes with astra"), String::new()));
+
+    // The next picker has it from the model again; a harness that was picked is a pick there too.
+    let next = |form: &Form| {
+        let mut memory = Memory::default();
+        memory.started(&form.start("Go").unwrap());
+        let form = on("talk", &memory);
+        (says(&form, "Model"), says(&form, "Harness"))
+    };
+    assert_eq!(next(&form), (pair("astra", "from last time"), pair("codex", "goes with astra")));
+    form.choose("harness=code", "codex", &Memory::default()).unwrap();
+    answer(&mut form);
+    assert_eq!(next(&form), (pair("astra", "from last time"), pair("codex", "from last time")));
+}
+
+#[test]
+fn a_menu_opens_from_a_row_or_its_chip_and_closes_on_a_choice() {
+    let mut form = on("talk", &Memory::default());
+    let shown = |form: &Form| {
+        let view = form.view();
+        (view.menu.map(|menu| menu.key), view.more, view.chips.iter().any(|chip| chip.open), view.rows.iter().any(|row| row.open))
+    };
+    let model = || Some("model=code".to_owned());
+    form.toggle_chip("model=code");
+    assert_eq!(shown(&form), (model(), false, true, false));
+    form.toggle_row("model=code");
+    assert_eq!(shown(&form), (model(), false, false, true));
+    form.toggle_more();
+    assert_eq!(shown(&form), (None, true, false, false), "one at a time");
+    form.toggle_chip("model=code");
+    assert_eq!(shown(&form), (model(), false, true, false), "nor More with a chip's");
+    form.close_menu();
+    assert_eq!(shown(&form), (None, false, false, false));
+    form.toggle_chip("model=code");
+    form.choose("model=code", "opus", &Memory::default()).unwrap();
+    assert_eq!(shown(&form), (None, false, false, false));
+}
+
+#[test]
+fn the_chips_are_the_project_and_the_model_whatever_is_chosen() {
+    let mut form = on("talk", &Memory::default());
+    let chips = |form: &Form| form.view().chips.into_iter().map(|chip| (chip.key, chip.text, chip.own)).collect::<Vec<_>>();
+    let expect =
+        |model: &str, own: bool| [("project".to_owned(), "Flotilla".to_owned(), false), ("model=code".to_owned(), model.to_owned(), own)];
+    for (key, value) in [("harness=code", CLAUDE), ("placement", "on-feta"), ("features", "wire")] {
+        form.choose(key, value, &Memory::default()).unwrap();
+    }
+    answer(&mut form);
+    assert_eq!(chips(&form), expect("opus", false));
+    form.choose("model=code", "sonnet", &Memory::default()).unwrap();
+    assert_eq!(chips(&form), expect("sonnet", true));
+
+    let request = form.wants().unwrap();
+    let mut document: Value = serde_json::from_str(&preview(&request)).unwrap();
+    let fields = document["fields"].as_array_mut().unwrap();
+    fields.iter_mut().find(|field| field["name"] == "model").unwrap()["value"] = json!(null);
+    form.undo("model=code", &Memory::default());
+    form.answered(form.request(None), Ok(&document.to_string()));
+    assert_eq!(chips(&form), expect("model not set", false));
+}
+
+#[test]
+fn no_answer_changes_the_project() {
+    for origin in [Origin::Project("flotilla".into()), Origin::Outside] {
+        let mut form = Form::new(&origin, "flotilla".into());
+        answer(&mut form);
+        form.choose_workflow("talk", &Memory::default());
+        form.toggle_options();
+        answer(&mut form);
+        let before = says(&form, "Project").0;
+        form.choose(PROJECT, "fleet", &Memory::default()).unwrap();
+        assert_eq!(says(&form, "Project").0, "Fleet");
+        answer(&mut form);
+        form.undo(PROJECT, &Memory::default());
+        assert_eq!(says(&form, "Project").0, before, "at once");
+        form.answered(form.request(None), Err("no daemon".into()));
+        assert_eq!(says(&form, "Project").0, before, "with flotilla unreachable too");
+    }
 }
 
 #[test]
@@ -217,6 +319,20 @@ fn undoing_a_choice_says_what_it_goes_back_to() {
 }
 
 #[test]
+fn what_no_draw_settles_on_can_be_chosen_and_says_so() {
+    let mut form = on("talk", &Memory::default());
+    let request = form.request(None);
+    let mut document: Value = serde_json::from_str(&preview(&request)).unwrap();
+    let models = document["fields"].as_array_mut().unwrap().iter_mut().find(|field| field["name"] == "model").unwrap();
+    models["options"][0]["never_drawn"] = json!("the weights give it none");
+    form.answered(request, Ok(&document.to_string()));
+    let opus = row(&form, "Model").choices.into_iter().find(|choice| choice.value == "opus").unwrap();
+    assert_eq!((opus.note.as_str(), opus.dimmed, opus.refused), ("never drawn, only chosen: the weights give it none", false, false));
+    form.choose("model=code", "opus", &Memory::default()).unwrap();
+    assert_eq!(row(&form, "Model").value, "opus");
+}
+
+#[test]
 fn a_clashing_choice_wins_and_undo_restores_both() {
     let mut form = on("talk", &Memory::default());
     form.choose("harness=code", CLAUDE, &Memory::default()).unwrap();
@@ -229,7 +345,7 @@ fn a_clashing_choice_wins_and_undo_restores_both() {
     form.choose("model=code", "astra", &Memory::default()).unwrap();
     answer(&mut form);
     assert_eq!(form.view().changed, "Changed harness to codex: claude-code does not run astra.");
-    assert_eq!((row(&form, "Harness").own, says(&form, "Model")), (false, pair("astra", "your choice")));
+    assert_eq!((row(&form, "Harness").own, says(&form, "Model")), (false, pair("astra", "your pick")));
 
     form.restore();
     answer(&mut form);
@@ -243,7 +359,7 @@ fn a_start_that_would_be_refused_says_so_with_what_mends_it() {
     let choices = Choices::new([("placement".into(), vec!["on-kiwi".into()])]);
     memory.started(&ConvoyStart { project: "flotilla".into(), workflow: "talk".into(), choices, ..Default::default() });
     let mut form = on("talk", &memory);
-    assert_eq!(says(&form, "Machine"), pair("kiwi", "your choice last time"));
+    assert_eq!(says(&form, "Machine"), pair("kiwi", "from last time"));
     let trouble = &form.view().troubles[0];
     assert_eq!((trouble.text.as_str(), trouble.fix.as_str()), ("kiwi: no space", "Use feta instead"));
     assert!(!form.view().ready && form.start("Go").is_err());
@@ -253,6 +369,28 @@ fn a_start_that_would_be_refused_says_so_with_what_mends_it() {
     answer(&mut form);
     assert!(form.view().ready && form.view().troubles.is_empty());
     assert!(form.choose("placement", "on-kiwi", &memory).is_err(), "what flotilla refuses cannot be chosen");
+}
+
+#[test]
+fn a_refusal_with_more_to_say_keeps_it_until_asked_why() {
+    let mut form = on("talk", &Memory::default());
+    let request = form.request(None);
+    let mut document: Value = serde_json::from_str(&preview(&request)).unwrap();
+    let details = ["feta: astra 0.158", "kiwi: no astra"];
+    let summary = "No machine here has astra 0.160 or newer";
+    document["ready"] = json!(false);
+    document["refusals"] = json!([{ "field": "placement", "reason": "candidates: 11, 12", "summary": summary, "details": details }]);
+    form.answered(request, Ok(&document.to_string()));
+    let shown = |form: &Form| {
+        let trouble = form.view().troubles[0].clone();
+        (trouble.text, trouble.why, trouble.why_open)
+    };
+    assert_eq!(shown(&form), (summary.into(), details.join("\n"), false));
+    assert_eq!(form.start("Go").unwrap_err(), summary);
+    form.toggle_why(summary);
+    assert!(shown(&form).2);
+    form.toggle_why(summary);
+    assert!(!shown(&form).2);
 }
 
 #[test]
@@ -320,11 +458,11 @@ fn choices_are_remembered_per_project_and_workflow_without_the_title() {
     // Another workflow and back keeps what was chosen here.
     form.choose_workflow("build", &memory);
     form.choose_workflow("talk", &memory);
-    assert_eq!(says(&form, "Model"), pair("sonnet", "your choice"));
+    assert_eq!(says(&form, "Model"), pair("sonnet", "your pick"));
     // Another project has its own.
     form.choose(PROJECT, "fleet", &memory).unwrap();
     answer(&mut form);
-    assert_eq!((says(&form, "Project"), row(&form, "Model").own), (pair("Fleet", "your choice"), false));
+    assert_eq!((says(&form, "Project"), row(&form, "Model").own), (pair("Fleet", "your pick"), false));
 }
 
 #[test]

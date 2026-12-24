@@ -27,6 +27,7 @@ fn conversation(choices: &[(&str, &str)]) -> ConvoyStart {
         workflow: "conversation".into(),
         brief: "Let's go over the picker".into(),
         choices: Choices::new(choices.iter().map(|(field, value)| ((*field).to_owned(), vec![(*value).to_owned()]))),
+        ..ConvoyStart::default()
     }
 }
 

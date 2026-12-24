@@ -3,11 +3,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use flotilla_protocol::{
-    ConvoyPreview, ConvoyStartIntent, PreviewClash, PreviewField, PreviewOdds, PreviewOption, PreviewRefusal, PreviewSource, SourceKind,
+    ConvoyPreview, ConvoyStartIntent, FulfilmentAllocationCandidate, PreviewClash, PreviewField, PreviewOdds, PreviewOption,
+    PreviewRefusal, PreviewSource, SourceKind,
 };
 use flotilla_resources::{
-    CrewSource, DispatchSurface, DispatchWeightsSpec, InputRefusal, InputType, Project, ResolvedCascade, ResourceObject, WorkflowTemplate,
-    WorkflowTemplateSpec,
+    CapabilityNeed, CrewSource, DispatchSurface, DispatchWeightsSpec, InputRefusal, InputType, Project, ResolvedCascade, ResourceObject,
+    WorkflowTemplate, WorkflowTemplateSpec,
 };
 use flotilla_store::{kind_ports::KindListed, StoreQuery};
 use serde_json::Value;
@@ -64,6 +65,8 @@ pub struct Machine {
     pub refused: Option<String>,
     /// When it is taken, though it was passed over.
     pub condition: Option<String>,
+    /// Its host is declared single-tenant. Known only of a machine a start could use.
+    pub dedicated: bool,
 }
 
 impl Machine {
@@ -71,7 +74,7 @@ impl Machine {
     /// host's record, which tells a person nothing.
     pub fn new(kind: &str, host_ref: &str, host: String) -> Self {
         let way = kind.strip_suffix(host_ref).map_or(kind, |way| way.trim_end_matches("-on-").trim_end_matches('-'));
-        Self { host, way: way.to_owned(), refused: None, condition: None }
+        Self { host, way: way.to_owned(), ..Self::default() }
     }
 }
 
@@ -229,7 +232,7 @@ pub struct Resolved<'a> {
 
 /// A preview refused before its resolution began.
 pub fn refused(reason: String) -> ConvoyPreview {
-    ConvoyPreview { ready: false, refusals: vec![PreviewRefusal { field: None, role: None, reason }], ..Default::default() }
+    ConvoyPreview { ready: false, refusals: vec![PreviewRefusal { reason, ..Default::default() }], ..Default::default() }
 }
 
 /// Where a cascade layer's value comes from.
@@ -273,9 +276,15 @@ pub async fn document(resolved: Resolved<'_>) -> ConvoyPreview {
     let Resolved { intent, project_source, projects, log, notes, prepared, accounts, templates, namespace, open, clashes } = resolved;
     let mut preview = ConvoyPreview { unchecked: log.unchecked.clone(), ..Default::default() };
     for refusal in &log.input_refusals {
-        preview.refusals.push(PreviewRefusal { field: Some(format!("inputs.{}", refusal.input)), role: None, reason: refusal.to_string() });
+        let field = Some(format!("inputs.{}", refusal.input));
+        preview.refusals.push(PreviewRefusal { field, reason: refusal.to_string(), ..Default::default() });
     }
-    let machines = log.all_machines();
+    let mut machines = log.all_machines();
+    for candidate in prepared.iter().flat_map(|prepared| placement_candidates(prepared)).filter(|candidate| candidate.single_tenant) {
+        if let Some(machine) = machines.get_mut(&candidate.kind) {
+            machine.dedicated = true;
+        }
+    }
     let (account_fields, account_refusals) = account_fields(accounts);
     if let Err(reason) = prepared {
         // Resolved again without its account pins it was not refused: they are why it is.
@@ -290,7 +299,7 @@ pub async fn document(resolved: Resolved<'_>) -> ConvoyPreview {
     let workflow = prepared.map(|prepared| &prepared.workflow).or(log.drawing.as_ref().map(|drawing| &drawing.workflow));
 
     preview.fields.push(project_field(intent, project_source, projects));
-    preview.fields.push(workflow_field(intent, prepared, cascade, templates, namespace).await);
+    preview.fields.push(workflow_field(intent, prepared, cascade, projects, templates, namespace).await);
     if let Some(drawing) = &log.drawing {
         for role in agent_roles(workflow.unwrap_or(&drawing.workflow)) {
             preview.fields.extend(role_fields(intent, drawing, &log.workings, cascade, &role, &notes, &clashes));
@@ -308,11 +317,17 @@ pub async fn document(resolved: Resolved<'_>) -> ConvoyPreview {
             Ok(Some(elsewhere)) => {
                 placement.notes.push(format!("{} for role `{}`: placed on `{elsewhere}`", open.condition(), open.role));
             }
-            Err(reason) => preview.refusals.push(PreviewRefusal {
-                field: Some("harness".into()),
-                role: Some(open.role.clone()),
-                reason: format!("{}: {reason}", open.condition()),
-            }),
+            Err(reason) => {
+                let told = placement_told(intent, &refused_machines(reason, &machines), &machines, "no machine here");
+                let (summary, details) = told.unzip();
+                preview.refusals.push(PreviewRefusal {
+                    field: Some("harness".into()),
+                    role: Some(open.role.clone()),
+                    reason: format!("{}: {reason}", open.condition()),
+                    summary: summary.map(|summary| format!("If {} is drawn ({:.0}%), {summary}", open.harness, open.chance * 100.0)),
+                    details: details.unwrap_or_default(),
+                });
+            }
         }
     }
     preview.fields.push(placement);
@@ -374,6 +389,16 @@ fn resolution_refusal(
 ) -> PreviewRefusal {
     let mut role = reason.strip_prefix("role `").and_then(|rest| rest.split_once('`')).map(|(role, _)| role.to_owned());
     let mut reason = reason.to_owned();
+    let refused: Vec<(&str, &str)> = machines
+        .iter()
+        .filter_map(|(kind, machine)| Some((kind.as_str(), machine.refused.as_deref().or(machine.condition.as_deref())?)))
+        .collect();
+    let told = (log.stage == Stage::Placement && !log.escalates).then(|| placement_told(intent, &refused, machines, "No machine here"));
+    let told = told.flatten().or_else(|| match log.stage {
+        Stage::Agents => Some((undrawn_model(intent, log, role.as_deref()?)?, vec![reason.clone()])),
+        _ => None,
+    });
+    let (summary, details) = told.unzip();
     let field = match log.stage {
         Stage::Project => "project",
         Stage::Workflow => "workflow",
@@ -398,7 +423,110 @@ fn resolution_refusal(
             (None, None) => "placement",
         },
     };
-    PreviewRefusal { field: Some(field.to_owned()), role, reason }
+    PreviewRefusal { field: Some(field.to_owned()), role, reason, summary, details: details.unwrap_or_default() }
+}
+
+/// What `role`'s model needs beside it, where it was chosen alone and no draw settles on it.
+fn undrawn_model(intent: &ConvoyStartIntent, log: &PreviewLog, role: &str) -> Option<String> {
+    let drawing = log.drawing.as_ref()?;
+    let role = agent_roles(&drawing.workflow).into_iter().find(|held| held.role == role)?;
+    let choice = intent.agent_overrides.iter().find(|choice| choice.capability == role.capability && choice.adapter.is_none())?;
+    let model = choice.model.as_deref()?;
+    crate::agent_draw::model_never_drawn(&drawing.weights, &role.capability, model)?;
+    let accounts = drawing.accounts.get(&role.role).cloned().unwrap_or_default();
+    let runs = crate::agent_draw::harnesses_running(&drawing.weights, model, drawing.surface, &declared_shapes, &accounts);
+    (!runs.is_empty()).then(|| format!("{model} is never drawn: choose its harness too ({})", runs.join(" or ")))
+}
+
+/// The needs a machine's refusal says it does not cover; none for one refused for another reason.
+fn uncovered(refused: &str) -> BTreeSet<CapabilityNeed> {
+    let needs = refused.strip_prefix("uncovered ").unwrap_or_default();
+    needs.split('`').skip(1).step_by(2).filter_map(|need| need.parse().ok()).collect()
+}
+
+/// Each machine a start's refusal tells of, with why that one does not take it.
+fn refused_machines<'a>(reason: &'a str, machines: &'a BTreeMap<String, Machine>) -> Vec<(&'a str, &'a str)> {
+    let Some((_, told)) = reason.split_once("; candidates: ") else { return Vec::new() };
+    let mut starts: Vec<(usize, &str)> = machines
+        .keys()
+        .filter_map(|kind| {
+            let named = format!("{kind}: ");
+            let at = told.match_indices(&named).map(|(at, _)| at).find(|at| *at == 0 || told[..*at].ends_with("; "))?;
+            Some((at, kind.as_str()))
+        })
+        .collect();
+    starts.sort_unstable();
+    let ends = starts.iter().skip(1).map(|(at, _)| at - "; ".len()).chain([told.len()]);
+    starts.iter().zip(ends).map(|((at, kind), end)| (*kind, &told[at + kind.len() + ": ".len()..end])).collect()
+}
+
+/// Why the machine `intent` chose, or with none chosen every machine, does not take the start: in
+/// one line that calls none of them `nobody`, and a line for each. None while one might.
+fn placement_told(
+    intent: &ConvoyStartIntent,
+    refused: &[(&str, &str)],
+    machines: &BTreeMap<String, Machine>,
+    nobody: &str,
+) -> Option<(String, Vec<String>)> {
+    let label = |kind: &str| machines.get(kind).and_then(|machine| machine_label(machines, machine)).unwrap_or_else(|| kind.to_owned());
+    if let Some(pinned) = &intent.placement_policy {
+        let (kind, reason) = refused.iter().find(|(kind, _)| kind == pinned)?;
+        let needs: Vec<String> = uncovered(reason).iter().map(in_words).collect();
+        return (!needs.is_empty()).then(|| (format!("{} lacks {}", label(kind), needs.join(" and ")), vec![(*reason).to_owned()]));
+    }
+    if refused.is_empty() || refused.len() < machines.len() {
+        return None;
+    }
+    let mut lacks: BTreeMap<CapabilityNeed, usize> = BTreeMap::new();
+    for need in refused.iter().flat_map(|(_, reason)| uncovered(reason)) {
+        *lacks.entry(need).or_default() += 1;
+    }
+    let most = lacks.values().copied().max().unwrap_or(0);
+    let needs: Vec<String> = lacks.iter().filter(|(_, count)| **count == most).map(|(need, _)| in_words(need)).collect();
+    let summary = match most {
+        0 => format!("{nobody} can take this"),
+        most if most == refused.len() => format!("{nobody} has {}", needs.join(" or ")),
+        most => format!(
+            "{nobody} can take this: {most} of {} {} {}",
+            refused.len(),
+            if most == 1 { "lacks" } else { "lack" },
+            needs.join(" and ")
+        ),
+    };
+    Some((summary, refused.iter().map(|(kind, reason)| format!("{}: {reason}", label(kind))).collect()))
+}
+
+fn in_words(need: &CapabilityNeed) -> String {
+    match need {
+        CapabilityNeed::Harness { adapter, minimum_version } => format!("{adapter} {minimum_version} or newer"),
+        CapabilityNeed::Capability(capability) => capability.strip_prefix("harness:").unwrap_or(capability).to_owned(),
+        CapabilityNeed::Platform(platform) => format!("the {platform} platform"),
+        CapabilityNeed::GuiSession => "a graphical session".to_owned(),
+        CapabilityNeed::Gpu => "a GPU".to_owned(),
+        CapabilityNeed::HostDevices => "access to its host's devices".to_owned(),
+        CapabilityNeed::Network(network) => format!("{network} network access"),
+        CapabilityNeed::HostAccountReach => "access to its host's account".to_owned(),
+        CapabilityNeed::ContainerRuntime => "a container runtime".to_owned(),
+        CapabilityNeed::Toolchain(toolchain) => format!("the {toolchain} toolchain"),
+    }
+}
+
+/// Each machine the start could be placed on, as placement weighed it.
+fn placement_candidates(prepared: &PreparedConvoyAdmission) -> impl Iterator<Item = &FulfilmentAllocationCandidate> {
+    let vessels = prepared.vessel_placements.values().map(|(_, decision)| decision);
+    let decisions = prepared.placement_decision.iter().chain(vessels);
+    decisions.filter_map(|decision| decision.allocation.as_ref()).flat_map(|allocation| &allocation.candidates)
+}
+
+/// What people call `machine`: its host, which of the host's ways it is where there are more, and
+/// whether the host is a dedicated box.
+fn machine_label(machines: &BTreeMap<String, Machine>, machine: &Machine) -> Option<String> {
+    if machine.host.is_empty() {
+        return None;
+    }
+    let shared = machines.values().filter(|other| other.host == machine.host).count() > 1;
+    let about: Vec<&str> = shared.then_some(machine.way.as_str()).into_iter().chain(machine.dedicated.then_some("dedicated box")).collect();
+    Some(if about.is_empty() { machine.host.clone() } else { format!("{} ({})", machine.host, about.join(", ")) })
 }
 
 /// The first role chosen for `capability`.
@@ -409,7 +537,8 @@ fn role_of(log: &PreviewLog, capability: &str) -> Option<String> {
 /// Each requester's account, and why the start would refuse it.
 fn account_fields(accounts: Option<Result<AccountAlternatives, String>>) -> (Vec<PreviewField>, Vec<PreviewRefusal>) {
     let (mut fields, mut refusals) = (Vec::new(), Vec::new());
-    let refusal = |role: Option<&String>, reason| PreviewRefusal { field: Some("account".into()), role: role.cloned(), reason };
+    let refusal =
+        |role: Option<&String>, reason| PreviewRefusal { field: Some("account".into()), role: role.cloned(), reason, ..Default::default() };
     let AccountAlternatives { alternatives, judged, pins } = match accounts {
         Some(Ok(accounts)) => accounts,
         Some(Err(reason)) => return (fields, vec![refusal(None, reason)]),
@@ -496,6 +625,7 @@ async fn workflow_field(
     intent: &ConvoyStartIntent,
     prepared: Option<&PreparedConvoyAdmission>,
     cascade: Option<&ResolvedCascade>,
+    projects: &[ResourceObject<Project>],
     templates: &dyn KindListed<WorkflowTemplate>,
     namespace: &str,
 ) -> PreviewField {
@@ -528,25 +658,46 @@ async fn workflow_field(
     });
     let mut options: BTreeMap<String, (usize, PreviewOption)> = BTreeMap::new();
     for (value, owner, spec) in builtins.chain(found) {
-        let start = spec.start.as_ref();
-        let option = PreviewOption {
-            value: value.clone(),
-            label: start.map(|start| start.label.clone()),
-            help: start.and_then(|start| start.help.clone()),
-            prompt: start.and_then(|start| start.prompt.clone()),
-            offered: Some(start.is_some()),
-            clashes: capability_clashes(intent, &spec),
-            refused: None,
-        };
         // A project's own workflow wins over a builtin of its name, and the nearest project's (the
         // chain's last) over a farther one's, as a start finds it.
         let rank = owner.map_or(0, |owner| 1 + chain.iter().position(|held| *held == owner).unwrap_or(0));
         if options.get(&value).is_none_or(|(held, _)| *held < rank) {
+            let option = workflow_option(intent, &value, &spec);
             options.insert(value, (rank, option));
+        }
+    }
+    // What a start would use, and what it would use were none chosen, may be the fleet's own
+    // workflow: no project's, and no builtin.
+    let nearest_default = chain.iter().rev().find_map(|name| {
+        let project = projects.iter().find(|project| project.metadata.name == *name)?;
+        Some(project.spec.default_workflow_ref.clone()).filter(|default| !default.is_empty())
+    });
+    for value in workflow.value.as_str().map(str::to_owned).into_iter().chain(nearest_default) {
+        if options.contains_key(&value) {
+            continue;
+        }
+        if let Ok(template) = templates.get(namespace, &value).await {
+            if !template.metadata.annotations.contains_key(MATERIALIZED_PROJECT_ANNOTATION) {
+                let option = workflow_option(intent, &value, &template.spec);
+                options.insert(value, (0, option));
+            }
         }
     }
     workflow.options = options.into_values().map(|(_, option)| option).collect();
     workflow
+}
+
+fn workflow_option(intent: &ConvoyStartIntent, value: &str, spec: &WorkflowTemplateSpec) -> PreviewOption {
+    let start = spec.start.as_ref();
+    PreviewOption {
+        value: value.to_owned(),
+        label: start.map(|start| start.label.clone()),
+        help: start.and_then(|start| start.help.clone()),
+        prompt: start.and_then(|start| start.prompt.clone()),
+        offered: Some(start.is_some()),
+        clashes: capability_clashes(intent, spec),
+        ..Default::default()
+    }
 }
 
 /// A workflow without an agent of each capability the request pins clashes with that pin.
@@ -615,14 +766,13 @@ fn role_fields(
                 clashes.push(clash_with("account", &role.role, reason));
             }
             // Refused whatever else is chosen, unless that is by a choice it clashes with.
-            let refused = clashes
-                .is_empty()
-                .then(|| crate::agent_draw::harness_refusal(weights, name, drawing.surface, &declared_shapes, accounts))
-                .flatten();
+            let refused =
+                clashes.is_empty().then(|| crate::agent_draw::harness_refusal(name, drawing.surface, &declared_shapes, accounts)).flatten();
             if let Some(reason) = machine_clashes.harnesses.get(&(role.capability.clone(), name.clone())).filter(|_| refused.is_none()) {
                 clashes.push(PreviewClash { field: "placement".into(), role: None, reason: reason.clone() });
             }
-            PreviewOption { value: name.clone(), clashes, refused, ..Default::default() }
+            let never_drawn = crate::agent_draw::harness_never_drawn(weights, name);
+            PreviewOption { value: name.clone(), clashes, refused, never_drawn, ..Default::default() }
         })
         .collect();
     if let Some(requested) = requested_harness.filter(|harness| !weights.harnesses.contains_key(*harness)) {
@@ -645,9 +795,18 @@ fn role_fields(
                 .and_then(|harness| crate::agent_draw::clash(weights, harness, Some(family), None, &declared_shapes))
                 .map(|reason| clash_with("harness", &role.role, reason));
             let refused = (clash.is_none() && !account_pinned)
-                .then(|| crate::agent_draw::model_refusal(weights, &role.capability, family, drawing.surface, &declared_shapes, accounts))
+                .then(|| crate::agent_draw::model_refusal(weights, family, drawing.surface, &declared_shapes, accounts))
                 .flatten();
-            PreviewOption { value: family.clone(), clashes: clash.into_iter().collect(), refused, ..Default::default() }
+            let never_drawn = crate::agent_draw::model_never_drawn(weights, &role.capability, family);
+            let harness = crate::agent_draw::harness_for(weights, family, drawing.surface, &declared_shapes, accounts).map(str::to_owned);
+            PreviewOption {
+                value: family.clone(),
+                clashes: clash.into_iter().collect(),
+                refused,
+                never_drawn,
+                harness,
+                ..Default::default()
+            }
         })
         .collect();
     if let Some(requested) = requested_model.filter(|model| !crate::agent_draw::known_model(weights, model)) {
@@ -704,22 +863,13 @@ fn placement_field(
     clashes: &MachineClashes,
 ) -> PreviewField {
     let mut placement = field("placement", None, "Machine");
-    // A host that takes one kind is known by its name alone.
-    let label = |machine: &Machine| {
-        let shared = machines.values().filter(|other| other.host == machine.host).count() > 1;
-        match (machine.host.is_empty(), shared) {
-            (true, _) => None,
-            (false, true) => Some(format!("{} ({})", machine.host, machine.way)),
-            (false, false) => Some(machine.host.clone()),
-        }
-    };
     placement.options = machines
         .iter()
         .map(|(kind, machine)| {
             let clash = clashes.machines.get(kind);
             PreviewOption {
                 value: kind.clone(),
-                label: label(machine),
+                label: machine_label(machines, machine),
                 help: machine.condition.clone(),
                 clashes: clash
                     .iter()

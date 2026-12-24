@@ -113,10 +113,16 @@ fn item(value: String, description: Option<String>) -> CompletionItem {
     CompletionItem { value, description }
 }
 
-/// An option offered as `value`: described by its clashes or its refusal when it has any, else by
+/// An option offered as `value`: described by its clashes, its refusal or why it is never drawn when it has any, else by
 /// `described`.
 fn option_item(value: String, option: &PreviewOption, described: Option<String>) -> CompletionItem {
-    let against: Vec<&str> = option.clashes.iter().map(|clash| clash.reason.as_str()).chain(option.refused.as_deref()).collect();
+    let against: Vec<&str> = option
+        .clashes
+        .iter()
+        .map(|clash| clash.reason.as_str())
+        .chain(option.refused.as_deref())
+        .chain(option.never_drawn.as_deref())
+        .collect();
     item(value, if against.is_empty() { described } else { Some(against.join("; ")) })
 }
 

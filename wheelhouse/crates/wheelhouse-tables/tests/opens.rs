@@ -288,3 +288,42 @@ fn a_seat_shows_its_latest_launch_while_both_run() {
     assert_eq!(keys, [member("coder")]);
     assert_eq!(opens(&mut fleet, workspace, &member("coder")), conversing());
 }
+
+/// A crew that is over says so where its terminal would be, a failed one
+/// with the reason flotilla published, and none promises to connect.
+#[test]
+fn a_crew_that_failed_or_finished_says_so_in_place_of_its_terminal() {
+    let words = |fleet: &Fleet, workspace| {
+        let slots = fleet.sidebar.slots(workspace).unwrap();
+        let [slot] = &slots[..] else { panic!("one slot: {slots:?}") };
+        let wait = fleet.sidebar.slot_wait(workspace, &slot.key).unwrap();
+        (wait.title().unwrap_or_default().to_owned(), wait.detail().unwrap_or_default())
+    };
+    let failed = || {
+        let mut convoy = convoy("c1", "wheelhouse", "coder", "Failed");
+        convoy["status.message"] = json!("codex exited before it was ready");
+        convoy
+    };
+    let said = ("This crew failed".to_owned(), "codex exited before it was ready".to_owned());
+
+    let mut fleet = crewed();
+    let subject = fleet.entity("convoy", "project:wheelhouse/convoy:c1");
+    let workspace = open(&mut fleet, &subject);
+    assert_eq!(words(&fleet, workspace), Default::default(), "one still coming keeps the terminal's own words");
+    fleet.upsert("agent_session", json!(["feta", "s1"]), session("s1", "c1", "coder", "Ended"));
+    let (title, detail) = words(&fleet, workspace);
+    assert_eq!(title, "This session has ended", "its convoy may launch another");
+    assert!(!detail.contains("connect"), "{detail}");
+    fleet.upsert("convoys", json!(["c1"]), failed());
+    assert_eq!(words(&fleet, workspace), said);
+
+    // One that failed before it had a session.
+    let mut fleet = Fleet::new();
+    fleet.rows("projects", vec![project("wheelhouse", "Wheelhouse")]);
+    fleet.rows("convoys", vec![failed()]);
+    let subject = fleet.entity("convoy", "project:wheelhouse/convoy:c1");
+    let workspace = open(&mut fleet, &subject);
+    assert_eq!(words(&fleet, workspace), said);
+    fleet.upsert("convoys", json!(["c1"]), convoy("c1", "wheelhouse", "coder", "Landed"));
+    assert_eq!(words(&fleet, workspace).0, "This crew has finished");
+}
