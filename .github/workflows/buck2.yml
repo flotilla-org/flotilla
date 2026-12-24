@@ -52,6 +52,7 @@ jobs:
       attempt: ${{ steps.base.outputs.attempt }}
       rust-macos: ${{ steps.platforms.outputs.macos }}
       rust-windows: ${{ steps.platforms.outputs.windows }}
+      prism-windows: ${{ steps.platforms.outputs.prism-windows }}
       shards: ${{ steps.shards.outputs.shards }}
     steps:
       - uses: actions/checkout@v4
@@ -144,6 +145,7 @@ jobs:
           fi
           echo "windows=$windows" | tee -a "$GITHUB_OUTPUT"
           echo "macos=$macos" | tee -a "$GITHUB_OUTPUT"
+          echo "prism-windows=$(python3 buck2/platform_tests.py windows-prism --base "$BASE" --any)" | tee -a "$GITHUB_OUTPUT"
       # The Linux tests and targets the change can affect, split into the test
       # jobs by what each took in earlier runs (buck2/test_shards.py, #5292).
       # With the ci:full label, a pull request's are all of them. A staging
@@ -928,6 +930,62 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: buck2-event-logs-rust-windows
+          path: ${{ runner.temp }}/buck2-logs
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # Prism's visual check on DX12, drawn by WARP (#5404): naga's HLSL and
+  # wgpu's DX12 code, which no other job runs. Only when the change can affect
+  # Prism (buck2/platform_tests.py's windows-prism table), and in a job of its
+  # own, as it takes about ten minutes.
+  prism-windows:
+    name: 'Buck2: Prism on DX12 (WARP)'
+    needs: select
+    if: needs.select.outputs.prism-windows == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      MSYS2_ARG_CONV_EXCL: "//"
+    steps:
+      - name: Check out without line-ending conversion, with long paths
+        run: |
+          git config --global core.autocrlf false
+          git config --global core.longpaths true
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install the pinned Rust toolchain
+        shell: bash
+        run: rustc --version
+      - run: buck2/fetch-tools.sh
+        shell: bash
+      - name: No incremental cache
+        shell: bash
+        run: printf '[flotilla]\nincremental = false\n' >> .buckconfig.local
+      - name: The visual check on WARP
+        shell: bash
+        env:
+          BASE: ${{ needs.select.outputs.base }}
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          echo "BUCK2_SINCE=$(date +%s)" >> "$GITHUB_ENV"
+          start=$(date +%s)
+          python buck2/platform_tests.py windows-prism --base "$BASE" --run
+          echo "Prism on DX12: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
+      - name: 'Timing: Buck2'
+        if: ${{ !cancelled() && env.BUCK2_SINCE != '' }}
+        shell: bash
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          python buck2/timing.py --since "$BUCK2_SINCE" --copy-to "$RUNNER_TEMP/buck2-logs" --summary "$GITHUB_STEP_SUMMARY"
+      - name: Upload the Buck2 event logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: buck2-event-logs-prism-windows
           path: ${{ runner.temp }}/buck2-logs
           if-no-files-found: ignore
           retention-days: 14

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """What CI checks on macOS and Windows, and which of it a change selects (#5004).
 
-    buck2/platform_tests.py OS [--base REV]        # OS: macos or windows
+    buck2/platform_tests.py OS [--base REV]        # OS: macos, windows or windows-prism
     buck2/platform_tests.py OS --run [--base REV]  # and run it
 
 Linux checks every crate (buck2.yml's Format, Clippy and Test jobs). macOS
@@ -125,9 +125,22 @@ PLATFORMS = {
             ("//flotilla:flotilla-manifest-unittest", ["sink::tests::"]),
         ],
     },
+    # Prism's visual check on DX12, drawn by WARP (prism/targets.bzl, #5404):
+    # naga's HLSL and wgpu's DX12 code, which Linux and macOS never run. A job
+    # of its own on Windows, beside the one above, as it takes about ten
+    # minutes; the staging lane does not wait for it.
+    "windows-prism": {
+        "host": "windows",
+        "timeout": 1800,
+        "clippy": [],
+        "build": [],
+        "test": [("//prism:dx12-visual", [])],
+    },
 }
 
 RUST = 'kind("rust_library|rust_binary|rust_test", {})'
+# What a change can affect: those, and the script_tests a table names.
+AFFECTED = 'kind("rust_library|rust_binary|rust_test|script_test", {})'
 
 # Variables a provisioning step sets for the tests: Buck's test runner passes
 # them neither from the caller's environment nor from its daemon's.
@@ -176,13 +189,13 @@ def compatible(query):
 
 def select(os_name, base):
     global OS
-    OS = os_name
     table = PLATFORMS[os_name]
+    OS = table.get("host", os_name)
     members = packages()
     affected = None
     if base:
         # A change to what this OS runs, or to how it runs it, runs it all.
-        affected = affected_tests.affected(base, "HEAD", RUST, ("buck2/platform_tests.py", "buck2/lint.py"))
+        affected = affected_tests.affected(base, "HEAD", AFFECTED, ("buck2/platform_tests.py", "buck2/lint.py"))
     def keep(targets):
         return sorted(t for t in targets if affected is None or t in affected)
     plain = lambda entries: [e for e in entries if isinstance(e, str)]
@@ -215,6 +228,7 @@ def main():
     parser.add_argument("--any", action="store_true", help="print true or false: whether anything is selected")
     args = parser.parse_args()
     clippy, build, tests, filtered = select(args.os, args.base)
+    timeout = str(PLATFORMS[args.os].get("timeout", 900))
     if args.any:
         print("true" if clippy or build or tests or filtered else "false")
         return 0
@@ -241,7 +255,7 @@ def main():
         # As buck2.yml's Linux test jobs: Buck runs a test binary per core, so
         # two harness threads each keep the runner busy without starving the
         # tests that time themselves.
-        executor = ["--", "--timeout", "900", "--env", "RUST_TEST_THREADS=2"]
+        executor = ["--", "--timeout", timeout, "--env", "RUST_TEST_THREADS=2"]
         for name in PASS_ENV:
             if os.environ.get(name):
                 executor += ["--env", f"{name}={os.environ[name]}"]
