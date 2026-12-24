@@ -163,6 +163,28 @@ fn a_wait_outlives_its_server_and_says_so() {
     assert_eq!(said.matches("lost its server").count(), 1, "{said}");
 }
 
+// Someone else may answer first and the agent ask for something new meanwhile:
+// an answer meant for the request read is refused, and never approves the next.
+#[test]
+fn an_answer_to_a_request_already_answered_leaves_the_newer_one_open() {
+    let served = served("--thread t1");
+    let hinted = |out: &str| -> String {
+        let line = out.lines().find_map(|line| line.strip_prefix("answer: ")).unwrap_or_else(|| panic!("no answer line: {out}"));
+        line.split(' ').skip_while(|word| *word != "--id").nth(1).expect("it names the request").to_owned()
+    };
+    let first = hinted(&ran(&served, "send", &["ask", "--wait"]).out);
+    assert_eq!(ran(&served, "answer", &["--id", &first, "approve"]).code, 0);
+    let second = hinted(&ran(&served, "send", &["ask", "--wait"]).out);
+    assert_ne!(first, second);
+
+    let late = ran(&served, "answer", &["--id", &first, "approve"]);
+    assert_eq!((late.code, late.out.as_str()), (1, ""), "{}", late.err);
+    let still = ran(&served, "wait", &[]);
+    assert_eq!((still.code, hinted(&still.out)), (3, second.clone()));
+    let followed = ran(&served, "follow", &["--until", "needs-input"]);
+    assert_eq!((followed.code, hinted(&followed.out)), (3, second));
+}
+
 // What can't be done is an error, never an exit code that reads as a moment.
 #[test]
 fn a_refusal_exits_with_1() {

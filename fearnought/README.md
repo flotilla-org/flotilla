@@ -38,9 +38,14 @@ A target is a crew's address (`flotilla/convoy-12#345/work/coder`, or a part of 
 fearnought send "$crew" 'Run the tests and fix what fails' --wait --timeout 1800
 case $? in
   0) fearnought read "$crew" --items 1 ;;
-  3) fearnought answer "$crew" approve ;;
+  3) echo 'it asks for a decision, above; whoever makes it runs the "answer:" line' >&2; exit 3 ;;
+  *) exit 1 ;;
 esac
 ```
+
+When a conversation needs input, `wait`, `follow` and `send --wait` print what it asks, in full, and an `answer:` line that names the request by its id. Read what is asked before answering, and answer with that `--id`: it is refused once someone else has answered, where an `answer` without it goes to whatever is open by then.
+
+`wait` answers for where the conversation stands now. Run just after a separate `send`, it can still find the turn before: Codex, for one, takes a message before it starts the turn, and until then the conversation reads as idle. Use `send --wait`, which waits for the message itself.
 
 ## License
 

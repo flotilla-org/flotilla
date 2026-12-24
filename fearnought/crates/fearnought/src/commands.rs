@@ -6,7 +6,9 @@ use std::thread::scope;
 use std::time::{Duration, Instant};
 
 use clap::{Args, Subcommand, ValueEnum};
-use conversation_events::{write as write_events, Event, Hello, Interrupt, Outcome, Page, ResumeEntry, ResumeStatus, Snapshot, CONTRACT};
+use conversation_events::{
+    write as write_events, Event, Hello, Interrupt, Outcome, Page, ResumeEntry, ResumeStatus, RunFinished, Snapshot, CONTRACT,
+};
 use fearnought_client::{Endpoint, Moment, Route, Standing, Step, Tail, Thread};
 use serde_json::{from_slice, json, to_value, Value};
 use uuid::Uuid;
@@ -38,6 +40,10 @@ pub enum Command {
     /// Show a conversation as it goes on
     Follow(Follow),
     /// Wait until a conversation is idle, needs input or has failed; the exit code says which
+    ///
+    /// It answers for where the conversation stands now. Just after a separate `send`, that can
+    /// still be the turn before: a harness may take a message before it starts on it. To wait for
+    /// what comes of a message, use `send --wait`.
     Wait(Wait),
     /// Send a message to a conversation
     Send(Send),
@@ -167,7 +173,10 @@ pub struct Answer {
     /// Decline to answer
     #[arg(long, conflicts_with = "answers")]
     dismiss: bool,
-    /// Which approval or question, where it waits on several
+    /// Which approval or question: refused if it is no longer open
+    ///
+    /// Give it whenever what is asked was read earlier: without it, the answer goes to whatever is
+    /// open now, which may be something newer.
     #[arg(long, value_name = "ID")]
     id: Option<String>,
 }
@@ -325,6 +334,13 @@ impl Target {
         let thread = self.thread.as_ref().map(|thread| format!(" --thread {thread}")).unwrap_or_default();
         format!("fearnought {verb} {}{thread}", quoted(&self.target))
     }
+}
+
+/// How to answer each of `interrupts`, by its id: what is open by the time
+/// someone has read this may be something else.
+fn answers(target: &Target, interrupts: &[Interrupt]) -> String {
+    let verb = target.command("answer");
+    interrupts.iter().map(|interrupt| format!("answer: {verb} --id {} ANSWER\n", quoted(&interrupt.id))).collect()
 }
 
 fn quoted(word: &str) -> String {
@@ -533,14 +549,21 @@ fn follow(args: &Follow) -> Done {
     if json {
         say_page(&page, &conversation.thread)?;
     } else {
-        say(&page_text(&mut transcript, &cut, &page))?;
+        let open = tail.standing().map(|standing| answers(&args.target, standing.interrupts())).unwrap_or_default();
+        say(&(page_text(&mut transcript, &cut, &page) + &open))?;
     }
     let reached = |tail: &Tail| tail.standing().and_then(|standing| at(standing, &args.until)).filter(|_| !args.until.is_empty());
     let step = |event: &Event| {
         if json {
             say_events([event])
         } else {
-            say(&transcript.push(event))
+            let asked = match event {
+                Event::RunFinished(RunFinished { outcome: Some(Outcome::Interrupt { interrupts }), .. }) => {
+                    answers(&args.target, interrupts)
+                }
+                _ => String::new(),
+            };
+            say(&(transcript.push(event) + &asked))
         }
     };
     match until(&mut tail, deadline, reached, step)? {
@@ -617,7 +640,7 @@ fn arrived(target: &Target, tail: &Tail, transcript: &Transcript, reached: Optio
         Until::NeedsInput => {
             text.push('\n');
             text.push_str(&transcript.waiting(standing.interrupts()));
-            text.push_str(&format!("answer: {} ANSWER\n", target.command("answer")));
+            text.push_str(&answers(target, standing.interrupts()));
         }
     }
     say(&text)?;
