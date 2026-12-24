@@ -544,7 +544,7 @@ spec:
   pool: cleat
   cost_class: owned_idle
   realisation: drydock
-  drydock: { scope: "drydock:lab", name: "drydock/api" }
+  drydock: { scope: "tender/3f1c…", name: "drydock/api" }   # `tender identity` on drydockd's host
   provider: feta-docker
   image: registry.example/crew@sha256:...
   size: { cpus: 4, memory_bytes: 8589934592 }   # docker_engine takes no disk_bytes
@@ -559,7 +559,7 @@ its instances:
 ```toml
 [[drydock.drydockd]]
 socket = "/home/fleet/.config/drydock/run/drydock.sock"
-publication = { scope = "drydock:lab", name = "drydock/api" }
+publication = { name = "drydock/api" }   # as its own [publication] says
 
 [drydock.provider.feta-docker]
 lab_reach = { hostname = "feta", port = 2222 }
@@ -567,8 +567,14 @@ capture = { purser = "lab" }
 ```
 
 The publication is the one drydockd makes itself, to the audience its own
-`[publication]` table names (`drydock/README.md`, "Callers"); a `scope` other
-than its Tender instance's needs a grant there. flotillad reaches a drydockd on
+`[publication]` table names (`drydock/README.md`, "Callers"). Without `scope`, in
+both files, it is that of this host's own Tender instance, `tender/<fingerprint>`,
+which needs no grant. Tender refuses any other `scope`, such as `drydock:lab`,
+without a `[[grant]]` in its `config.toml`, and then no other home reaches the
+drydockd: `setup-fleet-host --check` says so. For a publication without `scope`
+flotillad asks Tender, waiting up to a minute for it when it starts; a Tender that
+does not answer is the host condition `Drydockd/Publication`, and no drydock kind
+is placed on those instances until flotillad's next start. flotillad reaches a drydockd on
 its own host through the socket, as its local caller, and sees and destroys that
 caller's environments alone.
 
@@ -1661,6 +1667,16 @@ on the GitHub App `CredentialSpec` to its REST bot login, such as
 declaration to recognize their address markers. Project-map credential
 manifests that author GitHub App credentials must add this field in the same
 roll; old stored specs still decode without it.
+
+A crew's commits are by the bot of the App whose credential it holds. flotillad asks
+GitHub for that bot with the App's own installation token, which returns the login and
+the user id its address needs (`<id>+<login>@users.noreply.github.com`), once per
+installation while it runs, so there is nothing to set; a delivery whose look-up fails
+is retried like any other. A crew that holds no GitHub App credential commits as
+`flotilla-crew <flotilla-crew@flotilla.invalid>`, which no forge links to an account.
+The identity is delivered as Git's four `GIT_AUTHOR_*` and `GIT_COMMITTER_*` variables
+and in the crew's Git configuration, and a session's declared environment does not
+replace it.
 
 A crew's issue can live in a GitHub repository its code token does not reach: a
 convoy dispatched with `--issue-scope flotilla-org/wheelhouse` for a project whose

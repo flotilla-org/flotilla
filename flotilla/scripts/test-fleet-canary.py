@@ -19,8 +19,8 @@ spec = importlib.util.spec_from_file_location('fleet_canary', Path(__file__).wit
 canary = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(canary)
 
-CREW_NAME = 'flotilla-crew[bot]'
-CREW_EMAIL = '309902803+flotilla-crew[bot]@users.noreply.github.com'
+CREW_NAME = 'flotilla-crew'
+CREW_EMAIL = 'flotilla-crew@flotilla.invalid'
 # Live crews receive identity and Git settings through environment injection;
 # user.name/user.email are empty in the repository config.
 REPORT = {'environment': {

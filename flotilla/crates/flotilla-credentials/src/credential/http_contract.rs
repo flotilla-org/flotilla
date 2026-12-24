@@ -103,10 +103,21 @@ async fn resolve(headers: HeaderMap) -> (StatusCode, String) {
     }
 }
 
+// GraphQL takes the installation token, not the App's JWT, and answers for whoever holds it.
+async fn viewer(headers: HeaderMap, body: Bytes) -> (StatusCode, String) {
+    let sent = |name: &str| headers.get(name).and_then(|value| value.to_str().ok()).unwrap_or_default();
+    let query: Value = serde_json::from_slice(&body).unwrap_or_default();
+    if sent("user-agent").is_empty() || sent("authorization") != "Bearer stand-in-token" || !query["query"].is_string() {
+        return (StatusCode::UNAUTHORIZED, r#"{"message":"Bad credentials"}"#.into());
+    }
+    (StatusCode::OK, json!({"data":{"viewer":{"login":"example-crew[bot]","databaseId":7}}}).to_string())
+}
+
 async fn stand_in() -> StandIn {
     let router = Router::new()
         .route("/app/installations/9876/access_tokens", post(receive))
-        .route("/repos/example/flotilla/installation", get(resolve));
+        .route("/repos/example/flotilla/installation", get(resolve))
+        .route("/graphql", post(viewer));
     StandIn::start("https://api.github.com", router).await
 }
 
@@ -126,6 +137,7 @@ async fn github_app_mint_satisfies_http_contract() {
         env: Arc::new(TestEnvVars::default()),
         http: server.http.clone(),
         clock: Arc::new(VirtualClock::new(DateTime::from_timestamp(NOW, 0).expect("fixed clock"))),
+        bots: Default::default(),
     };
     assert_eq!(
         minter
@@ -165,6 +177,9 @@ async fn github_app_mint_satisfies_http_contract() {
         assert_eq!(token.value, "stand-in-token");
         assert_eq!(token.expires_at, "2026-10-04T01:00:00Z".parse::<DateTime<Utc>>().expect("expiry"));
     }
+    // A refused look-up is an error, not an identity, and is asked again.
+    assert!(minter.bot(9876, "revoked").await.is_err());
+    assert!(minter.bot(9876, "stand-in-token").await.is_ok());
 }
 
 // The stand-in must refuse each missing header/claim, invalid signature, timing

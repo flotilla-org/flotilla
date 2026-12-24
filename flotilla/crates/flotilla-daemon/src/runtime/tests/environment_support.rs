@@ -319,6 +319,8 @@ impl CommandRunner for CredentialInteriorRunner {
                 // This runner stands in for the contained process boundary;
                 // real scratch copying and credential links are tested in agent_material.
                 || (cmd == "sh" && args.contains(&"flotilla-harness-home"))
+                || (cmd == "sh" && args.contains(&"flotilla-github-app-preflight"))
+                || (cmd == "sh" && args.contains(&"flotilla-github-app-git-preflight"))
                 || (cmd == "sh" && args.contains(&"flotilla-requester-home"))
                 || (cmd == "sh" && args.contains(&"flotilla-create-dir"))
                 || (cmd == "sh" && args.contains(&"flotilla-symlink"))
@@ -333,6 +335,9 @@ impl CommandRunner for CredentialInteriorRunner {
         if cmd == "sh" && args == ["-c", "command -v claude"] {
             let available = self.0.exists("claude", &[]).await;
             return Ok(CommandOutput { stdout: "/tools/claude".into(), stderr: String::new(), exit_code: Some(i32::from(!available)) });
+        }
+        if cmd == "sh" && args == ["-c", "command -v gh"] {
+            return Ok(CommandOutput { stdout: "/tools/gh".into(), stderr: String::new(), exit_code: Some(0) });
         }
         self.0.run_output(cmd, args, cwd, label).await
     }
