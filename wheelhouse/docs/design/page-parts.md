@@ -35,6 +35,7 @@ the parts grow with the font.
 | `control_h`, `row_h` | A button or chip; a menu row, with what the look adds to a row |
 | `on_ground`, `ground` | Whether panels sit on a ground, and its colour: the theme's `ground background`, or one made from its `background` |
 | `surface`, `surface_faint` | A card, and a fainter one (a prompt not yet sent) |
+| `edge` | The one-pixel edge of a card and an unselected tile: a small step from `surface` toward the text, a little longer in a dark theme |
 | `raised`, `raised_rule` | A menu and its edge, above the page and a card: on a ground in a dark theme, a step from the page toward the text; otherwise the theme's selected-tab fill, lifted past a card's in a dark theme |
 | `muted` | All secondary text, one opaque grey: the least step from the page toward the text that reads at 4.5:1 on a card |
 | `waiting` | A value that may be about to change, until the answer to it is here |
@@ -46,8 +47,7 @@ the parts grow with the font.
 
 The theme's colours are linear. `muted` and `raised_rule` are steps as the
 eye sees them, so they look the same distance apart in a light theme and a
-dark one. So is the one-pixel edge of a card and of a tile
-(`uishell_look_edge`): a small step from its own fill toward the text.
+dark one.
 
 The window has a look of its own (the `look` setting: Cards or Classic),
 which sets the defaults of the settings that shape panels, tabs, rows and

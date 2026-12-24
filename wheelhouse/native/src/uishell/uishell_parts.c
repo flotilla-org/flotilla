@@ -101,6 +101,8 @@ uishell_look_from_font(FNT_Tag font, F32 size)
   }
   l.waiting = uishell_look_mix_seen(l.surface, l.muted, 0.55f);
   l.surface_faint = mix_4f32(l.background, l.text, 0.035f);
+  // The eye needs a longer step to see a line on a dark fill.
+  l.edge = uishell_look_mix_seen(l.surface, l.text, uishell_look_luminance(l.background) < 0.2f ? 0.14f : 0.1f);
   // The theme's selected tab is its surface raised over the tab bar. A dark
   // theme's is near a card's fill, so it is lifted past it.
   l.raised = uishell_look_theme_color(str8_lit("tab"), str8_lit("background"));
@@ -126,13 +128,6 @@ uishell_look_from_font(FNT_Tag font, F32 size)
   for(U32 i = 0; i < 10 && uishell_look_contrast(l.refusal, l.surface) < 4.5f; i += 1) { l.refusal = uishell_look_mix_seen(l.refusal, l.text, 0.15f); }
   l.focus = l.text;
   return l;
-}
-
-// The edge of a box filled with `fill`: a step toward the text.
-internal Vec4F32
-uishell_look_edge(UIShell_Look *l, Vec4F32 fill)
-{
-  return uishell_look_mix_seen(fill, l->text, 0.1f);
 }
 
 internal UIShell_Look
@@ -315,7 +310,7 @@ uishell_card(UIShell_Look *l, UI_Box *parent, Rng2F32 rect, Vec4F32 color, Strin
   UI_Box *card = &ui_nil_box;
   UI_Parent(parent) UI_Rect(rect) UI_Focus(focus ? UI_FocusKind_On : UI_FocusKind_Null) UI_CornerRadius(l->radius_card) UI_BackgroundColor(color)
   {
-    ui_set_next_border_color(uishell_look_edge(l, color));
+    ui_set_next_border_color(l->edge);
     card = ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawBorder|(focus ? UI_BoxFlag_DefaultFocusNav : 0)|
                                      UI_BoxFlag_DisableFocusOverlay|UI_BoxFlag_DisableFocusBorder, "###%S_card", id);
   }
@@ -1031,7 +1026,7 @@ uishell_tile(UIShell_Look *l, Rng2F32 rect, String8 title, String8 line, String8
   UI_Box *tile = &ui_nil_box;
   UI_Rect(rect) UI_CornerRadius(l->radius_card) UI_BackgroundColor(selected ? l->hover : l->surface) UI_ChildLayoutAxis(Axis2_Y)
   {
-    ui_set_next_border_color(selected ? l->accent : uishell_look_edge(l, l->surface));
+    ui_set_next_border_color(selected ? l->accent : l->edge);
     tile = ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_Clickable|UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawHotEffects|UI_BoxFlag_DrawActiveEffects|
                                      UI_BoxFlag_DrawBorder|UI_BoxFlag_DisableFocusOverlay|UI_BoxFlag_DisableFocusBorder,
                                      "###%S_tile", id);

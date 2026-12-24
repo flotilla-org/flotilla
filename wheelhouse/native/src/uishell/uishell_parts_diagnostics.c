@@ -575,7 +575,7 @@ uishell_page_parts_diagnostics(RD_WindowState *ws)
         for EachElement(i, edged)
         {
           F32 step = uishell_look_contrast(edged[i]->border_color, edged[i]->background_color);
-          subtle &= (edged[i]->flags & UI_BoxFlag_DrawBorder) && step > 1.05f && step < 1.6f;
+          subtle &= (edged[i]->flags & UI_BoxFlag_DrawBorder) && step > (t == 0 ? 1.35f : 1.05f) && step < 1.6f;
         }
         PartsCheck(subtle, push_str8f(scratch.arena, "%s: a card and a tile have an edge near their fill, and a selected tile the accent", theme).str);
         UI_Box *menu = uishell_parts_diag_box(str8_lit("###parts_reach_menu"));

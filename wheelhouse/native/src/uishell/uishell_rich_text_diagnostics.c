@@ -2675,7 +2675,8 @@ uishell_rt_diag_draw_boxes(UI_Box *root)
     }
     if(box->flags & UI_BoxFlag_DrawBorder)
     {
-      R_Rect2DInst *inst = dr_rect(pad_2f32(box->rect, 1.f), box->border_color, 0, 1.f, 1.f);
+      F32 soft = 0.5f/Max(1.f, dr_raster_scale());
+      R_Rect2DInst *inst = dr_rect(pad_2f32(box->rect, soft), box->border_color, 0, 1.f, soft);
       for EachIndex(c, Corner_COUNT) { inst->corner_radii[c] = ui_corner_radius_fit(box->rect, box->corner_radii[c]); }
     }
     if(box->flags & UI_BoxFlag_Clip)

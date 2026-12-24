@@ -42,6 +42,8 @@ struct UIShell_Look
   Vec4F32 waiting;
   Vec4F32 surface;
   Vec4F32 surface_faint;
+  // A card's and an unselected tile's.
+  Vec4F32 edge;
   // Above the page and a card: a menu.
   Vec4F32 raised;
   Vec4F32 raised_rule;
