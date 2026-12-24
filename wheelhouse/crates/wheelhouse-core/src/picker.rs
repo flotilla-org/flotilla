@@ -145,25 +145,31 @@ impl ConvoyStart {
     }
 
     /// The start of convoy `name`, not attaching: the workspace shows the convoy.
-    pub fn argv(&self, name: &str) -> Vec<String> {
-        let mut argv = self.flags();
+    /// `daemon` is the one it goes to, as `flotilla`'s arguments.
+    pub fn argv(&self, daemon: &[String], name: &str) -> Vec<String> {
+        let mut argv = self.flags(daemon);
         argv.extend([format!("--name={name}"), "--no-attach".into()]);
         argv
     }
 
     /// The same start for a person to run in a shell.
-    pub fn command(&self) -> String {
-        self.flags().iter().map(|word| shell_word(word)).collect::<Vec<_>>().join(" ")
+    pub fn command(&self, daemon: &[String]) -> String {
+        self.flags(daemon).iter().map(|word| shell_word(word)).collect::<Vec<_>>().join(" ")
     }
 
     // `--flag=value` throughout: a message may begin with a dash.
-    fn flags(&self) -> Vec<String> {
-        let mut argv = ["flotilla", "convoy", "start"].map(str::to_owned).to_vec();
+    fn flags(&self, daemon: &[String]) -> Vec<String> {
+        let mut argv = flotilla(daemon, ["convoy", "start"]);
         argv.extend([format!("--project={}", self.project), format!("--workflow={}", self.workflow)]);
         argv.push(format!("--instruction={}", self.brief));
         argv.extend(self.choices.flags());
         argv
     }
+}
+
+/// `flotilla` run with `args` against `daemon`, which its arguments name.
+pub(crate) fn flotilla<const N: usize>(daemon: &[String], args: [&str; N]) -> Vec<String> {
+    std::iter::once("flotilla".to_owned()).chain(daemon.iter().cloned()).chain(args.map(str::to_owned)).collect()
 }
 
 /// How long the words of a convoy's name may be, before its tag.
@@ -210,6 +216,8 @@ struct Replaced {
 pub struct Form {
     /// The name of the project or group `+` was pressed in.
     place: String,
+    /// The daemon asked, as `flotilla`'s arguments.
+    daemon: Vec<String>,
     origin: Option<String>,
     project: Option<String>,
     workflow: Option<String>,
@@ -238,6 +246,7 @@ impl Form {
         };
         Self {
             place,
+            daemon: Vec::new(),
             origin,
             project: None,
             workflow: None,
@@ -252,6 +261,14 @@ impl Form {
             known: None,
             undone: BTreeMap::new(),
         }
+    }
+
+    /// Asks `daemon` from now on; true when it is another than before, whose
+    /// answers no longer count.
+    pub fn ask_at(&mut self, daemon: Vec<String>) -> bool {
+        let moved = self.daemon != daemon;
+        self.daemon = daemon;
+        moved
     }
 
     /// What to ask flotilla next, or nothing: the present choices first, then what undoing one the
@@ -413,7 +430,7 @@ impl Form {
 
     /// The start with `message` as a command to run.
     pub fn command(&self, message: &str) -> Option<String> {
-        self.written(message).map(|start| start.command())
+        self.written(message).map(|start| start.command(&self.daemon))
     }
 
     /// Goes to `workflow` in `project`, with the choices last made there: in this picker, else by
@@ -450,7 +467,7 @@ impl Form {
     }
 
     fn request(&self, without: Option<&str>) -> Request {
-        let mut request = ["flotilla", "convoy", "preview", "--json"].map(str::to_owned).to_vec();
+        let mut request = flotilla(&self.daemon, ["convoy", "preview", "--json"]);
         let project = self.project.as_ref().filter(|_| without != Some(PROJECT)).or(self.origin.as_ref());
         request.extend(project.map(|project| format!("--project={project}")));
         request.extend(self.workflow.as_ref().map(|workflow| format!("--workflow={workflow}")));

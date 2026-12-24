@@ -327,7 +327,7 @@ unless it has one:
 
 | Flag | Else | Effect |
 |---|---|---|
-| `--publication` | `WHEELHOUSE_PUBLICATION` | Subscribes to another host's flotillad, `tender/<fingerprint>:flotilla/http`. Required on Windows. |
+| `--publication` | `WHEELHOUSE_PUBLICATION` | Subscribes to another host's flotillad, `tender/<fingerprint>:flotilla/http/<fleet>/<home>`. Required on Windows. |
 | neither, nor a daemon | | Subscribes to Flotilla's own daemon on this machine. |
 | `--daemon` | `FLOTILLA_DAEMON` | Only what the UI's processes inherit. With no publication, the launcher says a daemon over ssh no longer subscribes the Dashboard, and adds no subscription. |
 
@@ -376,16 +376,16 @@ fake tables standing in for flotillad, by the behaviour harness
 
 Use CPython 3 (other Python interpreters are unsupported). flotillad doesn't run on
 Windows, so the Dashboard subscribes to another host's flotillad through Tender: the
-publication of its HTTP front door, `tender/<fingerprint>:flotilla/http`, as
+publication of its HTTP front door, `tender/<fingerprint>:flotilla/http/<fleet>/<home>`, as
 `tender bindings` lists it. Wheelhouse reads it at its Binding's named pipe; Tender
 must run on this machine, paired with that host.
 
 ```powershell
 # From a Developer PowerShell with the native build dependencies configured:
-scripts/run-daily-driver.ps1 --publication tender/<fingerprint>:flotilla/http --daemon ssh://udder
+scripts/run-daily-driver.ps1 --publication tender/<fingerprint>:flotilla/http/<fleet>/<home> --daemon ssh://udder
 # Reuse an existing Wheelhouse build:
 $env:WHEELHOUSE_BIN = 'C:\dev\wheelhouse\build\wheelhouse.exe'
-scripts/run-daily-driver.ps1 --no-build --publication tender/<fingerprint>:flotilla/http
+scripts/run-daily-driver.ps1 --no-build --publication tender/<fingerprint>:flotilla/http/<fleet>/<home>
 ```
 
 `--publication` overrides `WHEELHOUSE_PUBLICATION`; without either, the Windows
@@ -460,7 +460,7 @@ With `--andamento_socket`, a subscription to Flotilla's own daemon (`default`) r
 its described tables, which hold the whole fleet, over one connection to its socket
 (`FLOTILLA_DAEMON_SOCKET`, else `run/flotilla.sock` in Flotilla's config directory;
 `crates/wheelhouse-tables/src/provider.rs`). A subscription to another host's
-flotillad names its Tender publication, `tender/<fingerprint>:flotilla/http`, and is
+flotillad names its Tender publication, `tender/<fingerprint>:flotilla/http/<fleet>/<home>`, and is
 read at its Binding's Local Endpoint, a socket in Tender's runtime directory or a
 named pipe on Windows; Wheelhouse speaks no ssh. It follows Tender's change feed
 (`/v1/events`), and while the Binding isn't following the sidebar's footer says how
@@ -468,7 +468,14 @@ it stands: waiting (no Binding yet, no route to its host, its flotillad not answ
 Tender, or Tender not answering here) or failed (the publication withdrawn, or no
 longer admitting this machine). A subscription an older Dashboard saved with a daemon
 reached over ssh starts nothing, and says to subscribe to the host's publication
-instead. Every row of a table the listing
+instead.
+
+What a person does to a row (start, abandon, rename, attach) runs `flotilla` with the
+`--daemon` or `--socket` its subscription reads, so it happens in the row's own fleet and
+needs no default. A picker opened in no project uses the only subscription with projects;
+with several it leaves the choice to `flotilla` (`flotilla fleet use`).
+
+Every row of a table the listing
 marks as a subject table is an entity named by its subject address: its kind is the
 table's, or, where the table names none, its address's last segment's. Rows with
 the same subject are one entity, under every row their `parent` keys name, labelled

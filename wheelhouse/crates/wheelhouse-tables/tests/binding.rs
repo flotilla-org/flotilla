@@ -21,7 +21,7 @@ use tender_types::api::{BindingEntry, Event};
 use tender_types::{paths, BindingState, Fingerprint, Label, PublicationId, Route, UnavailableReason};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{broadcast, oneshot};
-use wheelhouse_core::Sidebar;
+use wheelhouse_core::{EntityRef, Sidebar};
 use wheelhouse_tables::{Binding, Provider};
 
 const PUBLICATION: &str = "tender/ab12:flotilla/http";
@@ -307,11 +307,15 @@ fn status(s: &'static str) -> impl Fn(&Remote) -> bool {
 }
 
 /// The provider dials the Binding's Local Endpoint and reads the fake
-/// flotillad's tables through it, with nothing to say.
+/// flotillad's tables through it, with nothing to say. What a person runs
+/// from a row reaches the same flotillad.
 #[test]
 fn the_provider_reads_a_remote_flotillads_tables_through_its_binding() {
     let mut remote = Remote::serve("reads", available(), |fake| fake);
     remote.until("the fleet", Remote::following);
+    let session = EntityRef::new(PROVIDER, "session", session_address("s1", "c1", "coder"));
+    let recipe = remote.sidebar.subject_text(&session, "action.primary.recipe").expect("it attaches");
+    assert!(recipe.starts_with(&format!("flotilla --daemon {PUBLICATION} attach ")), "{recipe}");
 }
 
 /// A Binding that isn't following says how it stands on the subscription,
