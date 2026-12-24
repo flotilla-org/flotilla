@@ -996,7 +996,7 @@ fn subject_lifecycle(subject: &EntityRef, facts: &ResolvedFacts, stale: bool) ->
         "convoy" | "session" if facts.contains_key(KEY_SUBJECT_STATE) => {
             let state = metadata_entry_text(facts, KEY_SUBJECT_STATE).unwrap_or_default().to_ascii_lowercase();
             match state.as_str() {
-                "landed" | "abandoned" | "cancelled" | "ended" => SubjectLifecycle::Ended,
+                "landed" | "abandoned" | "cancelled" | "ended" | "retired" => SubjectLifecycle::Ended,
                 // A live state proves a subject live only once it's declared,
                 // as a convoy's phase does below; until then it's unknown.
                 "pending" | "active" | "interrupted" | "landing" | "live" if declared => SubjectLifecycle::Live,
@@ -4831,20 +4831,23 @@ impl ControllerState {
             _ => None,
         };
         let own = self.entity_facts(shown);
-        let convoy = match own.get(KEY_SUBJECT_PARENT) {
+        let parent = match own.get(KEY_SUBJECT_PARENT) {
             Some(MetadataValue::EntityRefs(parents)) => parents.iter().find(|parent| parent.kind == "convoy"),
             _ => None,
         };
-        let convoy = convoy.filter(|_| shown.kind != "convoy").map_or_else(|| own.clone(), |convoy| self.entity_facts(convoy));
-        let state = |facts: &FactMap| text(facts, KEY_SUBJECT_STATE).unwrap_or_default().to_ascii_lowercase();
-        if state(&convoy) == "failed" {
-            return Some(WaitReason::Failed(text(&convoy, KEY_CONVOY_MESSAGE)));
+        let convoy = parent.filter(|_| shown.kind != "convoy").unwrap_or(shown);
+        let ended = |subject: &EntityRef| {
+            let facts = self.metadata.resolved(&EntityId::Entity(subject.clone()), self.now());
+            subject_lifecycle(subject, &facts, false) == SubjectLifecycle::Ended
+        };
+        let facts = self.entity_facts(convoy);
+        if text(&facts, KEY_SUBJECT_STATE).is_some_and(|state| state.eq_ignore_ascii_case("failed")) {
+            return Some(WaitReason::Failed(text(&facts, KEY_CONVOY_MESSAGE)));
         }
-        let over = |facts: &FactMap| matches!(state(facts).as_str(), "landed" | "abandoned" | "cancelled" | "ended" | "retired");
-        if over(&convoy) {
+        if convoy.kind == "convoy" && ended(convoy) {
             return Some(WaitReason::Finished);
         }
-        over(&own).then_some(WaitReason::Ended)
+        ended(shown).then_some(WaitReason::Ended)
     }
 
     /// `entity`'s live facts, by name.
