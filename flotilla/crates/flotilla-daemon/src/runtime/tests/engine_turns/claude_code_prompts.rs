@@ -12,7 +12,7 @@ use crate::runtime::session_logs::AgentFiles;
 use flotilla_environment::environment::{
     host_direct::HostVesselAgent,
     vessel_ops::{RunnerVesselAgent, UnavailableAgent},
-    EntryKind, EnvironmentTool, VesselAgent,
+    DirEntry, EntryKind, EnvironmentTool, FileFollow, VesselAgent,
 };
 
 #[cfg(unix)]
@@ -599,6 +599,38 @@ async fn an_unrecorded_version_whose_transcript_does_not_read_is_never_typed_a_m
     }
 }
 
+// Behaviour (#5425): what an ended launch did not take up stays in the order it was sent, whichever
+// turn's last look at the transcript is over first: typed to the next launch, or, where the launch
+// cannot confirm it, named to a person.
+#[tokio::test(start_paused = true)]
+async fn turns_an_ended_launch_did_not_take_up_stay_in_order() {
+    for version in [None, Some(UNRECORDED)] {
+        for slow in [0, 1] {
+            let case = format!("version {version:?}, look {slow} is slow");
+            let mut crew = Playback::of_version("absorbed_mid_turn", version).await;
+            let agent = Arc::new(TestAgent::new(HostVesselAgent::new(crew.runner())));
+            crew.vessel(&crew.crew.state, &crew.environment(), agent.clone()).await;
+            crew.play_through("PreToolUse").await;
+            crew.send("first", "Waiting message 1.").await;
+            crew.play_through("enqueue").await;
+            crew.send("second", "Waiting message 2.").await;
+            crew.play_through("enqueue").await;
+            agent.slow_look(&crew.home.path().join("projects"), slow);
+            engine(&crew.crew.daemon).terminals.exited(&crew.crew.launch, "killed");
+            crew.relaunch();
+            tokio::time::sleep(2 * SLOW_LOOK).await;
+            let after = crew.typed().await.split_off(2).join("\n\n");
+            if version.is_some() {
+                assert_eq!(after, "", "{case}: a message it cannot confirm is not typed again");
+                crew.assert_told(&crew.crew.launch, &["first", "second"], UNRECORDED, &case).await;
+            } else {
+                let framed = ["1", "2"].map(|body| format!("[from the operator (supervisor)]\n\nWaiting message {body}."));
+                assert_eq!(after, framed.join("\n\n"), "{case}");
+            }
+        }
+    }
+}
+
 // One is closed as a daemon that forgot typing it starts, the other as the launch ends. A launch
 // typed only flotilla's own nudge is told of to nobody.
 #[tokio::test(start_paused = true)]
@@ -637,7 +669,7 @@ async fn each_launch_has_one_notice_of_the_messages_it_did_not_confirm() {
 async fn a_vessel_whose_files_cannot_be_followed_is_never_typed_a_message_again() {
     for restart in [false, true] {
         let mut crew = Playback::of("idle").await;
-        crew.vessel(&crew.crew.state, &crew.environment(), Arc::new(BlindAgent(RunnerVesselAgent(crew.runner())))).await;
+        crew.vessel(&crew.crew.state, &crew.environment(), Arc::new(TestAgent::blind(RunnerVesselAgent(crew.runner())))).await;
         for name in ["first", "second"] {
             crew.send(name, name).await;
         }
@@ -645,7 +677,7 @@ async fn a_vessel_whose_files_cannot_be_followed_is_never_typed_a_message_again(
             crew.stop_daemon().await;
             tokio::time::sleep(Duration::from_secs(1)).await;
             let delivery = crew.crew.restarted_delivery();
-            crew.vessel(&delivery.state, &crew.environment(), Arc::new(BlindAgent(RunnerVesselAgent(crew.runner())))).await;
+            crew.vessel(&delivery.state, &crew.environment(), Arc::new(TestAgent::blind(RunnerVesselAgent(crew.runner())))).await;
             crew.start(delivery).await;
         }
         engine(&crew.crew.daemon).terminals.exited(&crew.crew.launch, "killed");
@@ -721,42 +753,84 @@ impl ProvisionedEnvironment for Vessel {
     }
 }
 
-/// The agent of a host whose files cannot be followed, as a Windows host's cannot.
-struct BlindAgent(RunnerVesselAgent);
+const SLOW_LOOK: Duration = Duration::from_secs(5);
+
+/// A vessel's agent, but for how it shows the vessel's files.
+struct TestAgent {
+    inner: Arc<dyn VesselAgent>,
+    blind: bool,
+    /// A directory, and how many more listings of it come before the one that takes [`SLOW_LOOK`].
+    slow: std::sync::Mutex<Option<(PathBuf, usize)>>,
+}
+
+impl TestAgent {
+    fn new(inner: impl VesselAgent + 'static) -> Self {
+        Self { inner: Arc::new(inner), blind: false, slow: std::sync::Mutex::default() }
+    }
+
+    /// One whose files cannot be followed, as a Windows host's cannot.
+    fn blind(inner: impl VesselAgent + 'static) -> Self {
+        Self { blind: true, ..Self::new(inner) }
+    }
+
+    /// Of the next listings of `directory`, the one after `before` others is slow.
+    fn slow_look(&self, directory: &Path, before: usize) {
+        *self.slow.lock().expect("the slow listing") = Some((directory.to_owned(), before));
+    }
+
+    fn is_slow(&self, path: &Path) -> bool {
+        let mut slow = self.slow.lock().expect("the slow listing");
+        match &mut *slow {
+            Some((directory, before)) if directory == path && *before > 0 => *before -= 1,
+            Some((directory, _)) if directory == path => return slow.take().is_some(),
+            _ => {}
+        }
+        false
+    }
+}
 
 #[async_trait]
-impl VesselAgent for BlindAgent {
+impl VesselAgent for TestAgent {
     fn follows_files(&self) -> Result<bool, String> {
-        Ok(false)
+        Ok(!self.blind && self.inner.follows_files()?)
+    }
+    async fn list_dir(&self, path: &Path) -> Result<Option<Vec<DirEntry>>, String> {
+        if self.is_slow(path) {
+            tokio::time::sleep(SLOW_LOOK).await;
+        }
+        self.inner.list_dir(path).await
+    }
+    async fn follow_file(&self, path: &Path, start: u64) -> Result<FileFollow, String> {
+        self.inner.follow_file(path, start).await
     }
     async fn ready(&self) -> Result<(), String> {
-        self.0.ready().await
+        self.inner.ready().await
     }
     async fn forward_socket(&self, guest: &Path) -> Result<PathBuf, String> {
-        self.0.forward_socket(guest).await
+        self.inner.forward_socket(guest).await
     }
     async fn push_tools(&self, tools: &[EnvironmentTool]) -> Result<(), String> {
-        self.0.push_tools(tools).await
+        self.inner.push_tools(tools).await
     }
     fn commands(&self) -> Arc<dyn CommandRunner> {
-        self.0.commands()
+        self.inner.commands()
     }
     async fn writable_base(&self) -> Result<PathBuf, String> {
-        self.0.writable_base().await
+        self.inner.writable_base().await
     }
     async fn stat(&self, path: &Path) -> Result<Option<EntryKind>, String> {
-        self.0.stat(path).await
+        self.inner.stat(path).await
     }
     async fn create_dir(&self, path: &Path, mode: u32) -> Result<(), String> {
-        self.0.create_dir(path, mode).await
+        self.inner.create_dir(path, mode).await
     }
     async fn read(&self, path: &Path, limit: u64) -> Result<Option<Vec<u8>>, String> {
-        self.0.read(path, limit).await
+        self.inner.read(path, limit).await
     }
     async fn write(&self, path: &Path, bytes: Vec<u8>, mode: u32) -> Result<(), String> {
-        self.0.write(path, bytes, mode).await
+        self.inner.write(path, bytes, mode).await
     }
     async fn symlink(&self, path: &Path, target: &Path) -> Result<(), String> {
-        self.0.symlink(path, target).await
+        self.inner.symlink(path, target).await
     }
 }

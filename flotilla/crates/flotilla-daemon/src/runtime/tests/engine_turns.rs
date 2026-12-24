@@ -201,6 +201,12 @@ impl EngineCrew {
 
     /// [`Self::send`] to the crew of `convoy`.
     async fn send_to(&self, convoy: &str, name: &str, sender: &str, relation: MessageRelation, body: &str) {
+        let receiver = flotilla_resources::crew_role_address(NAMESPACE, convoy, "work", "coder");
+        self.send_at(&receiver, name, sender, relation, body).await;
+    }
+
+    /// [`Self::send`] to the role address `receiver`.
+    async fn send_at(&self, receiver: &str, name: &str, sender: &str, relation: MessageRelation, body: &str) {
         use flotilla_crew::leaf_engine::Party;
         let messages: &dyn flotilla_messaging::EngineMessages = self.primitives.as_ref();
         let party = match (sender.strip_prefix("system:"), sender.strip_prefix("principal:")) {
@@ -208,9 +214,8 @@ impl EngineCrew {
             (_, Some(principal)) => Party::Person(principal.to_owned()),
             _ => panic!("`{sender}` is no fleet role or person"),
         };
-        let crew = Party::Seat { project: NAMESPACE.into(), convoy: convoy.to_owned(), role: "coder".into() };
         let sender = party.inbox(messages, NAMESPACE, NAMESPACE).await.expect("the sender's inbox");
-        let inbox = crew.inbox(messages, NAMESPACE, NAMESPACE).await.expect("the crew's inbox");
+        let inbox = self.primitives.roles(NAMESPACE).await.expect("the fleet's roles").inbox(receiver).expect("the receiver's inbox");
         let mut intent = flotilla_messaging::Intent::new(sender, inbox, relation, body);
         intent.principal = party.principal();
         self.daemon.publish_message(NAMESPACE, name, &intent).await.expect("send the turn");
@@ -353,6 +358,37 @@ async fn a_sessions_pending_messages_are_typed_as_one_turn() {
         assert!(crew.delivered(name).await, "{name} is received with its turn");
     }
     assert_eq!(pool.deliveries.load(Ordering::SeqCst), 1);
+}
+
+// Behaviour (#5425): a standing role's crew holds the role's inbox beside its seat's own, and is
+// typed what waits in both in the order it was admitted, not one inbox after the other.
+#[tokio::test(start_paused = true)]
+async fn a_turn_from_two_inboxes_is_typed_in_admission_order() {
+    let pool = lossy_pool();
+    let crew = engine_crew("codex", pool.clone()).await;
+    let spec = ConvoySpec::builder().workflow_ref("test".into()).project_ref(NAMESPACE.into()).role("coder".into()).build();
+    let ensure =
+        flotilla_resources::ConvoyEnsureSpec::builder().project_ref(NAMESPACE.into()).role("coder".into()).repositories(Vec::new());
+    let status = flotilla_resources::ConvoyStatus {
+        ensure_admission: Some(ensure.build()),
+        ..flotilla_engine_convoys_testkit::single_agent("coder")
+    };
+    let mut generation = flotilla_engine_convoys_testkit::convoy(NAMESPACE, "standing", spec, status);
+    generation.metadata.annotations.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "ensure-coder".into());
+    let convoy = admit_convoy(&crew.daemon, generation).await;
+    let launch = request_crew_session(&crew.daemon, &crew.profile, "codex", &convoy, "standing-agent");
+    run_crew_session(&crew.daemon, &agent_launch("codex"), &launch, "standing-agent");
+
+    let seat = flotilla_resources::crew_role_address(NAMESPACE, &convoy, "work", "coder");
+    let standing = format!("{NAMESPACE}/coder");
+    let sent = [("one", &seat), ("two", &standing), ("three", &seat), ("four", &standing)];
+    for (name, receiver) in sent {
+        crew.send_at(receiver, name, "principal:operator", MessageRelation::Supervisor, name).await;
+    }
+    passes(&mut crew.delivery(), 20).await;
+    let inputs = pool.inputs.lock().expect("typed inputs").clone();
+    let framed = sent.map(|(name, _)| format!("[from the operator (supervisor)]\n\n{name}"));
+    assert_eq!(inputs, [framed.join("\n\n")]);
 }
 
 /// The Message rows loaded and converted while `count` turns due to one session are typed as one.
