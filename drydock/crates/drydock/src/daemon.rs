@@ -126,6 +126,8 @@ pub struct Inner {
     this: Arc<std::sync::OnceLock<std::sync::Weak<Inner>>>,
     starting: tokio::sync::watch::Sender<BTreeMap<String, Client>>,
     machines: memory::Machines,
+    /// How the API's own publication stands, which hello says.
+    published: tokio::sync::watch::Sender<Option<OwnPublication>>,
     #[cfg(unix)]
     tender: Result<PathBuf, String>,
 }
@@ -440,6 +442,7 @@ impl Daemon {
             this: daemon.clone(),
             starting,
             machines: Default::default(),
+            published: Default::default(),
             #[cfg(unix)]
             tender,
             config,
@@ -540,6 +543,7 @@ impl Daemon {
                     }
                 })
                 .collect(),
+            publication: self.published.borrow().clone(),
         }
     }
     /// Every configured provider, including those no host can serve, with the reason, and every carried one.
@@ -659,7 +663,7 @@ impl Daemon {
         let socket = server.path()?;
         let publisher = self.config.publication.clone().map(|publication| {
             let tender = self.tender.clone().map_err(std::io::Error::other)?;
-            Ok::<_, std::io::Error>(Arc::new(publication::Publisher { tender, publication, socket }))
+            Ok::<_, std::io::Error>(Arc::new(publication::Publisher::new(tender, publication, socket, self.published.clone())))
         });
         let publisher = publisher.transpose()?;
         let following = publisher.clone().map(|publisher| AbortOnDrop(tokio::spawn(async move { publisher.follow().await })));

@@ -307,6 +307,33 @@ pub struct Hello {
     /// Modules this server or host can configure.
     #[serde(default)]
     pub loadable_modules: Vec<LoadableModule>,
+    /// Server only: how drydockd's own publication through Tender stands;
+    /// absent when its configuration asks for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publication: Option<OwnPublication>,
+}
+/// The Tender publication drydockd serves its API under, as its last try left
+/// it. It tries when it starts and whenever Tender starts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct OwnPublication {
+    /// Absent while it is the Tender instance's own and Tender has not said
+    /// who that is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    pub name: String,
+    #[serde(flatten)]
+    pub state: PublicationState,
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum PublicationState {
+    /// The first try has not ended.
+    Pending,
+    Published,
+    /// Not published, and why: Tender refused it or does not answer.
+    Failed {
+        reason: String,
+    },
 }
 impl Hello {
     /// Whether this host speaks exactly the client's current wire version.

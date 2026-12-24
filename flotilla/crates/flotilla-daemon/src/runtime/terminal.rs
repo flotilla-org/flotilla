@@ -428,6 +428,7 @@ impl TerminalControllerRuntime {
             None if credential_refs.is_empty() => Vec::new(),
             None => return Err("host-local credential store unavailable".to_string()),
         };
+        let git_identity = crew_git_identity_environment(&credential_env);
         // An SSH host crew's bound layer: what credential delivery and its
         // harness homes produced, with the wrapper directories a declared
         // `PATH` names. No other declared variable joins it.
@@ -636,7 +637,6 @@ impl TerminalControllerRuntime {
                 })?;
                 let crew = AgentLaunch { adapter: requirement.adapter, model: requirement.model, stance: plan.stance, home: None, version };
                 let mut env = plan.env;
-                let git_identity = crew_git_identity_environment();
                 env.retain(|(key, _)| !git_identity.iter().any(|(identity_key, _)| identity_key == key));
                 env.extend(git_identity);
                 env.extend([

@@ -277,11 +277,18 @@ an audience:
 # fleets it serves. Required, and never empty.
 audience = ["3f1c…", "a90b…"]
 # name = "drydock/api"   # the default
-# scope = "drydock:lab"  # by default the Tender instance's own, which needs no grant
+# scope = "drydock:lab"  # any scope but the instance's own needs a grant: see below
 ```
+
+Leave `scope` out, and it is the Tender instance's own, `tender/<its fingerprint>`
+(`tender identity` prints it), which needs no grant. Tender refuses any other
+scope unless its `config.toml` has a `[[grant]]` of that scope to this instance's
+own fingerprint (`rigging/crates/tender/README.md`).
 
 Without the section it is not published. drydockd publishes when it starts and
 again whenever Tender starts, and withdraws when it stops or reloads.
+`GET /v1/hello` says how that stands, as `publication`: the scope and name, and
+`state`, which is `pending`, `published`, or `failed` with Tender's `reason`.
 `scripts/live-shared-machine.py` checks all of this on a real machine and its engine.
 
 ### Machine memory
@@ -710,7 +717,8 @@ document (`PUT /v1/config`, or an RFC 7396 merge patch with `PATCH`), with
 providers keyed by instance name; hosts receive it without the server-only
 `credential` key. `GET /v1/providers` and `GET /v1/providers/{provider}` declare
 each provider's module, capabilities, readiness, rate limits, optional `ports`
-and `ways_in`; hello keeps only the versions and loadable modules. Egress
+and `ways_in`; hello keeps only the versions, the loadable modules and
+drydockd's own `publication`. Egress
 evidence (`egress_measured`, `egress_policy`) and the provider `timestamp` are
 optional `Environment` fields. `Reach` is the one reach type; SSH
 `reverse_forwards` defaults to false, and drydock no longer depends on it. The server observes every provider by

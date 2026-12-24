@@ -26,6 +26,10 @@ struct Minter {
 
 #[async_trait]
 impl GithubAppTokenMinter for Minter {
+    async fn bot(&self, _: u64, _: &str) -> Result<CrewIdentity, String> {
+        Err("a read is by no crew".into())
+    }
+
     async fn resolve_installation(&self, _request: &GithubAppInstallationRequest) -> Result<u64, GithubAppMintError> {
         Ok(41)
     }

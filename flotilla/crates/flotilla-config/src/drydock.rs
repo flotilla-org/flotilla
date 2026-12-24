@@ -1,6 +1,5 @@
 //! `[drydock]` in `daemon.toml`: the drydockds this flotillad drives as a client, and flotilla's
 //! own settings for their provider instances. Drydock's configuration is each drydockd's own.
-use flotilla_protocol::provider::PublicationId;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
 
@@ -21,7 +20,16 @@ pub struct Drydockd {
     pub socket: PathBuf,
     /// The Tender publication its API is served under, which drydock kinds name it by.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub publication: Option<PublicationId>,
+    pub publication: Option<Publication>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct Publication {
+    /// This host's Tender instance's own when absent, which Tender alone knows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    pub name: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
