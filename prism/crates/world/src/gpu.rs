@@ -349,6 +349,7 @@ pub fn image(
         format: TextureFormat::Rgba16Float,
         usage: usage | TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = texture.create_view(&TextureViewDescriptor {
         dimension: Some(if layers > 1 {

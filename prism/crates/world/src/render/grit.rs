@@ -135,7 +135,10 @@ impl Layer for GravelLayer {
 #[test]
 #[ignore = "requires a compute adapter"]
 fn tile_residency_survives_cuts() -> Result<(), Box<dyn std::error::Error>> {
-    let adapter = crate::block_on(Instance::default().request_adapter(&Default::default()))?;
+    let adapter = crate::block_on(
+        Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+            .request_adapter(&Default::default()),
+    )?;
     let (d, q) = crate::block_on(adapter.request_device(&Default::default()))?;
     let mut grit = GravelLayer::new(&d, &q);
     let bytes = 5 * VERT;

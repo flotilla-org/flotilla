@@ -167,7 +167,7 @@ path = "lib.rs"
 "wasm-bindgen-test" = {version = "=0.3.80"}
 "webpki-root-certs" = {version = "=1.0.12"}
 "webpki-roots" = {version = "=1.0.12"}
-"wgpu" = {version = "=30.0.2", default-features = false, features = ["metal", "noop", "parking_lot", "std", "vulkan", "wgsl"]}
+"wgpu" = {version = "=31.0.1", default-features = false, features = ["dx12", "metal", "noop", "std", "vulkan", "wgsl"]}
 "zbus-5" = {version = "=5.19.0", package = "zbus", default-features = false, features = ["tokio"]}
 
 [target."cfg(any(unix, windows))".dependencies]

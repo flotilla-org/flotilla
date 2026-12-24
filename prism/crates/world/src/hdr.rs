@@ -60,6 +60,7 @@ fn image(d: &Device, [width, height]: [u32; 2]) -> TextureView {
         format: LAYER_FORMATS.color,
         usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
     .create_view(&Default::default())
 }
