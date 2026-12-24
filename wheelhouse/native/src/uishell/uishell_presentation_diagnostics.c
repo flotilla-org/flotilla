@@ -4,11 +4,15 @@
 // Exercise real native presentation admission in a running application. No
 // synthetic OS input: the existing mounted Jackstay diagnostics cover routing.
 #if OS_MAC
+// A CI runner's display can offer no drawable for seconds (#5440), so a check
+// that needs one waits for it. This only ends a wait for one that never comes.
+#define UISHELL_DISPLAY_WAIT_US 20000000
+
 internal B32
 uishell_presentation_wait(WM_Window window, R_Handle renderer)
 {
   Temp scratch = scratch_begin(0, 0);
-  U64 end = now_time_us()+3000000;
+  U64 end = now_time_us()+UISHELL_DISPLAY_WAIT_US;
   while(!r_window_frame_ready(window, renderer) && now_time_us() < end)
   {
     wm_get_events(scratch.arena, 0);
@@ -61,8 +65,9 @@ uishell_live_resize_diagnostics(void)
   }];
   [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
   [window->delegate windowWillStartLiveResize:0];
-  U64 end=now_time_us()+750000;
-  while(now_time_us()<end)
+  // Long enough for many geometry changes, and for the display to offer frames.
+  U64 begin=now_time_us();
+  while(now_time_us()-begin<750000 || (r_mtl_state->presentation_log_serial-first<3 && now_time_us()-begin<UISHELL_DISPLAY_WAIT_US))
     [[NSRunLoop mainRunLoop] runMode:NSEventTrackingRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:.01]];
   U64 during=r_mtl_state->presentation_log_serial-first;
   [timer invalidate];
@@ -87,6 +92,8 @@ global U64 uishell_skipped_frame_step;
 global U64 uishell_skipped_frame_demand_from;
 global U64 uishell_skipped_frame_forced;
 global U64 uishell_skipped_frame_unpresented;
+global U64 uishell_skipped_frame_wait_us;
+global U64 uishell_skipped_frame_early;
 
 internal void
 uishell_skipped_frame_prepare(RD_WindowState *ws)
@@ -102,6 +109,16 @@ uishell_skipped_frame_prepare(RD_WindowState *ws)
     { ws->render_ready = 0; }
   }
   if(!ws->render_ready) { uishell_skipped_frame_unpresented += 1; }
+#if OS_MAC
+  // A visible window's build goes without a drawable only once the display has
+  // had R_MTL_DISPLAY_WAIT_LIMIT_US to offer one. The wait for the next build
+  // starts as this one does, or later if this one is presented.
+  U64 now = now_time_us();
+  B32 visible = !!([mac_wm_window_from_handle(ws->os)->ns_window occlusionState] & NSWindowOcclusionStateVisible);
+  if(!ws->render_ready && visible && now-uishell_skipped_frame_wait_us < R_MTL_DISPLAY_WAIT_LIMIT_US) { uishell_skipped_frame_early += 1; }
+  U64 pending_since_us = r_mtl_window_from_handle(ws->r)->pending_since_us;
+  uishell_skipped_frame_wait_us = pending_since_us != 0 ? pending_since_us : now;
+#endif
 }
 
 // Pixels brighter than the stage's clear colour.
@@ -141,18 +158,22 @@ uishell_skipped_frame_diagnostics(void)
           baseline, after, kept ? "passed" : "FAILED");
   ok = ok && kept;
 
-  // Wakes far faster than the display: every build must have a drawable.
+  // Wakes far faster than the display: none may start a build before the
+  // display has offered a drawable, or had its time to. How many it offers is
+  // the machine's doing (#5440), so the builds without one aren't limited.
   uishell_skipped_frame_forced = 0;
   uishell_skipped_frame_unpresented = 0;
+  uishell_skipped_frame_early = 0;
   NSTimer *timer = [NSTimer timerWithTimeInterval:.001 repeats:YES block:^(NSTimer *t) { wm_send_wakeup_event(); }];
   [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
-  U64 steps = uishell_skipped_frame_step, end = now_time_us()+500000;
-  while(now_time_us() < end) { update(); }
+  U64 steps = uishell_skipped_frame_step;
+  for(U64 i = 0; i < 30; i += 1) { update(); }
   [timer invalidate];
   steps = uishell_skipped_frame_step-steps;
-  fprintf(stderr, "skipped frames: %llu of %llu builds under 1 kHz wakes had no drawable: %s\n",
-          uishell_skipped_frame_unpresented, steps, uishell_skipped_frame_unpresented == 0 ? "passed" : "FAILED");
-  ok = ok && uishell_skipped_frame_unpresented == 0 && steps > 0;
+  B32 waited = uishell_skipped_frame_early == 0 && steps > 0;
+  fprintf(stderr, "skipped frames: %llu of %llu builds under 1 kHz wakes had no drawable, %llu of them before the display had %u ms to offer one: %s\n",
+          uishell_skipped_frame_unpresented, steps, uishell_skipped_frame_early, R_MTL_DISPLAY_WAIT_LIMIT_US/1000, waited ? "passed" : "FAILED");
+  ok = ok && waited;
 
   // A covered window may get no display callbacks; its frames must not wait
   // for them, though with no drawable they come paced, as unseen frames do.
@@ -209,9 +230,14 @@ uishell_skipped_frame_diagnostics(void)
   mtl_window->display_delegate->window = mtl_window;
   {
     U64 steps_before = uishell_skipped_frame_step, unpresented_before = uishell_skipped_frame_unpresented;
-    for(U64 i = 0; i < 20; i += 1) { update(); }
-    B32 resumed = uishell_skipped_frame_step-steps_before > uishell_skipped_frame_unpresented-unpresented_before;
-    fprintf(stderr, "skipped frames: presentation resumes once the link fires: %s\n", resumed ? "passed" : "FAILED");
+    U64 begin = now_time_us();
+    B32 resumed = 0;
+    while(!resumed && now_time_us()-begin < UISHELL_DISPLAY_WAIT_US)
+    {
+      update();
+      resumed = uishell_skipped_frame_step-steps_before > uishell_skipped_frame_unpresented-unpresented_before;
+    }
+    fprintf(stderr, "skipped frames: presentation resumes once the link fires, after %llu ms: %s\n", (now_time_us()-begin)/1000, resumed ? "passed" : "FAILED");
     ok = ok && resumed;
   }
   // A link that keeps firing is kept. Whether one fires is the machine's
