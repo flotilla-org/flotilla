@@ -53,6 +53,7 @@ jobs:
       rust-macos: ${{ steps.platforms.outputs.macos }}
       rust-windows: ${{ steps.platforms.outputs.windows }}
       prism-windows: ${{ steps.platforms.outputs.prism-windows }}
+      prism-linux: ${{ steps.platforms.outputs.prism-linux }}
       shards: ${{ steps.shards.outputs.shards }}
     steps:
       - uses: actions/checkout@v4
@@ -146,6 +147,7 @@ jobs:
           echo "windows=$windows" | tee -a "$GITHUB_OUTPUT"
           echo "macos=$macos" | tee -a "$GITHUB_OUTPUT"
           echo "prism-windows=$(python3 buck2/platform_tests.py windows-prism --base "$BASE" --any)" | tee -a "$GITHUB_OUTPUT"
+          echo "prism-linux=$(python3 buck2/platform_tests.py linux-prism --base "$BASE" --any)" | tee -a "$GITHUB_OUTPUT"
       # The Linux tests and targets the change can affect, split into the test
       # jobs by what each took in earlier runs (buck2/test_shards.py, #5292).
       # With the ci:full label, a pull request's are all of them. A staging
@@ -986,6 +988,53 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: buck2-event-logs-prism-windows
+          path: ${{ runner.temp }}/buck2-logs
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # Prism's visual check over Vulkan, drawn by lavapipe (#5436), against the
+  # references lavapipe drew: a wrong picture fails before it merges. Only when
+  # the change can affect Prism (buck2/platform_tests.py's linux-prism table),
+  # and in a job of its own, as it takes about ten minutes: Test does not wait
+  # for it, so it costs the merge batches nothing.
+  prism-linux:
+    name: 'Buck2: Prism on Vulkan (lavapipe)'
+    needs: select
+    if: needs.select.outputs.prism-linux == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install lavapipe
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers
+      - name: Install the pinned Rust toolchain
+        run: rustc --version
+      - run: buck2/fetch-tools.sh
+      - name: No incremental cache
+        run: printf '[flotilla]\nincremental = false\n' >> .buckconfig.local
+      - name: The visual check on lavapipe
+        env:
+          BASE: ${{ needs.select.outputs.base }}
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          echo "BUCK2_SINCE=$(date +%s)" >> "$GITHUB_ENV"
+          start=$(date +%s)
+          python3 buck2/platform_tests.py linux-prism --base "$BASE" --run
+          echo "Prism on Vulkan: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
+      - name: 'Timing: Buck2'
+        if: ${{ !cancelled() && env.BUCK2_SINCE != '' }}
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          python3 buck2/timing.py --since "$BUCK2_SINCE" --copy-to "$RUNNER_TEMP/buck2-logs" --summary "$GITHUB_STEP_SUMMARY"
+      - name: Upload the Buck2 event logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: buck2-event-logs-prism-linux
           path: ${{ runner.temp }}/buck2-logs
           if-no-files-found: ignore
           retention-days: 14

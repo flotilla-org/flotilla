@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """What CI checks on macOS and Windows, and which of it a change selects (#5004).
 
-    buck2/platform_tests.py OS [--base REV]        # OS: macos, windows or windows-prism
+    buck2/platform_tests.py OS [--base REV]        # OS: macos, windows, windows-prism or linux-prism
     buck2/platform_tests.py OS --run [--base REV]  # and run it
 
 Linux checks every crate (buck2.yml's Format, Clippy and Test jobs). macOS
@@ -134,6 +134,16 @@ PLATFORMS = {
         "build": [],
         "test": [("//prism:dx12-visual", [])],
     },
+    # The same check over Vulkan on lavapipe (prism/targets.bzl, #5436), in a
+    # Linux job of its own: the Linux tests every merge batch waits for leave
+    # it out (its own-job label).
+    "linux-prism": {
+        "host": "linux",
+        "timeout": 1800,
+        "clippy": [],
+        "build": [],
+        "test": [("//prism:vulkan-visual", [])],
+    },
 }
 
 RUST = 'kind("rust_library|rust_binary|rust_test", {})'
@@ -180,6 +190,8 @@ OS = None
 
 def compatible(query):
     """Configured targets of the query compatible with OS, unconfigured."""
+    if OS != HOST and OS not in CONFIGURE:
+        sys.exit(f"platform_tests.py: {OS}'s graph can only be read on {OS}")
     configure = CONFIGURE[OS] if OS != HOST else []
     out = subprocess.run(["buck2", "cquery", *configure, query], cwd=ROOT, check=True, capture_output=True, text=True).stdout
     return {line.split(" (")[0] for line in out.splitlines() if line.strip()}
