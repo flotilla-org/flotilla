@@ -159,8 +159,13 @@ def skipped_on_purpose(repository, runs, check):
     select = max(selects, key=lambda r: r["id"])
     if select["conclusion"] != "success":
         return False
-    notices = gh_json(f"repos/{repository}/check-runs/{select['id']}/annotations?per_page=100")
-    return any(notice.get("title") == f"{check['name']} skipped on purpose" for notice in notices)
+    # Rerunning one job of a workflow run copies its other jobs to new check runs, without their
+    # notices. A copy keeps the start time of the run it was copied from, which still has them.
+    every = gh_json(f"repos/{repository}/check-suites/{select['check_suite']['id']}/check-runs"
+                    f"?check_name={urllib.parse.quote(SELECT_JOB)}&filter=all&per_page=100")
+    return any(notice.get("title") == f"{check['name']} skipped on purpose"
+               for run in every if run["started_at"] == select["started_at"]
+               for notice in gh_json(f"repos/{repository}/check-runs/{run['id']}/annotations?per_page=100"))
 
 
 def green(repository, sha, required=(), covered=False):
