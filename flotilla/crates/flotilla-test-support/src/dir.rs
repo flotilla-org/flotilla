@@ -1,24 +1,14 @@
 //! Directories that go when the test that made them ends.
 
-use std::{
-    io,
-    ops::Deref,
-    path::Path,
-    thread,
-    time::{Duration, Instant},
-};
-
-/// How long removal waits for something still writing in the directory, such as a child the test
-/// killed but did not wait for.
-const SETTLE: Duration = Duration::from_secs(2);
+use std::{io, ops::Deref, path::Path};
 
 /// A test's directory: a [`tempfile::TempDir`] that goes whatever state the test leaves it in.
 ///
 /// It is removed as this drops, so on a panic too. A `TempDir` gives up at the first entry it
 /// cannot remove and says nothing; this also removes trees holding read-only directories, as
-/// drydock's content store leaves them, tries again while a process the test left ending still
-/// writes there, and removes the short `/tmp/flt-e-*` aliases a daemon made for state directories
-/// inside it (flotilla-org/flotilla#4091).
+/// drydock's content store leaves them, and the short `/tmp/flt-e-*` aliases a daemon made for
+/// state directories inside it, and says what it leaves (flotilla-org/flotilla#4091). A fixture
+/// that starts a process writing there waits for that process to end before it drops this.
 ///
 /// The process removes it once more as it exits: a fixture in a static is never dropped, and a
 /// daemon's task still running as its test ends can make the directory again.
@@ -69,18 +59,16 @@ impl Drop for TestDir {
 /// Removes `dir`, if it is there, and what is in it, read-only directories included, as [`TestDir`]
 /// does its own.
 pub fn remove_dir(dir: &Path) {
-    let deadline = Instant::now() + SETTLE;
-    while let Err(error) = std::fs::remove_dir_all(dir) {
-        if error.kind() == io::ErrorKind::NotFound && !dir.exists() {
-            return;
-        }
-        if Instant::now() >= deadline {
-            eprintln!("test directory {} is left behind: {error}", dir.display());
-            return;
-        }
-        #[cfg(unix)]
+    let mut removed = std::fs::remove_dir_all(dir);
+    #[cfg(unix)]
+    if removed.as_ref().is_err_and(|error| error.kind() != io::ErrorKind::NotFound) {
         unix::make_writable(dir);
-        thread::sleep(Duration::from_millis(10));
+        removed = std::fs::remove_dir_all(dir);
+    }
+    if let Err(error) = removed {
+        if error.kind() != io::ErrorKind::NotFound {
+            eprintln!("test directory {} is left behind: {error}", dir.display());
+        }
     }
 }
 
@@ -145,7 +133,7 @@ mod tests {
         os::unix::fs::{symlink, PermissionsExt},
         panic::{catch_unwind, AssertUnwindSafe},
         path::PathBuf,
-        process::{Command, Stdio},
+        process::Command,
     };
 
     use super::TestDir;
@@ -188,28 +176,6 @@ mod tests {
         assert!(fs::symlink_metadata(&other).is_ok());
         drop(elsewhere);
         assert!(fs::symlink_metadata(&other).is_err());
-    }
-
-    // A child still writing as the test ends doesn't keep the directory: removal goes on until it
-    // is done. Real processes, as this is what a process does to a directory being removed.
-    #[test]
-    fn a_directory_goes_though_a_child_is_still_writing_in_it() {
-        let dir = TestDir::new().expect("directory");
-        let path = dir.path().to_path_buf();
-        let mut child = Command::new("sh")
-            .args(["-c", r#"echo; i=0; while [ $i -lt 20000 ]; do : > "$1/$i" || exit 0; i=$((i+1)); done"#, "sh"])
-            .arg(&path)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .expect("child");
-        while fs::read_dir(&path).expect("directory").count() < 50 {
-            std::thread::yield_now();
-        }
-        drop(dir);
-        let removed = !path.exists();
-        let _ = child.wait();
-        assert!(removed && !path.exists());
     }
 
     /// The child of the next test: a fixture kept for the life of the process, never dropped.

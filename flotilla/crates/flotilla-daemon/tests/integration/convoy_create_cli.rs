@@ -8,7 +8,7 @@ use flotilla_config::ConfigStore;
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_daemon::runtime::{DaemonRuntime, RuntimeOptions};
 use flotilla_daemon_api::daemon::DaemonHandle;
-use flotilla_discovery_testkit::fake_discovery;
+use flotilla_discovery_testkit::fake_discovery_with_host_directories;
 use flotilla_protocol::{Command, CommandAction, CommandValue, DaemonEvent, HostName, PrincipalRef};
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
@@ -55,7 +55,9 @@ async fn start_daemon_with(
 ) -> (Arc<InProcessDaemon>, ResourceReads, Arc<ConfigStore>, DaemonRuntime, tempfile::TempDir) {
     let tmp = tempfile::TempDir::new().expect("tempdir");
     let config = test_config(tmp.path().join("config"));
-    let daemon = InProcessDaemon::new(vec![], Arc::clone(&config), fake_discovery(false), HostName::new("local")).await;
+    // Its home is its own directory: without one, clones go to `/tmp/flotilla-repos`.
+    let discovery = fake_discovery_with_host_directories(tmp.path());
+    let daemon = InProcessDaemon::new(vec![], Arc::clone(&config), discovery, HostName::new("local")).await;
     let options = RuntimeOptions {
         namespace: "flotilla".to_string(),
         heartbeat_interval: Duration::from_secs(300),
