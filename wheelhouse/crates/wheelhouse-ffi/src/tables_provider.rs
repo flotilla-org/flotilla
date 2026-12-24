@@ -126,9 +126,9 @@ unsafe fn give(patches: &[MetadataPatch], apply: WheelhouseTablesProviderApply, 
     accepted
 }
 
-/// 1 once the listing has come and every listed table's watch is open,
-/// else 0 (wheelhouse-tables' `Provider::connected`): until then the fleet
-/// it gives isn't whole.
+/// 1 once the listing and every listed table's rows have come, else 0
+/// (wheelhouse-tables' `Provider::connected`): until then the fleet it
+/// gives isn't whole.
 ///
 /// # Safety
 /// `provider` is NULL or a live handle.
