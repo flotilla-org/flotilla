@@ -155,7 +155,8 @@ fn run_crew_session(daemon: &Arc<InProcessDaemon>, agent: &flotilla_resources::t
     let reads = daemon.lifecycle_reads();
     let vessel = reads.terminals().expect("terminals").get(launch, None).expect("read the launch").expect("the launch").vessel;
     let request = flotilla_engine_messages::session_request(reads.vessels().expect("vessels"), vessel.as_deref(), "coder");
-    daemon.message_primitives().sessions().ensure(launch, request.expect("its seat"), Timestamp(0)).expect("the launch's session");
+    let now = Timestamp::from_datetime(&daemon.clock().now());
+    daemon.message_primitives().sessions().ensure(launch, request.expect("its seat"), now).expect("the launch's session");
     engine(daemon).terminals.ready(
         launch,
         session,
