@@ -335,18 +335,20 @@ async fn an_unreadable_vessel_costs_the_crew_table_its_own_convoy_alone() {
 }
 
 // Behaviour: the board shows a convoy of another home as unreadable as soon as an entry there
-// leaves its vessel unreadable, without its last read crew, and the others as they are.
+// leaves it, or its vessel, unreadable, without its last read crew, and the others as they are.
 #[tokio::test(start_paused = true)]
-async fn a_vessel_of_another_home_that_stops_reading_marks_its_convoy_on_the_board() {
+async fn a_convoy_of_another_home_that_stops_reading_is_marked_on_the_board() {
     let (here, there) = trusted_pair().await;
-    let (elder, other) = (started(&there, "elder").await, started(&there, "other").await);
+    let (elder, second, other) = (started(&there, "elder").await, started(&there, "second").await, started(&there, "other").await);
     let whole = |rows: &BTreeMap<String, (bool, usize)>, name: &str| rows.get(name) == Some(&(false, 1));
-    board(&here, |rows| whole(rows, &elder) && whole(rows, &other)).await;
+    board(&here, |rows| [&elder, &second, &other].iter().all(|name| whole(rows, name))).await;
 
+    let dir = there.config_dir();
     let stopped = written(there, &elder, Later::VesselPriority).await;
+    write(&dir, &second, Later::StartedBy(LATER_FORM));
     let _there = followed(&here, stopped, "after").await;
-    let rows = board(&here, |rows| rows.get(&elder).is_some_and(|(unreadable, _)| *unreadable)).await;
-    assert_eq!(rows.get(&elder), Some(&(true, 0)));
+    let marked = |rows: &BTreeMap<String, (bool, usize)>, name: &str| rows.get(name) == Some(&(true, 0));
+    let rows = board(&here, |rows| marked(rows, &elder) && marked(rows, &second)).await;
     assert!(whole(&rows, &other), "{rows:?}");
 }
 
