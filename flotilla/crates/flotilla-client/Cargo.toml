@@ -5,7 +5,9 @@ edition = "2021"
 license = "Apache-2.0 OR MIT"
 
 [dependencies]
+fleet-doors = {workspace = true}
 flotilla-address = {workspace = true}
+flotilla-config = {workspace = true}
 flotilla-paths = {workspace = true}
 flotilla-daemon-api = {workspace = true}
 flotilla-protocol = {workspace = true}

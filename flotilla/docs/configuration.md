@@ -29,12 +29,30 @@ no homes is refused in the same way.
 
 ## The daemon a client uses
 
-`flotilla`, its TUI, `flotilla table` and `flotilla mcp` all act on one daemon, the first of these
-that is named:
+`flotilla`, its TUI, `flotilla table` and `flotilla mcp` act on a fleet. The fleets a machine can use
+are the ones its Tender holds front doors of, and its own flotillad's:
+
+```console
+$ flotilla fleet list
+* lab: here, kiwi
+  prod: feta (not reachable)
+```
+
+- **One fleet:** commands use it, with nothing set. This machine's own flotillad is used first, then
+  any home that can be reached.
+- **Several:** `--fleet <name>` chooses for one command, and `flotilla fleet use <name>` sets the
+  default (`fleet` in `config.toml`). With neither, a command lists the fleets and does nothing. A
+  default that cannot be reached is an error; no other fleet is used in its place. Each command says
+  on stderr which fleet it acted on.
+- **Two fleets of one name** are listed apart, as `lab@kiwi` and `lab@feta`, by what this machine's
+  Tender calls a home of each. Homes are of one fleet when its designation lists them; a home that
+  cannot be asked is listed apart from the others of its name.
+
+A daemon named outright wins over all of this, and nothing is looked up. It is the first of:
 
 1. `--daemon`, or `--socket` for a socket on this machine.
-2. `FLOTILLA_DAEMON`, then `FLOTILLA_DAEMON_SOCKET`.
-3. This machine's own flotillad.
+2. `FLOTILLA_DAEMON`, then `FLOTILLA_DAEMON_SOCKET`, which a crew's launch sets.
+3. `--root` or `--config-dir`, for this machine's daemon of those directories.
 
 `--daemon` and `FLOTILLA_DAEMON` take the same names:
 
@@ -46,9 +64,8 @@ export FLOTILLA_DAEMON="ssh://robert@kiwi"
 ```
 
 A machine needs only Tender and `flotilla` to use a fleet: pair its Tender with the home's
-(`tender trust pair`), list its fingerprint under a person in the fleet's designation (below), and
-name the home as above; `tender bindings` lists the doors this machine is offered. What is done then
-is done as that person. When the door cannot be used, the command says which it is: no Tender here,
+(`tender trust pair`), and list its fingerprint under a person in the fleet's designation (below).
+What is done then is done as that person. When the door cannot be used, the command says which it is: no Tender here,
 no Binding yet, no route to the home, or this machine not listed in the fleet, with its fingerprint.
 
 No client starts a flotillad. Where the fleet's service is installed, a client that finds none

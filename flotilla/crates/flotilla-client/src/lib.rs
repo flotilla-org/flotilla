@@ -30,6 +30,7 @@ pub mod address_context;
 pub mod bridge;
 pub mod crew_verbs;
 pub mod endpoint;
+pub mod fleets;
 pub mod launchd;
 pub mod reconnect;
 pub mod resource;
@@ -549,8 +550,8 @@ pub fn no_daemon_error(socket: &Path) -> String {
     }
     format!(
         "no flotillad runs on this machine (nothing listens at {}). Either run one here, with `flotilla daemon` or by installing its \
-         service, or name a fleet's daemon to connect to, with --daemon or FLOTILLA_DAEMON: \
-         tender/<fingerprint>:flotilla/http/<fleet>/<home>",
+         service, or use a fleet's: pair this machine's Tender with one of its homes (`tender trust pair`), or name a daemon with \
+         --daemon or FLOTILLA_DAEMON",
         socket.display()
     )
 }

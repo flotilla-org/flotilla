@@ -9,6 +9,7 @@ license = "Apache-2.0 OR MIT"
 default = []
 
 [dependencies]
+fleet-doors = {workspace = true}
 flotilla-address = {workspace = true}
 flotilla-agent-connector = {workspace = true}
 flotilla-connector-claude-code = {workspace = true}
