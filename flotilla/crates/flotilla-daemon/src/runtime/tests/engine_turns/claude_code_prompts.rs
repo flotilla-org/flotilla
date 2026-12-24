@@ -9,13 +9,13 @@ use serde_json::Value;
 
 use super::*;
 use crate::runtime::{primitives::delivery_rules, session_logs::AgentFiles};
-use flotilla_state_machines::Transport;
-
+use flotilla_engine_messages::MessagePrimitives;
 use flotilla_environment::environment::{
     host_direct::HostVesselAgent,
     vessel_ops::{RunnerVesselAgent, UnavailableAgent},
     DirEntry, EntryKind, EnvironmentTool, FileFollow, VesselAgent,
 };
+use flotilla_state_machines::{machines::message::MessageRef, Transport};
 
 #[cfg(unix)]
 mod containers;
@@ -292,6 +292,14 @@ impl Playback {
         let facts = flotilla_resources::terminal_records::TerminalLaunchFacts { agent: Some(agent.clone()), ..Default::default() };
         away.engine.engine.terminals.ready(&launch, "away-agent", &facts);
         launch
+    }
+
+    /// The messages crew launch `launch` is due at the home of `messages`.
+    async fn due(&self, messages: &MessagePrimitives, launch: &str) -> Vec<MessageRef> {
+        let inbox = self.crew.intent_to(&self.crew.convoy, "principal:operator", MessageRelation::Supervisor, "").await.inbox;
+        let (consumer, none) = (messages.consumer(launch), BTreeSet::new());
+        let due = messages.waiting_for(&consumer, &BTreeSet::from([inbox]), &delivery_rules(), &none).await.expect("what is due");
+        due.turns.into_iter().map(|waiting| waiting.message).collect()
     }
 
     /// Launch `launch` at `away` ends, and this home hears of it.
@@ -824,17 +832,17 @@ async fn a_message_a_launch_on_another_host_could_not_confirm_is_closed_where_it
 
 // Its launch here is still being torn down as a newer one starts on another host.
 #[tokio::test(start_paused = true)]
-async fn a_launch_is_typed_nothing_once_its_crew_has_a_newer_one_on_another_host() {
+async fn a_launch_is_due_nothing_once_its_crew_has_a_newer_one_on_another_host() {
     let mut crew = Playback::of("idle").await;
     crew.play_through("SessionStart").await;
-    let away = flotilla_engine_convoys_testkit::EngineHome::open_in("away", NAMESPACE);
-    flotilla_provisioning_testkit::replicate_home(&crew.crew.daemon.decided_store(), crew.crew.primitives.home(), away.service());
     crew.stop_daemon().await;
     crew.send_unseen(&["waiting"]).await;
+    let away = flotilla_engine_convoys_testkit::EngineHome::open_in("away", NAMESPACE);
+    flotilla_provisioning_testkit::replicate_home(&crew.crew.daemon.decided_store(), crew.crew.primitives.home(), away.service());
+    assert_eq!(crew.due(&crew.crew.primitives, &crew.crew.launch).await.len(), 1, "it is due before");
     crew.launch_away(&away, &crew.agent);
     crew.hears(&away);
-    crew.start_daemon().await;
-    crew.assert_waiting(&["waiting"], "it is the newer launch's").await;
+    assert_eq!(crew.due(&crew.crew.primitives, &crew.crew.launch).await, []);
 }
 
 // Between two launches on another host the crew runs nowhere: a message that has waited here for
@@ -859,13 +867,10 @@ async fn a_message_long_waiting_for_a_crew_on_another_host_outlives_a_launch_the
     let next = crew.launch_away(&away, &crew.agent);
     flotilla_provisioning_testkit::replicate_home(&here, crew.crew.primitives.home(), away.service());
     let there = away.messages.primitives();
-    let inbox = crew.crew.intent_to(&crew.crew.convoy, "principal:operator", MessageRelation::Supervisor, "").await.inbox;
-    let (consumer, inboxes, rules) = (there.consumer(&next), BTreeSet::from([inbox]), delivery_rules());
-    let due = there.waiting_for(&consumer, &inboxes, &rules, &BTreeSet::new()).await.expect("what is due");
-    let [waiting] = due.turns.as_slice() else { panic!("the next launch is due it: {due:?}") };
-    there.receive(&consumer, &waiting.message, Transport::Turn).await.expect("its receipt");
-    let due = there.waiting_for(&consumer, &inboxes, &rules, &BTreeSet::new()).await.expect("what is due");
-    assert!(due.turns.is_empty(), "it is due once: {due:?}");
+    let due = crew.due(there, &next).await;
+    let [waiting] = due.as_slice() else { panic!("the next launch is due it: {due:?}") };
+    there.receive(&there.consumer(&next), waiting, Transport::Turn).await.expect("its receipt");
+    assert_eq!(crew.due(there, &next).await, [], "it is due once");
     flotilla_provisioning_testkit::other_home::replicate_home_tail(away.service(), "away", &here);
     crew.settle().await;
     assert_eq!(crew.received_by("waiting").await, Some(next));

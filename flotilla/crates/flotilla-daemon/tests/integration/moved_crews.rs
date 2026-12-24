@@ -12,7 +12,7 @@ use std::{
 use bytes::Bytes;
 use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
 use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FEEDER_FULFILMENT_KIND, DUMMY_FULFILMENT_KIND};
-use flotilla_protocol::{commands::CommandValue, table::Row, Command, CommandAction};
+use flotilla_protocol::{commands::CommandValue, table::Row, CommandAction};
 use flotilla_resources::{FulfilmentKind, Host, Message, ResourceObject};
 use futures::stream::BoxStream;
 use object_store::{
@@ -468,15 +468,18 @@ async fn a_message_waiting_as_its_crew_moves_twice_quickly_is_taken_up_once() {
     role.taken_up_once(&["waiting"]).await;
 }
 
-// Behaviour: messages sent while the crew is between hosts, from either of them, reach its new
-// launch.
+// Behaviour: once both hosts know where the crew goes, messages sent from either before its launch
+// there reach that launch. Until then one that places it elsewhere refuses them.
 #[tokio::test(start_paused = true)]
 async fn messages_sent_from_either_host_during_a_move_reach_the_new_launch() {
     let mut role = Move::ready(TERMINAL, LONG_TURNS).await;
     let (first, _) = role.launched(&role.old.fleet).await;
+    let vessel = role.new.wait_row("the crew's vessel", "vessel", "", |_| true).await;
     role.old_uplink.now_serves(Serves::Slowly(Duration::from_secs(8)));
     role.roll().await;
     role.old.fleet.wait_logged("terminal_session", &first, "Gone").await;
+    let next = |row: &Row| text(row, "resource.name") != text(&vessel, "resource.name");
+    role.new.wait_row("the crew's next vessel", "vessel", "", next).await;
     role.tell_from(&role.old.fleet, "from-the-old-host").await;
     // Paused time gives both the same instant otherwise, and neither is the earlier.
     tokio::time::sleep(Duration::from_millis(1)).await;
