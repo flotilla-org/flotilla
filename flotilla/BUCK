@@ -4469,7 +4469,6 @@ rust_test(
         "prelude//os:macos": [
             "//flotilla:flotilla-daemon-testkit",
             "//flotilla:flotilla-dummy-fleet",
-            "//flotilla:flotilla-test-support",
             "//third-party:libc",
         ],
         "prelude//os:windows": [
@@ -4478,7 +4477,6 @@ rust_test(
         "DEFAULT": [
             "//flotilla:flotilla-daemon-testkit",
             "//flotilla:flotilla-dummy-fleet",
-            "//flotilla:flotilla-test-support",
             "//third-party:libc",
         ],
     }),
@@ -4699,7 +4697,6 @@ rust_test(
         "prelude//os:macos": [
             "//flotilla:flotilla-daemon-testkit",
             "//flotilla:flotilla-dummy-fleet",
-            "//flotilla:flotilla-test-support",
             "//third-party:libc",
         ],
         "prelude//os:windows": [
@@ -4708,7 +4705,6 @@ rust_test(
         "DEFAULT": [
             "//flotilla:flotilla-daemon-testkit",
             "//flotilla:flotilla-dummy-fleet",
-            "//flotilla:flotilla-test-support",
             "//third-party:libc",
         ],
     }),
@@ -4820,7 +4816,6 @@ rust_test(
         "prelude//os:macos": [
             "//flotilla:flotilla-daemon-testkit",
             "//flotilla:flotilla-dummy-fleet",
-            "//flotilla:flotilla-test-support",
             "//third-party:libc",
         ],
         "prelude//os:windows": [
@@ -4829,7 +4824,6 @@ rust_test(
         "DEFAULT": [
             "//flotilla:flotilla-daemon-testkit",
             "//flotilla:flotilla-dummy-fleet",
-            "//flotilla:flotilla-test-support",
             "//third-party:libc",
         ],
     }),
@@ -4941,7 +4935,6 @@ rust_test(
         "prelude//os:macos": [
             "//flotilla:flotilla-daemon-testkit",
             "//flotilla:flotilla-dummy-fleet",
-            "//flotilla:flotilla-test-support",
             "//third-party:libc",
         ],
         "prelude//os:windows": [
@@ -4950,7 +4943,6 @@ rust_test(
         "DEFAULT": [
             "//flotilla:flotilla-daemon-testkit",
             "//flotilla:flotilla-dummy-fleet",
-            "//flotilla:flotilla-test-support",
             "//third-party:libc",
         ],
     }),
@@ -5062,7 +5054,6 @@ rust_test(
         "prelude//os:macos": [
             "//flotilla:flotilla-daemon-testkit",
             "//flotilla:flotilla-dummy-fleet",
-            "//flotilla:flotilla-test-support",
             "//third-party:libc",
         ],
         "prelude//os:windows": [
@@ -5071,7 +5062,6 @@ rust_test(
         "DEFAULT": [
             "//flotilla:flotilla-daemon-testkit",
             "//flotilla:flotilla-dummy-fleet",
-            "//flotilla:flotilla-test-support",
             "//third-party:libc",
         ],
     }),

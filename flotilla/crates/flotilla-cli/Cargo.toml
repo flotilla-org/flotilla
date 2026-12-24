@@ -67,7 +67,6 @@ insta = {workspace = true}
 [target.'cfg(unix)'.dev-dependencies]
 flotilla-daemon-testkit = {workspace = true}
 flotilla-dummy-fleet = {workspace = true}
-flotilla-test-support = {workspace = true}
 
 [lints.rust.unexpected_cfgs]
 level = "warn"

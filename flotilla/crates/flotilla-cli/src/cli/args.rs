@@ -923,12 +923,11 @@ impl Cli {
 
     /// Refuse another daemon named to a command that manages this host's.
     pub fn require_local_daemon(&self, command: &str) -> Result<()> {
-        let environment = std::env::var("FLOTILLA_DAEMON").ok().filter(|_| self.socket.is_none());
-        match self.daemon.as_ref().or(environment.as_ref().filter(|named| !named.is_empty())) {
-            Some(named) => Err(color_eyre::eyre::eyre!(
+        match self.daemon_endpoint().map_err(|error| color_eyre::eyre::eyre!(error))? {
+            DaemonEndpoint::Local(_) => Ok(()),
+            named => Err(color_eyre::eyre::eyre!(
                 "`{command}` manages this host's daemon and cannot target {named}; drop --daemon or unset FLOTILLA_DAEMON"
             )),
-            None => Ok(()),
         }
     }
 }
