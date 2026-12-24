@@ -128,6 +128,7 @@ mod discovery;
 mod docker;
 #[cfg(unix)]
 mod drydock_launch;
+mod drydock_publication;
 mod engine_turns;
 mod environment_reads;
 mod environments;

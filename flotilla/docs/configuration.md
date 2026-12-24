@@ -572,9 +572,9 @@ both files, it is that of this host's own Tender instance, `tender/<fingerprint>
 which needs no grant. Tender refuses any other `scope`, such as `drydock:lab`,
 without a `[[grant]]` in its `config.toml`, and then no other home reaches the
 drydockd: `setup-fleet-host --check` says so. For a publication without `scope`
-flotillad asks Tender, waiting up to a minute for it when it starts; a Tender that
-does not answer is the host condition `Drydockd/Publication`, and no drydock kind
-is placed on those instances until flotillad's next start. flotillad reaches a drydockd on
+flotillad asks Tender, again whenever Tender starts; until it answers, the host has
+the condition `Drydockd/Publication` and no drydock kind is placed on those
+instances. flotillad reaches a drydockd on
 its own host through the socket, as its local caller, and sees and destroys that
 caller's environments alone.
 

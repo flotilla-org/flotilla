@@ -147,7 +147,8 @@ async fn a_publication_without_a_scope_is_advertised_under_this_hosts_own() {
     let settings = format!("{}publication = {{ name = \"drydock/api\" }}\n", naming(&drydockd.socket()));
     let daemon = TestDaemon::builder().settings(&settings).tender(true).start().await;
     let own = format!("tender/{}", daemon.account_tender().identity().await.fingerprint.0);
-    let host = daemon.wait("the drydockd's instance advertised", |host: &ResourceObject<Host>| advertised(host, "sandbox").is_some()).await;
+    let named = |host: &ResourceObject<Host>| advertised(host, "sandbox").is_some_and(|sandbox| sandbox.get("drydock").is_some());
+    let host = daemon.wait("the drydockd's instance named", named).await;
     assert_eq!(
         advertised(&host, "sandbox").expect("advertised").get("drydock"),
         Some(&serde_json::json!({ "scope": own, "name": "drydock/api" }))
@@ -157,11 +158,13 @@ async fn a_publication_without_a_scope_is_advertised_under_this_hosts_own() {
 
     // Without a Tender nothing knows the scope: the instance is served and the host says what is missing.
     let daemon = TestDaemon::builder().settings(&settings).start().await;
-    let host = daemon.wait("the drydockd's instance advertised", |host: &ResourceObject<Host>| advertised(host, "sandbox").is_some()).await;
-    assert_eq!(advertised(&host, "sandbox").expect("advertised").get("drydock"), None);
-    let conditions = &host.status.as_ref().expect("host status").conditions;
-    let condition = conditions.iter().find(|c| c.condition_type == "Drydockd/Publication").expect("the condition");
-    assert_eq!((condition.value, condition.blocks_readiness), (ConditionValue::False, false));
+    let missing = |host: &ResourceObject<Host>| {
+        let conditions = &host.status.as_ref()?.conditions;
+        conditions.iter().find(|c| c.condition_type == "Drydockd/Publication").map(|c| (c.value, c.blocks_readiness))
+    };
+    let host = daemon.wait("the missing scope", |host: &ResourceObject<Host>| missing(host).is_some()).await;
+    assert_eq!(missing(&host), Some((ConditionValue::False, false)));
+    assert_eq!(advertised(&host, "sandbox").expect("still served").get("drydock"), None);
 }
 
 // Where no drydockd answers at the socket `daemon.toml` names, the host says so, naming the socket,

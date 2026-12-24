@@ -461,7 +461,7 @@ impl LocalProvisioningProfile {
 pub(super) async fn probe_local_provider_registry(
     daemon: &Arc<InProcessDaemon>,
     config: &ConfigStore,
-    drydock: Option<&flotilla_config::drydock::DrydockConfig>,
+    drydock: Option<super::DrydockSettings<'_>>,
 ) -> Result<(Arc<ProviderRegistry>, Vec<HostCondition>), String> {
     let local_bag = daemon.local_environment_bag().ok_or_else(|| "local environment bag unavailable".to_string())?;
     let runner = daemon.local_command_runner().ok_or_else(|| "local command runner unavailable".to_string())?;

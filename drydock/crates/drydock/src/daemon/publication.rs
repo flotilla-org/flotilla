@@ -30,33 +30,31 @@ pub(super) struct Publisher {
 }
 impl Publisher {
     pub(super) fn new(tender: PathBuf, publication: Publication, socket: PathBuf, stands: watch::Sender<Option<OwnPublication>>) -> Self {
-        let (scope, name) = (publication.scope.clone(), publication.name.clone());
-        stands.send_replace(Some(OwnPublication { scope, name, state: PublicationState::Pending }));
-        Self { tender, publication, socket, stands }
+        let publisher = Self { tender, publication, socket, stands };
+        publisher.stands(&publisher.publication.scope, PublicationState::Pending);
+        publisher
     }
-    fn stands(&self, state: PublicationState) {
-        self.stands.send_modify(|stands| {
-            if let Some(stands) = stands {
-                stands.state = state;
-            }
-        });
+    fn stands(&self, scope: &Option<String>, state: PublicationState) {
+        let (scope, name) = (scope.clone(), self.publication.name.clone());
+        self.stands.send_replace(Some(OwnPublication { scope, name, state }));
     }
     /// Publishes, and again whenever Tender starts, until dropped.
     pub(super) async fn follow(&self) {
         let (wake, mut woken) = tokio::sync::mpsc::unbounded_channel();
         let mut watch = TenderWatch::new(self.tender.clone(), wake);
         let mut published = false;
+        let mut scope = self.publication.scope.clone();
         loop {
             // Before the look, so that no start of Tender falls between the two.
             watch.arm();
-            match self.publish(published).await {
+            match self.publish(published, &mut scope).await {
                 Ok(()) => {
                     published = true;
-                    self.stands(PublicationState::Published);
+                    self.stands(&scope, PublicationState::Published);
                 }
                 Err(reason) => {
                     tracing::warn!(%reason, "the drydock API is not published until Tender's control socket changes");
-                    self.stands(PublicationState::Failed { reason });
+                    self.stands(&scope, PublicationState::Failed { reason });
                 }
             }
             if woken.recv().await.is_none() {
@@ -65,16 +63,12 @@ impl Publisher {
             while woken.try_recv().is_ok() {}
         }
     }
-    /// Publishes, unless what this has published already is live still.
-    async fn publish(&self, published: bool) -> Result<(), String> {
+    /// Publishes, unless what this has published already is live still, and says under which scope.
+    async fn publish(&self, published: bool, scope: &mut Option<String>) -> Result<(), String> {
         let control = TenderControl::open(&self.tender)?;
         let said = |error: ControlError| error.to_string();
         let id = self.id(&control).await.map_err(said)?;
-        self.stands.send_modify(|stands| {
-            if let Some(stands) = stands {
-                stands.scope = Some(id.scope.0.clone());
-            }
-        });
+        *scope = Some(id.scope.0.clone());
         let live = self.live(&control, &id).await.map_err(said)?;
         if published && live.as_ref() == Some(&self.socket) {
             return Ok(());
