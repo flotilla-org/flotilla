@@ -212,8 +212,11 @@ impl Aggregator {
         static FOLLOWING: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
         let _following = FOLLOWING.get_or_init(|| tokio::runtime::Runtime::new().expect("a runtime to follow on")).enter();
         let surface: &'static flotilla_read_surface::ResourceReads = Box::leak(Box::new(flotilla_read_surface::ResourceReads::new()));
+        let dir: &'static flotilla_test_support::TestDir =
+            Box::leak(Box::new(flotilla_test_support::TestDir::new().expect("decided store directory")));
         let home: &'static flotilla_engine_convoys_testkit::EngineConvoysHome =
-            Box::leak(Box::new(flotilla_engine_convoys_testkit::EngineConvoysHome::open(
+            Box::leak(Box::new(flotilla_engine_convoys_testkit::EngineConvoysHome::open_in(
+                dir.path(),
                 "detached",
                 "flotilla",
                 surface,

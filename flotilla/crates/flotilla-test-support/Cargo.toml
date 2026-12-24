@@ -14,6 +14,9 @@ check-cfg = ["cfg(coverage)"]
 [lints.clippy]
 absolute_paths = "warn"
 
+[target.'cfg(unix)'.dependencies]
+libc = {workspace = true}
+
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 flotilla-build-features = {workspace = true}
 flotilla-build-features-os = {workspace = true}

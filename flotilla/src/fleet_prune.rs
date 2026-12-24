@@ -237,7 +237,7 @@ mod tests {
 
     use async_trait::async_trait;
     use flotilla_provider_runtime::CommandOutput;
-    use tempfile::TempDir;
+    use flotilla_test_support::TestDir;
 
     use super::*;
 
@@ -295,8 +295,8 @@ mod tests {
         )
     }
 
-    fn fixture(names: &[&str]) -> TempDir {
-        let root = tempfile::tempdir().expect("temporary fleet");
+    fn fixture(names: &[&str]) -> TestDir {
+        let root = TestDir::new().expect("temporary fleet");
         fs::create_dir(root.path().join("releases")).expect("releases");
         for name in names {
             fs::create_dir_all(root.path().join("releases").join(name).join("bin")).expect("generation");

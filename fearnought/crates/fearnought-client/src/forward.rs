@@ -6,7 +6,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{env, fs, io, process, thread};
 
@@ -25,6 +25,8 @@ pub(crate) struct Forward {
     host: String,
     remote: String,
     local: PathBuf,
+    /// Its directory, when no runtime directory would do.
+    _scratch: Option<Scratch>,
     state: tokio::sync::Mutex<State>,
     /// Attempts to forward that have ended in failure.
     failures: AtomicU64,
@@ -56,8 +58,15 @@ impl Forward {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let name = format!("{}-{}.sock", process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
         let runtime = env::var_os("XDG_RUNTIME_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from);
-        let local = local_path(runtime, &name)?;
-        Ok(Forward { host: host.to_owned(), remote: remote.to_owned(), local, state: Default::default(), failures: AtomicU64::new(0) })
+        let (local, scratch) = local_path(runtime, &name)?;
+        Ok(Forward {
+            host: host.to_owned(),
+            remote: remote.to_owned(),
+            local,
+            _scratch: scratch,
+            state: Default::default(),
+            failures: AtomicU64::new(0),
+        })
     }
 
     /// Where the forward listens here.
@@ -205,18 +214,19 @@ fn end(child: &mut Child) {
     let _ = child.wait();
 }
 
-/// Where a forward listens: `name` under the runtime directory, or this
-/// process's scratch directory when that path wouldn't do.
-fn local_path(runtime: Option<PathBuf>, name: &str) -> io::Result<PathBuf> {
+/// Where a forward listens: `name` under the runtime directory, or in a
+/// scratch directory of the forward's own when that path wouldn't do.
+fn local_path(runtime: Option<PathBuf>, name: &str) -> io::Result<(PathBuf, Option<Scratch>)> {
     if let Some(local) = runtime.map(|dir| dir.join("fearnought-client").join(name)).filter(|local| usable(local)) {
         fs::DirBuilder::new().recursive(true).mode_private().create(local.parent().unwrap())?;
-        return Ok(local);
+        return Ok((local, None));
     }
-    let local = scratch_dir()?.join(name);
+    let scratch = Scratch::new()?;
+    let local = scratch.0.join(name);
     if !usable(&local) {
         return Err(io::Error::other(format!("no socket path for an ssh forward fits -L and sun_path: {}", local.display())));
     }
-    Ok(local)
+    Ok((local, Some(scratch)))
 }
 
 /// A local socket path `-L` reads whole (it splits on `:`) and every
@@ -226,26 +236,31 @@ fn usable(local: &Path) -> bool {
     !text.contains(':') && text.len() <= PATH_MOST
 }
 
-/// This process's own directory for sockets when there is no usable
-/// runtime directory. Under `/tmp`, as macOS's temporary directory is too
-/// long for `sun_path`; made afresh, so no one else can have made it first.
-fn scratch_dir() -> io::Result<&'static Path> {
-    static DIR: OnceLock<PathBuf> = OnceLock::new();
-    if let Some(dir) = DIR.get() {
-        return Ok(dir);
-    }
-    let base = if cfg!(unix) { PathBuf::from("/tmp") } else { env::temp_dir() };
-    let mut attempt = 0u32;
-    let dir = loop {
-        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().subsec_nanos();
-        let dir = base.join(format!("fearnought-client-{}-{nanos:x}", process::id()));
-        match fs::DirBuilder::new().mode_private().create(&dir) {
-            Ok(()) => break dir,
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && attempt < 8 => attempt += 1,
-            Err(error) => return Err(error),
+/// A forward's own directory for its socket when there is no usable runtime
+/// directory, removed with it. Under `/tmp`, as macOS's temporary directory is
+/// too long for `sun_path`; made afresh, so no one else can have made it first.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> io::Result<Scratch> {
+        let base = if cfg!(unix) { PathBuf::from("/tmp") } else { env::temp_dir() };
+        let mut attempt = 0u32;
+        loop {
+            let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().subsec_nanos();
+            let dir = base.join(format!("fearnought-client-{}-{nanos:x}", process::id()));
+            match fs::DirBuilder::new().mode_private().create(&dir) {
+                Ok(()) => return Ok(Scratch(dir)),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists && attempt < 8 => attempt += 1,
+                Err(error) => return Err(error),
+            }
         }
-    };
-    Ok(DIR.get_or_init(|| dir))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
 }
 
 trait Private {
@@ -270,14 +285,18 @@ mod tests {
     // is too long to bind, gives way to the scratch directory (flotilla-org/wheelhouse#741).
     #[test]
     fn a_forward_listens_where_ssh_and_the_platform_can_both_take_the_path() {
-        let base = env::temp_dir().join(format!("wh-forward-{}", process::id()));
-        let fine = local_path(Some(base.join("run")), "1-0.sock").unwrap();
+        let base = tempfile::tempdir().unwrap();
+        let base = base.path();
+        let (fine, _) = local_path(Some(base.join("run")), "1-0.sock").unwrap();
         assert!(fine.starts_with(base.join("run")));
-        for runtime in [base.join("a:b"), base.join("x".repeat(PATH_MOST))] {
-            let local = local_path(Some(runtime.clone()), "1-0.sock").unwrap();
-            assert!(!local.starts_with(&runtime) && usable(&local), "{} for {}", local.display(), runtime.display());
+        for runtime in [Some(base.join("a:b")), Some(base.join("x".repeat(PATH_MOST))), None] {
+            let (local, scratch) = local_path(runtime.clone(), "1-0.sock").unwrap();
+            let scratch = scratch.expect("a scratch directory");
+            assert!(local.starts_with(&scratch.0) && usable(&local), "{} for {runtime:?}", local.display());
+            // It goes with the forward, a socket ssh left in it included.
+            fs::write(&local, "").unwrap();
+            drop(scratch);
+            assert!(!local.parent().unwrap().exists());
         }
-        assert!(local_path(None, "1-0.sock").unwrap().starts_with(scratch_dir().unwrap()));
-        let _ = fs::remove_dir_all(base);
     }
 }

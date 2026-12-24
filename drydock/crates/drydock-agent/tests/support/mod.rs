@@ -19,12 +19,38 @@ use tokio::{
     task::JoinHandle,
 };
 
+/// A directory for an agent's store, removed with the test. A stored tree is
+/// read-only, and `TempDir` alone gives up at the first directory it can't
+/// empty (flotilla-org/flotilla#4091), so each is made writable first.
+pub struct TestDir(tempfile::TempDir);
+impl TestDir {
+    pub fn new() -> Self {
+        Self(tempfile::tempdir().unwrap())
+    }
+    pub fn path(&self) -> &Path {
+        self.0.path()
+    }
+}
+impl Drop for TestDir {
+    fn drop(&mut self) {
+        fn make_writable(dir: &Path) {
+            let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                    make_writable(&entry.path());
+                }
+            }
+        }
+        make_writable(self.path());
+    }
+}
+
 pub struct Harness {
     pub client: Client,
     pub dial: Dial,
     pub raw: link::Client,
     pub agent: JoinHandle<std::io::Result<PathBuf>>,
-    pub dir: tempfile::TempDir,
+    pub dir: TestDir,
 }
 impl Drop for Harness {
     fn drop(&mut self) {
@@ -81,7 +107,7 @@ pub async fn harness(unix: bool, expected: &str) -> Harness {
     harness_with(unix, expected, |guest, dir| Agent::new(guest, "test-build".into(), dir.join("agent"))).await
 }
 pub async fn harness_with(unix: bool, expected: &str, agent: impl FnOnce(Box<dyn Listener>, &Path) -> Agent) -> Harness {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = TestDir::new();
     let (dial, listener) = pair(unix, dir.path());
     let agent = tokio::spawn(agent(listener, dir.path()).run());
     let raw = raw_client(&dial).await;

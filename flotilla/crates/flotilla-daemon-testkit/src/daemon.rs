@@ -69,6 +69,7 @@ use flotilla_schema::{
     Tokens,
 };
 use flotilla_store::load_metrics::StoreLoadSnapshot;
+use flotilla_test_support::TestDir;
 use flotilla_transport::traffic::Tracked;
 use futures::{FutureExt, StreamExt};
 use tokio::sync::watch;
@@ -87,12 +88,12 @@ pub const SESSION_LOG_STORE: &str = "memory://session-logs";
 
 /// The test host's directory, its config and state among them. Its going ends the Fearnought
 /// servers its vessels left running, as the host's going would.
-struct HostDir(tempfile::TempDir);
+struct HostDir(TestDir);
 
 impl std::ops::Deref for HostDir {
-    type Target = tempfile::TempDir;
+    type Target = TestDir;
 
-    fn deref(&self) -> &tempfile::TempDir {
+    fn deref(&self) -> &TestDir {
         &self.0
     }
 }
@@ -199,7 +200,7 @@ impl TestDaemon {
         session_logs_in: Option<Arc<dyn object_store::ObjectStore>>,
     ) -> Self {
         assert_virtual_time();
-        let dir = HostDir(tempfile::TempDir::new().expect("tempdir"));
+        let dir = HostDir(TestDir::new().expect("tempdir"));
         let config_dir = dir.path().join("config");
         std::fs::create_dir_all(&config_dir).expect("config dir");
         std::fs::write(config_dir.join("daemon.toml"), daemon_toml(settings, agent, environment, change_request, terminal, vcs))

@@ -205,6 +205,7 @@ rust_test(
         "//third-party:reqwest",
         "//third-party:serde",
         "//third-party:serde_json",
+        "//third-party:tempfile",
         "//third-party:tokio",
     ] + select({
         "prelude//os:macos": [
@@ -334,6 +335,7 @@ rust_test(
         "//third-party:reqwest",
         "//third-party:serde",
         "//third-party:serde_json",
+        "//third-party:tempfile",
         "//third-party:tokio",
         ":fearnought",
     ] + select({
@@ -464,6 +466,7 @@ rust_test(
         "//third-party:reqwest",
         "//third-party:serde",
         "//third-party:serde_json",
+        "//third-party:tempfile",
         "//third-party:tokio",
         ":fearnought",
     ] + select({
@@ -533,6 +536,7 @@ rust_test(
         "//third-party:reqwest",
         "//third-party:serde",
         "//third-party:serde_json",
+        "//third-party:tempfile",
         "//third-party:tokio",
         ":fearnought",
     ] + select({
@@ -602,6 +606,7 @@ rust_test(
         "//third-party:reqwest",
         "//third-party:serde",
         "//third-party:serde_json",
+        "//third-party:tempfile",
         "//third-party:tokio",
         ":fearnought",
     ] + select({
@@ -726,6 +731,7 @@ rust_test(
         "//third-party:reqwest",
         "//third-party:serde",
         "//third-party:serde_json",
+        "//third-party:tempfile",
         "//third-party:tokio",
     ],
     named_deps = {},
@@ -780,6 +786,7 @@ rust_test(
         "//third-party:reqwest",
         "//third-party:serde",
         "//third-party:serde_json",
+        "//third-party:tempfile",
         "//third-party:tokio",
         ":fearnought-client",
     ],
@@ -835,6 +842,7 @@ rust_test(
         "//third-party:reqwest",
         "//third-party:serde",
         "//third-party:serde_json",
+        "//third-party:tempfile",
         "//third-party:tokio",
         ":fearnought-client",
     ],

@@ -5,7 +5,7 @@
 use std::convert::Infallible;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{mpsc, Arc, Mutex, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -150,12 +150,11 @@ async fn run(body: String) -> Response {
     }
 }
 
-/// Serves `producer` on a socket of its own until the test ends.
-fn serve(name: &str, producer: Arc<Producer>) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("wh-agent-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let socket = dir.join("producer.sock");
+/// Serves `producer` until the test ends, on a socket in a directory of its own, which goes with
+/// the returned guard.
+fn serve(producer: Arc<Producer>) -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("producer.sock");
     let app = Router::new().route("/threads/{id}/events", get(events)).route("/threads/{id}/run", post(run)).with_state(producer);
     let (ready, listening) = mpsc::channel();
     let path = socket.clone();
@@ -168,7 +167,7 @@ fn serve(name: &str, producer: Arc<Producer>) -> PathBuf {
         });
     });
     listening.recv().unwrap();
-    socket
+    (dir, socket)
 }
 
 /// A watch and everything it has delivered so far.
@@ -226,7 +225,7 @@ fn a_watcher_joins_at_the_newest_page_and_follows_in_either_encoding() {
     for json_only in [false, true] {
         let mut producer = Producer::new(30, 5);
         Arc::get_mut(&mut producer).unwrap().json_only = json_only;
-        let socket = serve(&format!("join-{json_only}"), producer.clone());
+        let (_dir, socket) = serve(producer.clone());
         let endpoint = Endpoint::open(&Route::Local(socket)).unwrap();
         let mut watcher = Watcher::open(&endpoint, THREAD);
         watcher.until("snapshot", has_seq(30));
@@ -244,7 +243,7 @@ fn a_watcher_joins_at_the_newest_page_and_follows_in_either_encoding() {
 fn a_dropped_stream_resumes_after_its_last_seq_without_repeats() {
     let mut producer = Producer::new(10, 10);
     Arc::get_mut(&mut producer).unwrap().overlap = true;
-    let socket = serve("resume", producer.clone());
+    let (_dir, socket) = serve(producer.clone());
     let endpoint = Endpoint::open(&Route::Local(socket)).unwrap();
     let mut watcher = Watcher::open(&endpoint, THREAD);
     watcher.until("snapshot", has_seq(10));
@@ -260,7 +259,7 @@ fn a_dropped_stream_resumes_after_its_last_seq_without_repeats() {
 #[test]
 fn a_resume_from_an_evicted_seq_starts_over_with_a_snapshot() {
     let producer = Producer::new(10, 4);
-    let socket = serve("evicted", producer.clone());
+    let (_dir, socket) = serve(producer.clone());
     let endpoint = Endpoint::open(&Route::Local(socket)).unwrap();
     let mut watcher = Watcher::open(&endpoint, THREAD);
     watcher.until("snapshot", has_seq(10));
@@ -279,7 +278,7 @@ fn a_resume_from_an_evicted_seq_starts_over_with_a_snapshot() {
 #[test]
 fn older_items_come_back_a_page_at_a_time() {
     let producer = Producer::new(30, 5);
-    let socket = serve("older", producer);
+    let (_dir, socket) = serve(producer);
     let endpoint = Endpoint::open(&Route::Local(socket)).unwrap();
     let mut watcher = Watcher::open(&endpoint, THREAD);
     watcher.until("snapshot", has_seq(30));
@@ -293,7 +292,7 @@ fn older_items_come_back_a_page_at_a_time() {
 #[test]
 fn a_thread_the_producer_does_not_have_fails_for_good() {
     let producer = Producer::new(3, 3);
-    let socket = serve("missing", producer.clone());
+    let (_dir, socket) = serve(producer.clone());
     let endpoint = Endpoint::open(&Route::Local(socket)).unwrap();
     let mut watcher = Watcher::open(&endpoint, "t2");
     watcher.until("failure", |seen| seen.iter().any(|u| matches!(u, Update::Connection(Connection::Failed(_)))));
@@ -304,7 +303,7 @@ fn a_thread_the_producer_does_not_have_fails_for_good() {
 fn a_stream_with_no_hello_fails_for_good() {
     let mut producer = Producer::new(3, 3);
     Arc::get_mut(&mut producer).unwrap().no_hello = true;
-    let socket = serve("no-hello", producer.clone());
+    let (_dir, socket) = serve(producer.clone());
     let endpoint = Endpoint::open(&Route::Local(socket)).unwrap();
     let mut watcher = Watcher::open(&endpoint, THREAD);
     watcher.until("failure", |seen| seen.iter().any(|u| matches!(u, Update::Connection(Connection::Failed(_)))));
@@ -314,7 +313,7 @@ fn a_stream_with_no_hello_fails_for_good() {
 #[test]
 fn a_host_that_stops_taking_catches_up_from_a_snapshot() {
     let producer = Producer::new(10, 10);
-    let socket = serve("behind", producer.clone());
+    let (_dir, socket) = serve(producer.clone());
     let endpoint = Endpoint::open(&Route::Local(socket)).unwrap();
     let mut watcher = Watcher::open(&endpoint, THREAD);
     watcher.until("snapshot", has_seq(10));
@@ -342,7 +341,7 @@ fn a_host_that_stops_taking_catches_up_from_a_snapshot() {
 fn a_snapshot_larger_than_the_watch_holds_reaches_a_slow_host() {
     let last = 3 * MOST_PENDING as u64;
     let producer = Producer::new(last, last as usize);
-    let socket = serve("large", producer.clone());
+    let (_dir, socket) = serve(producer.clone());
     let endpoint = Endpoint::open(&Route::Local(socket)).unwrap();
     let mut watcher = Watcher::open(&endpoint, THREAD);
     // A host that takes in batches, slower than the snapshot comes but well
@@ -359,16 +358,15 @@ fn a_snapshot_larger_than_the_watch_holds_reaches_a_slow_host() {
 
 #[test]
 fn a_producer_that_is_not_there_yet_is_retried() {
-    let dir = std::env::temp_dir().join(format!("wh-agent-absent-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let endpoint = Endpoint::open(&Route::Local(dir.join("nobody.sock"))).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let endpoint = Endpoint::open(&Route::Local(dir.path().join("nobody.sock"))).unwrap();
     let mut watcher = Watcher::open(&endpoint, THREAD);
     watcher.until("two retries", |seen| seen.iter().filter(|u| matches!(u, Update::Connection(Connection::Retrying { .. }))).count() >= 2);
 }
 
 #[test]
 fn a_post_is_accepted_or_fails_with_the_producers_reason() {
-    let socket = serve("post", Producer::new(0, 0));
+    let (_dir, socket) = serve(Producer::new(0, 0));
     let endpoint = Endpoint::open(&Route::Local(socket)).unwrap();
     let settle = |body: &str| {
         let post = endpoint.post("/threads/t1/run", body.as_bytes().to_vec());
@@ -384,7 +382,8 @@ fn a_post_is_accepted_or_fails_with_the_producers_reason() {
 
 #[test]
 fn watches_and_posts_of_one_endpoint_share_it_while_it_is_in_use() {
-    let local = Route::Local(serve("shared", Producer::new(3, 3)));
+    let (_dir, socket) = serve(Producer::new(3, 3));
+    let local = Route::Local(socket);
     let first = Endpoint::shared(&local).unwrap();
     let second = Endpoint::shared(&local).unwrap();
     assert!(first.same(&second));
@@ -397,15 +396,20 @@ fn watches_and_posts_of_one_endpoint_share_it_while_it_is_in_use() {
 
 /// The ssh forwards go through: a script on `FEARNOUGHT_SSH` that logs
 /// each start under its host, fails as an unresolvable host would for one
-/// named `unreachable-*`, and otherwise runs [`fake_ssh`].
-fn fake_ssh_dir() -> &'static std::path::Path {
-    static DIR: OnceLock<PathBuf> = OnceLock::new();
-    DIR.get_or_init(|| {
-        let dir = std::env::temp_dir().join(format!("wh-agent-fake-ssh-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
+/// named `unreachable-*`, and otherwise runs [`fake_ssh`]. The tests running at
+/// once share it, as they share the variable, and it goes with the last of them.
+struct FakeSsh(tempfile::TempDir);
+
+impl FakeSsh {
+    fn install() -> Arc<FakeSsh> {
+        static SHARED: Mutex<Weak<FakeSsh>> = Mutex::new(Weak::new());
+        let mut shared = SHARED.lock().unwrap();
+        if let Some(ssh) = shared.upgrade() {
+            return ssh;
+        }
+        let ssh = Arc::new(FakeSsh(tempfile::tempdir().unwrap()));
         let exe = std::env::current_exe().unwrap();
-        let script = dir.join("ssh");
+        let script = ssh.0.path().join("ssh");
         let body = format!(
             r#"#!/bin/sh
 for host; do :; done
@@ -415,14 +419,20 @@ case "$host" in
 esac
 FAKE_SSH_ARGS=$(printf '%s\n' "$@") exec "{exe}" --exact fake_ssh --nocapture --test-threads=1
 "#,
-            dir = dir.display(),
+            dir = ssh.0.path().display(),
             exe = exe.display()
         );
         std::fs::write(&script, body).unwrap();
         std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         std::env::set_var("FEARNOUGHT_SSH", &script);
-        dir
-    })
+        *shared = Arc::downgrade(&ssh);
+        ssh
+    }
+
+    /// The fake ssh processes started for `host`, oldest first.
+    fn started(&self, host: &str) -> Vec<String> {
+        std::fs::read_to_string(self.0.path().join(format!("{host}.started"))).unwrap_or_default().lines().map(str::to_owned).collect()
+    }
 }
 
 /// Stands in for ssh at the process boundary when the script runs it, as a
@@ -457,11 +467,6 @@ fn fake_ssh() {
     }
 }
 
-/// The fake ssh processes started for `host`, oldest first.
-fn started(host: &str) -> Vec<String> {
-    std::fs::read_to_string(fake_ssh_dir().join(format!("{host}.started"))).unwrap_or_default().lines().map(str::to_owned).collect()
-}
-
 fn signal(pid: &str, signal: &str) -> bool {
     std::process::Command::new("kill").args([signal, pid]).status().unwrap().success()
 }
@@ -483,9 +488,9 @@ fn retrying_with(text: &'static str) -> impl Fn(&[Update]) -> bool {
 // resumes, and the last user's going ends it.
 #[test]
 fn watches_and_posts_over_ssh_share_one_forward_that_is_restarted_and_ends_with_them() {
-    fake_ssh_dir();
+    let fake = FakeSsh::install();
     let producer = Producer::new(10, 10);
-    let socket = serve("ssh", producer.clone());
+    let (_dir, socket) = serve(producer.clone());
     let route = Route::Ssh { host: "feta".into(), socket: socket.to_str().unwrap().into() };
     let endpoint = Endpoint::shared(&route).unwrap();
     assert!(Endpoint::shared(&route).unwrap().same(&endpoint));
@@ -494,14 +499,14 @@ fn watches_and_posts_over_ssh_share_one_forward_that_is_restarted_and_ends_with_
     producer.emit(11);
     watcher.until("a live event", has_seq(11));
     assert_eq!(settle(endpoint.post("/threads/t1/run", br#"{"messages":[]}"#.to_vec())), PostStatus::Accepted);
-    assert_eq!(started("feta").len(), 1, "one forward for the watch and the post");
+    assert_eq!(fake.started("feta").len(), 1, "one forward for the watch and the post");
 
-    assert!(signal(&started("feta")[0], "-KILL"));
+    assert!(signal(&fake.started("feta")[0], "-KILL"));
     watcher.until("a retry", |seen| seen.iter().any(|u| matches!(u, Update::Connection(Connection::Retrying { .. }))));
     producer.emit(12);
     watcher.until("the event after the forward died", has_seq(12));
     assert_eq!(watcher.seqs(), (1..=12).collect::<Vec<_>>());
-    let ssh = started("feta");
+    let ssh = fake.started("feta");
     assert_eq!(ssh.len(), 2);
 
     drop((watcher, endpoint));
@@ -512,7 +517,7 @@ fn watches_and_posts_over_ssh_share_one_forward_that_is_restarted_and_ends_with_
 // state and a post's failure, and the watch keeps trying (flotilla-org/wheelhouse#737).
 #[test]
 fn an_unreachable_producer_over_ssh_shows_why_and_is_retried() {
-    fake_ssh_dir();
+    let fake = FakeSsh::install();
     let route = Route::Ssh { host: "unreachable-host".into(), socket: "/run/producer.sock".into() };
     let endpoint = Endpoint::open(&route).unwrap();
     let mut watcher = Watcher::open(&endpoint, THREAD);
@@ -522,14 +527,15 @@ fn an_unreachable_producer_over_ssh_shows_why_and_is_retried() {
             .count()
             >= 2
     });
-    assert!(started("unreachable-host").len() >= 2, "each retry starts ssh again");
+    assert!(fake.started("unreachable-host").len() >= 2, "each retry starts ssh again");
     let PostStatus::Failed(why) = settle(endpoint.post("/threads/t1/run", b"{}".to_vec())) else { panic!("a post to nowhere") };
     assert!(why.contains("Could not resolve hostname"), "{why}");
 
     // ssh connects, but nothing listens at the far socket.
-    let missing = std::env::temp_dir().join(format!("wh-agent-refused-{}.sock", std::process::id()));
+    let empty = tempfile::tempdir().unwrap();
+    let missing = empty.path().join("refused.sock");
     let route = Route::Ssh { host: "feta-refused".into(), socket: missing.to_str().unwrap().into() };
     let mut watcher = Watcher::open(&Endpoint::open(&route).unwrap(), THREAD);
     watcher.until("the refusal", retrying_with("open failed"));
-    assert_eq!(started("feta-refused").len(), 1, "a refused connection leaves the forward up");
+    assert_eq!(fake.started("feta-refused").len(), 1, "a refused connection leaves the forward up");
 }
