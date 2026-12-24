@@ -77,7 +77,7 @@ Those are software drivers. Graphics cards measured against the current set
 
 If a card's images look right and are over a limit, compare two cards with
 each other before raising it. A card that differs in one effect only, as the
-spray once did on AMD's DX12 compiler and the 4090, more likely has a shader
+spray once did on DX12's FXC and the 4090, more likely has a shader
 that depends on the driver's rounding: `fract(sin())` or a float hash of a
 large coordinate. Hash cells with integers (`cellHash` in
 `shaders/finish.slang`), which WGSL defines exactly.
