@@ -16,10 +16,11 @@ cp -R world/tests/rail "$scratch/world/tests/"
     bash world/compile.sh
     cd world
     "$SLANGC" tests/rail/observer.slang -target wgsl -entry observe -line-directive-mode none -o tests/rail/observer.wgsl
-    perl -0777 -pi -e 's/\n+\z/\n/' tests/rail/observer.wgsl
+    perl -0777 -pi -e 's/\r\n/\n/g; s/\n+\z/\n/' tests/rail/observer.wgsl
 )
 # Comparing directories also catches newly generated files missing from Git.
 for tree in world/src world/tests/rail; do
-    diff -qr "$tree" "$scratch/$tree"
+    # A Windows checkout may have CRLF where Slang's output now has LF.
+    diff -qr --strip-trailing-cr "$tree" "$scratch/$tree"
 done
 echo "Prism shaders match Slang $version"
