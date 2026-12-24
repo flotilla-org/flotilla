@@ -150,3 +150,17 @@ Run `cargo run --release --locked -p prism-panels --example pick_cost`
 for the CPU cost of sampling the 21-control study, picking a prior frame
 and resolving the result against two occurrence keys. It excludes layout
 preparation, rendering, world occlusion and any host event handling.
+
+### Carrying a panel on a rotating support
+
+Use `MountedPanel::mobile` if the housing moves relative to the world.
+It assigns all normally static triangles to joint zero, alongside the
+fixed edge of each pad skirt. Keep the local joint palette. For each
+occurrence, copy it and left-multiply every joint by the same rigid parent
+transform. Leave assembly translation at zero if the parent already includes
+translation. Use the material table from that exact observation so the
+footprints follow the controls. Picking uses the inverse parent on the ray.
+
+A stationary housing can continue using `articulated` and skip posing its
+fixed vertices. Both share geometry across cloned observations. Helm
+demonstrates independent mounts and retaining an old observation for replay.

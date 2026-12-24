@@ -205,6 +205,7 @@ fn held_pick_follows_the_named_occurrence_only() {
     let origin = [-60., 31., -46.];
     let direction = [2., -2., 1.];
     let hit = held.pick_cap_mm((3, 7), origin, direction).unwrap();
+    assert_eq!(hit.relief_mm(), 0.7);
     assert_eq!(hit.t(), 10.);
     let live = source.sample(|_| Reading::linked(Some(1.)));
     assert!(live.pick_cap_mm((3, 7), origin, direction).is_none());
@@ -243,7 +244,9 @@ fn contacts_are_front_facing_and_ambiguous_or_unobserved_caps_block_picks() {
     let down = [0., -1., 0.];
     let eye = [50., 20., 30.];
     let key = bind(layout(SOURCE)).sample(|_| Reading::linked(Some(1.)));
-    assert_eq!(key.pick_cap_mm(1, eye, down).unwrap().t(), 14.5);
+    let hit = key.pick_cap_mm(1, eye, down).unwrap();
+    assert_eq!(hit.t(), 14.5);
+    assert_eq!(hit.relief_mm(), 0.2);
     assert!(key.pick_cap_mm(1, [67., 20., 45.], down).is_some());
     assert!(key.pick_cap_mm(1, [67.1, 20., 45.], down).is_none());
     for dir in [

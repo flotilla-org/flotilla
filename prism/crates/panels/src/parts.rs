@@ -143,7 +143,12 @@ impl Panel<'_> {
         self.key(at, size, 1., top, RUBBER, paint(vec3(0.095, 0.11, 0.14)));
         for offset in [-7., -4., 4., 7.] {
             let rail = outline([x, z + offset], [17., 1.8], top, 0.5);
-            let ridge = outline([x, z + offset], [16., 1.], top + 0.7, 0.3);
+            let ridge = outline(
+                [x, z + offset],
+                [16., 1.],
+                top + super::Part::Strip.relief_mm(),
+                0.3,
+            );
             self.band(rail, ridge, RUBBER);
             self.face(&ridge, Vec3::Y, RUBBER);
         }
@@ -167,7 +172,14 @@ impl Panel<'_> {
         self.key(at, size, 0.3, top, colors[0], colors[1]);
         let glass = colors[2];
         self.face(&outline(at, [27., 23.], top + 0.1, 1.6), Vec3::Y, glass);
-        self.mark(x, z - 7., top + 0.2, 10., 1.8, colors[3]);
+        self.mark(
+            x,
+            z - 7.,
+            top + super::Part::Key.relief_mm(),
+            10.,
+            1.8,
+            colors[3],
+        );
         if let Some(parts) = moving {
             self.split_cap(start, parts, true);
         }
