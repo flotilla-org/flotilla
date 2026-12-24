@@ -12,8 +12,11 @@ use flotilla_protocol::LifecycleReading;
 pub use crate::clone_records::launched;
 use crate::{terminal_reads::TerminalState, TerminalBrief};
 
-/// The reason a launch ended when its feeder exited on its own.
+/// What the reason of a launch whose feeder exited on its own starts with.
 pub const FEEDER_EXITED: &str = "the feeder exited";
+
+/// What that reason starts with when its agent had done nothing since it was given its brief.
+pub const FEEDER_EXITED_UNUSED: &str = "the feeder exited before its agent did anything";
 
 /// The reason a launch ended when its vessel's server exited.
 pub const SERVER_EXITED: &str = "its Fearnought server exited";
@@ -78,10 +81,19 @@ impl FeederRecord {
                 TerminalState::Starting
             }
             LifecycleReading::Released => TerminalState::Stopped,
-            LifecycleReading::Lost { reason } if reason.as_deref() == Some(FEEDER_EXITED) => TerminalState::Stopped,
+            LifecycleReading::Lost { .. } if self.exited_with(FEEDER_EXITED) => TerminalState::Stopped,
             LifecycleReading::Lost { .. } => TerminalState::Lost,
             LifecycleReading::Failed { .. } | LifecycleReading::GaveUp { .. } => TerminalState::Failed,
         }
+    }
+
+    /// Whether its feeder exited on its own before its agent did anything.
+    pub fn exited_unused(&self) -> bool {
+        self.exited_with(FEEDER_EXITED_UNUSED)
+    }
+
+    fn exited_with(&self, start: &str) -> bool {
+        matches!(&self.reading, LifecycleReading::Lost { reason: Some(reason) } if reason.starts_with(start))
     }
 
     /// The request its next launch is made with: this one's.

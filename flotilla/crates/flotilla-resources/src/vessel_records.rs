@@ -106,7 +106,7 @@ impl VesselRecord {
                         earlier.home == feeder.home && launched(&earlier.name) == launched(&feeder.name) && earlier.name != feeder.name
                     });
                 if stopped || relaunching {
-                    interrupted.insert(member.role.clone(), relaunching_message("feeder", launched(&feeder.name)));
+                    interrupted.insert(member.role.clone(), stopped_message("feeder", launched(&feeder.name), &feeder.reading));
                 }
                 continue;
             }
@@ -118,11 +118,7 @@ impl VesselRecord {
                     earlier.home == terminal.home && earlier.session_name() == terminal.session_name() && earlier.name != terminal.name
                 });
             if stopped || relaunching {
-                let session = terminal.session_name();
-                let message = match terminal.failure() {
-                    Some(reason) => format!("terminal session {session} failed: {reason}"),
-                    None => relaunching_message("terminal session", session),
-                };
+                let message = stopped_message("terminal session", terminal.session_name(), &terminal.reading);
                 interrupted.insert(member.role.clone(), message);
             }
         }
@@ -138,8 +134,12 @@ impl VesselRecord {
     }
 }
 
-fn relaunching_message(kind: &str, session: &str) -> String {
-    format!("crew {kind} {session} disappeared; relaunching from its durable brief")
+/// What became of an agent's stopped `kind`, named `name`: why it failed, or that it is relaunched.
+fn stopped_message(kind: &str, name: &str, reading: &LifecycleReading) -> String {
+    match reading.failure() {
+        Some(reason) => format!("{kind} {name} failed: {reason}"),
+        None => format!("crew {kind} {name} disappeared; relaunching from its durable brief"),
+    }
 }
 
 /// Why a launch is Interrupted: what became of the first of `interrupted`'s stopped sessions.

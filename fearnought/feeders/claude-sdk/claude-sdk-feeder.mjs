@@ -618,6 +618,8 @@ setStatus('idle');
 const { ANTHROPIC_API_KEY, ANTHROPIC_AUTH_TOKEN, ...env } = process.env;
 
 const session = query({ prompt: prompts(), options: {
+  // The SDK's types require its acknowledgement of a mode that asks for nothing.
+  ...(permissionMode === 'bypassPermissions' ? { allowDangerouslySkipPermissions: true } : {}),
   cwd, permissionMode, canUseTool, includePartialMessages: true, env,
   systemPrompt: { type: 'preset', preset: 'claude_code' },
   // Left out, the SDK loads every source, as Claude Code does.

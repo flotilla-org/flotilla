@@ -7,8 +7,8 @@
 //! - **Usable** only while its environment is realised.
 //! - **Holder**: its vessel's lease, its environment and its AgentSession. Any ending releases it.
 //! - **Release** stops the feeder; the server stops after its last feeder.
-//! - **Backing**: a feeder that exited cleanly is lost with that reason, one that failed is
-//!   failed, and every feeder of a server that exited is lost. [`FeederProbe`] pushes each as it
+//! - **Backing**: a feeder that exited is lost with that reason, one whose agent cannot be
+//!   launched again is failed, and every feeder of a server that exited is lost. [`FeederProbe`] pushes each as it
 //!   finds it.
 //!
 //! [`Controller`]: super::controller::Controller
@@ -18,7 +18,7 @@ use std::{sync::Arc, time::Duration};
 use async_trait::async_trait;
 use flotilla_resources::attentions::Reclaiming;
 use flotilla_resources::{
-    feeder_records::{FeederRecord, FeederRecords, FEEDER_EXITED, SERVER_EXITED},
+    feeder_records::{FeederRecord, FeederRecords, SERVER_EXITED},
     terminal_records::AgentLaunch,
 };
 use flotilla_schema::{reads::carry, Identity, Kind, KindCode, Text};
@@ -52,9 +52,10 @@ use crate::stored::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FeederLiveness {
     Running,
-    /// It exited cleanly.
-    Exited,
-    /// It exited for the reason given.
+    /// It exited, and its agent may be launched again: the reason, which starts with
+    /// [`flotilla_resources::feeder_records::FEEDER_EXITED`].
+    Exited(String),
+    /// It exited, and its agent is not launched again, for the reason given.
     Failed(String),
     /// Its server is gone, and it with it.
     ServerGone,
@@ -115,7 +116,7 @@ impl<P: ?Sized> FeederActuator<P> {
 pub fn backing(liveness: FeederLiveness, feeder: &str) -> Result<Backing, Cause> {
     match liveness {
         FeederLiveness::Running => Ok(Backing::Present { identity: feeder.to_owned() }),
-        FeederLiveness::Exited => Ok(Backing::Absent { reason: Some(FEEDER_EXITED.to_owned()) }),
+        FeederLiveness::Exited(reason) => Ok(Backing::Absent { reason: Some(reason) }),
         FeederLiveness::Failed(reason) => Ok(Backing::Failed { reason }),
         FeederLiveness::ServerGone => Ok(Backing::Absent { reason: Some(SERVER_EXITED.to_owned()) }),
         FeederLiveness::Unavailable(message) => Err(transient(message)),

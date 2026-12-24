@@ -2,6 +2,7 @@
 
 mod access_layer;
 mod account_access;
+mod agent_exit;
 pub(crate) mod archive;
 mod branch_discovery;
 mod checkouts;

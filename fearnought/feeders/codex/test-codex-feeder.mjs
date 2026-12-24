@@ -321,6 +321,21 @@ test('a resumed thread reads its subagents\' history as their own threads', asyn
 
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
+test('a feeder whose app-server dies unasked exits non-zero, and one told to stop exits cleanly', async () => {
+  for (const asked of [false, true]) {
+    const spawned = startFeeder(['--spawn', '--codex', FAKE_CODEX, '--new', '--cwd', '/w']);
+    try {
+      const exited = new Promise((resolve) => spawned.child.on('exit', resolve));
+      await until(() => spawned.stderr.includes(`thread ${MAIN}:`), 'the spawned feeder to take controls');
+      if (asked) spawned.child.stdin.end();
+      else process.kill(Number(spawned.stderr.match(/fake-codex (\d+) listening/)[1]), 'SIGKILL');
+      assert.equal(await exited, asked ? 0 : 1);
+    } finally {
+      spawned.child.kill();
+    }
+  }
+});
+
 test('--spawn starts the app-server on a loopback port and ends it with the feeder', async () => {
   const spawned = startFeeder(['--spawn', '--codex', FAKE_CODEX, '--new', '--cwd', '/w']);
   try {

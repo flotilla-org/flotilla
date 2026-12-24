@@ -10,8 +10,9 @@
 //! it is stopped, so a prompt queued behind it waits, never to start, until
 //! it is withdrawn or the stop drops it;
 //! `spawn`, which declares a subagent's thread; one with a line `fail JSON`,
-//! which ends its run in a `RunError` of those fields; `flood`, which writes
-//! thousands of events; and `exit`, which exits mid-run. An answer of `slow`
+//! which ends its run in a `RunError` of those fields; one with a line
+//! `exit STATUS`, which exits with it mid-run; `flood`, which writes
+//! thousands of events; and `exit`, which exits mid-run with 3. An answer of `slow`
 //! is refused after a second, and task `cut`'s output fails after its first
 //! part.
 use std::collections::{HashMap, HashSet};
@@ -156,6 +157,11 @@ impl Feeder {
             emit(thread, "RunError", error);
             status(thread, "idle");
             return Reply::ok(id, json!({}));
+        }
+        if let Some(code) = text.lines().find_map(|line| line.strip_prefix("exit ")?.parse().ok()) {
+            write(&Reply::ok(id, json!({})));
+            eprintln!("test feeder: told to exit {code}");
+            exit(code);
         }
         match text {
             "ask" => {

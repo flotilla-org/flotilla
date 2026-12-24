@@ -84,6 +84,16 @@ after(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+test('a feeder that asks for nothing gives the acknowledgement the SDK requires of it', async () => {
+  const unattended = startFeeder(['--new', '--cwd', '/w', '--permission-mode', 'bypassPermissions']);
+  try {
+    const opened = await until(() => unattended.recorded().find((r) => r.call === 'query' && r.permissionMode === 'bypassPermissions'), 'the query');
+    assert.equal(opened.skipPermissions, true);
+  } finally {
+    unattended.child.kill();
+  }
+});
+
 test('the feeder declares itself and its session, on OAuth credentials', async () => {
   assert.deepEqual(feeder.lines[0], { type: 'Hello', contract: 2, capabilities: { input: true } });
   const declared = await until(() => feeder.lines.findLast((e) => e.type === 'Hello' && e.title), 'the session title');

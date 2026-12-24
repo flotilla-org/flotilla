@@ -74,7 +74,7 @@ type Seen = (Activity, Option<ObservedStop>);
 
 /// The code of the error a server ends a run with when its feeder exits: the feeder's launch says
 /// so, not its harness.
-const FEEDER_EXITED: &str = "feeder_exited";
+pub(super) const FEEDER_EXITED_CODE: &str = "feeder_exited";
 
 /// One running feeder's watch: its launch, its AgentSession and harness, and how its last run
 /// ended.
@@ -105,7 +105,7 @@ fn activity(event: &Event, last: &mut LastRun) -> Option<Seen> {
             Some(last.idle())
         }
         Event::RunFinished(RunFinished { outcome: Some(Outcome::Interrupt { .. }), .. }) => Some((Activity::NeedsInput, None)),
-        Event::RunError(error) if error.code.as_deref() != Some(FEEDER_EXITED) => {
+        Event::RunError(error) if error.code.as_deref() != Some(FEEDER_EXITED_CODE) => {
             *last = LastRun::Failed(stop(error));
             Some(last.idle())
         }
@@ -240,7 +240,7 @@ async fn observe(state: &Arc<ControllerRuntimeState>, watched: &mut Watched) {
 }
 
 /// Whether `event` ends a turn its agent finished itself.
-fn turn_ended(event: &Event) -> bool {
+pub(super) fn turn_ended(event: &Event) -> bool {
     matches!(event, Event::RunFinished(RunFinished { outcome, .. }) if !matches!(outcome, Some(Outcome::Cancelled | Outcome::Interrupt { .. })))
 }
 
@@ -352,6 +352,6 @@ mod tests {
         assert_eq!(read(&mut last, &[status(STATUS_IDLE)]), stopped(Some(resets)), "read on its own");
         assert_eq!(read(&mut last, &[started.clone(), status(STATUS_RUNNING)]), Some((Activity::Working, None)));
         assert_eq!(read(&mut last, &[finished.clone(), status(STATUS_IDLE)]), Some((Activity::Idle, None)));
-        assert_eq!(read(&mut LastRun::default(), &[limited(serde_json::json!({ "code": FEEDER_EXITED }))]), None);
+        assert_eq!(read(&mut LastRun::default(), &[limited(serde_json::json!({ "code": FEEDER_EXITED_CODE }))]), None);
     }
 }

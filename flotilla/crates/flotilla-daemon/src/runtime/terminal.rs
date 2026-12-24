@@ -36,6 +36,7 @@ use tracing::{debug, info, warn};
 
 use super::access_layer::{deliver_access, deliver_host_account, AccessDelivered, AccessLaunch};
 use super::account_access::AccountLaunch;
+use super::agent_exit::{exited_at_every_launch, gave_up};
 use super::crew_launch::{brief_body, build_environment, complete_brief, crew_environment, place_adapter, place_environment, BriefedCrew};
 use super::environments::backing_gone_now;
 use super::last_output::last_output;
@@ -690,8 +691,7 @@ impl TerminalControllerRuntime {
     }
 
     /// Why the agent of `launch`, which exited with `exit_code`, is not launched again: its harness
-    /// says it cannot work, or it is the last of [`LAUNCH_EXIT_LIMIT`] launches in a row whose
-    /// harness exited before it did anything.
+    /// says it cannot work, or it exited at every launch (see [`super::agent_exit`]).
     async fn agent_exit_failure(&self, launch: &TerminalRecord, session_id: &str, exit_code: i32) -> Result<Option<String>, String> {
         let gives_up = self.exited_at_every_launch(launch)?;
         if exit_code == 0 && !gives_up {
@@ -725,12 +725,8 @@ impl TerminalControllerRuntime {
             Some(store) => store.ledger_delivery_environment(&launch.environment).await?,
             None => Default::default(),
         };
-        let output = last_output(&screen, usize::from(CREW_SESSION_SIZE.columns), delivered.values().map(String::as_str))
-            .map_or_else(|| "it left no output".to_owned(), |output| format!("its last output:\n{output}"));
-        Ok(Some(format!(
-            "{} exited with code {exit_code} at launch, {LAUNCH_EXIT_LIMIT} times in a row, and is not launched again; {output}",
-            requirement.adapter
-        )))
+        let output = last_output(&screen, usize::from(CREW_SESSION_SIZE.columns), delivered.values().map(String::as_str));
+        Ok(Some(gave_up(&requirement.adapter, &format!("exited with code {exit_code}"), output)))
     }
 
     /// Makes the AgentSession of an agent's `launch` before its harness starts, as a feeder's is
@@ -747,32 +743,25 @@ impl TerminalControllerRuntime {
     }
 
     /// Whether `launch`, which exited, and the launches of its session before it each exited before
-    /// their harness did anything, [`LAUNCH_EXIT_LIMIT`] in a row. A launch with no AgentSession is not
-    /// counted: its record was archived, or an older build started it, so what it did is not known.
+    /// their harness did anything: before any activity was read of it. A launch with no AgentSession is
+    /// not counted: its record was archived, or an older build started it, so what it did is not known.
     fn exited_at_every_launch(&self, launch: &TerminalRecord) -> Result<bool, String> {
         let Some(vessel) = &launch.vessel else { return Ok(false) };
         let reads = self.state.daemon.lifecycle_reads();
         let sessions = reads.agent_sessions()?;
-        let mut launches: Vec<TerminalRecord> = reads
+        let launches = reads
             .terminals()?
             .of_vessel(vessel)?
             .into_iter()
             .filter(|record| record.home == launch.home && record.session_name() == launch.session_name())
             .filter(|record| record.launch_number() <= launch.launch_number())
+            .map(|record| (record.launch_number(), record))
             .collect();
-        launches.sort_by_key(|record| std::cmp::Reverse(record.launch_number()));
-        launches.truncate(LAUNCH_EXIT_LIMIT);
-        if launches.len() < LAUNCH_EXIT_LIMIT {
-            return Ok(false);
-        }
-        for record in &launches {
+        exited_at_every_launch(launches, |record| {
             let session = record.crew_id().map(|crew| sessions.read(crew, None)).transpose()?.flatten();
             let did_nothing = session.is_some_and(|session| session.reading.activity.is_none());
-            if !did_nothing || (record.name != launch.name && !record.exited()) {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+            Ok(did_nothing && (record.name == launch.name || record.exited()))
+        })
     }
 
     pub(super) async fn observe_failure(&self, session_id: &str, launch: &TerminalRecord) -> Result<Option<String>, String> {
@@ -954,9 +943,6 @@ impl TerminalControllerRuntime {
             .ok_or_else(|| format!("terminal pool {} unavailable for environment {}", launch.pool, launch.environment))
     }
 }
-
-/// How many launches in a row an agent's harness may exit from before it does anything.
-const LAUNCH_EXIT_LIMIT: usize = 3;
 
 pub(super) const CREW_SESSION_SIZE: TerminalSize = TerminalSize::new(200, 50);
 

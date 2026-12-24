@@ -588,17 +588,19 @@ async fn a_feeder_that_ended_is_relaunched_and_continues_its_thread() {
     let kind = host_direct_kind(&daemon).await;
     let fed = Fed::start(&daemon, "continued", &kind).await;
     let (mut launch, mut feeder) = (fed.session.clone(), fed.feeder.clone());
-    for server_lost in [true, false] {
+    // The server is killed; the feeder is stopped, ending with status 0; it crashes in a later turn.
+    for ending in ["server lost", "stopped", "crashed"] {
         let relaunched = daemon.wait_row("the coder's feeder relaunched", "process", "", |row| {
             text(row, "state") == "Realised" && !text(row, "resource.name").is_empty() && text(row, "resource.name") != launch
         });
-        let ending = async {
-            match server_lost {
-                true => kill_server(&fed.socket).await,
-                false => stop_feeder(&fed.socket, &feeder).await,
+        let end = async {
+            match ending {
+                "server lost" => kill_server(&fed.socket).await,
+                "stopped" => stop_feeder(&fed.socket, &feeder).await,
+                _ => drop(fed.resume(&daemon, "exit 1").await),
             }
         };
-        let (relaunched, ()) = tokio::join!(relaunched, ending);
+        let (relaunched, ()) = tokio::join!(relaunched, end);
         launch = text(&relaunched, "resource.name").to_owned();
         feeder = text(&relaunched, "identity").to_owned();
         let continued = daemon
@@ -606,9 +608,45 @@ async fn a_feeder_that_ended_is_relaunched_and_continues_its_thread() {
                 text(row, "resource.name") == launch && !text(row, "thread_id").is_empty()
             })
             .await;
-        assert_eq!(text(&continued, "thread_id"), fed.thread, "the relaunch continues the thread (server lost: {server_lost})");
+        assert_eq!(text(&continued, "thread_id"), fed.thread, "the relaunch continues the thread ({ending})");
         let working = |convoy: &flotilla_resources::ResourceObject<Convoy>| coder_phase(convoy) == Some(CrewWorkPhase::Working);
         daemon.wait::<Convoy>("the coder Working again", |convoy| convoy.metadata.name == fed.convoy && working(convoy)).await;
+    }
+}
+
+// Behaviour (#5410, as #5155 for a terminal's agent): a feeder that exits at every launch before its
+// agent does anything, whatever its status, is launched three times and no more: its convoy fails
+// with the exit and what the feeder wrote last.
+#[tokio::test(start_paused = true)]
+async fn a_feeder_that_exits_at_every_launch_stops_and_says_why() {
+    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
+    let kind = host_direct_kind(&daemon).await;
+    for code in [0, 7] {
+        let name = format!("exits{code}");
+        let mut start = flotilla_dummy_fleet::catalog::dispatch(&name, CrewMix::Coder.workflow_name(), &kind);
+        let CommandAction::ConvoyStart { intent } = &mut start else { unreachable!("a convoy start") };
+        intent.agent_overrides = vec!["coding=dummy:feeder".parse().expect("the dummy harness declares it")];
+        // A line of its brief, which the test feeder does as told by.
+        intent.instruction = Some(format!("exit {code}"));
+        let started = daemon.execute(start).await;
+        assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
+        let convoy = convoy_named(&daemon, &name).await;
+        daemon
+            .wait::<flotilla_resources::Convoy>("the convoy failed, saying why", |found| {
+                let status = found.status.as_ref();
+                let message = status.and_then(|status| status.message.as_deref()).unwrap_or_default();
+                found.metadata.name == convoy
+                    && message.contains(&format!("exited with code {code} at launch, 3 times in a row"))
+                    && message.contains(&format!("test feeder: told to exit {code}"))
+            })
+            .await;
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+        let held = daemon.rows("process", "").await;
+        let vessel = convoy.split('#').next().expect("a name");
+        let mut launches: Vec<_> = held.iter().map(|row| text(row, "resource.name")).filter(|name| name.contains(vessel)).collect();
+        launches.sort_unstable();
+        launches.dedup();
+        assert_eq!(launches.len(), 3, "{launches:?}");
     }
 }
 

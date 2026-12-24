@@ -15,11 +15,13 @@
 
 use std::{
     collections::{BTreeSet, HashMap},
+    future::Future,
     path::{Path, PathBuf},
     sync::{atomic::AtomicBool, Arc},
 };
 
 use async_trait::async_trait;
+use conversation_events::{Event, Page, Role};
 use flotilla_agent::{
     account_access::{CLAUDE_LOGIN_MISSING, CLAUDE_OAUTH_TOKEN_FILE_ENV},
     adapter::{may_run_unattended, AgentAdapter, AgentAdapterRegistry, CLAUDE_CODE_ACCOUNT_STATE, TRUSTED_IMPLICIT_STANCE},
@@ -37,7 +39,7 @@ use flotilla_provisioning::engine::{
     terminal_actuator::LaunchFailure,
 };
 use flotilla_resources::{
-    feeder_records::{launched, FeederRecord},
+    feeder_records::{launched, FeederRecord, FEEDER_EXITED, FEEDER_EXITED_UNUSED},
     terminal_records::AgentLaunch,
     vessel_reads,
     vessel_records::VesselRecord,
@@ -55,8 +57,11 @@ use tracing::{info, warn};
 use super::{
     access_layer::{deliver_access, deliver_host_account, AccessDelivered, AccessLaunch},
     account_access::AccountLaunch,
+    agent_exit::{exited_at_every_launch, gave_up},
     crew_launch::{brief_body, build_environment, complete_brief, crew_environment, place_adapter, place_environment, BriefedCrew},
+    feeder_activity::{turn_ended, FEEDER_EXITED_CODE},
     feeder_runs::FeederRuns,
+    last_output::last_output,
     primitives::Channel,
     restore::{log_fresh_thread, rebuild_home, Launching, Rebuilt},
     ssh_host_vessels::{compose_session_environment, vessel_base, VesselAccess},
@@ -116,11 +121,63 @@ impl FeederEntry {
     }
 }
 
-/// Why a feeder ended, as the server says: an exit with status 0, and a stop, are clean.
-fn exit_liveness(why: &str) -> FeederLiveness {
-    match why {
-        "exit status: 0" | "it was stopped" => FeederLiveness::Exited,
-        why => FeederLiveness::Failed(format!("the feeder exited: {why}")),
+/// The id its brief's run is given with.
+fn brief_id(record: &FeederRecord) -> String {
+    format!("{}-brief", record.name)
+}
+
+/// The exit status `why` a feeder ended names, as its server says it; a stop or a signal names none.
+fn exit_code(why: &str) -> Option<i32> {
+    why.strip_prefix("exit status: ")?.parse().ok()
+}
+
+/// What a feeder's agent did since it was given its brief, as its thread shows.
+#[derive(Debug, Default, PartialEq)]
+struct Did {
+    /// It wrote something, called a tool or finished a turn.
+    worked: bool,
+    /// The harness's own words where its last turn failed.
+    failure: Option<String>,
+}
+
+/// How many of a thread's events its server keeps: fewer than this read back to its start.
+const KEPT_EVENTS: usize = 100_000;
+
+impl Did {
+    /// Reads `events`, oldest first.
+    fn read(events: &[Event]) -> Self {
+        let mut did = Self::default();
+        for event in events {
+            match event {
+                Event::RunStarted(_) => did.failure = None,
+                Event::RunError(error) if error.code.as_deref() != Some(FEEDER_EXITED_CODE) => did.failure = Some(error.message.clone()),
+                Event::TextMessageStart(start) => did.worked |= start.role == Role::Assistant,
+                Event::ReasoningMessageStart(_) | Event::ToolCallStart(_) => did.worked = true,
+                event => did.worked |= turn_ended(event),
+            }
+        }
+        did
+    }
+
+    /// What a thread's agent did since its user message `brief`; `page` reads the page of its events
+    /// before a sequence number. A thread that never shows its brief shows only what earlier launches
+    /// did, unless so much was done since that its server no longer keeps it.
+    async fn since<F: Future<Output = Result<Page, String>>>(brief: &str, page: impl Fn(u64) -> F) -> Result<Self, String> {
+        let (mut did, mut before, mut read) = (Self::default(), u64::MAX, 0);
+        loop {
+            let page = page(before).await?;
+            let given = page.events.iter().position(|event| matches!(event, Event::TextMessageStart(start) if start.message_id == brief));
+            let earlier = Self::read(&page.events[given.unwrap_or(0)..]);
+            did = Self { worked: did.worked || earlier.worked, failure: did.failure.or(earlier.failure) };
+            read += page.events.len();
+            if given.is_some() {
+                return Ok(did);
+            }
+            if page.events.is_empty() || page.oldest_seq >= before {
+                return Ok(if read >= KEPT_EVENTS { did } else { Self::default() });
+            }
+            before = page.oldest_seq;
+        }
     }
 }
 
@@ -202,11 +259,6 @@ done"#
     /// The end of its log, where its feeders' stderr goes: what a feeder that failed said last.
     async fn log_tail(&self) -> String {
         self.sh(r#"tail -n 20 "$1/log""#).await.unwrap_or_else(|error| format!("its log is unreadable: {error}"))
-    }
-
-    /// `failed`, with what the server's log ends with.
-    async fn failure(&self, failed: String) -> String {
-        format!("{failed}; its server's log ends:\n{}", self.log_tail().await.trim_end())
     }
 
     /// Whether its recorded process still runs, as its place answers.
@@ -561,11 +613,11 @@ impl FearnoughtServers {
         let started: FeederEntry = request_json(&local, Method::POST, "/feeders", Some(body)).await?;
         drop(held);
         if let FeederState::Exited { why } = &started.state {
-            return Err(place.failure(format!("the feeder exited before it declared a thread: {why}")).await);
+            return Err(self.failure(record, &place, format!("the feeder exited before it declared a thread: {why}")).await);
         }
         let brief = match thread(&started, plan.thread) {
             Ok(thread) => self.brief_feeder(record, &prompt, &local, &started, thread).await,
-            Err(failed) => Err(place.failure(failed).await),
+            Err(failed) => Err(self.failure(record, &place, failed).await),
         };
         if let Err(error) = brief {
             // A feeder that failed its launch is not left running: its Process holds no identity
@@ -588,7 +640,7 @@ impl FearnoughtServers {
         started: &FeederEntry,
         thread: String,
     ) -> Result<(), String> {
-        let id = format!("{}-brief", record.name);
+        let id = brief_id(record);
         // With no session its thread is never watched, so nothing would read the run's end.
         if record.agent_session.is_some() {
             self.state.feeder_runs.give(&thread, &id, Arc::default());
@@ -607,6 +659,62 @@ impl FearnoughtServers {
         }
         info!(feeder = %record.name, id = started.id, %thread, "started a feeder on its vessel's Fearnought server");
         Ok(())
+    }
+
+    /// What the exit of `record`'s feeder means, `why` as its server says it: see
+    /// [`super::agent_exit`].
+    async fn exited(&self, record: &FeederRecord, place: &Place, local: &Path, why: &str) -> Result<FeederLiveness, String> {
+        let session = record.agent_session.as_deref().map(|session| self.state.daemon.message_primitives().sessions().get(session));
+        let thread = session.transpose()?.flatten().and_then(|session| session.state().identity().map(|(_, thread)| thread.to_owned()));
+        let did = match thread {
+            Some(thread) => {
+                let page = |before| {
+                    let (local, path) = (local.to_owned(), format!("/threads/{thread}/events?before={before}&limit=500"));
+                    async move { request_json(&local, Method::GET, &path, None).await }
+                };
+                Did::since(&brief_id(record), page).await?
+            }
+            None => Did::default(),
+        };
+        let code = exit_code(why);
+        if let (Some(code), Some(failure)) = (code, &did.failure) {
+            if let Some(reason) = self.adapter(record).await?.and_then(|adapter| adapter.classify_exit_failure(code, failure)) {
+                return Ok(FeederLiveness::Failed(reason));
+            }
+        }
+        if did.worked {
+            return Ok(FeederLiveness::Exited(format!("{FEEDER_EXITED}: {why}")));
+        }
+        let launches = self.state.daemon.lifecycle_reads().feeders()?.of_vessel(&record.vessel)?;
+        let launches = launches
+            .into_iter()
+            .filter(|launch| launch.home == record.home && launched(&launch.name) == launched(&record.name))
+            .filter(|launch| launch.launch_number() <= record.launch_number())
+            .map(|launch| (launch.launch_number(), launch))
+            .collect();
+        if exited_at_every_launch(launches, |launch| Ok(launch.name == record.name || launch.exited_unused()))? {
+            let exited = code.map_or_else(|| format!("exited ({why})"), |code| format!("exited with code {code}"));
+            return Ok(FeederLiveness::Failed(gave_up(&record.harness, &exited, self.last_output(record, place).await?)));
+        }
+        Ok(FeederLiveness::Exited(format!("{FEEDER_EXITED_UNUSED}: {why}")))
+    }
+
+    /// What the vessel's server's log ends with, where its feeders' stderr goes.
+    async fn last_output(&self, record: &FeederRecord, place: &Place) -> Result<Option<String>, String> {
+        let delivered = match &self.state.credential_store {
+            Some(store) => store.ledger_delivery_environment(&record.environment).await?,
+            None => Default::default(),
+        };
+        Ok(last_output(&place.log_tail().await, usize::MAX, delivered.values().map(String::as_str)))
+    }
+
+    /// `failed`, with what the server's log ends with.
+    async fn failure(&self, record: &FeederRecord, place: &Place, failed: String) -> String {
+        match self.last_output(record, place).await {
+            Ok(Some(output)) => format!("{failed}; its server's log ends:\n{output}"),
+            Ok(None) => failed,
+            Err(error) => format!("{failed}; its server's log could not be shown: {error}"),
+        }
     }
 
     /// The adapter of `record`'s harness where it runs, which prepares its workspace.
@@ -721,9 +829,9 @@ impl FeederProvider for FearnoughtServers {
         };
         match feeders(&local).await {
             Ok(entries) => match entries.into_iter().find(|entry| entry.id.to_string() == feeder) {
-                Some(FeederEntry { state: FeederState::Exited { why }, .. }) => match exit_liveness(&why) {
-                    FeederLiveness::Failed(failed) => FeederLiveness::Failed(place.failure(failed).await),
-                    ended => ended,
+                Some(FeederEntry { state: FeederState::Exited { why }, .. }) => match self.exited(record, &place, &local, &why).await {
+                    Ok(exited) => exited,
+                    Err(error) => FeederLiveness::Unavailable(format!("what its exited feeder did: {error}")),
                 },
                 Some(_) => FeederLiveness::Running,
                 // A server started again knows none of its predecessor's feeders.
@@ -901,4 +1009,49 @@ async fn request(local: &Path, method: Method, path: &str, body: Option<Value>) 
         return Err(format!("{path}: {} {}", response.status(), String::from_utf8_lossy(response.body())));
     }
     Ok(response.into_body())
+}
+
+#[cfg(test)]
+mod tests {
+    use hegel::generators;
+
+    use super::*;
+
+    // Behaviour (#5410): a feeder's agent did something only where its thread shows work after its
+    // own launch's brief: what a resumed thread replays from before it, and a turn that failed or
+    // was cancelled, are not work. The answer does not depend on how the thread is paged.
+    // Covers threads with and without the brief, empty ones, and pages from one event to all.
+    #[hegel::test]
+    fn only_what_follows_its_own_brief_is_a_launchs_work(tc: hegel::TestCase) {
+        let kinds = [
+            (json!({ "type": "TextMessageStart", "messageId": "other", "role": "user" }), false),
+            (json!({ "type": "StateSnapshot", "key": "status", "snapshot": "running" }), false),
+            (json!({ "type": "RunError", "message": "stopped" }), false),
+            (json!({ "type": "RunFinished", "runId": "r", "outcome": { "type": "cancelled" } }), false),
+            (json!({ "type": "TextMessageStart", "messageId": "a", "role": "assistant" }), true),
+            (json!({ "type": "ToolCallStart", "toolCallId": "c", "toolCallName": "Bash" }), true),
+            (json!({ "type": "RunFinished", "runId": "r" }), true),
+        ];
+        let some = |most: usize| -> Vec<usize> {
+            tc.draw(generators::vecs(generators::integers::<usize>().min_value(0).max_value(kinds.len() - 1)).max_size(most))
+        };
+        let (replayed, since) = (some(6), some(3));
+        let briefed = tc.draw(generators::booleans());
+        let mut written: Vec<Value> = replayed.iter().map(|kind| kinds[*kind].0.clone()).collect();
+        if briefed {
+            written.push(json!({ "type": "TextMessageStart", "messageId": "brief", "role": "user" }));
+            written.extend(since.iter().map(|kind| kinds[*kind].0.clone()));
+        }
+        let events: Vec<Event> = written.into_iter().map(|event| serde_json::from_value(event).expect("a contract event")).collect();
+        let size = tc.draw(generators::integers::<usize>().min_value(1).max_value(12));
+        // Event n of the thread has sequence number n + 1.
+        let page = |before: u64| {
+            let end = usize::try_from(before - 1).unwrap_or(usize::MAX).min(events.len());
+            let start = end.saturating_sub(size);
+            std::future::ready(Ok(Page { events: events[start..end].to_vec(), earlier_items: 0, oldest_seq: start as u64 + 1 }))
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread().build().expect("a runtime");
+        let did = runtime.block_on(Did::since("brief", page)).expect("the pages are read");
+        assert_eq!(did.worked, briefed && since.iter().any(|kind| kinds[*kind].1));
+    }
 }

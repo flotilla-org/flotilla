@@ -729,7 +729,8 @@ ws.addEventListener('message', (e) => {
   onNotification(msg.method, msg.params);
 });
 ws.addEventListener('error', (e) => { console.error('websocket error', e.message ?? e); process.exit(1); });
-ws.addEventListener('close', () => { say('\n[app-server closed]\n'); process.exit(0); });
+// A feeder told to stop has exited before its connection closes: here the app-server went unasked.
+ws.addEventListener('close', () => { say('\n[app-server closed]\n'); process.exit(1); });
 
 ws.addEventListener('open', async () => {
   // Background terminals are stopped through an experimental method.
