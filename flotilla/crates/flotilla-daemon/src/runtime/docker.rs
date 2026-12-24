@@ -9,7 +9,7 @@ use async_trait::async_trait;
 use flotilla_config::ConfigStore;
 use flotilla_credentials::{compose_agent_environment, AgentMaterialRegistry, CredentialStore};
 use flotilla_discovery::registry::ProviderRegistry;
-use flotilla_discovery::run_provisioned_host_detectors;
+use flotilla_discovery::{run_provisioned_host_detectors, ProvisionedDetection};
 use flotilla_discovery_api::EnvironmentBag;
 use flotilla_environment::environment::{
     contained_daemon_socket_path, CreateOpts, EnvironmentHandle, EnvironmentProvider, EnvironmentProvisionError, EnvironmentTool,
@@ -24,6 +24,7 @@ use tokio::sync::OnceCell;
 use tracing::{info, warn};
 
 use super::credentials::stage_agent_environment;
+use super::provider_path::Occasion;
 use super::session_logs;
 use super::state::ControllerRuntimeState;
 use crate::environment_tools::{EnvironmentToolContext, DOCKER_PROVIDER_KIND};
@@ -492,7 +493,7 @@ impl DockerControllerRuntime {
                 .await);
             }
         }
-        let (bag, registry) = match probe_provisioned_environment(&self.state, &env_id, &handle).await {
+        let probed = match probe_provisioned_environment(&self.state, &env_id, &handle).await {
             Ok(probed) => probed,
             Err(error) => {
                 return Err(discard_failed_environment(
@@ -505,20 +506,20 @@ impl DockerControllerRuntime {
                 .await);
             }
         };
-        if let Err(error) = verify_declared_agent_adapters(spec, &registry) {
+        if let Err(error) = verify_declared_agent_adapters(spec, &probed.registry) {
             return Err(discard_failed_environment(
                 &handle,
                 self.state.credential_store.as_deref(),
                 self.state.agent_material.as_deref(),
                 name,
-                error,
+                probed.lacking(error),
             )
             .await);
         }
         if let Err(error) = self
             .state
             .daemon
-            .register_provisioned_environment(env_id.clone(), Arc::clone(&handle), bag, Some(registry))
+            .register_provisioned_environment(env_id.clone(), Arc::clone(&handle), probed.bag, Some(probed.registry))
             .map_err(|err| format!("failed to register provisioned environment {env_id}: {err}"))
         {
             return Err(discard_failed_environment(
@@ -584,7 +585,7 @@ impl EnvironmentRuntime for DockerControllerRuntime {
         // as a cloud backing and refuses any other environment input beside it.
         match &spec.docker {
             Some(docker) if spec.cloud_sandbox.is_none() => self.provision_docker(name, docker).await,
-            _ => super::provider_path::provision(&self.state, name, spec).await,
+            _ => super::provider_path::provision(&self.state, name, spec, Occasion::First).await,
         }
     }
 
@@ -775,18 +776,50 @@ pub(super) async fn forget_environment_state(
     cleanup_errors
 }
 
+/// What a probe found inside a provisioned environment.
+pub(super) struct ProbedEnvironment {
+    pub(super) bag: EnvironmentBag,
+    pub(super) registry: Arc<ProviderRegistry>,
+    unanswered: Vec<String>,
+}
+
+impl ProbedEnvironment {
+    /// The probe of a running environment taken up again, whole or not at all: it is registered
+    /// once, so a tool whose command gave no answer would stay missing from its crew.
+    pub(super) fn whole(self) -> Result<Self, String> {
+        if self.unanswered.is_empty() {
+            Ok(self)
+        } else {
+            Err(format!("detect its tools: {}", self.unanswered.join("; ")))
+        }
+    }
+
+    /// `missing`, what a new environment lacks, with the commands that gave no answer.
+    pub(super) fn lacking(&self, missing: String) -> String {
+        if self.unanswered.is_empty() {
+            missing
+        } else {
+            format!("{missing}; no answer from {}", self.unanswered.join("; "))
+        }
+    }
+}
+
 pub(super) async fn probe_provisioned_environment(
     state: &ControllerRuntimeState,
     env_id: &EnvironmentId,
     handle: &EnvironmentHandle,
-) -> Result<(EnvironmentBag, Arc<ProviderRegistry>), String> {
+) -> Result<ProbedEnvironment, String> {
     let env_vars = handle.env_vars().await?;
     let discovery = state.daemon.discovery_runtime();
-    let bag = run_provisioned_host_detectors(&discovery.host_detectors, &*handle.runner(), &env_vars).await;
+    let ProvisionedDetection { bag, unanswered } =
+        run_provisioned_host_detectors(&discovery.host_detectors, &*handle.runner(), &env_vars).await;
+    if !unanswered.is_empty() {
+        warn!(environment = %env_id, unanswered = %unanswered.join("; "), "commands gave no answer while its tools were detected");
+    }
     let probe_root = ExecutionEnvironmentPath::new(handle.capabilities().workspace_root);
     let config = ConfigStore::with_base(state.config.base_path().as_path().join(format!("env-discovery/{env_id}")));
     let registry = discovery.factories.probe_all(&bag, &config, &probe_root, handle.runner()).await;
-    Ok((bag, Arc::new(registry)))
+    Ok(ProbedEnvironment { bag, registry: Arc::new(registry), unanswered })
 }
 
 // Agent material chooses a transport independently of executable/tool delivery.

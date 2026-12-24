@@ -779,7 +779,8 @@ async fn provisioned_environment_discovers_and_registers_interior_agent_adapters
         destroyed: Arc::new(AtomicBool::new(false)),
     });
 
-    let (bag, registry) = probe_provisioned_environment(&state, &env_id, &handle).await.expect("interior discovery should succeed");
+    let ProbedEnvironment { bag, registry, .. } =
+        probe_provisioned_environment(&state, &env_id, &handle).await.expect("interior discovery should succeed");
 
     assert!(bag.find_binary("codex").is_some());
     assert!(bag.find_binary("claude").is_some());

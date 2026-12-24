@@ -3,7 +3,7 @@
 //! Shells out to the `docker` CLI via `CommandRunner`, consistent with how every
 //! other provider interacts with external tools.
 
-use std::{collections::HashMap, path::Path, sync::Arc};
+use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
 
 #[cfg(unix)]
 use super::agent::{
@@ -13,7 +13,7 @@ use super::agent::{
 #[cfg(unix)]
 use sha2::{Digest, Sha256};
 #[cfg(unix)]
-use std::{path::PathBuf, time::Duration};
+use std::path::PathBuf;
 
 use async_trait::async_trait;
 use flotilla_protocol::{EnvironmentId, ImageId};
@@ -27,6 +27,7 @@ use super::{
     CreateOpts, EnvironmentToolAssetAccess, EnvironmentToolAssetKind, EnvironmentVariableUpdate, ImagePullPolicy, ProvisionedMountMode,
 };
 use crate::environment::{PrepareOpts, ProvisionOpts};
+use flotilla_provider_runtime::command_timeout_message;
 use flotilla_provider_runtime::ChannelLabel;
 use flotilla_provider_runtime::CommandRunner;
 #[cfg(unix)]
@@ -435,16 +436,11 @@ impl EnvironmentProvider for DockerEnvironmentProvider {
     }
 
     async fn list(&self) -> Result<Vec<EnvironmentHandle>, String> {
-        let output = self
-            .inner
-            .runner
-            .run(
-                "docker",
-                &["ps", "-a", "--no-trunc", "--filter", "label=flotilla.environment", "--format", LIST_FORMAT],
-                Path::new("/"),
-                &ChannelLabel::Default,
-            )
-            .await?;
+        let output = look(
+            self.inner.runner.as_ref(),
+            &["ps", "-a", "--no-trunc", "--filter", "label=flotilla.environment", "--format", LIST_FORMAT],
+        )
+        .await?;
 
         let mut handles = Vec::new();
         #[cfg(unix)]
@@ -759,10 +755,7 @@ impl DockerEnvironmentProviderInner {
     async fn env_vars(&self, container_name: &str) -> Result<HashMap<String, String>, String> {
         // Config.Env includes image defaults and docker-run declarations, without
         // importing host ambient values or running a login shell inside the vessel.
-        let output = self
-            .runner
-            .run("docker", &["inspect", "--format", "{{json .Config.Env}}", container_name], Path::new("/"), &ChannelLabel::Default)
-            .await?;
+        let output = look_for_variables(self.runner.as_ref(), &["inspect", "--format", "{{json .Config.Env}}", container_name]).await?;
         let entries: Option<Vec<String>> = serde_json::from_str(output.trim())
             .map_err(|error| format!("docker returned invalid environment for container {container_name}: {error}"))?;
         let entries = entries.unwrap_or_default();
@@ -781,10 +774,7 @@ impl DockerEnvironmentProviderInner {
             // Probe errors fail discovery rather than silently launching crew tools
             // with an unknown HOME. Images without a shell can declare HOME
             // explicitly and avoid this probe.
-            let home = self
-                .runner
-                .run("docker", &["exec", container_name, "sh", "-c", "printf %s \"${HOME-}\""], Path::new("/"), &ChannelLabel::Default)
-                .await?;
+            let home = look_for_variables(self.runner.as_ref(), &["exec", container_name, "sh", "-c", "printf %s \"${HOME-}\""]).await?;
             if !home.is_empty() {
                 environment.insert("HOME".to_string(), home);
             }
@@ -941,9 +931,28 @@ struct DockerHostConfig {
     cgroup_parent: String,
 }
 
+/// The stdout of `docker args`, one command of a look at a container. `args` hold no secret: a
+/// failure's error states them.
+async fn look(runner: &dyn CommandRunner, args: &[&str]) -> Result<String, String> {
+    let command = format!("docker {}", args.join(" "));
+    match runner.run_output("docker", args, Path::new("/"), &ChannelLabel::Default).await {
+        Ok(output) => output.into_result(&command),
+        Err(error) => Err(format!("`{command}`: {error}")),
+    }
+}
+
+/// How long a [`look`] that reads a container's variables may take: within the time an adoption
+/// has, whose own timeout could not name the command that hangs.
+const VARIABLES_TIMEOUT: Duration = Duration::from_secs(30);
+
+async fn look_for_variables(runner: &dyn CommandRunner, args: &[&str]) -> Result<String, String> {
+    let timed_out = |_| command_timeout_message(&format!("`docker {}`", args.join(" ")), VARIABLES_TIMEOUT);
+    tokio::time::timeout(VARIABLES_TIMEOUT, look(runner, args)).await.map_err(timed_out)?
+}
+
 /// Full inspect is necessary: the OOM flag alone misses userspace oomd kills.
 async fn provider_observation(runner: &dyn CommandRunner, container: &str) -> Result<super::ProviderObservation, String> {
-    let raw = runner.run("docker", &["inspect", container], Path::new("/"), &ChannelLabel::Default).await?;
+    let raw = look(runner, &["inspect", container]).await?;
     let inspect = parse_inspection(&raw)?;
     let mut oomd = String::new();
     let mut kernel = String::new();
@@ -2150,12 +2159,13 @@ mod adoption_tests {
         }
         async fn run_output(
             &self,
-            _: &str,
-            _: &[&str],
-            _: &Path,
-            _: &ChannelLabel,
+            cmd: &str,
+            args: &[&str],
+            cwd: &Path,
+            label: &ChannelLabel,
         ) -> Result<flotilla_provider_runtime::CommandOutput, String> {
-            unreachable!()
+            let stdout = self.run(cmd, args, cwd, label).await?;
+            Ok(flotilla_provider_runtime::CommandOutput { stdout, stderr: String::new(), exit_code: Some(0) })
         }
         async fn exists(&self, _: &str, _: &[&str]) -> bool {
             false

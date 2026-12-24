@@ -143,6 +143,23 @@ impl CommandOutput {
     pub fn success(&self) -> bool {
         self.exit_code == Some(0)
     }
+
+    /// Whether the command ran to its own end: neither killed by a signal, nor, by a shell's
+    /// convention, reporting a death by one or a lost connection.
+    pub fn ran_to_its_end(&self) -> bool {
+        self.exit_code.is_some_and(|code| (0..=128).contains(&code))
+    }
+
+    /// Its stdout if it succeeded; otherwise an error that names `command`, how it ended and
+    /// what it said: its stderr, or its stdout where that is empty.
+    pub fn into_result(self, command: &str) -> Result<String, String> {
+        if self.success() {
+            return Ok(self.stdout);
+        }
+        let ended = self.exit_code.map_or_else(|| "was killed by a signal".to_owned(), |code| format!("exited with code {code}"));
+        let said = [&self.stderr, &self.stdout].into_iter().map(|said| said.trim()).find(|said| !said.is_empty());
+        Err(format!("`{command}` {ended}: {}", said.unwrap_or("it wrote nothing")))
+    }
 }
 
 /// Handle to a supervised long-lived command spawned by a [`CommandRunner`].

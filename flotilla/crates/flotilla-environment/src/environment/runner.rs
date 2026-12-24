@@ -137,6 +137,25 @@ impl DockerEnvironmentRunner {
     }
 }
 
+/// Whether `docker exec` failed to run its command, so `output` says nothing about it. Docker
+/// refuses an exec on stderr with exit code 1. One it created but could not start it reports on
+/// the command's stdout, with nothing on stderr: exit code 127 or 126 when the image has no such
+/// program or cannot run it, which is an answer about the command, and any other cause besides.
+fn exec_never_ran(output: &CommandOutput) -> bool {
+    let (stdout, stderr) = (output.stdout.trim().to_lowercase(), output.stderr.trim());
+    match output.exit_code {
+        Some(1) => ["Error response from daemon", "Cannot connect to the Docker daemon", "error during connect"]
+            .iter()
+            .any(|said| stderr.starts_with(said)),
+        Some(126..=128) if stderr.is_empty() && !stdout.is_empty() => {
+            // Runtimes name the program they could not execute: `exec: "gh": executable file not found in $PATH`.
+            !(stdout.contains("exec: \"")
+                && ["executable file not found", "no such file or directory", "permission denied"].iter().any(|said| stdout.contains(said)))
+        }
+        _ => false,
+    }
+}
+
 #[async_trait]
 impl CommandRunner for DockerEnvironmentRunner {
     async fn same_filesystem(&self, _source: &Path, _destination: &Path) -> Result<bool, String> {
@@ -144,9 +163,8 @@ impl CommandRunner for DockerEnvironmentRunner {
     }
 
     async fn run(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<String, String> {
-        let docker_args = self.docker_exec_args(cmd, args, cwd, false);
-        let arg_refs = docker_args.iter().map(String::as_str).collect::<Vec<_>>();
-        self.inner.run("docker", &arg_refs, Path::new("/"), label).await
+        // Its arguments may hold secrets, so the error names the program alone.
+        self.run_output(cmd, args, cwd, label).await?.into_result(&format!("docker exec {} {cmd}", self.container_name))
     }
 
     async fn run_with_timeout(
@@ -168,7 +186,11 @@ impl CommandRunner for DockerEnvironmentRunner {
     async fn run_output(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<CommandOutput, String> {
         let docker_args = self.docker_exec_args(cmd, args, cwd, false);
         let arg_refs = docker_args.iter().map(String::as_str).collect::<Vec<_>>();
-        self.inner.run_output("docker", &arg_refs, Path::new("/"), label).await
+        let output = self.inner.run_output("docker", &arg_refs, Path::new("/"), label).await?;
+        if exec_never_ran(&output) {
+            return Err(output.into_result(&format!("docker exec {} {cmd}", self.container_name)).unwrap_err());
+        }
+        Ok(output)
     }
 
     async fn run_with_input(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel, input: &[u8]) -> Result<String, String> {
@@ -280,6 +302,49 @@ mod tests {
         let runner = DockerEnvironmentRunner::new("container".into(), inner);
         let result = runner.run_with_timeout("zellij", &["action"], Path::new("/work"), &ChannelLabel::Default, timeout).await;
         assert_eq!(result.expect_err("deadline"), "zellij timed out after 500ms");
+    }
+
+    /// A Docker client whose every command ends with one output.
+    struct EndsWith(CommandOutput);
+
+    #[async_trait]
+    impl CommandRunner for EndsWith {
+        async fn run(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<String, String> {
+            self.run_output(cmd, args, cwd, label).await?.into_result(cmd)
+        }
+
+        async fn run_output(&self, _cmd: &str, _args: &[&str], _cwd: &Path, _label: &ChannelLabel) -> Result<CommandOutput, String> {
+            let CommandOutput { stdout, stderr, exit_code } = &self.0;
+            Ok(CommandOutput { stdout: stdout.clone(), stderr: stderr.clone(), exit_code: *exit_code })
+        }
+
+        async fn exists(&self, _cmd: &str, _args: &[&str]) -> bool {
+            true
+        }
+    }
+
+    // A command Docker could not run gives no answer: it is an error with Docker's reason, wherever
+    // Docker wrote it. A program the image lacks, and a command that ran and failed, are answers.
+    #[tokio::test]
+    async fn only_a_command_docker_ran_gives_an_answer() {
+        let cases = [
+            (128, "DeadlineExceeded: failed to start io pipe copy", "", false),
+            (126, "OCI runtime exec failed: exec failed: unable to start container process: cgroup is frozen", "", false),
+            (1, "", "Error response from daemon: container abc is paused", false),
+            (1, "", "Cannot connect to the Docker daemon at unix:///var/run/docker.sock", false),
+            (127, "OCI runtime exec failed: exec failed: unable to start: exec: \"gh\": executable file not found in $PATH", "", true),
+            (1, "", "not logged in", true),
+            (1, "", "", true),
+        ];
+        for (code, stdout, stderr, answers) in cases {
+            let output = CommandOutput { stdout: stdout.into(), stderr: stderr.into(), exit_code: Some(code) };
+            let runner = DockerEnvironmentRunner::new("container".into(), Arc::new(EndsWith(output)));
+            let answer = runner.run_output("gh", &["--version"], Path::new("/"), &ChannelLabel::Default).await;
+            assert_eq!(answer.is_ok(), answers, "{code} {stdout}{stderr}");
+            if let Err(error) = answer {
+                assert!(error.contains(&format!("code {code}")) && error.contains(stdout) && error.contains(stderr), "{error}");
+            }
+        }
     }
 
     // Behaviour (#4012): a host's durable state base is `$XDG_STATE_HOME/flotilla` when that

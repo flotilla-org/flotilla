@@ -84,6 +84,11 @@ impl DummyEnvironmentFactory {
         self.provider.stop(environment)
     }
 
+    /// Act as the vendor: see [`DummyEnvironmentProvider::fail_commands`].
+    pub fn fail_commands(&self, environment: &str, naming: &str, times: u64) -> bool {
+        self.provider.fail_commands(environment, naming, times)
+    }
+
     /// Act as the vendor: see [`DummyEnvironmentProvider::refuse_provisioning`].
     pub fn refuse_provisioning(&self, refuse: bool) {
         self.provider.refuse_provisioning(refuse);

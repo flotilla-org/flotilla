@@ -493,6 +493,13 @@ impl DummyVendor {
         self.each().any(|vendor| vendor.kill_for_memory(environment))
     }
 
+    /// Fail the daemon's next `times` commands in `environment` that contain `naming`, as an engine
+    /// that cannot start them does, while its crews carry on: 0 answers them again. False when no
+    /// vendor holds it.
+    pub fn fail_commands(&self, environment: &str, naming: &str, times: u64) -> bool {
+        self.each().any(|vendor| vendor.fail_commands(environment, naming, times))
+    }
+
     /// While set, refuse every new backing.
     pub fn refuse_provisioning(&self, refuse: bool) {
         self.each().for_each(|vendor| vendor.refuse_provisioning(refuse));

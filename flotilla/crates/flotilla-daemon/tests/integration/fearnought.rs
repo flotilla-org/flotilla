@@ -5,7 +5,7 @@ use crate::text;
 use std::time::Duration;
 
 use flotilla_daemon_testkit::daemon::TestDaemon;
-use flotilla_dummy_fleet::catalog::CrewMix;
+use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FEEDER_FULFILMENT_KIND};
 use flotilla_protocol::{commands::CommandValue, table::Row, CommandAction};
 use tender_types::{api::PublicationEntry, Availability};
 
@@ -223,6 +223,36 @@ async fn a_feeder_that_exits_at_start_fails_with_its_exit_and_last_output() {
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
     panic!("the convoy failed with the feeder's exit and output: {explained:?}");
+}
+
+// A look at a vessel's Fearnought server that gets no answer is no proof that the server is gone:
+// while neither its socket nor the command that asks after its process answers, its feeder and the
+// crew stay, and the feeder still runs when the vessel answers again.
+#[tokio::test(start_paused = true)]
+async fn a_feeder_outlives_a_look_at_its_server_that_gets_no_answer() {
+    let daemon = TestDaemon::builder().tender(true).start().await;
+    let started = start(&daemon, "unseen", DUMMY_FEEDER_FULFILMENT_KIND, "coding=dummy:feeder").await;
+    let CommandValue::ConvoyStarted { .. } = &started else { panic!("the feeder convoy was refused: {started:?}") };
+    let running = daemon.wait_row("the coder's feeder running", "process", "", |row| text(row, "state") == "Realised").await;
+    let (feeder, environment) = (text(&running, "resource.name").to_owned(), text(&running, "environment").to_owned());
+    let published = servers_until(&daemon, "the vessel's server published", |listed| !listed.is_empty()).await;
+    let socket = published[0].endpoint.clone().expect("a socket");
+    let hidden = std::path::Path::new(&socket).with_extension("hidden");
+
+    std::fs::rename(&socket, &hidden).expect("hide the socket");
+    assert!(daemon.vendor().fail_commands(&environment, "kill -0", u64::MAX), "{running:?}");
+    tokio::time::sleep(Duration::from_secs(10 * 60)).await;
+    let state = async |when: &str| {
+        let rows = daemon.rows("process", "").await;
+        let row = rows.iter().find(|row| text(row, "resource.name") == feeder).unwrap_or_else(|| panic!("{when}: {rows:?}"));
+        assert_eq!(text(row, "state"), "Realised", "{when}: {row:?}");
+    };
+    state("while nothing answers").await;
+
+    std::fs::rename(&hidden, &socket).expect("restore the socket");
+    assert!(daemon.vendor().fail_commands(&environment, "", 0));
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    state("answered again").await;
 }
 
 // The log of a server whose feeder failed, the feeder's stderr with the server's own, is kept as an
