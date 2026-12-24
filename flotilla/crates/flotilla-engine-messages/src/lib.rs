@@ -17,6 +17,7 @@ pub mod framing;
 pub mod held_roles;
 pub mod inbox_view;
 pub mod keyed_reads;
+mod line;
 mod moot;
 pub mod outside;
 mod phase_changes;
