@@ -348,8 +348,13 @@ uishell_idle_frame_run(U64 duration_us)
   uishell_idle_frame_presented = 0;
   uishell_idle_frame_most_requested = 0;
   uishell_idle_frame_unseen = 0;
-  rd_state->frame_requester_file = 0;
-  rd_state->frame_command[0] = 0;
+  // Requests the last run's closing frame made are built in this one: keep
+  // who asked, so its builds are named (#5391).
+  if(rd_state->num_frames_requested == 0)
+  {
+    rd_state->frame_requester_file = 0;
+    rd_state->frame_command[0] = 0;
+  }
   U64 before = uishell_idle_frame_builds;
   uishell_idle_frame_until_us = now_time_us()+duration_us;
   // The run ends once its own timed request is used up, not merely once its
@@ -403,6 +408,25 @@ uishell_idle_frame_diagnostics(void)
     fprintf(stderr, "idle frames: a bare wake built %llu frames, asking for at most %llu more: %s\n",
             (unsigned long long)builds, (unsigned long long)uishell_idle_frame_most_requested, quiet ? "passed" : "FAILED");
     ok = ok && quiet;
+  }
+  // An autosave with a change to write writes it, and asks for no frames:
+  // nothing drawn changes as the files are written (#5391).
+  {
+    Temp scratch = scratch_begin(0, 0);
+    String8 change = str8_lit("idle_frame_autosave");
+    CFG_Node *user = cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
+    cfg_node_child_from_string_or_alloc(rd_state->cfg, user, change);
+    rd_state->seconds_until_autosave = 0;
+    wm_send_wakeup_event();
+    U64 builds = uishell_idle_frame_run(500000);
+    String8 written = data_from_file_path(scratch.arena, rd_state->user_path);
+    B32 saved = str8_find_needle(written, 0, change, 0) < written.size;
+    B32 quiet = saved && uishell_idle_frame_most_requested == 0;
+    fprintf(stderr, "idle frames: an autosave (%s) built %llu frames, asking for at most %llu more: %s\n",
+            saved ? "written" : "NOT WRITTEN", (unsigned long long)builds,
+            (unsigned long long)uishell_idle_frame_most_requested, quiet ? "passed" : "FAILED");
+    ok = ok && quiet;
+    scratch_end(scratch);
   }
 #if OS_WINDOWS
   // Windows sends a mouse move when something changes under a still pointer,
