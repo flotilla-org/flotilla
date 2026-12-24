@@ -146,8 +146,9 @@ struct InFlight {
     /// What the harness's transcript says of it, for one that records its prompts there: then
     /// nothing else is evidence of it.
     prompt: Option<Arc<TypedPrompt>>,
-    /// Its feeder's thread showed the run it was given as.
-    taken: Arc<AtomicBool>,
+    /// Whether its feeder's thread showed the run it was given as, for a feeder: then nothing else
+    /// is evidence of it.
+    taken: Option<Arc<AtomicBool>>,
 }
 
 pub(super) struct MessageDelivery {
@@ -1447,14 +1448,14 @@ impl MessageDelivery {
     }
 
     /// Whether the launch held turn `turn` was typed into took it up, by that launch's own evidence.
-    /// A feeder's thread names the turn it took. Its activity may not show it: a turn over by the time
-    /// the thread is read leaves an idle agent idle.
+    /// A feeder's thread names the turn it took. Its activity does not tell: a turn over by the time
+    /// the thread is read leaves an idle agent idle, and the turn before it shows prompts and tools too.
     fn took_up(&self, turn: &InFlight) -> Result<bool, String> {
         if let Some(prompt) = &turn.prompt {
             return Ok(prompt.standing() == Standing::TakenUp);
         }
-        if turn.taken.load(Ordering::SeqCst) {
-            return Ok(true);
+        if let Some(taken) = &turn.taken {
+            return Ok(taken.load(Ordering::SeqCst));
         }
         let agent = self.state.daemon.lifecycle_reads().agent_sessions()?.read(&turn.consumer.id, None)?;
         Ok(agent.is_some_and(|agent| agent.took_up_after(turn.submitted_at, turn.prompts_before)))
@@ -1925,12 +1926,13 @@ impl MessageDelivery {
         let (runs, taken) = (Arc::clone(&self.state), Arc::<AtomicBool>::default());
         let taking = Arc::clone(&taken);
         let session = key.clone();
-        let prompt = match &holder.launch {
+        let (prompt, taken) = match &holder.launch {
             HeldLaunch::Terminal { launch, .. } => {
                 let held = self.held_turns.iter().filter(|turn| turn.consumer.id == holder.consumer.id);
-                TypedPrompt::new(&self.state, launch, &text, held.filter_map(|turn| turn.prompt.as_ref()), self.evidence_wake())
+                let held = held.filter_map(|turn| turn.prompt.as_ref());
+                (TypedPrompt::new(&self.state, launch, &text, held, self.evidence_wake()), None)
             }
-            HeldLaunch::Feeder(_) => None,
+            HeldLaunch::Feeder(_) => (None, Some(taken)),
         };
         let typing = prompt.clone();
         let task = tokio::spawn(flotilla_schema::reads::inherit(

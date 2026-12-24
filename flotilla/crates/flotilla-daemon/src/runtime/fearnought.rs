@@ -59,6 +59,7 @@ use super::{
     account_access::AccountLaunch,
     agent_exit::{exited_at_every_launch, gave_up},
     crew_launch::{brief_body, build_environment, complete_brief, crew_environment, place_adapter, place_environment, BriefedCrew},
+    environment_waits::EnvironmentWaits,
     feeder_activity::{turn_ended, FEEDER_EXITED_CODE},
     feeder_runs::FeederRuns,
     last_output::last_output,
@@ -315,38 +316,19 @@ pub(super) struct FearnoughtServers {
     host: Arc<dyn CommandRunner>,
     /// Serialises the start and stop of each vessel's server.
     vessels: Mutex<HashMap<String, Arc<Mutex<()>>>>,
-    /// The launches waiting for each environment: for this daemon to take it up, or for a probe
-    /// there that has not answered.
-    waiting: std::sync::Mutex<HashMap<String, BTreeSet<String>>>,
+    /// The launches waiting for their environments.
+    waits: Arc<EnvironmentWaits>,
 }
 
 impl FearnoughtServers {
     pub(super) fn new(state: Arc<ControllerRuntimeState>, host: Arc<dyn CommandRunner>) -> Self {
-        Self { state, host, vessels: Mutex::default(), waiting: std::sync::Mutex::default() }
-    }
-
-    fn waiting(&self) -> std::sync::MutexGuard<'_, HashMap<String, BTreeSet<String>>> {
-        self.waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    async fn taken_up(&self, environment: &str) -> bool {
-        environment == self.state.host_direct_environment_name
-            || self.state.ssh_host.contains_key(environment)
-            || self.state.provisioned_environments.lock().await.values().any(|active| active.handle.id().as_str() == environment)
-    }
-
-    /// Why a launch in `environment` waits, while this daemon has not taken it up or its agent is
-    /// silent.
-    async fn environment_missing(&self, environment: &str) -> Option<String> {
-        if !self.taken_up(environment).await {
-            return Some(format!("environment {environment} is not registered on this host yet"));
-        }
-        self.state.waits_for_agent(environment)
+        let waits = Arc::new(EnvironmentWaits::new(Arc::clone(&state)));
+        Self { state, host, vessels: Mutex::default(), waits }
     }
 
     /// Notes that `record`'s launch waits for its environment.
     fn wait(&self, record: &FeederRecord) {
-        self.waiting().entry(record.environment.clone()).or_default().insert(record.name.clone());
+        self.waits.wait(&record.environment, &record.name);
     }
 
     /// Where this host's discovery found `program`, which `record`'s launch runs here: the launch
@@ -369,36 +351,10 @@ impl FearnoughtServers {
         }
     }
 
-    /// Asks on `rechecks` for the next try of each launch that waited for an environment, as this
-    /// daemon takes it up, its agent answers or a probe of this host answers. Ends once the
-    /// controller has stopped.
-    pub(super) async fn retry_on_take_up(self: Arc<Self>, rechecks: tokio::sync::mpsc::Sender<String>) {
-        let mut registered = self.state.environment_registered.subscribe();
-        let mut answering = self.state.agents_answering.subscribe();
-        let mut facts = self.state.daemon.environment_manager().local_facts();
-        loop {
-            let open = tokio::select! {
-                changed = registered.changed() => changed.is_ok(),
-                // Answers missed by lagging are covered as any is: every waiting launch is looked at.
-                answered = answering.recv() => answered != Err(tokio::sync::broadcast::error::RecvError::Closed),
-                changed = facts.changed() => changed.is_ok(),
-            };
-            if !open {
-                return;
-            }
-            let environments = self.waiting().keys().cloned().collect::<Vec<_>>();
-            for environment in environments {
-                if self.environment_missing(&environment).await.is_some() {
-                    continue;
-                }
-                let launches = self.waiting().remove(&environment).unwrap_or_default();
-                for launch in launches {
-                    if rechecks.send(launch).await.is_err() {
-                        return;
-                    }
-                }
-            }
-        }
+    /// Asks on `rechecks` for the next try of each launch that waited for an environment
+    /// ([`EnvironmentWaits::retry`]).
+    pub(super) fn retry_on_take_up(&self, rechecks: tokio::sync::mpsc::Sender<String>) -> impl Future<Output = ()> + Send {
+        Arc::clone(&self.waits).retry(rechecks)
     }
 
     async fn place(&self, environment: &str, vessel: &str) -> Result<Place, String> {
@@ -859,10 +815,10 @@ impl FearnoughtServers {
 impl FeederProvider for FearnoughtServers {
     async fn launch(&self, record: &FeederRecord) -> Result<FeederLaunched, LaunchFailure> {
         loop {
-            if self.environment_missing(&record.environment).await.is_some() {
+            if self.waits.missing(&record.environment).await.is_some() {
                 self.wait(record);
                 // There meanwhile, it may have been missed by the retry: this try goes on.
-                if let Some(missing) = self.environment_missing(&record.environment).await {
+                if let Some(missing) = self.waits.missing(&record.environment).await {
                     return Err(LaunchFailure::waits(missing));
                 }
             }
@@ -872,7 +828,7 @@ impl FeederProvider for FearnoughtServers {
             }
             self.ended(record).await;
             // One whose environment went, or whose agent fell silent, under it waits for it.
-            if self.environment_missing(&record.environment).await.is_none() {
+            if self.waits.missing(&record.environment).await.is_none() {
                 return started;
             }
         }
