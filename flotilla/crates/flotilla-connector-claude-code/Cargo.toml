@@ -6,6 +6,7 @@ edition = "2021"
 license = "Apache-2.0 OR MIT"
 
 [dependencies]
+chrono = {workspace = true, features = ["clock", "serde"]}
 flotilla-agent-connector = {workspace = true}
 serde_json = {workspace = true}
 
