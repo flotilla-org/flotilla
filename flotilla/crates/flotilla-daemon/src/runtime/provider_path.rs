@@ -112,21 +112,16 @@ pub(super) async fn provision(
             }
             let mut probed = probe_provisioned_environment(state, &id, &handle).await?;
             if occasion == Occasion::Again {
-                probed = probed.whole()?;
+                probed = probed.with_sessions()?;
             }
-            if let Some(cloud) = &spec.cloud_sandbox {
+            // A running vessel's image was verified when it was made.
+            if let Some(cloud) = spec.cloud_sandbox.as_ref().filter(|_| occasion == Occasion::First) {
                 let factories = &state.daemon.discovery_runtime().factories;
                 let accounts = factories.account_variables();
                 let harnesses = factories.harnesses(&GuestProbeEnvironment(&probed.bag));
-                let verified =
-                    verify_cloud_image_needs(&cloud.probe_needs, &cloud.image, &handle, &probed.bag, &accounts, &harnesses).await;
-                match verified {
-                    Err(error) if occasion == Occasion::First => return Err(probed.lacking(error)),
-                    Err(error) => {
-                        warn!(environment = %id, %error, "a running vessel's image needs were not verified; it is taken up all the same")
-                    }
-                    Ok(()) => {}
-                }
+                verify_cloud_image_needs(&cloud.probe_needs, &cloud.image, &handle, &probed.bag, &accounts, &harnesses)
+                    .await
+                    .map_err(|error| probed.lacking(error))?;
             }
             state
                 .daemon

@@ -19,7 +19,9 @@
 //!
 //! Tests act as the vendor through [`DummyEnvironmentProvider::vanish`],
 //! [`DummyEnvironmentProvider::stop`],
-//! [`DummyEnvironmentProvider::fail_commands`] and
+//! [`DummyEnvironmentProvider::fail_commands`],
+//! [`DummyEnvironmentProvider::hang_commands`],
+//! [`DummyEnvironmentProvider::silence_agent`] and
 //! [`DummyEnvironmentProvider::refuse_provisioning`]: the provider then reports
 //! only what the vendor did, and no stored record is touched.
 //!
@@ -119,6 +121,9 @@ const RUNNING: u8 = 0;
 const STOPPED: u8 = 1;
 const VANISHED: u8 = 2;
 const KILLED_FOR_MEMORY: u8 = 3;
+
+/// How long the daemon waits for a dummy vessel's agent to answer, as it does a real one.
+pub const AGENT_HELLO: Duration = Duration::from_secs(30);
 
 /// The memory every running dummy backing uses, and its limit.
 pub const DUMMY_MEMORY_BYTES: u64 = 256 << 20;
@@ -276,7 +281,7 @@ impl DummyEnvironmentProvider {
             ..DummyCommandRunner::default()
         });
         DummyEnvironment {
-            commands: Arc::new(DaemonCommands { inner: Arc::clone(&runner), failing: Mutex::default() }),
+            commands: Arc::new(DaemonCommands { inner: Arc::clone(&runner), trouble: Mutex::default() }),
             runner,
             container_name: format!("flotilla-dummy-{id}"),
             local_image_id: dummy_image_id(&image),
@@ -444,7 +449,26 @@ impl DummyEnvironmentProvider {
     /// It replaces what an earlier call asked for. False when the vendor holds no such backing.
     pub fn fail_commands(&self, environment: &str, naming: &str, times: u64) -> bool {
         let Some(handle) = self.backing(environment) else { return false };
-        *handle.commands.failing.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = (naming.to_owned(), times);
+        handle.commands.trouble(CommandTrouble::Fails { naming: naming.to_owned(), times });
+        true
+    }
+
+    /// The daemon's commands in `environment`'s backing that contain `naming` start and never end,
+    /// as a wrapper script that hangs does; the rest carry on. It replaces what an earlier call of
+    /// this or [`fail_commands`](Self::fail_commands) asked for. False when the vendor holds no such
+    /// backing.
+    pub fn hang_commands(&self, environment: &str, naming: &str) -> bool {
+        let Some(handle) = self.backing(environment) else { return false };
+        handle.commands.trouble(CommandTrouble::Hangs { naming: naming.to_owned() });
+        true
+    }
+
+    /// While `silent`, the agent of `environment`'s backing answers no hello, as a frozen
+    /// container's does not; the daemon gives up on each after [`AGENT_HELLO`]. False when the
+    /// vendor holds no such backing.
+    pub fn silence_agent(&self, environment: &str, silent: bool) -> bool {
+        let Some(handle) = self.backing(environment) else { return false };
+        handle.agent.silent.send_replace(silent);
         true
     }
 
@@ -547,8 +571,13 @@ impl EnvironmentProvider for DummyEnvironmentProvider {
     ) -> Result<EnvironmentHandle, super::EnvironmentProvisionError> {
         let image = prepared.get::<String>(&self.owner)?.clone();
         self.handles().retain(|_, handle| handle.held());
-        if let Some(existing) = self.handles().get(&id) {
-            return Ok(Arc::clone(existing) as EnvironmentHandle);
+        let existing = self.handles().get(&id).cloned();
+        if let Some(existing) = existing {
+            // As a drydock does, which hands a sandbox over with its agent connected.
+            if self.class == DummyEnvironmentClass::CloudSandbox {
+                existing.agent.hello().await?;
+            }
+            return Ok(existing);
         }
         if !self.behaviour.realise_delay.is_zero() {
             tokio::time::sleep(self.behaviour.realise_delay).await;
@@ -660,22 +689,42 @@ struct DummyEnvironment {
     agent: Arc<DummyAgentState>,
 }
 
-/// The way the daemon's commands reach a backing, which fails them as the vendor
-/// [asks](DummyEnvironmentProvider::fail_commands).
+/// The way the daemon's commands reach a backing, which [fails](DummyEnvironmentProvider::fail_commands)
+/// or [hangs](DummyEnvironmentProvider::hang_commands) them as the vendor asks.
 struct DaemonCommands {
     inner: Arc<DummyCommandRunner>,
-    /// What a failing command contains, and how many more fail.
-    failing: Mutex<(String, u64)>,
+    trouble: Mutex<CommandTrouble>,
+}
+
+/// What the vendor does to the daemon's commands that contain `naming`.
+#[derive(Default)]
+enum CommandTrouble {
+    #[default]
+    None,
+    /// The next `times` do not run.
+    Fails { naming: String, times: u64 },
+    /// Each starts and never ends.
+    Hangs { naming: String },
 }
 
 impl DaemonCommands {
-    fn reach(&self, command: &str) -> Result<(), String> {
-        let mut failing = self.failing.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if failing.1 == 0 || !command.contains(&failing.0) {
-            return Ok(());
+    fn trouble(&self, trouble: CommandTrouble) {
+        *self.trouble.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = trouble;
+    }
+
+    async fn reach(&self, command: &str) -> Result<(), String> {
+        let hangs = match &mut *self.trouble.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
+            CommandTrouble::Fails { naming, times } if *times > 0 && command.contains(naming.as_str()) => {
+                *times -= 1;
+                return Err(format!("`{command}` exited with code 128: DeadlineExceeded: failed to start io pipe copy"));
+            }
+            CommandTrouble::Hangs { naming } => command.contains(naming.as_str()),
+            _ => false,
+        };
+        if hangs {
+            std::future::pending::<()>().await;
         }
-        failing.1 -= 1;
-        Err(format!("`{command}` exited with code 128: DeadlineExceeded: failed to start io pipe copy"))
+        Ok(())
     }
 }
 
@@ -688,7 +737,7 @@ impl CommandRewrite for DaemonCommands {
     }
 
     async fn rewrite(&self, cmd: &str, args: &[&str]) -> Result<(String, Vec<String>), String> {
-        self.reach(&format!("{cmd} {}", args.join(" ")))?;
+        self.reach(&format!("{cmd} {}", args.join(" "))).await?;
         Ok((cmd.to_owned(), args.iter().map(|arg| (*arg).to_owned()).collect()))
     }
 }
@@ -702,6 +751,17 @@ struct DummyAgentState {
     controller_forward: Mutex<Option<PathBuf>>,
     /// What [`VesselAgent::extend_environment`] added for the vessel's commands.
     environment: Mutex<BTreeMap<String, String>>,
+    /// Whether it leaves the daemon's hellos unanswered.
+    silent: tokio::sync::watch::Sender<bool>,
+}
+
+impl DummyAgentState {
+    async fn hello(&self) -> Result<(), String> {
+        match tokio::time::timeout(AGENT_HELLO, self.silent.subscribe().wait_for(|silent| !silent)).await {
+            Ok(_) => Ok(()),
+            Err(_) => Err(format!("no hello from the vessel agent within {AGENT_HELLO:?}")),
+        }
+    }
 }
 
 /// The resident agent of a dummy vessel: its file operations are the in-memory file tree's,
@@ -718,7 +778,7 @@ struct DummyVesselAgent {
 #[async_trait]
 impl super::VesselAgent for DummyVesselAgent {
     async fn ready(&self) -> Result<(), String> {
-        Ok(())
+        self.state.hello().await
     }
     async fn forward_socket(&self, guest: &Path) -> Result<PathBuf, String> {
         Err(format!("nothing serves {} inside a dummy vessel", guest.display()))
@@ -975,7 +1035,7 @@ impl ProvisionedEnvironment for DummyEnvironment {
     }
 
     async fn env_vars(&self) -> Result<HashMap<String, String>, String> {
-        self.commands.reach("printf HOME")?;
+        self.commands.reach("printf HOME").await?;
         Ok(self.environment.clone())
     }
     fn runner(&self) -> Arc<dyn CommandRunner> {

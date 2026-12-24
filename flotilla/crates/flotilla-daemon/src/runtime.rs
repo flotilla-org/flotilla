@@ -79,7 +79,6 @@ use self::discovery::{
     apply_ssh_host_observation, build_local_profile, discover_ssh_host_profiles, probe_local_provider_registry, register_ssh_host_resources,
 };
 use self::docker::DockerControllerRuntime;
-use self::environments::reconcile_provisioned_environments;
 use self::health::{apply_host_heartbeat_with_credentials, DaemonHealthIdentity, RuntimeHealth};
 use self::ports::{
     ChainedForgeDefaultBranchResolver, GhForgeDefaultBranchResolver, GitForgeDefaultBranchResolver, RoutingCheckoutRuntime,
@@ -777,12 +776,11 @@ struct StartupRestoration {
 }
 
 impl StartupRestoration {
-    async fn restore(&self) {
+    async fn sweep_registry_configs(&self) {
         let daemon = &self.daemon;
         let config = &self.config;
         let local_registry = &self.local_registry;
         let credential_store = &self.credential_store;
-        let options = &self.options;
         if let Some((_, provider)) =
             local_registry.environment_providers.for_legacy_input(flotilla_environment::environment::EnvironmentInput::Docker)
         {
@@ -811,13 +809,9 @@ impl StartupRestoration {
         } else if config.state_dir().as_path().join("credential-runtime").exists() {
             warn!("Docker credential cache sweep deferred because Docker backing liveness is unavailable");
         }
-        let Some(state) = self.state.as_ref() else {
-            return;
-        };
-        if let Err(error) = phase("reconcile_provisioned_environments", reconcile_provisioned_environments(state, &options.namespace)).await
-        {
-            warn!(%error, "failed to restore provisioned environments during startup; periodic reconciliation will retry");
-        }
+    }
+
+    async fn restore_credentials(&self, state: &Arc<ControllerRuntimeState>) {
         if let Some(mut delivery) = CredentialDelivery::new(Arc::clone(state)) {
             if let Err(error) = phase("reconcile_work_credentials", delivery.start()).await {
                 warn!(%error, "failed to reconcile work credentials during startup; each environment is retried at its backoff");
@@ -827,24 +821,29 @@ impl StartupRestoration {
     }
 
     async fn run(&self) -> Result<(), ResourceError> {
-        // Preserve adoption -> credentials -> resource-controller ordering.
-        // Dispatch also waits so new work does not compete with initial recovery.
-        // Health and clients remain available while restoration is pending; the
-        // initial pass deliberately has no deadline: starting controllers after
-        // partial adoption could violate ownership and credential-staging order.
-        // Ordinary failures still let periodic reconciliation retry.
-        self.restore().await;
-        self.daemon.finish_environment_adoption();
+        self.sweep_registry_configs().await;
         let daemon = &self.daemon;
         let options = &self.options;
         let runtime_health = &self.runtime_health;
         let mut controller_tasks = Vec::new();
+        // The controllers start without waiting for the running vessels, each of which is taken up
+        // once its own agent answers: what needs one not taken up yet waits for it. The host's own
+        // crews' credentials come before the controllers that launch crews.
+        if let Some(state) = &self.state {
+            controller_tasks.push(AbortOnDropHandle::new(spawn_provisioned_environment_reconciliation_task(
+                Arc::clone(state),
+                options.namespace.clone(),
+                options.controller_resync_interval,
+            )));
+            self.restore_credentials(state).await;
+        }
         let observation_daemon = Arc::clone(daemon);
         let observation_namespace = options.namespace.clone();
         controller_tasks.push(AbortOnDropHandle::new(tokio::spawn(attributed(caller("change request demands"), async move {
             observation_daemon.watch_change_request_convoy_demands(&observation_namespace).await;
         }))));
         let Some(state) = self.state.as_ref() else {
+            daemon.finish_environment_adoption();
             return futures::future::pending::<Result<(), ResourceError>>().await;
         };
         controller_tasks.push(AbortOnDropHandle::new(spawn_dispatch_reconciler_task(Arc::clone(daemon), options.namespace.clone())));
@@ -858,11 +857,6 @@ impl StartupRestoration {
         let (supervisor_turn_task, _supervisor_turn_ready) =
             within(&supervisor_turns, || spawn_pending_supervisor_turn_task(Arc::clone(daemon), options.namespace.clone()));
         controller_tasks.push(AbortOnDropHandle::new(supervisor_turn_task));
-        controller_tasks.push(AbortOnDropHandle::new(spawn_provisioned_environment_reconciliation_task(
-            Arc::clone(state),
-            options.namespace.clone(),
-            options.controller_resync_interval,
-        )));
         if let Some(delivery) = self.credential_delivery.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).take() {
             let metrics = state.controller_metrics.for_kind("CredentialDelivery");
             controller_tasks.push(AbortOnDropHandle::new(tokio::spawn(attributed(Arc::clone(&metrics.reads), delivery.run(metrics)))));
@@ -1230,8 +1224,8 @@ fn counted<F: std::future::Future>(state: &ControllerRuntimeState, caller: &str,
 fn spawn_environment_controller(state: &Arc<ControllerRuntimeState>, engine: &ProvisioningLifecycles) -> Option<JoinHandle<()>> {
     use flotilla_provisioning::engine::{controller::Controller, environment_actuator::EnvironmentActuator, reads::StoreReads};
     let mut observed = state.environment_backing_events.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take()?;
-    // The probes report without waiting on the controller, which starts after startup adoption
-    // has judged every backing; the controller takes their reports in order from here.
+    // The probes report without waiting on the controller, which takes their reports in order
+    // from here.
     let (backing, backings) = tokio::sync::mpsc::channel(64);
     tokio::spawn(async move {
         while let Some(event) = observed.recv().await {
@@ -1464,9 +1458,11 @@ fn spawn_feeder_controller(
     {
         Ok(controller) => {
             let (backings, backing_events) = tokio::sync::mpsc::channel(64);
+            let (rechecks, recheck_events) = tokio::sync::mpsc::channel(64);
+            tasks.push(tokio::spawn(attributed(caller("feeder adoption waits"), Arc::clone(&provider).retry_on_take_up(rechecks))));
             let probe = FeederProbe::new(provider, records, backings);
             tasks.push(tokio::spawn(attributed(caller("FeederProbe"), probe.run(FEEDER_PROBE_EVERY))));
-            Some(tokio::spawn(counted(state, "engine Process", reported(controller.run(backing_events)))))
+            Some(tokio::spawn(counted(state, "engine Process", reported(controller.run_with(backing_events, recheck_events)))))
         }
         Err(error) => {
             error!(%error, "the Process controller could not start; feeders will not launch");
@@ -1522,6 +1518,8 @@ fn spawn_checkout_controller(
     let observer = Arc::new(checkouts::ForgeObserver { daemon: Arc::clone(&state.daemon) });
     tasks.push(tokio::spawn(attributed(caller("forge observer"), role_consumer::serve_role(primitives, observer))));
     tasks.push(tokio::spawn(attributed(caller("checkout rechecks"), checkouts::recheck_on_discovered_refresh(Arc::clone(state)))));
+    let taken_up = state.environments_taken_up.subscribe();
+    tasks.push(tokio::spawn(attributed(caller("checkout adoption waits"), checkouts::recheck_on_take_up(Arc::clone(state), taken_up))));
     match Controller::start(Arc::clone(&engine.checkouts), actuator, state.daemon.clock_for_scenarios(), service, &state.door_changes)
         .map(|controller| controller.telling(state.daemon.attentions(), state.namespace.clone()))
     {

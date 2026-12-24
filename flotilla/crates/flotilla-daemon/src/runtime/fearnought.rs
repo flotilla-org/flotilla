@@ -14,7 +14,7 @@
 //!   identified with the thread, and its brief is the conversation's first run.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::{atomic::AtomicBool, Arc},
 };
@@ -253,11 +253,43 @@ pub(super) struct FearnoughtServers {
     host: Arc<dyn CommandRunner>,
     /// Serialises the start and stop of each vessel's server.
     vessels: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// The launches waiting for each environment this daemon has yet to take up.
+    waiting: std::sync::Mutex<HashMap<String, BTreeSet<String>>>,
 }
 
 impl FearnoughtServers {
     pub(super) fn new(state: Arc<ControllerRuntimeState>, host: Arc<dyn CommandRunner>) -> Self {
-        Self { state, host, vessels: Mutex::default() }
+        Self { state, host, vessels: Mutex::default(), waiting: std::sync::Mutex::default() }
+    }
+
+    fn waiting(&self) -> std::sync::MutexGuard<'_, HashMap<String, BTreeSet<String>>> {
+        self.waiting.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    async fn taken_up(&self, environment: &str) -> bool {
+        environment == self.state.host_direct_environment_name
+            || self.state.ssh_host.contains_key(environment)
+            || self.state.provisioned_environments.lock().await.values().any(|active| active.handle.id().as_str() == environment)
+    }
+
+    /// Asks on `rechecks` for the next try of each launch that waited for an environment, as this
+    /// daemon takes it up. Ends once the controller has stopped.
+    pub(super) async fn retry_on_take_up(self: Arc<Self>, rechecks: tokio::sync::mpsc::Sender<String>) {
+        let mut registered = self.state.environment_registered.subscribe();
+        while registered.changed().await.is_ok() {
+            let environments = self.waiting().keys().cloned().collect::<Vec<_>>();
+            for environment in environments {
+                if !self.taken_up(&environment).await {
+                    continue;
+                }
+                let launches = self.waiting().remove(&environment).unwrap_or_default();
+                for launch in launches {
+                    if rechecks.send(launch).await.is_err() {
+                        return;
+                    }
+                }
+            }
+        }
     }
 
     async fn place(&self, environment: &str, vessel: &str) -> Result<Place, String> {
@@ -653,6 +685,14 @@ impl FearnoughtServers {
 #[async_trait]
 impl FeederProvider for FearnoughtServers {
     async fn launch(&self, record: &FeederRecord) -> Result<FeederLaunched, LaunchFailure> {
+        // Waiting before it looks: one taken up while this try runs finds it.
+        self.waiting().entry(record.environment.clone()).or_default().insert(record.name.clone());
+        if !self.taken_up(&record.environment).await {
+            return Err(LaunchFailure::waits(format!("environment {} is not registered on this host yet", record.environment)));
+        }
+        if let Some(launches) = self.waiting().get_mut(&record.environment) {
+            launches.remove(&record.name);
+        }
         let started = self.start_continued(record).await;
         if started.is_err() {
             self.ended(record).await;

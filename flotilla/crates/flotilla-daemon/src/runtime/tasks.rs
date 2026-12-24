@@ -1049,9 +1049,10 @@ pub(super) fn spawn_pending_supervisor_turn_task_with_watches(
     (task, ready_rx)
 }
 
-/// The provider-edge liveness poll of this home's provisioned environments, every `interval`, and
-/// one environment's reconcile each time its provider's supervision restores its agent. A
-/// readiness signal missed by lagging runs the whole pass.
+/// The provider-edge liveness poll of this home's provisioned environments, at once, which takes up
+/// those a daemon that starts finds running, and then every `interval`; and one environment's
+/// reconcile each time its provider's supervision restores its agent, which waits for no pass. A
+/// readiness signal missed by lagging runs the whole pass. One pass runs at a time.
 pub(super) fn spawn_provisioned_environment_reconciliation_task(
     state: Arc<ControllerRuntimeState>,
     namespace: String,
@@ -1070,23 +1071,42 @@ pub(super) fn spawn_provisioned_environment_reconciliation_task(
         });
     let mut readiness = futures::stream::select_all(readiness);
     tokio::spawn(attributed(caller("provisioned environments"), async move {
-        let mut ticker = tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
+        let mut ticker = tokio::time::interval(interval);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let pass = || {
+            reconcile_provisioned_environments(&state, &namespace)
+                .instrument(tracing::info_span!("periodic", task = "provisioned environments"))
+        };
+        let restored = |environment: flotilla_protocol::EnvironmentId| {
+            let span = tracing::info_span!("agent_ready", environment = %environment);
+            let (state, namespace) = (&state, &namespace);
+            async move { reconcile_agent_ready_environment(state, namespace, &environment).await }.instrument(span)
+        };
+        let mut passing = futures::stream::FuturesUnordered::new();
+        let mut looking = futures::stream::FuturesUnordered::new();
+        // Signals missed by lagging, which the next pass covers.
+        let mut missed = false;
         loop {
-            let ready = tokio::select! {
-                _ = ticker.tick() => None,
-                Some(ready) = readiness.next() => ready,
-            };
-            let reconciled = match &ready {
-                Some(environment) => {
-                    reconcile_agent_ready_environment(&state, &namespace, environment)
-                        .instrument(tracing::info_span!("agent_ready", environment = %environment))
-                        .await
+            let reconciled = tokio::select! {
+                _ = ticker.tick(), if passing.is_empty() => {
+                    passing.push(pass());
+                    continue;
                 }
-                None => {
-                    reconcile_provisioned_environments(&state, &namespace)
-                        .instrument(tracing::info_span!("periodic", task = "provisioned environments"))
-                        .await
+                Some(ready) = readiness.next() => {
+                    match ready {
+                        Some(environment) => looking.push(restored(environment)),
+                        None if passing.is_empty() => passing.push(pass()),
+                        None => missed = true,
+                    }
+                    continue;
+                }
+                Some(looked) = looking.next() => looked,
+                Some(passed) = passing.next() => {
+                    state.daemon.finish_environment_adoption();
+                    if std::mem::take(&mut missed) {
+                        passing.push(pass());
+                    }
+                    passed
                 }
             };
             if let Err(error) = reconciled {

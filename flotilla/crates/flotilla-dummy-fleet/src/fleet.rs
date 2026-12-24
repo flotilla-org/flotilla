@@ -500,6 +500,19 @@ impl DummyVendor {
         self.each().any(|vendor| vendor.fail_commands(environment, naming, times))
     }
 
+    /// Hang the daemon's commands in `environment` that contain `naming`, as a wrapper script that
+    /// never ends does, while its crews carry on; [`fail_commands`](Self::fail_commands) with 0
+    /// answers them again. False when no vendor holds it.
+    pub fn hang_commands(&self, environment: &str, naming: &str) -> bool {
+        self.each().any(|vendor| vendor.hang_commands(environment, naming))
+    }
+
+    /// While `silent`, `environment`'s agent answers no hello, as a frozen container's does not.
+    /// False when no vendor holds it.
+    pub fn silence_agent(&self, environment: &str, silent: bool) -> bool {
+        self.each().any(|vendor| vendor.silence_agent(environment, silent))
+    }
+
     /// While set, refuse every new backing.
     pub fn refuse_provisioning(&self, refuse: bool) {
         self.each().for_each(|vendor| vendor.refuse_provisioning(refuse));

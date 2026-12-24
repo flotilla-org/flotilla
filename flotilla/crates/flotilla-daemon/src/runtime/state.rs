@@ -5,7 +5,7 @@ use std::{
     collections::{BTreeSet, HashMap},
     num::NonZeroUsize,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex as StdMutex},
+    sync::{Arc, Mutex as StdMutex, Weak},
 };
 
 use async_trait::async_trait;
@@ -74,6 +74,10 @@ pub(super) struct ControllerRuntimeState {
     /// `environment_registered` as each is registered.
     pub(super) provisioned_environments: Mutex<HashMap<String, ActiveProvisionedEnvironment>>,
     pub(super) environment_registered: tokio::sync::watch::Sender<()>,
+    /// Each running environment this daemon has taken up: what waited for it here is tried again.
+    pub(super) environments_taken_up: tokio::sync::broadcast::Sender<EnvironmentId>,
+    /// The looks at each environment run one at a time, under its lock while some look holds it.
+    pub(super) environment_looks: StdMutex<HashMap<EnvironmentId, Weak<Mutex<()>>>>,
     /// Each environment a reconcile found with its agent answering: what waited on it is tried again.
     pub(super) agents_answering: tokio::sync::broadcast::Sender<EnvironmentId>,
     /// Latched after one complete post-startup local Docker adoption pass.
@@ -375,6 +379,26 @@ impl ControllerRuntimeState {
         self.environment_registered.send_replace(());
     }
 
+    /// Running environment `env_id` is registered here again: its crews' credentials are delivered,
+    /// and what waited for it is tried again.
+    pub(super) fn environment_taken_up(&self, env_id: &EnvironmentId) {
+        self.credential_events.taken_up(env_id);
+        // No receiver is nothing waiting.
+        let _ = self.environments_taken_up.send(env_id.clone());
+    }
+
+    /// The lock every look at environment `env_id` holds.
+    pub(super) fn environment_look(&self, env_id: &EnvironmentId) -> Arc<Mutex<()>> {
+        let mut looks = self.environment_looks.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        looks.retain(|_, look| look.strong_count() > 0);
+        if let Some(look) = looks.get(env_id).and_then(Weak::upgrade) {
+            return look;
+        }
+        let look = Arc::new(Mutex::new(()));
+        looks.insert(env_id.clone(), Arc::downgrade(&look));
+        look
+    }
+
     /// The Rust linker wrapper for a session in `env_ref`, staged on an
     /// SSH host through `runner` when given (a vessel's agent, #3792).
     pub(super) async fn rustc_wrapper_for_environment(&self, env_ref: &str, runner: Option<&dyn CommandRunner>) -> Result<PathBuf, String> {
@@ -452,6 +476,8 @@ impl ControllerRuntimeState {
             image_build_service: None,
             provisioned_environments: Mutex::new(HashMap::new()),
             environment_registered: tokio::sync::watch::Sender::new(()),
+            environments_taken_up: tokio::sync::broadcast::Sender::new(64),
+            environment_looks: StdMutex::default(),
             agents_answering: tokio::sync::broadcast::Sender::new(64),
             local_backing_observed: tokio::sync::watch::Sender::new(false),
             clone_flights: Arc::new(CloneFlights::default()),

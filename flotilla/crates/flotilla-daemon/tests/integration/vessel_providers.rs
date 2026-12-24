@@ -6,8 +6,9 @@ use std::time::Duration;
 
 use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
 use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_CLOUD_FULFILMENT_KIND, DUMMY_FULFILMENT_KIND};
-use flotilla_environment::environment::dummy::{DUMMY_MEMORY_BYTES, DUMMY_MEMORY_LIMIT_BYTES};
+use flotilla_environment::environment::dummy::{AGENT_HELLO, DUMMY_MEMORY_BYTES, DUMMY_MEMORY_LIMIT_BYTES};
 use flotilla_protocol::{environment::EnvironmentRuntimeObservation, table::Row, CommandAction, CommandValue};
+use flotilla_provider_runtime::probe::PROBE_TIMEOUT;
 use flotilla_resources::{Convoy, ConvoyPhase, ResourceObject};
 
 /// Runs each behaviour, given the fulfilment kind its vessels are placed by, over both providers.
@@ -33,6 +34,8 @@ over_both_providers!(
     a_restarted_daemon_adopts_its_running_vessels,
     a_command_that_fails_once_as_the_daemon_restarts_costs_a_crew_nothing,
     a_crew_whose_vessel_cannot_be_looked_at_keeps_its_session_until_it_can,
+    a_silent_agent_holds_up_no_other_crew_at_a_daemon_start,
+    a_tool_that_hangs_as_the_daemon_restarts_costs_a_crew_nothing,
     a_vessels_memory_and_its_kill_for_it_are_explained,
     a_crews_unpushed_work_is_kept_when_its_vessel_goes
 );
@@ -91,9 +94,11 @@ async fn a_restarted_daemon_adopts_its_running_vessels(kind: &str) {
     assert_eq!(daemon.counts().environments_destroyed, 1);
 }
 
+/// The command that reads a running vessel's variables.
+const VARIABLES: &str = "printf HOME";
 /// A command of each part of a look at a running vessel: reading its variables, and detecting its
 /// tools.
-const LOOKS: [&str; 2] = ["printf HOME", "git --version"];
+const LOOKS: [&str; 2] = [VARIABLES, "git --version"];
 
 /// A crew aboard a vessel placed by `kind`, its first turn over and its session waiting.
 struct WaitingCrew {
@@ -127,22 +132,34 @@ impl WaitingCrew {
     }
 
     async fn send_a_message(&self) {
+        self.send("meanwhile").await;
+    }
+
+    async fn send(&self, name: &str) {
         let project = flotilla_address::Address::project("fleet").expect("the fleet project");
         let inbox = flotilla_resources::convoy::engine::seat_address(&project, &self.convoy, "coder").expect("the coder's seat");
-        let document = operator_message("meanwhile", &inbox.to_string());
+        let document = operator_message(name, &inbox.to_string());
         let applied = self.daemon.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document }).await;
         assert!(!matches!(applied, CommandValue::Error { .. }), "the message is admitted: {applied:?}");
+    }
+
+    async fn received(&self) {
+        self.received_as("meanwhile").await;
+    }
+
+    async fn received_as(&self, name: &str) {
+        let received = |row: &Row| {
+            text(row, "resource.name").ends_with(&format!("/message:{name}"))
+                && text(row, "state") == "Settled"
+                && !text(row, "receiver_id").is_empty()
+        };
+        self.daemon.wait_row("the message received", "message", "", received).await;
     }
 
     /// The crew's one session takes the message, its hooks report the turn through the vessel's
     /// forward, its transcript ships with the turn in it, and its terminal can be attached.
     async fn assert_takes_the_message_once(&self, case: &str) {
-        let received = |row: &Row| {
-            text(row, "resource.name").ends_with("/message:meanwhile")
-                && text(row, "state") == "Settled"
-                && !text(row, "receiver_id").is_empty()
-        };
-        self.daemon.wait_row("the message received", "message", "", received).await;
+        self.received().await;
         tokio::time::sleep(Duration::from_secs(10 * 60)).await;
         let counts = self.daemon.counts();
         assert_eq!(counts.turns_received, self.turns + 1, "{case}: typed once: {counts:?}");
@@ -176,28 +193,72 @@ async fn a_command_that_fails_once_as_the_daemon_restarts_costs_a_crew_nothing(k
     }
 }
 
-// A look that keeps failing while the vessel runs is never counted as its end: after an hour of
+// A daemon that starts beside a vessel whose agent never answers takes a healthy crew back and types
+// what waits for it as soon as that crew's own agent answers, not after the silent one is given up
+// on. The silent vessel keeps its crew, and is taken up once its agent answers.
+async fn a_silent_agent_holds_up_no_other_crew_at_a_daemon_start(kind: &str) {
+    let crew = WaitingCrew::aboard(kind).await;
+    let silent = crew.daemon.dispatch(CrewMix::Coder, kind).await;
+    let other = |row: &Row| {
+        text(row, "state") == "Realised"
+            && !text(row, "resource.name").starts_with("host-direct-")
+            && text(row, "resource.name") != crew.environment
+    };
+    let beside = crew.daemon.wait_row("a second vessel", "environment", "", other).await;
+    let beside = text(&beside, "resource.name").to_owned();
+    let settled = |found: &ResourceObject<Convoy>| {
+        found.metadata.name == silent && found.status.as_ref().is_some_and(|status| status.stalled.is_some())
+    };
+    crew.daemon.wait("the second crew stalled", settled).await;
+    crew.daemon.wait_row("both idle", "agent_session", "", |row| text(row, "convoy") == silent && text(row, "activity") == "Idle").await;
+    assert!(crew.daemon.vendor().silence_agent(&beside, true));
+    let turns = crew.daemon.counts().turns_received;
+
+    let started = tokio::time::Instant::now();
+    let crew = WaitingCrew { daemon: crew.daemon.restart().await, ..crew };
+    crew.send_a_message().await;
+    crew.received().await;
+    assert!(started.elapsed() < AGENT_HELLO / 2, "typed {:?} after the start", started.elapsed());
+    assert_eq!(crew.daemon.counts().turns_received, turns + 1);
+
+    tokio::time::sleep(Duration::from_secs(10 * 60)).await;
+    assert!(crew.daemon.vendor().silence_agent(&beside, false));
+    let late = WaitingCrew { convoy: silent, environment: beside, ..crew };
+    late.send("later").await;
+    late.received_as("later").await;
+    let counts = late.daemon.counts();
+    assert_eq!((counts.turns_received, counts.sessions_launched, counts.environments_destroyed), (turns + 2, 2, 0), "{counts:?}");
+}
+
+// A tool whose own command never ends says nothing about the vessel or its crew: a restarted daemon
+// takes the crew back and types what waits for it within the one time it gives the tool to answer.
+async fn a_tool_that_hangs_as_the_daemon_restarts_costs_a_crew_nothing(kind: &str) {
+    let crew = WaitingCrew::aboard(kind).await;
+    assert!(crew.daemon.vendor().hang_commands(&crew.environment, "git --version"));
+    let started = tokio::time::Instant::now();
+    let crew = WaitingCrew { daemon: crew.daemon.restart().await, ..crew };
+    crew.send_a_message().await;
+    crew.received().await;
+    assert!(started.elapsed() < PROBE_TIMEOUT * 2, "typed {:?} after the start", started.elapsed());
+    crew.assert_takes_the_message_once("a tool that hangs").await;
+}
+
+// A vessel whose variables cannot be read while it runs is never counted as ended: after an hour of
 // failed passes the environment stands, its session lives, and a message sent meanwhile waits, to
 // be typed once when the vessel answers. The log names the command that failed.
 async fn a_crew_whose_vessel_cannot_be_looked_at_keeps_its_session_until_it_can(kind: &str) {
-    for naming in LOOKS {
-        let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::WARN);
-        let _logs = tracing::dispatcher::set_default(&dispatch);
-        let crew = WaitingCrew::aboard(kind).await.restart_failing(naming, u64::MAX).await;
-        crew.send_a_message().await;
-        tokio::time::sleep(Duration::from_secs(60 * 60)).await;
-        let counts = crew.daemon.counts();
-        assert_eq!(
-            (counts.turns_received, counts.live_sessions, counts.environments_destroyed),
-            (crew.turns, 1, 0),
-            "{naming}: {counts:?}"
-        );
-        assert_eq!(realised(&crew.daemon).await, crew.environment);
-        let error = format!("`{naming}` exited with code 128: DeadlineExceeded");
-        assert!(logs.text().contains(&error), "the failed command is logged: {}", logs.text());
-        assert!(crew.daemon.vendor().fail_commands(&crew.environment, "", 0));
-        crew.assert_takes_the_message_once(naming).await;
-    }
+    let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::WARN);
+    let _logs = tracing::dispatcher::set_default(&dispatch);
+    let crew = WaitingCrew::aboard(kind).await.restart_failing(VARIABLES, u64::MAX).await;
+    crew.send_a_message().await;
+    tokio::time::sleep(Duration::from_secs(60 * 60)).await;
+    let counts = crew.daemon.counts();
+    assert_eq!((counts.turns_received, counts.live_sessions, counts.environments_destroyed), (crew.turns, 1, 0), "{counts:?}");
+    assert_eq!(realised(&crew.daemon).await, crew.environment);
+    let error = format!("`{VARIABLES}` exited with code 128: DeadlineExceeded");
+    assert!(logs.text().contains(&error), "the failed command is logged: {}", logs.text());
+    assert!(crew.daemon.vendor().fail_commands(&crew.environment, "", 0));
+    crew.assert_takes_the_message_once(VARIABLES).await;
 }
 
 /// What `flotilla convoy explain` shows of the environment of `convoy`'s coder.

@@ -631,7 +631,9 @@ impl EnvironmentManager {
         self.update_direct_environment_bag(&self.local_environment_id, env_bag)
     }
 
-    fn update_provisioned_environment_discovery(
+    /// Gives environment `env_id` what detection has found in it since it was registered with
+    /// `expected_handle`; nothing changes where it has been replaced or removed.
+    pub fn update_provisioned_environment_discovery(
         &self,
         env_id: &EnvironmentId,
         expected_handle: &EnvironmentHandle,
@@ -650,7 +652,7 @@ impl EnvironmentManager {
         }
     }
 
-    fn provisioned_environment(&self, env_id: &EnvironmentId) -> Result<ProvisionedEnvironmentState, String> {
+    pub fn provisioned_environment(&self, env_id: &EnvironmentId) -> Result<ProvisionedEnvironmentState, String> {
         match self.managed_environment(env_id, |managed| match managed {
             ManagedEnvironmentKind::Provisioned(state) => Some(state.clone()),
             ManagedEnvironmentKind::Direct(_) => None,

@@ -429,10 +429,7 @@ impl EnvironmentProvider for DockerEnvironmentProvider {
                     },
                 )
                 .await?;
-            let result = async {
-                handle.reach_agent().await?.push_tools(&opts.tools).await
-            }
-            .await;
+            let result = async { handle.reach_agent().await?.push_tools(&opts.tools).await }.await;
             if let Err(error) = result {
                 let _ = self.inner.destroy(handle.backing_id()).await;
                 return Err(super::EnvironmentProvisionError::Failed(error));
