@@ -16,7 +16,11 @@ use flotilla_change_request::observation::{ChangeRequestKey, ChangeRequestObserv
 use flotilla_change_request::ChangeRequestTracker;
 use flotilla_charter::ops_entry::{ENSURED_FROM_ANNOTATION, MATERIALIZED_PROJECT_ANNOTATION, SOURCE_COMMIT_ANNOTATION};
 use flotilla_config::ConfigStore;
-use flotilla_discovery::{environments::Environments, AiUtilityFactory, DiscoveryRuntime};
+use flotilla_discovery::{
+    environments::Environments,
+    observation_credentials::{GithubReader, ObservationCredentials, ReadSubject},
+    AiUtilityFactory, DiscoveryRuntime,
+};
 use flotilla_discovery_api::{provider_config::ProviderConfigView, EnvironmentBag};
 use flotilla_observation::sources::{ChangeRequestQueryPort, IssueQueryPort, ProviderChangeRequestObservationSource};
 #[cfg(test)]
@@ -3770,6 +3774,71 @@ impl AdmissionReadContext<'_> {
         Ok((placement, minimal_alternatives, vessel_placements, image_builds))
     }
 
+    /// Refuses unless each forge the project's `repositories` and issue sources are read from can be
+    /// read now, each with the credential that reads it for this project.
+    async fn require_forge_credentials(
+        &self,
+        namespace: &str,
+        project: &ResourceObject<Project>,
+        repositories: BTreeSet<String>,
+    ) -> Result<(), String> {
+        let forges = self.kinds.forges.definitions(namespace).await.map_err(|error| error.to_string())?;
+        let forges = forges.into_iter().map(|forge| forge.spec).collect::<Vec<_>>();
+        let repositories = self
+            .kinds
+            .repositories
+            .query(namespace, &flotilla_store::StoreQuery::names(repositories, true))
+            .await
+            .map_err(|error| error.to_string())?;
+        let mut services =
+            ObservationCredentials::repository_services(repositories.iter().map(|repository| &repository.object.spec), &forges)?;
+        let mut sources = BTreeSet::new();
+        if let IssueSourceResolution::Available { bindings } =
+            resolve_project_issue_sources(&*self.kinds.repositories, namespace, &project.spec).await
+        {
+            for source in bindings.into_iter().map(|binding| binding.source) {
+                services.insert(source.service.clone());
+                sources.insert((source.service.trim_end_matches('/').to_owned(), source.scope));
+            }
+        }
+        let overrides = self.runtime.config.load_daemon_config()?.forge_overrides;
+        if self.previewing() && !services.is_empty() {
+            self.unchecked("the forge credentials are checked at start");
+            services.clear();
+        }
+        for service in services {
+            if !overrides.contains_key(service.trim_end_matches('/')) && ObservationCredentials::github_service(&service, &forges) {
+                let credentials = &self.runtime.discovery.observation_credentials;
+                let service = service.trim_end_matches('/');
+                let specs = repositories.iter().map(|repository| &repository.object.spec);
+                let mut read = ObservationCredentials::repositories_of(specs, service);
+                read.extend(sources.iter().filter(|(source, _)| source == service).map(|(_, repository)| repository.clone()));
+                let mut readers = BTreeMap::new();
+                for repository in &read {
+                    let subject = ReadSubject::builder()
+                        .namespace(namespace)
+                        .project(&project.metadata.name)
+                        .service(service)
+                        .repository(repository)
+                        .build();
+                    let reader = credentials.reader(&subject).await?;
+                    readers.entry(reader.credential().map(str::to_owned)).or_insert_with(Vec::new).push(reader);
+                }
+                if readers.is_empty() {
+                    readers.insert(None, vec![GithubReader::HostLogin]);
+                }
+                // The host login is one check however many repositories it reads.
+                if let Some(host) = readers.get_mut(&None) {
+                    host.truncate(1);
+                }
+                for reader in readers.into_values().flatten() {
+                    credentials.require(self.runtime.discovery.runner.as_ref(), service, &reader).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     async fn prepare_convoy_admission_with_preferences(
         &self,
         namespace: &str,
@@ -3785,14 +3854,26 @@ impl AdmissionReadContext<'_> {
             .await
             .map(|project| project.object)
             .map_err(|error| project_not_ready_error(namespace, project_ref, error))?;
-        let mut repositories_snapshot = project_ops::snapshot_project_repositories_from_project(
+        let snapshot = project_ops::snapshot_project_repositories_from_project(
             &*self.kinds.repositories,
             &*self.kinds.forges,
             namespace,
             &project,
             repositories,
         )
-        .await?;
+        .await;
+        let mut repositories_snapshot = match snapshot {
+            Ok(snapshot) => snapshot,
+            // What the repositories lack is read from their forges: a credential that cannot read
+            // them is why.
+            Err(error) => {
+                let named = project.spec.repositories.iter().map(|repository| repository.repo.to_string()).collect();
+                return Err(match self.require_forge_credentials(namespace, &project, named).await {
+                    Ok(()) => error,
+                    Err(credential) => format!("{error}: {credential}"),
+                });
+            }
+        };
         if let Some(selected) = repositories {
             let available = repositories_snapshot.iter().map(|repository| &repository.repo_ref).collect::<BTreeSet<_>>();
             if let Some(missing) = selected.iter().find(|repository| !available.contains(repository)) {
@@ -3805,38 +3886,12 @@ impl AdmissionReadContext<'_> {
                 return Err("standing convoy must select at least one project repository".to_string());
             }
         }
-        let forges = self.kinds.forges.definitions(namespace).await.map_err(|error| error.to_string())?;
-        let forges = forges.into_iter().map(|forge| forge.spec).collect::<Vec<_>>();
-        let repositories = self
-            .kinds
-            .repositories
-            .query(
-                namespace,
-                &flotilla_store::StoreQuery::names(repositories_snapshot.iter().map(|repository| repository.repo_ref.to_string()), true),
-            )
-            .await
-            .map_err(|error| error.to_string())?;
-        let mut services = flotilla_discovery::observation_credentials::ObservationCredentials::repository_services(
-            repositories.iter().map(|repository| &repository.object.spec),
-            &forges,
-        )?;
-        if let IssueSourceResolution::Available { bindings } =
-            resolve_project_issue_sources(&*self.kinds.repositories, namespace, &project.spec).await
-        {
-            services.extend(bindings.into_iter().map(|binding| binding.source.service));
-        }
-        let overrides = self.runtime.config.load_daemon_config()?.forge_overrides;
-        if self.previewing() && !services.is_empty() {
-            self.unchecked("the forge credentials are checked at start");
-            services.clear();
-        }
-        for service in services {
-            if !overrides.contains_key(service.trim_end_matches('/'))
-                && flotilla_discovery::observation_credentials::ObservationCredentials::github_service(&service, &forges)
-            {
-                self.runtime.discovery.observation_credentials.require(self.runtime.discovery.runner.as_ref(), &service).await?;
-            }
-        }
+        self.require_forge_credentials(
+            namespace,
+            &project,
+            repositories_snapshot.iter().map(|repository| repository.repo_ref.to_string()).collect(),
+        )
+        .await?;
         let mut normalized_intent = intent.clone();
         let mut continued_request = None;
         let continuation = if let Some(continuation) = &intent.continuation {

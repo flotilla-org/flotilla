@@ -263,6 +263,8 @@ pub struct ExecutorStepResolver {
     pub registry: Arc<ProviderRegistry>,
     pub providers_data: Arc<ProviderData>,
     pub runner: Arc<dyn CommandRunner>,
+    /// The runner of the repository's `gh` reads, or why there is none.
+    pub github_runner: Result<Arc<dyn CommandRunner>, String>,
     pub local_host: HostName,
     /// This host's id, which qualifies the checkouts it creates.
     pub local_host_id: flotilla_protocol::qualified_path::HostId,
@@ -324,7 +326,7 @@ impl StepResolver for ExecutorStepResolver {
                     change_request_id.as_deref(),
                     self.repo.root.as_path(),
                     vcs.as_ref(),
-                    self.runner.as_ref(),
+                    self.github_runner.as_ref().map(AsRef::as_ref).map_err(String::as_str),
                 )
                 .await;
                 Ok(StepOutcome::CompletedWith(CommandValue::CheckoutStatus(Box::new(info))))

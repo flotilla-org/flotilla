@@ -6035,7 +6035,7 @@ export_file(
 
 rust_library(
     name = "flotilla-core",
-    srcs = glob(["crates/flotilla-core/**", "crates/flotilla-orchestration-testkit/src/in_process.rs", "crates/flotilla-replay-testkit/src/**", "crates/flotilla-replay-testkit/src/lib.rs", "crates/flotilla-replay-testkit/src/replay/tests.rs"], exclude = ["crates/flotilla-core/target/**", "crates/flotilla-core/**/node_modules/**", "crates/flotilla-core/tests/**", "crates/flotilla-core/benches/**"]),
+    srcs = glob(["crates/flotilla-core/**", "crates/flotilla-core/src/in_process/github_readers_tests.rs", "crates/flotilla-orchestration-testkit/src/in_process.rs", "crates/flotilla-replay-testkit/src/**", "crates/flotilla-replay-testkit/src/lib.rs", "crates/flotilla-replay-testkit/src/replay/tests.rs"], exclude = ["crates/flotilla-core/target/**", "crates/flotilla-core/**/node_modules/**", "crates/flotilla-core/tests/**", "crates/flotilla-core/benches/**"]),
     crate = "flotilla_core",
     crate_root = "crates/flotilla-core/src/lib.rs",
     edition = "2021",
@@ -6154,7 +6154,7 @@ rust_library(
 
 rust_test(
     name = "flotilla-core-unittest",
-    srcs = glob(["crates/flotilla-core/**", "crates/flotilla-orchestration-testkit/src/in_process.rs", "crates/flotilla-replay-testkit/src/**", "crates/flotilla-replay-testkit/src/lib.rs", "crates/flotilla-replay-testkit/src/replay/tests.rs"], exclude = ["crates/flotilla-core/target/**", "crates/flotilla-core/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-core/**", "crates/flotilla-core/src/in_process/github_readers_tests.rs", "crates/flotilla-orchestration-testkit/src/in_process.rs", "crates/flotilla-replay-testkit/src/**", "crates/flotilla-replay-testkit/src/lib.rs", "crates/flotilla-replay-testkit/src/replay/tests.rs"], exclude = ["crates/flotilla-core/target/**", "crates/flotilla-core/**/node_modules/**"]),
     crate = "flotilla_core",
     crate_root = "crates/flotilla-core/src/lib.rs",
     edition = "2021",
@@ -6298,7 +6298,7 @@ rust_test(
 
 rust_test(
     name = "flotilla-core-test-image_check",
-    srcs = glob(["crates/flotilla-core/**", "crates/flotilla-orchestration-testkit/src/in_process.rs", "crates/flotilla-replay-testkit/src/**", "crates/flotilla-replay-testkit/src/lib.rs", "crates/flotilla-replay-testkit/src/replay/tests.rs"], exclude = ["crates/flotilla-core/target/**", "crates/flotilla-core/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-core/**", "crates/flotilla-core/src/in_process/github_readers_tests.rs", "crates/flotilla-orchestration-testkit/src/in_process.rs", "crates/flotilla-replay-testkit/src/**", "crates/flotilla-replay-testkit/src/lib.rs", "crates/flotilla-replay-testkit/src/replay/tests.rs"], exclude = ["crates/flotilla-core/target/**", "crates/flotilla-core/**/node_modules/**"]),
     crate = "image_check",
     crate_root = "crates/flotilla-core/tests/image_check.rs",
     edition = "2021",
@@ -6444,7 +6444,7 @@ rust_test(
 
 rust_test(
     name = "flotilla-core-test-primitives_agent_activity",
-    srcs = glob(["crates/flotilla-core/**", "crates/flotilla-orchestration-testkit/src/in_process.rs", "crates/flotilla-replay-testkit/src/**", "crates/flotilla-replay-testkit/src/lib.rs", "crates/flotilla-replay-testkit/src/replay/tests.rs"], exclude = ["crates/flotilla-core/target/**", "crates/flotilla-core/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-core/**", "crates/flotilla-core/src/in_process/github_readers_tests.rs", "crates/flotilla-orchestration-testkit/src/in_process.rs", "crates/flotilla-replay-testkit/src/**", "crates/flotilla-replay-testkit/src/lib.rs", "crates/flotilla-replay-testkit/src/replay/tests.rs"], exclude = ["crates/flotilla-core/target/**", "crates/flotilla-core/**/node_modules/**"]),
     crate = "primitives_agent_activity",
     crate_root = "crates/flotilla-core/tests/primitives_agent_activity.rs",
     edition = "2021",
@@ -6590,7 +6590,7 @@ rust_test(
 
 rust_binary(
     name = "flotilla-core-example-environment_checkout",
-    srcs = glob(["crates/flotilla-core/**", "crates/flotilla-orchestration-testkit/src/in_process.rs", "crates/flotilla-replay-testkit/src/**", "crates/flotilla-replay-testkit/src/lib.rs", "crates/flotilla-replay-testkit/src/replay/tests.rs"], exclude = ["crates/flotilla-core/target/**", "crates/flotilla-core/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-core/**", "crates/flotilla-core/src/in_process/github_readers_tests.rs", "crates/flotilla-orchestration-testkit/src/in_process.rs", "crates/flotilla-replay-testkit/src/**", "crates/flotilla-replay-testkit/src/lib.rs", "crates/flotilla-replay-testkit/src/replay/tests.rs"], exclude = ["crates/flotilla-core/target/**", "crates/flotilla-core/**/node_modules/**"]),
     crate = "environment_checkout",
     crate_root = "crates/flotilla-core/examples/environment_checkout.rs",
     edition = "2021",
@@ -6728,7 +6728,7 @@ rust_binary(
 
 rust_binary(
     name = "flotilla-core-example-list_sessions",
-    srcs = glob(["crates/flotilla-core/**", "crates/flotilla-orchestration-testkit/src/in_process.rs", "crates/flotilla-replay-testkit/src/**", "crates/flotilla-replay-testkit/src/lib.rs", "crates/flotilla-replay-testkit/src/replay/tests.rs"], exclude = ["crates/flotilla-core/target/**", "crates/flotilla-core/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-core/**", "crates/flotilla-core/src/in_process/github_readers_tests.rs", "crates/flotilla-orchestration-testkit/src/in_process.rs", "crates/flotilla-replay-testkit/src/**", "crates/flotilla-replay-testkit/src/lib.rs", "crates/flotilla-replay-testkit/src/replay/tests.rs"], exclude = ["crates/flotilla-core/target/**", "crates/flotilla-core/**/node_modules/**"]),
     crate = "list_sessions",
     crate_root = "crates/flotilla-core/examples/list_sessions.rs",
     edition = "2021",
@@ -6866,7 +6866,7 @@ rust_binary(
 
 rustfmt_check(
     name = "flotilla-core-rustfmt",
-    srcs = glob(["crates/flotilla-core/**", "crates/flotilla-orchestration-testkit/src/in_process.rs", "crates/flotilla-replay-testkit/src/**", "crates/flotilla-replay-testkit/src/lib.rs", "crates/flotilla-replay-testkit/src/replay/tests.rs"], exclude = ["crates/flotilla-core/target/**", "crates/flotilla-core/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-core/**", "crates/flotilla-core/src/in_process/github_readers_tests.rs", "crates/flotilla-orchestration-testkit/src/in_process.rs", "crates/flotilla-replay-testkit/src/**", "crates/flotilla-replay-testkit/src/lib.rs", "crates/flotilla-replay-testkit/src/replay/tests.rs"], exclude = ["crates/flotilla-core/target/**", "crates/flotilla-core/**/node_modules/**"]),
     roots = {
         "2021": ["crates/flotilla-core/examples/environment_checkout.rs", "crates/flotilla-core/examples/list_sessions.rs", "crates/flotilla-core/src/lib.rs", "crates/flotilla-core/tests/image_check.rs", "crates/flotilla-core/tests/primitives_agent_activity.rs"],
     },
@@ -6881,7 +6881,7 @@ export_file(
 
 rust_library(
     name = "flotilla-credentials",
-    srcs = glob(["crates/flotilla-credentials/**", "crates/flotilla-credentials/src/credential/http_contract.rs", "crates/flotilla-credentials/src/fixtures/github_app_test.pub.pem"], exclude = ["crates/flotilla-credentials/target/**", "crates/flotilla-credentials/**/node_modules/**", "crates/flotilla-credentials/tests/**", "crates/flotilla-credentials/benches/**"]),
+    srcs = glob(["crates/flotilla-credentials/**", "crates/flotilla-credentials/src/credential/github_reads_tests.rs", "crates/flotilla-credentials/src/credential/http_contract.rs", "crates/flotilla-credentials/src/fixtures/github_app_test.pub.pem"], exclude = ["crates/flotilla-credentials/target/**", "crates/flotilla-credentials/**/node_modules/**", "crates/flotilla-credentials/tests/**", "crates/flotilla-credentials/benches/**"]),
     crate = "flotilla_credentials",
     crate_root = "crates/flotilla-credentials/src/lib.rs",
     edition = "2021",
@@ -6963,7 +6963,7 @@ rust_library(
 
 rust_test(
     name = "flotilla-credentials-unittest",
-    srcs = glob(["crates/flotilla-credentials/**", "crates/flotilla-credentials/src/credential/http_contract.rs", "crates/flotilla-credentials/src/fixtures/github_app_test.pub.pem"], exclude = ["crates/flotilla-credentials/target/**", "crates/flotilla-credentials/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-credentials/**", "crates/flotilla-credentials/src/credential/github_reads_tests.rs", "crates/flotilla-credentials/src/credential/http_contract.rs", "crates/flotilla-credentials/src/fixtures/github_app_test.pub.pem"], exclude = ["crates/flotilla-credentials/target/**", "crates/flotilla-credentials/**/node_modules/**"]),
     crate = "flotilla_credentials",
     crate_root = "crates/flotilla-credentials/src/lib.rs",
     edition = "2021",
@@ -7064,7 +7064,7 @@ rust_test(
 
 rustfmt_check(
     name = "flotilla-credentials-rustfmt",
-    srcs = glob(["crates/flotilla-credentials/**", "crates/flotilla-credentials/src/credential/http_contract.rs", "crates/flotilla-credentials/src/fixtures/github_app_test.pub.pem"], exclude = ["crates/flotilla-credentials/target/**", "crates/flotilla-credentials/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-credentials/**", "crates/flotilla-credentials/src/credential/github_reads_tests.rs", "crates/flotilla-credentials/src/credential/http_contract.rs", "crates/flotilla-credentials/src/fixtures/github_app_test.pub.pem"], exclude = ["crates/flotilla-credentials/target/**", "crates/flotilla-credentials/**/node_modules/**"]),
     roots = {
         "2021": ["crates/flotilla-credentials/src/lib.rs"],
     },

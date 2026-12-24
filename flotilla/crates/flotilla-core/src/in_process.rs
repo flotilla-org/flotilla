@@ -44,6 +44,7 @@ use flotilla_daemon_api::action_namespace;
 mod checkout_providers;
 mod composed_attentions;
 pub mod decided;
+pub mod github_readers;
 pub mod local_host;
 pub mod memory_tables;
 mod vessel_table;
@@ -273,7 +274,8 @@ impl IssueQueryPort for ProviderIssueQueryPort {
             .environment_manager
             .environment_runner(&self.local_environment_id)
             .ok_or_else(|| format!("environment runner not found: {}", self.local_environment_id))?;
-        self.discovery.observation_credentials.require_for_bag(runner.as_ref(), &bag).await?;
+        let reader = self.discovery.observation_credentials.require_for_bag(runner.as_ref(), &namespace, &bag).await?;
+        let (bag, runner) = (reader.assert_in(bag), reader.runner(&runner));
         // Source observers retain a strong lease. Re-resolving a host-only
         // capability must not recreate its ETag cache while that lease lives.
         // Environment or configuration changes invalidate the old capability.
@@ -297,6 +299,7 @@ impl IssueQueryPort for ProviderIssueQueryPort {
                         reads: {
                             let mut reads = self.forge_reads.clone();
                             reads.namespace = namespace.clone();
+                            reads.credential = reader.credential().map(str::to_owned);
                             reads
                         },
                     });
@@ -335,6 +338,15 @@ impl ChangeRequestQueryPort for ProviderChangeRequestQueryPort {
             repository,
         )
         .await
+    }
+
+    async fn reading_credential(&self, namespace: &str, service: &str, scope: &str) -> Result<Option<String>, String> {
+        let subject = flotilla_discovery::observation_credentials::ReadSubject::builder()
+            .namespace(namespace)
+            .service(service)
+            .repository(scope)
+            .build();
+        Ok(self.discovery.observation_credentials.reader(&subject).await?.credential().map(str::to_owned))
     }
 
     fn merge_check(&self, repository: &RepositorySpec) -> Arc<dyn flotilla_change_request::MergeCheck> {
@@ -819,6 +831,8 @@ pub struct InProcessDaemon {
     discovery: Arc<DiscoveryRuntime>,
     issue_query_port: Arc<dyn IssueQueryPort>,
     forge_budgets: flotilla_forge_github::forge_budget::ForgeBudgets,
+    /// What mints the tokens granted projects' GitHub is read with, once the runtime installs it.
+    github_tokens: github_readers::InstalledSource,
     /// Set once by the daemon runtime: this daemon's version, start time and blob sync reading.
     local_host_identity: std::sync::OnceLock<local_host::LocalHostIdentity>,
     /// The tables the daemon runtime serves from this host's memory.
@@ -1263,6 +1277,7 @@ impl InProcessDaemon {
 
         let mut discovery = discovery;
         let forge_budgets = flotilla_forge_github::forge_budget::ForgeBudgets::default();
+        let unaccounted_runner = Arc::clone(&discovery.runner);
         discovery.runner =
             Arc::new(flotilla_forge_github::forge_budget::BudgetedRunner { inner: discovery.runner, budgets: forge_budgets.clone() });
         let discovery = Arc::new(discovery);
@@ -1332,6 +1347,13 @@ impl InProcessDaemon {
             install_engine_port(&resource_reads, Arc::clone(records))?;
         }
         install_engine_port(&resource_reads, Arc::clone(&engine.observations) as Arc<dyn flotilla_store::ServesKinds>)?;
+        let github_tokens = Arc::new(std::sync::OnceLock::new());
+        discovery.observation_credentials.install_readers(Arc::new(github_readers::GrantedGithubReaders::new(
+            &resource_reads,
+            unaccounted_runner,
+            forge_budgets.clone(),
+            Arc::clone(&github_tokens),
+        )));
         let attentions = Arc::new(composed_attentions::ComposedAttentions::default());
         let bag_reads = ProviderBagReads::of(&resource_reads);
         let environment_manager =
@@ -1734,6 +1756,7 @@ impl InProcessDaemon {
             discovery: Arc::clone(&discovery),
             issue_query_port: Arc::clone(&issue_query_port),
             forge_budgets,
+            github_tokens,
             local_host_identity: std::sync::OnceLock::new(),
             memory_tables: std::sync::Mutex::new(vec![Arc::clone(&vessel_table) as Arc<dyn memory_tables::MemoryTable>]),
             vessel_table,
@@ -2544,6 +2567,36 @@ impl InProcessDaemon {
 
     pub fn discovery_runtime(&self) -> &DiscoveryRuntime {
         &self.discovery
+    }
+
+    /// Mint the tokens granted projects' GitHub is read with from `source`. Until then their reads
+    /// say that this host does not mint tokens yet.
+    pub fn install_github_token_source(&self, source: Arc<dyn github_readers::GithubTokenSource>) {
+        assert!(self.github_tokens.set(source).is_ok(), "one source mints GitHub read tokens");
+    }
+
+    /// The credential the `repository` (`owner/name`) of `service` is read with.
+    pub async fn github_reader(
+        &self,
+        service: &str,
+        repository: &str,
+    ) -> Result<flotilla_discovery::observation_credentials::GithubReader, String> {
+        let namespace = self.provisioning_namespace().await;
+        let subject = flotilla_discovery::observation_credentials::ReadSubject::builder()
+            .namespace(&namespace)
+            .service(service)
+            .repository(repository)
+            .build();
+        self.discovery.observation_credentials.reader(&subject).await
+    }
+
+    /// The runner of `repository`'s `gh` reads: its credential's, or this host's.
+    pub async fn github_runner(&self, repository: &RepositorySpec) -> Result<Arc<dyn CommandRunner>, String> {
+        let host = &self.discovery.runner;
+        match repository.forge() {
+            Some(forge) => Ok(self.github_reader(&forge.service_url, &forge.repository).await?.runner(host)),
+            None => Ok(Arc::clone(host)),
+        }
     }
 
     pub fn local_host_id(&self) -> Option<flotilla_protocol::qualified_path::HostId> {
@@ -5887,7 +5940,7 @@ impl InProcessDaemon {
     pub async fn explain_convoy_internal(&self, requested_namespace: Option<&str>, name: &str) -> Result<ConvoyExplanation, String> {
         let namespace = requested_namespace.map(ToOwned::to_owned).unwrap_or(self.provisioning_namespace().await);
         let (mut explanation, convoy) = self.read_projections().explain_convoy_with_resource(&namespace, name).await?;
-        let failures = self.discovery.observation_credentials.failures();
+        let mut failures = self.discovery.observation_credentials.failures();
         if !failures.is_empty() {
             let repositories = self
                 .listed::<Repository>()
@@ -5906,7 +5959,21 @@ impl InProcessDaemon {
                 &forges,
             )?;
             services.extend(convoy.spec.issues().map(|issue| issue.reference.source.service.trim_end_matches('/').to_string()));
-            explanation.warnings.extend(failures.into_iter().filter(|(service, _)| services.contains(service)).map(|(_, error)| error));
+            failures.retain(|failure| services.contains(&failure.service));
+            // Of a service's failures, the convoy's are those of the credentials its reads use.
+            let mut used = BTreeSet::new();
+            for service in failures.iter().map(|failure| failure.service.clone()).collect::<BTreeSet<_>>() {
+                let specs = repositories.iter().map(|repository| &repository.object.spec);
+                let mut subjects = flotilla_discovery::observation_credentials::ObservationCredentials::repositories_of(specs, &service);
+                let issues = convoy.spec.issues().map(|issue| &issue.reference.source);
+                subjects.extend(issues.filter(|source| source.service.trim_end_matches('/') == service).map(|source| source.scope.clone()));
+                for repository in subjects {
+                    let reader = self.github_reader(&service, &repository).await?;
+                    used.insert((service.clone(), reader.credential().map(str::to_owned)));
+                }
+            }
+            failures.retain(|failure| used.contains(&(failure.service.clone(), failure.credential.clone())));
+            explanation.warnings.extend(failures.into_iter().map(|failure| failure.error));
         }
         match self.message_primitives().delivery_wait(&namespace).await {
             Ok(wait) => explanation.warnings.extend(wait),
@@ -5926,9 +5993,10 @@ impl InProcessDaemon {
             .observation_credentials
             .failures()
             .into_iter()
-            .map(|(service, error)| {
+            .map(|flotilla_discovery::observation_credentials::CredentialFailure { service, credential, error }| {
+                let subject = credential.map_or_else(|| service.clone(), |credential| format!("{service}/{credential}"));
                 flotilla_resources::HostCondition::builder()
-                    .condition_type(format!("ForgeObservationCredential/{service}"))
+                    .condition_type(format!("ForgeObservationCredential/{subject}"))
                     .value(flotilla_resources::ConditionValue::False)
                     .reason("ObservationCredentialUnavailable")
                     .message(error)
@@ -6156,6 +6224,9 @@ impl executor_actions::ExecutorActionPort for InProcessDaemon {
     }
     async fn resolve_repo_for_command(&self, command: &Command) -> Result<PathBuf, String> {
         InProcessDaemon::resolve_repo_for_command(self, command).await
+    }
+    async fn github_runner(&self, repository: &RepositorySpec) -> Result<Arc<dyn CommandRunner>, String> {
+        InProcessDaemon::github_runner(self, repository).await
     }
     async fn repository_registry(&self, repository: &ResourceObject<Repository>) -> Result<Arc<ProviderRegistry>, String> {
         Ok(Arc::clone(&InProcessDaemon::repository_providers(self, repository).await?.registry))
