@@ -64,11 +64,9 @@ internal void uishell_follow_clicked(RD_ViewAddress view);
 // Whether what surrounds the content `view` follows with has the keys, so a
 // terminal there gets none.
 internal B32 uishell_follow_page_has_keys(RD_ViewAddress view);
-// How far along its top `page` is clear of the menu a panel without tabs floats
-// over that corner, in the page's coordinates.
-internal F32 uishell_panel_menu_clear(RD_ViewAddress view, UI_Box *page);
 // Gives the room of a View and its follower to one of them where both don't
 // fit.
+internal void uishell_follow_share_room(RD_PanelOwner owner, RD_PanelTree tree, Rng2F32 area, B32 settles);
 internal void uishell_follow_make_room(UIShell_WorkspaceMount *mount, Rng2F32 area);
 
 #endif // UISHELL_FOLLOW_H

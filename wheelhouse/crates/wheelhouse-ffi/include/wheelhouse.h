@@ -227,6 +227,21 @@ typedef struct BinnacleGrid BinnacleGrid;
 // Refused for good, as for a thread the producer doesn't have.
 #define WHEELHOUSE_AGENT_FAILED 3
 
+// A bar's controls after its drag handle, in order: indices of
+// WheelhouseArrangeRoom's and WheelhouseArrangeBar's `controls`.
+#define WHEELHOUSE_ARRANGE_SWAP 0
+
+#define WHEELHOUSE_ARRANGE_DOCK 1
+
+#define WHEELHOUSE_ARRANGE_FILL 2
+
+// The ⋯ menu, which has every one of them.
+#define WHEELHOUSE_ARRANGE_MORE 3
+
+#define WHEELHOUSE_ARRANGE_CLOSE 4
+
+#define WHEELHOUSE_ARRANGE_CONTROLS 5
+
 // The size of a tab: the host's View Address, copied whole.
 #define WHEELHOUSE_TAB_BYTES 40
 
@@ -347,6 +362,9 @@ typedef struct BinnacleGrid BinnacleGrid;
 // The nearest split above `panel` whose children sit side by side moves
 // its first child after its last.
 #define WHEELHOUSE_INTENT_ROTATE_COLUMNS 11
+
+// `panel` and the panel after it, going round, trade places and sizes.
+#define WHEELHOUSE_INTENT_SWAP_PANEL 12
 
 // A Workspace's arrangement.
 #define WHEELHOUSE_OWNER_WORKSPACE 0
@@ -1377,6 +1395,9 @@ typedef struct WheelhouseAgentSearch WheelhouseAgentSearch;
 
 typedef struct WheelhouseAgentWatch WheelhouseAgentWatch;
 
+// One window's Arrange mode. It is never saved.
+typedef struct WheelhouseArrange WheelhouseArrange;
+
 typedef struct WheelhouseCard WheelhouseCard;
 
 typedef struct WheelhouseComposer WheelhouseComposer;
@@ -1724,6 +1745,47 @@ typedef struct {
   uint32_t failed;
   WheelhouseText why;
 } WheelhouseFileMatches;
+
+typedef struct {
+  // The bars show, and views take no clicks or typing.
+  uint32_t arranging;
+  // They show only while the look keys are held.
+  uint32_t looking;
+  // The panel that fills the workspace, or 0.
+  uint64_t filled;
+  // When to build a frame for the look keys' wait to end, or 0.
+  uint64_t due_us;
+} WheelhouseArrangeState;
+
+// What the window's next frame shows. IDs are the host's; 0 is none.
+typedef struct {
+  // The Visible Workspace: 0 while the window shows none at its own size,
+  // as in the overview.
+  uint64_t workspace;
+  // Its Active Panel.
+  uint64_t panel;
+  // Whether a drag is under way.
+  uint32_t dragging;
+  uint64_t now_us;
+} WheelhouseArrangeShown;
+
+// A bar laid out: 0 for a control only the ⋯ menu has. The handle and
+// Close always have a length.
+typedef struct {
+  float handle;
+  float controls[WHEELHOUSE_ARRANGE_CONTROLS];
+} WheelhouseArrangeBar;
+
+// The room a bar has, in any one unit.
+typedef struct {
+  float length;
+  // The drag handle showing enough of the panel's name, and with none.
+  float handle;
+  float grip;
+  // Each control's length by WHEELHOUSE_ARRANGE_*, or 0 where the bar has
+  // none.
+  float controls[WHEELHOUSE_ARRANGE_CONTROLS];
+} WheelhouseArrangeRoom;
 
 // A tab: bytes the core compares, never reads.
 typedef struct {
@@ -4138,6 +4200,45 @@ uint32_t wheelhouse_agent_watch_pump(WheelhouseAgentWatch *w,
 uint32_t wheelhouse_agent_watch_connection(WheelhouseAgentWatch *w,
                                            WheelhouseBytes *why_out,
                                            char **error_out);
+
+WheelhouseArrange *wheelhouse_arrange_create(void);
+
+void wheelhouse_arrange_free(WheelhouseArrange *a);
+
+// The command: turns it on or off. While the look keys show the bars, it
+// keeps them.
+void wheelhouse_arrange_toggle(WheelhouseArrange *a);
+
+void wheelhouse_arrange_leave(WheelhouseArrange *a);
+
+// Whether the look keys, and no other modifier, are down now. A window that
+// loses the keyboard reports them up.
+void wheelhouse_arrange_look_keys(WheelhouseArrange *a,
+                                  uint32_t down,
+                                  uint32_t dragging,
+                                  uint64_t now_us);
+
+// A key that is not a modifier was pressed.
+void wheelhouse_arrange_key_pressed(WheelhouseArrange *a, uint64_t now_us);
+
+// Fills `workspace` with `panel`, or shows every panel again when it
+// already does. It also ends when another panel becomes the Active Panel.
+void wheelhouse_arrange_fill(WheelhouseArrange *a, uint64_t workspace, uint64_t panel);
+
+// Settles the mode for a frame about to be built, and says what it shows.
+WheelhouseArrangeState wheelhouse_arrange_frame(WheelhouseArrange *a, WheelhouseArrangeShown shown);
+
+// What it shows now, between frames.
+WheelhouseArrangeState wheelhouse_arrange_state(const WheelhouseArrange *a);
+
+// Which controls a panel's bar has, as a bit for each WHEELHOUSE_ARRANGE_*:
+// `panels` is how many its area has, `docks` whether its View has a View
+// Dock, and `fills` whether its area is the workspace's own.
+uint32_t wheelhouse_arrange_offered(size_t panels, uint32_t docks, uint32_t fills);
+
+// Lays out a bar. As its room runs out controls go to the ⋯ menu, then the
+// handle gives up its name, then ⋯ goes.
+WheelhouseArrangeBar wheelhouse_arrange_bar(WheelhouseArrangeRoom room);
 
 // Applies `edit` to `doc` by the core's rules, with `hidden` (and its
 // `context`) saying which tabs a settle passes over. Returns the edited
