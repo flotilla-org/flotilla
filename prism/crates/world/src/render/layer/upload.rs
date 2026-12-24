@@ -49,8 +49,11 @@ fn split_keeps_each_lens_value_in_one_submission() {
             self.offset += 16;
         }
     }
-    let adapter =
-        crate::block_on(Instance::default().request_adapter(&Default::default())).unwrap();
+    let adapter = crate::block_on(
+        Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+            .request_adapter(&Default::default()),
+    )
+    .unwrap();
     let (d, q) = crate::block_on(adapter.request_device(&Default::default())).unwrap();
     let buffer = |size, usage| {
         d.create_buffer(&BufferDescriptor {

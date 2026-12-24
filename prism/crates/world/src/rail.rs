@@ -366,7 +366,10 @@ fn lens_tracks_a_fractional_shell_edge() -> Result<(), Box<dyn std::error::Error
     use crate::block_on;
     use glam::{vec3, Mat4, Vec3};
     use BufferUsages as U;
-    let adapter = block_on(Instance::default().request_adapter(&Default::default()))?;
+    let adapter = block_on(
+        Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+            .request_adapter(&Default::default()),
+    )?;
     let (device, q) = block_on(adapter.request_device(&Default::default()))?;
     let make = |size, usage| {
         device.create_buffer(&BufferDescriptor {

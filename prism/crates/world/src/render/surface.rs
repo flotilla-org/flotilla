@@ -58,7 +58,10 @@ impl Renderer {
 #[ignore = "requires a GPU"]
 fn fixed_edit_keeps_geometry_and_invalidates_rigid_selection(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let adapter = crate::block_on(Instance::default().request_adapter(&Default::default()))?;
+    let adapter = crate::block_on(
+        Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+            .request_adapter(&Default::default()),
+    )?;
     let (device, queue) = crate::block_on(adapter.request_device(&Default::default()))?;
     let mut renderer =
         RendererStartup::default().build_with_rigid_surface(&device, TextureFormat::Rgba8UnormSrgb);

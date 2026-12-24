@@ -573,8 +573,11 @@ fn shadow_volume_contains_its_centre_and_moves_in_whole_texels() {
 #[test]
 #[ignore = "needs GPU timestamp queries"]
 fn layer_work_opens_one_budget_interval_even_with_many_passes() {
-    let adapter =
-        crate::block_on(Instance::default().request_adapter(&Default::default())).unwrap();
+    let adapter = crate::block_on(
+        Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+            .request_adapter(&Default::default()),
+    )
+    .unwrap();
     let (d, q) = crate::block_on(adapter.request_device(&DeviceDescriptor {
         required_features: Features::TIMESTAMP_QUERY,
         ..Default::default()
@@ -594,6 +597,7 @@ fn layer_work_opens_one_budget_interval_even_with_many_passes() {
             format: HDR,
             usage: TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
         .create_view(&Default::default());
     for (draw_first, scope, expected) in [

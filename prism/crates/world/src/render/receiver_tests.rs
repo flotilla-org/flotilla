@@ -208,7 +208,10 @@ fn scene(count: usize) -> Mesh {
 #[ignore = "requires Metal"]
 fn dense_reference_matches_resident_table_after_edits() -> Result<(), Box<dyn std::error::Error>> {
     use wgpu::*;
-    let adapter = crate::block_on(Instance::default().request_adapter(&Default::default()))?;
+    let adapter = crate::block_on(
+        Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+            .request_adapter(&Default::default()),
+    )?;
     let (d, q) = crate::block_on(adapter.request_device(&Default::default()))?;
     let stride = size_of::<PanelContacts>();
     let mut dst = super::buffer(

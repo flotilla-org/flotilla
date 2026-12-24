@@ -6,7 +6,11 @@ use super::*;
 fn dry_lens() {
     use crate::{block_on, Camera, Composition, Mesh, Renderer, RendererOptions, Sun, ViewRole};
     use glam::Vec3;
-    let adapter = block_on(Instance::default().request_adapter(&Default::default())).unwrap();
+    let adapter = block_on(
+        Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+            .request_adapter(&Default::default()),
+    )
+    .unwrap();
     let (d, q) = block_on(adapter.request_device(&Default::default())).unwrap();
     let format = TextureFormat::Rgba8UnormSrgb;
     let settings = HdrSettings::new(&d);
@@ -116,6 +120,7 @@ fn capture<'a>(
         format,
         usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let read = d.create_buffer(&BufferDescriptor {
         label: None,
@@ -158,7 +163,11 @@ fn light_colors_on_held_surfaces() {
         SurfaceRequirements,
     };
     use glam::Vec3;
-    let adapter = block_on(Instance::default().request_adapter(&Default::default())).unwrap();
+    let adapter = block_on(
+        Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+            .request_adapter(&Default::default()),
+    )
+    .unwrap();
     let (d, q) = block_on(adapter.request_device(&Default::default())).unwrap();
     let format = TextureFormat::Rgba8UnormSrgb;
     let pixels = capture(&d, &q, format);

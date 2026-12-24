@@ -102,8 +102,11 @@ fn layer_cache_follows_the_resolved_image() {
 }
 
 fn check_resolved_image(format: TextureFormat) {
-    let adapter =
-        crate::block_on(Instance::default().request_adapter(&Default::default())).unwrap();
+    let adapter = crate::block_on(
+        Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+            .request_adapter(&Default::default()),
+    )
+    .unwrap();
     let (d, q) = crate::block_on(adapter.request_device(&Default::default())).unwrap();
     let target = target_view(&d, 64, 32, format, 1, TextureUsages::COPY_SRC);
     let read = d.create_buffer(&BufferDescriptor {
@@ -281,8 +284,11 @@ fn check_resolved_image(format: TextureFormat) {
 #[test]
 #[ignore = "requires GPU"]
 fn axial_depth_tracks_the_lens_and_ignores_colour() {
-    let adapter =
-        crate::block_on(Instance::default().request_adapter(&Default::default())).unwrap();
+    let adapter = crate::block_on(
+        Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+            .request_adapter(&Default::default()),
+    )
+    .unwrap();
     let (d, q) = crate::block_on(adapter.request_device(&Default::default())).unwrap();
     let format = TextureFormat::Rgba8UnormSrgb;
     let target = target_view(&d, 64, 32, format, 1, TextureUsages::COPY_SRC);
