@@ -987,6 +987,65 @@ async fn a_launch_waits_for_its_environments_registration() {
     assert_eq!(failure, LaunchFailure::waits("environment env-unadopted is not registered on this host yet"));
 }
 
+// #5385: a crew whose harness exits before it does anything is given up at its third launch in a
+// row, though message delivery saw none of its launches running (here delivery never runs). A
+// launch whose agent did something starts the count again.
+#[tokio::test(start_paused = true)]
+async fn a_harness_that_exits_before_delivery_sees_it_is_given_up_at_its_third_launch() {
+    use flotilla_provisioning::engine::terminal_actuator::TerminalProvider;
+
+    let crew = engine_crew("codex", lossy_pool()).await;
+    let cwd = TempDir::new().expect("the crew's directory");
+    assert!(ProcessCommand::new("git").args(["init", "-q"]).current_dir(cwd.path()).status().expect("git init").success());
+    let mut registry = ProviderRegistry::new();
+    registry.agent_adapters = AgentAdapterRegistry::discover(
+        &EnvironmentBag::new().with(EnvironmentAssertion::env_var("FLOTILLA_FLEET_CANARY", "1")),
+        Arc::new(ProcessCommandRunner),
+    );
+    registry.terminal_pools.insert(
+        "exiting",
+        ProviderDescriptor::named(ProviderCategory::TerminalPool, "exiting"),
+        Arc::new(FakeTerminalPool::new()),
+    );
+    let runtime = TerminalControllerRuntime { state: runtime_state(&crew.daemon, &crew.config, &Arc::new(registry), &crew.profile) };
+    let terminals = &engine(&crew.daemon).terminals;
+    let request = flotilla_resources::terminal_records::TerminalLaunchRequest {
+        session: "exiting-crew".into(),
+        pool: "exiting".into(),
+        cwd: cwd.path().display().to_string(),
+        source: flotilla_resources::terminal_records::TerminalLaunchSource::Agent {
+            capability: "code".into(),
+            adapter: Some("fleet-canary".into()),
+            model: None,
+            brief: flotilla_resources::TerminalBrief {
+                artifact_digest: None,
+                path: ".flotilla/briefs/coder.md".into(),
+                content: "Work on the issue".into(),
+                copies: Vec::new(),
+            },
+        },
+        environment: crew.profile.host_direct_environment_name(),
+        vessel: terminals.record(&crew.launch).vessel,
+        role: "coder".into(),
+        env: Default::default(),
+    };
+
+    let mut given_up = Vec::new();
+    for number in 1..=6 {
+        let launch = terminals.request(&request);
+        let launched = runtime.launch(&terminals.record(&launch)).await.expect("the harness starts");
+        terminals.ready(&launch, &launched.session_id, &launched.facts);
+        if number == 3 {
+            let agents = crew.primitives.sessions();
+            agents.observe(&launch, Activity::Working, "UserPromptSubmit".into(), EngineCrew::at(crew.now())).expect("it takes its brief");
+        }
+        let failure = runtime.exit_failure(&terminals.record(&launch), &launched.session_id, 1).await.expect("its exit is judged");
+        given_up.push(failure.is_some());
+        terminals.exited(&launch, "agent exited with code 1");
+    }
+    assert_eq!(given_up, [false, false, false, false, false, true], "given up once three in a row did nothing, after the third worked");
+}
+
 // Behaviour (d8): a turn typed just before a restart, which its agent took up and finished before
 // the restarted daemon looked, is received after the restart. The restarted daemon finds the turn
 // typed and holds it; the Idle the agent's hooks recorded after the submission confirms it, though
