@@ -307,32 +307,22 @@ class Green(unittest.TestCase):
     # saying so. Skipped because that job failed, or with no such word, is not the same thing.
     def test_only_a_check_skipped_on_purpose_counts_as_green(self):
         notice = [{"title": "Test skipped on purpose"}]
-        # The select job's check runs in Test's workflow run, oldest first, as (start, conclusion, notices).
         cases = {
-            "passed": ("success", [("1", "success", [])], True),
-            "skipped on purpose": ("skipped", [("1", "success", notice)], True),
-            "skipped with no word": ("skipped", [("1", "success", [])], False),
-            "skipped by a failed select job": ("skipped", [("1", "failure", notice)], False),
-            "copied by another job's rerun": ("skipped", [("1", "success", notice), ("1", "success", [])], True),
-            "a later select job ran and gave no word": ("skipped", [("1", "success", notice), ("2", "success", [])], False),
-            "a later select job failed": ("skipped", [("1", "success", notice), ("2", "failure", [])], False),
-            "failed": ("failure", [("1", "success", [])], False),
-            "not started": (None, [("1", "success", notice)], False),
+            "passed": ("success", "success", [], True),
+            "skipped on purpose": ("skipped", "success", notice, True),
+            "skipped with no word": ("skipped", "success", [], False),
+            "skipped by a failed select job": ("skipped", "failure", notice, False),
+            "failed": ("failure", "success", [], False),
+            "not started": (None, "success", notice, False),
         }
-        for name, (test, attempts, expected) in cases.items():
-            selects = [{"id": at, "name": "Buck2: select", "status": "completed", "conclusion": conclusion, "started_at": start,
-                        "check_suite": {"id": 9}} for at, (start, conclusion, _) in enumerate(attempts, 1)]
-            # Another workflow run's select job says nothing about this one's Test.
-            other = {"id": 7, "name": "Buck2: select", "status": "completed", "conclusion": "success", "started_at": "1",
-                     "check_suite": {"id": 8}}
-            # GitHub lists only each check's latest run for a commit.
-            runs = [selects[-1], other]
+        for name, (test, select, notices, expected) in cases.items():
+            runs = [{"id": 1, "name": "Buck2: select", "status": "completed", "conclusion": select, "check_suite": {"id": 9}},
+                    # Another workflow run's select job says nothing about this one's Test.
+                    {"id": 7, "name": "Buck2: select", "status": "completed", "conclusion": "success", "check_suite": {"id": 8}}]
             if test:
-                runs.append({"id": 6, "name": "Test", "status": "completed", "conclusion": test, "check_suite": {"id": 9}})
-            answers = {"repos/r/commits/sha/check-runs?per_page=100": runs,
-                       "repos/r/check-suites/9/check-runs?check_name=Buck2%3A%20select&filter=all&per_page=100": selects,
-                       "repos/r/check-runs/7/annotations?per_page=100": notice,
-                       **{f"repos/r/check-runs/{at}/annotations?per_page=100": notices for at, (_, _, notices) in enumerate(attempts, 1)}}
+                runs.append({"id": 2, "name": "Test", "status": "completed", "conclusion": test, "check_suite": {"id": 9}})
+            answers = {"repos/r/commits/sha/check-runs?per_page=100": runs, "repos/r/check-runs/1/annotations?per_page=100": notices,
+                       "repos/r/check-runs/7/annotations?per_page=100": notice}
             with self.subTest(name), patch.object(drive, "gh_json", answers.__getitem__):
                 self.assertEqual(drive.green("r", "sha", ["Test"])[0], expected)
 

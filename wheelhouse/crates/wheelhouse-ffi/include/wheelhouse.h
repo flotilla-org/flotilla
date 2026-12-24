@@ -227,6 +227,21 @@ typedef struct BinnacleGrid BinnacleGrid;
 // Refused for good, as for a thread the producer doesn't have.
 #define WHEELHOUSE_AGENT_FAILED 3
 
+// A bar's controls after its drag handle, in order: indices of
+// WheelhouseArrangeRoom's and WheelhouseArrangeBar's `controls`.
+#define WHEELHOUSE_ARRANGE_SWAP 0
+
+#define WHEELHOUSE_ARRANGE_DOCK 1
+
+#define WHEELHOUSE_ARRANGE_FILL 2
+
+// The ⋯ menu, which has every one of them.
+#define WHEELHOUSE_ARRANGE_MORE 3
+
+#define WHEELHOUSE_ARRANGE_CLOSE 4
+
+#define WHEELHOUSE_ARRANGE_CONTROLS 5
+
 // The size of a tab: the host's View Address, copied whole.
 #define WHEELHOUSE_TAB_BYTES 40
 
@@ -347,6 +362,9 @@ typedef struct BinnacleGrid BinnacleGrid;
 // The nearest split above `panel` whose children sit side by side moves
 // its first child after its last.
 #define WHEELHOUSE_INTENT_ROTATE_COLUMNS 11
+
+// `panel` and the panel after it, going round, trade places and sizes.
+#define WHEELHOUSE_INTENT_SWAP_PANEL 12
 
 // A Workspace's arrangement.
 #define WHEELHOUSE_OWNER_WORKSPACE 0
@@ -1299,18 +1317,6 @@ typedef struct BinnacleGrid BinnacleGrid;
 // Items the subject links to, such as its change requests and issues.
 #define WHEELHOUSE_STRIP_LINKED 1
 
-// Being installed or registered.
-#define WHEELHOUSE_TENDER_PREPARING 0
-
-// The person has to turn it on in Login Items.
-#define WHEELHOUSE_TENDER_AWAITING_APPROVAL 1
-
-// Registered, or run by fleet-install.
-#define WHEELHOUSE_TENDER_READY 2
-
-// `trouble` says why.
-#define WHEELHOUSE_TENDER_FAILED 3
-
 // A cell's text sits at its leading edge.
 #define WHEELHOUSE_TABLE_ALIGN_LEFT 0
 
@@ -1333,18 +1339,6 @@ typedef struct BinnacleGrid BinnacleGrid;
 #define WHEELHOUSE_TABLE_COMPARE_STEPS 8
 
 #define WHEELHOUSE_TABLE_COMPARE_BETWEEN 7
-
-// Nothing stands in the way; the tables may still be coming.
-#define WHEELHOUSE_STANDING_CLEAR 0
-
-// Waiting for Tender here, or for the flotillad there.
-#define WHEELHOUSE_STANDING_WAITING 1
-
-// This machine's Tender has no route to the publication's host.
-#define WHEELHOUSE_STANDING_NO_ROUTE 2
-
-// The host is reached, and hasn't let this machine in.
-#define WHEELHOUSE_STANDING_NOT_ADMITTED 3
 
 #define WH_TEXT_FAMILY_MAIN 0
 
@@ -1401,6 +1395,9 @@ typedef struct WheelhouseAgentSearch WheelhouseAgentSearch;
 
 typedef struct WheelhouseAgentWatch WheelhouseAgentWatch;
 
+// One window's Arrange mode. It is never saved.
+typedef struct WheelhouseArrange WheelhouseArrange;
+
 typedef struct WheelhouseCard WheelhouseCard;
 
 typedef struct WheelhouseComposer WheelhouseComposer;
@@ -1427,8 +1424,6 @@ typedef struct WheelhouseRichText WheelhouseRichText;
 typedef struct WheelhouseSettings WheelhouseSettings;
 
 typedef struct WheelhouseSnapshot WheelhouseSnapshot;
-
-typedef struct WheelhouseSuite WheelhouseSuite;
 
 // A table and the Grid over it.
 typedef struct WheelhouseTable WheelhouseTable;
@@ -1750,6 +1745,47 @@ typedef struct {
   uint32_t failed;
   WheelhouseText why;
 } WheelhouseFileMatches;
+
+typedef struct {
+  // The bars show, and views take no clicks or typing.
+  uint32_t arranging;
+  // They show only while the look keys are held.
+  uint32_t looking;
+  // The panel that fills the workspace, or 0.
+  uint64_t filled;
+  // When to build a frame for the look keys' wait to end, or 0.
+  uint64_t due_us;
+} WheelhouseArrangeState;
+
+// What the window's next frame shows. IDs are the host's; 0 is none.
+typedef struct {
+  // The Visible Workspace: 0 while the window shows none at its own size,
+  // as in the overview.
+  uint64_t workspace;
+  // Its Active Panel.
+  uint64_t panel;
+  // Whether a drag is under way.
+  uint32_t dragging;
+  uint64_t now_us;
+} WheelhouseArrangeShown;
+
+// A bar laid out: 0 for a control only the ⋯ menu has. The handle and
+// Close always have a length.
+typedef struct {
+  float handle;
+  float controls[WHEELHOUSE_ARRANGE_CONTROLS];
+} WheelhouseArrangeBar;
+
+// The room a bar has, in any one unit.
+typedef struct {
+  float length;
+  // The drag handle showing enough of the panel's name, and with none.
+  float handle;
+  float grip;
+  // Each control's length by WHEELHOUSE_ARRANGE_*, or 0 where the bar has
+  // none.
+  float controls[WHEELHOUSE_ARRANGE_CONTROLS];
+} WheelhouseArrangeRoom;
 
 // A tab: bytes the core compares, never reads.
 typedef struct {
@@ -3392,22 +3428,6 @@ typedef struct {
   size_t count;
 } WheelhouseStrip;
 
-// How setting up stands; its texts are good until the next call with the
-// handle.
-typedef struct {
-  // WHEELHOUSE_TENDER_*.
-  uint32_t tender;
-  // Tender answers here.
-  uint32_t answering;
-  // Why Tender isn't ready.
-  WheelhouseText trouble;
-  // This machine's Tender identity: its public key, which a fleet's Tender
-  // trusts, and its fingerprint, which the fleet lists its people by.
-  // Empty until Tender first answers.
-  WheelhouseText key;
-  WheelhouseText fingerprint;
-} WheelhouseSuiteView;
-
 // A subject a row names: its kind and its address.
 typedef struct {
   WheelhouseText kind;
@@ -4180,6 +4200,45 @@ uint32_t wheelhouse_agent_watch_pump(WheelhouseAgentWatch *w,
 uint32_t wheelhouse_agent_watch_connection(WheelhouseAgentWatch *w,
                                            WheelhouseBytes *why_out,
                                            char **error_out);
+
+WheelhouseArrange *wheelhouse_arrange_create(void);
+
+void wheelhouse_arrange_free(WheelhouseArrange *a);
+
+// The command: turns it on or off. While the look keys show the bars, it
+// keeps them.
+void wheelhouse_arrange_toggle(WheelhouseArrange *a);
+
+void wheelhouse_arrange_leave(WheelhouseArrange *a);
+
+// Whether the look keys, and no other modifier, are down now. A window that
+// loses the keyboard reports them up.
+void wheelhouse_arrange_look_keys(WheelhouseArrange *a,
+                                  uint32_t down,
+                                  uint32_t dragging,
+                                  uint64_t now_us);
+
+// A key that is not a modifier was pressed.
+void wheelhouse_arrange_key_pressed(WheelhouseArrange *a, uint64_t now_us);
+
+// Fills `workspace` with `panel`, or shows every panel again when it
+// already does. It also ends when another panel becomes the Active Panel.
+void wheelhouse_arrange_fill(WheelhouseArrange *a, uint64_t workspace, uint64_t panel);
+
+// Settles the mode for a frame about to be built, and says what it shows.
+WheelhouseArrangeState wheelhouse_arrange_frame(WheelhouseArrange *a, WheelhouseArrangeShown shown);
+
+// What it shows now, between frames.
+WheelhouseArrangeState wheelhouse_arrange_state(const WheelhouseArrange *a);
+
+// Which controls a panel's bar has, as a bit for each WHEELHOUSE_ARRANGE_*:
+// `panels` is how many its area has, `docks` whether its View has a View
+// Dock, and `fills` whether its area is the workspace's own.
+uint32_t wheelhouse_arrange_offered(size_t panels, uint32_t docks, uint32_t fills);
+
+// Lays out a bar. As its room runs out controls go to the ⋯ menu, then the
+// handle gives up its name, then ⋯ goes.
+WheelhouseArrangeBar wheelhouse_arrange_bar(WheelhouseArrangeRoom room);
 
 // Applies `edit` to `doc` by the core's rules, with `hidden` (and its
 // `context`) saying which tabs a settle passes over. Returns the edited
@@ -5919,53 +5978,6 @@ uint32_t wheelhouse_strip_shown(WheelhouseCore *h,
                                 size_t layouts,
                                 char **error_out);
 
-// Starts setting up what Wheelhouse.app carries, when this executable is in
-// a bundle that carries it; NULL when it isn't. This process's PATH then
-// starts with the bundle's programs, and what else Finder leaves out of an
-// app's environment is filled in. With `command_link` (else empty), a
-// path beside the Dashboard, programs find the fleet's flotillad there
-// (wheelhouse_suite_route), unless the environment names one already.
-// Call it once, before any thread reads the environment and before a
-// terminal opens. `wake` is called from another thread whenever
-// wheelhouse_suite_show has something new.
-//
-// # Safety
-// `command_link` is valid text for the call.
-WheelhouseSuite *wheelhouse_suite_start(WheelhouseText command_link, void (*wake)(void));
-
-// Takes what came since the last call and says how things stand. Allocates
-// nothing while nothing came.
-//
-// # Safety
-// `suite` is a live handle and `out` is writable.
-void wheelhouse_suite_show(WheelhouseSuite *suite, WheelhouseSuiteView *out);
-
-// Sets Tender up again after a failure, or shows the person where to approve
-// it again.
-//
-// # Safety
-// `suite` is a live handle.
-void wheelhouse_suite_retry(const WheelhouseSuite *suite);
-
-// Programs that ask for the fleet's flotillad from now on, in terminals open
-// already too, reach the one `publication` names; with an empty one, none.
-//
-// # Safety
-// `suite` is NULL or a live handle; `publication` is valid text for the call.
-void wheelhouse_suite_route(const WheelhouseSuite *suite, WheelhouseText publication);
-
-// Links the command-line tools into ~/.local/bin, never replacing what
-// isn't Wheelhouse's. Returns what it did, for a person (free it with
-// wheelhouse_string_free), and in `linked_out` 1 if every one is linked.
-//
-// # Safety
-// `suite` is a live handle; `linked_out` is NULL or writable.
-char *wheelhouse_suite_link_tools(const WheelhouseSuite *suite, uint32_t *linked_out);
-
-// # Safety
-// `suite` is NULL or a live handle, never used again.
-void wheelhouse_suite_stop(WheelhouseSuite *suite);
-
 // How many canned tables there are.
 size_t wheelhouse_table_count(void);
 
@@ -6247,13 +6259,6 @@ WheelhouseTable *wheelhouse_tables_provider_open_table(const WheelhouseTablesPro
                                                        float digit,
                                                        int32_t utc_offset,
                                                        void (*wake)(void));
-
-// How the subscription stands (WHEELHOUSE_STANDING_*), for a host that
-// says what to do about what wheelhouse_tables_provider_status says.
-//
-// # Safety
-// `provider` is NULL or a live handle.
-uint32_t wheelhouse_tables_provider_standing(const WheelhouseTablesProvider *provider);
 
 // Opens again every table flotillad refused, and reads its listing again
 // (wheelhouse-tables' `Provider::retry`), without starting the provider

@@ -14,6 +14,7 @@ absolute_target_dir() {
 
 # --- Unpack Arguments --------------------------------------------------------
 for arg in "$@"; do declare $arg='1'; done
+if [ -n "${bundle+x}" ]; then wheelhouse=1; fi
 if [ -z "${gcc+x}" ];     then clang=1; fi
 if [ -z "${release+x}" ]; then debug=1; fi
 if [ -n "${debug+x}" ];   then echo "[debug mode]"; fi
@@ -34,7 +35,7 @@ fi
 
 needs_cleat=0
 if [ -n "${cleat+x}" ]; then needs_cleat=1; fi
-if [ -n "${wheelhouse+x}" ]; then needs_cleat=1; fi
+if [ -n "${wheelhouse+x}" ] || [ -n "${bundle+x}" ]; then needs_cleat=1; fi
 
 if [ "$needs_cleat" = "1" ]; then
   cleat_dir="${WHEELHOUSE_CLEAT_DIR:-$repo_root/../cleat}"
@@ -266,11 +267,16 @@ then
   fi
   sign_app_debug wheelhouse
 fi
+# The bundle wraps the wheelhouse target's binary (built above with a persistent
+# object + co-located dSYM) rather than one-shot compiling its own: a separate
+# compile gets a different UUID with a broken debug map, so app-bundle launches
+# would profile/debug an unsymbolicatable (& possibly stale) binary.
+if [ -n "${bundle+x}" ];              then didbuild=1; if [ "$host_os" != "Darwin" ]; then echo "[ERROR] bundle target is only supported on Darwin."; exit 1; fi; if [ ! -f wheelhouse ]; then echo "[ERROR] bundle requires the wheelhouse target (native/build.sh wheelhouse bundle)."; exit 1; fi; rm -rf "Wheelhouse.app"; mkdir -p "Wheelhouse.app/Contents/MacOS" "Wheelhouse.app/Contents/Resources"; cp ../native/src/mac/uishell_Info.plist "Wheelhouse.app/Contents/Info.plist"; cp ../native/src/mac/uishell.icns "Wheelhouse.app/Contents/Resources/wheelhouse.icns"; cp wheelhouse "Wheelhouse.app/Contents/MacOS/wheelhouse"; chmod +x "Wheelhouse.app/Contents/MacOS/wheelhouse"; sign_app_debug "Wheelhouse.app/Contents/MacOS/wheelhouse"; sign_app_debug "Wheelhouse.app"; fi
 cd ..
 
 # --- Warn On No Builds -------------------------------------------------------
 if [ -z "${didbuild+x}" ]
 then
-  echo "[WARNING] no valid build target specified; must use build target names as arguments to this script, like \`native/build.sh wheelhouse\`."
+  echo "[WARNING] no valid build target specified; must use build target names as arguments to this script, like \`native/build.sh wheelhouse\` or \`native/build.sh bundle\`."
   exit 1
 fi

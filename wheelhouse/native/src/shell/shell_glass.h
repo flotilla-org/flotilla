@@ -30,6 +30,7 @@ struct RD_GlassLevel
 {
   RD_Glass glass;
   B32 more_opaque; // reduce transparency: a tint is drawn nearer opaque
+  B32 opaque_menus; // the renderer cannot blur: text behind a menu would mix with its own
   B32 border;      // increase contrast: opaque surfaces get a border
 };
 

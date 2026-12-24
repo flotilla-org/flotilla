@@ -17,17 +17,15 @@ mod readiness;
 mod selecting;
 mod subjects;
 mod summary;
-mod tender;
 mod watcher;
 
 pub use acts::{Act, Acting, Acts, Button, Field, FieldKind};
 pub use described::{Link, Wake};
 pub use list::{List, Tab};
 pub use menu::{Chip, MenuValue, MenuView};
-pub use provider::{route, Binding, Provider, Route, Standing, NO_HOME, NO_LOCAL, OVER_SSH};
+pub use provider::{route, Binding, Provider, Route, NO_HOME, NO_LOCAL, OVER_SSH};
 pub use readiness::{readiness, Observed, KEY_READINESS, UNKNOWN};
 pub use selecting::Item;
-pub use tender::Tender;
 /// An Item Action of a described table's row: a verb is named as its
 /// server names it.
 pub type ItemAction = wheelhouse_core::item_actions::ItemAction<String>;

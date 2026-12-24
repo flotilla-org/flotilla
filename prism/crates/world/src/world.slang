@@ -645,15 +645,14 @@ float screenCoverage(float2 uv) {
 // A moving fluid parcel keeps its own bubble pattern through bends. The
 // second-nearest site defines the film separating two adjacent air cells.
 float film(float2 q) {
-    let cell=floor(q);
+    let cell=int2(floor(q));
     let f=frac(q);
     float2 near=float2(4.);
     [unroll] for(int j=0;j<=1;j++)
         [unroll] for(int i=0;i<=1;i++) {
             let corner=float2(i,j);
-            float3 h=frac((cell+corner).xyx*float3(.1031,.1030,.0973));
-            h+=dot(h,h.yzx+33.33);
-            let jitter=frac((h.xx+h.yz)*h.zy)-.5;
+            let h=cellHash(cell+int2(i,j));
+            let jitter=float2(h&0xffffu,h>>16)/65536.-.5;
             let v=corner-f+.75*jitter;
             let d=dot(v,v);
             near=float2(min(near.x,d),min(near.y,max(near.x,d)));

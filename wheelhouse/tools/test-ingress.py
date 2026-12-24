@@ -1271,18 +1271,24 @@ class IngressTests(unittest.TestCase):
             path, w, window = self.start_filled('drag-%s' % screens, 'automation_terminal_text: "screen"\n' if screens else '')
             tree = self.get(path, '/v1/observed/placement')[1]
             panel = self.node(tree['nodes'], w + '/panel/1')['bounds']
-            # A panel of one View has no tab bar: its ⋯, which shows while
-            # the pointer is over the panel, drags the View.
-            _, (_, _, away), _ = self.image(path, '/v1/observed/image?id=' + window)
-            self.hover(panel['x'] + 40, panel['y'] + panel['height'] // 2, focus=True)
+            # A panel of one View has no tab bar: in Arrange mode it has a bar
+            # along its top, whose handle, at the left, drags the View.
+            status, receipt = self.post(path, '/v1/commands/invoke', {'command': 'command/toggle_arrange', 'target': window})
+            self.assertEqual(status, 200, receipt)
+            x, y = panel['x'] + 40, panel['y'] + 14
+            self.hover(x, y, focus=True)
+            # Clicked first: a panel without focus is dimmed, and would brighten
+            # when dragged.
+            with self.pressed(x, y): pass
             time.sleep(.5)
             _, (_, _, before), _ = self.image(path, '/v1/observed/image?id=' + window)
-            more = self.changed(away, before)
-            self.assertTrue(more and more['width'] < 100, 'no ⋯ %s' % more)
-            x, y = more['x'] + more['width'] // 2, more['y'] + more['height'] // 2
+            # The View is drawn smaller below the bar, and blanked there too.
+            text = self.bright(before, {**panel, 'y': panel['y'] + 40, 'height': panel['height'] - 40})
+            if screens: self.assertGreater(text, .03)
+            else: self.assertLess(text, .01)
             with self.pressed(x, y) as move:
                 for step in range(1, 9):
-                    move(x - step * 50, y + step * 20)
+                    move(x - step * 30, y + step * 20)
                 time.sleep(.5)
                 status, (_, _, after), meta = self.image(path, '/v1/observed/image?id=' + window)
             self.assertEqual(status, 200, meta)

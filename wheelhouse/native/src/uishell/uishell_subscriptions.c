@@ -17,7 +17,7 @@
 //     {
 //       id: "<subscription ID>"
 //       kind: "flotilla"
-//       publication: "tender/<fingerprint>:flotilla/http/<fleet>/<home>"
+//       publication: "tender/<fingerprint>:flotilla/http"
 //     }
 //
 // not in the core's dashboard record, which is the core's alone: each
@@ -25,7 +25,7 @@
 // belong to the process, and the subscription runner that will own them is
 // a host-side crate, not the core (wheelhouse#305).
 //
-// Live (with --andamento_socket, or in Wheelhouse.app), each subscription's Content Provider
+// Live (with --andamento_socket), each subscription's Content Provider
 // reads its flotillad's described tables (wheelhouse-tables' provider.rs):
 // Flotilla's own on this machine, or another host's through the Tender
 // Binding of its publication. While the Binding isn't following, the
@@ -116,7 +116,6 @@ uishell_subscription_set_status(UIShell_Subscription *s, String8 status)
   if(str8_match(s->status, status, 0)) { return; }
   arena_clear(s->status_arena);
   s->status = push_str8_copy(s->status_arena, status);
-  s->standing = wheelhouse_tables_provider_standing(s->tables);
   if(status.size) { fprintf(stderr, "Subscription %.*s: %.*s\n", str8_varg(s->id), str8_varg(s->status)); }
   rd_request_frame();
 }
@@ -136,7 +135,6 @@ uishell_subscription_disconnect(UIShell_Subscription *s)
   s->tables = 0;
   arena_clear(s->status_arena);
   s->status = str8_zero();
-  s->standing = WHEELHOUSE_STANDING_CLEAR;
 }
 
 internal UIShell_Subscription *
@@ -197,7 +195,6 @@ uishell_subscriptions_load(void)
     if(!str8_match(n->string, str8_lit("subscription"), 0) || !uishell_dashboard_id_is_valid(fields[0])) { continue; }
     uishell_subscription_push(fields[0], fields[1].size ? fields[1] : str8_lit("flotilla"), fields[2], fields[3]);
   }
-  uishell_suite_route();
   for(UIShell_Subscription *s = uishell_subscriptions.first; s; s = s->next) { uishell_subscription_connect(s); }
   scratch_end(scratch);
 }
@@ -240,7 +237,6 @@ uishell_subscription_add(String8 kind, String8 publication)
     uishell_subscription_push(uishell_string_from_workspace_id(scratch.arena, uishell_workspace_id_make()), kind, publication, str8_zero());
   scratch_end(scratch);
   uishell_subscriptions_save();
-  uishell_suite_route();
   uishell_subscription_connect(s);
   return s;
 }
@@ -300,7 +296,6 @@ uishell_subscription_remove(UIShell_Subscription *s)
   arena_release(s->status_arena);
   arena_release(s->arena);
   uishell_subscriptions_save();
-  uishell_suite_route();
   rd_request_frame();
 }
 

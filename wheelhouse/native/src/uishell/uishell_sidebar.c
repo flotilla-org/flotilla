@@ -6560,7 +6560,6 @@ uishell_sidebar_poll_live(void)
   U64 now = wheelhouse_ingress_now_ms();
   U64 before = uishell_sidebar_poll_signature();
   uishell_subscriptions_poll();
-  uishell_suite_poll();
   if(uishell_ingress != 0 || uishell_subscriptions.first != 0)
   {
     // The first poll comes before the first window: what is published while

@@ -15,7 +15,7 @@ struct UIShell_Subscription
   // Saved in the Dashboard: its subscription ID (a UUIDv7, made when it is
   // added), the provider its facts are stamped with; its kind; and how to
   // connect: the Tender publication of a host's flotillad
-  // (tender/<fingerprint>:flotilla/http/<fleet>/<home>), empty for Flotilla's own on this
+  // (tender/<fingerprint>:flotilla/http), empty for Flotilla's own on this
   // machine. A daemon endpoint (ssh://...) is what older Dashboards saved;
   // such a subscription is kept, and says it isn't read.
   String8 id;
@@ -30,8 +30,6 @@ struct UIShell_Subscription
   WheelhouseTablesProvider *tables;
   Arena *status_arena;
   String8 status;
-  // WHEELHOUSE_STANDING_*: what its status is about.
-  U32 standing;
   B32 stale;
 };
 

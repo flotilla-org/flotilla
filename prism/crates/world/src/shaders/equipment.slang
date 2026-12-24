@@ -77,7 +77,7 @@ float3 equipment(Surface s,float3 r,float shadow,out float4 response) {
             let soft=fittedPanel(p,r,PANELS[0],.54,frame.equipmentFinish.z);
             return light*occlusion*(.28+.72*up)*(diffuse+.14*soft);
         }
-        let grain=frac(sin(floor(p.z*4.)*.77)*412.);
+        let grain=float(cellHash(int2(int(floor(p.z*4.)),0))>>8)/16777216.;
         // Fade subpixel brushing at distance, including the wide stage camera.
         let detail=smoothstep(.08,.35,s.clip.w*.001/frame.motion.w);
         let weights=frame.equipmentFinish.xy;

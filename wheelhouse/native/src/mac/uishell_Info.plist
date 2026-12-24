@@ -22,15 +22,7 @@
   <string>0.1.0</string>
   <key>CFBundleVersion</key>
   <string>0.1.0</string>
-  <key>LSApplicationCategoryType</key>
-  <string>public.app-category.developer-tools</string>
-  <key>LSMinimumSystemVersion</key>
-  <string>13.0</string>
   <key>NSHighResolutionCapable</key>
   <true/>
-  <!-- An older Tender.app than this in ~/Applications is replaced with the one
-       this bundle carries: raise it only when Wheelhouse needs a newer one. -->
-  <key>WheelhouseTenderMinimumVersion</key>
-  <string>1</string>
 </dict>
 </plist>

@@ -58,7 +58,6 @@
 # include "accesskit.h"
 #endif
 #include "uishell/uishell_subscriptions.h"
-#include "uishell/uishell_suite.h"
 #include "uishell/uishell_workspace_store.h"
 #include "uishell/uishell_dispatch.h"
 #include "uishell/uishell_terminal_provider.h"
@@ -116,7 +115,6 @@
 #include "uishell/uishell_glass_diagnostics.c"
 #include "uishell/uishell_dashboard.c"
 #include "uishell/uishell_subscriptions.c"
-#include "uishell/uishell_suite.c"
 #include "uishell/uishell_logical_state.c"
 #include "uishell/uishell_terminal_clipboard.c"
 #include "uishell/uishell_terminal_clipboard_diagnostics.c"
@@ -133,6 +131,7 @@
 #include "uishell/uishell_sidebar_benchmark.c"
 #include "uishell/uishell_border_diagnostics.c"
 #include "uishell/uishell_panel_diagnostics.c"
+#include "uishell/uishell_arrange_diagnostics.c"
 #include "uishell/uishell_hosting_diagnostics.c"
 #include "uishell/uishell_remote_terminal_diagnostics.c"
 #include "uishell/uishell_shared_terminal_diagnostics.c"
@@ -152,7 +151,6 @@
 #include "uishell/uishell_rich_text_diagnostics.c"
 #include "uishell/uishell_parts_diagnostics.c"
 #include "uishell/uishell_picker_page_diagnostics.c"
-#include "uishell/uishell_connect_diagnostics.c"
 #include "uishell/uishell_text_view_diagnostics.c"
 
 ////////////////////////////////
@@ -305,7 +303,6 @@ entry_point(CmdLine *cmd_line)
       // --automation_socket or --andamento_socket name it, else each instance
       // listens at its own default address. With automation off there is no
       // default listener, and terminals are told of none.
-      uishell_suite_start();
       String8 socket_path = cmd_line_string(cmd_line, str8_lit("andamento_socket"));
       String8 endpoint = cmd_line_string(cmd_line, str8_lit("automation_socket"));
       String8 endpoint_file = cmd_line_string(cmd_line, str8_lit("automation_socket_file"));
@@ -328,13 +325,10 @@ entry_point(CmdLine *cmd_line)
         else
         { fprintf(stderr, "Automation Endpoint: %s; continuing without one\n", address); }
       }
-      // Wheelhouse.app is live with no arguments: its producers use the
-      // instance's own endpoint, and its sidebar is the one built in.
-      if(socket_path.size != 0 || uishell_suite.handle)
+      if(socket_path.size != 0)
       {
         String8 config_path = cmd_line_string(cmd_line, str8_lit("andamento_config"));
-        uishell_sidebar_live_config = config_path.size || !uishell_suite.handle ? data_from_file_path(rd_state->arena, config_path) :
-          str8_cstring((char *)uishell_sidebar_daily_config);
+        uishell_sidebar_live_config = data_from_file_path(rd_state->arena, config_path);
         uishell_sidebar_live = 1;
         if(uishell_sidebar_live_config.size == 0)
         {
@@ -394,8 +388,7 @@ entry_point(CmdLine *cmd_line)
       // (for its daemon, or Flotilla's default) unless it has one already.
       if(cmd_line_has_flag(cmd_line, str8_lit("flotilla_subscription")))
       { uishell_subscription_ensure(str8_lit("flotilla"), cmd_line_string(cmd_line, str8_lit("flotilla_subscription"))); }
-      if(uishell_sidebar_live) { uishell_subscriptions_go_live(); }
-      if(uishell_suite.handle && uishell_subscriptions.first == 0) { uishell_cmd("connect"); }
+      if(socket_path.size != 0) { uishell_subscriptions_go_live(); }
 #if OS_MAC || OS_LINUX
       if(cmd_line_has_flag(cmd_line, str8_lit("managed_content_diagnostics")))
       { rd_state->frame_diagnostic = uishell_managed_content_diagnostics; }
@@ -452,11 +445,6 @@ entry_point(CmdLine *cmd_line)
         rd_state->frame_diagnostic = uishell_picker_page_diagnostics;
         uishell_picker_diag_screenshots_dir = cmd_line_string(cmd_line, str8_lit("picker_page_screenshots"));
       }
-      if(cmd_line_has_flag(cmd_line, str8_lit("connect_page_diagnostics")))
-      {
-        rd_state->frame_diagnostic = uishell_connect_page_diagnostics;
-        uishell_connect_diag_screenshots_dir = cmd_line_string(cmd_line, str8_lit("connect_page_screenshots"));
-      }
       uishell_rt_diag_screenshots_dir = cmd_line_string(cmd_line, str8_lit("agent_view_screenshots"));
       if(uishell_rt_diag_screenshots_dir.size) { rd_state->frame_diagnostic = uishell_agent_view_screenshots; }
       if(cmd_line_has_flag(cmd_line, str8_lit("text_view_diagnostics")))
@@ -497,6 +485,8 @@ entry_point(CmdLine *cmd_line)
         { abort_self(uishell_popup_windows_diagnostics() ? 0 : 1); }
         if(cmd_line_has_flag(cmd_line, str8_lit("glass_diagnostics")))
         { abort_self(uishell_glass_diagnostics(cmd_line) ? 0 : 1); }
+        if(cmd_line_has_flag(cmd_line, str8_lit("arrange_diagnostics")))
+        { abort_self(uishell_arrange_diagnostics() ? 0 : 1); }
         if(run_scroll_diagnostics)
         {
           RD_WindowState *ws = rd_state->first_window_state;
@@ -571,7 +561,6 @@ entry_point(CmdLine *cmd_line)
       // macOS, a quit signal) comes here: connectors stop before Wheelhouse
       // exits. Should it end otherwise, they end with it (connector.rs).
       uishell_subscriptions_close();
-      uishell_suite_stop();
       wheelhouse_ingress_stop(uishell_ingress);
       uishell_ingress = 0;
       // The address is good only while Wheelhouse runs.
@@ -600,9 +589,9 @@ entry_point(CmdLine *cmd_line)
                                     "--automation_socket:<path> --automation_socket_file:<path>\n"
                                     "Listen at this Automation Endpoint (by default each instance has its own, under the runtime directory), "
                                     "and write where it listens to the file, empty for nowhere. Terminals get it as WHEELHOUSE_SOCKET.\n\n"
-                                    "--flotilla_subscription[:<publication>]\n"
-                                    "Add a Flotilla subscription to this Tender publication (tender/<fingerprint>:flotilla/http/<fleet>/<home>; "
-                                    "default: Flotilla's own daemon on this machine) to the Dashboard unless it has one.\n\n"
+                                    "--flotilla_subscription[:<daemon>]\n"
+                                    "Add a Flotilla subscription for this daemon (default: Flotilla's own) to the Dashboard unless it has one. "
+                                    "Only Flotilla's own daemon's tables are read from here.\n\n"
                                     "--scroll_region_fixture\nOpen the two-axis scrollbar fixture.\n\n"
                                     "--palette\nOpen the command palette on startup.\n\n"
                                     "--table[:<name>]\nOpen a table tab over a canned table (records, huge or live), the debug table of the workspace subjects (subjects), or a described table by its link (http://host:port/tables/<table>?namespace=<ns>).\n\n"
@@ -615,6 +604,7 @@ entry_point(CmdLine *cmd_line)
                                     "--unseen_frame_diagnostics\nCheck that frames no window can present build paced, not back to back, and exit.\n\n"
                                     "--idle_frame_diagnostics\nCheck that an idle window builds no frames until something changes, and exit.\n\n"
                                     "--glass_diagnostics [--glass_expect_software:0|1]\nCheck that a menu draws as each glass level and cap says, that the renderer's cap is the expected one, and that old background keys load as glass, and exit.\n\n"
+                                    "--arrange_diagnostics\nCheck that a panel's controls stay off its content, and that Arrange mode shows them without resizing a terminal, and exit.\n\n"
                                     "--popup_windows_diagnostics\nCheck that a menu past the window's edge shows in a popup window and takes clicks there (Windows), or is see-through and passes clicks on its shadow to what lies below (macOS), and exit.\n\n"
                                     "--jackstay_input_diagnostics\nCheck web address focus and global shortcut routing and exit.\n\n"
                                     "--scroll_region_diagnostics\nRun scroll layout and interaction checks and exit.\n\n"
@@ -627,7 +617,6 @@ entry_point(CmdLine *cmd_line)
                                     "--agent_view_screenshots:DIR\nWrite the Agent View as PPMs into DIR: a conversation, the composer with one line and with many, and the completion popup; then the same in the light theme.\n\n"
                                     "--page_parts_diagnostics [--page_parts_screenshots:DIR]\nCheck the page parts on a sample page, write it light and dark at a narrow and a wide pane into DIR, and exit.\n\n"
                                     "--picker_page_diagnostics [--picker_page_screenshots:DIR]\nCheck the picker's page over canned answers, write each of its states light and dark at a narrow and a wide pane into DIR, and exit.\n\n"
-                                    "--connect_page_diagnostics [--connect_page_screenshots:DIR]\nCheck the connecting screen in each state, write each light and dark at a narrow and a wide pane into DIR, and exit.\n\n"
                                     "--text_view_diagnostics\nCheck the text view's token lookup, print TEXT_VIEW_BENCH frame costs scrolling a 10k-line file, and exit.\n\n"
                                     "--table:<name> --table_screenshot:PATH [--table_menu:KEY]\nWrite the window to a PPM once the table has painted, and exit (macOS); with --table_menu, the column with that Key has its menu open.\n\n"
                                     "--overview_benchmark:DIR --overview_benchmark_count:1|16|48\nRun isolated macOS overview replay (use tools/benchmark-overview.py).\n\n"

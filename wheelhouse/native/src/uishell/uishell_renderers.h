@@ -112,9 +112,6 @@ enum
   X(picker, picker, WH_STATE(UIShell_PickerViewState), WH_Content_Page, \
     RD_ViewTrait_Content|RD_ViewTrait_QueryFocus, \
     0, WorkspaceRegion, WH_NO_PLACEHOLDER) \
-  X(connect, connect, WH_STATE(UIShell_ConnectViewState), WH_Content_Page, \
-    RD_ViewTrait_Content|RD_ViewTrait_QueryFocus, \
-    0, WorkspaceRegion, WH_NO_PLACEHOLDER) \
   X(watch, watch, WH_STATE(UIShell_List), WH_Content_Page, \
     RD_ViewTrait_Content|RD_ViewTrait_QueryFocus, \
     0, WorkspaceRegion, WH_NO_PLACEHOLDER) \

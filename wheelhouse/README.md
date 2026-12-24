@@ -52,8 +52,11 @@ measurements, build with optimizations enabled in both C and the Rust dependenci
 bash native/build.sh wheelhouse release
 ```
 
-[Wheelhouse.app](docs/mac-app.md), for a Mac without a checkout, is built, signed
-and zipped by `native/package-mac.sh`.
+On macOS, build an app bundle with:
+
+```sh
+bash native/build.sh bundle release
+```
 
 On Windows:
 
@@ -87,7 +90,7 @@ that `OpenConsole.exe`. Pass `-Expect inbox` to run it with `CLEAT_CONPTY=inbox`
 forces the inbox fallback. Daemon-backed panes use the files beside `cleat.exe`, and
 `cleat inspect` reports the ConPTY each session uses.
 
-The executable is `build/wheelhouse` (`build/wheelhouse.exe` on Windows). Build and diagnostic overrides use the `WHEELHOUSE_` environment-variable prefix.
+The executable is `build/wheelhouse` (`build/wheelhouse.exe` on Windows); the macOS bundle is `build/Wheelhouse.app`. Build and diagnostic overrides use the `WHEELHOUSE_` environment-variable prefix.
 
 Internal source names and existing configuration storage still use `uishell`.
 
@@ -324,7 +327,7 @@ unless it has one:
 
 | Flag | Else | Effect |
 |---|---|---|
-| `--publication` | `WHEELHOUSE_PUBLICATION` | Subscribes to another host's flotillad, `tender/<fingerprint>:flotilla/http/<fleet>/<home>`. Required on Windows. |
+| `--publication` | `WHEELHOUSE_PUBLICATION` | Subscribes to another host's flotillad, `tender/<fingerprint>:flotilla/http`. Required on Windows. |
 | neither, nor a daemon | | Subscribes to Flotilla's own daemon on this machine. |
 | `--daemon` | `FLOTILLA_DAEMON` | Only what the UI's processes inherit. With no publication, the launcher says a daemon over ssh no longer subscribes the Dashboard, and adds no subscription. |
 
@@ -373,16 +376,16 @@ fake tables standing in for flotillad, by the behaviour harness
 
 Use CPython 3 (other Python interpreters are unsupported). flotillad doesn't run on
 Windows, so the Dashboard subscribes to another host's flotillad through Tender: the
-publication of its HTTP front door, `tender/<fingerprint>:flotilla/http/<fleet>/<home>`, as
+publication of its HTTP front door, `tender/<fingerprint>:flotilla/http`, as
 `tender bindings` lists it. Wheelhouse reads it at its Binding's named pipe; Tender
 must run on this machine, paired with that host.
 
 ```powershell
 # From a Developer PowerShell with the native build dependencies configured:
-scripts/run-daily-driver.ps1 --publication tender/<fingerprint>:flotilla/http/<fleet>/<home> --daemon ssh://udder
+scripts/run-daily-driver.ps1 --publication tender/<fingerprint>:flotilla/http --daemon ssh://udder
 # Reuse an existing Wheelhouse build:
 $env:WHEELHOUSE_BIN = 'C:\dev\wheelhouse\build\wheelhouse.exe'
-scripts/run-daily-driver.ps1 --no-build --publication tender/<fingerprint>:flotilla/http/<fleet>/<home>
+scripts/run-daily-driver.ps1 --no-build --publication tender/<fingerprint>:flotilla/http
 ```
 
 `--publication` overrides `WHEELHOUSE_PUBLICATION`; without either, the Windows
@@ -453,11 +456,11 @@ it, so two subscriptions reporting the same project show two projects. The
 host's own `wheelhouse` provider (`local` is the core's, for the sections, groups and
 pins it keeps).
 
-With `--andamento_socket`, or in Wheelhouse.app, a subscription to Flotilla's own daemon (`default`) reads
+With `--andamento_socket`, a subscription to Flotilla's own daemon (`default`) reads
 its described tables, which hold the whole fleet, over one connection to its socket
 (`FLOTILLA_DAEMON_SOCKET`, else `run/flotilla.sock` in Flotilla's config directory;
 `crates/wheelhouse-tables/src/provider.rs`). A subscription to another host's
-flotillad names its Tender publication, `tender/<fingerprint>:flotilla/http/<fleet>/<home>`, and is
+flotillad names its Tender publication, `tender/<fingerprint>:flotilla/http`, and is
 read at its Binding's Local Endpoint, a socket in Tender's runtime directory or a
 named pipe on Windows; Wheelhouse speaks no ssh. It follows Tender's change feed
 (`/v1/events`), and while the Binding isn't following the sidebar's footer says how
