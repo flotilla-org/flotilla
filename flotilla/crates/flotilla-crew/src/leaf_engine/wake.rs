@@ -15,11 +15,11 @@ use flotilla_resources::{
     checkout_records::latest_launches,
     clone_records::{launched, CloneRecord},
     crew_changes::{self, CrewChange},
-    instantiate_exit, instantiate_turn_delivery,
+    crew_sessions, instantiate_exit, instantiate_turn_delivery,
     lifecycle_reads::{record_codes, RecordChange, RecordSet},
     promises::{PromiseKind, PromiseState},
     subject_relationship_conflicts,
-    terminal_reads::{self, TerminalRead},
+    terminal_reads::TerminalRead,
     unreadable::refused_by,
     vessel_reads, ChangeRequest, CheckoutSpec, ControllerRetry, ControllerRetryDisposition, Convoy, ConvoyPhase, CrewWorkPhase, Forge,
     InstantiatedExit, LeafMaker, ResourceError, ResourceObject, RetryCeiling, StatusPatch, TerminalAttentionSource, TurnDeliveryOutcome,
@@ -351,10 +351,10 @@ impl ReconcilerWake {
                     Some(flotilla_resources::agent_activity::AgentSessionChange::Changed { name, origin }) => {
                         schedule.session_changed(&(name.clone(), origin.clone()));
                         // An agent's session is named by its launch.
-                        let selected = match terminal_reads::named(self.subscriptions.inner.lifecycle_reads.as_ref(), launched(&name)) {
+                        let selected = match crew_sessions::named(self.subscriptions.inner.lifecycle_reads.as_ref(), launched(&name)) {
                             Ok(launches) => {
                                 let running = launches.into_iter().filter(|launch| launch.agent_session() == Some((name.clone(), origin.clone())));
-                                Some(running.filter_map(|launch| launch.convoy().map(str::to_owned)).collect())
+                                Some(running.filter_map(|launch| launch.holder().map(|holder| holder.convoy.clone())).collect())
                             }
                             // Whose seat it is is not known: every convoy's is looked at.
                             Err(error) => {

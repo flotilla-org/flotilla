@@ -14,31 +14,39 @@
 //!   identified with the thread, and its brief is the conversation's first run.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeSet, HashMap},
+    future::Future,
     path::{Path, PathBuf},
     sync::{atomic::AtomicBool, Arc},
 };
 
 use async_trait::async_trait;
+use conversation_events::{Event, Page, Role};
 use flotilla_agent::{
-    account_access::CLAUDE_OAUTH_TOKEN_FILE_ENV,
-    adapter::{may_run_unattended, TRUSTED_IMPLICIT_STANCE},
+    account_access::{CLAUDE_LOGIN_MISSING, CLAUDE_OAUTH_TOKEN_FILE_ENV},
+    adapter::{may_run_unattended, AgentAdapter, AgentAdapterRegistry, CLAUDE_CODE_ACCOUNT_STATE, TRUSTED_IMPLICIT_STANCE},
 };
 use flotilla_agent_connector::{LaunchRequest, ShapeId};
-use flotilla_capability_contract::SessionCapabilitySource;
-use flotilla_crew::crew_capabilities::{kept_promises, seat_card, CardSeat};
+use flotilla_credentials::crew_git_identity_environment;
+use flotilla_crew::crew_capabilities::CardSeat;
 use flotilla_environment::environment::VesselAgent;
+use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_protocol::agent_choice::{launcher, FEARNOUGHT};
+use flotilla_provider_runtime::execution_context::BoundLayer;
 use flotilla_provider_runtime::{ChannelLabel, CommandRunner, HttpClient, ReqwestHttpClient};
 use flotilla_provisioning::engine::{
     feeder_actuator::{FeederLaunched, FeederLiveness, FeederProvider},
     terminal_actuator::LaunchFailure,
 };
 use flotilla_resources::{
-    feeder_records::FeederRecord, terminal_records::AgentLaunch, vessel_reads, vessel_records::VesselRecord, Artifact, ArtifactSpec,
-    InputMeta, ResourceError, TerminalBrief,
+    feeder_records::{launched, FeederRecord, FEEDER_EXITED, FEEDER_EXITED_UNUSED},
+    terminal_records::AgentLaunch,
+    vessel_reads,
+    vessel_records::VesselRecord,
+    Artifact, ArtifactSpec, InputMeta, ResourceError, TerminalBrief, VesselRequirement,
 };
 use flotilla_store::kind_ports::KindKeyed;
+use flotilla_vcs::vcs::CheckoutVcsResolver as _;
 use reqwest::{Method, Request};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -49,17 +57,21 @@ use tracing::{info, warn};
 use super::{
     access_layer::{deliver_access, deliver_host_account, AccessDelivered, AccessLaunch},
     account_access::AccountLaunch,
-    credentials::RuntimeSessionCapabilities,
+    agent_exit::{exited_at_every_launch, gave_up},
+    crew_launch::{brief_body, build_environment, complete_brief, crew_environment, place_adapter, place_environment, BriefedCrew},
+    feeder_activity::{turn_ended, FEEDER_EXITED_CODE},
     feeder_runs::FeederRuns,
+    last_output::last_output,
     primitives::Channel,
     restore::{log_fresh_thread, rebuild_home, Launching, Rebuilt},
+    ssh_host_vessels::{compose_session_environment, vessel_base, VesselAccess},
     state::ControllerRuntimeState,
-    terminal::placed_harness_version,
+    terminal::{declare_claude_shell, placed_harness_version, TerminalControllerRuntime},
 };
-use crate::{
-    blobs::{BlobDigest, BlobStore},
-    kind_reads::card_records,
-};
+use crate::{blobs::BlobStore, kind_reads::card_records};
+
+/// The variable the Claude Agent SDK reads an account's OAuth token from.
+const CLAUDE_CODE_OAUTH_TOKEN_ENV: &str = "CLAUDE_CODE_OAUTH_TOKEN";
 
 /// The kind of the artifact a stopped server's log is kept as, and for how long.
 const SERVER_LOG: &str = "server-log";
@@ -109,11 +121,66 @@ impl FeederEntry {
     }
 }
 
-/// Why a feeder ended, as the server says: an exit with status 0, and a stop, are clean.
-fn exit_liveness(why: &str) -> FeederLiveness {
-    match why {
-        "exit status: 0" | "it was stopped" => FeederLiveness::Exited,
-        why => FeederLiveness::Failed(format!("the feeder exited: {why}")),
+/// The id its brief's run is given with.
+fn brief_id(record: &FeederRecord) -> String {
+    format!("{}-brief", record.name)
+}
+
+/// The exit status `why` a feeder ended names, as its server says it; a stop or a signal names none.
+fn exit_code(why: &str) -> Option<i32> {
+    why.strip_prefix("exit status: ")?.parse().ok()
+}
+
+/// What a feeder's agent did since it was given its brief, as its thread shows.
+#[derive(Debug, Default, PartialEq)]
+struct Did {
+    /// It wrote something, called a tool or finished a turn.
+    worked: bool,
+    /// How the last turn it shows stands: begun, or failed in the harness's own words.
+    last_turn: Option<Result<(), String>>,
+}
+
+/// How many of a thread's events its server keeps: fewer than this read back to its start.
+const KEPT_EVENTS: usize = 100_000;
+
+impl Did {
+    /// Reads `events`, oldest first.
+    fn read(events: &[Event]) -> Self {
+        let mut did = Self::default();
+        for event in events {
+            match event {
+                Event::RunStarted(_) => did.last_turn = Some(Ok(())),
+                Event::RunError(error) if error.code.as_deref() != Some(FEEDER_EXITED_CODE) => {
+                    did.last_turn = Some(Err(error.message.clone()));
+                }
+                Event::TextMessageStart(start) => did.worked |= start.role == Role::Assistant,
+                Event::ReasoningMessageStart(_) | Event::ToolCallStart(_) => did.worked = true,
+                event => did.worked |= turn_ended(event),
+            }
+        }
+        did
+    }
+
+    /// What a thread's agent did since its user message `brief`; `page` reads the page of its events
+    /// before a sequence number. A thread that never shows its brief shows only what earlier launches
+    /// did, unless so much was done since that its server no longer keeps it: so work on a newer page
+    /// is this launch's only once an older one shows the brief.
+    async fn since<F: Future<Output = Result<Page, String>>>(brief: &str, page: impl Fn(u64) -> F) -> Result<Self, String> {
+        let (mut did, mut before, mut read) = (Self::default(), u64::MAX, 0);
+        loop {
+            let page = page(before).await?;
+            let given = page.events.iter().position(|event| matches!(event, Event::TextMessageStart(start) if start.message_id == brief));
+            let earlier = Self::read(&page.events[given.unwrap_or(0)..]);
+            did = Self { worked: did.worked || earlier.worked, last_turn: did.last_turn.or(earlier.last_turn) };
+            read += page.events.len();
+            if given.is_some() {
+                return Ok(did);
+            }
+            if page.events.is_empty() || page.oldest_seq >= before {
+                return Ok(if read >= KEPT_EVENTS { did } else { Self::default() });
+            }
+            before = page.oldest_seq;
+        }
     }
 }
 
@@ -197,11 +264,6 @@ done"#
         self.sh(r#"tail -n 20 "$1/log""#).await.unwrap_or_else(|error| format!("its log is unreadable: {error}"))
     }
 
-    /// `failed`, with what the server's log ends with.
-    async fn failure(&self, failed: String) -> String {
-        format!("{failed}; its server's log ends:\n{}", self.log_tail().await.trim_end())
-    }
-
     /// Whether its recorded process still runs, as its place answers.
     async fn running(&self) -> Result<bool, String> {
         let answer = self.sh(r#"if kill -0 "$(cat "$1/pid")" 2>/dev/null; then echo running; else echo gone; fi"#).await?;
@@ -253,7 +315,8 @@ pub(super) struct FearnoughtServers {
     host: Arc<dyn CommandRunner>,
     /// Serialises the start and stop of each vessel's server.
     vessels: Mutex<HashMap<String, Arc<Mutex<()>>>>,
-    /// The launches waiting for each environment this daemon has yet to take up.
+    /// The launches waiting for each environment: for this daemon to take it up, or for a probe
+    /// there that has not answered.
     waiting: std::sync::Mutex<HashMap<String, BTreeSet<String>>>,
 }
 
@@ -272,11 +335,44 @@ impl FearnoughtServers {
             || self.state.provisioned_environments.lock().await.values().any(|active| active.handle.id().as_str() == environment)
     }
 
+    /// Notes that `record`'s launch waits for its environment.
+    fn wait(&self, record: &FeederRecord) {
+        self.waiting().entry(record.environment.clone()).or_default().insert(record.name.clone());
+    }
+
+    /// Where this host's discovery found `program`, which `record`'s launch runs here: the launch
+    /// waits while the probe for it has not answered, as it is then unknown and not missing.
+    fn host_program(&self, record: &FeederRecord, program: &str) -> Result<PathBuf, LaunchFailure> {
+        let look = || {
+            let bag = self.state.daemon.local_environment_bag().ok_or("this host's discovery is unavailable")?;
+            Ok::<_, String>((bag.find_binary(program).map(|path| path.as_path().to_path_buf()), bag.is_unanswered(program)))
+        };
+        let mut looked = look()?;
+        if let (None, true) = looked {
+            self.wait(record);
+            // Answered meanwhile, it may have been missed by the retry.
+            looked = look()?;
+        }
+        match looked {
+            (Some(path), _) => Ok(path),
+            (None, true) => Err(LaunchFailure::waits(format!("whether `{program}` is on this host's PATH is not known yet"))),
+            (None, false) => Err(LaunchFailure::refused(format!("`{program}` is not on this host's PATH"))),
+        }
+    }
+
     /// Asks on `rechecks` for the next try of each launch that waited for an environment, as this
-    /// daemon takes it up. Ends once the controller has stopped.
+    /// daemon takes it up or a probe of this host answers. Ends once the controller has stopped.
     pub(super) async fn retry_on_take_up(self: Arc<Self>, rechecks: tokio::sync::mpsc::Sender<String>) {
         let mut registered = self.state.environment_registered.subscribe();
-        while registered.changed().await.is_ok() {
+        let mut facts = self.state.daemon.environment_manager().local_facts();
+        loop {
+            let changed = tokio::select! {
+                changed = registered.changed() => changed,
+                changed = facts.changed() => changed,
+            };
+            if changed.is_err() {
+                return;
+            }
             let environments = self.waiting().keys().cloned().collect::<Vec<_>>();
             for environment in environments {
                 if !self.taken_up(&environment).await {
@@ -322,16 +418,17 @@ impl FearnoughtServers {
             .ok_or_else(|| format!("feeder {} names no role aboard its vessel", record.name))
     }
 
-    /// The feeder's environment: the role's agent material and the crew's identity.
+    /// The feeder's environment, the role's agent material and the crew's identity, and the adapter
+    /// of the harness it runs.
     async fn environment(
         &self,
         record: &FeederRecord,
+        requirement: &VesselRequirement,
         convoy: &str,
         role: &str,
         place: &Place,
-    ) -> Result<BTreeMap<String, String>, String> {
+    ) -> Result<(Vec<(String, String)>, Option<Arc<dyn AgentAdapter>>), String> {
         let namespace = self.state.namespace.clone();
-        let requirement = vessel_reads::requirement(self.state.daemon.lifecycle_reads().as_ref(), &record.vessel)?;
         let mut env: Vec<(String, String)> = match &self.state.credential_store {
             Some(store) => {
                 store
@@ -347,6 +444,11 @@ impl FearnoughtServers {
             None if requirement.credential_refs.is_empty() => Vec::new(),
             None => return Err("host-local credential store unavailable".into()),
         };
+        let git_identity = crew_git_identity_environment(&env);
+        let access = self.vessel_access(record).await?;
+        let mut bound_material = env.clone();
+        place_environment(&self.state, &record.environment, access.as_deref(), &mut env).await;
+        let vessel_access = access;
         let access = self.state.daemon.discovery_runtime().account_declarations().access(&record.harness).cloned();
         let account = AccountLaunch {
             namespace: &namespace,
@@ -366,27 +468,47 @@ impl FearnoughtServers {
                     vessel_ref: &record.vessel,
                     adapter: &record.harness,
                     access: access.as_ref(),
-                    carries_harness: true,
+                    carries_harness: self.carries_harness(record, vessel_access.as_deref()),
                 };
                 deliver_access(&self.state, &launch, Arc::clone(agent), &env).await?
             }
         };
         env.retain(|(key, _)| !delivered.environment.iter().any(|(name, _)| name == key));
+        bound_material.retain(|(key, _)| !delivered.environment.iter().any(|(name, _)| name == key));
+        bound_material.extend(delivered.environment.iter().cloned());
+        // #3909: a harness the access layer delivered is the one this launch runs.
+        let adapter = match &delivered.executable {
+            Some(executable) => AgentAdapterRegistry::delivered(&record.harness, executable, &delivered.environment, place.runner()),
+            None => place_adapter(&self.state, &record.environment, vessel_access.as_deref(), &record.harness).await?,
+        };
         env.extend(delivered.environment);
-        // The SDK reads the account's OAuth token from its environment, never from a file it is
-        // pointed at.
-        if let Some((_, file)) = env.iter().find(|(key, _)| key == CLAUDE_OAUTH_TOKEN_FILE_ENV).cloned() {
-            let token = place.runner().run("cat", &["--", &file], Path::new("/"), &ChannelLabel::Default).await?;
-            env.push(("CLAUDE_CODE_OAUTH_TOKEN".into(), token.trim().to_owned()));
+        if adapter.as_ref().is_some_and(|adapter| adapter.posts_claude_code_hooks()) {
+            declare_claude_shell(&*place.runner(), &mut env, &record.name).await;
         }
-        env.extend([
-            ("FLOTILLA_CREW_ID".to_string(), record.name.clone()),
-            ("FLOTILLA_CONVOY".to_string(), convoy.to_owned()),
-            ("FLOTILLA_VESSEL".to_string(), record.vessel.clone()),
-            ("FLOTILLA_CREW_ROLE".to_string(), role.to_owned()),
-            ("FLOTILLA_NAMESPACE".to_string(), namespace.clone()),
-        ]);
-        Ok(env.into_iter().collect())
+        crew_environment(&mut env, &record.name, git_identity, (&namespace, convoy, &record.vessel, role));
+        let vessel_runner = vessel_access.as_ref().map(|access| access.runner());
+        build_environment(&self.state, &record.environment, vessel_runner.as_deref(), &mut env).await?;
+        if let (Some(profile), Some(access)) = (self.state.ssh_host.get(&record.environment), &vessel_access) {
+            let bound = BoundLayer::delivered(&bound_material, &vessel_base(profile, &access.paths)?)?;
+            compose_session_environment(&mut env, &access.paths, profile, bound)?;
+        }
+        Ok((env, adapter))
+    }
+
+    /// The access to the vessel `record`'s feeder is aboard, where it is on an SSH host.
+    async fn vessel_access(&self, record: &FeederRecord) -> Result<Option<Arc<VesselAccess>>, String> {
+        match self.state.ssh_host.get(&record.environment) {
+            Some(profile) => self.state.vessel_access(profile, &record.vessel).await.map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// Whether the place `record` runs in has its harness: one whose discovery found none takes the
+    /// pinned one (#3909).
+    fn carries_harness(&self, record: &FeederRecord, vessel: Option<&VesselAccess>) -> bool {
+        let runtime = TerminalControllerRuntime { state: Arc::clone(&self.state) };
+        vessel.is_none()
+            && runtime.registry_for_env(&record.environment).is_ok_and(|found| found.agent_adapters.get(&record.harness).is_some())
     }
 
     /// Whether a crew of `convoy` aboard `record`'s vessel runs its tools without asking.
@@ -411,35 +533,31 @@ impl FearnoughtServers {
         found.ok_or_else(|| format!("vessel {} is not held", record.vessel))
     }
 
-    /// The brief's body: its artifact's, from this host's blob store, where it names one.
-    async fn brief(&self, brief: &TerminalBrief) -> Result<String, String> {
-        let Some(digest) = &brief.artifact_digest else { return Ok(brief.content.clone()) };
-        let store = self.state.blob_store.as_ref().ok_or("brief blob store unavailable")?;
-        let digest = BlobDigest::parse(digest)?;
-        let body = store.get(&digest).await?.ok_or_else(|| format!("brief artifact blob {} is unavailable", digest.as_str()))?;
-        String::from_utf8(body).map_err(|error| format!("brief artifact is not UTF-8: {error}"))
-    }
-
     /// Starts the feeder on the thread of its crew's earlier launch where there is one, and on a
     /// new thread when there is none or the harness cannot continue it: a resume that fails (its
     /// transcript lost, its thread still held) leaves the crew working as before #4742.
-    async fn start_continued(&self, record: &FeederRecord) -> Result<FeederLaunched, String> {
+    async fn start_continued(&self, record: &FeederRecord) -> Result<FeederLaunched, LaunchFailure> {
         let mut rebuilt = None;
         let error = match self.start_feeder(record, &mut rebuilt).await {
             Ok(launched) => return Ok(launched),
+            // One that waits tried no resume.
+            Err(error) if error.retryable => return Err(error),
             Err(error) => error,
         };
         let Some(home) = &mut rebuilt else { return Err(error) };
         let Some(resumed) = home.resume.take() else { return Err(error) };
-        let reason = format!("{}:{} could not be resumed: {error}", record.harness, resumed.thread);
+        let reason = format!("{}:{} could not be resumed: {}", record.harness, resumed.thread, error.message);
         log_fresh_thread(&record.name, &record.harness, home.conversation.as_ref(), &reason);
         self.start_feeder(record, &mut rebuilt).await
     }
 
     /// Starts the feeder in its crew's harness home, `rebuilt` where an earlier try already did.
-    async fn start_feeder(&self, record: &FeederRecord, rebuilt: &mut Option<Rebuilt>) -> Result<FeederLaunched, String> {
+    async fn start_feeder(&self, record: &FeederRecord, rebuilt: &mut Option<Rebuilt>) -> Result<FeederLaunched, LaunchFailure> {
         let launcher = launcher(&record.harness).ok_or_else(|| format!("no connector launches {}", record.harness))?;
         let role = Self::role(record)?.to_owned();
+        if record.environment == self.state.host_direct_environment_name {
+            self.host_program(record, FEARNOUGHT)?;
+        }
         self.state.start_directory(&record.environment, None, Some(&record.vessel), Path::new(&record.cwd)).await?;
         let vessel = self.vessel(record).await?;
         let convoy = vessel.convoy.clone();
@@ -448,11 +566,11 @@ impl FearnoughtServers {
         let lock = self.lock(&record.vessel).await;
         let held = lock.lock().await;
         let (place, local) = self.ensure(record).await?;
-        let env = self.environment(record, &convoy, &role, &place).await?;
+        let requirement = vessel_reads::requirement(self.state.daemon.lifecycle_reads().as_ref(), &record.vessel)?;
+        let (mut env, adapter) = self.environment(record, &requirement, &convoy, &role, &place).await?;
         let reads = self.state.daemon.resource_reads();
         let version = placed_harness_version(&reads, &self.state.namespace, &convoy, Some(vessel.work()), &record.harness).await;
-        let declared: Vec<(String, String)> = env.clone().into_iter().collect();
-        let home = self.state.launched_home(&record.environment, &declared, |environment| {
+        let home = self.state.launched_home(&record.environment, &env, |environment| {
             flotilla_protocol::agent_choice::harness_home(&record.harness, environment)
         });
         if rebuilt.is_none() {
@@ -476,13 +594,35 @@ impl FearnoughtServers {
         let (resume, project) = rebuilt
             .as_ref()
             .map_or((None, None), |rebuilt| (rebuilt.resume.as_ref().map(|resumed| resumed.thread.clone()), rebuilt.project()));
+        let mut brief = TerminalBrief { content: brief_body(&self.state, &record.brief).await?, ..record.brief.clone() };
+        let briefed = BriefedCrew {
+            session: launched(&record.name),
+            vessel: &vessel,
+            seat: CardSeat { role: &role, cwd: &record.cwd, env_ref: &record.environment },
+            credential_refs: &requirement.credential_refs,
+        };
+        complete_brief(&self.state, &briefed, &env, &mut brief.content).await;
+        let mut args = Vec::new();
+        if let Some(adapter) = &adapter {
+            for root in self.roots(record) {
+                let vcs = self.state.daemon.vcs_for_env_ref(&record.environment, root.as_path()).await?;
+                let prepared = adapter.prepare_feeder(&root, &brief, &env, vcs.as_ref()).await?;
+                if root.as_path() == Path::new(&record.cwd) {
+                    args = prepared;
+                }
+            }
+        }
+        // A new thread is kept where its crew's launch names, as a terminal's is; a resumed one is
+        // found by its id.
+        let project = project.or_else(|| adapter.as_ref().filter(|_| resume.is_none())?.new_project(&record.name));
+        give_account_token(&mut env, &place).await?;
         let request = LaunchRequest {
             session: uuid::Uuid::new_v4().to_string(),
             cwd: record.cwd.clone(),
             model: record.model.clone(),
             autonomous: self.autonomous(record, &convoy).await,
-            env,
-            args: Vec::new(),
+            env: env.into_iter().collect(),
+            args,
             resume,
             project,
             prompt: None,
@@ -497,28 +637,22 @@ impl FearnoughtServers {
         };
         let program = match &place.at {
             // A host-direct feeder is the one this host's discovery found, beside its server.
-            At::Host { .. } => {
-                let bag = self.state.daemon.local_environment_bag().ok_or("this host's discovery is unavailable")?;
-                bag.find_binary(&plan.program)
-                    .ok_or_else(|| format!("`{}` is not on this host's PATH", plan.program))?
-                    .as_path()
-                    .display()
-                    .to_string()
-            }
+            At::Host { .. } => self.host_program(record, &plan.program)?.display().to_string(),
             At::Vessel(_) => plan.program.clone(),
         };
         let argv: Vec<String> = std::iter::once(program).chain(plan.args).collect();
+        let prompt = adapter.map_or_else(|| brief.content.clone(), |adapter| adapter.feeder_prompt(&brief));
         // A thread takes no run until its feeder declares it, which a feeder loading its
         // harness's SDK does only after a while; the reply waits for that, or for its exit.
         let body = json!({ "argv": argv, "cwd": record.cwd, "env": plan.env, "until": "declared" });
         let started: FeederEntry = request_json(&local, Method::POST, "/feeders", Some(body)).await?;
         drop(held);
         if let FeederState::Exited { why } = &started.state {
-            return Err(place.failure(format!("the feeder exited before it declared a thread: {why}")).await);
+            return Err(self.failure(record, &place, format!("the feeder exited before it declared a thread: {why}")).await.into());
         }
         let brief = match thread(&started, plan.thread) {
-            Ok(thread) => self.brief_feeder(record, &vessel, &role, &local, &started, thread).await,
-            Err(failed) => Err(place.failure(failed).await),
+            Ok(thread) => self.brief_feeder(record, &prompt, &local, &started, thread).await,
+            Err(failed) => Err(self.failure(record, &place, failed).await),
         };
         if let Err(error) = brief {
             // A feeder that failed its launch is not left running: its Process holds no identity
@@ -526,7 +660,7 @@ impl FearnoughtServers {
             if let Err(stopping) = self::request(&local, Method::DELETE, &format!("/feeders/{}", started.id), None).await {
                 warn!(feeder = %record.name, error = %stopping, "a feeder whose launch failed could not be stopped");
             }
-            return Err(error);
+            return Err(error.into());
         }
         Ok(FeederLaunched { feeder: started.id.to_string(), agent })
     }
@@ -536,20 +670,17 @@ impl FearnoughtServers {
     async fn brief_feeder(
         &self,
         record: &FeederRecord,
-        vessel: &VesselRecord,
-        role: &str,
+        brief: &str,
         local: &Path,
         started: &FeederEntry,
         thread: String,
     ) -> Result<(), String> {
-        let mut brief = self.brief(&record.brief).await?;
-        self.tell(&mut brief, record, vessel, role).await;
-        let id = format!("{}-brief", record.name);
+        let id = brief_id(record);
         // With no session its thread is never watched, so nothing would read the run's end.
         if record.agent_session.is_some() {
             self.state.feeder_runs.give(&thread, &id, Arc::default());
         }
-        run(local, &thread, &id, &brief).await.inspect_err(|_| self.state.feeder_runs.gone(&thread))?;
+        run(local, &thread, &id, brief).await.inspect_err(|_| self.state.feeder_runs.gone(&thread))?;
         if let Some(session) = &record.agent_session {
             let sessions = Arc::clone(self.state.daemon.message_primitives().sessions());
             let (session, harness, thread, thread_given) = (session.clone(), record.harness.clone(), thread.clone(), thread.clone());
@@ -565,57 +696,86 @@ impl FearnoughtServers {
         Ok(())
     }
 
-    /// Adds to a brief what a terminal launch's adds: the crew's capabilities, and what its role
-    /// already delivered when it is launched again.
-    async fn tell(&self, brief: &mut String, record: &FeederRecord, vessel: &VesselRecord, role: &str) {
-        let (namespace, cards) = (self.state.namespace.clone(), card_records(&self.state.daemon.resource_reads()));
-        if let Some(store) = &self.state.credential_store {
-            let card = async {
-                let requirement = vessel_reads::requirement(self.state.daemon.lifecycle_reads().as_ref(), &record.vessel)?;
-                let credentials = store.credentials(&record.environment, &requirement.credential_refs).await?;
-                let endpoints =
-                    RuntimeSessionCapabilities { state: Arc::downgrade(&self.state) }.endpoints(&record.environment, &record.name).await?;
-                let seat = CardSeat { role, cwd: &record.cwd, env_ref: &record.environment };
-                let reads = self.state.daemon.lifecycle_reads();
-                seat_card(
-                    &cards,
-                    &namespace,
-                    &vessel.convoy,
-                    vessel.work(),
-                    &seat,
-                    &credentials,
-                    &endpoints,
-                    reads,
-                    &*self.state.daemon.account_records(),
-                )
-                .await
-            };
-            match card.await {
-                Ok(card) => {
-                    brief.push_str("\n\n");
-                    brief.push_str(&card);
-                }
-                Err(error) => warn!(feeder = %record.name, %error, "the feeder's brief carries no capability card"),
+    /// What the exit of `record`'s feeder means, `why` as its server says it: see
+    /// [`super::agent_exit`].
+    async fn exited(&self, record: &FeederRecord, place: &Place, local: &Path, why: &str) -> Result<FeederLiveness, String> {
+        let session = record.agent_session.as_deref().map(|session| self.state.daemon.message_primitives().sessions().get(session));
+        // Its record is gone, so what it did is not known.
+        let Some(session) = session.transpose()?.flatten() else {
+            return Ok(FeederLiveness::Exited(format!("{FEEDER_EXITED}: {why}")));
+        };
+        let did = match session.state().identity().map(|(_, thread)| thread.to_owned()) {
+            Some(thread) => {
+                let page = |before| {
+                    let (local, path) = (local.to_owned(), format!("/threads/{thread}/events?before={before}&limit=500"));
+                    async move { request_json(&local, Method::GET, &path, None).await }
+                };
+                Did::since(&brief_id(record), page).await?
+            }
+            None => Did::default(),
+        };
+        let code = exit_code(why);
+        if let (Some(code), Some(Err(failure))) = (code, &did.last_turn) {
+            if let Some(reason) = self.adapter(record).await?.and_then(|adapter| adapter.classify_exit_failure(code, failure)) {
+                return Ok(FeederLiveness::Failed(reason));
             }
         }
-        let kept = kept_promises(
-            &cards,
-            &self.state.daemon.convoy_engine_path(),
-            self.state.daemon.lifecycle_reads().as_ref(),
-            &namespace,
-            &vessel.convoy,
-            &record.vessel,
-            role,
-        )
-        .await;
-        match kept {
-            Ok(Some(kept)) => {
-                brief.push_str("\n\n");
-                brief.push_str(&kept);
-            }
-            Ok(None) => {}
-            Err(error) => warn!(feeder = %record.name, %error, "failed to read the promises this crew's role has kept"),
+        if did.worked {
+            return Ok(FeederLiveness::Exited(format!("{FEEDER_EXITED}: {why}")));
         }
+        let launches = self.state.daemon.lifecycle_reads().feeders()?.of_vessel(&record.vessel)?;
+        let launches = launches
+            .into_iter()
+            .filter(|launch| launch.home == record.home && launched(&launch.name) == launched(&record.name))
+            .filter(|launch| launch.launch_number() <= record.launch_number())
+            .map(|launch| (launch.launch_number(), launch))
+            .collect();
+        if exited_at_every_launch(launches, |launch| {
+            // One recorded as unused had a session to say so.
+            Ok(Some(launch.name == record.name || launch.exited_unused()))
+        })? {
+            let exited = code.map_or_else(|| format!("exited ({why})"), |code| format!("exited with code {code}"));
+            return Ok(FeederLiveness::Failed(gave_up(&record.harness, &exited, self.last_output(record, place).await?)));
+        }
+        Ok(FeederLiveness::Exited(format!("{FEEDER_EXITED_UNUSED}: {why}")))
+    }
+
+    /// What the vessel's server's log ends with, where its feeders' stderr goes.
+    async fn last_output(&self, record: &FeederRecord, place: &Place) -> Result<Option<String>, String> {
+        let delivered = match &self.state.credential_store {
+            Some(store) => store.ledger_delivery_environment(&record.environment).await?,
+            None => Default::default(),
+        };
+        Ok(last_output(&place.log_tail().await, usize::MAX, delivered.values().map(String::as_str)))
+    }
+
+    /// `failed`, with what the server's log ends with.
+    async fn failure(&self, record: &FeederRecord, place: &Place, failed: String) -> String {
+        match self.last_output(record, place).await {
+            Ok(Some(output)) => format!("{failed}; its server's log ends:\n{output}"),
+            Ok(None) => failed,
+            Err(error) => format!("{failed}; its server's log could not be shown: {error}"),
+        }
+    }
+
+    /// The adapter of `record`'s harness where it runs, which prepares its workspace.
+    async fn adapter(&self, record: &FeederRecord) -> Result<Option<Arc<dyn AgentAdapter>>, String> {
+        let access = self.vessel_access(record).await?;
+        place_adapter(&self.state, &record.environment, access.as_deref(), &record.harness).await
+    }
+
+    /// The directories `record`'s brief is written in: its workspace, and each repository copied.
+    fn roots(&self, record: &FeederRecord) -> BTreeSet<ExecutionEnvironmentPath> {
+        std::iter::once(&record.cwd).chain(&record.brief.copies).map(ExecutionEnvironmentPath::new).collect()
+    }
+
+    /// Removes what preparing `record`'s workspace wrote there.
+    async fn clean(&self, record: &FeederRecord) -> Result<(), String> {
+        let Some(adapter) = self.adapter(record).await? else { return Ok(()) };
+        for root in self.roots(record) {
+            adapter.cleanup_feeder(&root, &record.brief).await?;
+        }
+        Ok(())
     }
 
     /// Keeps the server's log, its feeders' stderr with its own, as an artifact of the vessel's
@@ -686,7 +846,7 @@ impl FearnoughtServers {
 impl FeederProvider for FearnoughtServers {
     async fn launch(&self, record: &FeederRecord) -> Result<FeederLaunched, LaunchFailure> {
         if !self.taken_up(&record.environment).await {
-            self.waiting().entry(record.environment.clone()).or_default().insert(record.name.clone());
+            self.wait(record);
             // Taken up meanwhile, it may have been missed by the retry: this try goes on.
             if !self.taken_up(&record.environment).await {
                 return Err(LaunchFailure::waits(format!("environment {} is not registered on this host yet", record.environment)));
@@ -696,7 +856,7 @@ impl FeederProvider for FearnoughtServers {
         if started.is_err() {
             self.ended(record).await;
         }
-        started.map_err(LaunchFailure::refused)
+        started
     }
 
     async fn liveness(&self, record: &FeederRecord, feeder: &str) -> FeederLiveness {
@@ -710,9 +870,9 @@ impl FeederProvider for FearnoughtServers {
         };
         match feeders(&local).await {
             Ok(entries) => match entries.into_iter().find(|entry| entry.id.to_string() == feeder) {
-                Some(FeederEntry { state: FeederState::Exited { why }, .. }) => match exit_liveness(&why) {
-                    FeederLiveness::Failed(failed) => FeederLiveness::Failed(place.failure(failed).await),
-                    ended => ended,
+                Some(FeederEntry { state: FeederState::Exited { why }, .. }) => match self.exited(record, &place, &local, &why).await {
+                    Ok(exited) => exited,
+                    Err(error) => FeederLiveness::Unavailable(format!("what its exited feeder did: {error}")),
                 },
                 Some(_) => FeederLiveness::Running,
                 // A server started again knows none of its predecessor's feeders.
@@ -734,15 +894,46 @@ impl FeederProvider for FearnoughtServers {
     }
 
     async fn stop(&self, record: &FeederRecord, feeder: &str) -> Result<(), String> {
-        let place = self.place(&record.environment, &record.vessel).await?;
-        let local = place.local().await?;
-        match request(&local, Method::DELETE, &format!("/feeders/{feeder}"), None).await {
-            Ok(_) => {}
-            Err(error) if place.running().await == Ok(false) => warn!(feeder = %record.name, %error, "its server was already gone"),
-            Err(error) => return Err(error),
-        }
+        delete_feeder(&self.place(&record.environment, &record.vessel).await?, record, feeder).await?;
         self.forget_runs(record);
+        if let Err(error) = self.clean(record).await {
+            warn!(feeder = %record.name, %error, "a stopped feeder's brief and settings were not removed from its workspace");
+        }
         self.stop_if_idle(record).await
+    }
+}
+
+/// Gives the feeder its bound account's token, which the SDK reads from its environment and never
+/// from a file it is pointed at, as the terminal's launch does in its shell. The family's other
+/// secrets would compete with that token; the feeder keeps its server's own from the harness.
+async fn give_account_token(env: &mut Vec<(String, String)>, place: &Place) -> Result<(), String> {
+    let Some((_, file)) = env.iter().rev().find(|(key, _)| key == CLAUDE_OAUTH_TOKEN_FILE_ENV).cloned() else { return Ok(()) };
+    let token = place.runner().run("cat", &["--", &file], Path::new("/"), &ChannelLabel::Default).await?;
+    let token = token.trim();
+    if token.is_empty() {
+        return Err(CLAUDE_LOGIN_MISSING.to_owned());
+    }
+    env.retain(|(name, _)| !CLAUDE_CODE_ACCOUNT_STATE.secrets.contains(&name.as_str()));
+    env.push((CLAUDE_CODE_OAUTH_TOKEN_ENV.to_owned(), token.to_owned()));
+    Ok(())
+}
+
+/// Ends `record`'s running feeder on its vessel's server, whose exit the engine reads at its next
+/// probe: the session is stopped, its crew's work is not.
+pub(super) async fn end_feeder(state: &Arc<ControllerRuntimeState>, record: &FeederRecord) -> Result<(), String> {
+    let Some(feeder) = record.feeder_id() else { return Ok(()) };
+    let host = Arc::new(flotilla_provider_runtime::ProcessCommandRunner);
+    delete_feeder(&place(state, host, &record.environment, &record.vessel).await?, record, feeder).await
+}
+
+async fn delete_feeder(place: &Place, record: &FeederRecord, feeder: &str) -> Result<(), String> {
+    match request(&place.local().await?, Method::DELETE, &format!("/feeders/{feeder}"), None).await {
+        Ok(_) => Ok(()),
+        Err(error) if place.running().await == Ok(false) => {
+            warn!(feeder = %record.name, %error, "its server was already gone");
+            Ok(())
+        }
+        Err(error) => Err(error),
     }
 }
 
@@ -859,4 +1050,59 @@ async fn request(local: &Path, method: Method, path: &str, body: Option<Value>) 
         return Err(format!("{path}: {} {}", response.status(), String::from_utf8_lossy(response.body())));
     }
     Ok(response.into_body())
+}
+
+#[cfg(test)]
+mod tests {
+    use hegel::generators;
+
+    use super::*;
+
+    // Behaviour (#5410): a feeder's agent did something only where its thread shows work after its
+    // own launch's brief: what a resumed thread replays from before it, and a turn that failed or
+    // was cancelled, are not work. Its failure is its last turn's: one that a later turn followed
+    // is over, and its feeder's exit is not one. Neither depends on how the thread is paged.
+    // Covers threads with and without the brief, empty ones, failed turns with and without a turn
+    // after them, and pages from one event to all.
+    #[hegel::test(test_cases = 1000)]
+    fn only_what_follows_its_own_brief_is_a_launchs_work(tc: hegel::TestCase) {
+        // Each event, whether it is work, and how it leaves the last turn, if it says.
+        let kinds = [
+            (json!({ "type": "TextMessageStart", "messageId": "other", "role": "user" }), false, None),
+            (json!({ "type": "StateSnapshot", "key": "status", "snapshot": "running" }), false, None),
+            (json!({ "type": "RunStarted", "runId": "r" }), false, Some(Ok(()))),
+            (json!({ "type": "RunError", "message": "stopped" }), false, Some(Err("stopped"))),
+            (json!({ "type": "RunError", "message": "logged out" }), false, Some(Err("logged out"))),
+            (json!({ "type": "RunError", "message": "exited", "code": FEEDER_EXITED_CODE }), false, None),
+            (json!({ "type": "RunFinished", "runId": "r", "outcome": { "type": "cancelled" } }), false, None),
+            (json!({ "type": "TextMessageStart", "messageId": "a", "role": "assistant" }), true, None),
+            (json!({ "type": "ToolCallStart", "toolCallId": "c", "toolCallName": "Bash" }), true, None),
+            (json!({ "type": "RunFinished", "runId": "r" }), true, None),
+        ];
+        let some = |most: usize| -> Vec<usize> {
+            tc.draw(generators::vecs(generators::integers::<usize>().min_value(0).max_value(kinds.len() - 1)).max_size(most))
+        };
+        let (replayed, since) = (some(12), some(12));
+        let briefed = tc.draw(generators::booleans());
+        let mut written: Vec<Value> = replayed.iter().map(|kind| kinds[*kind].0.clone()).collect();
+        if briefed {
+            written.push(json!({ "type": "TextMessageStart", "messageId": "brief", "role": "user" }));
+            written.extend(since.iter().map(|kind| kinds[*kind].0.clone()));
+        }
+        let events: Vec<Event> = written.into_iter().map(|event| serde_json::from_value(event).expect("a contract event")).collect();
+        let size = tc.draw(generators::integers::<usize>().min_value(1).max_value(12));
+        // Event n of the thread has sequence number n + 1.
+        let page = |before: u64| {
+            let end = usize::try_from(before - 1).unwrap_or(usize::MAX).min(events.len());
+            let start = end.saturating_sub(size);
+            std::future::ready(Ok(Page { events: events[start..end].to_vec(), earlier_items: 0, oldest_seq: start as u64 + 1 }))
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread().build().expect("a runtime");
+        let did = runtime.block_on(Did::since("brief", page)).expect("the pages are read");
+        let since = if briefed { since } else { Vec::new() };
+        let last_turn = since.iter().rev().find_map(|kind| kinds[*kind].2);
+        let expected =
+            Did { worked: since.iter().any(|kind| kinds[*kind].1), last_turn: last_turn.map(|turn| turn.map_err(str::to_owned)) };
+        assert_eq!(did, expected);
+    }
 }

@@ -15,7 +15,7 @@ use flotilla_observation::sources::{
 };
 use flotilla_provisioning::engine::checkout_actuator::BranchLookupError;
 use flotilla_resources::address::{remote_change_request_subject, same_subject};
-use flotilla_resources::terminal_records::TerminalRecord;
+use flotilla_resources::crew_sessions::CrewSession;
 #[cfg(test)]
 use flotilla_resources::ProjectSpec;
 use flotilla_vcs::forge_credentials::{ForgeCredentialRunner, GitHttpCredentials};
@@ -1037,7 +1037,7 @@ pub trait OperatorReconciler: Send + Sync {
 #[async_trait]
 pub trait SshHostVesselAccess: Send + Sync {
     /// The runner for commands and files in the session's vessel.
-    async fn runner(&self, launch: &TerminalRecord) -> Option<Result<Arc<dyn CommandRunner>, String>>;
+    async fn runner(&self, environment: &str, vessel: Option<&str>) -> Option<Result<Arc<dyn CommandRunner>, String>>;
 }
 
 #[async_trait]
@@ -2032,15 +2032,21 @@ impl InProcessDaemon {
     /// The runner for a session's files: its vessel's agent on an SSH
     /// host (#3792), otherwise its environment's runner. `None` when neither
     /// is known; an error when the vessel's agent cannot be reached.
-    pub async fn command_runner_for_session(&self, launch: &TerminalRecord) -> Option<Result<Arc<dyn CommandRunner>, String>> {
+    pub async fn command_runner_for_session(&self, session: &CrewSession) -> Option<Result<Arc<dyn CommandRunner>, String>> {
         let access = self.ssh_host_vessels.read().expect("SSH host vessels lock poisoned").clone();
         if let Some(runner) = match access {
-            Some(access) => access.runner(launch).await,
+            Some(access) => {
+                let vessel = match session {
+                    CrewSession::Terminal(session) => session.launch.vessel.as_deref(),
+                    CrewSession::Feeder(feeder) => Some(feeder.launch.vessel.as_str()),
+                };
+                access.runner(session.environment(), vessel).await
+            }
             None => None,
         } {
             return Some(runner);
         }
-        self.command_runner_for_environment_ref(&launch.environment).map(Ok)
+        self.command_runner_for_environment_ref(session.environment()).map(Ok)
     }
 
     pub async fn set_work_credential_reconciler(&self, reconciler: Arc<dyn WorkCredentialReconciler>) {
@@ -4963,7 +4969,7 @@ impl InProcessDaemon {
         .await
     }
 
-    /// A crew's turn ended (its Stop hook, #3108): the checkouts its terminal session works in
+    /// A crew's turn ended (its Stop hook, #3108, or its feeder's thread): the checkouts its session works in
     /// here, those ready in its environment whose path holds its working directory, are inspected
     /// afresh through their home's checkout inspector, so their records show what the turn did.
     /// The hook does not wait for it: the inspections run on their own task.
@@ -4978,10 +4984,15 @@ impl InProcessDaemon {
 
     async fn inspect_session_checkouts(&self, namespace: &str, session: &str) -> Result<(), String> {
         let primitives = self.message_primitives();
-        let session =
-            self.lifecycle_reads().terminals()?.get(session, None)?.ok_or_else(|| format!("no terminal session {session} here"))?;
-        let (environment, cwd) = (session.environment.clone(), std::path::PathBuf::from(&session.cwd));
         let reads = self.lifecycle_reads();
+        let (environment, cwd) = match reads.terminals()?.get(session, None)? {
+            Some(terminal) => (terminal.environment, terminal.cwd),
+            None => {
+                let feeder = reads.feeders()?.get(session)?.ok_or_else(|| format!("no terminal session or feeder {session} here"))?;
+                (feeder.environment, feeder.cwd)
+            }
+        };
+        let cwd = std::path::PathBuf::from(cwd);
         let launches = tokio::task::spawn_blocking(carry(move || reads.checkouts()?.in_environment(&environment, None)))
             .await
             .map_err(|error| error.to_string())??;

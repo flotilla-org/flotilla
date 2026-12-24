@@ -749,6 +749,32 @@ pub trait AgentAdapter: Send + Sync {
     async fn cleanup(&self, _cwd: &ExecutionEnvironmentPath, _brief: &TerminalBrief) -> Result<(), String> {
         Ok(())
     }
+    /// Prepares `cwd` for a feeder of this harness on a Fearnought server, as
+    /// [`Self::prepare_with_vcs`] does for its terminal, and returns the arguments its feeder takes
+    /// for it. What a conversation carries itself, such as the facts a terminal's hooks report, a
+    /// feeder is given no settings for.
+    async fn prepare_feeder(
+        &self,
+        _cwd: &ExecutionEnvironmentPath,
+        _brief: &TerminalBrief,
+        _environment: &TerminalEnvVars,
+        _vcs: &dyn flotilla_vcs::vcs::Vcs,
+    ) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+    /// Removes what [`Self::prepare_feeder`] wrote.
+    async fn cleanup_feeder(&self, _cwd: &ExecutionEnvironmentPath, _brief: &TerminalBrief) -> Result<(), String> {
+        Ok(())
+    }
+    /// The first run a feeder of this harness is given: the brief, as its terminal is given it.
+    fn feeder_prompt(&self, brief: &TerminalBrief) -> String {
+        brief.content.clone()
+    }
+    /// The project directory of the harness's home a new thread of crew `crew_id` is kept in, where
+    /// the harness keeps its threads by project.
+    fn new_project(&self, _crew_id: &str) -> Option<String> {
+        None
+    }
     fn deliver_brief(&self, brief: &TerminalBrief) -> String {
         // Linux limits an individual exec argument to 128 KiB, including its NUL.
         // Both Claude and Codex receive the prompt as one argument. Leave room
@@ -843,6 +869,16 @@ const CLAUDE_TRANSCRIPT_RETENTION_DAYS: u32 = 3650;
 /// alongside the brief so it inherits the same git exclusion and teardown.
 pub const CLAUDE_MANAGED_SETTINGS_PATH: &str = ".flotilla/claude-settings.json";
 
+/// A feeder's overlay: a terminal crew in the same workspace has its hooks in its own.
+const CLAUDE_FEEDER_SETTINGS_PATH: &str = ".flotilla/claude-feeder-settings.json";
+
+/// How a prepared session runs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Prepared {
+    Terminal,
+    Feeder,
+}
+
 struct CliAgentAdapter {
     binary: String,
     runner: Arc<dyn CommandRunner>,
@@ -904,10 +940,11 @@ impl AdapterFlavor {
 
     /// Files the adapter writes into the working directory and must remove on
     /// teardown, beyond the brief itself.
-    fn managed_files(&self) -> &'static [&'static str] {
-        match self {
-            Self::ClaudeCode { .. } => &[CLAUDE_MANAGED_SETTINGS_PATH],
-            Self::Codex { .. } => &[],
+    fn managed_files(&self, prepared: Prepared) -> &'static [&'static str] {
+        match (self, prepared) {
+            (Self::ClaudeCode { .. }, Prepared::Terminal) => &[CLAUDE_MANAGED_SETTINGS_PATH],
+            (Self::ClaudeCode { .. }, Prepared::Feeder) => &[CLAUDE_FEEDER_SETTINGS_PATH],
+            (Self::Codex { .. }, _) => &[],
         }
     }
 }
@@ -981,7 +1018,7 @@ impl AgentAdapter for CliAgentAdapter {
         brief: &TerminalBrief,
         environment: &TerminalEnvVars,
     ) -> Result<(), String> {
-        self.prepare_impl(cwd, brief, environment, None).await
+        self.prepare_impl(cwd, brief, environment, None, Prepared::Terminal).await
     }
 
     async fn prepare_with_vcs(
@@ -991,10 +1028,44 @@ impl AgentAdapter for CliAgentAdapter {
         environment: &TerminalEnvVars,
         vcs: &dyn flotilla_vcs::vcs::Vcs,
     ) -> Result<(), String> {
-        self.prepare_impl(cwd, brief, environment, Some(vcs)).await
+        self.prepare_impl(cwd, brief, environment, Some(vcs), Prepared::Terminal).await
     }
+    async fn prepare_feeder(
+        &self,
+        cwd: &ExecutionEnvironmentPath,
+        brief: &TerminalBrief,
+        environment: &TerminalEnvVars,
+        vcs: &dyn flotilla_vcs::vcs::Vcs,
+    ) -> Result<Vec<String>, String> {
+        self.prepare_impl(cwd, brief, environment, Some(vcs), Prepared::Feeder).await?;
+        let (harness, mut args) = match &self.flavor {
+            AdapterFlavor::ClaudeCode { .. } => {
+                let settings = cwd.as_path().join(CLAUDE_FEEDER_SETTINGS_PATH).display().to_string();
+                ("--claude", vec!["--settings-file".to_owned(), settings])
+            }
+            AdapterFlavor::Codex { .. } => ("--codex", Vec::new()),
+        };
+        // The harness a terminal here would run; a bare name is for the feeder to find on its PATH.
+        if Path::new(&self.binary).is_absolute() {
+            args.extend([harness.to_owned(), self.binary.clone()]);
+        }
+        Ok(args)
+    }
+
+    async fn cleanup_feeder(&self, cwd: &ExecutionEnvironmentPath, brief: &TerminalBrief) -> Result<(), String> {
+        remove_agent_files(&*self.runner, cwd.as_path(), brief, self.flavor.managed_files(Prepared::Feeder)).await
+    }
+
+    fn feeder_prompt(&self, brief: &TerminalBrief) -> String {
+        self.deliver_brief(brief)
+    }
+
+    fn new_project(&self, crew_id: &str) -> Option<String> {
+        matches!(self.flavor, AdapterFlavor::ClaudeCode { .. }).then(|| claude_project_dir_name(crew_id))
+    }
+
     async fn cleanup(&self, cwd: &ExecutionEnvironmentPath, brief: &TerminalBrief) -> Result<(), String> {
-        remove_agent_files(&*self.runner, cwd.as_path(), brief, self.flavor.managed_files()).await
+        remove_agent_files(&*self.runner, cwd.as_path(), brief, self.flavor.managed_files(Prepared::Terminal)).await
     }
 
     fn posts_claude_code_hooks(&self) -> bool {
@@ -1128,10 +1199,12 @@ impl CliAgentAdapter {
         brief: &TerminalBrief,
         environment: &TerminalEnvVars,
         vcs: Option<&dyn flotilla_vcs::vcs::Vcs>,
+        prepared: Prepared,
     ) -> Result<(), String> {
         // Install the exclusion before writing any runtime files or launching an agent.
         if let Some(vcs) = vcs {
-            let runtime_paths = std::iter::once(brief.path.as_str()).chain(self.flavor.managed_files().iter().copied()).collect::<Vec<_>>();
+            let runtime_paths =
+                std::iter::once(brief.path.as_str()).chain(self.flavor.managed_files(prepared).iter().copied()).collect::<Vec<_>>();
             ensure_flotilla_git_exclude(&*self.runner, vcs, cwd.as_path(), &runtime_paths).await?;
         }
         match &self.flavor {
@@ -1147,11 +1220,18 @@ impl CliAgentAdapter {
                 if let Some(state_config) = invocation_state.as_ref().or(host_state) {
                     seed_claude_headless_state(&*self.runner, cwd.as_path(), state_config).await?;
                 }
-                // The runtime supplies a hook URL and token only to host-direct sessions
-                // while flotillad has a loopback listener; vessel sessions keep commands.
-                let mut settings = crate::claude_code_hook_settings_over(crate::ClaudeCodeHookTransport::from_environment(environment));
-                settings["skipDangerousModePermissionPrompt"] = serde_json::Value::Bool(true);
-                settings["promptSuggestionEnabled"] = serde_json::Value::Bool(false);
+                let (path, mut settings) = match prepared {
+                    Prepared::Terminal => {
+                        // The runtime supplies a hook URL and token only to host-direct sessions
+                        // while flotillad has a loopback listener; vessel sessions keep commands.
+                        let transport = crate::ClaudeCodeHookTransport::from_environment(environment);
+                        let mut settings = crate::claude_code_hook_settings_over(transport);
+                        settings["skipDangerousModePermissionPrompt"] = serde_json::Value::Bool(true);
+                        settings["promptSuggestionEnabled"] = serde_json::Value::Bool(false);
+                        (CLAUDE_MANAGED_SETTINGS_PATH, settings)
+                    }
+                    Prepared::Feeder => (CLAUDE_FEEDER_SETTINGS_PATH, serde_json::json!({})),
+                };
                 settings["cleanupPeriodDays"] = CLAUDE_TRANSCRIPT_RETENTION_DAYS.into();
                 if contained {
                     settings["attribution"] = serde_json::json!({ "commit": "", "pr": "", "sessionUrl": false });
@@ -1159,7 +1239,7 @@ impl CliAgentAdapter {
                 }
                 let settings =
                     serde_json::to_string_pretty(&settings).map_err(|error| format!("render Claude Code settings overlay: {error}"))?;
-                self.runner.write_file(&cwd.as_path().join(CLAUDE_MANAGED_SETTINGS_PATH), &settings).await?;
+                self.runner.write_file(&cwd.as_path().join(path), &settings).await?;
             }
             AdapterFlavor::Codex { trust_config, trust_lock } => {
                 let invocation_config = environment
@@ -2921,6 +3001,67 @@ mod tests {
         claude.cleanup(&ExecutionEnvironmentPath::new(&workspace), &brief).await.expect("cleanup");
         assert!(!workspace.join(".flotilla/claude-settings.json").exists(), "settings overlay should be removed");
         assert!(!workspace.join(".flotilla").exists(), "settings overlay should not keep .flotilla alive");
+    }
+
+    // Behaviour (#5410): a feeder's workspace is prepared as a terminal's is, with the same brief and
+    // the same prompt over it, and its feeder is pointed at the harness a terminal there runs. A
+    // Claude feeder's settings are the terminal's without what only a terminal has: its hooks and
+    // status line, whose facts the conversation carries, and its prompts. They are a file of their
+    // own, so a terminal crew in the same workspace keeps its hooks, through the feeder's teardown.
+    #[tokio::test]
+    async fn a_feeders_workspace_is_prepared_as_its_terminals_is() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let (workspace, home) = (temp.path().join("workspace"), temp.path().join("home"));
+        std::fs::create_dir_all(&workspace).expect("workspace");
+        assert!(ProcessCommand::new("git").args(["init", "-q"]).arg(&workspace).status().expect("git init").success());
+        let env = EnvironmentBag::new()
+            .with(EnvironmentAssertion::env_var("CODEX_HOME", home.join("codex").display().to_string()))
+            .with(EnvironmentAssertion::binary("claude", "/tools/claude"))
+            .with(EnvironmentAssertion::binary("codex", "/tools/codex"))
+            .with(EnvironmentAssertion::binary("git", "/usr/bin/git"));
+        let registry = AgentAdapterRegistry::discover(&env, Arc::new(ProcessCommandRunner));
+        let cwd = ExecutionEnvironmentPath::new(&workspace);
+        let vcs =
+            GitVcsFactory.probe(&env, &TestConfig::new(temp.path()), &cwd, Arc::new(ProcessCommandRunner)).await.expect("discovered VCS");
+        let brief = flotilla_resources::TerminalBrief {
+            artifact_digest: None,
+            path: ".flotilla/briefs/coder.md".into(),
+            content: "Implement the issue.".into(),
+            copies: Vec::new(),
+        };
+        let environment: Vec<_> = [("FLOTILLA_ENVIRONMENT_ID".to_string(), "contained".to_string())]
+            .into_iter()
+            .chain(bound_claude(&home.join("claude").display().to_string()))
+            .collect();
+        let read = |name: &str| -> serde_json::Value {
+            serde_json::from_str(&std::fs::read_to_string(workspace.join(".flotilla").join(name)).expect("settings")).expect("JSON")
+        };
+
+        let claude = registry.get("claude-code").expect("claude adapter");
+        claude.prepare_with_vcs(&cwd, &brief, &environment, vcs.as_ref()).await.expect("prepare the terminal");
+        let args = claude.prepare_feeder(&cwd, &brief, &environment, vcs.as_ref()).await.expect("prepare the feeder");
+        let settings = workspace.join(".flotilla/claude-feeder-settings.json").display().to_string();
+        assert_eq!(args, ["--settings-file", settings.as_str(), "--claude", "/tools/claude"]);
+        let (terminal, feeder) = (read("claude-settings.json"), read("claude-feeder-settings.json"));
+        let mut shared = terminal.clone();
+        for terminals_own in ["hooks", "statusLine", "skipDangerousModePermissionPrompt", "promptSuggestionEnabled"] {
+            assert!(shared.as_object_mut().expect("an object").remove(terminals_own).is_some(), "{terminals_own}: {terminal}");
+        }
+        assert_eq!(feeder, shared, "all else is the same");
+        assert_eq!(claude.feeder_prompt(&brief), claude.deliver_brief(&brief));
+        assert_eq!(claude.new_project("feeder-work-coder#1"), Some(super::claude_project_dir_name("feeder-work-coder#1")));
+
+        let codex = registry.get("codex").expect("codex adapter");
+        let args = codex.prepare_feeder(&cwd, &brief, &environment, vcs.as_ref()).await.expect("prepare the codex feeder");
+        assert_eq!(args, ["--codex", "/tools/codex"]);
+        let trusted = std::fs::read_to_string(home.join("codex/config.toml")).expect("codex config");
+        assert!(trusted.contains("trust_level = \"trusted\""), "{trusted}");
+
+        let status = ProcessCommand::new("git").arg("-C").arg(&workspace).args(["status", "--short"]).output().expect("git status");
+        assert!(status.stdout.is_empty(), "nothing written can enter a commit: {status:?}");
+        claude.cleanup_feeder(&cwd, &brief).await.expect("cleanup");
+        assert!(!workspace.join(&brief.path).exists() && !workspace.join(".flotilla/claude-feeder-settings.json").exists());
+        assert_eq!(read("claude-settings.json"), terminal, "the terminal crew's hooks stay");
     }
 
     // A launch environment carrying flotillad's hook URL and token (host-direct sessions

@@ -241,6 +241,23 @@ test('a terminal left running is a task until it ends', async () => {
   assert.equal((await feeder.ask({ control: 'read-output', threadId: MAIN, taskId: 'cmd-dev' })).result.data, 'listening on 3000\nterminated\n');
 });
 
+test('a failed turn ends in an error in Codex\'s words, and its name for it', async () => {
+  const failures = [
+    ["You've hit your usage limit.", 'usageLimitExceeded', 'usageLimitExceeded'],
+    ['stream disconnected', { responseStreamDisconnected: { httpStatusCode: 502 } }, 'responseStreamDisconnected'],
+    ['something else', null, undefined],
+  ];
+  for (const [i, [message, codexErrorInfo, code]] of failures.entries()) {
+    const id = `t-failed-${i}`;
+    app.notify('turn/started', { threadId: MAIN, turn: { id, items: [], status: 'inProgress' } });
+    app.notify('turn/completed', { threadId: MAIN, turn: { id, items: [], status: 'failed', error: { message, codexErrorInfo, additionalDetails: null } } });
+    const failed = await until(() => feeder.thread(MAIN).find((e) => e.type === 'RunError' && e.message === message), 'the error');
+    assert.deepEqual(failed, { type: 'RunError', threadId: MAIN, message, ...(code ? { code } : {}) });
+    assert.ok(!feeder.thread(MAIN).some((e) => e.type === 'RunFinished' && e.runId === id), 'it did not finish too');
+    await latest(MAIN, 'status', (s) => s === 'idle');
+  }
+});
+
 test('the root search goes to fuzzyFileSearch', async () => {
   const found = await feeder.ask({ control: 'search', threadId: MAIN, query: 'lib', limit: 50 });
   assert.deepEqual(found.result, [{ path: 'src/lib.rs', kind: 'file' }, { path: 'src', kind: 'dir' }]);
@@ -303,6 +320,21 @@ test('a resumed thread reads its subagents\' history as their own threads', asyn
 });
 
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+
+test('a feeder whose app-server dies unasked exits non-zero, and one told to stop exits cleanly', async () => {
+  for (const asked of [false, true]) {
+    const spawned = startFeeder(['--spawn', '--codex', FAKE_CODEX, '--new', '--cwd', '/w']);
+    try {
+      const exited = new Promise((resolve) => spawned.child.on('exit', resolve));
+      await until(() => spawned.stderr.includes(`thread ${MAIN}:`), 'the spawned feeder to take controls');
+      if (asked) spawned.child.stdin.end();
+      else process.kill(Number(spawned.stderr.match(/fake-codex (\d+) listening/)[1]), 'SIGKILL');
+      assert.equal(await exited, asked ? 0 : 1);
+    } finally {
+      spawned.child.kill();
+    }
+  }
+});
 
 test('--spawn starts the app-server on a loopback port and ends it with the feeder', async () => {
   const spawned = startFeeder(['--spawn', '--codex', FAKE_CODEX, '--new', '--cwd', '/w']);

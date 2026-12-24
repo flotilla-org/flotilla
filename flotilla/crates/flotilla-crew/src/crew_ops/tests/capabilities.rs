@@ -368,13 +368,14 @@ async fn image_capabilities_of(environment: impl Fn(&str) -> flotilla_resources:
     let mut session = terminal_reads::get(held.engine.reads().as_ref(), "session").expect("read").expect("session");
     // A command-source card exercises the same image reader without unrelated vessel-placement setup.
     session.launch.source = TerminalLaunchSource::Tool { command: "true".into() };
+    let session = flotilla_resources::crew_sessions::CrewSession::from(session);
     let endpoints = BTreeMap::new();
     let accounts = std::sync::Arc::clone(&held.engine.home.engine.ports.accounts);
     let card =
         || crate::crew_capabilities::session_card(&cards, "flotilla", &held.launch, &session, &[], &endpoints, engine.reads(), &*accounts);
     let unbuilt = card().await.expect("not launched");
     assert!(!unbuilt.contains("tool:verified"));
-    let own = format!("- `{}` (read-write)", session.launch.cwd);
+    let own = format!("- `{}` (read-write)", session.cwd());
     assert!(unbuilt.contains("- `/notes` (read-only)") && unbuilt.contains(&own), "{unbuilt}");
     engine.image_builds.launch(&build);
     assert!(!card().await.expect("launched").contains("tool:verified"));

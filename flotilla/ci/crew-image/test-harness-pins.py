@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check that stdlib harness layer pins keep their recorded upstream contracts."""
 
+import json
 import pathlib
 import re
 import unittest
@@ -46,6 +47,13 @@ class HarnessPins(unittest.TestCase):
             versions = re.findall(r"\d+\.\d+\.\d+", probe.group(1).replace("\\", ""))
             self.assertIn("--version", probe.group(1), layer)
             self.assertEqual(set(versions), {layer_version(layer)}, f"{layer} probe")
+
+    def test_the_claude_sdk_feeder_uses_the_sdk_of_the_pinned_claude_code(self):
+        # The feeder drives the image's `claude`: SDK 0.3.N is released with
+        # Claude Code 2.1.N, so the two pins move together.
+        package = json.loads((ROOT.parent / "fearnought/feeders/claude-sdk/package.json").read_text(encoding="utf-8"))
+        sdk = package["dependencies"]["@anthropic-ai/claude-agent-sdk"]
+        self.assertEqual(sdk.replace("0.3.", "2.1.", 1), layer_version("harness-claude-code"))
 
 
 if __name__ == "__main__":

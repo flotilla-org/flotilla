@@ -2,6 +2,7 @@
 
 mod access_layer;
 mod account_access;
+mod agent_exit;
 pub(crate) mod archive;
 mod branch_discovery;
 mod checkouts;
@@ -9,6 +10,7 @@ mod cleat_publications;
 mod convoy_controller;
 mod credential_delivery;
 mod credentials;
+mod crew_launch;
 mod daemon_http;
 mod decisions;
 mod discovery;
