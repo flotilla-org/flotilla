@@ -4,7 +4,7 @@
 //! [`Collection::forget`] drops what is finished, [`Collection::forget_unasked`] what nothing
 //! follows any more.
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     ops::{Deref, DerefMut},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -16,7 +16,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
 use tokio::{sync::OwnedMutexGuard, time::Instant};
 
-use crate::{cache_directory::CacheDirectory, github::GhApi};
+use crate::{cache_directory::CacheDirectory, github::GhApi, pull_revision::hashed};
 
 /// Observers that alternate between subjects each still follow them; an hour outlasts every
 /// observer's cadence. A subject followed again after it costs one fetch.
@@ -453,16 +453,43 @@ impl DerefMut for OpenPoll {
 
 /// What a provider factory holds for the daemon's life: the REST replies every GitHub provider
 /// shares on disk, and its own poll states.
+#[derive(Clone)]
 pub struct ForgeCache {
     pub rest: CacheDirectory,
     pub polls: PollCache,
 }
 
 impl ForgeCache {
-    /// `polls` names the poll states' directory.
+    /// The host login's cache; `polls` names the poll states' directory.
     pub fn under(state_dir: &Path, polls: &str) -> Self {
-        let github = state_dir.join("forge-cache/github");
+        Self::within(state_dir.join("forge-cache/github"), polls)
+    }
+
+    /// `credential`'s cache: what one credential read is never served to another.
+    pub fn of_credential(state_dir: &Path, credential: &str, polls: &str) -> Self {
+        Self::within(state_dir.join("forge-cache/github/credentials").join(hashed(credential).replace(':', "-")), polls)
+    }
+
+    fn within(github: PathBuf, polls: &str) -> Self {
         Self { rest: github.join("rest").into(), polls: github.join(polls).into() }
+    }
+}
+
+/// One [`ForgeCache`] for each identity GitHub is read as, shared by every provider built for it.
+#[derive(Default)]
+pub struct ForgeCaches(Mutex<HashMap<Option<String>, ForgeCache>>);
+
+impl ForgeCaches {
+    /// The cache of `credential`, or of the host login.
+    pub fn of(&self, credential: Option<&str>, state_dir: &Path, polls: &str) -> ForgeCache {
+        let mut caches = self.0.lock().expect("forge caches lock");
+        caches
+            .entry(credential.map(str::to_owned))
+            .or_insert_with(|| match credential {
+                Some(credential) => ForgeCache::of_credential(state_dir, credential, polls),
+                None => ForgeCache::under(state_dir, polls),
+            })
+            .clone()
     }
 }
 

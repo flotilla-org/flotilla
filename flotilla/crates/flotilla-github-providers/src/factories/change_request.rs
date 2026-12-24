@@ -1,6 +1,6 @@
 //! Change-request factory for GitHub pull requests.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 use flotilla_discovery_api::provider_config::ProviderConfigView;
@@ -9,10 +9,12 @@ use flotilla_discovery_api::Factory;
 use flotilla_discovery_api::ProviderCategory;
 use flotilla_discovery_api::ProviderDescriptor;
 use flotilla_discovery_api::UnmetRequirement;
+use flotilla_forge_github::credential_runner::credential_identity;
 use flotilla_forge_github::discovery::github_repo_slug;
+use flotilla_forge_github::forge_budget::HOST_IDENTITY;
 use flotilla_forge_github::github::GhApiClient;
 use flotilla_forge_github::github::GH_ACCOUNT_STATE;
-use flotilla_forge_github::github_poll::ForgeCache;
+use flotilla_forge_github::github_poll::ForgeCaches;
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_provider_runtime::execution_context::AccountState;
 use flotilla_provider_runtime::CommandRunner;
@@ -27,7 +29,7 @@ use flotilla_change_request::ChangeRequestTracker;
 /// Rebuilds its provider for each observation, and holds what they observed between them.
 #[derive(Default)]
 pub struct GitHubChangeRequestFactory {
-    cache: OnceLock<ForgeCache>,
+    caches: ForgeCaches,
 }
 
 #[async_trait]
@@ -58,9 +60,11 @@ impl Factory for GitHubChangeRequestFactory {
         runner: Arc<dyn CommandRunner>,
     ) -> Result<Arc<dyn ChangeRequestTracker>, Vec<UnmetRequirement>> {
         let repo_slug = github_repo_slug(env)?;
-        let cache = self.cache.get_or_init(|| ForgeCache::under(config.state_dir().as_path(), "observations"));
-        let api = Arc::new(GhApiClient::new(runner.clone()).with_persistence(cache.rest.clone()));
-        let mut provider = GitHubChangeRequest::new("github".into(), repo_slug, api, runner).with_polls(cache.polls.clone());
+        let cache = self.caches.of(env.github_reader(), config.state_dir().as_path(), "observations");
+        let identity = env.github_reader().map_or_else(|| HOST_IDENTITY.into(), credential_identity);
+        let api = Arc::new(GhApiClient::new(runner.clone()).with_identity(Arc::clone(&identity)).with_persistence(cache.rest.clone()));
+        let mut provider =
+            GitHubChangeRequest::new("github".into(), repo_slug, api, runner).with_polls(cache.polls.clone()).with_identity(identity);
         let settings = config.load_config_for_probe().await.map_err(|error| vec![UnmetRequirement::MissingConfig(error)])?.change_request;
         if let Some(login) = settings.review_bot_login {
             provider = provider.with_review_bot_login(login);
