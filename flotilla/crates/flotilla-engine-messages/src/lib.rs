@@ -235,8 +235,15 @@ impl Sessions {
     pub fn ensure(&self, name: &str, request: impl Into<SessionRequest>, now: Timestamp) -> Result<bool, String> {
         match self.home.create(name, request.into(), &MemoryAgentSessionWorld::default(), now) {
             Ok(_) => {}
-            // It exists: created before this create read it, or by another writer after.
-            Err(flotilla_state_machines::WriteError::Exists(_)) => return Ok(false),
+            // It exists: created before this create read it, or by another writer after. One that did
+            // not read as this home opened is named Live from now on, if it is.
+            Err(flotilla_state_machines::WriteError::Exists(_)) => {
+                let mut live = self.live.lock().expect("live sessions");
+                if self.get(name)?.is_some_and(|session| session.state().end_reason().is_none()) {
+                    live.names.insert(name.to_owned());
+                }
+                return Ok(false);
+            }
             Err(error) => return Err(format!("AgentSession `{name}`: {error:?}")),
         }
         let mut live = self.live.lock().expect("live sessions");
@@ -510,6 +517,16 @@ impl Sessions {
     pub fn get(&self, name: &str) -> Result<Option<Resource<AgentSession>>, String> {
         let held = self.home.get(name).map_err(|error| format!("AgentSession `{name}`: {error}"))?;
         Ok(held.map(|session| Resource::clone(&session)))
+    }
+
+    /// Refuses session `name` where its record is held here and this build cannot read it.
+    fn readable(&self, name: &str) -> Result<(), Unregistered> {
+        let Err(error) = self.home.get(name) else { return Ok(()) };
+        let why = format!("AgentSession `{name}`: {error}");
+        Err(match error.source().downcast_ref::<StoreError>() {
+            Some(StoreError::Unreadable { .. }) => Unregistered::Unreadable(why),
+            _ => Unregistered::Failed(why),
+        })
     }
 
     /// What session `name` records when it starts something (#4959): its harness thread and its
@@ -887,6 +904,8 @@ pub enum Unregistered {
     NoAgentSession,
     /// Its record cannot be created yet: its vessel is not read. Routing it again may.
     NotYet(String),
+    /// Its record is there and this build cannot read it (#5339): the record's next change may read.
+    Unreadable(String),
     /// Registering it failed.
     Failed(String),
 }
@@ -895,7 +914,7 @@ impl std::fmt::Display for Unregistered {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NoAgentSession => f.write_str("its launch declares no agent session to take its receipts"),
-            Self::NotYet(error) | Self::Failed(error) => f.write_str(error),
+            Self::NotYet(error) | Self::Unreadable(error) | Self::Failed(error) => f.write_str(error),
         }
     }
 }
@@ -1788,10 +1807,16 @@ impl MessagePrimitives {
             ports::HeldLaunch::Terminal { launch, .. } => (launch.vessel.clone(), launch.role.clone()),
             ports::HeldLaunch::Feeder(launch) => (Some(launch.vessel.clone()), launch.role().unwrap_or_default().to_owned()),
         };
-        let sessions = Arc::clone(&self.sessions);
-        // A store read: off the async workers.
-        let request =
-            self.keyed.blocking(move |reads| sessions.crew_request(reads, vessel.as_deref(), &role)).await.map_err(Unregistered::NotYet)?;
+        let (sessions, name) = (Arc::clone(&self.sessions), agent_session.to_owned());
+        // Store reads: off the async workers.
+        let request = self
+            .keyed
+            .blocking(move |reads| {
+                let held = sessions.readable(&name);
+                Ok(held.and_then(|()| sessions.crew_request(reads, vessel.as_deref(), &role).map_err(Unregistered::NotYet)))
+            })
+            .await
+            .map_err(Unregistered::NotYet)??;
         self.register(agent_session, request, now).await.map_err(Unregistered::Failed)
     }
 

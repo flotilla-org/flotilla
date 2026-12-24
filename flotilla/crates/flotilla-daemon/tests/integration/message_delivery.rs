@@ -143,14 +143,9 @@ async fn a_session_that_keeps_refusing_its_turn_is_offered_it_at_a_backoff() {
     assert_eq!(counts.turns_received, 0, "nothing was typed: {counts:?}");
 }
 
-// Behaviour (#4875 review): a session refused its turn and waiting out its backoff, when the
-// FleetDesignation then goes missing, leaves delivery waiting on the designation: a retry that
-// comes due meanwhile wakes no pass loop, and delivery passes a bounded number of times. The
-// designation's return offers the retry.
-#[tokio::test(start_paused = true)]
-async fn a_retry_due_while_delivery_waits_on_the_fleet_designation_does_not_spin() {
-    // Each delivery pass as it closes, from the daemon's start: its tasks keep the dispatcher
-    // they were spawned under.
+/// A dispatcher to start a daemon under, and how many delivery passes have closed since: its tasks
+/// keep the dispatcher they were spawned under.
+pub(crate) fn delivery_passes() -> (tracing::Dispatch, impl Fn() -> usize + Clone) {
     let logs = flotilla_log_testkit::Logs::default();
     let writer = logs.clone();
     let subscriber = tracing_subscriber::fmt()
@@ -160,12 +155,18 @@ async fn a_retry_due_while_delivery_waits_on_the_fleet_designation_does_not_spin
         .with_span_events(tracing_subscriber::fmt::format::FmtSpan::CLOSE)
         .with_writer(move || writer.clone())
         .finish();
-    let dispatch = flotilla_log_testkit::dispatch(subscriber);
+    let passes = move || logs.lines().iter().filter(|line| line.contains("message_delivery.pass") && line.contains("close")).count();
+    (flotilla_log_testkit::dispatch(subscriber), passes)
+}
+
+// Behaviour (#4875 review): a session refused its turn and waiting out its backoff, when the
+// FleetDesignation then goes missing, leaves delivery waiting on the designation: a retry that
+// comes due meanwhile wakes no pass loop, and delivery passes a bounded number of times. The
+// designation's return offers the retry.
+#[tokio::test(start_paused = true)]
+async fn a_retry_due_while_delivery_waits_on_the_fleet_designation_does_not_spin() {
+    let (dispatch, passes) = delivery_passes();
     let _logs = tracing::dispatcher::set_default(&dispatch);
-    let passes = {
-        let logs = logs.clone();
-        move || logs.lines().iter().filter(|line| line.contains("message_delivery.pass") && line.contains("close")).count()
-    };
 
     let fleet = TestDaemon::builder().agent("stall_rate = 1.0").terminal("refusal_rate = 1.0").resync(RESYNC).start().await;
     let name = stalled_coder(&fleet).await;
