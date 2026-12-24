@@ -103,6 +103,8 @@ RD_IconTable:
   (WindowMinimize           ")")
   (Duplicate                "#")
   (Conversation             "t")
+  (Swap                     "2")
+  (Arrange                  "=")
 }
 
 @enum RD_IconKind:

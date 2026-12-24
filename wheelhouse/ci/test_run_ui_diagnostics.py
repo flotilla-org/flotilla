@@ -27,7 +27,7 @@ CHECKED_IN = CI / "ui-diagnostics.toml"
 WINDOWS = [
     "shared_ui", "sidebar", "placement", "scroll_region", "preview", "tooltip", "panel", "jackstay_input",
     "terminal_link", "terminal_clipboard", "terminal_selection", "terminal_glyph", "glyph_raster", "rich_text", "rich_text_queue", "page_parts", "picker_page",
-    "table", "text_view", "glass", "popup_windows", "unseen_frame", "idle_frame",
+    "table", "text_view", "arrange", "glass", "popup_windows", "unseen_frame", "idle_frame",
 ]
 UISHELL_MAIN = CI.parent / "native" / "src" / "uishell" / "uishell_main.c"
 

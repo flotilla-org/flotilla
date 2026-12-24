@@ -514,6 +514,8 @@ uishell_managed_content_diagnostics(RD_WindowState *ws)
                  str8_match(rd_cfg_setting_child(facet_view, str8_lit("facet"))->first->string, str8_lit("primary"), 0) &&
                  str8_match(rd_cfg_setting_child(facet_view, str8_lit("entity_label"))->first->string, str8_lit("Facet agent"), 0),
                  "the primary lists its entity's Facets and name");
+    ManagedCheck(uishell_managed_diagnostic_dock_place(ws, facet_workspace) == UIShell_ManagedDockPlace_None, "a collapsed dock is built nowhere");
+    rd_view_setting_set(address, str8_lit("dock_collapsed"), str8_lit("0"));
     ManagedCheck(uishell_managed_diagnostic_dock_place(ws, facet_workspace) == UIShell_ManagedDockPlace_BesidePanel,
                  "a View with Facets gets its dock beside its panel, inside the workspace's surface, not in the View");
     rd_view_setting_set(address, str8_lit("dock_width"), str8_lit("0.4"));

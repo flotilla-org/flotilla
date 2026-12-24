@@ -465,6 +465,9 @@ struct UI_Box
   F32 text_padding;
   String8 surface_effect; // effect chain on this box's surface (RenderToSurface only); name resolved at draw time
   Vec4F32 surface_effect_params[2];
+  // Where a box with RenderToSurface is shown, scaled to fit, while it stays
+  // laid out at its rect. Empty: at its rect.
+  Rng2F32 shown_rect;
   UI_Annotation *annotation;
   
   //- rjf: per-build artifacts
@@ -955,6 +958,8 @@ read_only global UI_Box ui_nil_box =
   &ui_nil_box,
 };
 internal B32 ui_box_is_nil(UI_Box *box);
+internal B32 ui_box_is_scaled(UI_Box *box);
+internal Mat3x3F32 ui_xform_from_scaled_box(UI_Box *box);
 internal UI_BoxRec ui_box_rec_df_skip_children(UI_Box *box, UI_Box *root, U64 sib_member_off);
 internal UI_BoxRec ui_box_rec_df(UI_Box *box, UI_Box *root, U64 sib_member_off, U64 child_member_off);
 #define ui_box_rec_df_pre(box, root) ui_box_rec_df(box, root, OffsetOf(UI_Box, next), OffsetOf(UI_Box, first))
