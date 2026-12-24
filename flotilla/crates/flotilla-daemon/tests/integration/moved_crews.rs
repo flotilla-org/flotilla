@@ -441,7 +441,8 @@ async fn a_message_taken_up_just_before_its_crew_moves_is_not_typed_again() {
     role.received_once_by(&first, &["taken-up"]).await;
 }
 
-// Behaviour: a crew moved to another host and back again takes up what waited for it once.
+// Behaviour: a crew moved to another host and back again takes up what waited for it once: its
+// launch there took it up, and the next here is not typed it.
 #[tokio::test(start_paused = true)]
 async fn a_message_waiting_as_its_crew_moves_there_and_back_is_taken_up_once() {
     let mut role = Move::ready(TERMINAL, LONG_TURNS).await;
@@ -449,13 +450,15 @@ async fn a_message_waiting_as_its_crew_moves_there_and_back_is_taken_up_once() {
     let (first, _) = role.launched(&role.old.fleet).await;
     role.queue_behind_a_turn(&["waiting"]).await;
     role.roll().await;
-    role.launched(&role.new).await;
+    let (moved, _) = role.launched(&role.new).await;
+    let taken = |bytes: &[u8]| String::from_utf8_lossy(bytes).contains(&said("waiting"));
+    shipped_log(&role.new, "claude-code", &thread_of(&moved), |generation| taken(&generation.bytes)).await;
     role.roll_onto(&home).await;
     role.launched_after(&role.old.fleet, &first).await;
-    role.taken_up_once(&["waiting"]).await;
+    role.received_once_by(&moved, &["waiting"]).await;
 }
 
-// Behaviour: so does one moved back before its launch on the other host has started.
+// Behaviour: one moved back before its launch on the other host has started takes it up here.
 #[tokio::test(start_paused = true)]
 async fn a_message_waiting_as_its_crew_moves_twice_quickly_is_taken_up_once() {
     let mut role = Move::ready(TERMINAL, LONG_TURNS).await;

@@ -830,9 +830,10 @@ async fn a_message_a_launch_on_another_host_could_not_confirm_is_closed_where_it
     assert!(crew.typed().await.is_empty(), "the next launch here is not typed it");
 }
 
-// Its launch here is still being torn down as a newer one starts on another host.
+// Its launch here is still being torn down as a newer one starts on another host. Once that ends
+// having received nothing, the crew's next launch here is due what waited.
 #[tokio::test(start_paused = true)]
-async fn a_launch_is_due_nothing_once_its_crew_has_a_newer_one_on_another_host() {
+async fn a_launch_is_due_nothing_while_its_crew_has_a_newer_one_on_another_host() {
     let mut crew = Playback::of("idle").await;
     crew.play_through("SessionStart").await;
     crew.stop_daemon().await;
@@ -840,9 +841,13 @@ async fn a_launch_is_due_nothing_once_its_crew_has_a_newer_one_on_another_host()
     let away = flotilla_engine_convoys_testkit::EngineHome::open_in("away", NAMESPACE);
     flotilla_provisioning_testkit::replicate_home(&crew.crew.daemon.decided_store(), crew.crew.primitives.home(), away.service());
     assert_eq!(crew.due(&crew.crew.primitives, &crew.crew.launch).await.len(), 1, "it is due before");
-    crew.launch_away(&away, &crew.agent);
+    let newer = crew.launch_away(&away, &crew.agent);
     crew.hears(&away);
     assert_eq!(crew.due(&crew.crew.primitives, &crew.crew.launch).await, []);
+    crew.end(&crew.crew.launch).await;
+    crew.end_away(&away, &newer).await;
+    let next = crew.relaunch();
+    assert_eq!(crew.due(&crew.crew.primitives, &next).await.len(), 1, "it is due back here");
 }
 
 // Between two launches on another host the crew runs nowhere: a message that has waited here for
