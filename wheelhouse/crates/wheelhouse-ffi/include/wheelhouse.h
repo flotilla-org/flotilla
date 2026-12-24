@@ -3454,6 +3454,22 @@ typedef struct {
   size_t count;
 } WheelhouseStrip;
 
+// How setting up stands; its texts are good until the next call with the
+// handle.
+typedef struct {
+  // WHEELHOUSE_TENDER_*.
+  uint32_t tender;
+  // Tender answers here.
+  uint32_t answering;
+  // Why Tender isn't ready.
+  WheelhouseText trouble;
+  // This machine's Tender identity: its public key, which a fleet's Tender
+  // trusts, and its fingerprint, which the fleet lists its people by.
+  // Empty until Tender first answers.
+  WheelhouseText key;
+  WheelhouseText fingerprint;
+} WheelhouseSuiteView;
+
 // A subject a row names: its kind and its address.
 typedef struct {
   WheelhouseText kind;
@@ -3472,22 +3488,6 @@ typedef struct {
   // Its fields, as Markdown.
   WheelhouseText text;
 } WheelhouseTableSelection;
-
-// How setting up stands; its texts are good until the next call with the
-// handle.
-typedef struct {
-  // WHEELHOUSE_TENDER_*.
-  uint32_t tender;
-  // Tender answers here.
-  uint32_t answering;
-  // Why Tender isn't ready.
-  WheelhouseText trouble;
-  // This machine's Tender identity: its public key, which a fleet's Tender
-  // trusts, and its fingerprint, which the fleet lists its people by.
-  // Empty until Tender first answers.
-  WheelhouseText key;
-  WheelhouseText fingerprint;
-} WheelhouseSuiteView;
 
 // A cell's text and its WHEELHOUSE_TABLE_ALIGN_*.
 typedef struct {
