@@ -1366,42 +1366,53 @@ impl MessageDelivery {
     /// can still take a receipt (#5189): one it took up is received, and one it did not is held no
     /// longer, so its messages go to the next launch, unless its launch's transcript cannot tell that
     /// ([`Self::close_unconfirmed`]), as do those of one it took up whose log never
-    /// closed: the next launch may not find them there. A turn stays held only while its transcript
-    /// is read to its end, or when its evidence could not be read or its receipt not written: that is
-    /// tried again before the session ends. Whether it freed any.
+    /// closed: the next launch may not find them there. The turns are settled together, so what the
+    /// launch did not take up goes on in the order it was admitted (#5425): all stay held while any
+    /// one's transcript is read to its end, or its evidence could not be read, and one whose receipt
+    /// was not written stays held: that is tried again before the session ends. Whether it freed any.
     pub(super) async fn settle_held(&mut self, launch: &str) -> bool {
-        let (typed, others): (Vec<_>, Vec<_>) =
+        let (mut typed, others): (Vec<_>, Vec<_>) =
             std::mem::take(&mut self.held_turns).into_iter().partition(|turn| turn.consumer.id == launch);
         self.held_turns = others;
-        let unclosed = self.logs.end_of(launch) == LogEnd::Unclosed;
+        let mut reading = false;
+        for turn in &mut typed {
+            turn.members.retain(|message| self.held.is_held(message));
+            // Each turn's last reading starts here, whether or not another's is still going on.
+            reading |= turn.prompt.as_ref().is_some_and(|prompt| !turn.confirmed && !prompt.read_to_end());
+        }
+        if reading {
+            for turn in typed.iter().filter(|turn| !turn.confirmed) {
+                self.held.hold_open(turn.members.iter().cloned());
+            }
+            self.held_turns.extend(typed);
+            self.watch_evidence();
+            return false;
+        }
+        let took_up: Result<Vec<bool>, String> = typed.iter().map(|turn| Ok(turn.confirmed || self.took_up(turn)?)).collect();
+        let took_up = match took_up {
+            Ok(took_up) => took_up,
+            Err(error) => {
+                debug!(session = %launch, %error, "a held turn's evidence could not be read; its launch's session ends later");
+                self.held_turns.extend(typed);
+                self.watch_evidence();
+                return false;
+            }
+        };
+        let log_unclosed = self.logs.end_of(launch) == LogEnd::Unclosed;
         let mut freed = false;
         let mut unconfirmed = Vec::new();
-        for mut turn in typed {
-            turn.members.retain(|message| self.held.is_held(message));
-            if turn.prompt.as_ref().is_some_and(|prompt| !turn.confirmed && !prompt.read_to_end()) {
-                self.held.hold_open(turn.members.iter().cloned());
-                self.held_turns.push(turn);
-                continue;
-            }
+        for (turn, took_up) in typed.into_iter().zip(took_up) {
             let unconfirmable = turn.prompt.as_ref().and_then(|prompt| prompt.unconfirmable().map(str::to_owned));
             // A log that is never shipped never closes.
-            let unclosed = unclosed && unconfirmable.is_none();
-            let took_up = if turn.confirmed { Ok(true) } else { self.took_up(&turn).map(|took_up| took_up && !unclosed) };
-            if let (Ok(false), Some(why)) = (&took_up, unconfirmable) {
+            let unclosed = log_unclosed && unconfirmable.is_none();
+            if turn.confirmed || (took_up && !unclosed) {
+                self.record_turn(turn).await;
+            } else if let Some(why) = unconfirmable {
                 unconfirmed.push((why, turn));
-                continue;
-            }
-            match took_up {
-                Ok(true) => self.record_turn(turn).await,
-                Ok(false) => {
-                    info!(session = %launch, messages = ?turn.members, unclosed, "a launch ended without taking a held turn, or its log did not close; its messages are undelivered again");
-                    turn.members.iter().for_each(|message| self.held.release(message));
-                    freed = true;
-                }
-                Err(error) => {
-                    debug!(session = %launch, %error, "a held turn's evidence could not be read; its launch's session ends later");
-                    self.held_turns.push(turn);
-                }
+            } else {
+                info!(session = %launch, messages = ?turn.members, unclosed, "a launch ended without taking a held turn, or its log did not close; its messages are undelivered again");
+                turn.members.iter().for_each(|message| self.held.release(message));
+                freed = true;
             }
         }
         self.close_unconfirmed(launch, unconfirmed).await;
@@ -1528,10 +1539,11 @@ impl MessageDelivery {
         (holder.launch.session().to_owned(), prepared)
     }
 
-    /// Reads one session's pending turns and frames them as one turn, with the transport that
-    /// types it; `None` when no turn is due. Notify and mute messages are delivered as they are
-    /// pulled. It reads only that session's inboxes and records, and changes nothing delivery
-    /// holds, so sessions' turns are prepared concurrently.
+    /// Reads one session's pending turns and frames them as one turn, in the order this home
+    /// admitted them whichever inbox each is in, with the transport that types it; `None` when no
+    /// turn is due. Notify and mute messages are delivered as they are pulled. It reads only that
+    /// session's inboxes and records, and changes nothing delivery holds, so sessions' turns are
+    /// prepared concurrently.
     async fn prepare_turn(&self, holder: &Holder) -> Result<Option<PreparedTurn>, String> {
         let inbox = self.primitives.inbox();
         let mut turns = Vec::new();
@@ -1563,10 +1575,12 @@ impl MessageDelivery {
                         held.push(item.message);
                     }
                 } else {
-                    turns.push(item.message);
+                    turns.push((item.spec.admitted_seq, item.message));
                 }
             }
         }
+        // Each inbox gives its own in the order this home admitted them: one order across them all.
+        turns.sort_unstable();
         // A launch being torn down takes no turn: its messages wait for the next.
         if turns.is_empty() || self.ending(&holder.consumer.id)? {
             return Ok(None);
@@ -1576,7 +1590,7 @@ impl MessageDelivery {
         let (roles, loaded, headers) = async {
             let roles = self.primitives.roles(&self.namespace).await?;
             let mut loaded = Vec::new();
-            for message in turns {
+            for (_, message) in turns {
                 if let Some(resource) = self.primitives.message(&message).await.map_err(|error| error.to_string())? {
                     loaded.push((message, resource));
                 }
