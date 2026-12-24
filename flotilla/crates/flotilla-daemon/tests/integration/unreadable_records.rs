@@ -14,6 +14,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBe
 
 use crate::{
     host_direct_kind,
+    message_delivery::{delivery_passes, operator_message},
     standing_rolls::{Standing, TERMINAL},
 };
 
@@ -535,4 +536,210 @@ async fn a_record_of_any_kind_costs_itself_alone_third() {
 #[tokio::test(start_paused = true)]
 async fn a_record_of_any_kind_costs_itself_alone_fourth() {
     each_broken(3).await;
+}
+
+/// Sends message `name` from the operator to convoy `convoy`'s coder.
+async fn sent(daemon: &TestDaemon, name: &str, convoy: &str) {
+    let project = flotilla_address::Address::project("fleet").expect("the project");
+    let inbox = flotilla_resources::convoy::engine::seat_address(&project, convoy, "coder").expect("the coder's seat");
+    let document = operator_message(name, inbox.as_str());
+    let applied = daemon.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document }).await;
+    assert!(!matches!(applied, CommandValue::Error { .. }), "{name} is admitted: {applied:?}");
+}
+
+/// Waits until message `name` is settled, received by a session.
+async fn received(daemon: &TestDaemon, name: &str) {
+    let of = format!("/message:{name}");
+    daemon
+        .wait_row(name, "message", "", |row| {
+            text(row, "resource.name").ends_with(&of) && text(row, "state") == "Settled" && !text(row, "receiver_id").is_empty()
+        })
+        .await;
+}
+
+/// Where message `name` stands.
+async fn message_state(daemon: &TestDaemon, name: &str) -> String {
+    let rows = daemon.rows("message", "").await;
+    let row = rows.iter().find(|row| text(row, "resource.name").ends_with(&format!("/message:{name}")));
+    text(row.expect("the message is held"), "state").to_owned()
+}
+
+/// Convoy `convoy`'s crew session once its agent is identified: its record's name.
+async fn identified(daemon: &TestDaemon, convoy: &str) -> String {
+    let ours = |row: &Row| text(row, "convoy") == convoy && !text(row, "thread_id").is_empty();
+    text(&daemon.wait_row("an identified crew", "agent_session", "", ours).await, "resource.name").to_owned()
+}
+
+/// The states of the sessions of the coder's seat in `convoy`, as stored under `dir`.
+fn stored_sessions(dir: &std::path::Path, convoy: &str) -> Vec<String> {
+    let store = Connection::open(decided(dir).expect("the decided store")).expect("open the decided store");
+    let sql =
+        "SELECT s.state FROM agent_session s JOIN resource_identity i ON i.id = s.convoy JOIN strings n ON n.id = i.name WHERE n.s = ?1";
+    let mut sessions = store.prepare(sql).expect("query");
+    let states = sessions.query_map([convoy], |row| row.get(0)).expect("sessions");
+    states.collect::<Result<_, _>>().expect("states")
+}
+
+/// Writes `state` as the state of session `name` in the store under `dir`, and in its home's log, as
+/// a write to a store whose daemon runs does.
+fn repaired(dir: &std::path::Path, name: &str, state: &str) {
+    let mut store = Connection::open(decided(dir).expect("the decided store")).expect("open the decided store");
+    let store = store.transaction_with_behavior(TransactionBehavior::Immediate).expect("begin");
+    let (record, home, seq): (i64, i64, i64) = store
+        .query_row(
+            "SELECT i.id, i.home, i.seq FROM resource_identity i JOIN strings n ON n.id = i.name
+             JOIN agent_session s ON s.id = i.id WHERE n.s = ?1",
+            [name],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .expect("the session");
+    store.execute("UPDATE agent_session SET state = ?1 WHERE id = ?2", params![state, record]).expect("rewrite the row");
+    let last: i64 = store.query_row("SELECT last FROM home_sequence WHERE home = ?1", [home], |row| row.get(0)).expect("sequence");
+    // A state is written as one unit: its label with every column of its data.
+    let columns = [
+        "state",
+        "state_since",
+        "channel",
+        "activity",
+        "activity_since",
+        "activity_cause",
+        "stop_notice",
+        "stop_resets_at",
+        "harness",
+        "thread_id",
+        "reason",
+    ];
+    let sql = format!("SELECT {} FROM agent_session WHERE id = ?1", columns.join(", "));
+    let values = store
+        .query_row(&sql, [record], |row| {
+            let value = |(at, column): (usize, &&str)| {
+                let value = match row.get(at)? {
+                    rusqlite::types::Value::Null => return Ok(None),
+                    rusqlite::types::Value::Integer(number) => Value::Int(number),
+                    rusqlite::types::Value::Text(text) => Value::Text(text),
+                    other => panic!("{column}: {other:?}"),
+                };
+                Ok(Some(((*column).to_owned(), value)))
+            };
+            columns.iter().enumerate().filter_map(|column| value(column).transpose()).collect::<Result<BTreeMap<_, _>, _>>()
+        })
+        .expect("the state");
+    let effect = Effect { changes: vec![Change::State { row: Vec::new(), field: "state".into(), values }], ..Effect::default() };
+    store
+        .execute(
+            "INSERT INTO change (home, seq, writer, at)
+             SELECT home, ?2, writer, at FROM change WHERE home = ?1 ORDER BY seq DESC LIMIT 1",
+            params![home, last + 1],
+        )
+        .expect("change");
+    store
+        .execute(
+            "INSERT INTO log (home, home_seq, change, resource, prev_seq, cause, effect) VALUES (?1, ?2, ?3, ?4, ?5, 'edit', ?6)",
+            params![home, last + 2, last + 1, record, seq, effect.encode().expect("effect")],
+        )
+        .expect("log");
+    store.execute("UPDATE resource_identity SET seq = ?1 WHERE id = ?2", params![last + 2, record]).expect("identity");
+    store.execute("UPDATE agent_session SET version = ?1 WHERE id = ?2", params![last + 2, record]).expect("version");
+    store.execute("UPDATE home_sequence SET last = ?1 WHERE home = ?2", params![last + 2, home]).expect("sequence");
+    store.commit().expect("commit");
+}
+
+/// A host whose convoys `broken` and `whole` each have a crew at work, started again over a store in
+/// which `broken`'s session does not read.
+struct OneUnread {
+    daemon: TestDaemon,
+    broken: String,
+    whole: String,
+    session: String,
+    /// The state the session had.
+    was: String,
+}
+
+impl OneUnread {
+    async fn start() -> Self {
+        // No resync comes due: what is given is given on a change.
+        let resync = std::time::Duration::from_secs(7 * 24 * 3600);
+        let daemon = TestDaemon::builder().agent("stall_rate = 1.0").resync(resync).start().await;
+        let (broken, whole) = (started(&daemon, "broken").await, started(&daemon, "whole").await);
+        let session = identified(&daemon, &broken).await;
+        identified(&daemon, &whole).await;
+        let dir = daemon.config_dir();
+        let stopped = daemon.stop().await;
+        let was = session_state(&dir, &session, "zz");
+        Self { daemon: stopped.start().await, broken, whole, session, was }
+    }
+
+    /// The broken crew's session is listed as unreadable, and is the one session it has.
+    async fn is_kept(&self) {
+        let entry = ["AgentSession", &self.session, "state", "zz"].map(str::to_owned);
+        assert_eq!(unreadable(&self.daemon).await, [entry], "the record is listed, with what does not read");
+        assert_eq!(stored_sessions(&self.daemon.config_dir(), &self.broken), ["zz"], "it is kept, and no second one is made");
+    }
+}
+
+// Behaviour (#5457): a running crew whose own host cannot read its session costs that crew's
+// messages alone. Every other crew there is given its messages, one launched since among them. The
+// crew's own wait, longer than a message to nobody would, and are given to it once each when the
+// store's next change shows the session readable, with no restart.
+#[tokio::test(start_paused = true)]
+async fn a_crew_whose_session_does_not_read_holds_back_its_own_messages_alone() {
+    let (logs, passes) = delivery_passes();
+    let _captured = tracing::dispatcher::set_default(&logs);
+    let host = OneUnread::start().await;
+    let daemon = &host.daemon;
+    let turns = daemon.counts().turns_received;
+    sent(daemon, "to-broken", &host.broken).await;
+    sent(daemon, "to-whole", &host.whole).await;
+    received(daemon, "to-whole").await;
+    let later = started(daemon, "later").await;
+    sent(daemon, "to-later", &later).await;
+    received(daemon, "to-later").await;
+    assert_eq!(message_state(daemon, "to-broken").await, "Pending");
+    host.is_kept().await;
+
+    // Nothing passes over the record on time.
+    tokio::time::sleep(std::time::Duration::from_secs(600)).await;
+    let before = passes();
+    tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+    let passed = passes() - before;
+    assert!(passed <= 2, "{passed} delivery passes in an idle hour");
+
+    // Past the day after which a message to an inbox nobody holds is dropped.
+    tokio::time::advance(std::time::Duration::from_secs(25 * 3600)).await;
+    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+    assert_eq!(message_state(daemon, "to-broken").await, "Pending");
+    host.is_kept().await;
+    assert_eq!(daemon.counts().turns_received, turns + 2, "nothing is typed to the broken crew");
+
+    repaired(&daemon.config_dir(), &host.session, &host.was);
+    // The daemon follows its log on its own writes.
+    let last = started(daemon, "last").await;
+    received(daemon, "to-broken").await;
+    sent(daemon, "to-last", &last).await;
+    received(daemon, "to-last").await;
+    tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+    assert_eq!(daemon.counts().turns_received, turns + 4, "each message is typed once");
+    assert_eq!(unreadable(daemon).await, [] as [[String; 4]; 0]);
+    // It carried on in the session it had, which this host ends as any other's.
+    daemon.wait_logged("agent_session", &host.session, "Ended").await;
+    assert_eq!(stored_sessions(&daemon.config_dir(), &host.broken).len(), 1, "no second session was made");
+}
+
+// Behaviour (#5457): the same crew's messages after a restart over the repaired record, as a build
+// that reads it makes: each is given once.
+#[tokio::test(start_paused = true)]
+async fn messages_that_waited_for_an_unreadable_session_are_given_once_after_a_restart_that_reads_it() {
+    let host = OneUnread::start().await;
+    let turns = host.daemon.counts().turns_received;
+    sent(&host.daemon, "to-broken", &host.broken).await;
+    sent(&host.daemon, "to-whole", &host.whole).await;
+    received(&host.daemon, "to-whole").await;
+    assert_eq!(message_state(&host.daemon, "to-broken").await, "Pending");
+    let dir = host.daemon.config_dir();
+    let stopped = host.daemon.stop().await;
+    session_state(&dir, &host.session, &host.was);
+    let daemon = stopped.start().await;
+    received(&daemon, "to-broken").await;
+    tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+    assert_eq!(daemon.counts().turns_received, turns + 2, "each message is typed once");
 }

@@ -546,6 +546,43 @@ async fn holders_follow_changes_to_the_sessions() {
     assert!(receiver.reading.ended.is_none(), "the next launch's AgentSession is live");
 }
 
+// Behaviour (#5457): a store that does not take a crew's AgentSession is no unreadable record: the
+// pass fails while it does not, and the pass after it does creates the session, with no change to
+// wake it.
+#[tokio::test(start_paused = true)]
+async fn a_store_that_refuses_a_session_fails_the_pass_until_it_takes_it() {
+    let crew = engine_crew("claude-code", lossy_pool()).await;
+    let mut delivery = crew.delivery();
+    passes(&mut delivery, 5).await;
+    let store = rusqlite::Connection::open(crew.config.base_path().as_path().join("decided.sqlite")).expect("open the decided store");
+    let refuse = "CREATE TRIGGER refuse BEFORE INSERT ON agent_session BEGIN SELECT RAISE(ABORT, 'no answer'); END";
+
+    store.execute_batch(refuse).expect("the store refuses");
+    let convoy = admit_convoy(
+        &crew.daemon,
+        flotilla_engine_convoys_testkit::convoy(
+            NAMESPACE,
+            "later",
+            ConvoySpec::builder().workflow_ref("test".into()).project_ref(NAMESPACE.into()).build(),
+            flotilla_engine_convoys_testkit::single_agent("coder"),
+        ),
+    )
+    .await;
+    let launch = request_crew_session(&crew.daemon, &crew.profile, "claude-code", &convoy, "later-agent");
+    let facts =
+        flotilla_resources::terminal_records::TerminalLaunchFacts { agent: Some(agent_launch("claude-code")), ..Default::default() };
+    engine(&crew.daemon).terminals.ready(&launch, "later-agent", &facts);
+    delivery.state.daemon.views().caught_up().await;
+    for _ in 0..3 {
+        delivery.pass().await.expect_err("a pass the store does not answer fails");
+    }
+    assert_eq!(agent_session_live(&crew.daemon, &launch), None);
+
+    store.execute_batch("DROP TRIGGER refuse").expect("the store takes writes");
+    delivery.pass().await.expect("the next pass");
+    assert_eq!(agent_session_live(&crew.daemon, &launch), Some(true), "the session is made");
+}
+
 /// Launch `launch`'s record.
 fn launch_record(daemon: &Arc<InProcessDaemon>, launch: &str) -> flotilla_resources::terminal_records::TerminalRecord {
     daemon.lifecycle_reads().terminals().expect("terminals").get(launch, None).expect("read the launch").expect("the launch")

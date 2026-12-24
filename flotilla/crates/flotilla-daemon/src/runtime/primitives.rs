@@ -161,6 +161,10 @@ pub(super) struct MessageDelivery {
     holders: BTreeMap<String, Holder>,
     /// The holders of each inbox, by session name.
     inbox_holders: BTreeMap<Address, BTreeSet<String>>,
+    /// The live crew sessions whose AgentSession this build cannot read, each with its would-be
+    /// consumer and the inboxes it holds, by session name: they stay bound, so its messages wait, and
+    /// it is registered once that record changes and reads.
+    unreadable: BTreeMap<String, (Receiver, BTreeSet<Address>)>,
     /// The engine's cursors over the records role routing reads; opened at the first pass.
     /// Held in a lock only so the delivery loop is `Sync`: only the loop takes it.
     followers: std::sync::Mutex<Option<RoutingFollowers>>,
@@ -393,6 +397,7 @@ impl MessageDelivery {
             routing,
             holders: BTreeMap::new(),
             inbox_holders: BTreeMap::new(),
+            unreadable: BTreeMap::new(),
             followers: std::sync::Mutex::new(None),
             consumers: BTreeSet::new(),
             rebind_due: true,
@@ -549,6 +554,16 @@ impl MessageDelivery {
             identity.kind == <Resource<AgentSession> as flotilla_schema::Kind>::CODE && identity.home != self.primitives.home()
         };
         causes.elsewhere |= woke.changed.keys().any(elsewhere);
+        for (name, (consumer, _)) in &self.unreadable {
+            let session = flotilla_schema::Identity {
+                home: consumer.host.to_string(),
+                kind: <Resource<AgentSession> as flotilla_schema::Kind>::CODE,
+                name: consumer.id.to_string(),
+            };
+            if woke.changed.contains_key(&session) || woke.rescanned.contains(&session.home) {
+                self.routing.retry(name);
+            }
+        }
         let timed = self.deadline.is_some_and(|deadline| deadline <= tokio::time::Instant::now());
         let written = self.written.clone();
         let result = written.collecting(self.pass_for(causes, timed)).await;
@@ -862,6 +877,7 @@ impl MessageDelivery {
             self.routing.refresh(self.primitives.bindings().as_ref(), roles).instrument(info_span!("message_delivery.bindings")).await?;
         let changed: Vec<_> = refreshed.changed.into_iter().collect();
         for (index, name) in changed.iter().enumerate() {
+            self.unreadable.remove(name);
             if let Some(gone) = self.holders.remove(name) {
                 for inbox in &gone.inboxes {
                     if let Some(names) = self.inbox_holders.get_mut(inbox) {
@@ -885,6 +901,14 @@ impl MessageDelivery {
                         // Only this holder waits for its vessel; it is routed again at the next refresh.
                         warn!(session = %holder.launch.session(), %error, "a held launch's AgentSession cannot be created yet");
                         self.routing.retry(name);
+                        continue;
+                    }
+                    Err(Unregistered::Unreadable(error)) => {
+                        // Only this holder waits, for its record to change; the views said once why.
+                        debug!(session = %holder.launch.session(), %error, "a held launch's AgentSession cannot be read");
+                        if let Some(session) = holder.launch.agent_session() {
+                            self.unreadable.insert(name.clone(), (self.primitives.consumer(session), holder.inboxes.clone()));
+                        }
                         continue;
                     }
                     Err(Unregistered::Failed(error)) => {
@@ -913,6 +937,9 @@ impl MessageDelivery {
         self.consumers.clone_from(&consumers);
         let mut desired: BTreeSet<_> =
             self.holders.values().flat_map(|holder| holder.inboxes.iter().map(|inbox| (inbox.clone(), holder.consumer.clone()))).collect();
+        for (consumer, inboxes) in self.unreadable.values() {
+            desired.extend(inboxes.iter().map(|inbox| (inbox.clone(), consumer.clone())));
+        }
         desired.extend(consumers);
         let inbox = self.primitives.inbox();
         for (address, consumer) in self.bound.difference(&desired).cloned().collect::<Vec<_>>() {
