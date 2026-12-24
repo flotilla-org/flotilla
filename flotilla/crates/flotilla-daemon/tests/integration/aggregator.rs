@@ -524,7 +524,8 @@ async fn aggregator_emits_result_set_events() {
 
 // Behaviour (#3108): a launch whose admission document does not decode, held when the daemon
 // starts as after a restart, neither stops it nor hides the other convoys. It is listed with its
-// name and why, nothing of its state told and counted; and a launch admitted later still arrives.
+// name and why, nothing of its state told and counted; and launches admitted later still arrive,
+// one that does not decode among them.
 #[tokio::test(start_paused = true)]
 async fn an_undecodable_launch_is_listed_and_the_daemon_serves_the_others() {
     use flotilla_engine_convoys::convoy_map;
@@ -538,12 +539,16 @@ async fn an_undecodable_launch_is_listed_and_the_daemon_serves_the_others() {
     // Held before this start.
     let readable = admit_convoy(&daemon, engine_convoy("readable", convoy_spec("w"))).await;
     let convoys = daemon.engine_convoys();
-    let mut request = convoy_map::request(&engine_convoy("broken", convoy_spec("w"))).expect("request");
-    request.admission = Frozen::new(AdmissionBytes::new(vec![0xff, 0x00])).expect("freeze");
-    let now = Timestamp::from_datetime(&flotilla_resources::clock::now());
-    let broken = convoys.reserve("broken", now).expect("reserve");
-    let rule = flotilla_engine_convoys::admitting::Uniqueness::of(&request);
-    convoys.create_reserved(&broken, request, rule, now).expect("admit an undecodable document");
+    let admit_undecodable = |name: &str| {
+        let mut request = convoy_map::request(&engine_convoy(name, convoy_spec("w"))).expect("request");
+        request.admission = Frozen::new(AdmissionBytes::new(vec![0xff, 0x00])).expect("freeze");
+        let now = Timestamp::from_datetime(&flotilla_resources::clock::now());
+        let launch = convoys.reserve(name, now).expect("reserve");
+        let rule = flotilla_engine_convoys::admitting::Uniqueness::of(&request);
+        convoys.create_reserved(&launch, request, rule, now).expect("admit an undecodable document");
+        launch
+    };
+    let broken = admit_undecodable("broken");
 
     let mut rx = daemon.subscribe();
     let options = RuntimeOptions {
@@ -572,18 +577,22 @@ async fn an_undecodable_launch_is_listed_and_the_daemon_serves_the_others() {
     }
     assert_eq!(convoys.memory().unreadable(), 1);
 
+    let later_broken = admit_undecodable("later-broken");
     let later = admit_convoy(&daemon, engine_convoy("later", convoy_spec("w"))).await;
     tokio::time::timeout(Duration::from_secs(5), async {
         loop {
             let set = convoys_result_set(&daemon).await;
-            if convoy_rows(&set).iter().any(|row| row.resource.name == later) {
+            let listed = |name: &str, readable: bool| {
+                convoy_rows(&set).iter().any(|row| row.resource.name == name && row.unreadable.is_none() == readable)
+            };
+            if listed(&later, true) && listed(&later_broken, false) {
                 return;
             }
             let _ = next_convoys_event(&mut rx, "a convoy row change").await;
         }
     })
     .await
-    .expect("a launch admitted later still arrives");
+    .expect("launches admitted later still arrive, readable or not");
 }
 
 // Behaviour (#3108): an attention the engine holds, a Message to a person, marks its convoy's row.
