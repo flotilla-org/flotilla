@@ -19,6 +19,9 @@ pub struct View {
     pub options: bool,
     /// The rows under the message box: all of them with Options open, else those a workflow needs.
     pub rows: Vec<Row>,
+    /// The row whose menu is open, and whether from its chip.
+    pub menu: Option<Row>,
+    pub at_chip: bool,
     /// What the last choice changed, with the choices it dropped to restore.
     pub changed: String,
     pub troubles: Vec<Trouble>,
@@ -153,8 +156,13 @@ impl Form {
         let roles = known.fields.iter().filter(|field| field.name == "harness").count();
         for field in fields {
             let row = self.row_of(known, field, settled.is_some(), roles > 1);
+            let open = self.row.as_ref() == Some(&row.key);
             if matches!(field.name.as_str(), PROJECT | "model") {
-                view.chips.push(self.chip(field, &row, row.open && self.options, roles > 1));
+                view.chips.push(self.chip(field, &row, open && self.at_chip, roles > 1));
+            }
+            if open && view.menu.is_none() {
+                view.menu = Some(row.clone());
+                view.at_chip = self.at_chip;
             }
             let empty = row.kind == RowKind::Many && row.choices.is_empty();
             if (self.options && !empty) || field.required() {
@@ -231,7 +239,7 @@ impl Form {
                 _ => field.label.clone(),
             },
             own,
-            open: self.row.as_ref() == Some(&key),
+            open: self.row.as_ref() == Some(&key) && !self.at_chip,
             source: self.source(field, &key, chosen, settled),
             value: match (own, kind) {
                 (true, _) => own_value(),
@@ -247,7 +255,7 @@ impl Form {
                 (false, _) => ASKING.to_owned(),
             };
         }
-        if own && row.open {
+        if own && self.row.as_ref() == Some(&key) {
             let other = self.without(&key);
             row.back_to = other.and_then(|other| value(other.field(&key)?)).unwrap_or_default();
         }

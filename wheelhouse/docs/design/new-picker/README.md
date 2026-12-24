@@ -52,6 +52,7 @@ Terminal and Empty workspace are Wheelhouse's own, and need no answer.
   likelier, until the start settles it.
 - One preview runs at a time. While an answer is due, and when flotilla cannot
   be reached, a value it has yet to give shows as "…", never as the last one.
+- A menu lies over the page.
 - For an open row the person chose, the picker also asks for a preview without
   that choice, which is what Undo says it goes back to; and likewise for a
   refused choice, which is what its fix offers.

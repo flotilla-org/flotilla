@@ -12,6 +12,7 @@ struct UIShell_PickerDiag
   UI_Theme *theme;
   Vec2F32 dim, mouse;
   UI_AnimationInfo animation;
+  F32 font_size;
   Arena *arena, *view_arena;
   WheelhouseCore *core;
   WheelhouseWorkspaceId workspace;
@@ -128,7 +129,7 @@ uishell_picker_canned_preview(const WheelhouseText *argv, size_t count, Wheelhou
   str8_list_push(arena, &fields, uishell_picker_canned_field(arena, "model", "Model", model_value, (char *)push_str8f(arena, "%s,%s", of_coder, model_source).str, model_options));
   str8_list_push(arena, &fields, uishell_picker_canned_field(arena, "placement", "Machine", machine.size ? machine : str8_lit("feta"),
     machine.size ? request : "'source':{'kind':'computed','reason':'has room'}",
-    str8_lit("{'value':'feta'},{'value':'b3'},{'value':'kiwi','refused':'no free space for another agent'}")));
+    str8_lit("{'value':'feta'},{'value':'b3','label':'b3 (dedicated box)'},{'value':'kiwi','refused':'no free space for another agent'}")));
   str8_list_push(arena, &fields, uishell_picker_canned_field(arena, "account", "Account", str8_zero(),
     "'role':'coder','source':{'kind':'draw'},'odds':[{'value':'main','chance':0.5},{'value':'second','chance':0.5}]",
     str8_lit("{'value':'main'},{'value':'second'}")));
@@ -220,7 +221,7 @@ uishell_picker_diag_event(UIShell_PickerDiag *d, UI_Event *event)
   // As big as the pane, whatever the window's size.
   ui_state->root->fixed_size = d->dim;
   B32 start = 0;
-  UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(12)
+  UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(d->font_size)
   {
     UIShell_PickerMake make = uishell_picker_page(&d->view, d->core, d->workspace, d->dim, 0, &start);
     if(make) { d->make = make; }
@@ -274,6 +275,19 @@ uishell_picker_diag_click(UIShell_PickerDiag *d, String8 id)
   return 1;
 }
 
+// Opens the menu of `id` and chooses the one labelled `label` from it.
+internal B32
+uishell_picker_diag_choose(UIShell_PickerDiag *d, String8 id, String8 label)
+{
+  if(!uishell_picker_diag_click(d, id)) { return 0; }
+  for(U64 i = 0;; i += 1)
+  {
+    UI_Box *held = uishell_parts_diag_box(push_str8f(d->arena, "###picker_%llu_choice_label", (unsigned long long)i));
+    if(ui_box_is_nil(held)) { return 0; }
+    if(str8_match(ui_box_display_string(held), label, 0)) { return uishell_picker_diag_click(d, push_str8f(d->arena, "###picker_%llu_choice", (unsigned long long)i)); }
+  }
+}
+
 internal B32
 uishell_picker_diag_shows(String8 text)
 {
@@ -320,6 +334,10 @@ typedef enum UIShell_PickerShot
   UIShell_PickerShot_NoMachine,
   UIShell_PickerShot_NoMachineWhy,
   UIShell_PickerShot_Unreachable,
+  UIShell_PickerShot_ModelPicked,
+  UIShell_PickerShot_ModelMenu,
+  UIShell_PickerShot_HarnessMenu,
+  UIShell_PickerShot_MachineMenu,
   UIShell_PickerShot_COUNT,
 }
 UIShell_PickerShot;
@@ -328,17 +346,19 @@ global char *uishell_picker_shot_names[] =
 {
   "first-screen", "work-chosen", "more", "nothing-chosen", "project-says", "chose-last-time", "cannot-start", "chose-harness", "clashing-choice",
   "clash-swapped", "needs-input", "no-machine", "no-machine-why", "unreachable",
+  "model-picked", "model-menu", "harness-menu", "machine-menu",
 };
 
 internal B32
 uishell_picker_diag_state(UIShell_PickerDiag *d, UIShell_PickerShot shot)
 {
-  String8 change = str8_lit("###picker_work_1_tile"), options = str8_lit("###picker_options_chip"), model = str8_lit("###picker_model=code_setting");
+  String8 change = str8_lit("###picker_work_1_tile"), options = str8_lit("###picker_options_chip"), model = str8_lit("###picker_model=code_setting"),
+          harness = str8_lit("###picker_harness=code_setting");
   uishell_picker_canned.unreachable = 0;
   uishell_picker_canned.project_names_agent = shot == UIShell_PickerShot_ProjectSays;
   uishell_picker_canned.needs_target = shot == UIShell_PickerShot_NeedsInput;
   uishell_picker_canned.no_machine = shot == UIShell_PickerShot_NoMachine || shot == UIShell_PickerShot_NoMachineWhy;
-  char *last_time = shot == UIShell_PickerShot_LastTime ? "{\"harness=code\":[\"claude-code\"]}" :
+  char *last_time = shot == UIShell_PickerShot_LastTime ? "{\"model=code\":[\"sonnet\"]}" :
                     shot == UIShell_PickerShot_CannotStart ? "{\"placement\":[\"kiwi\"]}" : 0;
   B32 ok = uishell_picker_diag_open(d, last_time);
   uishell_picker_diag_frames(d, 3);
@@ -352,17 +372,24 @@ uishell_picker_diag_state(UIShell_PickerDiag *d, UIShell_PickerShot shot)
     uishell_picker_canned.unreachable = 1;
     return ok && uishell_picker_diag_click(d, str8_lit("###picker_work_3_tile"));
   }
+  if(shot == UIShell_PickerShot_ModelMenu) { return ok && uishell_picker_diag_click(d, str8_lit("###picker_model=code_chip")); }
+  ok = ok && uishell_picker_diag_click(d, options);
+  if(shot >= UIShell_PickerShot_ModelPicked)
+  {
+    if(shot == UIShell_PickerShot_MachineMenu) { return ok && uishell_picker_diag_click(d, str8_lit("###picker_placement_setting")); }
+    ok = ok && uishell_picker_diag_choose(d, model, str8_lit("opus"));
+    if(shot == UIShell_PickerShot_HarnessMenu) { ok = ok && uishell_picker_diag_click(d, harness); }
+    return ok;
+  }
   if(shot >= UIShell_PickerShot_ChoseHarness)
   {
-    ok = ok && uishell_picker_diag_click(d, options) && uishell_picker_diag_click(d, str8_lit("###picker_harness=code_setting")) && uishell_picker_diag_click(d, str8_lit("###picker_harness=code_0_choice")) &&
-         uishell_picker_diag_click(d, model);
-    if(shot == UIShell_PickerShot_ChoseHarness) { return ok; }
-    ok = ok && uishell_picker_diag_click(d, str8_lit("###picker_model=code_0_choice")) && uishell_picker_diag_click(d, model);
-    if(shot == UIShell_PickerShot_Clashing) { return ok; }
-    return ok && uishell_picker_diag_click(d, str8_lit("###picker_model=code_2_choice"));
+    ok = ok && uishell_picker_diag_choose(d, harness, str8_lit("claude-code"));
+    if(shot == UIShell_PickerShot_ChoseHarness) { return ok && uishell_picker_diag_click(d, model); }
+    ok = ok && uishell_picker_diag_choose(d, model, str8_lit("opus"));
+    if(shot == UIShell_PickerShot_Clashing) { return ok && uishell_picker_diag_click(d, model); }
+    return ok && uishell_picker_diag_choose(d, model, str8_lit("astra"));
   }
-  ok = ok && uishell_picker_diag_click(d, options);
-  if(shot == UIShell_PickerShot_LastTime) { ok = ok && uishell_picker_diag_click(d, str8_lit("###picker_harness=code_setting")); }
+  if(shot == UIShell_PickerShot_LastTime) { ok = ok && uishell_picker_diag_click(d, harness); }
   return ok;
 }
 
@@ -379,7 +406,7 @@ uishell_picker_page_diagnostics(RD_WindowState *ws)
   UI_State *saved_ui = ui_state, *saved_window_ui = ws->ui;
   ws->ui = ui_state_alloc();
   uishell_picker_canned.arena = arena_alloc();
-  UIShell_PickerDiag diag = {.ws = ws, .theme = ws->theme, .dim = v2f32(960, 700), .arena = arena, .view_arena = arena_alloc(), .animation = {.scroll_animation_rate = 1}}, *d = &diag;
+  UIShell_PickerDiag diag = {.ws = ws, .theme = ws->theme, .dim = v2f32(960, 700), .arena = arena, .view_arena = arena_alloc(), .animation = {.scroll_animation_rate = 1}, .font_size = 12}, *d = &diag;
   String8 start = str8_lit("###picker_start_button");
 
   PageCheck(uishell_picker_diag_state(d, UIShell_PickerShot_First) && uishell_picker_diag_shows(str8_lit("New in flotilla")) &&
@@ -421,14 +448,18 @@ uishell_picker_page_diagnostics(RD_WindowState *ws)
   PageCheck(uishell_parts_diag_same_color(uishell_parts_diag_box(str8_lit("###picker_harness=code_setting_value"))->text_color, uishell_parts_diag_text(str8_lit("Make a change"))->text_color) &&
             str8_match(ui_box_display_string(uishell_parts_diag_box(str8_lit("###picker_model=code_setting_value"))), str8_lit("opus"), 0), "Undo restores both choices");
 
-  uishell_picker_diag_state(d, UIShell_PickerShot_ChoseHarness);
-  B32 says_never = uishell_picker_diag_shows(str8_lit("never drawn, only chosen: the dispatch weights give it none for `code`"));
-  uishell_picker_diag_click(d, str8_lit("###picker_model=code_3_choice"));
+  uishell_picker_diag_state(d, UIShell_PickerShot_ModelMenu);
+  UI_Box *undrawn = uishell_parts_diag_box(str8_lit("###picker_3_line_0"));
+  B32 says_never = str8_find_needle(ui_box_display_string(undrawn), 0, str8_lit("never drawn, only chosen"), 0) == 0;
+  uishell_picker_diag_click(d, str8_lit("###picker_3_choice"));
   uishell_picker_diag_click(d, str8_lit("###picker_message_text"));
   uishell_picker_diag_type(d, str8_lit("Fix the resize"));
   uishell_picker_diag_click(d, start);
-  PageCheck(says_never && d->starts == 1 && str8_match(ui_box_display_string(uishell_parts_diag_box(str8_lit("###picker_model=code_setting_value"))), str8_lit("fable"), 0),
+  PageCheck(says_never && d->starts == 1 && uishell_picker_diag_shows(str8_lit("fable")),
             "a model that is never drawn says so, and can be chosen and started");
+
+  uishell_picker_diag_state(d, UIShell_PickerShot_ModelPicked);
+  PageCheck(uishell_picker_diag_shows(str8_lit("goes with opus")) && uishell_picker_diag_shows(str8_lit("your choice")), "a model brings its harness");
 
   uishell_picker_diag_state(d, UIShell_PickerShot_NothingChosen);
   {
@@ -442,6 +473,34 @@ uishell_picker_page_diagnostics(RD_WindowState *ws)
     PageCheck(str8_find_needle(str8(clip.bytes, clip.size), 0, str8_lit("Fix the resize"), 0) < clip.size, "Copy as command copies the start, with its message");
   }
 
+  //- Menus: over the page, closed by a choice, Escape or a press elsewhere.
+  {
+    String8 chip = str8_lit("###picker_model=code_chip"), menu = str8_lit("###picker_menu");
+    uishell_picker_diag_state(d, UIShell_PickerShot_ModelMenu);
+    Rng2F32 at = uishell_parts_diag_box(chip)->rect, rect = uishell_parts_diag_box(menu)->rect;
+    B32 under = rect.y0 >= at.y1 && rect.y1 <= d->dim.y;
+    uishell_picker_diag_key(d, WM_Key_Esc, 0);
+    B32 escaped = ui_box_is_nil(uishell_parts_diag_box(menu));
+    uishell_picker_diag_click(d, chip);
+    uishell_picker_diag_click(d, chip);
+    B32 again = ui_box_is_nil(uishell_parts_diag_box(menu));
+    uishell_picker_diag_click(d, chip);
+    uishell_picker_diag_click(d, str8_lit("###picker_work_3_tile"));
+    B32 elsewhere = ui_box_is_nil(uishell_parts_diag_box(menu)) && uishell_picker_diag_shows(str8_lit("What do you need done?"));
+    PageCheck(under && escaped && again && elsewhere, "a menu lies under its chip, and Escape, its chip or a press elsewhere closes it, which still does what it does there");
+    Vec2F32 full = d->dim;
+    d->dim.y = at.y1 + 2*d->font_size;
+    uishell_picker_diag_state(d, UIShell_PickerShot_ModelMenu);
+    PageCheck(uishell_parts_diag_box(menu)->rect.y1 <= uishell_parts_diag_box(chip)->rect.y0 && uishell_parts_diag_box(menu)->rect.y0 >= 0, "with no room under its chip it goes over it");
+    d->dim = full;
+  }
+
+  uishell_picker_diag_state(d, UIShell_PickerShot_ModelMenu);
+  uishell_picker_diag_click(d, str8_lit("###picker_0_choice"));
+  uishell_picker_diag_type(d, str8_lit("Fix it"));
+  PageCheck(str8_match(uishell_text_box_text(&d->view.message), str8_lit("Fix it"), 0), "after a choice by mouse, typing goes on in the message box");
+
+  uishell_picker_diag_state(d, UIShell_PickerShot_NothingChosen);
   uishell_picker_canned.texts = 14;
   uishell_picker_diag_click(d, str8_lit("###picker_work_0_tile"));
   B32 every_text = 1;
@@ -472,11 +531,14 @@ uishell_picker_page_diagnostics(RD_WindowState *ws)
   uishell_picker_diag_key(d, WM_Key_Return, 0);
   chosen = chosen && uishell_picker_diag_tab_to(d, str8_lit("###picker_harness=code_setting"));
   uishell_picker_diag_key(d, WM_Key_Return, 0);
-  chosen = chosen && uishell_picker_diag_tab_to(d, str8_lit("###picker_harness=code_0_choice"));
+  UI_Box *in[4] = {0};
+  for EachElement(i, in) { in[i] = uishell_picker_diag_reached(); uishell_picker_diag_key(d, WM_Key_Tab, 0); }
+  PageCheck(chosen && in[0]->parent == uishell_parts_diag_box(str8_lit("###picker_menu")) && in[1] != in[0] && in[2] == in[0] && in[3] == in[1], "the keyboard goes around in the menu it opened");
+  chosen = chosen && uishell_picker_diag_tab_to(d, str8_lit("###picker_0_choice"));
   uishell_picker_diag_key(d, WM_Key_Return, 0);
   chosen = chosen && uishell_picker_diag_reached() == uishell_parts_diag_box(str8_lit("###picker_harness=code_setting"));
   PageCheck(chosen && str8_match(ui_box_display_string(uishell_parts_diag_box(str8_lit("###picker_harness=code_setting_value"))), str8_lit("claude-code"), 0),
-            "the keyboard opens a value's choices, chooses one, and goes on from its row");
+            "it chooses one, and goes on from its row");
   {
     // From the top, Tab reaches each box once in order, and Shift+Tab goes back.
     UI_Box *root = uishell_parts_diag_box(str8_lit("###picker_page"));

@@ -741,7 +741,7 @@ typedef struct BinnacleGrid BinnacleGrid;
 
 #define WHEELHOUSE_PICKER_TOGGLE_OPTIONS 2
 
-// Open a chip's row among the options.
+// Open or close the menu of a chip's row, at the chip.
 #define WHEELHOUSE_PICKER_OPEN_CHIP 3
 
 #define WHEELHOUSE_PICKER_TOGGLE_ROW 4
@@ -760,6 +760,9 @@ typedef struct BinnacleGrid BinnacleGrid;
 
 // Show or hide what stands behind the trouble whose text is `value`.
 #define WHEELHOUSE_PICKER_TOGGLE_WHY 10
+
+// Close the menu that is open.
+#define WHEELHOUSE_PICKER_CLOSE_MENU 11
 
 // A node's content, new or changed: read it with wheelhouse_rich_delta_node.
 #define WHEELHOUSE_RICH_OP_UPSERT 0
@@ -2912,6 +2915,9 @@ typedef struct {
   uint32_t options;
   const WheelhousePickerRow *rows;
   size_t row_count;
+  // The row whose menu is open, from its chip when `at_chip`; NULL for none.
+  const WheelhousePickerRow *menu;
+  uint32_t at_chip;
   WheelhouseText changed;
   const WheelhousePickerTrouble *troubles;
   size_t trouble_count;
@@ -5331,7 +5337,7 @@ uint32_t wheelhouse_picker_show(WheelhouseCore *h,
                                 WheelhousePicker *out,
                                 char **error_out);
 
-// Do WHEELHOUSE_PICKER_CHOOSE_WORKFLOW to _TOGGLE_WHY in the picker in
+// Do WHEELHOUSE_PICKER_CHOOSE_WORKFLOW to _CLOSE_MENU in the picker in
 // `workspace`; 0, and why, when it can't be done.
 uint32_t wheelhouse_picker_act(WheelhouseCore *h,
                                WheelhouseWorkspaceId workspace,

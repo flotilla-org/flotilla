@@ -76,6 +76,16 @@ struct UIShell_PageFocus
   S32 step;
 };
 
+// A chip that shows a value, and an arrow that says it opens a menu.
+typedef struct UIShell_Chip UIShell_Chip;
+struct UIShell_Chip
+{
+  String8 label;
+  // The person's own, in the text's colour.
+  B32 picked;
+  B32 open;
+};
+
 typedef struct UIShell_TextBox UIShell_TextBox;
 struct UIShell_TextBox
 {
@@ -167,7 +177,30 @@ struct UIShell_Setting
   B32 own;
 };
 
-// One of the values a setting can take.
+// What was done to a setting this build.
+typedef struct UIShell_SettingSignal UIShell_SettingSignal;
+struct UIShell_SettingSignal
+{
+  // Opens or closes its menu, with uishell_menu_from(control, at).
+  B32 clicked;
+  UI_Key control;
+  UI_Key at;
+};
+
+// Which box a menu is open from, which its page keeps from frame to frame.
+typedef struct UIShell_MenuFrom UIShell_MenuFrom;
+struct UIShell_MenuFrom
+{
+  // What opens and closes it, and what in that it lies under or over.
+  UI_Key control;
+  UI_Key at;
+  // The keyboard opened it: it goes into the menu.
+  B32 enter;
+  // The text box that had the keys, which gets them back.
+  UI_Key typing;
+};
+
+// One of the values a menu offers.
 typedef struct UIShell_Choice UIShell_Choice;
 struct UIShell_Choice
 {

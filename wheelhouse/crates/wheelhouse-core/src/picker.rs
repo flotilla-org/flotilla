@@ -227,7 +227,9 @@ pub struct Form {
     replaced: Option<Replaced>,
     more: bool,
     options: bool,
+    /// The row whose menu is open, and whether from its chip.
     row: Option<String>,
+    at_chip: bool,
     /// The trouble whose reasons are shown, by its text.
     why: Option<String>,
     /// Counts the times a text changed other than by its typing.
@@ -259,6 +261,7 @@ impl Form {
             more: false,
             options: false,
             row: None,
+            at_chip: false,
             texts: 0,
             answer: None,
             known: None,
@@ -309,6 +312,7 @@ impl Form {
 
     pub fn choose_workflow(&mut self, workflow: &str, memory: &Memory) {
         self.go(self.project.clone(), Some(workflow.to_owned()), memory);
+        self.more = false;
     }
 
     /// Chooses `value` for row `key`, or for one of several values turns it on or off. A choice it
@@ -346,9 +350,7 @@ impl Form {
         }
         self.replaced =
             clashes.into_iter().next().filter(|_| !dropped.is_empty()).map(|clash| Replaced { before, dropped, reason: clash.reason });
-        if !many {
-            self.row = None;
-        }
+        self.row = None;
         self.texts += 1;
         self.leave_harnesses();
         Ok(())
@@ -412,15 +414,30 @@ impl Form {
 
     pub fn toggle_more(&mut self) {
         self.more = !self.more;
+        self.row = None;
     }
 
     pub fn toggle_options(&mut self) {
         self.options = !self.options;
         self.row = None;
+        self.more = false;
     }
 
     pub fn toggle_row(&mut self, key: &str) {
-        self.row = (self.row.as_deref() != Some(key)).then(|| key.to_owned());
+        self.open(key, false);
+    }
+
+    fn open(&mut self, key: &str, at_chip: bool) {
+        let held = self.row.as_deref() == Some(key) && self.at_chip == at_chip;
+        self.row = (!held).then(|| key.to_owned());
+        self.at_chip = at_chip;
+        self.more = false;
+    }
+
+    /// Closes the menu that is open.
+    pub fn close_menu(&mut self) {
+        self.row = None;
+        self.more = false;
     }
 
     /// Shows what stands behind the trouble that says `text`, or hides it again.
@@ -428,10 +445,9 @@ impl Form {
         self.why = (self.why.as_deref() != Some(text)).then(|| text.to_owned());
     }
 
-    /// Opens row `key` among the options, as its chip does.
-    pub fn open_row(&mut self, key: &str) {
-        self.options = true;
-        self.toggle_row(key);
+    /// Opens or closes row `key`'s menu at its chip.
+    pub fn toggle_chip(&mut self, key: &str) {
+        self.open(key, true);
     }
 
     /// The start `message` makes: refused while flotilla has not said that the present choices

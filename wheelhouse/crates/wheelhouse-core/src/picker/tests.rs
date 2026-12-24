@@ -233,6 +233,33 @@ fn a_model_picked_alone_brings_the_harness_that_goes_with_it() {
 }
 
 #[test]
+fn a_menu_opens_from_a_row_or_its_chip_and_closes_on_a_choice() {
+    let mut form = on("talk", &Memory::default());
+    let shown = |form: &Form| {
+        let view = form.view();
+        (
+            view.menu.map(|menu| menu.key),
+            view.at_chip,
+            view.more,
+            view.chips.iter().any(|chip| chip.open),
+            view.rows.iter().any(|row| row.open),
+        )
+    };
+    let model = || Some("model=code".to_owned());
+    form.toggle_chip("model=code");
+    assert_eq!(shown(&form), (model(), true, false, true, false));
+    form.toggle_row("model=code");
+    assert_eq!(shown(&form), (model(), false, false, false, true));
+    form.toggle_more();
+    assert_eq!(shown(&form), (None, false, true, false, false), "one at a time");
+    form.close_menu();
+    assert_eq!(shown(&form), (None, false, false, false, false));
+    form.toggle_chip("model=code");
+    form.choose("model=code", "opus", &Memory::default()).unwrap();
+    assert_eq!(shown(&form), (None, false, false, false, false));
+}
+
+#[test]
 fn the_chips_are_the_project_and_the_model_whatever_is_chosen() {
     let mut form = on("talk", &Memory::default());
     let chips = |form: &Form| form.view().chips.into_iter().map(|chip| (chip.key, chip.text)).collect::<Vec<_>>();

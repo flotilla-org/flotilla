@@ -87,6 +87,9 @@ pub struct PickerView {
     pub options: u32,
     pub rows: *const PickerRowView,
     pub row_count: usize,
+    /// The row whose menu is open, from its chip when `at_chip`; NULL for none.
+    pub menu: *const PickerRowView,
+    pub at_chip: u32,
     pub changed: Text,
     pub troubles: *const PickerTroubleView,
     pub trouble_count: usize,
@@ -102,7 +105,7 @@ pub struct PickerView {
 pub const WHEELHOUSE_PICKER_CHOOSE_WORKFLOW: u32 = 0;
 pub const WHEELHOUSE_PICKER_TOGGLE_MORE: u32 = 1;
 pub const WHEELHOUSE_PICKER_TOGGLE_OPTIONS: u32 = 2;
-/// Open a chip's row among the options.
+/// Open or close the menu of a chip's row, at the chip.
 pub const WHEELHOUSE_PICKER_OPEN_CHIP: u32 = 3;
 pub const WHEELHOUSE_PICKER_TOGGLE_ROW: u32 = 4;
 pub const WHEELHOUSE_PICKER_CHOOSE: u32 = 5;
@@ -114,6 +117,8 @@ pub const WHEELHOUSE_PICKER_RESTORE: u32 = 8;
 pub const WHEELHOUSE_PICKER_RETRY: u32 = 9;
 /// Show or hide what stands behind the trouble whose text is `value`.
 pub const WHEELHOUSE_PICKER_TOGGLE_WHY: u32 = 10;
+/// Close the menu that is open.
+pub const WHEELHOUSE_PICKER_CLOSE_MENU: u32 = 11;
 
 /// Answers a picker's `flotilla convoy preview` in place of running it: 1
 /// with the document in `answer`, or 0 with why there is none. Borrowed
@@ -154,6 +159,8 @@ struct Shown {
     chips: Vec<PickerChipView>,
     choices: Vec<Vec<PickerChoiceView>>,
     rows: Vec<PickerRowView>,
+    menu_choices: Vec<PickerChoiceView>,
+    menu: Option<PickerRowView>,
     troubles: Vec<PickerTroubleView>,
 }
 
@@ -204,7 +211,10 @@ impl Shown {
             choices: choices.as_ptr(),
             choice_count: choices.len(),
         };
+        let menu_choices: Vec<_> = view.menu.iter().flat_map(|row| row.choices.iter().map(choice)).collect();
         Self {
+            menu: view.menu.as_ref().map(|menu| row((menu, &menu_choices))),
+            menu_choices,
             tiles: view.tiles.iter().map(tile).collect(),
             others: view.others.iter().map(tile).collect(),
             chips: view.chips.iter().map(chip).collect(),
@@ -219,6 +229,7 @@ impl Shown {
     fn lend(&self) -> PickerView {
         let view = &self.view;
         debug_assert_eq!(self.choices.len(), self.rows.len());
+        debug_assert_eq!(self.menu_choices.len(), self.menu.as_ref().map_or(0, |menu| menu.choice_count));
         PickerView {
             heading: Text::borrowed(&view.heading),
             tiles: self.tiles.as_ptr(),
@@ -233,6 +244,8 @@ impl Shown {
             options: view.options as u32,
             rows: self.rows.as_ptr(),
             row_count: self.rows.len(),
+            menu: self.menu.as_ref().map_or(ptr::null(), ptr::from_ref),
+            at_chip: view.at_chip as u32,
             changed: Text::borrowed(&view.changed),
             troubles: self.troubles.as_ptr(),
             trouble_count: self.troubles.len(),
@@ -363,7 +376,7 @@ pub unsafe extern "C" fn wheelhouse_picker_show(
     .is_some() as u32
 }
 
-/// Do WHEELHOUSE_PICKER_CHOOSE_WORKFLOW to _TOGGLE_WHY in the picker in
+/// Do WHEELHOUSE_PICKER_CHOOSE_WORKFLOW to _CLOSE_MENU in the picker in
 /// `workspace`; 0, and why, when it can't be done.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_picker_act(
@@ -386,7 +399,7 @@ pub unsafe extern "C" fn wheelhouse_picker_act(
             WHEELHOUSE_PICKER_CHOOSE_WORKFLOW => form.choose_workflow(&key, memory),
             WHEELHOUSE_PICKER_TOGGLE_MORE => form.toggle_more(),
             WHEELHOUSE_PICKER_TOGGLE_OPTIONS => form.toggle_options(),
-            WHEELHOUSE_PICKER_OPEN_CHIP => form.open_row(&key),
+            WHEELHOUSE_PICKER_OPEN_CHIP => form.toggle_chip(&key),
             WHEELHOUSE_PICKER_TOGGLE_ROW => form.toggle_row(&key),
             WHEELHOUSE_PICKER_CHOOSE => form.choose(&key, &value, memory)?,
             WHEELHOUSE_PICKER_TYPE => form.type_text(&key, &value),
@@ -394,6 +407,7 @@ pub unsafe extern "C" fn wheelhouse_picker_act(
             WHEELHOUSE_PICKER_RESTORE => form.restore(),
             WHEELHOUSE_PICKER_RETRY => form.retry(),
             WHEELHOUSE_PICKER_TOGGLE_WHY => form.toggle_why(&value),
+            WHEELHOUSE_PICKER_CLOSE_MENU => form.close_menu(),
             _ => return Err(format!("no picker act {act}")),
         }
         picker.changed = true;

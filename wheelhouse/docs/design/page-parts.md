@@ -67,11 +67,11 @@ of measurements. The table of what each look sets is `LOOKS` in
 | Quiet button | `uishell_button_quiet` | Text, with a wash under the pointer |
 | Icon button | `uishell_button_icon`, `uishell_button_icon_width` | An icon, or a sign the text font has, with a wash under the pointer or while it is on, a short text after it (its key), and a tooltip |
 | Handle | `uishell_handle` | A grip, and the name of what it drags where it has room |
-| Chip | `uishell_chip` | What is chosen, with an arrow that opens its list |
+| Chip | `uishell_chip`, `uishell_chip_value` | What is chosen, with an arrow that opens its menu |
 | Tab | `uishell_tab` | One of a row that narrows what is under it; the one on is washed |
 | Tile | `uishell_tile` | A larger button: a title and one line under it, with a subtle edge, or the accent's when selected |
-| Setting | `uishell_setting`, `uishell_setting_text` | A row of a card: what a value is, what it is now and where that comes from; opened for its choices, or typed in place. The source goes under the value on a narrow card |
-| Choice | `uishell_choice` | One of an open setting's choices, with a note; dimmed, it can still be chosen unless `refused` |
+| Setting | `uishell_setting`, `uishell_setting_text` | A row of a card: what a value is, what it is now and where that comes from; its choices in a menu, or typed in place.  The source goes under the value on a narrow card. A row is as tall whatever it says |
+| Menu of choices | `uishell_menu_from`, `uishell_menu_choices`, `uishell_menu_dismissed` | What a chip or a setting opens: its choices, each with a note; dimmed, one can still be chosen unless `refused`. It goes over what it is open from when there is more room there, and scrolls past that room. A choice, Escape or a press elsewhere closes it, and the keyboard goes back where it was |
 | Text, link | `uishell_text`, `uishell_link` | Wrapped text, and text that acts after it |
 | Menu | `uishell_menu_rect`, `uishell_menu`, `uishell_menu_row`, `uishell_menu_rule` | Raised and edged, a small gap from the box or chip it opens from, with flat rows, a line of secondary text per row, and dimmed rows that can still be chosen |
 | List row | `uishell_list_row` | One row of a list a person searches ([lists.md](lists.md)): an icon, a label with what the query found marked, a line about it where the row is tall enough, and for a setting its value with what changes it: a field, a switch, a slider or a button. Unlike the other parts it fills the width and height set for it, as the list's row height is a setting |
@@ -89,4 +89,5 @@ leaves it ringed until Enter. Give a text box the page's `UIShell_PageFocus`
 for this, and use `uishell_page_focus` to move the keys to a box.
 
 Parts are built in the order they should draw: a menu that opens over a
-card is built before the card.
+card is built before the card. `uishell_menu_choices` finds the box it is open
+from where the last frame had it, so it is built first of all.
