@@ -598,6 +598,28 @@ async fn an_earlier_launch_that_cannot_be_read_holds_up_its_own_crews_messages_a
     role.received_once_by(&moved, &["to-the-moved"]).await;
 }
 
+// Behaviour: a host that can't read the ended launch of a crew moved off it still delivers its other
+// crews' messages, and what waits there for the moved crew is taken up at the other host, once.
+#[tokio::test(start_paused = true)]
+async fn a_host_that_cannot_read_a_moved_crews_ended_launch_serves_its_other_crews() {
+    let mut role = Move::ready(TERMINAL, LONG_TURNS).await;
+    let (first, _) = role.launched(&role.old.fleet).await;
+    role.queue_behind_a_turn(&["waiting"]).await;
+    role.roll().await;
+    let new = role.new.stop().await;
+    role.old.fleet.wait_logged("agent_session", &first, "Ended").await;
+    (role.old.fleet, _) = with_session_state(role.old.fleet, &first, "zz").await;
+    let other = role.old.fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    launched(&role.old.fleet, &other, "").await;
+    tell(&role.old.fleet, &other, "to-the-other", "Carry on.").await;
+    let settled = |row: &Row| text(row, "resource.name").ends_with("/message:to-the-other") && text(row, "state") == "Settled";
+    role.old.fleet.wait_row("the other crew's message received", "message", "", settled).await;
+    assert_eq!(status(&role.old.fleet, "waiting").await.0, "Pending");
+    role.new = new.start().await;
+    let (moved, _) = role.launched(&role.new).await;
+    role.received_once_by(&moved, &["waiting"]).await;
+}
+
 // Behaviour: a launch that could not read its crew's memory files says so, and does not go on to
 // say they are restored.
 #[tokio::test(start_paused = true)]
