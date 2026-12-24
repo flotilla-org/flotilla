@@ -67,6 +67,9 @@ pub struct CrewProgress {
     pub tool_at: Option<DateTime<Utc>>,
     pub output_at: Option<DateTime<Utc>>,
     pub prompt_submit_at: Option<DateTime<Utc>>,
+    /// How many prompts were submitted to it: tells one submitted after a turn was typed from one
+    /// before it where both carry one instant.
+    pub prompts: u64,
     /// The latest hook of any kind: evidence the hooks are wired, not progress.
     pub hook_at: Option<DateTime<Utc>>,
 }
@@ -151,9 +154,15 @@ impl ProgressFacts {
 
     /// A prompt was submitted to the agent at `at`.
     pub fn prompt_submit(&self, session: &str, at: DateTime<Utc>) {
-        if self.record(session, "prompt-submit", at, |progress| &mut progress.prompt_submit_at) {
-            self.turn_evidence(session);
-        }
+        self.sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entry(session.to_owned())
+            .or_insert_with(|| self.empty())
+            .progress
+            .prompts += 1;
+        self.record(session, "prompt-submit", at, |progress| &mut progress.prompt_submit_at);
+        self.turn_evidence(session);
     }
 
     /// The harness's hook reported at `at`.
@@ -179,6 +188,7 @@ impl ProgressFacts {
                 tool_at: None,
                 output_at: None,
                 prompt_submit_at: None,
+                prompts: 0,
                 hook_at: None,
             },
             output_digest: None,
@@ -241,20 +251,23 @@ impl AgentActivityView {
             })
     }
 
-    /// Whether the agent took up a turn submitted at `submitted`: it began working after it,
+    /// Whether the agent took up a turn submitted at `submitted`, when this daemon had seen
+    /// `prompts` prompts submitted to it: another was submitted since, it began working after it,
     /// its hooks recorded a change of activity after it (a turn it already finished, as a daemon
     /// started since reads it), or this daemon saw a prompt submitted or a tool called after it.
     /// A screen read is not counted: a redraw can show a change the agent never made, and an Idle
     /// recorded before the submission is no change. An ended session takes no receipt, so its
     /// end confirms nothing.
-    pub fn took_up_after(&self, submitted: DateTime<Utc>) -> bool {
+    pub fn took_up_after(&self, submitted: DateTime<Utc>, prompts: u64) -> bool {
         self.working_since().is_some_and(|since| since > submitted)
             || (self.reading.ended.is_none()
                 && !self.from_screen()
                 && self.reading.activity.is_some()
                 && self.reading.activity_since.is_some_and(|since| since > submitted))
             || self.progress.is_some_and(|progress| {
-                progress.prompt_submit_at.is_some_and(|at| at > submitted) || progress.tool_at.is_some_and(|at| at > submitted)
+                progress.prompts > prompts
+                    || progress.prompt_submit_at.is_some_and(|at| at > submitted)
+                    || progress.tool_at.is_some_and(|at| at > submitted)
             })
     }
 
@@ -347,7 +360,7 @@ pub fn crew_attention_reason(session: &TerminalRead) -> Option<String> {
 mod tests {
     use flotilla_protocol::{AgentActivity, AgentSessionEnd, AgentSessionReading, CrewAttention, LifecycleReading};
 
-    use super::{crew_attention, home_current, AgentActivityView, HOME_HEARD_WITHIN};
+    use super::{crew_attention, home_current, AgentActivityView, ProgressFacts, HOME_HEARD_WITHIN};
     use crate::{
         terminal_reads::{sample, TerminalRead},
         ScreenObstruction, TerminalAttention, TerminalAttentionSource, TerminalAttentionState,
@@ -386,6 +399,26 @@ mod tests {
         assert!(home_current(Some(now - HOME_HEARD_WITHIN + chrono::Duration::seconds(1)), now));
         assert!(!home_current(Some(now - HOME_HEARD_WITHIN), now));
         assert!(!home_current(None, now));
+    }
+
+    // #5356: a turn can be submitted in the instant the turn before it ended, and taken up in that
+    // instant too. Only a prompt seen since tells that it was: the activity at that instant may be
+    // the earlier turn's.
+    #[test]
+    fn a_turn_taken_up_in_the_instant_it_was_submitted_is_told_by_its_prompt() {
+        let submitted = crate::clock::fixed();
+        let facts = ProgressFacts::new(submitted - chrono::Duration::hours(1));
+        let took_up = |activity, prompts| {
+            let view = AgentActivityView { progress: Some(facts.get("launch")), ..agent(activity, true) };
+            view.took_up_after(submitted, prompts)
+        };
+        facts.prompt_submit("launch", submitted);
+        let before = facts.get("launch").prompts;
+        assert!(!took_up(AgentActivity::Working, before), "an earlier turn began at that instant");
+        assert!(!took_up(AgentActivity::Idle, before), "an earlier turn ended at that instant");
+        facts.prompt_submit("launch", submitted);
+        assert!(took_up(AgentActivity::Working, before));
+        assert!(took_up(AgentActivity::Idle, before), "over already");
     }
 
     #[test]

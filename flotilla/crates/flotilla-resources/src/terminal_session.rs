@@ -201,8 +201,15 @@ impl TerminalAttention {
 
     /// Whether persisting `incoming` would add information. Hook observations
     /// take precedence while fresh; identical observations are rate-limited.
+    /// A hook is stamped as it arrives, so of two at one instant the later to
+    /// arrive is the newer: a turn can start in the instant the last one ended.
+    /// A screen is stamped before it is read, and adds nothing to its instant.
     pub fn should_replace_with(&self, incoming: &Self) -> bool {
-        if incoming.as_of <= self.as_of {
+        let newer = match incoming.source {
+            TerminalAttentionSource::Hook => incoming.as_of >= self.as_of,
+            TerminalAttentionSource::Screen => incoming.as_of > self.as_of,
+        };
+        if !newer {
             return false;
         }
         if self.source == TerminalAttentionSource::Hook
@@ -317,6 +324,18 @@ mod tests {
         let screen = attention(TerminalAttentionState::Working, TerminalAttentionSource::Screen, 10);
 
         assert!(!hook.should_replace_with(&screen));
+    }
+
+    // #5356: a turn's end and the next turn's start can carry one instant.
+    #[test]
+    fn of_two_hooks_at_one_instant_the_later_to_arrive_stands() {
+        use TerminalAttentionSource::{Hook, Screen};
+        use TerminalAttentionState::{Idle, Working};
+        let idle = attention(Idle, Hook, 1);
+        assert!(idle.should_replace_with(&attention(Working, Hook, 1)));
+        assert!(!idle.should_replace_with(&attention(Idle, Hook, 1)), "the same again adds nothing");
+        assert!(!idle.should_replace_with(&attention(Working, Hook, 0)), "an earlier hook is older");
+        assert!(!idle.should_replace_with(&attention(Working, Screen, 1)), "a screen read may have begun before the hook");
     }
 
     #[test]
