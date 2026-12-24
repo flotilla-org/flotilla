@@ -91,14 +91,17 @@ fn a_push_brings_any_vessel_to_its_layer_and_repeats_nothing(tc: hegel::TestCase
             let generation = Generation::draw(&tc);
             let tool = generation.tool(&host, &vessel);
             let blocked = tc.draw(gs::booleans()).then(|| vessel.join("bin").join(generation.files.keys().next_back().unwrap()));
-            // A directory in a file's place refuses that file, after those before it were sent.
+            // A directory in a file's place refuses that file, after those before it were sent. The
+            // vessel's own file, set aside meanwhile, is back before the next push.
+            let aside = directory.path().join("aside");
             if let Some(blocked) = &blocked {
-                let _ = std::fs::remove_file(blocked);
+                let _ = std::fs::rename(blocked, &aside);
                 std::fs::create_dir_all(blocked.join("occupied")).unwrap();
             }
             let pushed = runner.push_tools(std::slice::from_ref(&tool)).await;
             if let Some(blocked) = &blocked {
                 std::fs::remove_dir_all(blocked).unwrap();
+                let _ = std::fs::rename(&aside, blocked);
             }
             if blocked.is_none() {
                 pushed.unwrap();
