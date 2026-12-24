@@ -486,7 +486,7 @@ class Namespace implements Provider {
           provider_error: `${image.ref} for ${ref}`,
         });
     }
-    await this.imageUsers.read(
+    const imageUser = await this.imageUsers.read(
       request.image_digest,
       platform,
       request.image_pull ?? undefined,
@@ -497,6 +497,7 @@ class Namespace implements Provider {
       platform,
       image_digest: request.image_digest,
       tools_digest: request.tools_digest,
+      ...(imageUser !== undefined && { image_user: imageUser }),
     };
   }
 
@@ -547,10 +548,7 @@ class Namespace implements Provider {
     };
     if (request.caller != null) labels[CALLER] = request.caller;
     if (this.ownership === "shared_account") labels[OWNER] = this.name;
-    const imageUser = await this.imageUsers.read(
-      request.prepared.image_digest,
-      request.prepared.platform,
-    );
+    const imageUser = request.prepared.image_user ?? undefined;
     const imageUserValue = imageUserTag(imageUser, LABEL_BYTES);
     if (imageUserValue !== undefined) labels[IMAGE_USER] = imageUserValue;
     // Namespace names must be unique, and a label may be provisioned again.

@@ -581,13 +581,14 @@ impl Provider for Daytona {
                     }
                     _ => None,
                 };
-                self.image_users.read(&r.image_digest, &platform, minted.as_ref().or(r.image_pull.as_ref())).await;
+                let image_user = self.image_users.read(&r.image_digest, &platform, minted.as_ref().or(r.image_pull.as_ref())).await;
                 Ok(Prepared {
                     provider: self.name.clone(),
                     id: snapshot_name,
                     platform,
                     image_digest: r.image_digest,
                     tools_digest: r.tools_digest,
+                    image_user,
                 })
             }
             "error" | "build_failed" => Err(refused(format!(
@@ -612,7 +613,7 @@ impl Provider for Daytona {
         if self.ownership == Ownership::SharedAccount {
             labels.insert(OWNER_TAG, &self.name);
         }
-        let image_user = self.image_users.read(&r.prepared.image_digest, &r.prepared.platform, None).await;
+        let image_user = r.prepared.image_user.clone();
         let image_user_tag = image_user::tag(image_user.as_deref(), usize::MAX);
         labels.extend(image_user_tag.as_deref().map(|user| (image_user::TAG, user)));
         let mut body = json!({

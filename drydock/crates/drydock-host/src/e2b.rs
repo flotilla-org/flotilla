@@ -822,8 +822,15 @@ impl Provider for E2b {
         if !template.as_ref().is_some_and(|t| t.builds.iter().any(|b| &*b.status == "ready")) {
             self.build(&r, &base, &name, template.as_ref(), c).await?;
         }
-        self.image_users.read(&r.image_digest, &platform, r.image_pull.as_ref()).await;
-        Ok(Prepared { provider: self.name.clone(), id: name, platform, image_digest: r.image_digest, tools_digest: r.tools_digest })
+        let image_user = self.image_users.read(&r.image_digest, &platform, r.image_pull.as_ref()).await;
+        Ok(Prepared {
+            provider: self.name.clone(),
+            id: name,
+            platform,
+            image_digest: r.image_digest,
+            tools_digest: r.tools_digest,
+            image_user,
+        })
     }
     /// One create, answered with the row E2B returns: its id and tokens, and
     /// no state. The label is the client's, as the request gave it.
@@ -833,7 +840,7 @@ impl Provider for E2b {
         if self.ownership == Ownership::SharedAccount {
             metadata.insert(PROVIDER_TAG.to_owned(), self.name.clone());
         }
-        let image_user = self.image_users.read(&r.prepared.image_digest, &r.prepared.platform, None).await;
+        let image_user = r.prepared.image_user.clone();
         metadata.extend(image_user::tag(image_user.as_deref(), usize::MAX).map(|user| (image_user::TAG.to_owned(), user)));
         let body = NewSandbox {
             template: &r.prepared.id,
@@ -1071,15 +1078,10 @@ mod tests {
         answers: Mutex<Vec<(u16, &'static str)>>,
         asked: Mutex<Vec<(String, String, serde_json::Value)>>,
         envd_tokens: Mutex<Vec<Option<String>>>,
-        /// The registry images are read from.
-        registry: image_user::testing::Content,
     }
     #[async_trait]
     impl HttpClient for Script {
-        async fn execute(&self, request: reqwest::Request, label: &ChannelLabel) -> std::result::Result<http::Response<Bytes>, String> {
-            if request.url().host_str() == Some("registry.test") {
-                return self.registry.execute(request, label).await;
-            }
+        async fn execute(&self, request: reqwest::Request, _: &ChannelLabel) -> std::result::Result<http::Response<Bytes>, String> {
             let body = request.body().and_then(|b| b.as_bytes()).and_then(|b| serde_json::from_slice(b).ok()).unwrap_or_default();
             if let Some(breach) = contract_breach(request.method().as_str(), request.url().path(), &body) {
                 panic!("{breach}");
@@ -1124,16 +1126,14 @@ mod tests {
     #[tokio::test]
     async fn provision_is_one_create_tagged_by_ownership() {
         for (ownership, tags) in [(Ownership::SharedAccount, 3), (Ownership::OwnedAccount, 2)] {
-            let mut script = Script { answers: Mutex::new(vec![(201, CREATED)]), ..Script::default() };
-            let image = script.registry.index(&[("amd64", serde_json::json!({"config": {"User": "crew"}}))]);
-            let script = Arc::new(script);
-            let e2b = configure(ownership, serde_json::json!({"team_id": "team"}), script.clone()).await.unwrap();
+            let (e2b, script) = e2b(ownership, vec![(201, CREATED)]).await;
             let prepared = Prepared {
                 provider: "e2b-a".into(),
                 id: "drydock-tmpl".into(),
                 platform: platform(),
-                image_digest: image,
+                image_digest: "img".into(),
                 tools_digest: "tools".into(),
+                image_user: Some("crew".into()),
             };
             let size = Size { cpus: 1.0, memory_bytes: 1 << 30, disk_bytes: Some(1 << 30) };
             let request = ProvisionRequest {

@@ -13,10 +13,8 @@ import type { Types } from "./provider.js";
 
 /** The tag an environment keeps its image's declared user under. */
 export const IMAGE_USER = "drydock.image-user";
-/** The tag's value for an image that declares no user; no user encodes to it. */
+/** The tag's value for an image that declares no user. */
 const NONE = "_";
-/** The longest one read may hold up a prepare or a provision. */
-const LIMIT_MS = 15_000;
 
 /** The users images declare, each read from its registry once. */
 export class ImageUsers {
@@ -27,8 +25,8 @@ export class ImageUsers {
   /**
    * The user the image `reference` declares for `platform`, as it writes it,
    * empty when it declares none; undefined when its config cannot be read.
-   * Only a prepare is given `pull`, the login to a private image's registry;
-   * the provision after it finds what it read.
+   * Read at prepare, which alone is given `pull`, the login to a private
+   * image's registry; the prepared form carries it to the provision.
    */
   async read(
     reference: string,
@@ -38,12 +36,9 @@ export class ImageUsers {
     const key = JSON.stringify([reference, platform.os, platform.architecture]);
     const known = this.known.get(key);
     if (known !== undefined) return known;
-    const signal = AbortSignal.timeout(LIMIT_MS);
-    const fetcher: Fetch = (url, init) =>
-      this.fetcher(url, { ...init, signal });
     try {
       const image = parseImageRef(reference);
-      const registry = new Registry(image.registry, pull, fetcher);
+      const registry = new Registry(image.registry, pull, this.fetcher);
       const manifest = await registry.platformManifest(image, platform);
       const bytes = await registry.config(image.repository, manifest);
       const user = declared(JSON.parse(bytes.toString("utf8")));
@@ -66,32 +61,19 @@ function declared(config: any): string {
 }
 
 /**
- * `user` as a tag value: letters, digits, `.` and `-` as they are, any other
- * byte as `_` and two hex digits. Undefined when it is not known, or takes
- * more than the vendor's `limit` bytes.
+ * `user` as a tag value, as it is. Undefined when it is not known, takes more
+ * than the vendor's `limit` bytes, or would read back as "declares none".
  */
 export function imageUserTag(
   user: string | undefined,
   limit: number,
 ): string | undefined {
-  if (user === undefined) return undefined;
-  const encoded = [...Buffer.from(user)].map((byte) => {
-    const character = String.fromCharCode(byte);
-    return /[A-Za-z0-9.-]/.test(character)
-      ? character
-      : `_${byte.toString(16).padStart(2, "0")}`;
-  });
-  const value = encoded.join("") || NONE;
-  return value.length <= limit ? value : undefined;
+  if (user === undefined || user === NONE) return undefined;
+  const value = user || NONE;
+  return Buffer.byteLength(value) <= limit ? value : undefined;
 }
 
-/** The user `imageUserTag` made `value` of; undefined for a value it never makes. */
+/** The user `imageUserTag` made `value` of. */
 export function taggedImageUser(value: string | undefined): string | undefined {
-  if (value === undefined) return undefined;
-  if (value === NONE) return "";
-  const bytes = [...value.matchAll(/_([0-9a-f]{2})|([^_])/gs)].map((match) =>
-    match[1] ? parseInt(match[1], 16) : match[2].charCodeAt(0),
-  );
-  const user = Buffer.from(bytes).toString("utf8");
-  return user && imageUserTag(user, Infinity) === value ? user : undefined;
+  return value === NONE ? "" : value;
 }

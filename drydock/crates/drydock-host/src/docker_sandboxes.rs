@@ -438,13 +438,14 @@ impl Provider for DockerSandboxes {
         if r.image_pull.is_some() {
             return Err(refused("Docker Sandboxes pulls public images only: its API takes no registry credential"));
         }
-        self.image_users.read(&r.image_digest, &platform, None).await;
+        let image_user = self.image_users.read(&r.image_digest, &platform, None).await;
         Ok(Prepared {
             provider: self.name.clone(),
             id: r.image_digest.clone(),
             platform,
             image_digest: r.image_digest,
             tools_digest: r.tools_digest,
+            image_user,
         })
     }
     /// One create, answered with Docker's row. The owner tag goes on only on a
@@ -458,7 +459,7 @@ impl Provider for DockerSandboxes {
         if self.ownership == Ownership::SharedAccount {
             labels.insert(OWNER_TAG, &self.name);
         }
-        let image_user = self.image_users.read(&r.prepared.image_digest, &r.prepared.platform, None).await;
+        let image_user = r.prepared.image_user.clone();
         let image_user_tag = image_user::tag(image_user.as_deref(), LABEL_BYTES);
         labels.extend(image_user_tag.as_deref().map(|user| (image_user::TAG, user)));
         let body = json!({

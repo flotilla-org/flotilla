@@ -343,6 +343,7 @@ impl Provider for Reference {
             platform,
             image_digest: r.image_digest,
             tools_digest: r.tools_digest.clone(),
+            image_user: None,
         });
         Ok(Prepared { tools_digest: r.tools_digest, ..prepared.clone() })
     }

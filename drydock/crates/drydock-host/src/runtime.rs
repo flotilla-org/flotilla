@@ -502,8 +502,15 @@ impl Provider for Runtime {
             let image: Image = self.api.call(Method::POST, self.api.url(&["images"])?, Body::json(&body)?, c).await?;
             self.await_build(&image.id, c).await?;
         }
-        self.image_users.read(&r.image_digest, &platform, r.image_pull.as_ref()).await;
-        Ok(Prepared { provider: self.name.clone(), id: name, platform, image_digest: r.image_digest, tools_digest: r.tools_digest })
+        let image_user = self.image_users.read(&r.image_digest, &platform, r.image_pull.as_ref()).await;
+        Ok(Prepared {
+            provider: self.name.clone(),
+            id: name,
+            platform,
+            image_digest: r.image_digest,
+            tools_digest: r.tools_digest,
+            image_user,
+        })
     }
     /// One create, answered with Runtime's row. The owner tag goes on only on
     /// a shared account.
@@ -520,7 +527,7 @@ impl Provider for Runtime {
         if self.ownership == Ownership::SharedAccount {
             labels.insert(OWNER_TAG, &self.name);
         }
-        let image_user = self.image_users.read(&r.prepared.image_digest, &r.prepared.platform, None).await;
+        let image_user = r.prepared.image_user.clone();
         let image_user_tag = image_user::tag(image_user.as_deref(), LABEL_LIMIT);
         labels.extend(image_user_tag.as_deref().map(|user| (image_user::TAG, user)));
         let body = json!({
@@ -747,22 +754,33 @@ mod tests {
 
     // Provision is one create, answered with Runtime's row as it stands. The
     // owner tag goes on only on a shared account; persistence is the setting.
-    // The user the image declares is reported and recorded with the sandbox.
+    // The user the image declares is reported and recorded with the sandbox. A
+    // private image's is learned at its prepare, which alone has a login, and a
+    // host restarted since provisions with it.
     #[tokio::test]
     async fn provision_is_one_create_tagged_by_ownership() {
         for (ownership, tags) in [(Ownership::SharedAccount, 3), (Ownership::OwnedAccount, 2)] {
-            let mut script = Script { answers: Mutex::new(vec![(201, STARTING)]), ..Script::default() };
+            let answers = vec![
+                (200, r#"{"data":[],"nextCursor":null}"#),
+                (201, r#"{"id":"img1","state":"queued"}"#),
+                (200, r#"{"id":"img1","state":"ready"}"#),
+                (201, STARTING),
+            ];
+            let mut script = Script { answers: Mutex::new(answers), ..Script::default() };
+            script.registry.private = true;
             let digest = &script.registry.index(&[("amd64", json!({"config": {"User": "1000:1000"}}))]);
             let script = Arc::new(script);
-            let runtime = configure(ownership, json!({}), script.clone()).await.unwrap();
-            let prepared = Prepared {
-                provider: "rt".into(),
-                id: image_name(digest, &platform()),
-                platform: platform(),
-                image_digest: digest.clone(),
-                tools_digest: "tools".into(),
-            };
             let size = Size { cpus: 1.0, memory_bytes: GIB, disk_bytes: Some(4 * GIB) };
+            let prepare = PrepareRequest {
+                image_digest: digest.clone(),
+                platform: None,
+                size: size.clone(),
+                route: None,
+                tools_digest: "tools".into(),
+                image_pull: Some(RegistryCredential { username: "bot".into(), secret: Secret::new("pull") }),
+            };
+            let prepared = configure(ownership, json!({}), script.clone()).await.unwrap().prepare(prepare, &key()).await.unwrap();
+            let runtime = configure(ownership, json!({}), script.clone()).await.unwrap();
             let request = ProvisionRequest {
                 caller: None,
                 label: "crew-1".into(),
@@ -776,8 +794,8 @@ mod tests {
             assert_eq!((e.id.as_str(), e.label.as_deref(), &e.state), (ID, Some("crew-1"), &kit::starting()));
             assert_eq!((e.image_user.as_deref(), e.vendor.unwrap().state.as_str()), (Some("1000:1000"), "starting"));
             let asked = script.asked.lock().unwrap();
-            assert_eq!(asked.len(), 1);
-            let (method, target, body) = &asked[0];
+            assert_eq!(asked.len(), 4);
+            let (method, target, body) = &asked[3];
             assert_eq!((method.as_str(), target.as_str()), ("POST", "/v1/sandboxes"));
             let labels = body["labels"].as_object().unwrap();
             assert_eq!((labels.len(), labels[LABEL_TAG].as_str()), (tags, Some("crew-1")));

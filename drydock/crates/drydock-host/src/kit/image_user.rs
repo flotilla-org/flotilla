@@ -9,7 +9,6 @@ use rigging_http_client::HttpClient;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex, PoisonError},
-    time::Duration,
 };
 
 /// The tag an environment keeps its image's declared user under. Lowercase
@@ -18,8 +17,6 @@ pub const TAG: &str = "drydock.image-user";
 /// The tag's value for an image that declares no user, which not every vendor
 /// can hold as an empty one. No user encodes to it.
 const NONE: &str = "_";
-/// The longest one read may hold up a prepare or a provision.
-const LIMIT: Duration = Duration::from_secs(15);
 
 /// The users images declare, each read from its registry once.
 pub struct ImageUsers {
@@ -37,15 +34,14 @@ impl ImageUsers {
     }
     /// The user the image `reference` declares for `platform`, as it writes
     /// it, empty when it declares none; none when its config cannot be read.
-    /// Only a prepare is given `pull`, the login to a private image's
-    /// registry; the provision after it finds what it read.
+    /// Read at prepare, which alone is given `pull`, the login to a private
+    /// image's registry; the prepared form carries it to the provision.
     pub async fn read(&self, reference: &str, platform: &Platform, pull: Option<&RegistryCredential>) -> Option<String> {
         let key = (reference.to_owned(), platform.to_string());
         if let Some(user) = self.known.lock().unwrap_or_else(PoisonError::into_inner).get(&key) {
             return Some(user.clone());
         }
-        let read = tokio::time::timeout(LIMIT, self.config_user(reference, platform, pull.cloned())).await;
-        match read.unwrap_or_else(|_| Err(ProtocolError::unavailable(format!("no answer within {LIMIT:?}"), None))) {
+        match self.config_user(reference, platform, pull.cloned()).await {
             Ok(user) => {
                 self.known.lock().unwrap_or_else(PoisonError::into_inner).insert(key, user.clone());
                 Some(user)
@@ -211,8 +207,7 @@ mod tests {
         assert!(users.known.lock().unwrap().is_empty());
     }
 
-    // A private image's user is read with the login its prepare brings, and the provision after
-    // it, which brings none, finds it.
+    // A private image's user is read with the login its prepare brings.
     #[tokio::test]
     async fn a_private_images_user_is_read_at_its_prepare() {
         let mut content = Content { private: true, ..Content::default() };
@@ -221,7 +216,6 @@ mod tests {
         assert_eq!(users.read(&image, &linux("amd64"), None).await, None);
         let pull = RegistryCredential { username: "bot".into(), secret: Secret::new("pull") };
         assert_eq!(users.read(&image, &linux("amd64"), Some(&pull)).await.as_deref(), Some("crew"));
-        assert_eq!(users.read(&image, &linux("amd64"), None).await.as_deref(), Some("crew"));
     }
 
     // A tag reads back as the user it was made of, "declares none" included, in characters every

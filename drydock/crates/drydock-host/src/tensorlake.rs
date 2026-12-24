@@ -701,7 +701,14 @@ impl Provider for Tensorlake {
         if !self.image_exists(&name, c).await? {
             self.build(&r, &base, &name, c).await?;
         }
-        Ok(Prepared { provider: self.name.clone(), id: name, platform, image_digest: r.image_digest, tools_digest: r.tools_digest })
+        Ok(Prepared {
+            provider: self.name.clone(),
+            id: name,
+            platform,
+            image_digest: r.image_digest,
+            tools_digest: r.tools_digest,
+            image_user: user,
+        })
     }
     /// The live sandbox the label's name already names, or one create,
     /// answered with what Tensorlake's answer states. The name is found by
@@ -1027,6 +1034,7 @@ mod tests {
             platform: platform(),
             image_digest: "image@sha256:aa".into(),
             tools_digest: "tools".into(),
+            image_user: None,
         };
         let request = ProvisionRequest {
             caller: None,

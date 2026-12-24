@@ -4,7 +4,7 @@ What each provider module needs from its credential. Mint keys with exactly thes
 
 ## The user an image declares
 
-Every environment that runs an image reports the image's `User` as `image_user`. `docker_engine` reads it from the container. No other vendor states it, so their modules read the image's config from its registry (its manifest, then its config blob, by digest) at prepare, with the request's pull credential, and at provision when this host has not read it yet, without one. A read takes at most 15 seconds. One that fails is a warning in a Rust host's log, `image_user` is absent, and the prepare or provision goes on. An environment keeps the user it was made with:
+Every environment that runs an image reports the image's `User` as `image_user`. `docker_engine` reads it from the container. No other vendor states it, so their modules read the image's config from its registry (its manifest, then its config blob, by digest) at prepare, with the request's pull credential. The prepared form carries it as `image_user`, so a provision reads no registry and a host restarted in between still knows it. A read that fails is a warning in a Rust host's log, `image_user` is absent, and the prepare goes on. An environment keeps the user it was made with:
 
 | Module | Where the user is kept |
 |---|---|
@@ -14,7 +14,7 @@ Every environment that runs an image reports the image's `User` as `image_user`.
 | `tensorlake` | the registered image's name, after `-u` in base32: a sandbox has no labels, and its row states its image. Images registered under the older names are built again once |
 | `firecracker`, `hyperv` | the VM's record, from `bases/<base>.user.json` in the cache |
 
-In a tag, letters, digits, `.` and `-` stand for themselves, any other byte is `_` and two hex digits, and `_` alone is an image that declares no user. A user too long for the vendor's tag is reported by the provision and not kept. Environments made before this was recorded report none.
+In a tag, `_` alone is an image that declares no user. The TypeScript host's modules (`modal`, `namespace`) store any other user as it is; the Rust host's write letters, digits, `.` and `-` as they are and any other byte as `_` and two hex digits. A user too long for the vendor's tag is reported by the provision and not kept. Environments made before this was recorded report none.
 
 The vessel's agent runs as root whichever user the image declares. Archil runs a command as the image's user unless it names one, so drydock names root in each. Namespace takes the user from the image, so the image drydock registers has root as its `User`. Daytona's toolbox runs as the image's user and takes no other: on the `registry_pull` route drydock's build ends in `USER root`, but on the `provider_push` route the image is registered as it is, so there an image that declares another user runs the agent as that user.
 

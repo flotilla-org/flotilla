@@ -428,13 +428,14 @@ impl Provider for Archil {
         if r.image_pull.is_some() {
             return Err(refused("Archil takes a private image's registry login through its images API, and drydock sends it none"));
         }
-        self.image_users.read(&r.image_digest, &platform, None).await;
+        let image_user = self.image_users.read(&r.image_digest, &platform, None).await;
         Ok(Prepared {
             provider: self.name.clone(),
             id: r.image_digest.clone(),
             platform,
             image_digest: r.image_digest,
             tools_digest: r.tools_digest,
+            image_user,
         })
     }
     /// One create. The idle timeout goes off (`idle_ttl_seconds: 0`), so
@@ -452,7 +453,7 @@ impl Provider for Archil {
         if self.ownership == Ownership::SharedAccount {
             labels.insert(OWNER_TAG, self.name.clone());
         }
-        let image_user = self.image_users.read(&r.prepared.image_digest, &r.prepared.platform, None).await;
+        let image_user = r.prepared.image_user.clone();
         labels.extend(image_user::tag(image_user.as_deref(), LABEL_CHARS).map(|user| (image_user::TAG, user)));
         body["base_image"] = json!(r.prepared.image_digest);
         body["labels"] = json!(labels);

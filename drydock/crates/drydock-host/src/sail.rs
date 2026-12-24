@@ -642,13 +642,14 @@ impl Provider for Sail {
             return Err(refused("Sail takes a private image's login with each build, and drydock sends it none"));
         }
         self.build(oci_ref(&r.image_digest), architecture(&platform)?, c).await?;
-        self.image_users.read(&r.image_digest, &platform, None).await;
+        let image_user = self.image_users.read(&r.image_digest, &platform, None).await;
         Ok(Prepared {
             provider: self.name.clone(),
             id: r.image_digest.clone(),
             platform,
             image_digest: r.image_digest,
             tools_digest: r.tools_digest,
+            image_user,
         })
     }
     /// The instance's app, found or made, then one create in it, the label as
@@ -670,7 +671,7 @@ impl Provider for Sail {
             "auto_sleep": {"automatic": self.settings.auto_sleep},
         });
         body.as_object_mut().expect("an object").extend(limits.as_object().expect("an object").clone());
-        let image_user = self.image_users.read(&r.prepared.image_digest, &r.prepared.platform, None).await;
+        let image_user = r.prepared.image_user.clone();
         if let Some(user) = image_user::tag(image_user.as_deref(), ENV_VALUE_CHARS) {
             body["env"] = json!({IMAGE_USER_ENV: user});
         }

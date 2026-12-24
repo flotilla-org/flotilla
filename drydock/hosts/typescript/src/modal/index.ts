@@ -494,13 +494,18 @@ class Modal implements Provider {
         return (await image.build(app)).imageId;
       });
     });
-    await this.imageUsers.read(request.image_digest, PLATFORM, pull);
+    const imageUser = await this.imageUsers.read(
+      request.image_digest,
+      PLATFORM,
+      pull,
+    );
     return {
       id,
       provider: this.name,
       platform,
       image_digest: request.image_digest,
       tools_digest: request.tools_digest,
+      ...(imageUser !== undefined && { image_user: imageUser }),
     };
   }
 
@@ -518,10 +523,7 @@ class Modal implements Provider {
     const tags: Record<string, string> = { [TAGS.label]: request.label };
     if (request.caller != null) tags[TAGS.caller] = request.caller;
     if (this.shared) tags[TAGS.provider] = this.name;
-    const imageUser = await this.imageUsers.read(
-      request.prepared.image_digest,
-      PLATFORM,
-    );
+    const imageUser = request.prepared.image_user ?? undefined;
     const taken = Buffer.byteLength(Object.entries(tags).flat().join(""));
     const room = TAG_BYTES - taken - TAGS.imageUser.length;
     const imageUserValue = imageUserTag(imageUser, room);

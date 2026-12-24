@@ -110,6 +110,7 @@ impl ProviderApi for MemoryApi {
             platform: request.platform.clone().unwrap_or_else(|| Platform::new("linux", "amd64")),
             image_digest: request.image_digest.clone(),
             tools_digest: request.tools_digest.clone(),
+            image_user: None,
         })
     }
     async fn provision(&self, provider: &str, request: &ProvisionRequest) -> Result<Provisioned, ProvisionError> {

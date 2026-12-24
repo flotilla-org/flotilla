@@ -580,15 +580,17 @@ impl Provider for Firecracker {
         let (_, platform) = check_prepare(FIRECRACKER, &r, &[ImageRouteKind::RegistryPull], &platform())?;
         let id = content_name("fc-base-", 24, &[&r.image_digest, &platform.to_string(), BASE_FORMAT]);
         let base = self.vms.cache.join("bases").join(format!("{id}.ext4"));
-        let prepared = Prepared {
+        let mut prepared = Prepared {
             provider: self.name.clone(),
             id,
             platform: platform.clone(),
             image_digest: r.image_digest.clone(),
             tools_digest: r.tools_digest.clone(),
+            image_user: None,
         };
         let _building = self.vms.hold(&prepared.id).await;
         self.vms.keep_image_user(&prepared.id, &self.image_users, &r, &platform).await;
+        prepared.image_user = self.vms.image_user(&prepared.id).await;
         if base.exists() {
             return Ok(prepared);
         }

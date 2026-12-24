@@ -112,8 +112,9 @@ Register the module in two places: `pub mod` in
   when the image declares none, and absent when the module cannot tell, never a
   guess. A client that runs its processes as that user has none to use where the
   field is absent. Where the vendor or engine does not state it,
-  `kit::image_user` reads the image's config from its registry (`ImageUsers`)
-  and makes a tag value of it to keep with the environment, which `list` and
+  `kit::image_user` reads the image's config from its registry (`ImageUsers`) at
+  prepare, whose `Prepared.image_user` carries it to provision, and makes a tag
+  value of it to keep with the environment, which `list` and
   `inspect` read back. The TypeScript host's `image-user.ts` does the same.
 - **The agent as root, whatever user the image declares.** Check what the
   vendor runs a command as when none is named: often the image's own user. Name
