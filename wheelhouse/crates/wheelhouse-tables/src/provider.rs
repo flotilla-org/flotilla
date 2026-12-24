@@ -122,14 +122,6 @@ impl Binding {
         let bound = tender_types::Binding::new(publication, runtime);
         Ok(Binding { publication: bound.publication, endpoint: local(bound.endpoint), control: control(runtime) })
     }
-
-    /// The socket the `flotilla` command reaches this flotillad at.
-    pub fn socket(&self) -> Option<&Path> {
-        match &self.endpoint {
-            Endpoint::Unix(socket) => Some(socket),
-            _ => None,
-        }
-    }
 }
 
 /// Tender's control API under its runtime directory `runtime`.
