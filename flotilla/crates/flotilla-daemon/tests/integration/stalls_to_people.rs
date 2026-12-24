@@ -193,7 +193,7 @@ async fn a_persons_answer_reaches_a_crew_that_asked_and_one_judged_stopped() {
 
 /// Sends the person what an earlier build sent for a stop of `seat` in `convoy`: the seat's own
 /// message, saying `body`.
-async fn earlier_builds_message(fleet: &TestDaemon, name: &str, convoy: &str, seat: &str, body: &str) {
+pub(crate) async fn earlier_builds_message(fleet: &TestDaemon, name: &str, convoy: &str, seat: &str, body: &str) {
     let project = flotilla_address::Address::project(catalog::FLEET_PROJECT).expect("project");
     let about = flotilla_resources::convoy::engine::convoy_reference_address(convoy, catalog::FLEET_PROJECT).expect("the convoy");
     let document = json!({

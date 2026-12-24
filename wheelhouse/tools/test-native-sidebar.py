@@ -223,8 +223,9 @@ class NativeSidebarTests(unittest.TestCase):
         hints_seen = [(n.key.string(), n.default_host.string(), n.has_order, n.order) for n in nodes if n.is_section]
         # The workspace fallback is always emitted, unhinted; Wheelhouse places it last.
         # Running sessions are rows of their convoys: there is no Sessions region.
-        self.assertEqual(hints_seen, [('tree', 'sidebar', 1, 10), ('git', 'sidebar', 1, 40),
-                                     ('local', 'sidebar', 1, 50), ('.unplaced', '', 0, 0)])
+        self.assertEqual(hints_seen, [('inbox', 'sidebar', 1, 0), ('tree', 'sidebar', 1, 10),
+                                     ('git', 'sidebar', 1, 40), ('local', 'sidebar', 1, 50),
+                                     ('.unplaced', '', 0, 0)])
 
     def open_workspace(self, identity, workspace_id):
         snapshot, nodes = self.snapshot()

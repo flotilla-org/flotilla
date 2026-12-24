@@ -327,10 +327,20 @@ state_window_frame(RD_WindowState *ws)
 // kinds don't yet have. The layout is the one for a session opened by its
 // terminal Facet, as the fixture's are; one with none, as the producer's
 // critic, is arranged by its Suggested Layout.
+// Set: the template declares no inbox section, as an older build's didn't.
+global B32 state_without_inbox;
+
 internal String8
 state_config(Arena *arena)
 {
   String8 daily = str8_cstring((char *)uishell_sidebar_daily_config);
+  if(state_without_inbox)
+  {
+    U64 at = str8_find_needle(daily, 0, str8_lit("\nregion \"inbox\""), 0);
+    U64 end = str8_find_needle(daily, at+1, str8_lit("\n"), 0);
+    StateCheck(at < daily.size && end < daily.size);
+    daily = push_str8f(arena, "%S%S", str8_prefix(daily, at), str8_skip(daily, end));
+  }
   String8 kind = str8_lit("workspace kind=\"session\" {\n"), layout = str8_lit("  layout \"agent-and-files\" {\n");
   U64 at = str8_find_needle(daily, 0, kind, 0);
   U64 layout_at = str8_find_needle(daily, at, layout, 0);
@@ -355,7 +365,12 @@ state_open_window(UI_Theme *theme)
   UI_IconInfo icons = {0}; UI_AnimationInfo animation = {0}; UI_EventList events = {0};
   ui_begin_build(ws->os, &events, &icons, ws->theme, &animation, 1.f/60, 1.f/60);
   ui_end_build();
+  // The core places the sections it starts with, so an older build's starts
+  // with that build's template.
+  uishell_sidebar_live = state_without_inbox;
+  uishell_sidebar_live_config = state_without_inbox ? state_config(scratch.arena) : str8_zero();
   UIShell_SidebarState *state = uishell_sidebar_init(ws);
+  uishell_sidebar_live = 0;
   StateCheck(state->core != 0 && wheelhouse_configure(state->core, uishell_sidebar_text(state_config(scratch.arena)), 0));
   uishell_sidebar_refresh(state);
   StateCheck(uishell_sidebar_viewing(state));
@@ -1219,13 +1234,107 @@ state_written(UIShell_FollowState *beside)
   return beside->message.box_cap ? uishell_text_box_text(&beside->message.boxes[0]) : str8_zero();
 }
 
+// The inbox section's rows as the window draws them, as a client of the
+// Placement Tree reads them, a name each and a space after it.
+internal String8
+state_inbox_rows(Arena *arena, RD_WindowState *ws, Rng2F32 *first)
+{
+  uishell_placement_annotating = 1;
+  state_window_frame(ws);
+  uishell_placement_annotating = 0;
+  UI_AnnotatedNodeArray walked = ui_annotated_nodes_from_root(arena, ui_root_from_state(ws->ui));
+  String8List names = {0};
+  for(U64 i = 0; i < walked.count; i++)
+  {
+    WheelhouseIngressPlacementNode *node = (WheelhouseIngressPlacementNode *)walked.v[i].annotation->user;
+    if(walked.v[i].annotation->kind != WHEELHOUSE_PLACEMENT_ROW || !str8_match(str8((U8 *)node->id.view.key.data, node->id.view.key.len), str8_lit("inbox"), 0)) { continue; }
+    if(!names.node_count && first) { *first = walked.v[i].rect; }
+    str8_list_pushf(arena, &names, "%.*s;", (int)node->name.len, node->name.data);
+  }
+  return str8_list_join(arena, &names, 0);
+}
+
+internal void
+state_press(RD_WindowState *ws, Vec2F32 at)
+{
+  wm_stub_focused = 1;
+  wm_stub_mouse = at;
+  state_window_frame(ws);
+  UI_EventKind kinds[] = {UI_EventKind_Press, UI_EventKind_Release};
+  for EachElement(i, kinds)
+  {
+    ui_event_list_push(rd_frame_arena(), &ws->ui_events, &(UI_Event){.kind = kinds[i], .key = WM_Key_LeftMouseButton, .pos = at});
+    state_window_frame(ws);
+    MemoryZeroStruct(&ws->ui_events);
+  }
+  wm_stub_focused = 0;
+  wm_stub_mouse = v2f32(0, 0);
+}
+
+// Where section `key`'s heading is drawn, and its title in it.
+internal UI_Key
+state_heading_key(String8 key)
+{
+  return ui_key_from_stringf(ui_key_from_stringf(ui_key_zero(), "wheelhouse_section_%S", key), "###section_header_%S", key);
+}
+
+internal Rng2F32
+state_title_rect(RD_WindowState *ws, String8 key)
+{
+  ui_select_state(ws->ui);
+  return ui_box_from_key(uishell_sidebar_header_entry_key(state_heading_key(key), uishell_sidebar_region_view(cfg_node_from_id(ws->cfg_id), key)))->rect;
+}
+
+// The keys of each of the sidebar's panels, from the top.
+internal String8
+state_sidebar_keys(Arena *arena, CFG_Node *window)
+{
+  RD_Arrangement *a = rd_arrangement_live(rd_panel_owner_from_host(RD_PanelOwnerKind_Sidebar, window));
+  String8List keys = {0};
+  for(RD_ArrangementPanel *p = a->root; p != &rd_nil_arrangement_panel; p = rd_arrangement_next(a->root, p))
+  {
+    for(RD_ArrangementTab *t = p->first_tab; t; t = t->next)
+    { str8_list_pushf(arena, &keys, "%S%s", uishell_sidebar_section_key(rd_cfg_from_view(t->view)), t->next ? "+" : " "); }
+  }
+  return str8_list_join(arena, &keys, 0);
+}
+
+// Gives the sidebar's panels these shares of it, as dragging a boundary does.
+internal void
+state_sidebar_size(CFG_Node *window, F32 first)
+{
+  Temp scratch = scratch_begin(0, 0);
+  RD_Arrangement *a = rd_arrangement_from_panel_owner(scratch.arena, rd_panel_owner_from_host(RD_PanelOwnerKind_Sidebar, window));
+  F32 rest = (1.f-first)/Max(1, a->root->child_count-1);
+  for(RD_ArrangementPanel *p = a->root->first; p != &rd_nil_arrangement_panel; p = p->next) { p->weight = p == a->root->first ? first : rest; }
+  rd_arrangement_set(a);
+  uishell_store_set_setting(window, str8_lit("sidebar_layout_sized"), str8_lit("1"));
+  scratch_end(scratch);
+}
+
 internal void
 state_inbox_phase(CmdLine *cmdline, UI_Theme *theme)
 {
   Temp scratch = scratch_begin(0, 0);
   state_pump();
+  // A Dashboard an older build saved, its sections moved and sized by hand.
+  state_without_inbox = 1;
   RD_WindowState *ws = state_open_window(theme);
   CFG_Node *window = cfg_node_from_id(ws->cfg_id);
+  CFG_Node *git = uishell_sidebar_region_view(window, str8_lit("git")), *tree = uishell_sidebar_region_view(window, str8_lit("tree"));
+  uishell_cmd("split_panel", .window = window->id, .panel = rd_panel_from_cfg(git), .view = rd_view_address_from_cfg(git),
+              .dst_panel = rd_panel_from_cfg(tree), .dir2 = Dir2_Up);
+  state_frame(ws);
+  state_sidebar_size(window, 0.4f);
+  state_frame(ws);
+  String8 before = state_sidebar_keys(scratch.arena, window);
+  StateCheck(str8_match(str8_prefix(before, 9), str8_lit("git tree "), 0));
+  state_without_inbox = 0;
+  ws = state_restart(ws, theme, str8_zero());
+  window = cfg_node_from_id(ws->cfg_id);
+  // It opens with the inbox at the top, and the rest as it was.
+  StateCheck(str8_match(state_sidebar_keys(scratch.arena, window), push_str8f(scratch.arena, "inbox %S", before), 0));
+
   String8 socket = push_str8f(scratch.arena, "%S/flotilla.sock", str8_chop_last_slash(cmd_line_string(cmdline, str8_lit("andamento_socket"))));
   setenv("FLOTILLA_DAEMON_SOCKET", (char *)socket.str, 1);
   pid_t daemon = state_flotillad_start(cmd_line_string(cmdline, str8_lit("fake_flotillad")), socket);
@@ -1236,30 +1345,27 @@ state_inbox_phase(CmdLine *cmdline, UI_Theme *theme)
   StateCheck(s != 0 && s->tables != 0);
   rd_state->headless_views = 0;
 
-  // The summary counts what waits on the person, newest first, and no one
-  // else's or what is over.
-  WheelhouseTableLine lines[UISHELL_INBOX_SUMMARY_MAX] = {0};
-  U64 total = 0, count = 0;
+  // It lists what waits on the person, newest first, and no one else's or
+  // what is over; and as its height shrinks, how many more there are.
   // A table that isn't drawn takes in what came once a frame passes it by.
 #define InboxWaitFor(cond) FollowWaitFor((rd_state->frame_index += 1, (cond)))
-#define StateSummary(most) (total = 0, count = wheelhouse_table_lines(uishell_inbox_summary_table(s), lines, (most), &total))
-  InboxWaitFor((StateSummary(2), count == 2));
-  StateCheck(total == 3);
-  StateCheck(str8_match(uishell_sidebar_string(lines[0].text), str8_lit("Which rope?"), 0));
-  StateCheck(str8_match(uishell_sidebar_string(lines[1].address), str8_lit("message:crew"), 0));
+#define InboxShows(expected) InboxWaitFor(str8_match(state_inbox_rows(scratch.arena, ws, 0), str8_lit(expected), 0))
+#define InboxRows "Which rope?;A tide table?;Blue or green?;"
+  state_sidebar_size(window, 0.5f);
+  InboxShows(InboxRows);
+  Rng2F32 first = {0};
+  state_inbox_rows(scratch.arena, ws, &first);
+  F32 heading = dim_2f32(ui_box_from_key(state_heading_key(str8_lit("inbox")))->rect).y;
+  state_sidebar_size(window, (heading + 2.5f*dim_2f32(first).y)/dim_2f32(ws->sidebar->rect).y);
+  InboxShows("Which rope?;2 more;");
 
-  // It is as many lines as it was made, one at least, and the command steps
-  // through the sizes.
-  U64 sizes[] = {UISHELL_INBOX_SUMMARY_FEW, UISHELL_INBOX_SUMMARY_MORE, 0, UISHELL_INBOX_SUMMARY_FEW};
-  for EachElement(i, sizes)
-  {
-    StateCheck(uishell_inbox_summary_lines(window) == sizes[i]);
-    if(i + 1 < ArrayCount(sizes)) { uishell_cmd("resize_inbox_summary", .window = window->id); state_pump(); }
-  }
-
-  // Choosing one opens the inbox at it, what it says beside the list.
+  // Choosing a row opens the inbox at it, what it says beside the list.
   U64 workspaces = state_workspace_count(window);
-  uishell_inbox_open(window, str8_zero(), str8_zero(), str8_lit("message:crew"));
+  CFG_ID home = ws->root_controlled_split_selected_workspace_id;
+  state_sidebar_size(window, 0.5f);
+  InboxShows(InboxRows);
+  state_inbox_rows(scratch.arena, ws, &first);
+  state_press(ws, center_2f32(first));
   state_window_frame(ws);
   CFG_Node *workspace = state_workspace_labelled(window, str8_lit("Inbox"));
   StateCheck(workspace != &cfg_nil_node && state_workspace_count(window) == workspaces + 1 && state_tab_count(workspace) == 2);
@@ -1271,16 +1377,59 @@ state_inbox_phase(CmdLine *cmdline, UI_Theme *theme)
   RD_ViewAddress follower = uishell_follow_follower(&slot);
   StateCheck(!rd_view_address_is_nil(list) && !rd_view_address_is_nil(follower));
   String8 key = push_str8_copy(scratch.arena, uishell_store_setting(rd_cfg_from_view(follower), str8_lit("slot")));
-  InboxWaitFor(state_shows(workspace, key, "The rest of crew"));
+  InboxWaitFor(state_shows(workspace, key, "The rest of ropes"));
 
-  // Another from the summary is shown in the same workspace.
-  uishell_inbox_open(window, str8_zero(), str8_zero(), str8_lit("message:paint"));
+  // Another is shown in the same workspace.
+  uishell_section_table_open(window, WHEELHOUSE_OPENS_INBOX, str8_lit("message:paint"));
   InboxWaitFor(state_shows(workspace, key, "The rest of paint"));
   StateCheck(state_workspace_count(window) == workspaces + 1 && state_tab_count(workspace) == 2);
+
+  // Its heading opens it too, and leaves the section open.
+  uishell_cmd("select_workspace", .window = window->id, .cfg = home);
+  state_window_frame(ws);
+  StateCheck(ws->root_controlled_split_selected_workspace_id == home);
+  state_press(ws, center_2f32(state_title_rect(ws, str8_lit("inbox"))));
+  state_window_frame(ws);
+  StateCheck(ws->root_controlled_split_selected_workspace_id == workspace->id && !uishell_sidebar_section_collapsed(uishell_sidebar_region_view(window, str8_lit("inbox"))));
+
+  // It moves, stacks, closes and reopens as any section does, and a restart
+  // keeps where it is.
+  CFG_Node *inbox = uishell_sidebar_region_view(window, str8_lit("inbox"));
+  tree = uishell_sidebar_region_view(window, str8_lit("tree"));
+  uishell_cmd("split_panel", .window = window->id, .panel = rd_panel_from_cfg(inbox), .view = rd_view_address_from_cfg(inbox),
+              .dst_panel = rd_panel_from_cfg(tree), .dir2 = Dir2_Down);
+  state_frame(ws);
+  StateCheck(str8_match(str8_prefix(state_sidebar_keys(scratch.arena, window), 15), str8_lit("git tree inbox "), 0));
+  InboxShows(InboxRows);
+  uishell_cmd("move_view", .window = window->id, .panel = rd_panel_from_cfg(inbox), .view = rd_view_address_from_cfg(inbox),
+              .dst_panel = rd_panel_from_cfg(tree), .prev_tab = rd_view_address_from_cfg(tree));
+  state_frame(ws);
+  String8 stacked = state_sidebar_keys(scratch.arena, window);
+  StateCheck(str8_match(str8_prefix(stacked, 15), str8_lit("git tree+inbox "), 0));
+  InboxShows(InboxRows);
+  uishell_cmd("focus_tab", .window = window->id, .panel = rd_panel_from_cfg(tree), .tab = rd_view_address_from_cfg(tree), .view = rd_view_address_from_cfg(tree));
+  InboxShows("");
+  state_check_sidebar_committed(ws);
+  ws = state_restart(ws, theme, str8_zero());
+  window = cfg_node_from_id(ws->cfg_id);
+  StateCheck(str8_match(state_sidebar_keys(scratch.arena, window), stacked, 0));
+
+  inbox = uishell_sidebar_region_view(window, str8_lit("inbox"));
+  uishell_cmd("close_tab", .window = window->id, .panel = rd_panel_from_cfg(inbox), .tab = rd_view_address_from_cfg(inbox));
+  state_frame(ws);
+  StateCheck(str8_match(state_sidebar_keys(scratch.arena, window), before, 0));
+  UIShell_ControlledSplit split = uishell_root_controlled_split_from_window(scratch.arena, window);
+  StateCheck(uishell_sidebar_restore_from_menu(&split, str8_lit("inbox")));
+  state_frame(ws);
+  StateCheck(str8_match(state_sidebar_keys(scratch.arena, window), push_str8f(scratch.arena, "inbox %S", before), 0));
+  InboxShows("Which rope?;2 more;");
+  state_check_sidebar_committed(ws);
 
   // An agent's is a workspace of its own, of what waits on it.
   // Its session is known by the host it runs on; its row says where its
   // messages go.
+  s = uishell_subscriptions.first;
+  workspace = state_workspace_labelled(window, str8_lit("Inbox"));
   WheelhouseEntity session = uishell_sidebar_entity(s->id, str8_lit("session"), str8_lit("host:feta/convoy:c1/role:coder/session:s1"));
   uishell_inbox_open_of(ws->sidebar, window, session, str8_lit("coder"));
   state_window_frame(ws);

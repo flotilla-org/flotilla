@@ -10,6 +10,7 @@ use common::{entity, patch, refs, text, Feed};
 use wheelhouse_core::presentation::{PlacementNode, PresentationState, Role, Section, SurfaceSnapshot, UNPLACED_WORKSPACES_SECTION};
 use wheelhouse_core::sidebar::{Action, Workspace};
 use wheelhouse_core::stream::StreamView;
+use wheelhouse_core::template_config::SectionOpens;
 use wheelhouse_core::{tab_workspace_id, EntityRef, MetadataPatch, MetadataTarget, MetadataValue, PlacementKey, Sidebar};
 
 const DAILY_DRIVER: &str = include_str!("../../../data/sidebar/daily-driver.kdl");
@@ -1098,4 +1099,37 @@ fn a_terminal_stamped_with_its_address_is_drawn_as_a_terminal() {
     assert_eq!(node.content.template_name.as_deref(), Some("session/native"));
     assert_eq!(node.state, PresentationState::Live { workspace_id: tab_workspace_id(7), selected: true });
     assert_nothing_left_over(&snapshot);
+}
+
+/// The inbox is a region like the others, the first of them, given a table's
+/// rows in place of entities.
+#[test]
+fn the_sidebar_starts_with_the_inbox_whose_rows_are_a_tables() {
+    let sidebar = Sidebar::new(DAILY_DRIVER).unwrap();
+    let snapshot = sidebar.snapshot().surface;
+    let inbox = &snapshot.sections[0];
+    let table = inbox.table.as_ref().expect("its table");
+    assert_eq!((inbox.name.as_str(), table.opens), ("inbox", SectionOpens::Inbox));
+    assert!(table.link.starts_with("flotilla:/tables/inbox?"), "{}", table.link);
+    assert!(inbox.nodes.is_empty() && snapshot.sections[1..].iter().all(|section| section.table.is_none()));
+}
+
+/// A region lists one thing, and a table's says what choosing its rows does.
+#[test]
+fn a_region_lists_a_table_or_entities_and_says_what_choosing_a_row_opens() {
+    for (region, refusal) in [
+        (r#"table="t" opens="inbox" roots="tree""#, "both a table and entities"),
+        (r#"table="t" opens="inbox" placement="git""#, "both a table and entities"),
+        (r#"table=" " opens="inbox""#, "table cannot be empty"),
+        (r#"table="t" opens="letters""#, "unsupported region opens: letters"),
+        (r#"table="t""#, "opens"),
+        (r#"opens="inbox""#, "table"),
+    ] {
+        let mut config = daily_driver();
+        let start = config.find("\nregion \"inbox\"").unwrap() + 1;
+        let end = start + config[start..].find('\n').unwrap();
+        config.replace_range(start..end, &format!(r#"region "inbox" root-template="wheelhouse/inbox" form="compact" {region}"#));
+        let refused = Sidebar::new(&config).err().unwrap_or_else(|| panic!("accepted {region}")).to_string();
+        assert!(refused.contains(refusal), "{region}: {refused}");
+    }
 }

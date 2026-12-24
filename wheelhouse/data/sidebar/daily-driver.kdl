@@ -97,6 +97,13 @@ visibility "wheelhouse/strip-active" {
 // the default. A subject under several parents is home under the first by
 // address, and a reference under the others. An open subject whose parent
 // isn't shown sits at the top, a local one in the default group.
+// What waits on you, a line each from flotilla's inbox: its heading and its
+// rows open the inbox (inbox.md).
+region "inbox" root-template="wheelhouse/inbox" form="compact" table="flotilla:/tables/inbox?namespace=flotilla&reader=to&where=state%20%3D%3D%20%22waiting%22" opens="inbox" default-host="sidebar" order=0
+template "wheelhouse/inbox" slot="compact" node-kind="entity" {
+  field "label" source="literal" value="Inbox"
+}
+
 region "tree" root-template="wheelhouse/projects" form="compact" roots="tree" default-host="sidebar" order=10
 
 template "wheelhouse/projects" slot="compact" node-kind="entity" {

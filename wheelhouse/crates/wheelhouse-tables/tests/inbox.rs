@@ -358,14 +358,16 @@ fn a_tab_without_the_item_shows_none() {
 }
 
 #[test]
-fn a_summary_is_a_live_count_and_the_first_lines() {
+fn a_summary_is_a_live_count_and_the_first_lines_with_room_to_say_how_many_more() {
     let fake = serve(vec![letter("a", "open", 1), letter("b", "open", 3), letter("c", "open", 2)]);
     let mut host = open(&fake);
-    host.until("the rows", |h| h.table.total() == 3 && h.table.lines(2).len() == 2);
+    host.until("the rows", |h| h.table.total() == 3 && h.table.lines(3).len() == 3);
+    let shown: Vec<_> = (0..5).map(|room| host.table.lines(room).len()).collect();
+    assert_eq!(shown, [0, 0, 1, 3, 3]);
     let lines: Vec<_> = host.table.lines(2).iter().map(|line| (line.address.clone(), line.text.clone())).collect();
-    assert_eq!(lines, [("letter:b".to_owned(), "About b".to_owned()), ("letter:c".to_owned(), "About c".to_owned())]);
+    assert_eq!(lines, [("letter:b".to_owned(), "About b".to_owned())]);
     fake.push(Step::Delete { table: "letters".into(), key: vec![text("b")] });
-    host.until("one fewer, counted and listed", |h| h.table.total() == 2 && h.table.lines(5).len() == 2);
+    host.until("one fewer, counted and listed", |h| h.table.total() == 2 && h.table.lines(2).len() == 2);
 }
 
 #[test]

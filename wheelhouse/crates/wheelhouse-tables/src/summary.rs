@@ -14,7 +14,7 @@ pub struct Line {
 
 #[derive(Debug, Default)]
 pub(crate) struct Lines {
-    of: Option<(u64, usize)>,
+    of: Option<(u64, usize, u64)>,
     lines: Vec<Line>,
 }
 
@@ -27,10 +27,13 @@ impl Table {
         }
     }
 
-    /// The first `most` rows, read again only when the table changed.
-    pub fn lines(&mut self, most: usize) -> &[Line] {
-        let of = Some((self.revision, most));
+    /// The first rows, as many as `room` lines hold: when there are more than that, the last line
+    /// is left to say how many. Read again only when the table or `room` changed.
+    pub fn lines(&mut self, room: usize) -> &[Line] {
+        let total = self.total();
+        let of = Some((self.revision, room, total));
         if self.summary.of != of {
+            let most = if total > room as u64 { room.saturating_sub(1) } else { room };
             let mut summary = std::mem::take(&mut self.summary);
             let (rows, _) = self.window(Axis::Rows, 0..most as u64);
             summary.lines.resize_with(rows.len(), Line::default);

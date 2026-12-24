@@ -68,16 +68,32 @@ What is written is a draft kept for the inbox, so it stays while the selection
 moves. Where all a selected row offers is **More…**, that sits beside the
 message's button rather than in a card of its own.
 
-## The summary
+## The section
 
-At the head of the sidebar: **Inbox**, how many wait, and the first of them,
-each as the line the list shows, its `caption`. There is no number
-when nothing waits. Choosing one opens the workspace at that item.
+**Inbox** is a section of the sidebar, declared in the template beside the
+others and at the top by default. It is moved, resized, stacked, closed and
+reopened from **Sections…** as they are, and its place is kept in the same
+arrangement ([sidebar-arrangement.md](sidebar-arrangement.md)). Closed, or
+stacked behind another, it doesn't show its count.
 
-Its lower edge drags to list more or fewer, down to the one line, and
-**Resize Inbox Summary** steps through none, a few and more from the
-keyboard. The size is the window's (`inbox_lines`). In a short sidebar it
-lists fewer, so that the sections keep the greater part.
+A region is given a table's rows in place of entities:
+
+```kdl
+region "inbox" root-template="wheelhouse/inbox" form="compact" \
+  table="flotilla:/tables/inbox?…" opens="inbox" order=0
+```
+
+`table` is a link, as a table View's: which table and which rows, in the
+order the table gives them. `opens` says what choosing one does; `inbox` is
+the only one there is. The core parses and checks both and gives them with
+the section.
+
+Its heading carries how many rows there are, and no number when there are
+none; it is then the heading alone. Its rows are the table's first, each its
+`caption`, as many as its height holds, and when there are more the last says
+how many. Choosing the heading's text opens the workspace, choosing a row
+opens it at that item, and **N more** opens the workspace. The heading's
+indicator collapses the section.
 
 The lines and the count are read again only when the table changed
 (`wheelhouse-tables/src/summary.rs`).
