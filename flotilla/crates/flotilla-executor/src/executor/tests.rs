@@ -871,6 +871,7 @@ async fn run_build_plan_to_completion_with(
                 registry,
                 providers_data,
                 runner: runner.clone(),
+                github_runner: Ok(runner.clone()),
                 vcs_resolver,
                 local_host: local_host.clone(),
                 local_host_id: local_host_id(),

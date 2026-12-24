@@ -101,6 +101,7 @@ impl CommandRunner for ForgeCommands {
         match (cmd, args) {
             ("git", ["--version"]) => Ok("git version 2.43.0".into()),
             ("gh", ["--version"]) => Ok("gh version 2.49.0".into()),
+            ("gh", ["auth", "status", ..]) => Ok("Logged in to github.com".into()),
             ("git", args) if args.contains(&"ls-remote") => Self::ls_remote(args),
             ("gh", ["api", "--include", endpoint]) if endpoint.starts_with("repos/acme/app/issues?") => Ok(format!(
                 "HTTP/2.0 200 OK\n\n{}",
