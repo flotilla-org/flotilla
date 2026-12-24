@@ -4,8 +4,10 @@
 //! through the vessel agent alone: the tools, the crew socket and the
 //! environment that names them, added to what the provider configured. Interior
 //! discovery registers the vessel, and its image is checked against the typed
-//! probe needs its Environment declares. Nothing here names a provider or
-//! interprets a reach.
+//! probe needs its Environment declares. A vessel already running is adopted
+//! instead: reached again, given what its layer lacks and registered, with
+//! nothing fixed at its launch read or changed. Nothing here names a provider
+//! or interprets a reach.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -16,8 +18,8 @@ use std::{
 use async_trait::async_trait;
 use flotilla_discovery_api::EnvironmentBag;
 use flotilla_environment::environment::{
-    EnvironmentHandle, EnvironmentProvisionError, EnvironmentToolAssetKind, EnvironmentVariableUpdate, PrepareOpts, VesselAgent,
-    CONTAINED_DAEMON_REQUIRED_ENV, DAEMON_SOCKET_ENV,
+    EnvironmentHandle, EnvironmentProvider, EnvironmentProvisionError, EnvironmentToolAssetKind, EnvironmentVariableUpdate, PrepareOpts,
+    VesselAgent, CONTAINED_DAEMON_REQUIRED_ENV, DAEMON_SOCKET_ENV,
 };
 use flotilla_protocol::EnvironmentId;
 use flotilla_provider_runtime::{
@@ -25,11 +27,12 @@ use flotilla_provider_runtime::{
     ChannelLabel,
 };
 use flotilla_provisioning::reconcilers::{CloudProvisioning, EnvironmentProvisioning, LocalProvisioning};
-use flotilla_resources::EnvironmentSpec;
+use flotilla_resources::{environment_records::EnvironmentRecord, EnvironmentSpec};
 use sha2::Digest;
 use tracing::warn;
 
 use super::docker::{composed_image_pull_auth, discard_failed_environment, probe_provisioned_environment};
+use super::environments::register_running_environment;
 use super::state::ControllerRuntimeState;
 use crate::environment_tools::{EnvironmentToolContext, EnvironmentToolProviderKind, DOCKER_PROVIDER_KIND, SSH_HOST_PROVIDER_KIND};
 
@@ -46,22 +49,11 @@ const SHARED_TOOL_LAYOUT: EnvironmentToolProviderKind = SSH_HOST_PROVIDER_KIND;
 /// The `PATH` a vessel's tools prepend to when the vessel has none of its own.
 const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
-/// Why an environment goes through its provider.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Occasion {
-    /// Its vessel is being made: what fails or is missing refuses it.
-    First,
-    /// Its vessel runs, its crew aboard, and this daemon takes it up again. A failure is tried
-    /// again later, and never costs it its backing.
-    Again,
-}
-
 /// Provision `name` through its own provider, then deliver its vessel layer.
 pub(super) async fn provision(
     state: &Arc<ControllerRuntimeState>,
     name: &str,
     spec: &EnvironmentSpec,
-    occasion: Occasion,
 ) -> Result<EnvironmentProvisioning, EnvironmentProvisionError> {
     let provider = state.provider_for_environment(name).await?;
     // A cloud vessel's composed image is read from the fleet image cache with its pull credential.
@@ -79,7 +71,7 @@ pub(super) async fn provision(
     // its pre-session clone included. A purser it cannot use fails it; it never runs open.
     if let Some(scope) = spec.cloud_sandbox.as_ref().and_then(|cloud| cloud.capture.as_deref()) {
         if let Err(error) = capture(state, name, scope, &handle).await {
-            return Err(discard(state, &handle, name, error, occasion).await);
+            return Err(discard(state, &handle, name, error).await);
         }
     }
     // A cloud backing's Ready status records its provider's facts: a provider
@@ -90,7 +82,7 @@ pub(super) async fn provision(
             Some(descriptor) => Some(descriptor),
             None => {
                 let error = format!("cloud provider for {name} reported no provider descriptor");
-                return Err(discard(state, &handle, name, error, occasion).await);
+                return Err(discard(state, &handle, name, error).await);
             }
         },
     };
@@ -100,22 +92,9 @@ pub(super) async fn provision(
     // the host's own, registered as direct already.
     if provider.receives_host_tools() || spec.cloud_sandbox.is_some() {
         let delivered = async {
-            if provider.receives_host_tools() {
-                deliver_vessel_layer(state, &id, spec, &handle).await?;
-            }
-            // Adoption after a restart comes through here too, so the running crews' HTTP hooks
-            // reach the new flotillad. A vessel without it keeps its crew socket.
-            if spec.cloud_sandbox.is_some() && state.environment_sockets.is_some() {
-                if let Err(error) = super::daemon_http::serve_daemon_http(state, &id, handle.agent().as_ref()).await {
-                    warn!(environment = %id, %error, "daemon forward unavailable; HTTP hooks wait for the next launch");
-                }
-            }
-            let mut probed = probe_provisioned_environment(state, &id, &handle).await?;
-            if occasion == Occasion::Again {
-                probed = probed.with_sessions()?;
-            }
-            // A running vessel's image was verified when it was made.
-            if let Some(cloud) = spec.cloud_sandbox.as_ref().filter(|_| occasion == Occasion::First) {
+            connect(state, provider.as_ref(), &id, spec, &handle).await?;
+            let probed = probe_provisioned_environment(state, &id, &handle).await?;
+            if let Some(cloud) = &spec.cloud_sandbox {
                 let factories = &state.daemon.discovery_runtime().factories;
                 let accounts = factories.account_variables();
                 let harnesses = factories.harnesses(&GuestProbeEnvironment(&probed.bag));
@@ -131,7 +110,7 @@ pub(super) async fn provision(
         .await;
         if let Err(error) = delivered {
             // A retained backing keeps its socket for the retry; a discarded one does not.
-            let error = discard(state, &handle, name, error, occasion).await;
+            let error = discard(state, &handle, name, error).await;
             if let (EnvironmentProvisionError::Failed(_), Some(sockets)) = (&error, &state.environment_sockets) {
                 sockets.remove(&id).await?;
             }
@@ -160,17 +139,50 @@ pub(super) async fn provision(
     Ok(facts)
 }
 
-/// Discards a new vessel that failed set-up, with its purser client when its backing goes.
-async fn discard(
-    state: &ControllerRuntimeState,
-    handle: &EnvironmentHandle,
-    name: &str,
-    error: String,
-    occasion: Occasion,
-) -> EnvironmentProvisionError {
-    if occasion == Occasion::Again {
-        return EnvironmentProvisionError::RetryAdoption(error);
+/// Takes up `environment`'s running vessel, its crew aboard, which this daemon holds no handle to.
+/// A failure is tried again later and never costs the vessel its backing.
+pub(super) async fn adopt(state: &Arc<ControllerRuntimeState>, environment: &EnvironmentRecord) -> Result<(), String> {
+    let EnvironmentRecord { name, spec, .. } = environment;
+    let launched = environment.launch.as_ref().ok_or_else(|| format!("environment {name} records no launch"))?;
+    let provider = state.provider_for_environment(name).await?;
+    let id = EnvironmentId::new(name);
+    let handle = provider.adopt(&id, spec, launched).await?;
+    // Its purser knows it by what it last captured, which a restart may have lost.
+    if let Some(scope) = spec.cloud_sandbox.as_ref().and_then(|cloud| cloud.capture.as_deref()) {
+        capture(state, name, scope, &handle).await?;
     }
+    connect(state, provider.as_ref(), &id, spec, &handle).await?;
+    register_running_environment(state, &id, None, &handle).await?;
+    state.adopt_provisioned_environment(handle.backing_id().to_string(), handle).await;
+    state.environment_taken_up(&id);
+    // Its provider hands it over with its agent answering; no receiver is no delivery to wake.
+    let _ = state.agents_answering.send(id);
+    Ok(())
+}
+
+/// Joins a vessel to this flotillad through its agent: the vessel layer where its provider takes
+/// host tools, and the daemon's HTTP for its crews' hooks.
+async fn connect(
+    state: &Arc<ControllerRuntimeState>,
+    provider: &dyn EnvironmentProvider,
+    id: &EnvironmentId,
+    spec: &EnvironmentSpec,
+    handle: &EnvironmentHandle,
+) -> Result<(), String> {
+    if provider.receives_host_tools() {
+        deliver_vessel_layer(state, id, spec, handle).await?;
+    }
+    // A vessel without it keeps its crew socket.
+    if spec.cloud_sandbox.is_some() && state.environment_sockets.is_some() {
+        if let Err(error) = super::daemon_http::serve_daemon_http(state, id, handle.agent().as_ref()).await {
+            warn!(environment = %id, %error, "daemon forward unavailable; HTTP hooks wait for the next launch");
+        }
+    }
+    Ok(())
+}
+
+/// Discards a new vessel that failed set-up, with its purser client when its backing goes.
+async fn discard(state: &ControllerRuntimeState, handle: &EnvironmentHandle, name: &str, error: String) -> EnvironmentProvisionError {
     let error = discard_failed_environment(handle, state.credential_store.as_deref(), state.agent_material.as_deref(), name, error).await;
     if let (EnvironmentProvisionError::Failed(message), Some(purser)) = (&error, &state.purser) {
         if let Err(released) = purser.release(name).await {
@@ -231,8 +243,8 @@ async fn environment_convoy(state: &ControllerRuntimeState, environment: &str) -
 /// The vessel layer, through the vessel agent: the generation's tools pushed,
 /// the crew socket served in the vessel from this environment's own socket
 /// here, and the environment naming both, added to what the provider
-/// configured. Each step is idempotent, so re-adoption delivers it again; a
-/// step that fails on a retained backing leaves the earlier ones for the retry.
+/// configured. Each step is idempotent, so adoption repeats it over what the
+/// vessel has, and only the tools that differ are sent; a step that fails on a retained backing leaves the earlier ones for the retry.
 async fn deliver_vessel_layer(
     state: &ControllerRuntimeState,
     id: &EnvironmentId,

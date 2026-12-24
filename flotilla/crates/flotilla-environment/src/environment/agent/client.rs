@@ -133,9 +133,9 @@ pub trait AgentClient: Send + Sync {
     fn platform(&self) -> Option<Platform>;
     /// Replace the configuration, returning the tag the agent gave it.
     async fn configure(&self, configuration: Configuration) -> io::Result<String>;
-    /// The current configuration's tag. It changes whenever the configuration
-    /// does and whenever the agent restarts.
-    async fn configuration_tag(&self) -> io::Result<String>;
+    /// The current configuration and its tag. The tag changes whenever the
+    /// configuration does and whenever the agent restarts, which empties it.
+    async fn configuration(&self) -> io::Result<(Configuration, String)>;
     /// Run to completion, keeping at most `limit` bytes of each stream.
     async fn run(&self, exec: Exec, limit: usize) -> io::Result<Output>;
     /// Run with `input` on stdin, written while output is read. A process may

@@ -165,9 +165,10 @@ impl AgentClient for Agent {
         *current = (configuration, current.1 + 1);
         Ok(current.1.to_string())
     }
-    async fn configuration_tag(&self) -> io::Result<String> {
+    async fn configuration(&self) -> io::Result<(Configuration, String)> {
         self.live()?;
-        Ok(self.configuration.lock().expect("configuration").1.to_string())
+        let (configuration, tag) = self.configuration.lock().expect("configuration").clone();
+        Ok((configuration, tag.to_string()))
     }
     async fn run(&self, exec: Exec, limit: usize) -> io::Result<Output> {
         self.run_with_input(exec, Vec::new(), limit).await

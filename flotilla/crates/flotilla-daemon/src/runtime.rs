@@ -40,6 +40,7 @@ mod tender_events;
 pub(crate) mod tender_link;
 mod terminal;
 mod typed_prompt;
+mod unadopted;
 mod vessel_requests_controller;
 use flotilla_resources::launch_name::LaunchName;
 use local_host::{LocalHost, LocalHostFollower};
@@ -1047,6 +1048,7 @@ fn spawn_controller_loops(
     controllers.extend(spawn_clone_controller(&state, provisioning));
     let checkout = spawn_checkout_controller(&state, provisioning, &mut controllers);
     controllers.extend(checkout);
+    state.daemon.install_memory_table(Arc::clone(&state.unadopted) as Arc<dyn flotilla_core::in_process::memory_tables::MemoryTable>);
     // Before the controllers that launch crews, which rebuild their homes from its stores.
     controllers.extend(session_logs::spawn_session_logs(Arc::clone(&state), session_log_stores));
     let terminal = spawn_terminal_controller(&state, provisioning, &mut controllers);
