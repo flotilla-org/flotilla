@@ -491,7 +491,7 @@ async fn a_relaunch_continues_the_last_thread_its_crew_really_ran() {
             }
         }
         // The last session the recording shows with a transcript.
-        let last = runs.iter().flat_map(hooks_of).filter(|hook| hook["transcript"] == true).last().map(|hook| id(&hook));
+        let last = runs.iter().flat_map(hooks_of).rfind(|hook| hook["transcript"] == true).map(|hook| id(&hook));
         daemon.end(CODER);
         running_crew_terminal(&daemon.daemon, CODER);
         let next = launch_of(&daemon.daemon, CODER);

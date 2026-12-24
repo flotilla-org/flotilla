@@ -322,12 +322,15 @@ async fn a_crew_with_no_repository_waits_for_its_vessels_silent_agent() {
     {
         let fleet = TestDaemon::builder().agent("turn_delay_ms = 86400000").tender(true).start().await;
         let mut standing = Standing::over(fleet, kind.to_owned()).await;
+        // The first daemon stops before the crew's directory is made, so before the crew starts.
+        standing.fleet.vendor().hold_directories(true);
         standing.declare(Vec::new(), choice).await;
         let vessel = |row: &Row| text(row, "state") == "Realised" && !text(row, "resource.name").starts_with("host-direct-");
         let vessel = standing.fleet.wait_row("the crew's vessel", "environment", "", vessel).await;
         let vessel = text(&vessel, "resource.name").to_owned();
         let stopped = standing.fleet.stop().await;
         assert!(stopped.vendor().silence_agent(&vessel, true));
+        stopped.vendor().hold_directories(false);
         standing.fleet = stopped.start().await;
         tokio::time::sleep(AGENT_HELLO * 20).await;
         let waiting = standing.fleet.rows(table, "").await;
