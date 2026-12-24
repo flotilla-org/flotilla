@@ -322,6 +322,8 @@ struct Seen {
     /// The lines still in the queue that may be this prompt's, by their times, and whether each has
     /// its text: one taken from the queue without such a line is another's.
     queued: BTreeMap<Option<DateTime<Utc>>, bool>,
+    /// Whether it was taken back from the queue: it is not before a later equal prompt then.
+    withdrawn: bool,
     taken: Option<TakeUp>,
 }
 
@@ -383,7 +385,12 @@ impl Judged {
             }
             PromptFate::Queued => {}
             PromptFate::TakenUp { queued } => {
-                let taken = if this { self.prompts().find_map(|prompt| prompt.take(record, queued)) } else { None };
+                let taken = if this {
+                    let mut earlier = self.earlier.iter_mut().filter(|earlier| !earlier.withdrawn);
+                    earlier.find_map(|prompt| prompt.take(record, queued)).or_else(|| self.prompt.take(record, queued))
+                } else {
+                    None
+                };
                 // The line that queued it is no other prompt's, and one without its text has its time.
                 let line = taken.map_or(queued.then_some(record.at), |taken| taken.queued);
                 if let Some(line) = line {
@@ -395,7 +402,9 @@ impl Judged {
             // All that is queued goes back to the composer at once, by a line for each.
             PromptFate::Withdrawn if this || record.text.is_none() => {
                 for prompt in self.prompts().filter(|prompt| !prompt.typed_after(record)) {
+                    let queued = prompt.queued.len();
                     prompt.queued.retain(|_, texted| *texted != this);
+                    prompt.withdrawn |= prompt.queued.is_empty() && queued > 0;
                 }
             }
             PromptFate::Withdrawn => {}

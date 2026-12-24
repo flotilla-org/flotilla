@@ -821,9 +821,10 @@ async fn a_message_taken_back_is_not_held_by_a_later_prompt_queued_without_its_t
     assert_eq!(crew.typed().await.len(), 2);
 }
 
-// Claude Code has one of two equal messages: the first is received, and the second typed again.
+// The second's own take-up is its receipt. It is the first's too: a person who took that back and sent
+// it again leaves the same lines.
 #[tokio::test(start_paused = true)]
-async fn one_take_up_of_two_equal_messages_is_one_receipt() {
+async fn a_message_is_received_though_an_equal_one_was_taken_back_before_it() {
     for restart in [false, true] {
         let mut crew = Playback::of("taken_back_then_an_equal_prompt").await;
         crew.play_through("PreToolUse").await;
@@ -837,10 +838,9 @@ async fn one_take_up_of_two_equal_messages_is_one_receipt() {
             crew.start_daemon().await;
         }
         crew.play_through("attachment").await;
-        assert_eq!((crew.crew.delivered("first").await, crew.crew.delivered("second").await), (true, false), "restart {restart}");
-        assert_eq!(crew.typed().await.len(), 2, "restart {restart}: held first");
-        tokio::time::sleep(HOLD + Duration::from_secs(1)).await;
-        assert_eq!(crew.typed().await.len(), 3, "restart {restart}");
+        assert!(crew.crew.delivered("first").await && crew.crew.delivered("second").await, "restart {restart}");
+        tokio::time::sleep(2 * HOLD).await;
+        assert_eq!(crew.typed().await.len(), 2, "restart {restart}");
     }
 }
 
