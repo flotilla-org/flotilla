@@ -13,9 +13,6 @@ use flotilla_resources::{ForgeKind, ForgeSpec, RepositoryIdentity, RepositorySpe
 use tokio::time::Instant;
 
 const MAX_AGE: Duration = Duration::from_secs(30);
-/// How long a named credential's failure is reported after its last check: reads check it each
-/// time, so one that nothing reads with any more is not.
-const CREDENTIAL_FAILURE_AGE: Duration = Duration::from_secs(10 * 60);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// What a check of this host's GitHub login found.
@@ -287,9 +284,9 @@ impl ObservationCredentials {
     }
 
     pub fn failures(&self) -> Vec<CredentialFailure> {
-        let mut checked = self.checked.lock().expect("credential checks");
-        checked.retain(|(_, credential), check| credential.is_none() || check.at.elapsed() < CREDENTIAL_FAILURE_AGE);
-        checked
+        self.checked
+            .lock()
+            .expect("credential checks")
             .iter()
             .filter_map(|((service, credential), check)| {
                 let error = check.result.as_ref().err()?.clone();

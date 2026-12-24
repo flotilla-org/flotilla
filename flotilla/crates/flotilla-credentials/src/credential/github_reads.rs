@@ -166,12 +166,6 @@ impl CredentialStore {
             }
             Err(error) => return Err(error.into()),
         };
-        if let Some(granted) = &token.permissions {
-            let missing = quoted_names(READ_PERMISSIONS.iter().filter(|name| !granted.contains_key(**name)).copied());
-            if !missing.is_empty() {
-                return Err(Refused(format!("its GitHub App installation lacks read permission for {missing}")));
-            }
-        }
         Ok(token)
     }
 
