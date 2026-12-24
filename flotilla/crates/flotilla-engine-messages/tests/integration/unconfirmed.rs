@@ -11,7 +11,7 @@ use std::{
 use flotilla_engine_convoys_testkit::{single_agent, EngineHome};
 use flotilla_engine_messages::{
     inbox_view::{waiting_on, InboxView},
-    unconfirmed::Unconfirmable,
+    unconfirmed::{Typed as TypedInto, Unconfirmable},
     MessagePrimitives, PERSON,
 };
 use flotilla_engine_messages_testkit::{acknowledge, designate_fleet, intent, message_kinds, person_messages, record_ports, sweep};
@@ -103,7 +103,7 @@ impl Crew {
         for record in records {
             ids.push(self.id(record).await);
         }
-        let crew = Unconfirmable { session: session.into(), why: "it runs harness 9.9".into(), typed: true };
+        let crew = Unconfirmable { session: session.into(), why: "it runs harness 9.9".into(), typed: TypedInto::Known };
         let finished = {
             let mut closing = std::pin::pin!(self.primitives.close_unconfirmed(NAMESPACE, &crew, &ids));
             let mut waits = 0;

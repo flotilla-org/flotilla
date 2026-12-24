@@ -90,6 +90,8 @@ const WAIT: Duration = Duration::from_secs(10 * 60);
 const HARNESS_RESYNC: Duration = Duration::from_secs(1);
 /// The location the session-log store is named by, in the shipper's logs and `session_logs` rows.
 pub const SESSION_LOG_STORE: &str = "memory://session-logs";
+/// The location the archive store is named by, in the shipper's logs.
+const ARCHIVE_STORE: &str = "memory://archive";
 
 /// The test host's directory, its config and state among them. Its going ends the Fearnought
 /// servers its vessels left running, as the host's going would.
@@ -124,6 +126,8 @@ struct Composition {
     tender: Option<Arc<TestTender>>,
     /// The store session logs ship to, kept across restarts as a fleet store outlives a daemon.
     session_logs: Option<Arc<dyn object_store::ObjectStore>>,
+    /// The store ended resources are archived to, kept across restarts likewise.
+    archive: Option<Arc<dyn object_store::ObjectStore>>,
 }
 
 /// The transports the real forge providers reach their forges through:
@@ -214,6 +218,10 @@ impl TestDaemon {
         /// Ship them to this store instead, as hosts whose `[[blob_stores]]` name one store do: the
         /// daemon's object store service, which a test may stand in for.
         session_logs_in: Option<Arc<dyn object_store::ObjectStore>>,
+        /// Archive ended resources to an in-memory store a week after they end, then remove them
+        /// here, as a host with a `[[blob_stores]]` store does.
+        #[builder(default)]
+        archive_store: bool,
     ) -> Self {
         assert_virtual_time();
         let dir = HostDir(TestDir::new().expect("tempdir"));
@@ -242,6 +250,7 @@ impl TestDaemon {
             session_logs: session_logs_in.or_else(|| {
                 session_log_store.then(|| Arc::new(object_store::memory::InMemory::new()) as Arc<dyn object_store::ObjectStore>)
             }),
+            archive: archive_store.then(|| Arc::new(object_store::memory::InMemory::new()) as Arc<dyn object_store::ObjectStore>),
         };
         let mut discovery = discovery(&dir, &composition);
         let fleet = install_dummy_fleet(&daemon_config, config.state_dir().as_path(), &mut discovery)
@@ -424,6 +433,7 @@ async fn compose(
         hook_endpoint: Some(hooks),
         tender_runtime: composition.tender.as_ref().map(|tender| Ok(tender.runtime.clone())),
         session_log_stores: composition.session_logs.as_ref().map(|store| vec![(SESSION_LOG_STORE.to_owned(), Arc::clone(store))]),
+        archive_store: composition.archive.as_ref().map(|store| (ARCHIVE_STORE.to_owned(), Arc::clone(store))),
         push_http: composition.http.clone().map(flotilla_daemon::runtime::PushHttp),
         ..harness_options(composition.resync)
     };

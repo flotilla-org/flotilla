@@ -8,6 +8,10 @@
 //! published to it: a home joining a fleet has its first designation from the home that lists it
 //! (#5372), and is itself reached by nobody until then. A host that has not yet read its designation
 //! follows nobody: one that cannot be read may list homes, and does not say which.
+//!
+//! A front door's publication pairs its publisher's Tender instance with its home, so the feed also
+//! says which homes the designation lists. This host is told them only while the designation reads
+//! and the home of every instance it lists is known: then a home not among them has left the fleet.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -53,7 +57,10 @@ async fn follow(runtime: PathBuf, fleet: String, members: FleetMembers, doors: D
     let mut watch = TenderWatch::new(runtime.clone(), wake);
     loop {
         watch.arm();
-        match read(&runtime, &fleet, &members, &doors, &replication).await {
+        let followed = read(&runtime, &fleet, &members, &doors, &replication).await;
+        // Nothing says when the designation changes until the feed is followed again.
+        members.tell_homes(None);
+        match followed {
             Ok(()) => info!("Tender's change feed ended; following it again when Tender starts"),
             Err(reason) => warn!(%reason, "Tender's change feed is not followed until Tender's control socket changes"),
         }
@@ -75,6 +82,8 @@ struct Doors {
     /// `None` while it lists none, when every door of the fleet published to this host is followed,
     /// for the first designation.
     homes: Option<BTreeSet<String>>,
+    /// Whether the designation could be read when it last changed; `homes` is as last read.
+    readable: bool,
     /// Doors of the fleet whose publisher the designation does not list, told of once each.
     unlisted: BTreeSet<PublicationId>,
 }
@@ -86,16 +95,25 @@ impl Doors {
             doors: BTreeMap::new(),
             ignored: BTreeSet::new(),
             homes: Some(BTreeSet::new()),
+            readable: false,
             unlisted: BTreeSet::new(),
         }
     }
 
     /// Takes the designation's homes as they are now, answering every home a door was told of, so
-    /// each is weighed again: a home newly listed is followed, one no longer listed is not.
-    fn designated(&mut self, homes: Option<BTreeSet<String>>) -> BTreeSet<String> {
-        if self.homes != homes {
-            self.homes = homes;
-            self.unlisted.clear();
+    /// each is weighed again: a home newly listed is followed, one no longer listed is not. A
+    /// designation that could not be read keeps those last read.
+    fn designated(&mut self, homes: Result<Option<BTreeSet<String>>, String>) -> BTreeSet<String> {
+        self.readable = homes.is_ok();
+        match homes {
+            Ok(homes) if self.homes != homes => {
+                self.homes = homes;
+                self.unlisted.clear();
+            }
+            Ok(_) => {}
+            Err(reason) => {
+                warn!(%reason, "keeping the fleet's homes as last read: none is followed until the designation is first read")
+            }
         }
         self.doors.values().map(|(home, _)| home.clone()).collect()
     }
@@ -107,6 +125,20 @@ impl Doors {
             None => true,
             Some(homes) => publication.scope.owner().is_some_and(|publisher| homes.contains(&publisher.0)),
         }
+    }
+
+    /// The homes of the instances the designation lists, by the doors told of. `None` while it does
+    /// not read or lists none, or while an instance it lists has no door: that one may be any home's.
+    fn listed_homes(&self) -> Option<BTreeSet<String>> {
+        let listed = self.homes.as_ref().filter(|_| self.readable)?;
+        let mut homes = BTreeSet::new();
+        for instance in listed {
+            let published = |publication: &PublicationId| publication.scope.owner().is_some_and(|publisher| publisher.0 == *instance);
+            let mut of = self.doors.iter().filter(|(publication, _)| published(publication)).map(|(_, (home, _))| home.clone()).peekable();
+            of.peek()?;
+            homes.extend(of);
+        }
+        Some(homes)
     }
 
     /// Records `binding`, returning the home whose door it is, when it is a door of this fleet. A
@@ -171,8 +203,7 @@ async fn read(runtime: &Path, fleet: &str, members: &FleetMembers, doors: &DoorC
     let mut bound = Doors::new(fleet);
     // Followed from before the first reading, so a change between them is not missed.
     let mut designations = members.changes().await?;
-    let unread = bound.homes.clone();
-    bound.designated(designated_homes(members, unread).await);
+    bound.designated(designated_homes(members).await);
     loop {
         while let Some(event) = items.take::<Event>()? {
             let home = match &event {
@@ -192,6 +223,7 @@ async fn read(runtime: &Path, fleet: &str, members: &FleetMembers, doors: &DoorC
                 doors.changed(&home);
             }
         }
+        members.tell_homes(bound.listed_homes());
         tokio::select! {
             chunk = body.chunk() => match chunk? {
                 Some(bytes) => items.push(&bytes),
@@ -201,8 +233,7 @@ async fn read(runtime: &Path, fleet: &str, members: &FleetMembers, doors: &DoorC
                 if changed.is_none() {
                     return Err("this host's FleetDesignation is no longer followed".into());
                 }
-                let current = bound.homes.clone();
-                let homes = bound.designated(designated_homes(members, current).await);
+                let homes = bound.designated(designated_homes(members).await);
                 for home in homes.into_iter().chain(replication.followed()).collect::<BTreeSet<_>>() {
                     bound.settle(&home, replication).await;
                     doors.changed(&home);
@@ -213,13 +244,6 @@ async fn read(runtime: &Path, fleet: &str, members: &FleetMembers, doors: &DoorC
 }
 
 /// The Tender instances the designation lists as the fleet's homes, or `None` while it lists none.
-/// An unreadable designation keeps `previous`.
-async fn designated_homes(members: &FleetMembers, previous: Option<BTreeSet<String>>) -> Option<BTreeSet<String>> {
-    match members.designation().await {
-        Ok(designation) => designation.ok().map(|spec| spec.homes.into_iter().collect()),
-        Err(reason) => {
-            warn!(%reason, "keeping the fleet's homes as last read: none is followed until the designation is first read");
-            previous
-        }
-    }
+async fn designated_homes(members: &FleetMembers) -> Result<Option<BTreeSet<String>>, String> {
+    Ok(members.designation().await?.ok().map(|spec| spec.homes.into_iter().collect()))
 }

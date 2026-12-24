@@ -7,9 +7,14 @@
 //! |---|---|---|
 //! | an open change request it produced | its convoy's pr promise Submitted, last by its role | none: the convoy's record |
 //! | a message delivered to it, unsettled | its inbox, the seat's address, and its receiver | Message `by_inbox`, Awaiting |
+//! | a message it received, still pending at the home that stores it | its receipt, about the message | the log's, by session |
 //! | a message from it awaiting a reply or outcome | its sender, the seat's address | AwaitingReply `open_by_sender` |
 //! | a stall about it | its subject, the seat's address | AwaitingReply `open_by_subject` |
 //! | its teardown not done | its agent session | TerminalSession and Process `by_agent_session` |
+//!
+//! A receipt goes with its session, and a host that has not heard of it types the message again. It
+//! holds until the message's home is seen to have acted on it, or is known to have left the fleet: a
+//! home that is only down, or whose membership is not known, may still need it.
 //!
 //! A session an earlier build created with no convoy or role has no seat, so only its teardown
 //! is read; the seat's holds are not evaluable for it. One flotilla did not start (#5323) has none
@@ -31,16 +36,24 @@ use flotilla_state_machines::{
         awaiting_reply::{AwaitingReply, AwaitingReplySpec},
         consumer::{ConsumerKind, Receiver},
         convoy::{Convoy, ConvoyLabel, ConvoySpec, Progress},
-        message::{Message, MessageLabel, MessageSpec},
+        message::{Message, MessageLabel, MessageRef, MessageSpec, MessageState},
     },
     Resource,
 };
 
 use super::holds::first;
 
-/// What holds `session`, homed at `home`: empty when nothing does, `None` when its convoy's record
-/// is not here, so its seat is unknown. Refused while a record it reads is unreadable: that one may hold it.
-pub fn holds(read: &ViewRead, session: &Resource<AgentSession>, home: &str) -> Result<Option<BTreeSet<String>>, StoreError> {
+/// What holds `session`, homed at `home`, which has a receipt for each of `received`: empty when
+/// nothing does, `None` when its convoy's record is not here, so its seat is unknown. `fleet` is the
+/// homes the fleet lists, where they are known. Refused while a record it reads is unreadable: that
+/// one may hold it.
+pub fn holds(
+    read: &ViewRead,
+    session: &Resource<AgentSession>,
+    home: &str,
+    received: &[MessageRef],
+    fleet: Option<&BTreeSet<String>>,
+) -> Result<Option<BTreeSet<String>>, StoreError> {
     let name = session.name();
     let spec = session.spec();
     let mut holds = BTreeSet::new();
@@ -66,6 +79,16 @@ pub fn holds(read: &ViewRead, session: &Resource<AgentSession>, home: &str) -> R
         }
         first::<_, Resource<AwaitingReply>>(read, &AwaitingReplySpec::open_by_sender(&seat), &mut holds, "awaiting-reply")?;
         first::<_, Resource<AwaitingReply>>(read, &AwaitingReplySpec::open_by_subject(&seat), &mut holds, "awaiting-reply")?;
+    }
+
+    for message in received {
+        if *message.home != *home && fleet.is_some_and(|homes| !homes.contains(&*message.home)) {
+            continue;
+        }
+        let held = read.get::<Resource<Message>>(&message.name, &message.home)?;
+        if held.is_some_and(|held| *held.state() == MessageState::Pending) {
+            holds.insert(format!("message:{}", message.name));
+        }
     }
 
     let reference = flotilla_schema::Ref::new(name, home);

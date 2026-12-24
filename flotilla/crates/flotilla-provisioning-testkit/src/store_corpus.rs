@@ -164,11 +164,10 @@ impl Feeds<'_> {
             }
             tables.push(json!({"path": header.path, "key": header.key, "columns": header.columns, "rows": written}));
         }
-        let entries = snapshot
-            .entries
-            .iter()
-            .map(|entry| Ok(json!({"event": self.event(&entry.event)?, "change": change(&entry.change)})))
-            .collect::<Result<Vec<_>, String>>()?;
+        let carried = |entries: &[CarriedEntry]| {
+            let entries = entries.iter().map(|entry| Ok(json!({"event": self.event(&entry.event)?, "change": change(&entry.change)})));
+            entries.collect::<Result<Vec<_>, String>>()
+        };
         Ok(json!({
             "name": snapshot.name,
             "home": snapshot.home,
@@ -177,7 +176,8 @@ impl Feeds<'_> {
             "created_at": snapshot.created_at.map(|created| created.0),
             "cause": snapshot.cause.as_ref().map(change),
             "tables": tables,
-            "entries": entries,
+            "entries": carried(&snapshot.entries)?,
+            "receipts": carried(&snapshot.receipts)?,
         }))
     }
 
@@ -695,10 +695,12 @@ fn rebuild_snapshot(kind: KindCode, json: &Json) -> Result<Snapshot, String> {
         rows.tables.push(written);
     }
     rows.sort();
-    let entries = list(json, "entries")?
-        .iter()
-        .map(|entry| Ok(CarriedEntry { event: rebuild_event(&entry["event"])?, change: rebuild_change(&entry["change"])? }))
-        .collect::<Result<_, String>>()?;
+    let carried = |entries: &Vec<Json>| {
+        entries
+            .iter()
+            .map(|entry| Ok(CarriedEntry { event: rebuild_event(&entry["event"])?, change: rebuild_change(&entry["change"])? }))
+            .collect::<Result<_, String>>()
+    };
     Ok(Snapshot {
         kind,
         name: text(json, "name")?.to_owned(),
@@ -709,7 +711,9 @@ fn rebuild_snapshot(kind: KindCode, json: &Json) -> Result<Snapshot, String> {
         created_at: optional(&json["created_at"], |created| {
             created.as_i64().map(flotilla_schema::CreatedAt).ok_or_else(|| "created_at: expected a number".to_owned())
         })?,
-        entries,
+        entries: carried(list(json, "entries")?)?,
+        // A corpus captured before snapshots carried them names none.
+        receipts: json["receipts"].as_array().map(carried).transpose()?.unwrap_or_default(),
         unread: json["unread"].as_bool().unwrap_or(false),
         tables,
     })

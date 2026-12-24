@@ -162,6 +162,7 @@ The scenarios encode these rulings:
 | Convoy | admission of a known project holds an obligation; deliver requires nothing Pending or Submitted and no holding lifetime duty; a submitted promise has a submission; settled promises refuse every promise edge; an owner's retraction closes once anything is submitted | once nothing is open and no lifetime duty holds, fair delivery ends the convoy |
 | Reply exchange | the record exists exactly when its message was sent; Answered names a reply to the awaited message in the sender's inbox; expiry follows the deadline and never beats a reply already in the inbox; ends are final | a reply that lands while the record is open is eventually its answer under fair answering |
 | Inbox / replacement / unbind | turn before receipt; per-session dedupe; drain observed receipts before bind; accept an old session's receipt; one receiver; no undeliverable drop with an observed receipt; unbound timeout starts at unbind | observed receipts make progress under fair home delivery; observed session ends and sustained silence trigger owner unbind reactions |
+| Crew hand-over | a crew moves off the host that stores its message; its next session is typed the message only once the earlier one is seen to have ended with no receipt, and a session ends only after what it took up is received; so the message is taken up once, whichever daemon stops | none |
 | Message race | outcome may settle Pending; terminal edges refuse; expiry waits for the consumer prefix past the deadline and loses to visible evidence; supersede and withdrawn reasons | visible expected evidence eventually settles under fair settlement; ends remain final |
 | Admission / placement | two convoys, two hosts, three placement requests, two abstract classes and two capacity dimensions; requests only for admitted convoys, host leases, Gone lease return, priority order | no availability fairness assumed |
 | Machine edges | all lifecycle and session edges (receipts too), matching/missing evidence, exhausted attempts, ended resources | finite gate/edge coverage in the fast tier |
@@ -217,7 +218,7 @@ counterexamples. Before TLC, the fast tier runs each scenario through
 step that omits any variable, even when that branch is initially unreachable;
 simulation and typechecking alone do not provide this guarantee. Logs are stored
 as `*.frames.log`. The tier then runs one aggregate TLC safety check per scenario
-and generates 128 ITF traces of up to 80 steps for **each of eight** scenarios
+and generates 128 ITF traces of up to 80 steps for each scenario but agent activity and the crew hand-over
 with seed 3220 and `quint run --mbt` in a fresh directory.
 
 Full-graph conformance (#3109's resolution) comes next. Each machine has a small

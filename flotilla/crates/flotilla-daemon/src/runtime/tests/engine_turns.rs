@@ -117,7 +117,17 @@ fn request_crew_session_in(
 ) -> String {
     // The crew's vessel holds its session, which runs its agent under pool session `session`.
     let vessel = engine(daemon).vessels.request(convoy, "work", &profile.host_id);
-    engine(daemon).terminals.request(&flotilla_resources::terminal_records::TerminalLaunchRequest {
+    engine(daemon).terminals.request(&crew_request(vessel, environment, adapter, session))
+}
+
+/// The request for `vessel`'s coder under `adapter`, as pool session `session` in `environment`.
+fn crew_request(
+    vessel: String,
+    environment: &str,
+    adapter: &str,
+    session: &str,
+) -> flotilla_resources::terminal_records::TerminalLaunchRequest {
+    flotilla_resources::terminal_records::TerminalLaunchRequest {
         session: session.into(),
         environment: environment.into(),
         vessel: Some(vessel),
@@ -136,7 +146,7 @@ fn request_crew_session_in(
                 copies: Vec::new(),
             },
         },
-    })
+    }
 }
 
 /// Marks crew launch `launch` running its agent under pool session `session`, with its AgentSession
@@ -145,7 +155,8 @@ fn run_crew_session(daemon: &Arc<InProcessDaemon>, agent: &flotilla_resources::t
     let reads = daemon.lifecycle_reads();
     let vessel = reads.terminals().expect("terminals").get(launch, None).expect("read the launch").expect("the launch").vessel;
     let request = flotilla_engine_messages::session_request(reads.vessels().expect("vessels"), vessel.as_deref(), "coder");
-    daemon.message_primitives().sessions().ensure(launch, request.expect("its seat"), Timestamp(0)).expect("the launch's session");
+    let now = Timestamp::from_datetime(&daemon.clock().now());
+    daemon.message_primitives().sessions().ensure(launch, request.expect("its seat"), now).expect("the launch's session");
     engine(daemon).terminals.ready(
         launch,
         session,
@@ -207,6 +218,15 @@ impl EngineCrew {
 
     /// [`Self::send`] to the role address `receiver`.
     async fn send_at(&self, receiver: &str, name: &str, sender: &str, relation: MessageRelation, body: &str) {
+        let intent = self.intent_at(receiver, sender, relation, body).await;
+        self.daemon.publish_message(NAMESPACE, name, &intent).await.expect("send the turn");
+    }
+
+    async fn intent_to(&self, convoy: &str, sender: &str, relation: MessageRelation, body: &str) -> flotilla_messaging::Intent {
+        self.intent_at(&flotilla_resources::crew_role_address(NAMESPACE, convoy, "work", "coder"), sender, relation, body).await
+    }
+
+    async fn intent_at(&self, receiver: &str, sender: &str, relation: MessageRelation, body: &str) -> flotilla_messaging::Intent {
         use flotilla_crew::leaf_engine::Party;
         let messages: &dyn flotilla_messaging::EngineMessages = self.primitives.as_ref();
         let party = match (sender.strip_prefix("system:"), sender.strip_prefix("principal:")) {
@@ -218,7 +238,7 @@ impl EngineCrew {
         let inbox = self.primitives.roles(NAMESPACE).await.expect("the fleet's roles").inbox(receiver).expect("the receiver's inbox");
         let mut intent = flotilla_messaging::Intent::new(sender, inbox, relation, body);
         intent.principal = party.principal();
-        self.daemon.publish_message(NAMESPACE, name, &intent).await.expect("send the turn");
+        intent
     }
 
     async fn phase(&self, name: &str) -> Option<MessagePhase> {
@@ -410,13 +430,13 @@ async fn read_typing_turns(count: usize) -> (u64, u64) {
 }
 
 // Behaviour: typing a session's due turns loads each once and frames it as the engine holds it,
-// converting none to the old shape. Each is read once from the views; the other row is its key
-// resolved by the one sweep that looks at it, for the receipts its log holds, which the views do
-// not.
+// converting none to the old shape, however many passes follow. Four rows each: the pass that types
+// it reads it, and resolves its key for the receipts its log holds, which the views do not; the
+// sweep that looks at it does both once more.
 #[tokio::test(start_paused = true)]
 async fn typing_a_turn_loads_each_due_message_once_and_converts_none() {
-    assert_eq!(read_typing_turns(5).await, (10, 0), "five due turns");
-    assert_eq!(read_typing_turns(60).await, (120, 0), "sixty due turns");
+    assert_eq!(read_typing_turns(5).await, (20, 0), "five due turns");
+    assert_eq!(read_typing_turns(60).await, (240, 0), "sixty due turns");
 }
 
 /// The store reads of the pass that types one turn to one crew, with `idle` crews running beside
