@@ -184,22 +184,19 @@ mod tests {
     }
 
     // Behaviour (#5410): what the SDK said of the account's windows, recorded from Claude Code
-    // against a server of our own (`record-turns.mjs`), reads as its status line's do; an event
+    // against a server of our own (the Claude feeder's `record-turns.mjs`), reads as its status line's do; an event
     // that names no window reports none.
     #[test]
     fn a_recorded_agent_sdk_rate_limit_event_reports_the_windows_it_carries() {
-        let recorded = |log: &str| {
-            let line = log.lines().map(json).find(|line| line["type"] == "rate_limit_event").expect("a rate limit event");
-            said(claude_agent_sdk_usage(&line["rate_limit_info"]))
-        };
+        let recorded = |event: &str| said(claude_agent_sdk_usage(&json(event)["rate_limit_info"]));
         let window = |name: &str, used: &str, resets| {
             (CLAUDE_AGENT_SDK_SOURCE.to_owned(), None, name.to_owned(), None, None, used.to_owned(), Some(resets))
         };
         assert_eq!(
-            recorded(include_str!("../../../../fearnought/feeders/claude-sdk/recordings/claude-code-2.1.354/ok.jsonl")),
+            recorded(include_str!("../tests/fixtures/claude-code-2.1.354/agent-sdk-rate-limit-allowed.json")),
             [window("five_hour", "25.0", 1_798_083_000), window("seven_day", "93.0", 1_798_308_000)]
         );
-        assert!(recorded(include_str!("../../../../fearnought/feeders/claude-sdk/recordings/claude-code-2.1.354/weekly.jsonl")).is_empty());
+        assert!(recorded(include_str!("../tests/fixtures/claude-code-2.1.354/agent-sdk-rate-limit-rejected.json")).is_empty());
     }
 
     #[test]
