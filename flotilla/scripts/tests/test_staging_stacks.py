@@ -269,6 +269,22 @@ class StacksTest(Lane):
         self.assertIn(f"above #{two} in its stack", self.entries("promotion")[0]["pulls"][2]["reason"])
 
 
+class UnreliableTest(Lane):
+    def test_a_test_with_an_issue_already_is_noted_on_it_once(self):
+        """The first time a test is unreliable opens its issue, and the next is a comment on it, which
+        no later pass repeats."""
+        case = {"target": "root//gamma:check", "cases": [], "attempt": 1, "pulls": [], "run": "the run", "time": "then"}
+        for batch in ("batch-one", "batch-two"):
+            (self.root / "state" / "unreliable.json").write_text(json.dumps({"noted": [], "pending": [{**case, "batch": batch}]}))
+            self.drive()
+            self.drive()
+        [issue] = self.github.state["issues"].values()
+        self.assertIn("batch-one", issue["body"])
+        [comment] = self.github.state["comments"]
+        self.assertEqual(comment["number"], issue["number"])
+        self.assertIn("batch-two", comment["body"])
+
+
 class ReadyLayersTest(Lane):
     def test_a_batch_takes_the_ready_layers_from_the_bottom_up(self):
         """#5214: a stack enters a batch as far as its layers are ready, and a layer CI skipped a

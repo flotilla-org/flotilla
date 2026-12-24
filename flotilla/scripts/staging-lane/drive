@@ -278,8 +278,9 @@ class GitHub:
         return answer if isinstance(answer, dict) else {"message": (result.stderr or result.stdout).strip()[-300:]}
 
     def comment(self, number, body):
-        run(["gh", "pr", "comment", str(number), "-R", self.repository, "--body-file", "-"],
-            input=body, capture_output=True, text=True)
+        """Comments on a pull request or an issue: this endpoint takes both, and `gh pr comment` only the first."""
+        run(["gh", "api", "-X", "POST", "--input", "-", f"repos/{self.repository}/issues/{number}/comments"],
+            input=json.dumps({"body": body}), capture_output=True, text=True)
 
     def open_issue(self, title):
         """The open issue with exactly this title, or None."""

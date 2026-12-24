@@ -109,8 +109,8 @@ if args[:2] == ["run", "download"]:
     sys.exit()
 def stand_in():
     os.execv(sys.executable, [sys.executable, os.environ["REHEARSAL_GITHUB"], *args])
-if args[0] == "pr": stand_in()
 path = args[-1]
+if args[0] in ("pr", "issue") or path.endswith("/comments"): stand_in()
 if "/actions/artifacts" in path:  # the times earlier runs recorded, which split the tests
     times = state / "times.json"
     if path.endswith("/zip"):
