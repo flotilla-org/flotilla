@@ -10,7 +10,9 @@
 //!
 //! A node is named by its section and placement key: two sections can place
 //! the same entity by the same loops (regions sharing a placement), and a
-//! node's key, its path from its section, names it only within that.
+//! node's key names it only within its section. A tree row's key is its
+//! subject, wherever it is, so a row that moves to another parent keeps its
+//! key: a delta removes it where it was before it adds it where it is.
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
@@ -314,7 +316,8 @@ impl StreamView {
     }
 }
 
-/// The operations that turn `before` (nothing, for a first poll) into `after`.
+/// The operations that turn `before` (nothing, for a first poll) into
+/// `after`: every node that goes from where it was, then the rest.
 pub(crate) fn delta(before: Option<&Snapshot>, after: &Snapshot) -> Vec<SidebarOp> {
     let mut walk = Walk::default();
     let old: HashMap<&str, &Section> =
@@ -355,17 +358,22 @@ pub(crate) fn delta(before: Option<&Snapshot>, after: &Snapshot) -> Vec<SidebarO
     if prior.is_none_or(|(_, errors)| errors != &after.errors) {
         walk.ops.push(SidebarOp::Errors { errors: after.errors.clone() });
     }
-    walk.ops
+    let Walk { mut removes, ops } = walk;
+    removes.extend(ops);
+    removes
 }
 
 #[derive(Default)]
 struct Walk {
+    /// Kept apart to come first: after the add of a node that moved, its
+    /// remove would take the node just added.
+    removes: Vec<SidebarOp>,
     ops: Vec<SidebarOp>,
 }
 
 impl Walk {
-    /// Compare a parent's children. A node's key is its path from its
-    /// section, so a node is the same node only under the same parent.
+    /// Compare a parent's children. A node is matched only under the same
+    /// parent: one that moved is removed, and added whole.
     fn list(&mut self, parent: Parent, before: &[Rc<PlacementNode>], after: &[Rc<PlacementNode>]) {
         let section = parent.section().to_owned();
         if before.len() == after.len() && before.iter().zip(after).all(|(b, a)| b.key == a.key) {
@@ -409,7 +417,7 @@ impl Walk {
     }
 
     fn remove(&mut self, section: &str, node: &PlacementNode) {
-        self.ops.push(SidebarOp::Remove(NodeId { section: section.to_owned(), key: node.key.clone() }));
+        self.removes.push(SidebarOp::Remove(NodeId { section: section.to_owned(), key: node.key.clone() }));
         for child in &node.children {
             self.remove(section, child);
         }
