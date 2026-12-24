@@ -5,7 +5,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::Path,
-    time::Duration,
 };
 
 use fleet_doors::{choose, doors, fleets, front_door_publication_name, to_ask, Door, Fleet, Unchosen};
@@ -21,13 +20,9 @@ use tender_types::{
 };
 
 use crate::{
-    resource::{ResourceClient, ResourceGetRequest},
+    resource::{ResourceClient, ResourceListRequest},
     DaemonEndpoint, SocketDaemon,
 };
-
-/// How long a home may take to say which homes its fleet lists. One that does not is not taken
-/// to be of another's fleet.
-const HOME_ANSWERS: Duration = Duration::from_secs(5);
 
 /// What this machine's own flotillad is called while its `daemon.toml` names no fleet.
 const UNNAMED: &str = "here";
@@ -95,11 +90,19 @@ impl Fleets {
             if grouped.iter().filter(|fleet| Some(&fleet.name) == of).count() == 1 {
                 continue;
             }
-            let answer = tokio::time::timeout(HOME_ANSWERS, listed_homes(endpoint(&door, config_dir, env)?)).await;
-            match answer.unwrap_or_else(|_| Err("no answer in time".to_owned())) {
-                Ok(listed) => {
+            match listed_homes(endpoint(&door, config_dir, env)?).await {
+                Ok(Some(listed)) => {
                     homes.insert(door.instance, listed);
                 }
+                // This machine's own flotillad is joining its fleet: until it holds the designation it
+                // follows every door of its fleet's name bound here. Which doors another home
+                // follows is not known here.
+                Ok(None) if door.own => {
+                    let followed = found.iter().filter(|(fleet, _)| Some(fleet) == of).map(|(_, other)| other.instance.clone()).collect();
+                    homes.insert(door.instance, followed);
+                }
+                Ok(None) => {}
+                // It is not taken to be of another's fleet.
                 Err(error) => tracing::warn!(door = %door.publication, %error, "a home did not say which homes its fleet lists"),
             }
         }
@@ -172,13 +175,15 @@ fn endpoint(door: &Door, config_dir: &Path, env: &dyn EnvVars) -> Result<DaemonE
     DaemonEndpoint::parse(&door.publication.to_string(), env)
 }
 
-/// The Tender instances of the homes the fleet's designation lists at `home`.
-async fn listed_homes(home: DaemonEndpoint) -> Result<BTreeSet<Fingerprint>, String> {
+/// The Tender instances of the homes the fleet's designation lists at `home`; `None` when it lists
+/// none.
+async fn listed_homes(home: DaemonEndpoint) -> Result<Option<BTreeSet<Fingerprint>>, String> {
     let client = ResourceClient::new(SocketDaemon::connect_endpoint(&home).await?);
-    let request = ResourceGetRequest::builder().kind("fleetdesignations".into()).name(FLEET_DESIGNATION_NAME.into()).build();
-    let read = client.get(request).await?;
-    let record = read.records.first().ok_or("its fleet has no designation")?;
-    let spec = record.object.as_ref().and_then(|object| object.get("spec")).cloned().unwrap_or_default();
+    let kind = "fleetdesignations".to_owned();
+    let read = client.list(ResourceListRequest::builder().kind(kind).build()).await?;
+    let mut held = read.records.iter().filter_map(|record| record.object.as_ref());
+    let designation = held.find(|object| object.pointer("/metadata/name").and_then(|name| name.as_str()) == Some(FLEET_DESIGNATION_NAME));
+    let Some(spec) = designation.and_then(|object| object.get("spec").cloned()) else { return Ok(None) };
     let spec: FleetDesignationSpec = serde_json::from_value(spec).map_err(|error| error.to_string())?;
-    Ok(spec.homes.into_iter().map(Fingerprint).collect())
+    Ok(Some(spec.homes.into_iter().map(Fingerprint).collect()).filter(|homes: &BTreeSet<_>| !homes.is_empty()))
 }

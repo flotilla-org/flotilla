@@ -18,7 +18,7 @@ use flotilla_dummy_fleet::{
     catalog::{self, DUMMY_FULFILMENT_KIND},
     DUMMY_AGENT_ADAPTER, SCRIPT_LINE_PREFIX,
 };
-use flotilla_protocol::{result_set::front_door_publication_name, PrincipalRef};
+use flotilla_protocol::{result_set::front_door_publication_name, CommandAction, CommandValue, PrincipalRef};
 use flotilla_resources::{
     Convoy, ConvoyPhase, FleetDesignation, FleetDesignationSpec, FleetPerson, FulfilmentKind, FulfilmentRealisation, ResourceObject,
     FLEET_DESIGNATION_NAME, TASK_WORKFLOW,
@@ -130,17 +130,23 @@ async fn list_members(daemon: &TestDaemon, homes: &[&Instance], people: &[(&str,
     daemon.apply::<FleetDesignation>(FLEET_DESIGNATION_NAME, designation).await;
 }
 
-/// Once `machine`'s refusal of `args` says `text`: Tender comes to know a peer in real time.
-async fn refused_with(machine: &Machine, args: &[&str], text: &str) -> String {
-    let mut refusal = String::new();
+/// `args` run on `machine` once `done` holds of it: Tender comes to know a peer in real time.
+async fn once(machine: &Machine, args: &[&str], done: impl Fn(&Output) -> bool) -> Output {
+    let mut last = machine.run(args).await;
     for _ in 0..300 {
-        refusal = machine.refusal(args).await;
-        if refusal.contains(text) {
-            return refusal;
+        if done(&last) {
+            return last;
         }
         let _ = tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(50))).await;
+        last = machine.run(args).await;
     }
-    panic!("never refused with {text:?}: {refusal}");
+    panic!("{args:?} never did: {last:?}");
+}
+
+/// Once `machine`'s refusal of `args` says `text`.
+async fn refused_with(machine: &Machine, args: &[&str], text: &str) -> String {
+    let said = |output: &Output| String::from_utf8_lossy(&output.stderr).into_owned();
+    said(&once(machine, args, |output| !output.status.success() && said(output).contains(text)).await)
 }
 
 /// A machine with Tender and nothing else, whose person the fleet of each of `homes` lists as
@@ -314,13 +320,32 @@ async fn a_fleet_of_two_homes_is_one_and_either_serves() {
     machine.json(&["convoy", "list"]).await;
 
     drop(feta);
-    for _ in 0..300 {
-        if machine.run(&["convoy", "list"]).await.status.success() {
-            return;
-        }
-        let _ = tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(50))).await;
-    }
-    panic!("the other home never served: {}", machine.refusal(&["convoy", "list"]).await);
+    once(&machine, &["convoy", "list"], |output| output.status.success()).await;
+}
+
+// Behaviour: a home joining its fleet, which does not hold the designation yet, follows every door of
+// the fleet bound to its Tender, so a command there has nothing to choose, and uses the flotillad here.
+#[tokio::test(start_paused = true)]
+async fn a_home_joining_its_fleet_has_one_fleet() {
+    let (own, kiwi) = (TestDaemon::builder().tender(true).start().await, TestDaemon::builder().tender(true).start().await);
+    let undesignate = CommandAction::ResourceDelete {
+        kind: "FleetDesignation".into(),
+        namespace: NAMESPACE.into(),
+        name: FLEET_DESIGNATION_NAME.into(),
+        replica_origin: None,
+    };
+    let deleted = own.execute(undesignate).await;
+    assert!(!matches!(deleted, CommandValue::Error { .. }), "delete the designation: {deleted:?}");
+    let machine = james_at(&[(&kiwi, "kiwi")]).await;
+    let config = machine.home.path().join(".config/flotilla");
+    std::fs::create_dir_all(config.join("run")).expect("run directory");
+    std::fs::write(config.join("daemon.toml"), "fleet = \"lab\"\n").expect("daemon.toml");
+    std::os::unix::fs::symlink(own.main_socket(), config.join("run/flotilla.sock")).expect("its socket");
+    let listed = machine.json(&["fleet", "list"]).await;
+    assert_eq!(listed["fleets"].as_array().map(Vec::len), Some(1), "{listed}");
+    let homes = listed["fleets"][0]["homes"].as_array().expect("homes");
+    assert_eq!(homes.iter().map(|home| home["machine"].as_str()).collect::<Vec<_>>(), [Some("here"), Some("kiwi")], "{listed}");
+    machine.json(&["convoy", "list"]).await;
 }
 
 // Behaviour: no Tender here, no Binding yet, no route to the home and not being listed are told
