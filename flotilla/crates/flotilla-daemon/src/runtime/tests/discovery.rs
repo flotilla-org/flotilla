@@ -498,7 +498,9 @@ async fn tools_whose_probes_answer_late_are_activated_without_a_restart() {
     let tools = Arc::new(LateTools { inner: NoPrProcessRunner, answering: Default::default() });
     let mut discovery = git_process_discovery(false);
     discovery.runner = Arc::clone(&tools) as Arc<dyn CommandRunner>;
-    discovery.factories.terminal_pools = flotilla_discovery::FactoryRegistry::default_all().terminal_pools;
+    let all = flotilla_discovery::FactoryRegistry::default_all();
+    discovery.factories.terminal_pools = all.terminal_pools;
+    discovery.factories.ai_utilities = all.ai_utilities;
     let mut detectors = flotilla_discovery::detectors::default_host_detectors();
     detectors.retain(|detector| matches!(detector.binary(), Some("cleat" | "claude")));
     discovery.host_detectors = Arc::new(detectors);
@@ -527,14 +529,14 @@ async fn tools_whose_probes_answer_late_are_activated_without_a_restart() {
         let status = hosts.get(NAMESPACE, &host_id).await.expect("host").status.expect("status");
         let regressed = status.conditions.iter().any(|condition| condition.condition_type == "CapabilityRegression");
         let summary = daemon.local_host_description().await;
-        let pool = summary.providers.iter().any(|provider| provider.implementation == "cleat");
-        (status.agent_adapters().expect("adapters"), kinds.get(NAMESPACE, &kind).await.is_ok(), pool, regressed)
+        let reported = ["cleat", "claude"].map(|tool| summary.providers.iter().any(|provider| provider.implementation == tool));
+        (status.agent_adapters().expect("adapters"), kinds.get(NAMESPACE, &kind).await.is_ok(), reported, regressed)
     };
-    assert_eq!(state().await, (BTreeSet::new(), false, false, true));
+    assert_eq!(state().await, (BTreeSet::new(), false, [false; 2], true));
 
     tools.answering.store(true, std::sync::atomic::Ordering::SeqCst);
     wait_until_with_timeout(Duration::from_secs(60), || async {
-        state().await == (BTreeSet::from(["claude-code".to_string()]), true, true, false)
+        state().await == (BTreeSet::from(["claude-code".to_string()]), true, [true; 2], false)
     })
     .await;
     runtime.shutdown().await;

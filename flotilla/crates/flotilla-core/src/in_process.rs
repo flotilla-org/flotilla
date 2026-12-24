@@ -912,8 +912,9 @@ pub struct InProcessDaemon {
     convoy_wakes: tokio::sync::broadcast::Sender<String>,
     /// Sessions on SSH hosts run in their vessels' agents (#3792).
     ssh_host_vessels: std::sync::RwLock<Option<Arc<dyn SshHostVesselAccess>>>,
-    /// Process-lifetime host discovery, independent of tracked-root membership.
-    /// Heartbeats publish these observations into Host status.
+    /// The host's providers from startup and those activated since, independent of tracked-root
+    /// membership. Heartbeats publish these into Host status, and wait on no probe for them.
+    local_provider_statuses: RwLock<Vec<HostProviderStatus>>,
     local_placement_provider_statuses: RwLock<Vec<HostProviderStatus>>,
 }
 
@@ -1531,7 +1532,7 @@ impl InProcessDaemon {
             &host_name,
             EnvironmentId::host(environment_manager.local_host_id().clone()),
             &projection_ports::ProjectionEnvironmentSummaries(&environment_manager),
-            local_provider_statuses,
+            local_provider_statuses.clone(),
             &*discovery.env,
         )
         .await;
@@ -1856,6 +1857,7 @@ impl InProcessDaemon {
             operator_reconciler: RwLock::new(None),
             convoy_wakes: tokio::sync::broadcast::channel(64).0,
             ssh_host_vessels: std::sync::RwLock::new(None),
+            local_provider_statuses: RwLock::new(local_provider_statuses),
             local_placement_provider_statuses: RwLock::new(Vec::new()),
         });
         daemon.observe_decided_store()?;
@@ -1984,6 +1986,16 @@ impl InProcessDaemon {
             .collect::<Vec<_>>();
         statuses.sort_by(|left, right| (&left.category, &left.implementation).cmp(&(&right.category, &right.implementation)));
         *self.local_placement_provider_statuses.write().await = statuses;
+    }
+
+    /// Report `providers`, activated since startup, among this host's.
+    pub async fn add_local_providers(&self, providers: Vec<HostProviderStatus>) {
+        let mut held = self.local_provider_statuses.write().await;
+        for provider in providers {
+            if !held.iter().any(|known| known.category == provider.category && known.implementation == provider.implementation) {
+                held.push(provider);
+            }
+        }
     }
 
     /// Use `path` as the canonical capacity source for both local and
@@ -5448,19 +5460,7 @@ impl InProcessDaemon {
     }
 
     async fn refresh_local_host_summary(&self) -> HostSummary {
-        // The environment's facts change as detection learns more of the host; the same facts reuse
-        // the providers already probed.
-        let mut providers = self
-            .discovery
-            .discover_host_scoped(
-                &self.local_environment_id,
-                &self.environment_manager.local_environment_bag(),
-                &self.config,
-                &ExecutionEnvironmentPath::new(self.config.base_path().as_ref()),
-                self.environment_manager.environment_runner(&self.local_environment_id).expect("the local environment has a runner"),
-            )
-            .await
-            .provider_statuses();
+        let mut providers = self.local_provider_statuses.read().await.clone();
         for advertised in self.local_placement_provider_statuses.read().await.iter() {
             if !providers
                 .iter()

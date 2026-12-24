@@ -7,7 +7,7 @@ use std::sync::Arc;
 use flotilla_config::ConfigStore;
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_credentials::CredentialStore;
-use flotilla_discovery::registry::ProviderRegistry;
+use flotilla_discovery::{registry::ProviderRegistry, status::provider_statuses_from_registries};
 use flotilla_resources::FulfilmentKind;
 use flotilla_schema::reads::{attributed, caller};
 use tokio::{sync::watch, task::JoinHandle};
@@ -90,6 +90,12 @@ impl LocalHostFollower {
 
         self.credential_store.set_host_bag(bag);
         daemon.set_local_placement_capabilities(&profile.available_agent_adapters, &profile.available_pools).await;
+        // The host-scoped providers that are no placement capability; what else it holds, startup
+        // does not report either.
+        let mut reported = ProviderRegistry::new();
+        reported.cloud_agents = registry.cloud_agents.clone();
+        reported.ai_utilities = registry.ai_utilities.clone();
+        daemon.add_local_providers(provider_statuses_from_registries([&reported])).await;
         let lifecycles = daemon.lifecycle_reads();
         let kinds = daemon.resource_reads().keyed::<FulfilmentKind>();
         let seeded = ensure_default_kinds(&*kinds, &self.namespace, &profile, std::env::consts::OS).await;
