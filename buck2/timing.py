@@ -18,7 +18,10 @@ actions to FILE (GitHub's $GITHUB_STEP_SUMMARY).
 
 --cache shows instead, one row a command, what the action cache gave it: its
 actions, how many came from the cache, what was read from it, the average and
-the peak download speed, and the time.
+the peak download speed, and the time. With BUCK2_CACHE_WRITES=true in the
+environment (buck2/action-cache, for a job that may write to the shared cache)
+it also counts what the commands stored there, and warns when they ran actions
+and stored none (#5380).
 
 Run it from the tree's root with buck2 on PATH. It reports and never fails a
 build: a log it cannot read is named and skipped.
@@ -110,6 +113,46 @@ def cache_table(logs):
                       "|---|---:|---:|---:|---:|---:|", *rows])
 
 
+# The actions whose storing the prelude leaves to `buck2.default_allow_cache_upload`.
+# A build that left the cache (buck2/cache_guard.py) ran them without that set, so
+# Buck's own word, `allows_cache_upload`, says no for each. Others, Clippy's among
+# them, are never stored.
+STORABLE = ("rustc", "deps", "buildscript", "http_archive")
+
+
+def stored(lines):
+    """Of the actions an event log (`buck2 log show`'s lines) says ran here and
+    passed: how many the cache could have been given, and how many it was."""
+    could = were = 0
+    for line in lines:
+        if '"cache_upload_result"' not in line:
+            continue
+        span = json.loads(line).get("Event", {}).get("data", {}).get("SpanEnd", {})
+        action = (span.get("data") or {}).get("ActionExecution") or {}
+        # ACTION_EXECUTION_KIND_LOCAL; UPLOAD_RESULT_UPLOADED (buck2's data.proto).
+        if action.get("execution_kind") != 1 or action.get("failed"):
+            continue
+        if action.get("allows_cache_upload") or (action.get("name") or {}).get("category") in STORABLE:
+            could += 1
+            were += action.get("cache_upload_result") == 1
+    return could, were
+
+
+def stored_line(logs):
+    """What the job's commands stored, and whether that is worth a warning."""
+    could = were = 0
+    for log in logs:
+        try:
+            counts = stored(run("log", "show", str(log)).splitlines())
+        except (RuntimeError, ValueError) as error:
+            print(f"timing: cannot read {log}: {error}")
+            continue
+        could, were = could + counts[0], were + counts[1]
+    if could and not were:
+        return f"Shared action cache: this job may write to it, ran {could} actions it could have stored, and stored none.", True
+    return f"Stored in the shared action cache: {were} of the {could} actions run here that it takes.", False
+
+
 def critical_path(log):
     out = run("log", "critical-path", "--format", "json", str(log))
     return render_critical_path([json.loads(line) for line in out.splitlines() if line.strip()])
@@ -160,6 +203,10 @@ def main():
     if args.cache:
         table = cache_table(logs)
         print(table)
+        if os.environ.get("BUCK2_CACHE_WRITES") == "true":
+            line, warn = stored_line(logs)
+            print(f"::warning::{line}" if warn and os.environ.get("GITHUB_ACTIONS") else line)
+            table += f"\n\n{line}"
         if args.summary:
             with open(args.summary, "a", encoding="utf-8") as summary:
                 summary.write(f"\n{table}\n")
