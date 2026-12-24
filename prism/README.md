@@ -60,6 +60,9 @@ cargo run --release --locked -p prism-world --features performance --example vis
 
 ## Host ownership
 
+For custom draws and post effects, see [Writing a Prism layer](LAYERS.md)
+for pass order, depth, motion, instancing and optics.
+
 Use `Renderer::new` for stock rendering. Use `Renderer::with_options`
 for explicit depth, geometry selection, diagnostic scope, optics and
 index retention. A display producer can pass the same options to

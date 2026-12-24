@@ -136,9 +136,8 @@ pub const SUN_BIAS: DepthBiasState = DepthBiasState {
     clamp: 0.,
 };
 
-/// Where a pipeline draws, and how it combines with what is there. World,
-/// Glaze and Sun test forward depth. They don't suit a lens with
-/// [crate::Lens::reversed].
+/// Where a pipeline draws, and how it combines with what is there. Use
+/// [draw_with_lens_depth] for World and Glaze on a [crate::Lens::reversed] lens.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Stage {
     /// Opaque, on Prism's multisampled colour and depth.
@@ -208,6 +207,24 @@ pub fn draw_with_raster(
     vertices: Option<VertexBufferLayout<'_>>,
     groups: &[Option<&BindGroupLayout>],
     raster: Raster,
+) -> RenderPipeline {
+    draw_with_lens_depth(d, module, vs, fs, stage, vertices, groups, raster, false)
+}
+
+/// Create the World or Glaze variant matching a lens's reversed flag.
+/// Supply any raster bias in the chosen depth convention. The sun map
+/// always uses forward depth, independent of camera projections.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_with_lens_depth(
+    d: &Device,
+    module: &ShaderModule,
+    vs: &str,
+    fs: Option<&str>,
+    stage: Stage,
+    vertices: Option<VertexBufferLayout<'_>>,
+    groups: &[Option<&BindGroupLayout>],
+    raster: Raster,
+    reversed: bool,
 ) -> RenderPipeline {
     let over = BlendComponent {
         src_factor: BlendFactor::One,
@@ -279,7 +296,13 @@ pub fn draw_with_raster(
         depth_stencil: depth.map(|(write, bias)| DepthStencilState {
             format: LAYER_FORMATS.depth,
             depth_write_enabled: Some(write),
-            depth_compare: Some(CompareFunction::LessEqual),
+            depth_compare: Some(
+                if reversed && matches!(stage, Stage::World | Stage::Glaze) {
+                    CompareFunction::GreaterEqual
+                } else {
+                    CompareFunction::LessEqual
+                },
+            ),
             stencil: Default::default(),
             bias,
         }),

@@ -664,6 +664,8 @@ impl Builtins {
 mod planar_test;
 
 #[cfg(test)]
+mod authored_depth;
+#[cfg(test)]
 mod cache_test;
 #[cfg(test)]
 mod motion_test;
