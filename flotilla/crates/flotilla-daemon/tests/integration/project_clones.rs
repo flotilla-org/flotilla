@@ -18,23 +18,35 @@ use flotilla_resources::{definition_provenance::BOOTSTRAP_COMMIT_ANNOTATION, Hos
 const OPS: &str = "https://github.com/acme/ops";
 const APP: &str = "https://github.com/acme/app";
 
-/// The host's commands: Git runs, without a network, and no other tool is installed.
-struct GitOnly(ProcessCommandRunner);
+/// The host's commands: Git runs, and no other tool is installed. At the network boundary, `remote`
+/// is what a remote asked for its `HEAD` answers, or none while no remote can be reached.
+struct GitOnly {
+    git: ProcessCommandRunner,
+    remote: Option<&'static str>,
+}
+
+impl GitOnly {
+    fn ls_remote(&self) -> Result<String, String> {
+        self.remote.map(str::to_owned).ok_or_else(|| "the network is not available".into())
+    }
+}
 
 #[async_trait]
 impl CommandRunner for GitOnly {
     async fn run(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<String, String> {
         match cmd {
-            "git" if args.contains(&"ls-remote") => Err("the network is not available".into()),
-            "git" => self.0.run(cmd, args, cwd, label).await,
+            "git" if args.contains(&"ls-remote") => self.ls_remote(),
+            "git" => self.git.run(cmd, args, cwd, label).await,
             _ => Err(format!("{cmd} is not installed")),
         }
     }
 
     async fn run_output(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<CommandOutput, String> {
         match cmd {
-            "git" if args.contains(&"ls-remote") => Err("the network is not available".into()),
-            "git" => self.0.run_output(cmd, args, cwd, label).await,
+            "git" if args.contains(&"ls-remote") => {
+                self.ls_remote().map(|stdout| CommandOutput { stdout, stderr: String::new(), exit_code: Some(0) })
+            }
+            "git" => self.git.run_output(cmd, args, cwd, label).await,
             _ => Err(format!("{cmd} is not installed")),
         }
     }
@@ -53,8 +65,13 @@ impl HttpClient for NoHttp {
     }
 }
 
+/// A daemon on a host whose remotes answer that their default branch is `main`.
 async fn daemon() -> TestDaemon {
-    let commands = Arc::new(GitOnly(ProcessCommandRunner));
+    daemon_reaching(Some("ref: refs/heads/main\tHEAD\n")).await
+}
+
+async fn daemon_reaching(remote: Option<&'static str>) -> TestDaemon {
+    let commands = Arc::new(GitOnly { git: ProcessCommandRunner, remote });
     TestDaemon::builder().forges(ForgeTransport { http: Arc::new(NoHttp), commands }).start().await
 }
 
@@ -327,12 +344,12 @@ async fn refresh_refuses_while_the_default_branch_head_is_unknown() {
         let clone = Clone::new(dir.path().join("ops"));
         clone.git(&["checkout", "--quiet", "-B", branch]);
         clone.commit(&[("project.yaml", &declaration(false))]);
-        let daemon = daemon().await;
+        // A clone on `develop` shows no trunk to take for the default branch.
+        let daemon = if branch == "main" { daemon().await } else { daemon_reaching(None).await };
         daemon.execute(CommandAction::ProjectRegister { target: clone.target() }).await;
         let before = daemon.get::<Project>("ops").await.expect("project ops");
         clone.commit(&[("project.yaml", &declaration(true))]);
 
-        // No forge answers here, and a clone on `develop` shows no trunk to take for the default.
         let refused = if branch == "main" { refresh(&daemon).await } else { refresh_now(&daemon).await };
         assert!(matches!(&refused, CommandValue::Error { message } if message.contains(OPS)), "{branch}: {refused:?}");
         let after = daemon.get::<Project>("ops").await.expect("project ops");
