@@ -140,6 +140,54 @@ pub(super) async fn assert_contained_claude_invocation_home(observation: LaunchO
         )
         .await
         .expect("Claude credential declaration");
+    // One launch holds another fleet's GitHub App credential, the others none.
+    let app = matches!(observation, LaunchObservationRecord::Present);
+    let repository = RepositorySpec::remote("https://github.com/flotilla-org/flotilla").expect("GitHub repository");
+    let key = repository.key();
+    reads.keyed::<Repository>().create(NAMESPACE, &empty_meta(&key.to_string()), repository).await.expect("repository");
+    let app_id = temp.path().join("app-id");
+    let private_key = temp.path().join("app.pem");
+    fs::write(&app_id, "12345").expect("App id");
+    fs::write(&private_key, flotilla_credentials_testkit::GITHUB_APP_TEST_PRIVATE_KEY).expect("App key");
+    reads
+        .keyed::<CredentialSpec>()
+        .create(
+            NAMESPACE,
+            &empty_meta("github-app"),
+            CredentialSpecSpec {
+                consumer: CredentialConsumer::GithubApp {
+                    actor_login: None,
+                    installation_id: Some(9876),
+                    installation_repository: None,
+                    permissions: None,
+                },
+                source: CredentialSource::GithubApp {
+                    app_id_path: app_id.to_string_lossy().into_owned().into(),
+                    private_key_path: private_key.to_string_lossy().into_owned().into(),
+                },
+                lifecycle: CredentialLifecycle::Refreshable,
+                placement: CredentialPlacementRequirements::default(),
+                authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,
+            },
+        )
+        .await
+        .expect("GitHub App credential declaration");
+    let github = Session::replaying_from_str(
+        r#"
+interactions:
+  - channel: http
+    method: POST
+    url: "https://api.github.com/app/installations/9876/access_tokens"
+    status: 201
+    response_body: '{"token":"code-one","expires_at":"2099-01-01T00:00:00Z"}'
+  - channel: http
+    method: POST
+    url: "https://api.github.com/graphql"
+    status: 200
+    response_body: '{"data":{"viewer":{"login":"flotilla-crew-rehearsal[bot]","databaseId":4987}}}'
+"#,
+        Masks::new(),
+    );
     // Managed launch cards read durable context, just as the live command does.
     let (convoy, vessel) = freeze_crew(&daemon, "demo", "coder", "claude-code", Vec::new()).await;
 
@@ -156,6 +204,7 @@ pub(super) async fn assert_contained_claude_invocation_home(observation: LaunchO
     let runner: Arc<dyn CommandRunner> = Arc::new(CredentialInteriorRunner(
         DiscoveryMockRunner::builder()
             .tool_exists("claude", true)
+            .on_run("sh", &["-c", "printf '%s' \"$PATH\""], Ok("/usr/bin".into()))
             .on_run("mkdir", &["-p", &crew_config_dir.to_string_lossy()], Ok(String::new()))
             .build(),
     ));
@@ -189,12 +238,13 @@ pub(super) async fn assert_contained_claude_invocation_home(observation: LaunchO
         .register_provisioned_environment(env_id.clone(), Arc::clone(&handle), bag.clone(), Some(Arc::clone(&contained_registry)))
         .expect("register contained environment");
 
-    let credential_store = Arc::new(CredentialStore::new(
+    let credential_store = Arc::new(CredentialStore::new_with_http(
         crate::kind_reads::credential_reads(&reads),
         NAMESPACE,
         Arc::new(TestEnvVars::new([("TEST_CLAUDE_TOKEN", "oauth-secret-material")])),
         bag,
         Arc::clone(&runner),
+        Arc::new(ReplayHttpClient::new(github)),
         config.state_dir().as_path().to_path_buf(),
     ));
     let sockets = EnvironmentSocketService::new(
@@ -238,6 +288,7 @@ pub(super) async fn assert_contained_claude_invocation_home(observation: LaunchO
         env: BTreeMap::from([
             ("DECLARED_VALUE".into(), "hello declared crew".into()),
             ("CLAUDE_CODE_OAUTH_TOKEN".into(), "superseded-spec-token".into()),
+            ("GIT_AUTHOR_NAME".into(), "declared".into()),
         ]),
         source: TerminalLaunchSource::Agent {
             capability: "code".to_string(),
@@ -256,7 +307,12 @@ pub(super) async fn assert_contained_claude_invocation_home(observation: LaunchO
         _ => first_launch("terminal-demo-work-coder"),
     };
     bind_account(&daemon, &convoy, "coder", "claude-max", "test@example.com").await;
-    let tags: [flotilla_terminal::TerminalSessionTag; 0] = [];
+    let tag = |key: &str, value: String| flotilla_terminal::TerminalSessionTag { key: key.into(), value };
+    let scopes = serde_json::json!({ "github-app": [key] }).to_string();
+    let tags = match app {
+        true => vec![tag(CREDENTIAL_REF_SESSION_TAG, "github-app".into()), tag(CREDENTIAL_SCOPES_SESSION_TAG, scopes)],
+        false => Vec::new(),
+    };
 
     let launched = TerminalControllerRuntime { state }
         .ensure_session(&TerminalRecord { name: launch_name.clone(), ..requested(&spec) }, &tags)
@@ -334,6 +390,11 @@ pub(super) async fn assert_contained_claude_invocation_home(observation: LaunchO
     assert_eq!(launch.initial_size, Some(CREW_SESSION_SIZE));
     // A crew's id is its launch name (#3108).
     assert!(launched.facts.agent.is_some(), "the contained launch resolves its crew's harness");
+    // #5445: its commits are by the App's own bot, or by no account, whatever the session declares.
+    let (author, email) = match app {
+        true => ("flotilla-crew-rehearsal[bot]", "4987+flotilla-crew-rehearsal[bot]@users.noreply.github.com"),
+        false => ("flotilla-crew", "flotilla-crew@flotilla.invalid"),
+    };
     for (name, expected) in [
         ("FLOTILLA_CREW_ID", launch_name.as_str()),
         ("FLOTILLA_CONVOY", convoy.as_str()),
@@ -341,11 +402,11 @@ pub(super) async fn assert_contained_claude_invocation_home(observation: LaunchO
         ("FLOTILLA_CREW_ROLE", "coder"),
         ("FLOTILLA_NAMESPACE", NAMESPACE),
         ("FLOTILLA_TERMINAL_SESSION", "terminal-demo-work-coder"),
-        ("GIT_AUTHOR_NAME", "flotilla-crew[bot]"),
-        ("GIT_AUTHOR_EMAIL", "309902803+flotilla-crew[bot]@users.noreply.github.com"),
-        ("GIT_COMMITTER_NAME", "flotilla-crew[bot]"),
-        ("GIT_COMMITTER_EMAIL", "309902803+flotilla-crew[bot]@users.noreply.github.com"),
+        ("GIT_AUTHOR_NAME", author),
+        ("GIT_AUTHOR_EMAIL", email),
+        ("GIT_COMMITTER_NAME", author),
+        ("GIT_COMMITTER_EMAIL", email),
     ] {
-        assert!(launch.env_vars.iter().any(|(key, value)| key == name && value == expected), "contained launch missing {name}");
+        assert_eq!(value(name).as_deref(), Some(expected), "contained launch's {name}");
     }
 }

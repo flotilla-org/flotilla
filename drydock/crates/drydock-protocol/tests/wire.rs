@@ -125,10 +125,10 @@ fn compatibility_policy() {
 #[test]
 fn hello_requires_exact_protocol_version() {
     // Version 1 assumes every snapshot is complete and must reject version 2 semantics.
-    let old = Hello { protocol_version: "1".into(), host_version: "test".into(), loadable_modules: vec![] };
+    let old = Hello { protocol_version: "1".into(), host_version: "test".into(), loadable_modules: vec![], publication: None };
     assert!(!old.is_compatible());
     for version in [PROTOCOL_VERSION, "", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9.0.0", "9 "] {
-        let hello = Hello { protocol_version: version.into(), host_version: "test".into(), loadable_modules: vec![] };
+        let hello = Hello { protocol_version: version.into(), host_version: "test".into(), loadable_modules: vec![], publication: None };
         assert_eq!(hello.is_compatible(), version == PROTOCOL_VERSION);
     }
 }
