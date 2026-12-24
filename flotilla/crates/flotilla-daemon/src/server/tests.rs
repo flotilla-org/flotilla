@@ -2549,6 +2549,16 @@ async fn a_crew_reaches_what_its_seat_started_to_any_depth() {
             false => assert_eq!(refused.unwrap_err(), "not started by this crew", "{launch}"),
         }
     }
+    // One it started, named by its role, is still reached once it has ended and retired (#5152).
+    let mut ended = ConvoySpec::builder().workflow_ref("single-agent".into()).project_ref("project-a".into()).role("ended".into()).build();
+    ended.started_by = Some(seat(&own, "coder"));
+    let ended = flotilla_engine_convoys_testkit::convoy("ended", ended, flotilla_engine_convoys_testkit::single_agent("coder"));
+    let ended = admit_convoy(&daemon, ended).await;
+    let launch = convoy_reads::held(daemon.lifecycle_reads().as_ref(), &ended).unwrap().launch;
+    daemon.convoy_engine_path().delete(&launch, "operator").await.expect("retired");
+    assert!(convoy_reads::held(daemon.lifecycle_reads().as_ref(), &ended).unwrap().launch.retired);
+    let by_role = Address::project("project-a").and_then(|project| project.child(Kind::Convoy, "ended")).unwrap();
+    crew_may(&daemon, &crew, &abandon, &by_role).await.expect("its own, retired");
     let own_seat = crew_verb("convoy.stall", Kind::Convoy, &[Own]);
     assert!(crew_may(&daemon, &crew, &own_seat, &convoy_subject(&own)).await.is_ok());
     assert_eq!(crew_may(&daemon, &crew, &own_seat, &convoy_subject(&child)).await.unwrap_err(), "not this crew's convoy");

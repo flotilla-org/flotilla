@@ -1775,8 +1775,6 @@ impl ReadProjections<'_> {
                 .collect(),
             naming: convoy.launch.admission.naming.clone(),
             // No record says how a launch entered landing or what settled it.
-            landing_entry: None,
-            landing_settlement: None,
             promises: convoy.promises().map(|promise| serde_json::to_value(promise).expect("serialize promise")).collect(),
             holds: convoy
                 .turn_delivery_holds()
@@ -1934,9 +1932,7 @@ pub fn explained_decision_ledgers(
                     projection_error,
                     comment_url,
                     missing: artifact.is_none(),
-                    completed_while_crew_active: false,
                     message: claim.message.clone(),
-                    superseded: false,
                 }
             })
         })

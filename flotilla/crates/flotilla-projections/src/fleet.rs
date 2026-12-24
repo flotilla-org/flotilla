@@ -370,17 +370,13 @@ impl FleetService {
             .filter_map(|result_set| result_set.rows.as_convoys())
             .flatten()
             .map(|convoy| {
-                (
-                    (convoy.resource.namespace.clone(), convoy.resource.name.clone()),
-                    (convoy.subjects.clone(), convoy.landing_reason.clone(), convoy.home.clone()),
-                )
+                ((convoy.resource.namespace.clone(), convoy.resource.name.clone()), (convoy.subjects.clone(), convoy.home.clone()))
             })
             .collect::<HashMap<_, _>>();
         for row in &mut rows {
             if let Some(convoy_ref) = &row.convoy_ref {
-                if let Some((subjects, reason, home)) = context_by_convoy.get(&(row.namespace.clone(), convoy_ref.clone())) {
+                if let Some((subjects, home)) = context_by_convoy.get(&(row.namespace.clone(), convoy_ref.clone())) {
                     row.subjects = subjects.clone();
-                    row.landing_reason = reason.clone();
                     row.convoy_home = Some(home.clone());
                 }
             }
@@ -545,7 +541,6 @@ fn append_crewless_convoy_rows(
                     .vessel("-")
                     .crew("-")
                     .crew_state(convoy_state_label(row))
-                    .maybe_landing_reason(row.landing_reason.clone())
                     .promise_counts(row.promise_counts.clone())
                     .surface_state(row.surface_state)
                     .host(row.resource.host.clone().unwrap_or_else(|| host.clone()))
@@ -597,7 +592,6 @@ mod tests {
             .name("convoy".to_string())
             .workflow_ref("workflow".to_string())
             .project_ref("flotilla".to_string())
-            .landing_reason("landed: coder complete (#2973) after merged-unclaimed")
             .phase(ConvoyPhase::Landed)
             .build();
         let result_sets = vec![ResultSet { seq: 1, rows: Rows::Convoys { scope: None, rows: vec![convoy] }, state: Default::default() }];
@@ -606,8 +600,6 @@ mod tests {
         append_crewless_convoy_rows(&mut merged_rows, "flotilla", &result_sets, &local, FleetStaleness::Local);
         assert_eq!(merged_rows.len(), 1);
         assert_eq!(merged_rows[0].host, remote);
-        // The retained convoy row carries its trigger after the crew is gone.
-        assert_eq!(merged_rows[0].landing_reason.as_deref(), Some("landed: coder complete (#2973) after merged-unclaimed"));
     }
 
     #[test]

@@ -98,7 +98,7 @@ impl MemoryTable for ConvoyTable {
     /// The convoy an address answers with, as every command finds it: a retired one's too, which
     /// no listing holds.
     fn subject(&self, address: &Address) -> Result<Option<Row>, String> {
-        Ok(ConvoyName::of(address).lookup_address(self.reads.as_ref())?.map(|convoy| self.row(&convoy)))
+        Ok(ConvoyName::of(address).lookup(self.reads.as_ref())?.map(|convoy| self.row(&convoy)))
     }
 
     fn changes(&self) -> watch::Receiver<u64> {

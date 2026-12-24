@@ -722,7 +722,6 @@ mod tests {
             started_at: None,
             finished_at: None,
             observed_workflow_ref: None,
-            initializing: false,
             surface_state: Default::default(),
         };
         let mut model = crate::app::NamespaceModel::default();
