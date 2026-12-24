@@ -268,8 +268,10 @@ pub enum PromptFate {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromptRecord {
     pub fate: PromptFate,
-    pub text: String,
-    /// When the harness wrote it, where it did.
+    /// The prompt; none where the line does not say which prompt it is of.
+    pub text: Option<String>,
+    /// When the line says the prompt was sent: a prompt queued by a line without its text is taken up
+    /// by one with the same time. Else when the harness wrote the line, where that says.
     pub at: Option<DateTime<Utc>>,
 }
 
@@ -283,7 +285,7 @@ impl PromptRecord {
     /// The indexes of those of `texts` that, joined in order, are this prompt; none where no
     /// joining of them is.
     pub fn joins(&self, texts: &[impl AsRef<str>]) -> Option<Vec<usize>> {
-        let prompt = kept(&self.text);
+        let prompt = kept(self.text.as_deref()?);
         let texts: Vec<String> = texts.iter().map(|text| kept(text.as_ref())).collect();
         // Where a joining may have reached: how much of the prompt, by which text.
         let mut reached = BTreeMap::from([(0, Vec::new())]);

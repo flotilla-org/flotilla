@@ -1856,8 +1856,9 @@ impl MessageDelivery {
         let mut untyped = None;
         if let HeldLaunch::Terminal { launch, .. } = &holder.launch {
             if launch.requested_at < self.started_at && !self.untyped.contains(&launch.name) {
+                let typed: Vec<_> = texts.iter().cloned().zip(turns.iter().map(sent_at)).collect();
                 let kept: BTreeSet<usize> =
-                    match typings(&self.state, launch, &texts).instrument(info_span!("message_delivery.typings")).await? {
+                    match typings(&self.state, launch, &typed).instrument(info_span!("message_delivery.typings")).await? {
                         Typings::Together(together) => together.into_iter().collect(),
                         none => {
                             let (closed, left) = self.close_doubted(launch, true, &turns).await?;
@@ -1925,7 +1926,10 @@ impl MessageDelivery {
         let taking = Arc::clone(&taken);
         let session = key.clone();
         let prompt = match &holder.launch {
-            HeldLaunch::Terminal { launch, .. } => TypedPrompt::new(&self.state, launch, &text, self.evidence_wake()),
+            HeldLaunch::Terminal { launch, .. } => {
+                let held = self.held_turns.iter().filter(|turn| turn.consumer.id == holder.consumer.id);
+                TypedPrompt::new(&self.state, launch, &text, held.filter_map(|turn| turn.prompt.as_ref()), self.evidence_wake())
+            }
             HeldLaunch::Feeder(_) => None,
         };
         let typing = prompt.clone();
