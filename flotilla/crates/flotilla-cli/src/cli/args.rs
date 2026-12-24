@@ -5,9 +5,14 @@ use std::{
 
 use clap::{CommandFactory, FromArgMatches, Parser};
 use color_eyre::Result;
-use flotilla_client::endpoint::{client_socket_path, daemon_endpoint_from, socket_path_from, DaemonEndpoint};
+use flotilla_client::{
+    endpoint::{client_socket_path, daemon_endpoint_from, socket_path_from, DaemonEndpoint},
+    fleets::{self, environment_names_a_daemon},
+};
 use flotilla_paths::path_policy::{daemon_socket_path, PathPolicy};
 use rigging_process::{EnvVars, ProcessEnvVars};
+
+use crate::frontend::table::asks_for_help;
 
 /// Flotilla: development workspaces, fleet operations and vessel tools
 #[derive(Parser)]
@@ -39,6 +44,15 @@ pub struct Cli {
     /// Hooks and daemon lifecycle commands still act on this host.
     #[arg(long, conflicts_with = "socket")]
     pub daemon: Option<String>,
+
+    /// Act on this fleet, one of those `flotilla fleet list` shows (default: the one `flotilla fleet
+    /// use` set, else the only one)
+    #[arg(long, global = true, value_name = "NAME")]
+    pub fleet: Option<String>,
+
+    /// The daemon [`Cli::find_fleet`] found.
+    #[arg(skip)]
+    pub found: Option<DaemonEndpoint>,
 
     /// Theme name (catppuccin-mocha, classic)
     #[arg(long)]
@@ -839,6 +853,13 @@ pub enum FleetSubCommand {
     Check,
     /// Show hosts grouped by wire generation (never starts a daemon)
     Spread,
+    /// List the fleets this machine can use, the default marked
+    List,
+    /// Set the fleet commands act on by default
+    Use {
+        /// A fleet's name as `flotilla fleet list` shows it
+        name: String,
+    },
     /// Show this host's most recent fleet-install roll records (never starts a daemon)
     Status,
     /// Prune local generations (caller must hold the fleet installer lock)
@@ -865,6 +886,44 @@ pub enum FleetSubCommand {
         /// The home's node id, as `flotilla resource list --include-replicas` names a record's home
         home: String,
     },
+}
+
+impl SubCommand {
+    /// Whether the command acts on a fleet, and so on the daemon [`Cli::find_fleet`] finds. The
+    /// others act on this host, need no daemon, or (the dashboard) find the fleet in their own
+    /// process.
+    pub fn acts_on_a_fleet(&self) -> bool {
+        match self {
+            Self::Fleet { command } => command.is_none(),
+            Self::Resource { command: ResourceSubCommand::Validate { .. } } => false,
+            Self::Table(args) => !asks_for_help(&args.args),
+            Self::Mcp(args) => !asks_for_help(&args.args),
+            Self::Daemon(_)
+            | Self::DaemonBridge
+            | Self::Hook(_)
+            | Self::Hooks { .. }
+            | Self::Web { .. }
+            | Self::Completions(_)
+            | Self::View(_)
+            | Self::Tui(_) => false,
+            _ => true,
+        }
+    }
+
+    /// Takes `--fleet` from the arguments `flotilla table` and `flotilla mcp` pass on: the sibling
+    /// is told the daemon, not the fleet.
+    pub fn take_fleet(&mut self) -> Option<String> {
+        let args = match self {
+            Self::Table(TableArgs { args }) | Self::Mcp(McpArgs { args }) => args,
+            _ => return None,
+        };
+        let at = args.iter().position(|arg| arg == "--fleet" || arg.to_string_lossy().starts_with("--fleet="))?;
+        let flag = args.remove(at);
+        match flag.to_string_lossy().strip_prefix("--fleet=") {
+            Some(fleet) => Some(fleet.to_owned()),
+            None => (at < args.len()).then(|| args.remove(at).to_string_lossy().into_owned()),
+        }
+    }
 }
 
 impl Cli {
@@ -917,8 +976,34 @@ impl Cli {
 
     /// [`Cli::daemon_endpoint`] in the environment `env`.
     pub fn daemon_endpoint_in(&self, env: &dyn EnvVars) -> Result<DaemonEndpoint, String> {
+        if let Some(found) = &self.found {
+            return Ok(found.clone());
+        }
         let config_dir = self.explicit_config_dir().unwrap_or_else(|| PathPolicy::from_process_env().config_dir.into_path_buf());
         daemon_endpoint_from(self.daemon.as_deref(), self.socket.as_deref(), &config_dir, env)
+    }
+
+    /// Finds the fleet this command acts on, unless a daemon is named to it, for
+    /// [`Cli::daemon_endpoint`] to answer. The fleet's label, when this machine can use several.
+    pub async fn find_fleet(&mut self) -> Result<Option<String>, String> {
+        let env = &ProcessEnvVars;
+        // Each of these flags names one daemon.
+        let named = if self.daemon.is_some() || self.socket.is_some() || self.explicit_config_dir().is_some() || self.state_dir.is_some() {
+            "a flag of this command"
+        } else if environment_names_a_daemon(env) {
+            "the environment (FLOTILLA_DAEMON, or a crew's own)"
+        } else {
+            ""
+        };
+        match &self.fleet {
+            _ if named.is_empty() => {}
+            None => return Ok(None),
+            Some(fleet) => return Err(format!("--fleet {fleet} chooses nothing here: {named} already names a daemon. Drop one of them")),
+        }
+        let config_dir = PathPolicy::from_process_env().config_dir.into_path_buf();
+        let found = fleets::find(self.fleet.as_deref(), &config_dir, env).await?;
+        self.found = Some(found.endpoint);
+        Ok(found.among_several)
     }
 
     /// Refuse another daemon named to a command that manages this host's.
@@ -1025,6 +1110,25 @@ mod tests {
         assert!(matches!(bridge.command, Some(SubCommand::DaemonBridge)));
         let help = Cli::command().render_help().to_string();
         assert!(!help.contains("daemon-bridge"), "daemon-bridge is internal: {help}");
+    }
+
+    // `--fleet` chooses the daemon wherever it is written, and never reaches a sibling, which knows
+    // no such flag; what the sibling is given otherwise is untouched.
+    #[test]
+    fn a_siblings_arguments_give_up_only_the_fleet() {
+        for (args, fleet) in [
+            (&["convoys", "--fleet", "lab", "--view", "wide"][..], Some("lab")),
+            (&["convoys", "--view", "wide", "--fleet=lab@kiwi"], Some("lab@kiwi")),
+            (&["convoys", "--view", "wide"], None),
+        ] {
+            let cli = Cli::try_parse_from([&["flotilla", "table"], args].concat()).expect("parse");
+            let mut command = cli.command.expect("a command");
+            assert_eq!(command.take_fleet().as_deref(), fleet, "{args:?}");
+            let SubCommand::Table(table) = command else { panic!("not the table command") };
+            assert_eq!(table.args, ["convoys", "--view", "wide"], "{args:?}");
+        }
+        let cli = Cli::try_parse_from(["flotilla", "convoy", "list", "--fleet", "lab"]).expect("after the command");
+        assert_eq!(cli.fleet.as_deref(), Some("lab"));
     }
 
     // Lifecycle commands manage this host's daemon; a remote endpoint is refused,

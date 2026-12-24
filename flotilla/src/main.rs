@@ -13,8 +13,8 @@ mod resource_validate;
 use cli::{
     query_installer_health, run_artifact_command, run_attach, run_complete, run_completions, run_control_command, run_daemon,
     run_daemon_bridge, run_daemon_dev_mode, run_daemon_stop, run_domain_command, run_ensure_command, run_fleet_health, run_fleet_list,
-    run_hook, run_hooks_command, run_image_command, run_logs, run_manifest_command, run_mcp_command, run_resource_command, run_status,
-    run_table_command, run_tui, run_verb_command, run_wait, run_watch, run_web_command,
+    run_fleet_use, run_fleets, run_hook, run_hooks_command, run_image_command, run_logs, run_manifest_command, run_mcp_command,
+    run_resource_command, run_status, run_table_command, run_tui, run_verb_command, run_wait, run_watch, run_web_command,
 };
 
 // Parsing and dispatch run in sequence rather than nested: clap's derived
@@ -40,7 +40,11 @@ fn main() -> Result<()> {
     result
 }
 
-async fn run_command(cli: Cli, command: Option<SubCommand>, format: OutputFormat) -> Result<()> {
+async fn run_command(mut cli: Cli, mut command: Option<SubCommand>, format: OutputFormat) -> Result<()> {
+    if let Some(command) = command.as_mut() {
+        cli.fleet = command.take_fleet().or(cli.fleet);
+        find_fleet(&mut cli, command).await?;
+    }
     match command {
         Some(SubCommand::View(ViewArgs { address })) => {
             // Parse before handing off so a bad address in a recipe fails
@@ -77,6 +81,8 @@ async fn run_command(cli: Cli, command: Option<SubCommand>, format: OutputFormat
             print!("{}", flotilla_projections::fleet_health::spread(result));
             Ok(())
         }
+        Some(SubCommand::Fleet { command: Some(FleetSubCommand::List) }) => run_fleets(format).await,
+        Some(SubCommand::Fleet { command: Some(FleetSubCommand::Use { name }) }) => run_fleet_use(&name, format).await,
         Some(SubCommand::Fleet { command: Some(FleetSubCommand::Status) }) => {
             cli.require_local_daemon("fleet status")?;
             let paths = cli.client_paths().map_err(|error| color_eyre::eyre::eyre!(error))?;
@@ -157,6 +163,27 @@ async fn run_command(cli: Cli, command: Option<SubCommand>, format: OutputFormat
 
         None => run_tui(),
     }
+}
+
+/// Finds the fleet `command` acts on and, when this machine can use several, says which on stderr.
+/// Completion offers nothing where another command would refuse.
+async fn find_fleet(cli: &mut Cli, command: &SubCommand) -> Result<()> {
+    if !command.acts_on_a_fleet() {
+        // The dashboard's process reads the same arguments and finds it.
+        let dashboard = matches!(command, SubCommand::View(_) | SubCommand::Tui(_));
+        return match cli.fleet.as_ref().filter(|_| !dashboard) {
+            Some(fleet) => Err(color_eyre::eyre::eyre!("this command acts on this machine, not on a fleet; drop --fleet {fleet}")),
+            None => Ok(()),
+        };
+    }
+    let completing = matches!(command, SubCommand::Complete(_));
+    match cli.find_fleet().await {
+        Ok(Some(fleet)) if !completing => eprintln!("fleet: {fleet}"),
+        Ok(_) => {}
+        Err(_) if completing => std::process::exit(0),
+        Err(error) => return Err(color_eyre::eyre::eyre!(error)),
+    }
+    Ok(())
 }
 
 fn exit_cli_parse_error(error: clap::Error) -> ! {

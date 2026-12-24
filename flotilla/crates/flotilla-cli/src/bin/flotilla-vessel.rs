@@ -19,6 +19,9 @@ async fn run() -> Result<()> {
     // Every target/repository helper connects to the vessel's host endpoint.
     // A missing host socket is an error, never a request to spawn flotillad.
     let mut cli = Cli::try_parse_with_version(env!("CARGO_PKG_VERSION"), env!("CARGO_PKG_VERSION")).unwrap_or_else(|error| error.exit());
+    if let Some(fleet) = &cli.fleet {
+        return Err(color_eyre::eyre::eyre!("a vessel acts on the fleet its convoy belongs to; drop --fleet {fleet}"));
+    }
     let format = OutputFormat::from_json_flag(cli.json);
     match cli.command.take() {
         Some(SubCommand::Domain(command)) => frontend::resource::run_domain_command(&cli, command, format).await,

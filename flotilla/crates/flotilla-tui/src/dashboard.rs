@@ -74,7 +74,7 @@ fn default_project_landing(
 
 /// Run the TUI. With `scoped_view`, run in scoped mode: exactly that View,
 /// no tab shell, no open-view persistence.
-pub(crate) async fn run_tui(cli: Cli, scoped_view: Option<flotilla_protocol::ViewAddress>) -> Result<()> {
+pub(crate) async fn run_tui(mut cli: Cli, scoped_view: Option<flotilla_protocol::ViewAddress>) -> Result<()> {
     let paths = cli.client_paths().map_err(|error| color_eyre::eyre::eyre!(error))?;
     let resolved_state_dir = DaemonHostPath::new(paths.state_dir);
     let startup = std::time::Instant::now();
@@ -85,6 +85,10 @@ pub(crate) async fn run_tui(cli: Cli, scoped_view: Option<flotilla_protocol::Vie
     let cli_theme = cli.theme.clone();
 
     // Connect to the daemon concurrently with terminal initialization.
+    // Left on the screen the dashboard returns to.
+    if let Some(fleet) = cli.find_fleet().await.map_err(|error| color_eyre::eyre::eyre!(error))? {
+        eprintln!("fleet: {fleet}");
+    }
     let endpoint = cli.daemon_endpoint().map_err(|error| color_eyre::eyre::eyre!(error))?;
     let viewer_args = viewer_args(&resolved_config_dir, resolved_state_dir.as_path(), &endpoint);
     let initial_endpoint = endpoint.clone();

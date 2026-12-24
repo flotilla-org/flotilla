@@ -2478,6 +2478,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fleet-doors"
+version = "0.1.0"
+dependencies = [
+ "hegeltest 0.49.2",
+ "tender-types",
+]
+
+[[package]]
 name = "flotilla"
 version = "0.1.0"
 dependencies = [
@@ -2487,6 +2495,7 @@ dependencies = [
  "chrono",
  "clap",
  "color-eyre",
+ "fleet-doors",
  "flotilla-admission",
  "flotilla-agent",
  "flotilla-charter",
@@ -2515,6 +2524,7 @@ dependencies = [
  "hegeltest 0.49.2",
  "libc",
  "reqwest 0.13.5",
+ "rigging-process",
  "rigging-tls",
  "serde",
  "serde_json",
@@ -3106,6 +3116,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "bon",
+ "fleet-doors",
  "flotilla-address",
  "flotilla-build-features",
  "flotilla-build-features-async",
@@ -3114,6 +3125,7 @@ dependencies = [
  "flotilla-build-features-os",
  "flotilla-build-features-tracing",
  "flotilla-build-features-types",
+ "flotilla-config",
  "flotilla-daemon-api",
  "flotilla-paths",
  "flotilla-protocol",
@@ -4653,6 +4665,7 @@ dependencies = [
  "base64 0.22.1",
  "bon",
  "chrono",
+ "fleet-doors",
  "flotilla-address",
  "flotilla-agent-connector",
  "flotilla-build-features",

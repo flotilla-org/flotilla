@@ -156,7 +156,7 @@ User actions flow: **TableIntent/UI action → Command → daemon executor → p
 | `flotilla-paths` | Shared path policy, filesystem canonicalization and protocol path context |
 | `flotilla-config` | Host-local config files (`config.toml`, `daemon.toml`, `hosts.toml`, observation roots, open views), provider preference values, default checkout path and bounded log files |
 | `flotilla-daemon-api` | `DaemonHandle` and event publication interfaces, query subscription token, build identity and lifecycle lock file |
-| `flotilla-client` | Socket client: `SocketDaemon`, `connect_client`, the daemon a client names (`DaemonEndpoint`: this host's socket, a home's front door through this machine's Tender, or ssh), gap recovery and the sibling-binary handoff contract. No client starts a daemon; it may ask the installed service to |
+| `flotilla-client` | Socket client: `SocketDaemon`, `connect_client`, the daemon a client names (`DaemonEndpoint`: this host's socket, a home's front door through this machine's Tender, or ssh), the fleets this machine can use and the one a command acts on (`fleets`), gap recovery and the sibling-binary handoff contract. No client starts a daemon; it may ask the installed service to |
 | `flotilla-cli` | Shared CLI parsing/output, image-check client and foreground terminal attachment; no dashboard renderer |
 | `flotilla-vessel` (in `flotilla-cli`) | Pushed CLI for domain commands, artifacts and hooks; no daemon or TUI. Drydock owns the resident agent |
 | `flotilla-table` | The `flotilla-table` sibling binary (#4249): described tables through binnacle, inline or printed; `flotilla table` hands off to it |

@@ -53,6 +53,10 @@ fn read_config_file(path: &DaemonHostPath) -> FlotillaConfig {
 /// Global flotilla config from ~/.config/flotilla/config.toml
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct FlotillaConfig {
+    /// The fleet commands act on when this machine can use several and none is named to them, as
+    /// `flotilla fleet use` sets it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fleet: Option<String>,
     #[serde(default)]
     pub vcs: VcsConfig,
     #[serde(default)]
@@ -1120,6 +1124,21 @@ impl ConfigStore {
             .lock()
             .expect("config cache mutex poisoned")
             .clone()
+    }
+
+    /// Sets the default fleet, leaving the rest of `config.toml` as it was written.
+    pub fn save_fleet(&self, fleet: &str) -> Result<(), String> {
+        let path = self.base.join("config.toml");
+        let content = match std::fs::read_to_string(path.as_path()) {
+            Ok(content) => content,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(format!("failed to read {path}: {error}")),
+        };
+        let mut document: toml_edit::DocumentMut = content.parse().map_err(|error| format!("failed to parse {path}: {error}"))?;
+        document["fleet"] = toml_edit::value(fleet);
+        std::fs::create_dir_all(self.base.as_path()).map_err(|error| format!("failed to create {}: {error}", self.base))?;
+        write_atomic(path.as_path(), document.to_string().as_bytes(), None, Durability::Unsynced)
+            .map_err(|error| format!("failed to write {path}: {error}"))
     }
 
     pub fn save_layout(&self, layout: RepoViewLayoutConfig) {

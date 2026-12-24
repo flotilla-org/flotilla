@@ -1,7 +1,12 @@
-use color_eyre::Result;
-use flotilla_client::{DaemonEndpoint, SocketDaemon};
+use color_eyre::{eyre::eyre, Result};
+use fleet_doors::{Door, Fleet};
+use flotilla_client::{fleets::Fleets, DaemonEndpoint, SocketDaemon};
+use flotilla_config::ConfigStore;
 use flotilla_daemon_api::daemon::DaemonHandle;
+use flotilla_paths::path_policy::PathPolicy;
 use flotilla_protocol::{commands::CommandValue, output::OutputFormat, Command, CommandAction};
+use rigging_process::ProcessEnvVars;
+use serde_json::json;
 
 use flotilla_cli::cli::args::Cli;
 #[cfg(unix)]
@@ -38,6 +43,44 @@ fn ls_crew_scope(project: Option<&str>, all: bool, env: impl Fn(&str) -> Option<
     let crew_id = env("FLOTILLA_CREW_ID");
     let convoy = if crew_id.is_none() { env("FLOTILLA_CONVOY") } else { None };
     (crew_id, convoy)
+}
+
+/// `flotilla fleet list`: the fleets this machine can use.
+pub(crate) async fn run_fleets(format: OutputFormat) -> Result<()> {
+    let known =
+        Fleets::ask(&PathPolicy::from_process_env().config_dir.into_path_buf(), &ProcessEnvVars).await.map_err(|error| eyre!(error))?;
+    if format == OutputFormat::Json {
+        let homes = |fleet: &Fleet| -> Vec<_> {
+            let home = |door: &Door| json!({ "machine": door.machine, "publication": door.publication.to_string(), "own": door.own, "reachable": door.reachable });
+            fleet.doors.iter().map(home).collect()
+        };
+        let fleet = |fleet: &Fleet| json!({ "name": fleet.label, "default": known.is_default(fleet), "homes": homes(fleet) });
+        let fleets: Vec<_> = known.fleets.iter().map(fleet).collect();
+        println!("{}", serde_json::to_string_pretty(&json!({ "kind": "fleets", "default": known.default, "fleets": fleets }))?);
+        return Ok(());
+    }
+    if known.fleets.is_empty() {
+        println!("no fleets: this machine's Tender holds no front door, and no flotillad runs here");
+    } else {
+        println!("{}", known.lines(&known.fleets));
+    }
+    if let Some(default) = known.default.as_ref().filter(|_| !known.fleets.iter().any(|fleet| known.is_default(fleet))) {
+        println!("the default, {default}, is not one of them");
+    }
+    Ok(())
+}
+
+/// `flotilla fleet use`: makes the fleet `name` names the default.
+pub(crate) async fn run_fleet_use(name: &str, format: OutputFormat) -> Result<()> {
+    let config_dir = PathPolicy::from_process_env().config_dir.into_path_buf();
+    let known = Fleets::ask(&config_dir, &ProcessEnvVars).await.map_err(|error| eyre!(error))?;
+    let fleet = known.choose(Some(name)).map_err(|error| eyre!(error))?.ok_or_else(|| eyre!("this machine can use no fleet"))?;
+    ConfigStore::with_base(config_dir).save_fleet(&fleet.label).map_err(|error| eyre!(error))?;
+    match format {
+        OutputFormat::Json => println!("{}", json!({ "kind": "fleet_default", "name": fleet.label })),
+        OutputFormat::Human => println!("commands on this machine now act on {} by default", fleet.label),
+    }
+    Ok(())
 }
 
 pub(crate) async fn query_installer_health(cli: &Cli) -> Result<CommandValue, String> {

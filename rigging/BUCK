@@ -9,6 +9,104 @@ clippy_configuration(
 )
 
 export_file(
+    name = "fleet-doors.Cargo.toml",
+    src = "crates/fleet-doors/Cargo.toml",
+    mode = "reference",
+)
+
+rust_library(
+    name = "fleet-doors",
+    srcs = glob(["crates/fleet-doors/**"], exclude = ["crates/fleet-doors/target/**", "crates/fleet-doors/**/node_modules/**", "crates/fleet-doors/tests/**", "crates/fleet-doors/benches/**"]),
+    crate = "fleet_doors",
+    crate_root = "crates/fleet-doors/src/lib.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "fleet_doors",
+        "CARGO_MANIFEST_DIR": "$(location :fleet-doors.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "The fleets this machine can use, from the front doors its Tender holds Bindings for",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "fleet-doors",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//rigging:tender-types",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    doctests = False,
+    incremental_enabled = incremental(),
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "fleet-doors-unittest",
+    srcs = glob(["crates/fleet-doors/**"], exclude = ["crates/fleet-doors/target/**", "crates/fleet-doors/**/node_modules/**"]),
+    crate = "fleet_doors",
+    crate_root = "crates/fleet-doors/src/lib.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "fleet_doors",
+        "CARGO_MANIFEST_DIR": "$(location :fleet-doors.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "The fleets this machine can use, from the front doors its Tender holds Bindings for",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "fleet-doors",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//rigging:tender-types",
+        "//third-party:hegeltest",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/fleet-doors",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rustfmt_check(
+    name = "fleet-doors-rustfmt",
+    srcs = glob(["crates/fleet-doors/**"], exclude = ["crates/fleet-doors/target/**", "crates/fleet-doors/**/node_modules/**"]),
+    roots = {
+        "2024": ["crates/fleet-doors/src/lib.rs"],
+    },
+    config = "rustfmt.toml",
+)
+
+export_file(
     name = "flotilla-cbor.Cargo.toml",
     src = "crates/flotilla-cbor/Cargo.toml",
     mode = "reference",
@@ -5044,6 +5142,12 @@ rust_test(
     },
     runtime_dependency_handling = "symlink",
     visibility = ["PUBLIC"],
+)
+
+filegroup(
+    name = "fleet-doors-srcs",
+    srcs = glob(["crates/fleet-doors/Cargo.toml", "crates/fleet-doors/build.rs", "crates/fleet-doors/src/**"]),
+    visibility = ["//flotilla/..."],
 )
 
 filegroup(
