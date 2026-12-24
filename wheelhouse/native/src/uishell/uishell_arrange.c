@@ -56,9 +56,6 @@ uishell_arrange_key(Arena *arena, String8 command)
   CFG_Binding binding = nodes.first->v->binding;
   WM_Modifiers held = uishell_arrange_look_modifiers();
   if((binding.modifiers & held) == held) { binding.modifiers &= ~held; }
-  // A sign on its own is shorter than the key's name.
-  U32 sign = wm_codepoint_from_modifiers_and_key(0, binding.key);
-  if(binding.modifiers == 0 && sign > ' ' && !(sign >= 'a' && sign <= 'z')) { return str8_from_32(arena, str32(&sign, 1)); }
   return wm_string_from_modifiers_key(arena, binding.modifiers, binding.key);
 }
 
@@ -147,7 +144,7 @@ uishell_arrange_bar_ui(UIShell_Look *l, UIShell_ArrangeBar *bar, Rng2F32 rect, R
       rd_state->drag_drop_whole_panel = 1;
     }
     x += laid.handle;
-    RD_IconKind icons[WHEELHOUSE_ARRANGE_CONTROLS] = {RD_IconKind_Refresh, RD_IconKind_XSplit, bar->filled ? RD_IconKind_WindowRestore : RD_IconKind_Window, RD_IconKind_Null, RD_IconKind_X};
+    RD_IconKind icons[WHEELHOUSE_ARRANGE_CONTROLS] = {RD_IconKind_Swap, RD_IconKind_XSplit, bar->filled ? RD_IconKind_WindowRestore : RD_IconKind_Window, RD_IconKind_Null, RD_IconKind_X};
     for(U64 i = 0; i < WHEELHOUSE_ARRANGE_CONTROLS; i += 1)
     {
       if(laid.controls[i] <= 0) { continue; }
