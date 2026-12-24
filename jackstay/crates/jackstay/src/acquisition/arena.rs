@@ -459,6 +459,11 @@ pub struct GrantDescriptor {
 }
 
 impl ConsumerGrant {
+    pub(in crate::acquisition) fn resource_bytes(&self) -> u64 {
+        // ResourceLayout checked the sum after rounding both regions.
+        (self.layout.len + self.layout.payload_len) as u64
+    }
+
     #[must_use]
     pub fn incarnation(&self) -> IncarnationId {
         self.claims.incarnation

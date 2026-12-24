@@ -22,6 +22,20 @@ copy of each rule here; the C that used to hold them is gone (#5118).
   queued events; a reset from the producer bumps `input_epoch` and drops the
   queue.
 
+A viewer whose grant covers a single established media attachment calls
+`Session::stop_on_disconnect()` before `connect`. Initial setup failures can
+still retry. Once setup has succeeded, losing that attachment retires the
+session and discards any untaken frame. The caller needs a new session for a
+replacement. This policy does not authenticate the first process at a name.
+
+A viewer can also call `require_frame_progress(first, interval)` once before
+connecting. Its clock starts there and advances on each CPU or native mailbox
+admission, including images superseded before the viewer draws. Publisher
+timestamps do not control this clock. The viewer uses `snapshot_with_timeout`
+to schedule its next wake and stops the session at zero. A gap reaching
+either bound permanently closes delivery, even if a frame arrives before
+that wake is handled. This does not start a timer thread.
+
 The viewer calls `snapshot(&mut State, take, after)` once a frame. It fills a
 caller-owned `State` (fixed buffers, `Copy`) and, when asked, takes the mailbox
 frame newer than `after`. `State::frame_pending` says a frame is still waiting
