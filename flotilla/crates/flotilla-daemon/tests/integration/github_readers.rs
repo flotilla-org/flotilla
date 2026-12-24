@@ -410,6 +410,9 @@ async fn a_credential_that_cannot_read_refuses_its_own_project_alone() {
             assert!(!refused.contains(part), "does not say {part}: {refused}");
         }
         assert_eq!(projects.world.take_readers(GRANTED), BTreeSet::new(), "never read as another identity");
+        // The host's Git can reach the repository, and does not answer for its credential.
+        let granted = projects.daemon.get::<Repository>(&remote(GRANTED).key().to_string()).await.expect("the repository");
+        assert_eq!(granted.status.and_then(|status| status.default_branch), None);
     }
 }
 
