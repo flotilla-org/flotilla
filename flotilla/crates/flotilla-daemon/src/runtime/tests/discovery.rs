@@ -1,6 +1,8 @@
 use super::*;
 use crate::runtime::{discovery::crew_pool_available, local_host::LocalHost};
 use crate::testkits::engine::engine;
+use flotilla_protocol::agent_choice::{FEARNOUGHT, FEARNOUGHT_GRANTED_BY, FEARNOUGHT_NEED};
+use flotilla_resources::FulfilmentGrant;
 
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
@@ -31,28 +33,31 @@ async fn bad_ssh_host_does_not_block_daemon_startup_or_other_hosts() {
     let good_repo_dir = good_home.join(DEFAULT_REPO_DIR_SUFFIX);
     let good_repo_dir = good_repo_dir.to_str().expect("UTF-8 test path");
 
+    let good = |programs: &[&str]| {
+        let runner = DiscoveryMockRunner::builder()
+            .on_run("mkdir", &["-p", good_repo_dir], Ok(String::new()))
+            .on_run(
+                "df",
+                &["-Pk", good_repo_dir],
+                Ok("Filesystem 1024-blocks Used Available Capacity Mounted on\nremote 1000 100 900 10% /\n".into()),
+            )
+            .build();
+        let bag = EnvironmentBag::new()
+            .with(EnvironmentAssertion::env_var("HOME", good_home.display().to_string()))
+            .with(EnvironmentAssertion::binary("cleat", "/usr/bin/cleat"));
+        let bag = programs.iter().fold(bag, |bag, program| bag.with(EnvironmentAssertion::binary(*program, format!("/usr/bin/{program}"))));
+        (Arc::new(runner) as Arc<dyn CommandRunner>, bag)
+    };
+    let (good_runner, good_bag) = good(&[FEARNOUGHT]);
+    let (fed_runner, fed_bag) = good(&FEARNOUGHT_GRANTED_BY);
     for (host_id, runner, env_bag) in [
         (
             "bad-ssh-host",
             Arc::new(DiscoveryMockRunner::builder().build()) as Arc<dyn CommandRunner>,
             EnvironmentBag::new().with(EnvironmentAssertion::env_var("HOME", "/unreachable")),
         ),
-        (
-            "good-ssh-host",
-            Arc::new(
-                DiscoveryMockRunner::builder()
-                    .on_run("mkdir", &["-p", good_repo_dir], Ok(String::new()))
-                    .on_run(
-                        "df",
-                        &["-Pk", good_repo_dir],
-                        Ok("Filesystem 1024-blocks Used Available Capacity Mounted on\nremote 1000 100 900 10% /\n".into()),
-                    )
-                    .build(),
-            ) as Arc<dyn CommandRunner>,
-            EnvironmentBag::new()
-                .with(EnvironmentAssertion::env_var("HOME", good_home.display().to_string()))
-                .with(EnvironmentAssertion::binary("cleat", "/usr/bin/cleat")),
-        ),
+        ("good-ssh-host", good_runner, good_bag),
+        ("fed-ssh-host", fed_runner, fed_bag),
     ] {
         let environment_id = EnvironmentId::new(format!("host-direct-{host_id}"));
         daemon
@@ -105,7 +110,13 @@ async fn bad_ssh_host_does_not_block_daemon_startup_or_other_hosts() {
     assert!(hosts.get(NAMESPACE, "bad-ssh-host").await.is_err(), "host without a persistent terminal pool must be skipped");
     let good = hosts.get(NAMESPACE, "good-ssh-host").await.expect("other SSH host remains registered");
     assert!(good.status.expect("other SSH observation").ready);
-    assert!(daemon.resource_reads().keyed::<FulfilmentKind>().get(NAMESPACE, "host-direct-good-ssh-host").await.is_ok());
+    // As the daemon's own host does, an SSH host takes roles fed to Fearnought only where the
+    // feeders are beside the server.
+    let grant = FulfilmentGrant(FEARNOUGHT_NEED.to_owned());
+    for (kind, granted) in [("host-direct-good-ssh-host", false), ("host-direct-fed-ssh-host", true)] {
+        let kind = daemon.resource_reads().keyed::<FulfilmentKind>().get(NAMESPACE, kind).await.expect("the host's own kind");
+        assert_eq!(kind.spec.grants.contains(&grant), granted, "{kind:?}");
+    }
 
     runtime.shutdown().await;
 }

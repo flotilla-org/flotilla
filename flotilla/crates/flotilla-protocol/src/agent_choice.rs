@@ -53,6 +53,12 @@ pub const FEARNOUGHT_PROGRAMS: [&str; 4] = [
     flotilla_connector_dummy::TEST_FEEDER,
 ];
 
+/// The programs a host must have, all of them, to grant [`FEARNOUGHT_NEED`]: the server and the
+/// real harnesses' feeders. The fleet release puts the server's program on every host's PATH, for
+/// its conversation commands, and no feeders (#5411).
+pub const FEARNOUGHT_GRANTED_BY: [&str; 3] =
+    [FEARNOUGHT, flotilla_connector_claude_code::SDK_FEEDER, flotilla_connector_codex::APP_SERVER_FEEDER];
+
 /// What a vessel needs to run a role in a shape fed to Fearnought: its server and feeders, from
 /// the image layer that provides them or a host that grants them.
 pub const FEARNOUGHT_NEED: &str = "tool:fearnought";

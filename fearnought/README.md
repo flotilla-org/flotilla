@@ -16,6 +16,37 @@ Decisions so far: [placement](https://github.com/flotilla-org/wheelhouse/issues/
 
 `fearnought serve --socket PATH` starts nothing on its own. Feeders are added with `--feeder 'COMMAND LINE'` or `POST /feeders`, which takes `argv` or `command`, an optional `cwd`, and an optional `env`: variables added to the server's environment for that feeder only, so one server can serve feeders with their own credentials, and an optional `until` (`"declared"`: reply once the feeder has declared a thread, or has exited). `GET /feeders` lists each feeder's state and the threads it has declared. `DELETE /feeders/{id}` stops one, leaving its threads served read-only. See [docs/feeders.md](docs/feeders.md).
 
+## Reading and driving a conversation
+
+The other commands work on a conversation from a terminal, for a person or for an agent that supervises another:
+
+| Command | What it does |
+|---|---|
+| `list [TARGET]` | each conversation's status, title and what it waits on |
+| `read TARGET` | the newest 20 items, long tool output cut in the middle; the last line names the command for the page before |
+| `follow TARGET` | the same, then what comes, live; `--until MOMENT` ends it |
+| `wait TARGET` | nothing until it is idle, needs input or has failed; `--for MOMENT` picks |
+| `send TARGET MESSAGE` | a message (`-` reads it from stdin), `--queue` or `--steer`; `--wait` then waits for what comes of it |
+| `stop TARGET` | stops the turn |
+| `answer TARGET ANSWER...` | answers the approval or question it waits on, or `--dismiss`es it |
+
+A target is a crew's address (`flotilla/convoy-12#345/work/coder`, or a part of it that names one crew) or the path of a server's socket, with `--thread` where a server has several conversations. By address, the commands ask the host's `flotillad` which Tender publication serves the crew, so they need a shell on a host of the fleet: a vessel may not list the fleet.
+
+`wait`, `follow --until` and `send --wait` exit with 0 when the conversation is idle, 3 when it needs input, 4 when it failed and 5 when `--timeout` passed. While its server is gone they go on waiting, and say so on stderr, so give an unattended one a `--timeout`. In every command, 1 means it couldn't be done and 2 that the command line is wrong. `--json` prints the contract's own events as JSON Lines, uncut.
+
+```sh
+fearnought send "$crew" 'Run the tests and fix what fails' --wait --timeout 1800
+case $? in
+  0) fearnought read "$crew" --items 1 ;;
+  3) echo 'it asks for a decision, above; whoever makes it runs the "answer:" line' >&2; exit 3 ;;
+  *) exit 1 ;;
+esac
+```
+
+When a conversation needs input, `wait`, `follow` and `send --wait` print what it asks, in full, and an `answer:` line that names the request by its id. Read what is asked before answering, and answer with that `--id`: it is refused once someone else has answered, where an `answer` without it goes to whatever is open by then.
+
+`wait` answers for where the conversation stands now. Run just after a separate `send`, it can still find the turn before: Codex, for one, takes a message before it starts the turn, and until then the conversation reads as idle. Use `send --wait`, which waits for the message itself.
+
 ## License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your option.

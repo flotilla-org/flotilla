@@ -15,8 +15,8 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Router;
-use conversation_events::{Event, Hello, Page, Snapshot, TextMessageContent, CONTRACT};
-use fearnought_client::{Connection, Endpoint, PostStatus, Route, Update, Watch, MOST_PENDING};
+use conversation_events::{Event, Hello, Page, RunFinished, RunStarted, Snapshot, StateSnapshot, TextMessageContent, CONTRACT, STATUS};
+use fearnought_client::{Connection, Endpoint, Moment, PostStatus, Route, Step, Tail, Update, Watch, MOST_PENDING};
 use futures_util::stream::{self, StreamExt};
 use rigging_http_wire::Encoding;
 use serde::Deserialize;
@@ -538,4 +538,54 @@ fn an_unreachable_producer_over_ssh_shows_why_and_is_retried() {
     let mut watcher = Watcher::open(&Endpoint::open(&route).unwrap(), THREAD);
     watcher.until("the refusal", retrying_with("open failed"));
     assert_eq!(fake.started("feta-refused").len(), 1, "a refused connection leaves the forward up");
+}
+
+/// `turns` turns of a thread from `seq` on, each ending idle, then one that
+/// goes on.
+fn running(mut seq: u64, turns: u64) -> Vec<Event> {
+    let mut next = || {
+        seq += 1;
+        seq - 1
+    };
+    let status = |seq, value: &str| {
+        Event::StateSnapshot(StateSnapshot { seq, key: Some(STATUS.into()), snapshot: value.into(), ..StateSnapshot::default() })
+    };
+    let mut events = vec![];
+    for turn in 0..=turns {
+        events.push(Event::RunStarted(RunStarted { seq: next(), ..RunStarted::default() }));
+        events.push(status(next(), "running"));
+        if turn < turns {
+            events.push(Event::RunFinished(RunFinished { seq: next(), ..RunFinished::default() }));
+            events.push(status(next(), "idle"));
+        }
+    }
+    events
+}
+
+// A producer that starts over restates its thread's past, whose moments are
+// not where the thread stands: a wait sees only the one it is at now, and
+// each event comes once.
+#[test]
+fn a_tail_across_a_restart_never_stands_at_a_moment_long_past() {
+    let mut producer = Producer::new(0, 100);
+    Arc::get_mut(&mut producer).unwrap().events = Mutex::new(running(1, 1));
+    let (_dir, socket) = serve(producer.clone());
+    let endpoint = Endpoint::open(&Route::Local(socket)).unwrap();
+    let mut tail = Tail::open(&endpoint, THREAD, 100).unwrap();
+    assert_eq!(tail.standing().unwrap().moment(), Moment::Running);
+    while tail.next(None).unwrap() != Step::Opened {}
+
+    *producer.events.lock().unwrap() = running(1000, 3);
+    *producer.buffered_from.lock().unwrap() = 1000;
+    producer.drop_streams();
+    let last = producer.events.lock().unwrap().last().unwrap().seq();
+    let (mut seqs, mut stood) = (vec![], vec![]);
+    while seqs.last() != Some(&last) {
+        if let Step::Event(event) = tail.next(None).unwrap() {
+            seqs.push(event.seq());
+            stood.extend(tail.standing().map(|standing| standing.moment()));
+        }
+    }
+    assert_eq!(seqs, (1000..=last).collect::<Vec<_>>());
+    assert_eq!(stood, [Moment::Running]);
 }
