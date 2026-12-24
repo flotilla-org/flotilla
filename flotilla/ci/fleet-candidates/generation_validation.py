@@ -7,6 +7,7 @@ import contextlib
 import copy
 import datetime
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -190,7 +191,14 @@ LEGACY_GUEST_LAYERS = [{
     ],
     'environment': {'path': ['bin'], 'variables': {'TERMINFO_DIRS': ['share/terminfo', '/usr/share/terminfo']}},
 }]
+# The drydock tools image a release's agent came from (#5465): registry/name@sha256.
+TOOLS_IMAGE_PATTERN = re.compile(
+    r'(?P<registry>[a-z0-9][a-z0-9.-]*(?::[0-9]+)?)/(?P<name>[a-z0-9]+(?:[._/-][a-z0-9]+)*)@(?P<digest>sha256:[0-9a-f]{64})')
 GUEST_MEMBER_KEYS = {'role', 'file', 'tree', 'install', 'format', 'loads', 'requires'}
+
+
+def is_tools_image(reference):
+    return isinstance(reference, str) and TOOLS_IMAGE_PATTERN.fullmatch(reference) is not None
 
 
 def guest_path(path):
@@ -377,6 +385,8 @@ def validate_guest_tools(contents, sources, cohort=None, required=False, layers=
         raise ValueError('unsupported guest catalog platform matrix')
     if layers is not None and catalog.get('layers') != layers:
         raise ValueError(f'{GUEST_TARGET}: guest catalog composition differs from the source declaration')
+    if 'tools_image' in catalog and not is_tools_image(catalog['tools_image']):
+        raise ValueError(f'{GUEST_TARGET}: malformed guest catalog tools image')
     composition = guest_composition(catalog)
     if not isinstance(composition, list) or not composition:
         raise ValueError(f'{GUEST_TARGET}: malformed guest catalog composition')
@@ -451,9 +461,10 @@ def check_guest_members(root, layers):
         raise ValidationError(f'{GUEST_TARGET}: the bundle lacks what its guest layers declare:\n  ' + '\n  '.join(problems))
 
 
-def produce_guest_tools(root, sources, cohort, layers):
+def produce_guest_tools(root, sources, cohort, layers, tools_image=None):
     """Copy every declared member from the built bundle into the guest tree and
-    index it, embedding the source declaration the payload was built against."""
+    index it, embedding the source declaration the payload was built against and
+    the address of the drydock tools image its agent came from, when it has one."""
     import shutil
     root = Path(root)
     destination = root / GUEST_TREE
@@ -477,6 +488,8 @@ def produce_guest_tools(root, sources, cohort, layers):
                           'sha256': hashlib.sha256(content).hexdigest()})
     catalog = {'schema_version': 1, 'sources': sources, 'cohort': cohort, 'layers': layers,
                'platforms': {GUEST_TARGET: {'root': GUEST_TREE, 'files': files}}}
+    if tools_image:
+        catalog['tools_image'] = tools_image
     (root / GUEST_CATALOG).write_text(json.dumps(catalog, sort_keys=True, indent=2) + '\n')
     contents = {str(path.relative_to(root)): path.read_bytes() for path in (root / GUEST_PREFIX).rglob('*') if path.is_file()}
     validate_guest_tools(contents, sources, cohort, required=True, layers=layers)
@@ -1699,6 +1712,135 @@ class _RefuseRedirect(urllib.request.HTTPRedirectHandler):
 
 def http_open(request, timeout):
     return urllib.request.build_opener(_RefuseRedirect).open(request, timeout=timeout)
+
+
+# What `/opt/drydock/drydock-agent` is called in the tools image's layer.
+TOOLS_IMAGE_AGENT = "opt/drydock/drydock-agent"
+TOOLS_IMAGE_PLATFORMS = ("linux/amd64", "linux/arm64")
+MAX_TOOLS_LAYER_BYTES = 256 * 1024 * 1024
+MANIFEST_TYPES = ", ".join((
+    "application/vnd.oci.image.index.v1+json", "application/vnd.oci.image.manifest.v1+json",
+    "application/vnd.docker.distribution.manifest.list.v2+json", "application/vnd.docker.distribution.manifest.v2+json"))
+
+
+class _DropTokenOnRedirect(urllib.request.HTTPRedirectHandler):
+    # Registries serve blobs from another host, which must not see the token.
+    def redirect_request(self, request, fp, code, msg, headers, newurl):
+        redirected = super().redirect_request(request, fp, code, msg, headers, newurl)
+        if redirected is not None:
+            redirected.remove_header("Authorization")
+        return redirected
+
+
+class AnonymousRegistry:
+    """Reads one repository of an OCI registry without a login, as a cloud provider does."""
+
+    def __init__(self, registry, name, attempts=3, pause=2):
+        # Plain HTTP only for a registry on this machine, as Docker does.
+        local = registry.split(":")[0] in ("localhost", "127.0.0.1")
+        self.root = f"{'http' if local else 'https'}://{registry}/v2/{name}"
+        self.attempts, self.pause, self.token = attempts, pause, None
+
+    def open(self, url, headers):
+        request = urllib.request.Request(url, headers={"User-Agent": "fleet-candidates", **headers})
+        return urllib.request.build_opener(_DropTokenOnRedirect).open(request, timeout=60)
+
+    def sign_in(self, challenge):
+        """The token a registry gives to anyone, from its `WWW-Authenticate: Bearer` challenge."""
+        fields = dict(re.findall(r'(\w+)="([^"]*)"', challenge or ""))
+        if not (challenge or "").lower().startswith("bearer ") or "realm" not in fields:
+            raise ValidationError(f"{self.root} offers no anonymous access")
+        query = urllib.parse.urlencode({key: fields[key] for key in ("service", "scope") if key in fields})
+        with self.open(f"{fields['realm']}?{query}", {}) as response:
+            document = json.loads(response.read(1024 * 1024))
+        self.token = document.get("token") or document.get("access_token")
+        if not self.token:
+            raise ValidationError(f"{self.root} gave no anonymous token")
+
+    def get(self, path, limit):
+        """The bytes at `path`, or None when the registry holds nothing there."""
+        for attempt in range(1, self.attempts + 1):
+            try:
+                try:
+                    return self.read(path, limit)
+                except urllib.error.HTTPError as error:
+                    if error.code != 401 or self.token is not None:
+                        raise
+                    self.sign_in(error.headers.get("WWW-Authenticate"))
+                    return self.read(path, limit)
+            except urllib.error.HTTPError as error:
+                if error.code == 404:
+                    return None
+                if error.code < 500 and error.code != 429 or attempt == self.attempts:
+                    raise ValidationError(f"cannot read {self.root}/{path} without a login: HTTP {error.code}") from error
+            # A dropped connection ends a read early or raises one of these.
+            except (OSError, http.client.HTTPException) as error:
+                if attempt == self.attempts:
+                    raise ValidationError(f"cannot read {self.root}/{path}: {error}") from error
+            time.sleep(self.pause * attempt)
+
+    def read(self, path, limit):
+        headers = {"Accept": MANIFEST_TYPES if path.startswith("manifests/") else "*/*"}
+        if self.token is not None:
+            headers["Authorization"] = f"Bearer {self.token}"
+        with self.open(f"{self.root}/{path}", headers) as response:
+            content = response.read(limit + 1)
+        if len(content) > limit:
+            raise ValidationError(f"{self.root}/{path} exceeds {limit} bytes")
+        return content
+
+    def pinned(self, kind, digest, limit=4 * 1024 * 1024):
+        content = self.get(f"{kind}/{digest}", limit)
+        if content is None:
+            raise ValidationError(f"{self.root} does not hold {digest}")
+        if "sha256:" + hashlib.sha256(content).hexdigest() != digest:
+            raise ValidationError(f"{self.root}/{kind}/{digest} is not the content its digest names")
+        return content
+
+
+def resolve_tools_image(repository, tag):
+    """The immutable address `repository:tag` names now, or None when there is no such tag."""
+    registry, name = repository.split("/", 1)
+    content = AnonymousRegistry(registry, name).get(f"manifests/{tag}", 4 * 1024 * 1024)
+    return None if content is None else f"{repository}@sha256:{hashlib.sha256(content).hexdigest()}"
+
+
+def pull_tools_agent(reference):
+    """The linux/amd64 agent in the tools image at `reference`, pulled without a login.
+
+    Refuses an image that is not the two-platform index the publish workflow makes.
+    """
+    match = TOOLS_IMAGE_PATTERN.fullmatch(reference)
+    if match is None:
+        raise ValidationError(f"tools image must be registry/name@sha256:<64 hex digits>: {reference}")
+    registry = AnonymousRegistry(match["registry"], match["name"])
+    try:
+        index = json.loads(registry.pinned("manifests", match["digest"]))
+        platforms = {f"{entry['platform']['os']}/{entry['platform']['architecture']}": entry["digest"] for entry in index["manifests"]}
+        manifests = {platform: json.loads(registry.pinned("manifests", platforms[platform])) for platform in TOOLS_IMAGE_PLATFORMS}
+        layer, = manifests[GUEST_TARGET]["layers"]
+        content = gunzip_bounded(registry.pinned("blobs", layer["digest"], MAX_TOOLS_LAYER_BYTES), MAX_TOOLS_LAYER_BYTES)
+        with tarfile.open(fileobj=io.BytesIO(content), mode="r:") as archive:
+            return archive.extractfile(TOOLS_IMAGE_AGENT).read()
+    except (KeyError, TypeError, ValueError, AttributeError, tarfile.TarError) as error:
+        if isinstance(error, ValidationError):
+            raise
+        raise ValidationError(f"{reference} is not a drydock tools image: {error!r}") from error
+
+
+def require_tools_image(catalog):
+    """A release that names a tools image names one anyone can pull, holding the release's own agent.
+
+    Returns the address, or None for a release that names none."""
+    reference = catalog.get("tools_image")
+    if reference is None:
+        return None
+    agent = next(member["file"] for layer in guest_composition(catalog) for member in layer["members"] if member["role"] == "agent")
+    shipped = next(item["sha256"] for item in catalog["platforms"][GUEST_TARGET]["files"] if item["path"] == agent)
+    pulled = hashlib.sha256(pull_tools_agent(reference)).hexdigest()
+    if pulled != shipped:
+        raise ValidationError(f"the agent in {reference} has sha256 {pulled}, but the release ships {shipped}")
+    return reference
 
 
 # A canary runner's `canary` object: every key is required, and it has no defaults.

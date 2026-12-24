@@ -7,6 +7,7 @@ use flotilla_environment::environment::{
     agent::client::{self as flotilla, AgentClient, AgentLink, ByteStream, Open, Output},
     DirEntry, EntryKind, FileFollow,
 };
+use flotilla_environment::guest_tools::GuestTools;
 
 /// Drydock's own link to vessel agents.
 pub struct DrydockLink;
@@ -29,7 +30,11 @@ impl AgentLink for DrydockLink {
         Ok(Arc::new(DrydockClient(client)))
     }
     fn tools_image(&self) -> Result<String, String> {
-        drydock::launch::build_tools_digest().map(str::to_owned).map_err(|error| error.to_string())
+        // Outside a release: the address compiled into drydock, whose agent the first hello replaces.
+        match GuestTools::installed_tools_image() {
+            Some(image) => Ok(image),
+            None => drydock::launch::build_tools_digest().map(str::to_owned).map_err(|error| error.to_string()),
+        }
     }
 }
 

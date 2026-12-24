@@ -132,6 +132,16 @@ def assemble(name, revision, references):
     return reference
 
 
+def name_inputs(name, key, reference):
+    """Let every commit with these inputs find this image: the last step, once its checks have passed.
+
+    The tag moves when the same inputs are built again. A release records the digest it resolved."""
+    platform_image(name, reference)
+    if not re.fullmatch(r"[0-9a-f]{64}", key):
+        raise ValueError("an inputs key is 64 hex digits (tools_inputs.py --key)")
+    subprocess.run(["docker", "buildx", "imagetools", "create", "--tag", f"{name}:inputs-{key}", reference], check=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--revision", required=True, help="exact Git revision to archive, never the working tree")
@@ -141,7 +151,10 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--platform", choices=PLATFORMS, help="build one platform image; CI runs one per native runner")
     mode.add_argument("--assemble", nargs="+", metavar="IMAGE", help="combine published platform images (name@sha256) into the tools index")
+    mode.add_argument("--name-inputs", nargs=2, metavar=("KEY", "IMAGE"), help="tag the published index inputs-KEY, for releases to find")
     args = parser.parse_args()
+    if args.name_inputs and not args.publish:
+        parser.error("--name-inputs tags a published image; pass --publish")
     if args.assemble and not args.publish:
         parser.error("--assemble combines published images; pass --publish")
     name = image_name(args.registry)
@@ -151,6 +164,9 @@ def main():
             subprocess.run(["git", "merge-base", "--is-ancestor", revision, "origin/main"], cwd=ROOT, check=True)
         except subprocess.CalledProcessError:
             parser.error("publishing requires a merged revision and a fetched origin/main; run git fetch origin main and verify the revision is an ancestor")
+    if args.name_inputs:
+        name_inputs(name, *args.name_inputs)
+        return
     output = (args.output or target_dir() / "tools-image").resolve()
     output.mkdir(parents=True, exist_ok=True)
     for stale in ["metadata.json", "tools-image.txt", "revision.txt", *map(platform_file, PLATFORMS)]:

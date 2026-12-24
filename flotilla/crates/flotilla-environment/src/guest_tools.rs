@@ -24,6 +24,9 @@ struct Catalog {
     sources: BTreeMap<String, String>,
     cohort: String,
     platforms: BTreeMap<String, Entry>,
+    /// Absent when the release built its own agent.
+    #[serde(default)]
+    tools_image: Option<String>,
 }
 #[derive(Deserialize)]
 struct Entry {
@@ -42,6 +45,9 @@ struct File {
 pub struct GuestTools {
     root: PathBuf,
     composition: &'static Composition,
+    /// The drydock tools image the agent came from: a vessel that starts from
+    /// it already holds the agent's bytes.
+    tools_image: Option<String>,
 }
 impl GuestTools {
     pub fn installed(platform: &Platform) -> Result<Self, String> {
@@ -58,6 +64,12 @@ impl GuestTools {
                 Self::select(generation, &Platform::current(), platform)
             })
             .clone()
+    }
+    /// The tools image the installed release names. None when it names none, and
+    /// for a release that fails its checks, which connecting to the vessel's
+    /// agent then reports.
+    pub fn installed_tools_image() -> Option<String> {
+        Self::installed(&linux_amd64()).ok()?.tools_image
     }
     /// The controller is admitted separately; only the recorded guest selects bytes.
     pub fn select(generation: &Path, controller: &Platform, guest: &Platform) -> Result<Self, String> {
@@ -182,7 +194,7 @@ impl GuestTools {
         if actual != declared {
             return Err(refuse("unindexed or missing guest artifacts".into()));
         }
-        Ok(Self { root, composition })
+        Ok(Self { root, composition, tools_image: catalog.tools_image })
     }
     /// The verified file a typed caller needs, by its declared role.
     pub fn file(&self, role: &str) -> PathBuf {
@@ -327,6 +339,14 @@ mod tests {
         if fault == 0 {
             let tools = result.expect("matching guest build");
             assert_eq!(fs::read(tools.agent()).expect("agent"), files[&format!("{TREE}/bin/drydock-agent")]);
+            // A release that built its own agent, as every one before #5465 did, names no image.
+            assert_eq!(tools.tools_image, None);
+            let mut catalog: serde_json::Value =
+                serde_json::from_slice(&fs::read(root.join(PREFIX).join("catalog.json")).expect("catalog")).expect("catalog");
+            catalog["tools_image"] = "registry.test/tools@sha256:1".into();
+            fs::write(root.join(PREFIX).join("catalog.json"), serde_json::to_vec(&catalog).expect("catalog")).expect("catalog");
+            let named = GuestTools::select(root, &controller, &linux_amd64()).expect("release that names its image");
+            assert_eq!(named.tools_image.as_deref(), Some("registry.test/tools@sha256:1"));
             assert_eq!(fs::read(tools.file(composition::role::CLI)).expect("CLI"), files[&format!("{TREE}/bin/flotilla-vessel")]);
         } else {
             assert!(result.err().expect("invalid guest build must refuse").contains("guest platform linux/amd64"));

@@ -1,9 +1,16 @@
 """The tools image rebuilds only for changes to what it is built from."""
+from contextlib import redirect_stdout
+import io
 import json
+import random
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 import tools_inputs as inputs
+
+subprocess_check_output = subprocess.check_output
 
 
 class ToolsInputs(unittest.TestCase):
@@ -41,20 +48,54 @@ class ToolsInputs(unittest.TestCase):
         lock = (workspace / "Cargo.lock").resolve().relative_to(top.resolve()).as_posix()
         self.assertIn(lock, inputs.agent_inputs(metadata, top, prefix))
 
-    # Docs, including the agent's own README, and host-only changes skip; an input
-    # file, or anything under an input directory, builds.
-    def test_only_input_changes_build(self):
-        listed = ["crates/drydock-agent/", "Cargo.lock", "ci/tools-image/"]
-        self.assertFalse(inputs.touches(["README.md", "crates/drydock-agent/README.md", "crates/drydock-host/src/lib.rs", "crates/drydock-agent-extra/x.rs"], listed))
-        for path in ["crates/drydock-agent/src/main.rs", "Cargo.lock", "ci/tools-image/Dockerfile"]:
-            with self.subTest(path=path):
-                self.assertTrue(inputs.touches(["README.md", path], listed))
+    # Two commits share a key exactly when they hold the same input files with the same
+    # contents. Generated histories edit, add and remove inputs, Markdown and other files, so a
+    # revert finds its old image again and no change to an input keeps the old one.
+    def test_a_key_follows_the_contents_of_the_inputs_alone(self):
+        draw = random.Random(5465)
+        inside = ["agent/src/main.rs", "agent/src/new.rs", "Cargo.lock"]
+        outside = ["agent/README.md", "agent-extra/lib.rs", "host/lib.rs"]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            def git(*arguments):
+                return subprocess.check_output(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *arguments], cwd=root, text=True)
+            git("init", "-q")
+            keys = {}
+            (root / "Cargo.lock").write_text("0")
+            for _ in range(40):
+                path = root / draw.choice(inside + outside)
+                if path.exists() and path.name != "Cargo.lock" and draw.random() < 0.3:
+                    path.unlink()
+                else:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text(draw.choice("012"))
+                git("add", "-A")
+                git("commit", "-q", "--allow-empty", "-m", "step")
+                contents = tuple((root / i).read_text() if (root / i).exists() else None for i in inside)
+                with patch.object(inputs, "agent_inputs", return_value=["agent/", "Cargo.lock"]):
+                    with patch.object(inputs.subprocess, "check_output", side_effect=lambda command, **options:
+                                      "{}" if command[0] == "cargo" else subprocess_check_output(command, **options)):
+                        key = inputs.key_of("HEAD", root)
+                self.assertEqual(keys.setdefault(contents, key), key)
+            self.assertGreater(len(keys), 5)
+            self.assertEqual(len(set(keys.values())), len(keys))
 
-    # A new branch, a force push or a missing commit has no base to compare, so it builds.
-    def test_unknown_base_builds(self):
-        for base in ["", inputs.NO_COMMIT, "f" * 40]:
-            with self.subTest(base=base):
-                self.assertIsNone(inputs.changed_paths(base, "HEAD"))
+    # A commit with no input files is a mistake, never a key that every such commit would share.
+    def test_no_inputs_is_an_error(self):
+        with self.assertRaises(ValueError):
+            inputs.inputs_key("100644 blob 0\tREADME.md\0")
+
+    # An image is built when none has these inputs, or by hand. The registry is the boundary faked.
+    def test_builds_only_what_is_not_published(self):
+        for exists, rebuild, build in [(True, False, False), (False, False, True), (True, True, True)]:
+            with self.subTest(exists=exists, rebuild=rebuild):
+                arguments = ["tools_inputs.py", "--head", "HEAD", "--registry", "host:5000/team"] + ["--rebuild"] * rebuild
+                printed = io.StringIO()
+                with patch.object(inputs, "key_of", return_value="a" * 64), patch.dict(inputs.os.environ, {"GITHUB_OUTPUT": ""}), \
+                        patch.object(inputs, "published", side_effect=lambda tag: exists and tag == "host:5000/team/drydock-tools:inputs-" + "a" * 64), \
+                        patch("sys.argv", arguments), redirect_stdout(printed):
+                    inputs.main()
+                self.assertEqual(printed.getvalue(), f"build={str(build).lower()}\nkey={'a' * 64}\n")
 
 
 if __name__ == "__main__":

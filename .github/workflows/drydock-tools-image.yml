@@ -9,6 +9,11 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# One run at a time on main: a push that lands while an image is being published waits, then finds
+# it instead of building it again. Pull requests don't wait for one another.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.run_id || github.ref }}
+  cancel-in-progress: false
 jobs:
   select:
     name: 'drydock: select'
@@ -44,8 +49,8 @@ jobs:
           python-version: '3.12'
       - run: rustup show
       - run: python3 -m unittest discover -s ci -p 'test_tools_*.py'
-  # The image holds only the agent build, so a change that leaves the agent's
-  # inputs alone keeps the published image.
+  # The image holds only the agent build, so a commit whose agent inputs already
+  # have a published image uses that one.
   inputs:
     name: 'drydock: inputs'
     needs: select
@@ -53,6 +58,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       build: ${{ steps.decide.outputs.build }}
+      key: ${{ steps.decide.outputs.key }}
     defaults:
       run:
         working-directory: drydock
@@ -61,12 +67,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 1
       - run: rustup show
+      - uses: docker/setup-buildx-action@v3
       - id: decide
         env:
-          BASE: ${{ github.event_name == 'push' && github.event.before || github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
-        run: python3 ci/tools_inputs.py --base "$BASE" --head "$GITHUB_SHA"
+          REGISTRY: ${{ vars.DRYDOCK_TOOLS_REGISTRY || 'ghcr.io/flotilla-org' }}
+          REBUILD: ${{ github.event_name == 'workflow_dispatch' && '--rebuild' || '' }}
+        run: python3 ci/tools_inputs.py --head "$GITHUB_SHA" --registry "$REGISTRY" $REBUILD
   # Each platform builds and is checked on a runner of its own architecture,
   # so nothing is compiled or tested under emulation.
   platform:
@@ -128,6 +136,7 @@ jobs:
     if: needs.select.outputs.selected == 'true' && (github.event_name != 'pull_request' && github.ref == 'refs/heads/main')
     needs:
       - select
+      - inputs
       - platform
     runs-on: ubuntu-24.04
     permissions:
@@ -205,6 +214,11 @@ jobs:
             drydock/target/release/drydock-host
             drydock/target/release/drydock-agent-linux-amd64
             drydock/target/release/drydock-agent-linux-arm64
+      # Last, so a release only ever finds an image that passed everything above.
+      - name: Name the image by its inputs
+        env:
+          KEY: ${{ needs.inputs.outputs.key }}
+        run: python3 ci/tools_image.py --revision "$GITHUB_SHA" --registry "$DRYDOCK_TOOLS_REGISTRY" --publish --name-inputs "$KEY" "$DRYDOCK_TOOLS_IMAGE"
       # Actions may not open pull requests here, so the job names the address and
       # how to check it in (ci/tools-image/README.md) and changes nothing itself.
       - name: Say how to check this address in
@@ -214,7 +228,9 @@ jobs:
             echo
             echo "    $DRYDOCK_TOOLS_IMAGE"
             echo
-            echo "To make it the address new builds start from, open a pull request with:"
+            echo "Releases with this agent find it by themselves. The checked-in address, for other builds,"
+            echo "changes only when its agent can no longer be upgraded by the current host. To change it,"
+            echo "open a pull request with:"
             echo
             echo "    echo '$DRYDOCK_TOOLS_IMAGE' > drydock/crates/drydock/tools-image.txt"
           } >> "$GITHUB_STEP_SUMMARY"
