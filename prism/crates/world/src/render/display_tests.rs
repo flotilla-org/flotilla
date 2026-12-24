@@ -4,7 +4,10 @@ use super::*;
 #[ignore = "requires Metal"]
 fn stationary_observers_receive_surface_changes_without_mesh_uploads(
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let adapter = crate::block_on(Instance::default().request_adapter(&Default::default()))?;
+    let adapter = crate::block_on(
+        Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+            .request_adapter(&Default::default()),
+    )?;
     let (device, queue) = crate::block_on(adapter.request_device(&Default::default()))?;
     let format = TextureFormat::Rgba8UnormSrgb;
     let texture = |width, height, usage| {
@@ -21,6 +24,7 @@ fn stationary_observers_receive_surface_changes_without_mesh_uploads(
             format,
             usage,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
     };
     let source = texture(

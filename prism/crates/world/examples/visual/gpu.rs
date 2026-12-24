@@ -20,11 +20,15 @@ pub fn describe(info: &wgpu::AdapterInfo) -> String {
 }
 
 /// The machine's fastest adapter, or the first whose name contains
-/// `WGPU_ADAPTER_NAME`. Having none is an error, never a skip.
+/// `WGPU_ADAPTER_NAME`. `WGPU_BACKEND` limits the backends looked at, so that
+/// one card offered by both Vulkan and DX12 can be drawn by either. Having
+/// none is an error, never a skip.
 pub fn adapter() -> Check<wgpu::Adapter> {
-    let instance = wgpu::Instance::default();
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let adapter = if let Ok(wanted) = std::env::var("WGPU_ADAPTER_NAME") {
-        let mut found = block_on(instance.enumerate_adapters(wgpu::Backends::all()));
+        let backends = wgpu::Backends::all().with_env();
+        let mut found = block_on(instance.enumerate_adapters(backends));
         let names: Vec<_> = found.iter().map(|a| a.get_info().name).collect();
         let index = names
             .iter()

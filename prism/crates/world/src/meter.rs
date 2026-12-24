@@ -203,7 +203,10 @@ fn meter_requests_only_supported_timestamp_queries() {
 #[ignore = "requires Metal"]
 fn gpu_meter() -> Result<(), Box<dyn std::error::Error>> {
     use crate::block_on;
-    let adapter = block_on(Instance::default().request_adapter(&Default::default()))?;
+    let adapter = block_on(
+        Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+            .request_adapter(&Default::default()),
+    )?;
     let required_features = features(adapter.features());
     eprintln!("{:?} {:?}", adapter.get_info().name, required_features);
     let (device, q) = block_on(adapter.request_device(&DeviceDescriptor {
@@ -228,6 +231,7 @@ fn gpu_meter() -> Result<(), Box<dyn std::error::Error>> {
             format: TextureFormat::Rgba8Unorm,
             usage: TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
         .create_view(&Default::default());
     let shader = device.create_shader_module(ShaderModuleDescriptor {

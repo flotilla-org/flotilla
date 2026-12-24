@@ -49,6 +49,7 @@ pub fn capture(
         format,
         usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let view = tex.create_view(&Default::default());
     let buffer = device.create_buffer(&BufferDescriptor {
