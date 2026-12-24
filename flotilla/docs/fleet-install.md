@@ -185,7 +185,7 @@ Each platform's `manifest.json` and its `generation.json` platform entry record
 `components`: per component, the SHA-256 over its files' sorted
 `path, sha256, size` lines, and the number of files. The components are
 `flotilla` (flotilla, flotillad, flotilla-vessel, flotilla-tui and
-flotilla-table, which must match), `tender`, `cleat` (with libghostty-vt and its
+flotilla-table, which must match), `tender`, `fearnought`, `cleat` (with libghostty-vt and its
 terminfo), `drydock-agent`, `drydockd`, `drydock-host` (with the TypeScript host's tree),
 `skills`, `codex-home`, `guest-tools`, `installer` (install.sh, the validator and
 the canary) and `other`. A validator refuses a release whose recorded components
@@ -287,6 +287,21 @@ installed validator older than it refused `bin/flotilla-table` as an unexpected
 path. That validator accepts any `bin/flotilla-<command>`, so later siblings
 need no further crossing, and from #4862 on no payload change needs one (see
 [An older installer and a newer generation](#an-older-installer-and-a-newer-generation)).
+
+## Conversation commands
+
+The candidate carries `bin/fearnought`, built from this tree's `fearnought/crates/fearnought`:
+the commands that list, read and drive a crew's conversation from a shell on the host
+([Fearnought's README](../../fearnought/README.md#reading-and-driving-a-conversation)).
+Candidate production refuses a bundle without it, and a generation built before it shipped
+still validates as a rollback target. No service runs it, and nothing checks its health.
+
+`fleet-install` puts it on PATH beside `flotilla` while the selected generation ships it, and
+takes it off again when an install or a rollback selects one that doesn't. The exception is an
+older generation installed by name: that one's own installer runs the activation and doesn't know
+the launcher, so `fearnought` then fails with "No such file or directory" until the next roll
+forward. A `fearnought` of the user's own in the same directory is reported and left alone. A
+launcher that can't be written or removed is only a warning: the install or rollback goes on.
 
 ## Tender daemon
 
@@ -586,7 +601,8 @@ the host configured as the canary runner, never chosen by host name. Its
 Its follower, still following its own channel, also reads `from` on every
 message. When `from` names a generation at a sequence it has not probed (the
 sequence is recorded in `~/.local/opt/flotilla-fleet/canary.json` once the
-pinned manifest verifies, so a failure is not retried until `from` moves), it
+pinned manifest verifies, so a failure is not retried until `from` moves or an
+operator [runs it again](#running-a-refused-canary-again)), it
 stages that generation without activating it and runs the generation's own
 `fleet-canary.py`. On a pass it commits `channels/<to>.json` to `push_url`
 naming the same generations at its next sequence, with the deploy key (one that
@@ -664,15 +680,30 @@ not see a home reset behind them, so restart flotillad afterwards
 resolution and placement to drop the forgotten records. `flotilla resource list <kind> --include-replicas --json` names each record's
 home as its `originRoot`.
 
+### Running a refused canary again
+
+On the canary runner, once the cause of a failure is gone:
+
+```sh
+~/.local/opt/flotilla-fleet/current/install.sh rerun-canary
+```
+
+It probes the generation `from` names now, whether or not this host has probed it,
+and does what the follower does with the result: it moves `to` on a pass and posts
+to `fleet-status`. It exits non-zero unless `to` moved. The probe inherits its
+environment, so `FLEET_CANARY_IMAGE=<digest>` before the command selects the image
+for that one run. No file needs editing. It runs even while following is held.
+
 `fleet-install --canary <generation>` stages and probes a named generation
-without activation, for an operator. Rollback does not run a canary. The real-Codex optional probe is not implemented.
+without activation, for an operator, and moves no channel. Rollback does not run a canary. The real-Codex optional probe is not implemented.
 
 `buck2 test //flotilla:fleet-install` drives the canary runner through
 `fleet-install follow`, and includes `scripts/test-fleet-canary.sh`, which
 covers the probe's lifecycle scenarios through injected subprocess seams. It
 also runs the production setup through convoy admission against the CLI and
 daemon Buck builds (`FLEET_CANARY_FLOTILLA` and `FLEET_CANARY_FLOTILLAD`), then
-stops without waiting for Docker. The suite is each part in `scripts/fleet-install-tests/` as a test
+stops without waiting for Docker, and chooses the crew image from the tables of
+such a daemon running a dummy fleet (`scripts/test-fleet-canary-tables.py`). The suite is each part in `scripts/fleet-install-tests/` as a test
 of its own (`//flotilla:fleet-install-linux` and so on), side by side, and a new
 part without being listed. `scripts/fleet-install-tests/linux.sh` runs one part
 by hand. Real

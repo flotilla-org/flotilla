@@ -349,6 +349,7 @@ if [[ "$builder" == buck ]]; then
     drydockd=//drydock:drydock-bin-drydockd
     drydock-host=//drydock:drydock-host-bin-drydock-host
     tender=//rigging:tender-bin-tender
+    fearnought=//fearnought:fearnought-bin-fearnought
     cleat=//cleat:cleat-bin-cleat
     terminfo=//cleat/ghostty:terminfo
   )
@@ -374,6 +375,7 @@ if [[ "$builder" == buck ]]; then
 drydockd_binary="$target_dir/release/drydockd"
 drydock_host_binary="$target_dir/release/drydock-host"
 tender_binary="$target_dir/release/tender"
+fearnought_binary="$target_dir/release/fearnought"
 cleat_binary="$target_dir/release/cleat"
 cleat_terminfo="$target_dir/release/terminfo"
 elif [[ "$source_layout" == tree ]]; then
@@ -389,10 +391,11 @@ elif [[ "$source_layout" == tree ]]; then
     cargo build --locked --release -p "flotilla-$sibling" --bin "flotilla-$sibling"
   done
   # drydockd runs as its own service and finds provider hosts beside itself.
-  # drydock and tender are workspace members of the tree, built from this commit.
+  # drydock, tender and fearnought are workspace members of the tree, built from this commit.
   cargo build --locked --release -p drydock --bin drydockd
   cargo build --locked --release -p drydock-host --bin drydock-host
   cargo build --locked --release -p tender --bin tender
+  cargo build --locked --release -p fearnought --bin fearnought
   # The TypeScript host comes from the same tree commit.
   build_typescript_host "$drydock_root" "$target_dir/drydock-host-typescript"
   if [[ "$platform" == linux-* ]]; then
@@ -403,6 +406,7 @@ elif [[ "$source_layout" == tree ]]; then
 drydockd_binary="$target_dir/release/drydockd"
 drydock_host_binary="$target_dir/release/drydock-host"
 tender_binary="$target_dir/release/tender"
+fearnought_binary="$target_dir/release/fearnought"
 else
 (
   cd "$flotilla_root"
@@ -427,6 +431,11 @@ else
   [[ "$rigging_rev" =~ ^[0-9a-f]{40}$ ]]
   cargo install --locked --force --git https://github.com/flotilla-org/rigging --rev "$rigging_rev" \
     --root "$flotilla_root/target/tender-install" --bin tender tender
+  # Fearnought is built from the revision this flotilla links, as its image layer is.
+  fearnought_rev="$(awk '$0 == "name = \"fearnought-client\"" { found = 1 } found && /^source = / { sub(/.*#/, ""); sub(/"$/, ""); print; exit }' Cargo.lock)"
+  [[ "$fearnought_rev" =~ ^[0-9a-f]{40}$ ]]
+  cargo install --locked --force --git https://github.com/flotilla-org/fearnought --rev "$fearnought_rev" \
+    --root "$flotilla_root/target/fearnought-install" --bin fearnought fearnought
   # The TypeScript host comes from the same drydock revision.
   fetch_exact https://github.com/flotilla-org/drydock.git "$drydock_rev" "$source_root/drydock"
   build_typescript_host "$source_root/drydock" "$flotilla_root/target/drydock-host-typescript"
@@ -438,6 +447,7 @@ else
 drydockd_binary="$flotilla_root/target/drydockd-install/bin/drydockd"
 drydock_host_binary="$flotilla_root/target/drydock-host-install/bin/drydock-host"
 tender_binary="$flotilla_root/target/tender-install/bin/tender"
+fearnought_binary="$flotilla_root/target/fearnought-install/bin/fearnought"
 fi
 
 if [[ "$builder" == cargo ]]; then
@@ -494,6 +504,7 @@ install -m 0755 "$target_dir/release/flotillad" "$bundle/bin/flotillad"
 install -m 0755 "$drydockd_binary" "$bundle/bin/drydockd"
 install -m 0755 "$drydock_host_binary" "$bundle/bin/drydock-host"
 install -m 0755 "$tender_binary" "$bundle/bin/tender"
+install -m 0755 "$fearnought_binary" "$bundle/bin/fearnought"
 mkdir -p "$bundle/share/flotilla"
 cp -R "$target_dir/drydock-host-typescript" "$bundle/share/flotilla/drydock-host-typescript"
 write_typescript_host_wrapper "$bundle/bin/drydock-host-typescript"
@@ -580,6 +591,8 @@ protocol_version="$(read_protocol_version "$bundle/bin/flotilla")"
 test "$(read_protocol_version "$bundle/bin/flotillad")" = "$protocol_version"
 "$bundle/bin/cleat" launch --help | grep -q -- --tag
 "$bundle/bin/tender" --help >/dev/null
+# A commit from before the conversation commands (#5411) prints this too, but exits with 2.
+[[ "$("$bundle/bin/fearnought" --help 2>&1 || true)" == *'fearnought serve --socket PATH'* ]]
 
 export FLEET_BUNDLE="$bundle"
 export FLEET_PLATFORM="$platform"

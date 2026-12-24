@@ -32,6 +32,7 @@ grep -Fq -- "--config-dir $offline_home/.config/flotilla --state-dir $offline_ho
   "$test_root/offline-validation.log" || fail '--offline did not validate the stopped stores with the candidate'
 grep -Fq -- '--from-daemon' "$test_root/offline-validation.log" && fail '--offline validated against a daemon socket'
 test "$(link_generation "$offline_root/current")" = "$generation_two" || fail '--offline did not switch current'
+assert_fearnought_launcher "$offline_home" "$generation_two" 'an offline install'
 test "$(link_generation "$offline_root/previous")" = "$generation_one" || fail '--offline did not keep the replaced generation as previous'
 if grep -Eq -- '(^| )(start|restart) flotillad' "$offline_home.systemctl.log"; then fail '--offline started the daemon unasked'; fi
 test ! -e "$test_root/offline-check.log" || fail '--offline probed the health of a daemon it did not start'

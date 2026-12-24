@@ -213,6 +213,8 @@ fn of_two_watchers_answering_one_interrupt_the_first_answer_wins() {
 fn a_watcher_joins_at_a_snapshot_of_whole_turns_pages_back_and_follows() {
     let served = Served::start(&[test_feeder("--thread t1 --history 40")], &["--page", "600"]);
     served.until("/threads", "the thread", |v| v.as_array().is_some_and(|t| !t.is_empty()));
+    // The feeder writes its thread's status after its history.
+    served.until("/threads/t1/events?before=9000000000000000", "the whole history", |v| v.to_string().contains("\"idle\""));
     let endpoint = served.endpoint();
     let mut watcher = Watcher::open(&endpoint, "t1");
     watcher.until("the snapshot", |seen| seen.iter().any(|u| matches!(u, Update::Connection(Connection::Open))));

@@ -47,7 +47,11 @@ use flotilla_discovery_api::detectors::{parse_first_dotted_version, CommandDetec
 use flotilla_discovery_testkit::{fake_discovery_with_host_directories, TestEnvVars};
 use tender_types::api::{Instance, PublicationEntry};
 
-use super::{dummy_crew::DummyCrewInstalled, fearnought::OnPath, tender::TestTender};
+use super::{
+    dummy_crew::DummyCrewInstalled,
+    fearnought::{ClaudeOnPath, OnPath},
+    tender::TestTender,
+};
 use flotilla_dummy_fleet::{
     catalog::{self, CrewMix, DUMMY_CLOUD_FULFILMENT_KIND, DUMMY_FEEDER_FULFILMENT_KIND, DUMMY_FULFILMENT_KIND},
     DummyFleet, DummyFleetSnapshot, DummyVendor, DUMMY_AGENT_ADAPTER, DUMMY_FLEET_ENV, DUMMY_TERMINAL_POOL,
@@ -113,6 +117,8 @@ struct Composition {
     http: Option<Arc<dyn HttpClient>>,
     host_direct: bool,
     fearnought: bool,
+    feeders: bool,
+    claude_code: bool,
     tender: Option<Arc<TestTender>>,
     /// The store session logs ship to, kept across restarts as a fleet store outlives a daemon.
     session_logs: Option<Arc<dyn object_store::ObjectStore>>,
@@ -184,6 +190,12 @@ impl TestDaemon {
         /// workspace locks, so its host-direct vessels can run feeders.
         #[builder(default)]
         fearnought: bool,
+        /// With `fearnought`, put its feeders there too; the fleet release installs the server alone.
+        #[builder(default = true)]
+        feeders: bool,
+        /// Put Claude Code on the host's PATH, so its roles can be placed there; nothing runs it.
+        #[builder(default)]
+        claude_code: bool,
         /// Run the account's Tender beside the daemon, which publishes its endpoints there.
         #[builder(default)]
         tender: bool,
@@ -216,6 +228,8 @@ impl TestDaemon {
             http,
             host_direct,
             fearnought,
+            feeders,
+            claude_code,
             tender: match tender_of {
                 Some(daemon) => Some(Arc::clone(daemon.composition.tender.as_ref().expect("a TestDaemon started with Tender"))),
                 None => tender.then(|| Arc::new(TestTender::start(&dir.path().join("t")))),
@@ -323,7 +337,10 @@ fn skill_supply(dir: &HostDir) -> std::path::PathBuf {
 fn discovery(dir: &HostDir, composition: &Composition) -> flotilla_discovery::DiscoveryRuntime {
     let mut discovery = fake_discovery_with_host_directories(dir.path());
     if composition.fearnought {
-        Arc::get_mut(&mut discovery.host_detectors).expect("unshared detectors").push(Box::new(OnPath));
+        Arc::get_mut(&mut discovery.host_detectors).expect("unshared detectors").push(Box::new(OnPath { feeders: composition.feeders }));
+    }
+    if composition.claude_code {
+        Arc::get_mut(&mut discovery.host_detectors).expect("unshared detectors").push(Box::new(ClaudeOnPath));
     }
     let mut env = vec![
         ("FLOTILLA_PROBE_MODELS", String::new()),

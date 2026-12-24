@@ -61,6 +61,7 @@ class BootstrapValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(validation.ValidationError, "missing executable bin/drydockd"):
             validation.validate_produced_payload(self.root)
         self.write_binary("drydockd")
+        self.write_binary("fearnought")
         with self.assertRaisesRegex(validation.ValidationError, "missing executable bin/tender"):
             validation.validate_produced_payload(self.root)
         self.write_tender()
@@ -78,6 +79,7 @@ class BootstrapValidationTests(unittest.TestCase):
         host.write_bytes(b"host")
         host.chmod(0o755)
         self.write_binary("drydockd")
+        self.write_binary("fearnought")
         self.write_typescript_host()
         with self.assertRaisesRegex(validation.ValidationError, "missing executable bin/tender"):
             validation.validate_produced_payload(self.root)
@@ -94,12 +96,27 @@ class BootstrapValidationTests(unittest.TestCase):
         for platform in validation.PLATFORMS:
             self.assertTrue(validation.allowed_payload("bin/drydockd", platform))
         self.write_binary("drydock-host")
+        self.write_binary("fearnought")
         self.write_tender()
         self.write_typescript_host()
         self.write_binary("drydockd", mode=0o644)
         with self.assertRaisesRegex(validation.ValidationError, "missing executable bin/drydockd"):
             validation.validate_produced_payload(self.root)
         self.write_binary("drydockd")
+        validation.validate_produced_payload(self.root)
+
+    # Every new generation ships the conversation commands on both platforms (#5411); one built
+    # before them still validates.
+    def test_fearnought_is_required_at_production_and_optional_at_consumption(self):
+        self.assertNotIn("bin/fearnought", validation.REQUIRED_PAYLOAD)
+        for platform in validation.PLATFORMS:
+            self.assertTrue(validation.allowed_payload("bin/fearnought", platform))
+        for name in ("drydock-host", "drydockd", "tender"):
+            self.write_binary(name)
+        self.write_typescript_host()
+        with self.assertRaisesRegex(validation.ValidationError, "missing executable bin/fearnought"):
+            validation.validate_produced_payload(self.root)
+        self.write_binary("fearnought")
         validation.validate_produced_payload(self.root)
 
     def write_tender(self, mode=0o755):
@@ -135,6 +152,7 @@ class BootstrapValidationTests(unittest.TestCase):
         host.write_bytes(b"host")
         host.chmod(0o755)
         self.write_binary("drydockd")
+        self.write_binary("fearnought")
         self.write_tender()
         self.write_typescript_host()
         with self.assertRaisesRegex(validation.ValidationError, "missing executable bin/flotilla-table"):

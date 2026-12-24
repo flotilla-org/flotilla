@@ -35,7 +35,7 @@ pub mod observation_credentials;
 pub mod registry;
 
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -465,8 +465,16 @@ pub async fn run_host_detectors_once(
     runner: &dyn CommandRunner,
     env: &dyn EnvVars,
 ) -> Vec<Result<Vec<EnvironmentAssertion>, NoAnswer>> {
+    detect_each(&detectors.iter().map(AsRef::as_ref).collect::<Vec<_>>(), runner, env).await
+}
+
+async fn detect_each(
+    detectors: &[&dyn HostDetector],
+    runner: &dyn CommandRunner,
+    env: &dyn EnvVars,
+) -> Vec<Result<Vec<EnvironmentAssertion>, NoAnswer>> {
     // Concurrent, so one stalled probe never delays another's answer.
-    futures::future::join_all(detectors.iter().map(|detector| detect_once(detector.as_ref(), runner, env))).await
+    futures::future::join_all(detectors.iter().map(|detector| detect_once(*detector, runner, env))).await
 }
 
 /// What a bag holds for a detector that has given no answer.
@@ -542,6 +550,29 @@ pub async fn run_provisioned_host_detectors(
     runner: &dyn CommandRunner,
     env_vars: &HashMap<String, String>,
 ) -> ProvisionedDetection {
+    let bag = env_vars.iter().fold(EnvironmentBag::provisioned(env_vars.clone()), |bag, (key, value)| {
+        bag.with(EnvironmentAssertion::env_var(key.clone(), value.clone()))
+    });
+    detect_provisioned(detectors.iter().map(AsRef::as_ref).collect(), runner, env_vars, bag).await
+}
+
+/// Ask again only the probes that had not answered when `bag` was built, adding what they find.
+pub async fn rerun_unanswered_detectors(
+    detectors: &[Box<dyn HostDetector>],
+    runner: &dyn CommandRunner,
+    env_vars: &HashMap<String, String>,
+    bag: EnvironmentBag,
+) -> ProvisionedDetection {
+    let unanswered = detectors.iter().map(AsRef::as_ref).filter(|detector| bag.unanswered().contains(&detector.describe())).collect();
+    detect_provisioned(unanswered, runner, env_vars, bag).await
+}
+
+async fn detect_provisioned(
+    detectors: Vec<&dyn HostDetector>,
+    runner: &dyn CommandRunner,
+    env_vars: &HashMap<String, String>,
+    bag: EnvironmentBag,
+) -> ProvisionedDetection {
     struct ProvisionedEnvVars<'a> {
         values: &'a HashMap<String, String>,
     }
@@ -552,19 +583,18 @@ pub async fn run_provisioned_host_detectors(
         }
     }
 
-    let bag = env_vars.iter().fold(EnvironmentBag::provisioned(env_vars.clone()), |bag, (key, value)| {
-        bag.with(EnvironmentAssertion::env_var(key.clone(), value.clone()))
-    });
-    let answers = run_host_detectors_once(detectors, runner, &ProvisionedEnvVars { values: env_vars }).await;
-    let mut unanswered = Vec::new();
+    let answers = detect_each(&detectors, runner, &ProvisionedEnvVars { values: env_vars }).await;
+    let (mut probes, mut unanswered) = (BTreeSet::new(), Vec::new());
     let bag = detectors.iter().zip(answers).fold(bag, |bag, (detector, answer)| {
+        let unknown = unanswered_facts(*detector);
         let facts = answer.unwrap_or_else(|NoAnswer(reason)| {
+            probes.insert(detector.describe());
             unanswered.push(reason);
-            unanswered_facts(detector.as_ref())
+            unknown.clone()
         });
-        bag.extend(facts.into_iter().filter(|fact| !matches!(fact, EnvironmentAssertion::EnvVarSet { .. })))
+        bag.replace(&unknown, facts.into_iter().filter(|fact| !matches!(fact, EnvironmentAssertion::EnvVarSet { .. })).collect())
     });
-    ProvisionedDetection { bag, unanswered }
+    ProvisionedDetection { bag: bag.with_unanswered(probes), unanswered }
 }
 
 pub async fn discover_providers(

@@ -1,46 +1,61 @@
-use std::env::args;
 use std::io;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use clap::{Args, Parser, Subcommand};
+use commands::{run, Command, EXITS};
 use fearnought::{serve, split, Options};
 use tokio::runtime::Builder;
 use tokio::signal::ctrl_c;
 
-const USAGE: &str = "usage: fearnought serve --socket PATH [--feeder 'COMMAND LINE']... [--buffer EVENTS] [--page BYTES]
+mod commands;
 
-Serves the Agent View protocol on PATH, a Unix socket (in a directory only
-you can reach) or a named pipe on Windows, for the feeders it is given here
-or later through POST /feeders. It starts nothing on its own.";
+/// Agent View servers and the conversations on them.
+///
+/// `fearnought serve --socket PATH` serves conversations; the other commands
+/// read and drive one from a terminal, named by its crew's address or its
+/// server's socket.
+#[derive(Parser)]
+#[command(version, after_help = EXITS)]
+struct Cli {
+    #[command(subcommand)]
+    command: Verb,
+}
 
-struct Args {
+#[derive(Subcommand)]
+enum Verb {
+    /// Serve the Agent View protocol
+    ///
+    /// On PATH, a Unix socket (in a directory only you can reach) or a named
+    /// pipe on Windows, for the feeders it is given here or later through
+    /// POST /feeders. It starts nothing on its own.
+    Serve(Serve),
+    #[command(flatten)]
+    Conversation(Command),
+}
+
+#[derive(Args)]
+struct Serve {
+    #[arg(long, value_name = "PATH")]
     socket: PathBuf,
-    feeders: Vec<Vec<String>>,
-    options: Options,
+    /// A feeder to start; repeatable
+    #[arg(long = "feeder", value_name = "COMMAND LINE", value_parser = words)]
+    feeders: Vec<Words>,
+    /// The most events kept of each conversation
+    #[arg(long, value_name = "EVENTS")]
+    buffer: Option<NonZeroUsize>,
+    /// The least a snapshot holds
+    #[arg(long, value_name = "BYTES")]
+    page: Option<NonZeroUsize>,
 }
 
-fn parse(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
-    if args.next().as_deref() != Some("serve") {
-        return Err(USAGE.into());
-    }
-    let (mut socket, mut feeders, mut options) = (None, vec![], Options::default());
-    while let Some(flag) = args.next() {
-        let mut value = || args.next().ok_or_else(|| format!("{flag} takes a value"));
-        match flag.as_str() {
-            "--socket" => socket = Some(PathBuf::from(value()?)),
-            "--feeder" => feeders.push(split(&value()?).map_err(|why| format!("--feeder: {why}"))?),
-            "--buffer" => options.buffer = count(&flag, &value()?)?,
-            "--page" => options.page_bytes = count(&flag, &value()?)?,
-            "-h" | "--help" => return Err(USAGE.into()),
-            _ => return Err(format!("unknown flag {flag}\n\n{USAGE}")),
-        }
-    }
-    let socket = socket.ok_or_else(|| format!("--socket is needed\n\n{USAGE}"))?;
-    Ok(Args { socket, feeders, options })
-}
+/// A command line's words. Its own type, as clap reads a `Vec` as repeats.
+#[derive(Clone)]
+struct Words(Vec<String>);
 
-fn count(flag: &str, value: &str) -> Result<usize, String> {
-    value.parse().ok().filter(|&n| n > 0).ok_or_else(|| format!("{flag} takes a positive number"))
+fn words(line: &str) -> Result<Words, String> {
+    split(line).map(Words)
 }
 
 /// A missing parent is made private; an existing one must already be.
@@ -80,13 +95,13 @@ async fn shutdown() {
 }
 
 fn main() -> ExitCode {
-    let args = match parse(args().skip(1)) {
-        Ok(args) => args,
-        Err(why) => {
-            eprintln!("{why}");
-            return ExitCode::from(2);
-        }
-    };
+    match Cli::parse().command {
+        Verb::Serve(args) => start(args),
+        Verb::Conversation(command) => run(command),
+    }
+}
+
+fn start(args: Serve) -> ExitCode {
     if let Err(error) = prepare(&args.socket) {
         eprintln!("fearnought: {}: {error}", args.socket.display());
         return ExitCode::FAILURE;
@@ -98,9 +113,12 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let socket = args.socket.clone();
-    let ready = || println!("fearnought: serving on {}", socket.display());
-    match runtime.block_on(serve(&args.socket, args.options, args.feeders, ready, shutdown())) {
+    let mut options = Options::default();
+    options.buffer = args.buffer.map_or(options.buffer, NonZeroUsize::get);
+    options.page_bytes = args.page.map_or(options.page_bytes, NonZeroUsize::get);
+    let feeders = args.feeders.into_iter().map(|Words(words)| words).collect();
+    let ready = || println!("fearnought: serving on {}", args.socket.display());
+    match runtime.block_on(serve(&args.socket, options, feeders, ready, shutdown())) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("fearnought: {}: {error}", args.socket.display());
