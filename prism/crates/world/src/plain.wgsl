@@ -2424,9 +2424,17 @@ fn area_0( q_5 : vec2<f32>) -> f32
     return abs(_S417.x * _S418.y - _S417.y * _S418.x);
 }
 
+fn cellHash_0( cell_0 : vec2<i32>) -> u32
+{
+    var h_5 : u32 = ((u32(cell_0.x) * u32(2654435769)) ^ ((u32(cell_0.y) * u32(2246822507))));
+    var h_6 : u32 = ((h_5 ^ (((h_5 >> (u32(16))))))) * u32(2146121005);
+    var h_7 : u32 = ((h_6 ^ (((h_6 >> (u32(15))))))) * u32(2221713035);
+    return (h_7 ^ (((h_7 >> (u32(16))))));
+}
+
 fn film_0( q_6 : vec2<f32>) -> f32
 {
-    var _S419 : vec2<f32> = floor(q_6);
+    var _S419 : vec2<i32> = vec2<i32>(floor(q_6));
     var _S420 : vec2<f32> = fract(q_6);
     var near_0 : vec2<f32> = vec2<f32>(4.0f);
     var j_2 : i32 = i32(0);
@@ -2449,10 +2457,8 @@ fn film_0( q_6 : vec2<f32>) -> f32
             {
                 break;
             }
-            var _S421 : vec2<f32> = vec2<f32>(f32(i_5), f32(j_2));
-            var h_5 : vec3<f32> = fract((_S419 + _S421).xyx * vec3<f32>(0.1031000018119812f, 0.10300000011920929f, 0.097300000488758087f));
-            var h_6 : vec3<f32> = h_5 + vec3<f32>(dot(h_5, h_5.yzx + vec3<f32>(33.330001831054688f)));
-            var _S422 : vec2<f32> = _S421 - _S420 + vec2<f32>(0.75f) * (fract((h_6.xx + h_6.yz) * h_6.zy) - vec2<f32>(0.5f));
+            var _S421 : u32 = cellHash_0(_S419 + vec2<i32>(i_5, j_2));
+            var _S422 : vec2<f32> = vec2<f32>(f32(i_5), f32(j_2)) - _S420 + vec2<f32>(0.75f) * (vec2<f32>(f32((_S421 & (u32(65535)))), f32((_S421 >> (u32(16))))) / vec2<f32>(6.5536e+04f) - vec2<f32>(0.5f));
             var _S423 : f32 = dot(_S422, _S422);
             var _S424 : f32 = near_0.x;
             var _S425 : vec2<f32> = vec2<f32>(min(_S424, _S423), min(near_0.y, max(_S424, _S423)));

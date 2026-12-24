@@ -65,9 +65,22 @@ over it where it is prominent, not in every view that shows it: without
 reflections between the cars the close views fail, and the spray views, where
 those reflections are small, pass with at most 0.32% of cells off.
 
-These are software drivers. No graphics card has been measured yet. If a
-card's images look right and are over a limit, compare two cards with each
-other before raising it.
+Those are software drivers. Graphics cards measured against the current set
+(all 83 views) are well inside the limits:
+
+| Card, driver | Worst mean | Cells off |
+| --- | ---: | ---: |
+| AMD Radeon integrated, Vulkan (AMD 25.10.30.02) | 0.15 | at most 0.03% |
+| AMD Radeon integrated, DX12 (AMD 32.0.21030.2001) | 0.16 | at most 0.04% |
+| NVIDIA RTX 4090, Vulkan (NVIDIA 620.85.02, Linux) | 0.17 | at most 0.02% |
+| Apple M4, Metal | 0.24 | at most 0.01% |
+
+If a card's images look right and are over a limit, compare two cards with
+each other before raising it. A card that differs in one effect only, as the
+spray once did on DX12's FXC and the 4090, more likely has a shader
+that depends on the driver's rounding: `fract(sin())` or a float hash of a
+large coordinate. Hash cells with integers (`cellHash` in
+`shaders/finish.slang`), which WGSL defines exactly.
 
 The mean catches a small change over the whole view, such as a colour
 conversion or exposure. The share of cells catches a local one. A defect
