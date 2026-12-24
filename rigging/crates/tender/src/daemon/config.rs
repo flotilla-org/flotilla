@@ -99,3 +99,47 @@ impl TrustedFile {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        PublicKey,
+        api::{PeerRoute, PinnedSsh},
+    };
+
+    // A generation rolled back to one before `tender bridge` reads the file
+    // this one wrote: that daemon will not start on a route with no `socket`.
+    // One rolled forward reads the file that one wrote.
+    #[test]
+    fn routes_are_read_across_a_roll() {
+        #[derive(Deserialize)]
+        struct OlderRoute {
+            ssh: Option<String>,
+            socket: PathBuf,
+        }
+        #[derive(Deserialize)]
+        struct OlderInstance {
+            route: Option<OlderRoute>,
+        }
+        #[derive(Deserialize)]
+        struct OlderFile {
+            instance: Vec<OlderInstance>,
+        }
+        let pinned = PinnedSsh { identity_file: "/k".into(), host_key: "ssh-ed25519 AAAA".into() };
+        let routes = [
+            PeerRoute::local("/run/peer".into()),
+            PeerRoute { pinned: Some(pinned), tender: Some("/opt/tender".into()), ..PeerRoute::ssh("f@b0:2222".into()) },
+        ];
+        let instances = routes.map(|route| TrustedInstance { key: PublicKey(String::new()), name: String::new(), route: Some(route) });
+        let text = to_string(&TrustedFile { instances: instances.to_vec() }).expect("TOML");
+        assert_eq!(from_str::<TrustedFile>(&text).expect("this version").instances, instances);
+        let older: OlderFile = from_str(&text).expect("the older version");
+        let older: Vec<_> = older.instance.into_iter().map(|instance| instance.route.map(|route| (route.ssh, route.socket))).collect();
+        assert_eq!(older, [Some((None, "/run/peer".into())), Some((Some("f@b0:2222".into()), PathBuf::new()))]);
+
+        let written = "[[instance]]\nkey = \"\"\n[instance.route]\nssh = \"feta\"\nsocket = \"/run/user/1000/tender/peer\"\n";
+        let route = from_str::<TrustedFile>(written).expect("the older file").instances.remove(0).route.expect("route");
+        assert_eq!(route, PeerRoute { socket: Some("/run/user/1000/tender/peer".into()), ..PeerRoute::ssh("feta".into()) });
+    }
+}

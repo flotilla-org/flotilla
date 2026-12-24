@@ -73,7 +73,7 @@ impl Node {
     /// Trusts `other`, dialing its peer socket when `route`.
     async fn trust(&self, other: &Node, route: bool) {
         let instance = other.daemon().instance();
-        let route = route.then_some(PeerRoute { ssh: None, socket: instance.peer_socket });
+        let route = route.then_some(PeerRoute::local(instance.peer_socket));
         let member = TrustedInstance { key: instance.key, name: "peer".into(), route };
         self.control.post::<_, serde_json::Value>(api::TRUSTED, &member).await.expect("trust");
     }

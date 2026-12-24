@@ -317,6 +317,13 @@ route: never pass `--return`, since everything works over one connection and a h
 side cannot dial still reaches it over that link. Nothing is trusted before the fingerprint
 is confirmed, which is why pairing is not part of the roll.
 
+Pairing this way needs an ordinary login. A person's machine that should reach the home and
+do nothing else there joins with a key that can only open Tender: see "Over SSH" in
+[Tender's README](../../rigging/crates/tender/README.md#over-ssh). Both are dialled the same
+way, by running `tender bridge` on the far host. During the roll that brings that command, a
+host still without it is reached the old way, and its log on the dialling side says
+`reaching an older Tender by its socket`.
+
 flotillad publishes each vessel's Cleat daemon through the Tender instance of the account it
 runs as (#4401), which may be a service account rather than the person's own: identity
 `vessel/<Vessel resource name>` plus `cleat/<daemon>`, label `cleat`. The daemon of a host's

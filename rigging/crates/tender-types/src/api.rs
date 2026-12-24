@@ -60,13 +60,62 @@ pub struct PublicationEntry {
     pub endpoint: Option<PathBuf>,
 }
 
-/// How this instance reaches a Trusted Group member: its peer socket, on this
-/// machine or, with `ssh`, on the far side of an SSH destination.
-#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
+/// How this instance reaches a Trusted Group member: over SSH with `ssh`,
+/// else at its peer socket on this machine.
+#[derive(Serialize, Deserialize, Clone, Debug, Default, Eq, PartialEq)]
 pub struct PeerRoute {
+    /// An SSH destination on the member's machine, whose own `tender bridge`
+    /// finds the peer socket there. It is an ssh_config destination or, with
+    /// `pinned`, `user@host` or `user@host:port`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh: Option<String>,
-    pub socket: PathBuf,
+    /// The peer socket. Over SSH only an instance older than `tender bridge`
+    /// is reached with it. Written as an empty path when there is none: those
+    /// instances cannot read a route, or start, without one.
+    #[serde(default, with = "empty_path")]
+    pub socket: Option<PathBuf>,
+    /// How the far side's shell runs `tender`, where its PATH does not say. A
+    /// restricted key runs its own command instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tender: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<PinnedSsh>,
+}
+
+impl PeerRoute {
+    /// A member on this machine.
+    pub fn local(socket: PathBuf) -> Self {
+        Self { socket: Some(socket), ..Self::default() }
+    }
+
+    pub fn ssh(destination: String) -> Self {
+        Self { ssh: Some(destination), ..Self::default() }
+    }
+}
+
+/// A route's own SSH key and the one host key it accepts, so that it depends
+/// on nothing in the person's ssh_config, agent or known hosts.
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
+pub struct PinnedSsh {
+    /// An absolute path to the private key, which ssh reads.
+    pub identity_file: PathBuf,
+    /// The machine's public host key, as `ssh-ed25519 AAAA…`.
+    pub host_key: String,
+}
+
+mod empty_path {
+    use std::path::{Path, PathBuf};
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(path: &Option<PathBuf>, serializer: S) -> Result<S::Ok, S::Error> {
+        path.as_deref().unwrap_or(Path::new("")).serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<PathBuf>, D::Error> {
+        let path = PathBuf::deserialize(deserializer)?;
+        Ok((!path.as_os_str().is_empty()).then_some(path))
+    }
 }
 
 /// A member with no route is trusted but not followed: it may reach this
