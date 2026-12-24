@@ -4,7 +4,16 @@
 use super::*;
 use crate::tables::{handle, WheelhouseTable};
 use std::ffi::c_void;
-use wheelhouse_tables::{route, Link, Metrics, Provider, Table};
+use wheelhouse_tables::{route, Link, Metrics, Provider, Standing, Table};
+
+/// Nothing stands in the way; the tables may still be coming.
+pub const WHEELHOUSE_STANDING_CLEAR: u32 = 0;
+/// Waiting for Tender here, or for the flotillad there.
+pub const WHEELHOUSE_STANDING_WAITING: u32 = 1;
+/// This machine's Tender has no route to the publication's host.
+pub const WHEELHOUSE_STANDING_NO_ROUTE: u32 = 2;
+/// The host is reached, and hasn't let this machine in.
+pub const WHEELHOUSE_STANDING_NOT_ADMITTED: u32 = 3;
 
 /// A host's patch callback: one MetadataPatch as JSON, for `context`.
 /// Returns what the host's ingress apply returns.
@@ -178,6 +187,22 @@ pub unsafe extern "C" fn wheelhouse_tables_provider_open_table(
     let wake = Box::new(move || wake.map_or((), |wake| wake()));
     let link = provider.provider.link(link);
     handle(link.and_then(|link| Table::open_described(&link, Metrics { line, digit }, utc_offset, wake)))
+}
+
+/// How the subscription stands (WHEELHOUSE_STANDING_*), for a host that
+/// says what to do about what wheelhouse_tables_provider_status says.
+///
+/// # Safety
+/// `provider` is NULL or a live handle.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_tables_provider_standing(provider: *const WheelhouseTablesProvider) -> u32 {
+    // SAFETY: the caller's contract.
+    match unsafe { provider.as_ref() }.map_or(Standing::Clear, |p| p.provider.standing().0) {
+        Standing::Clear => WHEELHOUSE_STANDING_CLEAR,
+        Standing::Waiting => WHEELHOUSE_STANDING_WAITING,
+        Standing::NoRoute => WHEELHOUSE_STANDING_NO_ROUTE,
+        Standing::NotAdmitted => WHEELHOUSE_STANDING_NOT_ADMITTED,
+    }
 }
 
 /// Opens again every table flotillad refused, and reads its listing again

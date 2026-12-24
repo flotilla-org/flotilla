@@ -205,6 +205,12 @@ flag = "picker_page"
 prefix = "picker-page"
 os = ["linux", "macos", "windows"]
 
+# The connecting screen in each state a person can meet (docs/mac-app.md).
+[[diagnostic]]
+flag = "connect_page"
+prefix = "connect-page"
+os = ["linux", "macos", "windows"]
+
 # The text view's token lookup and its 10k-line timing test (#622), and
 # the visual lines it lays out each frame as that file grows, narrows and
 # is rewritten (#890).

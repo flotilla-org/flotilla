@@ -306,12 +306,13 @@ def native_checks(build):
             oses = MACOS,
         )
 
-    # The bundle signs and verifies as native/build.sh's sign_app_debug signs it.
+    # Wheelhouse.app packaged with Tender.app and signed ad hoc, then opened
+    # as a Mac without a checkout opens it.
     _run(
-        "bundle-signature",
-        ["bash", "ci/check-bundle-signature.sh", "$(location :Wheelhouse.app)"],
+        "mac-app",
+        ["bash", "ci/check-mac-app.sh", "$(location :Wheelhouse.app)", "$(location //rigging:tender-bin-tender)"],
         MACOS,
-        srcs = ["ci/check-bundle-signature.sh", "native/src/mac/uishell_debug.entitlements"],
+        srcs = ["ci/check-mac-app.sh", "native/package-mac.sh"],
     )
 
     # --- Windows ----------------------------------------------------------------------

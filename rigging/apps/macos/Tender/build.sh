@@ -2,18 +2,20 @@
 # Builds Tender.app: the `tender` daemon as an SMAppService LaunchAgent, and
 # tenderctl, the small program that registers it. See README.md.
 #
-#   build.sh [--out DIR] [--bundle-version N] [--identity NAME | --adhoc]
+#   build.sh [--out DIR] [--bundle-version N] [--daemon FILE] [--identity NAME | --adhoc]
 #
+# --daemon takes a `tender` built already, as by Buck, instead of Cargo's.
 # With no signing option the bundle is unsigned, for central signing. --adhoc
 # is for CI's structural check only: an ad-hoc designated requirement is the
 # cdhash, so every build would be a new app to TCC and to Login Items.
 set -euo pipefail
 
-out="" bundle_version="1" identity="" adhoc=""
+out="" bundle_version="1" identity="" adhoc="" daemon=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --out) out="$2"; shift 2 ;;
     --bundle-version) bundle_version="$2"; shift 2 ;;
+    --daemon) daemon="$2"; shift 2 ;;
     --identity) identity="$2"; shift 2 ;;
     --adhoc) adhoc=1; shift ;;
     *) echo "unknown argument: $1" >&2; exit 64 ;;
@@ -32,7 +34,10 @@ mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 short_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$tender_crate/Cargo.toml" | head -1)"
 
-cargo build --release --locked -p tender --manifest-path "$tender_crate/Cargo.toml"
+if [ -z "$daemon" ]; then
+  cargo build --release --locked -p tender --manifest-path "$tender_crate/Cargo.toml"
+  daemon="$target_dir/release/tender"
+fi
 swift build -c release --package-path "$here"
 launcher="$(swift build -c release --package-path "$here" --show-bin-path)/tenderctl"
 
@@ -45,7 +50,7 @@ plutil -lint "$contents/Info.plist" >/dev/null
 # Copied before signing: SMAppService checks the plist against the app's seal.
 cp "$here/bundle/work.flotilla.tender.plist" "$contents/Library/LaunchAgents/"
 cp "$launcher" "$contents/MacOS/tenderctl"
-cp "$target_dir/release/tender" "$contents/MacOS/tender"
+cp "$daemon" "$contents/MacOS/tender"
 
 # The agent's program must resolve inside this bundle, under its label's name.
 agent_plist="$contents/Library/LaunchAgents/work.flotilla.tender.plist"

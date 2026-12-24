@@ -3642,6 +3642,35 @@ entry_point(CmdLine *cmdline)
     state_flotillad_stop(daemon);
   }
 
+  //- The connecting screen opens as a tab, and the one open is the one shown.
+  {
+    window = cfg_node_from_id(ws->cfg_id);
+    RD_ViewAddress screen = rd_nil_view_address;
+    RD_PanelAddress panel = rd_nil_panel_address;
+    for(U64 time = 0; time < 2; time += 1)
+    {
+      uishell_cmd("connect", .window = window->id);
+      state_pump();
+      U64 open = 0;
+      CFG_Node *workspace = uishell_root_controlled_split_from_window(scratch.arena, window).inventory.selected->mount.owner_cfg;
+      RD_PanelTree tree = state_panels(scratch.arena, workspace);
+      for(RD_PanelNode *p = tree.root; p != &rd_nil_panel_node; p = rd_panel_node_rec__depth_first_pre(tree.root, p).next)
+      {
+        for(RD_ViewAddressNode *t = p->tabs.first; t; t = t->next)
+        {
+          if(!str8_match(rd_cfg_from_view(t->v)->string, str8_lit("connect"), 0)) { continue; }
+          open += 1;
+          screen = t->v;
+          panel = p->address;
+          StateCheck(rd_view_address_match(p->selected_tab, t->v));
+        }
+      }
+      StateCheck(open == 1);
+    }
+    uishell_cmd("close_tab", .window = window->id, .panel = panel, .tab = screen, .view = screen);
+    state_pump();
+  }
+
   //- A View's state lives as long as its Slot does in a materialized
   // workspace, whether or not it is drawn: a terminal in a tab that isn't
   // selected and one filtered out by project, all in a workspace that isn't
