@@ -214,6 +214,7 @@ pub struct DummyEnvironmentProvider {
     owner: Arc<()>,
     handles: Mutex<HashMap<EnvironmentId, Arc<DummyEnvironment>>>,
     refusing: AtomicBool,
+    holding_directories: Arc<tokio::sync::watch::Sender<bool>>,
     provisioned: AtomicU64,
     destroyed_counter: Arc<AtomicU64>,
     vanished: AtomicU64,
@@ -229,6 +230,7 @@ impl DummyEnvironmentProvider {
             owner: Arc::new(()),
             handles: Mutex::new(HashMap::new()),
             refusing: AtomicBool::new(false),
+            holding_directories: Arc::default(),
             provisioned: AtomicU64::new(0),
             destroyed_counter: Arc::default(),
             vanished: AtomicU64::new(0),
@@ -291,7 +293,7 @@ impl DummyEnvironmentProvider {
             image: ImageId::new(image),
             mounts,
             environment,
-            agent: Arc::default(),
+            agent: Arc::new(DummyAgentState { holding_directories: Arc::clone(&self.holding_directories), ..Default::default() }),
             id,
             destroyed: AtomicBool::new(false),
             vendor: AtomicU8::new(RUNNING),
@@ -466,8 +468,8 @@ impl DummyEnvironmentProvider {
     }
 
     /// While `silent`, the agent of `environment`'s backing answers no hello, as a frozen
-    /// container's does not; the daemon gives up on each after [`AGENT_HELLO`]. False when the
-    /// vendor holds no such backing.
+    /// container's does not; the daemon gives up on each after [`AGENT_HELLO`], and has no agent
+    /// there to ask anything of. False when the vendor holds no such backing.
     pub fn silence_agent(&self, environment: &str, silent: bool) -> bool {
         let Some(handle) = self.backing(environment) else { return false };
         handle.agent.silent.send_replace(silent);
@@ -477,6 +479,12 @@ impl DummyEnvironmentProvider {
     /// While set, the vendor refuses to realise any new backing.
     pub fn refuse_provisioning(&self, refuse: bool) {
         self.refusing.store(refuse, Ordering::Release);
+    }
+
+    /// While set, no vessel's agent finishes making a directory: a crew whose directory its launch
+    /// makes is not in its vessel yet.
+    pub fn hold_directories(&self, hold: bool) {
+        self.holding_directories.send_replace(hold);
     }
 
     pub fn counts(&self) -> DummyEnvironmentCounts {
@@ -788,6 +796,8 @@ struct DummyAgentState {
     environment: Mutex<BTreeMap<String, String>>,
     /// Whether it leaves the daemon's hellos unanswered.
     silent: tokio::sync::watch::Sender<bool>,
+    /// Its vendor's [hold](DummyEnvironmentProvider::hold_directories) on making directories.
+    holding_directories: Arc<tokio::sync::watch::Sender<bool>>,
 }
 
 impl DummyAgentState {
@@ -863,6 +873,8 @@ impl super::VesselAgent for DummyVesselAgent {
     }
     /// As the vessel's root, which may make a directory anywhere.
     async fn own_dir(&self, path: &Path) -> Result<(), String> {
+        // Its sender lives in `self.state`, so the wait ends only with the hold.
+        let _ = self.state.holding_directories.subscribe().wait_for(|held| !held).await;
         if self.runner.files().contains_key(path) {
             return Err(format!("{} is not a directory", path.display()));
         }
@@ -1077,11 +1089,18 @@ impl ProvisionedEnvironment for DummyEnvironment {
         Arc::clone(&self.commands) as Arc<dyn CommandRunner>
     }
     fn agent(&self) -> Arc<dyn super::VesselAgent> {
+        if *self.agent.silent.borrow() {
+            return Arc::new(super::vessel_ops::UnavailableAgent(format!("dummy vessel {} answers no hello", self.id)));
+        }
         Arc::new(DummyVesselAgent {
             runner: Arc::clone(&self.runner),
             commands: Arc::clone(&self.commands),
             state: Arc::clone(&self.agent),
         })
+    }
+    async fn reach_agent(&self) -> Result<Arc<dyn super::VesselAgent>, String> {
+        self.agent.hello().await?;
+        Ok(self.agent())
     }
     async fn destroy(&self) -> Result<(), String> {
         #[cfg(unix)]

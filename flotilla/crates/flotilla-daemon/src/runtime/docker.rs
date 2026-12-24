@@ -103,7 +103,9 @@ impl DockerControllerRuntime {
         // the Environment after destruction succeeds. Capture is best effort: a
         // stopped or unreachable agent must never prevent deletion.
         self.state.provisioned_environments.lock().await.retain(|_, active| active.handle.id().as_str() != environment_ref);
-        let _ = self.state.daemon.remove_provisioned_environment(&EnvironmentId::new(environment_ref));
+        let environment = EnvironmentId::new(environment_ref);
+        self.state.forget_agent(&environment);
+        let _ = self.state.daemon.remove_provisioned_environment(&environment);
         self.cleanup(environment_ref).await
     }
 
