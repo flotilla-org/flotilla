@@ -89,7 +89,7 @@ VARIANTS = {
     # The minimal renderer has no scene producers. Test their interactions separately.
     "prism-world": {
         "performance": {"add": ["performance"], "tests": ["composition", "circuit", "swell"]},
-        # The GPU tests (#[ignore]d), which prism//:dx12-gpu runs on WARP (#5404).
+        # The GPU tests (#[ignore]d), which //prism:dx12-gpu runs on WARP by hand (#5404).
         "gpu": {"add": ["performance", "surface-map", "lakeside-shaders"], "platforms": ["windows"], "tests": ["unittest"]},
     },
     "jackstay": {"no-backend": {"remove": ["backend-linux", "backend-macos", "backend-windows"]}},

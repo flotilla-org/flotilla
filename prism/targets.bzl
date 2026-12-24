@@ -43,7 +43,8 @@ def targets():
     )
     # DX12 on WARP, for a Windows runner without a graphics card (#5404):
     # naga's HLSL and wgpu's DX12 code, which Linux and macOS never run. One
-    # at a time: WARP draws on every core.
+    # at a time: WARP draws on every core. CI runs dx12-visual
+    # (buck2/platform_tests.py's windows-prism table).
     test_slots(name = "warp", count = 1)
     script_test(
         name = "dx12-visual",
@@ -55,6 +56,12 @@ def targets():
         slots = ":warp",
         compatible_with = ["prelude//os:windows"],
     )
+    # The GPU tests on WARP, to run by hand (`buck2 test //prism:dx12-gpu` on
+    # a Windows machine without a graphics card); not in CI, as they take
+    # about nine minutes there. Two are left out, as they expect a graphics
+    # card's speed: render::race_test ran over 30 minutes on WARP without
+    # finishing, and meter::gpu_meter needs a frame every 16 ms of 10 passes
+    # at 2048 x 2048 and got 5 samples of the 30 it asks for.
     script_test(
         name = "dx12-gpu",
         cmd = ["bash", "tools/check-dx12.sh", "gpu", "$(exe :prism-world--gpu-unittest)"],

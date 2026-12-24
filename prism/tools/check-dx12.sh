@@ -55,9 +55,8 @@ case "$mode" in
       echo "check-dx12.sh: the GPU tests would not run on $warp: this machine has $cards" >&2
       exit 1
     fi
-    # Two expect a graphics card's speed: render::race_test ran over 30
-    # minutes on WARP, and meter::gpu_meter's second case needs frames every
-    # 16 ms and got 5 samples of 30.
+    # render:: leaves out meter::gpu_meter, and race_test is skipped: both
+    # expect a graphics card's speed (prism/targets.bzl says how).
     exec "$exe" --ignored --test-threads=1 render:: --skip render::race_test
     ;;
   *)
