@@ -688,7 +688,9 @@ impl Service {
         self.carriers.write().unwrap_or_else(std::sync::PoisonError::into_inner).edges.insert(kind, edges);
     }
     /// From now on each snapshot of a resource of `kind` this service sends or reads carries the
-    /// receipts it wrote that a reader elsewhere may still need: see [`Store::carry_receipts`].
+    /// entries it wrote about others ([`Snapshot::receipts`]): every one about another home's
+    /// record, which that home may not have acted on, and those about a record of its own home that
+    /// `needed` says still needs them.
     pub fn carry_receipts(&self, kind: KindCode, needed: Arc<crate::store::NeedsReceipts>) {
         self.carriers.write().unwrap_or_else(std::sync::PoisonError::into_inner).receipts.insert(kind, needed);
     }

@@ -227,14 +227,9 @@ async fn a_host_that_cannot_read_its_designation_at_start_follows_nobody_until_i
     let (_listener, mut changed) = told_of(&doors, &replication);
     let following = spawn_door_changes(here.paths.runtime.clone(), "lab".to_owned(), members, doors, Arc::clone(&replication));
     let known = async |homes: Option<BTreeSet<String>>| {
-        let same = async {
-            while daemon.fleet_homes() != homes {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        };
-        tokio::time::timeout(Duration::from_secs(10), same)
-            .await
-            .unwrap_or_else(|_| panic!("the fleet's homes are {:?}", daemon.fleet_homes()));
+        let mut told = daemon.fleet_homes();
+        let same = tokio::time::timeout(Duration::from_secs(10), told.wait_for(|known| *known == homes)).await;
+        assert!(same.is_ok_and(|told| told.is_ok()), "the fleet's homes are {:?}", *daemon.fleet_homes().borrow());
     };
     let mut next =
         async || tokio::time::timeout(Duration::from_secs(10), changed.recv()).await.expect("told in time").expect("the feed is followed");

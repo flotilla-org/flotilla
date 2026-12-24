@@ -157,7 +157,7 @@ pub struct CarriedEntry {
 pub type CarriedEdges = dyn Fn(&Snapshot) -> Result<Vec<Code>, StoreError> + Send + Sync;
 
 /// Whether a record, of which this is the snapshot, still needs the receipts for it. See
-/// [`Store::carry_receipts`].
+/// [`crate::stream::Service::carry_receipts`].
 pub type NeedsReceipts = dyn Fn(&Snapshot) -> bool + Send + Sync;
 
 /// What each kind's snapshots carry beside their rows.
@@ -305,14 +305,6 @@ impl Store {
     /// opens to serve snapshots: what a reader needs that the rows do not hold.
     pub fn carry(&self, kind: KindCode, edges: std::sync::Arc<CarriedEdges>) {
         self.runtime.carriers.write().unwrap_or_else(std::sync::PoisonError::into_inner).edges.insert(kind, edges);
-    }
-
-    /// From now on each snapshot of a resource of `kind` carries the entries it wrote about others
-    /// ([`Snapshot::receipts`]), here and in the readers this store's service opens: every one about
-    /// another home's record, which that home may not have acted on, and those about a record of its
-    /// own home that `needed` says still needs them.
-    pub fn carry_receipts(&self, kind: KindCode, needed: std::sync::Arc<NeedsReceipts>) {
-        self.runtime.carriers.write().unwrap_or_else(std::sync::PoisonError::into_inner).receipts.insert(kind, needed);
     }
 
     pub(crate) fn carriers(&self) -> Carriers {

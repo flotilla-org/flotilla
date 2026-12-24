@@ -3062,9 +3062,9 @@ impl InProcessDaemon {
         self.fleet_homes.send_if_modified(|known| std::mem::replace(known, homes.clone()) != homes);
     }
 
-    /// The homes the fleet lists, as [`Self::set_fleet_homes`] last told of them.
-    pub fn fleet_homes(&self) -> Option<std::collections::BTreeSet<String>> {
-        self.fleet_homes.borrow().clone()
+    /// The homes the fleet lists, from now: each telling of others is a change.
+    pub fn fleet_homes(&self) -> tokio::sync::watch::Receiver<Option<std::collections::BTreeSet<String>>> {
+        self.fleet_homes.subscribe()
     }
 
     /// The linked homes, from now: each link or unlink of a home is a change.

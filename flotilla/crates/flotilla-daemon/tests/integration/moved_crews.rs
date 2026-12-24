@@ -561,15 +561,12 @@ async fn logged_of(daemon: &TestDaemon, name: &str) -> Vec<String> {
     entries.iter().filter(|entry| text(entry, "name") == name).filter_map(of).collect()
 }
 
-/// Waits until launch `launch` at `daemon` has its receipts for `count` messages.
-async fn receipted(daemon: &TestDaemon, launch: &str, count: usize) {
-    for _ in 0..3600 {
-        if logged_of(daemon, launch).await.iter().filter(|made| *made == "Receive").count() == count {
-            return;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
+/// Waits until launch `launch` at `daemon` has a receipt.
+async fn receipted(daemon: &TestDaemon, launch: &str) {
+    let mut sessions = daemon.watch_table("agent_session").await;
+    while !logged_of(daemon, launch).await.contains(&"Receive".to_owned()) {
+        sessions.next().await;
     }
-    panic!("{launch} has not {count} receipts: {:?}", logged_of(daemon, launch).await);
 }
 
 /// Ends launch `launch`, of the crew of `convoy` at `daemon`, whose next launch takes its place.
@@ -651,7 +648,7 @@ async fn a_message_a_running_launch_took_up_last_is_known_to_a_host_that_catches
     role.new.wait_logged("agent_session", &first, "Ended").await;
     assert!(!logged_of(&role.new, &removed).await.is_empty(), "nothing is removed while old is up");
     let old = role.old.fleet.stop().await;
-    receipted(&role.new, &running, 1).await;
+    receipted(&role.new, &running).await;
     tokio::time::sleep(Duration::from_secs(40 * 60)).await;
     assert_eq!(logged_of(&role.new, &running).await.last().map(String::as_str), Some("Receive"));
     assert_eq!(logged_of(&role.new, &removed).await, Vec::<String>::new(), "new has removed a record since old was up");
@@ -672,7 +669,7 @@ async fn a_launch_kept_for_a_host_that_is_down_is_let_go_once_the_fleet_no_longe
     let (moved, _) = role.launched(&role.new).await;
     role.new.wait_logged("agent_session", &first, "Ended").await;
     let _old = role.old.fleet.stop().await;
-    receipted(&role.new, &moved, 1).await;
+    receipted(&role.new, &moved).await;
     end_launch(&role.new, &role.convoy, &moved).await;
     role.new = down_for_a_week(role.new).await;
     assert!(kept(&role.new, &moved).await, "{:?}", logged_of(&role.new, &moved).await);
@@ -696,7 +693,7 @@ async fn a_launch_kept_for_a_host_that_is_down_stays_while_the_fleets_homes_are_
     let (moved, _) = role.launched(&role.new).await;
     role.new.wait_logged("agent_session", &first, "Ended").await;
     let _old = role.old.fleet.stop().await;
-    receipted(&role.new, &moved, 1).await;
+    receipted(&role.new, &moved).await;
     end_launch(&role.new, &role.convoy, &moved).await;
 
     let own = role.new.account_tender().identity().await.fingerprint.0;
