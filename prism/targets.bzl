@@ -47,12 +47,28 @@ def targets():
     # draws on every core, so run dx12-gpu on its own (test_slots cannot
     # set up on Windows: its setup runs `python -c`, which
     # toolchains/share_delete.py takes for a script path).
+    # Prism's DX12 shaders, compiled once when Prism is built (#5418,
+    # src/render/dxil.rs): a host ships this directory as `prism-dxil` beside
+    # its executable, and renderers load it instead of compiling with DXC on
+    # every run. The example builds the renderers on any DX12 adapter (WARP
+    # on a runner; the HLSL is the same on every adapter) and compiles wgpu's
+    # HLSL with the Windows SDK's DXC.
+    native.genrule(
+        name = "dxil",
+        out = "prism-dxil",
+        cmd_exe = "$(exe :prism-world--performance-example-dxil)",
+        compatible_with = ["prelude//os:windows"],
+        visibility = ["PUBLIC"],
+    )
+    # The visual check loads that set strictly: a pass whose DXIL is missing
+    # or refused fails it, so the set the build ships draws the references.
     script_test(
         name = "dx12-visual",
         cmd = [
             "{python}", "tools/check-dx12.py", "visual", "$(exe :prism-world--performance-example-visual)",
             "--reference", "crates/world/examples/visual/reference",
         ],
+        env = {"PRISM_DXIL": "$(location :dxil)", "PRISM_DXIL_STRICT": "1"},
         srcs = native.glob(["tools/check-dx12.py", "crates/world/examples/visual/reference/**"]),
         compatible_with = ["prelude//os:windows"],
     )
