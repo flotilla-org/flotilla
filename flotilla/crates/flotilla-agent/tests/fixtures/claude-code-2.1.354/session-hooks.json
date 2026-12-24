@@ -1,0 +1,322 @@
+{
+ "harness": "claude-code",
+ "version": "2.1.354",
+ "scenarios": {
+  "resumed_then_exited": [
+   {
+    "resume": null,
+    "hooks": [
+     {
+      "hook": {
+       "session_id": "00000000-0000-4000-8000-000000000001",
+       "transcript_path": "/home/crew/.claude/projects/-work/00000000-0000-4000-8000-000000000001.jsonl",
+       "cwd": "/work",
+       "hook_event_name": "SessionStart",
+       "source": "startup",
+       "model": "claude-haiku-5-5"
+      },
+      "transcript": true
+     },
+     {
+      "hook": {
+       "session_id": "00000000-0000-4000-8000-000000000001",
+       "transcript_path": "/home/crew/.claude/projects/-work/00000000-0000-4000-8000-000000000001.jsonl",
+       "cwd": "/work",
+       "prompt_id": "00000000-0000-4000-8000-000000000002",
+       "permission_mode": "bypassPermissions",
+       "hook_event_name": "UserPromptSubmit",
+       "prompt": "Prompt 1."
+      },
+      "transcript": true
+     },
+     {
+      "hook": {
+       "session_id": "00000000-0000-4000-8000-000000000001",
+       "transcript_path": "/home/crew/.claude/projects/-work/00000000-0000-4000-8000-000000000001.jsonl",
+       "cwd": "/work",
+       "prompt_id": "00000000-0000-4000-8000-000000000002",
+       "permission_mode": "bypassPermissions",
+       "effort": {
+        "level": "medium"
+       },
+       "model": "claude-haiku-5-5",
+       "context_window": {
+        "context_window_size": 1000000
+       },
+       "hook_event_name": "Stop",
+       "stop_hook_active": false,
+       "last_assistant_message": "ok",
+       "background_tasks": [],
+       "session_crons": []
+      },
+      "transcript": true
+     },
+     {
+      "hook": {
+       "session_id": "00000000-0000-4000-8000-000000000001",
+       "transcript_path": "/home/crew/.claude/projects/-work/00000000-0000-4000-8000-000000000001.jsonl",
+       "cwd": "/work",
+       "prompt_id": "00000000-0000-4000-8000-000000000002",
+       "hook_event_name": "SessionEnd",
+       "reason": "other"
+      },
+      "transcript": true
+     }
+    ]
+   },
+   {
+    "resume": "00000000-0000-4000-8000-000000000001",
+    "hooks": [
+     {
+      "hook": {
+       "session_id": "00000000-0000-4000-8000-000000000001",
+       "transcript_path": "/home/crew/.claude/projects/-work/00000000-0000-4000-8000-000000000001.jsonl",
+       "cwd": "/work",
+       "hook_event_name": "SessionStart",
+       "source": "resume",
+       "seconds_since_last_response": 2,
+       "context_tokens": 2,
+       "prompt_cache_likely_expired": false,
+       "estimated_cache_write_usd": 0
+      },
+      "transcript": true
+     },
+     {
+      "hook": {
+       "session_id": "00000000-0000-4000-8000-000000000001",
+       "transcript_path": "/home/crew/.claude/projects/-work/00000000-0000-4000-8000-000000000001.jsonl",
+       "cwd": "/work",
+       "prompt_id": "00000000-0000-4000-8000-000000000003",
+       "permission_mode": "bypassPermissions",
+       "hook_event_name": "UserPromptSubmit",
+       "prompt": "Prompt 2."
+      },
+      "transcript": true
+     },
+     {
+      "hook": {
+       "session_id": "00000000-0000-4000-8000-000000000001",
+       "transcript_path": "/home/crew/.claude/projects/-work/00000000-0000-4000-8000-000000000001.jsonl",
+       "cwd": "/work",
+       "prompt_id": "00000000-0000-4000-8000-000000000003",
+       "permission_mode": "bypassPermissions",
+       "effort": {
+        "level": "medium"
+       },
+       "model": "claude-haiku-5-5",
+       "context_window": {
+        "context_window_size": 1000000
+       },
+       "hook_event_name": "Stop",
+       "stop_hook_active": false,
+       "last_assistant_message": "ok",
+       "background_tasks": [],
+       "session_crons": []
+      },
+      "transcript": true
+     },
+     {
+      "hook": {
+       "session_id": "00000000-0000-4000-8000-000000000001",
+       "transcript_path": "/home/crew/.claude/projects/-work/00000000-0000-4000-8000-000000000001.jsonl",
+       "cwd": "/work",
+       "prompt_id": "00000000-0000-4000-8000-000000000004",
+       "hook_event_name": "SessionEnd",
+       "reason": "prompt_input_exit"
+      },
+      "transcript": true
+     }
+    ]
+   }
+  ],
+  "cleared_then_killed": [
+   {
+    "resume": null,
+    "hooks": [
+     {
+      "hook": {
+       "session_id": "00000000-0000-4000-8000-000000000005",
+       "transcript_path": "/home/crew/.claude/projects/-work/00000000-0000-4000-8000-000000000005.jsonl",
+       "cwd": "/work",
+       "hook_event_name": "SessionStart",
+       "source": "startup",
+       "model": "claude-haiku-5-5"
+      },
+      "transcript": true
+     },
+     {
+      "hook": {
+       "session_id": "00000000-0000-4000-8000-000000000005",
+       "transcript_path": "/home/crew/.claude/projects/-work/00000000-0000-4000-8000-000000000005.jsonl",
+       "cwd": "/work",
+       "prompt_id": "00000000-0000-4000-8000-000000000006",
+       "permission_mode": "bypassPermissions",
+       "hook_event_name": "UserPromptSubmit",
+       "prompt": "Prompt 1."
+      },
+      "transcript": true
+     },
+     {
+      "hook": {
+       "session_id": "00000000-0000-4000-8000-000000000005",
+       "transcript_path": "/home/crew/.claude/projects/-work/00000000-0000-4000-8000-000000000005.jsonl",
+       "cwd": "/work",
+       "prompt_id": "00000000-0000-4000-8000-000000000006",
+       "permission_mode": "bypassPermissions",
+       "effort": {
+        "level": "medium"
+       },
+       "model": "claude-haiku-5-5",
+       "context_window": {
+        "context_window_size": 1000000
+       },
+       "hook_event_name": "Stop",
+       "stop_hook_active": false,
+       "last_assistant_message": "ok",
+       "background_tasks": [],
+       "session_crons": []
+      },
+      "transcript": true
+     },
+     {
+      "hook": {
+       "session_id": "00000000-0000-4000-8000-000000000005",
+       "transcript_path": "/home/crew/.claude/projects/-work/00000000-0000-4000-8000-000000000005.jsonl",
+       "cwd": "/work",
+       "prompt_id": "00000000-0000-4000-8000-000000000007",
+       "hook_event_name": "SessionEnd",
+       "reason": "clear"
+      },
+      "transcript": true
+     },
+     {
+      "hook": {
+       "session_id": "00000000-0000-4000-8000-000000000008",
+       "transcript_path": "/home/crew/.claude/projects/-work/00000000-0000-4000-8000-000000000008.jsonl",
+       "cwd": "/work",
+       "hook_event_name": "SessionStart",
+       "source": "clear"
+      },
+      "transcript": true
+     },
+     {
+      "hook": {
+       "session_id": "00000000-0000-4000-8000-000000000008",
+       "transcript_path": "/home/crew/.claude/projects/-work/00000000-0000-4000-8000-000000000008.jsonl",
+       "cwd": "/work",
+       "hook_event_name": "SessionEnd",
+       "reason": "other"
+      },
+      "transcript": true
+     }
+    ]
+   }
+  ],
+  "new_then_killed_before_a_prompt": [
+   {
+    "resume": null,
+    "hooks": [
+     {
+      "hook": {
+       "session_id": "00000000-0000-4000-8000-000000000009",
+       "transcript_path": "/home/crew/.claude/projects/-work/00000000-0000-4000-8000-000000000009.jsonl",
+       "cwd": "/work",
+       "hook_event_name": "SessionStart",
+       "source": "startup",
+       "model": "claude-haiku-5-5"
+      },
+      "transcript": false
+     },
+     {
+      "hook": {
+       "session_id": "00000000-0000-4000-8000-000000000009",
+       "transcript_path": "/home/crew/.claude/projects/-work/00000000-0000-4000-8000-000000000009.jsonl",
+       "cwd": "/work",
+       "hook_event_name": "SessionEnd",
+       "reason": "other"
+      },
+      "transcript": false
+     }
+    ]
+   }
+  ],
+  "resumed_then_killed_while_starting": [
+   {
+    "resume": null,
+    "hooks": [
+     {
+      "hook": {
+       "session_id": "00000000-0000-4000-8000-000000000010",
+       "transcript_path": "/home/crew/.claude/projects/-work/00000000-0000-4000-8000-000000000010.jsonl",
+       "cwd": "/work",
+       "hook_event_name": "SessionStart",
+       "source": "startup",
+       "model": "claude-haiku-5-5"
+      },
+      "transcript": true
+     },
+     {
+      "hook": {
+       "session_id": "00000000-0000-4000-8000-000000000010",
+       "transcript_path": "/home/crew/.claude/projects/-work/00000000-0000-4000-8000-000000000010.jsonl",
+       "cwd": "/work",
+       "prompt_id": "00000000-0000-4000-8000-000000000011",
+       "permission_mode": "bypassPermissions",
+       "hook_event_name": "UserPromptSubmit",
+       "prompt": "Prompt 1."
+      },
+      "transcript": true
+     },
+     {
+      "hook": {
+       "session_id": "00000000-0000-4000-8000-000000000010",
+       "transcript_path": "/home/crew/.claude/projects/-work/00000000-0000-4000-8000-000000000010.jsonl",
+       "cwd": "/work",
+       "prompt_id": "00000000-0000-4000-8000-000000000011",
+       "permission_mode": "bypassPermissions",
+       "effort": {
+        "level": "medium"
+       },
+       "model": "claude-haiku-5-5",
+       "context_window": {
+        "context_window_size": 1000000
+       },
+       "hook_event_name": "Stop",
+       "stop_hook_active": false,
+       "last_assistant_message": "ok",
+       "background_tasks": [],
+       "session_crons": []
+      },
+      "transcript": true
+     },
+     {
+      "hook": {
+       "session_id": "00000000-0000-4000-8000-000000000010",
+       "transcript_path": "/home/crew/.claude/projects/-work/00000000-0000-4000-8000-000000000010.jsonl",
+       "cwd": "/work",
+       "prompt_id": "00000000-0000-4000-8000-000000000011",
+       "hook_event_name": "SessionEnd",
+       "reason": "other"
+      },
+      "transcript": true
+     }
+    ]
+   },
+   {
+    "resume": "00000000-0000-4000-8000-000000000010",
+    "hooks": [
+     {
+      "hook": {
+       "session_id": "00000000-0000-4000-8000-000000000012",
+       "transcript_path": "/home/crew/.claude/projects/-work/00000000-0000-4000-8000-000000000012.jsonl",
+       "cwd": "/work",
+       "hook_event_name": "SessionEnd",
+       "reason": "other"
+      },
+      "transcript": false
+     }
+    ]
+   }
+  ]
+ }
+}

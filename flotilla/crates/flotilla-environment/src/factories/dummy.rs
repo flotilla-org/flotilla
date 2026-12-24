@@ -104,6 +104,11 @@ impl DummyEnvironmentFactory {
         self.provider.refuse_provisioning(refuse);
     }
 
+    /// See [`DummyEnvironmentProvider::hold_directories`].
+    pub fn hold_directories(&self, hold: bool) {
+        self.provider.hold_directories(hold);
+    }
+
     pub fn counts(&self) -> DummyEnvironmentCounts {
         self.provider.counts()
     }

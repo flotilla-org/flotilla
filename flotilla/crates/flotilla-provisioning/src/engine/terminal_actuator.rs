@@ -9,8 +9,11 @@
 //!   [`TerminalLaunchFacts`] for the Realise edge, and records the command it ran as a local
 //!   observation. A launch refused for good gives up at once; its holder renews it. A launch that
 //!   waits on something that may yet arrive here (its brief's body in this host's blob store, its
-//!   environment's adoption after a restart) is a retryable try that fails; this home's taking an
-//!   environment up ([`retry_on_adoption`]) asks for the next try once nothing is missing.
+//!   environment's adoption after a restart, that environment's agent) stays requested, its try
+//!   counted as no failure; this home's taking an environment up, or its agent's answer
+//!   ([`retry_on_adoption`]), asks for the next try once nothing is missing. One that failed on
+//!   something else that may pass, such as a refused store write, is a counted try, made again on
+//!   the kind's backoff.
 //! - **Usable** only while its environment is realised and, for an agent whose brief is an
 //!   artifact, while that artifact's body can be read here: put here, or uploaded by its writer.
 //!   The artifact's commit wakes the launch.
@@ -39,7 +42,7 @@ use flotilla_resources::{
     terminal_records::{TerminalLaunchFacts as FactsView, TerminalRecord, TerminalRecords, PROCESS_EXITED},
     ScreenObstruction, TerminalAttention, TerminalAttentionState, TerminalOccupancy,
 };
-use flotilla_schema::{reads::carry, Identity, Kind, KindCode, Ref, Text};
+use flotilla_schema::{reads::carry, Identity, Kind, KindCode, Ref, Text, Timestamp};
 use flotilla_state_machines::{
     machines::{
         convoy::{Convoy, ConvoyLabel},
@@ -48,6 +51,7 @@ use flotilla_state_machines::{
     },
     Cause, CauseCategory, Resource,
 };
+use futures::{Stream, StreamExt as _};
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
@@ -90,21 +94,35 @@ pub struct TerminalLaunched {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaunchFailure {
     pub message: String,
-    /// Whether it waits on something that may yet arrive on this host, such as its environment's
-    /// adoption, which asks for the next try once nothing is missing. Otherwise the launch gives
-    /// up, and its holder renews it.
-    pub retryable: bool,
+    pub next: AfterFailure,
+}
+
+/// What follows a launch that did not start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AfterFailure {
+    /// The launch gives up, and its holder renews it.
+    GiveUp,
+    /// It is tried again on its kind's backoff, and each try counts.
+    Retry,
+    /// It waits, its try not counted, on something that may yet arrive on this host and asks for
+    /// the next try when it does, such as its environment's adoption or its agent.
+    Wait,
 }
 
 impl LaunchFailure {
     /// A launch refused for good.
     pub fn refused(message: impl Into<String>) -> Self {
-        Self { message: message.into(), retryable: false }
+        Self { message: message.into(), next: AfterFailure::GiveUp }
     }
 
-    /// A launch that waits on what `message` names.
+    /// A launch that failed in a way another try may not.
+    pub fn failed(message: impl Into<String>) -> Self {
+        Self { message: message.into(), next: AfterFailure::Retry }
+    }
+
+    /// A launch that waits on what `message` names, whose arrival asks for its next try.
     pub fn waits(message: impl Into<String>) -> Self {
-        Self { message: message.into(), retryable: true }
+        Self { message: message.into(), next: AfterFailure::Wait }
     }
 }
 
@@ -123,6 +141,12 @@ pub struct ScreenReading {
     /// What the same read says blocks an idle-looking agent (#3460).
     pub obstruction: Option<ScreenObstruction>,
     pub occupancy: TerminalOccupancy,
+}
+
+/// A launch that failed as `message` says, tried again on its kind's backoff.
+pub(super) fn tried_again(message: String) -> ProviderFailure {
+    let now = Timestamp::from_datetime(&flotilla_resources::clock::now());
+    ProviderFailure { retry_at: Some(now), ..ProviderFailure::new(transient(message), true) }
 }
 
 /// This host's terminal pools and agent harnesses, as the TerminalSession controller uses them.
@@ -290,14 +314,16 @@ where
         Ok(ended(&*self.provider, &record, &session_id).await?.unwrap_or(Backing::Present { identity: session_id }))
     }
 
-    async fn realise(&self, name: &str, _: &TerminalSessionRequest) -> Result<String, ProviderFailure> {
+    async fn realise(&self, name: &str, request: &TerminalSessionRequest) -> Result<String, ProviderFailure> {
         let record = self.record(name).map_err(|cause| ProviderFailure::new(cause, true))?;
+        // Waiting is no failed try, however long it lasts or often this daemon restarts meanwhile.
+        let waits = |missing: String| ProviderFailure::awaiting(transient(missing), request.environment.identity());
         // Awaited before it looks: an adoption signalled while this try runs finds it, and its
         // recheck is made once the try has ended.
         self.briefs.await_brief(name);
         match self.provider.launch_waits_for(&record).await {
             Ok(None) => {}
-            Ok(Some(missing)) => return Err(ProviderFailure::new(transient(missing), true)),
+            Ok(Some(missing)) => return Err(waits(missing)),
             Err(message) => return Err(ProviderFailure::new(transient(message), true)),
         }
         match self.provider.launch(&record).await {
@@ -306,9 +332,10 @@ where
                 self.staged.stage(name, stored_facts(&launched.facts));
                 Ok(launched.session_id)
             }
-            Err(LaunchFailure { message, retryable: true }) => Err(ProviderFailure::new(transient(message), true)),
+            Err(LaunchFailure { message, next: AfterFailure::Wait }) => Err(waits(message)),
+            Err(LaunchFailure { message, next: AfterFailure::Retry }) => Err(tried_again(message)),
             // The launch gives up: its holder renews it once what failed is fixed.
-            Err(LaunchFailure { message, retryable: false }) => {
+            Err(LaunchFailure { message, next: AfterFailure::GiveUp }) => {
                 self.briefs.arrived(name);
                 Err(ProviderFailure::new(Cause::new(CauseCategory::External, message), false))
             }
@@ -432,19 +459,19 @@ impl<P: ?Sized> TerminalActuator<P> {
 /// facts and on its log.
 pub const TERMINAL_PROBE_EVERY: Duration = Duration::from_secs(5);
 
-/// Each time this home takes an environment up (`adopted` changes), looks again at what each
-/// waiting launch lacks, and asks for its next try on `rechecks` once nothing is. Ends once the
-/// controller has stopped or the signal has.
+/// Each time this home takes an environment up or finds its agent answering (`arrivals`), looks
+/// again at what each waiting launch lacks, and asks for its next try on `rechecks` once nothing is.
+/// Ends once the controller has stopped or the signal has.
 pub async fn retry_on_adoption<P>(
     provider: Arc<P>,
     records: Arc<dyn TerminalRecords>,
     awaited: AwaitedBriefs,
-    mut adopted: tokio::sync::watch::Receiver<()>,
+    mut arrivals: impl Stream<Item = ()> + Send + Unpin,
     rechecks: mpsc::Sender<String>,
 ) where
     P: TerminalProvider + ?Sized + 'static,
 {
-    while adopted.changed().await.is_ok() {
+    while arrivals.next().await.is_some() {
         let waiting = awaited.awaited();
         if waiting.is_empty() {
             continue;

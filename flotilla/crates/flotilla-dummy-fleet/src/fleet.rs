@@ -513,6 +513,11 @@ impl DummyVendor {
         self.each().any(|vendor| vendor.silence_agent(environment, silent))
     }
 
+    /// See [`DummyEnvironmentFactory::hold_directories`].
+    pub fn hold_directories(&self, hold: bool) {
+        self.each().for_each(|vendor| vendor.hold_directories(hold));
+    }
+
     /// While set, refuse every new backing.
     pub fn refuse_provisioning(&self, refuse: bool) {
         self.each().for_each(|vendor| vendor.refuse_provisioning(refuse));
