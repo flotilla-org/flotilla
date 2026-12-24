@@ -521,7 +521,7 @@ impl FearnoughtServers {
         // A new thread is kept where its crew's launch names, as a terminal's is; a resumed one is
         // found by its id.
         let project = project.or_else(|| adapter.as_ref().filter(|_| resume.is_none())?.new_project(&record.name));
-        let cleared = give_account_token(&mut env, &place).await?;
+        give_account_token(&mut env, &place).await?;
         let request = LaunchRequest {
             session: uuid::Uuid::new_v4().to_string(),
             cwd: record.cwd.clone(),
@@ -553,7 +553,7 @@ impl FearnoughtServers {
             }
             At::Vessel(_) => plan.program.clone(),
         };
-        let argv: Vec<String> = cleared.into_iter().chain([program]).chain(plan.args).collect();
+        let argv: Vec<String> = std::iter::once(program).chain(plan.args).collect();
         let prompt = adapter.map_or_else(|| brief.content.clone(), |adapter| adapter.feeder_prompt(&brief));
         // A thread takes no run until its feeder declares it, which a feeder loading its
         // harness's SDK does only after a while; the reply waits for that, or for its exit.
@@ -755,21 +755,18 @@ impl FeederProvider for FearnoughtServers {
 }
 
 /// Gives the feeder its bound account's token, which the SDK reads from its environment and never
-/// from a file it is pointed at, as the terminal's launch does in its shell. Returns the command its
-/// program runs under: the family's other secrets would compete with that token, and its server's
-/// environment may hold them.
-async fn give_account_token(env: &mut Vec<(String, String)>, place: &Place) -> Result<Vec<String>, String> {
-    let Some((_, file)) = env.iter().rev().find(|(key, _)| key == CLAUDE_OAUTH_TOKEN_FILE_ENV).cloned() else { return Ok(Vec::new()) };
+/// from a file it is pointed at, as the terminal's launch does in its shell. The family's other
+/// secrets would compete with that token; the feeder keeps its server's own from the harness.
+async fn give_account_token(env: &mut Vec<(String, String)>, place: &Place) -> Result<(), String> {
+    let Some((_, file)) = env.iter().rev().find(|(key, _)| key == CLAUDE_OAUTH_TOKEN_FILE_ENV).cloned() else { return Ok(()) };
     let token = place.runner().run("cat", &["--", &file], Path::new("/"), &ChannelLabel::Default).await?;
     let token = token.trim();
     if token.is_empty() {
         return Err(CLAUDE_LOGIN_MISSING.to_owned());
     }
-    let secrets = CLAUDE_CODE_ACCOUNT_STATE.secrets;
-    env.retain(|(name, _)| !secrets.contains(&name.as_str()));
+    env.retain(|(name, _)| !CLAUDE_CODE_ACCOUNT_STATE.secrets.contains(&name.as_str()));
     env.push((CLAUDE_CODE_OAUTH_TOKEN_ENV.to_owned(), token.to_owned()));
-    let others = secrets.iter().filter(|name| **name != CLAUDE_CODE_OAUTH_TOKEN_ENV);
-    Ok(std::iter::once("env".to_owned()).chain(others.flat_map(|name| ["-u".to_owned(), (*name).to_owned()])).collect())
+    Ok(())
 }
 
 /// Ends `record`'s running feeder on its vessel's server, whose exit the engine reads at its next

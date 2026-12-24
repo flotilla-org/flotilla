@@ -87,16 +87,14 @@ struct Watched {
     last: LastRun,
 }
 
-/// The stop `error` reports at `now`: its message is the harness's own notice, and its reset the
-/// one it names, else the one its notice states.
-fn stop(error: &RunError, now: DateTime<Utc>) -> ObservedStop {
-    let named = error.resets_at.and_then(DateTime::from_timestamp_millis);
-    let resets_at = named.or_else(|| flotilla_agent::hooks::stop_notice_resets_at(&error.message, now));
+/// The stop `error` reports: its message is the harness's own notice.
+fn stop(error: &RunError) -> ObservedStop {
+    let resets_at = error.resets_at.and_then(DateTime::from_timestamp_millis);
     ObservedStop { notice: error.message.clone(), resets_at: resets_at.map(|at| Timestamp::from_datetime(&at)) }
 }
 
-/// The activity `event`, read at `now`, shows, given how the run before it ended.
-fn activity(event: &Event, last: &mut LastRun, now: DateTime<Utc>) -> Option<Seen> {
+/// The activity `event` shows, given how the run before it ended.
+fn activity(event: &Event, last: &mut LastRun) -> Option<Seen> {
     match event {
         Event::RunStarted(_) => {
             *last = LastRun::Finished;
@@ -108,7 +106,7 @@ fn activity(event: &Event, last: &mut LastRun, now: DateTime<Utc>) -> Option<See
         }
         Event::RunFinished(RunFinished { outcome: Some(Outcome::Interrupt { .. }), .. }) => Some((Activity::NeedsInput, None)),
         Event::RunError(error) if error.code.as_deref() != Some(FEEDER_EXITED) => {
-            *last = LastRun::Failed(stop(error, now));
+            *last = LastRun::Failed(stop(error));
             Some(last.idle())
         }
         Event::StateSnapshot(StateSnapshot { key: Some(key), snapshot, .. }) if key == STATUS => match snapshot.as_str()? {
@@ -220,7 +218,7 @@ async fn observe(state: &Arc<ControllerRuntimeState>, watched: &mut Watched) {
     for update in watched.watch.take() {
         match update {
             Update::Event(event) => {
-                let shown = activity(&event, &mut watched.last, now);
+                let shown = activity(&event, &mut watched.last);
                 ran |= matches!(shown, Some((Activity::Working, _)));
                 newest = shown.or(newest);
                 progress(&state.daemon.crew_progress(), &watched.session, &event, now);
@@ -328,14 +326,12 @@ mod tests {
     }
 
     // Behaviour (#5410): a turn its harness stopped reads as idle with the harness's own notice and
-    // the reset it names, else the one its notice states, and the idle status after it, read with it or
-    // later, says the same; the next turn's end carries no notice. A feeder that exited mid-run
-    // stopped no turn: its launch says so.
+    // the reset it names, and the idle status after it, read with it or later, says the same; the next
+    // turn's end carries no notice. A feeder that exited mid-run stopped no turn: its launch says so.
     #[test]
     fn a_failed_run_is_idle_with_its_notice_until_the_next_run() {
         // As the Claude feeder writes its recorded weekly limit.
         const NOTICE: &str = "You've hit your weekly limit · resets Dec 26, 6pm (UTC)";
-        let now = "2026-12-24T02:16:46Z".parse().expect("time");
         let resets = Timestamp::from_datetime(&"2026-12-26T18:00:00Z".parse().expect("time"));
         let status = |status: &str| serde_json::json!({ "type": "StateSnapshot", "threadId": "t", "key": STATUS, "snapshot": status });
         let limited = |fields: serde_json::Value| {
@@ -346,17 +342,16 @@ mod tests {
         let started = serde_json::json!({ "type": "RunStarted", "threadId": "t", "runId": "r" });
         let finished = serde_json::json!({ "type": "RunFinished", "threadId": "t", "runId": "r" });
         let read = |last: &mut LastRun, written: &[serde_json::Value]| {
-            events(written).iter().fold(None, |newest, event| activity(event, last, now).or(newest))
+            events(written).iter().fold(None, |newest, event| activity(event, last).or(newest))
         };
         let stopped = |resets_at| Some((Activity::Idle, Some(ObservedStop { notice: NOTICE.into(), resets_at })));
 
-        for error in [limited(serde_json::json!({ "resetsAt": 1_798_308_000_000_i64 })), limited(serde_json::json!({}))] {
-            let mut last = LastRun::default();
-            assert_eq!(read(&mut last, &[started.clone(), status(STATUS_RUNNING), error, status(STATUS_IDLE)]), stopped(Some(resets)));
-            assert_eq!(read(&mut last, &[status(STATUS_IDLE)]), stopped(Some(resets)), "read on its own");
-            assert_eq!(read(&mut last, &[started.clone(), status(STATUS_RUNNING)]), Some((Activity::Working, None)));
-            assert_eq!(read(&mut last, &[finished.clone(), status(STATUS_IDLE)]), Some((Activity::Idle, None)));
-        }
+        let error = limited(serde_json::json!({ "resetsAt": 1_798_308_000_000_i64 }));
+        let mut last = LastRun::default();
+        assert_eq!(read(&mut last, &[started.clone(), status(STATUS_RUNNING), error, status(STATUS_IDLE)]), stopped(Some(resets)));
+        assert_eq!(read(&mut last, &[status(STATUS_IDLE)]), stopped(Some(resets)), "read on its own");
+        assert_eq!(read(&mut last, &[started.clone(), status(STATUS_RUNNING)]), Some((Activity::Working, None)));
+        assert_eq!(read(&mut last, &[finished.clone(), status(STATUS_IDLE)]), Some((Activity::Idle, None)));
         assert_eq!(read(&mut LastRun::default(), &[limited(serde_json::json!({ "code": FEEDER_EXITED }))]), None);
     }
 }
