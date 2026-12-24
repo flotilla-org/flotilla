@@ -184,11 +184,11 @@ fn each_value_shows_where_it_comes_from_and_a_draw_never_as_settled() {
 }
 
 #[test]
-fn until_flotilla_answers_its_values_are_not_shown() {
+fn until_flotilla_answers_each_value_stays_what_it_was() {
     let mut form = on("talk", &Memory::default());
     form.choose("harness=code", CLAUDE, &Memory::default()).unwrap();
     assert_eq!(says(&form, "Harness"), pair(CLAUDE, "your choice"));
-    assert_eq!(says(&form, "Model"), pair("…", "asking flotilla"));
+    assert_eq!(says(&form, "Model"), pair("Usually astra", "drawn at start: astra 70%, opus 30%"));
     assert!(form.view().asking && !form.view().ready);
     assert!(form.start("Go").is_err(), "nothing starts before flotilla says it would be admitted");
 
@@ -210,6 +210,7 @@ fn a_model_picked_alone_brings_the_harness_that_goes_with_it() {
         row(form, label).choices.into_iter().map(|choice| (choice.value, choice.note, choice.dimmed)).collect()
     };
     form.choose("model=code", "opus", &Memory::default()).unwrap();
+    assert_eq!(says(&form, "Harness"), pair(CLAUDE, "goes with opus"), "before flotilla has answered");
     answer(&mut form);
     assert_eq!((says(&form, "Harness"), row(&form, "Harness").own), (pair(CLAUDE, "goes with opus"), false));
     assert!(form.start("Go").unwrap().argv(&[], "go").contains(&"--agent=code=claude-code:opus".to_owned()));
@@ -270,10 +271,9 @@ fn the_chips_are_the_project_and_the_model_whatever_is_chosen() {
     answer(&mut form);
     assert_eq!(chips(&form), expect("opus"));
     form.choose("model=code", "sonnet", &Memory::default()).unwrap();
-    answer(&mut form);
     assert_eq!(chips(&form), expect("sonnet"));
 
-    let request = form.request(None);
+    let request = form.wants().unwrap();
     let mut document: Value = serde_json::from_str(&preview(&request)).unwrap();
     let fields = document["fields"].as_array_mut().unwrap();
     fields.iter_mut().find(|field| field["name"] == "model").unwrap()["value"] = json!(null);

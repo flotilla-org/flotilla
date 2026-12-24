@@ -13,6 +13,8 @@ struct UIShell_PickerDiag
   Vec2F32 dim, mouse;
   UI_AnimationInfo animation;
   F32 font_size;
+  // The display scale text is drawn at.
+  F32 scale;
   Arena *arena, *view_arena;
   WheelhouseCore *core;
   WheelhouseWorkspaceId workspace;
@@ -28,6 +30,8 @@ global struct
   B32 project_names_agent;
   B32 needs_target;
   B32 no_machine;
+  // It has yet to answer.
+  B32 waiting;
   // Each workflow asks for this many texts of its own.
   U64 texts;
   Arena *arena;
@@ -58,6 +62,7 @@ uishell_picker_canned_field(Arena *arena, char *name, char *label, String8 value
 internal uint32_t
 uishell_picker_canned_preview(const WheelhouseText *argv, size_t count, WheelhouseText *answer)
 {
+  if(uishell_picker_canned.waiting) { return 2; }
   if(uishell_picker_canned.unreachable)
   {
     *answer = uishell_sidebar_text(str8_lit("no daemon is running"));
@@ -221,6 +226,7 @@ uishell_picker_diag_event(UIShell_PickerDiag *d, UI_Event *event)
   // As big as the pane, whatever the window's size.
   ui_state->root->fixed_size = d->dim;
   B32 start = 0;
+  dr_set_raster_scale(d->scale);
   UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(d->font_size)
   {
     UIShell_PickerMake make = uishell_picker_page(&d->view, d->core, d->workspace, d->dim, 0, &start);
@@ -338,6 +344,7 @@ typedef enum UIShell_PickerShot
   UIShell_PickerShot_ModelMenu,
   UIShell_PickerShot_HarnessMenu,
   UIShell_PickerShot_MachineMenu,
+  UIShell_PickerShot_Asking,
   UIShell_PickerShot_COUNT,
 }
 UIShell_PickerShot;
@@ -346,7 +353,7 @@ global char *uishell_picker_shot_names[] =
 {
   "first-screen", "work-chosen", "more", "nothing-chosen", "project-says", "chose-last-time", "cannot-start", "chose-harness", "clashing-choice",
   "clash-swapped", "needs-input", "no-machine", "no-machine-why", "unreachable",
-  "model-picked", "model-menu", "harness-menu", "machine-menu",
+  "model-picked", "model-menu", "harness-menu", "machine-menu", "asking",
 };
 
 internal B32
@@ -354,7 +361,7 @@ uishell_picker_diag_state(UIShell_PickerDiag *d, UIShell_PickerShot shot)
 {
   String8 change = str8_lit("###picker_work_1_tile"), options = str8_lit("###picker_options_chip"), model = str8_lit("###picker_model=code_setting"),
           harness = str8_lit("###picker_harness=code_setting");
-  uishell_picker_canned.unreachable = 0;
+  uishell_picker_canned.unreachable = uishell_picker_canned.waiting = 0;
   uishell_picker_canned.project_names_agent = shot == UIShell_PickerShot_ProjectSays;
   uishell_picker_canned.needs_target = shot == UIShell_PickerShot_NeedsInput;
   uishell_picker_canned.no_machine = shot == UIShell_PickerShot_NoMachine || shot == UIShell_PickerShot_NoMachineWhy;
@@ -377,6 +384,7 @@ uishell_picker_diag_state(UIShell_PickerDiag *d, UIShell_PickerShot shot)
   if(shot >= UIShell_PickerShot_ModelPicked)
   {
     if(shot == UIShell_PickerShot_MachineMenu) { return ok && uishell_picker_diag_click(d, str8_lit("###picker_placement_setting")); }
+    uishell_picker_canned.waiting = shot == UIShell_PickerShot_Asking;
     ok = ok && uishell_picker_diag_choose(d, model, str8_lit("opus"));
     if(shot == UIShell_PickerShot_HarnessMenu) { ok = ok && uishell_picker_diag_click(d, harness); }
     return ok;
@@ -393,6 +401,59 @@ uishell_picker_diag_state(UIShell_PickerDiag *d, UIShell_PickerShot shot)
   return ok;
 }
 
+// Holds the page to the checks every page is held to (uishell_diag_*), in
+// each of its states and through its menus and a wait for flotilla.
+internal void
+uishell_picker_diag_layout(UIShell_PickerDiag *d, U64 *cut, U64 *moved)
+{
+  Temp scratch = scratch_begin(&d->arena, 1);
+  UIShell_Look look = {0};
+  String8 page = str8_lit("###picker_page");
+  for(U32 shot = 0; shot < UIShell_PickerShot_COUNT; shot += 1)
+  {
+    uishell_picker_diag_state(d, shot);
+    UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(d->font_size) { look = uishell_look(); }
+    *cut += uishell_diag_labels_cut(&look, uishell_parts_diag_box(page), uishell_picker_shot_names[shot]);
+  }
+  uishell_picker_diag_state(d, UIShell_PickerShot_NothingChosen);
+  UIShell_DiagPlaces still = uishell_diag_places(scratch.arena, uishell_parts_diag_box(page));
+  char *opens[] = {"More", "project_chip", "model=code_chip", "project_setting", "harness=code_setting", "model=code_setting", "placement_setting", "features_setting"};
+  for EachElement(i, opens)
+  {
+    String8 id = i == 0 ? str8_lit("###picker_more_chip") : push_str8f(scratch.arena, "###picker_%s", opens[i]);
+    if(!uishell_picker_diag_click(d, id)) { *moved += 1; fprintf(stderr, "  no %s\n", opens[i]); continue; }
+    *moved += uishell_diag_places_moved(still, uishell_parts_diag_box(page), (char *)push_str8f(scratch.arena, "with %s open", opens[i]).str);
+    uishell_picker_diag_click(d, id);
+  }
+  // A pick of each kind and its Undo, before and after flotilla answers.
+  struct { char *row; char *choice; char *what; } picks[] =
+  {
+    {"model=code", "opus", "a model"},
+    {"harness=code", "claude-code", "a harness"},
+    {"placement", "b3 (dedicated box)", "a machine"},
+  };
+  for EachElement(i, picks) for EachIndex(refused, 2)
+  {
+    uishell_picker_diag_state(d, UIShell_PickerShot_NothingChosen);
+    still = uishell_diag_places(scratch.arena, uishell_parts_diag_box(page));
+    char *steps[] = {"picked", "undone"};
+    for EachElement(s, steps)
+    {
+      uishell_picker_canned.waiting = 1;
+      uishell_picker_canned.no_machine = refused && s == 0;
+      B32 done = s == 0 ? uishell_picker_diag_choose(d, push_str8f(scratch.arena, "###picker_%s_setting", picks[i].row), str8_cstring(picks[i].choice))
+                        : uishell_picker_diag_choose(d, push_str8f(scratch.arena, "###picker_%s_setting", picks[i].row), str8_lit("Undo my choice"));
+      if(!done) { *moved += 1; fprintf(stderr, "  %s can't be %s\n", picks[i].what, steps[s]); }
+      *moved += uishell_diag_places_moved(still, uishell_parts_diag_box(page), (char *)push_str8f(scratch.arena, "%s %s, flotilla asked", picks[i].what, steps[s]).str);
+      uishell_picker_canned.waiting = 0;
+      uishell_picker_diag_frames(d, 3);
+      *moved += uishell_diag_places_moved(still, uishell_parts_diag_box(page), (char *)push_str8f(scratch.arena, "%s %s, flotilla %s", picks[i].what, steps[s], refused && s == 0 ? "refuses" : "answered").str);
+    }
+  }
+  uishell_picker_canned.no_machine = 0;
+  scratch_end(scratch);
+}
+
 #define PageCheck(condition, label) do { if(!(condition)) { fprintf(stderr, "FAIL picker page: %s (line %d)\n", label, __LINE__); failures++; } \
                                          else { fprintf(stderr, "PASS picker page: %s\n", label); } } while(0)
 
@@ -406,7 +467,7 @@ uishell_picker_page_diagnostics(RD_WindowState *ws)
   UI_State *saved_ui = ui_state, *saved_window_ui = ws->ui;
   ws->ui = ui_state_alloc();
   uishell_picker_canned.arena = arena_alloc();
-  UIShell_PickerDiag diag = {.ws = ws, .theme = ws->theme, .dim = v2f32(960, 700), .arena = arena, .view_arena = arena_alloc(), .animation = {.scroll_animation_rate = 1}, .font_size = 12}, *d = &diag;
+  UIShell_PickerDiag diag = {.ws = ws, .theme = ws->theme, .dim = v2f32(960, 700), .arena = arena, .view_arena = arena_alloc(), .animation = {.scroll_animation_rate = 1}, .font_size = 12, .scale = 1}, *d = &diag;
   String8 start = str8_lit("###picker_start_button");
 
   PageCheck(uishell_picker_diag_state(d, UIShell_PickerShot_First) && uishell_picker_diag_shows(str8_lit("New in flotilla")) &&
@@ -570,6 +631,22 @@ uishell_picker_page_diagnostics(RD_WindowState *ws)
   U64 before = d->starts;
   uishell_picker_diag_key(d, WM_Key_Return, 0);
   PageCheck(chosen && d->starts == before + 1, "the keyboard starts it");
+
+  //- At a narrow and a wide pane, at two sizes of text, and where a display
+  // scale gives text a fraction of a pixel.
+  {
+    F32 widths[] = {420, 960}, sizes[] = {12, 16}, scales[] = {1, 1.25f};
+    U64 cut = 0, moved = 0;
+    for EachElement(wi, widths) for EachElement(zi, sizes) for EachElement(si, scales)
+    {
+      d->dim = v2f32(widths[wi], 900), d->font_size = sizes[zi], d->scale = scales[si];
+      fprintf(stderr, "picker page: %.0f wide, text %.0f, scale %.2f\n", widths[wi], sizes[zi], scales[si]);
+      uishell_picker_diag_layout(d, &cut, &moved);
+    }
+    d->font_size = 12, d->scale = 1;
+    PageCheck(cut == 0, "no label is cut off while its row has room for it");
+    PageCheck(moved == 0, "a menu, a pick, a wait and an answer leave every other box where it was");
+  }
 
   //- Every state, light and dark, narrow and wide.
   if(uishell_picker_diag_screenshots_dir.size)

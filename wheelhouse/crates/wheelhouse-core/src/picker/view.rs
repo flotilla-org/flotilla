@@ -48,6 +48,8 @@ pub struct Chip {
     pub text: String,
     pub own: bool,
     pub open: bool,
+    /// The longest it can show, so what is after it stays where it is.
+    pub longest: String,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -97,8 +99,8 @@ pub struct Trouble {
     pub why_open: bool,
 }
 
-/// Shown in place of a value flotilla has yet to answer.
-const ASKING: &str = "…";
+/// Shown in place of a value while flotilla cannot be reached.
+const UNKNOWN: &str = "…";
 
 const NOT_SET: &str = "not set";
 const YOUR_PICK: &str = "your choice";
@@ -116,7 +118,8 @@ pub(super) fn kind(field: &Field) -> RowKind {
 
 /// The order the rows show in: what most starts change first.
 fn rank(field: &Field) -> usize {
-    let order = [PROJECT, "model", "harness", "placement", REASON, "account", "inputs", "surface", "needs", "promises", "features", TITLE];
+    // A reason is asked for only by some machines, so nothing is under it to move.
+    let order = [PROJECT, "model", "harness", "placement", "account", "inputs", "surface", "needs", "promises", "features", TITLE, REASON];
     let name = field.name.split('.').next().unwrap_or_default();
     order.iter().position(|held| *held == name).unwrap_or(order.len())
 }
@@ -155,7 +158,7 @@ impl Form {
         fields.sort_by_key(|field| rank(field));
         let roles = known.fields.iter().filter(|field| field.name == "harness").count();
         for field in fields {
-            let row = self.row_of(known, field, settled.is_some(), roles > 1);
+            let row = self.row_of(known, field, !view.unreachable, roles > 1);
             let open = self.row.as_ref() == Some(&row.key);
             if matches!(field.name.as_str(), PROJECT | "model") {
                 view.chips.push(self.chip(field, &row, open && self.at_chip, roles > 1));
@@ -210,15 +213,24 @@ impl Form {
     }
 
     fn chip(&self, field: &Field, row: &Row, open: bool, many_roles: bool) -> Chip {
-        let text = match (&field.role, row.value.as_str()) {
+        let project = field.name == PROJECT;
+        let said = |value: &str| match (&field.role, value) {
             (Some(role), value) if many_roles => format!("{role}: {value}"),
             (_, NOT_SET) => format!("{} {NOT_SET}", field.label.to_lowercase()),
-            _ => row.value.clone(),
+            _ => value.to_owned(),
         };
-        Chip { key: row.key.clone(), text, own: row.own, open }
+        let longest = field.options.iter().map(|offer| named(field, &offer.value)).max_by_key(|label| label.chars().count());
+        let longest = longest.unwrap_or_default();
+        Chip {
+            key: row.key.clone(),
+            text: said(&row.value),
+            own: row.own,
+            open,
+            longest: said(&if project { longest } else { format!("Usually {longest}") }),
+        }
     }
 
-    fn row_of(&self, known: &Preview, field: &Field, settled: bool, many_roles: bool) -> Row {
+    fn row_of(&self, known: &Preview, field: &Field, reached: bool, many_roles: bool) -> Row {
         let key = field.key().unwrap_or_default();
         let chosen = self.chosen.get(&key);
         let own = self.own(&key);
@@ -227,8 +239,9 @@ impl Form {
             Some(chosen) => chosen.values.iter().map(|value| named(field, value)).collect::<Vec<_>>().join(", "),
             None => self.project.as_deref().map(|project| named(field, project)).unwrap_or_default(),
         };
-        let flotillas = || match (settled, self.goes_with(&key)) {
-            (false, _) => ASKING.to_owned(),
+        // The last answer's, until the next is here.
+        let flotillas = || match (reached, self.goes_with(&key)) {
+            (false, _) => UNKNOWN.to_owned(),
             (true, Some((_, harness))) => named(field, harness),
             (true, None) => value(field).unwrap_or_else(|| NOT_SET.to_owned()),
         };
@@ -240,7 +253,7 @@ impl Form {
             },
             own,
             open: self.row.as_ref() == Some(&key) && !self.at_chip,
-            source: self.source(field, &key, chosen, settled),
+            source: self.source(field, &key, chosen, reached),
             value: match (own, kind) {
                 (true, _) => own_value(),
                 (false, RowKind::Text) => String::new(),
@@ -249,10 +262,10 @@ impl Form {
             ..Row::default()
         };
         if kind == RowKind::Text {
-            row.placeholder = match (settled, value(field)) {
+            row.placeholder = match (reached, value(field)) {
                 (true, Some(value)) => value,
                 (true, None) => field.description.clone().unwrap_or_default(),
-                (false, _) => ASKING.to_owned(),
+                (false, _) => UNKNOWN.to_owned(),
             };
         }
         if own && self.row.as_ref() == Some(&key) {
@@ -264,7 +277,7 @@ impl Form {
             None if key == PROJECT && self.project.is_some() => self.project.as_ref() == Some(&offer.value),
             None => match self.goes_with(&key) {
                 Some((_, harness)) => offer.value == harness,
-                None => settled && holds(&field.value, &offer.value),
+                None => reached && holds(&field.value, &offer.value),
             },
         };
         row.choices = match field.input_type.as_deref() {
@@ -272,7 +285,7 @@ impl Form {
                 .map(|value| {
                     let selected = match chosen {
                         Some(chosen) => chosen.values.iter().any(|held| held == value),
-                        None => settled && holds(&field.value, value),
+                        None => reached && holds(&field.value, value),
                     };
                     Choice { value: value.to_owned(), label: named(field, value), selected, ..Choice::default() }
                 })
@@ -318,7 +331,7 @@ impl Form {
         }
     }
 
-    fn source(&self, field: &Field, key: &str, chosen: Option<&Chosen>, settled: bool) -> String {
+    fn source(&self, field: &Field, key: &str, chosen: Option<&Chosen>, reached: bool) -> String {
         if let Some(chosen) = chosen {
             return if chosen.last_time { LAST_TIME } else { YOUR_PICK }.to_owned();
         }
@@ -330,8 +343,8 @@ impl Form {
                 return "the project you were in".to_owned();
             }
         }
-        if !settled {
-            return "asking flotilla".to_owned();
+        if !reached {
+            return String::new();
         }
         if let Some((model, _)) = self.goes_with(key) {
             return format!("goes with {model}");

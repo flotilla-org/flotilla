@@ -26,6 +26,8 @@ pub struct PickerChipView {
     pub text: Text,
     pub own: u32,
     pub open: u32,
+    /// The longest it can show, so what is after it stays where it is.
+    pub longest: Text,
 }
 
 #[repr(C)]
@@ -94,6 +96,7 @@ pub struct PickerView {
     pub troubles: *const PickerTroubleView,
     pub trouble_count: usize,
     pub unreachable: u32,
+    /// Flotilla has yet to answer: a value the person did not choose may change.
     pub asking: u32,
     pub ready: u32,
     /// Changes when a text row's text did other than by its typing.
@@ -121,8 +124,8 @@ pub const WHEELHOUSE_PICKER_TOGGLE_WHY: u32 = 10;
 pub const WHEELHOUSE_PICKER_CLOSE_MENU: u32 = 11;
 
 /// Answers a picker's `flotilla convoy preview` in place of running it: 1
-/// with the document in `answer`, or 0 with why there is none. Borrowed
-/// until its next call.
+/// with the document in `answer`, 0 with why there is none, or 2 while it has
+/// yet to answer, to be asked again. Borrowed until its next call.
 pub type PickerPreviews = extern "C" fn(argv: *const Text, count: usize, answer: *mut Text) -> u32;
 
 type Answer = (Request, Result<String, String>);
@@ -141,6 +144,8 @@ struct Picker {
     /// The answer to the one request in flight, from the thread that waits for it.
     answer: Arc<Mutex<Option<Answer>>>,
     asking: bool,
+    /// Its host's own `previews` has yet to answer.
+    held: bool,
     /// Why no daemon can be asked, while there is a choice to make.
     unasked: Option<String>,
     /// The core's revision its daemon was found at.
@@ -175,6 +180,7 @@ impl Shown {
         let chip = |chip: &Chip| PickerChipView {
             key: Text::borrowed(&chip.key),
             text: Text::borrowed(&chip.text),
+            longest: Text::borrowed(&chip.longest),
             own: chip.own as u32,
             open: chip.open as u32,
         };
@@ -266,6 +272,7 @@ impl Picker {
             self.changed = true;
             self.form.answered(request, answer.as_deref().map_err(|reason| first_line(reason)));
         }
+        self.changed |= std::mem::take(&mut self.held);
         while self.changed && !self.asking {
             let Some(request) = self.form.wants() else { break };
             if let Some(reason) = &self.unasked {
@@ -273,7 +280,10 @@ impl Picker {
                 continue;
             }
             if let Some(previews) = previews {
-                let answer = ask(previews, &request);
+                let Some(answer) = ask(previews, &request) else {
+                    self.held = true;
+                    break;
+                };
                 self.form.answered(request, answer.as_deref().map_err(String::clone));
                 continue;
             }
@@ -296,15 +306,16 @@ impl Picker {
     }
 }
 
-fn ask(previews: PickerPreviews, request: &Request) -> Result<String, String> {
+fn ask(previews: PickerPreviews, request: &Request) -> Option<Result<String, String>> {
     let argv: Vec<Text> = request.iter().map(|word| Text::borrowed(word)).collect();
     let mut answer = Text::borrowed("");
     let given = previews(argv.as_ptr(), argv.len(), &mut answer);
-    let answer = unsafe { answer.read()? };
-    if given == 0 {
-        return Err(answer);
+    let answer = unsafe { answer.read() };
+    match given {
+        0 => Some(answer.and_then(Err)),
+        1 => Some(answer),
+        _ => None,
     }
-    Ok(answer)
 }
 
 /// The rest of what a command says as it fails is usage hints.
@@ -318,8 +329,16 @@ fn picker(h: &mut WheelhouseCore, workspace: WorkspaceId) -> Result<&mut Picker,
     if !h.pickers.open.contains_key(&workspace) {
         let origin = h.sidebar.picker_origin(workspace)?;
         let form = Form::new(&origin, h.sidebar.picker_place(&origin));
-        let picker =
-            Picker { form, answer: Default::default(), asking: false, unasked: None, seen: None, changed: true, shown: Shown::default() };
+        let picker = Picker {
+            form,
+            answer: Default::default(),
+            asking: false,
+            held: false,
+            unasked: None,
+            seen: None,
+            changed: true,
+            shown: Shown::default(),
+        };
         h.pickers.open.insert(workspace, picker);
     }
     // What is published says which fleet the picker's commands go to.

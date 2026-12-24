@@ -37,6 +37,7 @@ the parts grow with the font.
 | `surface`, `surface_faint` | A card, and a fainter one (a prompt not yet sent) |
 | `raised`, `raised_rule` | A menu and its edge, above the page and a card: on a ground in a dark theme, a step from the page toward the text; otherwise the theme's selected-tab fill, lifted past a card's in a dark theme |
 | `muted` | All secondary text, one opaque grey: the least step from the page toward the text that reads at 4.5:1 on a card |
+| `waiting` | A value that may be about to change, until the answer to it is here |
 | `primary`, `on_primary` | The primary button: the accent, deepened until its light label reads at 4.5:1 |
 | `refusal` | Text that says why something can't be done: the theme's red, shifted until it reads at 4.5:1 on a card |
 | `focus` | The ring of the box the keyboard has reached |
@@ -91,3 +92,17 @@ for this, and use `uishell_page_focus` to move the keys to a box.
 Parts are built in the order they should draw: a menu that opens over a
 card is built before the card. `uishell_menu_choices` finds the box it is open
 from where the last frame had it, so it is built first of all.
+
+## Holding still
+
+Nothing on a page moves unless the person asked for it. A menu lies over the
+page. A row keeps its height and a chip its place whatever they say: leave room
+for the longest. What a page says about a choice goes under everything else.
+
+`uishell_parts_diagnostics.c` has two checks any page's diagnostics can run,
+at the widths, text sizes and display scales it chooses:
+
+| Check | Counts |
+|---|---|
+| `uishell_diag_labels_cut` | The labels cut off while their row has room for them |
+| `uishell_diag_places`, then `uishell_diag_places_moved` | The boxes that are elsewhere, or controls that are gone, after a menu opens, a value is chosen or an answer comes |

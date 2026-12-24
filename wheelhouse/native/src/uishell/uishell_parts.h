@@ -36,6 +36,8 @@ struct UIShell_Look
   // Text that steps back, the one secondary colour: a tile's second line,
   // a note, a placeholder, a menu row's detail and aside, a dimmed row.
   Vec4F32 muted;
+  // A value that may be about to change, until the answer is here.
+  Vec4F32 waiting;
   Vec4F32 surface;
   Vec4F32 surface_faint;
   // Above the page and a card: a menu.
@@ -83,6 +85,7 @@ struct UIShell_Chip
   String8 label;
   // The person's own, in the text's colour.
   B32 picked;
+  B32 waiting;
   B32 open;
 };
 
@@ -175,6 +178,7 @@ struct UIShell_Setting
   String8 source;
   // The person chose it: it stands out from the values they didn't.
   B32 own;
+  B32 waiting;
 };
 
 // What was done to a setting this build.

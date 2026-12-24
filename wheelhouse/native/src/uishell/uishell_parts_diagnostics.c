@@ -76,7 +76,9 @@ uishell_parts_sample(UIShell_PartsSample *st, Rng2F32 rect, Arena *scratch)
   String8 reaches[] = {str8_lit("East reach"), str8_lit("North reach"), str8_lit("Harbour mouth")};
   String8 counts[] = {str8_lit("12 soundings"), str8_lit("4 soundings"), str8_lit("Not charted yet")};
   F32 chip_x = look.space_s, chip_y = look.space_m + field.height + look.space_s;
-  F32 reach_w = uishell_chip_width(&look, reaches[st->reach]);
+  // The chip after it leaves room for the longest it can say.
+  F32 reach_w = uishell_chip_width(&look, reaches[st->reach]), reach_most = 0;
+  for EachElement(i, reaches) { reach_most = Max(reach_most, uishell_chip_width(&look, reaches[i])); }
   //- The chip's menu, built before the card so it draws over it.
   if(st->menu_open)
   {
@@ -104,7 +106,7 @@ uishell_parts_sample(UIShell_PartsSample *st, Rng2F32 rect, Arena *scratch)
     {
       st->menu_open = !st->menu_open;
     }
-    F32 tide_x = chip_x + reach_w + look.space_xs;
+    F32 tide_x = chip_x + reach_most + look.space_xs;
     uishell_chip(&look, r2f32p(tide_x, chip_y, tide_x + uishell_chip_width(&look, str8_lit("Low tide")), chip_y + look.control_h),
                  str8_lit("Low tide"), str8_lit("parts_tide"), 0);
     F32 go = look.control_h;
@@ -207,6 +209,110 @@ internal B32
 uishell_parts_diag_same_color(Vec4F32 a, Vec4F32 b)
 {
   return abs_f32(a.x - b.x) + abs_f32(a.y - b.y) + abs_f32(a.z - b.z) + abs_f32(a.w - b.w) < 0.001f;
+}
+
+////////////////////////////////
+//~ What any page is held to: its labels fit, and it holds still
+
+// The room to the right of `box` on its line in its parent, which ends at
+// `right` at the furthest.
+internal F32
+uishell_diag_room_beside(UI_Box *box, F32 right)
+{
+  F32 room = Min(box->parent->rect.x1, right) - box->rect.x1;
+  for(UI_Box *s = box->parent->first; !ui_box_is_nil(s); s = s->next)
+  {
+    if(s == box || s->rect.x0 < box->rect.x1 - 1 || s->rect.y0 >= box->rect.y1 || s->rect.y1 <= box->rect.y0) { continue; }
+    if(s->flags & (UI_BoxFlag_DrawText|UI_BoxFlag_DrawBackground|UI_BoxFlag_Clickable)) { room -= dim_2f32(s->rect).x; }
+  }
+  return Max(room, 0);
+}
+
+// How many texts under `root`, a page's own box, end in an ellipsis while
+// the row they are in has room for them.
+internal U64
+uishell_diag_labels_cut(UIShell_Look *l, UI_Box *root, char *where)
+{
+  U64 cut = 0;
+  F32 right = uishell_page(l, root->rect, 0).column.x1;
+  for(UI_Box *b = root; !ui_box_is_nil(b); b = ui_box_rec_df_pre(b, root).next)
+  {
+    if(b == root || !(b->flags & UI_BoxFlag_DrawText) || (b->flags & UI_BoxFlag_DisableTextTrunc)) { continue; }
+    F32 needs = b->display_fruns.dim.x, has = b->text_align == UI_TextAlign_Left ? b->rect.x1 - ui_box_text_position(b).x : dim_2f32(b->rect).x - b->text_padding, room = 0;
+    if(needs <= has) { continue; }
+    // Out to the card the row is on, or the page. Its padding is no room.
+    for(UI_Box *at = b; at != root; at = at->parent)
+    {
+      if(at != b && (at->flags & UI_BoxFlag_DrawBackground) && !(at->flags & UI_BoxFlag_Clickable)) { break; }
+      room += uishell_diag_room_beside(at, right);
+    }
+    if(room < needs - has + l->space_m) { continue; }
+    cut += 1;
+    String8 text = ui_box_display_string(b);
+    fprintf(stderr, "  %s: \"%.*s\" is cut off: it needs %.2f and has %.2f, with %.0f free beside it\n", where, str8_varg(text), needs, has, room);
+  }
+  return cut;
+}
+
+typedef struct UIShell_DiagPlace UIShell_DiagPlace;
+struct UIShell_DiagPlace
+{
+  UI_Key key;
+  Rng2F32 rect;
+  UI_BoxFlags flags;
+  B32 icon;
+  String8 text;
+};
+
+typedef struct UIShell_DiagPlaces UIShell_DiagPlaces;
+struct UIShell_DiagPlaces
+{
+  UIShell_DiagPlace *v;
+  U64 count;
+  // How far the page was scrolled: its boxes are where they are on the page.
+  Vec2F32 off;
+};
+
+// Where each box under `root` is.
+internal UIShell_DiagPlaces
+uishell_diag_places(Arena *arena, UI_Box *root)
+{
+  UIShell_DiagPlaces places = {.off = root->view_off};
+  for(UI_Box *b = root; !ui_box_is_nil(b); b = ui_box_rec_df_pre(b, root).next) { places.count += 1; }
+  places.v = push_array_no_zero(arena, UIShell_DiagPlace, places.count);
+  U64 at = 0;
+  for(UI_Box *b = root; !ui_box_is_nil(b); b = ui_box_rec_df_pre(b, root).next, at += 1)
+  {
+    String8 text = b->flags & UI_BoxFlag_DrawText ? ui_box_display_string(b) : ui_box_is_nil(b->first) ? str8_zero() : ui_box_display_string(b->first);
+    places.v[at] = (UIShell_DiagPlace){b->key, b->rect, b->flags, fnt_tag_match(b->font, rd_font_from_slot(RD_FontSlot_Icons)), push_str8_copy(arena, text)};
+  }
+  return places;
+}
+
+// How many of the boxes that were at `before` are somewhere else, or are
+// controls that are gone. A box may grow wider where it is, and a link or an
+// arrow goes with the text it follows.
+internal U64
+uishell_diag_places_moved(UIShell_DiagPlaces before, UI_Box *root, char *after)
+{
+  U64 moved = 0;
+  for(U64 i = 0; i < before.count; i += 1)
+  {
+    B32 control = !!(before.v[i].flags & UI_BoxFlag_Clickable), follows = control ? !!(before.v[i].flags & UI_BoxFlag_DrawSideBottom) : before.v[i].icon;
+    if(follows || ui_key_match(before.v[i].key, ui_key_zero()) || ui_key_match(before.v[i].key, root->key)) { continue; }
+    UI_Box *b = ui_box_from_key(before.v[i].key);
+    Rng2F32 was = before.v[i].rect, is = shift_2f32(b->rect, sub_2f32(root->view_off, before.off));
+    B32 gone = ui_box_is_nil(b);
+    if(gone && !control) { continue; }
+    if(!gone && was.x0 == is.x0 && was.y0 == is.y0 && was.y1 == is.y1) { continue; }
+    moved += 1;
+    if(moved <= 4)
+    {
+      fprintf(stderr, "  %s: \"%.*s\" %s: (%.0f,%.0f) to (%.0f,%.0f), %.0f high to %.0f\n", after, str8_varg(before.v[i].text), gone ? "is gone" : "moved",
+              was.x0, was.y0, is.x0, is.y0, dim_2f32(was).y, dim_2f32(is).y);
+    }
+  }
+  return moved;
 }
 
 #define PartsCheck(condition, label) do { if(!(condition)) { fprintf(stderr, "FAIL page parts: %s (line %d)\n", label, __LINE__); failures++; } \
@@ -394,26 +500,34 @@ uishell_page_parts_diagnostics(RD_WindowState *ws)
   if(!ui_box_is_nil(dimmed)) { uishell_parts_diag_click(d, center_2f32(dimmed->rect)); }
   PartsCheck(d->sample.reach == 2 && d->sample.menu_clicks == 1, "a dimmed row can still be chosen");
 
-  //- A chip's label, drawn at each display scale and font size.
+  //- The checks any page is held to, as the sample is filled in.
   {
-    F32 scales[] = {1, 1.25f, 1.5f, 2}, sizes[] = {11, 12, 13, 16, 20};
-    B32 whole = 1;
-    for EachElement(si, scales) for EachElement(zi, sizes)
+    Rng2F32 full = d->rect;
+    F32 widths[] = {420, 960}, scales[] = {1, 1.25f, 2}, sizes[] = {11, 12, 16, 20};
+    U64 cut = 0, moved = 0;
+    for EachElement(wi, widths) for EachElement(si, scales) for EachElement(zi, sizes)
     {
-      d->scale = scales[si];
-      d->font_size = sizes[zi];
+      Temp scratch = scratch_begin(&arena, 1);
+      d->rect = r2f32p(0, 0, widths[wi], 900), d->scale = scales[si], d->font_size = sizes[zi];
+      MemoryZeroStruct(&d->sample);
       uishell_parts_diag_frames(d, 2);
-      String8 chips[] = {str8_lit("###parts_reach_chip"), str8_lit("###parts_tide_chip")};
-      for EachElement(i, chips)
+      UI_Box *root = uishell_parts_diag_box(str8_lit("parts_sample"));
+      UIShell_Look look = {0};
+      UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(d->font_size) { look = uishell_look(); }
+      UIShell_DiagPlaces still = uishell_diag_places(scratch.arena, root);
+      String8 clicks[] = {str8_lit("###parts_reach_chip"), str8_lit("###parts_reach_2_row"), str8_lit("###parts_tile_1_tile")};
+      char *after[] = {"with its menu open", "with a choice made", "with a tile chosen"};
+      for EachElement(i, clicks)
       {
-        UI_Box *chip = uishell_parts_diag_box(chips[i]), *label = chip->first->next, *arrow = chip->last;
-        F32 needs = label->display_fruns.dim.x, room = label->rect.x1 - ui_box_text_position(label).x;
-        if(!ui_box_is_nil(label) && needs > 0 && needs <= room && arrow->rect.x1 <= chip->rect.x1) { continue; }
-        whole = 0;
-        fprintf(stderr, "  %s at scale %.2f, size %.0f: needs %.2f, has %.2f\n", label->string.str, scales[si], sizes[zi], needs, room);
+        uishell_parts_diag_click(d, center_2f32(uishell_parts_diag_box(clicks[i])->rect));
+        cut += uishell_diag_labels_cut(&look, root, after[i]);
+        moved += uishell_diag_places_moved(still, root, after[i]);
       }
+      scratch_end(scratch);
     }
-    PartsCheck(whole, "a chip shows its whole label at every display scale and font size");
+    PartsCheck(cut == 0, "no label is cut off while its row has room for it");
+    PartsCheck(moved == 0, "a menu, a choice and a tile leave every other box where it was");
+    d->rect = full;
     d->scale = 0;
     d->font_size = 12;
   }

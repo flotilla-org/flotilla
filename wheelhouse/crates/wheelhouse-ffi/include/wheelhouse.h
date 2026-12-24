@@ -2858,6 +2858,8 @@ typedef struct {
   WheelhouseText text;
   uint32_t own;
   uint32_t open;
+  // The longest it can show, so what is after it stays where it is.
+  WheelhouseText longest;
 } WheelhousePickerChip;
 
 typedef struct {
@@ -2922,6 +2924,7 @@ typedef struct {
   const WheelhousePickerTrouble *troubles;
   size_t trouble_count;
   uint32_t unreachable;
+  // Flotilla has yet to answer: a value the person did not choose may change.
   uint32_t asking;
   uint32_t ready;
   // Changes when a text row's text did other than by its typing.

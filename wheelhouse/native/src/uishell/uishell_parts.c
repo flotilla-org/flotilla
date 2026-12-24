@@ -98,6 +98,7 @@ uishell_look_from_font(FNT_Tag font, F32 size)
     l.muted = uishell_look_mix_seen(l.background, l.text, share);
     if(uishell_look_contrast(l.muted, l.surface) >= 4.5f) { break; }
   }
+  l.waiting = uishell_look_mix_seen(l.surface, l.muted, 0.55f);
   l.surface_faint = mix_4f32(l.background, l.text, 0.035f);
   // The theme's selected tab is its surface raised over the tab bar. A dark
   // theme's is near a card's fill, so it is lifted past it.
@@ -975,7 +976,7 @@ uishell_chip_value(UIShell_Look *l, Rng2F32 rect, UIShell_Chip *value, String8 i
   {
     F32 label_w = uishell_text_width(l, l->font, value->label), over = uishell_chip_value_width(l, value) - dim_2f32(rect).x;
     ui_spacer(ui_px(l->px*0.7f, 1));
-    UI_PrefWidth(ui_px(label_w - Max(over, 0), 1)) UI_TextColor(value->picked ? l->text : ui_top_text_color())
+    UI_PrefWidth(ui_px(label_w - Max(over, 0), 1)) UI_TextColor(value->picked ? l->text : value->waiting ? l->waiting : ui_top_text_color())
     { ui_label(value->label); }
     UI_PrefWidth(ui_px(l->px*1.2f, 1)) RD_Font(RD_FontSlot_Icons) UI_FontSize(l->size*0.8f) UI_TextAlignment(UI_TextAlign_Center) UI_TextColor(l->muted)
     {
@@ -1151,7 +1152,7 @@ uishell_setting_texts(UIShell_Look *l, UI_Box *row, F32 w, UIShell_Setting *sett
     if(setting->value.size)
     {
       F32 arrow = floor_f32(l->px*1.2f), x1 = c.value_x + Min(uishell_text_width(l, l->font, setting->value), c.value_x1 - arrow - c.value_x);
-      UI_Rect(r2f32p(c.value_x, y, x1, y + l->line)) UI_TextColor(setting->own ? l->text : l->muted)
+      UI_Rect(r2f32p(c.value_x, y, x1, y + l->line)) UI_TextColor(setting->own ? l->text : setting->waiting ? l->waiting : l->muted)
       {
         value = ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawText, "###%S_setting_value", id);
         ui_box_equip_display_string(value, setting->value);
@@ -1162,7 +1163,7 @@ uishell_setting_texts(UIShell_Look *l, UI_Box *row, F32 w, UIShell_Setting *sett
     if(c.stacked) { y += value_h; }
     if(setting->source.size)
     {
-      UI_Rect(r2f32p(c.source_x, y, w - l->space_s, y + l->line)) UI_TextColor(l->muted)
+      UI_Rect(r2f32p(c.source_x, y, w - l->space_s, y + l->line)) UI_TextColor(setting->waiting && !setting->own ? l->waiting : l->muted)
       { ui_box_equip_display_string(ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawText, "###%S_setting_source", id), setting->source); }
     }
   }

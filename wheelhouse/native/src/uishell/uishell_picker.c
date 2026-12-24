@@ -352,6 +352,7 @@ uishell_picker_rows(UIShell_PickerPage *p, WheelhousePicker *shown)
       .value = uishell_sidebar_string(row->value),
       .source = uishell_sidebar_string(row->source),
       .own = row->own,
+      .waiting = shown->asking,
     };
     if(row->kind == WHEELHOUSE_PICKER_TEXT)
     {
@@ -424,6 +425,8 @@ uishell_picker_composer(UIShell_PickerPage *p, WheelhousePicker *shown)
   F32 text_h = Max(field.height, 2*l->line), go = l->control_h, room = w - 2*l->space_s;
   String8 options = str8_lit("Options");
   F32 options_w = uishell_chip_width(l, options), end_w = options_w + l->space_s + go;
+  // Each chip's place leaves room for the longest it can say, so choosing
+  // moves neither the ones after it nor Options and Start, at the end.
   F32 *needs = push_array(p->scratch, F32, shown->chip_count + 1);
   Vec2F32 *places = push_array(p->scratch, Vec2F32, shown->chip_count + 1);
   F32 x = 0, y = l->space_m + text_h + l->space_s;
@@ -431,7 +434,7 @@ uishell_picker_composer(UIShell_PickerPage *p, WheelhousePicker *shown)
   {
     B32 last = i == shown->chip_count;
     needs[i] = end_w;
-    if(!last) { needs[i] = Min(room, uishell_chip_width(l, uishell_sidebar_string(shown->chips[i].text))); }
+    if(!last) { needs[i] = Min(room, uishell_chip_width(l, uishell_sidebar_string(shown->chips[i].longest))); }
     if(x > 0 && x + needs[i] > room) { x = 0; y += l->control_h; }
     places[i] = v2f32(l->space_s + x, y);
     x += needs[i];
@@ -450,7 +453,8 @@ uishell_picker_composer(UIShell_PickerPage *p, WheelhousePicker *shown)
       {
         .label = uishell_sidebar_string(chip->text),
         .picked = chip->own,
-          .open = chip->open,
+        .waiting = shown->asking,
+        .open = chip->open,
       };
       String8 id = push_str8f(p->scratch, "picker_%S", uishell_sidebar_string(chip->key));
       // The last on its line can say as much as there is room for.
@@ -543,6 +547,8 @@ uishell_picker_page(UIShell_PickerViewState *v, WheelhouseCore *core, Wheelhouse
       uishell_page_focus(&p->v->focus, uishell_text_box_key(str8_lit("picker_message")));
       v->refusal_size = 0;
     }
+    if(shown.row_count) { uishell_picker_rows(p, &shown); }
+    // Under everything, so none of it moves for them.
     if(shown.changed.len && uishell_picker_said(p, uishell_sidebar_string(shown.changed), l->muted, str8_lit("Undo"), str8_lit("picker_changed")))
     { uishell_picker_act(p, WHEELHOUSE_PICKER_RESTORE, none, none); }
     for(U64 i = 0; i < shown.trouble_count; i += 1)
@@ -554,7 +560,6 @@ uishell_picker_page(UIShell_PickerViewState *v, WheelhouseCore *core, Wheelhouse
     if(v->refusal_size) { uishell_picker_said(p, str8(v->refusal, v->refusal_size), l->refusal, str8_zero(), str8_lit("picker_refused")); }
     else if(wheelhouse_picker_start_refusal(core, workspace, &refused))
     { uishell_picker_said(p, push_str8f(scratch.arena, "flotilla refused the start: %S", uishell_sidebar_string(refused)), l->refusal, str8_zero(), str8_lit("picker_refused")); }
-    if(shown.row_count) { uishell_picker_rows(p, &shown); }
   }
   uishell_page_end(l, p->root, &v->focus, p->y + l->space_l);
   scratch_end(scratch);
