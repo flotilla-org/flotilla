@@ -557,7 +557,6 @@ async fn a_store_that_refuses_a_session_fails_the_pass_until_it_takes_it() {
     let convoy = admit_convoy(
         &crew.daemon,
         flotilla_engine_convoys_testkit::convoy(
-            NAMESPACE,
             "later",
             ConvoySpec::builder().workflow_ref("test".into()).project_ref(NAMESPACE.into()).build(),
             flotilla_engine_convoys_testkit::single_agent("coder"),
