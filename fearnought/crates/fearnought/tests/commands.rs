@@ -4,8 +4,6 @@ mod common;
 
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Child, Command, Stdio};
-use std::thread;
-use std::time::Duration;
 
 use common::{test_feeder, Served, SERVER};
 use conversation_events::{read, Event};
@@ -152,10 +150,12 @@ fn a_list_names_each_conversation_and_what_it_waits_on() {
 // goes on to its timeout and says what it is waiting through.
 #[test]
 fn a_wait_outlives_its_server_and_says_so() {
-    let served = served("--thread t1");
+    let served = served("--thread t1 --history 1");
     let mut wait = command(&served, "follow", &["--until", "failed", "--timeout", "3"]);
-    let mut wait = wait.stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
-    thread::sleep(Duration::from_secs(1));
+    let mut wait = wait.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    // It shows its page once it has its place in the conversation.
+    let mut shown = BufReader::new(wait.stdout.take().unwrap());
+    assert_ne!(shown.read_line(&mut String::new()).unwrap(), 0);
     drop(served);
     let mut said = String::new();
     wait.stderr.take().unwrap().read_to_string(&mut said).unwrap();
