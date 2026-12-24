@@ -136,6 +136,9 @@ pub struct RuntimeOptions {
     /// The stores session logs ship to, by location, in place of the `[[blob_stores]]` S3
     /// stores: a harness's in-memory store.
     pub session_log_stores: Option<Vec<(String, Arc<dyn object_store::ObjectStore>)>>,
+    /// The store ended resources are archived to, by location, in place of the `[[blob_stores]]`:
+    /// a harness's in-memory store.
+    pub archive_store: Option<(String, Arc<dyn object_store::ObjectStore>)>,
     /// What `[[notify.ntfy]]` pushes are published through, in place of the host's own HTTP
     /// client: a harness's stand-in for ntfy.
     pub push_http: Option<PushHttp>,
@@ -168,6 +171,7 @@ impl Default for RuntimeOptions {
             hook_endpoint: None,
             tender_runtime: None,
             session_log_stores: None,
+            archive_store: None,
             push_http: None,
             replication_metrics: Arc::default(),
             // Codex only proactively refreshes within 5 minutes of expiry; a
@@ -556,7 +560,11 @@ impl DaemonRuntime {
                 runtime_health.clone(),
             ),
         ]);
-        if let Some((shipper, service)) = archive_shipper(&daemon, fleet_stores, &runtime_health) {
+        let archive_stores = match options.archive_store.clone() {
+            Some((location, store)) => vec![Arc::new(FleetStore::at(location, store))],
+            None => fleet_stores,
+        };
+        if let Some((shipper, service)) = archive_shipper(&daemon, archive_stores, &runtime_health) {
             tasks.push(tokio::spawn(attributed(caller("archive shipper"), shipper.run(service))));
         }
         if let Some(relay) = relay {

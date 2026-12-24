@@ -7,7 +7,7 @@
 //! host knows: the door is published to nobody, every Tender caller is refused, and only the
 //! callers on this machine are served (#5372).
 
-use std::{fmt, sync::Arc};
+use std::{collections::BTreeSet, fmt, sync::Arc};
 
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_resources::{
@@ -51,6 +51,12 @@ impl FleetMembers {
             Some(held) if !held.spec.homes.is_empty() => Ok(held.spec),
             held => Err(self.no_homes(held.as_ref())),
         })
+    }
+
+    /// Tells this host the homes its designation lists, by the name each has in the store: `None`
+    /// while it does not say, or the home of an instance it lists is not known.
+    pub fn tell_homes(&self, homes: Option<BTreeSet<String>>) {
+        self.daemon.set_fleet_homes(homes);
     }
 
     /// The people it lists, or `None` where this host holds no designation.

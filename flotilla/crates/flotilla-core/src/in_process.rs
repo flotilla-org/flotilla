@@ -821,6 +821,8 @@ pub struct InProcessDaemon {
     host_registry: flotilla_projections::host_registry::HostRegistry,
     /// The other homes linked now, for whatever waits on a home's route.
     linked_homes: tokio::sync::watch::Sender<std::collections::BTreeSet<NodeId>>,
+    /// The homes the fleet's designation lists, while every one of them is known.
+    fleet_homes: tokio::sync::watch::Sender<Option<std::collections::BTreeSet<String>>>,
     local_environment_id: EnvironmentId,
     environment_manager: Arc<EnvironmentManager>,
     turnover_report: Mutex<Option<flotilla_terminal::generation::RollReport>>,
@@ -1714,10 +1716,12 @@ impl InProcessDaemon {
         // This home retires its ended convoys as their holds release,
         drop(flotilla_engine_convoys::retire::follow(Arc::clone(&convoys), Arc::clone(&clock))?);
         // and its ended sessions as theirs release.
+        let fleet_homes = tokio::sync::watch::Sender::new(None);
         drop(flotilla_engine_convoys::session_retire::follow(
             Arc::clone(messages.sessions()),
             Arc::clone(&engine.service),
             Arc::clone(&clock),
+            fleet_homes.subscribe(),
         )?);
         let convoy_teardown: Arc<dyn flotilla_admission::ports::ConvoyTeardown> = Arc::new(CrewTeardown(Arc::clone(&crew)));
         let convoy_ensures = flotilla_admission::reconcilers::convoy_ensure::EnsureReconciler::builder()
@@ -1749,6 +1753,7 @@ impl InProcessDaemon {
                 local_host_summary,
             ),
             linked_homes: tokio::sync::watch::Sender::new(Default::default()),
+            fleet_homes,
             local_environment_id: local_environment_id.clone(),
             environment_manager: Arc::clone(&environment_manager),
             turnover_report: Mutex::new(None),
@@ -3049,6 +3054,17 @@ impl InProcessDaemon {
     pub async fn set_home_linked(&self, home: &NodeId, linked: bool) {
         self.linked_homes.send_if_modified(|homes| if linked { homes.insert(home.clone()) } else { homes.remove(home) });
         self.host_registry.set_linked(home, linked, &|event| self.event_sink.emit(event)).await;
+    }
+
+    /// Tells this host which homes its fleet's designation lists: `None` while the designation does
+    /// not say, or the home of an instance it lists is not known.
+    pub fn set_fleet_homes(&self, homes: Option<std::collections::BTreeSet<String>>) {
+        self.fleet_homes.send_if_modified(|known| std::mem::replace(known, homes.clone()) != homes);
+    }
+
+    /// The homes the fleet lists, as [`Self::set_fleet_homes`] last told of them.
+    pub fn fleet_homes(&self) -> Option<std::collections::BTreeSet<String>> {
+        self.fleet_homes.borrow().clone()
     }
 
     /// The linked homes, from now: each link or unlink of a home is a change.

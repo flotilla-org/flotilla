@@ -13,7 +13,7 @@ use bytes::Bytes;
 use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
 use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FEEDER_FULFILMENT_KIND, DUMMY_FULFILMENT_KIND};
 use flotilla_protocol::{commands::CommandValue, table::Row, CommandAction};
-use flotilla_resources::{FulfilmentKind, Host, Message, ResourceObject};
+use flotilla_resources::{FleetDesignation, FleetDesignationSpec, FulfilmentKind, Host, Message, ResourceObject, FLEET_DESIGNATION_NAME};
 use futures::stream::BoxStream;
 use object_store::{
     memory::InMemory, path::Path, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta, ObjectStore, PutMultipartOptions,
@@ -25,7 +25,7 @@ use crate::{
     message_delivery::operator_message,
     session_logs::shipped_log,
     standing_rolls::{Standing, FEEDER, TERMINAL},
-    unreadable_records::session_state,
+    unreadable_records::{rewrite, session_state},
 };
 
 /// Longer than any wait here.
@@ -133,6 +133,15 @@ struct Move {
 impl Move {
     /// The crew chosen as `choice`, whose dummy agent is configured as `agent`, running on `old`.
     async fn ready(choice: &'static str, agent: &str) -> Self {
+        Self::ready_after(choice, agent, async |old, new| (old, new)).await
+    }
+
+    /// [`Self::ready`], the two hosts first put through `before`, neither yet knowing the other.
+    async fn ready_after(
+        choice: &'static str,
+        agent: &str,
+        before: impl AsyncFnOnce(TestDaemon, TestDaemon) -> (TestDaemon, TestDaemon),
+    ) -> Self {
         let store = Arc::new(InMemory::new());
         let (old_uplink, new_uplink) = (Uplink::to(&store), Uplink::to(&store));
         let host = |name: &str, uplink: &Uplink| {
@@ -140,12 +149,21 @@ impl Move {
             let uplink: Arc<dyn ObjectStore> = Arc::new(uplink.clone());
             let agent = agent.to_owned();
             async move {
-                TestDaemon::builder().settings(&settings).agent(&agent).resync(RESYNC).tender(true).session_logs_in(uplink).start().await
+                TestDaemon::builder()
+                    .settings(&settings)
+                    .agent(&agent)
+                    .resync(RESYNC)
+                    .tender(true)
+                    .session_logs_in(uplink)
+                    .archive_store(true)
+                    .start()
+                    .await
             }
         };
         let old = host("old", &old_uplink).await;
         tokio::time::advance(Duration::from_secs(1)).await;
         let new = host("new", &new_uplink).await;
+        let (old, new) = before(old, new).await;
         TestDaemon::trust(&new, &old).await;
         new.at_least(&old.written()).await;
         old.at_least(&new.written()).await;
@@ -253,8 +271,10 @@ impl Move {
         }
         // Long enough for one typed twice to be taken up twice.
         tokio::time::sleep(LONG_TURN * 3).await;
-        let entries = self.old.fleet.rows("agent_session.log", "").await;
-        let launches: Vec<&str> =
+        // Each host logs its own launches; one that caught up from a snapshot has no log of the other's.
+        let mut entries = self.old.fleet.rows("agent_session.log", "").await;
+        entries.extend(self.new.rows("agent_session.log", "").await);
+        let launches: std::collections::BTreeSet<&str> =
             entries.iter().filter(|entry| text(entry, "cause") == "Create").map(|entry| text(entry, "name")).collect();
         let mut log = String::new();
         for launch in launches {
@@ -268,14 +288,15 @@ impl Move {
     }
 }
 
-/// The launch of `convoy`'s crew at `daemon`, other than `earlier`, once its AgentSession names its
-/// thread: its name and thread.
+/// The running launch of `convoy`'s crew at `daemon`, other than `earlier`, once its AgentSession
+/// names its thread: its name and thread.
 async fn launched(daemon: &TestDaemon, convoy: &str, earlier: &str) -> (String, String) {
     let home = daemon.home();
     let ours = |row: &Row| {
         text(row, "convoy") == convoy
             && text(row, "resource.name") != earlier
             && text(row, "resource.home") == home
+            && text(row, "state") == "Live"
             && !text(row, "thread_id").is_empty()
     };
     let session = daemon.wait_row("the crew's session identified", "agent_session", "", ours).await;
@@ -517,6 +538,171 @@ async fn a_message_taken_up_while_its_host_is_down_is_recorded_as_delivered_once
     assert_eq!(status(&role.new, "waiting").await.0, "Pending", "only its own host changes it");
     role.old.fleet = old.start().await;
     role.received_once_by(&moved, &["waiting"]).await;
+}
+
+/// Longer than an ended record is kept before it is archived and removed.
+const OVER_A_WEEK: Duration = Duration::from_secs(8 * 24 * 3600);
+
+/// `daemon`, down for longer than an ended record is kept, and back long enough to have removed
+/// what it archived.
+async fn down_for_a_week(daemon: TestDaemon) -> TestDaemon {
+    let stopped = daemon.stop().await;
+    tokio::time::advance(OVER_A_WEEK).await;
+    let daemon = stopped.start().await;
+    tokio::time::sleep(Duration::from_secs(20 * 60)).await;
+    daemon
+}
+
+/// What `daemon`'s log holds of session `name`: each entry's edge, or its cause where that is none.
+async fn logged_of(daemon: &TestDaemon, name: &str) -> Vec<String> {
+    let entries = daemon.rows("agent_session.log", "").await;
+    let of = |entry: &Row| [text(entry, "edge"), text(entry, "cause")].into_iter().find(|made| !made.is_empty()).map(str::to_owned);
+    entries.iter().filter(|entry| text(entry, "name") == name).filter_map(of).collect()
+}
+
+/// Waits until launch `launch` at `daemon` has its receipts for `count` messages.
+async fn receipted(daemon: &TestDaemon, launch: &str, count: usize) {
+    for _ in 0..3600 {
+        if logged_of(daemon, launch).await.iter().filter(|made| *made == "Receive").count() == count {
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    panic!("{launch} has not {count} receipts: {:?}", logged_of(daemon, launch).await);
+}
+
+/// Ends launch `launch`, of the crew of `convoy` at `daemon`, whose next launch takes its place.
+async fn end_launch(daemon: &TestDaemon, convoy: &str, launch: &str) {
+    assert!(daemon.end_crew(convoy, "coder"), "the crew runs");
+    daemon.wait_logged("agent_session", launch, "Ended").await;
+}
+
+/// Whether `daemon` keeps session `launch`, ended and not retired, by its log. One it no longer
+/// holds has no log.
+async fn kept(daemon: &TestDaemon, launch: &str) -> bool {
+    let logged = logged_of(daemon, launch).await;
+    logged.iter().any(|made| made == "End") && !logged.iter().any(|made| made == "Retire")
+}
+
+// Behaviour: the message's host is down for so long that it can only catch up from a snapshot, and
+// the crew's launch elsewhere, which took the message up, has ended and is due to be removed. That
+// launch is kept until the message's host has recorded the delivery, and nobody is typed it again.
+#[tokio::test(start_paused = true)]
+async fn a_launch_that_took_a_message_up_is_kept_until_the_messages_host_has_recorded_it() {
+    let mut role = Move::ready(TERMINAL, LONG_TURNS).await;
+    let home = role.old.kind.clone();
+    let (first, _) = role.launched(&role.old.fleet).await;
+    role.queue_behind_a_turn(&["waiting"]).await;
+    role.roll().await;
+    let (moved, _) = role.launched(&role.new).await;
+    let old = role.old.fleet.stop().await;
+    let taken = |bytes: &[u8]| String::from_utf8_lossy(bytes).contains(&said("waiting"));
+    shipped_log(&role.new, "claude-code", &thread_of(&moved), |generation| taken(&generation.bytes)).await;
+    end_launch(&role.new, &role.convoy, &moved).await;
+    role.new = down_for_a_week(role.new).await;
+    assert!(kept(&role.new, &moved).await, "{:?}", logged_of(&role.new, &moved).await);
+
+    role.old.fleet = old.start().await;
+    assert_eq!(text(&role.settled("waiting").await, "receiver_id"), moved);
+    assert!(!logged_of(&role.old.fleet, &moved).await.contains(&"Create".to_owned()), "old caught up from a snapshot");
+    role.roll_onto(&home).await;
+    role.launched_after(&role.old.fleet, &first).await;
+    role.received_once_by(&moved, &["waiting"]).await;
+
+    role.new.wait_logged("agent_session", &moved, "Retired").await;
+    let _old = role.old.fleet.stop().await;
+    role.new = down_for_a_week(role.new).await;
+    assert_eq!(logged_of(&role.new, &moved).await, Vec::<String>::new(), "it is archived and removed");
+}
+
+// Behaviour: the same, of a launch still running, whose receipt is the last thing it wrote.
+#[tokio::test(start_paused = true)]
+async fn a_message_a_running_launch_took_up_last_is_known_to_a_host_that_catches_up_from_a_snapshot() {
+    // A turn outlasts the rest of the week and the time between archiving a record and removing it.
+    let turns = "turn_delay_ms = 3_600_000\nhooks_per_turn = 2.0\nhooks_per_turn_median = 2.0";
+    let mut removed = String::new();
+    let mut role = Move::ready_after(TERMINAL, turns, async |old, new| {
+        let convoy = new.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+        (removed, _) = launched(&new, &convoy, "").await;
+        end_launch(&new, &convoy, &removed).await;
+        new.wait_logged("agent_session", &removed, "Retired").await;
+        let (old, new) = (old.stop().await, new.stop().await);
+        tokio::time::advance(Duration::from_secs(7 * 24 * 3600 - 75 * 60)).await;
+        (old.start().await, new.start().await)
+    })
+    .await;
+    role.launched(&role.old.fleet).await;
+    // Its work done, the crew sits idle: its next launch starts with no turn of its own.
+    tokio::time::sleep(Duration::from_secs(70 * 60)).await;
+    role.queue_behind_a_turn(&["taken-up", "waiting"]).await;
+    role.roll().await;
+    let (running, _) = role.launched(&role.new).await;
+    assert!(!logged_of(&role.new, &removed).await.is_empty(), "nothing is removed while old is up");
+    let old = role.old.fleet.stop().await;
+    receipted(&role.new, &running, 1).await;
+    tokio::time::sleep(Duration::from_secs(30 * 60)).await;
+    assert_eq!(logged_of(&role.new, &running).await.last().map(String::as_str), Some("Receive"));
+    assert_eq!(logged_of(&role.new, &removed).await, Vec::<String>::new(), "new has removed a record since old was up");
+
+    role.old.fleet = old.start().await;
+    assert_eq!(text(&role.settled("waiting").await, "receiver_id"), running);
+    assert!(!logged_of(&role.old.fleet, &running).await.contains(&"Create".to_owned()), "old caught up from a snapshot");
+}
+
+// Behaviour: a launch kept for a message whose host is down is let go once the fleet no longer lists
+// that host, and not while it does.
+#[tokio::test(start_paused = true)]
+async fn a_launch_kept_for_a_host_that_is_down_is_let_go_once_the_fleet_no_longer_lists_that_host() {
+    let mut role = Move::ready(TERMINAL, LONG_TURNS).await;
+    role.launched(&role.old.fleet).await;
+    role.queue_behind_a_turn(&["waiting"]).await;
+    role.roll().await;
+    let (moved, _) = role.launched(&role.new).await;
+    let _old = role.old.fleet.stop().await;
+    receipted(&role.new, &moved, 1).await;
+    end_launch(&role.new, &role.convoy, &moved).await;
+    role.new = down_for_a_week(role.new).await;
+    assert!(kept(&role.new, &moved).await, "{:?}", logged_of(&role.new, &moved).await);
+
+    let own = role.new.account_tender().identity().await.fingerprint.0;
+    let held = role.new.get::<FleetDesignation>(FLEET_DESIGNATION_NAME).await.expect("the designation").spec;
+    role.new.apply::<FleetDesignation>(FLEET_DESIGNATION_NAME, FleetDesignationSpec { homes: vec![own], ..held }).await;
+    role.new.wait_logged("agent_session", &moved, "Retired").await;
+    role.new = down_for_a_week(role.new).await;
+    assert_eq!(logged_of(&role.new, &moved).await, Vec::<String>::new(), "it is archived and removed");
+}
+
+// Behaviour: a list of the fleet's homes that names none, is not there or does not read says nothing
+// of who has left: a launch kept for a host that is down stays.
+#[tokio::test(start_paused = true)]
+async fn a_launch_kept_for_a_host_that_is_down_stays_while_the_fleets_homes_are_not_known() {
+    let mut role = Move::ready(TERMINAL, LONG_TURNS).await;
+    role.launched(&role.old.fleet).await;
+    role.queue_behind_a_turn(&["waiting"]).await;
+    role.roll().await;
+    let (moved, _) = role.launched(&role.new).await;
+    let _old = role.old.fleet.stop().await;
+    receipted(&role.new, &moved, 1).await;
+    end_launch(&role.new, &role.convoy, &moved).await;
+
+    let own = role.new.account_tender().identity().await.fingerprint.0;
+    let names_none = "DELETE FROM fleet_designation_homes;".to_owned();
+    // It would name `new` alone, but this build can't read a cache without its credentials.
+    let unreadable = format!(
+        "INSERT INTO fleet_designation_homes SELECT id, '{own}' FROM fleet_designation;
+         PRAGMA ignore_check_constraints = ON;
+         UPDATE fleet_designation SET image_cache_repository = 'registry.example.test/cache', image_cache_pull_credential = NULL;"
+    );
+    let missing = "DELETE FROM fleet_designation_homes; DELETE FROM fleet_designation;".to_owned();
+    for (list, what) in [(names_none, "names no homes"), (unreadable, "does not read"), (missing, "is not there")] {
+        let (dir, stopped) = (role.new.config_dir(), role.new.stop().await);
+        rewrite(&dir, &list);
+        role.new = stopped.start().await;
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        assert!(kept(&role.new, &moved).await, "the list {what}: {:?}", logged_of(&role.new, &moved).await);
+        let held = role.new.rows("unreadable", "").await;
+        assert_eq!(held.iter().any(|row| text(row, "kind") == "FleetDesignation"), what == "does not read", "{held:?}");
+    }
 }
 
 // Behaviour: the new host restarts with a message typed and not yet taken up: it is not typed again.

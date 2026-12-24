@@ -119,6 +119,12 @@ fn write(dir: &std::path::Path, name: &str, later: Later<'_>) {
     store.commit().expect("commit");
 }
 
+/// Runs `sql` on the store of the stopped daemon under `dir`.
+pub(crate) fn rewrite(dir: &std::path::Path, sql: &str) {
+    let store = Connection::open(decided(dir).expect("the decided store")).expect("open the decided store");
+    store.execute_batch(sql).expect("the store is rewritten");
+}
+
 /// Writes `state` as the state of session `name` in the store of the stopped daemon under `dir`: the
 /// one it had. No build reads `zz`.
 pub(crate) fn session_state(dir: &std::path::Path, name: &str, state: &str) -> String {
