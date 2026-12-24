@@ -89,6 +89,16 @@ impl DummyEnvironmentFactory {
         self.provider.fail_commands(environment, naming, times)
     }
 
+    /// See [`DummyEnvironmentProvider::hang_commands`].
+    pub fn hang_commands(&self, environment: &str, naming: &str) -> bool {
+        self.provider.hang_commands(environment, naming)
+    }
+
+    /// See [`DummyEnvironmentProvider::silence_agent`].
+    pub fn silence_agent(&self, environment: &str, silent: bool) -> bool {
+        self.provider.silence_agent(environment, silent)
+    }
+
     /// Act as the vendor: see [`DummyEnvironmentProvider::refuse_provisioning`].
     pub fn refuse_provisioning(&self, refuse: bool) {
         self.provider.refuse_provisioning(refuse);

@@ -15,7 +15,7 @@ use flotilla_provisioning::engine::controller::Backing;
 use flotilla_resources::{environment_records::EnvironmentRecord, DockerEnvironmentSpec};
 use tracing::{debug, info, warn};
 
-use super::docker::{probe_provisioned_environment, verify_declared_agent_adapters};
+use super::docker::{find_unanswered_tools, probe_provisioned_environment, verify_declared_agent_adapters};
 use super::provider_path::{provision, Occasion};
 use super::state::{canonical_runtime_host_id, ControllerRuntimeState};
 use crate::environment_tools::RUSTC_LINKER_WRAPPER;
@@ -101,7 +101,11 @@ async fn reconcile_environments(state: &Arc<ControllerRuntimeState>, namespace: 
             continue;
         }
         let state = Arc::clone(state);
-        cloud_jobs.push((environment.name.clone(), async move { reconcile_cloud_environment(&state, &environment).await }));
+        cloud_jobs.push((environment.name.clone(), async move {
+            let look = state.environment_look(&EnvironmentId::new(&environment.name));
+            let _looking = look.lock().await;
+            reconcile_cloud_environment(&state, &environment).await
+        }));
     }
     // Start cloud work before any Docker inventory/SSH awaits. Dropping this
     // JoinSet aborts its coordinator, which in turn aborts its active jobs.
@@ -174,12 +178,12 @@ async fn reconcile_environments(state: &Arc<ControllerRuntimeState>, namespace: 
         futures::future::join_all(reconciliations.into_iter().map(|(environment, env_id, container_id, handle, receives_host_tools)| {
             let state = Arc::clone(state);
             async move {
-                match tokio::time::timeout(
-                    ENVIRONMENT_ADOPTION_TIMEOUT,
-                    reconcile_provisioned_environment(&state, environment, env_id.clone(), container_id, handle, receives_host_tools),
-                )
-                .await
-                {
+                let look = state.environment_look(&env_id);
+                let looked = async {
+                    let _looking = look.lock().await;
+                    reconcile_provisioned_environment(&state, environment, env_id.clone(), container_id, handle, receives_host_tools).await
+                };
+                match tokio::time::timeout(ENVIRONMENT_ADOPTION_TIMEOUT, looked).await {
                     Ok(result) => result,
                     Err(_) => Err(format!(
                         "environment {env_id} adoption timed out after {}s; will retry",
@@ -309,10 +313,11 @@ pub(super) async fn reconcile_provisioned_environment(
     // A container whose agent did not answer adoption gets its tools and its daemon forward
     // once it does: the pass reports why they wait. Adoption delivers only what provisioning
     // did: a provider that takes no host tools got neither tools nor a crew socket.
-    let agent = handle.agent();
-    let agent_unready = agent.ready().await.err();
-    let agent_ready = agent_unready.is_none();
-    if agent_ready && receives_host_tools {
+    let (agent, agent_unready) = match handle.reach_agent().await {
+        Ok(agent) => (Some(agent), None),
+        Err(reason) => (None, Some(reason)),
+    };
+    if let Some(agent) = agent.as_ref().filter(|_| receives_host_tools) {
         let context = super::docker::DockerToolContext { state, host_ref: &spec.host_ref, jobs: tokio::sync::OnceCell::new() };
         let tools = state.environment_tools.prepare(crate::environment_tools::DOCKER_PROVIDER_KIND, env_id.as_str(), &context).await?;
         agent.push_tools(&tools).await?;
@@ -324,13 +329,14 @@ pub(super) async fn reconcile_provisioned_environment(
         sockets.prepare(env_id.clone()).await?;
     }
     // Restores the forward a restarted flotillad lost, so running crews' HTTP hooks resume.
-    if agent_ready {
+    if let Some(agent) = &agent {
         if let Err(error) = super::daemon_http::serve_daemon_http(state, &env_id, agent.as_ref()).await {
             warn!(environment = %env_id, %error, "daemon forward unavailable; will retry");
         }
     }
 
-    if state.daemon.environment_registry_for_environment(&env_id).is_none() {
+    let taken_up = state.daemon.environment_registry_for_environment(&env_id).is_none();
+    if taken_up {
         // Its backing was observed running, so its crew runs: whatever fails here is unknown,
         // and the next pass looks again.
         if let Err(error) = register_running_environment(state, &env_id, spec, &handle).await {
@@ -339,9 +345,15 @@ pub(super) async fn reconcile_provisioned_environment(
         info!(environment = %env_id, container = %container_id, "restored provisioned environment registration");
     }
     state.adopt_provisioned_environment(container_id, handle).await;
-    if agent_ready {
+    if taken_up {
+        state.environment_taken_up(&env_id);
+    }
+    if agent.is_some() {
         // No receiver is no delivery to wake.
         let _ = state.agents_answering.send(env_id.clone());
+    }
+    if !taken_up {
+        find_unanswered_tools(state, &env_id).await;
     }
     Ok(agent_unready
         .map(|reason| format!("environment {env_id}: its agent is not ready ({reason}); its host tools and daemon forward wait for it")))
@@ -355,9 +367,12 @@ async fn register_running_environment(
     spec: &DockerEnvironmentSpec,
     handle: &EnvironmentHandle,
 ) -> Result<(), String> {
-    let probed = probe_provisioned_environment(state, env_id, handle).await?.whole()?;
-    if let Err(error) = verify_declared_agent_adapters(spec, &probed.registry) {
-        warn!(environment = %env_id, %error, "a running environment seems to lack a declared agent adapter; it is taken up all the same");
+    let probed = probe_provisioned_environment(state, env_id, handle).await?.with_sessions()?;
+    // What gave no answer is unknown, not missing.
+    if probed.bag.unanswered().is_empty() {
+        if let Err(error) = verify_declared_agent_adapters(spec, &probed.registry) {
+            warn!(environment = %env_id, %error, "a running environment seems to lack a declared agent adapter; it is taken up all the same");
+        }
     }
     state
         .daemon
@@ -395,11 +410,16 @@ async fn reconcile_cloud_environment(state: &Arc<ControllerRuntimeState>, enviro
             // Suspended while its crew waits: a delivery resumes it.
             observed if super::suspension::suspended(handle.as_ref(), &observed) => Ok(()),
             ObservationState::Running => {
-                if cached.is_none() {
+                if cached.is_some() {
+                    find_unanswered_tools(state, &id).await;
+                } else {
                     if let Err(error) = provision(state, &environment.name, &environment.spec, Occasion::Again).await {
                         warn!(environment = %environment.name, %error, "cloud sandbox adoption failed; will retry");
                         return Err(error.to_string());
                     }
+                    state.environment_taken_up(&id);
+                    // Its provider hands it over with its agent answering.
+                    let _ = state.agents_answering.send(id.clone());
                 }
                 let health = handle.detect_readiness().await;
                 let ready = matches!(health, flotilla_environment::environment::ProviderReadiness::Ready);

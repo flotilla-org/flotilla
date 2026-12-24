@@ -162,7 +162,7 @@ impl DockerEnvironmentProvider {
                 .map_err(|error| format!("remove interrupted launch's container {name}: {error}"))?;
             // Its agent directory is this launch's, and stays for the relaunch.
             if let Some(cell) = self.inner.agents.lock().await.remove(backing) {
-                if let Some(lease) = cell.get() {
+                if let Some(lease) = cell.lease.get() {
                     lease.supervisor.abort();
                 }
             }
@@ -192,14 +192,21 @@ const AGENT_IMAGE_BASE_REPOSITORY: &str = "flotilla-agent-base";
 type ConnectorFactory = dyn Fn(&Path) -> Arc<dyn AgentConnector> + Send + Sync;
 #[cfg(unix)]
 struct AgentLease {
-    directory: PathBuf,
     runner: Arc<AgentRunner>,
     supervisor: tokio::task::JoinHandle<()>,
 }
-/// One container's agent, empty until it first answers. The provider and every handle to the
-/// container share it, so a handle made while the agent was slow has it once a later listing does.
+/// One container's agent, its lease empty until it first answers. The provider and every handle to
+/// the container share it, so a handle made while the agent was slow has it once another reaches it.
 #[cfg(unix)]
-type AgentCell = Arc<tokio::sync::OnceCell<Arc<AgentLease>>>;
+#[derive(Default)]
+struct ContainerAgent {
+    /// The host's side of the container's `/run/drydock`; none in a container this provider's
+    /// daemon does not own, whose agent it never reaches.
+    directory: Option<PathBuf>,
+    lease: tokio::sync::OnceCell<Arc<AgentLease>>,
+}
+#[cfg(unix)]
+type AgentCell = Arc<ContainerAgent>;
 
 /// A container's root. Its agent runs as the crew's user, who cannot make a directory in the
 /// image's own.
@@ -238,7 +245,7 @@ impl CommandRewrite for ContainerRunner {
     const REFUSED: &'static [RefusableCall] = &[];
 
     fn inner(&self) -> &dyn CommandRunner {
-        match self.agent.get() {
+        match self.agent.lease.get() {
             Some(lease) => lease.runner.as_ref(),
             None => &self.exec,
         }
@@ -422,11 +429,7 @@ impl EnvironmentProvider for DockerEnvironmentProvider {
                     },
                 )
                 .await?;
-            let result = async {
-                let lease = self.inner.agent_for(&id, handle.backing_id(), &directory).await?;
-                lease.runner.push_tools(&opts.tools).await
-            }
-            .await;
+            let result = async { handle.reach_agent().await?.push_tools(&opts.tools).await }.await;
             if let Err(error) = result {
                 let _ = self.inner.destroy(handle.backing_id()).await;
                 return Err(super::EnvironmentProvisionError::Failed(error));
@@ -443,8 +446,6 @@ impl EnvironmentProvider for DockerEnvironmentProvider {
         .await?;
 
         let mut handles = Vec::new();
-        #[cfg(unix)]
-        let mut adoption = tokio::task::JoinSet::new();
         for line in output.lines() {
             let parts: Vec<&str> = line.splitn(4, '\t').collect();
             if parts.len() < 4 {
@@ -472,42 +473,8 @@ impl EnvironmentProvider for DockerEnvironmentProvider {
                     return Err(format!("failed to parse provisioned mount metadata for container {container_name}: {err}"));
                 }
             };
-            // Another daemon on this host (a canary, say) shares Docker; its containers'
-            // agent directories lie outside this provider's runtime root, and are never adopted.
             #[cfg(unix)]
-            let agent_mount = provisioned_mounts
-                .iter()
-                .find(|mount: &&ProvisionedMount| mount.environment_path.as_path() == Path::new("/run/drydock"))
-                .filter(|mount| {
-                    let owned =
-                        mount.host_path.as_path().parent().and_then(Path::parent) == Some(self.inner.agent_settings.runtime_root.as_path());
-                    if !owned {
-                        tracing::debug!(container = %container_name, agent = %mount.host_path, "not adopting another daemon's container");
-                    }
-                    owned
-                });
-            #[cfg(unix)]
-            let agent = match agent_mount {
-                Some(_) => self.inner.agent_cell(&backing_id).await,
-                None => AgentCell::default(),
-            };
-            #[cfg(unix)]
-            if let Some(mount) = agent_mount {
-                let directory = mount.host_path.as_path().parent().map(Path::to_path_buf);
-                let inner = self.inner.clone();
-                let (backing, id, index) = (backing_id.clone(), env_id.clone(), handles.len());
-                adoption.spawn(async move {
-                    let result = async {
-                        let directory = directory.ok_or("invalid agent mount")?;
-                        if !matches!(provider_observation(inner.runner.as_ref(), &backing).await?.state, super::ObservationState::Running) {
-                            return Ok(());
-                        }
-                        inner.agent_for(&EnvironmentId::new(id), &backing, &directory).await.map(drop)
-                    }
-                    .await;
-                    (index, result)
-                });
-            }
+            let agent = self.inner.agent_cell(&backing_id, &provisioned_mounts).await;
             handles.push(self.inner.provisioned_environment(
                 EnvironmentId::new(env_id),
                 ImageId::new(image),
@@ -521,21 +488,10 @@ impl EnvironmentProvider for DockerEnvironmentProvider {
         }
 
         #[cfg(unix)]
-        while let Some(result) = adoption.join_next().await {
-            match result {
-                Ok((_, Ok(()))) => {}
-                Ok((_, Err(error))) if error.starts_with("guest platform ") => return Err(error),
-                Ok((index, Err(error))) => {
-                    tracing::warn!(container = %handles[index].backing_id(), %error, "agent adoption failed; retaining Docker fallback")
-                }
-                Err(error) => tracing::warn!(%error, "agent adoption task failed; retaining Docker fallback"),
-            }
-        }
-        #[cfg(unix)]
         self.inner.agents.lock().await.retain(|backing, cell| {
             let present = handles.iter().any(|handle| handle.backing_id() == backing);
             if !present {
-                if let Some(lease) = cell.get() {
+                if let Some(lease) = cell.lease.get() {
                     lease.supervisor.abort();
                 }
             }
@@ -788,9 +744,11 @@ impl DockerEnvironmentProviderInner {
         let removed = self.agents.lock().await.remove(container_name);
         #[cfg(unix)]
         if let Some(cell) = removed {
-            if let Some(lease) = cell.get() {
+            if let Some(lease) = cell.lease.get() {
                 lease.supervisor.abort();
-                self.remove_agent_directory(&lease.directory).await;
+            }
+            if let Some(directory) = &cell.directory {
+                self.remove_agent_directory(directory).await;
             }
         }
         Ok(())
@@ -870,10 +828,19 @@ impl ProvisionedEnvironment for DockerProvisionedEnvironment {
     }
     fn agent(&self) -> Arc<dyn super::VesselAgent> {
         #[cfg(unix)]
-        if let Some(lease) = self.agent.get() {
+        if let Some(lease) = self.agent.lease.get() {
             return Arc::new(Arc::clone(&lease.runner));
         }
         Arc::new(super::vessel_ops::UnavailableAgent(format!("container {} has no live vessel agent", self.container_name)))
+    }
+    async fn reach_agent(&self) -> Result<Arc<dyn super::VesselAgent>, String> {
+        #[cfg(unix)]
+        if let Some(directory) = &self.agent.directory {
+            self.inner.agent_for(&self.id, &self.backing_id, directory, &self.agent).await?;
+        }
+        let agent = self.agent();
+        agent.ready().await?;
+        Ok(agent)
     }
     fn fallback_runner(&self) -> Option<Arc<dyn CommandRunner>> {
         Some(Arc::new(DockerEnvironmentRunner::new(self.container_name.clone(), self.inner.runner.clone())))
@@ -1290,7 +1257,7 @@ impl DockerEnvironmentProvider {
         };
 
         #[cfg(unix)]
-        let agent = self.inner.agent_cell(&backing_id).await;
+        let agent = self.inner.agent_cell(&backing_id, &provisioned_mounts).await;
         Ok(self.inner.provisioned_environment(
             id,
             image.clone(),
@@ -1568,8 +1535,23 @@ impl DockerEnvironmentProviderInner {
             .map(|_| ())
     }
 
-    async fn agent_cell(&self, container: &str) -> AgentCell {
-        self.agents.lock().await.entry(container.into()).or_default().clone()
+    async fn agent_cell(&self, container: &str, mounts: &[ProvisionedMount]) -> AgentCell {
+        let Some(directory) = self.agent_directory(container, mounts) else { return AgentCell::default() };
+        let agent = || Arc::new(ContainerAgent { directory: Some(directory.to_path_buf()), ..ContainerAgent::default() });
+        self.agents.lock().await.entry(container.into()).or_insert_with(agent).clone()
+    }
+
+    /// The host directory of `container`'s agent, by its `mounts`. Another daemon on this host (a
+    /// canary, say) shares Docker; its containers' agent directories lie outside this provider's
+    /// runtime root, and are never adopted.
+    fn agent_directory<'a>(&self, container: &str, mounts: &'a [ProvisionedMount]) -> Option<&'a Path> {
+        let mount = mounts.iter().find(|mount| mount.environment_path.as_path() == Path::new("/run/drydock"))?;
+        let directory = mount.host_path.as_path().parent()?;
+        let owned = directory.parent() == Some(self.agent_settings.runtime_root.as_path());
+        if !owned {
+            tracing::debug!(%container, agent = %mount.host_path, "not adopting another daemon's container");
+        }
+        owned.then_some(directory)
     }
 
     async fn agent_for(
@@ -1577,9 +1559,10 @@ impl DockerEnvironmentProviderInner {
         environment: &EnvironmentId,
         container: &str,
         directory: &Path,
-    ) -> Result<Arc<AgentLease>, String> {
-        let cell = self.agent_cell(container).await;
-        let lease = cell
+        agent: &ContainerAgent,
+    ) -> Result<(), String> {
+        agent
+            .lease
             .get_or_try_init(|| async {
                 let executable = if self.connector.is_none() {
                     let tools = crate::guest_tools::GuestTools::installed(&crate::guest_tools::linux_amd64())?;
@@ -1656,10 +1639,10 @@ impl DockerEnvironmentProviderInner {
                         delay = (delay * 2).min(Duration::from_secs(60));
                     }
                 });
-                Ok::<_, String>(Arc::new(AgentLease { directory: directory.into(), runner: agent, supervisor }))
+                Ok::<_, String>(Arc::new(AgentLease { runner: agent, supervisor }))
             })
-            .await?;
-        Ok(lease.clone())
+            .await
+            .map(drop)
     }
 }
 
@@ -2217,14 +2200,15 @@ mod adoption_tests {
             }));
         let handles = provider.list().await.unwrap();
         assert_eq!(handles.len(), 4);
-        assert!(handles.iter().find(|h| h.id().as_str() == "foreign").unwrap().agent().ready().await.is_err());
-        assert!(connected.lock().unwrap().iter().all(|socket| socket.starts_with(root.path())), "{connected:?}");
-        assert!(handles.iter().find(|h| h.id().as_str() == "bad").unwrap().agent().ready().await.is_err());
+        assert!(connected.lock().unwrap().is_empty(), "a listing reaches no agent");
+        assert!(handles.iter().find(|h| h.id().as_str() == "foreign").unwrap().reach_agent().await.is_err());
+        assert!(handles.iter().find(|h| h.id().as_str() == "bad").unwrap().reach_agent().await.is_err());
         let old = handles.iter().find(|h| h.id().as_str() == "pre-agent").unwrap();
-        assert!(old.agent().ready().await.is_err());
+        assert!(old.reach_agent().await.is_err());
         assert!(old.provisioned_mounts().is_empty());
         let healthy = handles.iter().find(|h| h.id().as_str() == "healthy").unwrap();
-        assert!(healthy.agent().ready().await.is_ok());
+        assert!(healthy.reach_agent().await.is_ok());
+        assert!(connected.lock().unwrap().iter().all(|socket| socket.starts_with(root.path())), "{connected:?}");
         let starts = engine.starts.load(Ordering::SeqCst);
         tokio::time::sleep(Duration::from_millis(2200)).await;
         assert_eq!(engine.starts.load(Ordering::SeqCst), starts, "healthy agents need no repeated Docker exec");
@@ -2239,9 +2223,9 @@ mod adoption_tests {
         .unwrap();
     }
 
-    // An agent that does not answer the first listing and answers a later one serves the handle, the
-    // runner and the environment already held from the first, with the container's own variables. A
-    // sibling's agent is unaffected throughout.
+    // An agent that does not answer the first handle to reach for it, and answers a later one, serves
+    // the first and the runner already taken from it, with the container's own variables. A sibling's
+    // agent is unaffected throughout.
     #[tokio::test(start_paused = true)]
     async fn an_agent_that_answers_late_serves_the_handles_already_held() {
         let root = tempfile::tempdir().unwrap();
@@ -2262,12 +2246,12 @@ mod adoption_tests {
             }));
         let held = provider.list().await.unwrap();
         let runner = held[0].runner();
-        assert!(held[0].agent().ready().await.is_err());
-        assert!(held[1].agent().ready().await.is_ok(), "a sibling's agent does not wait on it");
+        assert!(held[0].reach_agent().await.is_err());
+        assert!(held[1].reach_agent().await.is_ok(), "a sibling's agent does not wait on it");
         assert_eq!(runner.run("printenv", &["HOME"], Path::new("/"), &ChannelLabel::Default).await.unwrap(), "through docker exec");
 
         slow.restart();
-        provider.list().await.unwrap();
+        provider.list().await.unwrap()[0].reach_agent().await.expect("the agent answers now");
         held[0].agent().ready().await.expect("the handle held from the first listing has the agent");
         for runner in [runner, held[0].agent().commands()] {
             assert_eq!(runner.run("printenv", &["HOME"], Path::new("/"), &ChannelLabel::Default).await.unwrap(), "/tmp\n");
@@ -2291,7 +2275,7 @@ mod adoption_tests {
             .with_agent_connector(Arc::new(move |_| shared.clone()));
         let mut readiness = provider.agent_readiness().expect("Docker supervises its agents");
         let handles = provider.list().await.unwrap();
-        assert!(handles[0].agent().ready().await.is_ok());
+        assert!(handles[0].reach_agent().await.is_ok());
         memory.stop();
         tokio::time::sleep(Duration::from_secs(10)).await;
         assert!(readiness.try_recv().is_err(), "an agent down is not ready");
@@ -2314,31 +2298,30 @@ mod adoption_tests {
     #[tokio::test(start_paused = true)]
     async fn stalled_hello_does_not_serialize_other_vessels() {
         let root = tempfile::tempdir().unwrap();
+        let engine = Arc::new(Inventory::default());
         for id in ["slow", "healthy"] {
+            std::fs::create_dir_all(root.path().join(id).join("guest")).unwrap();
             std::fs::create_dir_all(root.path().join(id).join("host")).unwrap();
+            engine.rows.lock().unwrap().push((id.into(), root.path().join(id).join("guest")));
         }
         let entered = Arc::new(tokio::sync::Notify::new());
         let gate = entered.clone();
         let memory = MemoryAgent::new();
-        let provider = DockerEnvironmentProvider::new(Arc::new(Inventory::default())).with_agent_connector(Arc::new(move |socket| {
-            if socket.to_string_lossy().contains("slow") {
-                Arc::new(GatedConnector { entered: gate.clone() })
-            } else {
-                memory.clone()
-            }
-        }));
-        let inner = provider.inner.clone();
-        let slow_directory = root.path().join("slow");
-        let slow = tokio::spawn(async move { inner.agent_for(&EnvironmentId::new("slow"), "slow", &slow_directory).await });
+        let provider = DockerEnvironmentProvider::new(engine)
+            .with_agent_settings(DockerAgentSettings { runtime_root: root.path().into(), executable: root.path().join("agent") })
+            .with_agent_connector(Arc::new(move |socket| {
+                if socket.to_string_lossy().contains("slow") {
+                    Arc::new(GatedConnector { entered: gate.clone() })
+                } else {
+                    memory.clone()
+                }
+            }));
+        let handles = provider.list().await.unwrap();
+        let stuck = Arc::clone(&handles[0]);
+        let slow = tokio::spawn(async move { stuck.reach_agent().await.map(drop) });
         entered.notified().await;
-        let healthy = tokio::time::timeout(
-            Duration::from_secs(1),
-            provider.inner.agent_for(&EnvironmentId::new("healthy"), "healthy", &root.path().join("healthy")),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        healthy.runner.healthy().await.unwrap();
+        let healthy = tokio::time::timeout(Duration::from_secs(1), handles[1].reach_agent()).await.unwrap().unwrap();
+        healthy.ready().await.unwrap();
         slow.abort();
     }
 }

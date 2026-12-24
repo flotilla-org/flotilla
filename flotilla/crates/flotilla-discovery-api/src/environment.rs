@@ -2,7 +2,10 @@
 use crate::UnmetRequirement;
 use flotilla_paths::path_context::{DaemonHostPath, ExecutionEnvironmentPath};
 use flotilla_resources::ForgeSpec;
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::{BTreeSet, HashMap},
+    path::PathBuf,
+};
 
 // ---------------------------------------------------------------------------
 // Environment assertion types
@@ -105,6 +108,9 @@ pub struct EnvironmentBag {
     // Only provisioned discovery supplies this baseline. Keep its provenance
     // separate from observations subsequently merged into the bag.
     provisioned_environment: Option<HashMap<String, String>>,
+    /// The probes, as [`HostDetector::describe`](crate::HostDetector::describe) names them, that
+    /// have not answered: what they look for is unknown, not missing.
+    unanswered: BTreeSet<String>,
 }
 
 impl EnvironmentBag {
@@ -115,7 +121,7 @@ impl EnvironmentBag {
     /// Construct a bag with the configured baseline for provisioned discovery.
     /// Subsequent observations do not replace this baseline.
     pub fn provisioned(environment: HashMap<String, String>) -> Self {
-        Self { assertions: Vec::new(), provisioned_environment: Some(environment) }
+        Self { assertions: Vec::new(), provisioned_environment: Some(environment), unanswered: BTreeSet::new() }
     }
 
     /// Public read access to the raw assertions, for conversion to protocol types.
@@ -155,6 +161,17 @@ impl EnvironmentBag {
         } else {
             UnmetRequirement::MissingBinary(binary.to_owned())
         }
+    }
+
+    /// This bag with `probes` as the ones that have not answered.
+    pub fn with_unanswered(mut self, probes: BTreeSet<String>) -> Self {
+        self.unanswered = probes;
+        self
+    }
+
+    /// The probes that have not answered.
+    pub fn unanswered(&self) -> &BTreeSet<String> {
+        &self.unanswered
     }
 
     pub fn find_binary(&self, name: &str) -> Option<&ExecutionEnvironmentPath> {

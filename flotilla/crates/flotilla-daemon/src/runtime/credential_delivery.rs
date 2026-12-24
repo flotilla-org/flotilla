@@ -82,6 +82,9 @@ struct Pending {
     all: bool,
     /// The environments an event named.
     environments: BTreeSet<String>,
+    /// The running environments this daemon has taken up since, whose crews' credentials it
+    /// prepares again whatever their backoff.
+    taken_up: BTreeSet<String>,
     /// The projects whose membership may have changed.
     projects: BTreeSet<String>,
     /// A credential definition changed: every environment again.
@@ -118,6 +121,13 @@ impl CredentialEvents {
         self.record(|pending| pending.codex_rotated = true);
     }
 
+    /// This daemon has taken running environment `environment` up.
+    pub(super) fn taken_up(&self, environment: &flotilla_protocol::EnvironmentId) {
+        self.record(|pending| {
+            pending.taken_up.insert(environment.to_string());
+        });
+    }
+
     /// Delivers `environment` now, whatever its backoff, and answers how that went. It runs here,
     /// in the caller's task, waiting only for an earlier delivery to the same environment. Fails
     /// when no controller is built to deliver.
@@ -149,6 +159,18 @@ impl Failure {
         });
         Self { attempts, next_at }
     }
+}
+
+/// Why an environment is delivered to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Occasion {
+    /// This daemon started, or took the environment up: its running crews' GitHub App tokens are
+    /// prepared again.
+    TakenUp,
+    /// Something it depends on changed, or its retry fell due.
+    Event,
+    /// Crew operations or a person asked, and are told how it went.
+    Request,
 }
 
 /// One environment's wanted delivery, from the crews standing on it.
@@ -247,7 +269,7 @@ impl CredentialDelivery {
             Ok(listed) => *self.deliveries.grants.lock().await = Some(listed),
             Err(error) => warn!(%error, "credential delivery could not read the credential grants; their watch reads them when it opens"),
         }
-        let result = self.deliveries.deliver_every(true).instrument(info_span!("credential_delivery.start")).await;
+        let result = self.deliveries.deliver_every(Occasion::TakenUp).instrument(info_span!("credential_delivery.start")).await;
         self.tell_refresh_failures().await;
         result
     }
@@ -318,14 +340,19 @@ impl CredentialDelivery {
         // backoff; every card when every environment is delivered or the Codex login rotated.
         let mut cards = std::mem::take(&mut pending.cards);
         cards.every |= pending.all || pending.definitions || pending.codex_rotated;
-        cards.environments.extend(environments.iter().cloned());
+        cards.environments.extend(environments.iter().chain(&pending.taken_up).cloned());
+        for environment in &pending.taken_up {
+            environments.remove(environment);
+            locked(&self.deliveries.failures).remove(environment);
+        }
+        let adopted = self.deliveries.deliver_named(&pending.taken_up, Occasion::TakenUp).await;
         // Every environment only for a fleet-wide trigger: the start of a watch that may have
         // missed changes, or a definition changing.
         let result = if pending.all || pending.definitions {
             if pending.definitions {
                 locked(&self.deliveries.failures).clear();
             }
-            self.deliveries.deliver_every(false).await
+            self.deliveries.deliver_every(Occasion::Event).await
         } else if !environments.is_empty() {
             // An event retries an environment that gave up; one in backoff waits for it.
             let due: BTreeSet<String> = {
@@ -338,7 +365,7 @@ impl CredentialDelivery {
             if due.is_empty() {
                 Ok(())
             } else {
-                self.deliveries.deliver_named(&due).await
+                self.deliveries.deliver_named(&due, Occasion::Event).await
             }
         } else {
             Ok(())
@@ -357,7 +384,7 @@ impl CredentialDelivery {
             warn!(%error, "failed to refresh session capability cards");
         }
         self.tell_refresh_failures().instrument(info_span!("credential_delivery.refresh_failures")).await;
-        result
+        adopted.and(result)
     }
 
     /// Copies a rotated central Codex login into the Docker environments that read it and
@@ -439,7 +466,7 @@ impl Deliveries {
         self.metrics.wakes.increment();
         self.metrics.woke(environment);
         locked(&self.failures).remove(environment);
-        let result = attributed(Arc::clone(&self.metrics.reads), self.deliver_held(environment, None, false)).await;
+        let result = attributed(Arc::clone(&self.metrics.reads), self.deliver_held(environment, None, Occasion::Request)).await;
         self.metrics.reconcile.record(started.elapsed());
         if result.is_err() {
             self.metrics.failures.increment();
@@ -451,9 +478,9 @@ impl Deliveries {
     }
 
     /// Delivers each of `environments`, several at once, each read by its key.
-    async fn deliver_named(&self, environments: &BTreeSet<String>) -> Result<(), String> {
+    async fn deliver_named(&self, environments: &BTreeSet<String>, occasion: Occasion) -> Result<(), String> {
         let results = stream::iter(environments.iter().cloned())
-            .map(|environment| async move { self.deliver_held(&environment, None, false).await })
+            .map(|environment| async move { self.deliver_held(&environment, None, occasion).await })
             .buffer_unordered(CONCURRENT_DELIVERIES)
             .collect::<Vec<_>>()
             .await;
@@ -461,15 +488,14 @@ impl Deliveries {
     }
 
     /// Delivers every environment some vessel stands on or this daemon delivered to, from one
-    /// fleet-wide reading. Only a fleet-wide trigger runs it. `adopt` prepares the running crews'
-    /// GitHub App tokens again, as the start pass does after a restart.
-    async fn deliver_every(&self, adopt: bool) -> Result<(), String> {
+    /// fleet-wide reading. Only a fleet-wide trigger runs it.
+    async fn deliver_every(&self, occasion: Occasion) -> Result<(), String> {
         self.every_in_flight.fetch_add(1, Ordering::SeqCst);
         let read_at = self.sequence.load(Ordering::SeqCst);
         let result = async {
             let wanted = self.wanted(None).instrument(info_span!("credential_delivery.wanted", every = true)).await?;
             let results = stream::iter(wanted)
-                .map(|(environment, wanted)| async move { self.deliver_held(&environment, Some((wanted, read_at)), adopt).await })
+                .map(|(environment, wanted)| async move { self.deliver_held(&environment, Some((wanted, read_at)), occasion).await })
                 .buffer_unordered(CONCURRENT_DELIVERIES)
                 .collect::<Vec<_>>()
                 .await;
@@ -486,7 +512,7 @@ impl Deliveries {
 
     /// Delivers `environment` under its lock: what `read` holds, when no delivery to it has run
     /// since that reading was taken, else what reading it by its key finds.
-    async fn deliver_held(&self, environment: &str, read: Option<(Wanted, u64)>, adopt: bool) -> Result<(), String> {
+    async fn deliver_held(&self, environment: &str, read: Option<(Wanted, u64)>, occasion: Occasion) -> Result<(), String> {
         let lock = {
             let mut locks = locked(&self.locks);
             match locks.get(environment).and_then(Weak::upgrade) {
@@ -515,7 +541,7 @@ impl Deliveries {
                     }
                 }
             };
-            let delivered = self.deliver_environment(environment, wanted, adopt).await;
+            let delivered = self.deliver_environment(environment, wanted, occasion).await;
             let number = self.sequence.fetch_add(1, Ordering::SeqCst) + 1;
             let mut numbers = locked(&self.delivered);
             if self.every_in_flight.load(Ordering::SeqCst) > 0 {
@@ -553,7 +579,7 @@ impl Deliveries {
         failures.insert(environment.to_owned(), failure);
     }
 
-    async fn deliver_environment(&self, environment: &str, wanted: Wanted, adopt: bool) -> Result<(), (String, bool)> {
+    async fn deliver_environment(&self, environment: &str, wanted: Wanted, occasion: Occasion) -> Result<(), (String, bool)> {
         if let Some(conflict) = wanted.conflict {
             return Err((conflict, false));
         }
@@ -564,6 +590,10 @@ impl Deliveries {
         }
         let runner = match self.state.daemon.command_runner_for_environment_ref(environment) {
             Some(runner) => runner,
+            None if occasion != Occasion::Request && self.stands(environment).await.map_err(|error| (error, true))? => {
+                debug!(%environment, "an environment not registered here yet has its credentials delivered once it is");
+                return Ok(());
+            }
             None if running.is_empty() => {
                 // The environment and its filesystem are gone: forget its registrations and material.
                 return self.store.forget_environment(environment).await.map_err(|error| (error, true));
@@ -571,7 +601,7 @@ impl Deliveries {
             None => return Err((format!("command runner unavailable for credential delivery to environment {environment}"), true)),
         };
         if !running.is_empty() {
-            if adopt {
+            if occasion == Occasion::TakenUp {
                 self.store
                     .adopt_github_app_deliveries_with_permissions(environment, &running, &scopes, &permissions, runner.clone())
                     .await
@@ -588,6 +618,13 @@ impl Deliveries {
             .set_github_app_issue_trackers(environment, &live_scopes)
             .await
             .map_err(|error| (format!("issue tracker tokens for environment {environment}: {error}"), true))
+    }
+
+    /// Whether `environment`'s record is live: one not registered here has yet to be made or taken
+    /// up, which names it again.
+    async fn stands(&self, environment: &str) -> Result<bool, String> {
+        let found = self.state.environment(environment).await.map_err(|error| format!("read environment {environment}: {error}"))?;
+        Ok(found.is_some_and(|environment| !environment.reading.ended()))
     }
 
     /// What each environment in `environments` (or every one) wants: the grants of the vessels on
