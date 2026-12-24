@@ -50,10 +50,10 @@ def targets():
     script_test(
         name = "dx12-visual",
         cmd = [
-            "bash", "tools/check-dx12.sh", "visual", "$(exe :prism-world--performance-example-visual)",
+            "{python}", "tools/check-dx12.py", "visual", "$(exe :prism-world--performance-example-visual)",
             "--reference", "crates/world/examples/visual/reference",
         ],
-        srcs = native.glob(["tools/check-dx12.sh", "crates/world/examples/visual/reference/**"]),
+        srcs = native.glob(["tools/check-dx12.py", "crates/world/examples/visual/reference/**"]),
         compatible_with = ["prelude//os:windows"],
     )
     # The GPU tests on WARP, to run by hand (`buck2 test //prism:dx12-gpu` on
@@ -64,7 +64,7 @@ def targets():
     # at 2048 x 2048 and got 5 samples of the 30 it asks for.
     script_test(
         name = "dx12-gpu",
-        cmd = ["bash", "tools/check-dx12.sh", "gpu", "$(exe :prism-world--gpu-unittest)"],
-        srcs = ["tools/check-dx12.sh"],
+        cmd = ["{python}", "tools/check-dx12.py", "gpu", "$(exe :prism-world--gpu-unittest)"],
+        srcs = ["tools/check-dx12.py"],
         compatible_with = ["prelude//os:windows"],
     )
