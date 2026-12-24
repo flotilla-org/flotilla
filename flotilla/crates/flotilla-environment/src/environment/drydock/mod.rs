@@ -62,7 +62,7 @@ pub struct DrydockEnvironmentProvider {
     link: Arc<dyn AgentLink>,
     instance: String,
     module: String,
-    publication: Option<flotilla_protocol::provider::PublicationId>,
+    publication: Option<(tokio::sync::watch::Receiver<Option<String>>, String)>,
     lab_reach: Option<(String, u16)>,
     capture: Option<String>,
     guest: GuestLayout,
@@ -121,8 +121,9 @@ impl DrydockEnvironmentProvider {
         self.agent_timeout = timeout;
         self
     }
-    /// The drydockd serving this instance, by the publication its API is named by.
-    pub fn with_publication(mut self, publication: Option<flotilla_protocol::provider::PublicationId>) -> Self {
+    /// The drydockd serving this instance, by the publication its API is named by: its scope, which
+    /// may become known later, and its name.
+    pub fn with_publication(mut self, publication: Option<(tokio::sync::watch::Receiver<Option<String>>, String)>) -> Self {
         self.publication = publication;
         self
     }
@@ -336,7 +337,9 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
         self.declared.read().expect("declaration lock").as_ref().map(|declared| capabilities(&declared.declaration))
     }
     fn drydock(&self) -> Option<flotilla_protocol::provider::PublicationId> {
-        self.publication.clone()
+        let (scope, name) = self.publication.as_ref()?;
+        let scope = scope.borrow().clone()?;
+        Some(flotilla_protocol::provider::PublicationId { scope, name: name.clone() })
     }
     fn capture(&self) -> Option<String> {
         self.capture.clone()
