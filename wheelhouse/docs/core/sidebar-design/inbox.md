@@ -51,6 +51,23 @@ the row is about from that subject's address, which gives its name alone.
 Whether a verb can be run on what a row is about is for the server to say;
 its refusal is shown beside the buttons, and what was typed is kept.
 
+### Sending them a message
+
+Another's inbox has a box at the foot of the panel beside the list that sends
+them a message. It is about whose inbox it is, so it is there whatever is
+selected, and when nothing is there to select.
+
+Whom it is to and what it runs come from the server's `crew` table, which has a
+row for each inbox that is a crew member's. The saved link names the inbox;
+the row gives the name, the verb that sends a message (the column with the role
+`message`) and, as an inbox row does, what fills the verb's parameters. While the
+row names no verb, or the catalogue has none of that name a person can run, there
+is no box. One's own inbox reads no such row (`wheelhouse-tables/src/addressee.rs`).
+
+What is written is a draft kept for the inbox, so it stays while the selection
+moves. Where all a selected row offers is **More…**, that sits beside the
+message's button rather than in a card of its own.
+
 ## The summary
 
 At the head of the sidebar: **Inbox**, how many wait, and the first of them,

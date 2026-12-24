@@ -4112,6 +4112,25 @@ uint32_t wheelhouse_table_act_run(WheelhouseTable *table,
                                   size_t given_len,
                                   char **error_out);
 
+// What sends a message to whom an inbox's messages go to, whatever is
+// selected in it, and in address_out where those are: as
+// wheelhouse_table_acts, borrowed until the next wheelhouse_table_message. Its
+// text says whom it is to. 0, writing nothing, for any other table, one's own
+// inbox, and while they take none.
+uint32_t wheelhouse_table_message(WheelhouseTable *table,
+                                  WheelhouseTableActs *out,
+                                  WheelhouseText *address_out);
+
+// Sends text by button index of wheelhouse_table_message.
+uint32_t wheelhouse_table_message_send(WheelhouseTable *table,
+                                       size_t index,
+                                       WheelhouseText text,
+                                       char **error_out);
+
+// WHEELHOUSE_ACTING_*: how the last message sent stands, though its box is no
+// longer offered.
+uint32_t wheelhouse_table_message_sending(WheelhouseTable *table);
+
 // The table's first most rows into lines, one each, and how many rows it has in
 // all. Returns how many lines it wrote, valid until the next call on table. Read each
 // frame it is shown: an idle one allocates nothing.
@@ -4779,6 +4798,14 @@ uint32_t wheelhouse_draft_set(WheelhouseCore *h,
                               WheelhouseText item,
                               WheelhouseText text,
                               char **error_out);
+
+// Say whether slot `of`'s follower has something of its own to show with
+// nothing selected in `of`, so that it can be entered then too. Returns whether
+// it changed; the same again allocates nothing.
+uint32_t wheelhouse_selection_stands(WheelhouseCore *h,
+                                     WheelhouseWorkspaceId workspace,
+                                     WheelhouseText of,
+                                     uint32_t stands);
 
 // Bring slot `of`'s follower in front (`entered`), or `of` itself again,
 // where only one of them fits. Returns whether it changed.

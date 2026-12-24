@@ -20,15 +20,19 @@ use rigging_verbs::for_person;
 
 use wheelhouse_core::item_actions::{item_actions, ItemActions, Role, SourceVerb};
 
+use crate::addressee::Addressee;
+use crate::inbox;
 use crate::list::{List, Tab};
 use crate::selecting::{field, Item};
 use crate::watcher::{Came, Watcher};
 use crate::Align;
 
-/// The watcher's slots: the rows' watch, each verbs table's, then one per
-/// verb request from [`FIRST_RUN`] on.
+/// The watcher's slots: the rows' watch, each verbs table's, the
+/// addressee's, then one per verb request from [`FIRST_RUN`] on.
 const ROWS: u64 = 0;
 const VERB_TABLES: [(u64, &str); 2] = [(1, "verbs"), (2, "verbs_params")];
+/// The watch of whom an inbox's messages go to.
+const ADDRESSEE: u64 = 3;
 const FIRST_RUN: u64 = 16;
 
 /// Called from the transport's thread whenever an event is waiting.
@@ -47,6 +51,8 @@ pub struct Link {
     pub wheres: Vec<String>,
     /// It is laid out as a list.
     pub list: Option<List>,
+    /// It keeps the rows of whoever is reading.
+    pub own: bool,
 }
 
 /// What a link starts with that names no server: the flotillad subscribed to.
@@ -108,14 +114,17 @@ impl Link {
         }
         let mut namespace = None;
         let mut wheres = Vec::new();
-        let (mut listed, mut list) = (false, List::default());
+        let (mut listed, mut list, mut own) = (false, List::default(), false);
         for pair in query.split('&').filter(|p| !p.is_empty()) {
             let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
             let value = decode(&value.replace('+', " "))?;
             match name {
                 "namespace" => namespace = Some(value),
                 "where" => wheres.push(value),
-                "reader" => wheres.push(format!("{value} == {}", serde_json::json!(reader?))),
+                "reader" => {
+                    wheres.push(format!("{value} == {}", serde_json::json!(reader?)));
+                    own = true;
+                }
                 "rows" => listed = value == "list",
                 "empty" => list.empty = value,
                 "tab" => list.tabs.push(Tab::parse(&value)?),
@@ -128,7 +137,7 @@ impl Link {
             }
         }
         let namespace = namespace.unwrap_or_else(|| "default".into());
-        Some(Link { endpoint, table, namespace, wheres, list: listed.then_some(list) })
+        Some(Link { endpoint, table, namespace, wheres, list: listed.then_some(list), own })
     }
 
     fn scope(&self) -> Scope {
@@ -183,6 +192,8 @@ pub struct Described {
     pub(crate) list: Option<List>,
     /// The field its list's tab narrows to one value.
     pub(crate) narrowed: Option<String>,
+    /// Whom the messages in it go to, where it is another's inbox.
+    pub(crate) addressee: Option<Addressee>,
     /// The slot the next verb request is sent in.
     next_run: u64,
     watcher: Watcher,
@@ -202,10 +213,11 @@ impl Described {
         let source = DescribedSource::new(link.table.clone(), link.scope()).zone(FixedOffset(utc_offset)).verbs(verbs.clone());
         Ok(Described {
             source,
-            verbs,
             catalogue: 0,
             list: link.list.clone(),
             narrowed: link.list.as_ref().and_then(|list| list.tabs.first()).filter(|tab| tab.value.is_some()).map(|tab| tab.field.clone()),
+            addressee: inbox::addressee(link).map(|address| Addressee::open(address, &link.namespace, verbs.clone())),
+            verbs,
             next_run: FIRST_RUN,
             watcher,
             connection: Connection::Open,
@@ -235,7 +247,16 @@ impl Described {
                 }
                 continue;
             }
+            if slot == ADDRESSEE {
+                if let Some(addressee) = &mut self.addressee {
+                    addressee.receive(event);
+                }
+                continue;
+            }
             if slot != ROWS {
+                if let Some(addressee) = &mut self.addressee {
+                    addressee.answered(&event);
+                }
                 match event {
                     Event::Answered { invocation, status, body } => self.source.verb_answered(grid, &invocation, status, &body),
                     Event::Lost { invocation, .. } => self.source.verb_lost(grid, &invocation),
@@ -309,6 +330,15 @@ impl Described {
         while let Some(request) = self.source.poll_request() {
             match request {
                 HostRequest::OpenWatch(_) => self.watcher.watch(ROWS, request),
+                _ => {
+                    self.watcher.invoke(self.next_run, request);
+                    self.next_run += 1;
+                }
+            }
+        }
+        while let Some(request) = self.addressee.as_mut().and_then(Addressee::poll_request) {
+            match request {
+                HostRequest::OpenWatch(_) => self.watcher.watch(ADDRESSEE, request),
                 _ => {
                     self.watcher.invoke(self.next_run, request);
                     self.next_run += 1;
@@ -474,7 +504,7 @@ fn status_line(connection: &Connection, status: &Status, rows: usize) -> Option<
 }
 
 /// The run a verb request is for.
-fn invocation_of(request: &HostRequest) -> Option<&str> {
+pub(crate) fn invocation_of(request: &HostRequest) -> Option<&str> {
     match request {
         HostRequest::InvokeVerb(verb) => Some(&verb.invocation),
         HostRequest::FollowCommand(command) => Some(&command.invocation),

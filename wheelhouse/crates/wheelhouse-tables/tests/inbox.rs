@@ -13,7 +13,7 @@ use binnacle_described::{Row, Schema, Wire};
 use binnacle_described_http::Endpoint;
 use binnacle_testkit::fake_tables::{FakeTable, FakeTables, Request, Running, Step};
 use serde_json::{json, Value as Json};
-use served::{text, verb, verbs, verbs_params, Host};
+use served::{crewed, hand, inbox_of, param, text, verb, verbs, verbs_params, Host};
 use wheelhouse_tables::{inbox, Acting, ItemAction, Link, Provider};
 
 fn letter(id: &str, state: &str, day: u32) -> Row {
@@ -58,19 +58,6 @@ fn letters(rows: Vec<Row>) -> FakeTable {
     }))
     .unwrap();
     FakeTable::new("letters", schema).with_rows(rows).with_subject("letter", "address")
-}
-
-fn param(verb: &str, name: &str, label: &str, ty: &str, required: bool, options: Option<&[&str]>) -> Row {
-    [
-        ("verb", text(verb)),
-        ("name", text(name)),
-        ("label", text(label)),
-        ("type", text(ty)),
-        ("required", Wire::Bool(required)),
-        ("options", options.map_or(Wire::Null, |options| Wire::Array(options.iter().map(|option| text(option)).collect()))),
-    ]
-    .map(|(name, value)| (name.to_owned(), value))
-    .into()
 }
 
 fn serve(rows: Vec<Row>) -> Running {
@@ -393,6 +380,68 @@ fn an_item_can_be_selected_by_its_address_one_after_another() {
             h.table.poll_selection(&mut h.grid);
             h.table.selected().is_some_and(|item| item.address == address)
         });
+    }
+}
+
+fn letters_to_hands(rows: Vec<Row>) -> FakeTable {
+    FakeTable { name: "inbox".into(), ..letters(rows) }
+}
+
+#[test]
+fn a_message_goes_to_whose_inbox_it_is_with_nothing_in_it() {
+    let fake = crewed(letters_to_hands(Vec::new()), vec![hand("ann", Some("ship.hail")), hand("bo", Some("ship.hail"))]);
+    for name in ["ann", "bo"] {
+        let mut host = inbox_of(&fake, name);
+        host.until("what sends a message", |h| h.table.message().is_some());
+        let (address, acts) = host.table.message().unwrap();
+        assert_eq!((address, acts.text.as_deref()), (&*format!("fleet:f/ship:s/hand:{name}"), Some(&*format!("Message {name}"))));
+        assert_eq!(acts.buttons.iter().map(|button| button.label.as_str()).collect::<Vec<_>>(), ["Hail"]);
+        assert!(host.table.selected().is_none() && host.table.send(0, " ").is_err(), "a message needs words");
+        host.table.send(0, "Heave to").unwrap();
+        assert_eq!(host.table.sending(), Acting::Pending);
+        host.until("the answer", |h| h.table.sending() == Acting::Idle);
+        let requests = fake.requests();
+        let sent: Json = serde_json::from_slice(&requests.iter().rfind(|request| request.method == "POST").unwrap().body).unwrap();
+        assert_eq!((&sent["subjects"], &sent["params"]), (&json!(["fleet:f/ship:s"]), &json!({"hand": name, "words": "Heave to"})));
+    }
+}
+
+#[test]
+fn a_message_refused_says_why_and_marks_no_letter() {
+    let mut held = letter("a", "waiting", 1);
+    held.insert("to".into(), text("fleet:f/ship:s/hand:ann"));
+    let fake = crewed(letters_to_hands(vec![held]), vec![hand("ann", Some("ship.hail"))]);
+    let mut host = inbox_of(&fake, "ann");
+    host.table.select("letter:a");
+    host.until("the letter", |h| h.table.poll_selection(&mut h.grid));
+    host.until("what sends a message", |h| h.table.message().is_some());
+    host.table.send(0, "Mutiny").unwrap();
+    host.until("the refusal", |h| h.table.sending() == Acting::Failed("not on this ship"));
+    assert_eq!(host.table.acting(&mut host.grid), Acting::Idle);
+    assert!(host.table.message().is_some(), "it can be sent again");
+}
+
+#[test]
+fn no_message_is_offered_where_none_is_taken() {
+    let mut mine = letter("a", "waiting", 1);
+    mine.insert("to".into(), text("fleet:f/ship:s/hand:ann"));
+    let fake = crewed(letters_to_hands(vec![mine]), vec![hand("ann", Some("ship.hail"))]);
+    let endpoint = Endpoint::Tcp(fake.url().unwrap());
+    let mut own = Host::open_link(&Link::subscribed(&inbox::link(""), &endpoint, "fleet:f/ship:s/hand:ann").unwrap());
+    own.until("the letter", |h| rows(h).len() == 1);
+    assert!(own.table.message().is_none(), "one's own inbox is no one to write to");
+
+    let mut host = inbox_of(&fake, "ann");
+    host.until("what sends a message", |h| h.table.message().is_some());
+    let row = |message| Step::Upsert { table: "crew".into(), row: hand("ann", message) };
+    let gone = Step::Delete { table: "crew".into(), key: vec![text("fleet:f/ship:s/hand:ann")] };
+    // Names no verb, one only a crew runs, one its server lacks; then no such hand.
+    for unsent in [row(None), row(Some("ship.secret")), row(Some("ship.sink")), gone] {
+        fake.push(unsent);
+        host.until("it goes", |h| h.table.message().is_none());
+        assert!(host.table.send(0, "Heave to").is_err());
+        fake.push(row(Some("ship.hail")));
+        host.until("it comes back", |h| h.table.message().is_some());
     }
 }
 

@@ -187,3 +187,20 @@ fn one_shows_where_both_do_not_fit() {
     sidebar.select(worker(), LIST, None);
     assert_eq!(narrow(&sidebar), Showing::Followed);
 }
+
+// Behaviour: a follower with something of its own to show can be entered with
+// nothing selected, and stays in front until it is left or has it no more.
+#[test]
+fn a_follower_that_stands_alone_is_entered_with_nothing_selected() {
+    let (mut sidebar, _) = session();
+    let narrow = |sidebar: &Sidebar| sidebar.following_shows(worker(), LIST, 500.0, 700.0);
+    assert!(sidebar.stand_selection(worker(), LIST, true) && !sidebar.stand_selection(worker(), LIST, true));
+    assert_eq!(narrow(&sidebar), Showing::Followed);
+    assert!(sidebar.enter_selection(worker(), LIST, true));
+    select(&mut sidebar, "one", &[]);
+    sidebar.select(worker(), LIST, None);
+    assert_eq!(narrow(&sidebar), Showing::Follower);
+    sidebar.stand_selection(worker(), LIST, false);
+    assert_eq!(narrow(&sidebar), Showing::Followed);
+    assert!(!sidebar.enter_selection(worker(), LIST, true));
+}

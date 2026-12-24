@@ -15,13 +15,12 @@ use flotilla_protocol::{ConfiguredResourceLimits, LifecycleReading};
 use crate::{
     checkout_records::{latest_launches, CheckoutHolder, CheckoutLaunch, Launches},
     convoy::view::ConvoyReading,
-    convoy_compose::phases,
+    convoy_compose::phases_known,
     convoy_records::ConvoyRecord,
     environment_records::EnvironmentRecord,
     lifecycle_reads::LifecycleReads,
     terminal_reads::chosen,
     terminal_records::{newest_launches, TerminalRecord},
-    unreadable::{crew_codes, refused_by},
     vessel_records::{interrupted_message, VesselRecord},
     Convoy, CrewWorkPhase, RepositoryKey, ResourceObject, Stance, VesselPhase, VesselPower, VesselPowerState, VesselRequirement, WorkPhase,
 };
@@ -202,15 +201,13 @@ impl<'a> Convoys<'a> {
             self.unread.insert(key.clone());
         }
         let held = match listing.records.into_iter().next() {
-            Some(convoy) => match phases(self.reads, &convoy) {
-                Ok(phases) => Some((Arc::new(convoy), phases)),
-                // Nor does one whose crew's records cannot, whose phases are not known: it costs the
-                // other convoys' vessels nothing.
-                Err(error) if refused_by(self.reads, &crew_codes(self.reads), &error).is_some() => {
+            Some(convoy) => match phases_known(self.reads, &convoy)? {
+                Some(phases) => Some((Arc::new(convoy), phases)),
+                // Nor does one whose crew's records cannot, whose phases are not known.
+                None => {
                     self.unread.insert(key.clone());
                     None
                 }
-                Err(error) => return Err(error),
             },
             None => None,
         };
