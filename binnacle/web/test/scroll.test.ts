@@ -8,7 +8,7 @@ import { beforeAll, expect, test } from "vitest";
 import { AXIS_CODE, type AxisName } from "../src/codes";
 import { createFeed } from "../src/feed";
 import { runFrame, type FrameParts } from "../src/frame";
-import { createScrollMapping, type ScrollPort } from "../src/scroller";
+import { createScrollMapping, DEFAULT_SIZER_CAP, type ScrollPort } from "../src/scroller";
 import type { Snapshot } from "../src/snapshot";
 import type { TableSource } from "../src/source";
 import { bridge } from "../src/wasm";
@@ -72,7 +72,7 @@ class Harness {
     readonly parts: FrameParts,
   ) {}
 
-  static draw(tc: hegel.TestCase, counts = anyCount): Harness {
+  static draw(tc: hegel.TestCase, counts = anyCount, cap = DEFAULT_SIZER_CAP): Harness {
     const axis = tc.draw(gs.sampledFrom<AxisName>(["rows", "cols"]));
     const count = tc.draw(counts);
     const size = tc.draw(gs.integers({ minValue: 1, maxValue: 400 }));
@@ -87,7 +87,7 @@ class Harness {
     const source = axis === "rows" ? numbered(count, 4) : numbered(4, count);
     return new Harness(axis, count, port, {
       grid,
-      scroll: createScrollMapping(port),
+      scroll: createScrollMapping(port, { cap }),
       feed: createFeed(source),
       painter: null,
       viewport: () => ({ width: port.clientWidth, height: port.clientHeight }),
@@ -258,10 +258,12 @@ test("between the ends, the offset is never pinned to an end", () =>
     }
   }));
 
-test("on a capped sizer, a move the Grid followed stays where the scroller put it until the scroller is still", () =>
+// Writing the offset can cancel a scroll that starts just after it, so one the user cannot see is not worth making.
+test("on a capped sizer, moves the Grid followed stay until the scroller is still, then are placed if the native thumb shows them", () =>
   hegel.test((tc) => {
-    // Long enough at 1 px an item to pass the sizer's cap.
-    const h = Harness.draw(tc, gs.integers({ minValue: 1e9, maxValue: Number.MAX_SAFE_INTEGER }));
+    // A cap low enough that a few steps reach a pixel of the thumb's track, and a table that passes it at 1 px an item.
+    const cap = 100_000;
+    const h = Harness.draw(tc, gs.integers({ minValue: 1e9, maxValue: Number.MAX_SAFE_INTEGER }), cap);
     h.frame();
     const half = Math.round(h.max() / 2);
     h.offset = half;
@@ -271,14 +273,26 @@ test("on a capped sizer, a move the Grid followed stays where the scroller put i
     tc.assume(step > 0);
     const d = tc.draw(gs.integers({ minValue: -step, maxValue: step }));
     tc.assume(d !== 0);
-    // A browser animating a scroll moves the offset a step per frame.
-    h.offset = h.offset + d;
-    h.frame();
-    expect(h.offset).toBe(half + d);
-    expect(h.parts.scroll.settle()).toBe(true);
-    const { fraction } = h.frame()[h.axis].thumb;
-    tc.note(`moved ${d}: fraction ${fraction}, offset ${h.offset} of ${h.max()}`);
-    expect(Math.abs(h.offset - fraction * h.max())).toBeLessThanOrEqual(1);
+    // A browser animating a scroll moves the offset a step per frame. Short and long scrolls, clear of both ends.
+    const steps = tc.draw(gs.integers({ minValue: 1, maxValue: 30 }));
+    for (let i = 0; i < steps; i++) {
+      h.offset += d;
+      h.frame();
+    }
+    const scrolled = half + steps * d;
+    expect(h.offset).toBe(scrolled);
+    const settled = h.parts.scroll.settle();
+    const placed = h.frame()[h.axis].thumb.fraction * h.max();
+    // In pixels of the track, which is as long as the viewport.
+    const drift = (Math.abs(scrolled - placed) * h.view) / cap;
+    tc.note(`moved ${steps} x ${d}: drift ${drift} px of the track, offset ${h.offset} of ${h.max()}`);
+    // The mapping rounds to a px of the sizer.
+    const px = h.view / cap;
+    if (drift < 1 - px) expect([settled, h.offset]).toEqual([false, scrolled]);
+    if (drift > 1 + px) {
+      expect(settled).toBe(true);
+      expect(Math.abs(h.offset - placed)).toBeLessThanOrEqual(1);
+    }
   }));
 
 test("an animated scroll's first step back from the end is kept, and the Grid leaves the end by it", () =>

@@ -6,7 +6,9 @@
 //
 // Any write to an offset cancels a scroll the browser is animating, so an
 // offset the scroller moved itself is left alone while the Grid followed it
-// pixel for pixel. On a capped sizer it is placed once the scroller is still.
+// pixel for pixel. On a capped sizer it is placed once the scroller is still, if
+// it has drifted far enough for the native thumb to show: WebKit can apply the
+// write late, and it then cancels a scroll the user has started since.
 
 import { AXES, AXIS_CODE, type AxisName } from "./codes";
 import type { AxisSnapshot, Snapshot } from "./snapshot";
@@ -56,7 +58,7 @@ export function createScrollMapping(port: ScrollPort, options: ScrollOptions = {
   // Whether the offset is the scroller's own, which the Grid followed.
   const following = { rows: false, cols: false };
   const capped = { rows: false, cols: false };
-  // Whether a capped sizer's offset was left off the Thumb, to be placed once the scroller is still.
+  // Whether a capped sizer's offset was left visibly off the Thumb, to be placed once the scroller is still.
   const owed = { rows: false, cols: false };
   // The scrolling items' places at the last write-back, to see how far the Grid moved since.
   const placed: Record<AxisName, Map<number, number>> = { rows: new Map(), cols: new Map() };
@@ -129,13 +131,16 @@ export function createScrollMapping(port: ScrollPort, options: ScrollOptions = {
         const clear =
           now >= Math.min(v, fraction * travel - slack) / 2 &&
           max - now >= Math.min(v, (1 - fraction) * travel - slack) / 2;
-        const leave = following[axis] && clear && !(still && capped[axis]);
-        const off = Math.abs(target - now) >= 1;
+        const drift = Math.abs(target - now);
+        const off = drift >= 1;
+        // A pixel of the native thumb's track is this many of the sizer's.
+        const shows = capped[axis] && drift >= size[axis] / v;
+        const leave = following[axis] && clear && !(still && shows);
         if (!leave && off) {
           if (axis === "rows") port.scrollTop = target;
           else port.scrollLeft = target;
         }
-        owed[axis] = leave && off && capped[axis];
+        owed[axis] = leave && shows;
         known[axis] = offset(axis);
       }
     },

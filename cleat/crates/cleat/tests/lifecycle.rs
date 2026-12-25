@@ -766,7 +766,8 @@ fn daemon_exports_private_root_name_and_session_id_to_the_child() {
     let layout = RuntimeLayout::new(temp.path().join("private-state")).with_daemon("agent-loop".to_string()).expect("named daemon layout");
     let service = SessionService::new(layout.clone());
     let output_path = temp.path().join("ambient-coordinates");
-    let command = "printf '%s\\n%s\\n%s\\n' \"$CLEAT_RUNTIME_DIR\" \"$CLEAT_DAEMON\" \"$CLEAT_SESSION\" > ambient-coordinates; sleep 30";
+    // Renamed into place: the shell creates the file it writes to empty, and a wait for it to exist can end before the write.
+    let command = "printf '%s\\n%s\\n%s\\n' \"$CLEAT_RUNTIME_DIR\" \"$CLEAT_DAEMON\" \"$CLEAT_SESSION\" > ambient-coordinates.tmp; mv ambient-coordinates.tmp ambient-coordinates; sleep 30";
 
     service
         .create(Some("worker".into()), Some(VtEngineKind::Passthrough), Some(temp.path().to_path_buf()), Some(command.into()), false)
