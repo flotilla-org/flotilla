@@ -355,7 +355,7 @@ fn input_key(call: Key) -> Key {
 
 /// A Tool Run's key, from its first call's: a run streaming in grows at its
 /// end and keeps its key.
-fn run_key(first: Key) -> Key {
+pub(crate) fn run_key(first: Key) -> Key {
     Key::named(&["run", &first.0.to_string()])
 }
 

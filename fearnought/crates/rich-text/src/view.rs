@@ -2,6 +2,7 @@
 //! units, distances `f64`.
 use std::collections::{HashMap, HashSet};
 
+use super::conversation::run_key;
 use super::find::Find;
 use super::heights::{Entry as Row, HeightIndex};
 use super::select::Selection;
@@ -617,7 +618,9 @@ impl View {
 
     /// Tool calls, Tool Runs, reasoning, subagents, notices and commands come
     /// collapsed from now on, those here included. One waiting on an answer
-    /// opens, with what holds it, since the choices are inside it.
+    /// opens, with what holds it, since the choices are inside it. An older
+    /// call read before a run gives it a new key: it stays as it was, but
+    /// opens if a call in it waits.
     pub fn fold_as_they_come(&mut self, doc: &Tree) {
         self.folding = true;
         self.fold(doc, doc.entries().iter().copied().filter(|e| e.part == Part::Header));
@@ -631,6 +634,7 @@ impl View {
     fn fold(&mut self, doc: &Tree, headers: impl Iterator<Item = Entry>) -> Vec<NodeId> {
         let mut opened = vec![];
         let mut waiting = vec![];
+        let mut new = HashSet::new();
         for Entry { node, .. } in headers {
             let (folds, waits) = match doc.detail(node) {
                 Detail::ToolRun(_) => (true, false),
@@ -639,22 +643,36 @@ impl View {
             };
             let key = doc.key(node);
             if folds && self.folded.insert(key) {
-                self.collapsed.insert(key);
+                new.insert(key);
+                if !self.ran_open(doc, node) {
+                    self.collapsed.insert(key);
+                }
             }
-            if waits && self.asked.insert(key) {
-                waiting.push(node);
+            if waits {
+                waiting.push((node, self.asked.insert(key)));
             }
         }
-        for node in waiting {
+        for (node, asks) in waiting {
             let mut at = Some(node);
             while let Some(id) = at {
-                if self.collapsed.remove(&doc.key(id)) {
+                let key = doc.key(id);
+                if (asks || (id != node && new.contains(&key))) && self.collapsed.remove(&key) {
                     opened.push(id);
                 }
                 at = doc.parent(id);
             }
         }
         opened
+    }
+
+    /// Whether the new Tool Run `node` was open under the key an earlier
+    /// first call gave it.
+    fn ran_open(&mut self, doc: &Tree, node: NodeId) -> bool {
+        if !matches!(doc.detail(node), Detail::ToolRun(_)) {
+            return false;
+        }
+        let was = doc.children(node).skip(1).map(|call| run_key(doc.key(call))).find(|run| self.folded.remove(run));
+        was.is_some_and(|run| !self.collapsed.remove(&run))
     }
 
     fn rehide(&mut self, doc: &Tree, id: NodeId) {

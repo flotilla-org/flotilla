@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use conversation_events::parse_line;
 use hegel::TestCase;
 
 use super::present::target;
@@ -173,6 +174,68 @@ fn a_folded_call_opens_once_when_it_asks() {
     );
     assert_eq!(sections(&rich), [false, true, true, true]);
     assert!(!shows_form(&rich));
+}
+
+fn call(seq: u64, id: &str) -> Event {
+    let line = format!(
+        r#"{{"type":"ToolCallStart","threadId":"t","seq":{seq},"toolCallId":"{id}","toolCallName":"Bash","title":"{id}","kind":"shell"}}"#
+    );
+    serde_json::from_str(&line).unwrap()
+}
+
+/// A watched conversation with `calls` loaded, folded as they come.
+fn watching(calls: Vec<Event>) -> (RichText, SubscriptionId) {
+    let mut rich = RichText::watch_conversation(None);
+    rich.receive(calls);
+    let id = rich.subscribe();
+    let (doc, view) = rich.view_mut(id).unwrap();
+    view.set_viewport(1000.0);
+    view.fold_as_they_come(doc);
+    (rich, id)
+}
+
+fn earlier(rich: &mut RichText, call: Event) {
+    let oldest_seq = call.seq();
+    rich.receive_page(Page { events: vec![call], earlier_items: 0, oldest_seq });
+}
+
+fn run_collapsed(rich: &RichText, id: SubscriptionId) -> bool {
+    let doc = rich.doc();
+    let run = doc.entries().iter().find(|e| matches!(doc.detail(e.node), Detail::ToolRun(_))).expect("a run");
+    rich.view(id).unwrap().is_collapsed(doc.key(run.node))
+}
+
+// An older page can start a run anew, with a call before its first: the
+// reader finds the run as they left it, page after page.
+#[test]
+fn a_run_stays_as_the_reader_left_it_when_older_calls_join_it() {
+    let (mut rich, id) = watching(vec![call(4, "d"), call(5, "e")]);
+    earlier(&mut rich, call(3, "c"));
+    assert!(run_collapsed(&rich, id));
+    for (older, open) in [(call(2, "b"), true), (call(1, "a"), false)] {
+        let doc = rich.doc();
+        let run = doc.entries().iter().find(|e| matches!(doc.detail(e.node), Detail::ToolRun(_))).map(|e| doc.key(e.node)).unwrap();
+        let (doc, view) = rich.view_mut(id).unwrap();
+        view.set_collapsed(doc, run, !open).unwrap();
+        earlier(&mut rich, older);
+        assert_eq!(run_collapsed(&rich, id), !open);
+    }
+}
+
+// A call that waits for an answer stays in view when an older call joins it,
+// whether it was in a run before or alone.
+#[test]
+fn an_older_call_never_folds_a_question_away() {
+    let asks = || parse_line(ASKS.trim_ascii_end()).unwrap().unwrap();
+    for calls in [vec![call(3, "b")], vec![call(2, "x"), call(3, "b")]] {
+        let (mut rich, id) = watching(calls);
+        rich.receive(vec![asks()]);
+        earlier(&mut rich, call(1, "a"));
+        assert!(!run_collapsed(&rich, id));
+        let (doc, view) = rich.view_mut(id).unwrap();
+        let shown = view.window(doc).entries;
+        assert!(shown.iter().any(|e| matches!(doc.detail(doc.get(e.key).unwrap()), Detail::Embed { surface: Some(_), .. })));
+    }
 }
 
 // Each match is found again under its own Block, counted from the start.
