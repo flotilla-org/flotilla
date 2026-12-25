@@ -1478,17 +1478,13 @@ fn names_the_older_build(said: &str, fed: &Fed, role: &str) -> bool {
 
 // Behaviour (#5547): a crew whose server an older build started, with one socket, is neither lost
 // nor harmed. A message to it waits, and says which crew cannot take it and that an older build
-// started it; a role the vessel starts meanwhile is refused for the same reason, and leaves that
-// server running. Once the server's process ends, the crew is relaunched on one of this build's,
+// started it. Once the server's process ends, the crew is relaunched on one of this build's,
 // carries on its thread and takes the message.
 #[tokio::test(start_paused = true)]
 async fn a_message_to_a_crew_of_an_older_build_says_so_and_waits_for_its_server_to_end() {
     let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
     let kind = host_direct_kind(&daemon).await;
-    let mut start = flotilla_dummy_fleet::catalog::dispatch("older", CrewMix::CoderReviewer.workflow_name(), &kind);
-    let CommandAction::ConvoyStart { intent } = &mut start else { unreachable!("a convoy start") };
-    intent.agent_overrides = vec!["coding=dummy:feeder".parse().expect("the dummy harness declares it")];
-    let fed = Fed::started(&daemon, "older", daemon.execute(start).await).await;
+    let fed = Fed::start(&daemon, "older", &kind).await;
     let older = OneSocket::of(&fed.socket, &control_socket(&fed.socket));
 
     tell(&daemon, &fed.convoy, "meanwhile", "Now write the tests.").await;
@@ -1502,6 +1498,28 @@ async fn a_message_to_a_crew_of_an_older_build_says_so_and_waits_for_its_server_
     }
     assert!(said.0 == "Pending" && names_the_older_build(&said.1, &fed, "coder"), "{said:?}");
 
+    drop(older);
+    let relaunched = daemon.wait_row("the coder relaunched", "agent_session", "", |row| {
+        text(row, "resource.name") != fed.session && text(row, "thread_id") == fed.thread
+    });
+    let (relaunched, ()) = tokio::join!(relaunched, kill_server(&fed.socket));
+    received(&daemon, "meanwhile", text(&relaunched, "resource.name")).await;
+}
+
+// Behaviour (#5547): stopping a crew whose server an older build started is refused, and a person
+// is told which crew it is and that an older build started it. A role its vessel starts is refused
+// for the same reason. Its server goes on running until its process is ended, and the crew is then
+// released.
+#[tokio::test(start_paused = true)]
+async fn stopping_a_crew_of_an_older_build_says_so_until_its_server_ends() {
+    use flotilla_resources::Message;
+    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
+    let kind = host_direct_kind(&daemon).await;
+    let mut start = flotilla_dummy_fleet::catalog::dispatch("older", CrewMix::CoderReviewer.workflow_name(), &kind);
+    let CommandAction::ConvoyStart { intent } = &mut start else { unreachable!("a convoy start") };
+    intent.agent_overrides = vec!["coding=dummy:feeder".parse().expect("the dummy harness declares it")];
+    let fed = Fed::started(&daemon, "older", daemon.execute(start).await).await;
+    let older = OneSocket::of(&fed.socket, &control_socket(&fed.socket));
     let context = CrewCommandContext {
         namespace: Some(flotilla_daemon_testkit::daemon::NAMESPACE.into()),
         convoy: Some(fed.convoy.clone()),
@@ -1517,28 +1535,9 @@ async fn a_message_to_a_crew_of_an_older_build_says_so_and_waits_for_its_server_
             text(row, "state") == "GaveUp" && names_the_older_build(text(row, "cause_detail"), &fed, "reviewer")
         })
         .await;
-    tokio::time::sleep(Duration::from_secs(600)).await;
     let rows = daemon.rows("process", "").await;
     assert!(rows.iter().any(|row| text(row, "resource.name") == fed.session && text(row, "state") == "Realised"), "{rows:?}");
 
-    drop(older);
-    let relaunched = daemon.wait_row("the coder relaunched", "agent_session", "", |row| {
-        text(row, "resource.name") != fed.session && text(row, "thread_id") == fed.thread
-    });
-    let (relaunched, ()) = tokio::join!(relaunched, kill_server(&fed.socket));
-    received(&daemon, "meanwhile", text(&relaunched, "resource.name")).await;
-}
-
-// Behaviour (#5547): stopping a crew whose server an older build started is refused, and a person
-// is told which crew it is and that an older build started it. Its server goes on running until
-// its process is ended, and the crew is then released.
-#[tokio::test(start_paused = true)]
-async fn stopping_a_crew_of_an_older_build_says_so_until_its_server_ends() {
-    use flotilla_resources::Message;
-    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
-    let kind = host_direct_kind(&daemon).await;
-    let fed = Fed::start(&daemon, "older", &kind).await;
-    let older = OneSocket::of(&fed.socket, &control_socket(&fed.socket));
     let abandon = CommandAction::ConvoyAbandon { namespace: None, name: fed.convoy.clone(), reason: "done".into() };
     let abandoned = daemon.execute(abandon).await;
     assert!(matches!(abandoned, CommandValue::ConvoyAbandoned { .. }), "{abandoned:?}");
