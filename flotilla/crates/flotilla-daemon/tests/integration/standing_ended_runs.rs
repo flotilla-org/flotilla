@@ -232,3 +232,23 @@ async fn a_failed_run_stays_and_refuses_abandon_until_a_newer_run_replaces_it() 
     gone(&fleet, &run).await;
     assert_eq!(only_open(&fleet), [new]);
 }
+
+// Behaviour: a role no longer declared will have no newer run, so its last ended one leaves.
+#[tokio::test(start_paused = true)]
+async fn a_failed_run_leaves_once_its_role_is_no_longer_declared() {
+    let fleet = host("fleet").await;
+    declare(&fleet, WORKFLOW).await;
+    let run = (run_at(&fleet, &fleet.home(), ConvoyPhase::Active).await, fleet.home());
+    declare(&fleet, "governor-workflow-next").await;
+    let fleet = failed_while_stopped(fleet, &run.0).await;
+    assert_eq!(listed(&fleet), [(run.clone(), ConvoyPhase::Failed)]);
+    let withdraw = CommandAction::ResourceDelete {
+        namespace: NAMESPACE.into(),
+        kind: "ConvoyEnsure".into(),
+        name: ENSURE.into(),
+        replica_origin: None,
+    };
+    let withdrawn = fleet.execute(withdraw).await;
+    assert!(!matches!(withdrawn, CommandValue::Error { .. }), "{withdrawn:?}");
+    gone(&fleet, &run).await;
+}

@@ -12,7 +12,7 @@
 //! | a live Environment held for one of those vessels | its holder, `vessel:<name>` | Environment `by_holder` |
 //! | an AccessDelivery to its crew | its access, a crew member's role address | AccessDelivery `by_access` |
 //! | an open AccountBinding of its crew | its requester, a seat's role address | AccountBinding `by_requester` |
-//! | its standing role, until a newer run of the role replaces it | the role, from its admission | Convoy `by_launch` and `open_by_role` |
+//! | its standing role, until a newer run of the role replaces it or no home declares the role | the role, from its admission | Convoy `by_launch` and `open_by_role`; the ConvoyEnsure by name |
 //!
 //! A crew's terminal sessions run in its vessel's environment, which is not released while a
 //! session lives in it, so they hold the convoy through that environment.
@@ -20,7 +20,8 @@
 //! A standing role's open run is its current one, so it replaces every ended run; of the ended runs,
 //! the one admitted last is kept until another is admitted. Only runs are compared, so a run
 //! retires whichever home admitted the one that replaced it. The role's passes count an end
-//! before they admit its replacement.
+//! before they admit its replacement. A role no home declares will have no newer run, so it keeps
+//! none of its ended ones.
 //!
 //! A change request linked with no pr promise holds nothing, and the change request's own record
 //! is never read: the forge observer collects it once nothing demands it. The holds name each
@@ -33,6 +34,7 @@ use flotilla_engine_store::views::{Found, ViewRead};
 use flotilla_provisioning::stored::{
     account::{AccountBinding, BindingLabel, BindingSpec},
     checkout::{Checkout, CheckoutRequest},
+    definition::ConvoyEnsureDefinition,
     environment::{Environment, EnvironmentRequest},
     Holder,
 };
@@ -118,7 +120,9 @@ pub fn holds(read: &ViewRead, convoy: &Resource<Convoy>, home: &str) -> Result<B
     }
 
     if let (Some(admitted), Some(ensure)) = (&admission.ensure_admission, admission.provenance.get(ENSURED_FROM_ANNOTATION)) {
-        if convoy.label() == ConvoyLabel::Open || !replaced(read, convoy, home, &admitted.role)? {
+        if convoy.label() == ConvoyLabel::Open
+            || (declared(read, ensure, &admitted.project_ref, &admitted.role) && !replaced(read, convoy, home, &admitted.role)?)
+        {
             holds.insert(format!("standing-role:{ensure}"));
         }
     }
@@ -137,6 +141,13 @@ pub fn holds(read: &ViewRead, convoy: &Resource<Convoy>, home: &str) -> Result<B
     Ok(holds)
 }
 
+/// Whether ConvoyEnsure `ensure` declares standing role `role` of `project` at any home. One that does
+/// not read may still declare it.
+fn declared(read: &ViewRead, ensure: &str, project: &str, role: &str) -> bool {
+    let copies = read.named::<ConvoyEnsureDefinition>(ensure);
+    !copies.unreadable.is_empty() || copies.found.iter().any(|copy| &*copy.value.project == project && &*copy.value.role == role)
+}
+
 /// Whether another run of standing role `role` has replaced ended run `convoy`, homed at `home`: one
 /// that is open, or one admitted after it. The role's runs are the launches of its standing name;
 /// one it adopted keeps its own name, and counts while it is open. An unreadable launch is no
@@ -152,7 +163,8 @@ fn replaced(read: &ViewRead, convoy: &Resource<Convoy>, home: &str, role: &str) 
     if launches.found.iter().any(|run| admitted(run) > admitted(&this)) {
         return Ok(true);
     }
-    // The open run may be the earlier, or adopted. An ad hoc convoy may hold the same role: only an ensured one is the standing role's.
+    // The open run may be the earlier, or adopted. An ad hoc convoy may hold the same role: only an
+    // ensured one is the standing role's.
     let open = read.select::<_, Resource<Convoy>>(&ConvoySpec::open_by_role(project, &role.into()))?;
     Ok(open.found.iter().any(|run| {
         AdmissionDocument::decode(&run.name, run.value.spec().admission.value().bytes())

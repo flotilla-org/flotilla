@@ -19,7 +19,12 @@ use flotilla_engine_messages::{
     MessagePrimitives,
 };
 use flotilla_engine_messages_testkit::{designate_fleet, intent, EngineMessagesHome};
-use flotilla_engine_store::{views::Views, watch::EngineWatch, StoreLog};
+use flotilla_engine_store::{
+    plain::{PendingChange, PlainLog},
+    views::Views,
+    watch::EngineWatch,
+    StoreLog,
+};
 use flotilla_messaging::IntentExpectation;
 use flotilla_protocol::PrincipalRef;
 use flotilla_provisioning::{
@@ -30,6 +35,7 @@ use flotilla_provisioning::{
     stored::{
         self,
         checkout::{CheckoutKind, CheckoutRequest, Source},
+        definition::ConvoyEnsureDefinition,
         Holder,
     },
 };
@@ -56,7 +62,7 @@ use flotilla_resources::{
     AccessDelivery, AccessDeliverySpec, ChangeRequest, ChangeRequestReviewObservation, ChangeRequestSpec, ChangeRequestStatus,
     ConvoyEnsureSpec, MessageRelation, Observation, ObservedChangeRequestState, WorkflowSnapshot, ENSURED_FROM_ANNOTATION,
 };
-use flotilla_schema::{Address, Frozen, Kind, Records, State, Timestamp};
+use flotilla_schema::{Address, Frozen, Kind, NewChange, Records, State, Timestamp};
 use flotilla_schema_sqlite::stream::{Service, Watermark};
 use flotilla_state_machines::{
     kinds::{stock, Catalog},
@@ -184,7 +190,11 @@ impl Fixture {
 
     /// A run of standing role `coder`, which `ensure` adopted: it keeps the name it was admitted under.
     fn standing(dir: &tempfile::TempDir, ensure: &str) -> Self {
-        Self::admitted(dir, Self::ensured(ensure))
+        let fixture = Self::admitted(dir, Self::ensured(ensure));
+        let declared = ConvoyEnsureDefinition::new(&Self::ensured(ensure).ensure_admission.expect("the ensure's spec"));
+        let change = PendingChange::new(NewChange::new("operator", Timestamp(1_000_000)));
+        PlainLog::new(fixture.service.store()).create(ensure, &declared, &change).expect("declared");
+        fixture
     }
 
     /// The admission of a run `ensure` declares.
