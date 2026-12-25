@@ -3,8 +3,9 @@
 //! naming it is written, so no timer runs. The ended convoys still held here are kept in memory,
 //! and a write of a hold kind is mapped to the convoy its record names; when nothing is held,
 //! no record is read for it. A dependent deleted outright names nothing any more, so its
-//! deletion tries every held convoy. A rescan of the log, which passes over the entries written
-//! since the last pass, tries every ended convoy homed here, as the start does.
+//! deletion tries every held convoy. A write of a convoy, at any home, tries the held ones of its
+//! project and role, which it may have replaced. A rescan of the log, which passes over the entries
+//! written since the last pass, tries every ended convoy homed here, as the start does.
 
 use std::{collections::BTreeSet, sync::Arc};
 
@@ -15,10 +16,13 @@ use flotilla_engine_store::{
 };
 use flotilla_provisioning::{
     engine::terminals::holder_vessel,
-    stored::{account::AccountBinding, checkout::Checkout, environment::Environment, standing_role::StandingRoleRecord},
+    stored::{account::AccountBinding, checkout::Checkout, environment::Environment},
 };
 use flotilla_resources::{
-    access_delivery::convoy_of_access, account_access::requester_parts, convoy::engine::convoy_records, AccessDeliverySpec, Clock,
+    access_delivery::convoy_of_access,
+    account_access::requester_parts,
+    convoy::{admission::AdmissionDocument, engine::convoy_records},
+    AccessDeliverySpec, Clock,
 };
 use flotilla_schema::{reads, Identity, Kind, KindCode, Timestamp};
 use flotilla_state_machines::{
@@ -35,9 +39,8 @@ use super::convoys::{Convoys, Retirement};
 
 /// The kinds whose writes can retire a convoy: the convoy's own, which ends it and keeps or
 /// returns its pr promise, and each other hold's.
-fn followed_kinds() -> [KindCode; 9] {
+fn followed_kinds() -> [KindCode; 8] {
     [
-        <StandingRoleRecord as Kind>::CODE,
         <Resource<Convoy> as Kind>::CODE,
         <Resource<Message> as Kind>::CODE,
         <Resource<AwaitingReply> as Kind>::CODE,
@@ -166,18 +169,17 @@ fn candidates(read: &ViewRead, followed: Vec<Followed>, home: &str, held: &BTree
                 continue;
             }
         };
+        let unheld = held.is_empty() || found.every;
         if identity.kind == convoy {
+            if !unheld {
+                found.convoys.extend(of_same_role(read, &identity, home, held));
+            }
             if identity.home == home {
                 found.convoys.insert(identity.name);
             }
             continue;
         }
-        if held.is_empty() || found.every {
-            continue;
-        }
-        // A role's record names its ensure, not its generations; it is written once per end.
-        if identity.kind == <StandingRoleRecord as Kind>::CODE {
-            found.every |= identity.home == home;
+        if unheld {
             continue;
         }
         match named(read, &identity, home) {
@@ -190,6 +192,27 @@ fn candidates(read: &ViewRead, followed: Vec<Followed>, home: &str, held: &BTree
         found.convoys.extend(ended_here(read, home));
     }
     found
+}
+
+/// The convoys among `held` of the project and role of launch `written`, which may have replaced
+/// them.
+fn of_same_role(read: &ViewRead, written: &Identity, home: &str, held: &BTreeSet<String>) -> Vec<String> {
+    let launch = |name: &str, home: &str| read.get::<Resource<Convoy>>(name, home).ok().flatten();
+    let Some(newer) = launch(&written.name, &written.home) else { return Vec::new() };
+    let Some(role) = role_of(&newer) else { return Vec::new() };
+    let same = |name: &&String| {
+        launch(name, home).is_some_and(|held| held.spec().project == newer.spec().project && role_of(&held).as_ref() == Some(&role))
+    };
+    held.iter().filter(same).cloned().collect()
+}
+
+/// The role `launch` runs: the standing role its hold names ([`super::holds`]), else the one it was
+/// admitted for.
+fn role_of(launch: &Resource<Convoy>) -> Option<String> {
+    let spec = launch.spec();
+    let admission = AdmissionDocument::decode(launch.name(), spec.admission.value().bytes()).ok()?;
+    let own = || spec.role.as_ref().map_or(admission.role, ToString::to_string);
+    Some(admission.ensure_admission.map_or_else(own, |ensure| ensure.role))
 }
 
 /// The convoy `vessel` serves, when it is homed at `home`.

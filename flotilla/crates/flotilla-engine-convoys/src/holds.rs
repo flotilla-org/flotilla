@@ -12,10 +12,15 @@
 //! | a live Environment held for one of those vessels | its holder, `vessel:<name>` | Environment `by_holder` |
 //! | an AccessDelivery to its crew | its access, a crew member's role address | AccessDelivery `by_access` |
 //! | an open AccountBinding of its crew | its requester, a seat's role address | AccountBinding `by_requester` |
-//! | a standing generation's end its role has not counted | its ensure, from its admission | StandingRole by name at its home |
+//! | its standing role, until a newer run of the role replaces it | the role, from its admission | Convoy `by_launch` and `open_by_role` |
 //!
 //! A crew's terminal sessions run in its vessel's environment, which is not released while a
 //! session lives in it, so they hold the convoy through that environment.
+//!
+//! A standing role's open run is its current one, so it replaces every ended run; of the ended runs,
+//! the one admitted last is kept until another is admitted. Only runs are compared, so a run
+//! retires whichever home admitted the one that replaced it. The role's passes count an end
+//! before they admit its replacement.
 //!
 //! A change request linked with no pr promise holds nothing, and the change request's own record
 //! is never read: the forge observer collects it once nothing demands it. The holds name each
@@ -24,12 +29,11 @@
 use std::collections::BTreeSet;
 
 use flotilla_address::{Address, Kind as AddressKind};
-use flotilla_engine_store::views::ViewRead;
+use flotilla_engine_store::views::{Found, ViewRead};
 use flotilla_provisioning::stored::{
     account::{AccountBinding, BindingLabel, BindingSpec},
     checkout::{Checkout, CheckoutRequest},
     environment::{Environment, EnvironmentRequest},
-    standing_role::StandingRoleRecord,
     Holder,
 };
 use flotilla_resources::{
@@ -37,7 +41,7 @@ use flotilla_resources::{
     account_access::requester_address,
     convoy::{
         admission::AdmissionDocument,
-        engine::{launch_address, seat_address, split_launch},
+        engine::{launch_address, seat_address, split_launch, standing_name},
     },
     promises::PromiseKind,
     vessel_resource_name, AccessDeliverySpec, ENSURED_FROM_ANNOTATION,
@@ -47,7 +51,7 @@ use flotilla_schema_sqlite::StoreError;
 use flotilla_state_machines::{
     machines::{
         awaiting_reply::{AwaitingReply, AwaitingReplySpec},
-        convoy::{Convoy, ConvoyId, Progress},
+        convoy::{Convoy, ConvoyId, ConvoyLabel, ConvoySpec, Progress},
         message::{Message, MessageLabel, MessageSpec},
         vessel::{Vessel, VesselSpec},
     },
@@ -113,11 +117,8 @@ pub fn holds(read: &ViewRead, convoy: &Resource<Convoy>, home: &str) -> Result<B
         first::<_, AccessDeliverySpec>(read, &AccessDeliverySpec::by_access(&access.into()), &mut holds, "access-delivery")?;
     }
 
-    // A standing generation's end is its role's next strike or reset: it holds until the role's
-    // record at its home has counted it.
-    if let Some(ensure) = admission.ensure_admission.as_ref().and(admission.provenance.get(ENSURED_FROM_ANNOTATION)) {
-        let counted = read.get::<StandingRoleRecord>(ensure, home)?.and_then(|role| role.counted);
-        if counted.is_none_or(|counted| counted < spec.launch) {
+    if let (Some(admitted), Some(ensure)) = (&admission.ensure_admission, admission.provenance.get(ENSURED_FROM_ANNOTATION)) {
+        if convoy.label() == ConvoyLabel::Open || !replaced(read, convoy, home, &admitted.role)? {
             holds.insert(format!("standing-role:{ensure}"));
         }
     }
@@ -134,6 +135,29 @@ pub fn holds(read: &ViewRead, convoy: &Resource<Convoy>, home: &str) -> Result<B
         }
     }
     Ok(holds)
+}
+
+/// Whether another run of standing role `role` has replaced ended run `convoy`, homed at `home`: one
+/// that is open, or one admitted after it. The role's runs are the launches of its standing name;
+/// one it adopted keeps its own name, and is found while it is open. An unreadable launch is no
+/// evidence of a replacement.
+fn replaced(read: &ViewRead, convoy: &Resource<Convoy>, home: &str, role: &str) -> Result<bool, StoreError> {
+    let Some(this) = read.found::<Resource<Convoy>>(convoy.name(), home)? else { return Ok(false) };
+    let project = &convoy.spec().project;
+    let standing = standing_name(project.get(AddressKind::Project).unwrap_or_default(), role)
+        .map_err(|error| StoreError::Stream(format!("convoy {}'s standing role: {error}", convoy.name())))?;
+    // Each home numbers its own launches, so the number only orders launches admitted at one instant.
+    let admitted = |run: &Found<Resource<Convoy>>| (run.created_at, run.value.spec().launch, run.home.to_string());
+    let launches = read.select::<_, Resource<Convoy>>(&ConvoySpec::by_launch(project, &standing.into()))?;
+    if launches.found.iter().any(|run| run.value.label() == ConvoyLabel::Open || admitted(run) > admitted(&this)) {
+        return Ok(true);
+    }
+    // An ad hoc convoy may hold the same role: only an ensured one is the standing role's.
+    let open = read.select::<_, Resource<Convoy>>(&ConvoySpec::open_by_role(project, &role.into()))?;
+    Ok(open.found.iter().any(|run| {
+        AdmissionDocument::decode(&run.name, run.value.spec().admission.value().bytes())
+            .is_ok_and(|admission| admission.provenance.contains_key(ENSURED_FROM_ANNOTATION))
+    }))
 }
 
 /// `convoy`'s address, its launch's when it is one, and the addresses of its seats.

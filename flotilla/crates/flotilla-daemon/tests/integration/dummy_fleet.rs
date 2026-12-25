@@ -926,7 +926,12 @@ async fn two_projects_governors_sharing_a_repository_are_both_admitted_and_run()
 }
 
 /// Apply `spec` as the `T` named `name`, with `annotations`, as `flotilla apply -f` does.
-async fn apply_annotated<T: flotilla_resources::Resource>(fleet: &TestDaemon, name: &str, annotations: &[(&str, &str)], spec: T::Spec) {
+pub(crate) async fn apply_annotated<T: flotilla_resources::Resource>(
+    fleet: &TestDaemon,
+    name: &str,
+    annotations: &[(&str, &str)],
+    spec: T::Spec,
+) {
     let annotations: serde_json::Map<_, _> = annotations.iter().map(|(key, value)| ((*key).to_string(), (*value).into())).collect();
     let document = serde_json::json!({
         "apiVersion": format!("{}/{}", T::API_PATHS.group, T::API_PATHS.version),

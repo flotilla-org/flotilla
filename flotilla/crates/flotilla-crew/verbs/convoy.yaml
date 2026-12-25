@@ -1,10 +1,11 @@
 # yaml-language-server: $schema=../../../verbs/verbs.schema.json
 - verb: convoy.abandon
   label: Abandon convoy
-  help: Archive work best-effort and tear the convoy down
+  help: Archive work best-effort and tear the convoy down; one that has ended refuses
   key: A
   picks: each
-  when:
+  # Not `when`: the engine refuses an ended convoy itself, saying how it ended.
+  person_when:
     - .status.phase != Landed
     - .status.phase != Failed
     - .status.phase != Abandoned

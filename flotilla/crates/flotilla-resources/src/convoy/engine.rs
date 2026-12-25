@@ -179,7 +179,8 @@ pub trait EngineConvoys: Send + Sync {
     /// the convoy ended) changes it. `None` while it is open, or not held here.
     fn delivered(&self, convoy: &ConvoyRecord) -> Option<String>;
 
-    /// An operator's abandonment, with a reason.
+    /// An operator's abandonment, with a reason. A convoy that has already ended refuses, saying how
+    /// it ended.
     async fn abandon(&self, convoy: &ConvoyRecord, principal: &str, reason: &str) -> Result<(), String>;
 
     /// Ends `convoy` as delivered, with disposition [`ENDED_DISPOSITION`] (#4958): an operator's
