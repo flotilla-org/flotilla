@@ -14,9 +14,9 @@ const CHARTER_PERMISSIONS: [&str; 2] = ["contents", "metadata"];
 /// The charter's credential as errors name it: `daemon.toml` declares it, so it has no name.
 pub const CHARTER_CREDENTIAL: &str = "the charter's `flotilla-work` credential";
 
-/// How long a read waits for a token: less than the 30 seconds a charter read has in all, so that
+/// How long a fetch of the charter waits for a token: less than the 30 seconds a charter read has in all, so that
 /// a flotilla.work that does not answer is said, and not only that the charter could not be read.
-const READ_MINT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+const CHARTER_MINT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 fn declared_name(credential: &str) -> String {
     format!("credential `{credential}`")
@@ -90,7 +90,8 @@ impl CredentialStore {
             }
             Err(error) => return Err(format!("{name} could not be checked: {error}")),
         };
-        self.read_token(&name, spec, repositories, &READ_PERMISSIONS).await
+        // The HTTP client bounds each request.
+        self.read_token(&name, spec, repositories, &READ_PERMISSIONS, std::time::Duration::MAX).await
     }
 
     /// A token that only fetches `repository` (`owner/name`), the fleet's charter's, minted on this
@@ -108,7 +109,8 @@ impl CredentialStore {
             .source(CredentialSource::FlotillaWork)
             .lifecycle(CredentialLifecycle::Refreshable)
             .build();
-        self.read_token(CHARTER_CREDENTIAL, spec, &BTreeSet::from([repository.to_owned()]), &CHARTER_PERMISSIONS).await
+        self.read_token(CHARTER_CREDENTIAL, spec, &BTreeSet::from([repository.to_owned()]), &CHARTER_PERMISSIONS, CHARTER_MINT_TIMEOUT)
+            .await
     }
 
     async fn read_token(
@@ -116,7 +118,8 @@ impl CredentialStore {
         name: &str,
         spec: CredentialSpecSpec,
         repositories: &BTreeSet<String>,
-        wanted: &'static [&'static str],
+        wanted: &[&'static str],
+        patience: std::time::Duration,
     ) -> Result<String, String> {
         let slot = self.read_token_slot(name, repositories).await;
         let mut slot = slot.lock().await;
@@ -130,8 +133,8 @@ impl CredentialStore {
         if let Some(failure) = slot.failure.as_ref().filter(|failure| now < failure.retry_at) {
             return slot.usable(now).map(|held| held.value.clone()).ok_or_else(|| failure.error.clone());
         }
-        let mint = tokio::time::timeout(READ_MINT_TIMEOUT, self.mint_github_read_token(&spec, repositories, wanted));
-        let unanswered = |_| Err(ReadMintError::Unchecked(format!("no token within {} seconds", READ_MINT_TIMEOUT.as_secs())));
+        let mint = tokio::time::timeout(patience, self.mint_github_read_token(&spec, repositories, wanted));
+        let unanswered = |_| Err(ReadMintError::Unchecked(format!("no token within {} seconds", patience.as_secs())));
         match mint.await.unwrap_or_else(unanswered) {
             Ok(token) => {
                 let value = token.value;

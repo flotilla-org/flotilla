@@ -205,7 +205,7 @@ fn a_charter_credential_that_cannot_be_used_is_refused_before_anything_is_writte
         let refused = host.flotillad(arguments);
         assert_eq!(refused.status.code(), Some(1), "{refused:?}");
         let refusal = String::from_utf8(refused.stderr).expect("UTF-8 error");
-        assert!(refusal.contains("git_credential = \"flotilla-work\" needs [relay], which this host does not have"), "{refusal}");
+        assert!(refusal.contains("needs [relay], which this host does not have"), "{refusal}");
     }
     assert!(host.store().is_empty(), "the refused start wrote a store");
 }

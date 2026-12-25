@@ -1517,7 +1517,7 @@ which of these it is:
 
 | The error says | What it means |
 |---|---|
-| ``the charter's `flotilla-work` credential refused: …`` | flotilla.work answered no; its reason follows |
+| ``the charter's `flotilla-work` credential refused: …`` | flotilla.work answered no, or GitHub stopped accepting the token; the reason follows |
 | ``the charter's `flotilla-work` credential could not be checked: …`` | flotilla.work could not be reached or did not answer; it is tried again |
 | ``<repo> refused the charter's `flotilla-work` credential: …`` | flotilla.work gave a token, and GitHub did not accept it for this repository |
 
