@@ -89,3 +89,39 @@ In one untraced run the resident image at frame 239 still showed the
 wide view. The traced repeat showed the final branch by frame 232 on both
 paths and matched all pixels. Keep the strict comparison and retain the
 first failed directory when investigating timing.
+
+### Testing host recovery
+
+The Mac overview can abandon a silent worker and keep the loaded grouping
+in the native view. Set `WH_PRISM_SILENCE_MS` to a positive millisecond
+budget to opt in. It is unset by default. This is a host patience limit,
+not a diagnosis of a GPU hang. Compilation, system load and missing display
+opportunities can all cost time. The shell requests a frame at the deadline.
+Submitting a newer camera pose does not extend the deadline. A completed
+request, including a reply reporting a full image pool, counts as progress.
+Closing a view drops its receiver. It cannot interrupt a driver call.
+
+From wheelhouse in a disposable checkout, use a signed release build with
+Prism enabled. Supply a fresh output directory for each command.
+
+```sh
+git apply tools/prism-overview/reject-device.patch
+WHEELHOUSE_PRISM_BUILD=1 bash native/build.sh release wheelhouse
+python3 tools/prism-overview/verify-retain.py "$out/retain"
+git apply -R tools/prism-overview/reject-device.patch
+git apply tools/prism-overview/worker-delay.patch
+WHEELHOUSE_PRISM_BUILD=1 bash native/build.sh release wheelhouse
+python3 tools/prism-overview/verify-silence.py "$out/silence"
+git apply -R tools/prism-overview/worker-delay.patch
+WHEELHOUSE_PRISM_BUILD=1 bash native/build.sh release wheelhouse
+```
+
+The first patch simulates an unusable image. The second delays pipeline creation or the call into host submission by
+400 ms. Keep it out of shipped binaries. The 120 and 220 ms budgets
+deliberately fit inside that delay. A busy machine can exhaust 120 ms even
+without the delay. Check the order of gate entry, native fallback, release
+and exit. The input trial prepares the worker early and switches presentation
+after the deadline. The two disabled controls must converge to the same
+image as a clean run. Both scripts accept `--audit` with a previous run.
+A finite delay establishes detachment and retirement after release. It
+does not establish that a permanently blocked driver thread exits.

@@ -489,6 +489,41 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_window_without_a_drawable_only_submits_the_latest_view_on_return() {
+        use crate::layer::Step;
+        use std::sync::mpsc::sync_channel;
+        let (_, source) = cargo();
+        let revision = source.revision().unwrap();
+        let (jobs, worker) = sync_channel(1);
+        let (_tx, results) = sync_channel(1);
+        let mut layer = Layer::<Headless>::new(jobs, results);
+        let request = |layer: &mut Layer<Headless>, yaw, window| {
+            let pose = LensState { mode: 1, zoom: 1., yaw, ..Default::default() };
+            assert_eq!(layer.submit_to(&source, [256, 160], window, (pose, None), revision), Step::Waiting);
+        };
+        request(&mut layer, 0., None);
+        ALLOCS.set(0);
+        for _ in 0..1000 {
+            request(&mut layer, 0., None);
+        }
+        let idle = ALLOCS.get();
+        ALLOCS.set(0);
+        for i in 1..=1000 {
+            request(&mut layer, i as f32 / 1000., None);
+        }
+        let busy = ALLOCS.get();
+        eprintln!("1000 calls without a drawable: idle {idle} busy {busy}");
+        assert_eq!((idle, busy), (0, 0));
+        assert!(worker.try_recv().is_err());
+        let (requested, shown, _) = layer.spatial_progress();
+        assert!(requested > shown);
+        request(&mut layer, 1., Some(&mut 0));
+        let job = worker.try_recv().unwrap();
+        assert_eq!(job.pose.yaw, 1.);
+        assert_eq!(job.rev, requested);
+    }
+
     on_each_host!(one_projection_survives_pressure_resize_and_held_input);
     fn one_projection_survives_pressure_resize_and_held_input<H: TestHost>() {
         use crate::layer::{LayerOptions, Step};

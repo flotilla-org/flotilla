@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use binnacle_core::{Key, Value};
-use binnacle_group::items::{answer, membership, Body, GroupKey as BGroupKey, ItemId, Query};
+use binnacle_group::items::{answer, membership, Body, GroupKey as BGroupKey, GroupWalk, ItemId, Query};
 use binnacle_group::Figure;
 
 use super::items::{default_structure, OverviewItems, Subject};
@@ -159,9 +159,8 @@ pub struct Tile {
 }
 
 /// The tiles of the members `query` reads, in its range.
-fn tiles(items: &OverviewItems, query: &Query, current: Option<WorkspaceId>) -> Vec<Tile> {
-    let Body::Members(members) = answer(&items.description, &items.read, query).body else { return vec![] };
-    (members.ids.iter().filter_map(|id| items.get(*id)))
+fn tiles(items: &OverviewItems, ids: impl Iterator<Item = ItemId>, current: Option<WorkspaceId>) -> Vec<Tile> {
+    ids.filter_map(|id| items.get(id))
         .filter_map(|member| {
             let open = member.open.as_ref()?;
             Some(Tile {
@@ -178,10 +177,6 @@ fn tiles(items: &OverviewItems, query: &Query, current: Option<WorkspaceId>) -> 
             })
         })
         .collect()
-}
-
-pub(super) fn whole(items: &OverviewItems, query: &Query) -> Body {
-    answer(&items.description, &items.read, &query.clone().page(0..u64::MAX)).body
 }
 
 pub(super) fn count(figure: Option<&Figure>) -> usize {
@@ -207,7 +202,9 @@ pub fn closed_layout(items: &OverviewItems, current: Option<WorkspaceId>, collap
         current.and_then(|workspace| items.open_in(workspace)).map(|id| membership(&items.description, &items.read, &structure, id));
 
     let mut layout = LogicalLayout::default();
-    let Body::Groups(groups) = whole(items, &Query::new(structure)) else { return layout };
+    let root = Query::new(structure).page(0..u64::MAX);
+    let mut walk = GroupWalk::new(&items.description, &items.read, &root.structure);
+    let Body::Groups(groups) = walk.answer(&root).body else { return layout };
     for group in groups.groups {
         let head = item_of(&group.key);
         let (id, key, heading) = match (&group.key, head) {
@@ -215,7 +212,7 @@ pub fn closed_layout(items: &OverviewItems, current: Option<WorkspaceId>, collap
             _ => (OTHER_GROUP_ID, GroupKey { head: None }, OTHER_WORKSPACES.to_owned()),
         };
         let mut clusters = vec![];
-        let Body::Groups(inner) = whole(items, &group.members) else { continue };
+        let Body::Groups(inner) = walk.answer(&group.members.page(0..u64::MAX)).body else { continue };
         for cluster in inner.groups {
             let Some(item) = item_of(&cluster.key) else { continue };
             let holds_current = focus.as_ref().is_some_and(|m| m.contains(&cluster.members.within));
@@ -242,11 +239,32 @@ impl LogicalLayout {
     /// Read cluster `cluster` of group `group`'s members, so it is drawn as
     /// its workspaces. A collapsed cluster stays closed.
     pub fn open(&mut self, items: &OverviewItems, group: usize, cluster: usize, current: Option<WorkspaceId>) {
+        self.open_from(items, group, cluster, current, None)
+    }
+
+    /// Only a projection of this same item snapshot and document may
+    /// supply membership. Rebuild every view-dependent field from source.
+    pub(super) fn open_from(
+        &mut self,
+        items: &OverviewItems,
+        group: usize,
+        cluster: usize,
+        current: Option<WorkspaceId>,
+        previous: Option<&Self>,
+    ) {
+        let prior = previous.and_then(|l| l.groups.get(group)?.clusters.get(cluster));
         let Some(cluster) = self.groups.get_mut(group).and_then(|g| g.clusters.get_mut(cluster)) else { return };
         if cluster.collapsed || cluster.is_open() {
             return;
         }
-        cluster.tiles = tiles(items, &cluster.members.clone().page(0..u64::MAX), current);
+        cluster.tiles = if let Some(old) = prior.filter(|c| c.is_open() && c.members == cluster.members) {
+            tiles(items, old.tiles.iter().map(|t| t.item), current)
+        } else {
+            match answer(&items.description, &items.read, &cluster.members.clone().page(0..u64::MAX)).body {
+                Body::Members(members) => tiles(items, members.ids.into_iter(), current),
+                Body::Groups(_) => vec![],
+            }
+        };
         cluster.open = true;
     }
 

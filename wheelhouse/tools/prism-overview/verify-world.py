@@ -12,6 +12,19 @@ parser.add_argument('--audit', action='store_true', help='check previously captu
 args = parser.parse_args()
 
 
+# demo.py captures at the end of each 90-frame phase. Check the worker
+# receipt before interpreting a missing or older picture as a layout change.
+def check_checkpoint(name, log, phase):
+    frame = (phase + 1) * 90 - 1
+    receipt = re.search(rf'^World .* frame={frame} request=(\d+) shown=(\d+) ', log, re.M)
+    if not receipt:
+        raise AssertionError(f'{name} phase {phase} has no spatial trace at frame {frame}')
+    requested, shown = map(int, receipt.groups())
+    if not shown or requested != shown:
+        raise AssertionError(f'{name} phase {phase} captured before the requested view arrived '
+                             f'at frame {frame} (request={requested} shown={shown})')
+
+
 def run(name, layout, events, extra=()):
     path = args.root / name
     if not args.audit:
@@ -20,6 +33,8 @@ def run(name, layout, events, extra=()):
                        env=dict(os.environ, WH_SPATIAL_INPUT=events), check=True)
     log = (path / 'output.log').read_text()
     assert 'panicked' not in log and 'applied=0' not in log
+    for phase in (1, 4):
+        check_checkpoint(name, log, phase)
     frame = (path / 'phase-1.ppm').read_bytes()
     assert frame.startswith(b'P6\n1540 980\n255\n')
     assert frame != (path / 'phase-4.ppm').read_bytes()
