@@ -20,7 +20,10 @@ use std::{
     collections::{BTreeSet, HashMap},
     future::Future,
     path::{Path, PathBuf},
-    sync::{atomic::AtomicBool, Arc},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
 };
 
 use async_trait::async_trait;
@@ -50,7 +53,7 @@ use flotilla_resources::{
 };
 use flotilla_store::kind_ports::KindKeyed;
 use flotilla_vcs::vcs::CheckoutVcsResolver as _;
-use reqwest::{Method, Request};
+use reqwest::{Method, Request, StatusCode};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -65,12 +68,13 @@ use super::{
     environment_waits::EnvironmentWaits,
     feeder_activity::{turn_ended, FEEDER_EXITED_CODE},
     feeder_runs::FeederRuns,
+    given_turns::{Before, Given, Unshown},
     last_output::last_output,
     primitives::Channel,
     restore::{log_fresh_thread, rebuild_home, Launching, Rebuilt},
     ssh_host_vessels::{compose_session_environment, vessel_base, VesselAccess},
     state::{ControllerRuntimeState, OnHost},
-    terminal::{declare_claude_shell, placed_harness_version, TerminalControllerRuntime},
+    terminal::{declare_claude_shell, placed_harness_version, TerminalControllerRuntime, TerminalDeliveryOutcome},
 };
 use crate::{blobs::BlobStore, kind_reads::card_records};
 
@@ -780,11 +784,7 @@ impl FearnoughtServers {
         let did = match session.state().identity().map(|(_, thread)| thread.to_owned()) {
             Some(thread) => {
                 let conversations = place.conversations().await?;
-                let page = |before| {
-                    let (conversations, path) = (conversations.clone(), format!("/threads/{thread}/events?before={before}&limit=500"));
-                    async move { read_json(&path, &request(&conversations, Method::GET, &path, None).await?) }
-                };
-                Did::since(&brief_id(record), page).await?
+                Did::since(&brief_id(record), |before| page(&conversations, &thread, before)).await?
             }
             None => Did::default(),
         };
@@ -1085,22 +1085,68 @@ pub(super) async fn channel(state: &Arc<ControllerRuntimeState>, launch: &Feeder
     Ok(Channel::Fearnought { socket: place.conversations().await?, thread, mode })
 }
 
-/// Gives a turn to `thread` as a run with the turn's key as its message id, in `mode` where the
-/// feeder takes one. `taken` is set once the thread shows the run, which a queued one does later.
+/// Gives a turn to `thread` as a run with `id` as its message's, in `mode` where the feeder takes one.
+/// `taken` is set once the thread shows the run, which a queued one does later. One given `before` is
+/// offered only to a server that has it.
 pub(super) async fn run_turn(
     (runs, taken): (&FeederRuns, Arc<AtomicBool>),
     socket: &Path,
     thread: &str,
-    key: &str,
+    id: &str,
     text: &str,
     mode: Option<&str>,
-) -> Result<(), String> {
-    let mut input = json!({ "messages": [{ "id": key, "role": "user", "content": text }] });
+    before: Option<Before>,
+) -> TerminalDeliveryOutcome {
+    if before == Some(Before::Shown) {
+        taken.store(true, Ordering::SeqCst);
+        return TerminalDeliveryOutcome::Confirmed;
+    }
+    let mut input = json!({ "messages": [{ "id": id, "role": "user", "content": text }] });
     if let Some(mode) = mode {
         input["mode"] = Value::from(mode);
     }
-    runs.give(thread, key, taken);
-    request(socket, Method::POST, &format!("/threads/{thread}/run"), Some(input)).await.map(drop).inspect_err(|_| runs.refused(thread, key))
+    runs.give(thread, id, Arc::clone(&taken));
+    let path = format!("/threads/{thread}/run");
+    let why = match respond(socket, Method::POST, &path, Some(input)).await {
+        Ok((status, _)) if status.is_success() => {
+            // Shown before this run was followed, it is not shown again.
+            if before.is_some() && !taken.load(Ordering::SeqCst) && Given::read(socket, thread).await.is_ok_and(|given| given.shows(id)) {
+                taken.store(true, Ordering::SeqCst);
+                runs.refused(thread, id);
+            }
+            return TerminalDeliveryOutcome::Confirmed;
+        }
+        Ok((status, body)) => {
+            let why = refusal(&path, status, &body);
+            // The server gave it to the feeder, or cannot tell whether it did.
+            if !matches!(status, StatusCode::GATEWAY_TIMEOUT | StatusCode::SERVICE_UNAVAILABLE) {
+                runs.refused(thread, id);
+                return TerminalDeliveryOutcome::Deferred(why);
+            }
+            why
+        }
+        Err(why) => why,
+    };
+    runs.refused(thread, id);
+    TerminalDeliveryOutcome::Unanswered(why)
+}
+
+/// The prompts `thread` was given and does not show yet; none from an older server, which does not
+/// know the route.
+pub(super) async fn unshown(local: &Path, thread: &str) -> Result<Option<Unshown>, String> {
+    let path = format!("/threads/{thread}/given");
+    let (status, body) = respond(local, Method::GET, &path, None).await?;
+    match status {
+        StatusCode::NOT_FOUND => Ok(None),
+        status if status.is_success() => read_json(&path, &body).map(Some),
+        status => Err(refusal(&path, status, &body)),
+    }
+}
+
+/// The page of `thread`'s events before number `before`.
+pub(super) async fn page(local: &Path, thread: &str, before: u64) -> Result<Page, String> {
+    let path = format!("/threads/{thread}/events?before={before}&limit=500");
+    read_json(&path, &request(local, Method::GET, &path, None).await?)
 }
 
 /// Posts `text` to `thread` as a user message: a run, queued behind any the agent is in.
@@ -1115,6 +1161,18 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &str, answer: &[u8]) -> Resul
 }
 
 async fn request(local: &Path, method: Method, path: &str, body: Option<Value>) -> Result<bytes::Bytes, String> {
+    match respond(local, method, path, body).await? {
+        (status, body) if status.is_success() => Ok(body),
+        (status, body) => Err(refusal(path, status, &body)),
+    }
+}
+
+fn refusal(path: &str, status: StatusCode, body: &[u8]) -> String {
+    format!("{path}: {status} {}", String::from_utf8_lossy(body))
+}
+
+/// The server's answer, whatever it is; an error where none came.
+async fn respond(local: &Path, method: Method, path: &str, body: Option<Value>) -> Result<(StatusCode, bytes::Bytes), String> {
     let client = ReqwestHttpClient::local(local)?;
     let mut request = Request::new(method, format!("http://fearnought{path}").parse().map_err(|error| format!("{path}: {error}"))?);
     if let Some(body) = body {
@@ -1124,10 +1182,7 @@ async fn request(local: &Path, method: Method, path: &str, body: Option<Value>) 
     // The server is a real process: the runtime waits on it as its own work.
     let _busy = rigging_process::busy::busy();
     let response = HttpClient::execute(&client, request, &ChannelLabel::Default).await?;
-    if !response.status().is_success() {
-        return Err(format!("{path}: {} {}", response.status(), String::from_utf8_lossy(response.body())));
-    }
-    Ok(response.into_body())
+    Ok((response.status(), response.into_body()))
 }
 
 #[cfg(test)]

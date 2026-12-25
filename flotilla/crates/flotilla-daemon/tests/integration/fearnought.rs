@@ -349,7 +349,7 @@ async fn socket_gone(socket: &std::path::Path, what: &str) {
 }
 
 /// Ends feeder `id` on the server whose conversations are at `socket`, as its own exit would.
-async fn stop_feeder(socket: &std::path::Path, id: &str) {
+pub(crate) async fn stop_feeder(socket: &std::path::Path, id: &str) {
     use flotilla_provider_runtime::{ChannelLabel, HttpClient, ReqwestHttpClient};
     let client = ReqwestHttpClient::local(&control_socket(socket)).expect("a client");
     let request = reqwest::Request::new(reqwest::Method::DELETE, format!("http://fearnought/feeders/{id}").parse().expect("url"));
@@ -446,7 +446,7 @@ impl Drop for Server {
     }
 }
 
-async fn ask(socket: &std::path::Path, method: reqwest::Method, path: &str, body: Option<serde_json::Value>) -> serde_json::Value {
+pub(crate) async fn ask(socket: &std::path::Path, method: reqwest::Method, path: &str, body: Option<serde_json::Value>) -> serde_json::Value {
     let (status, answer) = answered(socket, method, path, body).await;
     assert!(status.is_success(), "{path}: {status} {}", String::from_utf8_lossy(&answer));
     serde_json::from_slice(&answer).expect("a JSON answer")
@@ -836,18 +836,18 @@ async fn a_harness_that_is_absent_refuses_a_feeder_as_it_does_a_terminal() {
 }
 
 /// A convoy whose coder runs as a feeder, idle after its brief.
-struct Fed {
-    convoy: String,
+pub(crate) struct Fed {
+    pub(crate) convoy: String,
     /// Its feeder's launch, which its AgentSession is named as.
-    session: String,
+    pub(crate) session: String,
     /// Its feeder's id on its server.
-    feeder: String,
-    thread: String,
-    socket: std::path::PathBuf,
+    pub(crate) feeder: String,
+    pub(crate) thread: String,
+    pub(crate) socket: std::path::PathBuf,
 }
 
 impl Fed {
-    async fn start(daemon: &TestDaemon, name: &str, kind: &str) -> Self {
+    pub(crate) async fn start(daemon: &TestDaemon, name: &str, kind: &str) -> Self {
         Self::start_as(daemon, name, kind, "coding=dummy:feeder").await
     }
 
@@ -1247,18 +1247,18 @@ async fn a_crews_conversation_is_read_and_driven_by_its_address() {
 }
 
 /// A coder run as a feeder aboard a vessel of the dummy vendor, whose agent answers when told to.
-struct Aboard {
-    daemon: TestDaemon,
-    convoy: String,
-    session: String,
-    thread: String,
+pub(crate) struct Aboard {
+    pub(crate) daemon: TestDaemon,
+    pub(crate) convoy: String,
+    pub(crate) session: String,
+    pub(crate) thread: String,
     vessel: String,
     /// Its server's socket.
-    socket: std::path::PathBuf,
+    pub(crate) socket: std::path::PathBuf,
 }
 
 impl Aboard {
-    async fn start() -> Self {
+    pub(crate) async fn start() -> Self {
         let daemon = TestDaemon::builder().tender(true).session_log_store(true).start().await;
         let started = start(&daemon, "aboard", DUMMY_FEEDER_FULFILMENT_KIND, "coding=dummy:feeder").await;
         assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
@@ -1274,17 +1274,17 @@ impl Aboard {
     }
 
     /// Its AgentSession, once its activity is `activity`.
-    async fn activity(&self, activity: &str) -> Row {
+    pub(crate) async fn activity(&self, activity: &str) -> Row {
         let shown = |row: &Row| text(row, "resource.name") == self.session && text(row, "activity") == activity;
         self.daemon.wait_row(activity, "agent_session", "", shown).await
     }
 
     /// Sends it message `name`, whose turn lasts until "done" is steered into it.
-    async fn tell(&self, name: &str) {
+    pub(crate) async fn tell(&self, name: &str) {
         tell(&self.daemon, &self.convoy, name, &format!("This is {name}.\nuntil done")).await;
     }
 
-    async fn message(&self, name: &str, state: &str) -> Row {
+    pub(crate) async fn message(&self, name: &str, state: &str) -> Row {
         let suffix = format!("/message:{name}");
         let ours = |row: &Row| text(row, "resource.name").ends_with(&suffix) && text(row, "state") == state;
         self.daemon.wait_row("the message", "message", "", ours).await
@@ -1314,7 +1314,7 @@ impl Aboard {
 
     /// Asserts that its session received message `name`, whose turn is its last, and that its agent
     /// took it up once.
-    async fn received_once(&self, name: &str) {
+    pub(crate) async fn received_once(&self, name: &str) {
         assert_eq!(text(&self.message(name, "Settled").await, "receiver_id"), self.session);
         self.steer("done").await;
         self.activity("Idle").await;
@@ -1328,8 +1328,8 @@ impl Aboard {
     }
 }
 
-async fn steer(socket: &std::path::Path, thread: &str, text: &str) {
-    let steered = serde_json::json!({ "messages": [{ "id": text, "role": "user", "content": text }], "mode": "steer" });
+pub(crate) async fn steer(socket: &std::path::Path, thread: &str, text: &str) {
+    let steered = serde_json::json!({ "messages": [{ "id": uuid::Uuid::new_v4(), "role": "user", "content": text }], "mode": "steer" });
     ask(socket, reqwest::Method::POST, &format!("/threads/{thread}/run"), Some(steered)).await;
 }
 

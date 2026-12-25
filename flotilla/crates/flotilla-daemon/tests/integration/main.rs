@@ -27,6 +27,7 @@ mod fleet_people;
 mod fleet_publications;
 mod fleets;
 mod github_readers;
+mod given_once;
 mod gone_homes;
 mod handoffs_between_homes;
 mod host_cap;

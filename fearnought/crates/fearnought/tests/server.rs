@@ -2,14 +2,27 @@
 //! repo is public.
 mod common;
 
+#[cfg(unix)]
+use std::future::pending;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use common::{is_text, prompt, settle, test_feeder, test_feeder_path, waker, Served, Watcher, WITHIN};
 use conversation_events::{Capabilities, FileKind, Hello, Root, TaskOutput};
 use fearnought_client::{Connection, Output, PostStatus, Update};
+#[cfg(unix)]
+use fearnought::{serve, Options};
 use reqwest::Method;
+#[cfg(unix)]
+use reqwest::Request;
+#[cfg(unix)]
+use rigging_http_client::{ChannelLabel, HttpClient, ReqwestHttpClient};
 use serde_json::{from_slice, from_value, json, Value};
+#[cfg(unix)]
+use tokio::{
+    sync::oneshot,
+    time::{pause, resume},
+};
 
 fn hello_of(watcher: &Watcher) -> Hello {
     watcher.seen.iter().find_map(|u| if let Update::Hello(h) = u { Some(h.clone()) } else { None }).expect("a hello")
@@ -372,6 +385,110 @@ fn a_queued_prompt_is_withdrawn_through_its_feeder() {
     assert_eq!(served.post("/threads/t1/stop", json!({})), (200, json!({"stopped": true})));
     assert_eq!(prompt(&endpoint, "t1", "after"), PostStatus::Accepted);
     watcher.until_event("a run after the stop", is_text("echo: after"));
+}
+
+fn run_of(id: &str, content: &str) -> Value {
+    json!({"messages": [{"id": id, "role": "user", "content": content}]})
+}
+
+/// The user messages the first thread shows, by id and in order.
+fn shown(served: &Served) -> Vec<String> {
+    let page = served.get(&format!("/threads/t1/events?before={}&limit=500", u64::MAX)).1;
+    let events = page["events"].as_array().unwrap().iter();
+    events.filter(|e| e["type"] == "TextMessageStart" && e["role"] == "user").map(|e| e["messageId"].as_str().unwrap().to_owned()).collect()
+}
+
+fn given(served: &Served) -> Value {
+    let (status, given) = served.get("/threads/t1/given");
+    assert_eq!((status, &given["repeats"]), (200, &json!(true)));
+    given["messages"].clone()
+}
+
+// Behaviour (#5561): a message offered again under its id reaches the agent
+// once, whether its first run is still to be answered, waits in the queue or is
+// in the thread, there from this server or from the history its feeder read
+// back. The first run's answer is its repeats' answer too.
+#[test]
+fn a_message_offered_again_is_given_once() {
+    const RUN: &str = "/threads/t1/run";
+    let served = Served::start(&[test_feeder("--thread t1 --history 1")], &[]);
+    served.until("/threads", "the thread", |v| v.as_array().is_some_and(|t| !t.is_empty()));
+    served.until("/threads/t1/events?before=99999999999999999", "its history", |v| v["events"].as_array().is_some_and(|e| e.len() == 9));
+    let accepted = (202, json!({"accepted": true}));
+
+    assert_eq!(served.post(RUN, run_of("h1-u", "question 1")), accepted, "it is in the history");
+    // The feeder answers a late run as its next control comes.
+    let offered = |content: &str, times: usize| {
+        thread::scope(|scope| {
+            let offers: Vec<_> = (0..times).map(|_| scope.spawn(|| served.post(RUN, run_of(content, content)))).collect();
+            served.until("/threads/t1/given", "the run given", |v| v["messages"] == json!([{"id": content, "content": content}]));
+            assert_eq!(served.get("/threads/t1/files?q=x").0, 200);
+            offers.into_iter().map(|offer| offer.join().unwrap()).collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(offered("late", 3), [accepted.clone(), accepted.clone(), accepted.clone()]);
+    assert_eq!(offered("late no", 1), [(400, json!({"error": "too late"}))]);
+    assert_eq!(given(&served), json!([]));
+    assert_eq!(served.post(RUN, run_of("late", "late")), accepted, "it is in the thread");
+    assert_eq!(served.post(RUN, run_of("late no", "yes")), accepted, "a refused one was not given, so it may be");
+
+    assert_eq!(served.post(RUN, run_of("h", "hang")), accepted);
+    let queued = |id: &str| json!({"mode": "queue", "messages": [{"id": id, "role": "user", "content": "later"}]});
+    for id in ["q1", "q2", "q1", "q2"] {
+        assert_eq!(served.post(RUN, queued(id)), accepted);
+    }
+    assert_eq!(given(&served), json!([{"id": "q1", "content": "later"}, {"id": "q2", "content": "later"}]));
+    let withdraw = || served.post("/threads/t1/withdraw", json!({"messageId": "q1"}));
+    assert_eq!([withdraw(), withdraw()], [true, false].map(|withdrawn| (200, json!({"withdrawn": withdrawn}))), "it was queued once");
+    assert_eq!(given(&served), json!([{"id": "q2", "content": "later"}]));
+    // A stop drops the queue, so neither was given.
+    assert_eq!(served.post("/threads/t1/stop", json!({})).0, 200);
+    served.until("/threads/t1/given", "nothing given once idle", |v| v["messages"] == json!([]));
+    assert_eq!(served.post(RUN, run_of("q2", "at last")), accepted);
+    assert_eq!(shown(&served), ["h1-u", "late", "late no", "h", "q2"]);
+    assert_eq!(served.get("/threads/nope/given").0, 404);
+}
+
+// Behaviour (#5561): a run its feeder answers only after the server stopped
+// waiting is refused as unanswered (504), and is still the one its repeat is
+// answered by.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_run_answered_after_the_wait_for_it_is_not_given_again() {
+    let dir = common::private_dir();
+    let socket = dir.path().join("s.sock");
+    let feeder = vec![common::test_feeder_path(), "--thread".into(), "t1".into()];
+    let (listening, listens) = oneshot::channel::<()>();
+    let ready = move || drop(listening);
+    let bound = socket.clone();
+    tokio::spawn(async move { serve(&bound, None, Options::default(), vec![feeder], ready, pending()).await.unwrap() });
+    let _ = listens.await;
+    let call = |method: Method, path: &str, body: Option<Value>| {
+        let mut request = Request::new(method, format!("http://agent{path}").parse().unwrap());
+        if let Some(body) = body {
+            request.headers_mut().insert("content-type", "application/json".parse().unwrap());
+            *request.body_mut() = Some(body.to_string().into());
+        }
+        let client = ReqwestHttpClient::local(&socket).unwrap();
+        async move {
+            let response = client.execute(request, &ChannelLabel::Default).await.unwrap();
+            (response.status().as_u16(), from_slice::<Value>(response.body()).unwrap())
+        }
+    };
+    while call(Method::GET, "/threads", None).await.1 == json!([]) {}
+    let late = || call(Method::POST, "/threads/t1/run", Some(run_of("m", "late")));
+
+    // The wait for the feeder is the clock's next timer, and nothing answers first.
+    pause();
+    assert_eq!(late().await, (504, json!({"error": "the feeder didn't answer"})));
+    assert_eq!(late().await.0, 504, "its repeat waits for the same answer");
+    resume();
+    assert_eq!(call(Method::GET, "/threads/t1/files?q=x", None).await.0, 200, "its feeder answers it");
+    assert_eq!(late().await, (202, json!({"accepted": true})));
+    // A run given again would be waiting for this control.
+    assert_eq!(call(Method::GET, "/threads/t1/files?q=x", None).await.0, 200);
+    let page = call(Method::GET, "/threads/t1/events?before=99999999999999999", None).await.1.to_string();
+    assert_eq!(page.matches("echo: late").count(), 1, "{page}");
 }
 
 #[test]
