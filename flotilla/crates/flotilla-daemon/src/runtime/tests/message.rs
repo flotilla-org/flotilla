@@ -235,7 +235,9 @@ async fn flickering_codex_confirmation_never_resends() {
             )
             .await
             .expect("uncertain submission");
-            assert_eq!(outcome, TerminalDeliveryOutcome::Unconfirmed(TerminalDeliveryFailure::SubmissionUnconfirmed));
+            let failure =
+                if accepted_then_error { TerminalDeliveryFailure::WriteUnanswered } else { TerminalDeliveryFailure::SubmissionUnconfirmed };
+            assert_eq!(outcome, TerminalDeliveryOutcome::Unconfirmed(failure));
             assert_eq!(pool.deliveries.load(Ordering::SeqCst), 1);
             assert_eq!(pool.retries.load(Ordering::SeqCst), 0);
         }

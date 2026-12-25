@@ -270,7 +270,7 @@ pub(super) fn turn_ended(event: &Event) -> bool {
 /// taken up, a tool called or answering, and text or reasoning written.
 fn progress(facts: &ProgressFacts, session: &str, event: &Event, now: DateTime<Utc>) {
     match event {
-        Event::TextMessageStart(start) if start.role == Role::User => facts.prompt_submit(session, now),
+        Event::TextMessageStart(start) if start.role == Role::User => facts.prompt_submit(session, now, None),
         Event::ToolCallStart(_) | Event::ToolCallOutput(_) | Event::ToolCallResult(_) => facts.tool(session, now),
         // Each is new output, told from the one before by its place in the thread.
         Event::TextMessageContent(content) => drop(facts.output(session, &content.seq.to_string(), now)),

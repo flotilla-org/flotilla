@@ -206,12 +206,12 @@ impl Move {
 
     /// Rolls the role onto `new`: the last thing that touches its convoy.
     async fn roll(&mut self) {
-        // Paused time gives both launches the same instant otherwise, and neither is the earlier.
-        tokio::time::sleep(Duration::from_millis(1)).await;
         self.roll_onto(ON_NEW).await;
     }
 
     async fn roll_onto(&mut self, kind: &str) {
+        // Paused time gives both launches the same instant otherwise, and neither is the earlier.
+        tokio::time::sleep(Duration::from_millis(1)).await;
         self.old.kind = kind.to_owned();
         self.old.declare(vec![self.old.repository.key()], self.choice).await;
         self.old.roll().await;
@@ -531,6 +531,39 @@ async fn a_message_waiting_as_its_crew_moves_twice_quickly_is_taken_up_once() {
     role.roll().await;
     role.roll_onto(&home).await;
     role.launched_after(&role.old.fleet, &first).await;
+    role.taken_up_once(&["waiting"]).await;
+}
+
+// Behaviour (#5481): a launch typed what waited for it before it began its brief, and moved on while on
+// that, took nothing up: the message is the next launch's.
+#[tokio::test(start_paused = true)]
+async fn a_message_typed_before_its_launch_began_its_brief_goes_on_with_the_crew() {
+    let mut role = Move::ready(TERMINAL, &format!("session_start_delay_ms = 20_000\n{LONG_TURNS}")).await;
+    let home = role.old.kind.clone();
+    let (first, _) = role.launched(&role.old.fleet).await;
+    role.queue_behind_a_turn(&["waiting"]).await;
+    let typed = role.new.counts().turns_received;
+    role.roll().await;
+    typed_after(&role.new, typed).await;
+    role.launched(&role.new).await;
+    role.roll_onto(&home).await;
+    let (back, _) = role.launched_after(&role.old.fleet, &first).await;
+    role.received_once_by(&back, &["waiting"]).await;
+}
+
+// Behaviour (#5481): of two messages typed one after the other behind a turn that calls tools, the
+// launch took the first up as it moved. That one is its own, and the second is the next launch's.
+#[tokio::test(start_paused = true)]
+async fn only_the_message_its_crew_took_up_before_it_moves_stays_with_the_old_launch() {
+    let mut role = Move::ready(TERMINAL, "turn_delay_ms = 120_000\nhooks_per_turn = 8.0\nhooks_per_turn_median = 8.0").await;
+    let (first, thread) = role.launched(&role.old.fleet).await;
+    role.queue_behind_a_turn(&["taken-up", "waiting"]).await;
+    let taken = |bytes: &[u8]| String::from_utf8_lossy(bytes).contains(&said("taken-up"));
+    shipped_log(&role.old.fleet, "claude-code", &thread, |generation| taken(&generation.bytes)).await;
+    role.roll().await;
+    let (moved, _) = role.launched(&role.new).await;
+    assert_eq!((role.received("taken-up").await, role.received("waiting").await), (first, moved));
+    role.taken_up_once(&["taken-up"]).await;
     role.taken_up_once(&["waiting"]).await;
 }
 

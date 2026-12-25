@@ -760,7 +760,7 @@ async fn agent_hook(
             progress.tool(crew, now);
         }
         if event.hook_event.as_deref() == Some("UserPromptSubmit") {
-            progress.prompt_submit(crew, now);
+            progress.prompt_submit(crew, now, event.prompt.as_deref());
         }
     }
     // A turn's end (the Stop hook) inspects the checkouts it worked in (#3108).
