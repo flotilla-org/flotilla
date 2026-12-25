@@ -221,7 +221,7 @@ async fn each_waiting_line_says_what_its_problem_is() {
 #[tokio::test(start_paused = true)]
 async fn a_question_waits_until_it_is_answered() {
     let fleet = fleet().await;
-    let convoy = start(&fleet, "asked", "reporter ask=Which?").await;
+    let convoy = start(&fleet, "asked", "coder await-turns=9").await;
     worker_in(&fleet, &convoy, CrewWorkPhase::Working).await;
     let project = flotilla_address::Address::project(catalog::FLEET_PROJECT).expect("project");
     let seat = flotilla_resources::convoy::engine::seat_address(&project, &convoy, "worker").expect("the seat").to_string();
