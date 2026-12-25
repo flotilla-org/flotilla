@@ -45,6 +45,7 @@ fn serialized_values_match_the_document() {
         platform: Platform::new("linux", "amd64"),
         image_digest: "image".into(),
         tools_digest: "tools".into(),
+        image_user: None,
     };
     let samples = [
         (

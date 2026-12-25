@@ -1124,6 +1124,11 @@ pub struct Prepared {
     #[serde(deserialize_with = "validation::nonempty_string")]
     #[schema(min_length = 1)]
     pub tools_digest: String,
+    /// The user the image declares, as an environment's `image_user`, for a
+    /// provision to report and keep: a provision has no login to a private
+    /// image's registry. Absent where the module did not learn it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_user: Option<String>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct Size {

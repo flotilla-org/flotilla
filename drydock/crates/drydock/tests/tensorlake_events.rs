@@ -199,6 +199,7 @@ async fn a_resume_is_reported_with_every_option_off() {
         platform: Platform::new("linux", "amd64"),
         image_digest: "image".into(),
         tools_digest: "tools".into(),
+        image_user: None,
     };
     let request = ProvisionRequest {
         caller: None,

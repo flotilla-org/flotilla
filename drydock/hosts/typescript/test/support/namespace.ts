@@ -437,6 +437,7 @@ export function image(
   repository: string,
   layer: string,
   index = false,
+  user?: string,
 ) {
   const content = Buffer.from(layer);
   const blob = registries.putBlob(host, content);
@@ -446,7 +447,7 @@ export function image(
       JSON.stringify({
         os: "linux",
         architecture: "amd64",
-        config: { Entrypoint: [`/${layer}`] },
+        config: { Entrypoint: [`/${layer}`], User: user },
         rootfs: { type: "layers", diff_ids: [digest(`${layer}-tar`)] },
         history: [{ created_by: layer }],
       }),

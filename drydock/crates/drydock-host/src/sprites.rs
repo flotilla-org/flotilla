@@ -26,6 +26,7 @@ use crate::{
         api::{Api, Auth, Body, EXPLANATION_CHARS, Failure, Next, Paging, Text, cut, operation},
         guest::{Guest, GuestOutput},
         image::{check_prepare, check_prepared},
+        image_user::{self, ImageUsers},
         relay::{BinaryFraming, Frame, binary},
     },
     module::*,
@@ -246,7 +247,8 @@ impl Module for SpritesModule {
             Ownership::SharedAccount => Some(label(OWNER, name)?),
             Ownership::OwnedAccount => None,
         };
-        Ok(Arc::new(Sprites { name: name.to_owned(), owner, settings, api, dialer: self.dialer.clone() }))
+        let image_users = ImageUsers::new(api.http().clone());
+        Ok(Arc::new(Sprites { name: name.to_owned(), owner, settings, api, image_users, dialer: self.dialer.clone() }))
     }
 }
 
@@ -256,6 +258,7 @@ pub struct Sprites {
     owner: Option<String>,
     settings: Settings,
     api: Api,
+    image_users: ImageUsers,
     dialer: Arc<dyn WebSocketDialer>,
 }
 
@@ -463,6 +466,8 @@ impl Sprites {
         };
         let caller = format!("{CALLER_TAG}:");
         let caller = v.labels.iter().find_map(|l| l.strip_prefix(&caller)).and_then(|c| kit::labels::decode(c)?.parse().ok());
+        let image_user = format!("{}:", image_user::TAG);
+        let image_user = v.labels.iter().find_map(|l| l.strip_prefix(&image_user)).and_then(image_user::untag);
         let owner = self.owner_label();
         let tags = owner.filter(|owner| ours && v.labels.contains(owner)).map(|_| {
             let label = label.iter().map(|label| (LABEL_TAG.to_owned(), label.clone()));
@@ -493,7 +498,7 @@ impl Sprites {
             timestamp: v.updated_at_ms.and_then(chrono::DateTime::from_timestamp_millis).map(Into::into),
             vendor: Some(VendorState { state: v.status.into(), reason: words, tags }),
             mounts: None,
-            image_user: None,
+            image_user,
         })
     }
     /// The Sprite and its network rules, as Sprites states them.
@@ -654,12 +659,14 @@ impl Provider for Sprites {
         if r.image_pull.is_some() {
             return Err(refused("Sprites' private registry login is untested, so drydock sends it none"));
         }
+        let image_user = self.image_users.read(&r.image_digest, &platform, None).await;
         Ok(Prepared {
             provider: self.name.clone(),
             id: r.image_digest.clone(),
             platform,
             image_digest: r.image_digest,
             tools_digest: r.tools_digest,
+            image_user,
         })
     }
     /// Create stopped, then the network rules, then start: a Sprite with
@@ -683,7 +690,11 @@ impl Provider for Sprites {
             config["init"] = json!(init);
         }
         let caller = r.caller.as_ref().map(|caller| label(CALLER_TAG, &caller.to_string())).transpose()?;
-        let labels: Vec<String> = [label(LABEL_TAG, &r.label)?].into_iter().chain(caller).chain(self.owner_label()).collect();
+        let image_user = r.prepared.image_user.clone();
+        let image_user = image_user::tag(image_user.as_deref(), LABEL_BYTES - image_user::TAG.len() - 1);
+        let image_user = image_user.map(|user| format!("{}:{user}", image_user::TAG));
+        let labels: Vec<String> =
+            [label(LABEL_TAG, &r.label)?].into_iter().chain(caller).chain(image_user).chain(self.owner_label()).collect();
         let body = json!({"name": name, "labels": labels, "start": false, "config": config});
         let url = self.api.url(&["sprites"])?;
         let operation = operation(&Method::POST, &url);

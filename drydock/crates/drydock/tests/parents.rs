@@ -154,6 +154,7 @@ async fn a_docker_engine_provision_stating_a_disk_is_refused() {
         platform: Platform::new("linux", "amd64"),
         image_digest: "image".into(),
         tools_digest: "tools".into(),
+        image_user: None,
     };
     let request = ProvisionRequest {
         caller: None,

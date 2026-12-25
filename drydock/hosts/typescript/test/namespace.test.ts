@@ -46,7 +46,14 @@ async function setup(
   const context = { credential: CREDENTIAL, signal: abort.signal };
   const request: Types["PrepareRequest"] = {
     size: SIZE,
-    image_digest: image(registries, "registry.test", "base", "base-layer"),
+    image_digest: image(
+      registries,
+      "registry.test",
+      "base",
+      "base-layer",
+      false,
+      "crew:100",
+    ),
     tools_digest: image(registries, "registry.test", "tools", "tools", true),
   };
   const provision = async (
@@ -213,6 +220,8 @@ test("prepare pushes the layered image and registers it once", async () => {
     pushed.blobs.get(manifest.config.digest)!.toString(),
   );
   assert.deepEqual(config.config.Entrypoint, ["/base-layer"]);
+  // Namespace takes the user the agent service runs as from the image.
+  assert.equal(config.config.User, "root");
   assert.equal(config.rootfs.diff_ids.length, 2);
   assert.ok(
     registries.requests
@@ -282,6 +291,10 @@ test("provision is one create and the agent service", async () => {
       [["drydock-agent", AGENT, "on-boot", "always", true]],
     );
     assert.equal(first.environment.label, "vessel");
+    // The base's own user, read back from the devbox's label.
+    assert.equal(first.environment.image_user, "crew:100");
+    const read = await provider.inspect(first.environment.id, context);
+    assert.equal(read.image_user, "crew:100");
     assert.deepEqual(first.environment.vendor, {
       state: "running",
       tags: row.info.labels,

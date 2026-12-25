@@ -352,6 +352,10 @@ fn valid_quota(quota: &Quota) -> Result<()> {
 /// Each scenario records its own verdict. Cleanup is attempted even after failures.
 /// Use a unique label and an otherwise idle provider to avoid metering interference.
 pub async fn run(client: &Client, provider: &str, options: &Options) -> Report {
+    run_reaching(client, provider, options, &crate::agent::AgentReach::new()).await
+}
+/// [`run`], reaching vessels' agents through `agents`: tests stand in an SSH gateway.
+pub async fn run_reaching(client: &Client, provider: &str, options: &Options, agents: &crate::agent::AgentReach) -> Report {
     let start = std::time::Instant::now();
     let period_start = chrono::Utc::now();
     let mut report = Report::default();
@@ -451,7 +455,7 @@ pub async fn run(client: &Client, provider: &str, options: &Options) -> Report {
             report.record("reach_byte_stream", reach(client, provider, &environment.id, &options, caps.agent).await);
         }
         if options.selected(Scenario::ImageUser) {
-            image_user::image_user(&target, environment, &mut report).await;
+            image_user::image_user(&target, environment, agents, &mut report).await;
         }
         if options.selected(Scenario::Refusal) {
             target.refusal(&mut report, &mut owned_ids).await;
@@ -1338,7 +1342,7 @@ async fn agent_hello(mut stream: impl AsyncReadExt + AsyncWriteExt + Unpin) -> R
     let body =
         reply.find('{').zip(reply.rfind('}')).and_then(|(start, end)| serde_json::from_str::<serde_json::Value>(&reply[start..=end]).ok());
     body.filter(|hello| reply.starts_with("HTTP/1.1 200") && hello["fingerprint"].is_string())
-        .ok_or_else(|| "relay did not carry the agent's hello".into())
+        .ok_or_else(|| "the connection did not carry the agent's hello".into())
 }
 async fn egress(client: &Client, provider: &str, environment: &Environment, options: &Options) -> Result<()> {
     require(environment.egress == Enforcement::Enforced, "Enforced declaration downgraded")?;

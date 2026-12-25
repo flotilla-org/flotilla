@@ -103,6 +103,7 @@ settings = {{ seed_unlabelled = true }}
                 platform: Platform::new("linux", "amd64"),
                 image_digest: "image".into(),
                 tools_digest: "tools".into(),
+                image_user: None,
             },
             size,
             egress: EgressRequest::Open,
