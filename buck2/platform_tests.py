@@ -43,11 +43,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PLATFORMS = {
     "macos": {
         "clippy": [
-            "cleat--no-vt", "drydock-agent", "fearnought", "fearnought-client",
+            "cleat--no-vt", "cleat-protocol", "drydock-agent", "fearnought", "fearnought-client",
             "jackstay", "jackstay-net--vp9", "jackstay-producer", "luchs",
             "jackstay-bridge", "porthole", "porthole-adapter-macos", "porthole-transport", "portholed", "xtask",
         ],
-        "build": [],
+        "build": ["//cleat:protocol-ios"],
         "test": [
             # binnacle: its HTTP over local sockets, its inline terminal, and
             # the C program that links its static library.
@@ -86,7 +86,7 @@ PLATFORMS = {
     },
     "windows": {
         "clippy": [
-            "cleat", "cleat--no-vt", "drydock-host", "drydock", "drydock-client", "fearnought", "fearnought-client",
+            "cleat", "cleat--no-vt", "cleat-protocol", "drydock-host", "drydock", "drydock-client", "fearnought", "fearnought-client",
             "flotilla-client", "flotilla-manifest", "flotilla-transport",
             "jackstay", "//jackstay:d3d11-source", "jackstay-producer", "luchs",
             "porthole", "porthole-adapter-windows", "porthole-transport", "portholed",
@@ -96,7 +96,7 @@ PLATFORMS = {
             "//flotilla:flotilla-bin-flotilla", "//flotilla:flotilla-tui-bin-flotilla-tui",
         ],
         "test": [
-            "cleat",
+            "cleat", "cleat-protocol",
             ("//cleat:cleat--no-vt-unittest", []),
             ("//cleat:cleat--no-vt-test-windows_daemon_launch", []),
             ("//cleat:cleat--no-vt-test-attach_existing", []),
