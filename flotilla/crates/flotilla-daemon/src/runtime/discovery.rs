@@ -68,6 +68,9 @@ pub(super) struct LocalProvisioningProfile {
     /// `hosts.toml` (#3793), the daemon's own host's Docker cap from
     /// `daemon.toml` (#4002).
     pub(super) max_vessels: Option<u32>,
+    /// Whether the host is offered for crews by the kinds seeded for it. The daemon's own host says
+    /// so in `daemon.toml`; an SSH host is configured to take them.
+    pub(super) takes_crews: bool,
 }
 
 #[derive(Clone)]
@@ -164,6 +167,7 @@ pub(super) async fn discover_ssh_host_profile(
         docker_available: false,
         fearnought: runs_feeders(&direct.env_bag),
         max_vessels: direct.max_vessels,
+        takes_crews: true,
     };
     daemon.environment_manager().set_direct_environment_registry(&environment_id, Arc::clone(&registry))?;
     let destination = direct.ssh_destination.ok_or_else(|| format!("SSH host {} has no destination", provisioning.host_id))?;
@@ -526,8 +530,10 @@ pub(super) async fn build_local_profile(
         available_agent_adapters,
         docker_available,
         fearnought: daemon.local_environment_bag().is_some_and(|bag| runs_feeders(&bag)),
-        // The composition root sets the daemon's own cap from `daemon.toml`.
+        // The composition root sets the daemon's own cap, and whether it takes crews, from
+        // `daemon.toml`.
         max_vessels: None,
+        takes_crews: true,
     })
 }
 

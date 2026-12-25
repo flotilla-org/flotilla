@@ -216,13 +216,18 @@ pub(super) async fn discover_local_clones(
 
 /// Seed this host's kinds: host-direct when it has a terminal pool, and Docker when it is available. Seeding owns
 /// their topology; grants others refine are kept, and the platform, and whether host-direct
-/// vessels have `fearnought`, are the host's.
+/// vessels have `fearnought`, are the host's. A host that takes no crews is seeded neither, and
+/// those it was seeded before are removed.
 pub(super) async fn ensure_default_kinds(
     kinds: &dyn KindKeyed<FulfilmentKind>,
     namespace: &str,
     profile: &LocalProvisioningProfile,
     platform: &str,
 ) -> Result<(), String> {
+    if !profile.takes_crews {
+        let host_direct = unseed_kind(kinds, namespace, &profile.host_direct_policy_name()).await;
+        return host_direct.and(unseed_kind(kinds, namespace, &profile.docker_policy_name()).await);
+    }
     // One that does not seed leaves the other seeded.
     let mut seeded = Ok(());
     if let Some(pool) = &profile.host_direct_pool {
@@ -257,11 +262,32 @@ pub(super) async fn ensure_default_kinds(
     seeded
 }
 
+/// Whether something other than seeding manages `kind`; seeding leaves such a kind as it is.
+fn managed_elsewhere(kind: &ResourceObject<FulfilmentKind>) -> bool {
+    kind.metadata.labels.get(MANAGED_BY_LABEL).is_some_and(|manager| manager != SEEDING_MANAGER)
+}
+
+async fn unseed_kind(kinds: &dyn KindKeyed<FulfilmentKind>, namespace: &str, name: &str) -> Result<(), String> {
+    match kinds.get(namespace, name).await {
+        Ok(existing) if existing.metadata.deletion_timestamp.is_some() => Ok(()),
+        Ok(existing) if managed_elsewhere(&existing) => {
+            warn!(kind = %name, "leaving a managed fulfilment kind on a host that takes no crews");
+            Ok(())
+        }
+        Ok(_) => match kinds.delete(namespace, name).await {
+            Ok(_) | Err(ResourceError::NotFound { .. }) => Ok(()),
+            Err(error) => Err(format!("remove fulfilment kind {name}: {error}")),
+        },
+        Err(ResourceError::NotFound { .. }) => Ok(()),
+        Err(error) => Err(format!("inspect fulfilment kind {name}: {error}")),
+    }
+}
+
 async fn seed_kind(kinds: &dyn KindKeyed<FulfilmentKind>, namespace: &str, name: &str, desired: FulfilmentKindSpec) -> Result<(), String> {
     let seeded = BTreeMap::from([(MANAGED_BY_LABEL.to_owned(), SEEDING_MANAGER.to_owned())]);
     match kinds.get(namespace, name).await {
         Ok(existing) if existing.metadata.deletion_timestamp.is_some() => Ok(()),
-        Ok(existing) if existing.metadata.labels.get(MANAGED_BY_LABEL).is_some_and(|manager| manager != SEEDING_MANAGER) => {
+        Ok(existing) if managed_elsewhere(&existing) => {
             warn!(kind = %name, "leaving a managed fulfilment kind untouched during seeding");
             Ok(())
         }

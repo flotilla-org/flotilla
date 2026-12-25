@@ -483,6 +483,43 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("the relay refused the install token", host.output(restarted))
         self.assertEqual(host.current(), GENERATION_ONE)
 
+    # The command `--offline` prints starts what it installed, and a named generation is installed,
+    # from the release store alone: this host holds no lab package token, and the installer stops
+    # before any request to the lab without one.
+    def test_a_host_without_a_lab_token_installs_and_starts_a_named_generation(self):
+        host = self.host("lab")
+        lab_token = host.home / ".config/flotilla/fleet-reader-token"
+        self.assertFalse(lab_token.exists())
+        self.stand_in.lab_dev = lab_channel(4, GENERATION_ONE)
+        self.publish()
+        offline = host.run("--offline", "--no-rollback", "channel", "stable")
+        command = f"--offline --start --no-rollback {GENERATION_ONE}"
+        self.assertIn(f"fleet-install {command}", offline)
+        services = Path(f"{host.home}.systemctl.log")
+        self.assertNotRegex(services.read_text(), r"(?m)(start|restart) flotillad")
+
+        def started(output, generation):
+            self.assertIn(f"generation {generation} confirmed healthy", output)
+            self.assertNotIn("package token", output)
+            self.assertEqual(host.current(), generation)
+            self.assertIn("--user restart flotillad.service", services.read_text().splitlines())
+            services.write_text("")
+
+        started(host.run(*command.split()), GENERATION_ONE)
+
+        # One the store holds and this host does not is fetched from the store.
+        self.stand_in.lab_dev = lab_channel(5, GENERATION_TWO)
+        self.publish()
+        started(host.run("--offline", "--start", "--no-rollback", GENERATION_TWO), GENERATION_TWO)
+        self.assertFalse(lab_token.exists())
+
+    # `--from` names where the generation comes from, so it wins over the followed store.
+    def test_a_pushed_directory_wins_over_the_release_store(self):
+        host = self.host("lab")
+        self.stand_in.revoke("lab")
+        host.run("--from", str(FIXTURES), GENERATION_ONE)
+        self.assertEqual(host.current(), GENERATION_ONE)
+
     def test_a_channel_the_install_does_not_follow_is_reported_as_not_served(self):
         host = self.host("lab")
         self.stand_in.installs["lab"].channels.clear()

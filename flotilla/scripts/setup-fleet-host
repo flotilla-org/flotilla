@@ -33,6 +33,8 @@ both limits inside it, and removes it.
     fleet = "rehearsal"
     host_name = "rehearsal-b5"        # flotillad's host name and machine id
     providers = "real"                # or "dummy": flotilla's stand-ins for load and rehearsal
+    # takes_crews = false             # optional: this host runs no crews itself; the drydock
+                                      #   kinds it drives still do
 
     [dummy_fleet.agent]               # optional, with "dummy" alone: daemon.toml's own table
     turn_delay_ms = 2000
@@ -321,6 +323,8 @@ class Description:
         self.host_name = table.match("host_name", r"[a-z0-9][a-z0-9-]{0,62}", "lowercase letters, digits and '-'")
         dummy = table.match("providers", "real|dummy", "real or dummy") == "dummy"
         self.daemon = {"fleet": self.fleet, "machine_id": self.host_name, "host_name": self.host_name}
+        if (takes_crews := table.take("takes_crews", bool, None)) is not None:
+            self.daemon["takes_crews"] = takes_crews
         if dummy:
             self.daemon["dummy_fleet"] = table.take("dummy_fleet", dict, {})
         elif "dummy_fleet" in table.rest:
@@ -357,7 +361,7 @@ class Description:
 
     def daemon_document(self, current):
         """daemon.toml, given the one this script wrote before: its other tables stay."""
-        managed = ("fleet", "machine_id", "host_name", "dummy_fleet", "forge_overrides", "relay", "tracing", "http", "drydock")
+        managed = ("fleet", "machine_id", "host_name", "takes_crews", "dummy_fleet", "forge_overrides", "relay", "tracing", "http", "drydock")
         document = {**self.daemon, **{key: value for key, value in current.items() if key not in managed}}
         drydock = {key: value for key, value in current.get("drydock", {}).items() if key != "drydockd"}
         if self.drydockd:
