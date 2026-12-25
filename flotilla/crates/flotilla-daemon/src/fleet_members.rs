@@ -42,6 +42,41 @@ impl fmt::Display for NoHomes {
     }
 }
 
+/// Why this host's `FleetHomes` condition holds: what the designation leaves out, what that stops,
+/// and what to do.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Unlisted {
+    /// It lists no home at all.
+    Homes(NoHomes),
+    /// It lists others, and not the instance this host publishes through.
+    ThisHost { instance: Fingerprint, designation: String },
+}
+
+impl Unlisted {
+    /// The condition's reason.
+    pub fn reason(&self) -> &'static str {
+        match self {
+            Self::Homes(_) => "NoHomesListed",
+            Self::ThisHost { .. } => "ThisHostNotListed",
+        }
+    }
+}
+
+impl fmt::Display for Unlisted {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Homes(none) => none.fmt(formatter),
+            Self::ThisHost { instance, designation } => write!(
+                formatter,
+                "{designation} does not list this host's own Tender instance `{}`: this host's terminals and \
+                 conversations are not reachable on it through Tender, `flotilla attach` included. List the \
+                 fingerprint under `spec.homes` of the charter's FleetDesignation",
+                instance.0
+            ),
+        }
+    }
+}
+
 impl FleetMembers {
     pub fn new(daemon: Arc<InProcessDaemon>) -> Self {
         Self { daemon }
@@ -64,6 +99,18 @@ impl FleetMembers {
         Ok(self.designation().await?.map(listed))
     }
 
+    /// What the designation leaves out that this host needs: any home, or `own`, the instance this
+    /// host publishes through, where it is known. None while it lists `own`, as a home's or a
+    /// person's: both are published to.
+    pub async fn unlisted(&self, own: Option<&Fingerprint>) -> Result<Option<Unlisted>, String> {
+        let held = self.held().await?;
+        let Some(designation) = held.as_ref().filter(|held| !held.spec.homes.is_empty()) else {
+            return Ok(Some(Unlisted::Homes(self.no_homes(held.as_ref()))));
+        };
+        let missing = own.filter(|own| designation.spec.instances().all(|listed| listed != own.0));
+        Ok(missing.map(|own| Unlisted::ThisHost { instance: own.clone(), designation: self.named(Some(designation)) }))
+    }
+
     /// Tells this host the homes its designation lists, by the name each has in the store: `None`
     /// while it does not say, or the home of an instance it lists is not known.
     pub fn tell_homes(&self, homes: Option<BTreeSet<String>>) {
@@ -84,17 +131,23 @@ impl FleetMembers {
         }
     }
 
-    /// `held`, this host's designation if any, lists no home. The charter is the one that applied
-    /// it, else the one `daemon.toml` binds.
+    /// `held`, this host's designation if any, lists no home.
     fn no_homes(&self, held: Option<&ResourceObject<FleetDesignation>>) -> NoHomes {
+        let named = self.named(held);
+        NoHomes(match held {
+            Some(_) => format!("{named} lists no homes"),
+            None => format!("this host holds no {named}, so it knows no homes"),
+        })
+    }
+
+    /// The designation, `held` if this host holds it, by its fleet and charter: the charter that
+    /// applied it, else the one `daemon.toml` binds.
+    fn named(&self, held: Option<&ResourceObject<FleetDesignation>>) -> String {
         let fleet = self.daemon.fleet_name().map(|fleet| format!("fleet `{fleet}`")).unwrap_or_else(|| "this host's fleet".to_owned());
         let applied = held.and_then(|held| held.metadata.annotations.get(MANIFEST_SOURCE_ANNOTATION).cloned());
         let charter = applied.or_else(|| Some(self.daemon.config_store().load_daemon_config().ok()?.manifests?.source));
         let charter = charter.map(|charter| format!(" (charter `{charter}`)")).unwrap_or_default();
-        NoHomes(match held {
-            Some(_) => format!("this host's FleetDesignation of {fleet}{charter} lists no homes"),
-            None => format!("this host holds no FleetDesignation of {fleet}{charter}, so it knows no homes"),
-        })
+        format!("{}FleetDesignation of {fleet}{charter}", if held.is_some() { "this host's " } else { "" })
     }
 
     /// A tick at each change that may have moved the designation, from now.

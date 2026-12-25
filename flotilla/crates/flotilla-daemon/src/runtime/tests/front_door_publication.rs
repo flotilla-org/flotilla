@@ -189,7 +189,8 @@ async fn a_designation_without_homes_shuts_the_door_naming_its_charter() {
     let publisher = FrontDoorPublisher::new(link, socket, "lab".to_owned(), "kiwi-node".to_owned(), members, health.clone());
     let id = PublicationId { scope: tender.scope().await, name: front_door_publication_name("lab", "kiwi-node") };
 
-    for homes in [vec!["0".repeat(64)], Vec::new(), vec!["0".repeat(64)]] {
+    let own = tender.scope().await.owner().expect("an instance").0;
+    for homes in [vec![own.clone()], Vec::new(), vec![own]] {
         let listed = !homes.is_empty();
         designate(&daemon, homes).await;
         publisher.pass().await;

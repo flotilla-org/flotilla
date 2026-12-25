@@ -138,9 +138,16 @@ one that names no fleet or no homes, as a charter's is refused.
 
 A host whose fleet lists no homes, because it holds no designation yet or holds one without any,
 serves only callers on its own machine. It publishes neither its door nor its terminals and
-conversations, so `flotilla attach` finds no Binding there either. Any Tender caller is refused, and the host is degraded (`FleetHomes`). The refusal and the condition name the charter
+conversations, so `flotilla attach` finds no Binding there either. Any Tender caller is refused,
+and the host is degraded (`FleetHomes`). The refusal and the condition name the charter
 and say what to do. A charter that does not load, or is refused, leaves the last good designation
 in place.
+
+A host whose own Tender instance is not listed, while others are, goes on publishing to those that
+are. Its own Tender gets no Binding, so its terminals and conversations are not reachable on that
+host through Tender, and `flotilla attach` there waits. The host is degraded (`FleetHomes`), naming
+its fingerprint, the fleet and the charter. List the fingerprint under `spec.homes`: the condition
+clears, and an attach already waiting opens the terminal.
 
 ### Starting a fleet, and adding a home
 
@@ -1755,7 +1762,11 @@ listed. When every match has ended each is named with why. `--watch`, `--strict`
 choose the seat, which the client enforces. A dropped connection reconnects to the same session
 after a backoff, which starts again once a connection has lasted. A daemon or Tender that
 cannot be reached, as while it restarts, is reached again after the same backoff; an open
-client keeps its seat meanwhile, so a fleet roll does not end the viewer. When the session
+client keeps its seat meanwhile, so a fleet roll does not end the viewer. While this host's
+Tender has no available Binding of the terminal the viewer waits, and after five seconds says what
+it waits for and as much of why as that Tender tells: whether this host publishes the terminal
+itself, or why its Binding is unavailable. `flotilla host list` shows what the host that runs the
+terminal reports. When the session
 ends the viewer stops and says what ended it, or with `--follow` selects again by the reference,
 waiting while nothing matches. A convoy the reference names that fails, is abandoned or ends in
 any other terminal phase, or is deleted, stops the viewer, naming it, whether it was viewing or

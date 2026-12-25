@@ -3,7 +3,8 @@
 //! audience is the fleet's homes and every person's instances, as the designation lists them
 //! (#4981): only they get a Binding to it, and it follows a change to them. A caller relayed through
 //! the Binding is who the designation says its instance is. While the designation lists no home the
-//! door is published to nobody, and the host is degraded saying so (#5372).
+//! door is published to nobody, and the host is degraded saying so (#5372); while it lists others and
+//! not this host's own instance, the host is degraded saying what that stops (#5546).
 //!
 //! A pass compares the socket with this instance's publication as Tender lists it, so a Tender
 //! restart (which withdraws every API publication under a new epoch) is answered by publishing
@@ -19,7 +20,7 @@ use flotilla_store::load_metrics::{attributed, caller};
 use futures::StreamExt;
 use tender_types::{
     api::{PublicationEntry, PublishEndpoint},
-    Availability, Label, PublicationId,
+    Availability, Fingerprint, Label, PublicationId,
 };
 use tokio::{
     sync::{mpsc, Mutex},
@@ -40,11 +41,20 @@ pub(super) struct FrontDoorPublisher {
     home: String,
     /// The fleet's members, whom the door is published to.
     members: FleetMembers,
-    /// Where a designation listing no home is reported.
+    /// Where a designation listing no home, or not this host, is reported.
     health: RuntimeHealth,
-    /// Set by a clean stop, which withdraws the door, so no pass publishes after. Held across a
-    /// pass, so passes and the stop take turns.
-    stopped: Mutex<bool>,
+    /// Held across a pass, so passes and the stop take turns.
+    turn: Mutex<Turn>,
+}
+
+/// What one pass leaves the next.
+#[derive(Default)]
+struct Turn {
+    /// Set by a clean stop, which withdraws the door, so no pass publishes after.
+    stopped: bool,
+    /// The instance this host publishes through, as Tender last said: known still while Tender is
+    /// out of reach.
+    own: Option<Fingerprint>,
 }
 
 impl FrontDoorPublisher {
@@ -56,22 +66,28 @@ impl FrontDoorPublisher {
         members: FleetMembers,
         health: RuntimeHealth,
     ) -> Self {
-        Self { tender, socket, fleet, home, members, health, stopped: Mutex::new(false) }
+        Self { tender, socket, fleet, home, members, health, turn: Mutex::default() }
     }
 
     /// Publish the socket to the fleet's members unless this instance already publishes exactly
     /// that, or withdraw it while the fleet lists no home.
     pub(super) async fn pass(&self) {
-        let stopped = self.stopped.lock().await;
-        if *stopped {
+        let mut turn = self.turn.lock().await;
+        if turn.stopped {
             return;
         }
-        // Read before Tender is, so a host without Tender says it too.
-        let audience = self.members.audience().await;
-        if let Ok(audience) = &audience {
-            self.health.report_no_homes(audience.as_ref().err());
+        // Said before Tender is read, so a host without Tender says it too.
+        self.report_unlisted(turn.own.as_ref()).await;
+        let listed = self.tender.listing().await;
+        if let Ok((_, instance, _)) = &listed {
+            let own = instance.owner();
+            if turn.own != own {
+                turn.own = own;
+                self.report_unlisted(turn.own.as_ref()).await;
+            }
         }
-        let (control, instance, listing) = match self.tender.listing().await {
+        let audience = self.members.audience().await;
+        let (control, instance, listing) = match listed {
             Ok(found) => found,
             Err(reason) => {
                 return self.tender.unreachable(reason);
@@ -147,10 +163,18 @@ impl FrontDoorPublisher {
         }
     }
 
+    /// Reports what the designation leaves out that this host needs, whose own instance is `own`. A
+    /// designation that cannot be read leaves what is reported.
+    async fn report_unlisted(&self, own: Option<&Fingerprint>) {
+        if let Ok(unlisted) = self.members.unlisted(own).await {
+            self.health.report_unlisted(unlisted.as_ref());
+        }
+    }
+
     /// Withdraw the door, if this instance publishes this daemon's socket as it, and publish it no more.
     async fn withdraw(&self) {
-        let mut stopped = self.stopped.lock().await;
-        *stopped = true;
+        let mut turn = self.turn.lock().await;
+        turn.stopped = true;
         let (control, instance, listing) = match self.tender.listing().await {
             Ok(found) => found,
             Err(reason) => return warn!(%reason, "the HTTP front door is not withdrawn: no Tender instance answers"),

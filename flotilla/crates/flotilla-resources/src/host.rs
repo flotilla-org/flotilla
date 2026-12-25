@@ -57,8 +57,9 @@ pub const REMOTE_CONDITION_PREFIX: &str = "Remote/";
 /// are not served here.
 pub const DRYDOCKD_CONDITION_PREFIX: &str = "Drydockd/";
 
-/// The condition type of a fleet that lists no homes, whose front door is shut (#5372). It blocks
-/// nothing, since callers on the machine are served, and is kept, saying why nobody else is.
+/// The condition type of a fleet that lists no homes, whose front door is shut (#5372), or lists
+/// others and not this host, whose terminals are then not reachable on it through Tender (#5546).
+/// It blocks nothing, since callers on the machine are served, and is kept, saying what is not.
 pub const FLEET_HOMES_CONDITION_TYPE: &str = "FleetHomes";
 
 /// The condition type of whether this host reaches remote Git host `remote`.
