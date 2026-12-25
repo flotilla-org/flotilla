@@ -64,7 +64,7 @@ impl GitTokens for CharterGitTokens {
         source.charter_token(&self.repository).await.map(Some)
     }
 
-    async fn rejected(&self, _repo: &str, token: &GitToken) {
+    async fn rejected(&self, token: &GitToken) {
         if let Some(source) = self.source.get() {
             source.charter_token_rejected(&self.repository, &token.value).await;
         }

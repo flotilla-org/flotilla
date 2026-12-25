@@ -583,7 +583,7 @@ pub trait GitTokens: Send + Sync {
     /// nothing is fetched, and no other credential is tried.
     async fn token(&self, repo: &str) -> Result<Option<GitToken>, String>;
     /// The server no longer accepts `token`.
-    async fn rejected(&self, repo: &str, token: &GitToken);
+    async fn rejected(&self, token: &GitToken);
 }
 
 /// The scheme and host of `repo`, which its credential is scoped to.
@@ -1006,7 +1006,7 @@ impl Vcs for FlotillaVcs {
                         // Git redacts what it signs in with; a token never leaves here even if it did not.
                         let error = bounded_git_error(&error.replace(&token.value, "<token>"));
                         if is_token_rejection(&error) {
-                            tokens.rejected(&repo, &token).await;
+                            tokens.rejected(&token).await;
                         }
                         return Err(if is_auth_failure(&error) {
                             format!("{repo} refused {}: {error}", token.credential)
