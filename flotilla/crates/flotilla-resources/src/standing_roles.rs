@@ -33,8 +33,8 @@ pub struct RunningValues {
 /// The StandingRole port.
 #[async_trait::async_trait]
 pub trait StandingRoles: Send + Sync {
-    /// Role `ensure`'s values: this home's where it admits the role, else the copy of the home
-    /// that does. `None` before its first fold.
+    /// Role `ensure`'s values, from the home whose copy counted the latest end: a role that moved
+    /// home counts on from its earlier home's. `None` before its first fold.
     async fn get(&self, ensure: &str) -> Result<Option<RunningValues>, String>;
     /// Writes role `ensure`'s values at this home: only its admitting home's ensure pass does.
     async fn put(&self, ensure: &str, values: &RunningValues) -> Result<(), String>;

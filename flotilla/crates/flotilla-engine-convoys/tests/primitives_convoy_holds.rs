@@ -19,17 +19,23 @@ use flotilla_engine_messages::{
     MessagePrimitives,
 };
 use flotilla_engine_messages_testkit::{designate_fleet, intent, EngineMessagesHome};
-use flotilla_engine_store::{views::Views, watch::EngineWatch, StoreLog};
+use flotilla_engine_store::{
+    plain::{PendingChange, PlainLog},
+    views::Views,
+    watch::EngineWatch,
+    StoreLog,
+};
 use flotilla_messaging::IntentExpectation;
 use flotilla_protocol::PrincipalRef;
 use flotilla_provisioning::{
     engine::{
-        access_deliveries::EngineAccessDeliveries, account::EngineAccounts, observations::EngineObservations,
-        standing_roles::EngineStandingRoles, LifecycleHome, Lifecycles, Step,
+        access_deliveries::EngineAccessDeliveries, account::EngineAccounts, observations::EngineObservations, LifecycleHome, Lifecycles,
+        Step,
     },
     stored::{
         self,
         checkout::{CheckoutKind, CheckoutRequest, Source},
+        definition::ConvoyEnsureDefinition,
         Holder,
     },
 };
@@ -51,13 +57,12 @@ use flotilla_resources::{
     convoy_records::ConvoyRecords,
     convoy_records::{ConvoyEnd, Ending},
     engine_records::KindRecords,
-    standing_roles::{RunningValues, StandingRoles},
     vessel_resource_name,
     workflow_template::single_agent_workflow_spec,
     AccessDelivery, AccessDeliverySpec, ChangeRequest, ChangeRequestReviewObservation, ChangeRequestSpec, ChangeRequestStatus,
     ConvoyEnsureSpec, MessageRelation, Observation, ObservedChangeRequestState, WorkflowSnapshot, ENSURED_FROM_ANNOTATION,
 };
-use flotilla_schema::{Address, Frozen, Kind, Records, State, Timestamp};
+use flotilla_schema::{Address, Frozen, Kind, NewChange, Records, State, Timestamp};
 use flotilla_schema_sqlite::stream::{Service, Watermark};
 use flotilla_state_machines::{
     kinds::{stock, Catalog},
@@ -164,6 +169,14 @@ fn clock() -> Arc<VirtualClock> {
     Arc::new(VirtualClock::new(fixed_now()))
 }
 
+/// Admits `request` at `convoys`' home: the launch's name.
+fn admit(convoys: &Convoys, request: ConvoyRequest, now: Timestamp) -> String {
+    let reserved = convoys.reserve(&request.launch_of, now).expect("reserved");
+    let rule = flotilla_engine_convoys::admitting::Uniqueness::of(&request);
+    convoys.create_reserved(&reserved, request, rule, now).expect("admitted");
+    reserved
+}
+
 struct Fixture {
     service: Arc<Service>,
     convoys: Arc<Convoys>,
@@ -175,8 +188,17 @@ impl Fixture {
         Self::admitted(dir, document())
     }
 
-    /// A generation of standing role `ensure`, as the ensure pass admits one.
+    /// A run of standing role `coder`, which `ensure` adopted: it keeps the name it was admitted under.
     fn standing(dir: &tempfile::TempDir, ensure: &str) -> Self {
+        let fixture = Self::admitted(dir, Self::ensured(ensure));
+        let declared = ConvoyEnsureDefinition::new(&Self::ensured(ensure).ensure_admission.expect("the ensure's spec"));
+        let change = PendingChange::new(NewChange::new("operator", Timestamp(1_000_000)));
+        PlainLog::new(fixture.service.store()).create(ensure, &declared, &change).expect("declared");
+        fixture
+    }
+
+    /// The admission of a run `ensure` declares.
+    fn ensured(ensure: &str) -> AdmissionDocument {
         let spec = ConvoyEnsureSpec::builder()
             .project_ref("fleet".into())
             .role("coder".into())
@@ -184,7 +206,7 @@ impl Fixture {
             .repositories(Vec::new())
             .build();
         let provenance = BTreeMap::from([(ENSURED_FROM_ANNOTATION.to_owned(), ensure.to_owned())]);
-        Self::admitted(dir, AdmissionDocument { ensure_admission: Some(spec), provenance, ..document() })
+        AdmissionDocument { ensure_admission: Some(spec), provenance, ..document() }
     }
 
     fn admitted(dir: &tempfile::TempDir, document: AdmissionDocument) -> Self {
@@ -195,21 +217,16 @@ impl Fixture {
             world.projects.put(&Ref::new(project().as_str()), ());
             world.authority.put(&Ref::new("granted"), true);
         });
-        let reserved = convoys.reserve("fix-it", Timestamp(1_000_000)).expect("reserved");
-        convoys
-            .create_reserved(
-                &reserved,
-                request(document.clone()),
-                flotilla_engine_convoys::admitting::Uniqueness::of(&request(document)),
-                Timestamp(1_000_000),
-            )
-            .expect("admitted");
-        let launch = convoys.get("fix-it").expect("the log reads").expect("launch").name().to_owned();
+        let launch = admit(&convoys, request(document), Timestamp(1_000_000));
         Fixture { service, convoys, launch }
     }
 
     fn holds(&self) -> BTreeSet<String> {
-        let convoy = self.convoys.get("fix-it").expect("the log reads").expect("launch");
+        self.holds_of(&self.launch)
+    }
+
+    fn holds_of(&self, launch: &str) -> BTreeSet<String> {
+        let convoy = self.convoys.launch(launch).expect("the log reads").expect("launch");
         let read = Views::of(&self.service.store()).and_then(|views| views.read()).expect("views");
         holds(&read, &convoy, HOME).expect("holds")
     }
@@ -721,29 +738,59 @@ async fn sweep(primitives: &MessagePrimitives, open: &mut OpenMessages) -> usize
     primitives.sweep(NAMESPACE, now, open).await.expect("sweep").convoy_ended
 }
 
-// Behaviour: a standing generation's end holds it until its role's record has counted it; the
-// home retires it when the role's pass writes the count.
+// Behaviour: a standing role holds its ended run until it has a newer one; the home retires the old
+// run when the new one is admitted. An ad hoc convoy of the role replaces nothing.
 #[tokio::test(start_paused = true)]
-async fn the_home_retires_a_standing_generation_once_its_role_counts_it() {
+async fn the_home_retires_a_standing_run_once_a_newer_one_replaces_it() {
     let dir = tempfile::tempdir().expect("tempdir");
     let fixture = Fixture::standing(&dir, "ensure-coder");
     fixture.abandon();
-    assert_eq!(fixture.holds(), BTreeSet::from(["standing-role:ensure-coder".to_owned()]));
+    let held = BTreeSet::from(["standing-role:ensure-coder".to_owned()]);
+    assert_eq!(fixture.holds(), held);
     let mut convoy_writes = EngineWatch::start(Arc::clone(&fixture.service), [<Resource<Convoy> as Kind>::CODE]).expect("watch");
     let follower = retire::follow(Arc::clone(&fixture.convoys), clock()).expect("follow");
-    assert_eq!(fixture.label(), ConvoyLabel::Abandoned);
 
-    let launch = fixture.convoys.launch(&fixture.launch).expect("the log reads").expect("launch").spec().launch;
-    let roles = EngineStandingRoles::open(Arc::clone(&fixture.service), clock());
-    roles.put("ensure-coder", &RunningValues { counted: Some(launch), ..Default::default() }).await.expect("counted");
+    let of_role = |launch_of: &str, document| ConvoyRequest { launch_of: launch_of.into(), role: "coder".into(), ..request(document) };
+    admit(&fixture.convoys, of_role("ad-hoc", document()), Timestamp(5_000_000));
+    assert_eq!(fixture.holds(), held);
+
+    let standing = flotilla_resources::convoy::engine::standing_name("fleet", "coder").expect("a role's name");
+    let ad_hoc =
+        Abandon { by: SeatName::new("coder", ""), cause: AbandonCause::Operator, reason: "stopped".into(), authority: Ref::new("granted") };
+    fixture.convoys.apply("ad-hoc", ad_hoc, Timestamp(6_000_000)).expect("abandoned");
+    let newer = admit(&fixture.convoys, of_role(&standing, Fixture::ensured("ensure-coder")), Timestamp(7_000_000));
     let retired = async {
         while fixture.label() != ConvoyLabel::Retired {
             convoy_writes.woken().await;
             convoy_writes.take();
         }
     };
-    tokio::time::timeout(std::time::Duration::from_secs(30), retired).await.expect("retired once its role counted it");
+    tokio::time::timeout(std::time::Duration::from_secs(30), retired).await.expect("retired once replaced");
+    assert_eq!(fixture.convoys.launch(&newer).expect("the log reads").expect("launch").label(), ConvoyLabel::Open);
     follower.abort();
+}
+
+// Behaviour: of a role's ended runs with none open, only the one admitted last is held.
+#[tokio::test(start_paused = true)]
+async fn a_role_with_no_open_run_holds_only_its_newest() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fixture = Fixture::standing(&dir, "ensure-coder");
+    fixture.abandon();
+    let standing = flotilla_resources::convoy::engine::standing_name("fleet", "coder").expect("a role's name");
+    let mut runs = vec![fixture.launch.clone()];
+    for at in [6_000_000, 8_000_000] {
+        let run = ConvoyRequest { launch_of: standing.clone(), role: "coder".into(), ..request(Fixture::ensured("ensure-coder")) };
+        runs.push(admit(&fixture.convoys, run, Timestamp(at)));
+        let stopped = Abandon {
+            by: SeatName::new("coder", ""),
+            cause: AbandonCause::Failed,
+            reason: "failed".into(),
+            authority: Ref::new("granted"),
+        };
+        fixture.convoys.apply(&standing, stopped, Timestamp(at + 1_000_000)).expect("ended");
+    }
+    let held: Vec<bool> = runs.iter().map(|run| fixture.holds_of(run).contains("standing-role:ensure-coder")).collect();
+    assert_eq!(held, [false, false, true]);
 }
 
 /// The one stall record's name.

@@ -467,14 +467,12 @@ pub async fn abandoned_ensure_generation_survives_a_stale_reconcile_write_and_is
         vec!["started quartermaster@standing-project"]
     );
 
-    let generations = generations(&daemon);
-    assert_eq!(generations.len(), 2);
-    let abandoned = generations.iter().find(|convoy| convoy.launch.name == first_ref).expect("abandoned history");
+    let abandoned = generation(&daemon, &first_ref);
     assert_eq!(abandoned.launch.launch, first.launch.launch);
     assert_eq!(abandoned.phase, ConvoyPhase::Abandoned);
     assert_eq!(abandoned.message(), Some("operator requested replacement"));
     assert_eq!(abandoned.launch.admission.workflow_template, Some(workflow_snapshot_ref));
-    assert!(generations.iter().any(|convoy| convoy.launch.launch > first.launch.launch && convoy.launch.name != first_ref));
+    assert!(open_generation(&daemon).launch.launch > first.launch.launch);
 }
 
 pub async fn standing_ensure_does_not_capture_another_projects_bare_workflow_but_accepts_a_global_builtin() {
