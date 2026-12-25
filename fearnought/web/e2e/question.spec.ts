@@ -1,0 +1,32 @@
+import { expect, test } from "@playwright/test";
+import { open } from "./demo";
+
+test("a question is answered through its form, and an approval by its button", async ({ page }) => {
+  await open(page, "question");
+  const said = page.locator("#said");
+  const submit = page.getByRole("button", { name: "Submit" });
+  await expect(page.getByRole("status").filter({ hasText: "Waiting for your answer" })).toBeVisible();
+  await expect(submit).toBeDisabled();
+  await page.getByRole("radio", { name: /Two letters/ }).check();
+  await expect(submit).toBeDisabled();
+  await page.getByRole("checkbox", { name: /Commands/ }).check();
+  // Typed a key at a time, each of which the form is drawn again for.
+  const other = page.getByRole("textbox", { name: "Other" }).last();
+  await other.pressSequentially("scripts");
+  await expect(other).toBeFocused();
+  await expect(other).toHaveValue("scripts");
+  await submit.click();
+  await expect(said).toHaveText(/^Answer /);
+  const { resume } = JSON.parse((await said.textContent())!.slice("Answer ".length));
+  expect(resume).toEqual([
+    { interruptId: "toolu_1", status: "resolved", payload: { q0: "Two letters", q1: ["Commands", "scripts"] } },
+  ]);
+  await expect(page.getByText(/Two letters.*Commands, scripts/)).toBeVisible();
+  await expect(page.getByRole("radio")).toHaveCount(0);
+
+  // The call that asks opens by itself, since its choices are in it.
+  await page.getByRole("button", { name: "Approve" }).click();
+  await expect(said).toHaveText(/"payload":\{"decision":"allow"\}/);
+  await expect(page.getByText("did you mean build?")).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: /Waiting|Working/ })).toHaveCount(0);
+});

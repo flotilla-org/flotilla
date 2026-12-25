@@ -1084,6 +1084,103 @@ rustfmt_check(
 )
 
 export_file(
+    name = "fearnought-wasm-host.Cargo.toml",
+    src = "crates/fearnought-wasm-host/Cargo.toml",
+    mode = "reference",
+)
+
+rust_library(
+    name = "fearnought-wasm-host",
+    srcs = glob(["crates/fearnought-wasm-host/**"], exclude = ["crates/fearnought-wasm-host/target/**", "crates/fearnought-wasm-host/**/node_modules/**", "crates/fearnought-wasm-host/tests/**", "crates/fearnought-wasm-host/benches/**"]),
+    crate = "fearnought_wasm_host",
+    crate_root = "crates/fearnought-wasm-host/src/lib.rs",
+    edition = "2021",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "fearnought_wasm_host",
+        "CARGO_MANIFEST_DIR": "$(location :fearnought-wasm-host.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "A fixture: a host's own wasm module that links the conversation's binding, for web/consumer",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
+        "CARGO_PKG_NAME": "fearnought-wasm-host",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//fearnought:fearnought-wasm",
+        "//third-party:wasm-bindgen",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    doctests = False,
+    incremental_enabled = incremental(),
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "fearnought-wasm-host-unittest",
+    srcs = glob(["crates/fearnought-wasm-host/**"], exclude = ["crates/fearnought-wasm-host/target/**", "crates/fearnought-wasm-host/**/node_modules/**"]),
+    crate = "fearnought_wasm_host",
+    crate_root = "crates/fearnought-wasm-host/src/lib.rs",
+    edition = "2021",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "fearnought_wasm_host",
+        "CARGO_MANIFEST_DIR": "$(location :fearnought-wasm-host.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "A fixture: a host's own wasm module that links the conversation's binding, for web/consumer",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
+        "CARGO_PKG_NAME": "fearnought-wasm-host",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//fearnought:fearnought-wasm",
+        "//third-party:wasm-bindgen",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "fearnought/crates/fearnought-wasm-host",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rustfmt_check(
+    name = "fearnought-wasm-host-rustfmt",
+    srcs = glob(["crates/fearnought-wasm-host/**"], exclude = ["crates/fearnought-wasm-host/target/**", "crates/fearnought-wasm-host/**/node_modules/**"]),
+    roots = {
+        "2021": ["crates/fearnought-wasm-host/src/lib.rs"],
+    },
+    config = "rustfmt.toml",
+)
+
+export_file(
     name = "rich-text.Cargo.toml",
     src = "crates/rich-text/Cargo.toml",
     mode = "reference",
