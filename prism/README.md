@@ -21,6 +21,9 @@ input and presentation targets.
 * [`prism-loom`](crates/loom/README.md) follows a shuttle through a
   working jacquard loom. The film example combines multiple exposures
   for motion blur.
+* [`prism-fathom`](crates/fathom/README.md) renders an ocean dive with
+  a simulated school and multiple lenses. See the [pod study](docs/pod.md)
+  for a moving camera and a seek through a mesh detail change.
 
 ## Verify from the repository root
 

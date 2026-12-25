@@ -8529,6 +8529,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "prism-fathom"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "glam",
+ "prism-capture",
+ "prism-world",
+ "wgpu",
+]
+
+[[package]]
 name = "prism-loom"
 version = "0.1.0"
 dependencies = [
