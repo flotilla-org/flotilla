@@ -140,7 +140,7 @@ in the store. The home is the `home` it prints, not a host's name. `show` prints
 home's log, and `why`: who wrote that entry, when and from what. `log` prints each entry's `what`
 (`create`, `edit`, `edge`, `delete`), an edge's `from` and `to`, its `why`, and its `changes` field
 by field. A record this build cannot decode prints too, with the values it does not know as they are
-stored.
+stored; records of a kind this build does not have are left out.
 
 Pass `--state-dir` for a store elsewhere, such as a copy. To read a store with another build, run
 that build's `flotillad --state-dir <dir> store show`.
