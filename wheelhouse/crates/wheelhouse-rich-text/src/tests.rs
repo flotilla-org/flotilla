@@ -510,6 +510,20 @@ fn the_window_holds_the_viewport_and_half_a_viewport_each_side() {
     assert_eq!(view.thumb(doc, 0).estimated, 0.8);
 }
 
+// Only what a Window holds is measured, so it has to hold what opens the
+// document even if that is guessed at no height.
+#[test]
+fn a_window_starts_with_the_rows_of_no_known_height_above_its_top() {
+    let mut rich = RichText::open("> Quoted.\n\nPlain.\n");
+    let id = rich.subscribe();
+    let (doc, view) = rich.view_mut(id).unwrap();
+    view.set_viewport(100.0);
+    let quote = view.window(doc).entries[0];
+    assert_eq!((doc.kind(doc.get(quote.key).unwrap()), quote.part, quote.measured), (Kind::Quote, Part::Header, false));
+    view.set_height(doc, quote.key, quote.part, 12.0, view.metrics().width).unwrap();
+    assert_eq!(view.window(doc).entries[1].top, 12.0);
+}
+
 #[test]
 fn follow_tail_breaks_on_scrolling_up_and_rearms_at_the_bottom() {
     let source = |n: usize| (0..n).map(|i| format!("Line {i}.\n\n")).collect::<String>();
