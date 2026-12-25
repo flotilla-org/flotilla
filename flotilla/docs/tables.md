@@ -324,6 +324,7 @@ cancel
 fetch_more
 wait_subscribe
 command
+ended
 error
 command_step
 command_outcome
@@ -333,20 +334,21 @@ wait_fired
 | `type` | From | Fields |
 |---|---|---|
 | `hello` | server, first frame | `build`, `versions` (each interface's `oldest` and `current`), `incarnation` (this daemon run) |
-| `subscribe` | client | `id`, `table` or `query` (or both, to pick a named query's child table), the row parameters `scope`, `where`, `sort`, `columns` and `values` (each a list), `namespace`, `count`, and `cursor` `{incarnation, sequence}` to resume |
+| `subscribe` | client | `id`, `table` or `query` (or both, to pick a named query's child table), the row parameters `scope`, `where`, `sort`, `columns` and `values` (each a list), `bind` (a map from each variable to its value, as `bind.<variable>` gives it), `namespace`, `count`, and `cursor` `{incarnation, sequence}` to resume |
 | `unsubscribe` | client | `id` of the subscribe |
 | `cancel` | client | `id` of any open request |
 | `fetch_more` | client | `id`, `query`: extend a demand-backed query this connection subscribes to; the rows arrive on its subscriptions |
 | `wait_subscribe` | client | `id`, `subscription` (namespace, leaves, freshness demand, as the framed `SubscribeWait`) |
 | `command` | client | `id`, `command`: the id `POST /v1/commands` returned |
+| `ended` | server | `id` of a subscribe whose watch ended for good, after its last message; subscribe again |
 | `error` | server | `code`, `message`, and `id` when it answers a request |
 | `command_step` | server | `id`, `step`: one element of the record's `steps` |
 | `command_outcome` | server | `id`, `state`, `outcome`, `progress_truncated`, `observation_error`, as the record has them once it finishes |
 | `wait_fired` | server | `id`, `subscription_id`, `leaf`, `value` |
 
-Every message about a subscription is a message above plus the subscription's `id`. A subscription is a watch of its whole table (up to 10,000 rows in the snapshot), with `progress` at least every 15 seconds. A subscription's `incarnation` names its source's lifetime (the store's generation, the daemon run, or a named query's materialisations, above) and its parameters (`table`, `query`, `namespace`, `scope` and `where`, `sort`, `columns`). A `cursor` whose `incarnation` and `sequence` are those of the current snapshot resumes with `synced` alone (after `count` and `values`, in full, when requested); any other cursor gets `resync`, then `table`, `rows`, `synced`. That includes a cursor from another lifetime whose sequence looks current, and one from a subscription with other parameters.
+Every message about a subscription is a message above plus the subscription's `id`. A subscription is a watch of its whole table (up to 10,000 rows in the snapshot), with `progress` at least every 15 seconds. A subscription's `incarnation` names its source's lifetime (the store's generation, the daemon run, or a named query's materialisations, above) and its parameters (`table`, `query`, `namespace`, `scope` and `where`, `bind`, `sort`, `columns`). A `cursor` whose `incarnation` and `sequence` are those of the current snapshot resumes with `synced` alone (after `count` and `values`, in full, when requested); any other cursor gets `resync`, then `table`, `rows`, `synced`. That includes a cursor from another lifetime whose sequence looks current, and one from a subscription with other parameters.
 
-`unsubscribe` and `cancel` end a request; nothing more is sent for it, and an id that names no open request gets `error` `not_found`. An id may be reused once its request has ended; while it is open, reuse gets `duplicate_id`. A connection holds at most 256 open requests; one more gets `too_many_requests`. Wait subscriptions and the named queries a connection reads are its own: a wait's request ends after its one `wait_fired`, a wait ends with its request, and all of them end when the connection closes. A wait whose fires may have been missed ends with `error` `wait_lagged`; subscribe again. A wait whose leaves cannot be read ends with `error` `wait`, whose message says why. Commands are started over `/v1/commands`; `command` follows one under the same owner rule as `GET /v1/commands/{id}`.
+`unsubscribe` and `cancel` end a request; nothing more is sent for it, and an id that names no open request gets `error` `not_found`. An id may be reused once its request has ended; while it is open, reuse gets `duplicate_id`. A connection holds at most 256 open requests; one more gets `too_many_requests`. Wait subscriptions and the named queries a connection reads are its own: a wait's request ends after its one `wait_fired`, a wait ends with its request, and all of them end when the connection closes. A wait whose fires may have been missed ends with `error` `wait_lagged`; subscribe again. A subscription whose source fails for good gets a `resync` saying why, then `ended`; its rows no longer follow the table until the client subscribes again. A wait whose leaves cannot be read ends with `error` `wait`, whose message says why. Commands are started over `/v1/commands`; `command` follows one under the same owner rule as `GET /v1/commands/{id}`.
 
 The server pings every 20 seconds and closes a connection silent for 60. At each ping it also closes a connection whose browser session has ended or expired (code 1008), so a revoked session stays connected for at most 20 seconds. It queues at most 1,024 frames for a connection; a consumer that falls further behind is closed with code 1013 and resumes by cursor. One that takes more than 10 seconds to accept a frame is dropped.
 

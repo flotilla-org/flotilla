@@ -4,6 +4,7 @@ binnacle-ci.yml's web and e2e jobs, which ran wasm-pack, pnpm and Playwright:
 
     //binnacle:web-wasm          crates/binnacle-wasm for wasm32, bound by
                                  wasm-bindgen as `pnpm wasm` wrote web/wasm
+    //binnacle:surface-wasm32    crates/binnacle-surface for wasm32
     //binnacle:web-dist          `pnpm build`'s rolldown and declarations
     //binnacle:web-typecheck     tsc --noEmit
     //binnacle:web-vitest        vitest run
@@ -32,6 +33,8 @@ def web():
     project = pnpm_project(name = "web", dir = "web", packages = PACKAGES, pnpm = "10.29.3", workspace = ["consumer"])
 
     wasm_bindgen_package(name = "web-wasm", crate = ":binnacle-wasm", out_name = "binnacle_wasm")
+
+    wasm32(name = "surface-wasm32", actual = ":binnacle-surface")
 
     # The adapter, its consumer fixture, and the crates' fixtures the demo,
     # the tests and the fake table server read.

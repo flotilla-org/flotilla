@@ -803,6 +803,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "binnacle-surface"
+version = "0.1.0"
+dependencies = [
+ "binnacle-described",
+ "binnacle-format",
+ "ciborium",
+ "hegeltest 0.49.2",
+ "serde",
+]
+
+[[package]]
 name = "binnacle-testkit"
 version = "0.1.0"
 dependencies = [

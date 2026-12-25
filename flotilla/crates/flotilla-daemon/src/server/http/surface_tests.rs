@@ -924,6 +924,77 @@ async fn commands_started_over_http_report_progress_on_the_socket() {
     assert_eq!(outcome["state"], "finished");
 }
 
+/// A table of the host's own whose reads fail while `broken`.
+struct Fragile {
+    broken: std::sync::atomic::AtomicBool,
+    changes: tokio::sync::watch::Sender<u64>,
+}
+
+impl flotilla_core::in_process::memory_tables::MemoryTable for Fragile {
+    fn description(&self) -> flotilla_schema::TableSet {
+        let mut layout = flotilla_schema::Layout::description("fragile");
+        layout.key(|layout| layout.column("name", flotilla_schema::ColumnType::Text, true));
+        layout.finish()
+    }
+    fn rows(&self) -> Result<(Vec<flotilla_protocol::table::Row>, u64), String> {
+        if self.broken.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err("the table cannot be read".into());
+        }
+        Ok((vec![flotilla_protocol::table::Row::from([("name".into(), json!("only"))])], *self.changes.borrow()))
+    }
+    fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+}
+
+// Behaviour: a subscription whose source fails for good is ended aloud, after the
+// `resync` that says why, while the connection and its other subscriptions live on; the client may
+// then subscribe again.
+#[tokio::test]
+async fn a_subscription_whose_source_fails_is_told_it_ended() {
+    let daemon = Daemon::start().await;
+    let table = Arc::new(Fragile { broken: false.into(), changes: tokio::sync::watch::Sender::new(1) });
+    daemon.daemon.install_memory_table(table.clone());
+    let mut client = user(&daemon.router, surface::CBOR).await;
+    let request = |id: &str, table: &str| json!({"type": "subscribe", "id": id, "table": table, "columns": ["name"]});
+    client.send(request("s", "fragile")).await;
+    client.until(|message| message["type"] == "synced").await;
+    table.broken.store(true, std::sync::atomic::Ordering::SeqCst);
+    table.changes.send_replace(2);
+    let ending = client.until(|message| message["type"] == "ended").await;
+    assert!(ending.iter().all(|message| message["id"] == "s"));
+    assert_eq!(ending[ending.len() - 2]["type"], "resync");
+    table.broken.store(false, std::sync::atomic::Ordering::SeqCst);
+    client.send(request("again", "fragile")).await;
+    let messages = client.until(|message| message["type"] == "synced").await;
+    assert_eq!(types(&of(&messages, "again")), ["table", "rows", "synced"]);
+}
+
+// Behaviour: `bind` gives a subscription's conditions the variables that
+// `bind.<variable>` gives a read's, so it holds only the rows the bound condition keeps; the same
+// condition unbound is refused.
+#[tokio::test]
+async fn a_subscription_binds_a_variable_as_a_read_does() {
+    let daemon = Daemon::start().await;
+    daemon.convoy("first").await;
+    daemon.convoy("second").await;
+    let mut client = user(&daemon.router, surface::CBOR).await;
+    let request = |id: &str| json!({"type": "subscribe", "id": id, "table": "convoys", "namespace": "flotilla"});
+    client.send(request("all")).await;
+    let all = client.until(|message| message["type"] == "synced").await;
+    let address = all.iter().find(|message| message["type"] == "rows").unwrap()["rows"][0]["address"].clone();
+    let mut bound = request("bound");
+    bound["where"] = json!(["address == row.subject"]);
+    client.send(bound.clone()).await;
+    let refused = client.until(|message| message["id"] == "bound").await.pop().unwrap();
+    assert_eq!(refused["code"], "invalid_filter");
+    bound["bind"] = json!({"row.subject": address});
+    client.send(bound).await;
+    let messages = client.until(|message| message["id"] == "bound" && message["type"] == "synced").await;
+    let rows: Vec<_> = of(&messages, "bound").into_iter().filter(|message| message["type"] == "rows").collect();
+    assert_eq!(rows[0]["rows"].as_array().unwrap().iter().map(|row| &row["address"]).collect::<Vec<_>>(), [&address]);
+}
+
 // Review of #4298: a request's id is free again once it ends, so a connection issuing many short
 // requests never accumulates them; at most `OPEN_LIMIT` requests are open at once, and one more is
 // refused with `too_many_requests` while the connection stays up.

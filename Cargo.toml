@@ -172,6 +172,7 @@ binnacle-group = {path = "binnacle/crates/binnacle-group"}
 binnacle-layout = {path = "binnacle/crates/binnacle-layout"}
 binnacle-memory = {path = "binnacle/crates/binnacle-memory"}
 binnacle-ratatui = {path = "binnacle/crates/binnacle-ratatui"}
+binnacle-surface = {path = "binnacle/crates/binnacle-surface"}
 binnacle-testkit = {path = "binnacle/crates/binnacle-testkit"}
 bitflags = {version = "2", default-features = false}
 block2 = "0.5"
