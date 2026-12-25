@@ -190,6 +190,9 @@ impl TerminalControllerRuntime {
     /// for its role aboard its vessel if need be. Another observer: its errors
     /// are logged and never fail the terminal's own observation.
     async fn observe_agent_screen(&self, launch: &TerminalRecord, record: &str, activity: Activity, now: chrono::DateTime<Utc>) {
+        if activity == Activity::Working {
+            self.state.daemon.crew_progress().working(record);
+        }
         let sessions = Arc::clone(self.state.daemon.message_primitives().sessions());
         let (reads, name, role, vessel) =
             (self.state.daemon.lifecycle_reads(), record.to_owned(), launch.role.clone(), launch.vessel.clone());

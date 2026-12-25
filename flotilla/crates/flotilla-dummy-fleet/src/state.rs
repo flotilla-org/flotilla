@@ -86,6 +86,12 @@ pub(crate) enum Event {
         key: Option<String>,
         #[serde(default)]
         at_unix_ms: u64,
+        /// Whether the crew's harness dropped it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dropped: bool,
+        /// When its harness queued it behind the turn under way, if it did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        queued_at: Option<i64>,
     },
     /// The outcome of a crew's command, in the order the crew sent them.
     Acted {
