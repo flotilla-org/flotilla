@@ -36,7 +36,7 @@ flotilla dispatch ready --project PROJECT
 ## 2. Start the convoy
 
 ```sh
-flotilla convoy start --project PROJECT --issue NUMBER --name NAME --agent ADAPTER:MODEL --instruction INSTRUCTION --no-attach
+flotilla convoy start --project PROJECT --issue NUMBER --name NAME --instruction INSTRUCTION --no-attach
 ```
 
 - **Project**: `flotilla project list` shows registered projects with their
@@ -46,26 +46,25 @@ flotilla convoy start --project PROJECT --issue NUMBER --name NAME --agent ADAPT
 - **Name**: three to five words saying what the convoy does, ending with the
   issue number, for example `capacity-stall-flap-4038`. It is the convoy's
   address on every surface.
-- **Model**: name the model on every dispatch, as `--agent
-  [capability=]adapter:model`; the bare form applies to the `code` capability.
-  A shape the harness declares may follow (`claude-code:opus:sdk`,
-  `codex:app-server`): it runs the session as a conversation through the
-  vessel's Fearnought server instead of in a terminal, and a placement without
-  `fearnought` refuses it. Segments are recognised by their values, in any
-  order.
-  A dispatch naming no model gets the harness's own default, and an adapter
-  override does not inherit the model the seeded capability table pairs with
-  it ([dispatch-time agent selection](https://github.com/flotilla-org/flotilla/blob/main/docs/configuration.md#dispatch-time-agent-selection)).
-  Repeat the flag per capability, for example `--agent review=codex:gpt-6.1-sol`.
-  `flotilla fulfilment list` shows the harnesses and models each kind offers;
-  check it before dispatching, because the model names below go stale.
-  - Ordinary code: `claude-code:sonnet` or `codex:gpt-6.1-sol`.
-  - Substrate, design-heavy or concurrency-sensitive code: `claude-code:opus`.
-  - Spec and design-judgement work: Opus or Fable.
+- **Model**: leave it out. Admission draws the model, harness and version from
+  the fleet's dispatch weights, or from built-in weights when the fleet has
+  none. The issue's labels change the odds: each row under the weights'
+  `features` has the name of a label and a sentence saying when it applies.
+  Read the rows with `flotilla table dispatchweights --wide --format json`. If
+  a row fits the work and the issue lacks its label, add the label, and pass
+  the same name as `--feature` on this start too: a start can miss a label
+  added in the last minute. `flotilla convoy preview` takes the same flags as
+  `convoy start` and shows the odds without starting anything; it reads no
+  labels, so give them as `--feature`.
 
-  This is also the budget lever: when one subscription's window is spent,
-  route work to a harness with headroom. Admission checks the chosen harness
-  against each host and names any host that lacks it.
+  Pin with `--agent [capability=]harness[:model][:shape]` only when the choice
+  itself matters: comparing models, reproducing a fault seen on one, testing a
+  shape, or a person's request. Say why in the instruction. A pin skips the
+  draw for its capability; the bare form pins `code`. `flotilla fulfilment
+  list` shows the harnesses and models each host offers.
+- **Account**: leave it out. It is drawn from the usable accounts, leaning
+  towards those with the most to spare. Pin with `--account ROLE=CREDENTIAL`
+  only to test an account or at a person's request.
 - **Placement**: admission picks the least-privileged host with a free slot.
   When every slot is full the convoy waits in a capacity stall. `flotilla
   fulfilment list` shows each kind's harnesses, toolchains and free slots. When
