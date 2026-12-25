@@ -361,9 +361,9 @@ pub struct VesselWithoutConvoy {
 /// unended one it holds.
 ///
 /// For named environments only that environment's records are read: the vessel holding it and
-/// the vessels of the terminal launches in it. A host's own environment is shared and held by no
-/// vessel; a vessel realised in it seats its crews there before it is ready, so their launches
-/// name it.
+/// the vessels of the terminal and feeder launches in it. A host's own environment is shared and
+/// held by no vessel; a vessel realised in it seats its crews there before it is ready, so their
+/// launches name it.
 ///
 /// A vessel whose convoy's record is missing is left out and named in
 /// [`EnvironmentVessels::without_convoy`]; the others are still read. One that does not read, or
@@ -375,6 +375,8 @@ pub fn environment_vessels(
     let vessels = reads.vessels()?;
     let terminals = reads.terminals()?;
     let environment_records = reads.environments()?;
+    // A home that runs no feeders serves no feeder records.
+    let feeders = reads.feeders().ok();
     let here = vessels.home().to_owned();
     let live_launch = |terminal: &TerminalRecord| {
         terminal.is_agent()
@@ -401,6 +403,8 @@ pub fn environment_vessels(
             for terminal in terminals.every()?.into_iter().filter(|terminal| terminal.home == here && live_launch(terminal)) {
                 live.extend(terminal.vessel.map(|vessel| (vessel, terminal.environment)));
             }
+            let fed = feeders.map(|feeders| feeders.live()).transpose()?.unwrap_or_default();
+            live.extend(fed.into_iter().map(|feeder| (feeder.vessel, feeder.environment)));
             vessels.every()?.into_iter().filter(|vessel| vessel.home == here).for_each(&mut keep);
         }
         Some(environments) => {
@@ -416,6 +420,12 @@ pub fn environment_vessels(
                     }
                     held.extend(terminal.vessel);
                 }
+                for feeder in feeders.map(|feeders| feeders.of_environment(environment)).transpose()?.unwrap_or_default() {
+                    if !feeder.reading.ended() {
+                        live.insert((feeder.vessel.clone(), feeder.environment));
+                    }
+                    held.insert(feeder.vessel);
+                }
             }
             for name in held {
                 // One that does not read is told below, with where it stands.
@@ -425,11 +435,14 @@ pub fn environment_vessels(
             }
         }
     }
-    for unread in reads.unreadable(&[vessels.codes(), terminals.codes()].concat())?.into_iter().filter(|unread| unread.home == here) {
+    let codes = [vessels.codes(), terminals.codes(), feeders.map(|feeders| feeders.codes()).unwrap_or_default()].concat();
+    for unread in reads.unreadable(&codes)?.into_iter().filter(|unread| unread.home == here) {
         let mut standing: BTreeSet<String> = unread.texts.get("environment").cloned().into_iter().collect();
         if vessels.codes().contains(&unread.code) {
             standing.extend(environment_records.held(&unread.name).unwrap_or_default().into_iter().map(|held| held.name));
             standing.extend(terminals.of_vessel(&unread.name).unwrap_or_default().into_iter().map(|terminal| terminal.environment));
+            let fed = feeders.map(|feeders| feeders.of_vessel(&unread.name).unwrap_or_default());
+            standing.extend(fed.into_iter().flatten().map(|feeder| feeder.environment));
         }
         let reason = unread.to_string();
         if standing.is_empty() {

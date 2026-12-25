@@ -812,6 +812,58 @@ async fn a_feeder_crew_at_its_accounts_limit_moves_to_another_account() {
     assert_eq!((text(&idle, "thread_id"), text(&idle, "stop_notice")), (fed.thread.as_str(), ""), "it carries on: {idle:?}");
 }
 
+// Behaviour (#5523): a feeder crew's forge credential stays delivered while it runs, across a
+// daemon restart and a rebind, and is gone once the crew has settled, its convoy abandoned.
+#[tokio::test(start_paused = true)]
+async fn a_feeder_crew_keeps_its_forge_credential_until_it_settles() {
+    use crate::dummy_accounts::{account, declare, rebind, weights};
+    use flotilla_resources::{CredentialGrant, CredentialSpec, Host, ResourceObject};
+    const FORGE: &str = "git-example";
+    let agent = "account_access = \"claude:subscription\"\n";
+    let mut daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).agent(agent).start().await;
+    declare(&daemon, weights(flotilla_resources::AtLimit::Ask)).await;
+    let secret = daemon.config_dir().join("forge.token");
+    std::fs::write(&secret, "placeholder\n").expect("placeholder token");
+    let credential = serde_json::json!({
+        "consumer": { "adapter": "git-http-token", "host": "git.example.test", "username": "crew" },
+        "lifecycle": "static",
+        "source": { "kind": "file", "path": secret },
+    });
+    daemon.apply::<CredentialSpec>(FORGE, serde_json::from_value(credential).expect("credential")).await;
+    let grant = serde_json::json!({ "credentials": [FORGE], "selector": { "projects": [FLEET_PROJECT] } });
+    daemon.apply::<CredentialGrant>("forge", serde_json::from_value(grant).expect("grant")).await;
+    let holds = |host: &ResourceObject<Host>| {
+        host.status.as_ref().and_then(|status| status.held_credentials().ok()).is_some_and(|held| held.contains(FORGE))
+    };
+    daemon.wait("the host holds the credential", holds).await;
+
+    let kind = host_direct_kind(&daemon).await;
+    let fed = Fed::start(&daemon, "granted", &kind).await;
+    let token = daemon.config_dir().join("credentials").join(FORGE).join("token");
+    let look = async || {
+        // Past every delivery the change before it woke, and a retry of one that failed.
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        token.exists()
+    };
+    let mut seen = vec![("launched", look().await)];
+    daemon = daemon.restart().await;
+    seen.push(("restarted", look().await));
+
+    let other = if account(&daemon, &fed.convoy).await == "claude-a" { "claude-b" } else { "claude-a" };
+    let relaunched = daemon.wait_row("the coder's feeder relaunched", "process", "", |row| {
+        text(row, "state") == "Realised" && text(row, "resource.name") != fed.session
+    });
+    tokio::join!(relaunched, rebind(&daemon, &fed.convoy, Some(other)));
+    seen.push(("rebound", look().await));
+
+    let abandon = CommandAction::ConvoyAbandon { namespace: None, name: fed.convoy.clone(), reason: "done".into() };
+    let abandoned = daemon.execute(abandon).await;
+    assert!(matches!(abandoned, CommandValue::ConvoyAbandoned { .. }), "{abandoned:?}");
+    daemon.wait_row("the feeder released", "process", "", |row| text(row, "ending") == "Released").await;
+    seen.push(("settled", look().await));
+    assert_eq!(seen, [("launched", true), ("restarted", true), ("rebound", true), ("settled", false)]);
+}
+
 // Behaviour (#5410, as #4906 for a terminal crew): a turn a feeder's harness stopped, at a usage limit or an API
 // error, reads as a stopped turn with the harness's own words and the reset it states, never as
 // plain idle, and stalls the seat at once with those words. The next turn, given by `convoy

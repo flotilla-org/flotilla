@@ -4,6 +4,7 @@ pub mod checkouts;
 pub mod clones;
 pub mod engine_reads;
 pub mod environments;
+pub mod feeders;
 pub mod hosts;
 pub mod image_build;
 mod memory_store;
@@ -19,6 +20,7 @@ pub use checkouts::CheckoutFixture;
 pub use clones::CloneFixture;
 pub use engine_reads::{serve, EngineReads, ENGINE_NAMESPACE};
 pub use environments::EnvironmentFixture;
+pub use feeders::FeedersFixture;
 pub use memory_store::memory_store;
 pub use other_home::{
     other_home_for, put_host_at_its_home, put_host_at_its_home_heard, replicate_home, replicate_home_at, replicate_home_tail, OtherHome,
@@ -41,6 +43,8 @@ pub struct EngineFixture {
     pub checkouts: CheckoutFixture,
     pub terminals: TerminalsFixture,
     pub vessels: VesselsFixture,
+    /// None over a store no service serves: feeders are read through one.
+    pub feeders: Option<FeedersFixture>,
 }
 
 impl Default for EngineFixture {
@@ -63,6 +67,7 @@ impl EngineFixture {
             image_build::ImageBuildFixture::over(home, Arc::clone(&store)),
             TerminalsFixture::over(home, Arc::clone(&store)),
             VesselsFixture::over(home, store),
+            None,
         )
     }
 
@@ -75,6 +80,7 @@ impl EngineFixture {
             image_build::ImageBuildFixture::over_service(service),
             TerminalsFixture::over_service(service),
             VesselsFixture::over_service(service),
+            Some(FeedersFixture::over_service(service)),
         )
     }
 
@@ -84,26 +90,29 @@ impl EngineFixture {
         mut image_builds: image_build::ImageBuildFixture,
         mut terminals: TerminalsFixture,
         mut vessels: VesselsFixture,
+        feeders: Option<FeedersFixture>,
     ) -> Self {
         let mut environments = EnvironmentFixture::over(home, Arc::clone(&store));
         let mut clones = CloneFixture::over(home, Arc::clone(&store));
         let mut checkouts = CheckoutFixture::over(home, Arc::clone(&store));
-        let reads: Arc<dyn LifecycleReads> = Arc::new(
-            LifecycleReadPort::new(StoreReads::new(store), home.to_owned())
-                .with_environments(Arc::clone(&environments.environments) as Arc<dyn EnvironmentRecords>)
-                .with_image_builds(Arc::clone(&image_builds.builds) as Arc<dyn flotilla_resources::image_build_records::ImageBuildRecords>)
-                .with_clones(Arc::clone(&clones.clones) as Arc<dyn flotilla_resources::clone_records::CloneRecords>)
-                .with_checkouts(Arc::clone(&checkouts.checkouts) as Arc<dyn flotilla_resources::checkout_records::CheckoutRecords>)
-                .with_terminals(Arc::clone(&terminals.terminals) as Arc<dyn flotilla_resources::terminal_records::TerminalRecords>)
-                .with_vessels(Arc::clone(&vessels.vessels) as Arc<dyn flotilla_resources::vessel_records::VesselRecords>),
-        );
+        let mut port = LifecycleReadPort::new(StoreReads::new(store), home.to_owned())
+            .with_environments(Arc::clone(&environments.environments) as Arc<dyn EnvironmentRecords>)
+            .with_image_builds(Arc::clone(&image_builds.builds) as Arc<dyn flotilla_resources::image_build_records::ImageBuildRecords>)
+            .with_clones(Arc::clone(&clones.clones) as Arc<dyn flotilla_resources::clone_records::CloneRecords>)
+            .with_checkouts(Arc::clone(&checkouts.checkouts) as Arc<dyn flotilla_resources::checkout_records::CheckoutRecords>)
+            .with_terminals(Arc::clone(&terminals.terminals) as Arc<dyn flotilla_resources::terminal_records::TerminalRecords>)
+            .with_vessels(Arc::clone(&vessels.vessels) as Arc<dyn flotilla_resources::vessel_records::VesselRecords>);
+        if let Some(fixture) = &feeders {
+            port = port.with_feeders(Arc::clone(&fixture.feeders) as Arc<dyn flotilla_resources::feeder_records::FeederRecords>);
+        }
+        let reads: Arc<dyn LifecycleReads> = Arc::new(port);
         environments.reads = reads.clone();
         clones.reads = reads.clone();
         checkouts.reads = reads.clone();
         image_builds.reads = reads.clone();
         terminals.reads = reads.clone();
         vessels.reads = reads;
-        Self { environments, image_builds, clones, checkouts, terminals, vessels }
+        Self { environments, image_builds, clones, checkouts, terminals, vessels, feeders }
     }
 
     /// The readings serving them all.
