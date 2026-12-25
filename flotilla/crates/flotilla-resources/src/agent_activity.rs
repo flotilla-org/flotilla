@@ -77,10 +77,24 @@ impl TypedText {
     }
 }
 
-/// `text`'s lines, but for the whitespace and control characters a composer rewrites.
+/// `text`'s lines, but for what a composer rewrites: whitespace, control characters, and the 8-bit
+/// control sequences and link marks Codex takes out of a paste, with all that follows one with no end.
+/// Those spelled with an escape stay: cleat types that as a space.
 fn lines(text: &str) -> Vec<String> {
+    let mut plain = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once(['\u{9b}', '\u{9d}']) {
+        plain.push_str(before);
+        let link = rest[before.len()..].starts_with('\u{9d}');
+        rest = match after.strip_prefix("8;") {
+            Some(mark) if link => mark.split_once(['\u{7}', '\u{9c}']).map_or("", |(_, rest)| rest),
+            _ if link => after,
+            _ => after.split_once(|c| ('@'..='~').contains(&c)).map_or("", |(_, rest)| rest),
+        };
+    }
+    plain.push_str(rest);
     let kept = |line: &str| line.chars().filter(|c| !c.is_whitespace() && !c.is_control()).collect::<String>();
-    text.split(['\n', '\r']).map(kept).filter(|line| !line.is_empty()).collect()
+    plain.split(['\n', '\r']).map(kept).filter(|line| !line.is_empty()).collect()
 }
 
 /// Notes which of the turns `typed`, in the order they were typed, the prompt `text` holds: whole
@@ -597,9 +611,15 @@ mod tests {
             AgentActivityView { progress: Some(self.facts.get("launch")), ..self.view.clone() }
         }
 
-        /// Turn `index`'s text: each is the start of the next.
+        /// Turn `index`'s text: each is the start of the next, but for an unfinished sequence.
         fn text(index: usize) -> String {
-            format!("[from the rules]\n\ngo{}", "\non".repeat(index))
+            let red = "\u{9b}31mr\u{9d}ed \x1b[0m\u{9d}8;;https://example.com\u{7}link";
+            format!("[from the rules]\r\n\r\ngo {red}{}\n\u{9b}31", "\r\non".repeat(index))
+        }
+
+        /// [`Self::text`] as cleat types it and Codex submits it.
+        fn submitted(index: usize) -> String {
+            format!("[from the rules]\n\ngo red  [0mlink{}", "\non".repeat(index))
         }
 
         fn step(&mut self, step: Step, which: usize) {
@@ -620,10 +640,12 @@ mod tests {
                     let Some(given) = self.given.pop_front() else { return };
                     self.in_turn = true;
                     self.facts.hook("launch", self.now);
-                    let text = if briefed {
-                        given.iter().map(|given| given.map_or("go\non".into(), Self::text)).collect::<Vec<_>>().join("\n")
-                    } else {
-                        "brief".into()
+                    let text = given.iter().map(|given| given.map_or("go\non".into(), Self::submitted)).collect::<Vec<_>>().join("\n");
+                    let text = match (briefed, which % 2) {
+                        (false, _) => "brief".into(),
+                        (true, 0) => text,
+                        // With what `/ide` puts before it.
+                        (true, _) => format!("# Context from my IDE setup:\n\n## My request for Codex:\n{text}"),
                     };
                     self.facts.prompt_submit("launch", self.now, self.tells.then_some(text.as_str()));
                     self.unrecorded.push_back((AgentActivity::Working, "UserPromptSubmit"));
