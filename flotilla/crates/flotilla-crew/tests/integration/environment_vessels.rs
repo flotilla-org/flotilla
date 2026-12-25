@@ -164,7 +164,9 @@ async fn a_vessel_without_its_convoy_is_named_and_the_others_read() {
 async fn an_unreadable_record_leaves_only_its_environment_unknown() {
     let (_store, engine, convoys) = home();
     let first = vessel_in(&engine, &convoys, "convoy-a", "env-a").await;
-    let second = vessel_in(&engine, &convoys, "convoy-b", "env-b").await;
+    let second = vessel(&engine, &convoys, "convoy-b").await;
+    fed(&engine).request(&second, "coder", "env-b");
+    engine.vessels.ready(&second, "env-b");
     let reads = convoys.reads();
     let (session, vessel) = (reads.terminals().expect("terminals").codes()[0], reads.vessels().expect("vessels").codes()[0]);
     let feeder = reads.feeders().expect("feeders").codes()[0];
@@ -173,6 +175,7 @@ async fn an_unreadable_record_leaves_only_its_environment_unknown() {
         (unreadable(session, "terminal-later#1", "home", &in_a), [true, false]),
         (unreadable(feeder, "feeder-later#1", "home", &in_a), [true, false]),
         (unreadable(vessel, &first, "home", &[]), [true, false]),
+        (unreadable(vessel, &second, "home", &[]), [false, true]),
         (unreadable(vessel, "later#1", "home", &[]), [true, true]),
         (unreadable(session, "terminal-later#1", "elsewhere", &in_a), [false, false]),
     ];
