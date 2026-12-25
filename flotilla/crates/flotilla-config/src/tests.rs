@@ -541,9 +541,6 @@ fn load_daemon_config_from_file() {
     let store = ConfigStore::with_base(base);
     let config = store.load_daemon_config().unwrap();
     assert_eq!(config.machine_id, Some("my-machine".into()));
-    let store = ConfigStore::with_base(base);
-    let config = store.load_daemon_config().unwrap();
-    assert_eq!(config.machine_id, Some("my-machine".into()));
     assert_eq!(config.host_name, Some("my-host".into()));
 
     // A running daemon reads each edit at its next read: a new value, one that does not parse, and
@@ -558,6 +555,7 @@ fn load_daemon_config_from_file() {
     std::fs::remove_file(base.join("daemon.toml")).unwrap();
     assert_eq!(host_name(&store), Ok(None));
 }
+
 #[test]
 fn checkout_removal_concurrency_defaults_to_two_and_accepts_positive_limits() {
     for (text, expected) in [("", 2), ("checkout_removal_concurrency = 1", 1), ("checkout_removal_concurrency = 3", 3)] {

@@ -469,8 +469,8 @@ fn written_at(log: &mut dyn ResourceLog, version: u64) -> Result<Option<Timestam
 }
 
 /// When each open launch's links were written, by home and name, then by the version that wrote
-/// them. An entry's time never changes, so one read is kept until the launch retires; one the log
-/// does not hold is asked for again.
+/// them. An entry's time never changes, so one read is kept; one the log does not hold is asked for
+/// again. Reading a new time lets go of the launches that have retired or left the views since.
 #[derive(Default)]
 struct LinkTimes(Mutex<BTreeMap<(String, String), BTreeMap<u64, Timestamp>>>);
 
@@ -479,6 +479,7 @@ impl LinkTimes {
     fn of(&self, views: &Views, identity: &Identity, retired: bool, versions: &[u64]) -> Result<BTreeMap<u64, Timestamp>, StoreError> {
         let key = (identity.home.clone(), identity.name.clone());
         let mut times = self.held().get(&key).cloned().unwrap_or_default();
+        let known = times.len();
         let missing: Vec<u64> = versions.iter().copied().filter(|version| !times.contains_key(version)).collect();
         if !missing.is_empty() {
             views.history(identity, |log| {
@@ -490,10 +491,13 @@ impl LinkTimes {
                 Ok(())
             })?;
         }
-        let mut held = self.held();
-        if retired {
-            held.remove(&key);
-        } else {
+        if times.len() > known && !retired {
+            let read = views.read()?;
+            let mut held = self.held();
+            held.retain(|(home, name), _| {
+                let launch = read.get::<Resource<Convoy>>(name, home).ok().flatten();
+                launch.is_some_and(|launch| !matches!(launch.state(), ConvoyState::Retired))
+            });
             held.insert(key, times.clone());
         }
         Ok(times)
