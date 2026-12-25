@@ -11,6 +11,18 @@ pub(super) struct DrydockVesselAgent {
     pub host_filesystem: bool,
 }
 
+impl DrydockVesselAgent {
+    /// The local socket of the inward exposure `name`, which carries the socket `guest` of the
+    /// vessel's Fearnought server.
+    async fn fearnought_exposure(&self, name: &str, guest: &Path) -> Result<PathBuf, String> {
+        if !guest.is_absolute() {
+            return Err("guest socket path must be absolute".into());
+        }
+        let target = wire::InwardTarget::Unix(exposures::unix(guest));
+        self.exposures.inward(name, target).await.map(|(local, _)| local)
+    }
+}
+
 #[async_trait]
 impl VesselAgent for DrydockVesselAgent {
     async fn ready(&self) -> Result<(), String> {
@@ -36,19 +48,11 @@ impl VesselAgent for DrydockVesselAgent {
     /// An inward exposure named `fearnought`, which drydock keeps standing whether or not the
     /// server answers yet.
     async fn fearnought_socket(&self, guest: &Path) -> Result<PathBuf, String> {
-        if !guest.is_absolute() {
-            return Err("guest socket path must be absolute".into());
-        }
-        let target = wire::InwardTarget::Unix(exposures::unix(guest));
-        self.exposures.inward(exposures::FEARNOUGHT, target).await.map(|(local, _)| local)
+        self.fearnought_exposure(exposures::FEARNOUGHT, guest).await
     }
     /// An inward exposure of its own, named `fearnought-control`, standing as the other does.
     async fn fearnought_control_socket(&self, guest: &Path) -> Result<PathBuf, String> {
-        if !guest.is_absolute() {
-            return Err("guest socket path must be absolute".into());
-        }
-        let target = wire::InwardTarget::Unix(exposures::unix(guest));
-        self.exposures.inward(exposures::FEARNOUGHT_CONTROL, target).await.map(|(local, _)| local)
+        self.fearnought_exposure(exposures::FEARNOUGHT_CONTROL, guest).await
     }
     async fn push_tools(&self, tools: &[EnvironmentTool]) -> Result<(), String> {
         VesselAgent::push_tools(&self.runner, tools).await
