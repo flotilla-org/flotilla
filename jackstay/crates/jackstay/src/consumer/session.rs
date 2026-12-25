@@ -7,7 +7,7 @@ use std::{
     fmt,
     ptr::NonNull,
     sync::{
-        Arc, Mutex, MutexGuard,
+        Arc, Condvar, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
@@ -314,6 +314,7 @@ impl Inner {
     /// Forget what the producer reported, and any navigation not yet sent: it
     /// was meant for that page.
     fn forget_affordances(&mut self) {
+        self.presentation_dirty = false;
         self.navigate_url = None;
         self.navigate_verb = 0;
         let state = &mut self.state;
@@ -385,6 +386,7 @@ impl Inner {
 }
 
 struct Shared {
+    media_changed: Condvar,
     inner: Mutex<Inner>,
     wake: Option<Wake>,
     media: String,
@@ -487,6 +489,7 @@ impl Session {
         inner.state.input_status.set("Observation only");
         let control_on_media = reconnects_for_control(&route);
         let shared = Arc::new(Shared {
+            media_changed: Condvar::new(),
             inner: Mutex::new(inner),
             wake,
             media,
@@ -524,6 +527,7 @@ impl Session {
         };
         Self {
             shared: Arc::new(Shared {
+                media_changed: Condvar::new(),
                 inner: Mutex::new(inner),
                 wake: None,
                 media: String::new(),
@@ -564,6 +568,7 @@ impl Session {
             if !inner.state.connected || (self.shared.control_on_media && control && inner.input.is_none()) {
                 inner.request = inner.request.wrapping_add(1);
                 inner.connect = true;
+                self.shared.media_changed.notify_one();
                 if let Some(cancel) = &inner.cancel {
                     cancel.cancel();
                 }
@@ -603,6 +608,7 @@ impl Session {
         inner.presented = true;
         if changed && inner.state.affordances {
             inner.presentation_dirty = true;
+            self.shared.media_changed.notify_one();
         }
     }
 
@@ -626,6 +632,7 @@ impl Session {
         if ok {
             inner.navigate_verb = verb;
             inner.navigate_url = url;
+            self.shared.media_changed.notify_one();
         }
         ok
     }
@@ -738,6 +745,7 @@ impl Session {
         let mut inner = self.shared.lock();
         inner.stop = true;
         inner.state.control = false;
+        self.shared.media_changed.notify_one();
         inner.clear_pending();
         if let Some(cancel) = &inner.cancel {
             cancel.cancel();
@@ -1211,7 +1219,12 @@ fn cpu_run(shared: &Shared, link: Link, want_input: bool, request: u32, handshak
         if let (Some(limit), Some(last)) = (limits, last_copy) {
             let remaining = limit.min_interval.saturating_sub(last.elapsed());
             if !remaining.is_zero() {
-                thread::sleep(remaining.min(Duration::from_millis(5)));
+                // Check and park under the same lock as the control updates.
+                // Recompute from last_copy after a wake so control traffic
+                // neither advances nor resets the next acquisition.
+                drop(shared.media_changed.wait_timeout_while(shared.lock(), remaining, |inner| {
+                    !inner.stop && inner.request == request && !inner.presentation_dirty && inner.navigate_verb == 0
+                }));
                 continue;
             }
         }

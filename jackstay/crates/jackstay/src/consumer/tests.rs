@@ -129,6 +129,85 @@ mod demand {
 
     const TIMEOUT: Duration = Duration::from_secs(10);
 
+    #[test]
+    fn bounded_cpu_session_conflates_frames_and_stop_interrupts_the_copy_deadline() {
+        use crate::{acquisition::socket::serve_cpu, consumer::CpuLimits};
+        use std::sync::{Arc, Mutex};
+
+        let name = format!("limited-{}", std::process::id());
+        let endpoint = Endpoint::new(Scope::User, &name, Transport::LocalStream).unwrap();
+        let listener = Listener::bind(&endpoint).unwrap();
+        let producer = Arc::new(Mutex::new(
+            ArenaProducer::new(ArenaConfig {
+                resource_capacity: 6,
+                retained_history: 2,
+                producer_reserve: 1,
+                payload_capacity: 4,
+                memory_budget: 1024 * 1024,
+                max_incarnations: 1,
+                drain_timeout: TIMEOUT,
+            })
+            .unwrap(),
+        ));
+        let publish = |shade| {
+            let descriptor = FrameDescriptor {
+                width: 1,
+                height: 1,
+                stride: 4,
+                pixel_format: FT_PIXEL_FORMAT_RGBA8_UNORM,
+                ..Default::default()
+            };
+            producer.lock().unwrap().publish(descriptor, &[shade; 4]).unwrap();
+        };
+        let publisher = producer.clone();
+        let (done, closed) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let stream = listener.accept().unwrap().into_stream();
+            let _ = serve_cpu(stream, publisher);
+            done.send(()).unwrap();
+        });
+        let (tx, wakes) = mpsc::channel();
+        let session = Session::start_with_cpu_limits(
+            Config {
+                media: name,
+                input: String::new(),
+                native: None,
+                route: Route::Link {
+                    publication: Publication::Cpu,
+                    handshake: false,
+                },
+                wake: Some(Box::new(move || {
+                    let _ = tx.send(());
+                })),
+            },
+            Some(CpuLimits {
+                max_arena_bytes: 256 * 1024,
+                max_width: 1,
+                max_height: 1,
+                min_interval: Duration::from_secs(60),
+            }),
+        )
+        .unwrap();
+        publish(1);
+        session.connect(false);
+        let mut state = State::default();
+        loop {
+            wakes.recv_timeout(TIMEOUT).unwrap();
+            if let Some(frame) = cpu(session.snapshot(&mut state, true, 0)) {
+                assert_eq!(frame.pixels.as_slice(), &[1; 4]);
+                break;
+            }
+        }
+        publish(2);
+        publish(3);
+        while wakes.recv_timeout(Duration::from_millis(30)).is_ok() {
+            assert!(cpu(session.snapshot(&mut state, true, 0)).is_none());
+        }
+        session.stop();
+        closed.recv_timeout(TIMEOUT).unwrap();
+        server.join().unwrap();
+    }
+
     // Exercise the native mailbox with real arena leases but no graphics device.
     // A single holding credit means the stale lease must drop before the next acquisition.
     fn publish(run: &Incarnation<'_>, timestamps: &[u64], mut before_post: impl FnMut()) {

@@ -22,6 +22,14 @@ copy of each rule here; the C that used to hold them is gone (#5118).
   queued events; a reset from the producer bumps `input_epoch` and drops the
   queue.
 
+For a CPU preview, `Session::start_with_cpu_limits` can bound the mapped
+arena per connection, the dimensions copied to the mailbox and the minimum
+time between acquisitions. Oversized arenas fail setup or replacement.
+An oversized frame ends the attachment. Between copies the worker releases
+its lease and waits for the acquisition deadline, a presentation change,
+navigation, reconnect or stop. External disconnects can take up to the
+chosen interval to observe. These limits do not apply to native imports.
+
 A viewer whose grant covers a single established media attachment calls
 `Session::stop_on_disconnect()` before `connect`. Initial setup failures can
 still retry. Once setup has succeeded, losing that attachment retires the
