@@ -417,6 +417,7 @@ impl VesselRecords for EngineVessels {
             priority: Priority(0),
             host: Host::new(request.host.clone()),
             realisation: request.realisation.map(realisation),
+            gpu: false,
         };
         let _armed = self.caps.as_ref().map(|caps| caps.arm(launch_of.clone(), Leasing { cap: request.cap }));
         match self.lifecycles.request(&launch_of, spec, Self::now()) {

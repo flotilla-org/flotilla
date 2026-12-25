@@ -3118,7 +3118,7 @@ impl AdmissionReadContext<'_> {
             // crew launch. Host privileges and other grants are never deferred.
             let cloud_probe = matches!(kind.spec.realisation, FulfilmentRealisation::Drydock { .. });
             let image_covers =
-                |need: &CapabilityNeed| composed.is_some() && need.is_image_need() || cloud_probe && need.requires_guest_probe();
+                |need: &CapabilityNeed| composed.is_some() && need.met_by_image() || cloud_probe && need.requires_guest_probe();
             let structurally_missing = needs
                 .iter()
                 .filter(|need| {

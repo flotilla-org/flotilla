@@ -110,6 +110,10 @@ pub struct HostSpec {
     /// omit it (ADR 0047).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub single_tenant: bool,
+    /// The vessels that may hold this host's graphics card at once (#5563). Absent when the host
+    /// does not say. Previous-generation Host records omit it (ADR 0047).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_gpu_vessels: Option<u32>,
 }
 
 impl Default for HostSpec {
@@ -121,6 +125,7 @@ impl Default for HostSpec {
             image_build_capacity: None,
             max_vessels: None,
             single_tenant: false,
+            max_gpu_vessels: None,
         }
     }
 }
@@ -278,6 +283,13 @@ pub struct FulfilmentFacts {
     pub image: Option<FulfilmentImage>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_present: Option<bool>,
+    /// The card a crew container here draws with, as Vulkan names it from inside one: never a
+    /// software device. Absent when none was found, or nothing looked (#5563).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_adapter: Option<String>,
+    /// Why a crew container here has no card to draw with; absent when it has one, or nothing looked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_unmet: Option<String>,
     pub observed_at: DateTime<Utc>,
 }
 
@@ -477,6 +489,8 @@ impl FulfilmentFacts {
             crew_pool_missing,
             image,
             image_present,
+            gpu_adapter,
+            gpu_unmet,
             observed_at: _,
         } = self;
         *harnesses == other.harnesses
@@ -486,6 +500,8 @@ impl FulfilmentFacts {
             && *crew_pool_missing == other.crew_pool_missing
             && *image == other.image
             && *image_present == other.image_present
+            && *gpu_adapter == other.gpu_adapter
+            && *gpu_unmet == other.gpu_unmet
     }
 
     /// Whether two fulfilment maps report the same facts per kind, whenever

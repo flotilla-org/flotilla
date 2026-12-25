@@ -1,0 +1,21 @@
+# Drawing with the host's graphics card through Vulkan, and filming it (#5563).
+# The card and its vendor's driver library come from the host, and only to a
+# vessel whose work asks for `gpu:vulkan`; this layer is what the image adds.
+# Packages come from the Ubuntu archive as of the base's refresh date, so they
+# carry no pins of their own.
+name: gpu-vulkan
+version: 1.0.0
+tier: shared
+provides: [gpu:vulkan, tool:ffmpeg]
+requires: []
+pins: {}
+# An image is built and probed without a card, so this proves the loader and
+# Mesa's software driver. A host's own probe finds the card.
+probe: |
+  set -eu
+  vulkaninfo --summary | grep -q PHYSICAL_DEVICE_TYPE_CPU
+  grep -q libEGL_nvidia.so.0 /etc/vulkan/icd.d/nvidia_headless_icd.json
+  ffmpeg -version >/dev/null
+context_files:
+  - icd.d/nvidia_headless_icd.json
+build_secrets: []

@@ -503,6 +503,7 @@ fn in_words(need: &CapabilityNeed) -> String {
         CapabilityNeed::Platform(platform) => format!("the {platform} platform"),
         CapabilityNeed::GuiSession => "a graphical session".to_owned(),
         CapabilityNeed::Gpu => "a GPU".to_owned(),
+        CapabilityNeed::GpuVulkan => "a graphics card that can draw".to_owned(),
         CapabilityNeed::HostDevices => "access to its host's devices".to_owned(),
         CapabilityNeed::Network(network) => format!("{network} network access"),
         CapabilityNeed::HostAccountReach => "access to its host's account".to_owned(),
