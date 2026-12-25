@@ -247,13 +247,6 @@ fn leads(doc: &Tree, container: NodeId, id: NodeId) -> bool {
     at == id
 }
 
-fn number(doc: &Tree, item: NodeId) -> Option<u64> {
-    let list = doc.parent(item)?;
-    let Detail::List { ordered: true, start, .. } = doc.detail(list) else { return None };
-    let index = doc.children(list).position(|c| c == item)? as u64;
-    Some(start + index)
-}
-
 fn task(doc: &Tree, item: NodeId) -> &'static str {
     match doc.detail(item) {
         Detail::Item { task: Some(true) } => "[x] ",
@@ -274,7 +267,7 @@ fn plain_prefix(doc: &Tree, id: NodeId, first_selected: bool) -> (String, String
     let mut rest = String::new();
     for container in markers(doc, id) {
         let marker = match doc.kind(container) {
-            Kind::ListItem => match number(doc, container) {
+            Kind::ListItem => match doc.item_number(container) {
                 Some(n) => format!("{n}. "),
                 None => "- ".to_owned(),
             },
@@ -397,7 +390,7 @@ fn safe_href(url: &str) -> bool {
 fn item_marker(doc: &Tree, item: NodeId) -> String {
     let written = &doc.source_info(item).marker;
     let digits = written.bytes().take_while(u8::is_ascii_digit).count();
-    let mut marker = match number(doc, item) {
+    let mut marker = match doc.item_number(item) {
         Some(n) if digits > 0 => {
             let rest = &written[digits..];
             let mut m = format!("{n}{rest}");
