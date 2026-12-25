@@ -1506,6 +1506,8 @@ async fn a_stall_declared_during_a_slow_pass_stands() {
     let judging = Arc::clone(&crew);
     let pass = tokio::spawn(async move { judging.reconcile_crew_stalls_once("flotilla").await });
     slow.sending.notified().await;
+    // Each stall is named by when it began.
+    tokio::time::advance(std::time::Duration::from_secs(1)).await;
     for launch in &others {
         stall_coder(&crew, &held, launch).await.expect("another crew stalls");
     }
