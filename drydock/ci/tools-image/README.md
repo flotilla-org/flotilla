@@ -28,7 +28,7 @@ CI rebuilds only when something the agent build reads has changed since the
 previous push or the pull request's base. `ci/tools_inputs.py` decides this from
 the agent's workspace path dependencies, the lockfile, the toolchain pin and the
 image build files; Markdown never counts. Any other merge keeps the published
-image and opens no pin PR. Run the workflow by hand (`workflow_dispatch`) to
+image. Run the workflow by hand (`workflow_dispatch`) to
 rebuild from main anyway, for example after a failed publish.
 
 CI builds each platform on a runner of that architecture (`ubuntu-24.04` and
@@ -89,7 +89,7 @@ the file so consumers need no CI release metadata.
 
 Before the first publish the file contains the explicit sentinel `unpublished`.
 Builds still work, but prepare/launch explain that the tools image has not been
-published yet: run the operator publish workflow and merge its pin-bump PR, or
+published yet: run the operator publish workflow and check in the address it names, or
 compile with an override naming an already published image. Empty/malformed pins
 and explicitly empty/malformed overrides fail compilation. They never silently
 fall back to a different image.
@@ -103,19 +103,17 @@ and verification of the new hello. The host pushes configuration only afterwards
 Raw `Client::connect` is for tooling that explicitly manages this upgrade flow;
 its generation-specific methods remain gated until fingerprints match.
 
-After each successful publication/acceptance, the proposed workflow opens or
-updates a PR changing only the pin. The operator merges that PR; it is never
-merged automatically. A pin-only merge is excluded from the publication trigger
-to avoid an endless publish/pin-bump loop. Enable GitHub Actions' permission to
-create pull requests (or supply `DRYDOCK_PIN_PR_TOKEN`); a suitable injected token
-also allows the pin PR to trigger normal PR checks.
+The publish job's summary names the new address and the command that checks it in;
+the workflow opens no pull request. An older pin still works, at the cost of a push
+on first connect, so checking in each new address is optional. It is needed only
+when an agent that old can no longer be upgraded by the current host. A pin-only
+merge is
+excluded from the publication trigger, since it changes nothing the image holds.
 
 **The first GHCR push creates a private package. The anonymous pull check fails
 until the operator makes the package public, once.** Then rerun the publication
-job to finish acceptance and open the pin PR. Never merge a pin that points to a
+job to finish acceptance. Never merge a pin that points to a
 private/unverified image. Other registries likewise need public pull visibility.
-The full workflow diff remains in the implementing PR description for the
-operator to land.
 
 ## Module prepare and start contract
 
