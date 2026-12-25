@@ -456,7 +456,7 @@ pins it keeps).
 With `--andamento_socket`, or in Wheelhouse.app, a subscription to Flotilla's own daemon (`default`) reads
 its described tables, which hold the whole fleet, over one connection to its socket
 (`FLOTILLA_DAEMON_SOCKET`, else `run/flotilla.sock` in Flotilla's config directory;
-`crates/wheelhouse-tables/src/provider.rs`). A subscription to another host's
+`crates/wheelhouse-tables-http/src/route.rs`). A subscription to another host's
 flotillad names its Tender publication, `tender/<fingerprint>:flotilla/http/<fleet>/<home>`, and is
 read at its Binding's Local Endpoint, a socket in Tender's runtime directory or a
 named pipe on Windows; Wheelhouse speaks no ssh. It follows Tender's change feed

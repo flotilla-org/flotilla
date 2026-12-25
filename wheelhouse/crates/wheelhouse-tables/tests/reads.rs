@@ -1,0 +1,162 @@
+//! A table and a provider over a connection the test holds: what each asks
+//! for, what it does with what comes, and the dates it draws, with no
+//! socket, thread or clock.
+mod support;
+
+use std::time::Duration;
+
+use binnacle_core::{Action, Axis, Edge, Grid, Key, Viewport};
+use binnacle_described::{decode_json_line, Event, HostRequest, Message, VerbRequest};
+use binnacle_format::Timestamp;
+use serde_json::{json, Value as Json};
+use support::*;
+use wheelhouse_core::Sidebar;
+use wheelhouse_tables::{Acting, Ask, Came, Link, Metrics, Provider, Reads, Slot, Subject, Table, Ticket};
+
+const METRICS: Metrics = Metrics { line: 20.0, digit: 8.0 };
+const HOUR: i64 = 3600;
+
+fn random() -> [u8; 16] {
+    [7; 16]
+}
+
+fn message(json: Json) -> Came {
+    Came::Event(Event::Message(decode_json_line(json.to_string().as_bytes()).expect("a message")))
+}
+
+/// A whole table, as a watch opens it.
+fn opened(schema: Json, rows: Vec<Json>) -> Vec<Came> {
+    let mut all = vec![message(json!({"type": "table", "schema": schema})), message(json!({"type": "rows", "rows": rows}))];
+    all.push(Came::Event(Event::Message(Message::Synced { sequence: Some(1) })));
+    all
+}
+
+fn asks(reads: &mut impl Reads) -> Vec<(Slot, Ask)> {
+    std::iter::from_fn(|| reads.poll_ask()).collect()
+}
+
+/// The slot each table is watched in.
+fn watch_of(asks: &[(Slot, Ask)], table: &str) -> Slot {
+    let found = asks.iter().rev().find(|(_, ask)| matches!(ask, Ask::Watch(HostRequest::OpenWatch(watch)) if watch.table == table));
+    found.unwrap_or_else(|| panic!("no watch of {table} in {asks:?}")).0
+}
+
+fn give(reads: &mut impl Reads, slot: Slot, all: Vec<Came>) {
+    all.into_iter().for_each(|came| reads.receive(slot, came));
+}
+
+fn verb_run(asks: Vec<(Slot, Ask)>) -> (Slot, VerbRequest) {
+    let runs = asks.into_iter().filter_map(|(slot, ask)| match ask {
+        Ask::Invoke(HostRequest::InvokeVerb(run)) => Some((slot, run)),
+        _ => None,
+    });
+    let [run] = <[_; 1]>::try_from(runs.collect::<Vec<_>>()).expect("one run");
+    run
+}
+
+fn frame(table: &mut Table, grid: &mut Grid, at: i64) -> Option<Duration> {
+    table.pump(grid, |_| {});
+    let wake = table.tick(grid, Duration::from_secs(at as u64), Timestamp::from_unix_nanos(i128::from(at) * 1_000_000_000));
+    table.pump(grid, |_| {});
+    table.fill(grid, Viewport::new(2000.0, 2000.0));
+    wake
+}
+
+fn text_under(table: &Table, grid: &mut Grid, header: &str) -> String {
+    let snapshot = grid.snapshot();
+    let mut cols = snapshot.pinned(Axis::Cols, Edge::Leading).iter().chain(snapshot.strip(Axis::Cols)).filter_map(|c| c.key);
+    let col = cols.find(|&key| table.header(Axis::Cols, key, 0) == header).expect(header);
+    let row: Key = snapshot.strip(Axis::Rows).iter().find_map(|r| r.key).expect("a row");
+    table.cell(row, col).text
+}
+
+#[test]
+fn a_table_draws_its_dates_at_the_time_it_is_given_and_runs_its_rows_verbs() {
+    let link = Link::subscribed("flotilla:/tables/boats?namespace=harbour", "person:me").unwrap();
+    let (mut table, mut grid) = Table::open_described(&link, METRICS, 0, random);
+    frame(&mut table, &mut grid, HOUR);
+    let first = asks(&mut table);
+    let rows = watch_of(&first, "boats");
+
+    let schema = json!({"fields": [
+        {"name": "name", "type": "string", "title": "Name"},
+        {"name": "address", "type": "string"},
+        {"name": "since", "type": "datetime", "title": "Since", "roles": ["time"]},
+    ], "primaryKey": ["name"], "subject": {"kind": "boat", "field": "address"}});
+    give(&mut table, rows, opened(schema, vec![json!({"name": "a", "address": "boat:a", "since": "1970-01-01T00:00:00Z"})]));
+    let verbs = json!({"fields": [
+        {"name": "name", "type": "string"}, {"name": "subject", "type": "string"}, {"name": "label", "type": "string"},
+        {"name": "default", "type": "boolean"}, {"name": "effect", "type": "string"}, {"name": "idempotent", "type": "boolean"},
+        {"name": "picks", "type": "string"}, {"name": "when", "type": "array", "items": {"type": "string"}},
+        {"name": "reads", "type": "array", "items": {"type": "string"}}, {"name": "source", "type": "string"},
+    ], "primaryKey": ["name"]});
+    let launch = json!({"name": "boat.launch", "subject": "boat", "label": "Launch", "default": true, "effect": "write",
+        "idempotent": true, "picks": "one", "when": [], "reads": [], "source": "builtin"});
+    give(&mut table, watch_of(&first, "verbs"), opened(verbs, vec![launch]));
+    let params = json!({"fields": [
+        {"name": "verb", "type": "string"}, {"name": "name", "type": "string"}, {"name": "label", "type": "string"},
+        {"name": "type", "type": "string"}, {"name": "required", "type": "boolean"},
+    ], "primaryKey": ["verb", "name"]});
+    give(&mut table, watch_of(&first, "verbs_params"), opened(params, vec![]));
+
+    let wake = frame(&mut table, &mut grid, HOUR).expect("its dates change by themselves");
+    frame(&mut table, &mut grid, HOUR);
+    let hour_old = text_under(&table, &mut grid, "Since");
+    let before = table.revision();
+    frame(&mut table, &mut grid, HOUR + wake.as_secs() as i64);
+    assert!(table.revision() > before, "a host reads the text again when it said");
+    frame(&mut table, &mut grid, 3 * HOUR);
+    let older = text_under(&table, &mut grid, "Since");
+    assert!(hour_old.contains('1') && older.contains('3') && hour_old != older, "{hour_old:?}, then {older:?}");
+
+    table.select("boat:a");
+    table.poll_selection(&mut grid);
+    grid.action(Action::Cancel);
+    frame(&mut table, &mut grid, 3 * HOUR);
+    asks(&mut table);
+    let press = table.acts().buttons.iter().position(|button| button.label == "Launch").expect("Launch is offered");
+    table.press(&mut grid, press, "").expect("it runs");
+    let (slot, run) = verb_run(asks(&mut table));
+    assert_eq!((run.name.as_str(), run.subjects.as_slice()), ("boat.launch", ["boat:a".to_owned()].as_slice()));
+    assert!(matches!(table.acting(&mut grid), Acting::Pending));
+    let body = json!({"invocation": run.invocation, "outcomes": [{"subject": "boat:a", "status": "refused", "reason": "it leaks"}]});
+    let answer = Event::Answered { invocation: run.invocation, status: 200, body: body.to_string().into_bytes() };
+    table.receive(slot, Came::Event(answer));
+    frame(&mut table, &mut grid, 3 * HOUR);
+    assert!(matches!(table.acting(&mut grid), Acting::Failed(why) if why.contains("it leaks")));
+}
+
+#[test]
+fn a_provider_watches_what_is_listed_and_says_what_came_of_a_run() {
+    let mut provider = Provider::new(random);
+    let mut sidebar = Sidebar::new(TEMPLATE).unwrap();
+    let reads = asks(&mut provider);
+    let read = |path: &str| reads.iter().find(|(_, ask)| *ask == Ask::Read(path.into(), Duration::ZERO)).expect(path).0;
+    let listed = json!({"kinds": [
+        {"kind": "Project", "root": "projects", "tables": ["projects"], "subjects": ["projects"]},
+        {"kind": "Convoy", "root": "convoys", "tables": ["convoys"], "subjects": ["convoys"]},
+    ]});
+    provider.receive(read("/tables"), Came::Read(listed.to_string().into_bytes()));
+    provider.receive(read("/"), Came::Read(json!({"person": "person:me"}).to_string().into_bytes()));
+    sidebar.apply(1, PROVIDER, provider.poll()).unwrap();
+    assert!(provider.link("flotilla:/tables/convoys?reader=to").is_some_and(|link| link.wheres == [r#"to == "person:me""#]));
+
+    let watches = asks(&mut provider);
+    give(&mut provider, watch_of(&watches, "projects"), opened(description("projects"), vec![project("wheelhouse", "Wheelhouse")]));
+    provider.poll().into_iter().for_each(|patch| drop(sidebar.apply(1, PROVIDER, vec![patch])));
+    assert!(!provider.connected(), "the convoys haven't come");
+    let rows = vec![convoy("c1", "wheelhouse", "coder", "Active")];
+    give(&mut provider, watch_of(&watches, "convoys"), opened(description("convoys"), rows));
+    sidebar.apply(1, PROVIDER, provider.poll()).unwrap();
+    assert!(provider.connected());
+    assert_eq!(shown(&sidebar), tree(&[(0, "project", "Wheelhouse"), (1, "convoy", "coder")]));
+
+    let ticket = Ticket { window: 1, request: 2 };
+    let subject = Subject { kind: "convoy".into(), address: "project:wheelhouse/convoy:c1".into() };
+    provider.run(ticket, "convoy.dismiss", subject, "done with");
+    let (slot, run) = verb_run(asks(&mut provider));
+    provider.receive(slot, Came::Event(Event::Lost { invocation: run.invocation, why: "it closed".into() }));
+    provider.poll();
+    let [answer] = <[_; 1]>::try_from(provider.answers()).expect("one answer");
+    assert_eq!((answer.ticket, answer.outcome), (ticket, Err("no answer came from the fleet (it closed)".into())));
+}

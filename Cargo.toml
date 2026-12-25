@@ -140,6 +140,7 @@ members = [
     "wheelhouse/crates/wheelhouse-ingress",
     "wheelhouse/crates/wheelhouse-suite",
     "wheelhouse/crates/wheelhouse-tables",
+    "wheelhouse/crates/wheelhouse-tables-http",
     "wheelhouse/crates/wheelhouse-terminal",
     "wheelhouse/crates/wheelhouse-testkit",
     "wheelhouse/crates/wheelhouse-text",
@@ -505,6 +506,7 @@ wheelhouse-core = {path = "wheelhouse/crates/wheelhouse-core"}
 wheelhouse-ingress = {path = "wheelhouse/crates/wheelhouse-ingress"}
 wheelhouse-suite = {path = "wheelhouse/crates/wheelhouse-suite"}
 wheelhouse-tables = {path = "wheelhouse/crates/wheelhouse-tables"}
+wheelhouse-tables-http = {path = "wheelhouse/crates/wheelhouse-tables-http"}
 wheelhouse-terminal = {path = "wheelhouse/crates/wheelhouse-terminal"}
 wheelhouse-testkit = {path = "wheelhouse/crates/wheelhouse-testkit"}
 wheelhouse-text = {path = "wheelhouse/crates/wheelhouse-text"}

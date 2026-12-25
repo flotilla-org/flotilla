@@ -1,19 +1,14 @@
-//! A described table (#529): binnacle-described's source over a table a
-//! server describes, read live over HTTP. The table is opened by its link;
-//! the core holds the source, and a thread of its own runs the transport,
-//! waking the host whenever an event comes so the table redraws as data
-//! arrives. Its columns are laid out as binnacle lays out every described
-//! table until the server's Presentations come (#577).
+//! A described table: binnacle-described's source over a table a server
+//! describes, opened by its link. Its columns are laid out as binnacle lays
+//! out every described table until the server's Presentations come.
 
-use std::path::PathBuf;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use std::borrow::Cow;
 use std::fmt::Write;
 
 use binnacle_core::{Axis, Grid, Key, ParamValue};
-use binnacle_described::{DescribedSource, HostRequest, Received, Scope, Status, Verbs};
-use binnacle_described_http::{Endpoint, Event, Options, Unserved};
+use binnacle_described::{decoded, DescribedSource, Event, HostRequest, Received, Scope, Status, Unserved, Verbs};
 use binnacle_format::{format, FixedOffset, FormatContext, FormatOptions, Timestamp, Value};
 use binnacle_layout::{JsonId, Layout};
 use rigging_verbs::for_person;
@@ -23,29 +18,25 @@ use wheelhouse_core::item_actions::{item_actions, ItemActions, Role, SourceVerb}
 use crate::addressee::Addressee;
 use crate::inbox;
 use crate::list::{List, Tab};
+use crate::port::{Came, Port, Slot};
 use crate::selecting::{field, Item};
-use crate::watcher::{Came, Watcher};
-use crate::Align;
+use crate::{Align, Random};
 
-/// The watcher's slots: the rows' watch, each verbs table's, the
+/// The slots: the rows' watch, each verbs table's, the
 /// addressee's, then one per verb request from [`FIRST_RUN`] on.
-const ROWS: u64 = 0;
-const VERB_TABLES: [(u64, &str); 2] = [(1, "verbs"), (2, "verbs_params")];
+const ROWS: Slot = 0;
+const VERB_TABLES: [(Slot, &str); 2] = [(1, "verbs"), (2, "verbs_params")];
 /// The watch of whom an inbox's messages go to.
-const ADDRESSEE: u64 = 3;
-const FIRST_RUN: u64 = 16;
-
-/// Called from the transport's thread whenever an event is waiting.
-pub type Wake = Box<dyn Fn() + Send + Sync>;
+const ADDRESSEE: Slot = 3;
+const FIRST_RUN: Slot = 16;
 
 /// How often a table with relative dates redraws, to keep them current.
 const RELATIVE_DATES: Duration = Duration::from_secs(1);
 
-/// A table's link, taken apart: where the server is, the table and the
-/// rows' scope.
+/// A table's link, taken apart from its server: the table and the rows'
+/// scope.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Link {
-    pub endpoint: Endpoint,
     pub table: String,
     pub namespace: String,
     pub wheres: Vec<String>,
@@ -59,36 +50,11 @@ pub struct Link {
 const SUBSCRIBED: &str = "flotilla:";
 
 impl Link {
-    /// Reads `http://host[:port][/prefix]/tables/{table}[?query]`, or
-    /// `http+unix://{socket path, percent-encoded}/tables/{table}[?query]`.
-    /// The query may give `namespace` (`default` without one, as the
-    /// server reads it) and any number of `where` clauses. `rows=list` lays
-    /// it out as a list, with a `tab={field}:{label}:{value}` for each view
-    /// of it and a `sort` of its fields, `-` before one that descends,
-    /// and what to say when it is `empty`.
-    pub fn parse(link: &str) -> Option<Link> {
-        let base = link.split_once("/tables/")?.0;
-        let endpoint = if let Some(socket) = base.strip_prefix("http+unix://") {
-            let socket = decode(socket)?;
-            if socket.is_empty() {
-                return None;
-            }
-            Endpoint::Unix(PathBuf::from(socket))
-        } else {
-            let host = base.strip_prefix("http://")?;
-            if host.is_empty() || host.starts_with('/') {
-                return None;
-            }
-            Endpoint::Tcp(base.to_owned())
-        };
-        Link::on(link, endpoint, None)
-    }
-
     /// Reads `flotilla:/tables/{table}[?query]`, which a saved workspace can
-    /// keep as it names no socket: read at `endpoint`, where `reader` is who
-    /// is reading. A `reader={field}` keeps the rows whose field names them.
-    pub fn subscribed(link: &str, endpoint: &Endpoint, reader: &str) -> Option<Link> {
-        Link::names_subscribed(link).then(|| Link::on(link, endpoint.clone(), Some(reader)))?
+    /// keep as it names no socket; `reader` is who is reading. A
+    /// `reader={field}` keeps the rows whose field names them.
+    pub fn subscribed(link: &str, reader: &str) -> Option<Link> {
+        Link::names_subscribed(link).then(|| Link::read(link, Some(reader)))?
     }
 
     /// Whether `link` is one [`Link::subscribed`] reads.
@@ -96,19 +62,25 @@ impl Link {
         link.split_once("/tables/").is_some_and(|(base, _)| base == SUBSCRIBED)
     }
 
-    /// The table `link` names, whatever its server.
-    pub fn table(link: &str) -> Option<String> {
+    /// The table a link that names no server names.
+    pub fn subscribed_table(link: &str) -> Option<String> {
         if !Link::names_subscribed(link) {
-            return Link::parse(link).map(|link| link.table);
+            return None;
         }
         let (_, table) = link.split_once('?').unwrap_or((link, "")).0.rsplit_once("/tables/")?;
-        decode(table)
+        decoded(table)
     }
 
-    fn on(link: &str, endpoint: Endpoint, reader: Option<&str>) -> Option<Link> {
+    /// Reads what follows a link's server: `/tables/{table}[?query]`. The
+    /// query may give `namespace` (`default` without one, as the server
+    /// reads it) and any number of `where` clauses. `rows=list` lays it out
+    /// as a list, with a `tab={field}:{label}:{value}` for each view of it
+    /// and a `sort` of its fields, `-` before one that descends, and what to
+    /// say when it is `empty`.
+    pub fn read(link: &str, reader: Option<&str>) -> Option<Link> {
         let (link, query) = link.split_once('?').unwrap_or((link, ""));
         let (_, table) = link.rsplit_once("/tables/")?;
-        let table = decode(table)?;
+        let table = decoded(table)?;
         if table.is_empty() || table.contains('/') {
             return None;
         }
@@ -117,7 +89,7 @@ impl Link {
         let (mut listed, mut list, mut own) = (false, List::default(), false);
         for pair in query.split('&').filter(|p| !p.is_empty()) {
             let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-            let value = decode(&value.replace('+', " "))?;
+            let value = decoded(&value.replace('+', " "))?;
             match name {
                 "namespace" => namespace = Some(value),
                 "where" => wheres.push(value),
@@ -137,31 +109,12 @@ impl Link {
             }
         }
         let namespace = namespace.unwrap_or_else(|| "default".into());
-        Some(Link { endpoint, table, namespace, wheres, list: listed.then_some(list), own })
+        Some(Link { table, namespace, wheres, list: listed.then_some(list), own })
     }
 
     fn scope(&self) -> Scope {
         self.wheres.iter().fold(Scope::new(self.namespace.clone()), |scope, clause| scope.with_where(clause.clone()))
     }
-}
-
-/// `text` with its `%XX` escapes decoded, or `None` if one is malformed or
-/// the result is not UTF-8.
-fn decode(text: &str) -> Option<String> {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
-            out.push(u8::from_str_radix(hex, 16).ok()?);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).ok()
 }
 
 /// How the watch stands, beyond what the source's status says.
@@ -195,9 +148,11 @@ pub struct Described {
     /// Whom the messages in it go to, where it is another's inbox.
     pub(crate) addressee: Option<Addressee>,
     /// The slot the next verb request is sent in.
-    next_run: u64,
-    watcher: Watcher,
+    next_run: Slot,
+    pub(crate) port: Port,
     connection: Connection,
+    /// The time its cells are drawn at.
+    now: Timestamp,
     zone: FixedOffset,
     /// The columns have been laid out: once, when they are first described.
     laid_out: bool,
@@ -205,35 +160,37 @@ pub struct Described {
 
 impl Described {
     /// Opens the table at `link`, its dates drawn `utc_offset` seconds east
-    /// of UTC; `wake` is called from another thread whenever data comes.
-    pub fn open(link: &Link, utc_offset: i32, wake: Wake) -> std::io::Result<Described> {
-        let watcher = Watcher::start(Options::new(link.endpoint.clone()), wake)?;
+    /// of UTC; `random` names each run of a verb.
+    pub fn open(link: &Link, utc_offset: i32, random: Random) -> Described {
         // The verbs tables are the server's, whatever rows the link scopes.
         let verbs = Verbs::new(Scope::new(link.namespace.clone()));
-        let source = DescribedSource::new(link.table.clone(), link.scope()).zone(FixedOffset(utc_offset)).verbs(verbs.clone());
-        Ok(Described {
+        let source =
+            DescribedSource::new(link.table.clone(), link.scope()).zone(FixedOffset(utc_offset)).verbs(verbs.clone()).random(random);
+        Described {
             source,
             catalogue: 0,
             list: link.list.clone(),
             narrowed: link.list.as_ref().and_then(|list| list.tabs.first()).filter(|tab| tab.value.is_some()).map(|tab| tab.field.clone()),
-            addressee: inbox::addressee(link).map(|address| Addressee::open(address, &link.namespace, verbs.clone())),
+            addressee: inbox::addressee(link).map(|address| Addressee::open(address, &link.namespace, verbs.clone(), random)),
             verbs,
             next_run: FIRST_RUN,
-            watcher,
+            port: Port::default(),
+            now: Timestamp::from_unix_nanos(0),
             connection: Connection::Open,
             zone: FixedOffset(utc_offset),
             laid_out: false,
-        })
+        }
     }
 
-    /// Feeds the source what came, telling `grid` what changed, and serves
-    /// what the source asks. Returns how long until the table needs drawing
+    /// Feeds the source what came, telling `grid` what changed, and asks
+    /// for what the source asks. Returns how long until the table needs drawing
     /// again by itself (relative dates), or `None`, and whether any rows or
     /// columns changed.
-    pub fn tick(&mut self, grid: &mut Grid) -> (Option<Duration>, bool) {
+    pub fn tick(&mut self, grid: &mut Grid, now: Timestamp) -> (Option<Duration>, bool) {
+        self.now = now;
         let mut changed = false;
         let mut verbs_came = false;
-        for (slot, came) in self.watcher.take() {
+        while let Some((slot, came)) = self.port.take() {
             let Came::Event(event) = came else { continue };
             if let Some(&(_, table)) = VERB_TABLES.iter().find(|(s, _)| *s == slot) {
                 match event {
@@ -329,18 +286,18 @@ impl Described {
     pub fn serve(&mut self) {
         while let Some(request) = self.source.poll_request() {
             match request {
-                HostRequest::OpenWatch(_) => self.watcher.watch(ROWS, request),
+                HostRequest::OpenWatch(_) => self.port.watch(ROWS, request),
                 _ => {
-                    self.watcher.invoke(self.next_run, request);
+                    self.port.invoke(self.next_run, request);
                     self.next_run += 1;
                 }
             }
         }
         while let Some(request) = self.addressee.as_mut().and_then(Addressee::poll_request) {
             match request {
-                HostRequest::OpenWatch(_) => self.watcher.watch(ADDRESSEE, request),
+                HostRequest::OpenWatch(_) => self.port.watch(ADDRESSEE, request),
                 _ => {
-                    self.watcher.invoke(self.next_run, request);
+                    self.port.invoke(self.next_run, request);
                     self.next_run += 1;
                 }
             }
@@ -348,7 +305,7 @@ impl Described {
         while let Some(request) = self.verbs.poll_request() {
             let HostRequest::OpenWatch(watch) = &request else { continue };
             if let Some(&(slot, _)) = VERB_TABLES.iter().find(|(_, table)| *table == watch.table) {
-                self.watcher.watch(slot, request);
+                self.port.watch(slot, request);
             }
         }
     }
@@ -438,15 +395,14 @@ impl Described {
         status_line(&self.connection, self.source.status(), self.source.row_count())
     }
 
-    /// Writes a cell as it reads now, and answers its side. A time its server
+    /// Writes a cell as it read at the last tick, and answers its side. A time its server
     /// says is `past` is never ahead: the two clocks need not agree.
     pub fn cell_into(&self, row: Key, col: Key, out: &mut String) -> Align {
         let Some(column) = self.source.column(col) else {
             return Align::Left;
         };
         let value = self.source.cell(row, col).unwrap_or(&Value::Null);
-        let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
-        let mut now = Timestamp::from_unix_nanos(now.as_nanos() as i128);
+        let mut now = self.now;
         if let (Value::DateTime(at), true) = (value, column.roles().iter().any(|role| role == "past")) {
             now = now.max(*at);
         }
