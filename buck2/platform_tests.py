@@ -149,8 +149,10 @@ PLATFORMS = {
 }
 
 RUST = 'kind("rust_library|rust_binary|rust_test", {})'
+# What a `build` list names: those, and a crate configured for another platform.
+BUILD = 'kind("rust_library|rust_binary|rust_test|configured_alias", {})'
 # What a change can affect: those, and the script_tests a table names.
-AFFECTED = 'kind("rust_library|rust_binary|rust_test|script_test", {})'
+AFFECTED = 'kind("rust_library|rust_binary|rust_test|configured_alias|script_test", {})'
 
 # Variables a provisioning step sets for the tests: Buck's test runner passes
 # them neither from the caller's environment nor from its daemon's.
@@ -212,7 +214,7 @@ def select(os_name, base):
         return sorted(t for t in targets if affected is None or t in affected)
     plain = lambda entries: [e for e in entries if isinstance(e, str)]
     clippy = keep(compatible(RUST.format(" + ".join(pattern(e, members) for e in table["clippy"])))) if table["clippy"] else []
-    build = keep(compatible(RUST.format(" + ".join(pattern(e, members) for e in table["build"])))) if table["build"] else []
+    build = keep(compatible(BUILD.format(" + ".join(pattern(e, members) for e in table["build"])))) if table["build"] else []
     tests_query = " + ".join(pattern(e, members) for e in plain(table["test"]))
     tests = keep(compatible(affected_tests.RUST_TESTS.format(tests_query))) if tests_query else []
     filtered = []
