@@ -99,12 +99,20 @@ def sample(dashboard, output, label, garden=False):
     return image
 
 
+def expect(owner, kind, generation):
+    data = bytearray()
+    while len(data) < 2:
+        part = owner.recv(2-len(data))
+        if not part:
+            raise EOFError("lease closed mid-event")
+        data.extend(part)
+    print("event", chr(data[0]), data[1], flush=True)
+    if data != kind.encode() + bytes([generation]):
+        raise RuntimeError(f"expected {kind} for generation {generation}")
+
+
 def offer(control, generation, success=True):
     start = time.monotonic()
     control.sendall(bytes([generation]))
-    reply = control.recv(1)
-    elapsed = time.monotonic() - start
-    print("offer", generation, "reply", reply.hex(), round(elapsed, 3), flush=True)
-    if reply != bytes([generation if success else 0]):
-        raise RuntimeError("unexpected host receipt")
-    return elapsed
+    expect(control, 'A' if success else 'R', generation)
+    print("offer ms", generation, round(1000 * (time.monotonic() - start), 2), flush=True)

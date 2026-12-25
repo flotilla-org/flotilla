@@ -12,13 +12,21 @@ if the locked packages are missing from the local Cargo cache.
 
 ```sh
 tool=prism/tools/ambient
+unset LOOM_HD_HZ
 cargo fetch --locked --manifest-path "$tool/Cargo.toml"
 "$tool/build" check
 target/ambient/target/release/prism-ambient compare
 ```
 
-The build script checks the producer sources and pressure example.
-The device test destroys its own offscreen devices. The comparison checks
+The check includes the ignored Metal test
+`device_loss_holds_the_sample_and_bounds_retries`. It destroys two real
+offscreen devices. The CPU publisher must reconstruct the same sample
+after losing the first device, advance normally, then fail on the second
+loss in that visible session. This bounds reconstruction and prevents an
+animation jump or endless adapter creation. It does not restore a dead
+process or repair a disconnected dashboard.
+
+The comparison checks
 pixels from CPU readback against native surfaces, including retained slots.
 Direct targets are cleared on import and reused after retirement. Staged
 mode uses a fresh surface per handoff.
@@ -50,7 +58,7 @@ python3 -B "$tool/replay_stall.py" "$out/race" --binary "$binary" --approve "$re
 python3 -B "$tool/replay_stall.py" "$out/stall" --binary "$binary" --approve "$record"
 python3 -B "$tool/replay_stall.py" "$out/occupied" --binary "$binary" --approve "$record" --occupy
 python3 -B "$tool/replay_stall.py" "$out/timeout" --binary "$binary" --approve "$record" --expire
-python3 -B "$tool/replay_metal.py" "$out/legacy" --binary "$binary" --approve "$record" --recovery-writer r
+python3 -B "$tool/replay_metal.py" "$out/handoff" --binary "$binary" --approve "$record" --recovery-writer r
 ```
 
 Each run seeds a temporary dashboard and starts a temporary launchd job.
@@ -62,14 +70,67 @@ return, the new service should stay idle, and a fresh CPU offer should
 restore Loom. Closing the owner must restore Garden again.
 
 The stall tests exercise loss of demand, a suspended candidate, expiry
-and CPU recovery. The legacy test checks single-byte receipts and retries.
+and CPU recovery. The handoff test moves from CPU to
+Metal. It expects a rejected wrong token with the old image intact,
+adoption of a valid publisher, visibility withdrawal and return, then a
+disconnect and a fresh explicit offer. All replays use lease2 events.
 The scripts check owner events and captured dashboard colours. They do
 not prove physical display timing. A different Welcome palette or layout
 can invalidate the colour test.
 
-For two different local records built with the same scene metadata, run
-`python3 -B "$tool/test_delivery.py" "$first" "$second"` to exercise
-replacement, rollback, revocation and record integrity without a host.
+## Replacing a local release
+
+This separate producer-side check asks whether an operator can withdraw
+a local build or roll back to one they already approved. Use two distinct
+trusted records from `build deliver` with matching scene metadata. Assign
+their directory names to `first` and `second`.
+
+```sh
+python3 -B "$tool/delivery.py" check "$first"
+python3 -B "$tool/delivery.py" check "$second"
+python3 -B "$tool/test_delivery.py" "$first" "$second"
+printf 'replace\nrollback\nrevoke\n' | python3 -B "$tool/delivery.py" run "loom-check-$$" --approve "$first" --candidate "$second"
+```
+
+The foreground supervisor uses the same `launch` and `preflight` as the
+CPU replay. It stops one publisher before starting the next at the same
+endpoint. The test checks modified files, a mismatched engine handshake,
+operator commands, EOF and supervisor death. It also kills the candidate
+and the restored publisher under `--recover-once`. The expected outcome
+is one return to the original approved record and then exit status 2.
+The default does not restart a failed publisher. A restarted publisher
+has no authority to reclaim the dashboard. Wheelhouse requires an
+explicit fresh offer after disconnect.
+
+## Comparing delivery costs
+
+Repeat the handoff at the same size and visibility schedule, giving each
+writer a fresh output directory. These modes isolate where waiting or
+staging costs occur in the actual host.
+
+```sh
+for writer in g d b t p q r; do
+  python3 -B "$tool/replay_metal.py" "$out/writer-$writer" --binary "$binary" --approve "$record" --recovery-writer "$writer" || break
+done
+```
+
+Use `g` for staged, `d` for direct, `b` and `t` for one or two submissions in
+flight, `p` for a blocking completion wait, `q` for completion signalling
+and `r` for queued delivery. Compare hidden CPU readings separately from
+presentation. Idle workers retain a one-second wake for background
+transport termination and native slot cleanup. The lease reader wakes
+the worker before the reader thread has necessarily finished, so simply
+parking indefinitely can miss termination.
+
+For a readback baseline without a host, `prism-ambient still` writes one
+raw RGBA frame to standard output and `prism-ambient loop > /dev/null`
+reports warm costs for a whole cycle. The unleased `live NAME` command
+serves a local CPU endpoint until stopped. To stress receiver admission
+without rendering, run `"$tool/build" pressure` and then
+`target/ambient/target/release/examples/pressure NAME fast` at a disposable
+CPU endpoint. With a consumer attached, type `wide` to switch to a
+641-pixel image, then Enter again to exit. Starting in `arena` instead
+uses an oversized stride. Neither invalid image should be displayed.
 
 ## Separate research
 

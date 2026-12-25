@@ -12,7 +12,7 @@ import time
 from types import SimpleNamespace
 
 from delivery import launch, preflight
-from replay_host import offer, sample, request, seed, window, walk, stats
+from replay_host import expect, offer, sample, request, seed, window, walk, stats
 
 
 @contextmanager
@@ -83,7 +83,8 @@ def recovery(args, out, dash, owner, prefix, token):
             invoke('focus_tab')
             time.sleep(3)
             sample(dash, out, 'resumed')
-        time.sleep(2.4)
+        expect(owner, 'D', 3)
+        time.sleep(.5)
         sample(dash, out, 'lost', garden=True)
         with metal(args.approve, prefix + '-4', token, out, mode=args.recovery_writer):
             offer(owner, 4)
@@ -99,16 +100,14 @@ def run(args):
     out.mkdir()
     prefix = 'ambient-' + secrets.token_hex(12)
     token = secrets.token_hex(16)
-    args.order = 'c' + args.recovery_writer*3
-    ids = ',' + ','.join(str(i) for i, m in enumerate(args.order, 1) if m in 'gdbtpqr') + ','
     owner, client = socket.socketpair()
     owner.settimeout(12)
     with owner, client, tempfile.TemporaryDirectory(dir='/tmp') as tmp, (out / 'host.log').open('w') as log:
         folder = Path(tmp)
         seed(folder)
         flags = ['--metal_presentation_log:' + str(out / 'shown.csv')]
-        with window(args.binary, folder, 'lease:' + prefix, log, flags=flags,
-                    owner=client, token=token, ids=ids) as dash:
+        with window(args.binary, folder, 'lease2:' + prefix, log, flags=flags,
+                    owner=client, token=token, ids=",2,3,4,") as dash:
             return recovery(args, out, dash, owner, prefix, token)
 
 
