@@ -1,7 +1,7 @@
 //! Test-only logical storage-operation audit. No production allocation/counters.
+use flotilla_engine_store::store::StoreHandle;
 use flotilla_inbox::{sqlite::MessageLog, ChangePage, Cursor, Error, InboxLog, ReceiptScope, ScanPage, WatchReader};
 use flotilla_schema::{Address, Timestamp};
-use flotilla_schema_sqlite::StoreHandle;
 use flotilla_state_machines::{machines::message::*, EdgeEventOf, InputRead, Log, LogError, Resource, StoredState, Transport, Version};
 use std::{
     collections::BTreeMap,

@@ -27,6 +27,7 @@
 // The real clock: a bench reports what the work costs in wall time, which virtual time cannot.
 use std::{collections::BTreeMap, env, fs, path::PathBuf, process, sync::Arc, time::Instant};
 
+use flotilla_engine_store::store::{Store, StoreHandle};
 use flotilla_engine_store::{register_crew, StoreLog};
 use flotilla_provisioning::{
     engine::{
@@ -45,7 +46,6 @@ use flotilla_resources::{
     vessel_records::{VesselLaunchRequest, VesselRecords, VesselStep},
 };
 use flotilla_schema::{KindRegistry, Ref as StoredRef, Timestamp};
-use flotilla_schema_sqlite::{Store, StoreHandle};
 use flotilla_state_machines::{
     machines::{
         convoy::{ConvoyId, Priority, VesselClass},

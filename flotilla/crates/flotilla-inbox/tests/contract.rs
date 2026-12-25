@@ -1,13 +1,12 @@
 use std::sync::Arc;
 
+use flotilla_engine_store::store::{Store, StoreHandle};
 use flotilla_inbox::{
     sqlite::{MessageLog, SqliteInbox, StoreLog},
     EngineInbox, MemoryInbox, MemoryInboxLog,
 };
 use flotilla_inbox_testkit::{consumer, Evidence, Factory, Harness, SessionPort, Supervisors};
-use flotilla_schema_sqlite::{Store, StoreHandle};
 use flotilla_state_machines::{machines::agent_session::AgentSession, MemoryLog};
-use rusqlite::Connection;
 
 #[derive(Default)]
 struct Memory;
@@ -41,10 +40,8 @@ impl Factory for Sqlite {
         backend.get_blocking(message).expect("message")
     }
     fn create(&self) -> Harness<Self::Backend> {
-        let store = Arc::new(StoreHandle::new(
-            Store::open(Connection::open_in_memory().expect("SQLite"), "test", flotilla_state_machines::kinds().expect("registry"))
-                .expect("store"),
-        ));
+        let store =
+            Arc::new(StoreHandle::new(Store::in_memory("test", flotilla_state_machines::kinds().expect("registry")).expect("store")));
         let evidence = Arc::new(Evidence::default());
         let backend =
             EngineInbox::open("test", MessageLog::new(store.clone()), evidence.clone(), Arc::new(Supervisors)).expect("open inbox");
@@ -73,10 +70,7 @@ async fn sqlite_recovers_receipts_and_resumes_log_cursors() {
     use flotilla_inbox_testkit::{inbox, spec};
     use flotilla_state_machines::{machines::message::Deliver, Transport};
     use futures::StreamExt;
-    let store = Arc::new(StoreHandle::new(
-        Store::open(Connection::open_in_memory().expect("SQLite"), "test", flotilla_state_machines::kinds().expect("registry"))
-            .expect("store"),
-    ));
+    let store = Arc::new(StoreHandle::new(Store::in_memory("test", flotilla_state_machines::kinds().expect("registry")).expect("store")));
     let evidence = Arc::new(Evidence::default());
     let backend = SqliteInbox::open("test", MessageLog::new(store.clone()), evidence.clone(), Arc::new(Supervisors)).expect("open inbox");
     backend.register_blocking(consumer("a"), SessionPort::new("a", StoreLog::new(store.clone())));
@@ -184,12 +178,8 @@ async fn log_watch_survives_lag() {
 async fn sqlite_rejects_consumer_in_another_store() {
     use flotilla_inbox::{Error, InboxBackend};
     use flotilla_inbox_testkit::spec;
-    let make_store = || {
-        Arc::new(StoreHandle::new(
-            Store::open(Connection::open_in_memory().expect("SQLite"), "test", flotilla_state_machines::kinds().expect("registry"))
-                .expect("store"),
-        ))
-    };
+    let make_store =
+        || Arc::new(StoreHandle::new(Store::in_memory("test", flotilla_state_machines::kinds().expect("registry")).expect("store")));
     let local = make_store();
     let foreign = make_store();
     let backend = SqliteInbox::open("test", MessageLog::new(local.clone()), Arc::new(Evidence::default()), Arc::new(Supervisors))

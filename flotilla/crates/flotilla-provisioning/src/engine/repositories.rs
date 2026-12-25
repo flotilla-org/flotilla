@@ -9,6 +9,7 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
+use flotilla_engine_store::stream::Service;
 use flotilla_engine_store::{
     plain::{PendingChange, PlainError, PlainLog},
     views::Found,
@@ -21,7 +22,6 @@ use flotilla_resources::{
     Repository, RepositoryKey, RepositorySpec, RepositoryStatus,
 };
 use flotilla_schema::{Kind, KindCode, NewChange, Text, Timestamp};
-use flotilla_schema_sqlite::stream::Service;
 use flotilla_store::{record_index_keys, ViewIndex};
 use futures::stream::BoxStream;
 

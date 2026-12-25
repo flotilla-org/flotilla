@@ -21,6 +21,10 @@ use flotilla_engine_store::{
     views::{Found, ViewRead},
     StoreLog,
 };
+use flotilla_engine_store::{
+    store::{ChangeId, Write},
+    stream::Service,
+};
 use flotilla_resources::account_access::{
     binding_name, requester_parts, AccessName, AccountBindingSpec, AccountChange, AccountProvisionSpec, AccountRecords, BindingRecord,
     BindingState as OldState, CredentialName, EpochEntry, GrantName, GrantScope, PendingBinding, ProvisionRecord, ProvisionWrite,
@@ -31,7 +35,6 @@ use flotilla_resources::ownership::{OwnerRule, Ownership};
 use flotilla_resources::unreadable::UnreadableRecord;
 use flotilla_resources::CONVOY_LABEL;
 use flotilla_schema::{Address, Identity, Kind, KindCode, NewChange, Records, Ref, State, Text, Timestamp, Value};
-use flotilla_schema_sqlite::{stream::Service, ChangeId, Write};
 use flotilla_state_machines::machines::agent_session::{AgentSession, AgentSessionSpec};
 use flotilla_state_machines::{EdgeEventOf, Home, InputRead, Log, LogError, Machine, Resource, StoredState, Version, WriteError};
 use futures::stream::BoxStream;
@@ -76,7 +79,7 @@ pub struct EngineAccounts {
     clock: Arc<dyn flotilla_resources::Clock>,
 }
 
-fn store_error(error: flotilla_schema_sqlite::StoreError) -> String {
+fn store_error(error: flotilla_engine_store::store::StoreError) -> String {
     error.to_string()
 }
 
@@ -308,7 +311,7 @@ fn opening_of(pending: &PendingBinding) -> Resource<AccountBinding> {
 /// An open binding homed here of `opening`'s requester and requirement, as `write` reads it.
 fn open_binding_written(write: &mut Write<'_>, opening: &Resource<AccountBinding>) -> Result<Option<String>, LogError> {
     let spec = opening.spec();
-    let home = flotilla_schema_sqlite::LogReads::home(write).to_owned();
+    let home = flotilla_engine_store::store::LogReads::home(write).to_owned();
     let query = BindingSpec::by_requester(&spec.requester);
     let mut after = None;
     loop {

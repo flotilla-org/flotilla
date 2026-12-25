@@ -12,6 +12,10 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use flotilla_engine_store::plain::{PendingChange, PlainError, PlainLog};
+use flotilla_engine_store::{
+    store::{StoreError, StoreHandle},
+    stream::Service,
+};
 use flotilla_protocol::LifecycleReading;
 use flotilla_resources::{
     clone_records::launched,
@@ -20,7 +24,6 @@ use flotilla_resources::{
     ImageBuildReservation, ImageBuildSpec, ImageDelivery,
 };
 use flotilla_schema::{reads::carry, Frozen, Kind, NewChange, Ref, Timestamp};
-use flotilla_schema_sqlite::{stream::Service, StoreError, StoreHandle};
 use flotilla_state_machines::{machines::lifecycle::LifecycleState, Resource};
 
 use super::{

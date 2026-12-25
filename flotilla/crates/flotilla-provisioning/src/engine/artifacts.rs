@@ -38,11 +38,11 @@ impl flotilla_resources::artifact_records::ArtifactRecords for EngineArtifacts {
 
 /// The artifacts' changes, followed in the decided store's log.
 pub struct EngineArtifactChanges {
-    service: std::sync::Arc<flotilla_schema_sqlite::stream::Service>,
+    service: std::sync::Arc<flotilla_engine_store::stream::Service>,
 }
 
 impl EngineArtifactChanges {
-    pub fn new(service: std::sync::Arc<flotilla_schema_sqlite::stream::Service>) -> Self {
+    pub fn new(service: std::sync::Arc<flotilla_engine_store::stream::Service>) -> Self {
         Self { service }
     }
 }

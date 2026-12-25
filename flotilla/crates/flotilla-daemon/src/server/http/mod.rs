@@ -87,7 +87,7 @@ pub(in crate::server) struct HttpRouter {
     daemon: Option<Arc<InProcessDaemon>>,
     /// Where hook routes record agent state; without it they answer 503.
     agent_state_store: Option<flotilla_agent::SharedAgentStateStore>,
-    table_store: Option<Arc<flotilla_schema_sqlite::stream::Service>>,
+    table_store: Option<Arc<flotilla_engine_store::stream::Service>>,
     logins: Arc<LoginStore>,
     /// The TCP listener's origin, for login URLs; unset when no TCP listener is declared.
     #[builder(default)]
@@ -410,7 +410,7 @@ async fn resource_api(
     request: Request,
 ) -> Response {
     let path = request.uri().path();
-    let replication = path == flotilla_schema_sqlite::stream::PATH || path == flotilla_schema_sqlite::stream::RECORD_PATH;
+    let replication = path == flotilla_engine_store::stream::PATH || path == flotilla_engine_store::stream::RECORD_PATH;
     if replication {
         if let Some(refused) = caller.refusal_unless_authenticated() {
             return refused;
@@ -429,7 +429,7 @@ async fn resource_api(
     } else if let Some(refused) = caller.refusal_unless_user() {
         return refused;
     }
-    if path == flotilla_schema_sqlite::stream::PATH {
+    if path == flotilla_engine_store::stream::PATH {
         if request.method() != axum::http::Method::GET {
             return auth::refusal(StatusCode::METHOD_NOT_ALLOWED, "resource API is read-only");
         }

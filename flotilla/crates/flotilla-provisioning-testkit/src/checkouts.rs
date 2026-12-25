@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use flotilla_engine_store::store::StoreHandle;
 use flotilla_engine_store::StoreLog;
 use flotilla_protocol::PrincipalRef;
 use flotilla_provisioning::{
@@ -20,7 +21,6 @@ use flotilla_resources::{
     AdmissionDocument, CheckoutSpec, WorkflowSnapshot,
 };
 use flotilla_schema::{Address, ChangeItem, Frozen, Identity, Kind, Text, Timestamp};
-use flotilla_schema_sqlite::StoreHandle;
 use flotilla_state_machines::{
     machines::{
         convoy::{

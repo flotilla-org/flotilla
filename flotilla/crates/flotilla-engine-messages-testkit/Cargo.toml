@@ -16,7 +16,6 @@ flotilla-provisioning-testkit = {workspace = true}
 flotilla-quint-testkit = {workspace = true}
 flotilla-resources = {workspace = true}
 flotilla-schema = {workspace = true}
-flotilla-schema-sqlite = {workspace = true}
 flotilla-state-machines = {workspace = true}
 flotilla-store = {workspace = true}
 flotilla-read-surface = {workspace = true}

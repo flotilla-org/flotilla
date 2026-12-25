@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use flotilla_engine_store::stream::Service;
 use flotilla_observation::forge_observation::{DaemonOwners, SourceOwnership};
 use flotilla_provisioning::engine::{
     decided::{open_ports, DecidedPorts},
@@ -12,7 +13,6 @@ use flotilla_provisioning::engine::{
 };
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{lifecycle_reads::LifecycleReads, Clock, HostSpec, HostStatus};
-use flotilla_schema_sqlite::stream::Service;
 use flotilla_store::ServesKinds;
 use flotilla_store_testkit::PausedClock;
 use flotilla_test_support::TestDir;

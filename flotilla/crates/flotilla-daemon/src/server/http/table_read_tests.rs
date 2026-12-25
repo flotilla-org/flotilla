@@ -10,10 +10,10 @@ use super::{
 use axum::{http::StatusCode, Router};
 use flotilla_address::{Address, Forge, Kind as AddressKind};
 use flotilla_engine_store::views::Views;
+use flotilla_engine_store::{store::Store, stream::Service};
 use flotilla_protocol::table::{Message, Row};
 use flotilla_read_surface::ResourceReads;
 use flotilla_schema::{Described, Edge, Filterable, Kind, KindRegistry, NewChange, Table};
-use flotilla_schema_sqlite::{stream::Service, Store};
 use flotilla_schema_sqlite_testkit::{
     self as fixtures, convoy, origin, AgentSession, AwaitingReply, Convoy, Dossier, Fixture, Message as MessageKind, Person, Pick,
     Referral, Resource, Service as ServiceKind, TerminalSession, Ticket, Vessel, LOCAL,

@@ -8,6 +8,7 @@ use flotilla_engine_convoys::{convoy_engine::ConvoyEngine, convoy_map, convoy_re
 use flotilla_engine_convoys_testkit::{convoy, workflow};
 use flotilla_engine_messages::awaiting::OpenAwaiting;
 use flotilla_engine_messages_testkit::{designate_fleet, intent, EngineMessagesHome};
+use flotilla_engine_store::stream::Service;
 use flotilla_provisioning::stored::checkout::CheckoutIntegration;
 use flotilla_provisioning_testkit::EngineReads;
 use flotilla_resources::{
@@ -19,7 +20,6 @@ use flotilla_resources::{
     Clock, ConvoySpec, CrewSource, CrewSpec, Forge, MessageRelation, ReadResourceList, VesselRequirement, WorkflowSnapshot,
 };
 use flotilla_schema::{NewChange, Timestamp};
-use flotilla_schema_sqlite::stream::Service;
 use flotilla_state_machines::machines::convoy::{ConvoyLabel, Progress, SeatName};
 use flotilla_store::ViewSnapshot;
 use flotilla_store_testkit::{fixed_now, VirtualClock};
@@ -575,8 +575,8 @@ async fn followers_hear_of_an_engine_edge() {
 // its home's engine record in this home's decided store, by one keyed read at that home.
 #[tokio::test]
 async fn a_replica_is_read_at_its_home() {
+    use flotilla_engine_store::stream::Follower;
     use flotilla_schema::Timestamp;
-    use flotilla_schema_sqlite::stream::Follower;
     let home_b = fixture_at("home-b");
     let convoy = admitted(&home_b, "c", bootstrapped(vec![("work", vec![crew("coder", true)])])).await;
     home_b.engine.promise(&convoy, "work", "coder", &submit("template/pr", PR), Actor::Crew).await.expect("submitted");

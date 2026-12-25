@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use flotilla_engine_store::stream::Service;
 use flotilla_resources::{
     account_access::AccountRecords,
     engine_records::{ChangeRequestBranches, ObservationFailures},
@@ -11,7 +12,6 @@ use flotilla_resources::{
     standing_roles::StandingRoles,
     Clock,
 };
-use flotilla_schema_sqlite::stream::Service;
 use flotilla_store::ServesKinds;
 
 use super::{

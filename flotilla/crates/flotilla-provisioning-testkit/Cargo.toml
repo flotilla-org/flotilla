@@ -13,13 +13,11 @@ flotilla-provisioning = {workspace = true}
 flotilla-observation = {workspace = true}
 flotilla-resources = {workspace = true}
 flotilla-schema = {workspace = true}
-flotilla-schema-sqlite = {workspace = true}
 flotilla-state-machines = {workspace = true}
 flotilla-engine-store = {workspace = true}
 flotilla-environment = {workspace = true}
 flotilla-protocol = {workspace = true}
 flotilla-vcs = {workspace = true}
-rusqlite = {workspace = true, default-features = true, features = ["bundled"]}
 async-trait = {workspace = true}
 futures = {workspace = true}
 hex = {workspace = true}
@@ -33,6 +31,7 @@ serde_json = {workspace = true}
 # The stored-record corpus reads and writes stored CBOR documents as JSON.
 flotilla-cbor = {workspace = true}
 serde = {workspace = true}
+rusqlite = {workspace = true, default-features = true, features = ["bundled"]}
 
 [dev-dependencies]
 tokio = {workspace = true, features = ["full", "test-util"]}

@@ -5,6 +5,7 @@
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use chrono::{DateTime, Utc};
+use flotilla_engine_store::stream::Service;
 use flotilla_provisioning::engine::{definitions::EngineDefinitions, projects::EngineProjects};
 use flotilla_provisioning_testkit::serve;
 use flotilla_read_surface::ResourceReads;
@@ -13,7 +14,6 @@ use flotilla_resources::{
     Clock, DeclarationRefusedCondition, DispatchQueueEntry, InputMeta, Project, ProjectRepositorySpec, ProjectSpec, ProjectStatusPatch,
     RepositoryKey, ResourceError,
 };
-use flotilla_schema_sqlite::stream::Service;
 use flotilla_store::{apply_status_patch, kind_ports::ApplyMeta, StoreQuery};
 use flotilla_store_testkit::PausedClock;
 use futures::StreamExt;

@@ -5,11 +5,11 @@
 //! each entry as it is committed, with no polling.
 //! See the [implementation choice](https://github.com/flotilla-org/flotilla/blob/main/docs/implementation-choices/change-stream.md).
 
-use flotilla_schema::Timestamp;
-use flotilla_schema_sqlite::{
+use flotilla_engine_store::{
+    store::StoreError,
     stream::{CommitListener, Committed, Frame, Service},
-    StoreError,
 };
+use flotilla_schema::Timestamp;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::{mpsc, Semaphore};
 

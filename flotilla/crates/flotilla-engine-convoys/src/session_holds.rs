@@ -24,13 +24,13 @@ use std::collections::BTreeSet;
 
 use flotilla_address::Address;
 use flotilla_engine_messages::session_inbox::owes_its_end;
+use flotilla_engine_store::store::StoreError;
 use flotilla_engine_store::views::ViewRead;
 use flotilla_provisioning::stored::{
     process::{Process, ProcessRequest},
     terminal_session::{TerminalSession, TerminalSessionRequest},
 };
 use flotilla_resources::{convoy::engine::seat_address, promises::PromiseKind};
-use flotilla_schema_sqlite::StoreError;
 use flotilla_state_machines::{
     machines::{
         agent_session::AgentSession,

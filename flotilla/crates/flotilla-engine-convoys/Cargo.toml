@@ -13,11 +13,9 @@ flotilla-protocol = {workspace = true}
 flotilla-provisioning = {workspace = true}
 flotilla-resources = {workspace = true}
 flotilla-schema = {workspace = true}
-flotilla-schema-sqlite = {workspace = true}
 flotilla-state-machines = {workspace = true}
 flotilla-store = {workspace = true}
 async-trait = {workspace = true}
-rusqlite = {workspace = true, default-features = true, features = ["bundled", "functions", "hooks"]}
 chrono = {workspace = true, features = ["clock"]}
 serde = {workspace = true, features = ["derive", "rc"]}
 serde_json = {workspace = true}

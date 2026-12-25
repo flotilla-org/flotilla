@@ -8,6 +8,7 @@ use std::{
     sync::Arc,
 };
 
+use flotilla_engine_store::store;
 use flotilla_provisioning::engine::decided::{open_ports, DecidedPorts};
 
 use super::{ComposedEngine, EngineIdentity, EngineOpener};
@@ -37,17 +38,6 @@ pub fn opener(state_dir: impl Into<PathBuf>) -> EngineOpener {
     })
 }
 
-/// What an operator does about a store this build refuses for its shape. The store holds this
-/// host's writes since the roll, so deleting it throws them away: the remedy is a build that opens it.
-fn remedy(error: &flotilla_schema_sqlite::StoreError) -> String {
-    use flotilla_schema_sqlite::StoreError::*;
-    if !matches!(error, LegacyDictionarySchema | LegacyLogSchema | KindTableDrift { .. } | KindTableUnwritable { .. }) {
-        return String::new();
-    }
-    "; do not delete it: deleting it throws away every write since the roll; keep it, back it up, and install a generation that opens it"
-        .into()
-}
-
 /// Opens the decided store at `state_dir`, homed at this daemon's node id, and the ports serving
 /// its kinds, so nothing the daemon composes reads them anywhere else.
 pub fn open(state_dir: &Path, identity: EngineIdentity) -> Result<ComposedEngine, String> {
@@ -56,15 +46,9 @@ pub fn open(state_dir: &Path, identity: EngineIdentity) -> Result<ComposedEngine
     let registry = registry().map_err(|error| format!("decided store registry: {error:?}"))?;
     std::fs::create_dir_all(state_dir).map_err(|error| format!("create state directory {}: {error}", state_dir.display()))?;
     let path = state_dir.join(ENGINE_STORE);
-    if path.exists() {
-        // Shim `drop-convoy-quota-table`: retired tables go before the store opens.
-        rusqlite::Connection::open(&path)
-            .and_then(|connection| flotilla_engine_store::drop_retired_tables(&connection))
-            .map_err(|error| format!("drop retired tables from decided store {}: {error}", path.display()))?;
-    }
     let service = Arc::new(
-        flotilla_schema_sqlite::stream::Service::open(&path, &home, registry)
-            .map_err(|error| format!("open decided store {}: {error}{}", path.display(), remedy(&error)))?,
+        store::open(&path, &home, registry)
+            .map_err(|error| format!("open decided store {}: {error}{}", path.display(), store::remedy(&error)))?,
     );
     flotilla_engine_convoys::convoys::declare_carried(&service);
     let DecidedPorts {
@@ -171,7 +155,7 @@ mod tests {
             .expect("serve");
         let received = home_a
             .with_store(|store| {
-                flotilla_schema_sqlite::stream::Follower::new(store)
+                flotilla_engine_store::stream::Follower::new(store)
                     .receive("home-b", |sink| frames.iter().try_for_each(|frame| sink(frame)))
             })
             .expect("follow");

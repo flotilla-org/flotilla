@@ -3,6 +3,7 @@
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
+use flotilla_engine_store::stream::Service;
 use flotilla_provisioning::engine::definitions::EngineDefinitions;
 use flotilla_provisioning_testkit::serve;
 use flotilla_read_surface::ResourceReads;
@@ -11,7 +12,6 @@ use flotilla_resources::{
     definitions::{origin, stamp, DefinitionOrigin},
     Clock, Forge, ForgeKind, ForgeSpec, InputMeta, WorkflowTemplate, MANAGED_BY_LABEL,
 };
-use flotilla_schema_sqlite::stream::Service;
 use flotilla_store::{kind_ports::ApplyMeta, StoreQuery};
 use flotilla_store_testkit::PausedClock;
 use futures::StreamExt;
@@ -439,10 +439,10 @@ async fn watchers_of_the_definitions_share_one_follower_and_each_hears_a_write()
 // from the same home naming only declared parts reads as written.
 #[tokio::test(start_paused = true)]
 async fn a_later_builds_grant_naming_an_undeclared_selector_part_reads_as_unknown() {
+    use flotilla_engine_store::stream::{Follower, Frame};
     use flotilla_provisioning::stored::definition::CredentialGrantDefinition;
     use flotilla_resources::CredentialGrant;
     use flotilla_schema::{Change, Kind, Value};
-    use flotilla_schema_sqlite::stream::{Follower, Frame};
 
     let directory = tempfile::tempdir().expect("temp dir");
     let open = |home: &str| {

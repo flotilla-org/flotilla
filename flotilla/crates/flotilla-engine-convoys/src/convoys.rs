@@ -12,6 +12,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
+use flotilla_engine_store::{store::StoreError, stream::Service};
 use flotilla_engine_store::{
     unreadable::Selected,
     views::{Found, ViewRead, Views},
@@ -23,7 +24,6 @@ use flotilla_resources::{
     convoy_records::ConvoyMemory,
 };
 use flotilla_schema::{Kind, Timestamp};
-use flotilla_schema_sqlite::{stream::Service, StoreError};
 use flotilla_state_machines::{
     launch_name,
     machines::convoy::{Convoy, ConvoyEdge, ConvoyLabel, ConvoyRefusal, ConvoyRequest, ConvoySpec, Deliver, MemoryConvoyWorld, Retire},

@@ -217,7 +217,7 @@ impl SweepReport {
 /// receiver's drop ends. Each is shared, so a refresh runs on a blocking thread.
 struct LogSources {
     home: String,
-    service: Arc<flotilla_schema_sqlite::stream::Service>,
+    service: Arc<flotilla_engine_store::stream::Service>,
     awaiting: Arc<AwaitingReplies>,
     world: Arc<super::GateWorld>,
     /// None until composition installs them; no condition is read before then either.

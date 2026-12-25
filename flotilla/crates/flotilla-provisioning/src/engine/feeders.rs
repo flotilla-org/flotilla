@@ -7,12 +7,12 @@
 
 use std::sync::Arc;
 
+use flotilla_engine_store::stream::Service;
 use flotilla_resources::{
     feeder_records::{launched, FeederLaunchRequest, FeederRecord, FeederRecords},
     lifecycle_reads::RecordChange,
 };
 use flotilla_schema::{Frozen, Kind, Ref, Text};
-use flotilla_schema_sqlite::stream::Service;
 use flotilla_state_machines::Resource;
 
 use super::{

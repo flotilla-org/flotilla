@@ -10,9 +10,10 @@ use std::{
     },
 };
 
+use flotilla_engine_store::store::{Store, StoreHandle};
 use flotilla_inbox::{sqlite::StoreLog, InboxBackend, Rules};
 use flotilla_inbox_testkit::{consumer, inbox, spec, Evidence, SessionPort, Supervisors};
-use flotilla_schema_sqlite::{Store, StoreHandle, StoreOptions};
+use flotilla_schema_sqlite::StoreOptions;
 use flotilla_state_machines::machines::message::MessageBody;
 use futures::TryStreamExt;
 use rusqlite::Connection;

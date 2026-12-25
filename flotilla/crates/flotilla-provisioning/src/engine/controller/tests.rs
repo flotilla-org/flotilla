@@ -15,13 +15,13 @@ use std::{
 };
 
 use async_trait::async_trait;
+use flotilla_engine_store::stream::{CommitListener, Service};
 use flotilla_engine_store::StoreLog;
 use flotilla_resources::{
     attentions::{Attention, Attentions, OpenAttention, Reclaiming, Sender, Subject},
     Clock,
 };
 use flotilla_schema::{Frozen, Identity, Kind, KindCode, Timestamp};
-use flotilla_schema_sqlite::stream::{CommitListener, Service};
 use flotilla_state_machines::{
     edge_event,
     machines::lifecycle::{Lifecycle, LifecycleEdgeKind, LifecycleState},
@@ -354,7 +354,7 @@ impl World {
         let commits = Arc::new(Notify::new());
         let listener: Arc<CommitListener> = {
             let commits = Arc::clone(&commits);
-            Arc::new(move |_: &flotilla_schema_sqlite::stream::Committed<'_>| commits.notify_waiters())
+            Arc::new(move |_: &flotilla_engine_store::stream::Committed<'_>| commits.notify_waiters())
         };
         service.on_commit(Arc::downgrade(&listener));
         let actuator = Arc::new(Scripted::default());

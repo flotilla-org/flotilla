@@ -18,6 +18,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
+use flotilla_engine_store::stream::Service;
 use flotilla_engine_store::{
     views::{Found, ViewRead},
     StoreLog,
@@ -29,7 +30,6 @@ use flotilla_resources::{
     DocumentKey, DocumentPhase, DocumentState, ManifestRootSpec, ManifestRootStatus, Resolution, ResolutionAction, ResolutionOutcome,
 };
 use flotilla_schema::{Kind, KindCode, Text, Timestamp};
-use flotilla_schema_sqlite::stream::Service;
 use flotilla_state_machines::{Home, Resource, WriteError};
 
 use flotilla_resources::ownership::{OwnerRule, Ownership};

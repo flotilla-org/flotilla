@@ -9,6 +9,7 @@
 use flotilla_resources::launch_name::LaunchName;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use flotilla_engine_store::store::{StoreError, Write};
 use flotilla_engine_store::{
     follow::{self, Resumed},
     unreadable::{kept, Kept},
@@ -20,7 +21,6 @@ use flotilla_provisioning::stored::{
 };
 use flotilla_resources::convoy::engine::SettlementEvidence;
 use flotilla_schema::{Identity, Kind, KindCode, Timestamp};
-use flotilla_schema_sqlite::{StoreError, Write};
 use flotilla_state_machines::{
     machines::{convoy::Convoy, lifecycle::Lifecycle, message::Message},
     EdgeEventOf, InputRead, Log, LogError, Resource, StoredState, Version,

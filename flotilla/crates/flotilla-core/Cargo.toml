@@ -12,13 +12,11 @@ skip-no-sandbox-tests = ["flotilla-executor/skip-no-sandbox-tests", "flotilla-st
 [dependencies]
 flotilla-admission = {workspace = true}
 flotilla-crew = {workspace = true}
-flotilla-schema-sqlite = {workspace = true}
 flotilla-schema = {workspace = true}
 flotilla-engine-store = {workspace = true}
 flotilla-engine-convoys = {workspace = true}
 flotilla-engine-messages = {workspace = true}
 flotilla-provisioning = {workspace = true}
-rusqlite = {workspace = true, default-features = true, features = ["bundled", "functions", "hooks"]}
 flotilla-state-machines = {workspace = true}
 flotilla-address = {workspace = true}
 flotilla-messaging = {workspace = true}
@@ -96,6 +94,7 @@ flotilla-resources = {workspace = true}
 tempfile = {workspace = true}
 insta = {workspace = true}
 flotilla-log-testkit = {workspace = true}
+rusqlite = {workspace = true, default-features = true, features = ["bundled"]}
 
 [[example]]
 name = "environment_checkout"

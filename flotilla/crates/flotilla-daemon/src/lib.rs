@@ -28,6 +28,7 @@ mod startup;
 mod stdlib_image_layers;
 #[cfg(unix)]
 pub mod stopped_store;
+pub mod store_inspection;
 pub mod supervisor;
 mod token_file;
 

@@ -8,6 +8,7 @@ use std::{
     time::Duration,
 };
 
+use flotilla_engine_store::stream::Service;
 use flotilla_provisioning::engine::repositories::EngineRepositories;
 use flotilla_provisioning_testkit::serve;
 use flotilla_read_surface::ResourceReads;
@@ -17,7 +18,6 @@ use flotilla_resources::{
     Clock, DefaultBranchObservation, DefaultBranchProvenance, ForgeKind, ForgeSpec, InputMeta, Repository, RepositorySpec,
     RepositoryStatus,
 };
-use flotilla_schema_sqlite::stream::Service;
 use flotilla_store::{ensure_repository, kind_ports::KindListed, StoreQuery};
 use flotilla_store_testkit::PausedClock;
 use futures::StreamExt;

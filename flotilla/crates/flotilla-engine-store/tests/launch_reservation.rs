@@ -16,14 +16,11 @@ use flotilla_state_machines::{
     },
     Home, Log, Ref, Resource, WriteError,
 };
-use rusqlite::Connection;
 
 const HOME: &str = "alpha";
 
 fn store() -> Arc<StoreHandle> {
-    Arc::new(StoreHandle::new(
-        Store::open(Connection::open_in_memory().expect("SQLite"), HOME, registry().expect("registry")).expect("store"),
-    ))
+    Arc::new(StoreHandle::new(Store::in_memory(HOME, registry().expect("registry")).expect("store")))
 }
 
 fn project() -> Address {
@@ -95,7 +92,7 @@ fn follow(source: &Arc<StoreHandle>, target: &mut Store, after: Option<u64>) -> 
 async fn a_reserved_launch_is_created_under_its_number_and_followed() {
     let source = store();
     let home: Home<Convoy, StoreLog> = Home::with_log(HOME, StoreLog::new(Arc::clone(&source))).expect("home");
-    let mut follower = Store::open(Connection::open_in_memory().expect("SQLite"), "beta", registry().expect("registry")).expect("store");
+    let mut follower = Store::in_memory("beta", registry().expect("registry")).expect("store");
     home.create("first", request("first"), &world(), Timestamp(1)).expect("first launch");
     assert!(follow(&source, &mut follower, None), "the first round is a snapshot");
     let after = source.lock().expect("source").read().expect("read").last_sequence(HOME).expect("last");

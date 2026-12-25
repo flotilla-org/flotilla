@@ -4,6 +4,7 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
+use flotilla_engine_store::store::StoreHandle;
 use flotilla_engine_store::StoreLog;
 use flotilla_provisioning::{
     engine::{
@@ -21,7 +22,6 @@ use flotilla_resources::{
     },
 };
 use flotilla_schema::Timestamp;
-use flotilla_schema_sqlite::StoreHandle;
 use flotilla_state_machines::machines::lifecycle::VanishCause;
 use flotilla_state_machines::{Cause, CauseCategory, Outcome};
 
@@ -57,7 +57,7 @@ impl TerminalsFixture {
 
     /// A fixture over `service`'s store and home, reading every home it holds: other homes'
     /// sessions arrive as their logs are replicated into it.
-    pub fn over_service(service: &Arc<flotilla_schema_sqlite::stream::Service>) -> Self {
+    pub fn over_service(service: &Arc<flotilla_engine_store::stream::Service>) -> Self {
         let homes = Arc::clone(service);
         Self::over_homes(service.home(), service.store(), move || homes.homes())
     }

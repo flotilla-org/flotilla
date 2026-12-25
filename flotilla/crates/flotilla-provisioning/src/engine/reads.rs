@@ -10,6 +10,7 @@ use std::{
     sync::Arc,
 };
 
+use flotilla_engine_store::store::{StoreError, StoreHandle};
 use flotilla_engine_store::{
     unreadable::Selected,
     views::{Found, ResourceLog, ViewRead, Views},
@@ -19,7 +20,6 @@ use flotilla_resources::{
     unreadable::UnreadableRecord,
 };
 use flotilla_schema::{Address, Identity, IndexQuery, Kind, KindCode, Ref, Timestamp};
-use flotilla_schema_sqlite::{StoreError, StoreHandle};
 use flotilla_state_machines::{
     edge_event,
     machines::lifecycle::{Ending, Lifecycle, LifecycleEdge, LifecycleKind, LifecycleState, VanishCause},

@@ -298,8 +298,8 @@ impl Default for Causes {
 
 /// The listeners delivery is woken through.
 struct Listeners {
-    _commit: Arc<flotilla_schema_sqlite::stream::CommitListener>,
-    _heard: Arc<flotilla_schema_sqlite::stream::HeardListener>,
+    _commit: Arc<flotilla_engine_store::stream::CommitListener>,
+    _heard: Arc<flotilla_engine_store::stream::HeardListener>,
     _evidence: Arc<flotilla_resources::agent_activity::ProgressListener>,
 }
 
@@ -362,9 +362,9 @@ impl MessageDelivery {
         // Woken as the views take what delivery reads, so a pass reads what woke it.
         let taken = state.daemon.views().subscribe(kinds.read());
         // A home heard from with a write wakes a pass only while an expiry waits on it.
-        let commit: Arc<flotilla_schema_sqlite::stream::CommitListener> = {
+        let commit: Arc<flotilla_engine_store::stream::CommitListener> = {
             let (wake, causes, awaiting) = (Arc::clone(&wake), Arc::clone(&causes), Arc::clone(&awaiting_heard));
-            Arc::new(move |committed: &flotilla_schema_sqlite::stream::Committed<'_>| {
+            Arc::new(move |committed: &flotilla_engine_store::stream::Committed<'_>| {
                 if committed.heard.iter().any(|home| awaited(&awaiting, home)) {
                     causes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).heard = true;
                     wake.notify_one();
@@ -372,7 +372,7 @@ impl MessageDelivery {
             })
         };
         // A home heard from without a write wakes a pass only while an expiry waits on it.
-        let heard: Arc<flotilla_schema_sqlite::stream::HeardListener> = {
+        let heard: Arc<flotilla_engine_store::stream::HeardListener> = {
             let (wake, causes, awaiting) = (Arc::clone(&wake), Arc::clone(&causes), Arc::clone(&awaiting_heard));
             Arc::new(move |home: &str| {
                 if awaited(&awaiting, home) {

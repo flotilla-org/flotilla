@@ -1,10 +1,11 @@
 //! Every stored kind set this crate declares, against its checked-in schema: the deterministic DDL
 //! and the readable view, for the owner's schema look-over, and the plans of its statements.
 
+use flotilla_engine_store::store::Store;
 use flotilla_provisioning::stored;
 use flotilla_resources::access_delivery;
 use flotilla_schema::{render_view, KindRegistry};
-use flotilla_schema_sqlite::{schema_ddl, DdlMode, Store};
+use flotilla_schema_sqlite::{schema_ddl, DdlMode};
 
 use crate::schema_support::{check, plan, unkeyed};
 
@@ -115,7 +116,7 @@ fn each_kind_sets_ddl_and_view_match_the_snapshots() {
 fn each_kind_sets_statements_search_by_key() {
     let mut failures = Vec::new();
     for schema in SCHEMAS {
-        let store = Store::open(rusqlite::Connection::open_in_memory().expect("memory"), "home", (schema.registry)()).expect("open");
+        let store = Store::in_memory("home", (schema.registry)()).expect("open");
         let statements = store.statements();
         let conn = store.into_connection();
         for (label, sql) in &statements {

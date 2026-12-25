@@ -333,6 +333,11 @@ impl Store {
         crate::table_read::observed(&self.conn, kind, home, name)
     }
 
+    /// An empty store held in memory alone.
+    pub fn in_memory(home: &str, kinds: KindRegistry) -> Result<Store, StoreError> {
+        Store::open(Connection::open_in_memory()?, home, kinds)
+    }
+
     pub fn open(conn: Connection, home: &str, kinds: KindRegistry) -> Result<Store, StoreError> {
         Store::open_with(conn, home, kinds, StoreOptions::default())
     }
@@ -369,6 +374,25 @@ impl Store {
     pub(crate) fn open_reader(path: &std::path::Path, home: &str, kinds: KindRegistry) -> Result<Self, StoreError> {
         let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         Self::from_connection(conn, home, kinds, StoreOptions::default())
+    }
+
+    /// The store at `path`, for reading alone: nothing is brought up to date or written, so a store
+    /// whose tables lack a column `kinds` declare is refused. It writes as no home.
+    pub fn inspect(path: &std::path::Path, kinds: KindRegistry) -> Result<Self, StoreError> {
+        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        if log_predates_changes(&conn)? {
+            return Err(StoreError::LegacyLogSchema);
+        }
+        check_kind_columns(&conn, &kinds)?;
+        Self::from_connection(conn, "", kinds, StoreOptions::default())
+    }
+
+    /// Every home this store holds entries or records of, sorted.
+    pub fn held_homes(&self) -> Vec<String> {
+        let mut homes: Vec<String> =
+            self.runtime.positions.read().unwrap_or_else(std::sync::PoisonError::into_inner).keys().cloned().collect();
+        homes.sort();
+        homes
     }
 
     fn from_connection(conn: Connection, home: &str, kinds: KindRegistry, options: StoreOptions) -> Result<Self, StoreError> {
@@ -529,6 +553,11 @@ impl Store {
     #[doc(hidden)]
     pub fn connection(&self) -> &Connection {
         &self.conn
+    }
+
+    /// The store's file; none for one held in memory alone.
+    pub fn file(&self) -> Option<&std::path::Path> {
+        self.conn.path().filter(|path| !path.is_empty()).map(std::path::Path::new)
     }
 
     /// Hands the connection back, dropping the caches.

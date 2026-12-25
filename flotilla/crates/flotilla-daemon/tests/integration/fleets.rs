@@ -84,7 +84,7 @@ async fn hosts_whose_tenders_trust_each_other_follow_only_their_own_fleets_doors
             name: front_door_publication_name("a", &alpha.home()),
         },
     );
-    for (method, target) in [(hyper::Method::GET, flotilla_schema_sqlite::stream::PATH), (hyper::Method::POST, "/v1/commands")] {
+    for (method, target) in [(hyper::Method::GET, flotilla_engine_store::stream::PATH), (hyper::Method::POST, "/v1/commands")] {
         let (status, refusal) = as_host_of(&door, "b", method, target).await;
         assert_eq!(status, hyper::StatusCode::FORBIDDEN, "{target}: {refusal}");
         assert!(refusal.contains("this host is of fleet `a`") && refusal.contains("names fleet `b`"), "{target}: {refusal}");

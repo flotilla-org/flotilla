@@ -18,9 +18,9 @@ use std::{
 
 use async_trait::async_trait;
 use flotilla_engine_store::archive::{bundle_key, ArchiveError, ArchiveKinds, Archiver, Bundle, Due, Prepared, Stage, BUNDLE_MEDIA_TYPE};
+use flotilla_engine_store::store::{Store, StoreHandle};
 use flotilla_resources::{Clock, ConditionValue, HostCondition};
 use flotilla_schema::{Identity, KindRegistry, Timestamp};
-use flotilla_schema_sqlite::{Store, StoreHandle};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -185,11 +185,11 @@ impl ArchiveShipper {
 
     /// Runs a pass at once, then at each commit of an archived kind to `service` and at the next
     /// time work falls due.
-    pub(crate) async fn run(self, service: Arc<flotilla_schema_sqlite::stream::Service>) {
+    pub(crate) async fn run(self, service: Arc<flotilla_engine_store::stream::Service>) {
         let wake = Arc::new(tokio::sync::Notify::new());
-        let listener: Arc<flotilla_schema_sqlite::stream::CommitListener> = {
+        let listener: Arc<flotilla_engine_store::stream::CommitListener> = {
             let (wake, codes) = (Arc::clone(&wake), self.codes.clone());
-            Arc::new(move |committed: &flotilla_schema_sqlite::stream::Committed<'_>| {
+            Arc::new(move |committed: &flotilla_engine_store::stream::Committed<'_>| {
                 if committed.touches(&codes) {
                     wake.notify_one();
                 }

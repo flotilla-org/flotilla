@@ -116,6 +116,15 @@ READ_SURFACE = "flotilla-read-surface"
 READ_SURFACE_DEPENDENTS = frozenset({"flotilla-projections", "flotilla-executor", "flotilla-core", "flotilla-daemon"})
 
 
+# #5081: only the store crates know what the engine's store is kept in. Every other crate names it
+# through flotilla-engine-store's `store` module, so production dependencies on the backend stop
+# there; tests may open its file directly.
+STORE_BACKENDS = ("flotilla-schema-sqlite", "rusqlite")
+STORE_CRATES = frozenset({"flotilla-schema-sqlite", "flotilla-engine-store", "flotilla-build-features-sqlite"})
+# Crates whose own rules, below, refuse any path to the backend and say more.
+HELD_BELOW_STORES = frozenset({*SCHEMA_CRATES, STATE_MACHINES, AGENT_CONNECTOR})
+
+
 # ADR 0069: the vessel CLI must not select dashboard/renderer packages.
 VESSEL_UI_PACKAGES = frozenset({"flotilla-tui", "ratatui", "ratatui-core", "ratatui-widgets", "tui-input", "catppuccin", "crokey"})
 
@@ -218,6 +227,9 @@ def violations(metadata, members=None):
                               f"({', '.join(sorted(DRYDOCK_COMPOSITION))}) depends on drydock")
         if name != "flotilla-daemon" and DRYDOCK_IMPLEMENTATION in direct:
             errors.append(f"{name}: production dependency on {DRYDOCK_IMPLEMENTATION}; only flotilla-daemon composes drydock")
+        for backend in STORE_BACKENDS:
+            if name.startswith("flotilla") and backend in direct and name not in STORE_CRATES | HELD_BELOW_STORES and not is_testkit(name):
+                errors.append(f"{name}: production dependency on {backend}; use flotilla-engine-store's store module")
         if READ_SURFACE in direct and name not in READ_SURFACE_DEPENDENTS and not is_testkit(name):
             errors.append(f"{name}: production dependency on {READ_SURFACE}; only the generic read surfaces "
                           f"({', '.join(sorted(READ_SURFACE_DEPENDENTS))}) read through it")

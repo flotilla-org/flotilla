@@ -407,7 +407,7 @@ mod sources {
         use flotilla_provisioning::engine::access_deliveries::EngineAccessDeliveries;
         let directory = tempfile::tempdir().unwrap();
         let service = Arc::new(
-            flotilla_schema_sqlite::stream::Service::open(
+            flotilla_engine_store::stream::Service::open(
                 &directory.path().join("decided.sqlite"),
                 "home",
                 flotilla_provisioning::stored::decided_registry().unwrap(),
@@ -488,16 +488,16 @@ mod sources {
         }
     }
 
-    fn engine() -> (tempfile::TempDir, Arc<flotilla_schema_sqlite::stream::Service>) {
+    fn engine() -> (tempfile::TempDir, Arc<flotilla_engine_store::stream::Service>) {
         let directory = tempfile::tempdir().unwrap();
         let mut kinds = flotilla_schema::KindRegistry::new();
         kinds.register::<SummarySample>().unwrap();
-        let service = Arc::new(flotilla_schema_sqlite::stream::Service::open(&directory.path().join("summary.db"), "home", kinds).unwrap());
+        let service = Arc::new(flotilla_engine_store::stream::Service::open(&directory.path().join("summary.db"), "home", kinds).unwrap());
         (directory, service)
     }
 
     /// Inserts, edits or deletes `name` in the engine store; `None` deletes.
-    fn write_sample(service: &flotilla_schema_sqlite::stream::Service, name: &str, sample: Option<Sample>) {
+    fn write_sample(service: &flotilla_engine_store::stream::Service, name: &str, sample: Option<Sample>) {
         service
             .with_store(|store| {
                 let change = flotilla_schema::NewChange::new("test", flotilla_schema::Timestamp(1));
