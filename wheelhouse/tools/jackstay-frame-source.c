@@ -1,4 +1,4 @@
-// Low-contrast frame-coherence fixture. Every frame must be uniformly grey;
+// Default low-contrast frame-coherence fixture. Every frame must be uniformly grey;
 // mixed rows/blocks are a presentation or ownership error, not source content.
 #include <assert.h>
 #include <jackstay_handshake.h>
@@ -12,7 +12,14 @@
 #include <unistd.h>
 
 int main(int argc, char **argv) {
-  if (argc != 2 || ft_abi_version() != FT_ABI_VERSION)
+  // The lease test gates first publication after attach, using colour to
+  // distinguish two generations even when their sequence numbers match.
+  int channel = -1;
+  if (argc == 3 && !strcmp(argv[2], "--gate-red"))
+    channel = 0;
+  if (argc == 3 && !strcmp(argv[2], "--gate-blue"))
+    channel = 2;
+  if ((argc != 2 && channel < 0) || ft_abi_version() != FT_ABI_VERSION)
     return 2;
   signal(SIGPIPE, SIG_IGN);
   struct sockaddr_un address = {.sun_family = AF_UNIX};
@@ -38,6 +45,10 @@ int main(int argc, char **argv) {
   fflush(stdout);
   int fd = accept(listener, 0, 0);
   assert(fd >= 0);
+  if (channel >= 0) {
+    puts("connected");
+    fflush(stdout);
+  }
   // The v3 track handshake: video only.
   ft_local_connection *connection = 0;
   ft_track_offer video = {1, FT_TRACK_KIND_VIDEO, "default", 0, 0, FT_TRACK_FROM_SOURCE, 0, {{0}, 0, 0}};
@@ -52,6 +63,12 @@ int main(int argc, char **argv) {
   assert(ft_cpu_producer_serve_local(producer, &connection, &server) == FT_STATUS_OK);
   close(listener);
   unlink(argv[1]);
+  if (channel >= 0) {
+    puts("attached");
+    fflush(stdout);
+    if (getchar() != 'G')
+      return 2;
+  }
   uint8_t *pixels = malloc(SIZE);
   assert(pixels);
   for (uint64_t sequence = 1;
@@ -59,6 +76,8 @@ int main(int argc, char **argv) {
     uint8_t level = sequence % 2 ? 104 : 96;
     for (size_t i = 0; i < SIZE; i += 4) {
       pixels[i] = pixels[i + 1] = pixels[i + 2] = level;
+      if (channel >= 0)
+        pixels[i + channel] = 245;
       pixels[i + 3] = 255;
     }
     ft_acquired_frame_descriptor desc = {.sequence = sequence,

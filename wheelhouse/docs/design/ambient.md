@@ -1,0 +1,122 @@
+# Local Mac dashboard image lease
+
+The optional receiver draws in Getting Started and the empty root panel.
+Without a valid lease, the dashboard stays unchanged. This experiment
+requires a trusted local launcher. Wheelhouse does not launch the publisher.
+
+Set `WHEELHOUSE_AMBIENT=lease2:<prefix>` and pass a connected stream
+socket as `WH_AMBIENT_OWNER_FD`. The launcher owns the other end. The
+prefix allows up to 56 ASCII letters, digits, underscores and hyphens.
+Offer a single increasing byte from 1 through 255. Wheelhouse connects
+to the local endpoint `<prefix>-<decimal generation>`. Keep one offer
+outstanding and keep the previous publisher running until acceptance.
+
+The launcher transfers ownership of the stream named by
+`WH_AMBIENT_OWNER_FD` at startup. Wheelhouse marks it close-on-exec
+before saving the child environment and closes it on a malformed prefix.
+Connectors and terminals receive none of the four lease variables.
+The host keeps its own Metal token until revocation. To check inheritance
+with a disposable local connector before Welcome opens, run
+`python3 -B tools/test-ambient-inheritance.py build/wheelhouse` from
+`wheelhouse/` on macOS.
+
+Each response is a two-byte event with the ASCII code first and the
+generation second.
+
+| Code | Meaning |
+| --- | --- |
+| A | A candidate supplied a usable texture. |
+| R | The candidate failed or the dashboard disappeared during warmup. |
+| D | An accepted source disconnected or the receiver refused the import. |
+| T | A visible accepted source ran out of time to supply a fresh frame. |
+
+A rejected generation cannot take ownership. Only the launcher can
+choose a replacement. Closing the channel, sending a repeated or
+invalid generation, or failing to deliver a receipt revokes the lease.
+Garden provides the local fallback while the dashboard remains visible.
+
+The CPU path limits mapped storage to 16 MiB per receiver and copies
+at most twelve frames per second. Both paths accept up to 640 by 360.
+List Metal generations in `WH_AMBIENT_METAL_IDS`, for example `,1,3,`,
+and supply the local publisher's `WH_AMBIENT_METAL_TOKEN`. Metal
+publishers must use the same host monotonic clock as
+Jackstay and provide the presentation track. A cached frame from before
+reattachment cannot satisfy the new request.
+
+Hiding all observers stops both sessions. The accepted endpoint can
+reconnect when an observer returns. Allow eight seconds for the first
+image and 1.5 seconds between later images. The first wait
+starts when the host opens the session. Jackstay measures arrivals under
+the mailbox lock with its own monotonic clock. Each admitted image,
+including one superseded before the UI wakes, renews the rolling wait.
+A gap reaching the bound closes delivery even if another image arrives
+before the UI runs. The snapshot returns both the image and remaining
+time. An expired candidate returns `R` and leaves the previous source
+intact. A visible accepted session that times out returns `T`. An unusable
+image fails the session. A timeout or disconnect retires that
+endpoint. A replacement needs a new generation and an explicit offer,
+even if the old endpoint name is available. The trusted launcher still owns
+endpoint identity during initial setup and reattachment after hiding.
+The main queue wakes on owner data or EOF.
+
+Acceptance confirms texture adoption. Display requires a later presentation.
+
+## Overlapping CPU handoff
+
+Run with a normal Mac build, the matching Cargo target and FFmpeg. From
+`wheelhouse/`, set `lib` to the directory containing that build's
+`libwheelhouse_ffi.dylib`. The test uses a fresh temporary dashboard,
+local sockets and disposable publishers.
+
+```sh
+trial=$(mktemp -d)
+clang -I../jackstay/crates/jackstay/include tools/jackstay-frame-source.c \
+  "$lib/libwheelhouse_ffi.dylib" -Wl,-rpath,"$lib" -o "$trial/source"
+python3 -Bu tools/test-ambient-handover.py build/wheelhouse "$trial/source" "$trial/images"
+```
+
+The source gates its first image after the v3 handshake and CPU setup.
+Red and blue identify consecutive publishers in captured dashboard images.
+Expect `A1 T1 A2 R3 T2 A4`. The first accepted writer stalls with the
+second already attached. The third misses its first-image deadline.
+Releasing it after rejection must leave the second visible. Neither the
+rejected nor the expired endpoint may receive a connection when restarted.
+A fresh offer restores the image and owner EOF returns to Garden.
+
+This checks local CPU sessions and image adoption. It does not simulate
+a delayed GPU completion or measure physical display timing.
+
+## Host restart
+
+With the same source and signed host, run each restart in its own output
+directory. The test signals only the Wheelhouse process it starts.
+
+```sh
+for mode in graceful abrupt; do
+  python3 -Bu tools/test-ambient-handover.py --restart "$mode" \
+    build/wheelhouse "$trial/source" "$trial/$mode"
+done
+```
+
+Both variants passed with the normal Mac host on d8f68bdf. The first host
+exited with a suspended red publisher and a pending blue attachment.
+The launcher saw EOF. The second host reopened the same selected tab and
+automation socket without a grant. It showed the ordinary dashboard before
+and after both old sources drained. The temporary profile contained neither
+the test token nor the lease prefix. Neither old listener received a new
+connection. A third host with a new owner channel showed Garden until the
+launcher explicitly offered blue generation 1. Revocation restored Garden.
+The abrupt variant uses SIGKILL. It tests host loss and socket reclamation,
+not a machine restart.
+
+## Publisher exit before timeout
+
+Use `--publisher-exit` in place of `--restart graceful`. The fixture
+binds a second listener at the accepted publisher’s name before killing
+the first publisher. The launcher must receive `D1`, see Garden and
+offer generation 2 before the blue replacement appears. The second
+listener must receive no connection. Closing the owner restores Garden.
+
+For a delayed viewer, the FFI test
+`expired_candidate_cannot_transfer_pixels_even_after_another_post`
+checks that a late post cannot revive an expired candidate.
