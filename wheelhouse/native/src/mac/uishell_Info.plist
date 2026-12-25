@@ -28,6 +28,9 @@
   <string>13.0</string>
   <key>NSHighResolutionCapable</key>
   <true/>
+  <!-- Touches come as touches (mac_touch.c), and not as a mouse's too. -->
+  <key>NSIsTouchNative</key>
+  <true/>
   <!-- An older Tender.app than this in ~/Applications is replaced with the one
        this bundle carries: raise it only when Wheelhouse needs a newer one. -->
   <key>WheelhouseTenderMinimumVersion</key>

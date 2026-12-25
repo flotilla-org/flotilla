@@ -15,8 +15,8 @@ use super::logical::{closed_layout, Cluster, GroupKey, LogicalLayout, OverviewEn
 use super::morph::{morph, MORPH_MS};
 use super::profiles::Setting;
 use super::scene::{scene, GridPacking, Scene, SceneOptions, SceneRect, ViewMode, Zoom};
-use super::scroller::{Extent, Range, Scroller};
 use super::views::ItemView;
+use crate::scroller::{Extent, Range, Scroller};
 use crate::{PlacementKey, WorkspaceId};
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

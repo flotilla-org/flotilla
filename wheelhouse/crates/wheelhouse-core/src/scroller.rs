@@ -112,6 +112,11 @@ impl Scroller {
         matches!(self.phase, Phase::Held { .. })
     }
 
+    /// How fast it goes, a millisecond.
+    pub fn speed(&self) -> f64 {
+        self.v
+    }
+
     /// Gliding or springing back: the host draws again next frame.
     pub fn moving(&self) -> bool {
         matches!(self.phase, Phase::Gliding { .. } | Phase::Springing { .. })

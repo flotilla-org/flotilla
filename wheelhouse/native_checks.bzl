@@ -295,9 +295,9 @@ def native_checks(build):
         oses = MACOS,
     )
 
-    # The window manager's key and scroll event translation; they need a
+    # The window manager's key, scroll and touch event translation; they need a
     # graphical login, which GitHub's macOS runners have.
-    for name, source in [("mac-key-events", "key_events"), ("mac-scroll-events", "scroll_events")]:
+    for name, source in [("mac-key-events", "key_events"), ("mac-scroll-events", "scroll_events"), ("mac-touch-events", "touch_events")]:
         _harness(
             build,
             name = name,
