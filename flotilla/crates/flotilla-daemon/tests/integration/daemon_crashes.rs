@@ -131,6 +131,7 @@ async fn a_daemon_killed_as_it_answers_a_write_holds_it() {
 /// A record's state, as its stored code.
 const REALISED: &str = "Text(\"rl\")";
 const RELEASING: &str = "Text(\"rg\")";
+const GONE: &str = "Text(\"go\")";
 const DELIVERED: &str = "Text(\"de\")";
 
 /// Kills a daemon at each of `points` in the life of a convoy of its own: a record of a kind, whose
@@ -138,7 +139,8 @@ const DELIVERED: &str = "Text(\"de\")";
 /// finishes, worked once.
 ///
 /// The records are read again at each commit, and the kill follows the reading at once, with
-/// nothing run in between: a state left again directly is still the one the daemon dies in.
+/// nothing run in between. A release whose end was committed by then has been passed, and the
+/// daemon dies there.
 async fn killed_as(points: &[(&str, &str, u64)]) {
     let mut daemon = daemon().await;
     let home = daemon.home();
@@ -147,8 +149,11 @@ async fn killed_as(points: &[(&str, &str, u64)]) {
         let convoy = name.split('#').next().expect("a launch's name").to_owned();
         let past = |at: u64| Tokens::from_iter([Token::new(home.as_str(), at)]);
         let mut held = daemon.records();
-        let reached =
-            |held: &Held| held.records.iter().any(|((_, of, name), record)| of == kind && name.contains(&convoy) && record.contains(state));
+        let reached = |held: &Held| {
+            held.records.iter().any(|((_, of, name), record)| {
+                of == kind && name.contains(&convoy) && (record.contains(state) || (*state == RELEASING && record.contains(GONE)))
+            })
+        };
         while !reached(&held) {
             daemon.at_least(&past(held.through[&home] + 1)).await;
             held = daemon.records();
@@ -191,7 +196,7 @@ async fn a_daemon_killed_while_it_tears_a_convoy_down_finishes_the_teardown() {
         ("TerminalSession", RELEASING, 0),
         ("TerminalSession", RELEASING, 2),
         ("Checkout", RELEASING, 0),
-        ("Vessel", RELEASING, 0),
+        ("Vessel", GONE, 0),
         ("Environment", RELEASING, 0),
         ("Environment", RELEASING, 1),
     ])
