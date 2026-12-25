@@ -7,14 +7,14 @@ use std::time::Duration;
 use conversation_events::{parse_line, Event, Lines, Page};
 use js_sys::{Float32Array, Float64Array, Function};
 use rich_text::{
-    Drawing, FindOptions, FindStatus, Format, Input, Key, Line, Measure, Metrics, Part, Placed, Point, Position, RichText, SubscriptionId,
-    Tree, View, Window, FIND_BUDGET,
+    byte_at_utf16, Drawing, FindOptions, FindStatus, Format, Input, Key, Line, Measure, Metrics, Part, Placed, Point, Position, RichText,
+    SubscriptionId, Tree, View, Window, FIND_BUDGET,
 };
 use tsify::{Ts, Tsify};
 use wasm_bindgen::prelude::*;
 
 pub mod types;
-use types::{byte_at, units_at, Copied, Element, FindState, Match, Placement, Selected};
+use types::{units_at, Copied, Element, FindState, Match, Placement, Selected};
 
 fn error(message: impl ToString) -> JsError {
     JsError::new(&message.to_string())
@@ -33,6 +33,8 @@ pub struct Conversation {
     started: bool,
     /// The `seq` older items were last asked for before.
     asked: Option<u64>,
+    /// The find under way, for the View after a stream starts over.
+    query: Option<(String, FindOptions)>,
 }
 
 fn blank() -> Window {
@@ -63,7 +65,7 @@ impl Conversation {
             (None, thread) => RichText::watch_conversation(thread.as_deref()),
         });
         let watched = log.is_none().then(Lines::default);
-        Conversation { rich, view, thread, drawing: Drawing::default(), window: blank(), watched, started: false, asked: None }
+        Conversation { rich, view, thread, drawing: Drawing::default(), window: blank(), watched, started: false, asked: None, query: None }
     }
 
     /// JSON Lines, cut anywhere. A watched stream that starts over, with a
@@ -81,7 +83,12 @@ impl Conversation {
                 if hello.snapshot.is_some() && self.started {
                     batch.clear();
                     (self.rich, self.view) = opened(RichText::watch_conversation(self.thread.as_deref()));
+                    self.drawing = Drawing::default();
                     self.asked = None;
+                    if let Some((query, options)) = &self.query {
+                        let (_, view) = self.rich.view_mut(self.view).expect("just opened");
+                        view.find(query, *options).expect("it was a query before");
+                    }
                 }
                 self.started = true;
             }
@@ -222,7 +229,7 @@ impl Conversation {
 
     pub fn select(&mut self, anchor: u64, anchor_at: u32, focus: u64, focus_at: u32) -> bool {
         let (doc, view) = self.view();
-        let point = |key: u64, at: u32| Some(Point { key: Key(key), byte: byte_at(doc.text(doc.get(Key(key))?), at) });
+        let point = |key: u64, at: u32| Some(Point { key: Key(key), byte: byte_at_utf16(doc.text(doc.get(Key(key))?), at) });
         let (Some(anchor), Some(focus)) = (point(anchor, anchor_at), point(focus, focus_at)) else { return false };
         view.select(doc, anchor, focus).is_ok()
     }
@@ -256,7 +263,11 @@ impl Conversation {
     /// Starts a find over everything loaded, folded or not; `findStep` runs
     /// it. Throws for a regex that isn't one.
     pub fn find(&mut self, query: &str, regex: bool, case_sensitive: bool) -> Result<(), JsError> {
-        self.view().1.find(query, FindOptions { regex, case_sensitive }).map_err(error)
+        self.find_end();
+        let options = FindOptions { regex, case_sensitive };
+        self.view().1.find(query, options).map_err(error)?;
+        self.query = Some((query.to_owned(), options));
+        Ok(())
     }
 
     /// Scans a slice more, until it is `done`; nothing with no find.
@@ -276,6 +287,7 @@ impl Conversation {
 
     #[wasm_bindgen(js_name = findEnd)]
     pub fn find_end(&mut self) {
+        self.query = None;
         self.view().1.end_find();
     }
 
@@ -299,7 +311,7 @@ impl Conversation {
 }
 
 fn find_state(status: FindStatus) -> Result<Ts<FindState>, JsError> {
-    Ok(FindState { label: status.label(), count: status.count as u32, done: status.done }.into_ts()?)
+    Ok(FindState { label: status.label(), done: status.done }.into_ts()?)
 }
 
 /// The page's layout, through its two callbacks.
@@ -335,7 +347,7 @@ impl PageMeasure<'_> {
         let given = self.line.call3(&JsValue::NULL, &key.0.into(), &units_at(text, byte).into(), &depth.into())?;
         let Ok(given) = given.dyn_into::<Float64Array>() else { return Ok(None) };
         let [top, at, at_top] = given.to_vec()[..] else { return Ok(None) };
-        Ok(Some([Line { start: byte, top: top as f32 }, Line { start: byte_at(text, at as u32), top: at_top as f32 }]))
+        Ok(Some([Line { start: byte, top: top as f32 }, Line { start: byte_at_utf16(text, at as u32), top: at_top as f32 }]))
     }
 }
 
