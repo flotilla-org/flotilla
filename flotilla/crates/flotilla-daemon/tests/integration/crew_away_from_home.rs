@@ -26,19 +26,19 @@ use flotilla_resources::{ConvoyPhase, CrewWorkPhase, FulfilmentKind, Host, Proje
 use serde_json::{json, Value};
 
 /// The kind `here` declares for its own host, through which `there` places vessels on `here`.
-const ON_HERE: &str = "on-here";
+pub(crate) const ON_HERE: &str = "on-here";
 
 /// The two hosts, trusting each other, `here`'s kind probed at `there`, and an operator's socket
 /// at `there`.
-struct Away {
-    here: TestDaemon,
-    there: TestDaemon,
-    socket: std::path::PathBuf,
+pub(crate) struct Away {
+    pub(crate) here: TestDaemon,
+    pub(crate) there: TestDaemon,
+    pub(crate) socket: std::path::PathBuf,
     _serving: flotilla_daemon_testkit::daemon::MainSocket,
     _directory: tempfile::TempDir,
 }
 
-async fn away() -> Away {
+pub(crate) async fn away() -> Away {
     let there = TestDaemon::builder().settings("host_name = \"there\"\n").tender(true).start().await;
     tokio::time::advance(Duration::from_secs(1)).await;
     let here = TestDaemon::builder().settings("host_name = \"here\"\n").tender(true).start().await;
@@ -79,31 +79,35 @@ impl Away {
         convoys.into_iter().find(|convoy| convoy.role() == name).unwrap_or_else(|| panic!("no convoy {name}")).launch.name
     }
 
-    /// The crew of `role` in convoy `convoy`, once its session runs on `here` and its harness has
-    /// named its thread there, as a crew's first hook does before it calls anything.
+    /// The crew of `role` in convoy `convoy`, whose vessel runs on `here`.
     async fn crew(&self, convoy: &str, role: &str) -> Crew {
-        let session = crate::crew_terminal(&self.here, convoy, role).await;
-        let crew_id = text(&session, "resource.name").to_owned();
-        self.here
-            .wait_row("the crew's session identified", "agent_session", "", |row| {
-                text(row, "resource.name") == crew_id && !text(row, "thread_id").is_empty()
-            })
-            .await;
-        let socket = self.here.vendor().forward_target(text(&session, "environment")).expect("the crew's vessel runs on here");
-        let claims = BTreeMap::from([
-            ("FLOTILLA_NAMESPACE".to_string(), NAMESPACE.to_string()),
-            ("FLOTILLA_CONVOY".to_string(), convoy.to_string()),
-            ("FLOTILLA_VESSEL".to_string(), text(&session, "vessel").to_owned()),
-            ("FLOTILLA_CREW_ROLE".to_string(), role.to_string()),
-            ("FLOTILLA_CREW_ID".to_string(), crew_id),
-            ("FLOTILLA_TERMINAL_SESSION".to_string(), text(&session, "launch_of").to_owned()),
-        ]);
-        Crew { socket, claims }
+        crew_on(&self.here, convoy, role).await
     }
 }
 
+/// The crew of `role` in convoy `convoy`, once its session runs on `host` and its harness has
+/// named its thread there, as a crew's first hook does before it calls anything.
+pub(crate) async fn crew_on(host: &TestDaemon, convoy: &str, role: &str) -> Crew {
+    let session = crate::crew_terminal(host, convoy, role).await;
+    let crew_id = text(&session, "resource.name").to_owned();
+    host.wait_row("the crew's session identified", "agent_session", "", |row| {
+        text(row, "resource.name") == crew_id && !text(row, "thread_id").is_empty()
+    })
+    .await;
+    let socket = host.vendor().forward_target(text(&session, "environment")).expect("the crew's vessel runs on the host");
+    let claims = BTreeMap::from([
+        ("FLOTILLA_NAMESPACE".to_string(), NAMESPACE.to_string()),
+        ("FLOTILLA_CONVOY".to_string(), convoy.to_string()),
+        ("FLOTILLA_VESSEL".to_string(), text(&session, "vessel").to_owned()),
+        ("FLOTILLA_CREW_ROLE".to_string(), role.to_string()),
+        ("FLOTILLA_CREW_ID".to_string(), crew_id),
+        ("FLOTILLA_TERMINAL_SESSION".to_string(), text(&session, "launch_of").to_owned()),
+    ]);
+    Crew { socket, claims }
+}
+
 /// `convoy.start`'s parameters for task `name`, its worker running `script` on `here`.
-fn task(name: &str, script: &str) -> Value {
+pub(crate) fn task(name: &str, script: &str) -> Value {
     json!({
         "brief": format!("Find where X is decided.\n{SCRIPT_LINE_PREFIX} {script}"),
         "workflow": flotilla_resources::TASK_WORKFLOW,
@@ -114,7 +118,7 @@ fn task(name: &str, script: &str) -> Value {
 }
 
 /// A crew on `here`: its vessel's forward and the claims it states.
-struct Crew {
+pub(crate) struct Crew {
     socket: std::path::PathBuf,
     claims: BTreeMap<String, String>,
 }
@@ -135,7 +139,7 @@ impl Crew {
     }
 
     /// Calls `verb`, which must be done.
-    async fn done(&self, verb: &str, subject: &str, params: Value) -> Value {
+    pub(crate) async fn done(&self, verb: &str, subject: &str, params: Value) -> Value {
         self.call(verb, subject, params).await.unwrap_or_else(|error| panic!("{verb} on {subject}: {error}"))
     }
 
@@ -146,7 +150,7 @@ impl Crew {
     }
 }
 
-fn convoy_address(record: &str) -> String {
+pub(crate) fn convoy_address(record: &str) -> String {
     flotilla_address::Address::root(flotilla_address::Kind::Convoy, record).expect("a convoy address").to_string()
 }
 

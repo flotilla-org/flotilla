@@ -36,9 +36,11 @@ flotilla_verbs::baked!();
 
 mod crew;
 mod message;
+mod session;
 mod wait;
 
 pub use message::{answered, sent, MessageCall, MessageSend};
+pub use session::SessionSend;
 pub use wait::WaitReads;
 
 /// An operation's run, its value or its refusal.
@@ -153,6 +155,14 @@ pub trait ConvoyCommands: Send + Sync {
         Err(format!("no way to home {home} is installed"))
     }
 
+    /// What waits for the session at `session`, flotilla's own caller here, for `session.wait`
+    /// (#5459): its receipt of each of `received`, then `{"events": [...], "more": <bool>}`, at once
+    /// when messages wait, else at the first to come or, with none, at `timeout`.
+    async fn session_wait(&self, session: &Address, received: Vec<Address>, timeout: std::time::Duration) -> Result<Value, String> {
+        let _ = (session, received, timeout);
+        Err("no messages are served here".into())
+    }
+
     /// What a message verb came to, run as `caller` here (#5002): its answer, or its refusal.
     async fn message(&self, caller: &CommandCaller, call: MessageCall) -> Result<Value, String> {
         let _ = (caller, call);
@@ -205,6 +215,7 @@ pub fn register_verbs(registry: &mut VerbRegistry, commands: Arc<dyn ConvoyComma
     registry.register(PreviewConvoy { commands: Arc::clone(&commands) })?;
     registry.register(wait::WaitConvoys { commands: Arc::clone(&commands) })?;
     crew::register(registry, Arc::clone(&commands))?;
+    session::register(registry, Arc::clone(&commands))?;
     message::register(registry, commands)?;
     registry.present(flotilla_verbs::presentations(VERBS))
 }

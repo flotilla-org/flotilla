@@ -39,7 +39,7 @@ pub const TEARDOWN: FleetRole =
 
 pub const STARTED_CONVOYS: FleetRole = FleetRole {
     name: "started-convoys",
-    purpose: "Tells the seat that started a convoy when it lands, fails, is abandoned or asks a question, with its report.",
+    purpose: "Tells the seat or session that started a convoy when it ends, with its report, asks a question or cannot be placed yet.",
 };
 
 /// The checkout inspector (#3108): each host's service that inspects the checkouts homed there

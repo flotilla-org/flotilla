@@ -26,6 +26,7 @@ pub mod ports;
 mod principal_roles;
 pub mod records;
 pub mod roles;
+pub mod session_inbox;
 pub mod sweep;
 pub mod unconfirmed;
 pub mod view;
@@ -961,6 +962,9 @@ pub struct MessagePrimitives {
     host_names: std::sync::OnceLock<HostNames>,
     /// The messages this host holds back from each session here, each with why, by session.
     held_back: Mutex<BTreeMap<String, BTreeMap<MessageRef, String>>>,
+    /// The messages handed to each connected session flotilla did not start that it has not
+    /// received, by session ([`session_inbox`]).
+    handed: Mutex<BTreeMap<Address, BTreeSet<String>>>,
     /// How a message reaches its inbox at another home, once installed.
     delivery: std::sync::OnceLock<Arc<dyn ports::Delivery>>,
     /// The records messages name, each read by its key; the ports read through them too.
@@ -1062,6 +1066,7 @@ impl MessagePrimitives {
             home_reads: std::sync::OnceLock::new(),
             host_names: std::sync::OnceLock::new(),
             held_back: Mutex::default(),
+            handed: Mutex::default(),
             delivery: std::sync::OnceLock::new(),
             keyed,
             attention_changes,
@@ -2113,9 +2118,10 @@ impl MessagePrimitives {
             // seat or the sender never reads as not waiting in between. A repeat
             // withdraws again what an earlier attempt left open.
             let replace = |spec: &AwaitingReplySpec| -> Result<(), String> {
-                if let (true, Some(subject)) = (spec.kind == awaiting::STALL, &spec.subject) {
-                    let keep = awaiting::record_name(&spec.message);
-                    awaiting.end_stalls(std::slice::from_ref(subject), Some(&keep), "replaced by a newer stall about the seat", now)?;
+                let about_seat = [awaiting::STALL, awaiting::QUESTION].contains(&&*spec.kind);
+                if let (true, Some(subject)) = (about_seat, &spec.subject) {
+                    let (keep, subject) = (awaiting::record_name(&spec.message), std::slice::from_ref(subject));
+                    awaiting.end_about(&spec.kind, subject, Some(&keep), "replaced by a newer stall about the seat", now)?;
                 }
                 if let Some(older) = &superseded {
                     awaiting.withdraw(older, &spec.sender, &format!("superseded by {}", spec.message.name), now)?;
@@ -3044,6 +3050,21 @@ impl flotilla_messaging::EngineMessages for MessagePrimitives {
     }
     fn inbox_changes(&self) -> Result<futures::stream::BoxStream<'static, flotilla_messaging::InboxChange>, ResourceError> {
         MessagePrimitives::inbox_changes(self)
+    }
+    async fn end_questions(&self, namespace: &str, seats: &[String], reason: &str) -> Result<Vec<String>, String> {
+        MessagePrimitives::end_questions(self, namespace, seats, reason).await
+    }
+    fn open_questions(&self) -> Result<Vec<flotilla_messaging::SessionQuestion>, String> {
+        MessagePrimitives::open_questions(self)
+    }
+    fn outside_session(&self, session: &Address) -> Result<Option<flotilla_messaging::OutsideSession>, String> {
+        MessagePrimitives::outside_session(self, session)
+    }
+    fn asked_session(&self, message: &Address) -> Result<flotilla_messaging::AskedSession, String> {
+        MessagePrimitives::asked_session(self, message)
+    }
+    async fn listening(&self, message: &Address) -> bool {
+        MessagePrimitives::listening(self, message).await
     }
     fn charter_notices(self: Arc<Self>, namespace: &str) -> Box<dyn flotilla_messaging::CharterNotices> {
         Box::new(EngineCharterNotices { primitives: self, namespace: namespace.to_owned() })

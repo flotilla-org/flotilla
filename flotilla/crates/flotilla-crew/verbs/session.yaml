@@ -1,0 +1,9 @@
+# yaml-language-server: $schema=../../../verbs/verbs.schema.json
+- verb: session.wait
+  label: Wait for news
+  help: "Wait for messages to you: a convoy you started ended, asks a question or cannot be placed yet, someone wrote to you, or a reply came. Returns at once when some wait, oldest first. Name those you have read in the next call's `received`; one you do not name comes again, marked `again`. Where `needs_answer` holds an address, answer with message_answer on that address"
+  picks: one
+- verb: session.send
+  label: Send to session
+  help: Send an agent session flotilla did not start a message, as yourself; it reads it with its next wait
+  picks: one

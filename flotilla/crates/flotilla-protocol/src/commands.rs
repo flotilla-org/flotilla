@@ -1500,6 +1500,12 @@ pub enum CommandAction {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         namespace: Option<String>,
     },
+    /// Asks a session's home whether a wait of the session was handed `message`, in that session's
+    /// inbox, or the session took it (#5459): `Ok` when so, else an error. A convoy's home asks it
+    /// once about a question, to know whether anyone was listening.
+    QuerySessionHanded {
+        message: String,
+    },
     /// The person acknowledges a message in one of their role inboxes: their receipt.
     PersonAcknowledge {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1686,6 +1692,7 @@ impl Command {
             CommandAction::ResourceReconcileNow { .. } => "reconcile resource now",
             CommandAction::InvokeVerb { .. } => "invoke verb",
             CommandAction::PersonInbox { .. } => "list the person's inbox",
+            CommandAction::QuerySessionHanded { .. } => "ask whether a session was handed a message",
             CommandAction::PersonAcknowledge { .. } => "acknowledge a message",
             CommandAction::PersonAnswer { .. } => "answer a message",
             CommandAction::ResourceStatusPatch { .. } => "patch resource status",

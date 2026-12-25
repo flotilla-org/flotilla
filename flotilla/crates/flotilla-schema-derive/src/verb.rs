@@ -3,7 +3,8 @@
 //! The type carries `#[verb(name = "...", subject = "...", effect = "...")]`, optionally with
 //! `invocation`, `idempotent`, `set`, `result = "kind"`, `crew(own, started, project, supervised)`,
 //! the ways a crew caller may reach the verb's subjects (#4967), `crew_only`, a verb only a crew runs, and `here`, a verb run where the
-//! caller connects rather than at its subject's home (#4967); each
+//! caller connects rather than at its subject's home (#4967), `own_session`, a verb on the session that calls
+//! it, and `outside = "verb"`, the verb a session flotilla did not start runs instead (#5459); each
 //! named field is a parameter, described by its doc comment, typed by its Rust type through `Param`,
 //! and refined by
 //! `#[param(text)]`, `#[param(options("a", "b"))]`, `#[param(subject = "kind")]` and
@@ -24,6 +25,8 @@ struct VerbAttrs {
     crew: Vec<TokenStream>,
     crew_only: bool,
     here: bool,
+    own_session: bool,
+    outside: Option<LitStr>,
 }
 
 fn verb_attrs(input: &DeriveInput) -> syn::Result<VerbAttrs> {
@@ -37,7 +40,7 @@ fn verb_attrs(input: &DeriveInput) -> syn::Result<VerbAttrs> {
     let (mut name, mut subject, mut effect, mut invocation, mut idempotent, mut set, mut result) =
         (None, None, None, false, false, false, None);
     let mut crew = Vec::new();
-    let (mut crew_only, mut here) = (false, false);
+    let (mut crew_only, mut here, mut own_session, mut outside) = (false, false, false, None);
     attr.parse_nested_meta(|meta| {
         if meta.path.is_ident("name") {
             name = Some(meta.value()?.parse::<LitStr>()?);
@@ -61,6 +64,10 @@ fn verb_attrs(input: &DeriveInput) -> syn::Result<VerbAttrs> {
             result = Some(meta.value()?.parse::<LitStr>()?);
         } else if meta.path.is_ident("here") {
             here = true;
+        } else if meta.path.is_ident("own_session") {
+            own_session = true;
+        } else if meta.path.is_ident("outside") {
+            outside = Some(meta.value()?.parse::<LitStr>()?);
         } else if meta.path.is_ident("crew_only") {
             crew_only = true;
         } else if meta.path.is_ident("crew") {
@@ -71,13 +78,16 @@ fn verb_attrs(input: &DeriveInput) -> syn::Result<VerbAttrs> {
                     Some("project") => quote!(Project),
                     Some("supervised") => quote!(Supervised),
                     Some("inbox") => quote!(Inbox),
-                    _ => return Err(grant.error("a crew grant is own, started, project, supervised or inbox")),
+                    Some("any") => quote!(Any),
+                    _ => return Err(grant.error("a crew grant is own, started, project, supervised, inbox or any")),
                 };
                 crew.push(quote!(::flotilla_verbs::CrewGrant::#variant));
                 Ok(())
             })?;
         } else {
-            return Err(meta.error("#[verb] accepts name, subject, effect, invocation, idempotent, set, result, crew, crew_only and here"));
+            return Err(meta.error(
+                "#[verb] accepts name, subject, effect, invocation, idempotent, set, result, crew, crew_only, here, own_session and outside",
+            ));
         }
         Ok(())
     })?;
@@ -102,6 +112,8 @@ fn verb_attrs(input: &DeriveInput) -> syn::Result<VerbAttrs> {
         crew,
         crew_only,
         here,
+        own_session,
+        outside,
     })
 }
 
@@ -198,7 +210,11 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
     };
     let ident = &input.ident;
     let (implementation, ty, clause) = input.generics.split_for_impl();
-    let VerbAttrs { name, subject, effect, invocation, idempotent, set, result, crew, crew_only, here } = attrs;
+    let VerbAttrs { name, subject, effect, invocation, idempotent, set, result, crew, crew_only, here, own_session, outside } = attrs;
+    let outside = match outside {
+        Some(verb) => quote!(::core::option::Option::Some(#verb)),
+        None => quote!(::core::option::Option::None),
+    };
     let subject = kind_path(&subject);
     let result = match result {
         Some(kind) => {
@@ -221,6 +237,8 @@ pub(crate) fn expand(input: &DeriveInput) -> syn::Result<TokenStream> {
                     crew: ::std::vec![#(#crew),*],
                     crew_only: #crew_only,
                     here: #here,
+                    own_session: #own_session,
+                    outside: #outside,
                     params: ::std::vec![#(#params),*],
                 }
             }

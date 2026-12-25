@@ -44,6 +44,10 @@ use flotilla_state_machines::{
 /// The record kind of a stall: a Reply-expectation message about a seat or convoy.
 pub const STALL: &str = flotilla_resources::STALL_KIND;
 
+/// The record kind of a question a crew asks the session that started its convoy (#5459): about
+/// the asking seat, beside the seat's stall record.
+pub const QUESTION: &str = flotilla_resources::QUESTION_KIND;
+
 /// A declared stall's reason as its record stores it.
 pub fn stored_reason(reason: flotilla_protocol::StallReason) -> StoredStallReason {
     use flotilla_protocol::StallReason;
@@ -56,7 +60,7 @@ pub fn stored_reason(reason: flotilla_protocol::StallReason) -> StoredStallReaso
     }
 }
 
-fn read_reason(reason: StoredStallReason) -> flotilla_protocol::StallReason {
+pub(super) fn read_reason(reason: StoredStallReason) -> flotilla_protocol::StallReason {
     use flotilla_protocol::StallReason;
     match reason {
         StoredStallReason::Infra => StallReason::Infra,
@@ -77,7 +81,7 @@ pub fn stored_disposition(disposition: flotilla_protocol::StallProposedDispositi
     }
 }
 
-fn read_disposition(disposition: ProposedDisposition) -> flotilla_protocol::StallProposedDisposition {
+pub(super) fn read_disposition(disposition: ProposedDisposition) -> flotilla_protocol::StallProposedDisposition {
     use flotilla_protocol::StallProposedDisposition;
     match disposition {
         ProposedDisposition::Resume => StallProposedDisposition::Resume,
@@ -329,11 +333,24 @@ impl AwaitingReplies {
     /// Whether any stall record homed here is open, or cannot be read and may be: what lets a
     /// caller skip [`Self::end_stalls`].
     pub fn any_open_stall(&self) -> Result<bool, String> {
+        self.any_open(STALL)
+    }
+
+    /// Whether any record of `kind` homed here is open, or cannot be read and may be.
+    pub fn any_open(&self, kind: &str) -> Result<bool, String> {
         let read = self.open.read().map_err(|error| error.to_string())?;
         let records = read.every::<Resource<AwaitingReply>>(&self.home_name);
         let mut read = records.found.iter();
         Ok(!records.unreadable.is_empty()
-            || read.any(|record| record.value.label() == AwaitingReplyLabel::Open && record.value.spec().kind == STALL))
+            || read.any(|record| record.value.label() == AwaitingReplyLabel::Open && record.value.spec().kind == kind))
+    }
+
+    /// The open records of `kind` homed here.
+    pub fn open_of_kind(&self, kind: &str) -> Result<Vec<Resource<AwaitingReply>>, String> {
+        let read = self.open.read().map_err(|error| error.to_string())?;
+        let found = read.every::<Resource<AwaitingReply>>(&self.home_name).found.into_iter();
+        let open = found.filter(|record| record.value.label() == AwaitingReplyLabel::Open && record.value.spec().kind == kind);
+        Ok(open.map(|record| Resource::clone(&record.value)).collect())
     }
 
     /// Withdraws the open stall records homed here about any of `subjects`,
@@ -342,12 +359,25 @@ impl AwaitingReplies {
     /// no longer. Each sender withdraws its own record. Returns the records
     /// withdrawn; one that fails does not stop the others.
     pub fn end_stalls(&self, subjects: &[Address], keep: Option<&str>, reason: &str, now: Timestamp) -> Result<Vec<String>, String> {
+        self.end_about(STALL, subjects, keep, reason, now)
+    }
+
+    /// Withdraws the open records of `kind` homed here about any of `subjects`, but `keep`, as
+    /// [`Self::end_stalls`] does the stalls'.
+    pub fn end_about(
+        &self,
+        kind: &str,
+        subjects: &[Address],
+        keep: Option<&str>,
+        reason: &str,
+        now: Timestamp,
+    ) -> Result<Vec<String>, String> {
         let read = self.open.read().map_err(|error| error.to_string())?;
         let mut ended: BTreeMap<String, Address> = BTreeMap::new();
         for subject in subjects {
             let about = read.query_at::<_, Resource<AwaitingReply>>(&AwaitingReplySpec::open_by_subject(subject), &self.home_name);
             for record in about.map_err(|error| error.to_string())? {
-                if record.value.spec().kind == STALL && Some(record.name.as_str()) != keep {
+                if record.value.spec().kind == kind && Some(record.name.as_str()) != keep {
                     ended.insert(record.name, record.value.spec().sender.clone());
                 }
             }

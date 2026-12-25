@@ -5897,6 +5897,7 @@ impl InProcessDaemon {
                     CommandValue::ImageBuild(Box::new(report))
                 })
             }
+            CommandAction::QuerySessionHanded { message } => Some(self.session_handed(message)),
             CommandAction::QueryCrewCapabilities { context } => {
                 answer(self.crew.query_capabilities(context).await, |card| CommandValue::CrewCapabilities { card })
             }
@@ -6209,6 +6210,7 @@ impl InProcessDaemon {
     }
 }
 mod person_inbox;
+mod session_inbox;
 
 #[async_trait]
 impl executor_actions::ExecutorActionPort for InProcessDaemon {

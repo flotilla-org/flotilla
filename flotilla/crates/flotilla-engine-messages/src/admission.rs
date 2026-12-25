@@ -14,6 +14,11 @@ use flotilla_state_machines::machines::message::{
 /// once this runs out (owner ruling 4, 2026-10-19).
 pub const UNBOUND_AFTER: chrono::Duration = chrono::Duration::hours(24);
 
+/// How long a message to a session flotilla did not start waits while the session has no
+/// connection (#5459): an agent's app may be closed for days, and nothing it was sent is lost by
+/// then.
+pub const SESSION_UNBOUND_AFTER: chrono::Duration = chrono::Duration::days(30);
+
 /// `intent` as the engine stores it, naming the messages it answers and replaces by the
 /// references admission located for them.
 pub fn engine_spec(intent: &Intent, in_reply_to: Option<MessageRef>, supersedes: Option<MessageRef>) -> Result<MessageSpec, String> {
@@ -43,7 +48,11 @@ pub fn engine_spec(intent: &Intent, in_reply_to: Option<MessageRef>, supersedes:
         expectation,
         deadline: intent.deadline.as_ref().map(Timestamp::from_datetime),
         // A service answers a request now or not at all: one whose inbox is unbound is dropped.
-        unbound_after: if intent.request.is_some() { 0 } else { UNBOUND_AFTER.num_microseconds().expect("bounded") },
+        unbound_after: match (&intent.request, flotilla_resources::outside_session(&intent.inbox)) {
+            (Some(_), _) => 0,
+            (None, Some(_)) => SESSION_UNBOUND_AFTER.num_microseconds().expect("bounded"),
+            (None, None) => UNBOUND_AFTER.num_microseconds().expect("bounded"),
+        },
         delivery_condition: intent.delivery_condition.clone(),
         ..MessageSpec::new(intent.sender.clone(), intent.inbox.clone(), relation(intent.relation), body)
     })

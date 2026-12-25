@@ -34,7 +34,7 @@ fn a_verb_lists_as_the_example_tool() {
     let (tools, skipped) = Tools::new(&listing, &Context::default(), false);
     assert!(skipped.is_empty());
     assert_eq!(
-        tools.list(),
+        tools.list(false),
         [json!({
             "name": "convoy_abandon",
             "title": "Abandon convoy",
@@ -91,9 +91,9 @@ fn each_callable_verb_is_one_tool_that_calls_it(tc: hegel::TestCase) {
     names.sort();
     let distinct = names.len();
     names.dedup();
-    assert_eq!(tools.list().len(), names.len(), "one tool per tool name");
+    assert_eq!(tools.list(false).len(), names.len(), "one tool per tool name");
     assert_eq!(skipped.len(), distinct - names.len(), "each colliding verb is reported");
-    for tool in tools.list() {
+    for tool in tools.list(false) {
         let name = tool["name"].as_str().unwrap();
         assert!(!name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'), "{name}");
         let first = callable.iter().filter(|row| tool_name(row["name"].as_str().unwrap()) == name).min_by_key(|row| row["name"].as_str());
