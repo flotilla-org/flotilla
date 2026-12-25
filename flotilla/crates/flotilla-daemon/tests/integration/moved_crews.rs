@@ -367,7 +367,7 @@ async fn typed_after(daemon: &TestDaemon, typed: u64) {
 }
 
 /// Where message `name` stands as `daemon` shows it to a person, and what it says of that.
-async fn status(daemon: &TestDaemon, name: &str) -> (String, String) {
+pub(crate) async fn status(daemon: &TestDaemon, name: &str) -> (String, String) {
     let suffix = format!("/message:{name}");
     let row = daemon.wait_row("the message", "message", "", |row| text(row, "resource.name").ends_with(&suffix)).await;
     let shown =

@@ -10,8 +10,8 @@ mod socket {
     use axum::Router;
     use rigging_http_serve::{Caller, UnixServer};
 
-    /// The Local Endpoint, owner-only: it runs prompts, answers approvals and
-    /// starts feeders.
+    /// A Local Endpoint, owner-only: one runs prompts and answers approvals,
+    /// the other starts feeders.
     pub struct Endpoint(UnixServer);
 
     impl Endpoint {
@@ -37,7 +37,7 @@ mod pipe {
     use axum::Router;
     use rigging_http_serve::{Caller, PipeServer};
 
-    /// The Local Endpoint, for this account alone. `PipeServer` keeps a second
+    /// A Local Endpoint, for this account alone. `PipeServer` keeps a second
     /// pipe instance waiting: with one, two requests arriving together find
     /// every instance busy while the next is made, and reqwest does not retry
     /// that, so the second fails to send.
