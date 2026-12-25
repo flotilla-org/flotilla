@@ -41,15 +41,16 @@ class Shards(unittest.TestCase):
                     self.assertEqual(len(shards), count)
                     self.assertTrue(all(shards))
 
-    # A shard is over the even share by less than its last test, which went to the least of them.
+    # Each test went to the shard with the least, so without its last test, its shortest, no shard
+    # holds more than the least of them ends with.
     def test_the_recorded_times_even_the_shards_out(self):
         for seed in range(50):
             rng = random.Random(seed)
             times = {f"case_{number}": rng.choice([0.1, 1.0, 5.0, 60.0]) for number in range(rng.randint(8, 300))}
-            costs = [sum(times[test] for test in shard) for shard in rust_shard.deal(sorted(times), times, 8)]
+            shards = [[times[test] for test in shard] for shard in rust_shard.deal(sorted(times), times, 8)]
             with self.subTest(seed=seed):
-                self.assertLessEqual(max(costs), sum(costs) / 8 + max(times.values()))
-                self.assertLessEqual(max(costs) - min(costs), max(times.values()) + 1e-6)
+                least = min(map(sum, shards))
+                self.assertTrue(all(sum(shard) - min(shard) <= least + 1e-6 for shard in shards))
 
     # Without times no test is known to be longer, so the shards hold as many each.
     def test_untimed_tests_are_dealt_out_evenly(self):
