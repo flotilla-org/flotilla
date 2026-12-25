@@ -91,7 +91,7 @@ pub unsafe extern "C" fn cleat_session_close_default_view(session: *mut CleatSes
     let SessionBackend::Daemon(daemon) = &session.backend else {
         return false;
     };
-    daemon.view.connection.close_view(daemon.view.channel, crate::packet::DEFAULT_VIEW).is_ok()
+    daemon.view.connection.close_view(daemon.view.channel, cleat_protocol::packet::DEFAULT_VIEW).is_ok()
 }
 
 /// Close the view. Its attachment, other views and session handle stay open.
@@ -149,8 +149,8 @@ pub unsafe extern "C" fn cleat_view_set_role(view: *mut CleatView, role: u32, ta
         return false;
     };
     match role {
-        CLEAT_ROLE_CONTROLLER => view.view.set_role(crate::packet::ChannelRole::Controller, take),
-        CLEAT_ROLE_WATCHER => view.view.set_role(crate::packet::ChannelRole::Watcher, take),
+        CLEAT_ROLE_CONTROLLER => view.view.set_role(cleat_protocol::packet::ChannelRole::Controller, take),
+        CLEAT_ROLE_WATCHER => view.view.set_role(cleat_protocol::packet::ChannelRole::Watcher, take),
         _ => false,
     }
 }

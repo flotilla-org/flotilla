@@ -1256,6 +1256,7 @@ version = "0.1.0"
 dependencies = [
  "bitflags 2.13.2",
  "clap",
+ "cleat-protocol",
  "comfy-table",
  "hegeltest 0.48.1",
  "http",
@@ -1275,6 +1276,16 @@ dependencies = [
  "unicode-width 0.2.3",
  "uuid",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "cleat-protocol"
+version = "0.1.0"
+dependencies = [
+ "bitflags 2.13.2",
+ "postcard",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

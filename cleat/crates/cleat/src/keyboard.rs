@@ -1,13 +1,13 @@
 //! Structured keyboard identity and per-attachment ownership, independent of PTYs.
 use std::collections::BTreeMap;
 
-use crate::provider::{TerminalKey, TerminalKeyAction, TerminalKeyEvent, TerminalModifiers};
+use cleat_protocol::provider::{TerminalKey, TerminalKeyAction, TerminalKeyEvent, TerminalModifiers};
 
 pub(crate) fn functional_name(key: &TerminalKey) -> Option<String> {
     match key {
         TerminalKey::UnicodeScalar(_) => None,
         TerminalKey::Code(name) => Some(name.clone()),
-        TerminalKey::Named(crate::provider::TerminalNamedKey::Function(n)) => Some(format!("F{n}")),
+        TerminalKey::Named(cleat_protocol::provider::TerminalNamedKey::Function(n)) => Some(format!("F{n}")),
         TerminalKey::Named(key) => Some(format!("{key:?}")),
     }
 }

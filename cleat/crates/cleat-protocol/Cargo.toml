@@ -1,0 +1,12 @@
+[package]
+name = "cleat-protocol"
+version = "0.1.0"
+edition = "2021"
+description = "Cleat's messages, framing and screen state, shared by the daemon and its clients"
+license = "Apache-2.0 OR MIT"
+
+[dependencies]
+bitflags = {workspace = true, default-features = true, features = ["serde"]}
+postcard = {workspace = true, features = ["alloc"]}
+serde = {workspace = true, features = ["derive"]}
+serde_json = {workspace = true}

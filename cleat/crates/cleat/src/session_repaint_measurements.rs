@@ -4,7 +4,7 @@
 use std::{hint::black_box, time::Instant};
 
 use super::PacketTerminalRenderer;
-use crate::provider::{
+use cleat_protocol::provider::{
     TerminalCellWidth, TerminalRenderCell, TerminalRenderRow, TerminalRenderUpdate, TerminalRenderUpdateOp, TerminalRenderUpdateOpKind,
 };
 

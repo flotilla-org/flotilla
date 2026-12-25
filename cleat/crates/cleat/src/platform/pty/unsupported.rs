@@ -10,7 +10,7 @@ impl PtyChild {
         Err("PTY sessions are only supported on Unix".to_string())
     }
 
-    pub fn conpty(&self) -> Option<&crate::protocol::ConptyInfo> {
+    pub fn conpty(&self) -> Option<&cleat_protocol::protocol::ConptyInfo> {
         None
     }
 

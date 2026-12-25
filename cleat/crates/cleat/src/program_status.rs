@@ -1,68 +1,5 @@
 //! Session-owned OSC 7501 records. Parsing and validation belong to the VT engine.
-use serde::{Deserialize, Serialize};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ProgramState {
-    Idle,
-    Working,
-    Done,
-    Blocked,
-    Error,
-}
-
-impl ProgramState {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Idle => "idle",
-            Self::Working => "working",
-            Self::Done => "done",
-            Self::Blocked => "blocked",
-            Self::Error => "error",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ProgramStatusSource {
-    Osc7501,
-    Title,
-    Recognizer,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ProgramKind {
-    Permission,
-    Question,
-    Auth,
-}
-
-impl ProgramKind {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Permission => "permission",
-            Self::Question => "question",
-            Self::Auth => "auth",
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProgramStatusRecord {
-    /// Empty for the root record; scoped to the session containing this record.
-    pub id: String,
-    pub source: ProgramStatusSource,
-    pub state: ProgramState,
-    pub kind: Option<ProgramKind>,
-    pub progress: Option<u8>,
-    pub app: String,
-    pub msg: String,
-    pub title: String,
-    /// Unix milliseconds when this whole record was last replaced.
-    pub since: u64,
-}
+use cleat_protocol::program_status::{ProgramState, ProgramStatusRecord, ProgramStatusSource};
 
 #[derive(Default)]
 pub struct ProgramStatusStore {
@@ -121,7 +58,7 @@ pub struct ProgramStatusTracker(std::sync::Arc<std::sync::Mutex<TrackedProgramSt
 struct TrackedProgramStatus {
     store: ProgramStatusStore,
     generation: u64,
-    roles: Vec<crate::recognizer::Role>,
+    roles: Vec<cleat_protocol::recognizer::Role>,
 }
 impl ProgramStatusTracker {
     fn read<T>(&self, f: impl FnOnce(&TrackedProgramStatus) -> T) -> T {
@@ -136,14 +73,14 @@ impl ProgramStatusTracker {
     pub fn observations_since(
         &self,
         generation: Option<u64>,
-    ) -> Option<(u64, Vec<ProgramStatusRecord>, Vec<crate::recognizer::Role>, bool)> {
+    ) -> Option<(u64, Vec<ProgramStatusRecord>, Vec<cleat_protocol::recognizer::Role>, bool)> {
         self.read(|state| {
             (generation != Some(state.generation))
                 .then(|| (state.generation, state.store.records().to_vec(), state.roles.clone(), state.store.reported))
         })
     }
     /// Publish the status and roles from one evaluation at one subscription cut point.
-    pub fn publish_recognition(&self, record: Option<ProgramStatusRecord>, roles: Vec<crate::recognizer::Role>, clear: bool) {
+    pub fn publish_recognition(&self, record: Option<ProgramStatusRecord>, roles: Vec<cleat_protocol::recognizer::Role>, clear: bool) {
         let mut state = self.0.lock().unwrap_or_else(|p| p.into_inner());
         let mut changed = false;
         if let Some(record) = record {
@@ -163,7 +100,7 @@ impl ProgramStatusTracker {
             state.generation = state.generation.wrapping_add(1);
         }
     }
-    pub fn replace_roles(&self, roles: Vec<crate::recognizer::Role>) {
+    pub fn replace_roles(&self, roles: Vec<cleat_protocol::recognizer::Role>) {
         let mut state = self.0.lock().unwrap_or_else(|p| p.into_inner());
         if state.roles != roles {
             state.roles = roles;
@@ -276,6 +213,8 @@ pub fn strip_invisible_formatting(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    use cleat_protocol::program_status::ProgramKind;
+
     use super::*;
     fn record(id: &str, state: ProgramState, since: u64) -> ProgramStatusRecord {
         ProgramStatusRecord {
@@ -403,6 +342,8 @@ mod tests {
 
 #[cfg(test)]
 mod recognizer_tests {
+    use cleat_protocol::program_status::ProgramKind;
+
     use super::*;
     fn record(source: ProgramStatusSource, state: ProgramState) -> ProgramStatusRecord {
         ProgramStatusRecord {

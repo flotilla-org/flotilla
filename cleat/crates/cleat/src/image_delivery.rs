@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, Weak},
 };
 
-use crate::{
+use cleat_protocol::{
     packet::{ImageChunk, PacketFrame, RenderPacket, MSG_SESSION_IMAGE},
     provider::{TerminalImageResource, TerminalRenderUpdate},
 };
@@ -138,7 +138,7 @@ impl ImageTransfer {
     /// Address the render, sent after its images, to one view of the attachment.
     pub fn for_view(mut self, view: u32) -> Result<Self, String> {
         if let Some(render) = self.render.take() {
-            self.render = Some(crate::packet::ViewFrame::wrap(view, &render).map_err(|e| e.to_string())?);
+            self.render = Some(cleat_protocol::packet::ViewFrame::wrap(view, &render).map_err(|e| e.to_string())?);
         }
         Ok(self)
     }
@@ -153,7 +153,7 @@ impl ImageTransfer {
     pub fn complete(&self) -> bool {
         self.render.is_none()
     }
-    pub fn file_result(&mut self, result: crate::packet::ImageFileResult) -> Result<(), String> {
+    pub fn file_result(&mut self, result: cleat_protocol::packet::ImageFileResult) -> Result<(), String> {
         let image = self.images.front().ok_or("unexpected image file response")?;
         if !self.waiting || key(image) != (result.image_id, result.generation) {
             return Err("unexpected image file response".into());
@@ -178,8 +178,8 @@ impl ImageTransfer {
                     self.waiting = true;
                     return PacketFrame::new(
                         channel,
-                        crate::packet::MSG_SESSION_IMAGE_FILE,
-                        &crate::packet::ImageFile {
+                        cleat_protocol::packet::MSG_SESSION_IMAGE_FILE,
+                        &cleat_protocol::packet::ImageFile {
                             image_id: image.image_id,
                             generation: image.generation,
                             len: image.bytes().len() as u64,
@@ -223,7 +223,7 @@ pub(crate) struct ImageReceiver {
     incoming_bytes: usize,
 }
 impl ImageReceiver {
-    pub fn file(&mut self, file: &crate::packet::ImageFile) -> bool {
+    pub fn file(&mut self, file: &cleat_protocol::packet::ImageFile) -> bool {
         let id = (file.image_id, file.generation);
         let Ok(len) = usize::try_from(file.len) else { return false };
         if self.partial.is_some()
@@ -304,7 +304,7 @@ impl ImageReceiver {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::packet::MSG_SESSION_RENDER;
+    use cleat_protocol::packet::MSG_SESSION_RENDER;
     fn bundle(generation: u64, size: usize) -> RenderBundle {
         let image = Arc::new(RetainedImage { image_id: 7, generation, backing: ImageBacking::Bytes(vec![generation as u8; size]) });
         RenderBundle::live(
@@ -320,7 +320,7 @@ mod tests {
         let mut chunks = 0;
         let mut images = Vec::new();
         while let Some(frame) = transfer.next(3).unwrap() {
-            assert!(frame.payload.len() < crate::packet::MAX_PACKET_PAYLOAD_LEN);
+            assert!(frame.payload.len() < cleat_protocol::packet::MAX_PACKET_PAYLOAD_LEN);
             if frame.msg_type == MSG_SESSION_IMAGE {
                 receiver.chunk(frame.decode().unwrap()).unwrap();
                 chunks += 1;
@@ -359,7 +359,8 @@ mod tests {
     #[test]
     fn local_offer_is_shared_without_pixel_chunks_and_failure_falls_back() {
         let original = bundle(1, 17);
-        let retained = RetainedImage::from_owned(crate::provider::TerminalImageBytes { image_id: 7, generation: 1, bytes: vec![1; 17] });
+        let retained =
+            RetainedImage::from_owned(cleat_protocol::provider::TerminalImageBytes { image_id: 7, generation: 1, bytes: vec![1; 17] });
         let original_path = retained.backing.path().unwrap().to_path_buf();
         let mut receivers = [ImageReceiver::default(), ImageReceiver::default()];
         for receiver in &mut receivers {
@@ -367,12 +368,12 @@ mod tests {
                 ImageTransfer::new(3, RenderBundle::live(original.packet.update.clone(), vec![retained.clone()]), &mut HashSet::new())
                     .unwrap();
             let offer = transfer.next(3).unwrap().unwrap();
-            assert_eq!(offer.msg_type, crate::packet::MSG_SESSION_IMAGE_FILE);
+            assert_eq!(offer.msg_type, cleat_protocol::packet::MSG_SESSION_IMAGE_FILE);
             assert!(transfer.next(3).unwrap().is_none());
             assert!(!transfer.complete());
-            let file = offer.decode::<crate::packet::ImageFile>().unwrap();
+            let file = offer.decode::<cleat_protocol::packet::ImageFile>().unwrap();
             assert!(receiver.file(&file));
-            transfer.file_result(crate::packet::ImageFileResult { image_id: 7, generation: 1, acquired: true }).unwrap();
+            transfer.file_result(cleat_protocol::packet::ImageFileResult { image_id: 7, generation: 1, acquired: true }).unwrap();
             assert_eq!(transfer.next(3).unwrap().unwrap().msg_type, MSG_SESSION_RENDER);
             receiver.commit(&original.packet.update.image_resources).unwrap();
         }
@@ -381,10 +382,11 @@ mod tests {
         let first = receivers[0].commit(&original.packet.update.image_resources).unwrap();
         receivers[1] = ImageReceiver::default();
         assert_eq!(first[0].bytes(), &[1; 17]);
-        let retained = RetainedImage::from_owned(crate::provider::TerminalImageBytes { image_id: 7, generation: 1, bytes: vec![1; 17] });
+        let retained =
+            RetainedImage::from_owned(cleat_protocol::provider::TerminalImageBytes { image_id: 7, generation: 1, bytes: vec![1; 17] });
         let mut transfer = ImageTransfer::new(3, RenderBundle::live(original.packet.update, vec![retained]), &mut HashSet::new()).unwrap();
         transfer.next(3).unwrap();
-        transfer.file_result(crate::packet::ImageFileResult { image_id: 7, generation: 1, acquired: false }).unwrap();
+        transfer.file_result(cleat_protocol::packet::ImageFileResult { image_id: 7, generation: 1, acquired: false }).unwrap();
         assert_eq!(transfer.next(3).unwrap().unwrap().msg_type, MSG_SESSION_IMAGE);
     }
 
@@ -441,7 +443,7 @@ mod tests {
                 assert_eq!(unsafe { libc::shm_unlink(name.as_ptr()) }, -1, "engine must consume the original shm name");
             }
             drop(file);
-            let update = source.render_update(crate::provider::DirtyState::Full).unwrap();
+            let update = source.render_update(cleat_protocol::provider::DirtyState::Full).unwrap();
             assert_eq!(update.image_resources.len(), 1);
             let mut capture = CaptureImages::default();
             let assets = capture
@@ -451,9 +453,11 @@ mod tests {
             assert_eq!(assets[0].bytes(), &bytes);
             let mut receiver = ImageReceiver::default();
             let mut transfer = ImageTransfer::new(3, RenderBundle::live(update.clone(), assets), &mut HashSet::new()).unwrap();
-            let offer = transfer.next(3).unwrap().unwrap().decode::<crate::packet::ImageFile>().unwrap();
+            let offer = transfer.next(3).unwrap().unwrap().decode::<cleat_protocol::packet::ImageFile>().unwrap();
             assert!(receiver.file(&offer));
-            transfer.file_result(crate::packet::ImageFileResult { image_id: 7, generation: offer.generation, acquired: true }).unwrap();
+            transfer
+                .file_result(cleat_protocol::packet::ImageFileResult { image_id: 7, generation: offer.generation, acquired: true })
+                .unwrap();
             drop(transfer);
             assert_eq!(receiver.commit(&update.image_resources).unwrap()[0].bytes(), &bytes);
         }
@@ -476,7 +480,7 @@ mod tests {
 #[cfg(test)]
 mod virtual_declaration_tests {
     use super::*;
-    use crate::provider::{TerminalImagePlacement, TerminalVirtualPlacement};
+    use cleat_protocol::provider::{TerminalImagePlacement, TerminalVirtualPlacement};
 
     // #317: capability opt-in is atomic with the corresponding render generation.
     // Without opt-in, unseen declarations cause neither packets nor pixel transfers.
@@ -520,7 +524,11 @@ mod virtual_declaration_tests {
                     } else {
                         assert_eq!(
                             frame.msg_type,
-                            if opt_in { crate::packet::MSG_SESSION_RENDER_VIRTUAL } else { crate::packet::MSG_SESSION_RENDER }
+                            if opt_in {
+                                cleat_protocol::packet::MSG_SESSION_RENDER_VIRTUAL
+                            } else {
+                                cleat_protocol::packet::MSG_SESSION_RENDER
+                            }
                         );
                         if !opt_in {
                             let mut legacy = update.clone();
@@ -528,7 +536,8 @@ mod virtual_declaration_tests {
                             if !visible {
                                 legacy.image_resources.clear();
                             }
-                            let expected = PacketFrame::new(3, crate::packet::MSG_SESSION_RENDER, &RenderPacket::live(legacy)).unwrap();
+                            let expected =
+                                PacketFrame::new(3, cleat_protocol::packet::MSG_SESSION_RENDER, &RenderPacket::live(legacy)).unwrap();
                             assert_eq!(frame.payload, expected.payload);
                         }
                         break RenderPacket::decode_frame(&frame).unwrap();

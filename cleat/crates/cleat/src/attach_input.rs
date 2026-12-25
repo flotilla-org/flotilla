@@ -1,6 +1,6 @@
 //! Incremental terminal decoding followed by attachment-local command matching.
 //! Neither transport reads nor bracketed paste fragments are input operations.
-use crate::provider::{TerminalKey, TerminalKeyAction, TerminalKeyEvent, TerminalModifiers, TerminalNamedKey};
+use cleat_protocol::provider::{TerminalKey, TerminalKeyAction, TerminalKeyEvent, TerminalModifiers, TerminalNamedKey};
 
 const PASTE_LIMIT: usize = 1024 * 1024;
 const PASTE_END: &[u8] = b"\x1b[201~";
@@ -32,7 +32,7 @@ pub(crate) enum Action {
     Command(Command),
     Hint(&'static str),
     Focus(bool),
-    Mouse(crate::provider::TerminalMouseEvent),
+    Mouse(cleat_protocol::provider::TerminalMouseEvent),
 }
 
 pub(crate) struct InputDecoder {
@@ -43,7 +43,7 @@ pub(crate) struct InputDecoder {
     discard_escape: bool,
     keyboard_flags: u32,
     mouse: crate::attach_mouse::MouseMode,
-    forwarded_buttons: Vec<crate::provider::TerminalMouseEvent>,
+    forwarded_buttons: Vec<cleat_protocol::provider::TerminalMouseEvent>,
     forwarded_keys: Vec<TerminalKeyEvent>,
     paste: Option<Vec<u8>>,
     paste_tail: Vec<u8>,
@@ -264,8 +264,8 @@ impl InputDecoder {
         actions
     }
 
-    fn mouse_event(&mut self, mut event: crate::provider::TerminalMouseEvent, actions: &mut Vec<Action>) {
-        use crate::provider::{TerminalMouseButton as Button, TerminalMouseButtons as Buttons, TerminalMouseEventKind as Kind};
+    fn mouse_event(&mut self, mut event: cleat_protocol::provider::TerminalMouseEvent, actions: &mut Vec<Action>) {
+        use cleat_protocol::provider::{TerminalMouseButton as Button, TerminalMouseButtons as Buttons, TerminalMouseEventKind as Kind};
         if (self.armed || self.panning) && event.kind != Kind::Release {
             return;
         }
@@ -303,8 +303,8 @@ impl InputDecoder {
 
     fn release_forwarded(&mut self, actions: &mut Vec<Action>) {
         for mut event in self.forwarded_buttons.drain(..) {
-            event.kind = crate::provider::TerminalMouseEventKind::Release;
-            event.buttons = crate::provider::TerminalMouseButtons::empty();
+            event.kind = cleat_protocol::provider::TerminalMouseEventKind::Release;
+            event.buttons = cleat_protocol::provider::TerminalMouseButtons::empty();
             event.modifiers = TerminalModifiers::empty();
             actions.push(Action::Mouse(event));
         }
@@ -634,7 +634,7 @@ mod keyboard_tests {
 #[cfg(test)]
 mod mouse_tests {
     use super::*;
-    use crate::provider::{TerminalMouseButtons as Buttons, TerminalMouseEventKind as Kind};
+    use cleat_protocol::provider::{TerminalMouseButtons as Buttons, TerminalMouseEventKind as Kind};
     #[test]
     fn fragmented_negotiation_chords_and_pan_release() {
         let bytes = b"\x1b[6;20;10t\x1b[?1016;2$y\x1b[?1016;1$y\x1b[<0;16;26M\x1b[<2;16;26M\x1b[<0;16;26m";

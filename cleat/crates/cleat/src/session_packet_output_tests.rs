@@ -2,10 +2,11 @@
 use std::{os::unix::net::UnixStream, sync::atomic::AtomicUsize};
 
 use super::*;
+use cleat_protocol::provider::TerminalImageResource;
+
 use crate::{
     image_backing::{ImageBacking, RetainedImage},
     image_delivery::{Image, ImageReceiver},
-    provider::TerminalImageResource,
 };
 
 fn image() -> Image {
@@ -34,7 +35,7 @@ fn channel(id: u32, image: Image) -> PacketSessionChannel {
         identity: Default::default(),
         views_protocol: false,
         views: BTreeMap::from([(
-            crate::packet::DEFAULT_VIEW,
+            cleat_protocol::packet::DEFAULT_VIEW,
             PacketView::new(ChannelRole::Watcher, ChannelRole::Watcher, None, RenderCredit::new(Some(1), 1)),
         )]),
         live: RenderCredit::new(None, 1),
@@ -122,7 +123,9 @@ fn benchmark_image_fallback() {
                         .unwrap();
                 }
                 match frame.msg_type {
-                    crate::packet::MSG_SESSION_IMAGE => receivers.entry(frame.channel).or_default().chunk(frame.decode().unwrap()).unwrap(),
+                    cleat_protocol::packet::MSG_SESSION_IMAGE => {
+                        receivers.entry(frame.channel).or_default().chunk(frame.decode().unwrap()).unwrap()
+                    }
                     MSG_SESSION_RENDER => {
                         let render: RenderPacket = frame.decode().unwrap();
                         let images = receivers.entry(frame.channel).or_default().commit(&render.update.image_resources).unwrap();
@@ -193,7 +196,7 @@ fn image_prefetch_is_bounded_and_rotates_across_service_passes() {
         let mut bytes = client.pending_output.as_slice().to_vec();
         client.pending_output = PendingOutput::new();
         while let Some(frame) = PacketFrame::read_from_buffer(&mut bytes).unwrap() {
-            assert_eq!(frame.msg_type, crate::packet::MSG_SESSION_IMAGE);
+            assert_eq!(frame.msg_type, cleat_protocol::packet::MSG_SESSION_IMAGE);
             *counts.entry(frame.channel).or_default() += 1;
         }
         let min = (1..=12).map(|id| *counts.get(&id).unwrap_or(&0)).min().unwrap();
@@ -234,14 +237,14 @@ fn ready_assets_remain_writable_work_but_file_ack_waits_do_not() {
     let (mut client, _peer) = client(1, 1, &image());
     assert!(client.pending_output.is_empty());
     assert!(client.has_pending_output());
-    let image = RetainedImage::from_owned(crate::provider::TerminalImageBytes { image_id: 1, generation: 1, bytes: vec![1; 4] });
+    let image = RetainedImage::from_owned(cleat_protocol::provider::TerminalImageBytes { image_id: 1, generation: 1, bytes: vec![1; 4] });
     let mut ch = channel(1, image);
     ch.image_transfers = ch.image_transfers.drain(..).map(|t| t.local_files(true)).collect();
     client.channels.insert(1, ch);
     client.queue_image_frames(|| Duration::ZERO).unwrap();
     assert_eq!(
         PacketFrame::read(&mut std::io::Cursor::new(client.pending_output.as_slice())).unwrap().msg_type,
-        crate::packet::MSG_SESSION_IMAGE_FILE
+        cleat_protocol::packet::MSG_SESSION_IMAGE_FILE
     );
     client.pending_output = PendingOutput::new();
     assert!(!client.has_pending_output());
@@ -252,7 +255,7 @@ fn ready_assets_remain_writable_work_but_file_ack_waits_do_not() {
         .image_transfers
         .front_mut()
         .unwrap()
-        .file_result(crate::packet::ImageFileResult { image_id: 1, generation: 1, acquired: true })
+        .file_result(cleat_protocol::packet::ImageFileResult { image_id: 1, generation: 1, acquired: true })
         .unwrap();
     assert!(client.has_pending_output());
     client.queue_image_frames(|| Duration::ZERO).unwrap();

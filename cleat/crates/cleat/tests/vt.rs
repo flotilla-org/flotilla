@@ -1,11 +1,11 @@
+use cleat::vt::{passthrough::PassthroughVtEngine, ClientCapabilities, ColorLevel, VtEngine};
 #[cfg(feature = "ghostty-vt")]
-use cleat::provider::{
+use cleat_protocol::provider::{
     DirtyState, TerminalRenderUpdateOpKind, TerminalStyleColorTag, TerminalViewportKind, ViewportCommand, ViewportCommandOutcome,
     TERMINAL_IMAGE_PLACEMENT_VIRTUAL,
 };
-use cleat::vt::{passthrough::PassthroughVtEngine, ClientCapabilities, ColorLevel, VtEngine};
 #[cfg(feature = "ghostty-vt")]
-use cleat::vt::{MouseReportFormat, MouseTrackingMode};
+use cleat_protocol::vt::{MouseReportFormat, MouseTrackingMode};
 
 mod vt_contracts;
 
@@ -163,7 +163,7 @@ fn vt_ghostty_screen_grid_captures_cell_text() {
 #[cfg(feature = "ghostty-vt")]
 #[test]
 fn vt_ghostty_screen_grid_captures_bold_style() {
-    use cleat::vt::CellFlags;
+    use cleat_protocol::vt::CellFlags;
 
     let mut engine = cleat::vt::ghostty::GhosttyVtEngine::new(40, 5);
 
@@ -209,7 +209,7 @@ fn vt_ghostty_screen_grid_refreshes_clean_cached_cursor_position() {
 #[cfg(feature = "ghostty-vt")]
 #[test]
 fn vt_ghostty_screen_grid_reports_cursor_blink_policy() {
-    use cleat::vt::CursorStyle;
+    use cleat_protocol::vt::CursorStyle;
 
     let mut engine = cleat::vt::ghostty::GhosttyVtEngine::new(40, 5);
 
@@ -247,7 +247,7 @@ fn vt_passthrough_screen_grid_returns_error() {
 #[cfg(feature = "ghostty-vt")]
 #[test]
 fn vt_ghostty_screen_grid_wide_chars_not_doubled_in_row_text() {
-    use cleat::vt::CellWidth;
+    use cleat_protocol::vt::CellWidth;
 
     let mut engine = cleat::vt::ghostty::GhosttyVtEngine::new(20, 3);
 
@@ -601,7 +601,7 @@ fn vt_ghostty_render_update_partial_emits_row_replace_ops_for_dirty_rows() {
 #[cfg(feature = "ghostty-vt")]
 #[test]
 fn vt_ghostty_screen_grid_resolves_explicit_fg_and_bg_colors() {
-    use cleat::vt::Rgb;
+    use cleat_protocol::vt::Rgb;
 
     let mut engine = cleat::vt::ghostty::GhosttyVtEngine::new(40, 5);
 
@@ -628,7 +628,7 @@ fn vt_ghostty_screen_grid_resolves_explicit_fg_and_bg_colors() {
 #[cfg(feature = "ghostty-vt")]
 #[test]
 fn vt_ghostty_snapshot_and_render_update_resolve_background_only_cells() {
-    use cleat::vt::Rgb;
+    use cleat_protocol::vt::Rgb;
 
     fn assert_background_only_cell(input: &[u8], expected: Rgb) {
         let mut engine = cleat::vt::ghostty::GhosttyVtEngine::new(4, 2);
@@ -654,7 +654,7 @@ fn vt_ghostty_snapshot_and_render_update_resolve_background_only_cells() {
 #[cfg(feature = "ghostty-vt")]
 #[test]
 fn vt_ghostty_screen_grid_uses_configured_default_colors() {
-    use cleat::vt::{Rgb, TerminalColors};
+    use cleat_protocol::vt::{Rgb, TerminalColors};
 
     let mut engine = cleat::vt::ghostty::GhosttyVtEngine::new_with_colors(
         4,
@@ -857,7 +857,7 @@ fn encode_paste_brackets_when_mode_2004_enabled() {
 }
 
 #[cfg(feature = "ghostty-vt")]
-fn relative_placement_update(virtual_parent: bool) -> cleat::provider::TerminalRenderUpdate {
+fn relative_placement_update(virtual_parent: bool) -> cleat_protocol::provider::TerminalRenderUpdate {
     let mut engine = cleat::vt::ghostty::GhosttyVtEngine::new(20, 8);
     engine.set_cell_size(10, 10).unwrap();
     engine.feed(b"\x1b[2;3H").unwrap();
@@ -897,11 +897,11 @@ fn vt_ghostty_unicode_widths_survive_reset_and_allow_explicit_legacy_mode() {
         engine.feed("\x1b[H☁️X".as_bytes()).unwrap();
         let grid = engine.screen_grid().unwrap();
         assert_eq!(grid.cell(0, 0).unwrap().graphemes, vec![0x2601, 0xfe0f]);
-        assert_eq!(grid.cell(0, 0).unwrap().width, cleat::vt::CellWidth::Wide);
+        assert_eq!(grid.cell(0, 0).unwrap().width, cleat_protocol::vt::CellWidth::Wide);
         assert_eq!(grid.cell(2, 0).unwrap().graphemes, vec!['X' as u32]);
     }
     engine.feed("\x1b[?2027l\x1b[2;1H☁️X".as_bytes()).unwrap();
     let grid = engine.screen_grid().unwrap();
-    assert_eq!(grid.cell(0, 1).unwrap().width, cleat::vt::CellWidth::Narrow);
+    assert_eq!(grid.cell(0, 1).unwrap().width, cleat_protocol::vt::CellWidth::Narrow);
     assert_eq!(grid.cell(1, 1).unwrap().graphemes, vec!['X' as u32]);
 }

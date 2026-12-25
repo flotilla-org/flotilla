@@ -14,6 +14,7 @@ use std::{
     sync::OnceLock,
 };
 
+use cleat_protocol::protocol::{ConptyInfo, ConptyKind};
 use windows_sys::{
     core::HRESULT,
     Win32::{
@@ -24,8 +25,6 @@ use windows_sys::{
         },
     },
 };
-
-use crate::protocol::{ConptyInfo, ConptyKind};
 
 /// Diagnostic override read from the daemon's environment when a session starts.
 /// `inbox` forces the kernel32 ConPTY; anything else (or unset) prefers the bundle.

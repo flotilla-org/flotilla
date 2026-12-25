@@ -38,7 +38,7 @@ pub(crate) struct RetainedImage {
     pub backing: ImageBacking,
 }
 impl RetainedImage {
-    pub fn from_owned(image: crate::provider::TerminalImageBytes) -> Arc<Self> {
+    pub fn from_owned(image: cleat_protocol::provider::TerminalImageBytes) -> Arc<Self> {
         Arc::new(Self { image_id: image.image_id, generation: image.generation, backing: ImageBacking::capture(&image.bytes) })
     }
     pub fn bytes(&self) -> &[u8] {

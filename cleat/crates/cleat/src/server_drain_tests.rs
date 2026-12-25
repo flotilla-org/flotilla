@@ -8,10 +8,9 @@ use std::{
 };
 
 use super::*;
-use crate::{
-    packet::{DirectoryDelta, PacketFrame, MSG_CONTROL_DIRECTORY_DELTA},
-    platform::ipc::{bind_session_listener, set_listener_nonblocking},
-};
+use cleat_protocol::packet::{DirectoryDelta, PacketFrame, MSG_CONTROL_DIRECTORY_DELTA};
+
+use crate::platform::ipc::{bind_session_listener, set_listener_nonblocking};
 
 struct OldDaemon {
     _lifetime: std::fs::File,

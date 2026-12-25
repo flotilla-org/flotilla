@@ -4,10 +4,9 @@ use std::{
     time::Duration,
 };
 
-use crate::{
-    kitty_output::base64,
-    program_status::{strip_invisible_formatting, ProgramStatusRecord, ProgramStatusSource},
-};
+use cleat_protocol::program_status::{ProgramStatusRecord, ProgramStatusSource};
+
+use crate::{kitty_output::base64, program_status::strip_invisible_formatting};
 
 /// Whole status snapshot sent on an opted-in, admitted foreground channel.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -182,11 +181,11 @@ fn encode(record: &ProgramStatusRecord) -> Option<Vec<u8>> {
         return None;
     }
     let state = match record.state {
-        crate::program_status::ProgramState::Idle => "idle",
-        crate::program_status::ProgramState::Working => "working",
-        crate::program_status::ProgramState::Done => "done",
-        crate::program_status::ProgramState::Blocked => "blocked",
-        crate::program_status::ProgramState::Error => "error",
+        cleat_protocol::program_status::ProgramState::Idle => "idle",
+        cleat_protocol::program_status::ProgramState::Working => "working",
+        cleat_protocol::program_status::ProgramState::Done => "done",
+        cleat_protocol::program_status::ProgramState::Blocked => "blocked",
+        cleat_protocol::program_status::ProgramState::Error => "error",
     };
     let mut out = format!("\x1b]7501;state={state}");
     if !record.id.is_empty() {
@@ -199,9 +198,9 @@ fn encode(record: &ProgramStatusRecord) -> Option<Vec<u8>> {
         out.push_str(&format!(
             ":kind={}",
             match kind {
-                crate::program_status::ProgramKind::Permission => "permission",
-                crate::program_status::ProgramKind::Question => "question",
-                crate::program_status::ProgramKind::Auth => "auth",
+                cleat_protocol::program_status::ProgramKind::Permission => "permission",
+                cleat_protocol::program_status::ProgramKind::Question => "question",
+                cleat_protocol::program_status::ProgramKind::Auth => "auth",
             }
         ));
     }
@@ -221,7 +220,9 @@ fn encode(record: &ProgramStatusRecord) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::program_status::{ProgramState, ProgramStatusTracker};
+    use cleat_protocol::program_status::ProgramState;
+
+    use crate::program_status::ProgramStatusTracker;
     fn record(id: &str, state: ProgramState, source: ProgramStatusSource) -> ProgramStatusRecord {
         ProgramStatusRecord {
             id: id.into(),

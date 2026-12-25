@@ -2,7 +2,7 @@
 use std::{ffi::c_void, ptr};
 
 use super::ghostty_ffi::*;
-use crate::provider::{TerminalKey, TerminalKeyAction, TerminalKeyEvent};
+use cleat_protocol::provider::{TerminalKey, TerminalKeyAction, TerminalKeyEvent};
 
 type Handle = *mut c_void;
 unsafe extern "C" {
@@ -303,10 +303,9 @@ fn key_code(name: &str) -> Result<u32, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        provider::{TerminalModifiers as Mods, TerminalNamedKey},
-        vt::{ghostty::GhosttyVtEngine, VtEngine},
-    };
+    use cleat_protocol::provider::{TerminalModifiers as Mods, TerminalNamedKey};
+
+    use crate::vt::{ghostty::GhosttyVtEngine, VtEngine};
     fn key(key: TerminalKey, action: TerminalKeyAction, modifiers: Mods) -> TerminalKeyEvent {
         TerminalKeyEvent {
             key,
@@ -375,15 +374,14 @@ mod tests {
 #[cfg(test)]
 mod rich_tests {
     use super::*;
-    use crate::{
-        provider::TerminalModifiers as Mods,
-        vt::{ghostty::GhosttyVtEngine, VtEngine},
-    };
+    use cleat_protocol::provider::TerminalModifiers as Mods;
+
+    use crate::vt::{ghostty::GhosttyVtEngine, VtEngine};
     #[test]
     fn remapped_functional_location_does_not_override_logical_key() {
         let mut vt = GhosttyVtEngine::new(80, 24);
         let mut event = TerminalKeyEvent {
-            key: TerminalKey::Named(crate::provider::TerminalNamedKey::Escape),
+            key: TerminalKey::Named(cleat_protocol::provider::TerminalNamedKey::Escape),
             physical_key: Some("CapsLock".into()),
             generated_text: None,
             action: TerminalKeyAction::Press,

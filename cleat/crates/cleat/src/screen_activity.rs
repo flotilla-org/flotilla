@@ -11,18 +11,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde::{Deserialize, Serialize};
+use cleat_protocol::screen_activity::ScreenActivity;
 
 pub(crate) const JSON_SCREEN_ACTIVITY_STABLE_AFTER: Duration = Duration::from_secs(1);
-
-/// Whether a session's rendered screen is changing within a stability window.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ScreenActivity {
-    Active,
-    #[default]
-    Stable,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ScreenActivitySnapshot {

@@ -4,16 +4,19 @@ use clap::{
     builder::{PossibleValuesParser, TypedValueParser},
     Args, CommandFactory, FromArgMatches, Parser, Subcommand,
 };
+use cleat_protocol::{
+    packet::ChannelRole,
+    program_status::ProgramState,
+    protocol::{AttachmentIdentity, AttachmentKind},
+    vt::VtEngineKind,
+};
 
 use crate::{
     http_uds,
     keys::encode_send_keys,
-    packet::ChannelRole,
-    program_status::ProgramState,
-    protocol::{AttachmentIdentity, AttachmentKind, WaitCondition, WaitStatus},
+    protocol::{WaitCondition, WaitStatus},
     runtime::{validate_runtime_name, RuntimeLayout, TerminalSize, AMBIENT_DAEMON_ENV, DEFAULT_DAEMON_NAME},
     server::{AttachOptions, DaemonInstance, EndBound, FallbackReason, SessionService, StartBound},
-    vt::VtEngineKind,
 };
 
 #[derive(Debug, Parser)]
@@ -1066,7 +1069,7 @@ fn execute_local(cli: Cli, service: &SessionService) -> ExecResult {
             let options = crate::session::SessionStartOptions {
                 record: record.enabled(),
                 initial_size: size.unwrap_or_default(),
-                colors: crate::vt::TerminalColors::default(),
+                colors: cleat_protocol::vt::TerminalColors::default(),
                 tags,
                 environment_policy: if env_clear {
                     crate::runtime::ChildEnvironmentPolicy::Declared
@@ -1747,7 +1750,7 @@ fn execute_expect(
     }
 }
 
-fn format_session_human(session: &crate::protocol::SessionInfo) -> String {
+fn format_session_human(session: &cleat_protocol::protocol::SessionInfo) -> String {
     if let Some(ref err) = session.error {
         return format!("{}\t<inspect failed: {}>", session.id, err);
     }
@@ -1773,10 +1776,10 @@ fn format_session_human(session: &crate::protocol::SessionInfo) -> String {
     fields.join("\t")
 }
 
-fn format_session_status(status: &crate::protocol::SessionStatus) -> &'static str {
+fn format_session_status(status: &cleat_protocol::protocol::SessionStatus) -> &'static str {
     match status {
-        crate::protocol::SessionStatus::Attached => "attached",
-        crate::protocol::SessionStatus::Detached => "detached",
+        cleat_protocol::protocol::SessionStatus::Attached => "attached",
+        cleat_protocol::protocol::SessionStatus::Detached => "detached",
     }
 }
 
@@ -1854,7 +1857,7 @@ fn run_list_watch_command(service: &SessionService, selectors: &[String], json: 
     }
 }
 
-fn format_directory_snapshot(snapshot: &crate::packet::DirectorySnapshot) -> String {
+fn format_directory_snapshot(snapshot: &cleat_protocol::packet::DirectorySnapshot) -> String {
     if snapshot.sessions.is_empty() {
         "snapshot\tempty".to_string()
     } else {
@@ -1862,7 +1865,7 @@ fn format_directory_snapshot(snapshot: &crate::packet::DirectorySnapshot) -> Str
     }
 }
 
-fn format_directory_delta(delta: &crate::packet::DirectoryDelta) -> String {
+fn format_directory_delta(delta: &cleat_protocol::packet::DirectoryDelta) -> String {
     let mut lines = Vec::new();
     lines.extend(delta.upserted.iter().map(|entry| format!("upsert\t{}", format_directory_entry(entry))));
     lines.extend(delta.removed_session_ids.iter().map(|id| format!("remove\t{id}")));
@@ -1873,7 +1876,7 @@ fn format_directory_delta(delta: &crate::packet::DirectoryDelta) -> String {
     }
 }
 
-fn format_directory_entry(entry: &crate::packet::DirectoryEntry) -> String {
+fn format_directory_entry(entry: &cleat_protocol::packet::DirectoryEntry) -> String {
     let mut fields = vec![
         entry.session_id.clone(),
         entry.state.clone(),
@@ -1897,8 +1900,8 @@ fn run_packets_command(service: &SessionService, id: &str, count: usize) -> Resu
 }
 
 fn render_packet_summaries(
-    mut client: crate::packet::PacketClient<crate::platform::ipc::SessionStream>,
-    directory: crate::packet::DirectorySnapshot,
+    mut client: cleat_protocol::packet::PacketClient<crate::platform::ipc::SessionStream>,
+    directory: cleat_protocol::packet::DirectorySnapshot,
     id: &str,
     count: usize,
 ) -> Result<Vec<String>, String> {
@@ -1907,7 +1910,9 @@ fn render_packet_summaries(
     }
     const DEBUG_CHANNEL: u32 = 1;
     // read-only probe: never steals input/resize authority from a real client
-    client.open_channel(DEBUG_CHANNEL, id, crate::packet::ChannelRole::Watcher).map_err(|err| format!("open packet channel: {err}"))?;
+    client
+        .open_channel(DEBUG_CHANNEL, id, cleat_protocol::packet::ChannelRole::Watcher)
+        .map_err(|err| format!("open packet channel: {err}"))?;
 
     let mut lines = Vec::with_capacity(count);
     let mut previous_modes = None;
@@ -1921,11 +1926,16 @@ fn render_packet_summaries(
     Ok(lines)
 }
 
-fn format_packet_summary(update: &crate::provider::TerminalRenderUpdate, previous_modes: Option<crate::vt::TerminalModeState>) -> String {
+fn format_packet_summary(
+    update: &cleat_protocol::provider::TerminalRenderUpdate,
+    previous_modes: Option<cleat_protocol::vt::TerminalModeState>,
+) -> String {
     let full_replace_ops =
-        update.ops.iter().filter(|op| op.kind == crate::provider::TerminalRenderUpdateOpKind::FullVisibleReplace).count();
-    let row_replace_ops = update.ops.iter().filter(|op| op.kind == crate::provider::TerminalRenderUpdateOpKind::RowReplace).count();
-    let scroll_copy_ops = update.ops.iter().filter(|op| op.kind == crate::provider::TerminalRenderUpdateOpKind::ScrollCopy).count();
+        update.ops.iter().filter(|op| op.kind == cleat_protocol::provider::TerminalRenderUpdateOpKind::FullVisibleReplace).count();
+    let row_replace_ops =
+        update.ops.iter().filter(|op| op.kind == cleat_protocol::provider::TerminalRenderUpdateOpKind::RowReplace).count();
+    let scroll_copy_ops =
+        update.ops.iter().filter(|op| op.kind == cleat_protocol::provider::TerminalRenderUpdateOpKind::ScrollCopy).count();
     let changed_rows: u16 = update.ops.iter().map(|op| op.row_count).sum();
     format!(
         "gen={} ops={} full={} rows={} scroll={} changed_rows={} mode_changes={} images={}/{}",
@@ -1941,7 +1951,7 @@ fn format_packet_summary(update: &crate::provider::TerminalRenderUpdate, previou
     )
 }
 
-fn format_mode_changes(previous: Option<crate::vt::TerminalModeState>, current: crate::vt::TerminalModeState) -> String {
+fn format_mode_changes(previous: Option<cleat_protocol::vt::TerminalModeState>, current: cleat_protocol::vt::TerminalModeState) -> String {
     let Some(previous) = previous else {
         return "initial".to_string();
     };
@@ -1977,7 +1987,7 @@ fn format_mode_changes(previous: Option<crate::vt::TerminalModeState>, current: 
     }
 }
 
-fn format_inspect_human(result: &crate::protocol::InspectResult) -> String {
+fn format_inspect_human(result: &cleat_protocol::protocol::InspectResult) -> String {
     use comfy_table::{presets::NOTHING, Table};
 
     let mut table = Table::new();

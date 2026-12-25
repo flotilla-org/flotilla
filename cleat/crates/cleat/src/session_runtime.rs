@@ -7,19 +7,24 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
-use crate::{
-    conpty_startup::{ConptyStartup, StartupStep},
-    da::DeviceAttributeTracker,
-    platform::{pty::PtyChild, ChildExit},
-    protocol::{InspectResult, SignalTarget},
+use cleat_protocol::{
+    protocol::InspectResult,
     provider::{
         DirtyState, TerminalRenderUpdate, TerminalScrollbackExtent, TerminalScrollbarState, TerminalSnapshot, ViewportCommand,
         ViewportCommandOutcome,
     },
+    vt::TerminalModeState,
+};
+
+use crate::{
+    conpty_startup::{ConptyStartup, StartupStep},
+    da::DeviceAttributeTracker,
+    platform::{pty::PtyChild, ChildExit},
+    protocol::SignalTarget,
     recording::SessionRecorder,
     runtime::{normalize_tags, AmbientSessionCoordinates, SessionMetadata},
     screen_activity::{ScreenActivityTime, ScreenActivityTracker},
-    vt::{self, TerminalModeState, VtEngine},
+    vt::{self, VtEngine},
 };
 
 const PTY_READ_BUFFER_SIZE: usize = 64 * 1024;
@@ -93,7 +98,7 @@ pub(crate) struct TransferSource {
     pub submitted_keys: Vec<(String, u64)>,
     pub recording_paused: bool,
     pub controller_input_history: crate::protocol::ControllerInputHistory,
-    pub program_status: Vec<crate::program_status::ProgramStatusRecord>,
+    pub program_status: Vec<cleat_protocol::program_status::ProgramStatusRecord>,
     pub program_reported: bool,
     pub pty_master: std::os::fd::OwnedFd,
     pub recording: Option<std::fs::File>,
@@ -115,7 +120,7 @@ pub(crate) struct AdoptedSession {
     pub submitted_keys: Vec<(String, u64)>,
     pub recording_paused: bool,
     pub controller_input_history: crate::protocol::ControllerInputHistory,
-    pub program_status: Vec<crate::program_status::ProgramStatusRecord>,
+    pub program_status: Vec<cleat_protocol::program_status::ProgramStatusRecord>,
     pub program_reported: bool,
     pub pty_child: PtyChild,
     pub recording: Option<std::fs::File>,
@@ -182,8 +187,8 @@ impl SessionRuntime {
             // The DA tracker is the only DA source for the passthrough engine.
             // The ghostty engine answers DA itself via its DeviceAttributes callback,
             // so we skip the tracker there to avoid double replies.
-            vt::VtEngineKind::Passthrough => Some(DeviceAttributeTracker::new()),
-            vt::VtEngineKind::Ghostty => None,
+            cleat_protocol::vt::VtEngineKind::Passthrough => Some(DeviceAttributeTracker::new()),
+            cleat_protocol::vt::VtEngineKind::Ghostty => None,
         };
         let recorder = if session.record {
             // Recording appends across activations (ADR 0002): on recreation,
@@ -272,8 +277,8 @@ impl SessionRuntime {
             })
             .transpose()?;
         let detached_da = match adopted.session.vt_engine {
-            vt::VtEngineKind::Passthrough => Some(DeviceAttributeTracker::new()),
-            vt::VtEngineKind::Ghostty => None,
+            cleat_protocol::vt::VtEngineKind::Passthrough => Some(DeviceAttributeTracker::new()),
+            cleat_protocol::vt::VtEngineKind::Ghostty => None,
         };
         let mut runtime = Self {
             recognizer: crate::recognizer::Engine::load_for_adoption(&adopted.session.tags),
@@ -520,7 +525,7 @@ impl SessionRuntime {
         }
         Ok(history)
     }
-    pub(crate) fn capture_attachment_view(&mut self, id: u128) -> Result<Option<crate::provider::CapturedView>, String> {
+    pub(crate) fn capture_attachment_view(&mut self, id: u128) -> Result<Option<cleat_protocol::provider::CapturedView>, String> {
         self.vt_engine.capture_attachment_view(id)
     }
     pub(crate) fn release_attachment_view(&mut self, id: u128) {
@@ -567,7 +572,7 @@ impl SessionRuntime {
         self.vt_engine.encode_mouse(action, button, any_button_pressed, modifiers, x_px, y_px)
     }
 
-    pub(crate) fn key(&mut self, source: u128, event: crate::provider::TerminalKeyEvent) -> Result<usize, String> {
+    pub(crate) fn key(&mut self, source: u128, event: cleat_protocol::provider::TerminalKeyEvent) -> Result<usize, String> {
         // Validate and encode before changing ownership. Encoder failures must
         // not leave phantom holds in the session.
         let bytes = self.vt_engine.encode_key(&event)?;
@@ -678,15 +683,15 @@ impl SessionRuntime {
         let foreground_pgid = self.pty_child.foreground_pgid();
         let mut attachments = Vec::new();
         if has_controller {
-            attachments.push(crate::protocol::AttachmentInspect {
+            attachments.push(cleat_protocol::protocol::AttachmentInspect {
                 role: "controller".to_string(),
-                identity: crate::protocol::AttachmentIdentity::default(),
+                identity: cleat_protocol::protocol::AttachmentIdentity::default(),
                 denial_reason: None,
             });
         }
-        attachments.extend((0..watcher_count).map(|_| crate::protocol::AttachmentInspect {
+        attachments.extend((0..watcher_count).map(|_| cleat_protocol::protocol::AttachmentInspect {
             role: "watcher".to_string(),
-            identity: crate::protocol::AttachmentIdentity::default(),
+            identity: cleat_protocol::protocol::AttachmentIdentity::default(),
             denial_reason: None,
         }));
 
@@ -698,7 +703,7 @@ impl SessionRuntime {
             title: self.vt_engine.title(),
             generation: self.session_dir.parent().and_then(|p| p.parent()).and_then(crate::runtime::generation_from_daemon_dir),
             hosting_epoch: self.hosting_epoch,
-            session: crate::protocol::SessionInspect {
+            session: cleat_protocol::protocol::SessionInspect {
                 id: self.session.id.clone(),
                 state: "running".to_string(),
                 vt_engine: self.session.vt_engine.as_str().to_string(),
@@ -710,15 +715,15 @@ impl SessionRuntime {
                 tags: self.session.tags.clone(),
                 conpty: self.pty_child.conpty().cloned(),
             },
-            terminal: crate::protocol::TerminalInspect { rows, cols },
-            process: crate::protocol::ProcessInspect {
+            terminal: cleat_protocol::protocol::TerminalInspect { rows, cols },
+            process: cleat_protocol::protocol::ProcessInspect {
                 leader_pid: self.pty_child.leader_pid(),
                 foreground_pgid,
                 leader_cwd: self.pty_child.leader_cwd(),
                 foreground_cwd: self.pty_child.foreground_cwd(),
             },
             attachments,
-            recording: crate::protocol::RecordingInspect {
+            recording: cleat_protocol::protocol::RecordingInspect {
                 active: self.recorder.as_ref().is_some_and(|r| !r.is_paused()),
                 bytes_written: self.recorder.as_ref().map(|r| r.bytes_written()).unwrap_or(0),
                 markers: self.markers.clone(),
@@ -990,7 +995,7 @@ impl SessionRuntime {
     /// Validate source capabilities without consulting the current frame.
     pub(crate) fn check_selector_support(&self, selector: &terminal_screen::Selector) -> Result<(), crate::host::submission::SendError> {
         use crate::host::submission::{selector_roles, SendError};
-        if self.session.vt_engine == crate::vt::VtEngineKind::Passthrough {
+        if self.session.vt_engine == cleat_protocol::vt::VtEngineKind::Passthrough {
             return Err(SendError::new(422, "unsupported", "selector guards require a VT engine"));
         }
         let supported = self.recognizer.as_ref().map(|engine| engine.supported_roles()).unwrap_or_default();
@@ -1175,7 +1180,7 @@ mod tests {
     use super::*;
     #[cfg(unix)]
     use crate::vt::passthrough::PassthroughVtEngine;
-    use crate::vt::{CellFlags, CellWidth, CursorState, ResolvedCell, Rgb, ScreenGrid, VtEngineKind};
+    use cleat_protocol::vt::{CellFlags, CellWidth, CursorState, ResolvedCell, Rgb, ScreenGrid, VtEngineKind};
 
     #[derive(Debug)]
     struct GridEngine {
@@ -1246,7 +1251,7 @@ mod tests {
     #[test]
     fn selector_recognition_errors_fail_closed() {
         let temp = tempfile::tempdir().unwrap();
-        let colors = crate::vt::TerminalColors::default();
+        let colors = cleat_protocol::vt::TerminalColors::default();
         let session = SessionMetadata {
             id: "guard-error".into(),
             vt_engine: VtEngineKind::Ghostty,
@@ -1279,7 +1284,7 @@ mod tests {
     #[test]
     fn live_recognizer_set_attaches_replaces_and_persists() {
         let temp = tempfile::tempdir().unwrap();
-        let colors = crate::vt::TerminalColors::default();
+        let colors = cleat_protocol::vt::TerminalColors::default();
         let session = SessionMetadata {
             id: "live-recognizer".into(),
             vt_engine: VtEngineKind::Ghostty,
@@ -1343,7 +1348,7 @@ mod tests {
             environment: Vec::new(),
             record: true,
             initial_size: crate::runtime::TerminalSize::default(),
-            colors: crate::vt::TerminalColors::default(),
+            colors: cleat_protocol::vt::TerminalColors::default(),
         };
 
         let err = match SessionRuntime::spawn(temp.path().to_path_buf(), &session, Box::new(PassthroughVtEngine::new(80, 24))) {
@@ -1375,7 +1380,7 @@ mod tests {
 
         let temp = tempfile::tempdir().expect("tempdir");
         let session_dir = temp.path().to_path_buf();
-        let colors = crate::vt::TerminalColors::default();
+        let colors = cleat_protocol::vt::TerminalColors::default();
 
         // Activation 1: print a marker, then idle so it stays on screen and the
         // recording captures it before we tear the runtime down.
@@ -1421,7 +1426,7 @@ mod tests {
     fn recreation_discards_stale_query_replies_from_seeded_history() {
         let temp = tempfile::tempdir().expect("tempdir");
         let session_dir = temp.path().to_path_buf();
-        let colors = crate::vt::TerminalColors::default();
+        let colors = cleat_protocol::vt::TerminalColors::default();
 
         // A prior activation whose recorded output contains a CPR query
         // (\x1b[6n): the dead program asked for the cursor position.
@@ -1554,7 +1559,7 @@ mod tests {
             environment,
             record: false,
             initial_size: crate::runtime::TerminalSize::default(),
-            colors: crate::vt::TerminalColors::default(),
+            colors: cleat_protocol::vt::TerminalColors::default(),
         };
         let fed = Arc::new(std::sync::Mutex::new(Vec::new()));
         let started = Instant::now();

@@ -203,8 +203,8 @@ fn run_source_exchange(
     let probed = match &socket {
         Some(socket) => probe_target(socket, deadline),
         None => Ok(TargetProtocol {
-            version: crate::packet::PROTOCOL_VERSION,
-            min_supported_version: crate::packet::MIN_SUPPORTED_PROTOCOL_VERSION,
+            version: cleat_protocol::packet::PROTOCOL_VERSION,
+            min_supported_version: cleat_protocol::packet::MIN_SUPPORTED_PROTOCOL_VERSION,
         }),
     };
     let failed = probed.is_err();

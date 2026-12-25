@@ -5,12 +5,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use terminal_screen::{Node, NodeId, ScreenTree, Selector};
 
 mod codex;
 
-use crate::program_status::{ProgramKind, ProgramState, ProgramStatusRecord, ProgramStatusSource};
+use cleat_protocol::{
+    program_status::{ProgramKind, ProgramState, ProgramStatusRecord, ProgramStatusSource},
+    recognizer::{Explanation, Inspect, Observation, Role, RoleKind},
+};
 
 pub const ENGINE_VERSION: &str = "0.1.0";
 const IDLE_CONFIRMATION_MS: u64 = 100;
@@ -34,33 +37,6 @@ struct Declaration {
     state: Option<ProgramState>,
     kind: Option<RoleKind>,
     value: Option<Value>,
-}
-/// Semantic dialog kinds; the first three variants retain ProgramKind wire order.
-/// Approval maps to OSC 7501 permission status.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum RoleKind {
-    Permission,
-    Question,
-    Auth,
-    Approval,
-}
-impl RoleKind {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Approval => "approval",
-            Self::Permission => "permission",
-            Self::Question => "question",
-            Self::Auth => "auth",
-        }
-    }
-    fn program_kind(self) -> ProgramKind {
-        match self {
-            Self::Approval | Self::Permission => ProgramKind::Permission,
-            Self::Question => ProgramKind::Question,
-            Self::Auth => ProgramKind::Auth,
-        }
-    }
 }
 enum Value {
     Template(String),
@@ -310,35 +286,6 @@ fn load_selected_in(tags: &[String], directory: Option<&Path>) -> Result<Option<
     Ok(Some(rules))
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Role {
-    pub role: String,
-    pub value: String,
-    pub col: u16,
-    pub row: u16,
-    pub width: u16,
-    pub height: u16,
-    pub provenance: String,
-    pub state: Option<ProgramState>,
-    pub kind: Option<RoleKind>,
-}
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Explanation {
-    pub rule: usize,
-    pub matched: bool,
-    pub captures: Vec<BTreeMap<String, String>>,
-    pub provenance: Vec<String>,
-}
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Observation {
-    pub roles: Vec<Role>,
-    pub state: Option<ProgramState>,
-    pub kind: Option<ProgramKind>,
-    pub source: Option<ProgramStatusSource>,
-    pub explanations: Vec<Explanation>,
-    /// A matched screen rule (rather than an ambiguous title) establishes idle.
-    pub visible: bool,
-}
 /// Escape hatch for applications whose observations cannot be expressed by selectors.
 /// Implementations return data; the engine attaches nodes only after successful evaluation.
 pub trait Recognizer: Send {
@@ -460,13 +407,6 @@ pub(crate) fn attach_roles(tree: &mut ScreenTree, roles: &[Role]) -> Result<(), 
     Ok(())
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Inspect {
-    pub id: String,
-    pub revision: u64,
-    pub error: Option<String>,
-    pub observation: Observation,
-}
 #[cfg(any(unix, test))]
 struct Unavailable {
     id: String,
@@ -607,10 +547,13 @@ impl Engine {
 }
 
 /// Convert the shared render contract without importing a VT backend.
-pub fn screen_grid(update: &crate::provider::TerminalRenderUpdate, generation: u64) -> Result<terminal_screen::ScreenGrid, String> {
+pub fn screen_grid(
+    update: &cleat_protocol::provider::TerminalRenderUpdate,
+    generation: u64,
+) -> Result<terminal_screen::ScreenGrid, String> {
+    use cleat_protocol::provider::{TerminalCellFlags as Flags, TerminalCellWidth, TerminalCursorStyle};
     use terminal_screen::*;
 
-    use crate::provider::{TerminalCellFlags as Flags, TerminalCellWidth, TerminalCursorStyle};
     if update.cols == 0 || update.rows == 0 {
         return Err("recognizer screen dimensions must be nonzero".into());
     }
@@ -982,21 +925,6 @@ mod tests {
             assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
         }
     }
-    // Protocol 15's existing permission/question/auth role payloads retain
-    // their postcard encoding; semantic approval maps to permission status.
-    #[test]
-    fn role_kind_preserves_existing_wire_variants() {
-        for (role, status) in [
-            (RoleKind::Permission, ProgramKind::Permission),
-            (RoleKind::Question, ProgramKind::Question),
-            (RoleKind::Auth, ProgramKind::Auth),
-        ] {
-            assert_eq!(postcard::to_allocvec(&role).unwrap(), postcard::to_allocvec(&status).unwrap());
-            assert_eq!(role.program_kind(), status);
-        }
-        assert_eq!(RoleKind::Approval.program_kind(), ProgramKind::Permission);
-        assert_eq!(serde_json::to_string(&RoleKind::Approval).unwrap(), "\"approval\"");
-    }
     // #352: all recorded markers specify the same composer/value contract at
     // both sizes, with working and approval roles and resize history exclusion.
     #[cfg(feature = "ghostty-vt")]
@@ -1253,7 +1181,7 @@ state='idle'"#,
     // than indexing panics. The valid one-cell boundary remains observable.
     #[test]
     fn malformed_render_updates_are_fallible() {
-        use crate::provider::{TerminalRenderCell, TerminalRenderRow, TerminalRenderUpdate, TerminalRenderUpdateOp};
+        use cleat_protocol::provider::{TerminalRenderCell, TerminalRenderRow, TerminalRenderUpdate, TerminalRenderUpdateOp};
         for (cols, rows, row, count) in [(0, 1, 0, 0), (1, 0, 0, 0), (1, 1, 1, 1), (1, 1, u16::MAX, 0), (1, 1, 0, 2)] {
             let update = TerminalRenderUpdate {
                 cols,

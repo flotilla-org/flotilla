@@ -7,6 +7,7 @@ members = [
     "prism/crates/*",
     "binnacle/crates/*",
     "cleat/crates/cleat",
+    "cleat/crates/cleat-protocol",
     "cleat/crates/terminal-screen",
     "drydock/crates/drydock",
     "drydock/crates/drydock-agent",
@@ -183,6 +184,7 @@ cel = {version = "=0.15.0", default-features = false}
 chrono = {version = "0.4", default-features = false}
 ciborium = "0.2"
 clap = "4"
+cleat-protocol = {path = "cleat/crates/cleat-protocol"}
 color-eyre = "0.6"
 comfy-table = {version = "7.2.2", default-features = false}
 console_error_panic_hook = "0.1.7"

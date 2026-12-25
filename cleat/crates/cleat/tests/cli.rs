@@ -3,11 +3,11 @@ use clap::CommandFactory;
 use cleat::session::session_socket_path;
 use cleat::{
     cli::{self, execute, resolve_daemon_target, AttachmentFlags, Cli, Command, ConnectionOptions, ExecResult, RecordFlags},
-    protocol::AttachmentKind,
     runtime::{RuntimeLayout, TerminalSize},
     server::SessionService,
-    vt::{self, VtEngineKind},
+    vt::{self},
 };
+use cleat_protocol::{protocol::AttachmentKind, vt::VtEngineKind};
 
 #[test]
 fn daemon_target_resolution_prefers_explicit_server_over_ambient() {
@@ -1318,7 +1318,7 @@ fn launch_declared_environment_and_help() {
 // The state vocabulary is OSC 7501's; a comma-separated list is an OR condition.
 #[test]
 fn wait_program_states_parse_and_reject_unknown_states() {
-    use cleat::program_status::ProgramState;
+    use cleat_protocol::program_status::ProgramState;
     let cli = Cli::try_parse_from(["cleat", "wait", "sess", "--state", "working,blocked"]).unwrap();
     assert!(matches!(cli.command, Command::Wait { state, .. } if state == [ProgramState::Working, ProgramState::Blocked]));
     for value in ["clear", "busy", "", "idle,unknown"] {

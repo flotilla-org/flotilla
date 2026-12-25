@@ -5,10 +5,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{
-    image_delivery::{Image, ImageKey},
-    provider::{TerminalImagePlacement, TerminalImageResource, TerminalRenderUpdate},
-};
+use cleat_protocol::provider::{TerminalImagePlacement, TerminalImageResource, TerminalRenderUpdate};
+
+use crate::image_delivery::{Image, ImageKey};
 
 #[derive(Debug)]
 struct Upload {
@@ -288,7 +287,9 @@ fn clipped(p: &TerminalImagePlacement, update: &TerminalRenderUpdate, origin: (u
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{image_backing::RetainedImage, provider::*};
+    use cleat_protocol::provider::*;
+
+    use crate::image_backing::RetainedImage;
     #[test]
     fn file_upload_error_falls_back_and_success_does_not_reupload() {
         let image = RetainedImage::from_owned(TerminalImageBytes { image_id: 7, generation: 1, bytes: vec![1, 2, 3] });

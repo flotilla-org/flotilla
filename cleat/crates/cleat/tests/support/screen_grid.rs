@@ -1,7 +1,5 @@
-use cleat::{
-    provider::DirtyState,
-    vt::{ghostty::GhosttyVtEngine, VtEngine},
-};
+use cleat::vt::{ghostty::GhosttyVtEngine, VtEngine};
+use cleat_protocol::provider::DirtyState;
 use terminal_screen::ScreenGrid;
 
 // Cast fixtures use the same render adapter as live screen queries.

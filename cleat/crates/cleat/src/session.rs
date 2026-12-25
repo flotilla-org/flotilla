@@ -14,20 +14,26 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+use cleat_protocol::{
+    packet::{
+        Ack, ActivityEvent, ActivitySession, ActivitySnapshot, ChannelExit, ChannelRole, CloseChannel, ControlError, ControlHello,
+        ControllerHolder, DirectoryDelta, DirectoryEntry, DirectorySnapshot, Input, OpenChannel, PacketFrame, RenderPacket, Resize,
+        RoleDenialReason, RoleRequest, RoleState, CHANNEL_CONTROL, MSG_CONTROL_ACTIVITY_EVENT, MSG_CONTROL_ACTIVITY_SNAPSHOT,
+        MSG_CONTROL_CLOSE_CHANNEL, MSG_CONTROL_DIRECTORY_DELTA, MSG_CONTROL_DIRECTORY_SNAPSHOT, MSG_CONTROL_ERROR, MSG_CONTROL_EXIT,
+        MSG_CONTROL_HELLO, MSG_CONTROL_OPEN_CHANNEL, MSG_SESSION_ACK, MSG_SESSION_INPUT, MSG_SESSION_RENDER, MSG_SESSION_RESIZE,
+        MSG_SESSION_ROLE, MSG_SESSION_VIEWPORT,
+    },
+    protocol::{AttachmentIdentity, Frame, SeatState},
+    provider::{DirtyState, TerminalInputEvent, TerminalMouseButton, TerminalMouseEventKind, TerminalRenderUpdate},
+    screen_activity::ScreenActivity,
+    vt::{ScreenGrid, VtEngineKind},
+};
 use http::StatusCode;
 
 use crate::{
     host::actor::{RawOutputRecovery, RawOutputReplay, RawOutputTap, SessionActor, SessionMouseEvent, SessionWheelEvent},
     http_uds,
     image_delivery::{ImageReceiver, ImageTransfer, RenderBundle},
-    packet::{
-        Ack, ActivityEvent, ActivitySession, ActivitySnapshot, ChannelExit, ChannelRole, CloseChannel, ControlError, ControlHello,
-        ControllerHolder, DirectoryDelta, DirectoryEntry, DirectorySnapshot, Input, OpenChannel, PacketFrame, RenderPacket, Resize,
-        RoleDenialReason, RoleRequest, RoleState, ScreenActivity, CHANNEL_CONTROL, MSG_CONTROL_ACTIVITY_EVENT,
-        MSG_CONTROL_ACTIVITY_SNAPSHOT, MSG_CONTROL_CLOSE_CHANNEL, MSG_CONTROL_DIRECTORY_DELTA, MSG_CONTROL_DIRECTORY_SNAPSHOT,
-        MSG_CONTROL_ERROR, MSG_CONTROL_EXIT, MSG_CONTROL_HELLO, MSG_CONTROL_OPEN_CHANNEL, MSG_SESSION_ACK, MSG_SESSION_INPUT,
-        MSG_SESSION_RENDER, MSG_SESSION_RESIZE, MSG_SESSION_ROLE, MSG_SESSION_VIEWPORT,
-    },
     platform::{
         daemon::{is_session_daemon_alive, spawn_daemon_process},
         ipc::{
@@ -37,10 +43,8 @@ use crate::{
         terminal::{attach_signal_exit_requested, current_terminal_size, stdout_is_tty, AttachSignalHandlers, ForegroundTerminal},
         ChildExit,
     },
-    protocol::{AttachmentIdentity, Frame, SeatState},
-    provider::{DirtyState, TerminalInputEvent, TerminalMouseButton, TerminalMouseEventKind, TerminalRenderUpdate},
     runtime::{AmbientSessionCoordinates, RuntimeLayout, SessionMetadata, TerminalSize},
-    vt::{self, ScreenGrid, VtEngine, VtEngineKind},
+    vt::{self, VtEngine},
 };
 
 const DETACH_CLEANUP_SEQUENCE: &[u8] =
@@ -94,7 +98,7 @@ struct ForegroundChannel {
 pub struct SessionStartOptions {
     pub record: bool,
     pub initial_size: TerminalSize,
-    pub colors: vt::TerminalColors,
+    pub colors: cleat_protocol::vt::TerminalColors,
     pub tags: Vec<String>,
     pub environment_policy: crate::runtime::ChildEnvironmentPolicy,
     pub environment: Vec<(String, String)>,
@@ -287,13 +291,13 @@ struct AttachChrome {
     visible: bool,
     hidden: bool,
     role: RoleState,
-    view: crate::provider::ViewState,
+    view: cleat_protocol::provider::ViewState,
     hint: Option<(String, Instant)>,
 }
 
 impl AttachChrome {
     fn emit_status(&mut self, writer: &mut impl Write) -> Result<(), String> {
-        let live = self.view.status == crate::provider::ViewStatus::Live;
+        let live = self.view.status == cleat_protocol::provider::ViewStatus::Live;
         let active = self.status_enabled && live && self.status.as_ref().is_some_and(|status| status.available);
         if !self.status_dirty && self.status_active == active {
             return Ok(());
@@ -342,9 +346,9 @@ impl AttachChrome {
 
     fn translate_mouse(
         &self,
-        mut mouse: crate::provider::TerminalMouseEvent,
+        mut mouse: cleat_protocol::provider::TerminalMouseEvent,
         terminal_rows: u16,
-    ) -> Option<crate::provider::TerminalMouseEvent> {
+    ) -> Option<cleat_protocol::provider::TerminalMouseEvent> {
         let strip_row = self.visible || (self.hint.is_some() && !self.hidden);
         let release = mouse.kind == TerminalMouseEventKind::Release;
         if strip_row && mouse.cell_row == terminal_rows.saturating_sub(1) && !release {
@@ -378,10 +382,10 @@ impl AttachChrome {
             let role = if self.role.role == ChannelRole::Controller { "driving" } else { "watching" };
             let exclusive = self.role.exclusive.as_ref().map(|p| format!(" | exclusive: {}", p.name)).unwrap_or_default();
             let view = match self.view.status {
-                crate::provider::ViewStatus::Live => "live",
-                crate::provider::ViewStatus::History => "history",
-                crate::provider::ViewStatus::Stale => "stale",
-                crate::provider::ViewStatus::Unavailable => "unavailable",
+                cleat_protocol::provider::ViewStatus::Live => "live",
+                cleat_protocol::provider::ViewStatus::History => "history",
+                cleat_protocol::provider::ViewStatus::Stale => "stale",
+                cleat_protocol::provider::ViewStatus::Unavailable => "unavailable",
             };
             let size = self.role.fixed_size.as_ref().map(|size| format!(" | fixed {}x{}", size.cols, size.rows)).unwrap_or_default();
             let nesting = self.nested_in.as_ref().map(|source| format!("nested in {source} | ")).unwrap_or_default();
@@ -479,7 +483,7 @@ fn relay_packet_stdio(
         let mut read_stream = read_handle;
         // A transferred session announces its new address before closing the
         // channel; the relay follows it once.
-        let mut redirect: Option<crate::packet::SessionRedirect> = None;
+        let mut redirect: Option<cleat_protocol::packet::SessionRedirect> = None;
         let mut followed = false;
         {
             let mut stdout = std::io::stdout().lock();
@@ -498,7 +502,7 @@ fn relay_packet_stdio(
             &write_stream,
             PacketFrame::new(channel, MSG_SESSION_ACK, &Ack { generation: initial_update.render_generation }),
         )?;
-        write_packet_reader_frame(&write_stream, PacketFrame::new(channel, crate::packet::MSG_SESSION_PROGRAM_STATUS, &true))?;
+        write_packet_reader_frame(&write_stream, PacketFrame::new(channel, cleat_protocol::packet::MSG_SESSION_PROGRAM_STATUS, &true))?;
         loop {
             let frame = match PacketFrame::read(&mut read_stream) {
                 Ok(frame) => frame,
@@ -523,22 +527,22 @@ fn relay_packet_stdio(
             };
             let mut stdout = std::io::stdout().lock();
             match (frame.channel, frame.msg_type) {
-                (id, crate::packet::MSG_SESSION_IMAGE_FILE) if id == channel => {
-                    let file = frame.decode::<crate::packet::ImageFile>().map_err(|e| e.to_string())?;
+                (id, cleat_protocol::packet::MSG_SESSION_IMAGE_FILE) if id == channel => {
+                    let file = frame.decode::<cleat_protocol::packet::ImageFile>().map_err(|e| e.to_string())?;
                     let acquired = !connect_only && images.file(&file);
                     write_packet_reader_frame(
                         &write_stream,
                         PacketFrame::new(
                             channel,
-                            crate::packet::MSG_SESSION_IMAGE_FILE_RESULT,
-                            &crate::packet::ImageFileResult { image_id: file.image_id, generation: file.generation, acquired },
+                            cleat_protocol::packet::MSG_SESSION_IMAGE_FILE_RESULT,
+                            &cleat_protocol::packet::ImageFileResult { image_id: file.image_id, generation: file.generation, acquired },
                         ),
                     )?;
                 }
-                (id, crate::packet::MSG_SESSION_IMAGE) if id == channel => {
+                (id, cleat_protocol::packet::MSG_SESSION_IMAGE) if id == channel => {
                     images.chunk(frame.decode().map_err(|e| e.to_string())?)?;
                 }
-                (id, crate::packet::MSG_SESSION_PROGRAM_STATUS) if id == channel => {
+                (id, cleat_protocol::packet::MSG_SESSION_PROGRAM_STATUS) if id == channel => {
                     let status = frame.decode::<crate::attach_status::StatusSnapshot>().map_err(|e| e.to_string())?;
                     let mut chrome = chrome_out.lock().map_err(|_| "chrome poisoned")?;
                     chrome.status = Some(status);
@@ -547,8 +551,8 @@ fn relay_packet_stdio(
                 }
                 (id, MSG_SESSION_RENDER) if id == channel => {
                     let mut packet = frame.decode::<RenderPacket>().map_err(|e| e.to_string())?;
-                    if packet.view.status == crate::provider::ViewStatus::History {
-                        packet.update.terminal_modes.mouse_tracking_mode = vt::MouseTrackingMode::None;
+                    if packet.view.status == cleat_protocol::provider::ViewStatus::History {
+                        packet.update.terminal_modes.mouse_tracking_mode = cleat_protocol::vt::MouseTrackingMode::None;
                     }
                     let mut chrome = chrome_out.lock().map_err(|_| "chrome poisoned")?;
                     if let Some(notice) = &packet.view.notice {
@@ -562,7 +566,7 @@ fn relay_packet_stdio(
                         PacketFrame::new(channel, MSG_SESSION_ACK, &Ack { generation: packet.update.render_generation }),
                     )?;
                 }
-                (id, crate::packet::MSG_SESSION_CLIPBOARD) if id == channel => {
+                (id, cleat_protocol::packet::MSG_SESSION_CLIPBOARD) if id == channel => {
                     let event = frame.decode::<crate::clipboard::ClipboardEvent>().map_err(|e| e.to_string())?;
                     if controller_out.load(Ordering::SeqCst) {
                         let _chrome = chrome_out.lock().map_err(|_| "chrome poisoned")?;
@@ -580,8 +584,8 @@ fn relay_packet_stdio(
                     chrome.role = state;
                     chrome.paint(&mut stdout, None)?;
                 }
-                (id, crate::packet::MSG_SESSION_VIEW_STATE) if id == channel => {
-                    let view = frame.decode::<crate::provider::ViewState>().map_err(|e| e.to_string())?;
+                (id, cleat_protocol::packet::MSG_SESSION_VIEW_STATE) if id == channel => {
+                    let view = frame.decode::<cleat_protocol::provider::ViewState>().map_err(|e| e.to_string())?;
                     let mut chrome = chrome_out.lock().map_err(|_| "chrome poisoned")?;
                     if let Some(notice) = &view.notice {
                         chrome.hint = Some((notice.clone(), Instant::now() + Duration::from_secs(3)));
@@ -589,8 +593,8 @@ fn relay_packet_stdio(
                     chrome.view = view;
                     chrome.paint(&mut stdout, None)?;
                 }
-                (CHANNEL_CONTROL, crate::packet::MSG_CONTROL_REDIRECT) => {
-                    let moved = frame.decode::<crate::packet::ChannelRedirect>().map_err(|e| e.to_string())?;
+                (CHANNEL_CONTROL, cleat_protocol::packet::MSG_CONTROL_REDIRECT) => {
+                    let moved = frame.decode::<cleat_protocol::packet::ChannelRedirect>().map_err(|e| e.to_string())?;
                     if moved.channel == channel {
                         redirect = Some(moved.redirect);
                     }
@@ -630,7 +634,7 @@ fn relay_packet_stdio(
                         images = opened.images;
                         write_packet_reader_frame(
                             &write_stream,
-                            PacketFrame::new(channel, crate::packet::MSG_SESSION_PROGRAM_STATUS, &true),
+                            PacketFrame::new(channel, cleat_protocol::packet::MSG_SESSION_PROGRAM_STATUS, &true),
                         )?;
                         controller_out.store(opened.role.role == ChannelRole::Controller, Ordering::SeqCst);
                         let mut chrome = chrome_out.lock().map_err(|_| "chrome poisoned")?;
@@ -682,7 +686,7 @@ fn relay_packet_stdio(
                     PacketFrame::new(
                         channel,
                         MSG_SESSION_VIEWPORT,
-                        &crate::packet::Viewport { command: crate::provider::ViewportCommand::DeltaRows(0) },
+                        &cleat_protocol::packet::Viewport { command: cleat_protocol::provider::ViewportCommand::DeltaRows(0) },
                     ),
                 )?;
                 last = Some(next);
@@ -730,7 +734,7 @@ fn relay_packet_stdio(
                 PacketFrame::new(
                     channel,
                     MSG_SESSION_VIEWPORT,
-                    &crate::packet::Viewport { command: crate::provider::ViewportCommand::DeltaRows(0) },
+                    &cleat_protocol::packet::Viewport { command: cleat_protocol::provider::ViewportCommand::DeltaRows(0) },
                 ),
             )?;
         }
@@ -799,7 +803,7 @@ fn relay_packet_stdio(
                     let mut chrome = chrome.lock().map_err(|_| "chrome poisoned")?;
                     chrome.renderer.mouse_cell_size = (w, h);
                     let (cols, rows) = chrome.content_size();
-                    event = Some(TerminalInputEvent::Resize(crate::provider::TerminalResizeEvent {
+                    event = Some(TerminalInputEvent::Resize(cleat_protocol::provider::TerminalResizeEvent {
                         cols,
                         rows,
                         cell_width_px: f32::from(w),
@@ -808,8 +812,8 @@ fn relay_packet_stdio(
                 }
                 Action::Key(key) => event = Some(TerminalInputEvent::Key(key)),
                 Action::Raw(bytes) => event = Some(TerminalInputEvent::RawBytes(bytes)),
-                Action::Paste(text) => event = Some(TerminalInputEvent::Paste(crate::provider::TerminalPasteEvent { text })),
-                Action::Focus(focused) => event = Some(TerminalInputEvent::Focus(crate::provider::TerminalFocusEvent { focused })),
+                Action::Paste(text) => event = Some(TerminalInputEvent::Paste(cleat_protocol::provider::TerminalPasteEvent { text })),
+                Action::Focus(focused) => event = Some(TerminalInputEvent::Focus(cleat_protocol::provider::TerminalFocusEvent { focused })),
                 Action::Mouse(mouse) => {
                     let chrome = chrome.lock().map_err(|_| "chrome poisoned")?;
                     event = chrome.translate_mouse(mouse, current_terminal_size().1).map(TerminalInputEvent::Mouse);
@@ -822,7 +826,7 @@ fn relay_packet_stdio(
                     chrome.panning = decoder.is_panning();
                     if let Command::Pan(x, y) = action {
                         chrome.renderer.geometry.pan(x, y);
-                    } else if chrome.view.status == crate::provider::ViewStatus::Live {
+                    } else if chrome.view.status == cleat_protocol::provider::ViewStatus::Live {
                         let cursor = chrome.renderer.last_update.as_ref().map(|u| (u.cursor.col, u.cursor.row));
                         if let Some((col, row)) = cursor {
                             chrome.renderer.geometry.reveal(col, row);
@@ -841,7 +845,7 @@ fn relay_packet_stdio(
                 Action::Command(Command::AutoSize) => {
                     if let Err(err) = write_packet_frame(
                         &packet.stream,
-                        PacketFrame::new(channel, crate::packet::MSG_SESSION_SIZE_POLICY, &None::<Resize>),
+                        PacketFrame::new(channel, cleat_protocol::packet::MSG_SESSION_SIZE_POLICY, &None::<Resize>),
                     ) {
                         break 'input Err(err);
                     }
@@ -851,7 +855,7 @@ fn relay_packet_stdio(
                     let mut chrome = chrome.lock().map_err(|_| "chrome poisoned")?;
                     chrome.visible = !chrome.visible;
                     chrome.hidden = !chrome.visible;
-                    command = Some(crate::provider::ViewportCommand::DeltaRows(0));
+                    command = Some(cleat_protocol::provider::ViewportCommand::DeltaRows(0));
                 }
                 Action::Command(action @ (Command::Watch | Command::Drive | Command::Exclusive)) => {
                     let role = if action == Command::Watch { ChannelRole::Watcher } else { ChannelRole::Controller };
@@ -865,10 +869,10 @@ fn relay_packet_stdio(
                 }
                 Action::Command(action) => {
                     command = Some(match action {
-                        Command::Top => crate::provider::ViewportCommand::Top,
-                        Command::Bottom => crate::provider::ViewportCommand::Bottom,
-                        Command::Up => crate::provider::ViewportCommand::DeltaRows(-10),
-                        _ => crate::provider::ViewportCommand::DeltaRows(10),
+                        Command::Top => cleat_protocol::provider::ViewportCommand::Top,
+                        Command::Bottom => cleat_protocol::provider::ViewportCommand::Bottom,
+                        Command::Up => cleat_protocol::provider::ViewportCommand::DeltaRows(-10),
+                        _ => cleat_protocol::provider::ViewportCommand::DeltaRows(10),
                     });
                 }
             }
@@ -886,7 +890,7 @@ fn relay_packet_stdio(
             if let Some(command) = command {
                 if let Err(err) = write_packet_frame(
                     &packet.stream,
-                    PacketFrame::new(channel, MSG_SESSION_VIEWPORT, &crate::packet::Viewport { command }),
+                    PacketFrame::new(channel, MSG_SESSION_VIEWPORT, &cleat_protocol::packet::Viewport { command }),
                 ) {
                     break 'input Err(err);
                 }
@@ -912,7 +916,7 @@ fn relay_packet_stdio(
                         PacketFrame::new(
                             channel,
                             MSG_SESSION_VIEWPORT,
-                            &crate::packet::Viewport { command: crate::provider::ViewportCommand::DeltaRows(0) },
+                            &cleat_protocol::packet::Viewport { command: cleat_protocol::provider::ViewportCommand::DeltaRows(0) },
                         ),
                     )?;
                 }
@@ -1022,8 +1026,8 @@ pub(crate) struct PacketTerminalRenderer {
     last_update: Option<TerminalRenderUpdate>,
     cols: u16,
     rows: u16,
-    cells: Vec<Vec<crate::provider::TerminalRenderCell>>,
-    terminal_modes: vt::TerminalModeState,
+    cells: Vec<Vec<cleat_protocol::provider::TerminalRenderCell>>,
+    terminal_modes: cleat_protocol::vt::TerminalModeState,
     needs_full_repaint: bool,
     viewport: Option<(u16, u16)>,
 }
@@ -1039,8 +1043,8 @@ impl PacketTerminalRenderer {
             last_update: None,
             cols,
             rows,
-            cells: vec![vec![crate::provider::TerminalRenderCell::default(); cols as usize]; rows as usize],
-            terminal_modes: vt::TerminalModeState::default(),
+            cells: vec![vec![cleat_protocol::provider::TerminalRenderCell::default(); cols as usize]; rows as usize],
+            terminal_modes: cleat_protocol::vt::TerminalModeState::default(),
             needs_full_repaint: true,
             viewport: None,
         }
@@ -1106,7 +1110,7 @@ impl PacketTerminalRenderer {
         if resized {
             self.cols = update.cols;
             self.rows = update.rows;
-            self.cells = vec![vec![crate::provider::TerminalRenderCell::default(); self.cols as usize]; self.rows as usize];
+            self.cells = vec![vec![cleat_protocol::provider::TerminalRenderCell::default(); self.cols as usize]; self.rows as usize];
         }
         if screen_changed {
             if let Some(keyboard) = &self.keyboard {
@@ -1124,16 +1128,17 @@ impl PacketTerminalRenderer {
         }
         for op in &update.ops {
             match op.kind {
-                crate::provider::TerminalRenderUpdateOpKind::FullVisibleReplace => {
-                    self.cells = vec![vec![crate::provider::TerminalRenderCell::default(); self.cols as usize]; self.rows as usize];
+                cleat_protocol::provider::TerminalRenderUpdateOpKind::FullVisibleReplace => {
+                    self.cells =
+                        vec![vec![cleat_protocol::provider::TerminalRenderCell::default(); self.cols as usize]; self.rows as usize];
                     self.replace_rows(&op.rows);
                     dirty_rows.extend(0..self.rows);
                 }
-                crate::provider::TerminalRenderUpdateOpKind::RowReplace => {
+                cleat_protocol::provider::TerminalRenderUpdateOpKind::RowReplace => {
                     self.replace_rows(&op.rows);
                     dirty_rows.extend(op.rows.iter().map(|row| row.row).filter(|row| *row < self.rows));
                 }
-                crate::provider::TerminalRenderUpdateOpKind::ScrollCopy => {
+                cleat_protocol::provider::TerminalRenderUpdateOpKind::ScrollCopy => {
                     let copied =
                         (0..op.row_count).filter_map(|offset| self.cells.get((op.src_row + offset) as usize).cloned()).collect::<Vec<_>>();
                     for (offset, row) in copied.into_iter().enumerate() {
@@ -1157,14 +1162,14 @@ impl PacketTerminalRenderer {
             let painted_cols = row.len().saturating_sub(self.geometry.x as usize).min(visible_cols as usize);
             let mut next_ascii_col = None;
             for (col, cell) in row.iter().skip(self.geometry.x as usize).take(visible_cols as usize).enumerate() {
-                if cell.style.width == crate::provider::TerminalCellWidth::SpacerTail && col > 0 {
+                if cell.style.width == cleat_protocol::provider::TerminalCellWidth::SpacerTail && col > 0 {
                     continue;
                 }
                 // Only a blank or a single printable ASCII codepoint has a
                 // host-independent one-column advance. Position explicitly on
                 // both sides of every other glyph (including VS16 emoji), and
                 // whenever a spacer or cropping breaks the contiguous run.
-                let ascii = cell.style.width == crate::provider::TerminalCellWidth::Narrow
+                let ascii = cell.style.width == cleat_protocol::provider::TerminalCellWidth::Narrow
                     && (cell.graphemes.is_empty() || matches!(cell.graphemes.as_slice(), [0x20..=0x7e]));
                 if !ascii || next_ascii_col != Some(col) {
                     write!(writer, "\x1b[{};{}H", row_index + 1, col + 1).map_err(|err| format!("position packet cell: {err}"))?;
@@ -1172,12 +1177,14 @@ impl PacketTerminalRenderer {
                 next_ascii_col = ascii.then_some(col + 1);
                 let clipped_left = col == 0
                     && self.geometry.x > 0
-                    && row.get(self.geometry.x as usize - 1).is_some_and(|c| c.style.width == crate::provider::TerminalCellWidth::Wide);
-                let clipped_right = cell.style.width == crate::provider::TerminalCellWidth::Wide && col + 1 >= painted_cols;
+                    && row
+                        .get(self.geometry.x as usize - 1)
+                        .is_some_and(|c| c.style.width == cleat_protocol::provider::TerminalCellWidth::Wide);
+                let clipped_right = cell.style.width == cleat_protocol::provider::TerminalCellWidth::Wide && col + 1 >= painted_cols;
                 if clipped_left || clipped_right {
                     let mut blank = cell.clone();
                     blank.graphemes.clear();
-                    blank.style.width = crate::provider::TerminalCellWidth::Narrow;
+                    blank.style.width = cleat_protocol::provider::TerminalCellWidth::Narrow;
                     render_packet_cell(writer, &blank)?;
                 } else {
                     render_packet_cell(writer, cell)?;
@@ -1215,10 +1222,10 @@ impl PacketTerminalRenderer {
         )
         .map_err(|err| format!("position packet cursor: {err}"))?;
         let cursor_style = match update.cursor.style {
-            crate::provider::TerminalCursorStyle::Block => 2,
-            crate::provider::TerminalCursorStyle::Underline => 4,
-            crate::provider::TerminalCursorStyle::Bar => 6,
-            crate::provider::TerminalCursorStyle::BlockHollow => 2,
+            cleat_protocol::provider::TerminalCursorStyle::Block => 2,
+            cleat_protocol::provider::TerminalCursorStyle::Underline => 4,
+            cleat_protocol::provider::TerminalCursorStyle::Bar => 6,
+            cleat_protocol::provider::TerminalCursorStyle::BlockHollow => 2,
         };
         write!(writer, "\x1b[{cursor_style} q").map_err(|err| format!("set packet cursor style: {err}"))?;
         writer
@@ -1230,11 +1237,11 @@ impl PacketTerminalRenderer {
             .map_err(|err| format!("set packet cursor visibility: {err}"))
     }
 
-    fn replace_rows(&mut self, rows: &[crate::provider::TerminalRenderRow]) {
+    fn replace_rows(&mut self, rows: &[cleat_protocol::provider::TerminalRenderRow]) {
         for row in rows {
             if let Some(target) = self.cells.get_mut(row.row as usize) {
                 *target = row.cells.clone();
-                target.resize(self.cols as usize, crate::provider::TerminalRenderCell::default());
+                target.resize(self.cols as usize, cleat_protocol::provider::TerminalRenderCell::default());
             }
         }
     }
@@ -1242,8 +1249,8 @@ impl PacketTerminalRenderer {
 
 fn render_packet_terminal_modes(
     writer: &mut impl Write,
-    previous: vt::TerminalModeState,
-    current: vt::TerminalModeState,
+    previous: cleat_protocol::vt::TerminalModeState,
+    current: cleat_protocol::vt::TerminalModeState,
 ) -> Result<(), String> {
     if previous.active_alternate_screen != current.active_alternate_screen {
         writer
@@ -1258,10 +1265,10 @@ fn render_packet_terminal_modes(
     if previous.mouse_tracking_mode != current.mouse_tracking_mode {
         writer.write_all(b"\x1b[?9l\x1b[?1000l\x1b[?1002l\x1b[?1003l").map_err(|err| format!("reset packet mouse mode: {err}"))?;
         let enable = match current.mouse_tracking_mode {
-            vt::MouseTrackingMode::None => None,
-            vt::MouseTrackingMode::X10 | vt::MouseTrackingMode::Normal => Some(&b"\x1b[?1000h"[..]),
-            vt::MouseTrackingMode::Button => Some(&b"\x1b[?1002h"[..]),
-            vt::MouseTrackingMode::Any => Some(&b"\x1b[?1003h"[..]),
+            cleat_protocol::vt::MouseTrackingMode::None => None,
+            cleat_protocol::vt::MouseTrackingMode::X10 | cleat_protocol::vt::MouseTrackingMode::Normal => Some(&b"\x1b[?1000h"[..]),
+            cleat_protocol::vt::MouseTrackingMode::Button => Some(&b"\x1b[?1002h"[..]),
+            cleat_protocol::vt::MouseTrackingMode::Any => Some(&b"\x1b[?1003h"[..]),
         };
         if let Some(enable) = enable {
             writer.write_all(enable).map_err(|err| format!("set packet mouse mode: {err}"))?;
@@ -1271,8 +1278,8 @@ fn render_packet_terminal_modes(
     Ok(())
 }
 
-fn render_packet_cell(writer: &mut impl Write, cell: &crate::provider::TerminalRenderCell) -> Result<(), String> {
-    use crate::provider::{TerminalCellFlags as Flags, TerminalCellWidth};
+fn render_packet_cell(writer: &mut impl Write, cell: &cleat_protocol::provider::TerminalRenderCell) -> Result<(), String> {
+    use cleat_protocol::provider::{TerminalCellFlags as Flags, TerminalCellWidth};
     if cell.style.width == TerminalCellWidth::SpacerTail {
         return Ok(());
     }
@@ -1311,7 +1318,7 @@ fn render_packet_cell(writer: &mut impl Write, cell: &crate::provider::TerminalR
     // Default backgrounds must stay default: Kitty images with z < -(1 << 30)
     // are drawn behind explicit cell backgrounds. Background-only cells carry
     // their colour in the content (palette = 2, RGB = 3), rather than the style.
-    if cell.style.bg_color.tag != crate::provider::TerminalStyleColorTag::None || matches!(cell.style.content_tag, 2 | 3) {
+    if cell.style.bg_color.tag != cleat_protocol::provider::TerminalStyleColorTag::None || matches!(cell.style.content_tag, 2 | 3) {
         write!(writer, "\x1b[48;2;{};{};{}m", bg.r, bg.g, bg.b).map_err(|err| format!("write packet cell background: {err}"))?;
     }
     // Never allow untrusted URI bytes to terminate OSC or inject terminal controls.
@@ -1621,7 +1628,7 @@ pub fn attach_packet_foreground(
 }
 
 pub(crate) fn attach_packet_stream(
-    connection: (SessionStream, crate::packet::DirectorySnapshot),
+    connection: (SessionStream, cleat_protocol::packet::DirectorySnapshot),
     id: &str,
     options: PacketAttachOptions,
 ) -> Result<ForegroundAttach, String> {
@@ -1686,19 +1693,19 @@ fn open_foreground_channel(stream: &mut SessionStream, id: &str, options: &Packe
             (FOREGROUND_CHANNEL, MSG_SESSION_ROLE) => {
                 initial_role = Some(frame.decode::<RoleState>().map_err(|err| format!("decode foreground role: {err}"))?);
             }
-            (FOREGROUND_CHANNEL, crate::packet::MSG_SESSION_IMAGE_FILE) => {
-                let file = frame.decode::<crate::packet::ImageFile>().map_err(|e| e.to_string())?;
+            (FOREGROUND_CHANNEL, cleat_protocol::packet::MSG_SESSION_IMAGE_FILE) => {
+                let file = frame.decode::<cleat_protocol::packet::ImageFile>().map_err(|e| e.to_string())?;
                 let acquired = !options.connect_only && images.file(&file);
                 PacketFrame::new(
                     FOREGROUND_CHANNEL,
-                    crate::packet::MSG_SESSION_IMAGE_FILE_RESULT,
-                    &crate::packet::ImageFileResult { image_id: file.image_id, generation: file.generation, acquired },
+                    cleat_protocol::packet::MSG_SESSION_IMAGE_FILE_RESULT,
+                    &cleat_protocol::packet::ImageFileResult { image_id: file.image_id, generation: file.generation, acquired },
                 )
                 .map_err(|e| e.to_string())?
                 .write(stream)
                 .map_err(|e| e.to_string())?;
             }
-            (FOREGROUND_CHANNEL, crate::packet::MSG_SESSION_IMAGE) => {
+            (FOREGROUND_CHANNEL, cleat_protocol::packet::MSG_SESSION_IMAGE) => {
                 images.chunk(frame.decode().map_err(|e| e.to_string())?)?;
             }
             (FOREGROUND_CHANNEL, MSG_SESSION_RENDER) => {
@@ -1719,7 +1726,7 @@ fn open_foreground_channel(stream: &mut SessionStream, id: &str, options: &Packe
 /// Reopen a foreground channel at the daemon a transferred session moved to,
 /// asking for the role the channel held.
 fn follow_foreground_redirect(
-    redirect: &crate::packet::SessionRedirect,
+    redirect: &cleat_protocol::packet::SessionRedirect,
     identity: AttachmentIdentity,
     role: ChannelRole,
 ) -> Result<(SessionStream, ForegroundChannel), String> {
@@ -1924,13 +1931,13 @@ struct PendingWait {
 struct ScreenStableFingerprint {
     cols: u16,
     rows: u16,
-    viewport_kind: crate::provider::TerminalViewportKind,
+    viewport_kind: cleat_protocol::provider::TerminalViewportKind,
     scrollback_offset_rows: u64,
-    cells: Vec<crate::provider::TerminalCell>,
+    cells: Vec<cleat_protocol::provider::TerminalCell>,
 }
 
 impl ScreenStableFingerprint {
-    fn from_snapshot(snapshot: crate::provider::TerminalSnapshot) -> Self {
+    fn from_snapshot(snapshot: cleat_protocol::provider::TerminalSnapshot) -> Self {
         Self {
             cols: snapshot.cols,
             rows: snapshot.rows,
@@ -2823,18 +2830,26 @@ fn sync_packet_controller_presence(layout: &RuntimeLayout, hosted: &HostedSessio
     }
 }
 
-fn packet_presence(hosted: &HostedSession, clients: &[PacketClient]) -> (Vec<crate::packet::Participant>, Option<AttachmentIdentity>) {
+fn packet_presence(
+    hosted: &HostedSession,
+    clients: &[PacketClient],
+) -> (Vec<cleat_protocol::packet::Participant>, Option<AttachmentIdentity>) {
     let mut participants: Vec<_> = clients
         .iter()
         .filter(|client| !client.dead)
         .flat_map(|client| {
             client.channels.iter().filter(|(_, channel)| channel.present_in(&hosted.metadata.id)).map(move |(id, channel)| {
-                crate::packet::Participant { connection: client.id, channel: *id, identity: channel.identity.clone(), role: channel.role() }
+                cleat_protocol::packet::Participant {
+                    connection: client.id,
+                    channel: *id,
+                    identity: channel.identity.clone(),
+                    role: channel.role(),
+                }
             })
         })
         .collect();
     if let Some(client) = &hosted.active_client {
-        participants.push(crate::packet::Participant {
+        participants.push(cleat_protocol::packet::Participant {
             connection: 0,
             channel: 0,
             identity: client.identity.clone(),
@@ -2842,7 +2857,7 @@ fn packet_presence(hosted: &HostedSession, clients: &[PacketClient]) -> (Vec<cra
         });
     }
     for (index, client) in hosted.watchers.iter().enumerate() {
-        participants.push(crate::packet::Participant {
+        participants.push(cleat_protocol::packet::Participant {
             connection: 0,
             channel: index as u32 + 1,
             identity: client.identity.clone(),
@@ -2914,7 +2929,10 @@ fn announce_seat_state_except(
     Ok(())
 }
 
-fn inspect_hosted_session(hosted: &HostedSession, packet_clients: &[PacketClient]) -> Result<crate::protocol::InspectResult, String> {
+fn inspect_hosted_session(
+    hosted: &HostedSession,
+    packet_clients: &[PacketClient],
+) -> Result<cleat_protocol::protocol::InspectResult, String> {
     let mut result = hosted.actor.inspect(false, 0)?;
     if hosted.exit_finalized {
         result.session.state = "exited".into();
@@ -2923,20 +2941,20 @@ fn inspect_hosted_session(hosted: &HostedSession, packet_clients: &[PacketClient
         result.session.state = "hosted-elsewhere".into();
     }
     if let Some(client) = hosted.active_client.as_ref() {
-        result.attachments.push(crate::protocol::AttachmentInspect {
+        result.attachments.push(cleat_protocol::protocol::AttachmentInspect {
             role: "controller".to_string(),
             identity: client.identity.clone(),
             denial_reason: None,
         });
     }
-    result.attachments.extend(hosted.watchers.iter().map(|client| crate::protocol::AttachmentInspect {
+    result.attachments.extend(hosted.watchers.iter().map(|client| cleat_protocol::protocol::AttachmentInspect {
         role: "watcher".to_string(),
         identity: client.identity.clone(),
         denial_reason: client.denial_reason,
     }));
     for client in packet_clients {
         result.attachments.extend(client.channels.values().filter(|channel| channel.present_in(&result.session.id)).map(|channel| {
-            crate::protocol::AttachmentInspect {
+            cleat_protocol::protocol::AttachmentInspect {
                 role: match channel.role() {
                     ChannelRole::Controller => "controller",
                     ChannelRole::Watcher => "watcher",
@@ -2970,8 +2988,8 @@ fn directory_entry_for_session(
     })
 }
 
-fn directory_daemon(layout: &RuntimeLayout, draining: bool) -> crate::packet::DirectoryDaemon {
-    crate::packet::DirectoryDaemon {
+fn directory_daemon(layout: &RuntimeLayout, draining: bool) -> cleat_protocol::packet::DirectoryDaemon {
+    cleat_protocol::packet::DirectoryDaemon {
         generation: layout.generation(),
         build: crate::build_info::current(),
         drain_state: if draining { "draining" } else { "serving" }.into(),
@@ -3039,7 +3057,7 @@ fn service_activity_subscriptions(
                     status_frames.push(
                         PacketFrame::new(
                             *channel,
-                            crate::packet::MSG_SESSION_PROGRAM_STATUS,
+                            cleat_protocol::packet::MSG_SESSION_PROGRAM_STATUS,
                             &crate::attach_status::StatusSnapshot { available, records, program_reported },
                         )
                         .map_err(|e| e.to_string())?,
@@ -3085,8 +3103,12 @@ fn service_activity_subscriptions(
                         },
                     )?;
                 }
-                let session =
-                    crate::packet::ProgramStatusSession { session_id: selected.session_id, tags: selected.tags, available, records };
+                let session = cleat_protocol::packet::ProgramStatusSession {
+                    session_id: selected.session_id,
+                    tags: selected.tags,
+                    available,
+                    records,
+                };
                 if client.known_program_status.get(&session.session_id) != Some(&session) {
                     client.known_program_status.insert(session.session_id.clone(), session.clone());
                     client.enqueue_control(
@@ -3741,7 +3763,7 @@ fn handle_http_request(
             // Exercise an installed-binary upgrade with real daemons in integration tests.
             #[cfg(debug_assertions)]
             let build = match std::env::var("CLEAT_TEST_DAEMON_BUILD_SHA") {
-                Ok(sha) => crate::build_info::BuildInfo { git_sha: Some(sha), ..build },
+                Ok(sha) => cleat_protocol::build_info::BuildInfo { git_sha: Some(sha), ..build },
                 Err(_) => build,
             };
             http_uds::write_json(
@@ -3997,7 +4019,7 @@ fn handle_http_request(
             client.virtual_placements = subscribe.virtual_placements;
             client.program_status = subscribe.program_status || subscribe.recognizer_roles;
             client.recognizer_roles = subscribe.recognizer_roles;
-            client.views = subscribe.views && advertised_hello().version >= crate::packet::VIEWS_PROTOCOL_VERSION;
+            client.views = subscribe.views && advertised_hello().version >= cleat_protocol::packet::VIEWS_PROTOCOL_VERSION;
             client.activity_output_leases = activity_output_leases;
             client.enqueue_control(
                 MSG_CONTROL_HELLO,
@@ -4761,17 +4783,17 @@ fn hello_for_subscription(virtual_placements: bool, program_status: bool, recogn
     }
     // Clients that did not opt in to views keep the hello they saw before.
     if recognizer_roles && hello == ControlHello::current() {
-        return ControlHello { version: 15, min_supported_version: crate::packet::MIN_SUPPORTED_PROTOCOL_VERSION };
+        return ControlHello { version: 15, min_supported_version: cleat_protocol::packet::MIN_SUPPORTED_PROTOCOL_VERSION };
     }
     if !recognizer_roles && program_status && hello == ControlHello::current() {
-        return ControlHello { version: 14, min_supported_version: crate::packet::MIN_SUPPORTED_PROTOCOL_VERSION };
+        return ControlHello { version: 14, min_supported_version: cleat_protocol::packet::MIN_SUPPORTED_PROTOCOL_VERSION };
     }
     if !recognizer_roles && !program_status && hello == ControlHello::current() {
         // Some protocol-12 clients compare the maximum version directly.
         // Preserve their original hello as well as their render payloads.
         ControlHello {
-            version: if virtual_placements { 13 } else { crate::packet::MIN_SUPPORTED_PROTOCOL_VERSION },
-            min_supported_version: crate::packet::MIN_SUPPORTED_PROTOCOL_VERSION,
+            version: if virtual_placements { 13 } else { cleat_protocol::packet::MIN_SUPPORTED_PROTOCOL_VERSION },
+            min_supported_version: cleat_protocol::packet::MIN_SUPPORTED_PROTOCOL_VERSION,
         }
     } else {
         hello
@@ -4840,9 +4862,9 @@ struct PacketClient {
     /// may open more.
     views: bool,
     recognizer_roles: bool,
-    known_roles: HashMap<String, Vec<crate::recognizer::Role>>,
+    known_roles: HashMap<String, Vec<cleat_protocol::recognizer::Role>>,
     program_status: bool,
-    known_program_status: HashMap<String, crate::packet::ProgramStatusSession>,
+    known_program_status: HashMap<String, cleat_protocol::packet::ProgramStatusSession>,
     known_program_status_generation: HashMap<String, u64>,
     virtual_placements: bool,
     activity_output_leases: crate::output_admission::Leases,
@@ -4921,7 +4943,7 @@ struct PacketView {
     denial_reason: Option<RoleDenialReason>,
     history: bool,
     view_changed: bool,
-    view_state: crate::provider::ViewState,
+    view_state: cleat_protocol::provider::ViewState,
     /// Legacy channels: the channel's one render stream. Views protocol: this
     /// view's history renders.
     credit: RenderCredit,
@@ -4942,7 +4964,7 @@ impl PacketSessionChannel {
     fn release_credit(&mut self, view: Option<u32>, generation: u64) {
         let credit = match view {
             None if self.views_protocol => Some(&mut self.live),
-            None => self.views.get_mut(&crate::packet::DEFAULT_VIEW).map(|view| &mut view.credit),
+            None => self.views.get_mut(&cleat_protocol::packet::DEFAULT_VIEW).map(|view| &mut view.credit),
             Some(view) if self.views_protocol => self.views.get_mut(&view).map(|view| &mut view.credit),
             Some(_) => None,
         };
@@ -4982,7 +5004,7 @@ impl PacketSessionChannel {
     fn view_frame<T: serde::Serialize>(&self, channel: u32, view: u32, msg_type: u8, value: &T) -> Result<PacketFrame, String> {
         let frame = PacketFrame::new(channel, msg_type, value).map_err(|err| format!("encode view packet: {err}"))?;
         if self.views_protocol {
-            crate::packet::ViewFrame::wrap(view, &frame).map_err(|err| format!("encode view packet: {err}"))
+            cleat_protocol::packet::ViewFrame::wrap(view, &frame).map_err(|err| format!("encode view packet: {err}"))
         } else {
             Ok(frame)
         }
@@ -5246,8 +5268,8 @@ fn service_packet_clients(
 fn controlled_channel(frame: &PacketFrame) -> Option<u32> {
     match (frame.channel, frame.msg_type) {
         (CHANNEL_CONTROL, MSG_CONTROL_OPEN_CHANNEL) => frame.decode::<OpenChannel>().ok().map(|open| open.channel),
-        (CHANNEL_CONTROL, crate::packet::MSG_CONTROL_OPEN_ATTACHMENT) => {
-            frame.decode::<crate::packet::OpenAttachment>().ok().map(|open| open.channel)
+        (CHANNEL_CONTROL, cleat_protocol::packet::MSG_CONTROL_OPEN_ATTACHMENT) => {
+            frame.decode::<cleat_protocol::packet::OpenAttachment>().ok().map(|open| open.channel)
         }
         (CHANNEL_CONTROL, MSG_CONTROL_CLOSE_CHANNEL) => frame.decode::<CloseChannel>().ok().map(|close| close.channel),
         _ => None,
@@ -5360,8 +5382,9 @@ fn handle_packet_frame(
             let requested = WaitingOpen { open, default_view: true, admission: Default::default() };
             open_packet_channel(layout, sessions, packet_clients, index, requested, &mut updates)?;
         }
-        (CHANNEL_CONTROL, crate::packet::MSG_CONTROL_OPEN_ATTACHMENT) => {
-            let open = frame.decode::<crate::packet::OpenAttachment>().map_err(|err| format!("decode open-attachment packet: {err}"))?;
+        (CHANNEL_CONTROL, cleat_protocol::packet::MSG_CONTROL_OPEN_ATTACHMENT) => {
+            let open =
+                frame.decode::<cleat_protocol::packet::OpenAttachment>().map_err(|err| format!("decode open-attachment packet: {err}"))?;
             if !packet_clients[index].views {
                 packet_clients[index].enqueue_control(
                     MSG_CONTROL_ERROR,
@@ -5400,10 +5423,10 @@ fn handle_packet_frame(
                 }
             }
         }
-        (channel, crate::packet::MSG_SESSION_IMAGE_FILE_RESULT) if channel != CHANNEL_CONTROL => {
+        (channel, cleat_protocol::packet::MSG_SESSION_IMAGE_FILE_RESULT) if channel != CHANNEL_CONTROL => {
             if let Some(session) = packet_clients[index].channels.get_mut(&channel) {
                 if let Some(transfer) = session.image_transfers.front_mut() {
-                    let result = frame.decode::<crate::packet::ImageFileResult>().map_err(|e| e.to_string())?;
+                    let result = frame.decode::<cleat_protocol::packet::ImageFileResult>().map_err(|e| e.to_string())?;
                     if !result.acquired {
                         session.local_images = false;
                     }
@@ -5418,14 +5441,14 @@ fn handle_packet_frame(
                 session_channel.release_credit(None, ack.generation);
             }
         }
-        (channel, crate::packet::MSG_SESSION_PROGRAM_STATUS) if channel != CHANNEL_CONTROL => {
+        (channel, cleat_protocol::packet::MSG_SESSION_PROGRAM_STATUS) if channel != CHANNEL_CONTROL => {
             let enabled = frame.decode::<bool>().map_err(|e| e.to_string())?;
             if let Some(session) = packet_clients[index].channels.get_mut(&channel) {
                 session.program_status = enabled;
                 session.status_generation = None;
             }
         }
-        (channel, crate::packet::MSG_SESSION_SIZE_POLICY) if channel != CHANNEL_CONTROL => {
+        (channel, cleat_protocol::packet::MSG_SESSION_SIZE_POLICY) if channel != CHANNEL_CONTROL => {
             let fixed = frame.decode::<Option<Resize>>().map_err(|e| e.to_string())?;
             if let Some(session) = packet_clients[index].channels.get(&channel) {
                 // Pinning is session-wide; any controller view may set it.
@@ -5439,23 +5462,23 @@ fn handle_packet_frame(
                 }
             }
         }
-        (channel, crate::packet::MSG_SESSION_OPEN_VIEW) if channel != CHANNEL_CONTROL => {
-            let open = frame.decode::<crate::packet::OpenView>().map_err(|err| format!("decode open-view packet: {err}"))?;
+        (channel, cleat_protocol::packet::MSG_SESSION_OPEN_VIEW) if channel != CHANNEL_CONTROL => {
+            let open = frame.decode::<cleat_protocol::packet::OpenView>().map_err(|err| format!("decode open-view packet: {err}"))?;
             open_packet_view(layout, sessions, packet_clients, index, channel, open, &mut updates)?;
         }
-        (channel, crate::packet::MSG_SESSION_CLOSE_VIEW) if channel != CHANNEL_CONTROL => {
-            let close = frame.decode::<crate::packet::CloseView>().map_err(|err| format!("decode close-view packet: {err}"))?;
+        (channel, cleat_protocol::packet::MSG_SESSION_CLOSE_VIEW) if channel != CHANNEL_CONTROL => {
+            let close = frame.decode::<cleat_protocol::packet::CloseView>().map_err(|err| format!("decode close-view packet: {err}"))?;
             close_packet_view(layout, sessions, packet_clients, index, channel, close.view, &mut updates)?;
         }
-        (channel, crate::packet::MSG_SESSION_VIEW) if channel != CHANNEL_CONTROL => {
-            let wrapped = frame.decode::<crate::packet::ViewFrame>().map_err(|err| format!("decode view packet: {err}"))?;
+        (channel, cleat_protocol::packet::MSG_SESSION_VIEW) if channel != CHANNEL_CONTROL => {
+            let wrapped = frame.decode::<cleat_protocol::packet::ViewFrame>().map_err(|err| format!("decode view packet: {err}"))?;
             if packet_clients[index].channels.get(&channel).is_some_and(|session| session.views_protocol) {
                 let (view, frame) = wrapped.unwrap(channel);
                 handle_packet_view_frame(layout, sessions, packet_clients, index, view, frame, &mut updates)?;
             }
         }
         (channel, _) if channel != CHANNEL_CONTROL => {
-            handle_packet_view_frame(layout, sessions, packet_clients, index, crate::packet::DEFAULT_VIEW, frame, &mut updates)?;
+            handle_packet_view_frame(layout, sessions, packet_clients, index, cleat_protocol::packet::DEFAULT_VIEW, frame, &mut updates)?;
         }
         _ => {}
     }
@@ -5521,7 +5544,13 @@ fn handle_packet_view_frame(
                     if local_wheel {
                         let delta = if event.wheel_delta_y.is_finite() { (event.wheel_delta_y.round() as i64).saturating_neg() } else { 0 };
                         if delta != 0 {
-                            move_packet_view(hosted, packet_clients, index, key, crate::provider::ViewportCommand::DeltaRows(delta))?;
+                            move_packet_view(
+                                hosted,
+                                packet_clients,
+                                index,
+                                key,
+                                cleat_protocol::provider::ViewportCommand::DeltaRows(delta),
+                            )?;
                         }
                     } else if !history
                         && role == ChannelRole::Controller
@@ -5547,8 +5576,8 @@ fn handle_packet_view_frame(
                         event,
                         TerminalInputEvent::Text(_)
                             | TerminalInputEvent::Paste(_)
-                            | TerminalInputEvent::Key(crate::provider::TerminalKeyEvent {
-                                action: crate::provider::TerminalKeyAction::Press,
+                            | TerminalInputEvent::Key(cleat_protocol::provider::TerminalKeyEvent {
+                                action: cleat_protocol::provider::TerminalKeyAction::Press,
                                 ..
                             })
                             | TerminalInputEvent::RawBytes(_)
@@ -5577,7 +5606,7 @@ fn handle_packet_view_frame(
             }
         }
         MSG_SESSION_VIEWPORT => {
-            let viewport = frame.decode::<crate::packet::Viewport>().map_err(|err| format!("decode viewport packet: {err}"))?;
+            let viewport = frame.decode::<cleat_protocol::packet::Viewport>().map_err(|err| format!("decode viewport packet: {err}"))?;
             if let Some(hosted) = sessions.get(&session_id) {
                 move_packet_view(hosted, packet_clients, index, key, viewport.command)?;
             }
@@ -5598,7 +5627,7 @@ fn move_packet_view(
     packet_clients: &mut [PacketClient],
     index: usize,
     key: PacketChannelRef,
-    command: crate::provider::ViewportCommand,
+    command: cleat_protocol::provider::ViewportCommand,
 ) -> Result<(), String> {
     let result =
         hosted.actor.request_result(|reply| crate::host::actor::SessionCommand::SetAttachmentView { id: key.view_id(), command, reply });
@@ -5617,8 +5646,8 @@ fn move_packet_view(
             let frame = session.view_frame(
                 key.channel,
                 key.view,
-                crate::packet::MSG_SESSION_VIEW_STATE,
-                &crate::provider::ViewState { status: crate::provider::ViewStatus::Stale, notice: Some(err) },
+                cleat_protocol::packet::MSG_SESSION_VIEW_STATE,
+                &cleat_protocol::provider::ViewState { status: cleat_protocol::provider::ViewStatus::Stale, notice: Some(err) },
             )?;
             client.enqueue_frame(&frame)?;
         }
@@ -5788,7 +5817,7 @@ fn open_packet_channel(
     }
     let previously_had_controller = hosted.active_client.is_some() || hosted.packet_control.has_controllers();
     // The channel opens with its default view.
-    let requester = PacketChannelRef::new(packet_clients[index].id, open.channel, crate::packet::DEFAULT_VIEW);
+    let requester = PacketChannelRef::new(packet_clients[index].id, open.channel, cleat_protocol::packet::DEFAULT_VIEW);
     let (granted, denial_reason) = grant_packet_role(hosted, packet_clients, requester, open.role, open.take)?;
     let session_id = open.session_id;
     let generation = update.packet.update.render_generation;
@@ -5814,7 +5843,10 @@ fn open_packet_channel(
             session_id: session_id.clone(),
             identity: open.identity,
             views_protocol,
-            views: BTreeMap::from([(crate::packet::DEFAULT_VIEW, PacketView::new(granted, open.role, denial_reason, view_credit))]),
+            views: BTreeMap::from([(
+                cleat_protocol::packet::DEFAULT_VIEW,
+                PacketView::new(granted, open.role, denial_reason, view_credit),
+            )]),
             live,
             last_sent_generation: generation,
             clipboard_loss: 0,
@@ -5828,7 +5860,7 @@ fn open_packet_channel(
     let channel = client.channels.get_mut(&open.channel).expect("opened channel");
     let frame = channel.view_frame(
         open.channel,
-        crate::packet::DEFAULT_VIEW,
+        cleat_protocol::packet::DEFAULT_VIEW,
         MSG_SESSION_ROLE,
         &RoleState {
             clipboard_writes: hosted.actor.clipboard_supported()?,
@@ -5862,7 +5894,7 @@ fn open_packet_view(
     packet_clients: &mut [PacketClient],
     index: usize,
     channel: u32,
-    open: crate::packet::OpenView,
+    open: cleat_protocol::packet::OpenView,
     updates: &mut Vec<DirectoryEntry>,
 ) -> Result<(), String> {
     let Some(session) = packet_clients[index].channels.get(&channel).filter(|session| session.views_protocol) else {
@@ -5876,8 +5908,12 @@ fn open_packet_view(
     // A reserved id, or one view too many, is refused alone: the daemon closes
     // that view and leaves the attachment and connection as they are.
     if open.view == ATTACHMENT_VIEW || session.views.len() >= MAX_VIEWS_PER_ATTACHMENT {
-        let frame = PacketFrame::new(channel, crate::packet::MSG_SESSION_CLOSE_VIEW, &crate::packet::CloseView { view: open.view })
-            .map_err(|err| format!("encode close-view packet: {err}"))?;
+        let frame = PacketFrame::new(
+            channel,
+            cleat_protocol::packet::MSG_SESSION_CLOSE_VIEW,
+            &cleat_protocol::packet::CloseView { view: open.view },
+        )
+        .map_err(|err| format!("encode close-view packet: {err}"))?;
         return packet_clients[index].enqueue_frame(&frame);
     }
     let session_id = session.session_id.clone();
@@ -5986,14 +6022,19 @@ fn push_due_packet_renders(
             if client.channels[&channel].clipboard_loss != loss {
                 client.channels.get_mut(&channel).expect("channel exists").clipboard_loss = loss;
                 client.enqueue_frame(
-                    &PacketFrame::new(channel, crate::packet::MSG_SESSION_CLIPBOARD_LOSS, &crate::packet::ClipboardLoss { dropped: loss })
-                        .map_err(|e| e.to_string())?,
+                    &PacketFrame::new(
+                        channel,
+                        cleat_protocol::packet::MSG_SESSION_CLIPBOARD_LOSS,
+                        &cleat_protocol::packet::ClipboardLoss { dropped: loss },
+                    )
+                    .map_err(|e| e.to_string())?,
                 )?;
             }
-            let target = PacketChannelRef::new(client.id, channel, crate::packet::DEFAULT_VIEW).attachment_id();
+            let target = PacketChannelRef::new(client.id, channel, cleat_protocol::packet::DEFAULT_VIEW).attachment_id();
             for event in actor.drain_clipboard(target)? {
-                client
-                    .enqueue_frame(&PacketFrame::new(channel, crate::packet::MSG_SESSION_CLIPBOARD, &event).map_err(|e| e.to_string())?)?;
+                client.enqueue_frame(
+                    &PacketFrame::new(channel, cleat_protocol::packet::MSG_SESSION_CLIPBOARD, &event).map_err(|e| e.to_string())?,
+                )?;
             }
         }
     }
@@ -6003,7 +6044,8 @@ fn push_due_packet_renders(
             Ok(Some(update)) => render_cache.store(update),
             Ok(None) => {}
             Err(error) => {
-                let state = crate::provider::ViewState { status: crate::provider::ViewStatus::Stale, notice: Some(error) };
+                let state =
+                    cleat_protocol::provider::ViewState { status: cleat_protocol::provider::ViewStatus::Stale, notice: Some(error) };
                 for client in packet_clients.iter_mut() {
                     let channels: Vec<_> = client.channels.iter().filter(|(_, c)| c.session_id == session_id).map(|(id, _)| *id).collect();
                     for id in channels {
@@ -6021,7 +6063,7 @@ fn push_due_packet_renders(
                             let packet_view = channel.views.get_mut(&view).expect("view exists");
                             if packet_view.view_state != state {
                                 packet_view.view_state = state.clone();
-                                let frame = channel.view_frame(id, view, crate::packet::MSG_SESSION_VIEW_STATE, &state)?;
+                                let frame = channel.view_frame(id, view, cleat_protocol::packet::MSG_SESSION_VIEW_STATE, &state)?;
                                 client.enqueue_frame(&frame)?;
                             }
                         }
@@ -6050,8 +6092,12 @@ fn push_due_packet_renders(
             }
         }
         for (id, view) in notices {
-            let frame =
-                client.channels[&id].view_frame(id, view, crate::packet::MSG_SESSION_VIEW_STATE, &crate::provider::ViewState::default())?;
+            let frame = client.channels[&id].view_frame(
+                id,
+                view,
+                cleat_protocol::packet::MSG_SESSION_VIEW_STATE,
+                &cleat_protocol::provider::ViewState::default(),
+            )?;
             client.enqueue_frame(&frame)?;
         }
     }
@@ -6062,21 +6108,21 @@ fn push_due_packet_renders(
             client.channels.iter().filter(|(_, channel)| channel.session_id == session_id).flat_map(move |(channel, session)| {
                 let key = move |view| PacketChannelRef::new(client.id, *channel, view);
                 let legacy = (!session.views_protocol)
-                    .then(|| session.views.get(&crate::packet::DEFAULT_VIEW))
+                    .then(|| session.views.get(&cleat_protocol::packet::DEFAULT_VIEW))
                     .flatten()
                     .filter(|view| {
                         view.credit.in_flight_generation.is_none()
                             && (view.view_changed || view.credit.last_source_generation < latest_generation)
                             && (now >= view.credit.next_capture
-                                || (!view.history && view.view_state.status != crate::provider::ViewStatus::Stale))
+                                || (!view.history && view.view_state.status != cleat_protocol::provider::ViewStatus::Stale))
                     })
-                    .map(|_| (key(crate::packet::DEFAULT_VIEW), index, RenderTarget::Legacy));
+                    .map(|_| (key(cleat_protocol::packet::DEFAULT_VIEW), index, RenderTarget::Legacy));
                 let live = (session.views_protocol
                     && session.views.values().any(|view| !view.history)
                     && session.live.in_flight_generation.is_none()
                     && session.live.last_source_generation < latest_generation
                     && now >= session.live.next_capture)
-                    .then(|| (key(crate::packet::DEFAULT_VIEW), index, RenderTarget::Live));
+                    .then(|| (key(cleat_protocol::packet::DEFAULT_VIEW), index, RenderTarget::Live));
                 let history = session
                     .views
                     .iter()
@@ -6110,8 +6156,8 @@ fn push_due_packet_renders(
                         packet: RenderPacket {
                             update: frame.update,
                             links: frame.links,
-                            view: crate::provider::ViewState {
-                                status: crate::provider::ViewStatus::History,
+                            view: cleat_protocol::provider::ViewState {
+                                status: cleat_protocol::provider::ViewStatus::History,
                                 notice: frame.discarded.then(|| "Earlier history was discarded".into()),
                             },
                         },
@@ -6163,7 +6209,7 @@ fn push_due_packet_renders(
                     }
                 } else {
                     let packet_view = session.views.get_mut(&key.view).expect("due view");
-                    packet_view.history = view.status == crate::provider::ViewStatus::History;
+                    packet_view.history = view.status == cleat_protocol::provider::ViewStatus::History;
                     packet_view.view_state = view;
                     packet_view.view_changed = false;
                     packet_view.credit.in_flight_generation = Some(next_generation);
@@ -6172,19 +6218,19 @@ fn push_due_packet_renders(
                 }
             }
             Ok(None) => {
-                let state = crate::provider::ViewState {
-                    status: crate::provider::ViewStatus::Live,
+                let state = cleat_protocol::provider::ViewState {
+                    status: cleat_protocol::provider::ViewStatus::Live,
                     notice: Some("History was cleared; returned to live".into()),
                 };
                 let packet_view = session.views.get_mut(&key.view).expect("due view");
                 packet_view.history = false;
                 packet_view.view_changed = false;
                 packet_view.view_state = state.clone();
-                let frame = session.view_frame(key.channel, key.view, crate::packet::MSG_SESSION_VIEW_STATE, &state)?;
+                let frame = session.view_frame(key.channel, key.view, cleat_protocol::packet::MSG_SESSION_VIEW_STATE, &state)?;
                 client.enqueue_frame(&frame)?;
             }
             Err(err) => {
-                let state = crate::provider::ViewState { status: crate::provider::ViewStatus::Stale, notice: Some(err) };
+                let state = cleat_protocol::provider::ViewState { status: cleat_protocol::provider::ViewStatus::Stale, notice: Some(err) };
                 let views: Vec<u32> = if target == RenderTarget::Live {
                     session.live.next_capture = now + Duration::from_millis(250);
                     session.views.iter().filter(|(_, v)| !v.history).map(|(view, _)| *view).collect()
@@ -6197,7 +6243,7 @@ fn push_due_packet_renders(
                     let packet_view = session.views.get_mut(&view).expect("due view");
                     if packet_view.view_state != state {
                         packet_view.view_state = state.clone();
-                        let frame = session.view_frame(key.channel, view, crate::packet::MSG_SESSION_VIEW_STATE, &state)?;
+                        let frame = session.view_frame(key.channel, view, cleat_protocol::packet::MSG_SESSION_VIEW_STATE, &state)?;
                         client.enqueue_frame(&frame)?;
                     }
                 }
@@ -6230,11 +6276,11 @@ fn route_packet_input_event(actor: &SessionActor, source: u128, event: TerminalI
     }
 }
 
-fn route_packet_mouse_event(actor: &SessionActor, source: u128, event: crate::provider::TerminalMouseEvent) -> Result<(), String> {
+fn route_packet_mouse_event(actor: &SessionActor, source: u128, event: cleat_protocol::provider::TerminalMouseEvent) -> Result<(), String> {
     let modifiers = vt::MouseModifiers {
-        shift: event.modifiers.contains(crate::provider::TerminalModifiers::SHIFT),
-        ctrl: event.modifiers.contains(crate::provider::TerminalModifiers::CTRL),
-        alt: event.modifiers.contains(crate::provider::TerminalModifiers::ALT),
+        shift: event.modifiers.contains(cleat_protocol::provider::TerminalModifiers::SHIFT),
+        ctrl: event.modifiers.contains(cleat_protocol::provider::TerminalModifiers::CTRL),
+        alt: event.modifiers.contains(cleat_protocol::provider::TerminalModifiers::ALT),
     };
     if event.kind == TerminalMouseEventKind::Wheel {
         actor.application_wheel(SessionWheelEvent {
@@ -6639,10 +6685,13 @@ mod tests {
         AttachCleanupGuard, PacketTerminalRenderer, ScreenStableFingerprint, ScreenStableState, TestReplayProbeVtEngine,
         SCREEN_STABLE_CHANGED_CELL_TOLERANCE,
     };
-    use crate::{
-        http_uds::read_http_request_for_test,
+    use cleat_protocol::{
         protocol::AttachmentIdentity,
         provider::{TerminalCursor, TerminalRenderRow, TerminalRenderUpdate, TerminalRenderUpdateOp, TerminalRenderUpdateOpKind},
+    };
+
+    use crate::{
+        http_uds::read_http_request_for_test,
         runtime::{RuntimeLayout, SessionMetadata, TerminalSize},
         vt::{self, VtEngine},
     };
@@ -6783,7 +6832,10 @@ mod tests {
         TerminalRenderRow {
             row,
             col_count: 1,
-            cells: vec![crate::provider::TerminalRenderCell { graphemes: text.chars().map(u32::from).collect(), ..Default::default() }],
+            cells: vec![cleat_protocol::provider::TerminalRenderCell {
+                graphemes: text.chars().map(u32::from).collect(),
+                ..Default::default()
+            }],
             ..Default::default()
         }
     }
@@ -6813,7 +6865,7 @@ mod tests {
         cache.store(cached_update(2, RowReplace, vec![cached_row(0, "A")]));
         cache.store(cached_update(3, RowReplace, vec![cached_row(2, "C")]));
         let mut image_only = cached_update(4, RowReplace, vec![]);
-        image_only.packet.update.image_resources.push(crate::provider::TerminalImageResource {
+        image_only.packet.update.image_resources.push(cleat_protocol::provider::TerminalImageResource {
             image_id: 42,
             generation: 4,
             ..Default::default()
@@ -6872,11 +6924,9 @@ mod tests {
     #[cfg(feature = "ghostty-vt")]
     #[test]
     fn packet_katzensteg_background_image_keeps_default_cells_transparent() {
-        use crate::{
-            image_delivery::CaptureImages,
-            provider::{DirtyState, TerminalStyleColorTag},
-            vt::ghostty::GhosttyVtEngine,
-        };
+        use cleat_protocol::provider::{DirtyState, TerminalStyleColorTag};
+
+        use crate::{image_delivery::CaptureImages, vt::ghostty::GhosttyVtEngine};
         let mut source = GhosttyVtEngine::new(4, 2);
         source.set_cell_size(10, 20).unwrap();
         // Katzensteg places frames below non-default cell backgrounds.
@@ -6919,7 +6969,7 @@ mod tests {
         for cell in &displayed.ops[0].rows[1].cells {
             assert_eq!(
                 cell.style.resolved_bg,
-                crate::provider::TerminalRgb { r: 1, g: 2, b: 3 },
+                cleat_protocol::provider::TerminalRgb { r: 1, g: 2, b: 3 },
                 "erased coloured cells must retain their background"
             );
         }
@@ -6947,7 +6997,7 @@ mod tests {
                         .as_bytes(),
                 )
                 .unwrap();
-            let update = source.render_update(crate::provider::DirtyState::Full).unwrap();
+            let update = source.render_update(cleat_protocol::provider::DirtyState::Full).unwrap();
             assert_eq!(update.image_resources.len(), 1);
             let images = capture
                 .capture(&update.image_resources, |id, generation, callback| source.with_image_resource_data(id, generation, callback))
@@ -6968,7 +7018,7 @@ mod tests {
             output.clear();
             renderer.repaint(&mut output).unwrap();
             host.feed(&output).unwrap();
-            let displayed = host.render_update(crate::provider::DirtyState::Full).unwrap();
+            let displayed = host.render_update(cleat_protocol::provider::DirtyState::Full).unwrap();
             assert_eq!(displayed.image_placements.len(), 1);
             let resource = &displayed.image_resources[0];
             let mut actual = Vec::new();
@@ -6983,23 +7033,25 @@ mod tests {
             output.clear();
             renderer.repaint(&mut output).unwrap();
             host.feed(&output).unwrap();
-            let displayed = host.render_update(crate::provider::DirtyState::Full).unwrap();
+            let displayed = host.render_update(cleat_protocol::provider::DirtyState::Full).unwrap();
             assert_eq!(displayed.image_placements[0].source_x, 2);
             assert_eq!(displayed.image_placements[0].source_y, 2);
         }
         source.feed(b"\x1b_Ga=d,d=I,i=7;\x1b\\").unwrap();
-        let update = source.render_update(crate::provider::DirtyState::Full).unwrap();
+        let update = source.render_update(cleat_protocol::provider::DirtyState::Full).unwrap();
         renderer.images.set_assets(vec![]);
         let mut output = Vec::new();
         renderer.apply_and_render(&mut output, &update).unwrap();
         host.feed(&output).unwrap();
-        assert!(host.render_update(crate::provider::DirtyState::Full).unwrap().image_placements.is_empty());
+        assert!(host.render_update(cleat_protocol::provider::DirtyState::Full).unwrap().image_placements.is_empty());
     }
 
     #[cfg(feature = "ghostty-vt")]
     #[test]
     fn packet_image_replacement_keeps_previous_frame_until_upload_reply() {
-        use crate::{image_delivery::CaptureImages, provider::DirtyState, vt::ghostty::GhosttyVtEngine};
+        use cleat_protocol::provider::DirtyState;
+
+        use crate::{image_delivery::CaptureImages, vt::ghostty::GhosttyVtEngine};
         let mut source = GhosttyVtEngine::new(4, 2);
         let mut host = GhosttyVtEngine::new(4, 2);
         source.set_cell_size(10, 20).unwrap();
@@ -7054,9 +7106,9 @@ mod tests {
         source.set_cell_size(10, 20).unwrap();
         source.feed(b"\x1b_Ga=t,i=7,f=32,s=1,v=1;ESIz/w==\x1b\\\x1b_Ga=p,i=7,p=1,U=1,c=1,r=1;\x1b\\").unwrap();
         source.feed("\x1b[38;2;0;0;7m\u{10eeee}\u{0305}\u{0305}\x1b[0m".as_bytes()).unwrap();
-        let update = source.render_update(crate::provider::DirtyState::Full).unwrap();
+        let update = source.render_update(cleat_protocol::provider::DirtyState::Full).unwrap();
         assert_eq!(update.image_placements.len(), 1);
-        assert_ne!(update.image_placements[0].flags & crate::provider::TERMINAL_IMAGE_PLACEMENT_VIRTUAL, 0);
+        assert_ne!(update.image_placements[0].flags & cleat_protocol::provider::TERMINAL_IMAGE_PLACEMENT_VIRTUAL, 0);
         let images = CaptureImages::default()
             .capture(&update.image_resources, |id, generation, copy| source.with_image_resource_data(id, generation, copy))
             .unwrap();
@@ -7076,7 +7128,7 @@ mod tests {
         output.clear();
         renderer.repaint(&mut output).unwrap();
         host.feed(&output).unwrap();
-        let actual = host.render_update(crate::provider::DirtyState::Full).unwrap();
+        let actual = host.render_update(cleat_protocol::provider::DirtyState::Full).unwrap();
         assert_eq!(actual.image_placements.len(), 1);
         assert!(host.screen_grid().unwrap().cells.iter().all(|cell| !cell.graphemes.contains(&0x10eeee)));
     }
@@ -7089,14 +7141,14 @@ mod tests {
         source.feed(b"\x1b[48;2;17;23;29m\x1b[2J\x1b[2;1H*").unwrap();
         let mut renderer = PacketTerminalRenderer::new(8, 2);
         let mut host = GhosttyVtEngine::new(8, 2);
-        let initial = source.render_update(crate::provider::DirtyState::Full).unwrap();
+        let initial = source.render_update(cleat_protocol::provider::DirtyState::Full).unwrap();
         let mut output = Vec::new();
         renderer.apply_and_render(&mut output, &initial).unwrap();
         host.feed(&output).unwrap();
         let expected = host.screen_grid().unwrap().cells[..8].to_vec();
 
         source.feed(b"\x1b[2;1H+").unwrap();
-        let update = source.render_update(crate::provider::DirtyState::Full).unwrap();
+        let update = source.render_update(cleat_protocol::provider::DirtyState::Full).unwrap();
         output.clear();
         renderer.apply_and_render(&mut output, &update).unwrap();
         // An outer console may not preserve synchronized-output boundaries.
@@ -7113,9 +7165,10 @@ mod tests {
     #[cfg(feature = "ghostty-vt")]
     #[test]
     fn packet_repaint_keeps_outer_cursor_visible_across_transport_chunks() {
+        use cleat_protocol::provider::DirtyState;
+
         use crate::{
             host::presentation::{publish_from_engine, PresentationGate},
-            provider::DirtyState,
             vt::ghostty::GhosttyVtEngine,
         };
         // The outer session (e.g. Wheelhouse running `ssh … cleat attach`)
@@ -7184,13 +7237,13 @@ mod tests {
         renderer.set_viewport((4, 3));
         let mut host = GhosttyVtEngine::new(4, 3);
         let mut output = Vec::new();
-        renderer.apply_and_render(&mut output, &source.render_update(crate::provider::DirtyState::Full).unwrap()).unwrap();
+        renderer.apply_and_render(&mut output, &source.render_update(cleat_protocol::provider::DirtyState::Full).unwrap()).unwrap();
         host.feed(&output).unwrap();
 
         let mut source = GhosttyVtEngine::new(2, 1);
         source.feed(b"OK").unwrap();
         output.clear();
-        renderer.apply_and_render(&mut output, &source.render_update(crate::provider::DirtyState::Full).unwrap()).unwrap();
+        renderer.apply_and_render(&mut output, &source.render_update(cleat_protocol::provider::DirtyState::Full).unwrap()).unwrap();
         host.feed(&output).unwrap();
         let grid = host.screen_grid().unwrap();
         assert_eq!(grid.cells[0].graphemes, vec!['O' as u32]);
@@ -7200,7 +7253,7 @@ mod tests {
 
     #[test]
     fn packet_render_clips_smaller_watcher_and_hides_offscreen_cursor() {
-        use crate::provider::{TerminalCellWidth, TerminalRenderCell};
+        use cleat_protocol::provider::{TerminalCellWidth, TerminalRenderCell};
         let mut renderer = PacketTerminalRenderer::new(4, 2);
         renderer.set_viewport((2, 1));
         let mut wide = TerminalRenderCell { graphemes: vec!['界' as u32], ..Default::default() };
@@ -7239,7 +7292,7 @@ mod tests {
 
     #[test]
     fn attachment_chrome_clamps_pan_and_maps_mouse_after_visibility_and_role_changes() {
-        use crate::{
+        use cleat_protocol::{
             packet::{ChannelRole, RoleState},
             provider::{TerminalModifiers, TerminalMouseButtons, TerminalMouseEvent, TerminalMouseEventKind},
         };
@@ -7262,7 +7315,7 @@ mod tests {
                 denial_reason: None,
                 participants: vec![],
                 exclusive: None,
-                fixed_size: Some(crate::packet::Resize { cols: 120, rows: 40 }),
+                fixed_size: Some(cleat_protocol::packet::Resize { cols: 120, rows: 40 }),
             },
             view: Default::default(),
             hint: None,
@@ -7315,7 +7368,7 @@ mod tests {
 
     #[test]
     fn packet_render_pan_uses_cached_rows_and_translates_dirty_rows_and_cursor() {
-        use crate::provider::{TerminalRenderCell, TerminalViewportKind};
+        use cleat_protocol::provider::{TerminalRenderCell, TerminalViewportKind};
         // The same crop applies to live, alternate-screen and retained history rows.
         for kind in [TerminalViewportKind::LiveNormal, TerminalViewportKind::LiveAlternate, TerminalViewportKind::NormalScrollback] {
             let mut renderer = PacketTerminalRenderer::new(4, 3);
@@ -7361,7 +7414,7 @@ mod tests {
 
     #[test]
     fn packet_render_blanks_wide_characters_cut_at_either_edge() {
-        use crate::provider::{TerminalCellWidth, TerminalRenderCell};
+        use cleat_protocol::provider::{TerminalCellWidth, TerminalRenderCell};
         let mut wide = TerminalRenderCell { graphemes: vec!['界' as u32], ..Default::default() };
         wide.style.width = TerminalCellWidth::Wide;
         let mut tail = TerminalRenderCell::default();
@@ -7414,7 +7467,7 @@ mod tests {
         {
             let mut source = GhosttyVtEngine::new(cols, 4);
             source.feed(prompt.as_bytes()).unwrap();
-            let update = source.render_update(crate::provider::DirtyState::Full).unwrap();
+            let update = source.render_update(cleat_protocol::provider::DirtyState::Full).unwrap();
             let host_cols = cols + 17;
             let mut renderer = PacketTerminalRenderer::new(cols, 4);
             renderer.set_viewport((host_cols, 6));
@@ -7458,7 +7511,7 @@ mod tests {
         let mut source = GhosttyVtEngine::new(4, 2);
         source.feed(b"\x1b[?2027l").unwrap();
         source.feed("safe\r\nabc☁️".as_bytes()).unwrap();
-        let update = source.render_update(crate::provider::DirtyState::Full).unwrap();
+        let update = source.render_update(cleat_protocol::provider::DirtyState::Full).unwrap();
         let mut renderer = PacketTerminalRenderer::new(4, 2);
         let mut output = Vec::new();
         renderer.apply_and_render(&mut output, &update).unwrap();
@@ -7470,7 +7523,7 @@ mod tests {
 
     #[test]
     fn packet_render_ascii_runs_keep_unicode_position_boundaries() {
-        use crate::provider::{TerminalCellWidth, TerminalRenderCell};
+        use cleat_protocol::provider::{TerminalCellWidth, TerminalRenderCell};
         // Include empty blanks, style changes, combining marks, wide cells,
         // and a narrow cell containing multiple ASCII codepoints.
         let mut cells = ["A", "B", "", "☁️", "C", "D", "e\u{301}", "E", "F", "界", "", "G", "H", "ij", "K"]
@@ -7504,7 +7557,7 @@ mod tests {
     #[test]
     fn packet_renderer_relays_links_without_leaking_or_injecting_controls() {
         use super::render_packet_cell;
-        let mut cell = crate::provider::TerminalRenderCell { graphemes: vec!['L' as u32], ..Default::default() };
+        let mut cell = cleat_protocol::provider::TerminalRenderCell { graphemes: vec!['L' as u32], ..Default::default() };
         cell.style.hyperlink_uri = b"https://example.com/actual".to_vec();
         let mut output = Vec::new();
         render_packet_cell(&mut output, &cell).unwrap();
@@ -7521,10 +7574,9 @@ mod tests {
     #[cfg(feature = "ghostty-vt")]
     #[test]
     fn packet_renderer_round_trips_link_frames_through_nested_terminal() {
-        use crate::{
-            provider::DirtyState,
-            vt::{ghostty::GhosttyVtEngine, VtEngine},
-        };
+        use cleat_protocol::provider::DirtyState;
+
+        use crate::vt::{ghostty::GhosttyVtEngine, VtEngine};
         let mut inner = GhosttyVtEngine::new(8, 2);
         inner.feed(b"\x1b]8;;https://actual.test\x1b\\label\x1b]8;;\x1b\\").unwrap();
         let mut renderer = PacketTerminalRenderer::new(8, 2);
@@ -7617,7 +7669,7 @@ mod tests {
 
     #[test]
     fn packet_render_mode_changes_only_repaint_when_switching_screens() {
-        use vt::{MouseReportFormat, MouseTrackingMode, TerminalModeState};
+        use cleat_protocol::vt::{MouseReportFormat, MouseTrackingMode, TerminalModeState};
 
         let default = TerminalModeState::default();
         let cases = [
@@ -7762,10 +7814,10 @@ mod tests {
         let mut output = Vec::new();
         super::render_seat_chrome_at_rows(
             &mut output,
-            &crate::protocol::SeatState {
+            &cleat_protocol::protocol::SeatState {
                 role: "watcher".to_string(),
-                controller: Some(crate::protocol::AttachmentIdentity {
-                    kind: crate::protocol::AttachmentKind::Supervisor,
+                controller: Some(cleat_protocol::protocol::AttachmentIdentity {
+                    kind: cleat_protocol::protocol::AttachmentKind::Supervisor,
                     name: "crew-runner".to_string(),
                 }),
             },
@@ -7785,10 +7837,10 @@ mod tests {
         let mut output = Vec::new();
         super::render_seat_chrome_at_rows(
             &mut output,
-            &crate::protocol::SeatState {
+            &cleat_protocol::protocol::SeatState {
                 role: "watcher".to_string(),
-                controller: Some(crate::protocol::AttachmentIdentity {
-                    kind: crate::protocol::AttachmentKind::Tool,
+                controller: Some(cleat_protocol::protocol::AttachmentIdentity {
+                    kind: cleat_protocol::protocol::AttachmentKind::Tool,
                     name: "bad\u{1b}]2;injected\u{7}\nname".to_string(),
                 }),
             },
@@ -7806,10 +7858,10 @@ mod tests {
 
     #[test]
     fn nested_watcher_chrome_composes_nesting_and_controller_on_one_row() {
-        let state = crate::protocol::SeatState {
+        let state = cleat_protocol::protocol::SeatState {
             role: "watcher".into(),
-            controller: Some(crate::protocol::AttachmentIdentity {
-                kind: crate::protocol::AttachmentKind::Supervisor,
+            controller: Some(cleat_protocol::protocol::AttachmentIdentity {
+                kind: cleat_protocol::protocol::AttachmentKind::Supervisor,
                 name: "crew-runner".into(),
             }),
         };
@@ -7832,7 +7884,7 @@ mod tests {
         super::update_watcher_chrome(
             &mut output,
             &mut watcher_state,
-            crate::protocol::SeatState { role: "controller".into(), controller: None },
+            cleat_protocol::protocol::SeatState { role: "controller".into(), controller: None },
             Some("nested in source/shell"),
         )
         .unwrap();
@@ -7846,7 +7898,7 @@ mod tests {
     #[test]
     fn legacy_banner_strips_control_characters_from_nesting_text() {
         for role in ["watcher", "controller"] {
-            let state = crate::protocol::SeatState { role: role.into(), controller: None };
+            let state = cleat_protocol::protocol::SeatState { role: role.into(), controller: None };
             let mut output = Vec::new();
             super::render_seat_chrome_at_rows(&mut output, &state, 24, Some("nested in source/bad\x1b]2;title\x07\nname")).unwrap();
             let output = String::from_utf8(output).unwrap();
@@ -7909,14 +7961,14 @@ mod tests {
             stream,
             Vec::new(),
             None,
-            &crate::packet::DirectorySnapshot { daemon: None, sessions: Vec::new() },
+            &cleat_protocol::packet::DirectorySnapshot { daemon: None, sessions: Vec::new() },
             None,
             crate::output_admission::OutputContext::External,
         )
         .expect("create packet client");
         client.pending_output = super::PendingOutput::from(vec![0; super::MAX_PENDING_CLIENT_OUTPUT_BYTES - 1]);
 
-        let frame = crate::packet::PacketFrame { channel: 1, msg_type: 0, payload: vec![0; 64] };
+        let frame = cleat_protocol::packet::PacketFrame { channel: 1, msg_type: 0, payload: vec![0; 64] };
         client.enqueue_frame(&frame).expect("overflow must not surface as a daemon-level error");
 
         assert!(client.dead, "overflowing client should be marked dead for reaping");
@@ -7935,7 +7987,7 @@ mod tests {
             stream,
             Vec::new(),
             None,
-            &crate::packet::DirectorySnapshot { daemon: None, sessions: Vec::new() },
+            &cleat_protocol::packet::DirectorySnapshot { daemon: None, sessions: Vec::new() },
             None,
             crate::output_admission::OutputContext::External,
         )
@@ -8029,7 +8081,7 @@ mod tests {
             environment: Vec::new(),
             record: false,
             initial_size: TerminalSize::default(),
-            colors: vt::TerminalColors::default(),
+            colors: cleat_protocol::vt::TerminalColors::default(),
         };
         let engine = default_vt_engine(&session).expect("create default vt engine");
         assert_eq!(engine.size(), (crate::runtime::DEFAULT_TERMINAL_COLS, crate::runtime::DEFAULT_TERMINAL_ROWS));
@@ -8056,7 +8108,7 @@ mod tests {
             environment: Vec::new(),
             record: false,
             initial_size: TerminalSize { cols: 120, rows: 40 },
-            colors: vt::TerminalColors::default(),
+            colors: cleat_protocol::vt::TerminalColors::default(),
         };
         let mut engine = default_vt_engine(&session).expect("create default vt engine");
         assert_eq!(engine.size(), (120, 40));
@@ -8081,15 +8133,15 @@ mod tests {
 
     fn screen_stable_fingerprint_with_cells(cell_count: usize, changed_prefix: usize) -> ScreenStableFingerprint {
         let cells = (0..cell_count)
-            .map(|index| crate::provider::TerminalCell {
+            .map(|index| cleat_protocol::provider::TerminalCell {
                 graphemes: vec![if index < changed_prefix { 'x' as u32 } else { 'a' as u32 }],
-                ..crate::provider::TerminalCell::default()
+                ..cleat_protocol::provider::TerminalCell::default()
             })
             .collect();
         ScreenStableFingerprint {
             cols: cell_count as u16,
             rows: 1,
-            viewport_kind: crate::provider::TerminalViewportKind::LiveNormal,
+            viewport_kind: cleat_protocol::provider::TerminalViewportKind::LiveNormal,
             scrollback_offset_rows: 0,
             cells,
         }
@@ -8178,19 +8230,22 @@ mod tests {
         assert_eq!(existing_chunks, vec![Arc::from(&b"line2\n"[..]), Arc::from(&b"line3\n"[..])]);
         assert_eq!(
             new_client_frames,
-            vec![crate::protocol::Frame::Output(b"line2\n".to_vec()), crate::protocol::Frame::Output(b"line3\n".to_vec())]
+            vec![
+                cleat_protocol::protocol::Frame::Output(b"line2\n".to_vec()),
+                cleat_protocol::protocol::Frame::Output(b"line3\n".to_vec())
+            ]
         );
     }
 
     #[test]
     fn resize_burst_is_coalesced_to_the_latest_geometry_without_reordering_input() {
         let mut frames = VecDeque::from([
-            crate::protocol::Frame::Resize { cols: 94, rows: 24 },
-            crate::protocol::Frame::Resize { cols: 95, rows: 30 },
-            crate::protocol::Frame::Resize { cols: 99, rows: 48 },
-            crate::protocol::Frame::Input(b"x".to_vec()),
-            crate::protocol::Frame::Resize { cols: 100, rows: 49 },
-            crate::protocol::Frame::Resize { cols: 101, rows: 50 },
+            cleat_protocol::protocol::Frame::Resize { cols: 94, rows: 24 },
+            cleat_protocol::protocol::Frame::Resize { cols: 95, rows: 30 },
+            cleat_protocol::protocol::Frame::Resize { cols: 99, rows: 48 },
+            cleat_protocol::protocol::Frame::Input(b"x".to_vec()),
+            cleat_protocol::protocol::Frame::Resize { cols: 100, rows: 49 },
+            cleat_protocol::protocol::Frame::Resize { cols: 101, rows: 50 },
         ]);
 
         super::coalesce_resize_bursts(&mut frames);
@@ -8198,9 +8253,9 @@ mod tests {
         assert_eq!(
             frames,
             VecDeque::from([
-                crate::protocol::Frame::Resize { cols: 99, rows: 48 },
-                crate::protocol::Frame::Input(b"x".to_vec()),
-                crate::protocol::Frame::Resize { cols: 101, rows: 50 },
+                cleat_protocol::protocol::Frame::Resize { cols: 99, rows: 48 },
+                cleat_protocol::protocol::Frame::Input(b"x".to_vec()),
+                cleat_protocol::protocol::Frame::Resize { cols: 101, rows: 50 },
             ])
         );
     }
@@ -8250,8 +8305,8 @@ mod tests {
         assert_eq!(
             recovery.recipient_frames,
             vec![vec![
-                crate::protocol::Frame::Output(super::REATTACH_CLEAR_SEQUENCE.to_vec()),
-                crate::protocol::Frame::Output(b"fresh snapshot with OVERFLOW_END".to_vec())
+                cleat_protocol::protocol::Frame::Output(super::REATTACH_CLEAR_SEQUENCE.to_vec()),
+                cleat_protocol::protocol::Frame::Output(b"fresh snapshot with OVERFLOW_END".to_vec())
             ]]
         );
     }
@@ -8305,7 +8360,7 @@ mod packet_keyboard_tests {
                     &TerminalRenderUpdate {
                         cols: 80,
                         rows: 24,
-                        terminal_modes: vt::TerminalModeState { active_alternate_screen: alternate, ..Default::default() },
+                        terminal_modes: cleat_protocol::vt::TerminalModeState { active_alternate_screen: alternate, ..Default::default() },
                         ..Default::default()
                     },
                 )
@@ -8369,9 +8424,13 @@ mod packet_keyboard_tests {
     fn pixel_mouse_format_survives_application_mode_changes_and_cleanup_disables_it() {
         let mut outer = GhosttyVtEngine::new(80, 24);
         outer.feed(b"\x1b[?1006h\x1b[?1016h").unwrap();
-        let mut previous = vt::TerminalModeState::default();
-        for tracking in [vt::MouseTrackingMode::Normal, vt::MouseTrackingMode::Any, vt::MouseTrackingMode::None] {
-            let current = vt::TerminalModeState {
+        let mut previous = cleat_protocol::vt::TerminalModeState::default();
+        for tracking in [
+            cleat_protocol::vt::MouseTrackingMode::Normal,
+            cleat_protocol::vt::MouseTrackingMode::Any,
+            cleat_protocol::vt::MouseTrackingMode::None,
+        ] {
+            let current = cleat_protocol::vt::TerminalModeState {
                 mouse_tracking_mode: tracking,
                 active_alternate_screen: !previous.active_alternate_screen,
                 ..Default::default()
@@ -8379,7 +8438,7 @@ mod packet_keyboard_tests {
             let mut bytes = Vec::new();
             render_packet_terminal_modes(&mut bytes, previous, current).unwrap();
             outer.feed(&bytes).unwrap();
-            assert_eq!(outer.terminal_mode_state().unwrap().mouse_report_format, vt::MouseReportFormat::SgrPixels);
+            assert_eq!(outer.terminal_mode_state().unwrap().mouse_report_format, cleat_protocol::vt::MouseReportFormat::SgrPixels);
             previous = current;
         }
         let mut bytes = Vec::new();

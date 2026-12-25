@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::vt::VtEngineKind;
+use cleat_protocol::vt::VtEngineKind;
 
 pub(crate) const IDENTITY_VARIABLES: &[&str] = &["TERM", "TERM_PROGRAM", "TERM_PROGRAM_VERSION", "COLORTERM"];
 

@@ -1,47 +1,8 @@
 //! Build identity shared by CLI diagnostics and the daemon HTTP status endpoint.
-use std::{fmt, sync::OnceLock};
+use std::sync::OnceLock;
 
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BuildInfo {
-    pub version: String,
-    pub git_sha: Option<String>,
-    /// Whether tracked files were modified at build time; None without Git.
-    pub dirty: Option<bool>,
-    pub profile: String,
-    pub opt_level: String,
-    pub target: String,
-    pub protocol_version: u16,
-    pub ghostty_vt: bool,
-    /// Empty for older binaries; consumers must require `launch_env_clear`.
-    #[serde(default)]
-    pub capabilities: Vec<String>,
-}
-
-impl fmt::Display for BuildInfo {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let sha = self.git_sha.as_deref().unwrap_or("unknown");
-        let short_sha: String = sha.chars().take(12).collect();
-        let dirty = match self.dirty {
-            Some(true) => "-dirty",
-            Some(false) => "",
-            None => " (dirty unknown)",
-        };
-        write!(
-            f,
-            "{} ({}{}, {}, opt {}, {}, protocol {}, vt {})",
-            self.version,
-            short_sha,
-            dirty,
-            self.profile,
-            self.opt_level,
-            self.target,
-            self.protocol_version,
-            if self.ghostty_vt { "ghostty" } else { "passthrough" }
-        )
-    }
-}
+use cleat_protocol::build_info::BuildInfo;
+use serde::Deserialize;
 
 /// The identity of this build.
 pub fn current() -> BuildInfo {
@@ -55,7 +16,7 @@ pub fn current() -> BuildInfo {
         profile: env!("CLEAT_BUILD_PROFILE").into(),
         opt_level: env!("CLEAT_BUILD_OPT_LEVEL").into(),
         target: env!("CLEAT_BUILD_TARGET").into(),
-        protocol_version: crate::packet::PROTOCOL_VERSION,
+        protocol_version: cleat_protocol::packet::PROTOCOL_VERSION,
         ghostty_vt: cfg!(feature = "ghostty-vt"),
         capabilities: vec!["launch_env_clear".into(), "keyed_send".into()],
     }

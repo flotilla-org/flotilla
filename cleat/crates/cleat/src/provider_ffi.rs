@@ -6,10 +6,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use crate::{
-    host::actor::{ObservationState, SessionActor, SessionCommand, SessionMouseEvent, SessionWheelEvent},
-    keys,
-    platform::ChildExit,
+use cleat_protocol::{
     protocol::{AttachmentIdentity, AttachmentKind},
     provider::{
         DirtyState, ProviderFeatures, TerminalCell, TerminalCellFlags, TerminalCellWidth, TerminalCursor, TerminalCursorStyle,
@@ -19,12 +16,19 @@ use crate::{
         TerminalStyleColor, TerminalStyleColorTag, TerminalTextEvent, TerminalViewportKind, ViewportCommand, ViewportCommandOutcome,
         TERMINAL_IMAGE_PLACEMENT_VIRTUAL,
     },
+    vt::{Rgb, TerminalColors, VtEngineKind},
+};
+
+use crate::{
+    host::actor::{ObservationState, SessionActor, SessionCommand, SessionMouseEvent, SessionWheelEvent},
+    keys,
+    platform::ChildExit,
     provider_daemon::{ChannelSlot, DaemonConnection, Transport},
     proxy_command::ProxyTarget,
     runtime::{RuntimeLayout, TerminalSize},
     session::{ensure_session_started, SessionStartOptions},
     session_runtime::SessionRuntime,
-    vt::{self, Rgb, TerminalColors, VtEngineKind},
+    vt::{self},
 };
 
 pub const CLEAT_PROVIDER_ABI_VERSION: u32 = 12;
@@ -720,7 +724,7 @@ struct OwnedDirectory {
 }
 
 impl OwnedDirectory {
-    fn from_state(generation: u64, mut sessions: Vec<crate::packet::DirectoryEntry>) -> Box<Self> {
+    fn from_state(generation: u64, mut sessions: Vec<cleat_protocol::packet::DirectoryEntry>) -> Box<Self> {
         struct EntryIndices {
             session_id: usize,
             state: usize,
@@ -857,7 +861,7 @@ struct DaemonView {
     slot: Arc<Mutex<ChannelSlot>>,
     images: Vec<crate::image_delivery::Image>,
     image_resources: Vec<TerminalImageResource>,
-    links: Vec<crate::provider::TerminalViewLink>,
+    links: Vec<cleat_protocol::provider::TerminalViewLink>,
 }
 
 impl DaemonView {
@@ -867,13 +871,13 @@ impl DaemonView {
 
     fn role(&self) -> u32 {
         match self.slot.lock().ok().and_then(|slot| slot.view(self.view).and_then(|view| view.granted_role)) {
-            Some(crate::packet::ChannelRole::Controller) => CLEAT_ROLE_CONTROLLER,
-            Some(crate::packet::ChannelRole::Watcher) => CLEAT_ROLE_WATCHER,
+            Some(cleat_protocol::packet::ChannelRole::Controller) => CLEAT_ROLE_CONTROLLER,
+            Some(cleat_protocol::packet::ChannelRole::Watcher) => CLEAT_ROLE_WATCHER,
             None => CLEAT_ROLE_UNKNOWN,
         }
     }
 
-    fn set_role(&self, role: crate::packet::ChannelRole, take: bool) -> bool {
+    fn set_role(&self, role: cleat_protocol::packet::ChannelRole, take: bool) -> bool {
         self.connection.request_role(self.channel, self.view, role, take).is_ok()
     }
 
@@ -1261,7 +1265,7 @@ impl OwnedRenderUpdate {
     }
 }
 
-fn virtual_placement_to_ffi(declaration: &crate::provider::TerminalVirtualPlacement) -> CleatVirtualPlacement {
+fn virtual_placement_to_ffi(declaration: &cleat_protocol::provider::TerminalVirtualPlacement) -> CleatVirtualPlacement {
     CleatVirtualPlacement {
         size: std::mem::size_of::<CleatVirtualPlacement>(),
         version: CLEAT_VIRTUAL_PLACEMENT_VERSION,
@@ -1319,20 +1323,20 @@ fn image_placement_to_ffi(placement: &TerminalImagePlacement) -> CleatImagePlace
     }
 }
 
-fn terminal_modes_to_ffi(modes: vt::TerminalModeState) -> CleatTerminalModeState {
+fn terminal_modes_to_ffi(modes: cleat_protocol::vt::TerminalModeState) -> CleatTerminalModeState {
     CleatTerminalModeState {
         mouse_tracking: modes.mouse_tracking,
         mouse_tracking_mode: match modes.mouse_tracking_mode {
-            vt::MouseTrackingMode::None => CLEAT_MOUSE_TRACKING_NONE,
-            vt::MouseTrackingMode::X10 => CLEAT_MOUSE_TRACKING_X10,
-            vt::MouseTrackingMode::Normal => CLEAT_MOUSE_TRACKING_NORMAL,
-            vt::MouseTrackingMode::Button => CLEAT_MOUSE_TRACKING_BUTTON,
-            vt::MouseTrackingMode::Any => CLEAT_MOUSE_TRACKING_ANY,
+            cleat_protocol::vt::MouseTrackingMode::None => CLEAT_MOUSE_TRACKING_NONE,
+            cleat_protocol::vt::MouseTrackingMode::X10 => CLEAT_MOUSE_TRACKING_X10,
+            cleat_protocol::vt::MouseTrackingMode::Normal => CLEAT_MOUSE_TRACKING_NORMAL,
+            cleat_protocol::vt::MouseTrackingMode::Button => CLEAT_MOUSE_TRACKING_BUTTON,
+            cleat_protocol::vt::MouseTrackingMode::Any => CLEAT_MOUSE_TRACKING_ANY,
         },
         mouse_report_format: match modes.mouse_report_format {
-            vt::MouseReportFormat::Legacy => CLEAT_MOUSE_FORMAT_LEGACY,
-            vt::MouseReportFormat::Sgr => CLEAT_MOUSE_FORMAT_SGR,
-            vt::MouseReportFormat::SgrPixels => CLEAT_MOUSE_FORMAT_SGR_PIXELS,
+            cleat_protocol::vt::MouseReportFormat::Legacy => CLEAT_MOUSE_FORMAT_LEGACY,
+            cleat_protocol::vt::MouseReportFormat::Sgr => CLEAT_MOUSE_FORMAT_SGR,
+            cleat_protocol::vt::MouseReportFormat::SgrPixels => CLEAT_MOUSE_FORMAT_SGR_PIXELS,
         },
         mouse_sgr: modes.mouse_sgr,
         mouse_sgr_pixels: modes.mouse_sgr_pixels,
@@ -1990,7 +1994,7 @@ pub unsafe extern "C" fn cleat_session_take_control(session: *mut CleatSession) 
     };
     match &session.backend {
         SessionBackend::Mock(_) | SessionBackend::InProcess(_) => true,
-        SessionBackend::Daemon(daemon) => daemon.view.set_role(crate::packet::ChannelRole::Controller, true),
+        SessionBackend::Daemon(daemon) => daemon.view.set_role(cleat_protocol::packet::ChannelRole::Controller, true),
     }
 }
 
@@ -2004,13 +2008,13 @@ pub unsafe extern "C" fn cleat_session_set_role(session: *mut CleatSession, role
         return false;
     };
     let role = match role {
-        CLEAT_ROLE_CONTROLLER => crate::packet::ChannelRole::Controller,
-        CLEAT_ROLE_WATCHER => crate::packet::ChannelRole::Watcher,
+        CLEAT_ROLE_CONTROLLER => cleat_protocol::packet::ChannelRole::Controller,
+        CLEAT_ROLE_WATCHER => cleat_protocol::packet::ChannelRole::Watcher,
         _ => return false,
     };
     match &session.backend {
         SessionBackend::Daemon(daemon) => daemon.view.set_role(role, take),
-        _ => role == crate::packet::ChannelRole::Controller,
+        _ => role == cleat_protocol::packet::ChannelRole::Controller,
     }
 }
 
@@ -2033,7 +2037,7 @@ pub unsafe extern "C" fn cleat_session_set_fixed_size(session: *mut CleatSession
     let fixed = if cols == 0 && rows == 0 {
         None
     } else if cols > 0 && rows > 0 {
-        Some(crate::packet::Resize { cols, rows })
+        Some(cleat_protocol::packet::Resize { cols, rows })
     } else {
         return false;
     };
@@ -2395,7 +2399,7 @@ fn cleat_mouse_button(button: u32) -> Option<vt::MouseButton> {
 }
 
 #[cfg(test)]
-fn mouse_report_bytes(event: &CleatInputEvent, modes: vt::TerminalModeState) -> Option<Vec<u8>> {
+fn mouse_report_bytes(event: &CleatInputEvent, modes: cleat_protocol::vt::TerminalModeState) -> Option<Vec<u8>> {
     crate::host::actor::mouse_report_bytes_from_wheel(
         SessionWheelEvent {
             modifiers: mouse_modifiers(event.modifiers),
@@ -2411,7 +2415,7 @@ fn mouse_report_bytes(event: &CleatInputEvent, modes: vt::TerminalModeState) -> 
 }
 
 #[cfg(test)]
-fn alternate_scroll_cursor_bytes(event: &CleatInputEvent, modes: vt::TerminalModeState) -> Vec<u8> {
+fn alternate_scroll_cursor_bytes(event: &CleatInputEvent, modes: cleat_protocol::vt::TerminalModeState) -> Vec<u8> {
     crate::host::actor::alternate_scroll_cursor_bytes_from_wheel(
         SessionWheelEvent {
             modifiers: mouse_modifiers(event.modifiers),
@@ -3022,7 +3026,7 @@ fn create_daemon_session(provider: &CleatProvider, desc: CleatSessionDesc) -> Re
     Ok(DaemonSession {
         dedicated_connection: false,
         id: metadata.id,
-        view: DaemonView::new(Arc::clone(connection), channel, crate::packet::DEFAULT_VIEW, slot),
+        view: DaemonView::new(Arc::clone(connection), channel, cleat_protocol::packet::DEFAULT_VIEW, slot),
     })
 }
 
@@ -3035,7 +3039,7 @@ fn attach_daemon_session(provider: &CleatProvider, desc: CleatSessionDesc) -> Re
     Ok(DaemonSession {
         dedicated_connection: false,
         id,
-        view: DaemonView::new(Arc::clone(connection), channel, crate::packet::DEFAULT_VIEW, slot),
+        view: DaemonView::new(Arc::clone(connection), channel, cleat_protocol::packet::DEFAULT_VIEW, slot),
     })
 }
 
@@ -3069,10 +3073,10 @@ fn daemon_geometry_from_desc(desc: CleatSessionDesc) -> TerminalResizeEvent {
     }
 }
 
-fn channel_role_from_ffi(role: u32) -> Result<crate::packet::ChannelRole, String> {
+fn channel_role_from_ffi(role: u32) -> Result<cleat_protocol::packet::ChannelRole, String> {
     match role {
-        CLEAT_ROLE_UNKNOWN | CLEAT_ROLE_CONTROLLER => Ok(crate::packet::ChannelRole::Controller),
-        CLEAT_ROLE_WATCHER => Ok(crate::packet::ChannelRole::Watcher),
+        CLEAT_ROLE_UNKNOWN | CLEAT_ROLE_CONTROLLER => Ok(cleat_protocol::packet::ChannelRole::Controller),
+        CLEAT_ROLE_WATCHER => Ok(cleat_protocol::packet::ChannelRole::Watcher),
         other => Err(format!("unsupported role tag {other}")),
     }
 }
@@ -3138,7 +3142,7 @@ fn packet_input_event(event: &CleatInputEvent) -> Result<Option<TerminalInputEve
         CLEAT_INPUT_KEY => structured_key_event(event).map(|key| key.map(TerminalInputEvent::Key)),
         CLEAT_INPUT_MOUSE => Ok(packet_mouse_event(event)),
         CLEAT_INPUT_FOCUS => Ok(Some(TerminalInputEvent::Focus(TerminalFocusEvent { focused: event.focused }))),
-        CLEAT_INPUT_RESIZE => Ok(Some(TerminalInputEvent::Resize(crate::provider::TerminalResizeEvent {
+        CLEAT_INPUT_RESIZE => Ok(Some(TerminalInputEvent::Resize(cleat_protocol::provider::TerminalResizeEvent {
             cols: event.cell_col.max(1),
             rows: event.cell_row.max(1),
             cell_width_px: event.x_px,
@@ -3157,11 +3161,11 @@ fn packet_mouse_event(event: &CleatInputEvent) -> Option<TerminalInputEvent> {
         _ => return None,
     };
     let button = match event.mouse_button {
-        CLEAT_MOUSE_BUTTON_LEFT => Some(crate::provider::TerminalMouseButton::Left),
-        CLEAT_MOUSE_BUTTON_MIDDLE => Some(crate::provider::TerminalMouseButton::Middle),
-        CLEAT_MOUSE_BUTTON_RIGHT => Some(crate::provider::TerminalMouseButton::Right),
-        CLEAT_MOUSE_BUTTON_BACK => Some(crate::provider::TerminalMouseButton::Back),
-        CLEAT_MOUSE_BUTTON_FORWARD => Some(crate::provider::TerminalMouseButton::Forward),
+        CLEAT_MOUSE_BUTTON_LEFT => Some(cleat_protocol::provider::TerminalMouseButton::Left),
+        CLEAT_MOUSE_BUTTON_MIDDLE => Some(cleat_protocol::provider::TerminalMouseButton::Middle),
+        CLEAT_MOUSE_BUTTON_RIGHT => Some(cleat_protocol::provider::TerminalMouseButton::Right),
+        CLEAT_MOUSE_BUTTON_BACK => Some(cleat_protocol::provider::TerminalMouseButton::Back),
+        CLEAT_MOUSE_BUTTON_FORWARD => Some(cleat_protocol::provider::TerminalMouseButton::Forward),
         _ => None,
     };
     Some(TerminalInputEvent::Mouse(TerminalMouseEvent {
@@ -3210,8 +3214,8 @@ fn read_generated_text_bytes(event: &CleatInputEvent) -> Result<Option<Vec<u8>>,
     std::str::from_utf8(bytes).map(|_| Some(bytes.to_vec()))
 }
 
-fn structured_key_event(event: &CleatInputEvent) -> Result<Option<crate::provider::TerminalKeyEvent>, Utf8Error> {
-    use crate::provider::{TerminalKey, TerminalKeyAction, TerminalKeyEvent, TerminalNamedKey};
+fn structured_key_event(event: &CleatInputEvent) -> Result<Option<cleat_protocol::provider::TerminalKeyEvent>, Utf8Error> {
+    use cleat_protocol::provider::{TerminalKey, TerminalKeyAction, TerminalKeyEvent, TerminalNamedKey};
     let key = match event.key_kind {
         CLEAT_KEY_UNICODE_SCALAR if char::from_u32(event.key_code).is_some() => TerminalKey::UnicodeScalar(event.key_code),
         CLEAT_KEY_CODE => TerminalKey::Code(read_event_text(event)?),
@@ -3320,8 +3324,8 @@ fn mock_snapshot(cols: u16, rows: u16, dirty: DirtyState, input_count: u64) -> T
             };
             cells.push(TerminalCell {
                 graphemes: vec![ch],
-                fg: crate::provider::TerminalRgb { r: 230, g: 230, b: 230 },
-                bg: crate::provider::TerminalRgb { r: 0, g: 0, b: 0 },
+                fg: cleat_protocol::provider::TerminalRgb { r: 230, g: 230, b: 230 },
+                bg: cleat_protocol::provider::TerminalRgb { r: 0, g: 0, b: 0 },
                 flags: if input_count > 0 { TerminalCellFlags::BOLD } else { TerminalCellFlags::empty() },
                 width: TerminalCellWidth::Narrow,
                 ..TerminalCell::default()
@@ -3336,7 +3340,7 @@ fn mock_snapshot(cols: u16, rows: u16, dirty: DirtyState, input_count: u64) -> T
         viewport_kind: TerminalViewportKind::LiveNormal,
         scrollback_offset_rows: 0,
         scrollbar: TerminalScrollbarState::for_live_viewport(TerminalViewportKind::LiveNormal, rows),
-        terminal_modes: vt::TerminalModeState::default(),
+        terminal_modes: cleat_protocol::vt::TerminalModeState::default(),
         render_generation: 0,
         cells,
         cursor: TerminalCursor {
@@ -3495,13 +3499,11 @@ mod tests {
     };
 
     use super::*;
-    use crate::{
-        host::actor::ObservationMirror,
-        provider::{
-            TerminalImagePlacement, TerminalImageResource, TerminalRenderCell, TerminalRenderRow, TerminalRenderStyle,
-            TerminalRenderUpdateOp,
-        },
+    use cleat_protocol::provider::{
+        TerminalImagePlacement, TerminalImageResource, TerminalRenderCell, TerminalRenderRow, TerminalRenderStyle, TerminalRenderUpdateOp,
     };
+
+    use crate::host::actor::ObservationMirror;
 
     unsafe extern "C" fn count_wake(user_data: *mut c_void) {
         let counter = unsafe { &*(user_data as *const AtomicUsize) };
@@ -3538,7 +3540,7 @@ mod tests {
     // outstanding observation and clear the borrow on its matching release.
     #[test]
     fn virtual_declaration_accessors_preserve_metadata_and_release_lifetimes() {
-        use crate::provider::TerminalVirtualPlacement;
+        use cleat_protocol::provider::TerminalVirtualPlacement;
         let declarations = vec![TerminalVirtualPlacement {
             handle: 11,
             creation_order: 19,
@@ -3621,17 +3623,17 @@ mod tests {
     fn observation_generation_advances_for_terminal_mode_changes() {
         let mut observation = ObservationState::new(24);
         assert_eq!(observation.render_generation, 1);
-        assert!(!observation.sync_terminal_modes(vt::TerminalModeState::default()));
+        assert!(!observation.sync_terminal_modes(cleat_protocol::vt::TerminalModeState::default()));
         assert_eq!(observation.render_generation, 1);
         assert!(observation.mark_observed(1));
         assert_eq!(observation.dirty(), DirtyState::Clean);
 
-        let modes = vt::TerminalModeState {
+        let modes = cleat_protocol::vt::TerminalModeState {
             mouse_tracking: true,
-            mouse_tracking_mode: vt::MouseTrackingMode::Any,
-            mouse_report_format: vt::MouseReportFormat::Sgr,
+            mouse_tracking_mode: cleat_protocol::vt::MouseTrackingMode::Any,
+            mouse_report_format: cleat_protocol::vt::MouseReportFormat::Sgr,
             mouse_sgr: true,
-            ..vt::TerminalModeState::default()
+            ..cleat_protocol::vt::TerminalModeState::default()
         };
         assert!(observation.sync_terminal_modes(modes));
         assert_eq!(observation.render_generation, 2);
@@ -4552,9 +4554,15 @@ mod tests {
             wheel_delta_y: 1.0,
             ..CleatInputEvent::default()
         };
-        let bytes =
-            mouse_report_bytes(&event, vt::TerminalModeState { mouse_tracking: true, mouse_sgr: true, ..vt::TerminalModeState::default() })
-                .expect("mouse report bytes");
+        let bytes = mouse_report_bytes(
+            &event,
+            cleat_protocol::vt::TerminalModeState {
+                mouse_tracking: true,
+                mouse_sgr: true,
+                ..cleat_protocol::vt::TerminalModeState::default()
+            },
+        )
+        .expect("mouse report bytes");
         assert_eq!(bytes, b"\x1b[<84;8;4M");
     }
 
@@ -4564,7 +4572,7 @@ mod tests {
             CleatInputEvent { kind: CLEAT_INPUT_MOUSE, mouse_kind: CLEAT_MOUSE_WHEEL, wheel_delta_y: -2.0, ..CleatInputEvent::default() };
         let bytes = alternate_scroll_cursor_bytes(
             &event,
-            vt::TerminalModeState { application_cursor_keys: true, ..vt::TerminalModeState::default() },
+            cleat_protocol::vt::TerminalModeState { application_cursor_keys: true, ..cleat_protocol::vt::TerminalModeState::default() },
         );
         assert_eq!(bytes, b"\x1bOB\x1bOB");
     }

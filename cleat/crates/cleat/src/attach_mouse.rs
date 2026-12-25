@@ -1,5 +1,5 @@
 //! Outer-terminal mouse negotiation. Coordinates leave this module in cell units.
-use crate::provider::*;
+use cleat_protocol::provider::*;
 
 pub(crate) const QUERY: &[u8] = b"\x1b[16t\x1b[?1016$p";
 pub(crate) struct MouseMode {

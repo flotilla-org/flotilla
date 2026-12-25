@@ -2,10 +2,13 @@
 //! No runtime layout is discovered, and no daemon is started or recovered.
 use std::path::Path;
 
-use crate::{
+use cleat_protocol::{
     packet::{ChannelRole, DirectorySnapshot, PacketClient},
-    platform::ipc::SessionStream,
     protocol::AttachmentIdentity,
+};
+
+use crate::{
+    platform::ipc::SessionStream,
     session::{ForegroundAttach, PacketAttachOptions},
 };
 
