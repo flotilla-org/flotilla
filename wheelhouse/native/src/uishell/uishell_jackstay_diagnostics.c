@@ -210,7 +210,7 @@ uishell_jackstay_preview_diagnostics(RD_WindowState *ws)
     mounts[i]=uishell_workspace_mount_from_owner_cfg(scratch.arena,window,owners[i]);
   }
   WH_Jackstay *session=wh_js_test_session();
-  UIShell_JackstayView v={.view=rd_view_address_from_cfg(preview_cfg),.session=session,.initialized=1};
+  UIShell_JackstayView v={.view=rd_view_address_from_cfg(preview_cfg),.media={.session=session},.initialized=1};
   uishell_jackstay_views=&v;
   U64 preview_key=ui_key_make(8120).u64[0];
   RD_SurfaceCacheNode *drawn=rd_window_surface_node_from_key(ws,preview_key,v2s32(64,48));
@@ -239,7 +239,7 @@ uishell_jackstay_preview_diagnostics(RD_WindowState *ws)
       U8 pixel[4]={(U8)frame,0,0,255};
       JSPreviewCheck(wh_js_test_post(session,1,1,pixel,4,FT_PIXEL_FORMAT_RGBA8_UNORM,0,0));
     }
-    U64 previous=v.version;
+    U64 previous=v.media.version;
     rd_state->num_frames_requested=0;
     ws->render_ready=presented;
     UI_IconInfo icons=ws->ui->icon_info;
@@ -262,23 +262,23 @@ uishell_jackstay_preview_diagnostics(RD_WindowState *ws)
     ui_end_build();
     // Render admission, after the build: a presented, unqueued preview draws.
     if(presented && (!queued || chosen) && !foreground)drawn->last_render_frame_index=rd_state->frame_index;
-    taken[frame]=v.version;
+    taken[frame]=v.media.version;
     WH_JS_State published;
     wh_js_snapshot(session,&published,0,0);
     U64 newest=published.frame_version;
     if(frame<11 || chosen || frame==16 || (frame>=20 && frame<30) || frame==31 || foreground || (frame>=42 && frame<50) || frame==53 || frame==59)
-      JSPreviewCheck(v.version==newest);
-    if(frame>10 && frame<15)JSPreviewCheck(v.version==taken[10]);
+      JSPreviewCheck(v.media.version==newest);
+    if(frame>10 && frame<15)JSPreviewCheck(v.media.version==taken[10]);
     // A chosen preview takes the newest image although its last was undrawn,
     // and is drawn, so it takes one more before waiting again.
-    if(frame==15)JSPreviewCheck(v.version>taken[10]);
-    if(frame>16 && frame<20)JSPreviewCheck(v.version==taken[16]);
+    if(frame==15)JSPreviewCheck(v.media.version>taken[10]);
+    if(frame>16 && frame<20)JSPreviewCheck(v.media.version==taken[16]);
     // Intermediate publications were replaced in the mailbox, never taken.
     if(frame==20)JSPreviewCheck(newest>taken[16]+1);
-    if(frame==30 || frame==40 || frame==41)JSPreviewCheck(v.version==previous);
+    if(frame==30 || frame==40 || frame==41)JSPreviewCheck(v.media.version==previous);
     if(frame>=54 && frame<59)
     {
-      JSPreviewCheck(v.version==taken[53]);
+      JSPreviewCheck(v.media.version==taken[53]);
       // The last image waits for admission, not for another publication.
       JSPreviewCheck(rd_state->num_frames_requested!=0);
     }
@@ -290,7 +290,7 @@ uishell_jackstay_preview_diagnostics(RD_WindowState *ws)
   // Sampling a stream in a preview must not resize its logical viewport.
   { U32 frame=60; JSPreviewCheck(v.present_width>256 && v.present_height>128); }
 #undef JSPreviewCheck
-  uishell_jackstay_drop_frames(&v);
+  uishell_jackstay_drop_frames(&v.media);
   wh_js_destroy(&session);
   r_tex2d_release(drawn->texture);
   ws->first_surface_cache_node=saved_nodes;
@@ -337,24 +337,24 @@ uishell_jackstay_input_diagnostics(RD_WindowState *ws)
   char *producer=getenv("WHEELHOUSE_INPUT_TEST_ENDPOINT");
   WH_JS_Endpoint endpoint={producer?producer:"wheelhouse-input-diagnostic","",1,WH_JS_MEDIA_CPU,0,0};
   UIShell_JackstayView v={.view=rd_view_address_from_cfg(cfg),.web=!generic,.initialized=1,.content_focus=1,.focused=1};
-  v.session=wh_js_create(endpoint,(WH_JS_Gpu){0},0,0);
-  if(!v.session) {ws->sidebar=saved_sidebar;rd_state->key_map=saved_keys;cfg_node_release(rd_state->cfg,bindings);cfg_node_release(rd_state->cfg,owner);ui_state_release(test);scratch_end(scratch);return 0;}
+  v.media.session=wh_js_create(endpoint,(WH_JS_Gpu){0},0,0);
+  if(!v.media.session) {ws->sidebar=saved_sidebar;rd_state->key_map=saved_keys;cfg_node_release(rd_state->cfg,bindings);cfg_node_release(rd_state->cfg,owner);ui_state_release(test);scratch_end(scratch);return 0;}
   snprintf(v.page,sizeof(v.page),"https://example.invalid/");
   if(!producer)
   {
-    wh_js_test_report(v.session,1u<<(FT_AFF_NAVIGATION_LOAD-1),v.page);
+    wh_js_test_report(v.media.session,1u<<(FT_AFF_NAVIGATION_LOAD-1),v.page);
   }
   uishell_jackstay_views=&v;
   ws->ui=test;ui_select_state(test);
   B32 ok=uishell_jackstay_pixel_diagnostics();
   if(producer)
   {
-    wh_js_connect(v.session,true);
+    wh_js_connect(v.media.session,true);
     WH_JS_State state={0};
     for(U32 i=0;i<600;i++)
     {
-      wh_js_snapshot(v.session,&state,0,0);if(state.control && state.navigation_capabilities)break;
-      if(!state.control && !state.connecting && i%20==0)wh_js_connect(v.session,true);
+      wh_js_snapshot(v.media.session,&state,0,0);if(state.control && state.navigation_capabilities)break;
+      if(!state.control && !state.connecting && i%20==0)wh_js_connect(v.media.session,true);
       sleep_ms(5);
     }
     if(!state.control || !state.navigation_capabilities)
@@ -408,13 +408,13 @@ uishell_jackstay_input_diagnostics(RD_WindowState *ws)
     {
       WH_JS_State state={0};
       for(U32 i=0;i<400;i++)
-      {wh_js_snapshot(v.session,&state,0,0);if(!strcmp(state.url,"https://x"))break;sleep_ms(5);}
+      {wh_js_snapshot(v.media.session,&state,0,0);if(!strcmp(state.url,"https://x"))break;sleep_ms(5);}
       JSInputCheck(!strcmp(state.url,"https://x"));
     }
     else
     {
       char url[64];
-      JSInputCheck(wh_js_test_pending(v.session,url,sizeof(url))==FT_AFF_NAVIGATION_LOAD);
+      JSInputCheck(wh_js_test_pending(v.media.session,url,sizeof(url))==FT_AFF_NAVIGATION_LOAD);
       JSInputCheck(!strcmp(url,"https://x"));
     }
     // Explicitly clicking content transfers ownership back without waiting for
@@ -509,10 +509,10 @@ uishell_jackstay_input_diagnostics(RD_WindowState *ws)
     ui_ctx_menu_close();
   }
 #undef JSInputCheck
-  wh_js_stop(v.session);
+  wh_js_stop(v.media.session);
   for(U32 i=0;i<400;i++)
-  {WH_JS_State state;wh_js_snapshot(v.session,&state,0,0);if(state.stopped)break;sleep_ms(5);}
-  wh_js_destroy(&v.session);
+  {WH_JS_State state;wh_js_snapshot(v.media.session,&state,0,0);if(state.stopped)break;sleep_ms(5);}
+  wh_js_destroy(&v.media.session);
   uishell_jackstay_views=saved_views;ws->ui=saved_window_ui;ui_select_state(saved_ui);
   rd_state->cmds[0]=saved_cmds;
   ws->sidebar=saved_sidebar;

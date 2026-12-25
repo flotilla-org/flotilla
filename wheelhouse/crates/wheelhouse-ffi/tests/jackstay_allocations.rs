@@ -113,6 +113,43 @@ fn viewer_calls_allocate_nothing_idle_or_taking_a_frame() {
     }
 }
 
+#[test]
+fn ambient_observer_allocates_nothing_with_or_without_a_new_image() {
+    let mut session = wh_js_test_session();
+    let mut state: Box<WhJsState> = Box::new(zeroed());
+    let mut frame: WhJsFrame = zeroed();
+    let pixel = [10_u8, 24, 42, 255];
+    // SAFETY: the session outlives its snapshots. Each delivered image is freed once.
+    unsafe {
+        (*session).require_frame_progress(Duration::from_secs(8), Duration::from_millis(1500));
+        wh_js_present(session, 640, 360, 1., true, false);
+        for previous in 0..100 {
+            assert_eq!(
+                allocations(|| {
+                    assert!(wh_js_snapshot_remaining_us(session, &mut *state, &mut frame, previous) > 0);
+                }),
+                0,
+                "idle at {previous}"
+            );
+            assert!(frame.pixels.is_null());
+            assert!(wh_js_test_post(session, 1, 1, pixel.as_ptr(), 4, FT_PIXEL_FORMAT_RGBA8_UNORM, 0, 0));
+            assert_eq!(
+                allocations(|| {
+                    let remaining = wh_js_snapshot_remaining_us(session, &mut *state, &mut frame, previous);
+                    assert!((1..=1_500_000).contains(&remaining));
+                }),
+                0
+            );
+            assert_eq!(frame.version, previous + 1);
+            assert!(!frame.pixels.is_null());
+            wh_js_pixels_free(frame.pixels);
+            frame = zeroed();
+        }
+        wh_js_present(session, 640, 360, 1., false, false);
+        assert!(wh_js_destroy(&mut session));
+    }
+}
+
 /// Per-frame hook allocations measured on the worker, and whether it ran.
 static WORKER: Mutex<Option<[u64; 3]>> = Mutex::new(None);
 static RAN: AtomicBool = AtomicBool::new(false);
@@ -224,5 +261,25 @@ fn native_loop_hooks_and_release_allocate_nothing() {
             assert!(Instant::now() < deadline, "the session never stopped");
             thread::sleep(Duration::from_millis(5));
         }
+    }
+}
+
+#[test]
+fn expired_candidate_cannot_transfer_pixels_even_after_another_post() {
+    let mut session = wh_js_test_session();
+    let mut state: Box<WhJsState> = Box::new(zeroed());
+    let mut frame: WhJsFrame = zeroed();
+    let pixel = [1_u8, 2, 3, 255];
+    // SAFETY: a detached session owns all pending pixels until destruction.
+    unsafe {
+        assert_eq!(wh_js_snapshot_remaining_us(session, &mut *state, &mut frame, 0), u64::MAX);
+        (*session).require_frame_progress(Duration::ZERO, Duration::from_millis(1500));
+        for cursor in 1..=2 {
+            assert!(wh_js_test_post(session, 1, 1, pixel.as_ptr(), 4, FT_PIXEL_FORMAT_RGBA8_UNORM, u64::MAX, cursor));
+            assert_eq!(wh_js_snapshot_remaining_us(session, &mut *state, &mut frame, 0), 0);
+            assert!(frame.pixels.is_null() && frame.native.is_null());
+            assert_eq!(frame.version, 0);
+        }
+        assert!(wh_js_destroy(&mut session));
     }
 }

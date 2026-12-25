@@ -1095,7 +1095,8 @@ r_tex2d_alloc(R_ResourceKind kind, Vec2S32 size, R_Tex2DFormat format, void *dat
                              bytesPerRow:size.x*bytes_per_pixel];
       }
     }
-    result = r_mtl_handle_from_tex2d(texture);
+    if(texture->texture == 0) { SLLStackPush(r_mtl_state->free_tex2d, texture); }
+    else { result = r_mtl_handle_from_tex2d(texture); }
   }
   return result;
 }

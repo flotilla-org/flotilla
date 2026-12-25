@@ -25,7 +25,7 @@ uishell_jackstay_viewport(Vec2F32 dim, F32 layout_scale, F32 backing_scale)
 }
 
 typedef struct UIShell_JackstayView UIShell_JackstayView;
-// A D3D11 pool texture imported on the renderer's device.
+// A shared pool texture imported on the renderer's device.
 typedef struct UIShell_JackstayImport UIShell_JackstayImport;
 struct UIShell_JackstayImport
 {
@@ -33,30 +33,37 @@ struct UIShell_JackstayImport
   U32 slot_id;
   R_Handle texture;
 };
-struct UIShell_JackstayView
+// Session and GPU lifetime belong together even in hosts without a View.
+typedef struct UIShell_JackstayMedia UIShell_JackstayMedia;
+struct UIShell_JackstayMedia
 {
-  UIShell_JackstayView *next;
-  RD_ViewAddress view;
   WH_Jackstay *session;
-  R_Handle texture; // shown: an owned upload, or an entry of imports
+  R_Handle texture;
   B32 texture_owned;
-  U64 upload_frame, version, epoch, pointer_epoch, press_serial;
-  U64 image_frame; // the shell frame that took the shown image
-  U64 keys[WM_Key_COUNT][2];
+  U64 version;
   U32 width, height;
-  B32 focus_requested, focused, content_focus, closing, disconnecting, initialized;
-  U32 mode;
-  U8 paths[3][1024]; U64 sizes[3]; TxtPt cursor[3], mark[3];
-  Rng2F32 image_rect;
-  U32 buttons;
-  Vec2F32 mouse;
-  // D3D11 import: the frame on screen, its imports, and the view's own
+  // Shared import: the frame on screen, its imports, and the view's own
   // release fence, signalled after the draws that sample a frame.
   WH_JS_Frame shown;
   UIShell_JackstayImport imports[16];
   U64 readiness_incarnation, readiness_id;
   R_Handle readiness, release;
   U64 release_value;
+};
+struct UIShell_JackstayView
+{
+  UIShell_JackstayView *next;
+  RD_ViewAddress view;
+  UIShell_JackstayMedia media;
+  U64 upload_frame, epoch, pointer_epoch, press_serial;
+  U64 image_frame; // the shell frame that took the shown image
+  U64 keys[WM_Key_COUNT][2];
+  B32 focus_requested, focused, content_focus, closing, disconnecting, initialized;
+  U32 mode;
+  U8 paths[3][1024]; U64 sizes[3]; TxtPt cursor[3], mark[3];
+  Rng2F32 image_rect;
+  U32 buttons;
+  Vec2F32 mouse;
   // What the producer reports through affordances: its title for the tab
   // (live, never saved), and the last presentation sent, which goes hidden
   // once the View stops being built.
@@ -195,7 +202,7 @@ internal void uishell_web_launch(UIShell_JackstayView *v, String8 url, U32 width
 
 internal void uishell_jackstay_unfocus(UIShell_JackstayView *v)
 {
-  if(v->session)wh_js_focus(v->session,false);
+  if(v->media.session)wh_js_focus(v->media.session,false);
   MemoryZeroArray(v->keys);v->buttons=0;v->focused=0;
 }
 #if OS_WINDOWS
@@ -229,7 +236,7 @@ internal U32 uishell_jackstay_modifiers(WM_Modifiers flags)
 internal B32 uishell_jackstay_release_event(RD_ViewAddress view,WM_Event *event)
 {
   UIShell_JackstayView *v=uishell_jackstay_find(view);
-  if(!v || !v->session || !v->focused)return 0;
+  if(!v || !v->media.session || !v->focused)return 0;
   if(event->kind==WM_EventKind_Press && event->key==WM_Key_Esc &&
      (event->modifiers&(WM_Modifier_Ctrl|WM_Modifier_Shift))==(WM_Modifier_Ctrl|WM_Modifier_Shift))
   { v->content_focus=0;uishell_jackstay_unfocus(v);return 1; }
@@ -238,7 +245,7 @@ internal B32 uishell_jackstay_release_event(RD_ViewAddress view,WM_Event *event)
 internal B32 uishell_jackstay_event(RD_ViewAddress view,WM_Event *event)
 {
   UIShell_JackstayView *v=uishell_jackstay_find(view);
-  if(!v || !v->session || !v->focused)return 0;
+  if(!v || !v->media.session || !v->focused)return 0;
   if(event->kind==WM_EventKind_WindowLoseFocus) {uishell_jackstay_unfocus(v);return 0;}
   if(uishell_jackstay_release_event(view,event))return 1;
   B32 mouse=event->key==WM_Key_LeftMouseButton || event->key==WM_Key_RightMouseButton || event->key==WM_Key_MiddleMouseButton;
@@ -246,14 +253,14 @@ internal B32 uishell_jackstay_event(RD_ViewAddress view,WM_Event *event)
   { v->content_focus=0;uishell_jackstay_unfocus(v);return 0; }
   if(event->kind!=WM_EventKind_Press && event->kind!=WM_EventKind_Release && event->kind!=WM_EventKind_Text)return 0;
   if(mouse)return 0;
-  WH_JS_State state;wh_js_snapshot(v->session,&state,0,0);
+  WH_JS_State state;wh_js_snapshot(v->media.session,&state,0,0);
   if(v->epoch!=state.input_epoch) {MemoryZeroArray(v->keys);v->buttons=0;v->epoch=state.input_epoch;}
   ft_input_event input={.modifiers=uishell_jackstay_modifiers(event->modifiers)};
   if(event->kind==WM_EventKind_Text)
   {
     U8 text[8]={0};U32 length=utf8_encode(text,event->character);
     input.kind=FT_INPUT_TEXT;input.text=text;input.text_len=length;
-    if(state.control && !state.resetting)wh_js_send(v->session,&input);
+    if(state.control && !state.resetting)wh_js_send(v->media.session,&input);
     return 1;
   }
   char *code=0;
@@ -287,13 +294,13 @@ internal B32 uishell_jackstay_event(RD_ViewAddress view,WM_Event *event)
   input.kind=FT_INPUT_KEY;input.key_kind=FT_INPUT_PHYSICAL_KEY;snprintf(input.key,sizeof(input.key),"%s",code);
   if(event->kind==WM_EventKind_Release) {if(!*press)return 1;input.action=FT_INPUT_UP;input.press=*press;*press=0;}
   else {input.action=*press?FT_INPUT_REPEAT:FT_INPUT_DOWN;if(!*press)*press=++v->press_serial;input.press=*press;}
-  if(!wh_js_send(v->session,&input))*press=0;
+  if(!wh_js_send(v->media.session,&input))*press=0;
   return 1;
 }
 internal B32 uishell_jackstay_pending(void) {return uishell_jackstay_views!=0;}
 // The renderer's device, when it can import shared frames. The release fence
 // belongs to the view and survives reconnects, so its values only increase.
-internal WH_JS_Gpu uishell_jackstay_gpu(UIShell_JackstayView *v)
+internal WH_JS_Gpu uishell_jackstay_gpu(UIShell_JackstayMedia *v)
 {
   WH_JS_Gpu gpu={0};
   R_AdapterInfo adapter=r_adapter_info();
@@ -302,9 +309,17 @@ internal WH_JS_Gpu uishell_jackstay_gpu(UIShell_JackstayView *v)
   {gpu.adapter=adapter.id;gpu.device=r_native_device();gpu.release_fence=r_native_timeline(v->release);}
   return gpu;
 }
+internal void uishell_jackstay_release_gpu(UIShell_JackstayMedia *v)
+{
+  if(!r_handle_match(v->release,r_handle_zero()))
+  {
+    r_timeline_release(v->release);
+    v->release = r_handle_zero();
+  }
+}
 // Release the shown import frame once the GPU has finished every draw queued
 // so far: the signal follows them on the same queue.
-internal void uishell_jackstay_retire(UIShell_JackstayView *v)
+internal void uishell_jackstay_retire(UIShell_JackstayMedia *v)
 {
   if(!v->shown.native)return;
   U64 value=++v->release_value;
@@ -316,7 +331,7 @@ internal void uishell_jackstay_retire(UIShell_JackstayView *v)
 }
 // Drop imports that no held frame uses. D3D11 keeps a resource alive for GPU
 // work already queued on it; r_tex2d_release also defers to the frame's end.
-internal void uishell_jackstay_forget_imports(UIShell_JackstayView *v,B32 all)
+internal void uishell_jackstay_forget_imports(UIShell_JackstayMedia *v,B32 all)
 {
   for(U64 i=0;i<ArrayCount(v->imports);++i)
   {
@@ -326,7 +341,7 @@ internal void uishell_jackstay_forget_imports(UIShell_JackstayView *v,B32 all)
   }
   if(all && !r_handle_match(v->readiness,r_handle_zero())){r_timeline_release(v->readiness);v->readiness=r_handle_zero();}
 }
-internal void uishell_jackstay_show_texture(UIShell_JackstayView *v,R_Handle texture,B32 owned,U32 width,U32 height,U64 version)
+internal void uishell_jackstay_show_texture(UIShell_JackstayMedia *v,R_Handle texture,B32 owned,U32 width,U32 height,U64 version)
 {
   if(v->texture_owned && !r_handle_match(v->texture,r_handle_zero()))r_tex2d_release(v->texture);
   v->texture=texture;v->texture_owned=owned;v->width=width;v->height=height;v->version=version;
@@ -334,7 +349,8 @@ internal void uishell_jackstay_show_texture(UIShell_JackstayView *v,R_Handle tex
 // Take a frame the worker handed over for import: import (cached by pool
 // slot and fence), skip it if its producer died, queue the GPU wait for its
 // copy, then retire the frame it replaces.
-internal void uishell_jackstay_take_import(UIShell_JackstayView *v,WH_JS_Frame *frame)
+// False means this session refused native imports. A skipped frame can recover.
+internal B32 uishell_jackstay_take_import(UIShell_JackstayMedia *v,WH_JS_Frame *frame)
 {
   R_Handle texture=r_handle_zero();
   UIShell_JackstayImport *free_import=0;
@@ -360,13 +376,13 @@ internal void uishell_jackstay_take_import(UIShell_JackstayView *v,WH_JS_Frame *
   {
     wh_js_frame_release(v->session,frame,0);
     wh_js_refuse_import(v->session,"the renderer could not open the shared texture or fence");
-    return;
+    return 0;
   }
   if(!wh_js_readiness_alive(r_native_timeline(v->readiness)))
   {
     // The copy behind it may never have run; keep the last good frame.
     wh_js_frame_release(v->session,frame,0);
-    return;
+    return 1;
   }
   // The frame on screen was last sampled by work already queued; release it
   // before this frame's wait so its release does not also wait on the copy.
@@ -376,14 +392,15 @@ internal void uishell_jackstay_take_import(UIShell_JackstayView *v,WH_JS_Frame *
     wh_js_frame_release(v->session,frame,0);
     wh_js_refuse_import(v->session,"the renderer could not wait for the producer");
     uishell_jackstay_show_texture(v,r_handle_zero(),0,0,0,0);
-    return;
+    return 0;
   }
   v->shown=*frame;
   uishell_jackstay_show_texture(v,texture,0,frame->width,frame->height,frame->version);
   uishell_jackstay_forget_imports(v,0);
+  return 1;
 }
 // Stop showing frames: release the held one and every import.
-internal void uishell_jackstay_drop_frames(UIShell_JackstayView *v)
+internal void uishell_jackstay_drop_frames(UIShell_JackstayMedia *v)
 {
   if(v->session)uishell_jackstay_retire(v);
   uishell_jackstay_forget_imports(v,1);
@@ -407,7 +424,7 @@ internal void uishell_web_poll(UIShell_JackstayView *v)
     uishell_web_fail(v, str8_lit("Its endpoint is longer than Wheelhouse takes."));
     return;
   }
-  if(state == WheelhouseConnectorState_Ready && !v->session && !v->disconnecting)
+  if(state == WheelhouseConnectorState_Ready && !v->media.session && !v->disconnecting)
   {
     // Its first stdout line is the endpoint: a socket path, or a name.
     U64 size = Min(length, sizeof(v->paths[0]) - 1);
@@ -415,15 +432,15 @@ internal void uishell_web_poll(UIShell_JackstayView *v)
     v->paths[0][size] = 0;
     v->sizes[0] = size;
     WH_JS_Endpoint endpoint = {(char *)v->paths[0], "", 1, WH_JS_MEDIA_CPU, 0, 0};
-    v->session = wh_js_create(endpoint, uishell_jackstay_gpu(v), uishell_jackstay_wake, 0);
+    v->media.session = wh_js_create(endpoint, uishell_jackstay_gpu(&v->media), uishell_jackstay_wake, 0);
     // Its own page: control from the start, as a terminal's input is.
-    if(v->session) { wh_js_connect(v->session, true); }
+    if(v->media.session) { wh_js_connect(v->media.session, true); }
     v->failure[0] = 0;
   }
   if(state == WheelhouseConnectorState_Failed)
   {
     uishell_web_fail(v, str8_cstring(text));
-    if(v->session && !v->disconnecting) { uishell_jackstay_drop_frames(v); wh_js_stop(v->session); v->disconnecting = 1; }
+    if(v->media.session && !v->disconnecting) { uishell_jackstay_drop_frames(&v->media); wh_js_stop(v->media.session); v->disconnecting = 1; }
   }
 }
 
@@ -435,15 +452,15 @@ internal void uishell_jackstay_tick(B32 before,B32 quit)
     if(before){v->focus_requested=0;v->built=0;}
     else if(!v->focus_requested)uishell_jackstay_unfocus(v);
     // A View this frame didn't build is no longer shown.
-    if(!before && v->session && v->presented && !v->built)
-    {wh_js_present(v->session,v->present_width,v->present_height,v->present_scale,0,0);v->presented=0;}
+    if(!before && v->media.session && v->presented && !v->built)
+    {wh_js_present(v->media.session,v->present_width,v->present_height,v->present_scale,0,0);v->presented=0;}
     CFG_Node *cfg=rd_cfg_from_view(v->view);
     // A web View's process stops with it, and when its workspace is kept.
     String8 kind=v->web?str8_lit("web"):str8_lit("jackstay");
     if(quit || cfg==&cfg_nil_node || !str8_match(cfg->string,kind,0) || (v->web && !rd_view_node_is_live(cfg)))
     {
-      if(!v->closing)uishell_jackstay_drop_frames(v);
-      v->closing=1;if(v->session)wh_js_stop(v->session);
+      if(!v->closing)uishell_jackstay_drop_frames(&v->media);
+      v->closing=1;if(v->media.session)wh_js_stop(v->media.session);
       if(v->process)wheelhouse_connector_stop_begin(v->process);
     }
     // Stopping it ends its run (and what it started) on the supervisor's
@@ -451,11 +468,11 @@ internal void uishell_jackstay_tick(B32 before,B32 quit)
     // Its log goes with it.
     if(v->closing && v->process && !wheelhouse_connector_running(v->process,0))
     {wheelhouse_connector_stop(v->process);v->process=0;if(v->log[0])delete_file_at_path(str8_cstring(v->log));}
-    if(v->closing && !v->process && (!v->session || wh_js_destroy(&v->session)))
+    if(v->closing && !v->process && (!v->media.session || wh_js_destroy(&v->media.session)))
     {
       // Jackstay holds its own reference to the release fence for releases
       // still pending on the GPU.
-      if(!r_handle_match(v->release,r_handle_zero()))r_timeline_release(v->release);
+      uishell_jackstay_release_gpu(&v->media);
       *link=v->next;free(v);continue;
     }
     if(v->closing)rd_request_frame();
@@ -503,10 +520,10 @@ internal void uishell_jackstay_open(UIShell_JackstayView *v,B32 control)
   if(v->mode==UISHELL_JACKSTAY_MODE_PORTHOLE)
   {endpoint.kind=WH_JS_MEDIA_PORTHOLE;endpoint.input="";endpoint.session=(char *)v->paths[1];endpoint.token=(char *)v->paths[2];}
   if(v->macos_service[0]){endpoint.kind=WH_JS_MEDIA_MACOS;endpoint.media=v->macos_service;endpoint.input=(char *)v->paths[0];endpoint.handshake=true;}
-  v->session=wh_js_create(endpoint,uishell_jackstay_gpu(v),uishell_jackstay_wake,0);
+  v->media.session=wh_js_create(endpoint,uishell_jackstay_gpu(&v->media),uishell_jackstay_wake,0);
   // The attach token lives only in the running session.
   MemoryZeroArray(v->paths[2]);v->sizes[2]=0;
-  if(v->session)wh_js_connect(v->session,control);
+  if(v->media.session)wh_js_connect(v->media.session,control);
 }
 // An editable navigation address: the page it shows (once it reports one, the page
 // it reached), which typing a new address and Return opens in place, or
@@ -544,7 +561,7 @@ internal void uishell_web_address_bar(UIShell_JackstayView *v,char *reached)
   if(!ui_committed(signal))return;
   Temp scratch=scratch_begin(0,0);
   String8 url=wh_url_from_address(scratch.arena,str8(v->address,v->address_size));
-  if(url.size && v->session)wh_js_navigate(v->session,FT_AFF_NAVIGATION_LOAD,(char *)push_str8_copy(scratch.arena,url).str);
+  if(url.size && v->media.session)wh_js_navigate(v->media.session,FT_AFF_NAVIGATION_LOAD,(char *)push_str8_copy(scratch.arena,url).str);
   else if(url.size && v->failure[0])
   {
     // Started afresh on the new page.
@@ -582,6 +599,22 @@ internal R_Handle uishell_jackstay_cpu_texture(WH_JS_Frame *frame)
   R_Tex2DFormat format=frame->pixel_format==FT_PIXEL_FORMAT_BGRA8_UNORM?R_Tex2DFormat_BGRA8:R_Tex2DFormat_RGBA8;
   return r_tex2d_alloc(kind,v2s32(frame->width,frame->height),format,frame->pixels);
 }
+internal B32 uishell_jackstay_take_frame(UIShell_JackstayMedia *v, WH_JS_Frame *frame)
+{
+  if(frame->native)return uishell_jackstay_take_import(v,frame);
+  else if(frame->pixels)
+  {
+    R_Handle texture=uishell_jackstay_cpu_texture(frame);
+    wh_js_pixels_free(frame->pixels);
+    if(r_handle_match(texture,r_handle_zero()))return 0;
+    // A CPU frame replaces any shown import.
+    uishell_jackstay_retire(v);
+    uishell_jackstay_forget_imports(v,1);
+    uishell_jackstay_show_texture(v,texture,1,frame->width,frame->height,frame->version);
+  }
+  return 1;
+}
+
 internal void uishell_jackstay_session_ui(UIShell_JackstayView *v,Rng2F32 rect)
 {
   WH_JS_State state;WH_JS_Frame frame={0};
@@ -601,26 +634,15 @@ internal void uishell_jackstay_session_ui(UIShell_JackstayView *v,Rng2F32 rect)
   // skips an update.
   B32 preview=surface && !rd_workspace_surface_admitted(host,surface);
   RD_SurfaceCacheNode *drawn=preview?rd_window_surface_node_lookup(host,surface->box_key):0;
-  B32 due=!preview || !v->version || !drawn || drawn->last_render_frame_index>=v->image_frame;
+  B32 due=!preview || !v->media.version || !drawn || drawn->last_render_frame_index>=v->image_frame;
   B32 take_frame = admitted && due && v->upload_frame != rd_state->frame_index;
-  wh_js_snapshot(v->session,&state,take_frame?&frame:0,v->version);
+  wh_js_snapshot(v->media.session,&state,take_frame?&frame:0,v->media.version);
   if(take_frame) { v->upload_frame=rd_state->frame_index; }
   if(frame.native || frame.pixels)v->image_frame=rd_state->frame_index;
   // The surface may draw this frame, after this build. Its newest image
   // must still be taken next frame, even if publication then goes quiet.
-  if(admitted && !due && state.frame_version!=v->version)rd_request_frame();
-  if(frame.native)uishell_jackstay_take_import(v,&frame);
-  else if(frame.pixels)
-  {
-    R_Handle texture=uishell_jackstay_cpu_texture(&frame);
-    if(!r_handle_match(texture,r_handle_zero())) {
-      // A CPU frame replaces any shown import.
-      uishell_jackstay_retire(v);
-      uishell_jackstay_forget_imports(v,1);
-      uishell_jackstay_show_texture(v,texture,1,frame.width,frame.height,frame.version);
-    }
-    wh_js_pixels_free(frame.pixels);
-  }
+  if(admitted && !due && state.frame_version!=v->media.version)rd_request_frame();
+  uishell_jackstay_take_frame(&v->media,&frame);
   // The producer's title for the tab, and its navigation when it has any.
   char *title=state.page_title[0]?state.page_title:state.window_title;
   MemoryCopy(v->title,title,sizeof(v->title));
@@ -632,11 +654,11 @@ internal void uishell_jackstay_session_ui(UIShell_JackstayView *v,Rng2F32 rect)
     UI_PrefWidth(ui_em(2.2f,1))
     {
       if(caps&(1u<<(FT_AFF_NAVIGATION_BACK-1))) UI_Flags(state.can_go_back?0:UI_BoxFlag_Disabled)
-      if(ui_clicked(rd_icon_button(RD_IconKind_LeftArrow,0,str8_lit("###back"))))wh_js_navigate(v->session,FT_AFF_NAVIGATION_BACK,0);
+      if(ui_clicked(rd_icon_button(RD_IconKind_LeftArrow,0,str8_lit("###back"))))wh_js_navigate(v->media.session,FT_AFF_NAVIGATION_BACK,0);
       if(caps&(1u<<(FT_AFF_NAVIGATION_FORWARD-1))) UI_Flags(state.can_go_forward?0:UI_BoxFlag_Disabled)
-      if(ui_clicked(rd_icon_button(RD_IconKind_RightArrow,0,str8_lit("###forward"))))wh_js_navigate(v->session,FT_AFF_NAVIGATION_FORWARD,0);
+      if(ui_clicked(rd_icon_button(RD_IconKind_RightArrow,0,str8_lit("###forward"))))wh_js_navigate(v->media.session,FT_AFF_NAVIGATION_FORWARD,0);
       if(caps&(1u<<(FT_AFF_NAVIGATION_RELOAD-1)))
-      if(ui_clicked(rd_icon_button(RD_IconKind_Refresh,0,str8_lit("###reload"))))wh_js_navigate(v->session,FT_AFF_NAVIGATION_RELOAD,0);
+      if(ui_clicked(rd_icon_button(RD_IconKind_Refresh,0,str8_lit("###reload"))))wh_js_navigate(v->media.session,FT_AFF_NAVIGATION_RELOAD,0);
     }
     if(v->web || (caps&(1u<<(FT_AFF_NAVIGATION_LOAD-1))))
     {
@@ -652,8 +674,8 @@ internal void uishell_jackstay_session_ui(UIShell_JackstayView *v,Rng2F32 rect)
     else UI_PrefWidth(ui_pct(1,0)) ui_labelf("%s | %s",state.media_status,state.input_status);
     UI_PrefWidth(ui_em(8,1))
     {
-      if(ui_clicked(ui_button(str8_lit("Retry control###retry"))) && !v->disconnecting)wh_js_connect(v->session,true);
-      if(ui_clicked(ui_button(str8_lit("Disconnect###disconnect")))){uishell_jackstay_drop_frames(v);wh_js_stop(v->session);v->disconnecting=1;}
+      if(ui_clicked(ui_button(str8_lit("Retry control###retry"))) && !v->disconnecting)wh_js_connect(v->media.session,true);
+      if(ui_clicked(ui_button(str8_lit("Disconnect###disconnect")))){uishell_jackstay_drop_frames(&v->media);wh_js_stop(v->media.session);v->disconnecting=1;}
     }
   }
   ui_set_next_pref_height(ui_px(Max(0,dim_2f32(rect).y-ui_top_font_size()*1.8f*((navigation?1:0)+(v->web?0:1))),1));
@@ -673,16 +695,16 @@ internal void uishell_jackstay_session_ui(UIShell_JackstayView *v,Rng2F32 rect)
     (panel_active && !ui_text_field_focus() && ui_is_key_auto_focus_active(canvas_key)));
   RD_WindowState *window=rd_window_state_from_cfg(cfg_node_from_id(uishell_regs()->window));
   focused=focused && wm_window_is_focused(window->os);
-  if(focused){v->focus_requested=1;v->focused=1;wh_js_focus(v->session,true);}
-  if(clicked && !state.control && !state.connecting)wh_js_connect(v->session,true);
+  if(focused){v->focus_requested=1;v->focused=1;wh_js_focus(v->media.session,true);}
+  if(clicked && !state.control && !state.connecting)wh_js_connect(v->media.session,true);
   if(v->epoch!=state.input_epoch){MemoryZeroArray(v->keys);v->buttons=0;v->epoch=state.input_epoch;}
   if(v->pointer_epoch!=state.pointer_epoch){v->buttons=0;v->pointer_epoch=state.pointer_epoch;}
   Vec2F32 dim=dim_2f32(canvas->rect);
-  F32 scale=v->width && v->height?Min(dim.x/v->width,dim.y/v->height):0;
+  F32 scale=v->media.width && v->media.height?Min(dim.x/v->media.width,dim.y/v->media.height):0;
   Rng2F32 image=canvas->rect;
-  image.x0+=(dim.x-v->width*scale)/2;image.y0+=(dim.y-v->height*scale)/2;
-  image.x1=image.x0+v->width*scale;image.y1=image.y0+v->height*scale;
-  if(focused && v->buttons && !MemoryMatch(&image,&v->image_rect,sizeof(image))) {wh_js_focus(v->session,false);wh_js_focus(v->session,focused);v->buttons=0;}
+  image.x0+=(dim.x-v->media.width*scale)/2;image.y0+=(dim.y-v->media.height*scale)/2;
+  image.x1=image.x0+v->media.width*scale;image.y1=image.y0+v->media.height*scale;
+  if(focused && v->buttons && !MemoryMatch(&image,&v->image_rect,sizeof(image))) {wh_js_focus(v->media.session,false);wh_js_focus(v->media.session,focused);v->buttons=0;}
   if(focused)v->image_rect=image;
   // How the View shows the producer, which a producer that takes
   // affordances sizes itself to: the canvas in logical units at the
@@ -694,13 +716,13 @@ internal void uishell_jackstay_session_ui(UIShell_JackstayView *v,Rng2F32 rect)
     U32 width=viewport.width,height=viewport.height;
     if(!v->presented || width!=v->present_width || height!=v->present_height || display!=v->present_scale || focused!=v->present_focused)
     {
-      wh_js_present(v->session,width,height,display,1,focused);
+      wh_js_present(v->media.session,width,height,display,1,focused);
       v->present_width=width;v->present_height=height;v->present_scale=display;v->present_focused=focused;v->presented=1;
     }
     v->built=1;
   }
-  DR_Bucket *bucket=dr_bucket_make();bucket->content_version=v->version;
-  rd_workspace_surface_contribute_version(v->version);
+  DR_Bucket *bucket=dr_bucket_make();bucket->content_version=v->media.version;
+  rd_workspace_surface_contribute_version(v->media.version);
   // The chrome above the image is versioned too, so a preview waits for
   // render admission (RD_ViewTrait_VersionedSurface) as a terminal's does.
   {
@@ -714,7 +736,7 @@ internal void uishell_jackstay_session_ui(UIShell_JackstayView *v,Rng2F32 rect)
     rd_workspace_surface_contribute_version(chrome^((U64)state.width<<32|state.height));
   }
   DR_BucketScope(bucket)
-  {if(v->width && v->height)dr_img(image,r2f32p(0,0,v->width,v->height),v->texture,state.connected?v4f32(1,1,1,1):v4f32(.45f,.45f,.45f,1),0,0,0);}
+  {if(v->media.width && v->media.height)dr_img(image,r2f32p(0,0,v->media.width,v->media.height),v->media.texture,state.connected?v4f32(1,1,1,1):v4f32(.45f,.45f,.45f,1),0,0,0);}
   ui_box_equip_draw_bucket(canvas,bucket);
   Vec2F32 mouse=ui_mouse();
   B32 inside=mouse.x>=image.x0 && mouse.x<image.x1 && mouse.y>=image.y0 && mouse.y<image.y1;
@@ -723,7 +745,7 @@ internal void uishell_jackstay_session_ui(UIShell_JackstayView *v,Rng2F32 rect)
     ft_input_event input={.geometry_revision=state.input.geometry.revision,.modifiers=uishell_jackstay_modifiers(signal.event_flags)};
     input.x=Clamp(0,(mouse.x-image.x0)/(image.x1-image.x0),1)*state.input.geometry.width;
     input.y=Clamp(0,(mouse.y-image.y0)/(image.y1-image.y0),1)*state.input.geometry.height;
-    if((inside || v->buttons) && (mouse.x!=v->mouse.x || mouse.y!=v->mouse.y)) {input.kind=FT_INPUT_MOTION;wh_js_send(v->session,&input);}
+    if((inside || v->buttons) && (mouse.x!=v->mouse.x || mouse.y!=v->mouse.y)) {input.kind=FT_INPUT_MOTION;wh_js_send(v->media.session,&input);}
     struct {U32 down,up,button;} buttons[]={
       {UI_SignalFlag_LeftPressed,UI_SignalFlag_LeftReleased,1},
       {UI_SignalFlag_MiddlePressed,UI_SignalFlag_MiddleReleased,2},
@@ -734,11 +756,11 @@ internal void uishell_jackstay_session_ui(UIShell_JackstayView *v,Rng2F32 rect)
       // A quick click can deliver both transitions in one shell frame.
       if(inside && (signal.f&buttons[i].down)) {
         input.action=FT_INPUT_DOWN;
-        if(wh_js_send(v->session,&input))v->buttons|=bit;
+        if(wh_js_send(v->media.session,&input))v->buttons|=bit;
       }
       if((v->buttons&bit) && (signal.f&buttons[i].up)) {
         input.action=FT_INPUT_UP;
-        if(wh_js_send(v->session,&input))v->buttons&=~bit;
+        if(wh_js_send(v->media.session,&input))v->buttons&=~bit;
       }
     }
     for(UI_Event *event=0;ui_next_event(&event);) {
@@ -748,7 +770,7 @@ internal void uishell_jackstay_session_ui(UIShell_JackstayView *v,Rng2F32 rect)
         ft_input_event scroll={.kind=FT_INPUT_SCROLL,.geometry_revision=state.input.geometry.revision,
           .pointer_x=input.x,.pointer_y=input.y,.x=event->delta_2f32.x/unit,.y=event->delta_2f32.y/unit,
           .scroll_unit=event->scroll_is_precise?FT_INPUT_SCROLL_PIXEL:FT_INPUT_SCROLL_LINE,.modifiers=uishell_jackstay_modifiers(event->modifiers)};
-        wh_js_send(v->session,&scroll);ui_eat_event(event);
+        wh_js_send(v->media.session,&scroll);ui_eat_event(event);
       }
     }
   }
@@ -760,7 +782,7 @@ WH_VIEW_UI_FUNCTION_DEF(jackstay)
   RD_ViewAddress view=ctx->settings.view;
   UIShell_JackstayView *v=uishell_jackstay_find(view);
   if(!v) {v=calloc(1,sizeof(*v));v->view=view;v->next=uishell_jackstay_views;uishell_jackstay_views=v;}
-  if(v->disconnecting && wh_js_destroy(&v->session)) {
+  if(v->disconnecting && wh_js_destroy(&v->media.session)) {
     v->disconnecting=0;v->content_focus=0;uishell_jackstay_unfocus(v);
   }
   if(!v->initialized)
@@ -796,7 +818,7 @@ WH_VIEW_UI_FUNCTION_DEF(jackstay)
   }
   UI_Parent(uishell_jackstay_view_root(v,rect)) UI_Focus(UI_FocusKind_Null) UI_PrefWidth(ui_pct(1,0))
   {
-    if(!v->session)
+    if(!v->media.session)
     {
       // Only the session's chrome is versioned (uishell_jackstay_session_ui).
       rd_workspace_surface_mark_unversioned_view();
@@ -832,7 +854,7 @@ WH_VIEW_UI_FUNCTION_DEF(web)
   RD_ViewAddress view=ctx->settings.view;
   UIShell_JackstayView *v=uishell_jackstay_find(view);
   if(!v){v=calloc(1,sizeof(*v));v->view=view;v->web=1;v->next=uishell_jackstay_views;uishell_jackstay_views=v;}
-  if(v->disconnecting && wh_js_destroy(&v->session)){v->disconnecting=0;v->content_focus=0;uishell_jackstay_unfocus(v);}
+  if(v->disconnecting && wh_js_destroy(&v->media.session)){v->disconnecting=0;v->content_focus=0;uishell_jackstay_unfocus(v);}
   if(!v->initialized)
   {
     v->initialized=1;
@@ -848,7 +870,7 @@ WH_VIEW_UI_FUNCTION_DEF(web)
   uishell_web_poll(v);
   UI_Parent(uishell_jackstay_view_root(v,rect)) UI_Focus(UI_FocusKind_Null) UI_PrefWidth(ui_pct(1,0))
   {
-    if(v->session)uishell_jackstay_session_ui(v,rect);
+    if(v->media.session)uishell_jackstay_session_ui(v,rect);
     else
     {
       rd_workspace_surface_mark_unversioned_view();

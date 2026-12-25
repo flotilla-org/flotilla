@@ -23,6 +23,9 @@ typedef enum {
   WH_JS_MEDIA_MACOS,    /* experimental macOS native acquisition Mach service */
   WH_JS_MEDIA_PORTHOLE, /* a Porthole native capture session: attach token,
                            then the D3D11 or CPU setup the reply names */
+  WH_JS_MEDIA_AMBIENT,  /* bounded CPU publication for leased welcome art */
+  WH_JS_MEDIA_AMBIENT_METAL = 6, /* live Metal service requiring presentation demand */
+  WH_JS_MEDIA_AMBIENT_LEASED = 7, /* one established CPU attachment, owner replaces */
 } WH_JS_Media;
 /* Addresses are Local Endpoint names (ADR 0011), optionally prefixed
    "session:" for a session-scoped endpoint ("user:", the default scope, is
@@ -109,6 +112,10 @@ bool wh_js_send(WH_Jackstay *session, const ft_input_event *event);
    Ownership transfers without a second CPU image copy. */
 void wh_js_snapshot(WH_Jackstay *session, WH_JS_State *state,
                     WH_JS_Frame *frame, uint64_t after);
+/* Same snapshot, with the remaining mailbox allowance. Zero means expired
+   (no image can transfer), UINT64_MAX means no timeout. */
+uint64_t wh_js_snapshot_remaining_us(WH_Jackstay *session, WH_JS_State *state,
+                                     WH_JS_Frame *frame, uint64_t after);
 /* Return an import frame. release_value names the caller's release fence
    value signalled after every GPU use of it; 0 means no GPU work used it. */
 void wh_js_frame_release(WH_Jackstay *session, WH_JS_Frame *frame,
