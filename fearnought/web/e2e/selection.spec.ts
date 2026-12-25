@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { drawn, loaded, open, scroller, wheel } from "./demo";
+import { command, drawn, HELLO, loaded, message, open, scroller, show, wheel } from "./demo";
 
 test.use({ viewport: { width: 900, height: 700 } });
 
@@ -65,4 +65,13 @@ test("select all takes the whole conversation, drawn or not", async ({ page }) =
   const { text } = await copied(page);
   expect(text).toMatch(/^Run the benchmarks and the watcher in the background\./);
   expect(text).toMatch(/src\/script\.rs\s*$/);
+});
+
+test("select all copies what is shown between folded calls", async ({ page }) => {
+  await open(page, "tools");
+  await show(page, [HELLO, ...command("first", 1, "hidden"), ...message("m", 3, "Shown."), ...command("last", 6, "hidden")]);
+  await scroller(page).focus();
+  await page.keyboard.press("ControlOrMeta+a");
+  await drawn(page);
+  expect((await copied(page)).text).toBe("Shown.");
 });

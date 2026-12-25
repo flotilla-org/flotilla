@@ -9,7 +9,7 @@ use pulldown_cmark::{Alignment, CodeBlockKind, Event, Parser, Tag, TagEnd};
 
 use super::ingest::{options, Segment, SpanSource};
 use super::present::{scheme, WEB_SCHEMES};
-use super::tree::{Attr, Detail, Key, Kind, NodeId, Part, Span, Tree, NO_STRING};
+use super::tree::{Attr, Detail, Entry, Key, Kind, NodeId, Part, Span, Tree, NO_STRING};
 use super::view::{View, Was};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -145,10 +145,14 @@ impl View {
         self.select(doc, Point { key, byte: 0 }, Point { key, byte: extent(doc, id) })
     }
 
+    /// From the first Block shown to the last: its ends are ones a frontend
+    /// can draw.
     pub fn select_all(&mut self, doc: &Tree) {
-        let blocks: Vec<NodeId> = doc.entries().iter().filter(|e| e.part == Part::Block).map(|e| e.node).collect();
-        self.selection = match (blocks.first(), blocks.last()) {
-            (Some(&first), Some(&last)) => Some(Selection {
+        let shown = |(i, e): (usize, &Entry)| (e.part == Part::Block && !self.heights.get(i).hidden()).then_some(e.node);
+        let mut blocks = doc.entries().iter().enumerate();
+        let first = blocks.by_ref().find_map(shown);
+        self.selection = match (first, blocks.rev().find_map(shown).or(first)) {
+            (Some(first), Some(last)) => Some(Selection {
                 anchor: Point { key: doc.key(first), byte: 0 },
                 focus: Point { key: doc.key(last), byte: extent(doc, last) },
             }),

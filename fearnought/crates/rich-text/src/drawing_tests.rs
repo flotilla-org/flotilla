@@ -239,6 +239,35 @@ fn an_older_call_never_folds_a_question_away() {
     }
 }
 
+// What a frontend can't draw can't be an end of its selection.
+#[test]
+fn select_all_starts_and_ends_with_what_is_shown() {
+    let said = |id: &str, seq: u64| {
+        let line =
+            |kind: &str, seq, more: &str| format!(r#"{{"type":"TextMessage{kind}","threadId":"t","seq":{seq},"messageId":"{id}"{more}}}"#);
+        [line("Start", seq, r#","role":"assistant""#), line("Content", seq + 1, &format!(r#","delta":"{id}""#))]
+            .map(|line| serde_json::from_str::<Event>(&line).unwrap())
+    };
+    let folded = |id: &str, seq: u64| {
+        let result = format!(
+            r#"{{"type":"ToolCallResult","threadId":"t","seq":{},"toolCallId":"{id}","messageId":"r{id}","content":"out"}}"#,
+            seq + 1
+        );
+        [call(seq, id), serde_json::from_str(&result).unwrap()]
+    };
+    let (mut rich, id) = watching([folded("a", 1), said("one", 3), said("two", 5), folded("b", 7)].concat());
+    let (doc, view) = rich.view_mut(id).unwrap();
+    view.select_all(doc);
+    let Selection { anchor, focus } = view.selection().unwrap();
+    let text = |key| doc.text(doc.get(key).unwrap());
+    assert_eq!((text(anchor.key), anchor.byte, text(focus.key), focus.byte), ("one", 0, "two", 3));
+
+    let (mut rich, id) = watching(folded("a", 1).to_vec());
+    let (doc, view) = rich.view_mut(id).unwrap();
+    view.select_all(doc);
+    assert_eq!(view.selection(), None);
+}
+
 // A find run while a conversation streams in and backfills ends with what a
 // find over the whole of it does, and stays on the match it was on for as
 // long as that match is there. Covers edits before, in and after what is

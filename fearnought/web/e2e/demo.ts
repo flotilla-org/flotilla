@@ -9,6 +9,31 @@ export async function open(page: Page, show: Show, more = "") {
   await drawn(page);
 }
 
+/** Replaces the demo's conversation with a log of `events`. */
+export async function show(page: Page, events: object[]) {
+  await page.evaluate(async (events) => {
+    const { ConversationWidget, widget, jsonl } = window.demo;
+    widget()!.destroy();
+    await ConversationWidget.create(document.querySelector("main")!, { log: jsonl(events as Parameters<typeof jsonl>[0]) });
+  }, events);
+  await drawn(page);
+}
+
+/** Message `id`, whole, from `seq` on. */
+export const message = (id: string, seq: number, delta: string) => [
+  { type: "TextMessageStart", threadId: "t", seq, messageId: id, role: "assistant" },
+  { type: "TextMessageContent", threadId: "t", seq: seq + 1, messageId: id, delta },
+  { type: "TextMessageEnd", threadId: "t", seq: seq + 2, messageId: id },
+];
+
+/** A shell call `id` that printed `content`, from `seq` on. */
+export const command = (id: string, seq: number, content: string) => [
+  { type: "ToolCallStart", threadId: "t", seq, toolCallId: id, toolCallName: "Bash", title: id, kind: "shell" },
+  { type: "ToolCallResult", threadId: "t", seq: seq + 1, toolCallId: id, messageId: `${id}-r`, status: "ok", content, mediaType: "text/x-ansi" },
+];
+
+export const HELLO = { type: "Hello", contract: 2, threadId: "t" };
+
 /** Until the frames asked for so far have been drawn. */
 export const drawn = (page: Page) =>
   page.evaluate(async () => {

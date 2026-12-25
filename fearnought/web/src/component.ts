@@ -365,8 +365,9 @@ export class ConversationWidget {
   private copy(event: ClipboardEvent) {
     if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
     const selected = this.selected();
-    if (!selected || !event.clipboardData) return;
-    this.conversation.select(selected[0].key, selected[0].at, selected[1].key, selected[1].at);
+    if (!event.clipboardData) return;
+    // Otherwise what the wasm side has selected, which needn't be on the page.
+    if (selected) this.conversation.select(selected[0].key, selected[0].at, selected[1].key, selected[1].at);
     const copied = this.conversation.copy();
     if (!copied) return;
     event.clipboardData.setData("text/plain", copied.text);
