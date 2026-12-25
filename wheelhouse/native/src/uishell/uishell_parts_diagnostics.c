@@ -238,7 +238,7 @@ uishell_diag_labels_cut(UIShell_Look *l, UI_Box *root, char *where)
   for(UI_Box *b = root; !ui_box_is_nil(b); b = ui_box_rec_df_pre(b, root).next)
   {
     if(b == root || !(b->flags & UI_BoxFlag_DrawText) || (b->flags & UI_BoxFlag_DisableTextTrunc)) { continue; }
-    F32 needs = b->display_fruns.dim.x, has = b->text_align == UI_TextAlign_Left ? b->rect.x1 - ui_box_text_position(b).x : dim_2f32(b->rect).x - b->text_padding, room = 0;
+    F32 needs = b->display_fruns.dim.x, has = b->rect.x1 - ui_box_text_position(b).x, room = 0;
     if(needs <= has) { continue; }
     // Out to the card the row is on, or the page. Its padding is no room.
     for(UI_Box *at = b; at != root; at = at->parent)

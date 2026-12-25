@@ -108,6 +108,10 @@ pub struct PreviewOption {
     /// Why a start choosing this option would be refused now, whatever else it chose.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<String>,
+    /// What stands behind `refused`, a line each. For a model: every harness that runs it, and why
+    /// it can't be used.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub details: Vec<String>,
     /// Why no draw settles on this option, though a start may choose it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub never_drawn: Option<String>,

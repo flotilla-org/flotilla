@@ -275,6 +275,27 @@ async fn each_model_says_the_harness_that_goes_with_it() {
     }
 }
 
+// Behaviour: a model whose harnesses can't be used gives, beside its refusal, each of them and why it
+// can't; one that can be run gives nothing.
+#[tokio::test(start_paused = true)]
+async fn a_model_no_harness_can_run_says_why_each_cannot() {
+    let fleet = fleet().await;
+    fleet
+        .weigh(json!({
+            DUMMY_AGENT_ADAPTER: { "weight": 1.0, "models": { "fam-a": "" } },
+            "terminal-only": { "weight": 1.0, "models": { "fam-z": "z" } },
+        }))
+        .await;
+    let mut wanted = task(None);
+    wanted["surface"] = json!("agent-view");
+    let preview = fleet.preview(wanted).await;
+    let models = field(&preview, "model");
+    let (runs, none) = (option(models, "fam-a"), option(models, "fam-z"));
+    assert_eq!((&runs.refused, runs.details.is_empty()), (&None, true), "{runs:?}");
+    assert!(none.refused.is_some(), "{none:?}");
+    assert_eq!(none.details, ["terminal-only: no shape it declares runs in the agent-view surface"]);
+}
+
 // Behaviour: a project's workflow with a start block and a choice input is offered with its label
 // and help, and its input with its label and options; the preview of a start that leaves the input
 // out refuses it, naming the input.

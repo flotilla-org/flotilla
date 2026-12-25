@@ -333,6 +333,23 @@ fn what_no_draw_settles_on_can_be_chosen_and_says_so() {
 }
 
 #[test]
+fn a_model_no_harness_can_run_says_why_each_cannot() {
+    let mut form = on("talk", &Memory::default());
+    let request = form.request(None);
+    let mut document: Value = serde_json::from_str(&preview(&request)).unwrap();
+    let mut noted = |form: &mut Form, details: Value| {
+        let models = document["fields"].as_array_mut().unwrap().iter_mut().find(|field| field["name"] == "model").unwrap();
+        models["options"][0]["refused"] = json!("no harness that can be used runs it");
+        models["options"][0]["details"] = details;
+        form.answered(request.clone(), Ok(&document.to_string()));
+        row(form, "Model").choices.into_iter().find(|choice| choice.value == "opus").unwrap()
+    };
+    let opus = noted(&mut form, json!(["claude-code: no account", "opencode: no shape"]));
+    assert_eq!((opus.note.as_str(), opus.dimmed, opus.refused), ("claude-code: no account; opencode: no shape", true, true));
+    assert_eq!(noted(&mut form, json!([])).note, "no harness that can be used runs it");
+}
+
+#[test]
 fn a_clashing_choice_wins_and_undo_restores_both() {
     let mut form = on("talk", &Memory::default());
     form.choose("harness=code", CLAUDE, &Memory::default()).unwrap();
