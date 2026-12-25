@@ -1354,7 +1354,12 @@ async fn a_rebind_during_a_slow_launch_stops_the_session_once_it_runs() {
     let (runtime, host, _runtime_dir) = bound_ssh_host_crew(&token).await;
     let engine = engine(&runtime.daemon);
     let reads = runtime.daemon.lifecycle_reads();
-    let running = reads.terminals().expect("terminals").get("terminal-demo-work-coder", None).expect("read").expect("running");
+    let running = reads
+        .terminals(flotilla_resources::lifecycle_reads::TerminalsOnly::LAUNCH)
+        .expect("terminals")
+        .get("terminal-demo-work-coder", None)
+        .expect("read")
+        .expect("running");
     engine.terminals.exited(&running.name, "the crew restarts");
     let launch = request_session(&runtime.daemon, &runtime.spec);
     let state = Arc::clone(&runtime.state);

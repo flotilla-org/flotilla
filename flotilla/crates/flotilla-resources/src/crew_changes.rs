@@ -1,5 +1,5 @@
-//! What changes a vessel's or a terminal session's reading: each change to a record that
-//! [`crate::vessel_reads`] or [`crate::terminal_reads`] joins, as the vessel, session or convoy it
+//! What changes a vessel's or a crew session's reading: each change to a record that
+//! [`crate::vessel_reads`] or [`crate::crew_sessions`] joins, as the vessel, session or convoy it
 //! changes the reading of. A reader told of one reads it again; nothing is kept here.
 
 use std::{collections::BTreeSet, sync::Arc};
@@ -9,7 +9,8 @@ use tokio::sync::broadcast::{self, error::RecvError};
 
 use crate::{
     checkout_records::{CheckoutHolder, Launches},
-    lifecycle_reads::{LifecycleReads, RecordChange},
+    crew_sessions,
+    lifecycle_reads::{LifecycleReads, RecordChange, TerminalsOnly},
     terminal_records::launched,
 };
 
@@ -52,17 +53,19 @@ pub fn changes(reads: Arc<dyn LifecycleReads>) -> BoxStream<'static, CrewChange>
     if let Ok(vessels) = reads.vessels() {
         sources.push(records(vessels.changes(), Arc::clone(&reads), |reads, name| Ok(vec![vessel(reads, name)?])));
     }
-    if let Ok(terminals) = reads.terminals() {
-        sources.push(records(terminals.changes(), Arc::clone(&reads), |reads, name| session(reads, name)));
-        sources.push(names(terminals.observations().subscribe(), Arc::clone(&reads), |reads, name| session(reads, name)));
+    if let Ok(sessions) = crew_sessions::changes(reads.as_ref()) {
+        let reads = Arc::clone(&reads);
+        sources.push(sessions.flat_map(move |change| futures::stream::iter(recorded(reads.as_ref(), change, session))).boxed());
+    }
+    // What is observed of a session, in memory: its terminal's screen, and the turns offered it.
+    if let Ok(terminals) = reads.terminals(TerminalsOnly::CREW_SESSIONS) {
+        sources.push(names(terminals.observations().subscribe(), Arc::clone(&reads), session));
+    }
+    if let Ok(deliveries) = reads.deliveries() {
+        sources.push(names(deliveries.subscribe(), Arc::clone(&reads), session));
     }
     if let Ok(environments) = reads.environments() {
         sources.push(records(environments.changes(), Arc::clone(&reads), environment));
-    }
-    if let Ok(feeders) = reads.feeders() {
-        sources.push(records(feeders.changes(), Arc::clone(&reads), |reads, name| {
-            reads.feeders()?.get(name)?.map(|feeder| vessel(reads, &feeder.vessel)).transpose().map(Vec::from_iter)
-        }));
     }
     if let Ok(checkouts) = reads.checkouts() {
         sources.push(records(checkouts.changes(), Arc::clone(&reads), |reads, name| {
@@ -89,7 +92,8 @@ fn vessel(reads: &dyn LifecycleReads, name: &str) -> Result<CrewChange, String> 
 fn session(reads: &dyn LifecycleReads, launch: &str) -> Result<Vec<CrewChange>, String> {
     let session = launched(launch).to_owned();
     // A session's name is of one vessel launch at every home holding it.
-    let vessels: BTreeSet<String> = reads.terminals()?.named(launch)?.into_iter().filter_map(|record| record.vessel).collect();
+    let vessels: BTreeSet<String> =
+        crew_sessions::launches_named(reads, launch)?.iter().filter_map(|launch| launch.vessel().map(str::to_owned)).collect();
     if vessels.is_empty() {
         return Ok(vec![CrewChange::Session { session, vessel: None, convoy: None }]);
     }
@@ -106,9 +110,8 @@ fn session(reads: &dyn LifecycleReads, launch: &str) -> Result<Vec<CrewChange>, 
 fn environment(reads: &dyn LifecycleReads, name: &str) -> Result<Vec<CrewChange>, String> {
     let held_for = reads.environments()?.find(name)?.and_then(|environment| environment.vessel);
     let mut changed: BTreeSet<CrewChange> = held_for.map(|name| vessel(reads, &name)).transpose()?.into_iter().collect();
-    let terminals = reads.terminals()?;
-    for launch in terminals.of_environment(name, terminals.home())? {
-        changed.extend(session(reads, &launch.name)?);
+    for launch in crew_sessions::launches_in(reads, name)? {
+        changed.extend(session(reads, launch.name())?);
     }
     Ok(changed.into_iter().collect())
 }
@@ -116,10 +119,14 @@ fn environment(reads: &dyn LifecycleReads, name: &str) -> Result<Vec<CrewChange>
 type Told = fn(&dyn LifecycleReads, &str) -> Result<Vec<CrewChange>, String>;
 
 fn records(changes: broadcast::Receiver<RecordChange>, reads: Arc<dyn LifecycleReads>, told: Told) -> BoxStream<'static, CrewChange> {
-    followed(changes, move |change| match change {
-        RecordChange::Changed { name, .. } => read(reads.as_ref(), &name, told),
+    followed(changes, move |change| recorded(reads.as_ref(), change, told))
+}
+
+fn recorded(reads: &dyn LifecycleReads, change: RecordChange, told: Told) -> Vec<CrewChange> {
+    match change {
+        RecordChange::Changed { name, .. } => read(reads, &name, told),
         RecordChange::Rescanned => vec![CrewChange::Every],
-    })
+    }
 }
 
 fn names(changes: broadcast::Receiver<String>, reads: Arc<dyn LifecycleReads>, told: Told) -> BoxStream<'static, CrewChange> {

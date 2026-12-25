@@ -15,7 +15,7 @@ use flotilla_observation::sources::{
 };
 use flotilla_provisioning::engine::checkout_actuator::BranchLookupError;
 use flotilla_resources::address::{remote_change_request_subject, same_subject};
-use flotilla_resources::crew_sessions::CrewSession;
+use flotilla_resources::crew_sessions::{self, CrewSession};
 #[cfg(test)]
 use flotilla_resources::ProjectSpec;
 use flotilla_vcs::forge_credentials::{ForgeCredentialRunner, GitHttpCredentials};
@@ -2062,13 +2062,7 @@ impl InProcessDaemon {
     pub async fn command_runner_for_session(&self, session: &CrewSession) -> Option<Result<Arc<dyn CommandRunner>, String>> {
         let access = self.ssh_host_vessels.read().expect("SSH host vessels lock poisoned").clone();
         if let Some(runner) = match access {
-            Some(access) => {
-                let vessel = match session {
-                    CrewSession::Terminal(session) => session.launch.vessel.as_deref(),
-                    CrewSession::Feeder(feeder) => Some(feeder.launch.vessel.as_str()),
-                };
-                access.runner(session.environment(), vessel).await
-            }
+            Some(access) => access.runner(session.environment(), session.launch().vessel()).await,
             None => None,
         } {
             return Some(runner);
@@ -4997,13 +4991,8 @@ impl InProcessDaemon {
     async fn inspect_session_checkouts(&self, namespace: &str, session: &str) -> Result<(), String> {
         let primitives = self.message_primitives();
         let reads = self.lifecycle_reads();
-        let (environment, cwd) = match reads.terminals()?.get(session, None)? {
-            Some(terminal) => (terminal.environment, terminal.cwd),
-            None => {
-                let feeder = reads.feeders()?.get(session)?.ok_or_else(|| format!("no terminal session or feeder {session} here"))?;
-                (feeder.environment, feeder.cwd)
-            }
-        };
+        let launch = crew_sessions::launch(reads.as_ref(), session, None)?.ok_or_else(|| format!("no crew session {session} here"))?;
+        let (environment, cwd) = (launch.environment().to_owned(), launch.cwd());
         let cwd = std::path::PathBuf::from(cwd);
         let launches = tokio::task::spawn_blocking(carry(move || reads.checkouts()?.in_environment(&environment, None)))
             .await

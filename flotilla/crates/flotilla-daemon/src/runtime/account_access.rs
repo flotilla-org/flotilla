@@ -37,7 +37,7 @@ use flotilla_resources::{
         binding_name, material_generation, AccessName, AccountBindingSpec, AccountChange, AccountProvisionSpec, AccountRecords,
         BindingRecord, Delivered, ProvisionPlan, ProvisionRecord,
     },
-    crew_sessions::{self, CrewSession},
+    crew_sessions::{self, CrewLaunch, CrewSession},
     lifecycle_reads::{record_codes, LifecycleReads, RecordSet},
     unreadable::{self, crew_codes, refused_by},
     ResourceError,
@@ -47,7 +47,6 @@ use flotilla_schema::{Identity, KindCode, Ref, Timestamp};
 use flotilla_vessel_delivery::DELIVERY_RECORD;
 use futures::{stream::BoxStream, StreamExt};
 use std::ops::ControlFlow;
-use tokio::sync::broadcast::error::RecvError;
 use tokio_util::task::AbortOnDropHandle;
 
 use super::state::ControllerRuntimeState;
@@ -378,7 +377,7 @@ async fn withdraw(
         Some(binding) => requester_sessions(state, &binding, &access, Some(&spec.place))?,
         None => Vec::new(),
     };
-    let launching = still_launching(state, &sessions)?;
+    let launching = still_launching(&sessions);
     if !launching.is_empty() {
         return Ok(launching);
     }
@@ -402,44 +401,31 @@ pub(super) async fn forget_landed(dir: &str, runner: &dyn CommandRunner) -> Resu
 /// on the old copy, and only stopped once they run. None once it is done.
 type StillLaunching = BTreeSet<String>;
 
-fn still_launching(state: &ControllerRuntimeState, sessions: &[CrewSession]) -> Result<StillLaunching, String> {
-    let reads = state.daemon.lifecycle_reads();
-    let mut launching = StillLaunching::new();
-    for session in sessions {
-        let reading = match session {
-            CrewSession::Terminal(_) => reads.terminals()?.get(session.name(), None)?.map(|record| record.reading),
-            CrewSession::Feeder(_) => reads.feeders()?.get(session.name())?.map(|record| record.reading),
-        };
-        if matches!(reading, Some(LifecycleReading::InProgress)) {
-            launching.insert(session.name().to_owned());
-        }
-    }
-    Ok(launching)
+fn still_launching(sessions: &[CrewSession]) -> StillLaunching {
+    let launching = sessions.iter().filter(|session| *session.launch().reading() == LifecycleReading::InProgress);
+    launching.map(|session| session.name().to_owned()).collect()
 }
 
 /// Stop the running launches of `sessions`. Stopping a launch held here ends its process; the
 /// engine reads it ended at the next probe.
 async fn stop_sessions(state: &Arc<ControllerRuntimeState>, sessions: &[CrewSession]) -> Result<(), String> {
     let reads = state.daemon.lifecycle_reads();
-    let terminals = reads.terminals()?;
-    let runtime = super::terminal::TerminalControllerRuntime { state: Arc::clone(state) };
     for session in sessions {
-        if let CrewSession::Feeder(_) = session {
-            if let Some(record) = reads.feeders()?.get(session.name())?.filter(|record| record.is_running()) {
-                super::fearnought::end_feeder(state, &record).await.map_err(|error| format!("stop feeder `{}`: {error}", record.name))?;
-            }
-            continue;
-        }
-        let Some(record) = terminals.get(session.name(), None)? else { continue };
-        let Some(session_id) = record.session_id().map(str::to_owned) else { continue };
-        if !matches!(record.reading, LifecycleReading::Ready { .. }) {
-            continue;
-        }
-        TerminalProvider::kill(&runtime, &record, &session_id)
-            .await
-            .map_err(|error| format!("stop harness session `{}`: {error}", record.name))?;
+        // Read again: it may have ended, or been launched anew, since.
+        let Some(launch) = crew_sessions::launch(reads.as_ref(), session.name(), None)?.filter(CrewLaunch::is_running) else { continue };
+        stop(state, &launch).await.map_err(|error| format!("stop {}: {error}", launch.described()))?;
     }
     Ok(())
+}
+
+/// Ends the process running launch `launch` runs as.
+async fn stop(state: &Arc<ControllerRuntimeState>, launch: &CrewLaunch) -> Result<(), String> {
+    if let Some(feeder) = launch.feeder() {
+        return super::fearnought::end_feeder(state, feeder).await;
+    }
+    let (Some(terminal), Some(session_id)) = (launch.terminal(), launch.identity()) else { return Ok(()) };
+    let runtime = super::terminal::TerminalControllerRuntime { state: Arc::clone(state) };
+    TerminalProvider::kill(&runtime, terminal, session_id).await.map_err(|error| error.to_string())
 }
 
 /// Stops the requester's sessions here that run on ended binding `name`, which has no provision
@@ -467,7 +453,7 @@ async fn stop_unrecorded(state: &Arc<ControllerRuntimeState>, namespace: &str, n
             running_on_it.push(session);
         }
     }
-    let launching = still_launching(state, &running_on_it)?;
+    let launching = still_launching(&running_on_it);
     if launching.is_empty() {
         stop_sessions(state, &running_on_it).await?;
     }
@@ -767,9 +753,7 @@ pub(super) async fn run_provision_controller(state: Arc<ControllerRuntimeState>,
     let mut changes = accounts.changes(&namespace).await.map_err(ResourceError::other)?;
     // Followed before anything is reconciled, so no launch ends its wait unseen.
     let reads = state.daemon.lifecycle_reads();
-    let mut sessions = reads.terminals().map_err(ResourceError::other)?.changes();
-    // None where this home runs no feeders.
-    let mut feeders = reads.feeders().ok().map(|feeders| feeders.changes());
+    let mut sessions = crew_sessions::changes(reads.as_ref()).map_err(ResourceError::other)?;
     let mut waiting: BTreeMap<Due, StillLaunching> = BTreeMap::new();
     let mut retries: BTreeMap<Due, (u32, tokio::time::Instant)> = BTreeMap::new();
     let mut failures: BTreeMap<Due, u32> = BTreeMap::new();
@@ -830,16 +814,11 @@ pub(super) async fn run_provision_controller(state: Arc<ControllerRuntimeState>,
                 Some(Err(error)) => return Err(ResourceError::other(error)),
                 None => return Err(ResourceError::other("account changes closed")),
             },
-            change = async {
-                match &mut feeders {
-                    Some(feeders) => tokio::select! { change = sessions.recv() => change, change = feeders.recv() => change },
-                    None => sessions.recv().await,
-                }
-            } => {
+            change = sessions.next() => {
                 let changed = match change {
-                    Ok(RecordChange::Changed { name, .. }) => Some(name),
-                    Ok(RecordChange::Rescanned) | Err(RecvError::Lagged(_)) => None,
-                    Err(RecvError::Closed) => return Err(ResourceError::other("crew session changes closed")),
+                    Some(RecordChange::Changed { name, .. }) => Some(name),
+                    Some(RecordChange::Rescanned) => None,
+                    None => return Err(ResourceError::other("crew session changes closed")),
                 };
                 let changed = changed.as_deref().map(launched);
                 due.extend(waiting.iter().filter(|(_, on)| changed.is_none_or(|name| on.contains(name))).map(|(due, _)| due.clone()));

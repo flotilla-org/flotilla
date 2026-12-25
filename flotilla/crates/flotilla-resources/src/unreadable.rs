@@ -57,16 +57,16 @@ pub fn no_launch<'a>(launches: impl IntoIterator<Item = &'a UnreadableLaunch>) -
     launches.into_iter().next().map_or(Ok(()), |launch| Err(launch.to_string()))
 }
 
-/// An unreadable vessel, session or feeder launch that may be of convoy `convoy`'s crew, at any
+/// An unreadable vessel or crew session launch that may be of convoy `convoy`'s crew, at any
 /// home: what the crew is doing is then not known. Each is named after the convoy it is of.
 pub fn crew_of(reads: &dyn LifecycleReads, convoy: &str) -> Result<Option<UnreadableRecord>, String> {
     let held = reads.unreadable(&crew_codes(reads))?;
     Ok(held.into_iter().find(|record| names_crew_of(&record.name, launch_of(convoy))))
 }
 
-/// The kinds of a crew's records: its vessels, sessions and feeders.
+/// The kinds of a crew's records: its vessels and its sessions.
 pub fn crew_codes(reads: &dyn LifecycleReads) -> Vec<KindCode> {
-    record_codes(reads, &[RecordSet::Vessels, RecordSet::Terminals, RecordSet::Feeders])
+    record_codes(reads, &[RecordSet::Vessels, RecordSet::CrewSessions])
 }
 
 /// Whether `record`, a crew record's name, may be of a launch of `launch_of`: it is named after it.
@@ -74,10 +74,10 @@ pub fn names_crew_of(record: &str, launch_of: &str) -> bool {
     record.contains(launch_of) || record.contains(&checkout_path_component(launch_of))
 }
 
-/// The unreadable session and feeder launches that may run in environment `environment` (in any,
+/// The unreadable crew session launches that may run in environment `environment` (in any,
 /// where none is named), at any home.
 pub fn sessions_in(reads: &dyn LifecycleReads, environment: Option<&str>) -> Result<Vec<UnreadableRecord>, String> {
-    let mut held = reads.unreadable(&record_codes(reads, &[RecordSet::Terminals, RecordSet::Feeders]))?;
+    let mut held = reads.unreadable(&record_codes(reads, &[RecordSet::CrewSessions]))?;
     held.retain(|record| environment.is_none_or(|environment| record.may_hold("environment", environment)));
     Ok(held)
 }

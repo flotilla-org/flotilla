@@ -1646,6 +1646,10 @@ mod tests {
         fn joins(&self) -> Result<&flotilla_resources::held_joins::HeldJoins, String> {
             Err("no joins".into())
         }
+
+        fn deliveries(&self) -> Result<&flotilla_resources::launch_observations::DeliveryObservations, String> {
+            Err("no crew runs here".into())
+        }
         fn checkouts(&self) -> Result<&dyn flotilla_resources::checkout_records::CheckoutRecords, String> {
             Ok(&self.0)
         }

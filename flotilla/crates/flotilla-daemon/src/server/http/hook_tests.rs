@@ -102,7 +102,13 @@ impl Daemon {
     }
 
     async fn attention(&self, session_name: &str) -> Option<TerminalAttentionState> {
-        session_read(&self.daemon, session_name).observation.attention.map(|attention| attention.state)
+        session_read(&self.daemon, session_name)
+            .terminal()
+            .expect("a terminal")
+            .observation
+            .attention
+            .as_ref()
+            .map(|attention| attention.state)
     }
 
     fn agent(&self, id: &AttachableId) -> Option<(AgentStatus, Option<String>)> {
