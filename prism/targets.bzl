@@ -22,6 +22,12 @@ def targets():
         cmd = ["bash", "tools/check-shaders.sh"],
         srcs = native.glob([
             "tools/check-shaders.sh",
+            "tools/grid.py",
+            "crates/fathom/compile.sh",
+            "crates/fathom/src/**/*.slang",
+            "crates/fathom/src/**/*.wgsl",
+            "crates/fathom/src/ocean_grid.json",
+            "crates/fathom/src/ocean_grid.rs",
             "crates/loom/compile.sh",
             "crates/loom/src/**/*.slang",
             "crates/loom/src/**/*.wgsl",
