@@ -310,6 +310,8 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
     let reviewer = session_of(&daemon, "reviewer").expect("reviewer session");
     let reviewer_id = reviewer.launch.crew_id().expect("reviewer identity").to_owned();
     assert_eq!(reviewer.launch.agent().map(|agent| agent.adapter.as_str()), Some("codex"));
+    // Each has shown that it takes input.
+    daemon.crew_progress().working(&reviewer.launch.name);
     pool.set_captured_screen(reviewer.name(), "› Ask Codex to do anything").await;
     wait_until(|| {
         let pool = Arc::clone(&pool);
@@ -360,6 +362,7 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
         .expect("running coder handoff should be accepted in its durable inbox")
         .metadata
         .name;
+    daemon.crew_progress().working(&coder.launch.name);
     pool.set_captured_screen(&coder_name, "› Ask Codex to do anything").await;
     wait_until(|| {
         let pool = Arc::clone(&pool);
@@ -488,6 +491,8 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
     let revived_coder_id = session_of(&daemon, "coder").expect("revived coder").launch.crew_id().expect("revived identity").to_owned();
     let reviewer = session_of(&daemon, "reviewer").expect("reviewer session after restart");
     let reviewer_id = reviewer.launch.crew_id().expect("revived reviewer identity").to_owned();
+    daemon.crew_progress().working(&revived_coder_id);
+    daemon.crew_progress().working(&reviewer.launch.name);
 
     let ledgers = surface.listed::<flotilla_resources::Artifact>();
     let prior_ledger = ledgers.get(NAMESPACE, &ledger_name).await.expect("coder ledger");

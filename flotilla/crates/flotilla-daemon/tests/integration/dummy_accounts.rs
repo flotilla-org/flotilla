@@ -350,9 +350,10 @@ async fn a_crew_away_from_its_convoys_home_has_its_usage_recorded_where_it_runs(
     assert_eq!((there.counts().sessions_launched, here.counts().sessions_launched), (0, 2), "both launches ran on here");
 }
 
-// Behaviour (#5189): a turn typed to a crew stopped at its account's limit is never taken. When a
-// rebind ends that launch, the turn is typed once to the next, as soon as it runs, and only the next
-// launch's own taking it up confirms it; the convoy then lands without waiting out the turn's hold.
+// Behaviour (#5189, #5489): a turn typed to a crew stopped at its account's limit is never taken. When a
+// rebind ends that launch, the turn waits for the next, which shows an empty composer but drops input
+// until it submits its launch prompt. It is typed there once, after that prompt, and only that launch's
+// taking it up confirms it; the convoy then lands without waiting out the turn's hold.
 #[tokio::test(start_paused = true)]
 async fn a_turn_held_over_a_rebind_reaches_the_next_launch_once() {
     let fleet = fleet(&limited("claude-a"), weights(AtLimit::Ask)).await;
