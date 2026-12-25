@@ -100,18 +100,21 @@ pub async fn agree(hosts: &[&TestDaemon]) {
 }
 
 // The host observing the repository's change requests dies for good with one open, which a convoy
-// on another host waits on. One of those left observes it instead, so the convoy lands.
+// on another host waits on. The host left with the lower home observes it instead, so the convoy
+// lands. That is not the convoy's own host, whose records of the convoy could wake it to look: the
+// one that takes over learns of the death by silence alone.
 #[tokio::test(start_paused = true)]
 async fn a_convoy_lands_though_the_host_observing_its_change_request_died() {
     let [observer, second, third] = three_hosts().await;
-    let name = dispatch(&third, "waits").await;
+    let (heir, waiting) = if second.home() < third.home() { (second, third) } else { (third, second) };
+    let name = dispatch(&waiting, "waits").await;
     let dead = observer.home();
-    third.wait_row("the change request observed", "change_request", "", |row| text(row, "resource.home") == dead).await;
+    waiting.wait_row("the change request observed", "change_request", "", |row| text(row, "resource.home") == dead).await;
     let _dead = observer.crash().await;
-    worked_once(&third, &name).await;
-    let merged = third.rows("change_request.log", "").await;
-    assert!(merged.iter().any(|entry| text(entry, "home") != dead), "a host left observed it: {merged:?}");
-    agree(&[&second, &third]).await;
+    worked_once(&waiting, &name).await;
+    let merged = waiting.rows("change_request.log", "").await;
+    assert!(merged.iter().any(|entry| text(entry, "home") == heir.home()), "the next host observed it: {merged:?}");
+    agree(&[&heir, &waiting]).await;
 }
 
 // A host dies with convoys running and comes back a minute later. They finish, one that the others
