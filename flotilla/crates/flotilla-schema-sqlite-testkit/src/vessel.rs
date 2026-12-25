@@ -54,6 +54,7 @@ pub fn spec(tc: &TestCase, pick: Pick) -> VesselSpec {
             .nth(3)
             .some(tc, SHAPES / 2)
             .then(|| code_enum(tc, pick.nth(4), &[Realisation::HostDirect, Realisation::DockerPerVessel, Realisation::Drydock])),
+        gpu: tc.draw(gs::booleans()),
     }
 }
 

@@ -1,0 +1,22 @@
+# The Vulkan loader, Mesa's drivers (its software one included), vulkaninfo and
+# ffmpeg. NVIDIA's driver library links the two X11 client libraries even where
+# there is no display, and is reached through glvnd's libEGL.
+#
+# The driver file the NVIDIA container toolkit mounts names libGLX_nvidia.so.0,
+# which does not load without a display. The one below names the same driver's
+# EGL library, which does. The loader reads both, and skips one it cannot load.
+FROM ${BASE}
+ARG DEBIAN_FRONTEND=noninteractive
+RUN set -eu; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        ffmpeg \
+        libegl1 \
+        libvulkan1 \
+        libx11-6 \
+        libxext6 \
+        mesa-vulkan-drivers \
+        vulkan-tools; \
+    rm -rf /var/lib/apt/lists/*; \
+    install -d -m 0755 /etc/vulkan /etc/vulkan/icd.d
+COPY --from=gpu-vulkan --chmod=0644 icd.d/nvidia_headless_icd.json /etc/vulkan/icd.d/nvidia_headless_icd.json

@@ -219,6 +219,8 @@ fn judged(
                     crew_pool_missing: facts.crew_pool_missing,
                     image: None,
                     image_present: None,
+                    gpu_adapter: facts.gpu_adapter.as_deref().map(String::from),
+                    gpu_unmet: facts.gpu_unmet.as_deref().map(String::from),
                     observed_at,
                 };
                 (kind.to_string(), facts)

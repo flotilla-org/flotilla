@@ -71,6 +71,8 @@ async fn fixture_with(
             crew_pool_missing: None,
             image: None,
             image_present: None,
+            gpu_adapter: None,
+            gpu_unmet: None,
             observed_at: flotilla_resources::clock::now(),
         };
         status.fulfilment_facts.insert("host-direct-host".into(), observed);

@@ -89,6 +89,7 @@ fn namespaced_host_needs_preserve_privilege_checks() {
     for (old, current, expected) in [
         ("gui_session", "display:gui-session", CapabilityNeed::GuiSession),
         ("gpu", "hardware:gpu", CapabilityNeed::Gpu),
+        ("gpu:vulkan", "gpu:vulkan", CapabilityNeed::GpuVulkan),
         ("host_devices", "hardware:host-devices", CapabilityNeed::HostDevices),
         ("host_account_reach", "account:host", CapabilityNeed::HostAccountReach),
         ("container_runtime", "runtime:container", CapabilityNeed::ContainerRuntime),

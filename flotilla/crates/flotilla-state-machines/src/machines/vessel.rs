@@ -39,6 +39,9 @@ pub struct VesselKind;
 
 impl LifecycleKind for VesselKind {
     const NAME: &'static str = "Vessel";
+    // Shim `vessel-gpu-stored-default`: a lease stored before `gpu` holds no card. Retires when
+    // every stored lease holds the column.
+    const STORED_DEFAULTS: &'static [(&'static str, &'static str, i64)] = &[("", "gpu", 0)];
     type Request = VesselSpec;
     // A vessel is no tree level: what runs on it reaches it by key for these badges.
     const DESCRIBED: &'static [Described] =
@@ -108,6 +111,9 @@ pub struct VesselSpec {
     /// it. Shim `vessel-unstored-realisation`: None only on a lease placed before the realisation
     /// was stored. Retires when no live lease lacks one.
     pub realisation: Option<Realisation>,
+    /// The lease holds its host's graphics card, because its work asked for one. The host's
+    /// `max_gpu_vessels` counts the live leases that do.
+    pub gpu: bool,
 }
 
 /// How a lease's vessel is realised on its host.
@@ -150,7 +156,7 @@ impl VesselSpec {
     /// The spec of a launch of `launch_of` granted `lease`, numbered when its create is logged.
     pub fn of(launch_of: impl Into<Text>, lease: Lease) -> VesselSpec {
         let Lease { request: Request { convoy, class, shape, priority }, host } = lease;
-        VesselSpec { launch_of: launch_of.into(), launch: 0, convoy, class, shape, priority, host, realisation: None }
+        VesselSpec { launch_of: launch_of.into(), launch: 0, convoy, class, shape, priority, host, realisation: None, gpu: false }
     }
 }
 
