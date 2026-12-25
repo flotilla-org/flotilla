@@ -22,6 +22,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use flotilla_engine_store::stream::Service;
 use flotilla_environment::environment::{
     image::{BuiltImage, FailedImageBuild, ImageBuildRequest as BuildRequest, ImageDeliveryTarget, SecretFile},
     ImageBuildService, RegistryAuth,
@@ -31,7 +32,6 @@ use flotilla_resources::{
     ImageLayerSource, ImageProbeOutcome,
 };
 use flotilla_schema::{Identity, Kind, KindCode, Timestamp};
-use flotilla_schema_sqlite::stream::Service;
 use flotilla_state_machines::{
     machines::lifecycle::{Lifecycle, LifecycleState},
     Cause, CauseCategory, Resource,

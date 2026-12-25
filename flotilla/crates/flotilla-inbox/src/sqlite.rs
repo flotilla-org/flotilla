@@ -1,9 +1,9 @@
 //! The inbox's reads over the engine-store port (`flotilla-engine-store`).
 use std::collections::BTreeMap;
 
+use flotilla_engine_store::store::StoreError;
 pub use flotilla_engine_store::{MessageLog, StoreLog, SubjectRule, Suppressed};
 use flotilla_schema::{Address, Cause, Change as StoredChange, Decoder, Element, Kind, Layout, Row, Rows, Value};
-use flotilla_schema_sqlite::StoreError;
 use flotilla_state_machines::{
     machines::{
         consumer::Receiver,
@@ -134,7 +134,7 @@ impl InboxLog for MessageLog {
     fn scan(&mut self, after: Option<i64>) -> Result<ScanPage, Error> {
         let mut store = self.store().reader().map_err(storage)?;
         let mut read = store.read().map_err(storage)?;
-        let page = read.scan::<Resource<Message>>(self.home(), after.map(flotilla_schema_sqlite::ResourceId), 32).map_err(storage)?;
+        let page = read.scan::<Resource<Message>>(self.home(), after.map(flotilla_engine_store::store::ResourceId), 32).map_err(storage)?;
         let mut messages = Vec::new();
         for id in page.ids {
             match read.load::<Resource<Message>>(id).map_err(unloaded) {
@@ -215,7 +215,7 @@ impl crate::WatchReader for MessageLog {
         let home = self.home().to_owned();
         // A home's sequence numbers its changes and its entries (#4024): only changes may lie
         // between the cursor and the next entry, or the cursor's prefix is gone.
-        let only_changes = |read: &mut flotilla_schema_sqlite::Read<'_>, after: u64, before: u64| -> Result<bool, Error> {
+        let only_changes = |read: &mut flotilla_engine_store::store::Read<'_>, after: u64, before: u64| -> Result<bool, Error> {
             let between = read.change_seqs(&home, after, before).map_err(storage)?;
             Ok(between.len() as u64 == before.saturating_sub(after).saturating_sub(1))
         };

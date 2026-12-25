@@ -14,7 +14,6 @@ flotilla-paths = {workspace = true}
 flotilla-protocol = {workspace = true}
 flotilla-resources = {workspace = true}
 flotilla-schema = {workspace = true}
-flotilla-schema-sqlite = {workspace = true}
 flotilla-state-machines = {workspace = true}
 tokio = {workspace = true, features = ["full"]}
 tokio-util = {workspace = true, features = ["rt"]}
@@ -32,7 +31,6 @@ uuid = {workspace = true, features = ["v4"]}
 [dev-dependencies]
 flotilla-provisioning-testkit = {workspace = true}
 flotilla-kind-records-testkit = {workspace = true}
-rusqlite = {workspace = true, default-features = true, features = ["bundled"]}
 flotilla-quint-testkit = {workspace = true}
 flotilla-log-testkit = {workspace = true}
 futures = {workspace = true}
@@ -51,6 +49,8 @@ tokio = {workspace = true, features = ["full", "test-util"]}
 serde = {workspace = true, features = ["derive", "rc"]}
 hegeltest = {workspace = true}
 tempfile = {workspace = true}
+flotilla-schema-sqlite = {workspace = true}
+rusqlite = {workspace = true, default-features = true, features = ["bundled"]}
 
 [lints.rust.unexpected_cfgs]
 level = "warn"

@@ -15,6 +15,7 @@
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
+use flotilla_engine_store::store::StoreHandle;
 use flotilla_engine_store::{
     plain::{PendingChange, PlainLog},
     views::Found,
@@ -29,7 +30,6 @@ use flotilla_resources::{
     CheckoutSpec, CheckoutWorktreeSpec, FreshCloneCheckoutSpec, ObservedCheckoutSpec, RepositoryKey, HOST_DIRECT_NAME_PREFIX,
 };
 use flotilla_schema::{ChangeItem, Identity, Kind, NewChange, Ref, Text, Timestamp};
-use flotilla_schema_sqlite::StoreHandle;
 use flotilla_state_machines::{
     machines::{
         convoy::{Convoy as EngineConvoy, ConvoyLabel},
@@ -257,7 +257,7 @@ impl EngineCheckouts {
 
     /// Follows the checkouts' records in `service`'s log, at every home, telling
     /// [`CheckoutRecords::changes`] of each. It runs at the store's commits.
-    pub fn follow(&self, service: Arc<flotilla_schema_sqlite::stream::Service>) -> Result<tokio::task::JoinHandle<()>, String> {
+    pub fn follow(&self, service: Arc<flotilla_engine_store::stream::Service>) -> Result<tokio::task::JoinHandle<()>, String> {
         self.feed.follow(service)
     }
 

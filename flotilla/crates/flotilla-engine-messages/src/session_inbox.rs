@@ -15,12 +15,11 @@ use std::collections::BTreeSet;
 
 use chrono::{DateTime, Utc};
 use flotilla_address::{Address, Kind};
-use flotilla_engine_store::views::ViewRead;
+use flotilla_engine_store::{store::StoreError, views::ViewRead};
 use flotilla_inbox::Observations;
 use flotilla_messaging::{AskedSession, OutsideSession, SessionQuestion};
 use flotilla_resources::outside_session;
 use flotilla_schema::{reads::carry, Timestamp};
-use flotilla_schema_sqlite::StoreError;
 use flotilla_state_machines::{
     machines::{
         agent_session::AgentSession,

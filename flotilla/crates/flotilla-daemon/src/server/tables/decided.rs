@@ -1,6 +1,7 @@
 //! The engine's tables, read from the views; a kind's log, which the views do not hold, from the
 //! store. Every view and store operation runs on blocking workers.
 use super::{Query, Retired, Row, Table};
+use flotilla_engine_store::stream::Service;
 use flotilla_engine_store::views::{ViewRead, Views};
 use flotilla_provisioning::engine::reads::unreadable_of;
 use flotilla_resources::convoy::engine::seat_address;
@@ -8,7 +9,6 @@ use flotilla_schema::{
     reads::{caller, within, ReadShape},
     ColumnDef, ColumnType, Described, KindRegistry, Layout, Part, Rows, TableSet, Value as Cell,
 };
-use flotilla_schema_sqlite::stream::Service;
 use futures::{stream::BoxStream, StreamExt};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, sync::Arc};
@@ -24,7 +24,7 @@ pub(super) fn within_routes<T>(op: impl FnOnce() -> T) -> T {
 /// `op` over the store, for what only the log holds.
 pub(super) async fn blocking<T: Send + 'static>(
     service: &Arc<Service>,
-    op: impl FnOnce(&mut flotilla_schema_sqlite::Store) -> Result<T, flotilla_schema_sqlite::StoreError> + Send + 'static,
+    op: impl FnOnce(&mut flotilla_engine_store::store::Store) -> Result<T, flotilla_engine_store::store::StoreError> + Send + 'static,
 ) -> Result<T, String> {
     let service = Arc::clone(service);
     tokio::task::spawn_blocking(move || within_routes(|| service.with_reader(op)))

@@ -692,7 +692,7 @@ async fn an_engine_kinds_row_address_acts_on_that_rows_record() {
     };
     let (dir, daemon) = super::super::tests::empty_daemon().await;
     let service = Arc::new(
-        flotilla_schema_sqlite::stream::Service::open(&dir.path().join("engine.db"), "home", crate::runtime::decided_registry().unwrap())
+        flotilla_engine_store::stream::Service::open(&dir.path().join("engine.db"), "home", crate::runtime::decided_registry().unwrap())
             .unwrap(),
     );
     let sessions =

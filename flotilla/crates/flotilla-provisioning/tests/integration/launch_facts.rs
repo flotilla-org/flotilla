@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use flotilla_engine_store::store::{Store, StoreHandle};
 use flotilla_engine_store::{
     archive::{ArchiveKinds, Archiver, Due, Prepared, ARCHIVE_AFTER_MICROS},
     StoreLog,
@@ -19,7 +20,6 @@ use flotilla_provisioning::{
     },
 };
 use flotilla_schema::{Frozen, Identity, Kind, KindRegistry, Timestamp};
-use flotilla_schema_sqlite::{Store, StoreHandle};
 use flotilla_state_machines::{machines::lifecycle::LifecycleState, Resource};
 
 const HOME: &str = "alpha";
@@ -27,7 +27,7 @@ const HOME: &str = "alpha";
 fn store() -> Arc<StoreHandle> {
     let mut registry = KindRegistry::new();
     stored::register(&mut registry).expect("registry");
-    Arc::new(StoreHandle::new(Store::open(rusqlite::Connection::open_in_memory().expect("memory"), HOME, registry).expect("store")))
+    Arc::new(StoreHandle::new(Store::in_memory(HOME, registry).expect("store")))
 }
 
 fn environments(store: &Arc<StoreHandle>, staged: &StagedFacts) -> Arc<dyn Lifecycles<EnvironmentKind>> {

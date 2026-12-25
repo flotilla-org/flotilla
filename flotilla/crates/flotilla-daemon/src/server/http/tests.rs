@@ -850,8 +850,8 @@ struct HttpStreamSample {
 // unrelated SQLite work, and a round whose reader is busy elsewhere waits on the home's log.
 #[tokio::test]
 async fn the_change_stream_route_serves_another_host_a_bounded_round() {
+    use flotilla_engine_store::stream::{Frame, Service, PATH};
     use flotilla_schema::{NewChange, Timestamp};
-    use flotilla_schema_sqlite::stream::{Frame, Service, PATH};
     let files = tempfile::tempdir().expect("files");
     let mut kinds = super::super::tests::decided_kinds();
     kinds.register::<HttpStreamSample>().expect("kind");

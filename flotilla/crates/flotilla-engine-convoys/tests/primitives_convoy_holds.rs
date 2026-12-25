@@ -20,6 +20,7 @@ use flotilla_engine_messages::{
     MessagePrimitives,
 };
 use flotilla_engine_messages_testkit::{designate_fleet, intent, EngineMessagesHome};
+use flotilla_engine_store::stream::{Service, Watermark};
 use flotilla_engine_store::{
     plain::{PendingChange, PlainLog},
     views::Views,
@@ -64,7 +65,6 @@ use flotilla_resources::{
     ConvoyEnsureSpec, MessageRelation, Observation, ObservedChangeRequestState, WorkflowSnapshot, ENSURED_FROM_ANNOTATION,
 };
 use flotilla_schema::{Address, Frozen, Kind, NewChange, Records, State, Timestamp};
-use flotilla_schema_sqlite::stream::{Service, Watermark};
 use flotilla_state_machines::{
     kinds::{stock, Catalog},
     machines::{
@@ -863,7 +863,7 @@ async fn a_standing_run_is_held_until_it_is_replaced_and_its_news_is_sent() {
 }
 
 /// The one stall record's name.
-fn first_awaiting(store: &mut flotilla_schema_sqlite::Store) -> Result<String, flotilla_schema_sqlite::StoreError> {
+fn first_awaiting(store: &mut flotilla_engine_store::store::Store) -> Result<String, flotilla_engine_store::store::StoreError> {
     let mut read = store.read()?;
     let page = read.scan::<Resource<flotilla_state_machines::machines::awaiting_reply::AwaitingReply>>(HOME, None, 1)?;
     let id = page.ids[0];

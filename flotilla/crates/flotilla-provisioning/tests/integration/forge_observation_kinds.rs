@@ -1,5 +1,6 @@
+use flotilla_engine_store::store::Store;
 use flotilla_provisioning::stored::forge_observation::{self as stored};
-use flotilla_schema_sqlite::{schema_ddl, DdlMode, Store};
+use flotilla_schema_sqlite::{schema_ddl, DdlMode};
 
 // Behaviour (ADR 0047 N→N+1): a store the previous generation wrote holds the retired
 // `change_request.web_url` column (#4707). Opening it rebuilds the table without the column and

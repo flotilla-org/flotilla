@@ -10,6 +10,7 @@ use std::{
 };
 
 use chrono::{DateTime, TimeZone, Utc};
+use flotilla_engine_store::stream::Service;
 use flotilla_provisioning::engine::observations::EngineObservations;
 use flotilla_provisioning_testkit::serve;
 use flotilla_read_surface::ResourceReads;
@@ -20,7 +21,6 @@ use flotilla_resources::{
     Observation, ObservedChangeRequestState, ObservedChecks, ObservedIssueState, ObservedMergeability, ObservedReviewDecision,
 };
 use flotilla_schema::Timestamp;
-use flotilla_schema_sqlite::stream::Service;
 use flotilla_store::StoreQuery;
 use futures::StreamExt;
 
@@ -313,7 +313,7 @@ fn pump(from: &Service, from_home: &str, to: &Service, cursor: Option<u64>, at: 
         })
         .expect("serve");
     to.with_store(|store| {
-        flotilla_schema_sqlite::stream::Follower::new(store).receive(from_home, |sink| frames.iter().try_for_each(|frame| sink(frame)))
+        flotilla_engine_store::stream::Follower::new(store).receive(from_home, |sink| frames.iter().try_for_each(|frame| sink(frame)))
     })
     .expect("follow");
     next

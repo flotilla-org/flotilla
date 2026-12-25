@@ -146,6 +146,7 @@ use flotilla_discovery::DiscoveryResult;
 use flotilla_discovery::DiscoveryRuntime;
 use flotilla_engine_convoys::{convoy_engine::ConvoyEngine, convoy_records::EngineConvoyRecords, convoys::Convoys};
 use flotilla_engine_messages::records::MessageRecords;
+use flotilla_engine_store::store::StoreError;
 use flotilla_environment::environment::EnvironmentHandle;
 use flotilla_issue_tracker::IssueProvider;
 use flotilla_paths::path_context::{canonical_or_original, ExecutionEnvironmentPath};
@@ -770,7 +771,7 @@ const ENVIRONMENT_ADOPTION_DEADLINE: std::time::Duration = std::time::Duration::
 
 pub struct InProcessDaemon {
     change_stream_rounds: change_stream::Rounds,
-    decided_store: Arc<flotilla_schema_sqlite::stream::Service>,
+    decided_store: Arc<flotilla_engine_store::stream::Service>,
     /// How far the views this daemon's reads are answered from have reached.
     reached: Arc<dyn flotilla_resources::reached::Reached>,
     /// The views every reader reads, built from the decided log.
@@ -943,7 +944,7 @@ pub struct EngineIdentity {
 /// The decided store, opened before anything reads a resource (#3108): the
 /// store, the ports serving its kinds on the read surface, and the forge observations' failures.
 pub struct ComposedEngine {
-    pub service: Arc<flotilla_schema_sqlite::stream::Service>,
+    pub service: Arc<flotilla_engine_store::stream::Service>,
     /// Installed on the read surface before the daemon composes anything that reads.
     pub records: Vec<Arc<dyn flotilla_store::ServesKinds>>,
     /// ChangeRequest and Issue, which the forge observers write only on change.
@@ -2694,7 +2695,7 @@ impl InProcessDaemon {
             let update = match result {
                 Ok(round) if round.snapshot => ChangeStreamUpdate::Healthy { watermark: round.watermark, at: clock.now() },
                 Ok(round) => ChangeStreamUpdate::Progress(round.watermark),
-                Err(error @ flotilla_schema_sqlite::StoreError::ResourceLimit { .. }) => {
+                Err(error @ StoreError::ResourceLimit { .. }) => {
                     ChangeStreamUpdate::Failure { watermark: None, message: error.to_string() }
                 }
                 // Source health here diagnoses unservable resources only. Consumer
@@ -2704,7 +2705,7 @@ impl InProcessDaemon {
             fleet.report_serving(update);
         }))?;
         let metrics = Arc::clone(&self.decided_store_metrics);
-        service.store().time_holds(Arc::new(move |hold: flotilla_schema_sqlite::Hold| {
+        service.store().time_holds(Arc::new(move |hold: flotilla_engine_store::store::Hold| {
             metrics.hold(&hold.caller, hold.write, hold.wait, hold.held, hold.queued);
         }))?;
         Ok(())
@@ -2929,7 +2930,7 @@ impl InProcessDaemon {
     }
 
     /// The decided store composed with this daemon.
-    pub fn decided_store(&self) -> Arc<flotilla_schema_sqlite::stream::Service> {
+    pub fn decided_store(&self) -> Arc<flotilla_engine_store::stream::Service> {
         Arc::clone(&self.decided_store)
     }
 
@@ -3982,7 +3983,7 @@ impl InProcessDaemon {
         let store = self.decided_store();
         let home = home.as_str().to_owned();
         let through =
-            move |store: &flotilla_schema_sqlite::stream::Service| store.watermark(&home).ok().map(|watermark| watermark.applied_through);
+            move |store: &flotilla_engine_store::stream::Service| store.watermark(&home).ok().map(|watermark| watermark.applied_through);
         let before = through(&store);
         let watch = flotilla_engine_store::watch::EngineWatch::start_hearing(Arc::clone(&store), []).ok();
         async move {

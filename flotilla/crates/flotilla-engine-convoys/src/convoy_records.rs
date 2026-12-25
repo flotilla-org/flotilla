@@ -17,6 +17,10 @@ use flotilla_engine_store::{
     views::{Found, ResourceLog, ViewCursor, ViewRead, Views},
     watch::EngineWatch,
 };
+use flotilla_engine_store::{
+    store::{Snapshot, StoreError},
+    stream::Service,
+};
 use flotilla_protocol::Relationship;
 use flotilla_resources::{
     address::subject_for,
@@ -35,7 +39,6 @@ use flotilla_resources::{
     DiscoveredSubject, SubjectDiscovery, SubjectDiscoverySource,
 };
 use flotilla_schema::{Code, CodeEnum, CreatedAt, Event, Identity, IndexQuery, Kind, KindCode, Timestamp};
-use flotilla_schema_sqlite::{stream::Service, Snapshot, StoreError};
 use flotilla_state_machines::{
     machines::{
         awaiting_reply::{AwaitingReply, AwaitingReplySpec},

@@ -33,6 +33,7 @@ use std::{
     time::Instant,
 };
 
+use flotilla_engine_store::store::{Store, StoreHandle};
 use flotilla_engine_store::StoreLog;
 use flotilla_provisioning::engine::reads::{Judgement, ProvisioningReads, StoreReads};
 use flotilla_provisioning::stored::{
@@ -45,7 +46,6 @@ use flotilla_provisioning::stored::{
 };
 use flotilla_resources::{ImageLayerSource, ImageLayerSpec, ImageLayerTier};
 use flotilla_schema::{Address, Frozen, KindRegistry, Ref as StoredRef, Timestamp};
-use flotilla_schema_sqlite::{Store, StoreHandle};
 use flotilla_state_machines::{
     machines::lifecycle::{Attempted, LifecycleKind, MemoryLifecycleWorld, Observed, Realise, Release},
     Cause, CauseCategory, Home, Outcome, Ref,

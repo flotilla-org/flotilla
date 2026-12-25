@@ -4,12 +4,12 @@
 use std::sync::Arc;
 
 use chrono::{TimeZone, Utc};
+use flotilla_engine_store::stream::Service;
 use flotilla_provisioning::engine::manifest_root::EngineManifestRoots;
 use flotilla_resources::{
     manifest_roots::{ManifestRoots, PassReport, RootDeclaration},
     CharterSource, Clock, DocumentKey, DocumentPhase, DocumentState, ResolutionAction, ResolutionOutcome,
 };
-use flotilla_schema_sqlite::stream::Service;
 use flotilla_store_testkit::PausedClock;
 
 const NS: &str = "flotilla";

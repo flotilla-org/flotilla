@@ -28,9 +28,9 @@ use std::sync::Arc;
 pub use terminals::TerminalsFixture;
 pub use vessels::VesselsFixture;
 
+use flotilla_engine_store::store::StoreHandle;
 use flotilla_provisioning::engine::reads::{LifecycleReadPort, StoreReads};
 use flotilla_resources::{environment_records::EnvironmentRecords, lifecycle_reads::LifecycleReads, ResourceObject};
-use flotilla_schema_sqlite::StoreHandle;
 
 /// The engine's environments, image builds, clones, checkouts, terminal sessions and vessels homed
 /// at one home on one store, each fixture's `reads` serving them all, as a daemon's lifecycle reads do.
@@ -68,7 +68,7 @@ impl EngineFixture {
 
     /// An engine over a daemon's decided store `service`, whose terminal sessions and builder hosts
     /// are read at every home it holds: another daemon's arrive as its log is replicated in.
-    pub fn over_service(service: &Arc<flotilla_schema_sqlite::stream::Service>) -> Self {
+    pub fn over_service(service: &Arc<flotilla_engine_store::stream::Service>) -> Self {
         Self::with_terminals(
             service.home(),
             service.store(),

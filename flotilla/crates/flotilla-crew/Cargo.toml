@@ -41,8 +41,8 @@ hex = {workspace = true}
 flotilla-presentation-bake = {workspace = true}
 
 [dev-dependencies]
+flotilla-engine-store = {workspace = true}
 flotilla-engine-convoys-testkit = {workspace = true}
-flotilla-schema-sqlite = {workspace = true}
 flotilla-engine-messages = {workspace = true}
 flotilla-engine-messages-testkit = {workspace = true}
 flotilla-provisioning-testkit = {workspace = true}

@@ -22,6 +22,7 @@
 
 use std::{marker::PhantomData, sync::Arc};
 
+use flotilla_engine_store::store::{Store, StoreHandle};
 use flotilla_engine_store::StoreLog;
 use flotilla_provisioning::stored::{
     checkout::{CheckoutKind, CheckoutRequest, Source},
@@ -37,7 +38,6 @@ use flotilla_quint_testkit::{
 };
 use flotilla_resources::{ImageLayerSource, ImageLayerSpec, ImageLayerTier};
 use flotilla_schema::{Address, Frozen, Kind, KindRegistry, Ref as StoredRef, Timestamp};
-use flotilla_schema_sqlite::{Store, StoreHandle};
 use flotilla_state_machines::{
     edge_event,
     machines::lifecycle::{

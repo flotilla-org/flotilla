@@ -14,7 +14,6 @@ flotilla-messaging = {workspace = true}
 flotilla-protocol = {workspace = true}
 flotilla-resources = {workspace = true}
 flotilla-schema = {workspace = true}
-flotilla-schema-sqlite = {workspace = true}
 flotilla-state-machines = {workspace = true}
 flotilla-store = {workspace = true}
 flotilla-tracing = {workspace = true}

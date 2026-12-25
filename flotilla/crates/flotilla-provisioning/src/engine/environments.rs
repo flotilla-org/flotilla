@@ -4,6 +4,7 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
+use flotilla_engine_store::store::StoreHandle;
 use flotilla_protocol::ConfiguredResourceLimits;
 use flotilla_resources::{
     environment_records::{EnvironmentObservations, EnvironmentRecord, EnvironmentRecords, LaunchFacts},
@@ -11,7 +12,6 @@ use flotilla_resources::{
     CloudSandboxEnvironmentSpec, DockerEnvironmentSpec, EnvironmentSpec, HostDirectEnvironmentSpec,
 };
 use flotilla_schema::{Frozen, Kind, Ref, Text, Timestamp};
-use flotilla_schema_sqlite::StoreHandle;
 use flotilla_state_machines::Resource;
 
 use super::{
@@ -267,14 +267,14 @@ impl EngineEnvironments {
     }
 
     /// The port over `service`'s store and homes.
-    pub fn over(lifecycles: Arc<dyn Lifecycles<EnvironmentKind>>, service: Arc<flotilla_schema_sqlite::stream::Service>) -> Self {
+    pub fn over(lifecycles: Arc<dyn Lifecycles<EnvironmentKind>>, service: Arc<flotilla_engine_store::stream::Service>) -> Self {
         let store = service.store();
         Self::new(lifecycles, store, move || service.homes())
     }
 
     /// Follows the environments' records in `service`'s log, at every home, telling
     /// [`EnvironmentRecords::changes`] of each. It runs at the store's commits.
-    pub fn follow(&self, service: Arc<flotilla_schema_sqlite::stream::Service>) -> Result<tokio::task::JoinHandle<()>, String> {
+    pub fn follow(&self, service: Arc<flotilla_engine_store::stream::Service>) -> Result<tokio::task::JoinHandle<()>, String> {
         self.feed.follow(service)
     }
 

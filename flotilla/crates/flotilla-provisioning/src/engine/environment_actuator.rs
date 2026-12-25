@@ -20,11 +20,11 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use async_trait::async_trait;
+use flotilla_engine_store::store::{StoreError, StoreHandle, Write};
 use flotilla_environment::environment::EnvironmentProvisionError;
 use flotilla_resources::attentions::Reclaiming;
 use flotilla_resources::{DockerImagePullPolicy, EnvironmentSpec};
 use flotilla_schema::{Address, Identity, Kind, KindCode, Ref};
-use flotilla_schema_sqlite::{StoreError, StoreHandle, Write};
 use flotilla_state_machines::{
     machines::{
         lifecycle::{Lifecycle, LifecycleState},
@@ -378,7 +378,7 @@ fn blockers(write: &mut Write<'_>, name: &str, home: &str) -> Result<Vec<(Identi
 /// name, so its log reads them again in the decision's own transaction.
 pub fn release_fence() -> Fence {
     Arc::new(|write: &mut Write<'_>, name: &str| {
-        let home = flotilla_schema_sqlite::LogReads::home(write).to_owned();
+        let home = flotilla_engine_store::store::LogReads::home(write).to_owned();
         Ok(blockers(write, name, &home)?.into_iter().next().map(|(blocker, version)| ReadMoved {
             kind: if blocker.kind == CHECKOUT {
                 Resource::<Lifecycle<CheckoutKind>>::KIND

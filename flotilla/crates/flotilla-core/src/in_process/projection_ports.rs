@@ -230,13 +230,13 @@ pub(super) mod agent_sessions {
     use flotilla_engine_store::follow::Followed;
     use flotilla_engine_store::views::{ViewRead, Views};
     use flotilla_engine_store::watch::EngineWatch;
+    use flotilla_engine_store::{store::StoreError, stream::Service};
     use flotilla_projections::ports::{AgentSessionFollow, AgentSessionKey, AgentSessionUpdate};
     use flotilla_protocol::{AgentActivity, AgentSessionEnd, AgentSessionReading, NodeId};
     use flotilla_resources::agent_activity::{
         home_current, home_stale_at, AgentActivityView, AgentSessionChange, AgentSessionReads, ProgressFacts,
     };
     use flotilla_schema::Kind as StoredKind;
-    use flotilla_schema_sqlite::{stream::Service, StoreError};
     use flotilla_state_machines::{
         machines::agent_session::{Activity, AgentSession, EndReason},
         Resource,

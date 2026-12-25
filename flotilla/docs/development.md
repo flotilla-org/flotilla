@@ -122,6 +122,29 @@ No client starts a daemon by itself. While developing, run one with `flotilla da
 terminal or in the background, and stop it with `flotilla daemon stop`; on a fleet host turn the
 installed service off first with `flotilla daemon dev-mode enable`.
 
+## Stored records without a daemon
+
+`flotilla store` prints what this host's engine store holds, whether or not flotillad runs. It opens
+the store for reading alone, so it changes no record.
+
+```bash
+flotilla store show                       # every record, one line of JSON each
+flotilla store show convoy/fleet-coder#1  # one record, at each home it is held from
+flotilla store show convoy/fleet-coder#1@feta-1a2b  # at one home
+flotilla store log convoy/fleet-coder#1   # its history, oldest first
+```
+
+A record is named `<kind>/<name>`: the kind as `show` prints it, in any case, and the record's name
+in the store. The home is the `home` it prints, not a host's name. `show` prints the record's
+`value` with every field under the name its kind declares, the `position` of its newest entry in its
+home's log, and `why`: who wrote that entry, when and from what. `log` prints each entry's `what`
+(`create`, `edit`, `edge`, `delete`), an edge's `from` and `to`, its `why`, and its `changes` field
+by field. A record this build cannot decode prints too, with the values it does not know as they are
+stored; records of a kind this build does not have are left out.
+
+Pass `--state-dir` for a store elsewhere, such as a copy. To read a store with another build, run
+that build's `flotillad --state-dir <dir> store show`.
+
 ## Trial fleet
 
 `scripts/trial-fleet run` runs one convoy through a throwaway flotilla built

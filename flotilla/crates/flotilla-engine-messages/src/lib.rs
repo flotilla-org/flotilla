@@ -43,6 +43,7 @@ use self::{
     view::{old_view, record_name},
 };
 use flotilla_address::{Address, Kind as AddressKind};
+use flotilla_engine_store::{store::StoreError, stream::Service};
 use flotilla_engine_store::{
     unreadable::Unreadable,
     views::{ViewRead, Views},
@@ -63,7 +64,6 @@ use flotilla_schema::{
     reads::{self, carry},
     CreatedAt, Identity, IndexQuery, Kind as StoredKind, Ref, Timestamp,
 };
-use flotilla_schema_sqlite::{stream::Service, StoreError};
 use flotilla_state_machines::{
     machines::{
         agent_session::{

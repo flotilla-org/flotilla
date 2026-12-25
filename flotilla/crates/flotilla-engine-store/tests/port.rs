@@ -18,14 +18,11 @@ use flotilla_state_machines::{
     },
     Home, InputRead, Log, ReadMoved, Ref, Resource, Source, Transport, Version,
 };
-use rusqlite::Connection;
 
 const HOME: &str = "alpha";
 
 fn store() -> Arc<StoreHandle> {
-    Arc::new(StoreHandle::new(
-        Store::open(Connection::open_in_memory().expect("SQLite"), HOME, registry().expect("registry")).expect("store"),
-    ))
+    Arc::new(StoreHandle::new(Store::in_memory(HOME, registry().expect("registry")).expect("store")))
 }
 
 fn inbox() -> Address {

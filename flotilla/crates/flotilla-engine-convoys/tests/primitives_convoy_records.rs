@@ -13,6 +13,10 @@ use flotilla_engine_convoys::{
 };
 use flotilla_engine_messages::awaiting::{AwaitingReplies, OpenAwaiting, STALL};
 use flotilla_engine_store::views::Views;
+use flotilla_engine_store::{
+    store::{Applied, Stamp},
+    stream::{Follower, Received, Service},
+};
 use flotilla_protocol::{PrincipalRef, Relationship};
 use flotilla_resources::{
     address::{stored_change_request_address, subject_for},
@@ -23,10 +27,6 @@ use flotilla_resources::{
     ConvoyPhase, SubjectDiscoverySource, WorkflowSnapshot,
 };
 use flotilla_schema::{Address, Frozen, Kind, NewChange, Timestamp};
-use flotilla_schema_sqlite::{
-    stream::{Follower, Received, Service},
-    Applied, Stamp,
-};
 use flotilla_state_machines::{
     kinds::{stock, Catalog},
     machines::{

@@ -35,7 +35,7 @@ async fn follow_engine_home(from: &InProcessDaemon, to: &InProcessDaemon) {
         })
         .expect("serve the engine home");
         to.with_store(|store| {
-            flotilla_schema_sqlite::stream::Follower::new(store).receive(&home, |sink| frames.iter().try_for_each(|frame| sink(frame)))
+            flotilla_engine_store::stream::Follower::new(store).receive(&home, |sink| frames.iter().try_for_each(|frame| sink(frame)))
         })
         .expect("follow the engine home");
     })

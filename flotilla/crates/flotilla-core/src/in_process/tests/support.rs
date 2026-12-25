@@ -427,7 +427,7 @@ impl HostsAt<'_> {
     }
 
     /// The decided store Hosts homed elsewhere are replicated into.
-    fn service(self) -> Arc<flotilla_schema_sqlite::stream::Service> {
+    fn service(self) -> Arc<flotilla_engine_store::stream::Service> {
         match self {
             Self::Store(resources) => Arc::clone(&resources.service),
             Self::Daemon(daemon) => daemon.decided_store(),
@@ -513,7 +513,7 @@ pub(super) fn trusted_codex_workflow() -> WorkflowTemplateSpec {
 pub(in crate::in_process) type TestEngine = Arc<flotilla_provisioning_testkit::EngineFixture>;
 
 /// The engines installed into test daemons, by the decided store they are on.
-type InstalledEngines = Vec<(std::sync::Weak<flotilla_schema_sqlite::stream::Service>, TestEngine)>;
+type InstalledEngines = Vec<(std::sync::Weak<flotilla_engine_store::stream::Service>, TestEngine)>;
 static TEST_ENGINES: std::sync::LazyLock<std::sync::Mutex<InstalledEngines>> = std::sync::LazyLock::new(Default::default);
 
 /// [`TestEngine`] over `daemon`'s decided store, installed as its lifecycle reads on first use

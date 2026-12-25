@@ -5,11 +5,11 @@
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use chrono::{TimeZone, Utc};
+use flotilla_engine_store::stream::Service;
 use flotilla_provisioning::engine::artifacts::EngineArtifacts;
 use flotilla_provisioning_testkit::serve;
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{Artifact, ArtifactSpec, Clock, InputMeta};
-use flotilla_schema_sqlite::stream::Service;
 use flotilla_store::{kind_ports::KindListed, StoreQuery};
 use flotilla_store_testkit::PausedClock;
 use futures::StreamExt;
@@ -163,7 +163,7 @@ fn pump(from: &Service, from_home: &str, to: &Service, cursor: Option<u64>) -> u
         })
         .expect("serve");
     to.with_store(|store| {
-        flotilla_schema_sqlite::stream::Follower::new(store).receive(from_home, |sink| frames.iter().try_for_each(|frame| sink(frame)))
+        flotilla_engine_store::stream::Follower::new(store).receive(from_home, |sink| frames.iter().try_for_each(|frame| sink(frame)))
     })
     .expect("follow");
     // As the daemon's replication does, it writes the home's view.

@@ -15,9 +15,9 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use flotilla_engine_store::store::{StoreError, Write};
 use flotilla_engine_store::{archive::Companion, StoreLog};
 use flotilla_schema::{ChangeItem, Timestamp};
-use flotilla_schema_sqlite::{StoreError, Write};
 use flotilla_state_machines::{
     machines::lifecycle::{Lifecycle, LifecycleKind, LifecycleLabel},
     EdgeEventOf, InputRead, Log, LogError, ReadMoved, Resource, StoredState, Version,

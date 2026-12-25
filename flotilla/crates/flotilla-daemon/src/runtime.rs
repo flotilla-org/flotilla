@@ -1211,7 +1211,7 @@ fn archive_shipper(
     daemon: &Arc<InProcessDaemon>,
     stores: Vec<Arc<FleetStore>>,
     health: &RuntimeHealth,
-) -> Option<(archive::ArchiveShipper, Arc<flotilla_schema_sqlite::stream::Service>)> {
+) -> Option<(archive::ArchiveShipper, Arc<flotilla_engine_store::stream::Service>)> {
     let decided = daemon.decided_store();
     if stores.is_empty() {
         info!("no [[blob_stores]] configured: ended engine resources stay local");

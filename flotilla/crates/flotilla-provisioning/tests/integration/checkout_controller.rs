@@ -9,6 +9,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use flotilla_engine_store::stream::{CommitListener, Service};
 use flotilla_protocol::LifecycleReading;
 use flotilla_provisioning::engine::{checkout_actuator::convoy_holding, checkouts::request_of};
 use flotilla_provisioning::{
@@ -31,7 +32,6 @@ use flotilla_resources::{
     HostDirectEnvironmentSpec, ObservedCheckoutSpec, RepositorySpec,
 };
 use flotilla_schema::{ChangeItem, Timestamp};
-use flotilla_schema_sqlite::stream::{CommitListener, Service};
 use flotilla_state_machines::machines::lifecycle::LifecycleState;
 use flotilla_store_testkit::PausedClock;
 use flotilla_vcs::vcs::{CheckoutMaterialisationError, LocalCloneRequest};
@@ -257,7 +257,7 @@ impl World {
         let commits = Arc::new(Notify::new());
         let listener: Arc<CommitListener> = {
             let commits = Arc::clone(&commits);
-            Arc::new(move |_: &flotilla_schema_sqlite::stream::Committed<'_>| commits.notify_waiters())
+            Arc::new(move |_: &flotilla_engine_store::stream::Committed<'_>| commits.notify_waiters())
         };
         service.on_commit(Arc::downgrade(&listener));
         let environments = EnvironmentFixture::over(HOME, service.store());

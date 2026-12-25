@@ -46,9 +46,9 @@ pub use flotilla_engine_store::watch;
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use flotilla_engine_store::store::{Read, StoreError};
 use flotilla_engine_store::{views::Views, StoreLog};
 use flotilla_schema::{Identity, IndexQuery, Kind, Timestamp};
-use flotilla_schema_sqlite::{Read, StoreError};
 use flotilla_state_machines::{
     machines::{
         lifecycle::{

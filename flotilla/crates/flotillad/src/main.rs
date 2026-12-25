@@ -14,10 +14,11 @@ mod validate;
 
 #[cfg(unix)]
 mod unix {
-    use std::path::PathBuf;
+    use std::{io::Write, path::PathBuf};
 
     use clap::Parser;
     use flotilla_client::sibling::{check_parent_build, PARENT_BUILD_ENV};
+    use flotilla_daemon::store_inspection::{RecordName, StoreInspection};
     use flotilla_paths::path_policy::{daemon_socket_path, ensure_daemon_socket_belongs_to_config, PathPolicy};
 
     use crate::validate::{self, ValidateArgs};
@@ -61,6 +62,37 @@ mod unix {
     enum Command {
         /// Validate resource documents, or a daemon's stored records, against this binary's schema
         Validate(ValidateArgs),
+        /// Read the records stored in --state-dir as JSON, one a line, without a daemon
+        Store {
+            #[command(subcommand)]
+            command: StoreCommand,
+        },
+    }
+
+    #[derive(clap::Subcommand)]
+    enum StoreCommand {
+        /// Print one record at each home it is held from, or every record
+        Show {
+            /// <kind>/<name>, or <kind>/<name>@<home> for one home's
+            record: Option<RecordName>,
+        },
+        /// Print a record's history, oldest first
+        Log {
+            /// <kind>/<name>, or <kind>/<name>@<home> for one home's
+            record: RecordName,
+        },
+    }
+
+    impl StoreCommand {
+        fn run(self, state_dir: &std::path::Path) -> Result<(), String> {
+            let mut store = StoreInspection::open(state_dir)?;
+            let mut out = std::io::BufWriter::new(std::io::stdout().lock());
+            match self {
+                StoreCommand::Show { record } => store.show(record.as_ref(), &mut out)?,
+                StoreCommand::Log { record } => store.log(&record, &mut out)?,
+            }
+            out.flush().map_err(|error| error.to_string())
+        }
     }
 
     fn binary_version() -> &'static str {
@@ -121,9 +153,22 @@ mod unix {
     async fn async_main() -> Result<(), String> {
         rigging_tls::install_default_provider();
         let mut cli = Cli::parse();
-        if let Some(Command::Validate(args)) = cli.command.take() {
-            run_validate(&cli, args).await;
-            return Ok(());
+        match cli.command.take() {
+            Some(Command::Validate(args)) => {
+                run_validate(&cli, args).await;
+                return Ok(());
+            }
+            Some(Command::Store { command }) => {
+                let parent = std::env::var(PARENT_BUILD_ENV).ok();
+                let ran = check_parent_build("flotillad", parent.as_deref(), env!("FLOTILLA_BUILD_ID"))
+                    .and_then(|()| command.run(&cli.state_dir()));
+                if let Err(error) = ran {
+                    eprintln!("Error: {error}");
+                    std::process::exit(1);
+                }
+                return Ok(());
+            }
+            None => {}
         }
         let config_dir = cli.config_dir();
         let state_dir = cli.state_dir();

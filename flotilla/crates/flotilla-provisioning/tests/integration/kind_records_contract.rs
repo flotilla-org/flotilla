@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use chrono::{TimeZone, Utc};
+use flotilla_engine_store::stream::Service;
 use flotilla_kind_records_testkit::{
     contract::{self, Samples, Subject},
     profile_of,
@@ -21,7 +22,6 @@ use flotilla_resources::{
     ChangeRequestStatus, Clock, DeclarationRefusedCondition, Host, HostConnection, HostSpec, HostStatus, Issue, IssueSpec, IssueStatus,
     Observation, ObservedChangeRequestState, ObservedIssueState, Project, ProjectSpec, ProjectStatus, Repository, Resource,
 };
-use flotilla_schema_sqlite::stream::Service;
 use flotilla_store_testkit::PausedClock;
 
 fn clock() -> Arc<dyn Clock> {

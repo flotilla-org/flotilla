@@ -11,6 +11,7 @@ use flotilla_engine_messages::{
     sweep::{OpenMessages, SweepReport},
     MessagePrimitives, Taker,
 };
+use flotilla_engine_store::stream::Service;
 use flotilla_inbox::InboxBackend;
 use flotilla_messaging::{EngineMessages, Intent};
 pub use flotilla_quint_testkit::agent_session::agent_session_request;
@@ -20,7 +21,6 @@ use flotilla_resources::{
     MessageRelation, Project, ProjectSpec, ReadResourceObject, ResourceError, FLEET_DESIGNATION_NAME,
 };
 use flotilla_schema::{Address, Timestamp};
-use flotilla_schema_sqlite::stream::Service;
 use flotilla_state_machines::{
     machines::message::{Deliver, Message},
     Resource, Transport,

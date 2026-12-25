@@ -4,9 +4,9 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use flotilla_core::in_process::InProcessDaemon;
+use flotilla_engine_store::stream::Service;
 use flotilla_read_surface::{DynamicResourceWatch, DynamicWatchRequest, ResourceReads};
 use flotilla_resources::{ManifestRoot, Resource, ResourceError, WatchStart};
-use flotilla_schema_sqlite::stream::Service;
 use flotilla_store::REGISTERED_RESOURCE_KINDS;
 
 /// What the resource API answers, before it is written to a connection.
@@ -69,7 +69,7 @@ pub(in crate::server) async fn respond(method: &str, target: &str, reads: &Resou
     }
 
     let (path, raw_query) = target.split_once('?').unwrap_or((target, ""));
-    if path == flotilla_schema_sqlite::stream::RECORD_PATH {
+    if path == flotilla_engine_store::stream::RECORD_PATH {
         let Some(daemon) = daemon else {
             return Reply::error(503, "decided store unavailable");
         };
