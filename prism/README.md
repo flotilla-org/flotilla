@@ -15,6 +15,18 @@ input and presentation targets.
   independently of device access. Enable `render` for World geometry or
   `study` for the example layout. The host validates a picked occurrence
   against the current frame before routing any action.
+* [`prism-capture`](crates/capture/src/lib.rs) reads back offline RGBA
+  frames and pipes stills or films to FFmpeg. Readback blocks until the
+  device finishes, so keep it off the live presentation path.
+* [`prism-loom`](crates/loom/README.md) follows a shuttle through a
+  working jacquard loom. The film example combines multiple exposures
+  for motion blur.
+* [`prism-fathom`](crates/fathom/README.md) renders an ocean dive with
+  a simulated school and multiple lenses. See the [pod study](docs/pod.md)
+  for a moving camera and a seek through a mesh detail change.
+* [Lampway](tools/lampway/README.md) is a playable descent in a separate
+  Cargo workspace. Replay the same steering inputs in a window or render
+  them offline from three cameras. Only the window build needs SDL3.
 
 ## Verify from the repository root
 

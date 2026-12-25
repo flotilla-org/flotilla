@@ -35,6 +35,10 @@
     wm_send_wakeup_event();
   }
 }
+- (void)windowDidChangeOcclusionState:(NSNotification *)notification
+{
+  if(window != 0) { wm_send_wakeup_event(); }
+}
 - (void)windowDidMiniaturize:(NSNotification *)notification
 {
   if(window != 0) { wm_send_wakeup_event(); }

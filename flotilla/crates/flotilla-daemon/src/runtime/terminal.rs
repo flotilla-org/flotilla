@@ -44,7 +44,7 @@ use super::environments::backing_gone_now;
 use super::last_output::last_output;
 use super::restore::{rebuild_home, Launching};
 use super::ssh_host_vessels::{compose_session_environment, vessel_base, VesselAccess};
-use super::state::ControllerRuntimeState;
+use super::state::{ControllerRuntimeState, OnHost};
 use crate::blobs::BlobDigest;
 use crate::blobs::BlobStore;
 use crate::kind_reads::card_records;
@@ -1049,7 +1049,18 @@ impl TerminalProvider for TerminalControllerRuntime {
         if !self.brief_ready_for(launch).await? {
             return Ok(Some("its brief artifact is not in this host's blob store yet".into()));
         }
-        Ok(self.environment_missing(&launch.environment))
+        if let Some(missing) = self.environment_missing(&launch.environment) {
+            return Ok(Some(missing));
+        }
+        if launch.environment != self.state.host_direct_environment_name {
+            return Ok(None);
+        }
+        // A tool runs no harness, and a missing harness is refused as it launches.
+        let Ok(requirement) = requirement_of(launch) else { return Ok(None) };
+        match self.state.host_adapter(&requirement.adapter)? {
+            OnHost::Unknown(why) => Ok(Some(why)),
+            OnHost::Found(_) | OnHost::Missing(_) => Ok(None),
+        }
     }
 
     /// A session never starts in an environment whose backing is gone, and one that cannot start

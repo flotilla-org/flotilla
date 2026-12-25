@@ -12,7 +12,8 @@ use std::{
 use jackstay::{
     acquisition::arena::FrameDescriptor,
     consumer::{
-        Attach, AttachError, Config, Incarnation, Link, NativeMedia, Path, Pixels, Publication, Route, Session, State, Taken, Text,
+        Attach, AttachError, Config, CpuLimits, Incarnation, Link, NativeMedia, Path, Pixels, Publication, Route, Session, State, Taken,
+        Text,
     },
     ffi::{FtStatus, FT_STATUS_ERROR, FT_STATUS_INVALID_ARGUMENT, FT_STATUS_TIMEOUT, FT_STATUS_UNTRUSTED_PEER},
     ffi_acquisition::{FtAcquiredFrame, FtAcquisitionReleaseTimeline},
@@ -27,6 +28,8 @@ const MEDIA_CPU: u32 = 0;
 const MEDIA_D3D11: u32 = 1;
 const MEDIA_MACOS: u32 = 2;
 const MEDIA_PORTHOLE: u32 = 3;
+const MEDIA_AMBIENT_METAL: u32 = 6;
+const MEDIA_AMBIENT_LEASED: u32 = 7;
 /// `WH_JS_URL_MAX`: a LOAD url's bound.
 const URL_MAX: usize = 65536;
 
@@ -132,6 +135,7 @@ pub type WhJsNativeRun = unsafe extern "C" fn(
 ) -> FtStatus;
 
 struct CNative {
+    live: bool,
     run: WhJsNativeRun,
     gpu: WhJsGpu,
     service: CString,
@@ -146,6 +150,9 @@ unsafe impl Sync for CNative {}
 
 impl NativeMedia for CNative {
     fn run(&self, incarnation: &mut Incarnation<'_>, link: Option<Link>) -> FtStatus {
+        if self.live && !incarnation.require_live_presentation() {
+            return FT_STATUS_ERROR;
+        }
         let mut link = match link.map(Link::into_ffi) {
             None => ptr::null_mut(),
             Some(Some(link)) => link,
@@ -310,9 +317,9 @@ pub unsafe extern "C" fn wh_js_open(
         return ptr::null_mut();
     };
     let route = match endpoint.kind {
-        MEDIA_CPU => Route::Link { publication: Publication::Cpu, handshake: endpoint.handshake },
+        MEDIA_CPU | MEDIA_AMBIENT_LEASED => Route::Link { publication: Publication::Cpu, handshake: endpoint.handshake },
         MEDIA_D3D11 => Route::Link { publication: Publication::Native, handshake: false },
-        MEDIA_MACOS => Route::Service,
+        MEDIA_MACOS | MEDIA_AMBIENT_METAL => Route::Service,
         MEDIA_PORTHOLE if !session.is_empty() && !token.is_empty() => {
             Route::Attach(Box::new(PortholeAttach { session, token: token.clone() }))
         }
@@ -321,13 +328,26 @@ pub unsafe extern "C" fn wh_js_open(
     let (Ok(service), Ok(token)) = (CString::new(media.clone()), CString::new(token)) else {
         return ptr::null_mut();
     };
-    let native = native.map(|run| Box::new(CNative { run, gpu, service, token }) as Box<dyn NativeMedia>);
+    let live = endpoint.kind == MEDIA_AMBIENT_METAL;
+    let native = native.map(|run| Box::new(CNative { live, run, gpu, service, token }) as Box<dyn NativeMedia>);
     let wake = wake.map(|wake| {
         let wake = CWake { wake, context };
         Box::new(move || wake.call()) as Box<dyn Fn() + Send + Sync>
     });
     let config = Config { media, input, route, native, wake };
-    Session::start(config).map_or(ptr::null_mut(), |session| Box::into_raw(Box::new(session)))
+    let limits = (endpoint.kind == MEDIA_AMBIENT_LEASED).then_some(CpuLimits {
+        max_arena_bytes: 16 * 1024 * 1024,
+        max_width: 640,
+        max_height: 360,
+        min_interval: Duration::from_nanos(1_000_000_000_u64.div_ceil(12)),
+    });
+    Session::start_with_cpu_limits(config, limits).map_or(ptr::null_mut(), |session| {
+        if matches!(endpoint.kind, MEDIA_AMBIENT_LEASED | MEDIA_AMBIENT_METAL) {
+            session.stop_on_disconnect();
+            session.require_frame_progress(Duration::from_secs(8), Duration::from_millis(1500));
+        }
+        Box::into_raw(Box::new(session))
+    })
 }
 
 /// # Safety
@@ -394,14 +414,31 @@ pub unsafe extern "C" fn wh_js_send(session: *mut Session, event: *const FtInput
 /// `session` is live; `state` is writable; `frame` is null or writable.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn wh_js_snapshot(session: *mut Session, state: *mut WhJsState, frame: *mut WhJsFrame, after: u64) {
+    // SAFETY: identical pointer contract.
+    unsafe { wh_js_snapshot_remaining_us(session, state, frame, after) };
+}
+
+/// Like `wh_js_snapshot`, returning the remaining frame allowance rounded
+/// up to microseconds, or UINT64_MAX for a session with no timeout.
+///
+/// # Safety
+/// `session` is live; `state` is writable; `frame` is null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wh_js_snapshot_remaining_us(
+    session: *mut Session,
+    state: *mut WhJsState,
+    frame: *mut WhJsFrame,
+    after: u64,
+) -> u64 {
     let mut read = State::default();
     // SAFETY: the caller's guarantee.
     let (session, out, frame) = unsafe { (&*session, &mut *state, frame.as_mut()) };
-    let taken = session.snapshot(&mut read, frame.is_some(), after);
+    let (taken, remaining) = session.snapshot_with_timeout(&mut read, frame.is_some(), after);
     write_state(out, &read);
     if let Some(frame) = frame {
         write_frame(frame, taken);
     }
+    remaining.map_or(u64::MAX, |left| left.as_nanos().div_ceil(1000).min(u64::MAX as u128) as u64)
 }
 
 /// Free a taken CPU frame's pixels.

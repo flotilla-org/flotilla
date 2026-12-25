@@ -1428,7 +1428,8 @@ fn spawn_terminal_controller(
                 let open = answering.recv().await != Err(tokio::sync::broadcast::error::RecvError::Closed);
                 open.then_some(((), answering))
             });
-            let arrivals = futures::stream::select(Box::pin(registered), Box::pin(answering));
+            let taken_up = futures::stream::select(Box::pin(registered), Box::pin(answering));
+            let arrivals = futures::stream::select(taken_up, state.local_host_changes());
             tasks.push(tokio::spawn(attributed(
                 caller("terminal adoption waits"),
                 retry_on_adoption(Arc::clone(&provider), Arc::clone(&records), awaited, arrivals, rechecks),

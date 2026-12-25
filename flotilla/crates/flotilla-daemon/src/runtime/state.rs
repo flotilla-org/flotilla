@@ -10,7 +10,7 @@ use std::{
 
 use async_trait::async_trait;
 use flotilla_admission::convoy_ensure::StandingConvoyBackingInspector;
-use flotilla_agent::process::ExitReceiptObserver;
+use flotilla_agent::{adapter::AgentAdapter, process::ExitReceiptObserver};
 use flotilla_config::ConfigStore;
 use flotilla_config::DEFAULT_CHECKOUT_REMOVAL_CONCURRENCY;
 use flotilla_core::in_process::InProcessDaemon;
@@ -26,6 +26,7 @@ use flotilla_provisioning::reconcilers::ForgeDefaultBranchResolver;
 use flotilla_resources::environment_records::EnvironmentRecord;
 use flotilla_resources::{convoy_records::ConvoyRecord, vessel_reads, Host, HostSpec, ResourceError};
 use flotilla_store::load_metrics::ControllerMetricsRegistry;
+use futures::{stream::BoxStream, StreamExt};
 use tokio::sync::{Mutex, Semaphore};
 
 use super::discovery::SshHostProfile;
@@ -39,6 +40,14 @@ use crate::{
     blobs::TieredBlobStore,
     environment_tools::{stage_local_rustc_wrapper_async, EnvironmentToolProvisioner},
 };
+
+/// What this host's discovery says of something a launch here needs.
+pub(super) enum OnHost<T> {
+    Found(T),
+    /// A probe has not answered, or what it found is not active yet: why.
+    Unknown(String),
+    Missing(String),
+}
 
 pub(super) struct ControllerRuntimeState {
     pub(super) daemon: Arc<InProcessDaemon>,
@@ -454,6 +463,39 @@ impl ControllerRuntimeState {
             Some(host) => Arc::clone(&host.borrow().registry),
             None => Arc::clone(&self.local_registry),
         }
+    }
+
+    /// Ticks as detection activates what it finds on this host, whose current providers
+    /// [`Self::current_local_registry`] then holds.
+    pub(super) fn local_host_changes(&self) -> BoxStream<'static, ()> {
+        let Some(host) = self.local_host.clone() else { return futures::stream::pending().boxed() };
+        futures::stream::unfold(host, |mut host| async move { host.changed().await.ok().map(|()| ((), host)) }).boxed()
+    }
+
+    /// Where this host's discovery found `program`.
+    pub(super) fn host_program(&self, program: &str) -> Result<OnHost<PathBuf>, String> {
+        let bag = self.daemon.local_environment_bag().ok_or("this host's discovery is unavailable")?;
+        Ok(match bag.find_binary(program) {
+            Some(path) => OnHost::Found(path.as_path().to_path_buf()),
+            None if bag.is_unanswered(program) => OnHost::Unknown(format!("whether `{program}` is on this host's PATH is not known yet")),
+            None => OnHost::Missing(format!("`{program}` is not on this host's PATH")),
+        })
+    }
+
+    /// The adapter `harness` runs under on this host itself.
+    pub(super) fn host_adapter(&self, harness: &str) -> Result<OnHost<Arc<dyn AgentAdapter>>, String> {
+        if let Some(adapter) = self.current_local_registry().agent_adapters.get(harness) {
+            return Ok(OnHost::Found(Arc::clone(adapter)));
+        }
+        let program = flotilla_agent::adapter::harness_binary(harness).map(|program| self.host_program(program)).transpose()?;
+        Ok(match program {
+            Some(OnHost::Unknown(why)) => OnHost::Unknown(why),
+            // Its adapter follows its program's answer.
+            Some(OnHost::Found(_)) => OnHost::Unknown(format!("the agent adapter {harness} is not active on this host yet")),
+            Some(OnHost::Missing(_)) | None => {
+                OnHost::Missing(format!("agent adapter {harness} unavailable for environment {}", self.host_direct_environment_name))
+            }
+        })
     }
 
     /// Construct an unstarted runtime with default limits. Consuming builders
