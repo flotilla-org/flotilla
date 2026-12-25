@@ -820,52 +820,159 @@ async fn a_provisioned_vessels_cleat_daemon_is_published_through_its_exposure() 
     held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
 }
 
-// A provisioned vessel's Fearnought server is published from the inward exposure named
-// `fearnought` that drydock keeps for it on this machine, in the vessel's scope.
+/// Asks the server at `socket`: the status and body of its answer.
+async fn ask(socket: &Path, method: reqwest::Method, path: &str, body: Option<serde_json::Value>) -> (u16, String) {
+    let client = flotilla_provider_runtime::ReqwestHttpClient::local(socket).expect("a client");
+    let mut request = reqwest::Request::new(method, format!("http://fearnought{path}").parse().expect("url"));
+    if let Some(body) = body {
+        request.headers_mut().insert(reqwest::header::CONTENT_TYPE, reqwest::header::HeaderValue::from_static("application/json"));
+        *request.body_mut() = Some(body.to_string().into());
+    }
+    let answer = held(flotilla_provider_runtime::HttpClient::execute(&client, request, &ChannelLabel::Default)).await.expect("an answer");
+    (answer.status().as_u16(), String::from_utf8_lossy(answer.body()).into_owned())
+}
+
+// Behaviour (#5547): a crew aboard a provisioned vessel runs on the vessel's own Fearnought
+// server, whose two sockets drydock carries here apart. The published one reads and joins its
+// conversation and knows no route that controls feeders; the control one is its owner's alone, in
+// the vessel and here, is in no publication, and is what the daemon starts, messages, replaces and
+// ends the feeder by. A server an older build started, with one socket, is never a silent failure:
+// a message and a stop each say which crew it is and that an older build started it.
 #[tokio::test(start_paused = true)]
-async fn a_provisioned_vessels_fearnought_server_is_published_through_its_exposure() {
+async fn a_provisioned_vessels_feeders_are_controlled_on_a_socket_that_is_not_published() {
     use super::cleat_publications::TestTender;
     use crate::runtime::{
         cleat_publications::{carried_servers, CleatPublisher},
+        fearnought::{channel, run_turn, FearnoughtServers},
         health::RuntimeHealth,
+        primitives::Channel,
     };
+    use flotilla_daemon_testkit::fearnought::{binaries, control_socket, stop_server, OneSocket};
+    use flotilla_provisioning::engine::feeder_actuator::{FeederLiveness, FeederProvider as _};
     use flotilla_resources::{feeder_records::FeederRecord, TerminalBrief};
+    use reqwest::Method;
+    use std::os::unix::fs::PermissionsExt as _;
 
-    let stand_in = stand_in(None, true).await;
-    held(DockerControllerRuntime { state: Arc::clone(&stand_in.state) }.provision_environment(stand_in.env_id.as_str(), &stand_in.spec))
+    /// Ends the vessel's server however the test ends.
+    struct Stopped(PathBuf);
+    impl Drop for Stopped {
+        fn drop(&mut self) {
+            stop_server(&self.0);
+            flotilla_test_support::remove_dir(&self.0);
+        }
+    }
+
+    // The vessel's image has the server and its feeder on its PATH.
+    let programs = TempDir::short("fn-").expect("a directory");
+    for (name, built) in binaries() {
+        std::os::unix::fs::symlink(built, programs.path().join(name)).expect("a program");
+    }
+    let path = format!("{}:{}", programs.path().display(), std::env::var("PATH").expect("PATH"));
+    let stand_in = stand_in(Some(&path), true).await;
+    let state = &stand_in.state;
+    held(DockerControllerRuntime { state: Arc::clone(state) }.provision_environment(stand_in.env_id.as_str(), &stand_in.spec))
         .await
         .expect("provision");
-    let mut tender = TestTender::start(&stand_in.root().join("t")).await;
-    let own = tender.scope().await.owner().expect("an instance").0;
-    super::front_door_publication::designate(&stand_in.state.daemon, vec![own]).await;
-    let members = crate::fleet_members::FleetMembers::new(Arc::clone(&stand_in.state.daemon));
-    let publisher = CleatPublisher::new(Ok(tender.paths.runtime.clone()), "kiwi", members, RuntimeHealth::default());
-    let feeder = FeederRecord {
-        name: format!("feeder-{}-coder#1", stand_in.vessel),
-        home: "kiwi".into(),
-        environment: stand_in.env_id.as_str().into(),
-        environment_home: "kiwi".into(),
-        vessel: stand_in.vessel.clone(),
-        cwd: "/workspace".into(),
-        agent_session: None,
-        harness: "claude-code".into(),
-        model: None,
-        shape: "sdk".into(),
-        brief: TerminalBrief { path: "CLAUDE.md".into(), content: "the brief".into(), artifact_digest: None, copies: Vec::new() },
-        requested_at: flotilla_resources::clock::now(),
-        since: flotilla_resources::clock::now(),
-        reading: flotilla_protocol::LifecycleReading::Ready { identity: "1".into() },
-        agent: None,
+    let base = held(stand_in.handle().await.expect("its handle").agent().writable_base()).await.expect("its base");
+    let guest = base.join("fearnought").join(&format!("{:x}", sha2::Sha256::digest(stand_in.vessel.as_bytes()))[..16]);
+    let _stopped = Stopped(guest.clone());
+
+    let sessions = Arc::clone(state.daemon.message_primitives().sessions());
+    let launch = |number: u8| {
+        let name = format!("feeder-{}-coder#{number}", stand_in.vessel);
+        let now = flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now());
+        sessions.ensure_crew(&name, state.daemon.lifecycle_reads().as_ref(), Some(&stand_in.vessel), "coder", now).expect("its session");
+        FeederRecord {
+            home: "kiwi".into(),
+            environment: stand_in.env_id.as_str().into(),
+            environment_home: "kiwi".into(),
+            vessel: stand_in.vessel.clone(),
+            cwd: stand_in.root().join("skill-source").display().to_string(),
+            agent_session: Some(name.clone()),
+            harness: "dummy".into(),
+            model: None,
+            shape: "feeder".into(),
+            brief: TerminalBrief { path: "AGENTS.md".into(), content: "the brief".into(), artifact_digest: None, copies: Vec::new() },
+            requested_at: flotilla_resources::clock::now(),
+            since: flotilla_resources::clock::now(),
+            reading: flotilla_protocol::LifecycleReading::InProgress,
+            agent: None,
+            name,
+        }
+    };
+    let servers = FearnoughtServers::new(Arc::clone(state), Arc::new(flotilla_provider_runtime::ProcessCommandRunner));
+    let start = async |number| {
+        let mut record = launch(number);
+        let started = held(servers.launch(&record)).await.expect("the feeder starts");
+        record.reading = flotilla_protocol::LifecycleReading::Ready { identity: started.feeder.clone() };
+        (record, started.feeder)
+    };
+    let tell = async |record: &FeederRecord, text: &str| {
+        let Channel::Fearnought { socket, thread, mode } = held(channel(state, record)).await? else { panic!("a feeder's channel") };
+        held(run_turn((&state.feeder_runs, Arc::default()), &socket, &thread, text, text, mode)).await?;
+        let page = format!("/threads/{thread}/events?before={}&limit=500", u64::MAX);
+        settled("its agent answers", || async { ask(&socket, Method::GET, &page, None).await.1.contains(&format!("echo: {text}")) }).await;
+        Ok::<_, String>(thread)
     };
 
-    held(publisher.pass(&carried_servers([feeder]), None, &stand_in.state)).await;
-    let id = tender_types::PublicationId::new(format!("vessel/{}", stand_in.vessel), "agent-view/fearnought");
-    let (_, entry) = tender.listed(&id).await;
-    let entry = entry.expect("published");
-    assert_eq!(entry.publication.label.0, "agent-view");
-    let endpoint = entry.endpoint.expect("its own socket");
-    assert_eq!(endpoint.file_name().and_then(|name| name.to_str()), Some("fearnought.sock"), "the exposure named fearnought");
+    let (first, feeder) = start(1).await;
+    let thread = tell(&first, "a second message").await.expect("it is messaged");
 
+    let mut tender = TestTender::start(&stand_in.root().join("t")).await;
+    let own = tender.scope().await.owner().expect("an instance").0;
+    super::front_door_publication::designate(&state.daemon, vec![own]).await;
+    let members = crate::fleet_members::FleetMembers::new(Arc::clone(&state.daemon));
+    let publisher = CleatPublisher::new(Ok(tender.paths.runtime.clone()), "kiwi", members, RuntimeHealth::default());
+    held(publisher.pass(&carried_servers([first.clone()]), None, state)).await;
+    let listed = tender.publications().await;
+    let [server] = &listed[..] else { panic!("one publication: {listed:?}") };
+    let id = tender_types::PublicationId::new(format!("vessel/{}", stand_in.vessel), "agent-view/fearnought");
+    assert_eq!((&server.publication.id, server.publication.label.0.as_str()), (&id, "agent-view"));
+    let published = server.endpoint.clone().expect("its own socket");
+    assert_eq!(published.file_name().and_then(|name| name.to_str()), Some("fearnought.sock"), "the exposure named fearnought");
+    let control = control_socket(&published);
+    for socket in [&control, &guest.join("c")] {
+        let mode = fs::metadata(socket).expect("a control socket").permissions().mode();
+        assert_eq!(mode & 0o077, 0, "{} is its owner's alone", socket.display());
+    }
+    let added = json!({ "argv": ["true"] });
+    for (method, path, body) in [
+        (Method::GET, "/feeders".to_owned(), None),
+        (Method::POST, "/feeders".to_owned(), Some(added)),
+        (Method::DELETE, format!("/feeders/{feeder}"), None),
+    ] {
+        assert_eq!(ask(&published, method.clone(), &path, body).await.0, 404, "{method} {path}");
+    }
+    let joined = json!({ "messages": [{ "id": "joined", "role": "user", "content": "from a View" }] });
+    assert_eq!(ask(&published, Method::POST, &format!("/threads/{thread}/run"), Some(joined)).await.0, 202);
+    let page = format!("/threads/{thread}/events?before={}&limit=500", u64::MAX);
+    settled("the View reads its answer", || async { ask(&published, Method::GET, &page, None).await.1.contains("echo: from a View") })
+        .await;
+
+    // Its feeder is replaced: stopped, it is seen to have exited, and the next launch takes its place.
+    assert_eq!(ask(&control, Method::DELETE, &format!("/feeders/{feeder}"), None).await.0, 200);
+    let seen = held(servers.liveness(&first, &feeder)).await;
+    assert!(matches!(seen, FeederLiveness::Exited(_)), "{seen:?}");
+    let (second, feeder) = start(2).await;
+    tell(&second, "a third message").await.expect("the next feeder is messaged");
+
+    // An older build's server, as this build finds it.
+    let older = OneSocket::of(&guest.join("s"), &guest.join("c"));
+    let named = [format!("vessel {} was started by an older build of flotilla", stand_in.vessel), "its crew coder ".to_owned()];
+    let unsaid = tell(&second, "a fourth message").await.expect_err("it cannot be messaged");
+    let unstopped = held(servers.stop(&second, &feeder)).await.expect_err("it cannot be stopped");
+    let seen = held(servers.liveness(&second, &feeder)).await;
+    let FeederLiveness::Unavailable(unseen) = &seen else { panic!("it is not lost: {seen:?}") };
+    for said in [&unsaid, &unstopped, unseen] {
+        assert!(named.iter().all(|part| said.contains(part)), "{said}");
+    }
+    drop(older);
+    for socket in ["s", "c"] {
+        fs::rename(guest.join(format!("{socket}-aside")), guest.join(socket)).expect("this build's server again");
+    }
+
+    held(servers.stop(&second, &feeder)).await.expect("it is stopped");
+    assert!(!guest.exists(), "its server went with its last feeder");
     tender.stop().await;
     held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
 }

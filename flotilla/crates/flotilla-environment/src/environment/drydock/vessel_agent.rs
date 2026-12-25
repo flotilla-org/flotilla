@@ -42,6 +42,14 @@ impl VesselAgent for DrydockVesselAgent {
         let target = wire::InwardTarget::Unix(exposures::unix(guest));
         self.exposures.inward(exposures::FEARNOUGHT, target).await.map(|(local, _)| local)
     }
+    /// An inward exposure of its own, named `fearnought-control`, standing as the other does.
+    async fn fearnought_control_socket(&self, guest: &Path) -> Result<PathBuf, String> {
+        if !guest.is_absolute() {
+            return Err("guest socket path must be absolute".into());
+        }
+        let target = wire::InwardTarget::Unix(exposures::unix(guest));
+        self.exposures.inward(exposures::FEARNOUGHT_CONTROL, target).await.map(|(local, _)| local)
+    }
     async fn push_tools(&self, tools: &[EnvironmentTool]) -> Result<(), String> {
         VesselAgent::push_tools(&self.runner, tools).await
     }

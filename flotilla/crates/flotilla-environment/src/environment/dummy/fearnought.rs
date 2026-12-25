@@ -1,5 +1,6 @@
 //! A dummy vessel's Fearnought server: what the daemon's feeder calls meet in a backing the dummy
-//! vendor holds. It serves the routes the daemon uses over a socket on this host. Its feeders
+//! vendor holds. It serves the routes the daemon uses over two sockets on this host, as the real
+//! server does: its feeders' control on one, its conversations on the other. Its feeders
 //! stand in for the dummy harness's: each declares the thread its launch chose and keeps that
 //! thread's Claude Code transcript, as a dummy crew does, under the home the feeder's environment
 //! gives the dummy harness. A run appends its message there, and a line to the project's memory
@@ -35,7 +36,21 @@ const DONE: &str = "done";
 #[derive(Default)]
 pub(super) struct Servers {
     running: Mutex<BTreeMap<PathBuf, Server>>,
-    forwards: Mutex<BTreeMap<PathBuf, PathBuf>>,
+    forwards: Mutex<BTreeMap<PathBuf, Sockets>>,
+}
+
+/// Where this host reaches one server.
+#[derive(Clone)]
+pub(super) struct Sockets {
+    pub conversations: PathBuf,
+    pub control: PathBuf,
+}
+
+/// What one of a server's sockets serves.
+#[derive(Clone, Copy, PartialEq)]
+enum Serves {
+    Conversations,
+    Control,
 }
 
 struct Server {
@@ -65,14 +80,22 @@ impl Servers {
     /// Starts the server in `dir` of the backing whose tree `runner` holds and whose processes
     /// run with `environment`.
     pub(super) fn start(&self, runner: Weak<DummyCommandRunner>, environment: HashMap<String, String>, dir: &Path) -> Result<(), String> {
-        let socket = self.socket(dir);
-        let listener = UnixListener::bind(&socket).map_err(|error| format!("bind {}: {error}", socket.display()))?;
+        let Sockets { conversations, control } = self.sockets(dir);
+        let bind = |socket: PathBuf| {
+            let listener = UnixListener::bind(&socket).map_err(|error| format!("bind {}: {error}", socket.display()))?;
+            Ok::<_, String>((listener, Bound(socket)))
+        };
+        let (control, conversations) = (bind(control)?, bind(conversations)?);
         let feeders = Arc::new(Feeders { runner, environment, entries: Mutex::default(), written: Default::default() });
-        let bound = Bound(socket);
         let serving = tokio::spawn(async move {
-            let _bound = bound;
-            while let Ok((stream, _)) = listener.accept().await {
-                tokio::spawn(serve(Arc::downgrade(&feeders), stream));
+            let ((control, _control), (conversations, _conversations)) = (control, conversations);
+            loop {
+                let (accepted, serves) = tokio::select! {
+                    accepted = control.accept() => (accepted, Serves::Control),
+                    accepted = conversations.accept() => (accepted, Serves::Conversations),
+                };
+                let Ok((stream, _)) = accepted else { return };
+                tokio::spawn(serve(Arc::downgrade(&feeders), serves, stream));
             }
         });
         self.servers().insert(dir.to_path_buf(), Server { serving });
@@ -92,12 +115,13 @@ impl Servers {
     }
 
     /// Where this host reaches the server in `dir`.
-    pub(super) fn socket(&self, dir: &Path) -> PathBuf {
+    pub(super) fn sockets(&self, dir: &Path) -> Sockets {
         let mut forwards = self.forwards.lock().unwrap_or_else(PoisonError::into_inner);
-        let forward = forwards
-            .entry(dir.to_path_buf())
+        let forward = forwards.entry(dir.to_path_buf()).or_insert_with(|| {
             // Directly under /tmp, whatever TMPDIR is: a socket's path must fit in sun_path.
-            .or_insert_with(|| PathBuf::from(format!("/tmp/dummy-fearnought-{}.s", &uuid::Uuid::new_v4().simple().to_string()[..16])));
+            let base = PathBuf::from(format!("/tmp/dummy-fearnought-{}", &uuid::Uuid::new_v4().simple().to_string()[..16]));
+            Sockets { conversations: base.with_extension("s"), control: base.with_extension("c") }
+        });
         forward.clone()
     }
 }
@@ -271,6 +295,16 @@ impl Feeders {
         Some(feeder.events.iter().skip(read).map(|event| format!("{event}\n")).collect())
     }
 
+    /// The page `query` asks for of the events of `thread`: the last `limit` before a sequence number.
+    fn page(&self, thread: &str, query: &str) -> Option<Value> {
+        let asked = |name: &str| query.split('&').find_map(|part| part.strip_prefix(name)?.strip_prefix('=')?.parse::<u64>().ok());
+        let entries = self.entries();
+        let feeder = entries.iter().rfind(|feeder| feeder.thread == thread)?;
+        let end = usize::try_from(asked("before")? - 1).unwrap_or(usize::MAX).min(feeder.events.len());
+        let start = end.saturating_sub(usize::try_from(asked("limit").unwrap_or(50)).unwrap_or(usize::MAX));
+        Some(json!({ "events": feeder.events[start..end], "earlierItems": 0, "oldestSeq": start + 1 }))
+    }
+
     fn stop(&self, id: &str) -> Result<Value, String> {
         let mut entries = self.entries();
         let index = id.parse::<usize>().ok().and_then(|id| id.checked_sub(1)).filter(|index| *index < entries.len());
@@ -279,14 +313,14 @@ impl Feeders {
         Ok(entries[index].entry(index + 1))
     }
 
-    fn answer(self: &Arc<Self>, method: &str, path: &str, body: &Value) -> (u16, Value) {
-        let answered = match (method, path.split('/').skip(1).collect::<Vec<_>>().as_slice()) {
-            ("GET", ["feeders"]) => {
+    fn answer(self: &Arc<Self>, serves: Serves, method: &str, path: &str, body: &Value) -> (u16, Value) {
+        let answered = match (serves, method, path.split('/').skip(1).collect::<Vec<_>>().as_slice()) {
+            (Serves::Control, "GET", ["feeders"]) => {
                 Ok(Value::from(self.entries().iter().enumerate().map(|(index, feeder)| feeder.entry(index + 1)).collect::<Vec<_>>()))
             }
-            ("POST", ["feeders"]) => self.start(body),
-            ("DELETE", ["feeders", id]) => self.stop(id),
-            ("POST", ["threads", thread, "run"]) => self.run(thread, body),
+            (Serves::Control, "POST", ["feeders"]) => self.start(body),
+            (Serves::Control, "DELETE", ["feeders", id]) => self.stop(id),
+            (Serves::Conversations, "POST", ["threads", thread, "run"]) => self.run(thread, body),
             _ => return (404, json!({ "error": format!("a dummy vessel's Fearnought serves no {method} {path}") })),
         };
         match answered {
@@ -319,7 +353,7 @@ async fn watch(feeders: Weak<Feeders>, thread: &str, after: Option<usize>, strea
 }
 
 /// Answers one HTTP/1.1 request on `stream`, then closes it.
-async fn serve(feeders: Weak<Feeders>, stream: UnixStream) {
+async fn serve(feeders: Weak<Feeders>, serves: Serves, stream: UnixStream) {
     let mut stream = BufReader::new(stream);
     let mut request = String::new();
     if stream.read_line(&mut request).await.is_err() {
@@ -347,7 +381,9 @@ async fn serve(feeders: Weak<Feeders>, stream: UnixStream) {
     let mut words = request.split_whitespace();
     let (method, path) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());
     let (route, query) = path.split_once('?').unwrap_or((path, ""));
-    if let ("GET", ["threads", thread, "events"]) = (method, route.split('/').skip(1).collect::<Vec<_>>().as_slice()) {
+    if let (Serves::Conversations, "GET", ["threads", thread, "events"]) =
+        (serves, method, route.split('/').skip(1).collect::<Vec<_>>().as_slice())
+    {
         if feeders.upgrade().is_some_and(|feeders| feeders.events(thread, 0).is_some()) && !query.starts_with("before=") {
             let after = query.strip_prefix("after=").and_then(|after| after.parse().ok());
             let _ = watch(feeders, thread, after, stream.get_mut()).await;
@@ -356,7 +392,11 @@ async fn serve(feeders: Weak<Feeders>, stream: UnixStream) {
     }
     let Some(feeders) = feeders.upgrade() else { return };
     let body = serde_json::from_slice(&body).unwrap_or(Value::Null);
-    let (status, answer) = feeders.answer(method, path, &body);
+    let page = match (serves, method, route.split('/').skip(1).collect::<Vec<_>>().as_slice()) {
+        (Serves::Conversations, "GET", ["threads", thread, "events"]) => feeders.page(thread, query),
+        _ => None,
+    };
+    let (status, answer) = page.map_or_else(|| feeders.answer(serves, method, path, &body), |page| (200, page));
     let answer = answer.to_string();
     let response = format!(
         "HTTP/1.1 {status} {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",

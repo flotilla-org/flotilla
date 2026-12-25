@@ -8,8 +8,22 @@ is the smallest one.
 
 ```sh
 fearnought serve --socket "$XDG_RUNTIME_DIR/fearnought/s.sock" \
+  --control-socket "$XDG_RUNTIME_DIR/fearnought/c.sock" \
   --feeder 'fearnought-test-feeder --thread t1' --feeder 'fearnought-test-feeder --thread t2'
 ```
+
+## The two sockets
+
+| Socket | Serves | For |
+|---|---|---|
+| `--socket` | conversations: `/threads` and what is under it | whoever reads or joins them; it may be published, as Flotilla does through Tender |
+| `--control-socket` | feeders: `GET` and `POST /feeders`, `DELETE /feeders/{id}` | the program that runs the server; never published |
+
+Each route is served on its own socket and is unknown (404) on the other. A
+server given no control socket has no feeder control: its feeders are those
+`--feeder` named.
+
+## Adding feeders
 
 The server starts only the feeders it is given, with `--feeder` or
 `POST /feeders` (`{"argv": [...]}` or `{"command": "<line>"}`, and an optional
@@ -111,10 +125,9 @@ be given again.
 Diagnostics only. The server passes it through to its own.
 
 Feeders are trusted: the server bounds neither a line's length nor how
-much a feeder writes. Its endpoint is owner-only, since `POST /feeders` runs
-a command: a Unix socket at mode 0600 in a directory only its owner can
-reach, or a named pipe whose default DACL lets only its creator, SYSTEM and
-Administrators write.
+much a feeder writes. Both its endpoints are owner-only: a Unix socket at mode
+0600 in a directory only its owner can reach, or a named pipe whose default
+DACL lets only its creator, SYSTEM and Administrators write.
 
 ## Stopping a feeder
 

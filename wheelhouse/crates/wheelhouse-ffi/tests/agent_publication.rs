@@ -102,6 +102,7 @@ fn a_published_agent_session_is_watched_and_answered_at_its_binding_socket() {
         std::thread::spawn(move || {
             tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap().block_on(fearnought::serve(
                 &binding,
+                None,
                 fearnought::Options::default(),
                 vec![vec![python.into(), "-c".into(), FEEDER.into()]],
                 || {},

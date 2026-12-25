@@ -2023,7 +2023,14 @@ impl MessageDelivery {
                     let runtime = TerminalControllerRuntime { state: Arc::clone(&self.state) };
                     Channel::Keystroke { pool: runtime.pool_for_launch(launch).await?, adapter: runtime.adapter_for_launch(launch).await? }
                 }
-                HeldLaunch::Feeder(launch) => super::fearnought::channel(&self.state, launch).await.unwrap_or_else(Channel::Refused),
+                HeldLaunch::Feeder(launch) => {
+                    let channel = super::fearnought::channel(&self.state, launch).await;
+                    // Each message says why it waits, until its crew can be given it.
+                    let why = channel.as_ref().err();
+                    let left = why.map(|why| members.iter().map(|message| (message.clone(), why.clone())).collect());
+                    self.primitives.hold_back(&holder.consumer.id, left.unwrap_or_default());
+                    channel.unwrap_or_else(Channel::Refused)
+                }
             })
         }
         .instrument(info_span!("message_delivery.transport"))

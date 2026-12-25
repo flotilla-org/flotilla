@@ -259,9 +259,11 @@ admission refuses it on a placement whose vessels have no `fearnought`
 layer. A host's own host-direct kind is granted it while `fearnought` and both
 feeders (`fearnought-claude-sdk-feeder`, `fearnought-codex-feeder`) are on the
 host's PATH; the fleet release installs `fearnought` alone. A vessel's server starts
-before its first feeder and stops after its last, and is published to the
-account's Tender as `agent-view/fearnought` in the vessel's scope, for the
-[fleet's homes and people](#the-fleets-homes-and-people) alone. A
+before its first feeder and stops after its last, and the socket it serves
+conversations on is published to the account's Tender as
+`agent-view/fearnought` in the vessel's scope, for the
+[fleet's homes and people](#the-fleets-homes-and-people) alone; its feeders'
+control has a socket of its own, which is not published. A
 role in a workflow or project definition may name its `shape` beside `agent`
 and `model`; an override replaces a role's whole choice. The bare form applies to the `code` capability — the one every
 stock coding workflow's crew selects on — so `--agent claude-code:opus` is
