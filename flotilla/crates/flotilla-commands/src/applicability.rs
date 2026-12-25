@@ -69,6 +69,8 @@ pub fn tui_actionable_action(action: &CommandAction) -> bool {
 
         // A verb's call between homes; surfaces invoke verbs through the verb route.
         CommandAction::InvokeVerb { .. } => false,
+        // A convoy's home asks it of a vessel's; a person hands work over instead.
+        CommandAction::CrewStart { .. } => false,
 
         // Controller transport commands are unavailable to interactive surfaces.
         CommandAction::Checkout { .. }
