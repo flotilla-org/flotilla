@@ -44,6 +44,18 @@ class ToolsImage(unittest.TestCase):
             self.assertEqual(output, "type=image,name=host/tools,push=true,push-by-digest=true,name-canonical=true" if publish else "type=oci,dest=out.tar")
             self.assertEqual(cmd[-1], "context")
 
+    # Only an immutable image of this repository is named by its inputs, and only by a whole key.
+    def test_an_image_is_named_by_its_inputs(self):
+        reference = "host/tools@sha256:" + "b" * 64
+        with patch.object(image.subprocess, "run") as run:
+            image.name_inputs("host/tools", "a" * 64, reference)
+            self.assertEqual(run.call_args.args[0][-3:], ["--tag", "host/tools:inputs-" + "a" * 64, reference])
+            run.reset_mock()
+            for key, bad in [("a" * 63, reference), ("", reference), ("a" * 64, "other/tools@sha256:" + "b" * 64), ("a" * 64, "host/tools:latest")]:
+                with self.subTest(key=key, reference=bad), self.assertRaises(ValueError):
+                    image.name_inputs("host/tools", key, bad)
+            run.assert_not_called()
+
     # The context is the workspace root; in the merged tree the Dockerfile sits
     # under drydock/ within it.
     def test_dockerfile_under_project_prefix(self):

@@ -34,7 +34,7 @@ class GuestToolsTests(unittest.TestCase):
         # Exhaust the finite controller/fault space, including aliases and old builds.
         for controller in validation.PLATFORMS:
             for fault in ('none', 'missing-agent', 'machine', 'digest', 'sources', 'cohort', 'library', 'alias', 'loader', 'missing-catalog',
-                          'undeclared', 'self-described', 'unindexed'):
+                          'undeclared', 'self-described', 'unindexed', 'tools-image'):
                 with self.subTest(controller=controller, fault=fault):
                     files = fixture()
                     catalog = json.loads(files[validation.GUEST_CATALOG])
@@ -70,6 +70,9 @@ class GuestToolsTests(unittest.TestCase):
                             {'path': 'bin/extra', 'sha256': hashlib.sha256(b'extra').hexdigest(), 'size_bytes': 5})
                         if fault == 'self-described':
                             catalog['layers'][0]['members'].append({'role': 'extra', 'file': 'bin/extra', 'install': 'bin/extra'})
+                    elif fault == 'tools-image':
+                        # A tag can move, so a release never names one (#5465).
+                        catalog['tools_image'] = 'registry.example/drydock-tools:latest'
                     elif fault == 'unindexed':
                         files[target + 'share/terminfo/unindexed'] = b'unverified'
                     files[validation.GUEST_CATALOG] = json.dumps(catalog).encode()
@@ -259,7 +262,8 @@ class GuestToolsTests(unittest.TestCase):
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.write_bytes(content)
             (root / "share/terminfo/78").symlink_to("x", target_is_directory=True)
-            validation.produce_guest_tools(root, sources, '42', validation.load_guest_layers(DECLARATIONS))
+            tools_image = 'registry.example:5000/team/drydock-tools@sha256:' + 'a' * 64
+            validation.produce_guest_tools(root, sources, '42', validation.load_guest_layers(DECLARATIONS), tools_image)
             produced = {str(path.relative_to(root)): path.read_bytes()
                         for path in (root / validation.GUEST_PREFIX).rglob('*') if path.is_file()}
             self.assertEqual({name: content for name, content in produced.items() if name != validation.GUEST_CATALOG and '/share/terminfo/78/' not in name},
@@ -300,7 +304,8 @@ class GuestToolsTests(unittest.TestCase):
             promoter = load('lab-fleet-promote')
             original = [candidate(platform) for platform in validation.PLATFORMS]
             first = copy.deepcopy(original)
-            promoter.repackage_guest_tools(first, sources, 42)
+            # Both platforms ship the catalog (checked below), so both name the image.
+            self.assertEqual(promoter.repackage_guest_tools(first, sources, 42)['tools_image'], tools_image)
             second = copy.deepcopy(original)
             promoter.repackage_guest_tools(second, sources, 42)
             self.assertEqual(first, second)

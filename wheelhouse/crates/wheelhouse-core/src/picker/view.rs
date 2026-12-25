@@ -318,7 +318,9 @@ impl Form {
     /// What `offer` says of itself: why it cannot be chosen, or what choosing it would change.
     fn note(&self, known: &Preview, field: &Field, offer: &Offer) -> (String, bool) {
         if let Some(refused) = &offer.refused {
-            return (refused.clone(), true);
+            // An older flotilla gives no details.
+            let said = if offer.details.is_empty() { refused.clone() } else { offer.details.join("; ") };
+            return (said, true);
         }
         // A harness that only goes with the model changes with it.
         let follows = |clash: &&Clash| field.name == "model" && clash.field == "harness" && self.clashing(clash).is_empty();

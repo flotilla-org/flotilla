@@ -24,6 +24,9 @@ struct Catalog {
     sources: BTreeMap<String, String>,
     cohort: String,
     platforms: BTreeMap<String, Entry>,
+    /// Absent when the release built its own agent.
+    #[serde(default)]
+    tools_image: Option<String>,
 }
 #[derive(Deserialize)]
 struct Entry {
@@ -42,6 +45,9 @@ struct File {
 pub struct GuestTools {
     root: PathBuf,
     composition: &'static Composition,
+    /// The drydock tools image the agent came from: a vessel that starts from
+    /// it already holds the agent's bytes.
+    tools_image: Option<String>,
 }
 impl GuestTools {
     pub fn installed(platform: &Platform) -> Result<Self, String> {
@@ -51,13 +57,13 @@ impl GuestTools {
         // Installed generations are immutable; a fleet roll restarts the daemon.
         // Verify the complete payload once, retaining only its paths per process.
         static INSTALLED: std::sync::OnceLock<Result<GuestTools, String>> = std::sync::OnceLock::new();
-        INSTALLED
-            .get_or_init(|| {
-                let executable = std::env::current_exe().map_err(|e| e.to_string())?;
-                let generation = executable.parent().and_then(Path::parent).ok_or("controller executable has no generation root")?;
-                Self::select(generation, &Platform::current(), platform)
-            })
-            .clone()
+        INSTALLED.get_or_init(|| Self::select(&installed_generation()?, &Platform::current(), platform)).clone()
+    }
+    /// The tools image the installed release names. None when it names none, or
+    /// when this build is not in a release; an error when it is in one whose
+    /// guest build is refused.
+    pub fn installed_tools_image() -> Result<Option<String>, String> {
+        named_tools_image(&installed_generation()?, Self::installed(&linux_amd64()))
     }
     /// The controller is admitted separately; only the recorded guest selects bytes.
     pub fn select(generation: &Path, controller: &Platform, guest: &Platform) -> Result<Self, String> {
@@ -182,7 +188,7 @@ impl GuestTools {
         if actual != declared {
             return Err(refuse("unindexed or missing guest artifacts".into()));
         }
-        Ok(Self { root, composition })
+        Ok(Self { root, composition, tools_image: catalog.tools_image })
     }
     /// The verified file a typed caller needs, by its declared role.
     pub fn file(&self, role: &str) -> PathBuf {
@@ -211,6 +217,22 @@ impl GuestTools {
     }
     pub fn agent(&self) -> PathBuf {
         self.file(composition::role::AGENT)
+    }
+}
+
+/// Where this executable's release would be: the directory above its `bin`.
+fn installed_generation() -> Result<PathBuf, String> {
+    let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+    Ok(executable.parent().and_then(Path::parent).ok_or("controller executable has no generation root")?.to_owned())
+}
+
+/// A developer's build has neither of a release's two records beside it. One of
+/// them is enough: a release that lost the other is damaged, not absent.
+fn named_tools_image(generation: &Path, tools: Result<GuestTools, String>) -> Result<Option<String>, String> {
+    match tools {
+        Ok(tools) => Ok(tools.tools_image),
+        Err(_) if !generation.join("manifest.json").exists() && !generation.join(".generation.json").exists() => Ok(None),
+        Err(reason) => Err(reason),
     }
 }
 
@@ -327,9 +349,28 @@ mod tests {
         if fault == 0 {
             let tools = result.expect("matching guest build");
             assert_eq!(fs::read(tools.agent()).expect("agent"), files[&format!("{TREE}/bin/drydock-agent")]);
+            // A release that built its own agent, as every one before #5465 did, names no image.
+            assert_eq!(named_tools_image(root, Ok(tools.clone())), Ok(None));
+            let mut catalog: serde_json::Value =
+                serde_json::from_slice(&fs::read(root.join(PREFIX).join("catalog.json")).expect("catalog")).expect("catalog");
+            catalog["tools_image"] = "registry.test/tools@sha256:1".into();
+            fs::write(root.join(PREFIX).join("catalog.json"), serde_json::to_vec(&catalog).expect("catalog")).expect("catalog");
+            let named = GuestTools::select(root, &controller, &linux_amd64());
+            assert_eq!(named_tools_image(root, named), Ok(Some("registry.test/tools@sha256:1".into())));
             assert_eq!(fs::read(tools.file(composition::role::CLI)).expect("CLI"), files[&format!("{TREE}/bin/flotilla-vessel")]);
         } else {
-            assert!(result.err().expect("invalid guest build must refuse").contains("guest platform linux/amd64"));
+            let reason = result.err().expect("invalid guest build must refuse");
+            assert!(reason.contains("guest platform linux/amd64"));
+            // Only a build outside a release may lack its tools image without a reason:
+            // a damaged release gives one, even with one of its two records gone.
+            let named = || named_tools_image(root, GuestTools::select(root, &controller, &linux_amd64()));
+            assert_eq!(named(), Err(reason));
+            let records = ["manifest.json", ".generation.json"];
+            let first = tc.draw(gs::integers::<usize>().min_value(0).max_value(1));
+            fs::remove_file(root.join(records[first])).expect("lose a record");
+            assert!(named().is_err());
+            fs::remove_file(root.join(records[1 - first])).expect("lose the other record");
+            assert_eq!(named(), Ok(None));
         }
         assert!(GuestTools::resolve(root, &Platform::new("linux", "arm64")).err().expect("unsupported target").contains("NoPlatformBuild"));
     }

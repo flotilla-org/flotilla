@@ -64,7 +64,8 @@ Every drydock build uses the checked-in [tools image pin](crates/drydock/tools-i
 including `cargo install` and Git dependencies. `DRYDOCK_TOOLS_IMAGE` can override
 it at build time. The pin can lag the host build: the agent in an image is
 only a cache, and after hello the host pushes and re-execs its own agent
-build when fingerprints differ, through the agent's frozen upgrade path. Before the first image
+build when fingerprints differ, through the agent's frozen upgrade path. A fleet
+release doesn't use the pin: it names the image built from its own commit. Before the first image
 is published the pin reads `unpublished`; publish through the operator workflow
 and check in the address it names before using `launch` or `prepare` (or compile
 with a published image override). See the [tools image and module guide](ci/tools-image/README.md).

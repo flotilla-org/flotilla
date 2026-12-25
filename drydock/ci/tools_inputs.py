@@ -1,16 +1,19 @@
-"""Decide whether a change touches anything the tools image is built from.
+"""Name the tools image by what it is built from, and say whether it exists.
 
 The image holds only the drydock-agent and drydock-init builds, so it changes
 only when their workspace crates, the lockfile, the toolchain pin or the image
-build itself change. Everything else reuses the published image.
+build itself change. The key covers the contents of exactly those files at one
+commit, so every commit with the same agent finds the same image, tagged
+`inputs-<key>` once its checks have passed (tools_image.py --name-inputs).
 """
 import argparse
+import hashlib
 import json
 import os
 import subprocess
 from pathlib import Path
 
-from tools_image import git_layout
+from tools_image import DEFAULT_REGISTRY, git_layout, image_name
 
 ROOT = Path(__file__).resolve().parents[1]
 # The crates the image carries a build of.
@@ -21,7 +24,6 @@ OWN_INPUTS = [
     "ci/tools_image.py",
     "ci/tools_inputs.py",
 ]
-NO_COMMIT = "0" * 40
 
 
 def agent_inputs(metadata, top, prefix=""):
@@ -56,38 +58,47 @@ def agent_inputs(metadata, top, prefix=""):
     return crates + shared + [prefix + i for i in OWN_INPUTS] + [workflow]
 
 
-def touches(changed, inputs):
-    # Markdown never reaches the agent build.
-    built = [path for path in changed if not path.endswith(".md")]
-    return any(path == i or (i.endswith("/") and path.startswith(i)) for path in built for i in inputs)
+def inputs_key(listing):
+    """A key for `git ls-tree -rz` entries. Markdown never reaches the agent build."""
+    entries = sorted(entry for entry in listing.split("\0") if entry and not entry.endswith(".md"))
+    if not entries:
+        raise ValueError("no tools image inputs at this commit")
+    return hashlib.sha256("\0".join(entries).encode()).hexdigest()
 
 
-def changed_paths(base, head):
-    """Paths changed since base, or None when base can't be compared."""
-    if not base or base == NO_COMMIT:
-        return None
-    if subprocess.run(["git", "cat-file", "-e", f"{base}^{{commit}}"], cwd=ROOT, capture_output=True).returncode != 0:
-        return None
-    # From the merge base, so a pull request ignores main's own later changes
-    # and a force push counts everything since the histories diverged.
-    fork = subprocess.check_output(["git", "merge-base", base, head], cwd=ROOT, text=True).strip()
-    out = subprocess.check_output(["git", "diff", "--name-only", fork, head], cwd=ROOT, text=True)
-    return out.split()
+def key_of(revision, root=ROOT):
+    """The key of `revision`, which must be checked out: Cargo reads the crates' dependencies there."""
+    metadata = json.loads(subprocess.check_output(["cargo", "metadata", "--format-version", "1", "--no-deps", "--locked"], cwd=root))
+    paths = agent_inputs(metadata, *git_layout(root))
+    return inputs_key(subprocess.check_output(["git", "ls-tree", "-rz", "--full-tree", revision, "--", *paths], cwd=root, text=True))
+
+
+def inputs_tag(name, key):
+    return f"{name}:inputs-{key}"
+
+
+def published(tag):
+    # An unreadable registry counts as no image: building again is only slower.
+    return subprocess.run(["docker", "buildx", "imagetools", "inspect", tag], stdout=subprocess.DEVNULL).returncode == 0
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--base", default="", help="last built revision; empty or unknown builds")
-    parser.add_argument("--head", required=True)
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--head", required=True, help="the checked-out revision")
+    parser.add_argument("--key", action="store_true", help="only print the key (flotilla's release_agent.py reads it)")
+    parser.add_argument("--registry", default=DEFAULT_REGISTRY)
+    parser.add_argument("--rebuild", action="store_true", help="build even when the image exists")
     args = parser.parse_args()
-    metadata = json.loads(subprocess.check_output(["cargo", "metadata", "--format-version", "1", "--no-deps", "--locked"], cwd=ROOT))
-    paths = changed_paths(args.base, args.head)
-    build = paths is None or touches(paths, agent_inputs(metadata, *git_layout()))
-    line = f"build={'true' if build else 'false'}"
-    print(line if paths is not None else line + " (no comparable base)")
+    key = key_of(args.head)
+    if args.key:
+        print(key)
+        return
+    build = args.rebuild or not published(inputs_tag(image_name(args.registry), key))
+    lines = f"build={'true' if build else 'false'}\nkey={key}\n"
+    print(lines, end="")
     if output := os.environ.get("GITHUB_OUTPUT"):
         with open(output, "a") as f:
-            f.write(line + "\n")
+            f.write(lines)
 
 
 if __name__ == "__main__":

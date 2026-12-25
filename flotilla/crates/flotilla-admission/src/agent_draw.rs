@@ -210,6 +210,18 @@ pub fn model_refusal(
     harnesses_running(weights, model, surface, shapes_of, accounts).is_empty().then(|| "no harness that can be used runs it".to_owned())
 }
 
+/// Each harness that runs the family `model` and can't be used, and why.
+pub fn harnesses_refused(
+    weights: &DispatchWeightsSpec,
+    model: &str,
+    surface: DispatchSurface,
+    shapes_of: ShapesOf<'_>,
+    accounts: AccountsOf<'_>,
+) -> Vec<String> {
+    let running = weights.harnesses.iter().filter(|(_, harness)| harness.runs(model).is_some());
+    running.filter_map(|(name, _)| Some(format!("{name}: {}", harness_refusal(name, surface, shapes_of, accounts)?))).collect()
+}
+
 /// Draws one index of `weights` with probability proportional to its weight. `weights` sum to
 /// more than zero.
 pub(crate) fn pick(weights: &[f64], random: &dyn RandomSource) -> usize {
