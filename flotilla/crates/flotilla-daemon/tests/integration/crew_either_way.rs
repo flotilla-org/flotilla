@@ -101,7 +101,7 @@ impl Unreachable {
             return Self(None);
         }
         let listed = servers_until(daemon, "the vessel's server published", |listed| !listed.is_empty()).await;
-        let socket = PathBuf::from(listed[0].endpoint.clone().expect("a socket"));
+        let socket = listed[0].endpoint.clone().expect("a socket");
         let hidden = socket.with_extension("hidden");
         std::fs::rename(&socket, &hidden).expect("hide the socket");
         Self(Some((socket, hidden)))
