@@ -15,7 +15,7 @@ pub(crate) const CONVERSATION: &[u8] = include_bytes!("fixtures/conversation.jso
 /// Opened and backfilled to the start.
 pub(crate) fn whole(jsonl: &[u8]) -> RichText {
     let mut rich = RichText::open_conversation(jsonl);
-    while rich.backfill(Duration::from_secs(1)) > 0 {}
+    while rich.backfill(Duration::from_secs(1), || Duration::ZERO) > 0 {}
     rich
 }
 
@@ -72,11 +72,11 @@ fn any_split_gives_the_whole_files_tree(tc: TestCase) {
     let mut rich = RichText::tuned_conversation(&variant[..cuts[0]], RING_CAPACITY, tuning);
     for pair in cuts.windows(2) {
         if c.chance(2) {
-            rich.backfill(Duration::ZERO);
+            rich.backfill(Duration::ZERO, || Duration::ZERO);
         }
         rich.append(&variant[pair[0]..pair[1]]);
     }
-    while rich.backfill(Duration::ZERO) > 0 {}
+    while rich.backfill(Duration::ZERO, || Duration::ZERO) > 0 {}
     rich.doc().assert_rows();
     assert_eq!(outline(rich.doc()), outline(reference.doc()));
     assert_eq!(canon(rich.doc()), expected);
@@ -105,7 +105,7 @@ fn followed_conversations_match_fresh_snapshots(tc: TestCase) {
             rich.append(&bytes[cuts[at - 2]..cuts[at - 1]])
         } else if rich.backfill_remaining() > 0 {
             let generation = rich.generation();
-            rich.backfill(Duration::ZERO);
+            rich.backfill(Duration::ZERO, || Duration::ZERO);
             rich.generation() != generation
         } else if at < cuts.len() {
             at += 1;
@@ -251,7 +251,7 @@ fn backfill_inserts_at_the_front_and_the_view_stays_still() {
     };
     let before = window(&rich);
     let mut steps = 0;
-    while rich.backfill(Duration::ZERO) > 0 {
+    while rich.backfill(Duration::ZERO, || Duration::ZERO) > 0 {
         steps += 1;
         assert_eq!(window(&rich), before, "backfill step {steps} moved the view");
     }
@@ -411,7 +411,7 @@ fn an_answer_backfill_reads_first_still_answers_its_interrupt() {
     assert_eq!(tool_status(&ended, "c"), ToolStatus::Pending);
     // A tail of only the answer: the interrupt comes in with backfill.
     let mut tail = RichText::tuned_conversation(&bytes, RING_CAPACITY, Tuning { tail_items: 0, tail_bytes: 1, step: Some(1) });
-    while tail.backfill(Duration::from_secs(1)) > 0 {}
+    while tail.backfill(Duration::from_secs(1), || Duration::ZERO) > 0 {}
     assert_eq!(tool_status(&tail, "c"), ToolStatus::Pending);
     assert_eq!(canon(tail.doc()), canon(ended.doc()));
 }
@@ -549,7 +549,7 @@ fn backfill_leaves_activity_to_the_newest_lines() {
         events.push(line(&format!(r#"{{"type":"RunFinished","threadId":"t","seq":{},"runId":"r{i}"}}"#, 2 * i + 2)));
     }
     let mut rich = RichText::tuned_conversation(&events.concat(), RING_CAPACITY, Tuning { tail_items: 1, tail_bytes: 1, step: Some(64) });
-    while rich.backfill(Duration::from_secs(1)) > 0 {}
+    while rich.backfill(Duration::from_secs(1), || Duration::ZERO) > 0 {}
     assert_eq!(rich.conversation_activity(), (false, None));
 }
 
@@ -722,7 +722,7 @@ fn a_threads_view_is_what_its_section_holds(tc: TestCase) {
     let mut expected = vec![];
     canon_under(doc, section, &mut expected);
     let mut rich = RichText::tuned_thread(&bytes, RING_CAPACITY, tuning(&mut c), Some(thread));
-    while rich.backfill(Duration::ZERO) > 0 {}
+    while rich.backfill(Duration::ZERO, || Duration::ZERO) > 0 {}
     rich.doc().assert_rows();
     let mut shown = vec![];
     canon_under(rich.doc(), rich.doc().root().unwrap(), &mut shown);
@@ -1077,7 +1077,7 @@ fn a_view_follows_a_growing_conversation(tc: TestCase) {
     let bytes = generate::conversation::jsonl(&generate::conversation::split_deltas(&mut c, &events));
     let cuts = cuts(&mut c, &bytes, false);
     let mut rich = RichText::open_conversation(&bytes[..cuts[0]]);
-    while rich.backfill(Duration::ZERO) > 0 {}
+    while rich.backfill(Duration::ZERO, || Duration::ZERO) > 0 {}
     let id = rich.subscribe();
     {
         let (doc, view) = rich.view_mut(id).unwrap();
@@ -1173,7 +1173,7 @@ fn a_late_title_that_backfill_reads_before_its_start_still_wins() {
     .concat();
     let ended = whole(&bytes);
     let mut tail = RichText::tuned_conversation(&bytes, RING_CAPACITY, Tuning { tail_items: 0, tail_bytes: 1, step: Some(1) });
-    while tail.backfill(Duration::from_secs(1)) > 0 {}
+    while tail.backfill(Duration::from_secs(1), || Duration::ZERO) > 0 {}
     let head = |rich: &RichText| match rich.doc().detail(rich.doc().get(Key::named(&["t", "tool", "c"])).unwrap()) {
         Detail::Section { title, tool, .. } => (title.clone(), *tool),
         _ => unreachable!(),
@@ -1346,7 +1346,7 @@ fn a_watched_thread_says_whether_it_takes_input_and_how_it_stands() {
     let mut log = RichText::open_conversation(CONVERSATION);
     assert!(!log.conversation_takes_input());
     assert_eq!(log.conversation_status(), None);
-    log.backfill(Duration::ZERO);
+    log.backfill(Duration::ZERO, || Duration::ZERO);
 }
 
 fn state(thread: &str, seq: u64, key: &str, media_type: Option<&str>, snapshot: serde_json::Value) -> Event {
@@ -1484,7 +1484,7 @@ fn backfill_folds_each_document_as_its_lines_read_in_order(tc: TestCase) {
     let step = tc.draw(gs::sampled_from(&[64, 512, 1 << 16][..]));
     let tuning = Tuning { tail_items, tail_bytes: 1, step: Some(step) };
     let mut rich = RichText::tuned_conversation(&lines.concat(), RING_CAPACITY, tuning);
-    while rich.backfill(Duration::from_secs(1)) > 0 {}
+    while rich.backfill(Duration::from_secs(1), || Duration::ZERO) > 0 {}
     let read: Vec<_> = rich.conversation_documents().into_iter().map(|d| (d.key.clone(), d.value.clone())).collect();
     assert_eq!(read, folded.into_iter().map(|(key, value)| (key.to_owned(), value)).collect::<Vec<_>>());
 }

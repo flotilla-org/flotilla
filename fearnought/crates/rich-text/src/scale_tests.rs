@@ -157,7 +157,7 @@ fn transcript_scale(bytes: usize) -> (Duration, Duration, Vec<Duration>, RichTex
     let mut steps = vec![];
     loop {
         let start = Instant::now();
-        let left = rich.backfill(BACKFILL_BUDGET);
+        let left = rich.backfill(BACKFILL_BUDGET, || start.elapsed());
         steps.push(start.elapsed());
         rich.poll(id).unwrap();
         if left == 0 {

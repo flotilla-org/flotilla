@@ -10,7 +10,7 @@
 use std::collections::hash_map::Entry as MapEntry;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use conversation_events::{
     parse_line, Capabilities, Custom, Event, Interrupt, Lines, Message, Origin, OriginKind, Outcome, Page, Parent, ResumeEntry,
@@ -1034,17 +1034,18 @@ impl Conversation {
         self.cut.saturating_sub(self.floor)
     }
 
-    /// Ingests earlier lines, inserted at the front, for about `budget`.
-    pub fn backfill(&mut self, budget: Duration, sink: &mut Sink) -> usize {
+    /// Ingests earlier lines, inserted at the front, for about `budget` by
+    /// `clock`, the time since any fixed moment.
+    pub fn backfill(&mut self, budget: Duration, clock: impl Fn() -> Duration, sink: &mut Sink) -> usize {
         if self.cut == 0 {
             return 0;
         }
-        let started = Instant::now();
+        let started = clock();
         let before = self.cut;
         let step = self.step;
         let events = self.take_back(|_, bytes| bytes >= step);
         self.ingest(events, sink);
-        let spent = started.elapsed().as_secs_f64().max(1e-6);
+        let spent = clock().saturating_sub(started).as_secs_f64().max(1e-6);
         let rate = (before - self.cut.max(self.floor)) as f64 / spent;
         let next = (rate * budget.as_secs_f64()) as usize;
         self.step = self.tuning.step.unwrap_or(((self.step + next) / 2).clamp(4 * 1024, 8 * 1024 * 1024));
