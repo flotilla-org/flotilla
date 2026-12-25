@@ -1551,7 +1551,7 @@ fn start_session(
     daemon_requirement: DaemonRequirement,
 ) -> Result<SessionMetadata, String> {
     let vt_engine = vt_engine.unwrap_or_else(vt::default_vt_engine_kind);
-    vt_engine.ensure_available()?;
+    vt::ensure_available(vt_engine)?;
     let id = id.unwrap_or_else(|| format!("session-{}", uuid::Uuid::new_v4()));
     crate::session_name::validate_session_name(&id)?;
     crate::runtime::validate_environment(&options.environment)?;
@@ -2446,11 +2446,8 @@ pub fn run_session_daemon(root: &Path, daemon_name: &str) -> Result<(), String> 
         format!("write daemon pid: {err}")
     })?;
 
-    fs::write(
-        layout.daemon_dir().join("build.json"),
-        serde_json::to_vec(&crate::build_info::BuildInfo::current()).map_err(|e| e.to_string())?,
-    )
-    .map_err(|e| format!("write daemon build identity: {e}"))?;
+    fs::write(layout.daemon_dir().join("build.json"), serde_json::to_vec(&crate::build_info::current()).map_err(|e| e.to_string())?)
+        .map_err(|e| format!("write daemon build identity: {e}"))?;
 
     #[cfg(unix)]
     let termination_diagnostics = crate::termination_diagnostics::TerminationDiagnostics::open(&layout.daemon_dir())?;
@@ -2976,7 +2973,7 @@ fn directory_entry_for_session(
 fn directory_daemon(layout: &RuntimeLayout, draining: bool) -> crate::packet::DirectoryDaemon {
     crate::packet::DirectoryDaemon {
         generation: layout.generation(),
-        build: crate::build_info::BuildInfo::current(),
+        build: crate::build_info::current(),
         drain_state: if draining { "draining" } else { "serving" }.into(),
     }
 }
@@ -3740,7 +3737,7 @@ fn handle_http_request(
     match route {
         http_uds::Route::Root | http_uds::Route::Health => {
             let hello = advertised_hello();
-            let build = crate::build_info::BuildInfo::current();
+            let build = crate::build_info::current();
             // Exercise an installed-binary upgrade with real daemons in integration tests.
             #[cfg(debug_assertions)]
             let build = match std::env::var("CLEAT_TEST_DAEMON_BUILD_SHA") {
@@ -3920,7 +3917,7 @@ fn handle_http_request(
             crate::session_name::validate_session_name(&session.id)?;
             crate::runtime::validate_environment(&session.environment)?;
             crate::runtime::validate_program(session.cmd.as_deref(), session.argv.as_deref())?;
-            session.vt_engine.ensure_available()?;
+            vt::ensure_available(session.vt_engine)?;
             #[cfg(unix)]
             if state.transfers.transfer_pending(&session.id) {
                 return http_uds::write_error(stream, StatusCode::CONFLICT, &format!("session {} is being transferred", session.id))

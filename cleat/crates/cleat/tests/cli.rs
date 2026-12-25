@@ -1260,7 +1260,7 @@ fn version_json_reports_client_without_starting_daemon() {
     let cli = Cli::try_parse_from(["cleat", "--server", "version-test", "version", "--json"]).unwrap();
     let output = execute(cli, &service).expect("version").unwrap();
     let report: serde_json::Value = serde_json::from_str(&output).unwrap();
-    assert_eq!(report["client"], serde_json::to_value(cleat::build_info::BuildInfo::current()).unwrap());
+    assert_eq!(report["client"], serde_json::to_value(cleat::build_info::current()).unwrap());
     assert!(report.get("daemon").is_none());
     assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 0);
 

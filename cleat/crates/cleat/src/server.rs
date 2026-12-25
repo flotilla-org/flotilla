@@ -447,7 +447,7 @@ impl SessionService {
         recovery.reclaim(&self.layout)?;
         let old_service = Self::new(self.layout.resolved()?);
         let old_status = old_service.daemon_build_status()?;
-        let installed = crate::build_info::BuildInfo::current();
+        let installed = crate::build_info::current();
         if installed.git_sha.is_none() {
             return Err("installed client has no git SHA; rebuild with revision metadata before draining".into());
         }

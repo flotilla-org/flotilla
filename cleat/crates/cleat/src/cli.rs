@@ -1,11 +1,15 @@
 use std::{path::PathBuf, time::Duration};
 
-use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
+use clap::{
+    builder::{PossibleValuesParser, TypedValueParser},
+    Args, CommandFactory, FromArgMatches, Parser, Subcommand,
+};
 
 use crate::{
     http_uds,
     keys::encode_send_keys,
     packet::ChannelRole,
+    program_status::ProgramState,
     protocol::{AttachmentIdentity, AttachmentKind, WaitCondition, WaitStatus},
     runtime::{validate_runtime_name, RuntimeLayout, TerminalSize, AMBIENT_DAEMON_ENV, DEFAULT_DAEMON_NAME},
     server::{AttachOptions, DaemonInstance, EndBound, FallbackReason, SessionService, StartBound},
@@ -245,7 +249,7 @@ pub enum Command {
         id: Option<String>,
         #[command(flatten)]
         connection: ConnectionOptions,
-        #[arg(long, value_enum, conflicts_with = "socket", help = crate::vt::VT_ENGINE_HELP)]
+        #[arg(long, value_parser = vt_engine_parser(), conflicts_with = "socket", help = crate::vt::VT_ENGINE_HELP)]
         vt: Option<VtEngineKind>,
         #[arg(long, conflicts_with = "socket", help = "Working directory for the session")]
         cwd: Option<PathBuf>,
@@ -321,7 +325,7 @@ pub enum Command {
         json: bool,
         #[arg(long, value_name = "COLSxROWS", value_parser = parse_terminal_size, help = "Initial terminal size, e.g. 120x40")]
         size: Option<TerminalSize>,
-        #[arg(long, value_enum, help = crate::vt::VT_ENGINE_HELP)]
+        #[arg(long, value_parser = vt_engine_parser(), help = crate::vt::VT_ENGINE_HELP)]
         vt: Option<VtEngineKind>,
         #[arg(long, help = "Working directory for the session")]
         cwd: Option<PathBuf>,
@@ -656,8 +660,8 @@ resolved through the live daemon socket. \n\
         #[arg(long, value_parser = crate::duration_parser::parse_humantime_or_seconds)]
         screen_stable: Option<std::time::Duration>,
         /// Wait until any record has one of these OSC 7501 states.
-        #[arg(long, value_enum, value_delimiter = ',')]
-        state: Vec<crate::program_status::ProgramState>,
+        #[arg(long, value_parser = program_state_parser(), value_delimiter = ',')]
+        state: Vec<ProgramState>,
         #[arg(long, default_value_t = 30.0, help = "Maximum seconds to wait (default: 30)")]
         timeout: f64,
         #[arg(long, help = "Output as JSON")]
@@ -1194,7 +1198,7 @@ fn execute_local(cli: Cli, service: &SessionService) -> ExecResult {
             Err(err) => ExecResult::Err(err),
         },
         Command::Version { daemon, json } => {
-            let client = crate::build_info::BuildInfo::current();
+            let client = crate::build_info::current();
             let daemon_status = if daemon {
                 match service.daemon_build_status() {
                     Ok(status) => Some(status),
@@ -1597,7 +1601,7 @@ struct WaitOptions {
     idle_time: Option<std::time::Duration>,
     text: Option<String>,
     screen_stable: Option<std::time::Duration>,
-    states: Vec<crate::program_status::ProgramState>,
+    states: Vec<ProgramState>,
     timeout: f64,
     json: bool,
 }
@@ -2092,6 +2096,25 @@ fn parse_repeat(value: &str) -> Result<usize, String> {
     } else {
         Ok(repeat)
     }
+}
+
+fn vt_engine_parser() -> impl TypedValueParser<Value = VtEngineKind> {
+    named_values([VtEngineKind::Passthrough, VtEngineKind::Ghostty], VtEngineKind::as_str)
+}
+
+fn program_state_parser() -> impl TypedValueParser<Value = ProgramState> {
+    named_values(
+        [ProgramState::Idle, ProgramState::Working, ProgramState::Done, ProgramState::Blocked, ProgramState::Error],
+        ProgramState::as_str,
+    )
+}
+
+fn named_values<T: Copy + Send + Sync + 'static, const N: usize>(
+    values: [T; N],
+    name: fn(T) -> &'static str,
+) -> impl TypedValueParser<Value = T> {
+    PossibleValuesParser::new(values.map(name))
+        .map(move |given| values.into_iter().find(|value| name(*value) == given).expect("clap accepts only the listed names"))
 }
 
 fn parse_daemon_name(value: &str) -> Result<String, String> {

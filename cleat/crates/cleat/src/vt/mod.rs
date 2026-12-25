@@ -6,7 +6,6 @@ pub mod ghostty;
 #[cfg(feature = "ghostty-vt")]
 mod ghostty_ffi;
 
-use clap::ValueEnum;
 use serde::{Deserialize, Serialize};
 pub use support::{
     functional_vt_available, nonfunctional_build_error, vt_engine_label, vt_engine_status, BUILD_SUPPORT_MESSAGE, FUNCTIONAL_ENGINE_NAME,
@@ -251,7 +250,7 @@ pub struct TerminalModeState {
     pub mouse_sgr_pixels: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, ValueEnum)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum VtEngineKind {
     Passthrough,
@@ -272,22 +271,6 @@ impl VtEngineKind {
         match self {
             Self::Ghostty => "xterm-256color",
             Self::Passthrough => "dumb",
-        }
-    }
-
-    pub fn ensure_available(self) -> Result<(), String> {
-        match self {
-            Self::Passthrough => Ok(()),
-            Self::Ghostty => {
-                #[cfg(feature = "ghostty-vt")]
-                {
-                    Ok(())
-                }
-                #[cfg(not(feature = "ghostty-vt"))]
-                {
-                    Err("vt engine ghostty is not compiled into this cleat build".to_string())
-                }
-            }
         }
     }
 }
@@ -472,8 +455,25 @@ pub(crate) fn make_vt_engine_with_colors(
     rows: u16,
     colors: TerminalColors,
 ) -> Result<Box<dyn VtEngine>, String> {
-    kind.ensure_available()?;
+    ensure_available(kind)?;
     Ok(select_vt_engine(kind, cols, rows, colors))
+}
+
+/// Whether this build contains the engine.
+pub fn ensure_available(kind: VtEngineKind) -> Result<(), String> {
+    match kind {
+        VtEngineKind::Passthrough => Ok(()),
+        VtEngineKind::Ghostty => {
+            #[cfg(feature = "ghostty-vt")]
+            {
+                Ok(())
+            }
+            #[cfg(not(feature = "ghostty-vt"))]
+            {
+                Err("vt engine ghostty is not compiled into this cleat build".to_string())
+            }
+        }
+    }
 }
 
 pub fn default_vt_engine_kind() -> VtEngineKind {

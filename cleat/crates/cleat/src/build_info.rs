@@ -19,25 +19,6 @@ pub struct BuildInfo {
     pub capabilities: Vec<String>,
 }
 
-impl BuildInfo {
-    pub fn current() -> Self {
-        Self {
-            version: env!("CARGO_PKG_VERSION").into(),
-            git_sha: match env!("CLEAT_GIT_SHA") {
-                "unknown" => None,
-                sha => Some(sha.into()),
-            },
-            dirty: env!("CLEAT_GIT_DIRTY").parse().ok(),
-            profile: env!("CLEAT_BUILD_PROFILE").into(),
-            opt_level: env!("CLEAT_BUILD_OPT_LEVEL").into(),
-            target: env!("CLEAT_BUILD_TARGET").into(),
-            protocol_version: crate::packet::PROTOCOL_VERSION,
-            ghostty_vt: cfg!(feature = "ghostty-vt"),
-            capabilities: vec!["launch_env_clear".into(), "keyed_send".into()],
-        }
-    }
-}
-
 impl fmt::Display for BuildInfo {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let sha = self.git_sha.as_deref().unwrap_or("unknown");
@@ -62,9 +43,27 @@ impl fmt::Display for BuildInfo {
     }
 }
 
+/// The identity of this build.
+pub fn current() -> BuildInfo {
+    BuildInfo {
+        version: env!("CARGO_PKG_VERSION").into(),
+        git_sha: match env!("CLEAT_GIT_SHA") {
+            "unknown" => None,
+            sha => Some(sha.into()),
+        },
+        dirty: env!("CLEAT_GIT_DIRTY").parse().ok(),
+        profile: env!("CLEAT_BUILD_PROFILE").into(),
+        opt_level: env!("CLEAT_BUILD_OPT_LEVEL").into(),
+        target: env!("CLEAT_BUILD_TARGET").into(),
+        protocol_version: crate::packet::PROTOCOL_VERSION,
+        ghostty_vt: cfg!(feature = "ghostty-vt"),
+        capabilities: vec!["launch_env_clear".into(), "keyed_send".into()],
+    }
+}
+
 pub fn version() -> &'static str {
     static VERSION: OnceLock<String> = OnceLock::new();
-    VERSION.get_or_init(|| BuildInfo::current().to_string())
+    VERSION.get_or_init(|| current().to_string())
 }
 
 /// Older daemons return the root status without build metadata.
@@ -90,7 +89,7 @@ mod tests {
 
     #[test]
     fn identity_distinguishes_clean_dirty_and_unknown_builds() {
-        let mut build = BuildInfo::current();
+        let mut build = current();
         build.git_sha = Some("0123456789abcdef".into());
         build.dirty = Some(false);
         assert!(build.to_string().contains("0123456789ab,"));
@@ -104,7 +103,7 @@ mod tests {
     // Build JSON is the discovery contract; absent capabilities mean unsupported.
     #[test]
     fn declared_environment_capability_is_discoverable_and_old_builds_decode() {
-        let build = BuildInfo::current();
+        let build = current();
         let mut value = serde_json::to_value(&build).unwrap();
         assert!(value["capabilities"].as_array().unwrap().contains(&serde_json::json!("launch_env_clear")));
         assert!(value["capabilities"].as_array().unwrap().contains(&serde_json::json!("keyed_send")));

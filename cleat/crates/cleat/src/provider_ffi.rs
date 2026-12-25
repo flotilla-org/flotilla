@@ -2949,7 +2949,7 @@ pub unsafe extern "C" fn cleat_session_release_render_update(session: *mut Cleat
 fn create_in_process_session(provider: &CleatProvider, desc: CleatSessionDesc) -> Result<InProcessSession, String> {
     let layout = RuntimeLayout::new(provider.runtime_root.join(".embedded"));
     let vt_engine = vt_engine_from_tag(desc.vt_engine)?;
-    vt_engine.ensure_available()?;
+    vt::ensure_available(vt_engine)?;
     let colors = session_colors_from_desc(desc);
 
     let cmd = read_optional_utf8(desc.command, desc.command_len).map_err(|err| format!("command is not valid UTF-8: {err}"))?;

@@ -574,7 +574,7 @@ impl TransferHub {
                 engine.as_str()
             ));
         }
-        engine.ensure_available()
+        crate::vt::ensure_available(engine)
     }
 
     fn finish_adoption(

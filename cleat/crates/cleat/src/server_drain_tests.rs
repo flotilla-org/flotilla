@@ -75,7 +75,7 @@ impl OldDaemon {
                         set_stream_read_timeout(&stream, Some(Duration::from_secs(2))).unwrap();
                         let request = http_uds::read_http_request_for_test(&mut stream);
                         let (status, body) = if request.starts_with("GET / HTTP") || request.starts_with("GET /healthz HTTP") {
-                            let mut build = crate::build_info::BuildInfo::current();
+                            let mut build = crate::build_info::current();
                             build.git_sha = Some("previous-build".into());
                             (StatusCode::OK, serde_json::json!({"build": build, "generation": generation}))
                         } else if request.starts_with("GET /sessions HTTP") {
@@ -349,7 +349,7 @@ fn assert_failed_retirement_is_retried(recover: impl FnOnce(&SessionService)) {
     let service = SessionService::new(layout.clone());
     assert!(service.drain().unwrap_err().contains("injected drain failure"));
     assert_eq!(layout.generation(), Some(2));
-    assert_eq!(service.daemon_build_status().unwrap().build, Some(crate::build_info::BuildInfo::current()));
+    assert_eq!(service.daemon_build_status().unwrap().build, Some(crate::build_info::current()));
     // Recovery is retried even though the successor already matches our build.
     assert!(service.drain().unwrap_err().contains("injected drain failure"));
     host.fail_drain.store(false, Ordering::SeqCst);
