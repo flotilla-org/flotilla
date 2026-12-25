@@ -1,5 +1,5 @@
 use super::*;
-use crate::runtime::{discovery::crew_pool_available, local_host::LocalHost};
+use crate::runtime::{discovery::crew_pool_available, fearnought::FearnoughtServers, local_host::LocalHost};
 use crate::testkits::engine::engine;
 use flotilla_protocol::agent_choice::{FEARNOUGHT, FEARNOUGHT_GRANTED_BY, FEARNOUGHT_NEED};
 use flotilla_resources::FulfilmentGrant;
@@ -468,8 +468,8 @@ fn crew_pool_availability_follows_runtime_ownership() {
     }
 }
 
-/// The process boundary of a loaded host: the probes for `cleat` and `claude` do not finish until
-/// `answering`.
+/// The process boundary of a loaded host with `fearnought`: the probes for `cleat` and `claude` do
+/// not finish until `answering`.
 struct LateTools {
     inner: NoPrProcessRunner,
     answering: std::sync::atomic::AtomicBool,
@@ -483,6 +483,9 @@ impl CommandRunner for LateTools {
 
     async fn run_output(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<CommandOutput, String> {
         let found = match (cmd, args) {
+            ("sh", [_, _, "flotilla-binary-discovery", FEARNOUGHT]) => {
+                return Ok(CommandOutput { stdout: "/tools/fearnought".into(), stderr: String::new(), exit_code: Some(0) })
+            }
             ("cleat", ["--version"]) => "cleat 1.0.0",
             ("sh", [_, _, "flotilla-binary-discovery", "claude"]) => "/tools/claude",
             _ => return self.inner.run_output(cmd, args, cwd, label).await,
@@ -568,4 +571,52 @@ async fn controllers_use_the_providers_activated_since_the_start() {
     let gained = pooled_registry();
     host.send_replace(Arc::new(LocalHost { registry: Arc::clone(&gained), profile }));
     assert!(Arc::ptr_eq(&runtime.registry_for_env("env").expect("this host's registry"), &gained));
+}
+
+// Behaviour (#5462): a feeder waits until its harness's adapter is among this host's providers, not
+// only until the probe for its program has answered, and is tried again as it arrives there.
+#[tokio::test(start_paused = true)]
+async fn a_feeder_waits_for_its_adapter_beyond_its_probes_answer() {
+    use flotilla_provisioning::engine::{
+        feeder_actuator::FeederProvider as _,
+        terminal_actuator::{AfterFailure, LaunchFailure},
+    };
+    let temp = TempDir::new().expect("tempdir");
+    let config = Arc::new(ConfigStore::with_base(temp.path()));
+    let tools = Arc::new(LateTools { inner: NoPrProcessRunner, answering: Default::default() });
+    let mut discovery = git_process_discovery(false);
+    discovery.runner = Arc::clone(&tools) as Arc<dyn CommandRunner>;
+    let mut detectors = flotilla_discovery::detectors::default_host_detectors();
+    detectors.retain(|detector| matches!(detector.binary(), Some(FEARNOUGHT | "claude")));
+    discovery.host_detectors = Arc::new(detectors);
+    let name = flotilla_protocol::HostName::new("late");
+    let daemon = InProcessDaemon::new_with_resource_backend(Vec::new(), Arc::clone(&config), discovery, name).await;
+    let mut facts = daemon.environment_manager().local_facts();
+    let profile = own_host_profile(&daemon, false);
+    let startup = Arc::new(ProviderRegistry::new());
+    let host = LocalHost::published(Arc::clone(&startup), profile.clone());
+    let state = ControllerRuntimeState::new(daemon, config, startup, None, "local".into(), "env".into()).with_local_host(host.subscribe());
+    let servers = Arc::new(FearnoughtServers::new(Arc::new(state), Arc::new(DiscoveryMockRunner::builder().build())));
+    let (rechecks, mut rechecked) = tokio::sync::mpsc::channel(4);
+    let retry = tokio::spawn(servers.retry_on_take_up(rechecks));
+    let feeder = super::environments::feeder_record("env", "claude-code", "sdk");
+    let waits = async |when: &str| {
+        let waiting = servers.launch(&feeder).await.expect_err(when);
+        assert!(matches!(waiting, LaunchFailure { next: AfterFailure::Wait, .. }), "{when}: {waiting:?}");
+    };
+
+    waits("the probe has not answered").await;
+    tools.answering.store(true, std::sync::atomic::Ordering::SeqCst);
+    facts.changed().await.expect("the probe answers");
+    waits("the adapter is not among the providers yet").await;
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert!(rechecked.try_recv().is_err(), "nothing to try again for yet");
+
+    let found = EnvironmentBag::new().with(EnvironmentAssertion::binary("claude", "/tools/claude"));
+    let mut registry = ProviderRegistry::new();
+    registry.agent_adapters = AgentAdapterRegistry::discover(&found, Arc::new(ProcessCommandRunner));
+    host.send_replace(Arc::new(LocalHost { registry: Arc::new(registry), profile }));
+    let again = tokio::time::timeout(Duration::from_secs(60), rechecked.recv()).await.expect("tried again");
+    assert_eq!(again, Some(feeder.name));
+    retry.abort();
 }

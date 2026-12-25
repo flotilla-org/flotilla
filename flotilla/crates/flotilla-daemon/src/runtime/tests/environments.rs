@@ -650,6 +650,29 @@ async fn a_restored_agent_reconciles_its_environment_on_the_signal() {
     task.abort();
 }
 
+/// A launch of `harness` in `shape` aboard a vessel in `environment`.
+pub(super) fn feeder_record(environment: &str, harness: &str, shape: &str) -> flotilla_resources::feeder_records::FeederRecord {
+    flotilla_resources::feeder_records::FeederRecord {
+        name: format!("feeder-vessel-{harness}#1"),
+        home: "local".into(),
+        environment: environment.into(),
+        vessel: "vessel".into(),
+        cwd: "/workspace".into(),
+        agent_session: None,
+        harness: harness.into(),
+        model: None,
+        shape: shape.into(),
+        brief: flotilla_resources::TerminalBrief {
+            path: "AGENTS.md".into(),
+            content: "the brief".into(),
+            artifact_digest: None,
+            copies: Vec::new(),
+        },
+        reading: flotilla_protocol::LifecycleReading::InProgress,
+        agent: None,
+    }
+}
+
 // A feeder of any harness launched aboard a vessel this daemon has yet to take up waits, which is no
 // launch that failed, and is tried again as the vessel is taken up.
 #[tokio::test(start_paused = true)]
@@ -669,25 +692,7 @@ async fn a_feeder_of_any_harness_waits_for_its_vessel_to_be_taken_up() {
     let env_id = EnvironmentId::new("env-late");
     let mut waiting = Vec::new();
     for (harness, shape) in [("claude-code", "sdk"), ("codex", "app-server")] {
-        let feeder = flotilla_resources::feeder_records::FeederRecord {
-            name: format!("feeder-vessel-{harness}#1"),
-            home: "local".into(),
-            environment: env_id.as_str().into(),
-            vessel: "vessel".into(),
-            cwd: "/workspace".into(),
-            agent_session: None,
-            harness: harness.into(),
-            model: None,
-            shape: shape.into(),
-            brief: flotilla_resources::TerminalBrief {
-                path: "AGENTS.md".into(),
-                content: "the brief".into(),
-                artifact_digest: None,
-                copies: Vec::new(),
-            },
-            reading: flotilla_protocol::LifecycleReading::InProgress,
-            agent: None,
-        };
+        let feeder = feeder_record(env_id.as_str(), harness, shape);
         let refused = servers.launch(&feeder).await.expect_err("its vessel is not taken up");
         assert!(matches!(refused, LaunchFailure { next: AfterFailure::Wait, .. }), "{harness}: {refused:?}");
         waiting.push(feeder.name);

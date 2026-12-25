@@ -1217,6 +1217,10 @@ impl MessageDelivery {
             if self.ending(&turn.consumer.id)? {
                 return Ok(true);
             }
+            // A feeder's thread says when it takes a turn up, whatever was known of its agent as it was sent.
+            if turn.taken.is_some() {
+                return Ok(!self.took_up(turn)?);
+            }
             let agent = self.state.daemon.lifecycle_reads().agent_sessions()?.read(&turn.consumer.id, None)?;
             Ok::<_, String>(agent.is_some_and(|agent| agent.was_behind(&turn.submission)) && !self.took_up(turn)?)
         };

@@ -409,6 +409,7 @@ impl DummyTerminalPool {
         let environment = &environment;
         let identity = CrewIdentity::from_environment(environment).map(|identity| CrewIdentity { account, ..identity });
         let script = environment.iter().rev().find(|(key, _)| key == DUMMY_SCRIPT_ENV).map(|(_, script)| script.as_str());
+        let script = script.or(self.fleet.config.terminal.other_harness_script.as_deref());
         let launched = match (identity, script) {
             (Some(identity), Some(script)) => {
                 // Refuse a script the crew could not run before anything starts.
