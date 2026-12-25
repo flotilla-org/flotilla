@@ -13,9 +13,9 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
+use flotilla_engine_store::stream::Service;
 use flotilla_engine_store::views::{ViewRead, Views};
 use flotilla_schema::KindCode;
-use flotilla_schema_sqlite::stream::Service;
 
 /// A table kind's position: `sequence`, within the history counted by `resets`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

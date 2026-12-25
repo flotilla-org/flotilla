@@ -16,7 +16,6 @@ flotilla-cbor = {workspace = true}
 flotilla-admission = {workspace = true}
 flotilla-crew = {workspace = true}
 flotilla-observation = {workspace = true}
-flotilla-schema-sqlite = {workspace = true}
 flotilla-engine-store = {workspace = true}
 flotilla-engine-convoys = {workspace = true}
 flotilla-client = {workspace = true}
@@ -148,13 +147,13 @@ flotilla-test-support = {workspace = true}
 flotilla-connector-codex = {workspace = true}
 hegeltest = {workspace = true}
 http = {workspace = true}
-rusqlite = {workspace = true, default-features = true, features = ["bundled"]}
 prometheus-parse = {workspace = true}
 # #3663: the content cache model lists a pushed skill archive's files.
 tar = {workspace = true}
 toml = {workspace = true}
 flate2 = {workspace = true}
 rigging-process = {workspace = true}
+rusqlite = {workspace = true, default-features = true, features = ["bundled"]}
 
 [target.'cfg(unix)'.dev-dependencies]
 drydock-host.workspace = true

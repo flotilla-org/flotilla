@@ -80,6 +80,26 @@ fn resource_validate_runs_the_flotillad_beside_it() {
     assert_eq!(stopped.last().map(String::as_str), Some("--from-store"));
 }
 
+// Behaviour: `flotilla store` is answered by the flotillad beside it, over this host's state directory,
+// with what was asked, its help included, and its status is the command's.
+#[cfg(unix)]
+#[test]
+fn store_runs_the_flotillad_beside_it() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let _alone = alone();
+    let directory = tempfile::tempdir().expect("directory");
+    let flotillad = directory.path().join("flotillad");
+    std::fs::write(&flotillad, "#!/bin/sh\nprintf '%s\\n' \"$FLOTILLA_PARENT_BUILD\" \"$@\"\nexit 7\n").expect("flotillad");
+    std::fs::set_permissions(&flotillad, std::fs::Permissions::from_mode(0o755)).expect("executable");
+    for asked in [&["log", "convoy/fleet-coder#1"][..], &["show"], &["--help"]] {
+        let output = installed(directory.path(), &[&["--config-dir", "/c", "--state-dir", "/s", "store"], asked].concat());
+        assert_eq!(output.status.code(), Some(7), "{}", String::from_utf8_lossy(&output.stderr));
+        let received = String::from_utf8(output.stdout).expect("UTF-8");
+        assert_eq!(received.lines().collect::<Vec<_>>(), [&[env!("FLOTILLA_BUILD_ID"), "--state-dir", "/s", "store"], asked].concat());
+    }
+}
+
 // Behaviour: a command that fails before it reaches the daemon says why on its first line, as every
 // other refusal does, and says nothing else.
 #[cfg(unix)]

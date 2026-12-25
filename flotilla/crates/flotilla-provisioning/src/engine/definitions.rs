@@ -17,6 +17,7 @@ use std::{
     sync::Arc,
 };
 
+use flotilla_engine_store::stream::Service;
 use flotilla_engine_store::{
     plain::{PendingChange, PlainError, PlainLog},
     views::{Found, ViewRead},
@@ -30,7 +31,6 @@ use flotilla_resources::{
     Resource, WorkflowTemplate,
 };
 use flotilla_schema::{Kind, KindCode, NewChange, Text, Timestamp};
-use flotilla_schema_sqlite::stream::Service;
 use futures::stream::BoxStream;
 
 use chrono::{DateTime, Utc};

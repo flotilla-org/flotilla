@@ -1320,7 +1320,7 @@ impl Linked {
 
 /// The decided store's lock, held by [`TestDaemon::hold_store`] until released or dropped.
 pub struct StoreHold {
-    store: Arc<flotilla_schema_sqlite::StoreHandle>,
+    store: Arc<flotilla_engine_store::store::StoreHandle>,
     release: Option<std::sync::mpsc::Sender<()>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }

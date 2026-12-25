@@ -700,7 +700,7 @@ impl DerivedSet {
 #[derive(Clone)]
 pub(crate) struct Catalog {
     pub reads: ResourceReads,
-    pub service: Option<Arc<flotilla_schema_sqlite::stream::Service>>,
+    pub service: Option<Arc<flotilla_engine_store::stream::Service>>,
     pub subjects: SubjectTables,
     pub derived: Vec<Arc<DerivedSet>>,
     /// Tables this host serves from its memory.
@@ -719,7 +719,7 @@ impl Catalog {
     /// table or named query serves a subject.
     pub(crate) fn stores(
         reads: ResourceReads,
-        service: Option<Arc<flotilla_schema_sqlite::stream::Service>>,
+        service: Option<Arc<flotilla_engine_store::stream::Service>>,
         memory: Vec<Arc<dyn MemoryTable>>,
         subjects: SubjectTables,
         incarnation: String,
@@ -827,13 +827,13 @@ pub(crate) enum TableSource {
         reads: ResourceReads,
         kind: &'static str,
         name: String,
-        service: Arc<flotilla_schema_sqlite::stream::Service>,
+        service: Arc<flotilla_engine_store::stream::Service>,
         positions: Arc<Positions>,
         run: String,
         subject: Option<SubjectTable>,
     },
     Decided {
-        service: Arc<flotilla_schema_sqlite::stream::Service>,
+        service: Arc<flotilla_engine_store::stream::Service>,
         name: String,
         subject: Option<SubjectTable>,
     },
@@ -1783,7 +1783,7 @@ mod source_contract_tests {
         let directory = tempfile::tempdir().unwrap();
         let mut kinds = flotilla_schema::KindRegistry::new();
         kinds.register::<FeedSample>().unwrap();
-        let service = Arc::new(flotilla_schema_sqlite::stream::Service::open(&directory.path().join("feed.db"), "home", kinds).unwrap());
+        let service = Arc::new(flotilla_engine_store::stream::Service::open(&directory.path().join("feed.db"), "home", kinds).unwrap());
         let home = flotilla_engine_convoys_testkit::EngineHome::open_in("home", "default");
         let decided = Arc::clone(home.service());
         for source in [
@@ -1836,7 +1836,7 @@ mod source_contract_tests {
         let directory = tempfile::tempdir().unwrap();
         let mut kinds = flotilla_schema::KindRegistry::new();
         kinds.register::<FrozenSample>().unwrap();
-        let service = Arc::new(flotilla_schema_sqlite::stream::Service::open(&directory.path().join("feed.db"), "home", kinds).unwrap());
+        let service = Arc::new(flotilla_engine_store::stream::Service::open(&directory.path().join("feed.db"), "home", kinds).unwrap());
         let admission =
             flotilla_schema::Frozen::new(Admission { workflow: "implement".into(), opaque: flotilla_cbor::Bytes(vec![0xa1, 0]) }).unwrap();
         service

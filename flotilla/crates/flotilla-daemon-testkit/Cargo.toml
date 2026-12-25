@@ -36,7 +36,6 @@ flotilla-provider-runtime = {workspace = true}
 flotilla-provisioning-testkit = {workspace = true}
 flotilla-resources = {workspace = true}
 flotilla-schema = {workspace = true}
-flotilla-schema-sqlite = {workspace = true}
 flotilla-session-log-shipper = {workspace = true}
 flotilla-store = {workspace = true}
 flotilla-transport = {workspace = true}
@@ -51,7 +50,6 @@ tempfile = {workspace = true}
 toml = {workspace = true}
 object_store = {workspace = true, features = ["aws"]}
 chrono = {workspace = true, features = ["clock"]}
-rusqlite = {workspace = true, default-features = true, features = ["bundled"]}
 uuid = {workspace = true, features = ["v4"]}
 
 flotilla-daemon = {workspace = true}

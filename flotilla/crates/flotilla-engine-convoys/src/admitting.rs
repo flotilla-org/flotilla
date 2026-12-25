@@ -13,6 +13,7 @@ use std::{
 };
 
 use flotilla_address::Address;
+use flotilla_engine_store::store::{ChangeId, StoreError, Write};
 use flotilla_engine_store::{
     deciding::{self, walk_every, Decide, DecidingLog},
     unreadable::{Kept, Unreadable},
@@ -21,7 +22,6 @@ use flotilla_engine_store::{
 use flotilla_provisioning::engine::account::{HeldBinding, LaunchBindings};
 use flotilla_resources::convoy::admission::AdmissionDocument;
 use flotilla_schema::{IndexQuery, Text, Timestamp};
-use flotilla_schema_sqlite::{ChangeId, StoreError, Write};
 use flotilla_state_machines::{
     machines::convoy::{Convoy, ConvoyLabel, ConvoySpec, HeldBranch},
     EdgeEventOf, InputRead, Log, LogError, Machine, Resource, StoredState, Version,

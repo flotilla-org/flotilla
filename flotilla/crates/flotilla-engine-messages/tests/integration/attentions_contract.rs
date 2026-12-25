@@ -9,12 +9,12 @@ use chrono::{DateTime, Utc};
 
 use flotilla_engine_convoys_testkit::{single_agent, EngineHome};
 use flotilla_engine_messages_testkit::{acknowledge, person_messages};
+use flotilla_engine_store::stream::Service;
 use flotilla_inbox::InboxBackend;
 use flotilla_resources::{
     attentions::{Attention, Attentions, Fact, Reclaiming, Sender, Subject},
     ConvoyEnsure, ConvoySpec,
 };
-use flotilla_schema_sqlite::stream::Service;
 use flotilla_state_machines::{
     machines::message::{Deliver, Message},
     Resource, Transport,
@@ -370,7 +370,7 @@ fn follow(from: &Service, from_home: &str, to: &Service, cursor: &mut Option<u64
         })
         .expect("serve");
     to.with_store(|store| {
-        flotilla_schema_sqlite::stream::Follower::new(store).receive(from_home, |sink| {
+        flotilla_engine_store::stream::Follower::new(store).receive(from_home, |sink| {
             for frame in &frames {
                 sink(frame)?;
             }

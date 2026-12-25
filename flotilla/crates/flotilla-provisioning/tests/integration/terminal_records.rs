@@ -8,6 +8,7 @@ use std::{
     time::Duration,
 };
 
+use flotilla_engine_store::stream::{CommitListener, Committed};
 use flotilla_protocol::LifecycleReading;
 use flotilla_provisioning_testkit::{EngineFixture, EngineReads, OtherHome, TerminalsFixture};
 use flotilla_resources::{
@@ -22,7 +23,6 @@ use flotilla_resources::{
     vessel_records::VesselStep,
     EnvironmentSpec, HostDirectEnvironmentSpec, TerminalOccupancy,
 };
-use flotilla_schema_sqlite::stream::{CommitListener, Committed};
 use futures::{stream::BoxStream, StreamExt};
 
 fn facts() -> TerminalLaunchFacts {

@@ -18,6 +18,7 @@ use std::{
 
 use flotilla_address::{Address, Kind as AddressKind};
 use flotilla_engine_messages::{outside_address, SessionRetirement, Sessions};
+use flotilla_engine_store::stream::Service;
 use flotilla_engine_store::{
     follow::Followed,
     views::{ViewRead, Views},
@@ -26,7 +27,6 @@ use flotilla_engine_store::{
 use flotilla_provisioning::stored::{process::Process, terminal_session::TerminalSession};
 use flotilla_resources::{convoy::engine::convoy_records, Clock};
 use flotilla_schema::{reads, Identity, Kind, KindCode, Text, Timestamp};
-use flotilla_schema_sqlite::stream::Service;
 use flotilla_state_machines::{
     machines::{
         agent_session::AgentSession,

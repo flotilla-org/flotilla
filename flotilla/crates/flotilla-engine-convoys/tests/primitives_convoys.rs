@@ -4,10 +4,10 @@
 use std::sync::Arc;
 
 use flotilla_engine_convoys::convoys::Convoys;
+use flotilla_engine_store::stream::Service;
 use flotilla_protocol::{PrincipalRef, RepositoryKey};
 use flotilla_resources::convoy::{admission::AdmissionDocument, ConvoyRepositorySpec, WorkflowSnapshot};
 use flotilla_schema::{Address, Timestamp};
-use flotilla_schema_sqlite::stream::Service;
 use flotilla_state_machines::{
     kinds::{stock, Catalog},
     machines::convoy::{

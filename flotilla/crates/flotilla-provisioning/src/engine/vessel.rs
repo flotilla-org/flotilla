@@ -32,6 +32,7 @@ use std::{
 };
 
 use chrono::DateTime;
+use flotilla_engine_store::{store::StoreHandle, stream::Service};
 use flotilla_resources::{
     attentions::Reclaiming,
     checkout_records::CheckoutHolder,
@@ -40,7 +41,6 @@ use flotilla_resources::{
     vessel_records::{LeaseRealisation, VesselLaunchRequest, VesselRecord, VesselRecords, VesselStep},
 };
 use flotilla_schema::{Identity, Kind, Text, Timestamp};
-use flotilla_schema_sqlite::{stream::Service, StoreHandle};
 use flotilla_state_machines::{
     machines::{
         convoy::{Convoy, ConvoyId, Priority, VesselClass},

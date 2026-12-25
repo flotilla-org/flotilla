@@ -8,6 +8,7 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use flotilla_engine_convoys_testkit::EngineConvoysHome;
 use flotilla_engine_messages_testkit::EngineMessagesHome;
+use flotilla_engine_store::stream::Service;
 use flotilla_observation::{
     change_request_observer::ChangeRequestObserverReads, forge_observation::SourceOwnership, issue_observer::IssueObserverReads,
 };
@@ -25,7 +26,6 @@ use flotilla_resources::{
     terminal_records::{AgentLaunch, TerminalLaunchFacts, TerminalLaunchRequest, TerminalLaunchSource},
     Clock, ConvoyPhase, ConvoySpec, CrewWorkPhase, WorkflowSnapshot,
 };
-use flotilla_schema_sqlite::stream::Service;
 use flotilla_store::Followed;
 
 use crate::{crew_capabilities::CardRecords, crew_ops::CrewReads, leaf_engine::LeafReads};

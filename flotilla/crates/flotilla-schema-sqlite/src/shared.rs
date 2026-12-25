@@ -444,6 +444,40 @@ pub(crate) fn check_kind_columns(conn: &Connection, kinds: &KindRegistry) -> Res
     Ok(())
 }
 
+/// Gives `conn`, which only reads, each kind table the store lacks and each column opening adds
+/// ([`opening_adds`]) that a stored table lacks, as opening would leave them: a temporary view named
+/// as the table, which the connection's statements read in its place. Nothing in the file changes.
+pub(crate) fn view_as_opened(conn: &Connection, kinds: &KindRegistry) -> Result<(), StoreError> {
+    let mut statement = conn.prepare("SELECT name FROM main.pragma_table_info(?1, 'main') ORDER BY cid")?;
+    for set in kinds.iter() {
+        for table in &set.tables {
+            let present = statement.query_map([&table.name], |row| row.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
+            let name = quote_ident(&table.name);
+            let value = |column: &ColumnDef| {
+                format!("{} AS {}", column.default().map_or("NULL".to_owned(), |default| default.to_string()), quote_ident(&column.name))
+            };
+            let declared = || table.columns.iter().chain(store_columns(table));
+            let view = if present.is_empty() {
+                let owner = match table.parent {
+                    None => "NULL AS \"id\", NULL AS \"version\"".to_owned(),
+                    Some(_) => format!("NULL AS {}", quote_ident(set.parent_key_column())),
+                };
+                let columns: Vec<String> = std::iter::once(owner).chain(table.key.iter().chain(declared()).map(value)).collect();
+                format!("SELECT {} WHERE 0", columns.join(", "))
+            } else {
+                let added: Vec<String> =
+                    declared().filter(|column| !present.contains(&column.name) && opening_adds(column)).map(value).collect();
+                if added.is_empty() {
+                    continue;
+                }
+                format!("SELECT *, {} FROM main.{name}", added.join(", "))
+            };
+            conn.execute_batch(&format!("CREATE TEMP VIEW {name} AS {view}"))?;
+        }
+    }
+    Ok(())
+}
+
 /// The columns of a stored table that `set`'s `table` neither declares nor retires: a later
 /// build's.
 fn later_columns<'p>(set: &TableSet, table: &Table, present: &'p [String]) -> Vec<&'p String> {

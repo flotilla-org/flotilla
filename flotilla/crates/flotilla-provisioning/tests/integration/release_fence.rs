@@ -4,6 +4,7 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
+use flotilla_engine_store::stream::Service;
 use flotilla_engine_store::StoreLog;
 use flotilla_provisioning::{
     engine::{
@@ -22,7 +23,6 @@ use flotilla_provisioning::{
 };
 use flotilla_resources::{DockerEnvironmentSpec, DockerImagePullPolicy, EnvironmentSpec};
 use flotilla_schema::{Identity, Kind, Ref, Timestamp};
-use flotilla_schema_sqlite::stream::Service;
 use flotilla_state_machines::{
     machines::{
         convoy::{ConvoyId, Priority, VesselClass},

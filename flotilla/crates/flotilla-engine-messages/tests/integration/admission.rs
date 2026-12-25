@@ -111,7 +111,7 @@ async fn a_name_admitted_again_after_its_message_is_archived_admits_nothing() {
     let later = Timestamp(i64::MAX / 2);
     home.service()
         .with_store(|store| {
-            let archive = |error| flotilla_schema_sqlite::StoreError::Stream(format!("{error}"));
+            let archive = |error| flotilla_engine_store::store::StoreError::Stream(format!("{error}"));
             archiver.refresh(store).map_err(archive)?;
             let due = archiver.due(later, 0);
             let [Due::Ship(identity)] = due.as_slice() else { panic!("the ended message is due: {due:?}") };

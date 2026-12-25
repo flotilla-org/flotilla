@@ -363,7 +363,7 @@ async fn empty_daemon_named(host_name: &str) -> (tempfile::TempDir, Arc<InProces
 /// with its own kinds beside the decided ones ([`decided_kinds`]).
 pub(super) async fn daemon_with_decided_store(
     host_name: &str,
-    store: Arc<flotilla_schema_sqlite::stream::Service>,
+    store: Arc<flotilla_engine_store::stream::Service>,
 ) -> (tempfile::TempDir, Arc<InProcessDaemon>) {
     use flotilla_provisioning::engine::decided::{open_ports, DecidedPorts};
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -3118,8 +3118,8 @@ async fn serve_front_door(runtime: &tokio::runtime::Runtime, home: Arc<InProcess
 // resource the home cannot serve is the follower's failure and the home's, until it goes.
 #[tokio::test]
 async fn a_home_is_followed_through_its_front_door() {
+    use flotilla_engine_store::stream::Service;
     use flotilla_schema::{Identity, Kind, NewChange, Timestamp};
-    use flotilla_schema_sqlite::stream::Service;
     let dir = tempfile::tempdir().unwrap();
     let mut kinds = decided_kinds();
     kinds.register::<DoorStreamSample>().unwrap();

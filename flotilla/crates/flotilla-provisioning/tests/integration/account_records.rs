@@ -3,6 +3,7 @@
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
+use flotilla_engine_store::stream::Service;
 use flotilla_provisioning::engine::account::EngineAccounts;
 use flotilla_resources::{
     account_access::{
@@ -12,7 +13,6 @@ use flotilla_resources::{
     Clock,
 };
 use flotilla_schema::{Records, Ref, State, Timestamp};
-use flotilla_schema_sqlite::stream::Service;
 use flotilla_store_testkit::PausedClock;
 use futures::StreamExt;
 

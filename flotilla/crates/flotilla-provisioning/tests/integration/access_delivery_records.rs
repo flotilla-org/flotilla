@@ -3,6 +3,7 @@
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
+use flotilla_engine_store::stream::Service;
 use flotilla_provisioning::engine::access_deliveries::EngineAccessDeliveries;
 use flotilla_provisioning_testkit::serve;
 use flotilla_read_surface::ResourceReads;
@@ -12,7 +13,6 @@ use flotilla_resources::{
     AccessDelivery, AccessDeliverySpec, Clock, InputMeta, CONVOY_LABEL,
 };
 use flotilla_schema::Timestamp;
-use flotilla_schema_sqlite::stream::Service;
 use flotilla_store::{kind_ports::KindListed, StoreQuery};
 use flotilla_store_testkit::PausedClock;
 use futures::StreamExt;

@@ -12,6 +12,7 @@ use axum::{
 use binnacle_described::{decode_json_line, DescribedSource, Endpoint, Listing, Opening, Relation, Scope, Wire};
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_engine_messages_testkit::agent_session_request;
+use flotilla_engine_store::stream::Service;
 use flotilla_engine_store::StoreLog;
 use flotilla_protocol::table::Message;
 use flotilla_provisioning_testkit::{serve, TerminalsFixture};
@@ -22,7 +23,6 @@ use flotilla_resources::{
     AccessDeliverySpec, ConvoySpec, InputMeta, Project, ProjectSpec,
 };
 use flotilla_schema::{Ref, Timestamp};
-use flotilla_schema_sqlite::stream::Service;
 use flotilla_state_machines::{
     machines::agent_session::{AgentSession, AgentSessionRequest, MemoryAgentSessionWorld},
     Home,
@@ -64,7 +64,7 @@ async fn served_over(reads: ResourceReads, service: Arc<Service>) -> (tempfile::
 }
 /// The decided store an engine read surface serves from, living as long as its directory.
 pub(super) struct EngineStore {
-    pub(super) service: Arc<flotilla_schema_sqlite::stream::Service>,
+    pub(super) service: Arc<flotilla_engine_store::stream::Service>,
     _directory: tempfile::TempDir,
 }
 /// A daemon's read surface as production composes it, serving AccessDelivery and Project from a
@@ -105,7 +105,7 @@ fn engine_reads_over(namespace: &str, directory: tempfile::TempDir) -> (Resource
         access_deliveries::EngineAccessDeliveries, definitions::EngineDefinitions, projects::EngineProjects,
     };
     let service = Arc::new(
-        flotilla_schema_sqlite::stream::Service::open(
+        flotilla_engine_store::stream::Service::open(
             &directory.path().join("decided.sqlite"),
             "home",
             flotilla_provisioning::stored::decided_registry().unwrap(),
@@ -438,7 +438,7 @@ async fn derived_table_router_uses_native_values_and_sql_predicates() {
     let directory = tempfile::tempdir().unwrap();
     let mut registry = flotilla_schema::KindRegistry::new();
     registry.register::<TableSample>().unwrap();
-    let remote = flotilla_schema_sqlite::stream::Service::open(&directory.path().join("remote.db"), "remote", registry.clone()).unwrap();
+    let remote = flotilla_engine_store::stream::Service::open(&directory.path().join("remote.db"), "remote", registry.clone()).unwrap();
     remote
         .with_store(|store| {
             let mut write = store.write()?;
@@ -450,7 +450,7 @@ async fn derived_table_router_uses_native_values_and_sql_predicates() {
             write.commit()
         })
         .unwrap();
-    let service = Arc::new(flotilla_schema_sqlite::stream::Service::open(&directory.path().join("table.db"), "home", registry).unwrap());
+    let service = Arc::new(flotilla_engine_store::stream::Service::open(&directory.path().join("table.db"), "home", registry).unwrap());
     // The remote record reaches this home as replication delivers it.
     let mut frames = Vec::new();
     remote
@@ -461,7 +461,7 @@ async fn derived_table_router_uses_native_values_and_sql_predicates() {
         .unwrap();
     service
         .with_store(|store| {
-            flotilla_schema_sqlite::stream::Follower::new(store).receive("remote", |sink| frames.iter().try_for_each(|frame| sink(frame)))
+            flotilla_engine_store::stream::Follower::new(store).receive("remote", |sink| frames.iter().try_for_each(|frame| sink(frame)))
         })
         .unwrap();
     flotilla_engine_store::views::Views::of(&service.store()).and_then(|views| views.bring_up("remote")).unwrap();
@@ -597,7 +597,7 @@ async fn primitive_diagrams_describe_declared_and_observed_transitions() {
     };
     let directory = tempfile::tempdir().unwrap();
     let service = Arc::new(
-        flotilla_schema_sqlite::stream::Service::open(
+        flotilla_engine_store::stream::Service::open(
             &directory.path().join("primitives.db"),
             "home",
             crate::runtime::decided_registry().unwrap(),
@@ -665,7 +665,7 @@ async fn served_tables_type_addresses_and_carry_enum_names() {
     let directory = tempfile::tempdir().unwrap();
     let registry = crate::runtime::decided_registry().unwrap();
     let service =
-        Arc::new(flotilla_schema_sqlite::stream::Service::open(&directory.path().join("served.db"), "home", registry.clone()).unwrap());
+        Arc::new(flotilla_engine_store::stream::Service::open(&directory.path().join("served.db"), "home", registry.clone()).unwrap());
     let sessions =
         Home::<AgentSession, flotilla_engine_store::StoreLog>::with_log("home", flotilla_engine_store::StoreLog::new(service.store()))
             .unwrap();
@@ -1071,7 +1071,7 @@ async fn messages_filter_under_a_convoy_address() {
     };
     let directory = tempfile::tempdir().unwrap();
     let registry = crate::runtime::decided_registry().unwrap();
-    let service = Arc::new(flotilla_schema_sqlite::stream::Service::open(&directory.path().join("messages.db"), "home", registry).unwrap());
+    let service = Arc::new(flotilla_engine_store::stream::Service::open(&directory.path().join("messages.db"), "home", registry).unwrap());
     let mail = Home::<Mail, MessageLog>::with_log("home", MessageLog::new(service.store())).unwrap();
     let world = MemoryMessageWorld::default();
     let inboxes = [
@@ -1922,7 +1922,7 @@ async fn a_change_requests_url_is_its_forges_root_and_the_kinds_path() {
     };
     let directory = tempfile::tempdir().unwrap();
     let service = Arc::new(
-        flotilla_schema_sqlite::stream::Service::open(
+        flotilla_engine_store::stream::Service::open(
             &directory.path().join("decided.sqlite"),
             "home",
             flotilla_provisioning::stored::decided_registry().unwrap(),

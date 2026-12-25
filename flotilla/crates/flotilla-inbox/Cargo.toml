@@ -14,15 +14,15 @@ flotilla-state-machines = {workspace = true}
 async-trait = {workspace = true}
 tokio = {workspace = true, features = ["full"]}
 futures = {workspace = true}
-flotilla-schema-sqlite = {workspace = true}
 flotilla-engine-store = {workspace = true}
-rusqlite = {workspace = true, default-features = true, features = ["bundled", "functions", "hooks"]}
 
 [dev-dependencies]
 tokio = {workspace = true, features = ["full", "test-util"]}
 flotilla-inbox-testkit = {workspace = true}
 hegeltest = {workspace = true}
 tempfile = {workspace = true}
+flotilla-schema-sqlite = {workspace = true}
+rusqlite = {workspace = true, default-features = true, features = ["bundled"]}
 
 [lints.rust.unexpected_cfgs]
 level = "warn"

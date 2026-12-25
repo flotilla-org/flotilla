@@ -9,6 +9,7 @@ use std::{collections::BTreeMap, marker::PhantomData, sync::Arc};
 use super::reads::{by_name, logged_since, resolvable, resolved, StoreReads};
 use super::watch::SharedChanges;
 use chrono::{DateTime, Utc};
+use flotilla_engine_store::stream::Service;
 use flotilla_engine_store::{
     plain::{PendingChange, PlainError, PlainLog},
     views::Found,
@@ -19,7 +20,6 @@ use flotilla_resources::{
     Resource,
 };
 use flotilla_schema::{Kind, NewChange, Timestamp};
-use flotilla_schema_sqlite::stream::Service;
 use futures::stream::BoxStream;
 
 /// How often a write that loses a race to another writer of its name reads and tries again.

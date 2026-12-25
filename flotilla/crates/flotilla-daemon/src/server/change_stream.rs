@@ -12,12 +12,12 @@ use std::{
 
 use bytes::Bytes;
 use flotilla_core::in_process::InProcessDaemon;
+use flotilla_engine_store::{
+    store::StoreError,
+    stream::{self, Follower, Frame, Service, FRAMING, HEADER_LEN},
+};
 use flotilla_protocol::{versions::Interface, NodeId};
 use flotilla_schema::{Code, KindCode, Timestamp};
-use flotilla_schema_sqlite::{
-    stream::{self, Follower, Frame, Service, FRAMING, HEADER_LEN},
-    StoreError,
-};
 use flotilla_store::load_metrics::ReplicationLoadMetrics;
 use http_body_util::BodyExt;
 use tokio::io::AsyncWriteExt;

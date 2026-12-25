@@ -6,6 +6,7 @@ publish = false
 license = "Apache-2.0 OR MIT"
 
 [dependencies]
+flotilla-engine-store = {workspace = true}
 flotilla-admission = {workspace = true}
 flotilla-crew = {workspace = true}
 flotilla-agent = {workspace = true}
@@ -35,7 +36,6 @@ flotilla-engine-messages-testkit = {workspace = true}
 flotilla-engine-convoys-testkit = {workspace = true}
 flotilla-provisioning-testkit = {workspace = true}
 flotilla-provisioning = {workspace = true}
-flotilla-schema-sqlite = {workspace = true}
 flotilla-state-machines = {workspace = true}
 tempfile = {workspace = true}
 

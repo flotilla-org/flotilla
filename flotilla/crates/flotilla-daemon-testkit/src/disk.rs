@@ -12,9 +12,9 @@ use flotilla_core::in_process::{
     EngineIdentity, InProcessDaemon,
 };
 use flotilla_dummy_fleet::STATE_FILE;
+use flotilla_engine_store::stream::Service;
 use flotilla_engine_store::views::Views;
 use flotilla_resources::SystemClock;
-use flotilla_schema_sqlite::stream::Service;
 use flotilla_test_support::TestDir;
 
 /// A copy of a daemon's configuration and state directory as it was at one moment.
@@ -109,7 +109,7 @@ pub struct Held {
 impl Held {
     /// What `service` holds, each home read through the end of its log.
     pub(crate) fn of(service: &Service) -> Self {
-        let read = || -> Result<Self, flotilla_schema_sqlite::StoreError> {
+        let read = || -> Result<Self, flotilla_engine_store::store::StoreError> {
             let views = Views::of(&service.store())?;
             for home in service.homes() {
                 views.bring_up(&home)?;

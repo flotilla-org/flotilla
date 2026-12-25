@@ -15,7 +15,6 @@ flotilla-engine-messages-testkit = {workspace = true}
 flotilla-provisioning-testkit = {workspace = true}
 flotilla-protocol = {workspace = true}
 flotilla-resources = {workspace = true}
-flotilla-schema-sqlite = {workspace = true}
 flotilla-store = {workspace = true}
 flotilla-read-surface = {workspace = true}
 flotilla-store-testkit = {workspace = true}

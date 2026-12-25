@@ -3,6 +3,7 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
+use flotilla_engine_store::stream::Service;
 use flotilla_provisioning::{engine::kinds::EngineKinds, stored::placement::FulfilmentKindDefinition};
 use flotilla_provisioning_testkit::serve;
 use flotilla_read_surface::ResourceReads;
@@ -11,7 +12,6 @@ use flotilla_resources::{
     PlacementImageSource, CONVOY_LABEL, MANAGED_BY_LABEL, PLACEMENT_SNAPSHOT_KIND, PREPARED_SNAPSHOT_LABEL,
 };
 use flotilla_schema::{ChangeHeader, Kind};
-use flotilla_schema_sqlite::stream::Service;
 use flotilla_store_testkit::PausedClock;
 
 const NS: &str = "flotilla";

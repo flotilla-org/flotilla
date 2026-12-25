@@ -68,6 +68,7 @@ use flotilla_dummy_fleet::{
     catalog::{self, CrewMix, DUMMY_FULFILMENT_KIND},
     DummyFleet, DUMMY_AGENT_ADAPTER,
 };
+use flotilla_engine_store::stream::{Frame, Service};
 use flotilla_load_driver::{ConvoyObservation, ConvoyState, FleetTarget, HomeSample, LoadPlan, TargetSample};
 use flotilla_observation::forge_observation::NO_READY_FORGE_OBSERVER;
 use flotilla_protocol::{commands::CommandValue, CommandAction, HostName};
@@ -80,7 +81,6 @@ use flotilla_resources::{
     terminal_reads, vessel_reads, ConvoyPhase, Host, Message, ReadWatchEvent, Repository,
 };
 use flotilla_schema::{Cause, CodeEnum, KindCode, KindSpec};
-use flotilla_schema_sqlite::stream::{Frame, Service};
 use flotilla_state_machines::machines::{agent_session::AgentSessionEdgeKind, message::MessageSpec};
 use flotilla_store::load_metrics::{attributed, caller, callers, inherit, LatencyHistogram, ReplicationLoadMetrics};
 use flotilla_test_support::TestDir;
@@ -407,7 +407,7 @@ fn watch_engine_messages(service: Arc<Service>, view: Arc<HomeView>) {
                         frames.push(Frame::decode(bytes)?);
                         Ok(())
                     })?;
-                    Ok::<_, flotilla_schema_sqlite::StoreError>((next, frames))
+                    Ok::<_, flotilla_engine_store::store::StoreError>((next, frames))
                 }
             })
             .await

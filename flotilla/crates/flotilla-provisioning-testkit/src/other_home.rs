@@ -11,12 +11,12 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
+use flotilla_engine_store::stream::{Follower, Service};
 use flotilla_provisioning::engine::{
     definitions::EngineDefinitions, hosts::EngineHosts, projects::EngineProjects, repositories::EngineRepositories,
 };
 use flotilla_resources::{engine_records::KindRecords, HostConnection, HostSpec, HostStatus, ProjectSpec, RepositorySpec, Resource};
 use flotilla_schema::Timestamp;
-use flotilla_schema_sqlite::stream::{Follower, Service};
 use flotilla_store_testkit::PausedClock;
 
 /// A decided store homed at `home`, in its own temporary directory or beside the store it writes for.
@@ -37,7 +37,7 @@ impl OtherHome {
     /// Opens the home in `target`'s directory, so it goes when the test removes that directory.
     fn open_beside(target: &Service, home: &str) -> Self {
         let target_path = target
-            .with_store(|store| Ok(store.connection().path().map(std::path::PathBuf::from)))
+            .with_store(|store| Ok(store.file().map(std::path::Path::to_path_buf)))
             .expect("the target store's path")
             .filter(|path| !path.as_os_str().is_empty())
             .expect("a target store in a file");

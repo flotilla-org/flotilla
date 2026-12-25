@@ -5,10 +5,10 @@ use std::{
     time::Duration,
 };
 
+use flotilla_engine_store::store::{Store, StoreHandle};
 use flotilla_engine_store::{archive::BUNDLE_MEDIA_TYPE, MessageLog};
 use flotilla_resources::{Clock, HostCondition};
 use flotilla_schema::{Address, Kind, KindCode, Timestamp};
-use flotilla_schema_sqlite::{Store, StoreHandle};
 use flotilla_state_machines::{
     machines::message::{
         DropMessage, DropReason, Expectation, InboxBinding, MemoryMessageWorld, Message, MessageBody, MessageSpec, Relation,
@@ -46,9 +46,7 @@ impl Harness {
     /// As [`Harness::new`], with more messages dropped at the same time beside it.
     fn with_neighbours(neighbours: &[&str]) -> Self {
         let registry = crate::runtime::decided_registry().expect("registry");
-        let store = Arc::new(StoreHandle::new(
-            Store::open(rusqlite::Connection::open_in_memory().expect("SQLite"), HOME, registry).expect("store"),
-        ));
+        let store = Arc::new(StoreHandle::new(Store::in_memory(HOME, registry).expect("store")));
         let clock: Arc<dyn Clock> = Arc::new(flotilla_store_testkit::PausedClock::start());
         let now = Timestamp::from_datetime(&clock.now());
         let name = Address::message(&inbox(), "notice").expect("address").as_str().to_owned();
@@ -167,7 +165,7 @@ async fn an_ended_message_is_shipped_expunged_and_read_back_by_name() {
         .map(|entry| (entry["cause"].as_str().unwrap_or_default().to_owned(), entry["to"].as_str().map(str::to_owned)))
         .collect();
     assert_eq!(entries, [("create".to_owned(), None), ("edge".to_owned(), Some("Dropped".to_owned()))]);
-    assert!(view["tables"]["message"][0]["state"].is_string(), "the end state's row: {view}");
+    assert_eq!(view["tables"]["message"][0]["state"], "Dropped", "the end state, named: {view}");
     assert!(
         read_by_name(&harness.targets, &registry, "Message", "never-archived", HOME).await.expect("read").is_none(),
         "an unknown name has no bundle"
@@ -291,9 +289,7 @@ impl Crew {
         use flotilla_engine_store::StoreLog;
         use flotilla_provisioning::engine::{launch_log::LaunchLog, LifecycleHome};
         let registry = crate::runtime::decided_registry().expect("registry");
-        let store = Arc::new(StoreHandle::new(
-            Store::open(rusqlite::Connection::open_in_memory().expect("SQLite"), HOME, registry).expect("store"),
-        ));
+        let store = Arc::new(StoreHandle::new(Store::in_memory(HOME, registry).expect("store")));
         let terminals = flotilla_provisioning_testkit::terminals::TerminalsFixture::over(HOME, Arc::clone(&store));
         let process_facts = flotilla_provisioning::engine::launch_log::StagedFacts::default();
         let log = StoreLog::new(Arc::clone(&store));

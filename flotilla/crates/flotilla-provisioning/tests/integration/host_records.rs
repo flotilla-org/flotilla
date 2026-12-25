@@ -11,6 +11,7 @@ use std::{
 };
 
 use chrono::{DateTime, TimeZone, Utc};
+use flotilla_engine_store::stream::Service;
 use flotilla_protocol::provider::{EnvironmentClass, ProviderAdvertisement, ProviderKind, ProviderReadiness};
 use flotilla_provisioning::{
     engine::hosts::{self, EngineHosts},
@@ -25,7 +26,6 @@ use flotilla_resources::{
     ResourceObject, IMAGE_DIGESTS_CAPABILITY,
 };
 use flotilla_schema::{Kind, KindCode};
-use flotilla_schema_sqlite::stream::Service;
 use flotilla_store_testkit::PausedClock;
 use futures::stream::BoxStream;
 use serde_json::json;

@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use flotilla_engine_store::StoreLog;
+use flotilla_engine_store::{store::StoreHandle, stream::Service};
 use flotilla_provisioning::engine::{
     reads::{LifecycleReadPort, StoreReads},
     vessel::{EngineVessels, PlacementLifecycles},
@@ -15,7 +16,6 @@ use flotilla_resources::{
     vessel_records::{VesselLaunchRequest, VesselRecords, VesselStep},
 };
 use flotilla_schema::Timestamp;
-use flotilla_schema_sqlite::{stream::Service, StoreHandle};
 use flotilla_state_machines::{
     machines::{
         lifecycle::{Attempted, Lifecycle, MemoryLifecycleWorld},

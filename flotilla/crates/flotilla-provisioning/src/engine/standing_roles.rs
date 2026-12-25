@@ -4,9 +4,9 @@
 use std::sync::Arc;
 
 use flotilla_engine_store::plain::{PendingChange, PlainLog};
+use flotilla_engine_store::stream::Service;
 use flotilla_resources::standing_roles::{RunningValues, StandingRoles};
 use flotilla_schema::{NewChange, Text, Timestamp};
-use flotilla_schema_sqlite::stream::Service;
 
 use crate::stored::standing_role::StandingRoleRecord;
 

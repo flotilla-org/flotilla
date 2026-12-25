@@ -2,12 +2,12 @@ mod support;
 use std::sync::{Arc, Mutex};
 use support::{CountedInbox as SqliteInbox, CountingLog};
 
+use flotilla_engine_store::store::{Store, StoreHandle};
 use flotilla_inbox::{
     sqlite::{MessageLog, StoreLog},
     Cursor, EngineInbox, Error, InboxBackend, InboxLog, MemoryInbox, MemoryInboxLog, Rules, RESIDENT_BUDGET,
 };
 use flotilla_inbox_testkit::{address, consumer, inbox, spec, Evidence, SessionPort, Supervisors};
-use flotilla_schema_sqlite::{Store, StoreHandle};
 use flotilla_state_machines::{
     machines::{agent_session::AgentSession, message::*},
     MemoryLog, Ref, Transport,
@@ -17,9 +17,7 @@ use hegel::{generators as gs, TestCase};
 use rusqlite::Connection;
 
 fn database() -> Arc<StoreHandle> {
-    Arc::new(StoreHandle::new(
-        Store::open(Connection::open_in_memory().expect("db"), "test", flotilla_state_machines::kinds().expect("registry")).expect("store"),
-    ))
+    Arc::new(StoreHandle::new(Store::in_memory("test", flotilla_state_machines::kinds().expect("registry")).expect("store")))
 }
 
 fn backend(store: Arc<StoreHandle>, evidence: Arc<Evidence>, budget: usize) -> (SqliteInbox, CountingLog) {
@@ -454,7 +452,7 @@ async fn unbound_clock_belongs_to_inbox_not_message() {
 #[tokio::test]
 async fn pending_excludes_other_homes_before_value_reads() {
     use flotilla_state_machines::Resource;
-    let mut donor = Store::open(Connection::open_in_memory().unwrap(), "other", flotilla_state_machines::kinds().unwrap()).unwrap();
+    let mut donor = Store::in_memory("other", flotilla_state_machines::kinds().unwrap()).unwrap();
     let mut snapshots = Vec::new();
     for n in 0..40 {
         let mut value = spec();

@@ -10,6 +10,7 @@ pub mod archive;
 pub mod deciding;
 pub mod follow;
 pub mod plain;
+pub mod store;
 pub mod tail;
 pub mod unreadable;
 pub mod views;
@@ -20,6 +21,8 @@ use std::sync::Arc;
 use flotilla_schema::{
     Cbor, ChangeItem, Event, Identity, Kind, KindRegistry, KindSpec, Labelled, NewChange, RegistryError, Row, StateData, Timestamp, Value,
 };
+/// How homes follow each other's logs: the store served to them, and what they send each other.
+pub use flotilla_schema_sqlite::stream;
 use flotilla_schema_sqlite::{AboutCursor, ChangeId, Loaded, Read, ResourceId, Stamp, StoreError, StoreGuard, StoreHandle, Write};
 use flotilla_state_machines::{
     machines::{
@@ -91,6 +94,7 @@ pub const RETIRED_TABLES: &[&str] = &["convoy_quota", "account_binding_candidate
 /// Drops [`RETIRED_TABLES`], with their readable views, from an older store. Opening ignores a
 /// table no kind declares, and an older entry's rows for one are left out, so this only discards
 /// the retired rows. Run it before the store opens; on a store without them it changes nothing.
+#[doc(hidden)]
 pub fn drop_retired_tables(connection: &rusqlite::Connection) -> rusqlite::Result<()> {
     let batch: String =
         RETIRED_TABLES.iter().map(|table| format!("DROP VIEW IF EXISTS \"{table}_view\";\nDROP TABLE IF EXISTS \"{table}\";\n")).collect();

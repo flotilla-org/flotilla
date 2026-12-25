@@ -571,7 +571,7 @@ pub(super) fn spawn_vessel_requests(
     requests: VesselRequests,
     reads: Arc<dyn LifecycleReads>,
     clock: Arc<dyn flotilla_resources::Clock>,
-    service: Arc<flotilla_schema_sqlite::stream::Service>,
+    service: Arc<flotilla_engine_store::stream::Service>,
     supervision: ControllerSupervision,
     runtime_health: RuntimeHealth,
 ) -> JoinHandle<()> {

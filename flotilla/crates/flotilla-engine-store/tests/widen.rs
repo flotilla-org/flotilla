@@ -106,7 +106,7 @@ fn count(conn: &Connection, table: &str) -> i64 {
 #[test]
 fn a_store_from_before_a_guarded_state_opens_with_it() {
     let older = narrowed(registry().expect("registry"), &[("message", "state", "dr")]);
-    let mut old = Store::open(Connection::open_in_memory().expect("SQLite"), HOME, older).expect("old store");
+    let mut old = Store::in_memory(HOME, older).expect("old store");
     let kept = insert(&mut old, &message("kept", ConsumerKind::AgentSession, Relation::System)).expect("message");
     let kept_value = old.read().expect("read").load::<Resource<Message>>(kept).expect("load").expect("stored").value;
     let dropped = message("dropped", ConsumerKind::AgentSession, Relation::System).with_state(State::new(
@@ -128,7 +128,7 @@ fn a_store_from_before_a_guarded_state_opens_with_it() {
 #[test]
 fn widening_a_table_with_a_dangling_row_is_refused() {
     let older = narrowed(registry().expect("registry"), &[("message", "state", "dr")]);
-    let mut old = Store::open(Connection::open_in_memory().expect("SQLite"), HOME, older).expect("old store");
+    let mut old = Store::in_memory(HOME, older).expect("old store");
     insert(&mut old, &message("first", ConsumerKind::AgentSession, Relation::System)).expect("session message");
     let conn = old.into_connection();
     conn.execute_batch("PRAGMA foreign_keys = OFF; UPDATE message SET id = id + 1000;").expect("dangle the row");
@@ -149,7 +149,7 @@ async fn a_table_missing_a_defaulted_column_and_a_code_is_widened() {
 
     let current = defaulted(convoy_registry().expect("registry"), "convoy", "priority");
     let older = narrowed(current.clone(), &[("convoy", "state", "ab")]);
-    let store = Arc::new(StoreHandle::new(Store::open(Connection::open_in_memory().expect("SQLite"), HOME, older).expect("old store")));
+    let store = Arc::new(StoreHandle::new(Store::in_memory(HOME, older).expect("old store")));
     let home = Home::<Convoy, _>::with_log(HOME, StoreLog::new(Arc::clone(&store))).expect("convoy home");
     let project: Address = "project:fleet".parse().expect("project");
     let owner = SeatName::new("governor", "");
@@ -209,9 +209,7 @@ async fn a_store_holding_convoy_quotas_opens_and_drops_them() {
     use flotilla_state_machines::{machines::convoy::*, Home};
     use std::{collections::BTreeMap, sync::Arc};
 
-    let store = Arc::new(StoreHandle::new(
-        Store::open(Connection::open_in_memory().expect("SQLite"), HOME, registry().expect("registry")).expect("store"),
-    ));
+    let store = Arc::new(StoreHandle::new(Store::in_memory(HOME, registry().expect("registry")).expect("store")));
     let home = Home::<Convoy, _>::with_log(HOME, StoreLog::new(Arc::clone(&store))).expect("convoy home");
     let project: Address = "project:fleet".parse().expect("project");
     let owner = SeatName::new("governor", "");
@@ -292,7 +290,7 @@ INSERT INTO "convoy_quota" SELECT "convoy"."id", "strings"."id", 2 FROM "convoy"
 /// The store an older build left: one `message` written by this build, then `column` dropped
 /// from its table, so the row reads as a build before the column stored it.
 fn predating(kinds: KindRegistry, column: &str) -> (Connection, Resource<Message>, flotilla_schema_sqlite::ResourceId) {
-    let mut store = Store::open(Connection::open_in_memory().expect("SQLite"), HOME, kinds).expect("store");
+    let mut store = Store::in_memory(HOME, kinds).expect("store");
     let id = insert(&mut store, &message("earlier", ConsumerKind::AgentSession, Relation::System)).expect("written");
     let earlier = store.read().expect("read").load::<Resource<Message>>(id).expect("load").expect("written").value;
     let conn = store.into_connection();
@@ -492,9 +490,7 @@ async fn an_agent_session_table_predating_whom_it_works_for_keeps_every_row() {
 
     let world = MemoryAgentSessionWorld::default();
     let names = ["ended#1", "coder#1", "reviewer#2"];
-    let store = Arc::new(StoreHandle::new(
-        Store::open(Connection::open_in_memory().expect("SQLite"), HOME, registry().expect("registry")).expect("store"),
-    ));
+    let store = Arc::new(StoreHandle::new(Store::in_memory(HOME, registry().expect("registry")).expect("store")));
     // Written through the log alone: a home reads the store's views, which would hold the store open.
     let scratch = Home::<AgentSession>::new(HOME).expect("scratch home");
     let made = names.map(|name| scratch.create(name, agent_session_request().into(), &world, Timestamp(1)).expect("session").resource);

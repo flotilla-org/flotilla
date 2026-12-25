@@ -6,6 +6,7 @@ use std::{
     sync::Arc,
 };
 
+use flotilla_engine_store::store::{Store, StoreHandle};
 use flotilla_engine_store::StoreLog;
 use flotilla_provisioning::stored::manifest_root::{
     self as stored, Act, Applied, ManifestRoot, Outcome, Rebind, RequestResolution, Resolve, Retire, RootRequest, SourceFailed, Suspend,
@@ -13,11 +14,10 @@ use flotilla_provisioning::stored::manifest_root::{
 };
 use flotilla_resources::CharterSource;
 use flotilla_schema::{Kind, Timestamp};
-use flotilla_schema_sqlite::{Store, StoreHandle};
 use flotilla_state_machines::{Home, Resource};
 
 fn open() -> Store {
-    Store::open(rusqlite::Connection::open_in_memory().expect("memory"), "home", stored::registry().expect("registry")).expect("open")
+    Store::in_memory("home", stored::registry().expect("registry")).expect("open")
 }
 
 // Behaviour (ADR 0064 storage): every edge's writes reach the store. After each edge, the root the

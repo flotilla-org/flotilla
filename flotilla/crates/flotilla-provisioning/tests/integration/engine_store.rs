@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use flotilla_engine_store::store::{Store, StoreHandle};
 use flotilla_engine_store::StoreLog;
 use flotilla_provisioning::{
     engine::{clones::request_of, LifecycleHome, Lifecycles, Step},
@@ -10,7 +11,6 @@ use flotilla_provisioning::{
 };
 use flotilla_resources::CloneSpec;
 use flotilla_schema::{KindRegistry, Timestamp};
-use flotilla_schema_sqlite::{Store, StoreHandle};
 use flotilla_state_machines::{machines::lifecycle::LifecycleState, Cause, CauseCategory, Outcome};
 
 const HOME: &str = "home";

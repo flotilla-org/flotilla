@@ -157,6 +157,8 @@ pub enum SubCommand {
         #[command(subcommand)]
         command: ArtifactSubCommand,
     },
+    /// Read this host's stored records and their history as JSON, whether or not its daemon runs
+    Store(StoreArgs),
     /// Read ended engine resources archived to the object store
     Archive {
         #[command(subcommand)]
@@ -260,6 +262,16 @@ pub struct TableArgs {
 #[derive(clap::Args, Debug, Default, PartialEq, Eq)]
 pub struct ValidateArgs {
     /// `flotillad validate`'s arguments: a path, --from-daemon or --from-store, and the rest
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+    pub args: Vec<std::ffi::OsString>,
+}
+
+/// `flotilla store`'s arguments, handed to flotillad as they are: only the daemon's binary reads its
+/// store.
+#[derive(clap::Args, Debug, Default, PartialEq, Eq)]
+#[command(disable_help_flag = true)]
+pub struct StoreArgs {
+    /// show [<kind>/<name>], or log <kind>/<name>
     #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     pub args: Vec<std::ffi::OsString>,
 }
@@ -880,7 +892,7 @@ impl SubCommand {
     pub fn acts_on_a_fleet(&self) -> bool {
         match self {
             Self::Fleet { command } => command.is_none(),
-            Self::Resource { command: ResourceSubCommand::Validate(_) } => false,
+            Self::Resource { command: ResourceSubCommand::Validate(_) } | Self::Store(_) => false,
             Self::Table(args) => !asks_for_help(&args.args),
             Self::Mcp(args) => !asks_for_help(&args.args),
             Self::Daemon(_)

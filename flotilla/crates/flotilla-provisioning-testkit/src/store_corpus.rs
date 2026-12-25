@@ -32,11 +32,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use flotilla_engine_store::store::{CarriedEntry, ResourceId, Snapshot, Store, TableHeader};
 use flotilla_schema::{
     Cause, Change, ChangeHeader, ChangeItem, Code, ColumnDef, ColumnType, Effect, Event, Hash, Identity, KindCode, KindRegistry, Named,
     Row, Rows, Step, TableSet, Value,
 };
-use flotilla_schema_sqlite::{CarriedEntry, ResourceId, Snapshot, Store, TableHeader};
 use serde::{
     de::{self, MapAccess, SeqAccess, Visitor},
     ser::{SerializeMap, SerializeSeq},

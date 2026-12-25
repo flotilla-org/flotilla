@@ -9,12 +9,12 @@ use flotilla_charter::ops_entry::{MATERIALIZED_PROJECT_ANNOTATION, SOURCE_COMMIT
 use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
 use flotilla_dummy_fleet::catalog::{self, CrewMix, DUMMY_FULFILMENT_KIND};
 use flotilla_engine_convoys::convoys::Convoys;
+use flotilla_engine_store::stream::Service;
 use flotilla_protocol::{commands::CommandValue, CommandAction, QueryId, ResultSet, StandingRoleHold, StandingRoleRow};
 use flotilla_resources::{
     convoy_reads::ConvoyRead, ConvoyEnsure, ConvoyEnsureSpec, ConvoyPhase, Forge, Project, ProjectRepositorySpec, WorkflowTemplate,
 };
 use flotilla_schema::Timestamp;
-use flotilla_schema_sqlite::stream::Service;
 use flotilla_state_machines::{
     machines::convoy::{Abandon, AbandonCause, SeatName},
     Ref,
