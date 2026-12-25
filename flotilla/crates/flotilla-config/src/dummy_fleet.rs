@@ -76,6 +76,9 @@ pub struct DummyTerminalConfig {
     /// a retried delivery goes through.
     #[serde(default, deserialize_with = "deserialize_rate")]
     pub refusal_rate: f64,
+    /// How long a submission takes to be accepted.
+    #[serde(default)]
+    pub accept_delay_ms: u64,
     /// Where the environments' cleat daemons keep their runtime, in place of `/run/cleat`: a
     /// daemon's socket is `<runtime_root>/<daemon>/socket`, which a test may serve.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -139,6 +142,12 @@ pub struct DummyAgentConfig {
     /// How long a crew's Claude Code takes from its launch to starting its session, its first hook.
     #[serde(default)]
     pub session_start_delay_ms: u64,
+    /// How many of the first turns typed to a crew once it has its launch prompt its harness drops.
+    #[serde(default)]
+    pub dropped_turns: u32,
+    /// Whether a crew's hooks never reach the daemon.
+    #[serde(default)]
+    pub hooks_unheard: bool,
     /// How long a crew waits before retrying a refused command, doubling per attempt within
     /// the turn, as an agent retrying a command does.
     #[serde(default = "default_retry_backoff_ms")]
@@ -219,6 +228,8 @@ impl Default for DummyAgentConfig {
             turn_delay_ms: default_turn_delay_ms(),
             turn_delay_spread_ms: 0,
             session_start_delay_ms: 0,
+            dropped_turns: 0,
+            hooks_unheard: false,
             retry_backoff_ms: default_retry_backoff_ms(),
             stall_rate: 0.0,
             fail_rate: 0.0,

@@ -28,8 +28,9 @@ use tokio::{sync::mpsc, task::JoinHandle};
 
 use crate::{
     adapter::{DUMMY_SCRIPT_ENV, SCREEN_IDLE, SCREEN_WORKING},
-    crew::{Crew, CrewIdentity, CrewScript},
+    crew::{Crew, CrewIdentity, CrewScript, GivenTurn},
     fleet::{Counter, DummyFleet},
+    link::CrewLink,
     state::{Event, LaunchedCrew, Outcome},
 };
 
@@ -44,14 +45,17 @@ pub(crate) struct DummySession {
     command: String,
     cwd: ExecutionEnvironmentPath,
     working: AtomicBool,
+    /// Whether its harness has submitted its launch prompt: until then it shows an empty composer
+    /// and drops what is typed to it, as Claude Code does (#5489).
+    briefed: AtomicBool,
     /// Whether its harness stopped at a usage limit: it waits at a prompt for a person, so text
     /// typed to it starts no work.
     limited: AtomicBool,
     /// The crew it hosts, as the state file names it.
     launched: Option<LaunchedCrew>,
-    turns: Option<mpsc::UnboundedSender<String>>,
+    turns: Option<mpsc::UnboundedSender<GivenTurn>>,
     /// The crew's end of `turns`, until the crew runs.
-    receiver: Mutex<Option<mpsc::UnboundedReceiver<String>>>,
+    receiver: Mutex<Option<mpsc::UnboundedReceiver<GivenTurn>>>,
     record: Mutex<CrewRecord>,
     crew: Mutex<Option<JoinHandle<()>>>,
 }
@@ -62,6 +66,8 @@ pub(crate) struct DummySession {
 pub(crate) struct CrewRecord {
     pub(crate) turns: Vec<DeliveredTurn>,
     pub(crate) outcomes: Vec<Outcome>,
+    /// How many turns its harness has dropped since it had its launch prompt.
+    dropped: u32,
 }
 
 /// A turn delivered to a session: its text, and the key it was sent with and when it was
@@ -71,6 +77,8 @@ pub(crate) struct DeliveredTurn {
     pub(crate) text: String,
     pub(crate) key: Option<String>,
     pub(crate) at_unix_ms: u64,
+    pub(crate) dropped: bool,
+    pub(crate) queued_at: Option<i64>,
 }
 
 impl DummySession {
@@ -85,6 +93,7 @@ impl DummySession {
             cwd,
             // A launched crew works on its launch prompt before it first idles.
             working: AtomicBool::new(launched.is_some()),
+            briefed: AtomicBool::new(false),
             limited: AtomicBool::new(false),
             turns: launched.is_some().then_some(sender),
             receiver: Mutex::new(launched.is_some().then_some(receiver)),
@@ -100,10 +109,12 @@ impl DummySession {
 
     /// Queue a turn a previous process delivered.
     pub(crate) fn restore_turn(&self, turn: DeliveredTurn) {
-        if let Some(turns) = &self.turns {
-            let _ = turns.send(turn.text.clone());
+        if let Some(turns) = self.turns.as_ref().filter(|_| !turn.dropped) {
+            let _ = turns.send(GivenTurn { text: turn.text.clone(), queued_at: turn.queued_at });
         }
-        self.record().turns.push(turn);
+        let mut record = self.record();
+        record.dropped += u32::from(turn.dropped);
+        record.turns.push(turn);
     }
 
     /// When the session accepted a turn sent with `key`, if it did.
@@ -129,6 +140,10 @@ impl DummySession {
 
     pub(crate) fn set_working(&self, working: bool) {
         self.working.store(working, Ordering::Release);
+    }
+
+    pub(crate) fn take_input(&self) {
+        self.briefed.store(true, Ordering::Release);
     }
 
     /// Its harness stopped at a usage limit: it is idle, whatever is typed to it from here.
@@ -228,6 +243,7 @@ impl DummySessions {
         crew: Option<LaunchedCrew>,
     ) {
         let session = DummySession::new(&name, &environment, command, cwd, crew);
+        session.take_input();
         self.lock().insert(name, Arc::new(session));
     }
 
@@ -269,6 +285,8 @@ impl DummySessions {
                 text: turn.text.clone(),
                 key: turn.key.clone(),
                 at_unix_ms: turn.at_unix_ms,
+                dropped: turn.dropped,
+                queued_at: turn.queued_at,
             }));
             events.extend(record.outcomes.iter().map(|outcome| Event::Acted { session: name.clone(), outcome: outcome.clone() }));
         }
@@ -510,7 +528,7 @@ impl TerminalPool for DummyTerminalPool {
         if let Some(reason) = self.refusal() {
             return Err(reason);
         }
-        self.accept(session_name, text, None)
+        self.accept(session_name, text, None, None)
     }
 
     /// A keyed send, as cleat's (cleat#411): a key the session already accepted writes nothing
@@ -523,7 +541,12 @@ impl TerminalPool for DummyTerminalPool {
         if let Some(reason) = self.refusal() {
             return Ok(TerminalSubmission::Refused(reason));
         }
-        self.accept(session_name, text, Some(key))?;
+        tokio::time::sleep(std::time::Duration::from_millis(self.fleet.config.terminal.accept_delay_ms)).await;
+        let queued_at = match self.own(session_name).filter(|session| session.working() && !self.drops(session)) {
+            Some(session) => self.queue(&session).await,
+            None => None,
+        };
+        self.accept(session_name, text, Some(key), queued_at)?;
         Ok(TerminalSubmission::Submitted { keyed: true })
     }
 }
@@ -544,28 +567,53 @@ impl DummyTerminalPool {
         Some("not-matched: composer[value=''] did not match\n".into())
     }
 
-    fn accept(&self, session_name: &str, text: &str, key: Option<&str>) -> Result<(), String> {
+    /// Whether `session`'s harness drops what is typed to it now.
+    fn drops(&self, session: &DummySession) -> bool {
+        !session.briefed.load(Ordering::Acquire) || session.record().dropped < self.fleet.config.agent.dropped_turns
+    }
+
+    /// `session`'s harness queues a prompt behind the turn under way: when.
+    async fn queue(&self, session: &DummySession) -> Option<i64> {
+        let identity = CrewIdentity::from(session.launched.as_ref()?);
+        let cwd = session.cwd().as_path().display().to_string();
+        let link = CrewLink { fleet: &self.fleet, environment: &session.environment, identity: &identity, cwd: &cwd, request_key: None };
+        let queued = link.transcribe_queued().await;
+        queued.inspect_err(|error| tracing::debug!(session = %session.name, %error, "dummy crew transcript not written")).ok()
+    }
+
+    fn accept(&self, session_name: &str, text: &str, key: Option<&str>, queued_at: Option<i64>) -> Result<(), String> {
         let session = self.own(session_name).ok_or_else(|| format!("dummy session {session_name} is not running"))?;
         let turns = session.turns.as_ref().ok_or_else(|| format!("dummy session {session_name} hosts no crew"))?;
         if turns.is_closed() {
             return Err(format!("dummy crew in {session_name} has stopped"));
         }
+        let dropped = self.drops(&session);
         // The crew shows working from the moment its turn is accepted, as a
         // harness does once its composer submits; one stopped at a usage limit starts nothing.
-        session.set_working(!session.limited.load(Ordering::Acquire));
+        if !dropped {
+            session.set_working(!session.limited.load(Ordering::Acquire));
+        }
         let turn = DeliveredTurn {
             text: text.into(),
             key: key.map(str::to_owned),
             at_unix_ms: u64::try_from(flotilla_resources::clock::now().timestamp_millis()).unwrap_or_default(),
+            dropped,
+            queued_at,
         };
         self.fleet.record(&Event::Turn {
             session: session_name.into(),
             text: turn.text.clone(),
             key: turn.key.clone(),
             at_unix_ms: turn.at_unix_ms,
+            dropped,
+            queued_at,
         });
         session.record().turns.push(turn);
-        turns.send(text.to_string()).map_err(|_| format!("dummy crew in {session_name} has stopped"))?;
+        if dropped {
+            session.record().dropped += u32::from(session.briefed.load(Ordering::Acquire));
+        } else {
+            turns.send(GivenTurn { text: text.to_string(), queued_at }).map_err(|_| format!("dummy crew in {session_name} has stopped"))?;
+        }
         self.fleet.count(Counter::TurnsReceived);
         Ok(())
     }

@@ -148,10 +148,10 @@ impl CrewLink<'_> {
     /// Appends a turn's line as Claude Code 2.1.337 writes one: a prompt the crew was given as a
     /// `user` line whose content is its text, what it said back as an `assistant` line of one
     /// text block.
-    pub(crate) async fn transcribe_turn(&self, speaker: Speaker, text: &str) -> Result<(), String> {
+    pub(crate) async fn transcribe_turn(&self, speaker: Speaker, text: &str, queued_at: Option<i64>) -> Result<(), String> {
         let session = self.identity.harness_session_id();
         let timestamp = flotilla_resources::clock::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-        let line = match speaker {
+        let mut line = match speaker {
             Speaker::User => serde_json::json!({
                 "type": "user", "sessionId": session, "cwd": self.cwd, "timestamp": timestamp,
                 "message": { "role": "user", "content": text },
@@ -161,7 +161,22 @@ impl CrewLink<'_> {
                 "message": { "role": "assistant", "content": [{ "type": "text", "text": text }] },
             }),
         };
+        if let Some(queued_at) = queued_at {
+            line["promptSource"] = "queued".into();
+            line["sentAtMs"] = queued_at.into();
+        }
         self.append_transcript(line).await
+    }
+
+    /// Appends the line Claude Code writes as it queues a prompt behind one whose hooks still run,
+    /// which has no text: when it says that was.
+    pub(crate) async fn transcribe_queued(&self) -> Result<i64, String> {
+        let now = flotilla_resources::clock::now();
+        let timestamp = now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+        let session = self.identity.harness_session_id();
+        let line = serde_json::json!({ "type": "queue-operation", "operation": "enqueue", "timestamp": timestamp, "sessionId": session });
+        self.append_transcript(line).await?;
+        Ok(now.timestamp_millis())
     }
 
     async fn append_transcript(&self, line: serde_json::Value) -> Result<(), String> {

@@ -75,4 +75,8 @@ impl SessionLogs for Dummy {
     fn latest(&self) -> &'static dyn SessionLog {
         ClaudeCode.latest()
     }
+
+    fn records_prompts(&self) -> bool {
+        ClaudeCode.records_prompts()
+    }
 }

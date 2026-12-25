@@ -161,6 +161,7 @@ fn run_crew_session(daemon: &Arc<InProcessDaemon>, agent: &flotilla_resources::t
         session,
         &flotilla_resources::terminal_records::TerminalLaunchFacts { agent: Some(agent.clone()), ..Default::default() },
     );
+    daemon.crew_progress().working(launch);
 }
 
 fn runtime_state(
