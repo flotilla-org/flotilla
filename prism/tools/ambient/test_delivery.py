@@ -1,4 +1,5 @@
 """Exercise two explicitly supplied local records. Run as in README.md."""
+from contextlib import contextmanager
 import io
 import json
 import os
@@ -102,6 +103,34 @@ def failed_replacement(first, second):
         print("wrong engine restored the prior approved release")
 
 
+def bounded_recovery(first, second):
+    # Lose the candidate after replacement, then lose the restored publisher.
+    # Keep operator input open throughout so EOF cannot mask either failure.
+    start = delivery.launch
+    launched = []
+    args = SimpleNamespace(approve=first, candidate=second, recover_once=True,
+                           endpoint=f"loom-loss-{os.getpid()}")
+
+    @contextmanager
+    def lose_after_start(key, endpoint):
+        assert len(launched) < 3, "unbounded producer recovery"
+        with start(key, endpoint) as child:
+            launched.append(key)
+            if len(launched) > 1:
+                child.kill()
+                child.wait(timeout=5)
+            yield child
+
+    read, write = os.pipe()
+    with os.fdopen(write, 'wb') as operator, os.fdopen(read) as commands, \
+            patch.object(sys, 'stdin', commands), patch.object(delivery, 'launch', lose_after_start):
+        operator.write(b'replace\n')
+        operator.flush()
+        assert delivery.run(args) == 2
+    assert launched == [first, second, first]
+    print("restored the approved release once and stopped after the second loss")
+
+
 def simultaneous_loss():
     # If a buffered command or EOF coincides with child loss, process the
     # operator decision first. Never turn revocation into a fresh launch.
@@ -129,3 +158,4 @@ if __name__ == "__main__":
         check_grant(first, second, close)
         check_grant(first, second, close, monitor=True)
     simultaneous_loss()
+    bounded_recovery(first, second)

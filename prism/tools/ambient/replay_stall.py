@@ -11,19 +11,8 @@ import tempfile
 import time
 
 from delivery import launch, preflight
-from replay_metal import metal, sample, request, walk, seed, window
-
-
-def expect(owner, kind, generation):
-    data = bytearray()
-    while len(data) < 2:
-        part = owner.recv(2-len(data))
-        if not part:
-            raise EOFError("lease closed mid-event")
-        data.extend(part)
-    print("event", chr(data[0]), data[1], flush=True)
-    if data != kind.encode() + bytes([generation]):
-        raise RuntimeError(f"expected {kind} for generation {generation}")
+from replay_host import expect, sample, request, walk, seed, window
+from replay_metal import metal
 
 
 def quiet(owner, seconds):
