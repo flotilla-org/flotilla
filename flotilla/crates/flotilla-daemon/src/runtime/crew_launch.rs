@@ -178,7 +178,7 @@ pub(super) async fn complete_brief(
         brief.push_str(&card);
     }
     let (engine, reads) = (state.daemon.convoy_engine_path(), state.daemon.lifecycle_reads());
-    match kept_promises(&cards, &engine, reads.as_ref(), namespace, convoy, &crew.vessel.name, crew.seat.role).await {
+    match kept_promises(&engine, reads.as_ref(), convoy, &crew.vessel.name, crew.seat.role) {
         Ok(Some(kept)) => {
             brief.push_str("\n\n");
             brief.push_str(&kept);

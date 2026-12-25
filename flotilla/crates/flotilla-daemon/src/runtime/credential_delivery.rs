@@ -443,11 +443,9 @@ impl CredentialDelivery {
         if told == self.told {
             return;
         }
-        let reads = self.state.daemon.resource_reads();
         match reconcile_credential_refresh_attention_in(
             &*self.state.daemon.attentions(),
             self.state.daemon.lifecycle_reads().as_ref(),
-            &*reads.keyed::<flotilla_resources::Convoy>(),
             &self.namespace,
             &failing,
         )

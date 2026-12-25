@@ -52,19 +52,19 @@ async fn agent_launch_reads_grants_from_its_own_vessel_pin() {
     ]);
     // Admitted with each vessel's pin and the convoy's own placement, as admission freezes them.
     let mut convoy = flotilla_engine_convoys_testkit::convoy(
-        NAMESPACE,
         "demo",
         ConvoySpec::builder().project_ref(NAMESPACE.into()).workflow_ref("workflow".to_string()).build(),
-        ConvoyStatus { placement_decision: Some(decision("broad")), ..single_agent("coder") },
+        single_agent("coder"),
     );
-    convoy
-        .metadata
-        .annotations
-        .insert(flotilla_resources::VESSEL_PLACEMENTS_ANNOTATION.to_string(), serde_json::to_string(&pins).expect("pins serialize"));
+    convoy.admission.placement_decision = Some(decision("broad"));
+    convoy.admission.vessel_placements = pins;
     let launch = home.convoys.launch(convoy).await;
     let vessel = home.engine.engine.vessels.request(&launch, "ops", "host");
     let context = flotilla_resources::TerminalCrewContext { namespace: NAMESPACE.to_string(), convoy: launch.clone(), vessel_ref: vessel };
-    assert_eq!(fulfilment_grants_for_terminal(&crate::kind_reads::card_records(&surface), &context).await, Some(restricted));
+    assert_eq!(
+        fulfilment_grants_for_terminal(&crate::kind_reads::card_records(&surface), home.convoys.reads().as_ref(), &context).await,
+        Some(restricted)
+    );
 }
 
 #[tokio::test(start_paused = true)]

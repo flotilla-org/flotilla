@@ -5,9 +5,9 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use flotilla_messaging::QuestionStanding;
 use flotilla_resources::{
+    convoy_reads::ConvoyRead,
     promises::{artifact_reference_name, PromiseKind, PromiseState},
-    Artifact, Convoy, ConvoyPhase, ResourceError, ResourceObject, StallCause, StallEvidenceSource, StallRung, StallSupervisor,
-    StalledCondition,
+    Artifact, ConvoyPhase, ResourceError, StallCause, StallEvidenceSource, StallRung, StallSupervisor, StalledCondition,
 };
 use flotilla_store::kind_ports::KindKeyed;
 use serde::Serialize;
@@ -44,13 +44,13 @@ pub struct StartingSeat {
 
 /// The seat whose session started `convoy`, when one did: a person's or an ensure's start names
 /// none.
-pub fn starting_seat(convoy: &ResourceObject<Convoy>) -> Option<StartingSeat> {
-    let starter = convoy.spec.started_by.as_ref()?;
+pub fn starting_seat(convoy: &ConvoyRead) -> Option<StartingSeat> {
+    let starter = convoy.launch.started_by.as_ref()?;
     let session: flotilla_address::Address = starter.session.parse().ok()?;
     let parent = session.get(flotilla_address::Kind::Convoy)?;
     let role = session.get(flotilla_address::Kind::Role)?;
     // A convoy never reports to itself.
-    (parent != convoy.metadata.name).then(|| StartingSeat { convoy: parent.to_owned(), role: role.to_owned() })
+    (parent != convoy.name()).then(|| StartingSeat { convoy: parent.to_owned(), role: role.to_owned() })
 }
 
 /// What a started convoy has come to, as its record says.
@@ -103,12 +103,7 @@ pub trait QuestionMessages: Send + Sync {
     /// Where `question` of `convoy` stands: waiting in the escalation the stall recorded, or in
     /// the stall-judge's message about the asking seat; answered (#5152); or in no message this
     /// home's replica holds.
-    async fn standing(
-        &self,
-        namespace: &str,
-        convoy: &ResourceObject<Convoy>,
-        question: &ChildQuestion,
-    ) -> Result<QuestionStanding, String>;
+    async fn standing(&self, namespace: &str, convoy: &ConvoyRead, question: &ChildQuestion) -> Result<QuestionStanding, String>;
 
     /// A signal when such a message may have come or gone without its convoy changing; none when
     /// the convoy's own changes say so.
@@ -133,24 +128,21 @@ pub struct ReportText {
 
 impl ChildState {
     /// What `convoy`'s record says it has come to.
-    pub fn of(convoy: &ResourceObject<Convoy>) -> Result<Self, String> {
+    pub fn of(convoy: &ConvoyRead) -> Result<Self, String> {
         // Its address as its start answered it: its role in its project.
-        let address = flotilla_address::Address::project(&convoy.spec.project_ref)
-            .and_then(|project| project.child(flotilla_address::Kind::Convoy, &convoy.spec.role))
-            .map_err(|error| format!("convoy `{}`: {error}", convoy.metadata.name))?;
-        let called = convoy.spec.title.clone().filter(|title| !title.trim().is_empty()).unwrap_or_else(|| convoy.spec.role.clone());
-        let status = convoy.status.as_ref();
-        let phase = status.map(|status| status.phase).unwrap_or_default();
-        let finished_at = status.and_then(|status| status.finished_at);
+        let address = flotilla_address::Address::project(&convoy.launch.project)
+            .and_then(|project| project.child(flotilla_address::Kind::Convoy, convoy.role()))
+            .map_err(|error| format!("convoy `{}`: {error}", convoy.name()))?;
+        let title = convoy.launch.title.clone().filter(|title| !title.trim().is_empty());
+        let called = title.unwrap_or_else(|| convoy.role().to_owned());
+        let (phase, finished_at) = (convoy.phase, convoy.finished_at());
         let oldest = |waits: fn(&StalledCondition) -> bool| {
-            let status = status?;
-            status
-                .stalls
-                .iter()
+            convoy
+                .stalls()
                 .filter(|stall| waits(stall))
                 .filter_map(|stall| {
                     let (work, role) = stall.seat()?;
-                    let text = stall.report(status).map_or_else(|| stall.evidence.clone(), str::to_owned);
+                    let text = convoy.stall_report(stall).map_or_else(|| stall.evidence.clone(), str::to_owned);
                     let message = stall.supervision_message.as_ref().map(|message| message.name.clone());
                     Some(ChildQuestion {
                         seat: format!("{work}/{role}"),
@@ -166,30 +158,26 @@ impl ChildState {
         let question = oldest(|stall| stall.source == StallEvidenceSource::Crew);
         let judged =
             oldest(|stall| stall.source != StallEvidenceSource::Crew && stall.rung == StallRung::Operator && stall.supervision_exhausted);
-        let refusal = status.and_then(|status| {
-            status.stalls.iter().find(|stall| stall.cause == Some(StallCause::Capacity)).map(|stall| stall.evidence.clone())
-        });
-        let report = status.and_then(|status| {
-            status.promises.values().flat_map(|crew| crew.values()).flatten().find_map(|promise| {
-                let kept = promise.kind == PromiseKind::Report && promise.state == PromiseState::Kept;
-                let submission = promise.submissions.last().filter(|_| kept)?;
-                Some(KeptReport { artifact: artifact_reference_name(&submission.reference).to_owned() })
-            })
+        let refusal = convoy.stalls().find(|stall| stall.cause == Some(StallCause::Capacity)).map(|stall| stall.evidence.clone());
+        let report = convoy.promises().find_map(|promise| {
+            let kept = promise.kind == PromiseKind::Report && promise.state == PromiseState::Kept;
+            let submission = promise.submissions.last().filter(|_| kept)?;
+            Some(KeptReport { artifact: artifact_reference_name(&submission.reference).to_owned() })
         });
         Ok(Self {
             convoy: address.to_string(),
             called,
             phase,
-            ended: phase.is_terminal() && finished_at.is_some(),
-            message: status.and_then(|status| {
-                // Its end records why it failed, a moment after its work's failure shows it Failed.
-                let failed = || (phase == ConvoyPhase::Failed).then(|| failed_work_reason(status));
-                status.message.clone().or_else(failed)
-            }),
+            ended: convoy.launch.ended.is_some(),
+            // Its end records why it failed, a moment after its work's failure shows it Failed.
+            message: convoy
+                .message()
+                .map(str::to_owned)
+                .or_else(|| (phase == ConvoyPhase::Failed && convoy.launch.ended.is_none()).then(|| failed_work_reason(convoy))),
             finished_at,
-            question: question.filter(|_| !phase.is_terminal()),
-            judged: judged.filter(|_| !phase.is_terminal()),
-            refusal: refusal.filter(|_| !phase.is_terminal()),
+            question,
+            judged,
+            refusal,
             report,
         })
     }

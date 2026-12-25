@@ -2,6 +2,7 @@
 //! never one a change request or a checkout already holds, and an explicit `--branch` that one
 //! holds is refused there, naming it, rather than admitted only to fail at its checkout.
 
+use flotilla_resources::convoy_reads::ConvoyRead;
 use std::{collections::BTreeSet, sync::Arc};
 
 use flotilla_daemon_testkit::daemon::{ForgeTransport, TestDaemon};
@@ -10,7 +11,7 @@ use flotilla_fake_forge::recorded::ManualClock;
 use flotilla_fake_forge::{FakeForge, ForgeSettings, InProcessClient, NewIssue, NewPull, RepoRef};
 use flotilla_protocol::{commands::CommandValue, CommandAction, ConvoyAutoAttach, ConvoyStartIntent, IssueSelector};
 use flotilla_resources::{
-    Convoy, ConvoyPhase, CredentialConsumer, CredentialLifecycle, CredentialSource, CredentialSpec, CredentialSpecSpec, Forge, ForgeKind,
+    ConvoyPhase, CredentialConsumer, CredentialLifecycle, CredentialSource, CredentialSpec, CredentialSpecSpec, Forge, ForgeKind,
     ForgeSpec, IssueSourceBindingSpec, Project, ProjectRepositorySpec, ProjectSpec, Repository, RepositorySpec, ResourceObject,
 };
 
@@ -95,9 +96,9 @@ impl Lab {
 
     /// The branch of the convoy of role `name`.
     async fn branch_of(&self, name: &str) -> String {
-        let convoys = self.daemon.list::<Convoy>().await;
-        let convoy = convoys.into_iter().find(|convoy| convoy.spec.role == name).unwrap_or_else(|| panic!("no convoy {name}"));
-        convoy.spec.r#ref.expect("a branch")
+        let convoys = self.daemon.convoys();
+        let convoy = convoys.into_iter().find(|convoy| convoy.role() == name).unwrap_or_else(|| panic!("no convoy {name}"));
+        convoy.launch.admission.r#ref.expect("a branch")
     }
 
     /// A change request from `branch` into `main`, merged.
@@ -139,8 +140,8 @@ async fn a_second_start_on_an_issue_whose_branch_merged_is_given_a_fresh_branch(
 }
 
 async fn first_name(lab: &Lab) -> String {
-    let convoys = lab.daemon.list::<Convoy>().await;
-    convoys.into_iter().find(|convoy| convoy.spec.role == "first").expect("first convoy").metadata.name
+    let convoys = lab.daemon.convoys();
+    convoys.into_iter().find(|convoy| convoy.role() == "first").expect("first convoy").launch.name
 }
 
 // #4840: an explicit branch a change request was made from is refused at `convoy start`, naming
@@ -149,7 +150,7 @@ async fn first_name(lab: &Lab) -> String {
 async fn an_explicit_branch_a_change_request_holds_is_refused_naming_it() {
     let fleet = TestDaemon::builder().start().await;
     let first = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    fleet.wait("the first convoy landed", in_phase(&first, ConvoyPhase::Landed)).await;
+    fleet.wait_convoy("the first convoy landed", in_phase(&first, ConvoyPhase::Landed)).await;
     // Its coder's change request, merged, came from the branch its crew worked on.
     let merged = format!("dummy/{first}/coder");
     let CommandAction::ConvoyStart { mut intent } = catalog::dispatch("second", CrewMix::Coder.workflow_name(), DUMMY_FULFILMENT_KIND)
@@ -160,7 +161,7 @@ async fn an_explicit_branch_a_change_request_holds_is_refused_naming_it() {
     let refused = fleet.execute(CommandAction::ConvoyStart { intent }).await;
     let CommandValue::Error { message } = refused else { panic!("a colliding branch is refused: {refused:?}") };
     assert!(message.contains(&format!("branch `{merged}`")) && message.contains("merged change request #1"), "{message}");
-    assert!(fleet.list::<Convoy>().await.iter().all(|convoy| convoy.spec.role != "second"), "no convoy was made");
+    assert!(fleet.convoys().iter().all(|convoy| convoy.role() != "second"), "no convoy was made");
 }
 
 // #4840: a convoy that fails after it was admitted stays in `convoy list` with why, once it has
@@ -170,13 +171,13 @@ async fn a_convoy_that_failed_after_admission_stays_listed_with_its_reason() {
     let fleet = TestDaemon::builder().start().await;
     fleet.vendor().refuse_provisioning(true);
     let failed = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    fleet.wait("the convoy failed", in_phase(&failed, ConvoyPhase::Failed)).await;
+    fleet.wait_convoy("the convoy failed", in_phase(&failed, ConvoyPhase::Failed)).await;
     // Its environment, refused, holds it until the vendor answers again; then it retires.
     fleet.vendor().refuse_provisioning(false);
     // Retired, it leaves the convoys' listing, which `convoy list` is drawn from. A read by name
     // still finds a retired launch, so `wait_gone` cannot tell; its log says it retired.
     fleet.wait_logged("convoy", &failed, "Retired").await;
-    assert!(fleet.list::<Convoy>().await.iter().all(|convoy| convoy.metadata.name != failed), "retired, it is not listed");
+    assert!(fleet.convoys().iter().all(|convoy| convoy.launch.name != failed), "retired, it is not listed");
     let CommandValue::FleetList(list) = fleet.execute(CommandAction::QueryFleetList { project: None, crew_id: None, convoy: None }).await
     else {
         panic!("a fleet list");
@@ -186,6 +187,6 @@ async fn a_convoy_that_failed_after_admission_stays_listed_with_its_reason() {
     assert!(row.crew_state.starts_with("failed: ") && row.crew_state.contains("dummy vendor refuses to provision"), "{row:?}");
 }
 
-fn in_phase<'a>(name: &'a str, phase: ConvoyPhase) -> impl Fn(&ResourceObject<Convoy>) -> bool + 'a {
-    move |convoy| convoy.metadata.name == name && convoy.status.as_ref().is_some_and(|status| status.phase == phase)
+fn in_phase<'a>(name: &'a str, phase: ConvoyPhase) -> impl Fn(&ConvoyRead) -> bool + 'a {
+    move |convoy| convoy.launch.name == name && convoy.phase == phase
 }

@@ -15,7 +15,11 @@ use flotilla_engine_messages::{
 use flotilla_messaging::{Intent, IntentReference, QuestionStanding};
 use flotilla_protocol::CommandCaller;
 use flotilla_protocol::{Command, CommandAction, CommandValue, PersonInboxItem, PersonInboxResponse};
-use flotilla_resources::{attentions::Attentions, Convoy, MessageRelation, ResourceObject};
+use flotilla_resources::{
+    attentions::Attentions,
+    convoy_reads::{self, ConvoyRead},
+    MessageRelation,
+};
 use flotilla_state_machines::machines::message::MessageBody;
 use flotilla_state_machines::{machines::message::Message, Resource};
 use flotilla_store::keyed_table::KeyedTable;
@@ -104,13 +108,9 @@ impl InProcessDaemon {
     pub async fn message_send(&self, caller: &CommandCaller, namespace: &str, send: &MessageSend) -> Result<Address, String> {
         let sender = match &caller.crew {
             Some(crew) => {
-                let own = self
-                    .resource_reads()
-                    .keyed::<Convoy>()
-                    .get(&crew.namespace, &crew.convoy)
-                    .await
+                let own = convoy_reads::held(self.lifecycle_reads().as_ref(), &crew.convoy)
                     .map_err(|error| format!("the sending crew's convoy `{}` is not read here: {error}", crew.convoy))?;
-                MessageAttribution::seat(&own.spec.project_ref, &crew.convoy, &crew.role)
+                MessageAttribution::seat(&own.launch.project, &crew.convoy, &crew.role)
             }
             None => MessageAttribution::operator(Some(&caller.recorded())),
         };
@@ -203,14 +203,9 @@ struct QuestionsOnTheEngine(std::sync::Arc<flotilla_engine_messages::MessagePrim
 
 #[async_trait::async_trait]
 impl QuestionMessages for QuestionsOnTheEngine {
-    async fn standing(
-        &self,
-        namespace: &str,
-        convoy: &ResourceObject<Convoy>,
-        question: &ChildQuestion,
-    ) -> Result<QuestionStanding, String> {
+    async fn standing(&self, namespace: &str, convoy: &ConvoyRead, question: &ChildQuestion) -> Result<QuestionStanding, String> {
         let supervisor = question.supervisor.as_ref().map(|supervisor| (supervisor.convoy.as_str(), supervisor.role.as_str()));
-        let seat = (convoy.metadata.name.as_str(), question.role.as_str());
+        let seat = (convoy.name(), question.role.as_str());
         self.0.question_standing(namespace, seat, question.began_at, question.message.as_deref(), supervisor).await
     }
 

@@ -27,8 +27,6 @@ async fn authority_reconciler_wakes_from_replicated_checkout_and_change_request(
         .build();
     // The authority's launch, its work done: Landing.
     let cross_host = landing_launch(&home, "cross-host", spec, ExitDeclaration::standard_table()).await;
-    let convoys = home.listed::<Convoy>();
-
     // The remote host's checkout, which it holds for the authority's launch, inspected there: not
     // landed, its branch associated with change request 1364. The remote's log reaches the
     // authority as a peer's does (#3108).
@@ -108,8 +106,8 @@ async fn authority_reconciler_wakes_from_replicated_checkout_and_change_request(
     // The checkout's inspection names the open change request: the convoy produces it.
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            let status = convoys.get("flotilla", &cross_host).await.expect("convoy").status.expect("status");
-            if status.produces_any(|subject| subject.id == "1364") {
+            let convoy = home.view(&cross_host);
+            if convoy.produces_any(|subject| subject.id == "1364") {
                 break;
             }
             tokio::task::yield_now().await;
@@ -120,7 +118,7 @@ async fn authority_reconciler_wakes_from_replicated_checkout_and_change_request(
     publish(flotilla_resources::ObservedChangeRequestState::Merged).await;
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            if convoys.get("flotilla", &cross_host).await.expect("convoy").status.expect("status").phase == ConvoyPhase::Landed {
+            if home.view(&cross_host).phase == ConvoyPhase::Landed {
                 break;
             }
             tokio::task::yield_now().await;

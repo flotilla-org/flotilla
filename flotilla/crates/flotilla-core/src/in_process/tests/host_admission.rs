@@ -5,11 +5,11 @@ use flotilla_config::ConfigStore;
 use flotilla_protocol::{HostName, PlacementDecision};
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
-    CapabilityNeed, Convoy as ResourceConvoy, ConvoySpec, ConvoyStatus, FulfilmentFacts, FulfilmentGrant, FulfilmentKind,
-    FulfilmentKindSpec, FulfilmentRealisation, HarnessFacts, Host as ResourceHost, HostSpec, HostStatus, InputMeta, WorkflowTemplateSpec,
+    CapabilityNeed, ConvoySpec, FulfilmentFacts, FulfilmentGrant, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, HarnessFacts,
+    Host as ResourceHost, HostSpec, HostStatus, InputMeta, WorkflowTemplateSpec,
 };
 
-use super::support::{create_docker_placement, host_direct_kind, put_host, read_host, test_meta};
+use super::support::{create_docker_placement, held, host_direct_kind, put_host, read_host, test_meta};
 use crate::in_process::InProcessDaemon;
 use crate::testkits::discovery::fake_discovery;
 use flotilla_admission::support::placement_target_host;
@@ -346,12 +346,11 @@ async fn fleet_health_does_not_materialize_convoy_inventory() {
     super::test_engine(&daemon);
     let remote = flotilla_engine_convoys_testkit::EngineHome::open("remote");
     for index in 0..320 {
-        let status = ConvoyStatus { message: Some("x".repeat(30_000)), ..flotilla_engine_convoys_testkit::single_agent("coder") };
         remote
             .admit(
                 &format!("remote-{index}"),
                 ConvoySpec::builder().workflow_ref("scratch".into()).project_ref("flotilla".into()).build(),
-                status,
+                flotilla_engine_convoys_testkit::single_agent("coder"),
             )
             .await;
     }
@@ -502,13 +501,10 @@ async fn ssh_host_owner(temp: &tempfile::TempDir) -> Arc<InProcessDaemon> {
 
 /// Admits convoy `name` on `daemon` with `decision`, as admission records it; returns the launch.
 async fn admit_placed(daemon: &InProcessDaemon, name: &str, decision: PlacementDecision) -> String {
-    super::support::admit(
-        daemon,
-        name,
-        ConvoySpec::builder().workflow_ref("missing".to_string()).project_ref("flotilla".to_string()).build(),
-        ConvoyStatus { placement_decision: Some(decision), ..flotilla_engine_convoys_testkit::single_agent("coder") },
-    )
-    .await
+    let spec = ConvoySpec::builder().workflow_ref("missing".to_string()).project_ref("flotilla".to_string()).build();
+    let mut convoy = flotilla_engine_convoys_testkit::convoy(name, spec, flotilla_engine_convoys_testkit::single_agent("coder"));
+    convoy.admission.placement_decision = Some(decision);
+    super::support::admit_convoy(daemon, convoy).await
 }
 
 // #3793 acceptance: three SSH hosts that each declare `max_vessels = 1`
@@ -770,5 +766,5 @@ async fn all_candidates_full_still_admits_the_convoy() {
     let allocation = third.allocation.as_ref().expect("allocation");
     assert!(allocation.candidates.iter().all(|candidate| !candidate.available), "{allocation:?}");
     assert_eq!(third.kind, "docker-feta", "equal candidates break ties by name");
-    assert!(resources.keyed::<ResourceConvoy>().get("flotilla", &launch).await.is_ok(), "the third convoy is admitted");
+    held(&daemon.lifecycle_reads(), &launch);
 }

@@ -8,6 +8,7 @@
 //! file the launch writes on the host is observable.
 
 use super::*;
+use flotilla_resources::convoy_reads;
 
 use flotilla_orchestration_testkit::InProcessDiscoveryExt;
 
@@ -1168,9 +1169,9 @@ fn rewrite(
 
 /// Ends convoy launch `convoy` at `daemon`'s home, as an operator's abandon ends it.
 async fn end_convoy(daemon: &InProcessDaemon, convoy: &str) {
-    let view = daemon.resource_reads().keyed::<Convoy>().get(NAMESPACE, convoy).await.expect("convoy");
+    let view = convoy_reads::held(daemon.lifecycle_reads().as_ref(), convoy).expect("convoy");
     let engine = daemon.convoy_engine_path();
-    engine.abandon(&view, "operator", "ended").await.expect("convoy ended");
+    engine.abandon(&view.launch, "operator", "ended").await.expect("convoy ended");
 }
 
 /// The requester's current binding, as the account port reads it.

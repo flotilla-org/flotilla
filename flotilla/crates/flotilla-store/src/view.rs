@@ -1,6 +1,5 @@
 //! Indexed list/watch state shared by continuous store consumers.
-//! Authoritative handles and bounded key deltas avoid replica-wide materialization;
-//! see [Convoy workload](../../../docs/implementation-choices/convoy-event-cost.md).
+//! Authoritative handles and bounded key deltas avoid replica-wide materialization.
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -91,14 +90,6 @@ impl<T: Resource> Followed<T> {
     }
 }
 
-fn event_is_local<T: Resource>(event: &ReadWatchEvent<T>) -> bool {
-    match event {
-        ReadWatchEvent::Added(item) | ReadWatchEvent::Modified(item) | ReadWatchEvent::Deleted(item) => {
-            matches!(item.provenance, ResourceProvenance::Local)
-        }
-        ReadWatchEvent::DeletedByName { provenance, .. } => matches!(provenance, ResourceProvenance::Local),
-    }
-}
 fn event_name<T: Resource>(event: &ReadWatchEvent<T>) -> String {
     match event {
         ReadWatchEvent::Added(item) | ReadWatchEvent::Modified(item) | ReadWatchEvent::Deleted(item) => item.object.metadata.name.clone(),
@@ -119,8 +110,6 @@ pub struct ViewState<T: Resource> {
     local_root: Option<NodeId>,
     snapshot: Option<Arc<crate::view_snapshot::SnapshotPartition>>,
     shared_list: std::sync::OnceLock<Arc<ReadResourceList<T>>>,
-    local_objects: ViewObjects<T>,
-    shared_local: std::sync::OnceLock<Arc<Vec<Arc<ReadResourceObject<T>>>>>,
 }
 impl<T: Resource> ViewState<T> {
     pub fn new(local_root: Option<NodeId>) -> Self {
@@ -132,8 +121,6 @@ impl<T: Resource> ViewState<T> {
             local_root,
             snapshot: None,
             shared_list: std::sync::OnceLock::new(),
-            local_objects: BTreeMap::new(),
-            shared_local: std::sync::OnceLock::new(),
         }
     }
     fn key(namespace: &str, name: &str, provenance: &ResourceProvenance) -> String {
@@ -227,7 +214,6 @@ impl<T: Resource> ViewState<T> {
             snapshot.index = self.index.clone();
         }
         self.objects.remove(&key);
-        self.local_objects.remove(&key);
         let identity = (namespace.to_owned(), name.to_owned());
         if let Some(keys) = self.sources.get_mut(&identity) {
             keys.remove(&key);
@@ -238,15 +224,6 @@ impl<T: Resource> ViewState<T> {
     }
     fn apply_source(&mut self, event: ReadWatchEvent<T>) -> Result<(), ResourceError> {
         self.shared_list.take();
-        let local = match &event {
-            ReadWatchEvent::Added(item) | ReadWatchEvent::Modified(item) | ReadWatchEvent::Deleted(item) => {
-                matches!(item.provenance, ResourceProvenance::Local)
-            }
-            ReadWatchEvent::DeletedByName { provenance, .. } => matches!(provenance, ResourceProvenance::Local),
-        };
-        if local {
-            self.shared_local.take();
-        }
         // Release the view's own index handle before mutating it. Only an
         // outstanding immutable snapshot should trigger copy-on-write.
         let snapshots_source_rows = self.snapshots_source_rows();
@@ -275,9 +252,6 @@ impl<T: Resource> ViewState<T> {
                         .insert(key.clone());
                 }
                 let item = Arc::new(item);
-                if matches!(item.provenance, ResourceProvenance::Local) {
-                    self.local_objects.insert(key.clone(), item.clone());
-                }
                 self.objects.insert(key, item);
             }
             ReadWatchEvent::Deleted(item) => {
@@ -472,7 +446,6 @@ pub struct WatchView<T: Resource> {
     flush: tokio::sync::mpsc::Sender<tokio::sync::oneshot::Sender<()>>,
     materialized: Arc<std::sync::atomic::AtomicU64>,
     keys: tokio::sync::broadcast::Sender<Option<String>>,
-    local_keys: tokio::sync::broadcast::Sender<Option<String>>,
 }
 impl<T: Resource> Clone for WatchView<T> {
     fn clone(&self) -> Self {
@@ -483,7 +456,6 @@ impl<T: Resource> Clone for WatchView<T> {
             flush: self.flush.clone(),
             materialized: self.materialized.clone(),
             keys: self.keys.clone(),
-            local_keys: self.local_keys.clone(),
         }
     }
 }
@@ -497,13 +469,6 @@ impl<T: Resource> WatchView<T> {
     /// Number of owned bodies produced by this view's list APIs.
     pub fn materialized_objects(&self) -> u64 {
         self.materialized.load(std::sync::atomic::Ordering::Relaxed)
-    }
-    /// Local bodies are shared separately. Replica events neither invalidate
-    /// this generation nor visit its objects; filtering never walks replicas.
-    pub async fn shared_local_objects(&self) -> Result<Arc<Vec<Arc<ReadResourceObject<T>>>>, ResourceError> {
-        self.flush().await?;
-        let state = self.state.read().await;
-        Ok(state.shared_local.get_or_init(|| Arc::new(state.local_objects.values().cloned().collect())).clone())
     }
     /// The view of `records` in `namespace`, read at home `root`.
     pub async fn start(records: Arc<dyn KindListed<T>>, namespace: &str, root: NodeId) -> Result<Self, ResourceError> {
@@ -522,17 +487,13 @@ impl<T: Resource> WatchView<T> {
         let (flush, mut flush_rx) = tokio::sync::mpsc::channel::<tokio::sync::oneshot::Sender<()>>(16);
         let (keys, _) = tokio::sync::broadcast::channel(1024);
         let worker_keys = keys.clone();
-        let (local_keys, _) = tokio::sync::broadcast::channel(1024);
-        let worker_local_keys = local_keys.clone();
         let task = tokio::spawn(crate::load_metrics::attributed(crate::load_metrics::caller(VIEW_WORKER), async move {
             let mut warnings = RecoveryWarnings::default();
             loop {
                 tokio::select! {
                     event = events.next() => {
-                        let local = event.as_ref().and_then(|event| event.as_ref().ok()).is_some_and(event_is_local);
                         let key = event.as_ref().and_then(|event| event.as_ref().ok()).map(event_name);
                         let recovered = handle_view_event(event, source.as_ref(), &worker_state, &mut events, &mut warnings).await;
-                        if recovered || local { let _ = worker_local_keys.send(if recovered { None } else { key.clone() }); }
                         let _ = worker_keys.send(if recovered { None } else { key });
                     }
                     request = flush_rx.recv() => {
@@ -548,10 +509,8 @@ impl<T: Resource> WatchView<T> {
                                 biased;
                                 () = &mut caught_up => break,
                                 event = events.next() => {
-                                    let local = event.as_ref().and_then(|event| event.as_ref().ok()).is_some_and(event_is_local);
                                     let key = event.as_ref().and_then(|event| event.as_ref().ok()).map(event_name);
                                     let recovered = handle_view_event(event, source.as_ref(), &worker_state, &mut events, &mut warnings).await;
-                                    if recovered || local { let _ = worker_local_keys.send(if recovered { None } else { key.clone() }); }
                                     let _ = worker_keys.send(if recovered { None } else { key });
                                     changed = true;
                                     if recovered {
@@ -562,10 +521,8 @@ impl<T: Resource> WatchView<T> {
                             }
                         }
                         while let Some(event) = (!recovered_early).then(|| events.next().now_or_never()).flatten() {
-                            let local = event.as_ref().and_then(|event| event.as_ref().ok()).is_some_and(event_is_local);
                             let key = event.as_ref().and_then(|event| event.as_ref().ok()).map(event_name);
                             let recovered = handle_view_event(event, source.as_ref(), &worker_state, &mut events, &mut warnings).await;
-                            if recovered || local { let _ = worker_local_keys.send(if recovered { None } else { key.clone() }); }
                             let _ = worker_keys.send(if recovered { None } else { key });
                             changed = true;
                             // A fresh snapshot is a coherent read boundary. Do
@@ -581,7 +538,7 @@ impl<T: Resource> WatchView<T> {
                 tx.send_modify(|revision| *revision = revision.wrapping_add(1));
             }
         }));
-        Ok(Self { state, changes, task: Arc::new(ViewTask(task)), flush, materialized: Arc::default(), keys, local_keys })
+        Ok(Self { state, changes, task: Arc::new(ViewTask(task)), flush, materialized: Arc::default(), keys })
     }
     /// Drain queued events before reading, stopping at a fresh resync snapshot,
     /// once the source has queued every change committed before the call.
@@ -597,9 +554,6 @@ impl<T: Resource> WatchView<T> {
     /// Subscribers re-query; revisions are not a resource event or wire cursor.
     /// Bounded key deltas. None means a replacement snapshot; lagging readers
     /// must reselect their inventory. Bodies remain in the indexed view.
-    pub fn subscribe_local_keys(&self) -> tokio::sync::broadcast::Receiver<Option<String>> {
-        self.local_keys.subscribe()
-    }
     pub fn subscribe_keys(&self) -> tokio::sync::broadcast::Receiver<Option<String>> {
         self.keys.subscribe()
     }
@@ -685,7 +639,7 @@ fn clone_read_object<T: Resource>(item: &ReadResourceObject<T>) -> ReadResourceO
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flotilla_resources::{Convoy, ConvoySpec, K8sResourceObject, ResourceObject};
+    use flotilla_resources::{K8sResourceObject, Message, MessagePhase, ResourceObject};
 
     // This resource instruments serialization through an injected spec counter;
     // it observes definition merge work without a clock or production test hook.
@@ -816,8 +770,8 @@ mod tests {
     #[hegel::test]
     fn indexed_view_tracks_every_mutation(tc: hegel::TestCase) {
         use hegel::generators as gs;
-        let mut view = ViewState::<Convoy>::new(Some(NodeId::new("root-1")));
-        let mut expected = BTreeMap::<(usize, usize), ReadResourceObject<Convoy>>::new();
+        let mut view = ViewState::<Message>::new(Some(NodeId::new("root-1")));
+        let mut expected = BTreeMap::<(usize, usize), ReadResourceObject<Message>>::new();
         let steps = tc.draw(gs::integers::<usize>().min_value(1).max_value(80));
         for _ in 0..steps {
             let name = tc.draw(gs::integers::<usize>().min_value(0).max_value(4));
@@ -835,12 +789,12 @@ mod tests {
                 }
             };
             let mut value = serde_json::json!({
-                "apiVersion": "flotilla.work/v1", "kind": "Convoy",
+                "apiVersion": "flotilla.work/v1", "kind": "Message",
                 "metadata": {"name": format!("object-{name}"), "namespace": "test", "resourceVersion": "1",
                     "creationTimestamp": "2026-01-01T00:00:00Z", "labels": {"team": format!("team-{team}")},
                     "ownerReferences": [{"apiVersion":"flotilla.work/v1", "kind":"Project", "name":format!("owner-{owner}"), "controller":false}]},
-                "spec": ConvoySpec::builder().workflow_ref("test".into()).project_ref("test".into()).build(),
-                "status": {"phase": if phase == 0 { "Active" } else { "Pending" }},
+                "spec": {"sender": "system", "receiver": "test/reviewer", "relation": "system", "body": "test"},
+                "status": {"phase": if phase == 0 { "accepted" } else { "delivered" }, "since": "2026-01-01T00:00:00Z"},
             });
             if team == 2 {
                 value["metadata"]["labels"] = serde_json::json!({});
@@ -851,7 +805,7 @@ mod tests {
             if phase == 2 {
                 value.as_object_mut().unwrap().remove("status");
             }
-            let object = ResourceObject::from_k8s_object(serde_json::from_value::<K8sResourceObject<Convoy>>(value).unwrap()).unwrap();
+            let object = ResourceObject::from_k8s_object(serde_json::from_value::<K8sResourceObject<Message>>(value).unwrap()).unwrap();
             let item = ReadResourceObject { object, provenance };
             match operation {
                 0 | 1 => {
@@ -878,8 +832,7 @@ mod tests {
                 }
             }
             for (selected_team, variant) in (0..3).flat_map(|team| (0..5).map(move |variant| (team, variant))) {
-                let phase =
-                    if selected_team == 0 { flotilla_resources::ConvoyPhase::Active } else { flotilla_resources::ConvoyPhase::Pending };
+                let phase = if selected_team == 0 { MessagePhase::Accepted } else { MessagePhase::Delivered };
                 let query = StoreQuery {
                     labels: if variant == 1 || variant == 4 {
                         BTreeMap::from([("team".into(), format!("team-{selected_team}"))])
@@ -887,7 +840,7 @@ mod tests {
                         BTreeMap::new()
                     },
                     fields: if variant == 2 || variant == 4 {
-                        BTreeMap::from([("status.phase".into(), if selected_team == 0 { "Active" } else { "Pending" }.into())])
+                        BTreeMap::from([("status.phase".into(), if selected_team == 0 { "accepted" } else { "delivered" }.into())])
                     } else {
                         BTreeMap::new()
                     },

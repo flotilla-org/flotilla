@@ -6,9 +6,7 @@ use std::{
 };
 
 use flotilla_protocol::{DispatchBoardRepository, DispatchScore, Issue, IssueRef, MissionAttributes, MissionFields};
-use flotilla_resources::DispatchPolicy;
-
-use flotilla_resources::convoy_accounting::active_crew_count;
+use flotilla_resources::{convoy_reads::ConvoyRead, DispatchPolicy};
 
 /// Shared live-crew accounting for ready scores and convoy explanations.
 #[derive(Default)]
@@ -20,17 +18,17 @@ impl MissionOccupancy {
     pub fn collect<'a>(
         board: &MissionBoard,
         policy: &DispatchPolicy,
-        convoys: impl IntoIterator<Item = &'a flotilla_resources::ResourceObject<flotilla_resources::Convoy>>,
+        convoys: impl IntoIterator<Item = &'a ConvoyRead>,
     ) -> Result<Self, String> {
         let mut result = Self::default();
         for convoy in convoys {
-            let count = active_crew_count(convoy.status.as_ref());
+            let count = convoy.active_crew();
             if count == 0 {
                 continue;
             }
             result.project_active += count;
             let mut served_missions = BTreeSet::new();
-            for served in convoy.spec.issues() {
+            for served in convoy.launch.admission.issues() {
                 let score = board.score(&issue_from_convoy(served), policy)?;
                 served_missions.insert((score.mission, score.attributes.priority));
             }
@@ -518,7 +516,7 @@ mod tests {
     // while its Project has two crews total. Duplicate tickets in a tier add none.
     #[tokio::test(start_paused = true)]
     async fn mixed_tier_convoy_counts_once_in_each_served_tier() {
-        use flotilla_resources::{ConvoyIssue, ConvoyPhase, ConvoySpec, ConvoyStatus, CrewWorkPhase, CrewWorkState, IssueSnapshot};
+        use flotilla_resources::{ConvoyIssue, ConvoySpec, CrewWorkPhase, CrewWorkState, IssueSnapshot};
         let board = board(vec![board_issue("1", None, &[], &[]), board_issue("2", None, &[], &[])]);
         let mut urgent = issue("1");
         urgent.labels = vec!["priority:urgent".into()];
@@ -538,8 +536,7 @@ mod tests {
             })
             .collect();
         // A live convoy as the engine reads it: both its crews working.
-        let convoy = flotilla_engine_convoys_testkit::convoy(
-            "ns",
+        let launch = flotilla_engine_convoys_testkit::convoy(
             "mixed",
             ConvoySpec::builder()
                 .workflow_ref("workflow".into())
@@ -547,17 +544,16 @@ mod tests {
                 .build()
                 .with_subjects(served, None)
                 .expect("subjects"),
-            ConvoyStatus {
-                crew_work: BTreeMap::from([(
-                    "work".into(),
-                    ["coder", "reviewer"]
-                        .into_iter()
-                        .map(|role| (role.into(), CrewWorkState::builder().phase(CrewWorkPhase::Working).build()))
-                        .collect(),
-                )]),
-                ..Default::default()
-            },
+            flotilla_engine_convoys_testkit::single_agent("coder"),
         );
+        let mut convoy = ConvoyRead::derived(launch, &BTreeMap::new(), &BTreeSet::new(), None, true);
+        convoy.crew = BTreeMap::from([(
+            "work".into(),
+            ["coder", "reviewer"]
+                .into_iter()
+                .map(|role| (role.into(), CrewWorkState::builder().phase(CrewWorkPhase::Working).build()))
+                .collect(),
+        )]);
         let policy = DispatchPolicy::builder().build();
         let occupancy = MissionOccupancy::collect(&board, &policy, [&convoy]).expect("live counts");
         assert_eq!(occupancy.project_active, 2);
@@ -569,7 +565,7 @@ mod tests {
             assert_eq!(score.project_active_crews, 2);
         }
         let mut terminal = convoy.clone();
-        terminal.status.as_mut().expect("status").phase = ConvoyPhase::Landed;
+        terminal.phase = flotilla_resources::ConvoyPhase::Landed;
         let released = MissionOccupancy::collect(&board, &policy, [&terminal]).expect("settled counts");
         assert_eq!(released.project_active, 0);
         assert!(released.missions.is_empty());

@@ -1,8 +1,8 @@
 //! Integration tests for the `ConvoyCreate` + `WorkflowTemplateApply` daemon actions
 //! and the bundled WorkflowTemplates registered at startup.
 
-use futures::StreamExt;
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
+use flotilla_resources::convoy_reads;
+use std::{sync::Arc, time::Duration};
 
 use flotilla_config::ConfigStore;
 use flotilla_core::in_process::InProcessDaemon;
@@ -12,8 +12,7 @@ use flotilla_discovery_testkit::fake_discovery_with_host_directories;
 use flotilla_protocol::{Command, CommandAction, CommandValue, DaemonEvent, HostName, PrincipalRef};
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
-    single_agent_workflow_spec, Convoy, ConvoyPhase, CrewSource, FulfilmentKind, FulfilmentRealisation, ReadResourceObject, ReadWatchEvent,
-    WorkflowTemplate, MANAGED_BY_LABEL, ROLE_LABEL,
+    single_agent_workflow_spec, ConvoyPhase, CrewSource, FulfilmentKind, FulfilmentRealisation, WorkflowTemplate, MANAGED_BY_LABEL,
 };
 
 /// The project every convoy here is created in; scratch work needs no repository.
@@ -27,16 +26,11 @@ fn created(launch: &str) -> CommandValue {
     }
 }
 
-async fn convoy_record_name(reads: &ResourceReads, role: &str) -> String {
-    reads
-        .listed::<Convoy>()
-        .newest_labelled("flotilla", &BTreeMap::from([(ROLE_LABEL.to_string(), role.to_string())]))
-        .await
-        .expect("read convoys by role")
-        .expect("convoy should exist")
-        .object
-        .metadata
-        .name
+/// The newest convoy admitted for `role`.
+fn convoy_record_name(daemon: &InProcessDaemon, role: &str) -> String {
+    let convoys = convoy_reads::listed(daemon.lifecycle_reads().as_ref()).expect("read convoys").convoys;
+    let of_role = convoys.into_iter().filter(|convoy| convoy.role() == role);
+    of_role.max_by_key(|convoy| convoy.launch.launch).expect("convoy should exist").launch.name
 }
 
 fn test_config(dir: std::path::PathBuf) -> Arc<ConfigStore> {
@@ -168,7 +162,7 @@ async fn builtin_template_is_the_code_spec_at_dispatch() {
 
 #[tokio::test(start_paused = true)]
 async fn convoy_create_command_creates_convoy_resource() {
-    let (daemon, backend, _config, _runtime, _tmp) = start_daemon().await;
+    let (daemon, _backend, _config, _runtime, _tmp) = start_daemon().await;
 
     let mut rx = daemon.subscribe();
     let id = daemon
@@ -189,17 +183,16 @@ async fn convoy_create_command_creates_convoy_resource() {
         .expect("execute");
 
     let result = await_command_result(&mut rx, id).await;
-    let launch = convoy_record_name(&backend, "my-scratch").await;
+    let launch = convoy_record_name(&daemon, "my-scratch");
     assert_eq!(result, created(&launch));
 
-    let convoys = backend.keyed::<Convoy>();
-    let convoy = convoys.get("flotilla", &launch).await.expect("convoy should exist");
-    assert_eq!(convoy.spec.workflow_ref, "scratch");
-    assert_eq!(convoy.spec.dispatching_principal_ref, PrincipalRef::implicit_for_namespace("flotilla"));
-    assert_eq!(convoy.spec.inputs.len(), 1);
-    assert!(convoy.spec.repositories.is_empty());
+    let convoy = convoy_reads::held(daemon.lifecycle_reads().as_ref(), &launch).expect("convoy should exist");
+    assert_eq!(convoy.launch.workflow_ref, "scratch");
+    assert_eq!(convoy.launch.admission.dispatching_principal_ref, PrincipalRef::implicit_for_namespace("flotilla"));
+    assert_eq!(convoy.launch.admission.inputs.len(), 1);
+    assert!(convoy.launch.admission.repositories.is_empty());
     assert!(
-        convoy.spec.placement_policy.as_deref().is_some_and(|policy| policy.starts_with("host-direct-")),
+        convoy.launch.admission.placement_policy.as_deref().is_some_and(|policy| policy.starts_with("host-direct-")),
         "convoy create should default to the seeded host-direct placement policy: {convoy:?}"
     );
 
@@ -357,9 +350,9 @@ async fn workflow_template_apply_rejects_invalid_yaml() {
 
 #[tokio::test(start_paused = true)]
 async fn sqlite_backed_runtime_reconciles_convoy_create_into_namespace_view() {
-    let (daemon, backend, _config, _runtime, _tmp) = start_sqlite_daemon(true).await;
+    let (daemon, _backend, _config, _runtime, _tmp) = start_sqlite_daemon(true).await;
     let mut rx = daemon.subscribe();
-    let mut convoy_watch = backend.listed::<Convoy>().watch("flotilla").await.expect("watch convoys");
+    let reads = daemon.lifecycle_reads();
 
     let id = daemon
         .execute(
@@ -378,30 +371,21 @@ async fn sqlite_backed_runtime_reconciles_convoy_create_into_namespace_view() {
         .await
         .expect("execute");
     let result = await_command_result(&mut rx, id).await;
-    assert_eq!(result, created(&convoy_record_name(&backend, "sqlite-scratch").await));
+    assert_eq!(result, created(&convoy_record_name(&daemon, "sqlite-scratch")));
 
     // Admission must publish the placement decision with the convoy. Controllers
-    // can act on Added immediately; a later status patch races their writes.
-    let added = tokio::time::timeout(Duration::from_secs(5), convoy_watch.next())
-        .await
-        .expect("Added deadline")
-        .expect("Added event")
-        .expect("watch succeeds");
-    let ReadWatchEvent::Added(ReadResourceObject { object: added, .. }) = added else { panic!("first event must be Added") };
+    // act on a launch as soon as it is told; a later write would race theirs.
+    let record_name = convoy_record_name(&daemon, "sqlite-scratch");
+    let convoy = convoy_reads::held(reads.as_ref(), &record_name).expect("the convoy published");
     assert!(
-        added.status.as_ref().and_then(|status| status.placement_decision.as_ref()).is_some(),
-        "convoy was published before its admission placement decision: {added:?}"
+        convoy.launch.admission.placement_decision.is_some(),
+        "convoy was published before its admission placement decision: {convoy:?}"
     );
 
-    let convoys = backend.keyed::<Convoy>();
-    let record_name = convoy_record_name(&backend, "sqlite-scratch").await;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     loop {
-        let convoy = convoys.get("flotilla", &record_name).await.expect("convoy should exist");
-        if matches!(
-            convoy.status.as_ref(),
-            Some(status) if status.phase == ConvoyPhase::Active && status.observed_workflow_ref.as_deref() == Some("scratch")
-        ) {
+        let convoy = convoy_reads::held(reads.as_ref(), &record_name).expect("convoy should exist");
+        if convoy.phase == ConvoyPhase::Active && convoy.launch.workflow_ref == "scratch" {
             break;
         }
         assert!(tokio::time::Instant::now() < deadline, "timed out waiting for sqlite-backed convoy reconcile: {convoy:?}");
@@ -427,5 +411,5 @@ async fn sqlite_backed_runtime_reconciles_convoy_create_into_namespace_view() {
 }
 
 fn sqlite_scratch_ready(row: &flotilla_protocol::result_set::ConvoyRow) -> bool {
-    row.name == "sqlite-scratch" && !row.initializing
+    row.name == "sqlite-scratch"
 }

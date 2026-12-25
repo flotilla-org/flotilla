@@ -2,13 +2,14 @@
 //! token sees it, a woken controller decides from a view holding what woke it, and two writers of
 //! one kind run at once, the store refusing the one whose read moved.
 
+use flotilla_resources::convoy_reads::ConvoyRead;
 use std::time::Duration;
 
 use flotilla_daemon::runtime::RuntimeOptions;
 use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE, OPERATOR};
 use flotilla_dummy_fleet::catalog::{self, CrewMix, DUMMY_FULFILMENT_KIND};
 use flotilla_protocol::{commands::CommandValue, AgentActivity, CommandAction, CrewCommandContext, QueryId, ResultSet, SubjectKind};
-use flotilla_resources::{Convoy, ConvoyPhase, FulfilmentKind, ResourceObject};
+use flotilla_resources::{ConvoyPhase, FulfilmentKind};
 
 // Behaviour (#4662): a read that asks for a write's token sees that write, even where the views
 // are behind it. A FulfilmentKind written at a reaches b as a's log replicates; while b holds a's
@@ -49,7 +50,7 @@ async fn a_woken_controller_decides_from_what_woke_it() {
     let daemon =
         TestDaemon::builder().resync(RuntimeOptions::default().controller_resync_interval).agent("turn_delay_ms = 86400000").start().await;
     let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    daemon.wait("a launched coder", |_: &ResourceObject<Convoy>| daemon.counts().sessions_launched == 1).await;
+    daemon.wait_convoy("a launched coder", |_: &ConvoyRead| daemon.counts().sessions_launched == 1).await;
     let vessel = daemon.rows("vessels", "").await.into_iter().find(crate::ready_vessel_of(&convoy)).expect("the coder's vessel");
     let fail = CommandAction::CrewFail {
         context: CrewCommandContext {
@@ -65,15 +66,13 @@ async fn a_woken_controller_decides_from_what_woke_it() {
     assert_eq!(daemon.execute(fail).await, CommandValue::Ok);
     let written = tokio::time::Instant::now();
     let ended = daemon
-        .wait("ended by its controller", |found: &ResourceObject<Convoy>| {
-            found.metadata.name == convoy && found.status.as_ref().is_some_and(|status| status.finished_at.is_some())
-        })
+        .wait_convoy("ended by its controller", |found: &ConvoyRead| found.launch.name == convoy && found.finished_at().is_some())
         .await;
     assert!(written.elapsed() < Duration::from_secs(1), "the controller ended the convoy only {:?} after the write", written.elapsed());
-    let status = ended.status.expect("status");
+    let status = ended;
     assert_eq!(status.phase, ConvoyPhase::Failed);
     // The controller's reason for the end: the failed seat it read.
-    assert!(status.message.as_deref().is_some_and(|message| message.contains("an operator failed the seat")), "{status:?}");
+    assert!(status.message().is_some_and(|message| message.contains("an operator failed the seat")), "{status:?}");
 }
 
 // Behaviour (#4662): two writes of one kind run at once, and the store refuses the one whose read
@@ -109,15 +108,15 @@ async fn concurrent_writes_of_one_kind_refuse_the_moved_one_then_both_land() {
     // Each link took the store's lock to write, and the refused one took it again.
     let writes = daemon.store_load().since(&holds).callers.get(OPERATOR).map(|holds| holds.write.holds);
     assert!(writes >= Some(3), "the operator's writes: {writes:?}");
-    let linked = |found: &ResourceObject<Convoy>| {
+    let linked = |found: &ConvoyRead| {
         let issues: Vec<&str> = found
-            .status
+            .launch
+            .subjects
             .iter()
-            .flat_map(|status| &status.subjects)
             .filter(|linked| linked.subject.kind == SubjectKind::Issue)
             .map(|linked| linked.subject.id.as_str())
             .collect();
-        found.metadata.name == convoy && issues.contains(&"4701") && issues.contains(&"4702")
+        found.launch.name == convoy && issues.contains(&"4701") && issues.contains(&"4702")
     };
-    daemon.wait("both links", linked).await;
+    daemon.wait_convoy("both links", linked).await;
 }

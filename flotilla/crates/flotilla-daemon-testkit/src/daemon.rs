@@ -27,7 +27,7 @@ use std::{
     sync::{
         atomic::AtomicBool,
         atomic::{AtomicU64, Ordering},
-        Arc, Mutex,
+        Arc,
     },
     time::Duration,
 };
@@ -66,8 +66,9 @@ use flotilla_protocol::{
 };
 use flotilla_provider_runtime::{CommandRunner, HttpClient};
 use flotilla_resources::{
-    Clock, Convoy, FleetDesignation, FulfilmentKind, Host, K8sResourceObject, Repository, RepositoryKey, Resource, ResourceObject,
-    SystemClock, FLEET_DESIGNATION_NAME,
+    convoy_reads::{self, ConvoyRead},
+    Clock, FleetDesignation, FulfilmentKind, Host, K8sResourceObject, Repository, RepositoryKey, Resource, ResourceObject, SystemClock,
+    FLEET_DESIGNATION_NAME,
 };
 use flotilla_schema::{
     reads::{attributed, CallerReads, ReadCounts, Written},
@@ -717,8 +718,7 @@ impl TestDaemon {
     /// the convoy's resource name.
     pub async fn dispatch(&self, mix: CrewMix, kind: &str) -> String {
         let role = self.request_convoy(mix, kind).await;
-        let convoys = self.list::<Convoy>().await;
-        convoys.into_iter().find(|convoy| convoy.spec.role == role).unwrap_or_else(|| panic!("no convoy {role}")).metadata.name
+        self.convoy_of(&role).launch.name
     }
 
     /// Request a convoy of `mix` onto the fulfilment kind `kind` in the Fleet
@@ -729,6 +729,51 @@ impl TestDaemon {
         let created = self.execute(catalog::dispatch(&role, mix.workflow_name(), kind)).await;
         assert!(matches!(created, CommandValue::ConvoyStarted { .. }), "dispatch {role}: {created:?}");
         role
+    }
+
+    /// The convoys this daemon holds that have not retired, at every home it follows.
+    pub fn convoys(&self) -> Vec<ConvoyRead> {
+        convoy_reads::listed(self.daemon.lifecycle_reads().as_ref()).expect("the convoys read").convoys
+    }
+
+    /// Convoy `name`, retired or not.
+    pub fn convoy(&self, name: &str) -> Option<ConvoyRead> {
+        convoy_reads::get(self.daemon.lifecycle_reads().as_ref(), name).unwrap_or_else(|message| panic!("read convoy {name}: {message}"))
+    }
+
+    /// The convoy listed for `role`.
+    pub fn convoy_of(&self, role: &str) -> ConvoyRead {
+        self.convoys().into_iter().find(|convoy| convoy.role() == role).unwrap_or_else(|| panic!("no convoy {role}"))
+    }
+
+    /// Every convoy this daemon lists or its log names: one that ended and retired has left
+    /// [`Self::convoys`], and reads with how it ended. Launches of one name at two homes are both here.
+    pub async fn every_convoy(&self) -> Vec<ConvoyRead> {
+        let log = self.rows("convoy.log", "").await;
+        // A launch another home held before this daemon followed it arrives without its log.
+        let mut names: BTreeSet<String> = self.convoys().into_iter().map(|convoy| convoy.launch.name).collect();
+        names.extend(log.iter().filter_map(|entry| entry.get("name")?.as_str()).map(str::to_owned));
+        let reads = self.daemon.lifecycle_reads();
+        let of_name = |name: String| convoy_reads::named(reads.as_ref(), &name, None).expect("the convoys read").convoys;
+        names.into_iter().flat_map(of_name).collect()
+    }
+
+    /// Wait until some convoy ([`Self::every_convoy`]) satisfies `done`, and return it. It reads
+    /// again at each change that may read a convoy differently and each change the fleet records,
+    /// and fails with every convoy's last state.
+    pub fn wait_convoy<'a>(&'a self, what: &'a str, done: impl Fn(&ConvoyRead) -> bool + 'a) -> Wait<'a, ConvoyRead> {
+        Wait::new(async move |deadline| {
+            let mut changes = self.changes().convoys();
+            loop {
+                let mut convoys = self.every_convoy().await;
+                if let Some(found) = convoys.iter().position(&done) {
+                    return convoys.swap_remove(found);
+                }
+                if !changes.next(deadline).await {
+                    panic!("no convoy reached {what}; last states: {convoys:#?}; fleet: {:?}", self.counts());
+                }
+            }
+        })
     }
 
     /// The `T` named `name`, as `flotilla get` reads it.
@@ -769,31 +814,17 @@ impl TestDaemon {
         assert!(matches!(applied, CommandValue::ResourceObject(_)), "apply {} {name}: {applied:?}", T::API_PATHS.kind);
     }
 
-    /// Every `T` listed and, for a Convoy, every other the operator has seen, read by name: one
-    /// that ended and retired has left the listing, and reads with how it ended.
-    pub async fn every<T: Resource>(&self) -> Vec<ResourceObject<T>> {
-        let mut items = self.list::<T>().await;
-        if T::API_PATHS.kind == Convoy::API_PATHS.kind {
-            let listed: BTreeSet<String> = items.iter().map(|item| item.metadata.name.clone()).collect();
-            let unlisted: Vec<String> = self.operator.convoys_seen.lock().expect("convoys seen").difference(&listed).cloned().collect();
-            for name in unlisted {
-                items.extend(self.get::<T>(&name).await);
-            }
-        }
-        items
-    }
-
     /// Wait until some `T` satisfies `done`, and return the first that does. It reads every `T`
-    /// ([`Self::every`], so a Convoy that ended and retired is found), then tries each state a
+    /// ([`Self::list`]), then tries each state a
     /// watch of them streams, and each one's last state again at every change the fleet records
     /// (`done` may read [`Self::counts`]). It fails with every `T`'s last state.
     pub fn wait<'a, T: Resource>(&'a self, what: &'a str, done: impl Fn(&ResourceObject<T>) -> bool + 'a) -> Wait<'a, ResourceObject<T>> {
         Wait::new(async move |deadline| {
             let mut recorded = self.fleet.changes();
             let mut watch = watch_kind::<T>(&self.operator.resources).await;
-            // Each `T` by name, as last read: one that ended and retired keeps how it ended.
+            // Each `T` by name, as last read.
             let mut last = BTreeMap::new();
-            for item in self.every::<T>().await {
+            for item in self.list::<T>().await {
                 last.insert(item.metadata.name.clone(), item);
             }
             loop {
@@ -824,7 +855,7 @@ impl TestDaemon {
                         // An ended watch opens again, and every `T` is read anew.
                         Ok(None) | Err(_) => {
                             watch = watch_kind::<T>(&self.operator.resources).await;
-                            for item in self.every::<T>().await {
+                            for item in self.list::<T>().await {
                                 last.insert(item.metadata.name.clone(), item);
                             }
                         }
@@ -1286,6 +1317,12 @@ impl<'a> ChangesBuilder<'a> {
         self.with(wakes.boxed())
     }
 
+    /// And each change that may read a convoy differently.
+    fn convoys(self) -> Changes<'a> {
+        let changes = flotilla_resources::crew_changes::changes(self.daemon.daemon.lifecycle_reads());
+        self.with(changes.map(|_| ()).boxed())
+    }
+
     /// And each change to the rows of `table`, as its watch streams them.
     async fn table(self, table: &str) -> Changes<'a> {
         let watch = self.daemon.watch_table(table).await;
@@ -1380,29 +1417,11 @@ struct Operator {
     reads: Arc<CallerReads>,
     /// The tokens of the commits the session's requests made.
     written: Written,
-    /// Every Convoy the operator's watch has read, by name.
-    convoys_seen: Arc<Mutex<BTreeSet<String>>>,
-    seeing: tokio::task::JoinHandle<()>,
 }
 
 impl Drop for Operator {
     fn drop(&mut self) {
-        self.seeing.abort();
         self.session.abort();
-    }
-}
-
-/// Records the name of every Convoy `resources` watches, opening the watch again whenever it
-/// ends, until the daemon is gone.
-async fn see_convoys(resources: ResourceClient, seen: Arc<Mutex<BTreeSet<String>>>) {
-    loop {
-        let request =
-            ResourceWatchRequest::builder().kind(Convoy::API_PATHS.kind.into()).namespace(NAMESPACE.into()).include_replicas(true).build();
-        let Ok(mut watch) = resources.watch(request).await else { return };
-        while let Ok(Some(envelope)) = watch.next().await {
-            let names = envelope.records.into_iter().filter_map(|record| Some(record.object?["metadata"]["name"].as_str()?.to_owned()));
-            seen.lock().expect("convoys seen").extend(names);
-        }
     }
 }
 
@@ -1417,9 +1436,7 @@ impl Operator {
         let session = tokio::spawn(attributed(Arc::clone(&reads), serving));
         let client = SocketDaemon::from_session_stateful(client_session).await.expect("client handshake");
         let resources = ResourceClient::new(Arc::clone(&client) as Arc<dyn DaemonHandle>);
-        let convoys_seen = Arc::default();
-        let seeing = tokio::spawn(see_convoys(resources.clone(), Arc::clone(&convoys_seen)));
-        Self { client, resources, _shutdown: shutdown, session, reads, written, convoys_seen, seeing }
+        Self { client, resources, _shutdown: shutdown, session, reads, written }
     }
 
     /// Send `action` and return its value, as `flotilla` does for each command.

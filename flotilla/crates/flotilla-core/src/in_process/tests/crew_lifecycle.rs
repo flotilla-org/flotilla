@@ -5,15 +5,15 @@ use chrono::{DateTime, Utc};
 use flotilla_config::ConfigStore;
 use flotilla_protocol::{CrewCommandContext, DaemonEvent, HostName};
 use flotilla_resources::{
-    terminal_reads::TerminalState, Convoy as ResourceConvoy, ConvoyPhase, ConvoySpec, CrewSource, CrewWorkPhase, Selector,
-    TerminalAttention, TerminalAttentionSource, TerminalAttentionState,
+    terminal_reads::TerminalState, ConvoyPhase, ConvoySpec, CrewSource, CrewWorkPhase, Selector, TerminalAttention,
+    TerminalAttentionSource, TerminalAttentionState,
 };
 use futures::StreamExt;
 
 use flotilla_state_machines::machines::agent_session::Activity;
 
 use super::support::{
-    admit_snapshot, admit_standing, agent_sessions, claim_crew, complete_work, engine_at, ensure_vessel, observe_attention,
+    admit, admit_standing, agent_sessions, claim_crew, complete_work, engine_at, ensure_vessel, held, here, observe_attention,
     resume_staging_fixture_shaped, stall_test_daemon, stall_test_session, stall_workflow_snapshot, test_meta, wait_for_stall,
 };
 use crate::in_process::InProcessDaemon;
@@ -28,7 +28,7 @@ fn start() -> DateTime<Utc> {
 
 #[tokio::test(start_paused = true)]
 async fn crew_fail_requires_operator_force() {
-    let (daemon, resources, _temp, watch, engine) = stall_test_daemon().await;
+    let (daemon, _resources, _temp, watch, engine) = stall_test_daemon().await;
     let error = daemon
         .crew
         .fail(&CrewCommandContext { crew_id: Some("crew-123".into()), ..Default::default() }, "blocked".into(), false, None)
@@ -43,8 +43,8 @@ async fn crew_fail_requires_operator_force() {
         .expect_err("crew identity cannot force failure");
     assert!(error.contains("crew stall"), "{error}");
 
-    let convoys = resources.listed::<ResourceConvoy>();
-    let failure = admit_snapshot(
+    let lifecycles = daemon.lifecycle_reads();
+    let failure = admit(
         &daemon,
         "operator-failure",
         ConvoySpec::builder().workflow_ref("test".into()).project_ref("flotilla".into()).build(),
@@ -68,28 +68,24 @@ async fn crew_fail_requires_operator_force() {
         )
         .await
         .expect("operator force failure");
-    let status = convoys.get("flotilla", &failure).await.expect("convoy").status.expect("status");
-    assert_eq!(status.crew_work["work"]["coder"].phase, CrewWorkPhase::Failed);
+    let convoy = held(&lifecycles, &failure);
+    assert_eq!(convoy.crew["work"]["coder"].phase, CrewWorkPhase::Failed);
     watch.abort();
 }
 
 #[tokio::test(start_paused = true)]
 async fn active_idle_crew_stalls_and_working_crew_clears() {
-    let (daemon, resources, _temp, watch, engine) = stall_test_daemon().await;
-    let convoys = resources.listed::<ResourceConvoy>();
+    let (daemon, _resources, _temp, watch, engine) = stall_test_daemon().await;
+    let lifecycles = daemon.lifecycle_reads();
     let mut snapshot = stall_workflow_snapshot(vec![claim_crew("coder")]);
     snapshot.exit = Some(flotilla_resources::ExitDeclaration::standard_table());
     // No nudges: the idle agent's stall escalates at once.
     snapshot
         .stall_nudges
         .insert("work/coder".into(), flotilla_resources::StallNudgePolicy { max_per_episode: 0, idle_grace_seconds: Some(3) });
-    let idle_crew = admit_snapshot(
-        &daemon,
-        "idle-crew",
-        ConvoySpec::builder().workflow_ref("test".into()).project_ref("flotilla".into()).build(),
-        snapshot,
-    )
-    .await;
+    let idle_crew =
+        admit(&daemon, "idle-crew", ConvoySpec::builder().workflow_ref("test".into()).project_ref("flotilla".into()).build(), snapshot)
+            .await;
     // The screen read Idle six seconds ago: quiet from a second ago, after the screen debounce,
     // so the three-second grace runs out two seconds from now.
     let idle_at = daemon.clock().now() - chrono::Duration::seconds(6);
@@ -104,9 +100,9 @@ async fn active_idle_crew_stalls_and_working_crew_clears() {
     let agents = agent_sessions(&daemon, &[&launch]);
     agents.observe_screen(&launch, Activity::Idle, engine_at(idle_at)).expect("idle activity");
     daemon.reconcile_crew_stalls_once("flotilla").await.expect("judge inside the grace");
-    assert!(convoys.get("flotilla", &idle_crew).await.expect("convoy").status.expect("status").stalled.is_none());
-    let status = wait_for_stall(&resources, &idle_crew, true).await;
-    let stalled = status.stalled.expect("stalled");
+    assert!(held(&lifecycles, &idle_crew).stalled().is_none());
+    let status = wait_for_stall(&lifecycles, &idle_crew, true).await;
+    let stalled = status.stalled().expect("stalled");
     assert!(matches!(stalled.maker, Some(flotilla_resources::LeafMaker::Actor { ref role, .. }) if role == "coder"));
     // The idle evidence explains why the default ProjectCrew rung cannot supply a supervisor
     // (#2522): the fixture's convoy is project flotilla's, which has no governor.
@@ -142,7 +138,7 @@ async fn active_idle_crew_stalls_and_working_crew_clears() {
         TerminalAttention { state: TerminalAttentionState::Working, as_of: daemon.clock().now(), source: TerminalAttentionSource::Screen },
     );
     agents.observe_screen(&launch, Activity::Working, engine_at(daemon.clock().now())).expect("working activity");
-    assert!(wait_for_stall(&resources, &idle_crew, false).await.stalled.is_none());
+    assert!(wait_for_stall(&lifecycles, &idle_crew, false).await.stalled().is_none());
     watch.abort();
 }
 
@@ -150,7 +146,7 @@ async fn active_idle_crew_stalls_and_working_crew_clears() {
 // working again clears its stall though nothing else about its session changed.
 #[tokio::test(start_paused = true)]
 async fn an_agent_working_again_clears_its_stall_from_its_session_alone() {
-    let (daemon, resources, _temp, watch, engine) = stall_test_daemon().await;
+    let (daemon, _resources, _temp, watch, engine) = stall_test_daemon().await;
     let mut snapshot = stall_workflow_snapshot(vec![claim_crew("coder")]);
     snapshot.exit = Some(flotilla_resources::ExitDeclaration::standard_table());
     snapshot.stall_nudges.insert(
@@ -159,13 +155,9 @@ async fn an_agent_working_again_clears_its_stall_from_its_session_alone() {
         // stall before the agent works again.
         flotilla_resources::StallNudgePolicy { max_per_episode: 0, idle_grace_seconds: Some(0) },
     );
-    let idle_crew = admit_snapshot(
-        &daemon,
-        "idle-crew",
-        ConvoySpec::builder().workflow_ref("test".into()).project_ref("flotilla".into()).build(),
-        snapshot,
-    )
-    .await;
+    let idle_crew =
+        admit(&daemon, "idle-crew", ConvoySpec::builder().workflow_ref("test".into()).project_ref("flotilla".into()).build(), snapshot)
+            .await;
     let idle_at = daemon.clock().now() - chrono::Duration::seconds(6);
     let launch = stall_test_session(
         &engine,
@@ -177,17 +169,17 @@ async fn an_agent_working_again_clears_its_stall_from_its_session_alone() {
     .await;
     let agents = agent_sessions(&daemon, &[&launch]);
     agents.observe_screen(&launch, Activity::Idle, engine_at(idle_at)).expect("idle activity");
-    assert!(wait_for_stall(&resources, &idle_crew, true).await.stalled.is_some());
+    assert!(wait_for_stall(&daemon.lifecycle_reads(), &idle_crew, true).await.stalled().is_some());
     agents.observe_screen(&launch, Activity::Working, engine_at(daemon.clock().now())).expect("working activity");
-    assert!(wait_for_stall(&resources, &idle_crew, false).await.stalled.is_none());
+    assert!(wait_for_stall(&daemon.lifecycle_reads(), &idle_crew, false).await.stalled().is_none());
     watch.abort();
 }
 
 #[tokio::test(start_paused = true)]
 async fn stale_working_attention_does_not_stall_crew() {
-    let (daemon, resources, _temp, watch, engine) = stall_test_daemon().await;
-    let convoys = resources.listed::<ResourceConvoy>();
-    let stale_crew = admit_snapshot(
+    let (daemon, _resources, _temp, watch, engine) = stall_test_daemon().await;
+    let lifecycles = daemon.lifecycle_reads();
+    let stale_crew = admit(
         &daemon,
         "stale-crew",
         ConvoySpec::builder().workflow_ref("test".into()).project_ref("flotilla".into()).build(),
@@ -207,7 +199,7 @@ async fn stale_working_attention_does_not_stall_crew() {
     )
     .await;
     daemon.reconcile_crew_stalls_once("flotilla").await.expect("judge the stale attention");
-    assert!(convoys.get("flotilla", &stale_crew).await.expect("convoy").status.expect("status").stalled.is_none());
+    assert!(held(&lifecycles, &stale_crew).stalled().is_none());
     watch.abort();
 }
 
@@ -234,13 +226,13 @@ async fn landing_done_crew_with_idle_session_has_no_actor_stall() {
             ),
         )
         .expect("subjects");
-    let convoys = resources.listed::<ResourceConvoy>();
+    let lifecycles = daemon.lifecycle_reads();
     let mut snapshot = stall_workflow_snapshot(vec![claim_crew("coder")]);
     snapshot.exit = Some(flotilla_resources::ExitDeclaration::Table(indexmap::IndexMap::from([(
         "shipped".into(),
         flotilla_resources::parse_leaf_template("$cr.state == merged").expect("leaf template"),
     )])));
-    let landed = admit_snapshot(&daemon, "landed-claim", spec, snapshot).await;
+    let landed = admit(&daemon, "landed-claim", spec, snapshot).await;
     let records = resources.listed::<flotilla_resources::ChangeRequest>();
     let record_name = cr_name("github.com", "flotilla-org/flotilla", 1392);
     let mut demands = records.watch("flotilla").await.expect("change request watch");
@@ -293,15 +285,15 @@ async fn landing_done_crew_with_idle_session_has_no_actor_stall() {
     )
     .await;
     daemon.reconcile_crew_stalls_once("flotilla").await.expect("judge the idle landing seat");
-    assert!(convoys.get("flotilla", &landed).await.expect("convoy").status.expect("status").stalled.is_none());
+    assert!(held(&lifecycles, &landed).stalled().is_none());
     watch.abort();
 }
 
 #[tokio::test(start_paused = true)]
 async fn landing_without_armed_exit_rows_stalls() {
-    let (daemon, resources, _temp, watch, _engine) = stall_test_daemon().await;
+    let (daemon, _resources, _temp, watch, _engine) = stall_test_daemon().await;
     // Its coder's work is complete, so it is Landing, and it declares no exit.
-    let unarmed = admit_snapshot(
+    let unarmed = admit(
         &daemon,
         "unarmed-landing",
         ConvoySpec::builder().workflow_ref("test".into()).project_ref("flotilla".into()).build(),
@@ -309,7 +301,8 @@ async fn landing_without_armed_exit_rows_stalls() {
     )
     .await;
     complete_work(&daemon, &unarmed, "work").await;
-    let stalled = wait_for_stall(&resources, &unarmed, true).await.stalled.expect("stalled");
+    let judged = wait_for_stall(&daemon.lifecycle_reads(), &unarmed, true).await;
+    let stalled = judged.stalled().expect("stalled");
     assert_eq!(stalled.maker, None);
     assert_eq!(stalled.evidence, flotilla_crew::leaf_engine::NO_EXIT_STALL_EVIDENCE);
     watch.abort();
@@ -345,13 +338,13 @@ async fn stale_change_request_observation_stalls_landing_convoy() {
             ),
         )
         .expect("subjects");
-    let convoys = resources.listed::<ResourceConvoy>();
+    let lifecycles = daemon.lifecycle_reads();
     let mut snapshot = stall_workflow_snapshot(vec![claim_crew("coder")]);
     snapshot.exit = Some(flotilla_resources::ExitDeclaration::Table(indexmap::IndexMap::from([(
         "shipped".into(),
         flotilla_resources::parse_leaf_template("$cr.state == merged").expect("leaf template"),
     )])));
-    let stale = admit_snapshot(&daemon, "stale-observation", spec, snapshot).await;
+    let stale = admit(&daemon, "stale-observation", spec, snapshot).await;
     // The coder's work is complete: the convoy is Landing.
     complete_work(&daemon, &stale, "work").await;
     let records = resources.listed::<flotilla_resources::ChangeRequest>();
@@ -400,11 +393,13 @@ async fn stale_change_request_observation_stalls_landing_convoy() {
         .await
         .expect("observer reads failing");
     daemon.reconcile_crew_stalls_once("flotilla").await.expect("judge inside observer grace");
-    let stalled = convoys.get("flotilla", &stale).await.expect("convoy").status.expect("status").stalled;
+    let judged = held(&lifecycles, &stale);
+    let stalled = judged.stalled();
     assert!(stalled.is_none(), "stalled inside observer grace: {stalled:?}");
     clock.advance(chrono::Duration::hours(1));
     daemon.reconcile_crew_stalls_once("flotilla").await.expect("judge expired observer grace");
-    let stalled = convoys.get("flotilla", &stale).await.expect("convoy").status.expect("status").stalled.expect("stalled");
+    let judged = held(&lifecycles, &stale);
+    let stalled = judged.stalled().expect("stalled");
     assert!(matches!(stalled.maker, Some(flotilla_resources::LeafMaker::Observed { .. })));
     assert!(stalled.evidence.contains("stale"), "{}", stalled.evidence);
     assert!(stalled.evidence.contains("observer behind scheduled refresh grace"));
@@ -414,8 +409,8 @@ async fn stale_change_request_observation_stalls_landing_convoy() {
 #[tokio::test(start_paused = true)]
 async fn idle_standing_role_without_obligation_never_stalls_convoy() {
     let clock = Arc::new(flotilla_store_testkit::VirtualClock::new(start()));
-    let (daemon, resources, _temp, watch, engine) = super::support::stall_test_daemon_with_clock(clock.clone()).await;
-    let convoys = resources.listed::<ResourceConvoy>();
+    let (daemon, _resources, _temp, watch, engine) = super::support::stall_test_daemon_with_clock(clock.clone()).await;
+    let lifecycles = daemon.lifecycle_reads();
     // A standing governor owes only its lifetime duty, no promise.
     let standing =
         admit_standing(&daemon, "flotilla", "governor", stall_workflow_snapshot(vec![flotilla_engine_convoys_testkit::agent("governor")]))
@@ -435,14 +430,13 @@ async fn idle_standing_role_without_obligation_never_stalls_convoy() {
     daemon.reconcile_crew_stalls_once("flotilla").await.expect("initial judgement");
     clock.advance(chrono::Duration::hours(1));
     daemon.reconcile_crew_stalls_once("flotilla").await.expect("past idle grace");
-    assert!(convoys.get("flotilla", &standing).await.expect("convoy").status.expect("status").stalled.is_none());
+    assert!(held(&lifecycles, &standing).stalled().is_none());
     watch.abort();
 }
 
 #[tokio::test(start_paused = true)]
 async fn replica_wake_engine_does_not_write_stalled_condition() {
     let authority = flotilla_engine_convoys_testkit::EngineHome::open("authority");
-    let convoys = authority.reads().listed::<ResourceConvoy>();
     let launch = authority
         .admit(
             "replicated",
@@ -450,21 +444,16 @@ async fn replica_wake_engine_does_not_write_stalled_condition() {
             flotilla_engine_convoys_testkit::single_agent("coder"),
         )
         .await;
-    flotilla_engine_convoys_testkit::keep_all(&authority.convoys.path(), &authority.convoy(&launch).await).await;
-    assert_eq!(
-        convoys.get("flotilla", &launch).await.expect("convoy").status.expect("status").phase,
-        flotilla_resources::ConvoyPhase::Landing
-    );
+    flotilla_engine_convoys_testkit::keep_all(&authority.convoys.path(), &authority.convoy(&launch).launch).await;
+    assert_eq!(authority.convoy(&launch).phase, flotilla_resources::ConvoyPhase::Landing);
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"replica-stall-test\"\n").expect("daemon config");
     let daemon =
         InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), fake_discovery(false), HostName::new("replica"))
             .await;
-    let replica = daemon.resource_reads();
     super::test_engine(&daemon);
     flotilla_provisioning_testkit::replicate_home(authority.service(), "authority", &daemon.decided_store());
     let mut wakes = daemon.crew().reconciler_wakes("flotilla".into());
-    let replica_check = replica.clone();
     let task = tokio::spawn(async move {
         while let Some(wake) = futures::StreamExt::next(&mut wakes).await {
             wake.expect("replica watch");
@@ -474,18 +463,10 @@ async fn replica_wake_engine_does_not_write_stalled_condition() {
     // of virtual time on.
     tokio::time::sleep(std::time::Duration::from_millis(1250)).await;
     assert!(!task.is_finished(), "replica watch must remain healthy");
-    assert!(replica_check.listed::<ResourceConvoy>().local("flotilla").await.expect("local convoys").is_empty());
-    assert!(replica_check
-        .keyed::<ResourceConvoy>()
-        .get_read("flotilla", &launch)
-        .await
-        .expect("replicated convoy")
-        .object
-        .status
-        .expect("replica status")
-        .stalled
-        .is_none());
-    assert!(convoys.get("flotilla", &launch).await.expect("authority convoy").status.expect("status").stalled.is_none());
+    let replica = daemon.lifecycle_reads();
+    assert!(here(&replica).is_empty(), "the replica homes no convoy");
+    assert!(held(&replica, &launch).stalled().is_none());
+    assert!(authority.convoy(&launch).stalled().is_none());
     task.abort();
 }
 
@@ -506,15 +487,15 @@ async fn resume_relaunches_exited_active_and_interrupted_crew() {
         })
         .await;
     probe.fail_next.store(false, std::sync::atomic::Ordering::SeqCst);
-    let convoys = resources.listed::<ResourceConvoy>();
+    let lifecycles = daemon.lifecycle_reads();
     // The session runs in a realised vessel, so its exit interrupts the seat.
     probe.engine.vessels.ready(&ensure_vessel(&probe.engine, &probe.convoy, "work"), "resume-env");
     let terminals = &probe.engine.terminals;
     let exited = terminals.record("resume-staging-session");
     terminals.ready(&exited.name, "resume-staging-pool-session", &Default::default());
     terminals.exited(&exited.name, "exit 0");
-    let status = convoys.get("flotilla", &probe.convoy).await.expect("convoy").status.expect("status");
-    assert_eq!(status.phase, ConvoyPhase::Interrupted, "its work is unfinished, interrupted by the exit");
+    let read = held(&lifecycles, &probe.convoy);
+    assert_eq!(read.phase, ConvoyPhase::Interrupted, "its work is unfinished, interrupted by the exit");
     daemon
         .convoy_resume_internal(
             "flotilla",
@@ -538,8 +519,8 @@ async fn resume_relaunches_exited_active_and_interrupted_crew() {
         .any(|message| message.spec.body.contains("Recover the unfinished review")));
     // The pool starts the next launch: the coder is at work again.
     terminals.ready(&relaunched.name, "resume-staging-pool-session-2", &Default::default());
-    let status = convoys.get("flotilla", &probe.convoy).await.expect("convoy").status.expect("status");
-    assert_eq!(status.crew_work["work"]["coder"].phase, CrewWorkPhase::Working);
+    let convoy = held(&lifecycles, &probe.convoy);
+    assert_eq!(convoy.crew["work"]["coder"].phase, CrewWorkPhase::Working);
 }
 
 // ADR 0061: crew retraction is immediate only for crew-sourced promises;
@@ -548,8 +529,8 @@ async fn resume_relaunches_exited_active_and_interrupted_crew() {
 async fn promise_retractions_stall_unless_crew_sourced() {
     use flotilla_protocol::commands::CrewPromiseOperation;
     use flotilla_resources::promises::{PromiseKind, PromiseState};
-    let (daemon, resources, _temp, watch, engine) = stall_test_daemon().await;
-    let convoys = resources.listed::<ResourceConvoy>();
+    let (daemon, _resources, _temp, watch, engine) = stall_test_daemon().await;
+    let lifecycles = daemon.lifecycle_reads();
     // The template and the dispatch each declare a PR promise for the coder; the coder declares
     // its own.
     let crew = flotilla_resources::CrewSpec::builder()
@@ -567,7 +548,7 @@ async fn promise_retractions_stall_unless_crew_sourced() {
             role: "coder".into(),
         }])
         .build();
-    let promise_crew = admit_snapshot(&daemon, "promise-crew", spec, stall_workflow_snapshot(vec![crew])).await;
+    let promise_crew = admit(&daemon, "promise-crew", spec, stall_workflow_snapshot(vec![crew])).await;
     let vessel = super::support::ensure_vessel(&engine, &promise_crew, "work");
     let context = CrewCommandContext {
         namespace: Some("flotilla".into()),
@@ -577,17 +558,17 @@ async fn promise_retractions_stall_unless_crew_sourced() {
         ..Default::default()
     };
     daemon.crew.promise(&context, CrewPromiseOperation::Promise { id: "own".into(), kind: "pr".into() }).await.unwrap();
-    let status = convoys.get("flotilla", &promise_crew).await.unwrap().status.unwrap();
+    let convoy = held(&lifecycles, &promise_crew);
     for id in ["template/pr", "dispatch", "own"] {
-        assert!(status.promises["work"]["coder"].iter().any(|p| p.id == id && p.state == PromiseState::Open), "{id}");
+        assert!(convoy.launch.promises["work"]["coder"].iter().any(|p| p.id == id && p.state == PromiseState::Open), "{id}");
     }
     daemon.crew.promise(&context, CrewPromiseOperation::Retract { id: "own".into(), reason: "scope reduced".into() }).await.unwrap();
     for id in ["template/pr", "dispatch"] {
         daemon.crew.promise(&context, CrewPromiseOperation::Retract { id: id.into(), reason: "not achievable".into() }).await.unwrap();
-        let status = convoys.get("flotilla", &promise_crew).await.unwrap().status.unwrap();
-        let promise = status.promises["work"]["coder"].iter().find(|p| p.id == id).unwrap();
+        let convoy = held(&lifecycles, &promise_crew);
+        let promise = convoy.launch.promises["work"]["coder"].iter().find(|p| p.id == id).unwrap();
         assert_eq!(promise.state, PromiseState::Open);
-        let stalled = status.stalled.as_ref().unwrap();
+        let stalled = convoy.stalled().unwrap();
         assert!(stalled.evidence.contains("retraction-proposed"));
         assert!(stalled.evidence.contains(id));
         assert!(stalled.evidence.contains("not achievable"));
@@ -595,7 +576,7 @@ async fn promise_retractions_stall_unless_crew_sourced() {
         // once its supervision opens a stall record about it.
         assert_eq!(stalled.maker, Some(flotilla_resources::LeafMaker::Actor { vessel: "work".into(), role: "coder".into() }));
     }
-    let status = convoys.get("flotilla", &promise_crew).await.unwrap().status.unwrap();
-    assert_eq!(status.promises["work"]["coder"][2].state, PromiseState::Retracted);
+    let convoy = held(&lifecycles, &promise_crew);
+    assert_eq!(convoy.launch.promises["work"]["coder"][2].state, PromiseState::Retracted);
     watch.abort();
 }

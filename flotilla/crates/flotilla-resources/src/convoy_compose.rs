@@ -1,98 +1,21 @@
-//! Convoy launches in the old Convoy shape, composed from the engine's records by key (#3108,
-//! #4412 C): the launch, its works' newest Vessel launches and their sessions, and, at its own
-//! home, that home's notes. Composing takes no lock and waits for nothing beyond the reads it
-//! makes, so a keyed reader never waits on another reader or on a view of every launch.
-//!
-//! A view's resource version is a digest of what it shows ([`stamp`]): a get, a listing and a
-//! watch composed from the same records give the same version.
+//! What a convoy launch is read with: its works' newest Vessel launches and their sessions, and,
+//! at its own home, that home's notes (#3108, #4412 C). Joining takes no lock and waits for
+//! nothing beyond the reads it makes, so a keyed reader never waits on another reader.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::DateTime;
-use flotilla_protocol::{LifecycleReading, NodeId};
+use flotilla_protocol::LifecycleReading;
 
 use crate::{
     convoy::view::{ConvoyReading, VesselReading},
-    convoy_records::{ConvoyJoins, ConvoyListing, ConvoyNotes, ConvoyRecord, Ending, UnreadableLaunch, WorkFacts},
+    convoy_records::{ConvoyJoins, ConvoyNotes, ConvoyRecord, WorkFacts},
     feeder_records::FeederRecord,
     lifecycle_reads::LifecycleReads,
     relaunches::{launch_name, WorkLaunches},
     terminal_records::{newest_launches, TerminalRecord},
     unreadable::{crew_codes, refused_by},
     vessel_records::{interrupted_message, newest_feeder_launches, VesselRecord},
-    Convoy, ReadResourceObject, ResourceObject, ResourceProvenance,
 };
-
-/// Launch `name` held at `home`, or at every home that holds one when `None`, each composed from
-/// the store in `namespace`: joined with its works' Vessel launches by their index and their
-/// sessions. A retired one reads with how it ended; one that cannot be read is its unreadable
-/// view, with why.
-pub fn compose_named(reads: &dyn LifecycleReads, namespace: &str, name: &str, home: Option<&str>) -> Result<Vec<Composed>, String> {
-    compose_listing(reads, namespace, reads.convoys()?.named(name, home)?)
-}
-
-/// Launch `name` held at `home`, or at this home when `None`, composed as [`compose_named`] does.
-pub fn compose(
-    reads: &dyn LifecycleReads,
-    namespace: &str,
-    name: &str,
-    home: Option<&str>,
-) -> Result<Option<ReadResourceObject<Convoy>>, String> {
-    let home = match home {
-        Some(home) => home.to_owned(),
-        None => reads.convoys()?.home().to_owned(),
-    };
-    Ok(compose_named(reads, namespace, name, Some(&home))?.pop().map(|composed| composed.view))
-}
-
-/// One launch composed: the home that holds it, its view, and whether it retired.
-pub struct Composed {
-    pub home: String,
-    pub view: ReadResourceObject<Convoy>,
-    pub retired: bool,
-}
-
-/// Each launch of `listing` composed in `namespace`, joined with its works' Vessel launches by
-/// their index and their sessions; the launches of one name share one read of their joins. One
-/// that cannot be read, or whose crew's records cannot, is its unreadable view, with why.
-pub fn compose_listing(reads: &dyn LifecycleReads, namespace: &str, listing: ConvoyListing) -> Result<Vec<Composed>, String> {
-    let convoys = reads.convoys()?;
-    let here = convoys.home().to_owned();
-    let ConvoyListing { records, unreadable } = listing;
-    let mut composed: Vec<_> = unreadable
-        .iter()
-        .map(|launch| Composed { home: launch.home.clone(), view: unreadable_view(namespace, &here, launch), retired: false })
-        .collect();
-    if records.is_empty() {
-        return Ok(composed);
-    }
-    let mut by_name = BTreeMap::<&str, Vec<&ConvoyRecord>>::new();
-    for record in &records {
-        by_name.entry(record.name.as_str()).or_default().push(record);
-    }
-    for (name, records) in by_name {
-        let joined = match joined(reads, name, &records) {
-            Ok(joined) => joined,
-            // One of its crew's records does not read: what it is doing is not known, and the
-            // other launches are composed.
-            Err(error) if refused_by(reads, &crew_codes(reads), &error).is_some() => {
-                composed.extend(records.into_iter().map(|record| Composed {
-                    home: record.home.clone(),
-                    view: unreadable_view(namespace, &here, &record.unread(error.clone())),
-                    retired: record.retired,
-                }));
-                continue;
-            }
-            Err(error) => return Err(error),
-        };
-        composed.extend(joined.into_iter().zip(records).map(|((notes, joined), record)| Composed {
-            home: record.home.clone(),
-            view: view_of(namespace, &here, record, notes.as_ref(), &joined),
-            retired: record.retired,
-        }));
-    }
-    Ok(composed)
-}
 
 /// The phases of launch `record`, its works' and its crews', derived as every reader of it derives
 /// them.
@@ -114,7 +37,11 @@ pub fn phases_known(reads: &dyn LifecycleReads, record: &ConvoyRecord) -> Result
 
 /// Each of `records`, the launches named `name`, with its home's notes and what it is joined with;
 /// they share one read of their joins.
-fn joined(reads: &dyn LifecycleReads, name: &str, records: &[&ConvoyRecord]) -> Result<Vec<(Option<ConvoyNotes>, Joined)>, String> {
+pub(crate) fn joined(
+    reads: &dyn LifecycleReads,
+    name: &str,
+    records: &[&ConvoyRecord],
+) -> Result<Vec<(Option<ConvoyNotes>, Joined)>, String> {
     let convoys = reads.convoys()?;
     let (vessels, terminals, feeders) = (reads.vessels()?, reads.terminals()?, reads.feeders().ok());
     // Each work's newest launch at each home, read by key in one read: only the newest is joined.
@@ -175,11 +102,11 @@ struct Seats {
 
 /// What one launch is joined with.
 #[derive(Default)]
-struct Joined {
+pub(crate) struct Joined {
     /// Each work's newest Vessel launch, by work. A work with none has never had one.
-    works: BTreeMap<String, WorkFacts>,
+    pub(crate) works: BTreeMap<String, WorkFacts>,
     /// The seats `(work, role)` whose newest terminal or feeder launch is realised.
-    live: BTreeSet<(String, String)>,
+    pub(crate) live: BTreeSet<(String, String)>,
 }
 
 /// What `record` is joined with: its convoy's Vessel `launches` and each launch's seats from
@@ -238,43 +165,4 @@ fn join(
         joined.works.insert(requirement.name.clone(), facts);
     }
     joined
-}
-
-fn view_of(namespace: &str, here: &str, record: &ConvoyRecord, notes: Option<&ConvoyNotes>, joined: &Joined) -> ReadResourceObject<Convoy> {
-    let working = record.working(&joined.live, notes);
-    let mut object = record.read_view(namespace, ConvoyJoins { works: &joined.works, working: &working, notes });
-    stamp(&mut object);
-    let provenance = if record.home == here {
-        ResourceProvenance::Local
-    } else {
-        let synced = record.ended.as_ref().and_then(Ending::held).map_or(record.admitted_at, |(_, at)| at);
-        ResourceProvenance::Replica { origin_root: NodeId::new(record.home.clone()), last_synced_at: synced }
-    };
-    ReadResourceObject { object, provenance }
-}
-
-/// Launch `launch`, which cannot be read, as its read view at home `here`, with why; when another
-/// home's last changed is not known.
-fn unreadable_view(namespace: &str, here: &str, launch: &UnreadableLaunch) -> ReadResourceObject<Convoy> {
-    let provenance = if launch.home == here {
-        ResourceProvenance::Local
-    } else {
-        ResourceProvenance::Replica { origin_root: NodeId::new(launch.home.clone()), last_synced_at: DateTime::UNIX_EPOCH }
-    };
-    let mut object = launch.read_view(namespace);
-    stamp(&mut object);
-    ReadResourceObject { object, provenance }
-}
-
-/// Stamps `object`'s resource version from what it shows: a digest of its labels, annotations,
-/// spec and status, which its launch, its joined Vessel and session launches and its home's notes
-/// compose. Any change of what the view shows gives another version; the version names a state,
-/// not an order.
-fn stamp(object: &mut ResourceObject<Convoy>) {
-    let shown = (&object.metadata.labels, &object.metadata.annotations, &object.spec, &object.status);
-    let bytes = serde_json::to_vec(&shown).unwrap_or_default();
-    // FNV-1a: the same in every process and build, unlike the standard library's hashers.
-    let digest = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3));
-    // Kept to 63 bits and never 0, so it parses as any other version does.
-    object.metadata.resource_version = (digest >> 1).max(1).to_string();
 }

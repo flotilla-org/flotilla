@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use super::support::{admit, convoy_engine, create_host_direct_placement, test_meta, ForgeAwareTestChangeRequestFactory};
+use super::support::{admit, convoy_engine, create_host_direct_placement, held, here, test_meta, ForgeAwareTestChangeRequestFactory};
 use crate::in_process::InProcessDaemon;
 use crate::testkits::discovery::{fake_discovery, FakeChangeRequest};
 use async_trait::async_trait;
@@ -23,10 +23,10 @@ use flotilla_protocol::{Command, CommandAction, CommandValue, DaemonEvent, HostN
 use flotilla_provider_runtime::available_space::AvailableSpaceProbe;
 use flotilla_provisioning_testkit::{replicate_home, EngineReads};
 use flotilla_resources::{
-    CapabilityNeed, ChangeRequest as ResourceChangeRequest, Convoy as ResourceConvoy, ConvoyRepositorySpec, ConvoySpec, CredentialConsumer,
-    CredentialLifecycle, CredentialSource, CredentialSpec, CredentialSpecSpec, CrewSource, CrewSpec, FulfilmentGrant, FulfilmentKind,
-    FulfilmentKindSpec, FulfilmentRealisation, ImageAcquisitionCost, InputMeta, ObservedChangeRequestState, Repository, RepositorySpec,
-    Resource, ResourceObject, ResourceProvenance, VesselRequirement, WorkflowTemplate, WorkflowTemplateSpec,
+    CapabilityNeed, ChangeRequest as ResourceChangeRequest, ConvoyRepositorySpec, ConvoySpec, CredentialConsumer, CredentialLifecycle,
+    CredentialSource, CredentialSpec, CredentialSpecSpec, CrewSource, CrewSpec, FulfilmentGrant, FulfilmentKind, FulfilmentKindSpec,
+    FulfilmentRealisation, ImageAcquisitionCost, InputMeta, ObservedChangeRequestState, Repository, RepositorySpec, Resource,
+    ResourceObject, ResourceProvenance, VesselRequirement, WorkflowTemplate, WorkflowTemplateSpec,
 };
 use flotilla_store_testkit::cr_name;
 
@@ -165,31 +165,25 @@ async fn convoy_change_request_resolution_uses_forge_aware_factory_and_credentia
         ])
         .r#ref("governor".to_string())
         .build();
-    let convoys = daemon.resource_reads().listed::<ResourceConvoy>();
+    let lifecycles = daemon.lifecycle_reads();
     let multi_repo = admit(&daemon, "multi-repo", convoy_spec, single_agent("coder")).await;
     daemon.discover_convoy_branch_subjects("flotilla", &multi_repo, "governor").await.expect("branch discovery");
-    let convoy = convoys.get("flotilla", &multi_repo).await.expect("convoy after discovery");
-    assert_eq!(convoy.status.as_ref().expect("status").subjects.len(), 2);
-    assert!(convoy
-        .status
-        .as_ref()
-        .expect("status")
-        .subjects
-        .iter()
-        .all(|entry| entry.relationship == flotilla_protocol::Relationship::Produces));
+    let convoy = held(&lifecycles, &multi_repo);
+    assert_eq!(convoy.launch.subjects.len(), 2);
+    assert!(convoy.launch.subjects.iter().all(|entry| entry.relationship == flotilla_protocol::Relationship::Produces));
 
     let claim = change_request_subjects_from_claim(
         "https://forgejo.lab.flotilla.work/robert/ghostty-ops/pulls/18",
-        &convoy.spec.repositories,
+        &convoy.launch.admission.repositories,
         &[forge],
     );
     assert_eq!(claim.len(), 1);
     // A crew's claim links the change request it produced.
     convoy_engine(&daemon)
-        .link(&convoy, &claim[0], flotilla_resources::SubjectDiscoverySource::Claim, "coder")
+        .link(&convoy.launch, &claim[0], flotilla_resources::SubjectDiscoverySource::Claim, "coder")
         .await
         .expect("claim discovery");
-    let with_followup = convoys.get("flotilla", &multi_repo).await.expect("convoy with follow-up");
+    let with_followup = held(&lifecycles, &multi_repo);
     let leaves = flotilla_resources::expected_change_request_leaves(&with_followup, &[]).expect("subject leaves");
     assert_eq!(leaves.len(), 6, "all three produced change requests require terminal observations");
     assert!(daemon
@@ -320,13 +314,13 @@ async fn concurrent_duplicate_adopted_convoy_creates_leave_only_the_winning_chec
         1,
         "{results:?}"
     );
-    let convoys = resources.listed::<ResourceConvoy>().local("flotilla").await.expect("convoys");
+    let convoys = here(&daemon.lifecycle_reads());
     assert_eq!(convoys.len(), 1);
     // The winner records the checkout it adopts for its vessel to request (#3108); the loser
     // publishes no checkout of its own.
-    assert_eq!(convoys[0].spec.adopted_checkout_refs.len(), 1);
-    assert!(flotilla_resources::convoy::adopted_checkout(&convoys[0]).expect("readable").is_some(), "adopted checkout recorded");
-    let owned = convoys[0].spec.adopted_checkout_refs.values().cloned().collect::<BTreeSet<_>>();
+    assert_eq!(convoys[0].launch.admission.adopted_checkout_refs.len(), 1);
+    assert!(flotilla_resources::convoy::adopted_checkout(&convoys[0]).is_some(), "adopted checkout recorded");
+    let owned = convoys[0].launch.admission.adopted_checkout_refs.values().cloned().collect::<BTreeSet<_>>();
     let discovered = daemon.discovered_checkouts().all();
     assert!(discovered.iter().all(|checkout| owned.contains(&checkout.name)), "loser must not publish an orphan discovered checkout");
 }

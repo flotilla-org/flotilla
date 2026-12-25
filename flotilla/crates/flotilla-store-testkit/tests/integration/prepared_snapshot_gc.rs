@@ -1,13 +1,14 @@
 use std::collections::BTreeMap;
 
-use flotilla_protocol::NodeId;
 use flotilla_provisioning_testkit::{EngineReads, ENGINE_NAMESPACE as NS};
 use flotilla_resources::{
-    Convoy, ConvoySpec, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, InputMeta, ObjectMeta, ReadResourceList,
-    ReadResourceObject, ResourceError, ResourceObject, ResourceProvenance, WorkflowTemplate, WorkflowTemplateSpec, CONVOY_LABEL,
-    PLACEMENT_SNAPSHOT_ANNOTATION, PLACEMENT_SNAPSHOT_KIND, PREPARED_SNAPSHOT_LABEL, WORKFLOW_SNAPSHOT_ANNOTATION, WORKFLOW_SNAPSHOT_KIND,
+    convoy_records::ConvoyRecord, AdmissionDocument, ConvoySpec, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, InputMeta,
+    ResourceError, WorkflowSnapshot, WorkflowTemplate, WorkflowTemplateSpec, CONVOY_LABEL, PLACEMENT_SNAPSHOT_KIND,
+    PREPARED_SNAPSHOT_LABEL, WORKFLOW_SNAPSHOT_KIND,
 };
-use flotilla_store::{PreparedSnapshotGarbageCollector, ViewSnapshot};
+use flotilla_store::PreparedSnapshotGarbageCollector;
+
+use crate::convoy_reads::{Reads, HERE};
 
 fn placement() -> FulfilmentKindSpec {
     FulfilmentKindSpec::builder().host_ref("remote".into()).pool("remote".into()).realisation(FulfilmentRealisation::HostDirect).build()
@@ -28,43 +29,27 @@ fn workflow() -> WorkflowTemplateSpec {
     WorkflowTemplateSpec::builder().vessels(Vec::new()).build()
 }
 
-/// Convoy `name` running on the workflow and placement snapshots named, as `provenance` reads it.
-fn convoy(name: &str, workflow_snapshot: &str, placement_snapshot: &str, provenance: ResourceProvenance) -> ReadResourceObject<Convoy> {
-    let object = ResourceObject::<Convoy> {
-        metadata: ObjectMeta {
-            name: name.into(),
-            namespace: NS.into(),
-            resource_version: "1".into(),
-            labels: BTreeMap::new(),
-            annotations: BTreeMap::from([
-                (WORKFLOW_SNAPSHOT_ANNOTATION.to_string(), workflow_snapshot.to_string()),
-                (PLACEMENT_SNAPSHOT_ANNOTATION.to_string(), placement_snapshot.to_string()),
-            ]),
-            owner_references: Vec::new(),
-            finalizers: Vec::new(),
-            deletion_timestamp: None,
-            creation_timestamp: flotilla_resources::clock::now(),
-            merge: None,
-        },
-        spec: ConvoySpec::builder()
-            .workflow_ref("logical-workflow".to_string())
-            .placement_policy("logical-placement".to_string())
-            .project_ref("flotilla".to_string())
-            .build(),
-        status: None,
+/// `home`'s launch of `name`, admitted with the workflow and placement snapshots named.
+fn convoy(name: &str, workflow_snapshot: &str, placement_snapshot: &str, home: &str) -> ConvoyRecord {
+    let spec = ConvoySpec::builder().workflow_ref("logical-workflow".into()).project_ref("flotilla".into()).build();
+    let frozen = WorkflowSnapshot {
+        cascade: None,
+        exit: None,
+        turn_delivery: Default::default(),
+        stall_nudges: Default::default(),
+        supervision: None,
+        vessels: Vec::new(),
     };
-    ReadResourceObject { object, provenance }
+    let admission = AdmissionDocument {
+        workflow_template: Some(workflow_snapshot.into()),
+        placement_snapshot: Some(placement_snapshot.into()),
+        ..AdmissionDocument::of(name, &spec, frozen)
+    };
+    ConvoyRecord::admitting(name, home, spec, admission, flotilla_resources::clock::now()).expect("a launch name")
 }
 
-/// The convoys `items`, as the collector reads them at home `author`.
-fn convoys(items: Vec<ReadResourceObject<Convoy>>) -> ViewSnapshot {
-    let mut snapshot = ViewSnapshot::new(Some(NodeId::new("author")));
-    snapshot.insert(NS, ReadResourceList { items }).expect("convoys");
-    snapshot
-}
-
-fn collector(engine: &EngineReads, convoys: &ViewSnapshot) -> PreparedSnapshotGarbageCollector {
-    PreparedSnapshotGarbageCollector::new(convoys.listed(), engine.listed(), engine.listed(), NS)
+fn collector(engine: &EngineReads, convoys: Vec<ConvoyRecord>) -> PreparedSnapshotGarbageCollector {
+    PreparedSnapshotGarbageCollector::new(Reads::new(convoys, Vec::new(), Vec::new()), engine.listed(), engine.listed(), NS)
 }
 
 // Another home's convoy keeps the snapshots it runs on, though this home's convoy of that name is
@@ -75,24 +60,20 @@ async fn replicated_convoy_keeps_an_authored_snapshot_alive() {
     let (workflow_name, placement_name) = ("workflow-snapshot-012345abcdef", "placement-snapshot-012345abcdef");
     engine
         .keyed::<WorkflowTemplate>()
-        .create(NS, &owned_meta(workflow_name, WORKFLOW_SNAPSHOT_KIND, "remote-convoy"), workflow())
+        .create(NS, &owned_meta(workflow_name, WORKFLOW_SNAPSHOT_KIND, "remote-convoy#1"), workflow())
         .await
         .expect("author workflow snapshot");
     engine
         .keyed::<FulfilmentKind>()
-        .create(NS, &owned_meta(placement_name, PLACEMENT_SNAPSHOT_KIND, "remote-convoy"), placement())
+        .create(NS, &owned_meta(placement_name, PLACEMENT_SNAPSHOT_KIND, "remote-convoy#1"), placement())
         .await
         .expect("author placement snapshot");
-    let remote = ResourceProvenance::Replica { origin_root: NodeId::new("remote"), last_synced_at: flotilla_resources::clock::now() };
-    let both = convoys(vec![
-        convoy("remote-convoy", workflow_name, placement_name, ResourceProvenance::Local),
-        convoy("remote-convoy", workflow_name, placement_name, remote),
-    ]);
-    let retained = collector(&engine, &both).collect("remote-convoy").await.expect("collect while the local convoy is released");
+    let both = [HERE, "remote"].map(|home| convoy("remote-convoy#1", workflow_name, placement_name, home)).to_vec();
+    let retained = collector(&engine, both).collect("remote-convoy#1").await.expect("collect while the local convoy is released");
     assert_eq!((retained.workflows_deleted, retained.placements_deleted), (0, 0));
 
-    let local_only = convoys(vec![convoy("remote-convoy", workflow_name, placement_name, ResourceProvenance::Local)]);
-    let collected = collector(&engine, &local_only).collect("remote-convoy").await.expect("collect after the remote release");
+    let local_only = vec![convoy("remote-convoy#1", workflow_name, placement_name, HERE)];
+    let collected = collector(&engine, local_only).collect("remote-convoy#1").await.expect("collect after the remote release");
     assert_eq!((collected.workflows_deleted, collected.placements_deleted), (1, 1));
 }
 
@@ -108,22 +89,22 @@ async fn a_snapshot_written_before_its_convoy_is_released_only_by_that_convoy() 
     let (ending_placement, admitting_placement) = ("placement-snapshot-012345abcdef", "placement-snapshot-fedcba543210");
     let workflows = engine.keyed::<WorkflowTemplate>();
     let placements = engine.keyed::<FulfilmentKind>();
-    for (name, convoy) in [(ending_workflow, "ending"), (admitting_workflow, "admitting")] {
+    for (name, convoy) in [(ending_workflow, "ending#1"), (admitting_workflow, "admitting#1")] {
         workflows.create(NS, &owned_meta(name, WORKFLOW_SNAPSHOT_KIND, convoy), workflow()).await.expect("a convoy's workflow");
     }
     workflows.create(NS, &prepared_meta(unowned, WORKFLOW_SNAPSHOT_KIND), workflow()).await.expect("a previous generation's workflow");
-    for (name, convoy) in [(ending_placement, "ending"), (admitting_placement, "admitting")] {
+    for (name, convoy) in [(ending_placement, "ending#1"), (admitting_placement, "admitting#1")] {
         placements.create(NS, &owned_meta(name, PLACEMENT_SNAPSHOT_KIND, convoy), placement()).await.expect("a convoy's placement");
     }
-    let held = convoys(vec![convoy("ending", ending_workflow, ending_placement, ResourceProvenance::Local)]);
-    let collector = collector(&engine, &held);
+    let held = vec![convoy("ending#1", ending_workflow, ending_placement, HERE)];
+    let collector = collector(&engine, held);
 
-    let released = collector.collect("ending").await.expect("the ending convoy's teardown");
+    let released = collector.collect("ending#1").await.expect("the ending convoy's teardown");
     assert_eq!((released.workflows_deleted, released.placements_deleted), (1, 1));
     workflows.get(NS, admitting_workflow).await.expect("the admitting convoy keeps its workflow");
     placements.get(NS, admitting_placement).await.expect("the admitting convoy keeps its placement");
 
-    let released = collector.collect("admitting").await.expect("the admitting convoy's release");
+    let released = collector.collect("admitting#1").await.expect("the admitting convoy's release");
     assert_eq!((released.workflows_deleted, released.placements_deleted), (1, 1));
     assert!(matches!(workflows.get(NS, admitting_workflow).await, Err(ResourceError::NotFound { .. })));
     workflows.get(NS, unowned).await.expect("an unowned snapshot is left to the operator");

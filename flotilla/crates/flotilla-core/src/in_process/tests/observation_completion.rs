@@ -10,12 +10,12 @@ use flotilla_discovery_api::EnvironmentAssertion;
 use flotilla_discovery_api::EnvironmentBag;
 use flotilla_protocol::{CrewCommandContext, HostName};
 use flotilla_resources::{
-    BoundChangeRequest, Convoy as ResourceConvoy, ConvoyRepositorySpec, ConvoySpec, CrewSource, CrewSpec, CrewWorkPhase, Repository,
-    RepositorySpec, TerminalAttention, TerminalAttentionSource, TerminalAttentionState, VesselRequirement,
+    BoundChangeRequest, ConvoyRepositorySpec, ConvoySpec, CrewSource, CrewSpec, CrewWorkPhase, Repository, RepositorySpec,
+    TerminalAttention, TerminalAttentionSource, TerminalAttentionState, VesselRequirement,
 };
 
 use super::observation_support::{rest_admission_fixture, RestAdmissionLookup, RestAdmissionReply, RestAdmissionSelection};
-use super::support::{test_meta, BatchedObservationRunner};
+use super::support::{held, test_meta, BatchedObservationRunner};
 use crate::in_process::InProcessDaemon;
 
 use crate::testkits::discovery::fake_discovery_with_runner;
@@ -405,8 +405,8 @@ async fn pr_submission_observation_case(rate_limited: bool, missing_artifact: bo
         )]),
         vessels: vec![VesselRequirement::builder().name("work".to_string()).crew(vec![coder, bosun]).build()],
     };
-    let convoys = resources.listed::<ResourceConvoy>();
-    let refused = super::support::admit_snapshot(
+    let lifecycles = daemon.lifecycle_reads();
+    let refused = super::support::admit(
         &daemon,
         "refused-claim",
         ConvoySpec::builder()
@@ -484,13 +484,13 @@ async fn pr_submission_observation_case(rate_limited: bool, missing_artifact: bo
         submit().await.expect("submission succeeds");
     }
     assert_eq!(runner.calls.lock().unwrap().len(), calls, "a submission does not poll the forge");
-    let status = convoys.get("flotilla", &refused).await.unwrap().status.unwrap();
-    assert!(status.subjects.iter().any(|entry| entry.subject.id == "2200"));
-    assert_eq!(status.crew_work["work"]["coder"].phase, CrewWorkPhase::Working);
-    assert!(status.stalled.is_none());
+    let convoy = held(&lifecycles, &refused);
+    assert!(convoy.launch.subjects.iter().any(|entry| entry.subject.id == "2200"));
+    assert_eq!(convoy.crew["work"]["coder"].phase, CrewWorkPhase::Working);
+    assert!(convoy.stalled().is_none());
     assert!(turns.0.lock().unwrap().is_empty());
     // The discovered, submitted PR is no longer unilaterally retractable.
-    let promise = flotilla_resources::promises::owned(&status, "work", "coder")
+    let promise = flotilla_resources::promises::owned(&convoy.launch.promises, "work", "coder")
         .iter()
         .find(|p| p.kind == flotilla_resources::promises::PromiseKind::Pr)
         .unwrap();
@@ -502,9 +502,12 @@ async fn pr_submission_observation_case(rate_limited: bool, missing_artifact: bo
         )
         .await
         .expect("propose retraction");
-    let after = convoys.get("flotilla", &refused).await.unwrap().status.unwrap();
-    assert_eq!(flotilla_resources::promises::owned(&after, "work", "coder").iter().find(|p| p.id == promise.id), Some(promise));
-    assert!(after.stalled.as_ref().unwrap().evidence.contains("retraction-proposed"));
+    let after = held(&lifecycles, &refused);
+    assert_eq!(
+        flotilla_resources::promises::owned(&after.launch.promises, "work", "coder").iter().find(|p| p.id == promise.id),
+        Some(promise)
+    );
+    assert!(after.stalled().unwrap().evidence.contains("retraction-proposed"));
 }
 
 use crate::testkits::in_process_ext::InProcessDiscoveryExt;

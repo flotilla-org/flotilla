@@ -591,7 +591,6 @@ fn format_fleet_list_human(response: &FleetListResponse) -> String {
             "Host",
             "Placement",
             "Staleness",
-            "Landing",
             "Promises",
         ]);
         for row in &response.rows {
@@ -635,7 +634,6 @@ fn format_fleet_list_human(response: &FleetListResponse) -> String {
                     },
                 )),
                 Cell::new(format_fleet_staleness(&row.staleness)),
-                Cell::new(row.landing_reason.as_deref().unwrap_or("-")),
                 Cell::new(
                     row.promise_counts
                         .iter()
@@ -1066,34 +1064,11 @@ pub(crate) fn format_convoy_explanation_human(explanation: &flotilla_protocol::C
     for promise in &explanation.promises {
         let _ = writeln!(output, "{}", serde_json::to_string_pretty(promise).expect("format promise"));
     }
-    if let Some(entry) = &explanation.landing_entry {
-        let _ = writeln!(output, "\nLanding entry:\n{}", serde_json::to_string_pretty(entry).expect("format landing entry"));
-    }
-    if let Some(evidence) = &explanation.landing_settlement {
-        let _ = writeln!(
-            output,
-            "\nLanding settlement (recorded at landing):\n{}",
-            serde_json::to_string_pretty(evidence).expect("format landing settlement")
-        );
-    }
     output.push_str("\nDecision ledgers:\n");
     if explanation.decision_ledgers.is_empty() {
         output.push_str("  (no settlement claims)\n");
     } else {
         for ledger in &explanation.decision_ledgers {
-            let active = if ledger.completed_while_crew_active { " — completed while crew active" } else { "" };
-            if ledger.superseded {
-                let _ = writeln!(
-                    output,
-                    "  - {}/{} superseded claim at={} comment={} message={}{active}",
-                    ledger.vessel,
-                    ledger.role,
-                    ledger.claimed_at.as_deref().unwrap_or("-"),
-                    ledger.comment_url.as_deref().unwrap_or("-"),
-                    ledger.message.as_deref().unwrap_or("-")
-                );
-                continue;
-            }
             if ledger.missing {
                 let detail = if ledger.comment_url.is_some() {
                     "PR comment exists, decision-ledger artifact not found"
@@ -1102,17 +1077,16 @@ pub(crate) fn format_convoy_explanation_human(explanation: &flotilla_protocol::C
                 };
                 let _ = writeln!(
                     output,
-                    "  - {}/{} claimed_at={} MISSING ({detail}){} comment={}",
+                    "  - {}/{} claimed_at={} MISSING ({detail}) comment={}",
                     ledger.vessel,
                     ledger.role,
                     ledger.claimed_at.as_deref().unwrap_or("-"),
-                    active,
                     ledger.comment_url.as_deref().unwrap_or("-")
                 );
             } else {
                 let _ = writeln!(
                     output,
-                    "  - {}/{} claimed_at={} artifact={} comment={}{active}",
+                    "  - {}/{} claimed_at={} artifact={} comment={}",
                     ledger.vessel,
                     ledger.role,
                     ledger.claimed_at.as_deref().unwrap_or("-"),
