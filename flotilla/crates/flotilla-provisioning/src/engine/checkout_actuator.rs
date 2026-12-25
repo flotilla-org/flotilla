@@ -261,7 +261,11 @@ pub fn convoy_holding(read: &Reading, name: &str, home: &str) -> Result<Holding,
 /// admission names.
 fn crew_sessions(read: &Reading, convoy: &Identity) -> Result<Vec<Identity>, ReadError> {
     let Some(found) = read.get::<Resource<EngineConvoy>>(&convoy.name, &convoy.home)? else { return Ok(Vec::new()) };
-    let admission = AdmissionDocument::decode(&convoy.name, found.value.spec().admission.value().bytes())
+    let admission = found
+        .value
+        .spec()
+        .admission
+        .decoded(|bytes| AdmissionDocument::decode(&convoy.name, bytes))
         .map_err(|error| ReadError::new(format!("convoy {}'s admission: {error}", convoy.name)))?;
     let of = ConvoyId::new(convoy.name.as_str(), convoy.home.as_str());
     let mut sessions = Vec::new();

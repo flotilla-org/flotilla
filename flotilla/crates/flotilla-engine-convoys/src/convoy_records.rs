@@ -7,7 +7,10 @@
 //! each seat's stall from the open stall records about it, as [`OpenAwaiting`] reads
 //! them. This home's launches and other homes' replicas read the same way.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
+};
 
 use chrono::{DateTime, Utc};
 use flotilla_address::{Address, Kind as AddressKind};
@@ -67,6 +70,8 @@ pub struct EngineConvoyRecords {
     /// Every home's open AwaitingReply records, which say which seats are stalled.
     stalls: Arc<OpenAwaiting>,
     changes: tokio::sync::broadcast::Sender<RecordChange>,
+    /// When the open launches' links were written.
+    linked: LinkTimes,
     /// Whether the views held an open launch without a stored role when first asked: one admitted
     /// before the role was stored. Part of shim `convoy-unstored-role`.
     unstored_roles: Arc<std::sync::OnceLock<bool>>,
@@ -94,6 +99,7 @@ impl EngineConvoyRecords {
             memory,
             stalls,
             changes: tokio::sync::broadcast::channel(CHANGES).0,
+            linked: LinkTimes::default(),
             unstored_roles: Arc::default(),
         };
         // Read here, at startup, so no role read pays for the scan.
@@ -119,6 +125,11 @@ impl EngineConvoyRecords {
         }))
     }
 
+    /// [`entry`] over this port's views and what it holds of them.
+    fn entry(&self, launch: Launch, retired: Retired) -> Result<Option<Result<ConvoyRecord, UnreadableLaunch>>, StoreError> {
+        entry(&self.views, &self.stalls, &self.linked, launch, retired)
+    }
+
     /// Whether the views hold an open launch without a stored role, read once over every launch
     /// at every home. Part of shim `convoy-unstored-role`.
     fn unstored_roles(&self, read: &ViewRead) -> bool {
@@ -138,7 +149,7 @@ impl EngineConvoyRecords {
         // One its rows say has retired is left out as those that read are.
         listing.unreadable.extend(launches.unreadable.iter().map(|launch| undecoded(launch)).filter(|launch| !launch.retired));
         for launch in launches.found {
-            match entry(&self.views, &self.stalls, launch, Retired::Skip).map_err(|error| format!("engine convoys: {error}"))? {
+            match self.entry(launch, Retired::Skip).map_err(|error| format!("engine convoys: {error}"))? {
                 Some(Ok(record)) => listing.records.push(record),
                 Some(Err(unreadable)) => listing.unreadable.push(unreadable),
                 None => {}
@@ -158,7 +169,7 @@ impl EngineConvoyRecords {
 
     fn record(&self, launch: Launch) -> Result<Option<ConvoyRecord>, String> {
         let name = launch.name.clone();
-        entry(&self.views, &self.stalls, launch, Retired::Read)
+        self.entry(launch, Retired::Read)
             .map_err(|error| format!("engine convoys {name}: {error}"))?
             .transpose()
             .map_err(|unreadable| format!("engine convoys {name}: {}", unreadable.reason))
@@ -189,7 +200,7 @@ impl ConvoyRecords for EngineConvoyRecords {
             if home.is_some_and(|home| home != &*launch.home) {
                 continue;
             }
-            match entry(&self.views, &self.stalls, launch, Retired::Read).map_err(|error| format!("engine convoys {name}: {error}"))? {
+            match self.entry(launch, Retired::Read).map_err(|error| format!("engine convoys {name}: {error}"))? {
                 Some(Ok(record)) => listing.records.push(record),
                 Some(Err(unreadable)) => listing.unreadable.push(unreadable),
                 None => {}
@@ -287,7 +298,7 @@ impl ConvoyRecords for EngineConvoyRecords {
                 if project.is_some_and(|project| project != held_in) {
                     continue;
                 }
-                let Ok(admission) = AdmissionDocument::decode(launch.value.name(), spec.admission.value().bytes()) else {
+                let Ok(admission) = spec.admission.decoded(|bytes| AdmissionDocument::decode(launch.value.name(), bytes)) else {
                     continue;
                 };
                 if admission.ensure_admission.as_ref().map_or(admission.role.as_str(), |ensure| ensure.role.as_str()) != role {
@@ -311,7 +322,8 @@ impl ConvoyRecords for EngineConvoyRecords {
             return Err(several_projects(role, newest_in.keys()));
         }
         let Some((_, (_, _, launch))) = newest_in.pop_first() else { return Ok(None) };
-        Ok(entry(&self.views, &self.stalls, launch, Retired::Read)
+        Ok(self
+            .entry(launch, Retired::Read)
             .map_err(|error| format!("engine convoys the newest launch holding {role}: {error}"))?
             .and_then(Result::ok))
     }
@@ -338,8 +350,7 @@ impl ConvoyRecords for EngineConvoyRecords {
                     continue;
                 }
                 let name = launch.name.clone();
-                let record =
-                    entry(&self.views, &self.stalls, launch, Retired::Read).map_err(|error| format!("engine convoys {name}: {error}"))?;
+                let record = self.entry(launch, Retired::Read).map_err(|error| format!("engine convoys {name}: {error}"))?;
                 if let Some(Ok(record)) = record.filter(|record| record.as_ref().is_ok_and(|record| record.failure().is_some())) {
                     failed.push(record);
                 }
@@ -455,6 +466,42 @@ fn time(at: Timestamp) -> DateTime<Utc> {
 fn written_at(log: &mut dyn ResourceLog, version: u64) -> Result<Option<Timestamp>, StoreError> {
     let Some(event) = log.entries(version.saturating_sub(1), 1)?.into_iter().next() else { return Ok(None) };
     Ok(log.change(event.change)?.map(|change| change.at))
+}
+
+/// When each open launch's links were written, by home and name, then by the version that wrote
+/// them. An entry's time never changes, so one read is kept until the launch retires; one the log
+/// does not hold is asked for again.
+#[derive(Default)]
+struct LinkTimes(Mutex<BTreeMap<(String, String), BTreeMap<u64, Timestamp>>>);
+
+impl LinkTimes {
+    /// The times of `versions` of launch `identity`, reading its log only for those not held.
+    fn of(&self, views: &Views, identity: &Identity, retired: bool, versions: &[u64]) -> Result<BTreeMap<u64, Timestamp>, StoreError> {
+        let key = (identity.home.clone(), identity.name.clone());
+        let mut times = self.held().get(&key).cloned().unwrap_or_default();
+        let missing: Vec<u64> = versions.iter().copied().filter(|version| !times.contains_key(version)).collect();
+        if !missing.is_empty() {
+            views.history(identity, |log| {
+                for version in missing {
+                    if let Some(at) = written_at(log, version)? {
+                        times.insert(version, at);
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        let mut held = self.held();
+        if retired {
+            held.remove(&key);
+        } else {
+            held.insert(key, times.clone());
+        }
+        Ok(times)
+    }
+
+    fn held(&self) -> MutexGuard<'_, BTreeMap<(String, String), BTreeMap<u64, Timestamp>>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 /// When `seat`'s newest Fail verdict was written, as launch's own `log` holds it: its last FailSeat
@@ -690,7 +737,8 @@ fn role_of(launch: &Unreadable) -> Option<String> {
 fn entry(
     views: &Views,
     stalls: &OpenAwaiting,
-    launch: Found<Resource<Convoy>>,
+    linked: &LinkTimes,
+    launch: Launch,
     retired: Retired,
 ) -> Result<Option<Result<ConvoyRecord, UnreadableLaunch>>, StoreError> {
     let Found { home, version, value: convoy, created_at, .. } = launch;
@@ -719,7 +767,7 @@ fn entry(
         retired: is_retired,
         reason,
     };
-    let admission = match AdmissionDocument::decode(convoy.name(), spec.admission.value().bytes()) {
+    let admission = match spec.admission.decoded(|bytes| AdmissionDocument::decode(convoy.name(), bytes)) {
         Ok(admission) => admission,
         Err(error) => return Ok(Some(Err(unreadable(format!("convoy {}'s admission: {error}", convoy.name()))))),
     };
@@ -773,13 +821,14 @@ fn entry(
     }
 
     // When each link was written, from the launch's own log, read only for a launch with links.
-    let linked_at: Vec<Option<Timestamp>> = match spec.subjects.iter().any(|row| !row.record.unlinked) {
-        true => views.history(&identity, |log| spec.subjects.iter().map(|row| written_at(log, row.version)).collect())?,
-        false => Vec::new(),
+    let links: Vec<u64> = spec.subjects.iter().filter(|row| !row.record.unlinked).map(|row| row.version).collect();
+    let linked_at = match links.is_empty() {
+        true => BTreeMap::new(),
+        false => linked.of(views, &identity, is_retired, &links)?,
     };
     let mut subjects = Vec::new();
     let mut unlinked = Vec::new();
-    for (index, row) in spec.subjects.iter().enumerate() {
+    for row in spec.subjects.iter() {
         let link = &row.record;
         let Ok(subject) = subject_for(&link.subject) else {
             tracing::debug!(convoy = %convoy.name(), subject = %link.subject, "a linked subject is no change request or issue");
@@ -789,7 +838,7 @@ fn entry(
             unlinked.push(subject);
             continue;
         }
-        let at = linked_at.get(index).copied().flatten().map(time).unwrap_or(admitted_at);
+        let at = linked_at.get(&row.version).copied().map(time).unwrap_or(admitted_at);
         let relationship = match link.subject.kind() {
             AddressKind::Issue => Relationship::WorksOn,
             _ => Relationship::Produces,

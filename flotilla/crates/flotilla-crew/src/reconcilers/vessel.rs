@@ -1488,7 +1488,7 @@ enum Composed {
 /// new; a brief written when a crew starts reads the convoy as it is then.
 #[derive(Debug, PartialEq)]
 struct PlanningFacts {
-    admission: AdmissionDocument,
+    admission: Arc<AdmissionDocument>,
     phase: flotilla_resources::ConvoyPhase,
     work: BTreeMap<String, flotilla_resources::WorkPhase>,
     crew: BTreeMap<String, BTreeMap<String, flotilla_resources::CrewWorkPhase>>,
