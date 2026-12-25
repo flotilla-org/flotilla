@@ -65,12 +65,12 @@ const players = {
     let from = all.length - PAGE;
     while (all[from]!.type !== "RunStarted") from -= 1;
     const widget = await show({
-      onLoadEarlier: (seq) => {
-        const end = seq - 1;
+      onLoadEarlier: (request) => {
+        const end = request.before - 1;
         let start = Math.max(0, end - PAGE);
         while (all[start]!.type !== "RunStarted") start -= 1;
-        said.textContent = `Loaded before ${seq}`;
-        widget.loadedEarlier(JSON.stringify({ events: all.slice(start, end), earlierItems: starts(0, start), oldestSeq: start + 1 }));
+        said.textContent = `Loaded before ${request.before}`;
+        widget.loadedEarlier(request, JSON.stringify({ events: all.slice(start, end), earlierItems: starts(0, start), oldestSeq: start + 1 }));
       },
     });
     const hello = { type: "Hello", contract: 2, threadId: "long", snapshot: { earlierItems: starts(0, from), oldestSeq: from + 1 } };

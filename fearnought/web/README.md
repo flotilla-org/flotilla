@@ -26,7 +26,7 @@ import { ConversationWidget } from "@flotilla-org/fearnought";
 const conversation = await ConversationWidget.create(document.querySelector("#conversation")!, {
   onAnswer: (input) => post(input), // a RunAgentInput, as JSON
   onOpen: (target, event) => open(target), // a URL, a file, or a subagent's thread
-  onLoadEarlier: async (seq) => conversation.loadedEarlier(await pageBefore(seq)),
+  onLoadEarlier: async (request) => conversation.loadedEarlier(request, await pageBefore(request.before)),
 });
 watch((bytes) => conversation.append(bytes)); // the watch stream's JSON Lines, cut anywhere
 
@@ -40,9 +40,9 @@ Give the element a height: the conversation scrolls inside it. For a finished lo
 | `log`, `thread`, `label` | a whole log; one thread of it alone, such as a subagent's; what a screen reader calls it |
 | `onAnswer(input)` | the user answered a question or an approval: post `input` to the conversation. The answer shows once the stream carries it |
 | `onOpen(target, event)` | the user followed a link. The browser opens a URL unless you call `event.preventDefault()`. Files and threads are links only when this is given |
-| `onLoadEarlier(seq)` | the user nears the start of what is loaded: get the page before `seq` |
+| `onLoadEarlier(request)` | the user nears the start of what is loaded: get the page before the `seq` `request.before` |
 | `append(events)` | more of the log or the stream |
-| `loadedEarlier(page)`, `loadEarlierFailed()` | what came of `onLoadEarlier` |
+| `loadedEarlier(request, page)`, `loadEarlierFailed(request)` | what came of `onLoadEarlier`, with the request it gave. A page asked for before the stream started over is ignored; one that failed is asked for again when the user next scrolls |
 | `update(callbacks)` | replaces the callbacks given |
 | `scrollToEnd()`, `openFind()`, `closeFind()` | |
 | `destroy()` | takes it off the page and frees its memory |

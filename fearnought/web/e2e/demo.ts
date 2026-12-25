@@ -85,3 +85,20 @@ export async function scrollTo(page: Page, end: "Home" | "End") {
   }, end);
   await rest(page);
 }
+
+/** What a copy puts on the clipboard. */
+export async function copied(page: Page): Promise<{ text: string; html: string }> {
+  await page.evaluate(() => {
+    document.addEventListener(
+      "copy",
+      (event) => {
+        const { clipboardData: data, defaultPrevented } = event;
+        if (defaultPrevented) Object.assign(window, { copied: { text: data!.getData("text/plain"), html: data!.getData("text/html") } });
+      },
+      { once: true },
+    );
+  });
+  await page.keyboard.press("ControlOrMeta+c");
+  await page.waitForFunction(() => "copied" in window);
+  return page.evaluate(() => (window as unknown as { copied: { text: string; html: string } }).copied);
+}

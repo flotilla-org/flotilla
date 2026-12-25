@@ -152,6 +152,14 @@ pub struct Item {
     pub enabled: bool,
 }
 
+/// A request for the page of items before `before`, a `seq`. A stream that
+/// starts over can be numbered anew, so its `id` tells whose answer comes.
+#[derive(Debug, Clone, Copy, Serialize, Tsify)]
+pub struct EarlierRequest {
+    pub id: u32,
+    pub before: f64,
+}
+
 /// Where the elements drawn go, once they are measured.
 #[derive(Debug, Serialize, Tsify)]
 #[serde(rename_all = "camelCase")]
@@ -167,10 +175,10 @@ pub struct Placement {
     pub unread: u32,
     /// What is on the page changed what should be: place it again.
     pub again: bool,
-    /// Ask for the items before this `seq`, once.
+    /// Ask for older items.
     #[tsify(optional)]
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub earlier: Option<f64>,
+    pub earlier: Option<EarlierRequest>,
     /// The turn is running; `waiting` instead if it needs an answer.
     pub busy: bool,
     pub waiting: bool,

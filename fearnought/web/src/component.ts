@@ -1,13 +1,13 @@
 // The conversation component, over a wasm binding it is given: importing
 // this entry loads no wasm.
 
-import type { Binding, Conversation, FindState, Placement } from "./binding";
+import type { Binding, Conversation, EarlierRequest, FindState, Placement } from "./binding";
 import { FindBar, Marks } from "./find";
 import type { FormInput } from "./form";
 import { Page, type OpenTarget, type Place } from "./render";
 import { adoptStyles } from "./styles";
 
-export type { Binding } from "./binding";
+export type { Binding, EarlierRequest } from "./binding";
 export type { OpenTarget } from "./render";
 
 export interface ConversationCallbacks {
@@ -21,10 +21,10 @@ export interface ConversationCallbacks {
   onOpen?: ((target: OpenTarget, event: MouseEvent) => void) | undefined;
   /**
    * The user is near the start of what is loaded: get the page of items
-   * before `seq` and give it to `page`, or call `pageFailed`. Asked once for
-   * each `seq`.
+   * before the `seq` `request.before`, and give it to `loadedEarlier` with
+   * `request`, or call `loadEarlierFailed`.
    */
-  onLoadEarlier?: ((seq: number) => void) | undefined;
+  onLoadEarlier?: ((request: EarlierRequest) => void) | undefined;
 }
 
 export interface ConversationOptions extends ConversationCallbacks {
@@ -38,6 +38,8 @@ export interface ConversationOptions extends ConversationCallbacks {
 
 /** Milliseconds of each frame spent reading more of a log. */
 const BACKFILL_MS = 6;
+/** Keys that scroll back. */
+const BACK = new Set(["ArrowUp", "PageUp", "Home"]);
 /** Rounds of placing in a frame, each after one that moved what is shown. */
 const ROUNDS = 4;
 
@@ -141,6 +143,8 @@ export class ConversationWidget {
 
     const { signal } = this.listeners;
     this.scroller.addEventListener("scroll", () => this.scrolled(), { passive: true, signal });
+    // At the start already, a reader who tries to go back scrolls nothing.
+    for (const type of ["wheel", "touchmove"]) this.scroller.addEventListener(type, () => this.retryEarlier(), { passive: true, signal });
     this.scroller.addEventListener("scrollend", () => this.settle(), { signal });
     this.root.addEventListener("keydown", (event) => this.key(event), { signal });
     this.root.addEventListener("copy", (event) => this.copy(event), { signal });
@@ -162,15 +166,18 @@ export class ConversationWidget {
     this.schedule();
   }
 
-  /** The page `onLoadEarlier` asked for: `{"events", "earlierItems", "oldestSeq"}`, as JSON. */
-  loadedEarlier(page: Uint8Array | string) {
-    this.conversation.page(bytes(page));
+  /**
+   * The page `onLoadEarlier` asked for as `request`: `{"events", "earlierItems", "oldestSeq"}`, as JSON.
+   * One asked for before the stream started over is dropped.
+   */
+  loadedEarlier(request: EarlierRequest, page: Uint8Array | string) {
+    this.conversation.page(request.id, bytes(page));
     this.schedule();
   }
 
   /** That page couldn't be had: `onLoadEarlier` asks again when the user next scrolls. */
-  loadEarlierFailed() {
-    this.conversation.pageFailed();
+  loadEarlierFailed(request: EarlierRequest) {
+    this.conversation.pageFailed(request.id);
   }
 
   /** Replaces the callbacks given, and leaves the others. */
@@ -271,7 +278,7 @@ export class ConversationWidget {
     const doing = placement.waiting ? "Waiting for your answer" : placement.tool ? `Working: ${placement.tool}` : "Working…";
     if (!this.activity.hidden && this.activity.textContent !== doing) this.activity.textContent = doing;
 
-    if (placement.earlier !== undefined) this.callbacks.onLoadEarlier?.(placement.earlier);
+    if (placement.earlier) this.callbacks.onLoadEarlier?.(placement.earlier);
     if (this.backfilling) {
       this.backfilling = conversation.backfill(BACKFILL_MS, () => performance.now());
       this.schedule();
@@ -297,7 +304,12 @@ export class ConversationWidget {
     // The scroller tells of the moves made here too.
     if (this.scroller.scrollTop === this.at) return;
     this.scrolling = true;
+    this.retryEarlier();
     this.schedule();
+  }
+
+  private retryEarlier() {
+    if (this.conversation.retryPage()) this.schedule();
   }
 
   private settle() {
@@ -318,6 +330,7 @@ export class ConversationWidget {
   }
 
   private key(event: KeyboardEvent) {
+    if (BACK.has(event.key)) this.retryEarlier();
     if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
     const typing = event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement;
     if (event.key === "f") this.openFind();

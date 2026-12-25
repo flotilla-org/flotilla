@@ -14,7 +14,7 @@ use tsify::{Ts, Tsify};
 use wasm_bindgen::prelude::*;
 
 pub mod types;
-use types::{units_at, Copied, Element, FindState, Match, Placement, Selected};
+use types::{units_at, Copied, EarlierRequest, Element, FindState, Match, Placement, Selected};
 
 fn error(message: impl ToString) -> JsError {
     JsError::new(&message.to_string())
@@ -31,10 +31,17 @@ pub struct Conversation {
     /// own place in the file orders it.
     watched: Option<Lines>,
     started: bool,
-    /// The `seq` older items were last asked for before.
-    asked: Option<u64>,
+    /// The page of older items last asked for.
+    asked: Option<Asked>,
+    asks: u32,
     /// The find under way, for the View after a stream starts over.
     query: Option<(String, FindOptions)>,
+}
+
+struct Asked {
+    id: u32,
+    before: u64,
+    failed: bool,
 }
 
 fn blank() -> Window {
@@ -65,7 +72,18 @@ impl Conversation {
             (None, thread) => RichText::watch_conversation(thread.as_deref()),
         });
         let watched = log.is_none().then(Lines::default);
-        Conversation { rich, view, thread, drawing: Drawing::default(), window: blank(), watched, started: false, asked: None, query: None }
+        Conversation {
+            rich,
+            view,
+            thread,
+            drawing: Drawing::default(),
+            window: blank(),
+            watched,
+            started: false,
+            asked: None,
+            asks: 0,
+            query: None,
+        }
     }
 
     /// JSON Lines, cut anywhere. A watched stream that starts over, with a
@@ -97,17 +115,30 @@ impl Conversation {
         self.rich.receive(batch);
     }
 
-    /// A page of older items: `{"events", "earlierItems", "oldestSeq"}`.
-    pub fn page(&mut self, json: &[u8]) -> Result<(), JsError> {
+    /// The page of older items asked for as `id`: `{"events",
+    /// "earlierItems", "oldestSeq"}`. One asked for before the stream started
+    /// over would leave a gap, so it is dropped.
+    pub fn page(&mut self, id: u32, json: &[u8]) -> Result<(), JsError> {
+        if self.asked.as_ref().is_none_or(|asked| asked.id != id) {
+            return Ok(());
+        }
         let page: Page = serde_json::from_slice(json).map_err(error)?;
         self.rich.receive_page(page);
         Ok(())
     }
 
-    /// The page asked for didn't come: ask again when the reader next moves.
+    /// The page asked for as `id` didn't come: `retryPage` asks again.
     #[wasm_bindgen(js_name = pageFailed)]
-    pub fn page_failed(&mut self) {
-        self.asked = None;
+    pub fn page_failed(&mut self, id: u32) {
+        if let Some(asked) = self.asked.as_mut().filter(|asked| asked.id == id) {
+            asked.failed = true;
+        }
+    }
+
+    /// The reader moved: whether a page that failed is to be asked for again.
+    #[wasm_bindgen(js_name = retryPage)]
+    pub fn retry_page(&mut self) -> bool {
+        self.asked.take_if(|asked| asked.failed).is_some()
     }
 
     /// Reads more of a log for about `budget` milliseconds by `clock`, in
@@ -199,8 +230,13 @@ impl Conversation {
             }
         }
         let again = (top - self.window.top).abs() > 0.5;
-        let wanted = self.rich.earlier_wanted(self.view).filter(|seq| self.asked != Some(*seq));
-        self.asked = wanted.or(self.asked);
+        let wanted = self.rich.earlier_wanted(self.view);
+        let wanted = wanted.filter(|&seq| self.asked.as_ref().is_none_or(|asked| asked.before != seq));
+        let earlier = wanted.map(|before| {
+            self.asks += 1;
+            self.asked = Some(Asked { id: self.asks, before, failed: false });
+            EarlierRequest { id: self.asks, before: before as f64 }
+        });
         let (busy, tool) = self.rich.conversation_activity();
         let waiting = self.rich.conversation_open_interrupt().is_some();
         let placement = Placement {
@@ -211,7 +247,7 @@ impl Conversation {
             at_end: self.window.at_end || top + self.window.viewport >= self.window.total - 1.0,
             unread: self.window.new,
             again,
-            earlier: wanted.map(|seq| seq as f64),
+            earlier,
             busy: busy && !waiting,
             waiting,
             tool: tool.unwrap_or_default().to_owned(),

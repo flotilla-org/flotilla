@@ -5,6 +5,7 @@ import type { Conversation } from "../wasm/fearnought_wasm.js";
 
 export type {
   Conversation,
+  EarlierRequest,
   Element as Placed,
   FindState,
   Header,
