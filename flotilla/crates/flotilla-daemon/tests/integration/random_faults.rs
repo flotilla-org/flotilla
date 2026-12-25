@@ -60,8 +60,8 @@ fn drawn(tc: &hegel::TestCase) -> Vec<Fault> {
     let mut faults = Vec::new();
     for _ in 0..tc.draw(gs::integers::<usize>().min_value(4).max_value(12)) {
         let mut can = Vec::new();
-        for host in 0..3 {
-            if up[host] {
+        for (host, up) in up.iter().enumerate() {
+            if *up {
                 // A convoy as often as either way down.
                 can.extend([Convoy(host), Convoy(host), ConvoyKilled(host, 0), Kill(host), Stop(host)]);
             } else {
