@@ -137,6 +137,8 @@ pub trait FeederRecords: Send + Sync {
     fn at(&self, name: &str, home: &str) -> Result<Option<FeederRecord>, String>;
     /// The launches held for `vessel`, across homes.
     fn of_vessel(&self, vessel: &str) -> Result<Vec<FeederRecord>, String>;
+    /// Every launch that runs in environment `environment` at this home and can be read.
+    fn of_environment(&self, environment: &str) -> Result<Vec<FeederRecord>, String>;
     /// This home's live launches that can be read.
     fn live(&self) -> Result<Vec<FeederRecord>, String>;
     /// The launch serving `request`: its newest while that is live, else the next one. Its

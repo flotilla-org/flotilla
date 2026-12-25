@@ -375,7 +375,11 @@ impl CommandRunner for DiscoveryMockRunner {
         Ok(())
     }
 
-    async fn write_file_with_mode(&self, path: &Path, content: &str, _mode: u32) -> Result<(), String> {
+    async fn write_file_with_mode(&self, path: &Path, content: &str, mode: u32) -> Result<(), String> {
+        // Credentials: `rm -rf` withdraws them from the host's real directories.
+        if self.host_directories {
+            ProcessCommandRunner.write_file_with_mode(path, content, mode).await?;
+        }
         self.write_file(path, content).await
     }
 
