@@ -9189,7 +9189,7 @@ rd_window_frame(void)
         // Its border is the line under the bar; where the OS rounds the window
         // and draws its edge, the bar's left and top border sit just off it.
         Rng2F32 top_bar_box_rect = top_bar_rect;
-#if OS_MAC
+#if OS_MAC && !OS_IOS
         if(mac_wm_window_corner_radius(ws->os) > 0.f) { top_bar_box_rect.x0 -= 1.f; top_bar_box_rect.y0 -= 1.f; }
 #endif
         ui_set_next_rect(top_bar_box_rect);
@@ -10377,7 +10377,7 @@ rd_window_frame(void)
     // The border follows the corners the OS rounds the window to: square, it
     // runs off where they curve and the window is clipped.
     F32 window_corner_radius = 0.f;
-#if OS_MAC
+#if OS_MAC && !OS_IOS
     window_corner_radius = mac_wm_window_corner_radius(ws->os);
 #endif
     {

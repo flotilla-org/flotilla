@@ -74,7 +74,7 @@ uishell_folder_picker_paths(Arena *arena, String8 input, U32 kind)
 internal void
 uishell_check_folder_picker_paths(Arena *arena, U32 *failures, String8 artifacts_path)
 {
-#if OS_LINUX || OS_MAC
+#if OS_LINUX || (OS_MAC && !OS_IOS)
   String8 inputs[] = {str8_lit("/"), str8_lit("/u"), str8_lit(""), str8_lit("u")};
   for EachElement(idx, inputs)
   {
@@ -1349,7 +1349,7 @@ uishell_shared_ui_diagnostics(RD_WindowState *ws)
     failures += !uishell_edit_x11_text_diagnostics(ws);
   }
 #endif
-#if OS_MAC
+#if (OS_MAC && !OS_IOS)
   failures += !uishell_edit_command_diagnostics(1);
 #endif
   uishell_check_raster_baselines(scratch.arena, &failures);

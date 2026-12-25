@@ -4,6 +4,57 @@
 // The rect and blur shaders, generated from native/src/shaders/*.slang.
 #include "shaders/generated/core_shaders_msl.h"
 
+// The simulator's drawables don't say.
+#if TARGET_OS_SIMULATOR
+# define R_MTL_PRESENTED_TIME(drawable) 0.0
+#else
+# define R_MTL_PRESENTED_TIME(drawable) [(drawable) presentedTime]
+#endif
+
+////////////////////////////////
+//~ The Native Window
+
+#if OS_IOS
+internal void r_mtl_native_frame_ready(WM_Window window) { ios_wm_send_frame_ready_event(); }
+internal B32  r_mtl_native_in_live_resize(WM_Window window) { return 0; }
+internal B32  r_mtl_native_is_popup(WM_Window window) { return 0; }
+internal B32  r_mtl_native_is_shown(WM_Window window) { return ios_wm_window_is_shown(window); }
+internal B32  r_mtl_native_is_visible(WM_Window window) { return ios_wm_window_is_shown(window); }
+internal S32  r_mtl_native_refresh_hz(WM_Window window) { return (S32)[[[[ios_wm_view window] windowScene] screen] maximumFramesPerSecond]; }
+internal S64  r_mtl_native_number(WM_Window window) { return (S64)window.u64[0]; }
+// The view's own layer: UIKit makes it.
+internal CAMetalLayer *r_mtl_native_layer(WM_Window window) { return ios_wm_window_from_handle(window)->shown ? (CAMetalLayer *)[ios_wm_view layer] : [CAMetalLayer layer]; }
+internal void r_mtl_native_attach_layer(WM_Window window, CAMetalLayer *layer) {}
+internal void r_mtl_native_detach_layer(WM_Window window, CAMetalLayer *layer) {}
+#else
+internal void r_mtl_native_frame_ready(WM_Window window) { mac_wm_send_frame_ready_event(window); }
+internal B32  r_mtl_native_in_live_resize(WM_Window window) { return mac_wm_window_in_live_resize(window); }
+internal B32  r_mtl_native_is_popup(WM_Window window) { return mac_wm_window_from_handle(window)->owner != 0; }
+internal B32
+r_mtl_native_is_shown(WM_Window window)
+{
+  NSWindow *ns_window = mac_wm_window_from_handle(window)->ns_window;
+  return [ns_window isVisible] && ![ns_window isMiniaturized];
+}
+internal B32  r_mtl_native_is_visible(WM_Window window) { return !!([mac_wm_window_from_handle(window)->ns_window occlusionState] & NSWindowOcclusionStateVisible); }
+internal S32  r_mtl_native_refresh_hz(WM_Window window) { return (S32)[[mac_wm_window_from_handle(window)->ns_window screen] maximumFramesPerSecond]; }
+internal S64  r_mtl_native_number(WM_Window window) { return [mac_wm_window_from_handle(window)->ns_window windowNumber]; }
+internal CAMetalLayer *r_mtl_native_layer(WM_Window window) { return [CAMetalLayer layer]; }
+internal void
+r_mtl_native_attach_layer(WM_Window window, CAMetalLayer *layer)
+{
+  NSView *view = mac_wm_render_view(mac_wm_window_from_handle(window));
+  [view setWantsLayer:YES];
+  [view setLayer:layer];
+}
+internal void
+r_mtl_native_detach_layer(WM_Window window, CAMetalLayer *layer)
+{
+  NSView *view = mac_wm_render_view(mac_wm_window_from_handle(window));
+  if([view layer] == layer) { [view setLayer:0]; }
+}
+#endif
+
 @implementation R_MTL_DisplayDelegate
 - (void)metalDisplayLink:(CAMetalDisplayLink *)link needsUpdate:(CAMetalDisplayLinkUpdate *)update
 {
@@ -17,7 +68,7 @@
     window->ready_drawable = [update.drawable retain];
     window->target_presentation_time = update.targetPresentationTimestamp;
     window->link_heard_us = now_time_us();
-    if(wake) { mac_wm_send_frame_ready_event(window->os_window); }
+    if(wake) { r_mtl_native_frame_ready(window->os_window); }
   }
 }
 @end
@@ -506,14 +557,7 @@ r_mtl_upload_buffer(void *data, U64 size, U64 align, U64 *out_offset)
 internal F32
 r_mtl_contents_scale_from_window(WM_Window window)
 {
-  MAC_WM_Window *mac_window = mac_wm_window_from_handle(window);
-  F32 result = 1.f;
-  if(mac_window != 0)
-  {
-    result = (F32)[mac_window->ns_window backingScaleFactor];
-  }
-  result = ClampBot(1.f, result);
-  return result;
+  return wm_backing_scale_from_window(window);
 }
 
 internal Vec2S32
@@ -937,10 +981,8 @@ r_window_equip(WM_Window window)
       MemoryZeroStruct(result);
       result->os_window = window;
 
-      MAC_WM_Window *mac_window = mac_wm_window_from_handle(window);
-      NSView *content_view = mac_wm_render_view(mac_window);
-      result->transparent = (mac_window->owner != 0);
-      result->layer = [CAMetalLayer layer];
+      result->transparent = r_mtl_native_is_popup(window);
+      result->layer = r_mtl_native_layer(window);
       result->layer.opaque = !result->transparent;
       result->layer.device = r_mtl_state->device;
       result->layer.pixelFormat = MTLPixelFormatBGRA8Unorm_sRGB;
@@ -956,8 +998,7 @@ r_window_equip(WM_Window window)
       result->drawable_size = r_mtl_drawable_size_from_window(window);
       result->layer.drawableSize = CGSizeMake(result->drawable_size.x, result->drawable_size.y);
       r_mtl_window_resize_targets(result);
-      [content_view setWantsLayer:YES];
-      [content_view setLayer:result->layer];
+      r_mtl_native_attach_layer(window, result->layer);
       if(@available(macOS 14.0, *))
       {
         // A popup draws when its owner does, without pacing of its own.
@@ -990,12 +1031,7 @@ r_window_unequip(WM_Window window, R_Handle window_equip)
       mtl_window->display_delegate = 0;
       mtl_window->ready_drawable = 0;
       r_mtl_window_set_pending_since(mtl_window, 0);
-      MAC_WM_Window *mac_window = mac_wm_window_from_handle(window);
-      NSView *content_view = mac_wm_render_view(mac_window);
-      if([content_view layer] == mtl_window->layer)
-      {
-        [content_view setLayer:0];
-      }
+      r_mtl_native_detach_layer(window, mtl_window->layer);
       r_mtl_retire_object(mtl_window->stage_color);
       r_mtl_retire_object(mtl_window->stage_scratch_color);
       r_mtl_retire_object(mtl_window->geo3d_color);
@@ -1359,7 +1395,6 @@ r_window_request_frame(WM_Window window, R_Handle window_equip, B32 requested)
   R_MTL_Window *mtl_window = r_mtl_window_from_handle(window_equip);
   if(mtl_window != 0 && mtl_window->display_link != 0)
   {
-    MAC_WM_Window *native = mac_wm_window_from_handle(window);
     // Apply geometry before acquiring the next drawable. Input/resize can have
     // arrived after an earlier opportunity; discard that obsolete drawable.
     // Not during live resize: the size moves between any delivery and the
@@ -1370,14 +1405,14 @@ r_window_request_frame(WM_Window window, R_Handle window_equip, B32 requested)
     Vec2S32 size = r_mtl_drawable_size_from_window(window);
     if(scale != mtl_window->contents_scale || size.x != mtl_window->drawable_size.x || size.y != mtl_window->drawable_size.y)
     {
-      if(!mac_wm_window_in_live_resize(window))
+      if(!r_mtl_native_in_live_resize(window))
       {
         [mtl_window->ready_drawable release];
         mtl_window->ready_drawable = 0;
       }
       r_window_begin_frame(window, window_equip);
     }
-    S32 hz = (S32)[[native->ns_window screen] maximumFramesPerSecond];
+    S32 hz = r_mtl_native_refresh_hz(window);
     if(hz > 0 && hz != mtl_window->display_hz)
     {
       mtl_window->display_hz = hz;
@@ -1385,8 +1420,7 @@ r_window_request_frame(WM_Window window, R_Handle window_equip, B32 requested)
     }
     mtl_window->frame_requested = requested;
     B32 was_paused = mtl_window->display_link.paused;
-    mtl_window->display_link.paused = !requested ||
-                                     ![native->ns_window isVisible] || [native->ns_window isMiniaturized];
+    mtl_window->display_link.paused = !requested || !r_mtl_native_is_shown(window);
     U64 now = now_time_us();
     if(was_paused && !mtl_window->display_link.paused) { mtl_window->link_heard_us = now; }
     // A link can stop for good while AppKit still runs the window (after the
@@ -1428,9 +1462,7 @@ r_hook B32
 r_window_frame_ready(WM_Window window, R_Handle window_equip)
 {
   R_MTL_Window *mtl_window = r_mtl_window_from_handle(window_equip);
-  MAC_WM_Window *native = mac_wm_window_from_handle(window);
-  if(mtl_window != 0 && mtl_window->display_link != 0 &&
-     (![native->ns_window isVisible] || [native->ns_window isMiniaturized])) { return 0; }
+  if(mtl_window != 0 && mtl_window->display_link != 0 && !r_mtl_native_is_shown(window)) { return 0; }
   return !r_mtl_window_uses_display_link(window, mtl_window) || mtl_window->ready_drawable != 0;
 }
 
@@ -1442,9 +1474,8 @@ r_window_frame_pending(WM_Window window, R_Handle window_equip)
   // AppKit may stop display callbacks for a window with no visible part
   // (covered, or its display asleep). Nothing it builds can be seen, so
   // waiting for that window would only stall input and content.
-  NSWindow *ns_window = mac_wm_window_from_handle(window)->ns_window;
   B32 pending = mtl_window->frame_requested && !mtl_window->display_link.paused && mtl_window->ready_drawable == 0 &&
-                ([ns_window occlusionState] & NSWindowOcclusionStateVisible) && mtl_window->pending_since_us != 0;
+                r_mtl_native_is_visible(window) && mtl_window->pending_since_us != 0;
   // A display link can also stop firing for a window AppKit still reports
   // visible. Past the limit this wait ends: the frame builds without a
   // drawable, and the next one's wait starts when it is requested, so builds
@@ -1767,14 +1798,14 @@ r_window_submit(WM_Window window, R_Handle window_equip, R_PassList *passes)
         if(trace_fd >= 0 && r_mtl_state->presentation_log_serial < 600)
         {
           U64 serial = ++r_mtl_state->presentation_log_serial;
-          S64 number = [mac_wm_window_from_handle(window)->ns_window windowNumber];
+          S64 number = r_mtl_native_number(window);
           double submitted = CACurrentMediaTime();
           double target = display_driven ? mtl_window->target_presentation_time : 0;
           [drawable addPresentedHandler:^(id<MTLDrawable> shown)
           {
             char line[192];
             int count = snprintf(line, sizeof(line), "%lld,%llu,%.9f,%.9f,%.9f,%u\n",
-                                 number, serial, submitted, target, shown.presentedTime, display_driven);
+                                 number, serial, submitted, target, R_MTL_PRESENTED_TIME(shown), display_driven);
             if(count > 0) { (void)write(trace_fd, line, Min((U64)count, sizeof(line)-1)); }
           }];
         }

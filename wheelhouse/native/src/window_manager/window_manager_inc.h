@@ -22,6 +22,8 @@
 # include "linux/window_manager/linux_wm_shared.h"
 # include "linux/window_manager/linux_window_manager.h"
 # include "linux/window_manager/wayland/linux_wayland_window_manager.h"
+#elif OS_IOS
+# include "ios/window_manager/ios_window_manager.h"
 #elif OS_MAC
 # include "mac/window_manager/mac_window_manager.h"
 #else

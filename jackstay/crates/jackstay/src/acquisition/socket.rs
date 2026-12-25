@@ -99,7 +99,7 @@ pub(crate) fn write_framed<M: Message>(stream: &mut Stream, framing: &Framing, m
 /// Obtain the peer's kernel identity, never a PID supplied in request metadata.
 #[cfg(unix)]
 pub fn peer_pid(stream: &std::os::unix::net::UnixStream) -> Result<u32, SocketError> {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     let (level, option, mut credentials) = (libc::SOL_LOCAL, libc::LOCAL_PEERPID, 0 as libc::pid_t);
     #[cfg(target_os = "linux")]
     let (level, option, mut credentials) = (libc::SOL_SOCKET, libc::SO_PEERCRED, libc::ucred { pid: 0, uid: 0, gid: 0 });
@@ -120,7 +120,7 @@ pub fn peer_pid(stream: &std::os::unix::net::UnixStream) -> Result<u32, SocketEr
     if len as usize != std::mem::size_of_val(&credentials) {
         return Err(SocketError::Protocol("unexpected peer credential size"));
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     let pid = credentials;
     #[cfg(target_os = "linux")]
     let pid = credentials.pid;

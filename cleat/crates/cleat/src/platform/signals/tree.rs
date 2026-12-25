@@ -7,6 +7,7 @@ use nix::{
     sys::signal::{kill, Signal},
     unistd::{getpgid, Pid},
 };
+#[cfg(not(target_os = "ios"))]
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,6 +77,12 @@ impl ProcessTree {
         Self::from_roots(&ProcessIdentity::capture(leader).into_iter().collect::<Vec<_>>(), &groups)
     }
 
+    #[cfg(target_os = "ios")]
+    fn from_roots(_roots: &[ProcessIdentity], _groups: &[u32]) -> Self {
+        Self { processes: Vec::new() }
+    }
+
+    #[cfg(not(target_os = "ios"))]
     fn from_roots(roots: &[ProcessIdentity], groups: &[u32]) -> Self {
         if roots.is_empty() && groups.is_empty() {
             return Self { processes: Vec::new() };
@@ -191,7 +198,12 @@ fn process_birth(pid: u32) -> Option<u128> {
     Some(u128::from(info.pbi_start_tvsec) * 1_000_000 + u128::from(info.pbi_start_tvusec))
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+#[cfg(target_os = "ios")]
+fn process_birth(_pid: u32) -> Option<u128> {
+    None
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "ios")))]
 fn process_birth(pid: u32) -> Option<u128> {
     let mut system = System::new();
     let pid = sysinfo::Pid::from_u32(pid);

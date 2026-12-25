@@ -194,7 +194,7 @@ uishell_accesskit_route(void *unused, const WheelhouseAccessKitAction *a)
 internal void *
 uishell_accesskit_handle(RD_WindowState *ws)
 {
-#if OS_MAC && !WM_STUB
+#if OS_MAC && !OS_IOS && !WM_STUB
   return mac_wm_content_view(ws->os);
 #elif OS_WINDOWS && !WM_STUB
   W32_WM_Window *window = w32_wm_window_from_handle(ws->os);

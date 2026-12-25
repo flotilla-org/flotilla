@@ -14,14 +14,14 @@ use crate::{
 
 /// An authorized CPU session uses the common arena for every acquisition.
 /// Setup is separate so acquired frames can outlive both connection/API owners.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
 pub struct ConnectedSession {
     pub setup: crate::acquisition::socket::CpuSetupClient,
     pub consumer: crate::acquisition::arena::ArenaConsumer,
     pub info: SessionInfo,
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
 impl ConnectedSession {
     /// Select and authorize a host session, then negotiate its holding reservation.
     ///
@@ -43,7 +43,7 @@ impl ConnectedSession {
 /// # Safety
 /// The host must be a trusted conforming producer; this process remains the
 /// original peer and sole recipient. Do not fork, forward or replay mappings.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
 pub(crate) unsafe fn open_cpu_setup(info: &SessionInfo) -> Result<crate::acquisition::socket::CpuSetupClient> {
     use crate::acquisition::socket::CpuSetupClient;
     let mut stream = UnixStream::connect(&info.fd_socket_path).map_err(|error| daemon_error("connect-cpu-session", error))?;
@@ -89,7 +89,7 @@ pub(crate) unsafe fn open_cpu_setup(info: &SessionInfo) -> Result<crate::acquisi
 
 /// Run the handshake v3 consumer side on an opened session: select its offered
 /// video track, required, and return the media stream for CPU setup.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux"))]
 fn select_video(stream: UnixStream, track_id: u64) -> std::result::Result<UnixStream, crate::handshake::Error> {
     use crate::handshake::{self, Error, Kind, Selected};
     let offered = handshake::connect(stream)?;

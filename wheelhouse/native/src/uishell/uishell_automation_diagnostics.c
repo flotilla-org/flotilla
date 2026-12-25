@@ -12,7 +12,7 @@
 // endpoint did before the stamp. Unix only: the stream is read over the
 // endpoint's Unix socket.
 
-#if OS_LINUX || OS_MAC
+#if OS_LINUX || (OS_MAC && !OS_IOS)
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <poll.h>

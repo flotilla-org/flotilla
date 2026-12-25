@@ -14,7 +14,7 @@ uishell_terminal_link_diagnostics(void)
     str8_lit("https://host/\x1b"), str8_lit("https://host/a b"), str8_lit("https://host/\\path"), str8_lit("https://host/\xE2\x80\xAE")};
   for(U64 i = 0; i < ArrayCount(allowed); i++) { LinkCheck(uishell_terminal_link_allowed(allowed[i])); }
   for(U64 i = 0; i < ArrayCount(denied); i++) { LinkCheck(!uishell_terminal_link_allowed(denied[i])); }
-#if OS_MAC
+#if (OS_MAC && !OS_IOS)
   WM_Modifiers modifier = WM_Modifier_Super;
 #else
   WM_Modifiers modifier = WM_Modifier_Ctrl;

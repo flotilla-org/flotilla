@@ -6,7 +6,7 @@ internal B32
 uishell_jackstay_pixel_diagnostics(void)
 {
   B32 ok=1;
-#if OS_MAC
+#if (OS_MAC && !OS_IOS)
   Temp scratch=scratch_begin(0,0);
   // Exercise the View's real upload and renderer: channel order, owned
   // texture bytes, and an older image surviving a newer publication.

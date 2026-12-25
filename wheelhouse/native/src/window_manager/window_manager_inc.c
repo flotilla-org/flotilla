@@ -20,6 +20,8 @@ WM_HookDecls
 # undef WM_HOOK_NAME
 # define WM_HOOK_NAME(name) wm_##name
 # include "linux/window_manager/linux_wm_shared.c"
+#elif OS_IOS
+# include "ios/window_manager/ios_window_manager.c"
 #elif OS_MAC
 # include "mac/window_manager/mac_window_manager.c"
 # include "mac/window_manager/mac_touch.c"
@@ -75,6 +77,8 @@ wm_backend_name(void)
   return str8_lit("none");
 #elif OS_WINDOWS
   return str8_lit("Win32");
+#elif OS_IOS
+  return str8_lit("UIKit");
 #elif OS_MAC
   return str8_lit("Cocoa");
 #endif

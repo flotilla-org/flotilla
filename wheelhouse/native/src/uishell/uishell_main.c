@@ -398,7 +398,7 @@ entry_point(CmdLine *cmd_line)
       { uishell_subscription_ensure(str8_lit("flotilla"), cmd_line_string(cmd_line, str8_lit("flotilla_subscription"))); }
       if(uishell_sidebar_live) { uishell_subscriptions_go_live(); }
       if(uishell_suite.handle && uishell_subscriptions.first == 0) { uishell_cmd("connect"); }
-#if OS_MAC || OS_LINUX
+#if (OS_MAC && !OS_IOS) || OS_LINUX
       if(cmd_line_has_flag(cmd_line, str8_lit("managed_content_diagnostics")))
       { rd_state->frame_diagnostic = uishell_managed_content_diagnostics; }
 #endif
@@ -582,7 +582,7 @@ entry_point(CmdLine *cmd_line)
       uishell_ingress = 0;
       // The address is good only while Wheelhouse runs.
       if(endpoint_file.size != 0) { remove((char *)endpoint_file.str); }
-#if OS_MAC
+#if OS_MAC && !OS_IOS
       // A logout or shutdown that asked Wheelhouse to quit waits for this.
       mac_wm_quit_finished();
 #endif

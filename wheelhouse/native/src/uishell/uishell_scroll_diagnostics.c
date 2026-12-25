@@ -868,7 +868,7 @@ uishell_scroll_region_diagnostics(RD_WindowState *ws)
   }
   failures += !uishell_terminal_selection_ui_diagnostics(ws);
   failures += !uishell_terminal_override_ui_diagnostics(ws);
-#if OS_MAC
+#if (OS_MAC && !OS_IOS)
   failures += !uishell_terminal_override_appkit_diagnostics();
 #endif
   failures += !uishell_scroll_preview_diagnostics(ws);

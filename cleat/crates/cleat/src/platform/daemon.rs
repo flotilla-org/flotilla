@@ -11,6 +11,7 @@ use std::{
 #[path = "daemon_windows.rs"]
 mod windows;
 
+#[cfg(not(target_os = "ios"))]
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
 use crate::platform::process;
@@ -76,6 +77,12 @@ pub fn terminate_session_daemon_if_expected(root: &Path, daemon_name: &str) {
     process::terminate_process(pid);
 }
 
+#[cfg(target_os = "ios")]
+fn is_expected_cleat_process(_pid: i32) -> bool {
+    false
+}
+
+#[cfg(not(target_os = "ios"))]
 fn is_expected_cleat_process(pid: i32) -> bool {
     let mut sys = System::new();
     let sysinfo_pid = Pid::from(pid as usize);

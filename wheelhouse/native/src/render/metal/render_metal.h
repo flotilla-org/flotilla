@@ -10,9 +10,15 @@
 #undef internal
 #undef global
 #define FileInfo MACOS_SDK_FileInfo
-#import <AppKit/NSView.h>
+#if !OS_IOS
+# import <AppKit/NSView.h>
+#endif
 #import <Metal/Metal.h>
-#import <IOSurface/IOSurface.h>
+#if OS_IOS
+# import <IOSurface/IOSurfaceRef.h>
+#else
+# import <IOSurface/IOSurface.h>
+#endif
 #import <QuartzCore/CAMetalLayer.h>
 #import <QuartzCore/CAMetalDisplayLink.h>
 #undef FileInfo

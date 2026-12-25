@@ -3,7 +3,7 @@
 
 // Exercise real native presentation admission in a running application. No
 // synthetic OS input: the existing mounted Jackstay diagnostics cover routing.
-#if OS_MAC
+#if (OS_MAC && !OS_IOS)
 // A CI runner's display can offer no drawable for seconds (#5440), so a check
 // that needs one waits for it. This only ends a wait for one that never comes.
 #define UISHELL_DISPLAY_WAIT_US 20000000
@@ -43,7 +43,7 @@ uishell_presentation_submit(WM_Window window, R_Handle renderer)
 internal B32
 uishell_live_resize_diagnostics(void)
 {
-#if OS_MAC
+#if (OS_MAC && !OS_IOS)
   RD_WindowState *ws=rd_state->first_window_state;
   if(ws == &rd_nil_window_state) { return 0; }
   MAC_WM_Window *window=mac_wm_window_from_handle(ws->os);
@@ -109,7 +109,7 @@ uishell_skipped_frame_prepare(RD_WindowState *ws)
     { ws->render_ready = 0; }
   }
   if(!ws->render_ready) { uishell_skipped_frame_unpresented += 1; }
-#if OS_MAC
+#if (OS_MAC && !OS_IOS)
   // A visible window's build goes without a drawable only once the display has
   // had R_MTL_DISPLAY_WAIT_LIMIT_US to offer one. The wait for the next build
   // starts as this one does, or later if this one is presented.
@@ -137,7 +137,7 @@ uishell_skipped_frame_lit_pixels(R_Readback image)
 internal B32
 uishell_skipped_frame_diagnostics(void)
 {
-#if OS_MAC
+#if (OS_MAC && !OS_IOS)
   RD_WindowState *ws = rd_state->first_window_state;
   if(ws == &rd_nil_window_state) { return 0; }
   if(!r_mtl_window_from_handle(ws->r)->display_link)
@@ -531,7 +531,7 @@ uishell_idle_frame_diagnostics(void)
 internal B32
 uishell_presentation_diagnostics(void)
 {
-#if OS_MAC
+#if (OS_MAC && !OS_IOS)
   B32 ok = 1;
 #define PresentationCheck(test, text) do { if(!(test)) { fprintf(stderr, "presentation: FAIL %s\n", text); ok = 0; } } while(0)
   Temp scratch = scratch_begin(0, 0);

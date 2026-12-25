@@ -1393,6 +1393,7 @@ internal Process
 process_launch(ProcessLaunchParams *params)
 {
   Process handle = {0};
+#if !OS_IOS // an app there may start no process
   posix_spawn_file_actions_t file_actions = {0};
   int file_actions_init_code = posix_spawn_file_actions_init(&file_actions);
   if(file_actions_init_code == 0)
@@ -1474,6 +1475,7 @@ process_launch(ProcessLaunchParams *params)
     // clean up file actions
     int file_actions_destroy_code = posix_spawn_file_actions_destroy(&file_actions);
   }
+#endif
   return handle;
 }
 
@@ -1649,6 +1651,10 @@ mac_sigpipe_handler(int sig)
 {
 }
 
+// UIKit owns main on iOS and calls this once a scene is up.
+#if OS_IOS
+# define main mac_main
+#endif
 int
 main(int argc, char **argv)
 {
@@ -1785,7 +1791,13 @@ main(int argc, char **argv)
       // grab home directory
       {
         char *home = getenv("HOME");
+#if OS_IOS
+        // An app may write in its container's Library, not at the top of it.
+        info->user_program_data_path = push_str8f(mac_state.arena, "%s/Library/Application Support", home);
+        make_directory(info->user_program_data_path);
+#else
         info->user_program_data_path = str8_cstring(home);
+#endif
       }
 
       scratch_end(scratch);
@@ -1794,4 +1806,8 @@ main(int argc, char **argv)
 
   //- call into "real" entry point
   main_thread_base_entry_point(argc, argv);
+  return 0;
 }
+#if OS_IOS
+# undef main
+#endif

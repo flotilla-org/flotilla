@@ -12,7 +12,7 @@ use std::os::windows::io::{AsRawHandle, BorrowedHandle, FromRawHandle, OwnedHand
 pub(super) struct ProcessWatch {
     #[cfg(unix)]
     fd: OwnedFd,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     pid: u32,
     /// A process handle with `SYNCHRONIZE`. It pins the process object, so
     /// PID reuse after exit cannot redirect the watch to another process.
@@ -33,7 +33,7 @@ impl ProcessWatch {
         self.fd.as_raw_fd()
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     fn open(pid: u32) -> io::Result<Self> {
         // SAFETY: kqueue returns a new owned descriptor on success.
         let raw = unsafe { libc::kqueue() };
@@ -70,7 +70,7 @@ impl ProcessWatch {
         Ok(Self { fd, pid })
     }
 
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub(super) fn exited(&self) -> io::Result<bool> {
         let mut event = libc::kevent {
             ident: 0,
@@ -224,7 +224,7 @@ impl ProcessWatch {
         }
     }
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux", windows)))]
     fn open(_pid: u32) -> io::Result<Self> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
@@ -232,7 +232,7 @@ impl ProcessWatch {
         ))
     }
 
-    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "linux", windows)))]
     pub(super) fn exited(&self) -> io::Result<bool> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,

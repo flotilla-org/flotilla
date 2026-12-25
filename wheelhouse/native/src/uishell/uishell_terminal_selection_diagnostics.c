@@ -294,7 +294,7 @@ uishell_terminal_selection_lifetime_diagnostics(void)
   // and never leaks press, drag or release to the child. Shift chooses selection.
   uishell_selection_fixture_init(&f);
   f.tv.cell_cache.hyperlinks[1] = str8_lit("https://example.test");
-#if OS_MAC
+#if (OS_MAC && !OS_IOS)
   WM_Modifiers link_mod = WM_Modifier_Super;
 #else
   WM_Modifiers link_mod = WM_Modifier_Ctrl;
@@ -740,7 +740,7 @@ uishell_terminal_override_ui_diagnostics(RD_WindowState *ws)
   return ok;
 }
 
-#if OS_MAC
+#if (OS_MAC && !OS_IOS)
 internal B32
 uishell_terminal_snapshot_contains(cleat_session *session, String8 text)
 {

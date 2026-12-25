@@ -124,7 +124,7 @@ uishell_query_fixture_info(String8 name)
 internal B32
 uishell_edit_command_diagnostics(B32 native)
 {
-#if OS_MAC
+#if (OS_MAC && !OS_IOS)
   B32 saved_reentrant = mac_wm_state ? mac_wm_state->suppress_reentrant_frame : 0;
   if(native) { mac_wm_state->suppress_reentrant_frame = 1; }
 #endif
@@ -658,7 +658,7 @@ uishell_edit_command_diagnostics(B32 native)
   for(U64 i = 0; i < menus.count; i++)
   { if(str8_match(menus.v[i].label, str8_lit("Edit"), 0)) { edit_spec = &menus.v[i]; break; } }
   EditCheck(menus.count >= 5 && edit_spec && edit_spec->item_count == 9);
-#if OS_MAC
+#if (OS_MAC && !OS_IOS)
   if(native && edit_spec)
   {
     // AppKit translation is followed all the way into the real shell packs and
@@ -802,7 +802,7 @@ uishell_edit_command_diagnostics(B32 native)
   cfg_state_release(state.cfg);
   arena_release(arena);
   rd_state = saved_rd; cfg_ctx_select(saved_cfg); ui_select_state(saved_ui); wm_clipboard_io = saved_clip;
-#if OS_MAC
+#if (OS_MAC && !OS_IOS)
   if(native) { mac_wm_state->suppress_reentrant_frame = saved_reentrant; }
 #endif
   fprintf(stderr, "semantic Edit command/focus/clipboard traces %s\n", ok ? "passed" : "failed");

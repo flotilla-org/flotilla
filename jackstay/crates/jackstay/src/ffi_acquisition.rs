@@ -32,10 +32,10 @@ pub type FtCpuConfigurationDescriptor = ConfigurationDescriptor;
 
 pub mod producer;
 
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux", windows))]
 pub mod session;
 
-#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "linux", windows))]
 pub mod setup_server;
 
 /// An owned setup object crossing the C boundary: a file descriptor on POSIX,

@@ -1300,7 +1300,7 @@ internal B32
 uishell_table_screenshot(RD_WindowState *ws)
 {
   B32 ok = 0;
-#if OS_MAC
+#if (OS_MAC && !OS_IOS)
   Temp scratch = scratch_begin(0, 0);
   R_Readback rb = uishell_overview_benchmark_readback(scratch.arena, ws);
   if(rb.format == R_Tex2DFormat_BGRA8 && rb.data.size == (U64)rb.size.x*rb.size.y*4)

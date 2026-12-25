@@ -472,7 +472,7 @@ impl Drop for SharedMemorySegment {
 /// the fd (and fds passed to consumers) is the only handle, so a killed
 /// process leaks nothing, and pages are swap-backed rather than written back
 /// to disk by the pager.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 fn create_anonymous_backing(len: usize, read_only: bool) -> Result<(File, Option<File>)> {
     use std::{
         ffi::CString,
@@ -582,7 +582,7 @@ fn seal(file: &File, seals: libc::c_int) -> Result<()> {
     Ok(())
 }
 
-#[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "linux"))))]
 fn create_anonymous_backing(_len: usize, _read_only: bool) -> Result<(File, Option<File>)> {
     Err(CaptureTransferError::SharedMemory {
         operation: "create",

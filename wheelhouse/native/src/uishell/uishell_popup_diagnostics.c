@@ -6,7 +6,7 @@
 // On Windows a click on the popup, outside the window, picks the menu item
 // under it. On macOS the popup is see-through where nothing draws, and takes
 // the pointer over the menu but not over its shadow.
-#if OS_WINDOWS || OS_MAC
+#if OS_WINDOWS || (OS_MAC && !OS_IOS)
 internal void
 uishell_popup_frames(U64 count)
 {
@@ -70,7 +70,7 @@ uishell_popup_item_labelled(UI_Box *root, String8 label)
 }
 #endif
 
-#if OS_MAC
+#if (OS_MAC && !OS_IOS)
 // A screen point (AppKit's, up from the bottom) from owner client coordinates.
 internal NSPoint
 uishell_popup_screen_point(MAC_WM_Window *owner, Vec2F32 pos)
@@ -170,7 +170,7 @@ uishell_popup_windows_diagnostics(void)
   fprintf(stderr, "%s popup windows: the menu's popup hides once the item is picked\n", closed ? "PASS" : "FAIL");
   ok = ok && closed;
   return ok;
-#elif OS_MAC
+#elif (OS_MAC && !OS_IOS)
   RD_WindowState *ws = rd_state->first_window_state;
   if(ws == &rd_nil_window_state) { return 0; }
   CFG_Node *window = cfg_node_from_id(ws->cfg_id);

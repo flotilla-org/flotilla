@@ -3,7 +3,7 @@
 
 // Native managed-content diagnostic using the core's slot plans.
 // Uses isolated configuration, real terminal view rendering and in-process Cleat.
-#if OS_MAC || OS_LINUX
+#if (OS_MAC && !OS_IOS) || OS_LINUX
 #include <unistd.h>
 
 internal B32

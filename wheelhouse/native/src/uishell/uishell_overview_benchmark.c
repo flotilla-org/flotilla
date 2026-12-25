@@ -36,7 +36,7 @@ uishell_overview_benchmark_init(CmdLine *cmd)
   b->count = (U32)u64_from_str8(cmd_line_string(cmd, str8_lit("overview_benchmark_count")), 10);
   if(b->count != 1 && b->count != 16 && b->count != 32 && b->count != 48 && b->count != 111)
   { fprintf(stderr, "overview benchmark count must be 1, 16, 32, 48 or 111\n"); abort_self(2); }
-#if !OS_MAC
+#if !(OS_MAC && !OS_IOS)
   fprintf(stderr, "overview benchmark native resize currently requires macOS\n");
   abort_self(2);
 #endif
@@ -170,7 +170,7 @@ uishell_overview_benchmark_window(RD_WindowState *ws)
       ws->workspace_zoom_open = phase != 2;
       if(phase == 1) { ws->root_controlled_split_selected_workspace_id = owners[b->count-1]; }
       if(phase == 3) { ws->root_controlled_split_selected_workspace_id = owners[0]; }
-#if OS_MAC
+#if (OS_MAC && !OS_IOS)
       if(phase >= 4)
       {
         MAC_WM_Window *window = mac_wm_window_from_handle(ws->os);
@@ -236,7 +236,7 @@ uishell_overview_benchmark_window(RD_WindowState *ws)
     ws->workspace_zoom_open = (phase == 1 || phase == 2 || phase >= 4);
     if(phase == 2) { ws->root_controlled_split_selected_workspace_id = owners[b->count-1]; }
     if(phase == 4) { ws->root_controlled_split_selected_workspace_id = owners[0]; }
-#if OS_MAC
+#if (OS_MAC && !OS_IOS)
     if(phase == 5 || phase == 6)
     {
       MAC_WM_Window *window = mac_wm_window_from_handle(ws->os);
@@ -307,7 +307,7 @@ internal R_Readback
 uishell_overview_benchmark_readback(Arena *arena, RD_WindowState *ws)
 {
   R_Readback result = {0};
-#if OS_MAC
+#if (OS_MAC && !OS_IOS)
   MutexScopeW(r_mtl_state->device_rw_mutex)
   {
     R_MTL_Window *window = r_mtl_window_from_handle(ws->r);

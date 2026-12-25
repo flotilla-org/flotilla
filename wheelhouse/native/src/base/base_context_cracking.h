@@ -17,6 +17,12 @@
 #  define OS_LINUX 1
 # elif defined(__APPLE__) && defined(__MACH__)
 #  define OS_MAC 1
+// iOS builds are OS_MAC too: they share its base, Metal and CoreText layers,
+// and OS_IOS marks what AppKit or child processes keep to the Mac.
+#  include <TargetConditionals.h>
+#  if TARGET_OS_IPHONE
+#   define OS_IOS 1
+#  endif
 # else
 #  error This compiler/OS combo is not supported.
 # endif
@@ -223,6 +229,9 @@
 #endif
 #if !defined(OS_LINUX)
 # define OS_LINUX 0
+#endif
+#if !defined(OS_IOS)
+# define OS_IOS 0
 #endif
 #if !defined(OS_MAC)
 # define OS_MAC 0
