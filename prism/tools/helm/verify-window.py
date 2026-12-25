@@ -1,0 +1,201 @@
+"""Run visible Prism windows and verify their drawables against the original Helm study."""
+import argparse
+import os
+from pathlib import Path
+import select
+import subprocess
+import time
+
+
+def paired(step, stats):
+    first, _ = step("show", "live-1")
+    second, _ = step("other show", "live-0")
+    assert stats() == 1
+    step("other tick 138", "pair-0")
+    step("show", "pair-1")
+    assert stats() == 2
+    step("tick 114", "live-1")
+    step("other show", "live-0")
+    assert stats() == 3
+    row, _ = step("other down " + " ".join(second[7:9]), "live-0")
+    assert row[4] == "true"
+    row, _ = step("drag 0.1 0.95", "live-1")
+    assert row[5] == first[5]
+    step("camera", "live-0")
+    row, moved = step("other drag " + second[7] + " " + str(float(second[8]) + .2))
+    assert row[4] == "true" and 0 < float(row[5]) < .2
+    mirrored, same = step("show")
+    assert same == moved and mirrored[5] == row[5] and stats() == 4
+    step("other up")
+    step("camera")
+    step("reset", "live-1")
+    step("other show", "live-0")
+    row, _ = step("down " + " ".join(first[9:11]))
+    assert row[6] == "0"
+    row, _ = step("other show")
+    assert row[6] == "0"
+    step("other mount", "removed-0")
+    row, _ = step("down " + " ".join(first[7:9]), "removed-1")
+    assert row[4] == "false"
+    step("other mount", "live-0")
+    step("show", "live-1")
+    assert stats() == 8
+    print("two windows share eight preparations")
+
+
+def cover_rehearsal(step, enabled):
+    def pixel(row, image):
+        x, y = int(float(row[7]) * 1280), int(float(row[8]) * 720)
+        pos = (y * 1280 + x) * 4
+        return image[pos:pos + 4]
+
+    def grip(command, expected):
+        row, image = step(command)
+        if (row[4] == "true") != expected:
+            raise RuntimeError(f"{command}: expected grip={expected}")
+        return image
+
+    for environment in ("show", "bench"):
+        close, clear = step(environment)
+        chase, distant = step("other show")
+        press = "down " + " ".join(close[7:9])
+        # The old receipt must win during both insertion and removal.
+        covered = grip("queue-cover " + press, True)
+        if pixel(close, clear) == pixel(close, covered):
+            raise RuntimeError("opaque layer did not reach the close contact")
+        step("up")
+        grip(press, not enabled)
+        step("up")
+        _, other = step("other show")
+        if pixel(chase, distant) != pixel(chase, other):
+            raise RuntimeError("cover disturbed chase contact")
+        grip("other down " + " ".join(chase[7:9]), True)
+        step("other up")
+        restored = grip("queue-cover " + press, not enabled)
+        if restored != clear:
+            raise RuntimeError("removing the layer changed the original image")
+        step("up")
+        grip(press, True)
+        step("up")
+    print("Verified both lenses in Swell and the bench, depth enabled", enabled)
+
+
+def run(binary, reference, output):
+    with subprocess.Popen([binary, "--rehearse", output], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, text=True) as child:
+        try:
+            def receive():
+                if not select.select([child.stdout], [], [], 15)[0]:
+                    raise TimeoutError("no reply")
+                return child.stdout.readline().strip()
+
+            ready = receive()
+            if ready not in ("ready", "ready display"):
+                raise RuntimeError("no window")
+            index = 0
+
+            def step(command, match=None):
+                nonlocal index
+                print(command, file=child.stdin, flush=True)
+                row = receive().split()
+                if len(row) != 11 or row[0] != "frame":
+                    raise RuntimeError(f"bad response to {command}: {row}")
+                if ready == "ready display":
+                    end = time.monotonic() + 2
+                    while True:
+                        print("other receipt" if command.startswith("other ") else "receipt", file=child.stdin, flush=True)
+                        receipt = receive()
+                        if receipt.startswith("shown "):
+                            break
+                        if receipt != "pending" or time.monotonic() > end:
+                            raise RuntimeError(f"missing display receipt for {command}")
+                        time.sleep(.005)
+                path = output / f"{index}.rgba"
+                index += 1
+                image = path.read_bytes()
+                if len(image) != 1280 * 720 * 4:
+                    raise RuntimeError("incomplete capture")
+                if match and image != (reference / f"{match}.rgba").read_bytes():
+                    raise RuntimeError(f"{path.name} differs from {match}")
+                print(path.name, command, row[1:7], match or "", flush=True)
+                return row, image
+
+            if os.getenv("HELM_TEST_COVER") == "1":
+                if ready != "ready display" or os.getenv("HELM_PAIR") != "1":
+                    raise RuntimeError("cover checks require two displayed windows")
+                cover_rehearsal(step, os.getenv("HELM_PICK_DEPTH") == "1")
+            elif os.getenv("HELM_PAIR") == "1":
+                def stats():
+                    print("stats", file=child.stdin, flush=True)
+                    return int(receive().split()[2])
+
+                paired(step, stats)
+                original, _ = step("show")
+                row, _ = step("down " + " ".join(original[7:9]))
+                assert row[4] == "true"
+                print("close", file=child.stdin, flush=True)
+                assert receive() == "closed 1"
+                row, _ = step("drag 0.8 0.9", "live-0")
+                assert row[4] == "false" and stats() == 8
+                row, held = step("tick 138")
+                assert row[5] == original[5] and stats() == 9
+                _, released = step("reset", "pair-0")
+                assert held != released and stats() == 10
+            else:
+                start, original = step("show", "live-1")
+                step("conflicts", "live-1")
+                step("camera", "live-0")
+                step("camera", "live-1")
+                fader = "down " + " ".join(start[7:9])
+                pad = "down " + " ".join(start[9:11])
+                row, _ = step(fader, "live-1")
+                assert row[4] == "true"
+                row, _ = step("tick 138")
+                assert row[4] == "true" and row[5] == start[5]
+                row, dragged = step(f"drag {row[7]} {float(start[8]) + 0.22}")
+                assert 0 < float(row[5]) < 0.15 and dragged != (reference / "pair-1.rgba").read_bytes()
+                row, _ = step("tick 114")
+                assert row[4] == "false"
+                step("reset", "live-1")
+                _, hdr = step("optics")
+                assert hdr != original
+                row, pressed = step(pad)
+                assert row[6] == "0" and pressed != hdr
+                step("reset")
+                row, _ = step(fader)
+                assert row[4] == "true"
+                row, dark = step(f"drag {start[7]} {float(start[8]) + 0.22}")
+                assert dark != hdr
+                # Changes away from the rail and panel must reach the rest of the world.
+                assert dark[:1280*4*40] != hdr[:1280*4*40]
+                row, _ = step("mount", "stock-1")
+                assert row[3:5] == ["false", "false"]
+                step("drag 0.1 0.1", "stock-1")
+                row, replayed = step("mount")
+                assert replayed == hdr and row[2] != start[2]
+                step("drag 0.5 0.99")
+                step("optics", "live-1")
+                step("tick 138", "pair-1")
+                step("tick 114", "seek-1")
+                step("mount", "removed-1")
+                step("camera", "removed-0")
+                if ready == "ready display":
+                    step("camera", "removed-1")
+                    step("mount", "live-1")
+                    row, _ = step("queue " + fader)
+                    assert row[1] == "138" and row[4] == "true" and row[5] == start[5]
+            print("quit", file=child.stdin, flush=True)
+            if child.wait(timeout=10):
+                raise RuntimeError("window did not close cleanly")
+        finally:
+            if child.poll() is None:
+                child.terminate()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("reference", type=Path)
+    parser.add_argument("output", type=Path)
+    args = parser.parse_args()
+    run(args.binary.resolve(), args.reference, args.output)
