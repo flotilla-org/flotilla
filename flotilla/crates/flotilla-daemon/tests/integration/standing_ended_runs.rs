@@ -241,6 +241,8 @@ async fn a_failed_run_leaves_once_its_role_is_no_longer_declared() {
     let run = (run_at(&fleet, &fleet.home(), ConvoyPhase::Active).await, fleet.home());
     declare(&fleet, "governor-workflow-next").await;
     let fleet = failed_while_stopped(fleet, &run.0).await;
+    // Its teardown has settled, so only the declaration's withdrawal is left to release it.
+    tokio::time::sleep(Duration::from_secs(60 * 60)).await;
     assert_eq!(listed(&fleet), [(run.clone(), ConvoyPhase::Failed)]);
     let withdraw = CommandAction::ResourceDelete {
         namespace: NAMESPACE.into(),
