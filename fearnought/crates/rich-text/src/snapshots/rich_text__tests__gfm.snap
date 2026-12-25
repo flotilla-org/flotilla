@@ -1,5 +1,5 @@
 ---
-source: crates/wheelhouse-rich-text/src/tests.rs
+source: crates/rich-text/src/tests.rs
 expression: "outline(RichText::open(GFM).doc())"
 ---
 Root

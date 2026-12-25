@@ -5,6 +5,7 @@ Fearnought was the heavy woollen cloth sailors' coats were made from: the gear t
 It holds:
 
 - **The Agent View protocol:** the conversation event contract (`conversation-events`) and its client (`fearnought-client`).
+- **Rich Text** (`rich-text`): conversations and Markdown as one tree of Blocks with changes, folding, find, selection and a scrolled window, for any frontend to draw; and `surface`, the A2UI forms its questions are answered through.
 - **The server** (`fearnought`): one server per account or vessel. It holds many conversations from many feeders, keyed by thread id, and serves them on a Local Endpoint. Redirecting history it no longer keeps to wherever that history was offloaded comes later.
 - **Feeders:** one process per harness, in whatever language its SDK needs. A feeder writes contract events as JSON lines on stdout and reads input and controls on stdin; [docs/feeders.md](docs/feeders.md) is the interface. Translators, which turn a harness's native session log into contract events, are watch-only feeders.
 

@@ -1,5 +1,5 @@
-use wheelhouse_rich_text::generate::block;
-pub use wheelhouse_rich_text::generate::{document, large, render, word, Choose, Seeded};
+use crate::generate::block;
+pub use crate::generate::{document, large, render, word, Choose, Seeded};
 
 pub fn edit(c: &mut impl Choose, blocks: &mut Vec<String>) {
     let front = blocks.first().is_some_and(|b| b.starts_with("---\n"));
@@ -40,9 +40,9 @@ pub fn edit(c: &mut impl Choose, blocks: &mut Vec<String>) {
 }
 
 pub mod conversation {
+    use crate::generate::conversation::pieces;
+    pub use crate::generate::conversation::{events, large};
     use conversation_events::{Event, ReasoningMessageContent, TextMessageContent, ToolCallArgs};
-    use wheelhouse_rich_text::generate::conversation::pieces;
-    pub use wheelhouse_rich_text::generate::conversation::{events, large};
 
     use super::Choose;
 

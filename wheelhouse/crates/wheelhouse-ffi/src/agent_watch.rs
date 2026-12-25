@@ -6,10 +6,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ::rich_text::{RichText, SubscriptionId};
 use conversation_events::Event;
 use fearnought_client::{retry_after, Connection, Endpoint, Route, Update, Watch};
 use wheelhouse_core::suggested_layout::{invalid_agent_field, CleatTransport};
-use wheelhouse_rich_text::{RichText, SubscriptionId};
 
 use crate::rich_text::WheelhouseRichText;
 use crate::slots::agent_transport;
@@ -231,8 +231,8 @@ pub unsafe extern "C" fn wheelhouse_agent_watch_connection(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ::rich_text::Metrics;
     use conversation_events::{Hello, Page, Snapshot, TextMessageContent, TextMessageEnd, TextMessageStart, CONTRACT};
-    use wheelhouse_rich_text::Metrics;
 
     fn hello(earlier: u64, oldest_seq: u64) -> Update {
         Update::Hello(Hello { contract: CONTRACT, snapshot: Some(Snapshot { earlier_items: earlier, oldest_seq }), ..Hello::default() })
