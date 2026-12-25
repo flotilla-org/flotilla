@@ -124,7 +124,7 @@ async fn a_host_that_can_run_a_crew_refuses_it_for_the_setting_alone() {
     refused_by_the_setting(&daemon, &host_direct).await;
     tokio::time::sleep(std::time::Duration::from_secs(120)).await;
     let convoys: Vec<String> = daemon.convoys().into_iter().map(|convoy| convoy.launch.name).collect();
-    assert_eq!(convoys, [running.clone()], "nothing is admitted for a refused start");
+    assert_eq!(convoys, [running.as_str()], "nothing is admitted for a refused start");
     assert!(daemon.rows("vessel", "").await.iter().any(realised), "the crew already there stays");
     assert_eq!(daemon.counts().sessions_launched, 1, "and is not launched again");
 
