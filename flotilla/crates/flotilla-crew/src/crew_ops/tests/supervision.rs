@@ -1476,7 +1476,7 @@ async fn the_judge_comes_back_to_a_convoy_whose_declaration_ended() {
     slow.let_go.add_permits(2);
     stalling.await.expect("the command ran").expect("the coder's command");
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    assert_eq!(*woken.lock().expect("woken"), [held.launch.clone()], "the declaration's end wakes the judge");
+    assert_eq!(woken.lock().expect("woken").as_slice(), std::slice::from_ref(&held.launch), "the declaration's end wakes the judge");
     assert_eq!(supervised(), Some(true), "the judge has told the aide's stall");
     assert!(held.convoy().notes.stalls.about(Some(("work", "coder"))).is_none(), "settled work owes no answer");
     judge.abort();
