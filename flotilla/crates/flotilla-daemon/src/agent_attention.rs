@@ -6,7 +6,9 @@
 use std::sync::Arc;
 
 use flotilla_resources::{
-    lifecycle_reads::LifecycleReads, terminal_records::TerminalRecords, TerminalAttention, TerminalAttentionSource, TerminalAttentionState,
+    lifecycle_reads::{LifecycleReads, TerminalsOnly},
+    terminal_records::TerminalRecords,
+    TerminalAttention, TerminalAttentionSource, TerminalAttentionState,
 };
 
 /// The caller harness hooks' reads count for.
@@ -38,7 +40,7 @@ pub(crate) async fn current_launch(
     let session = session_name.to_owned();
     // A store read: off the async workers.
     tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
-        let terminals = reads.terminals()?;
+        let terminals = reads.terminals(TerminalsOnly::HOOKS)?;
         terminals.get(&session, Some(terminals.home()))
     }))
     .await

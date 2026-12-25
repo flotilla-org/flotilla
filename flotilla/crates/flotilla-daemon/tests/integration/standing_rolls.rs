@@ -9,7 +9,8 @@ use flotilla_environment::environment::dummy::AGENT_HELLO;
 use flotilla_protocol::{commands::CommandValue, table::Row, CommandAction, StandingRoleHold, StandingRoleRow};
 use flotilla_resources::convoy_reads::ConvoyRead;
 use flotilla_resources::{
-    ConvoyEnsure, ConvoyEnsureSpec, ConvoyPhase, Project, ProjectRepositorySpec, RepositoryKey, RepositorySpec, WorkflowTemplate,
+    ConvoyEnsure, ConvoyEnsureSpec, ConvoyPhase, Project, ProjectRepositorySpec, Repository, RepositoryKey, RepositorySpec, ResourceObject,
+    WorkflowTemplate,
 };
 
 use crate::host_direct_kind;
@@ -119,12 +120,24 @@ impl Standing {
     /// Declares the role on a second repository of the forge as well, its coder chosen as `choice`:
     /// a drift for a roll to apply. The repository's key.
     async fn declare_with_a_second_repository(&self, choice: &str) -> RepositoryKey {
+        let added = self.second_repository().await;
+        self.declare(vec![self.repository.key(), added.key()], choice).await;
+        added.key()
+    }
+
+    /// A second repository of the forge, once its default branch is read: a roll on one whose
+    /// branch is not known yet is refused.
+    pub(crate) async fn second_repository(&self) -> RepositorySpec {
         let added = RepositorySpec::remote(format!("{}/dummy/second.git", self.forge.https_url.trim_end_matches('/')))
             .and_then(|spec| spec.on_forge(&self.forge))
             .expect("the added repository");
-        self.fleet.apply::<flotilla_resources::Repository>(&added.key().to_string(), added.clone()).await;
-        self.declare(vec![self.repository.key(), added.key()], choice).await;
-        added.key()
+        let key = added.key().to_string();
+        self.fleet.apply::<Repository>(&key, added.clone()).await;
+        let resolved = |repository: &ResourceObject<Repository>| {
+            repository.metadata.name == key && repository.status.as_ref().is_some_and(|status| status.default_branch.is_some())
+        };
+        self.fleet.wait("the second repository's default branch", resolved).await;
+        added
     }
 
     /// A launch of the crew other than `earlier`, once its AgentSession is identified with a

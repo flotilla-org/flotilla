@@ -8,7 +8,7 @@ use flotilla_protocol::ResourceRef;
 use flotilla_resources::terminal_records::TerminalRecords as _;
 use flotilla_resources::{
     convoy_notes::NotePatch,
-    terminal_reads::{self, TerminalState},
+    crew_sessions::{self, CrewState},
     CrewWorkPhase, TerminalAttentionState,
 };
 use flotilla_store::note_convoy;
@@ -341,11 +341,13 @@ async fn fresh_idle_admission_keeps_delivery_evidence_receiver_owned() {
                 as_of: now,
                 source: flotilla_resources::TerminalAttentionSource::Screen,
             });
-            observation.delivery_unconfirmed_since = unconfirmed.then_some(now);
         });
-        let session = || terminal_reads::get(held.engine.reads().as_ref(), "session").expect("read").expect("session");
+        held.engine.reads().deliveries().expect("deliveries").update(&held.session, |delivery| {
+            delivery.unconfirmed_since = unconfirmed.then_some(now);
+        });
+        let session = || crew_sessions::get(held.engine.reads().as_ref(), "session").expect("read").expect("session");
         let idle = session();
-        assert_eq!(idle.state(), TerminalState::Running);
+        assert_eq!(idle.state(), CrewState::Running);
         crew.resume("flotilla", &held.launch, "next admitted brief", None, None).await.expect("admit at idle boundary");
         assert_eq!(session(), idle, "unchanged receiver evidence");
         let records = surface.listed::<flotilla_resources::Message>().local("flotilla").await.expect("inbox");

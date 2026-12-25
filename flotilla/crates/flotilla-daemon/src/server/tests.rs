@@ -27,7 +27,7 @@ use flotilla_protocol::{
     DaemonEvent, EnvironmentId, HostName, Message, NodeId, QueryCursor, RepoIdentity, Request, Response, ResponseResult,
 };
 use flotilla_resources::{
-    terminal_reads::{self, TerminalRead},
+    crew_sessions::{self, CrewSession},
     terminal_records::{TerminalLaunchRequest, TerminalLaunchSource},
     ConvoySpec, InputMeta, ObservedCheckoutSpec as ResourceObservedCheckoutSpec, TerminalAttentionState, TerminalBrief,
 };
@@ -733,7 +733,10 @@ async fn managed_claude_permission_prompt_marks_terminal_as_needing_input() {
 
     assert!(matches!(ok_response(response, 8), Response::AgentHook));
     let observed = session_read(&daemon, "terminal-demo-coder");
-    assert_eq!(observed.observation.attention.map(|attention| attention.state), Some(TerminalAttentionState::NeedsInput));
+    assert_eq!(
+        observed.terminal().expect("a terminal").observation.attention.as_ref().map(|attention| attention.state),
+        Some(TerminalAttentionState::NeedsInput)
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -914,7 +917,7 @@ async fn managed_hook_turns_update_attention_through_terminal_session() {
                 assert_eq!(agents.list_agents().len(), 1, "repeated hook events must not orphan identities");
             }
             let observed = session_read(&daemon, &name);
-            let attention = observed.observation.attention.expect("attention");
+            let attention = observed.terminal().expect("a terminal").observation.attention.as_ref().expect("attention");
             assert_eq!(attention.state, expected);
             assert_eq!(attention.source, flotilla_resources::TerminalAttentionSource::Hook);
             daemon.reconcile_crew_stalls_once("flotilla").await.expect("observe actor hook");
@@ -2036,8 +2039,8 @@ pub(super) fn launch_of(daemon: &InProcessDaemon, session: &str) -> String {
 }
 
 /// Session `session` as `daemon` reads it.
-pub(super) fn session_read(daemon: &InProcessDaemon, session: &str) -> TerminalRead {
-    terminal_reads::get(daemon.lifecycle_reads().as_ref(), session).expect("read session").expect("a session")
+pub(super) fn session_read(daemon: &InProcessDaemon, session: &str) -> CrewSession {
+    crew_sessions::get(daemon.lifecycle_reads().as_ref(), session).expect("read session").expect("a session")
 }
 
 /// Places `placed`'s crew in `environment`, returning its convoy's launch.
@@ -3001,7 +3004,7 @@ async fn agent_activity_store_failure_preserves_legacy_attention() {
         let response = dispatch_request_with_state(&daemon, daemon.agent_state_store(), 1, Request::AgentHook { event }).await;
         assert!(matches!(ok_response(response, 1), Response::AgentHook));
         let terminal = session_read(&daemon, "agent");
-        assert_eq!(terminal.observation.attention.unwrap().state, TerminalAttentionState::Working);
+        assert_eq!(terminal.terminal().expect("a terminal").observation.attention.as_ref().unwrap().state, TerminalAttentionState::Working);
         assert!(primitives.sessions().get(&launch).expect("the log reads").is_none(), "failed activity writes write nothing");
     }
 }

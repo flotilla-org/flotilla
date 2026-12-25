@@ -27,7 +27,7 @@ impl LiveCharterBriefRenderer {
 impl CharterBriefRenderer for LiveCharterBriefRenderer {
     async fn render(&self, input: CharterBriefInput<'_>) -> Result<String, ResourceError> {
         let Some(convoy) = input.convoy else { return CharterProseRenderer.render(input).await };
-        let holder = input.holder.holder.as_ref().filter(|_| input.holder.launch.is_agent());
+        let holder = input.holder.holder().filter(|_| input.holder.is_agent());
         let holder = holder.ok_or_else(|| ResourceError::invalid("charter brief requires an agent holder"))?;
         let vessel = holder.work();
         let context = TerminalCrewContext {
@@ -49,7 +49,7 @@ impl CharterBriefRenderer for LiveCharterBriefRenderer {
         let mut options = CrewBriefTemplateResolver::with_config_dir(self.config.base_path().as_path()).render_options(
             template,
             Some(&input.project.metadata.name),
-            vec![PathBuf::from(&input.holder.launch.cwd)],
+            vec![PathBuf::from(input.holder.cwd())],
         );
         options.apply_cascade(Some(&cascade), input.role);
         options.has_credential_scope = requirement.is_some_and(|requirement| !requirement.credential_scopes.is_empty());
@@ -75,7 +75,7 @@ impl CharterBriefRenderer for LiveCharterBriefRenderer {
             options: &options,
             repository_refs: &repositories,
             credential_scopes: scopes,
-            work_dir: Some(&input.holder.launch.cwd),
+            work_dir: Some(input.holder.cwd()),
         }
         .render(&book)
         .map_err(ResourceError::invalid)?;

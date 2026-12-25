@@ -119,16 +119,23 @@ impl DeliveryRefusals {
         self.attempts >= Self::ATTENTION_AFTER
     }
 
-    /// Why the session's messages wait, and what a person can do about it.
-    pub fn describe(&self, session: &str) -> String {
-        format!(
-            "its terminal refused {} turn{} in a row since {}, sending nothing: {}; something on the screen keeps the composer \
-             from reading empty (a survey, a dialog or unsent text): attach with `cleat attach {session}` and clear it",
+    /// Why the session's messages wait, and, where it runs in terminal `terminal`, what a person can
+    /// do about it.
+    pub fn describe(&self, terminal: Option<&str>) -> String {
+        let refused = format!(
+            "refused {} turn{} in a row since {}, sending nothing: {}",
             self.attempts,
             if self.attempts == 1 { "" } else { "s" },
             self.since.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
             self.reason,
-        )
+        );
+        match terminal {
+            Some(session) => format!(
+                "its terminal {refused}; something on the screen keeps the composer from reading empty (a survey, a dialog or \
+                 unsent text): attach with `cleat attach {session}` and clear it"
+            ),
+            None => format!("its agent {refused}"),
+        }
     }
 }
 
@@ -231,7 +238,7 @@ mod tests {
     use chrono::{TimeZone, Utc};
 
     use super::*;
-    use crate::{terminal_reads::sample, terminal_records::TerminalObservation};
+    use crate::{crew_sessions::sample, terminal_records::TerminalObservation};
     use flotilla_protocol::LifecycleReading;
 
     // #3460: replies to terminal queries whose `ESC [` prefix was consumed are
@@ -271,7 +278,7 @@ mod tests {
         assert_eq!(session.observation.idle_obstruction(), Some(&stray));
         let mut session = observe(None);
         assert_eq!(session.observation.screen_obstruction.as_ref(), Some(&stray), "no screen read keeps it");
-        assert_eq!(crate::crew_attention(&session, None), Some(flotilla_protocol::CrewAttention::IdleComposerText));
+        assert_eq!(session.attention(None), Some(flotilla_protocol::CrewAttention::IdleComposerText));
         let described = stray.describe("crew-session");
         assert!(described.starts_with("idle, composer holds unsent text `6;24;9t` that looks like a stray terminal reply"), "{described}");
         assert!(described.contains("`cleat send-keys crew-session C-u`"), "{described}");
@@ -284,7 +291,7 @@ mod tests {
         assert_eq!(session.observation.idle_obstruction(), None);
         let session = observe(Some(None));
         assert_eq!(session.observation.idle_obstruction(), None, "a clear screen read clears it");
-        assert_eq!(crate::crew_attention(&session, None), None, "nothing obstructs and no agent has reported");
+        assert_eq!(session.attention(None), None, "nothing obstructs and no agent has reported");
     }
 
     // Hook review is visible as NeedsInput; stale obstructions are hidden after

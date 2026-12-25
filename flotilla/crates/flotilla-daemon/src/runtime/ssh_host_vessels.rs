@@ -37,7 +37,7 @@ use flotilla_provider_runtime::{
     execution_context::{BaseLayer, BoundLayer},
     ChannelLabel, CommandLines, CommandOutput, CommandProcess, CommandRunner,
 };
-use flotilla_resources::{lifecycle_reads::LifecycleReads, terminal_reads, unreadable};
+use flotilla_resources::{crew_sessions, lifecycle_reads::LifecycleReads, unreadable};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex, OnceCell};
@@ -858,13 +858,8 @@ impl<'a> VesselLiveness<'a> {
     /// may run there does not read (#5339): its vessel would pass for gone.
     pub(super) fn read(reads: &'a dyn LifecycleReads, environment: &str) -> Result<Self, String> {
         unreadable::none(unreadable::sessions_in(reads, Some(environment))?)?;
-        let sessions = terminal_reads::listed(reads)?.into_iter().filter(|session| session.launch.environment == environment);
-        let mut named: BTreeSet<String> = sessions.filter_map(|session| session.launch.vessel).collect();
-        // A home that runs no feeders serves no feeder records.
-        if let Ok(feeders) = reads.feeders() {
-            let live = feeders.live()?.into_iter().filter(|launch| launch.environment == environment);
-            named.extend(live.map(|launch| launch.vessel));
-        }
+        let sessions = crew_sessions::listed(reads)?.into_iter().filter(|session| session.environment() == environment);
+        let named = sessions.filter_map(|session| session.launch().vessel().map(str::to_owned)).collect();
         Ok(Self { reads, named })
     }
 }

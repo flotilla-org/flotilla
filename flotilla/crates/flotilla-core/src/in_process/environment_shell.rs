@@ -8,6 +8,7 @@ use flotilla_discovery::environment_manager::ManagedEnvironmentKind;
 use flotilla_protocol::{Command, CommandAction, CommandValue, EnvironmentId};
 use flotilla_resources::{
     host_direct_environment_name,
+    lifecycle_reads::TerminalsOnly,
     terminal_records::{TerminalLaunchRequest, TerminalLaunchSource},
 };
 use flotilla_schema::reads::carry;
@@ -84,7 +85,7 @@ impl InProcessDaemon {
         };
         let reads = self.lifecycle_reads();
         let (launch, home) = tokio::task::spawn_blocking(carry(move || {
-            let terminals = reads.terminals()?;
+            let terminals = reads.terminals(TerminalsOnly::SHELL)?;
             Ok::<_, String>((terminals.request(request)?, terminals.home().to_owned()))
         }))
         .await
