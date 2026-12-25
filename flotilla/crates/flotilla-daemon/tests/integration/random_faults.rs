@@ -50,7 +50,7 @@ const LINKS: [(usize, usize); 3] = [(0, 1), (0, 2), (1, 2)];
 
 /// Sequences run every time: one that has every fault in it, and any that have failed.
 const FOUND: &[&[Fault]] =
-    &[&[Convoy(0), ConvoyKilled(1, 12), Cut(1), Convoy(2), Wait(20), Up(1), Kill(0), Wait(200), Stop(2), Up(0), Up(2), Heal(1), Convoy(1)]];
+    &[&[ConvoyKilled(1, 12), Cut(1), Convoy(2), Wait(20), Up(1), Convoy(0), Kill(0), Wait(200), Stop(2), Up(0), Up(2), Heal(1), Convoy(1)]];
 
 /// A sequence of four to twelve steps, each one that can happen where the steps before it leave the
 /// hosts and links: the hosts at a link's two ends must be up for it to break or heal, since a
