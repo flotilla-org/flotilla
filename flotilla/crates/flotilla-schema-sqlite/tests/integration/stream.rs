@@ -1,7 +1,7 @@
-use flotilla_schema::{Code, Kind, Timestamp};
+use flotilla_schema::{engine::EntryLog, Code, Kind, Timestamp};
 use flotilla_schema_sqlite::{
     stream::{self, Follower, Frame, Received, Watermark},
-    Store, StoreError, StoreOptions,
+    Store, StoreError, StoreHandle, StoreOptions,
 };
 use hegel::generators as gs;
 
@@ -672,4 +672,48 @@ fn a_home_sending_an_unknown_kind_keeps_its_last_snapshot() {
     let id = read.resolve(later::Note::CODE, "n1", "a").expect("resolve").expect("the note");
     assert_eq!(read.load::<later::Note>(id).expect("load").expect("held").value.body, "a note");
     assert!(here.snapshot_now().expect("snapshots").iter().any(|saved| saved.info.log == "a"));
+}
+
+// Behaviour: a document collection that begins while a full copy waits for the disk leaves the
+// documents the copy names, though nothing else does: the copy's records read once it is there.
+// What no record names goes with the next collection.
+#[test]
+fn a_collection_leaves_what_a_waiting_full_copy_names() {
+    let mut a = store("a");
+    insert(&mut a, "a1");
+    let handle = StoreHandle::new(store("here"));
+    let copy = |a: &mut Store| sync(a, &mut handle.lock().expect("lock"), None, 1).expect("a full copy");
+    copy(&mut a);
+    let forget = || {
+        let mut here = handle.lock().expect("lock");
+        let mut write = here.write().expect("write");
+        write.forget("a").expect("forget");
+        write.commit().expect("commit");
+    };
+    forget();
+    let unlinked = || handle.reader().expect("reader").log().unlinked_documents().expect("documents").len();
+    assert!(unlinked() > 0, "the forgotten home's documents are still there, named by nothing");
+    std::thread::scope(|scope| {
+        let (began, begun) = std::sync::mpsc::channel();
+        let (handle, a) = (&handle, &mut a);
+        handle.reader().expect("reader").between_commits(|| {
+            scope.spawn(move || {
+                let mut here = handle.lock().expect("lock");
+                began.send(()).expect("begun");
+                sync(a, &mut here, None, 2).expect("a full copy");
+            });
+            begun.recv().expect("the copy begins");
+            // Its turn is free again once it is queued.
+            drop(handle.lock().expect("lock"));
+            scope.spawn(move || handle.reader().expect("reader").snapshot_now().expect("a collection"));
+            // Time for the collection to decide what goes.
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        });
+    });
+    let mut here = handle.reader().expect("reader");
+    assert!(present(&mut here, "a", "a1"), "the copy's record reads");
+    drop(here);
+    forget();
+    handle.reader().expect("reader").snapshot_now().expect("a collection");
+    assert_eq!(unlinked(), 0, "what nothing names is collected");
 }

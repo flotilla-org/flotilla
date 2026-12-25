@@ -585,7 +585,13 @@ impl Inner {
 
     /// Deletes the documents neither an entry, a kept snapshot nor the state names.
     fn collect(&self, scratch: &ScratchState) -> Result<usize, StoreError> {
-        let copies = self.copies.load(Ordering::SeqCst);
+        // Every copy counted here is on disk and published before anything below is read, so what it
+        // names is seen; one queued later moves the count, and nothing goes.
+        let (copies, queued) = {
+            let line = lock(&self.line);
+            (self.copies.load(Ordering::SeqCst), Base { number: line.queued, epoch: line.epoch })
+        };
+        self.wait_for(queued);
         let mut unlinked = self.log.unlinked_documents()?;
         if unlinked.is_empty() {
             return Ok(0);
