@@ -169,7 +169,8 @@ fn named(kinds: &KindRegistry, identity: &Identity) -> String {
     format!("{}/{}@{}", kind_name(kinds, identity), identity.name, identity.home)
 }
 
-fn time(at: Timestamp) -> Json {
+/// `at` as RFC 3339, or as stored when it is no date.
+pub(crate) fn time(at: Timestamp) -> Json {
     at.to_datetime().map_or(json!(at.0), |time| json!(time.to_rfc3339()))
 }
 
@@ -200,10 +201,16 @@ fn record_json(set: &TableSet, kinds: &KindRegistry, snapshot: &Snapshot) -> Jso
     record
 }
 
-/// How stored values print.
-struct Values<'a> {
-    kinds: &'a KindRegistry,
-    documents: &'a BTreeMap<Hash, Vec<u8>>,
+/// A CBOR document as JSON, or what it holds where it does not decode.
+fn document(bytes: &[u8]) -> Json {
+    crate::cbor_json::cbor_to_json(bytes, &flotilla_cbor::DEFAULT_LIMITS)
+        .unwrap_or_else(|_| json!({"undecodable_cbor": base64::engine::general_purpose::STANDARD.encode(bytes)}))
+}
+
+/// How stored values print, here and in an archived bundle ([`crate::runtime::archive`]).
+pub(crate) struct Values<'a> {
+    pub(crate) kinds: &'a KindRegistry,
+    pub(crate) documents: &'a BTreeMap<Hash, Vec<u8>>,
 }
 
 /// `at`, a row of table `table`, with the rows nested in it under the fields that hold them.
@@ -226,12 +233,8 @@ fn row(values: &Values<'_>, set: &TableSet, rows: &Rows, table: usize, at: &Row)
 impl Values<'_> {
     /// `value` as its column declares it; one its column does not allow, or of no known column,
     /// prints as it is stored.
-    fn json(&self, column: Option<&ColumnDef>, value: &Value) -> Json {
+    pub(crate) fn json(&self, column: Option<&ColumnDef>, value: &Value) -> Json {
         let ty = column.map(|column| &column.ty);
-        let document = |bytes: &[u8]| {
-            crate::cbor_json::cbor_to_json(bytes, &flotilla_cbor::DEFAULT_LIMITS)
-                .unwrap_or_else(|_| json!(base64::engine::general_purpose::STANDARD.encode(bytes)))
-        };
         match value {
             Value::Null => Json::Null,
             Value::Int(value) => match ty {
@@ -269,14 +272,18 @@ fn table_at<'s>(set: &'s TableSet, path: &[Step], field: Option<&str>) -> Option
     set.tables.get(at)
 }
 
+/// Writes an edge and its states into `entry`, by the names the kind's log is read under.
+pub(crate) fn name_edge(set: &TableSet, cause: &Cause, entry: &mut Json) {
+    let Cause::Edge { edge, from, to } = cause else { return };
+    let log = set.log_table();
+    for (column, code) in [("edge", edge), ("from", from), ("to", to)] {
+        let categories = log.key.iter().chain(&log.columns).find(|found| found.name == column).map_or(&[][..], |found| &found.categories);
+        entry[column] = json!(categories.iter().find(|(stored, _)| stored == code.as_str()).map_or(code.as_str(), |(_, name)| name));
+    }
+}
+
 fn entry_json(set: &TableSet, kinds: &KindRegistry, event: &Event, change: Option<&ChangeHeader>) -> Json {
     let values = Values { kinds, documents: &event.effect.objects };
-    let log = set.log_table();
-    // An edge and its states by the names the kind's log is read under.
-    let code = |column: &str, code: &flotilla_schema::Code| {
-        let categories = log.key.iter().chain(&log.columns).find(|found| found.name == column).map_or(&[][..], |found| &found.categories);
-        json!(categories.iter().find(|(stored, _)| stored == code.as_str()).map_or(code.as_str(), |(_, name)| name))
-    };
     let mut entry = json!({
         "kind": set.kind,
         "name": event.name,
@@ -285,17 +292,12 @@ fn entry_json(set: &TableSet, kinds: &KindRegistry, event: &Event, change: Optio
         "what": event.cause.name(),
         "why": change.map(|change| why(kinds, change)),
     });
-    if let Cause::Edge { edge, from, to } = &event.cause {
-        entry["edge"] = code("edge", edge);
-        entry["from"] = code("from", from);
-        entry["to"] = code("to", to);
-    }
+    name_edge(set, &event.cause, &mut entry);
     if let Some(about) = &event.about {
         entry["about"] = json!(named(kinds, about));
     }
     if let Some(arguments) = &event.arguments {
-        entry["arguments"] = crate::cbor_json::cbor_to_json(arguments, &flotilla_cbor::DEFAULT_LIMITS)
-            .unwrap_or_else(|_| json!(base64::engine::general_purpose::STANDARD.encode(arguments)));
+        entry["arguments"] = document(arguments);
     }
     let path = |row: &[Step]| -> Json {
         (0..row.len())

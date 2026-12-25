@@ -29,13 +29,13 @@ use crate::{
     query::{page_limit, Cursor, Page},
     shared::{
         check_kind_columns, check_kind_tables, has_string_domain, log_predates_changes, schema_ddl, sync_indexes, sync_views,
-        CHANGE_APPEND, CHANGE_EXISTS, CHANGE_GET, CHANGE_ITEMS, CHANGE_ITEM_APPEND, CHANGE_NAMED, CHANGE_NAMING, CHANGE_SEQS, FLOOR_GET,
-        FLOOR_RAISE, FLOOR_SET, HOME_IDS_RESET, HOME_LOG_CLEAR, HOME_MARK_RESET, HOME_SEQ_RESET, IDENTITIES_PAGE, IDENTITY_CREATED,
-        IDENTITY_DELETE, IDENTITY_INSERT, IDENTITY_NAMED, IDENTITY_OF, IDENTITY_RESOLVE, IDENTITY_RESTORE_CREATED, IDENTITY_SEQ,
-        IDENTITY_SET_CREATED, IDENTITY_SET_SEQ, LOG_ABOUT_AFTER, LOG_ABOUT_FIRST, LOG_APPEND, LOG_BY_HOME, LOG_BY_RESOURCE, LOG_CAUSE,
-        LOG_EXPUNGE, LOG_EXPUNGED_AFTER, LOG_LAST_CHANGE, LOG_LAST_EDGE, LOG_WRITTEN_ABOUT, OBJECT_BYTES, OBJECT_EXISTS, OBJECT_PUT,
-        REMOVED_MAX, SEQUENCE_LAST, SEQUENCE_NEXT, SEQUENCE_RAISE, SHARED_STATEMENTS, SNAPSHOT_CAUSE_DELETE, SNAPSHOT_CAUSE_GET,
-        SNAPSHOT_CAUSE_PUT, STRING_ID, STRING_INSERT, WATERMARK_PUT,
+        view_as_opened, CHANGE_APPEND, CHANGE_EXISTS, CHANGE_GET, CHANGE_ITEMS, CHANGE_ITEM_APPEND, CHANGE_NAMED, CHANGE_NAMING,
+        CHANGE_SEQS, FLOOR_GET, FLOOR_RAISE, FLOOR_SET, HOME_IDS_RESET, HOME_LOG_CLEAR, HOME_MARK_RESET, HOME_SEQ_RESET, IDENTITIES_PAGE,
+        IDENTITY_CREATED, IDENTITY_DELETE, IDENTITY_INSERT, IDENTITY_NAMED, IDENTITY_OF, IDENTITY_RESOLVE, IDENTITY_RESTORE_CREATED,
+        IDENTITY_SEQ, IDENTITY_SET_CREATED, IDENTITY_SET_SEQ, LOG_ABOUT_AFTER, LOG_ABOUT_FIRST, LOG_APPEND, LOG_BY_HOME, LOG_BY_RESOURCE,
+        LOG_CAUSE, LOG_EXPUNGE, LOG_EXPUNGED_AFTER, LOG_LAST_CHANGE, LOG_LAST_EDGE, LOG_WRITTEN_ABOUT, OBJECT_BYTES, OBJECT_EXISTS,
+        OBJECT_PUT, REMOVED_MAX, SEQUENCE_LAST, SEQUENCE_NEXT, SEQUENCE_RAISE, SHARED_STATEMENTS, SNAPSHOT_CAUSE_DELETE,
+        SNAPSHOT_CAUSE_GET, SNAPSHOT_CAUSE_PUT, STRING_ID, STRING_INSERT, WATERMARK_PUT,
     },
     sql::{KindSql, TableSql},
 };
@@ -376,13 +376,15 @@ impl Store {
         Self::from_connection(conn, home, kinds, StoreOptions::default())
     }
 
-    /// The store at `path`, for reading alone: nothing is brought up to date or written, so a store
-    /// whose tables lack a column `kinds` declare is refused. It writes as no home.
+    /// The store at `path`, for reading alone: nothing is brought up to date or written. A table or
+    /// column an earlier build did not store reads as opening would leave it; one opening could not
+    /// add refuses the store. It writes as no home.
     pub fn inspect(path: &std::path::Path, kinds: KindRegistry) -> Result<Self, StoreError> {
         let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         if log_predates_changes(&conn)? {
             return Err(StoreError::LegacyLogSchema);
         }
+        view_as_opened(&conn, &kinds)?;
         check_kind_columns(&conn, &kinds)?;
         Self::from_connection(conn, "", kinds, StoreOptions::default())
     }

@@ -24,7 +24,10 @@ use flotilla_schema::{Identity, KindRegistry, Timestamp};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::blobs::FleetStore;
+use crate::{
+    blobs::FleetStore,
+    store_inspection::{name_edge, time, Values},
+};
 
 #[cfg(test)]
 mod tests;
@@ -441,40 +444,9 @@ pub(crate) async fn read_archived(targets: &[Arc<dyn ArchiveTarget>], identity: 
 /// A bundle as a reader sees it: the kind by name, each table's rows by column name, and the
 /// entries with their edges and labels named, times as RFC 3339.
 pub(crate) fn readable(bundle: &Bundle, kinds: &KindRegistry) -> Result<Value, String> {
-    use flotilla_schema::Value as Cell;
     let snapshot = &bundle.snapshot;
     let set = kinds.iter().find(|set| set.code == snapshot.kind).ok_or_else(|| format!("kind {} is not known here", snapshot.kind))?;
-    let time = |at: Timestamp| at.to_datetime().map_or(json!(at.micros()), |time| json!(time.to_rfc3339()));
-    let cell = |column: Option<&flotilla_schema::ColumnDef>, value: &Cell| -> Value {
-        match value {
-            Cell::Null => Value::Null,
-            Cell::Int(value) => match column.map(|column| &column.ty) {
-                Some(flotilla_schema::ColumnType::Bool) => json!(*value != 0),
-                Some(flotilla_schema::ColumnType::Timestamp) => time(Timestamp(*value)),
-                _ => json!(value),
-            },
-            Cell::Text(value) | Cell::Str(value) => json!(value),
-            Cell::Blob(bytes) => match column.map(|column| &column.ty) {
-                Some(flotilla_schema::ColumnType::Cbor) => {
-                    crate::cbor_json::cbor_to_json(bytes, &Default::default()).unwrap_or_else(|_| {
-                        use base64::Engine;
-                        json!({ "undecodable_cbor": base64::engine::general_purpose::STANDARD.encode(bytes) })
-                    })
-                }
-                _ => {
-                    use base64::Engine;
-                    json!(base64::engine::general_purpose::STANDARD.encode(bytes))
-                }
-            },
-            Cell::Ref(identity) => json!(format!("{}/{}/{}", identity.home, identity.kind, identity.name)),
-            Cell::Object(hash) => snapshot
-                .rows
-                .objects
-                .get(hash)
-                .and_then(|bytes| crate::cbor_json::cbor_to_json(bytes, &Default::default()).ok())
-                .unwrap_or_else(|| json!(hex::encode(hash.0))),
-        }
-    };
+    let values = Values { kinds, documents: &snapshot.rows.objects };
     let mut tables = serde_json::Map::new();
     for (table, rows) in set.tables.iter().zip(&snapshot.rows.tables) {
         let rows: Vec<Value> = rows
@@ -483,11 +455,12 @@ pub(crate) fn readable(bundle: &Bundle, kinds: &KindRegistry) -> Result<Value, S
                 let mut object = serde_json::Map::new();
                 for (index, value) in row.key.iter().enumerate() {
                     let column = table.key.get(index);
-                    object.insert(column.map_or_else(|| format!("key{index}"), |column| column.name.clone()), cell(column, value));
+                    object.insert(column.map_or_else(|| format!("key{index}"), |column| column.name.clone()), values.json(column, value));
                 }
                 for (index, value) in row.values.iter().enumerate() {
                     let column = table.columns.get(index);
-                    object.insert(column.map_or_else(|| format!("column{index}"), |column| column.name.clone()), cell(column, value));
+                    object
+                        .insert(column.map_or_else(|| format!("column{index}"), |column| column.name.clone()), values.json(column, value));
                 }
                 Value::Object(object)
             })
@@ -496,17 +469,6 @@ pub(crate) fn readable(bundle: &Bundle, kinds: &KindRegistry) -> Result<Value, S
             tables.insert(table.name.clone(), Value::Array(rows));
         }
     }
-    let edge_name = |code: &flotilla_schema::Code| {
-        set.edges.iter().position(|edge| edge == code).map_or_else(|| code.as_str().to_owned(), |index| set.edge_names[index].clone())
-    };
-    let label_name = |code: &flotilla_schema::Code| {
-        set.tables[0]
-            .columns
-            .iter()
-            .find(|column| column.name == "state")
-            .and_then(|column| column.categories.iter().find(|(value, _)| value == code.as_str()).map(|(_, name)| name.clone()))
-            .unwrap_or_else(|| code.as_str().to_owned())
-    };
     let changes: std::collections::BTreeMap<u64, &flotilla_schema::ChangeHeader> =
         bundle.changes.iter().map(|change| (change.seq, change)).collect();
     let entries: Vec<Value> = bundle
@@ -521,11 +483,7 @@ pub(crate) fn readable(bundle: &Bundle, kinds: &KindRegistry) -> Result<Value, S
                 "writer": change.map(|change| change.writer.clone()),
                 "at": change.map(|change| time(change.at)),
             });
-            if let flotilla_schema::Cause::Edge { edge, from, to } = &entry.cause {
-                value["edge"] = json!(edge_name(edge));
-                value["from"] = json!(label_name(from));
-                value["to"] = json!(label_name(to));
-            }
+            name_edge(set, &entry.cause, &mut value);
             value
         })
         .collect();

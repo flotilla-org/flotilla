@@ -165,7 +165,7 @@ async fn an_ended_message_is_shipped_expunged_and_read_back_by_name() {
         .map(|entry| (entry["cause"].as_str().unwrap_or_default().to_owned(), entry["to"].as_str().map(str::to_owned)))
         .collect();
     assert_eq!(entries, [("create".to_owned(), None), ("edge".to_owned(), Some("Dropped".to_owned()))]);
-    assert!(view["tables"]["message"][0]["state"].is_string(), "the end state's row: {view}");
+    assert_eq!(view["tables"]["message"][0]["state"], "Dropped", "the end state, named: {view}");
     assert!(
         read_by_name(&harness.targets, &registry, "Message", "never-archived", HOME).await.expect("read").is_none(),
         "an unknown name has no bundle"
