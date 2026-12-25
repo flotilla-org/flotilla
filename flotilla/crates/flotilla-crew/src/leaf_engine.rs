@@ -256,6 +256,9 @@ struct LeafSubscriptionTableInner {
     artifact_bodies: Mutex<Arc<dyn crate::children::ArtifactBodies>>,
     /// The turns started convoys' starters were told, so a convoy judged again is not told again.
     children_told: std::sync::Mutex<HashSet<children::Told>>,
+    /// The questions asked of the sessions that started their convoys, by namespace, convoy and
+    /// asking role, so the ladder knows whether one was heard before it tells a person (#5459).
+    session_asked: std::sync::Mutex<HashMap<(String, String, String), children::Asked>>,
     /// Ended launches that retired before a pass told their starters, read by name with how they
     /// ended, by namespace and name: each pass tells them, as it does the convoys it holds, and
     /// leaves out each once told (#4969).
@@ -388,6 +391,7 @@ impl LeafSubscriptionTable {
                 turn_delivery: Mutex::new(Arc::new(UnavailableTurnDeliveryActuator)),
                 artifact_bodies: Mutex::new(Arc::new(crate::children::NoArtifactBodies)),
                 children_told: Default::default(),
+                session_asked: Default::default(),
                 retired_children: Default::default(),
                 vessel_suspension: Mutex::new(Arc::new(crate::ports::NoSuspension)),
                 activity_samples: Default::default(),

@@ -43,6 +43,43 @@ pub enum QuestionStanding {
     Answered,
 }
 
+/// A session flotilla did not start, as a convoy it started reads it (#5459).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutsideSession {
+    /// Whom it says it works for, `person:<name>`; none when it says none.
+    pub on_behalf_of: Option<flotilla_address::Address>,
+    pub ended: bool,
+}
+
+/// How a question sent to a session stands, as this replica holds its message (#5459).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AskedSession {
+    /// The session has not received it.
+    Waits,
+    /// The session received it.
+    Taken,
+    /// A reply to it is held here.
+    Answered,
+    /// It was withdrawn or dropped unanswered.
+    Gone,
+    /// This replica holds no such message yet.
+    Unheld,
+}
+
+/// A question a crew homed here asks the session that started its convoy, unanswered (#5459).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionQuestion {
+    /// The message it waits in, in the session's inbox.
+    pub message: flotilla_address::Address,
+    /// The asking crew role.
+    pub seat: flotilla_address::Address,
+    pub asked_at: chrono::DateTime<chrono::Utc>,
+    /// What the crew reported when it declared the stall.
+    pub text: String,
+    pub reason: Option<flotilla_protocol::StallReason>,
+    pub proposed_disposition: Option<flotilla_protocol::StallProposedDisposition>,
+}
+
 /// What a stalled seat's supervision send is about (#3108): the stalled crew role or canonical
 /// convoy address, and the stall's evidence, which its stall record carries to every home. The
 /// evidence is none for an inferred stall, where no crew declared anything.
@@ -229,6 +266,31 @@ pub trait EngineMessages: Send + Sync {
     /// read from the store's log: a reader holding some inboxes' messages reads only those
     /// again.
     fn inbox_changes(&self) -> Result<futures::stream::BoxStream<'static, InboxChange>, flotilla_resources::ResourceError>;
+    /// Withdraws the open questions homed here that `seats` (crew role addresses) ask the sessions
+    /// that started their convoys (#5459). Returns the records withdrawn.
+    async fn end_questions(&self, namespace: &str, seats: &[String], reason: &str) -> Result<Vec<String>, String> {
+        let _ = (namespace, seats, reason);
+        Ok(Vec::new())
+    }
+    /// The unanswered questions homed here that crews ask the sessions that started their convoys.
+    fn open_questions(&self) -> Result<Vec<SessionQuestion>, String> {
+        Ok(Vec::new())
+    }
+    /// The session at `session`, one flotilla did not start; none when this replica holds none.
+    fn outside_session(&self, session: &flotilla_address::Address) -> Result<Option<OutsideSession>, String> {
+        let _ = session;
+        Ok(None)
+    }
+    /// How question `message`, sent to a session, stands in this replica.
+    fn asked_session(&self, message: &flotilla_address::Address) -> Result<AskedSession, String> {
+        let _ = message;
+        Ok(AskedSession::Unheld)
+    }
+    /// Whether a wait of the session `message` is to was handed it, as the session's home answers.
+    async fn listening(&self, message: &flotilla_address::Address) -> bool {
+        let _ = message;
+        false
+    }
     /// Where charter notifications are admitted on this path.
     fn charter_notices(self: std::sync::Arc<Self>, namespace: &str) -> Box<dyn crate::CharterNotices>;
 }

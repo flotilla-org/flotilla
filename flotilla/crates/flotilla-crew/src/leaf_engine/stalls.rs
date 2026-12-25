@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
 use flotilla_change_request::observation::ChangeRequestKey;
+use flotilla_messaging::SessionQuestion;
 use flotilla_protocol::{arg::shell_quote, AgentActivity, Leaf, LeafAddress, LeafOperator};
 use flotilla_provider_runtime::ObservationError;
 use flotilla_resources::agent_activity::AgentActivityView;
@@ -28,11 +29,13 @@ use flotilla_resources::{
 };
 use flotilla_store::{load_metrics::carry, off_frame};
 
+use super::children::To;
 use super::schedule::{Pass, SessionKey, StallSchedule, Waits, RETRY_AFTER};
 use super::sources::freshest_change_request_refs;
 use super::supervision::Escalated;
 use super::wake::ReconcilerWake;
 use super::{CrewTurnIntent, LeafSubscriptionRow, LeafWatcher, Party, UnableEvidenceKey};
+use crate::children::{starter, Starter};
 use crate::crew_ops::convoy_message_address;
 use crate::reconcilers::vessel::{feeder_choice, feeder_name};
 
@@ -482,7 +485,7 @@ fn nudge_source(nudges: usize) -> String {
 }
 
 /// How long a resumed crew's turn holds off supervision while its brief is unconfirmed.
-const RESUMED_TURN_GRACE: chrono::Duration = chrono::Duration::minutes(2);
+pub(super) const RESUMED_TURN_GRACE: chrono::Duration = chrono::Duration::minutes(2);
 
 pub(super) fn nudge_policy<'a>(convoy: &'a ConvoyRead, vessel: &str, role: &str) -> Option<&'a flotilla_resources::StallNudgePolicy> {
     convoy.workflow().stall_nudges.get(&format!("{vessel}/{role}"))
@@ -903,6 +906,8 @@ impl ReconcilerWake {
             let Some(_records) = self.subscriptions.inner.stall_records.try_hold(&name) else { continue };
             self.settle_operator_attention(tick, &name, None).await;
         }
+        // Before the convoys are judged: the ladder reads whether a starting session was asked.
+        self.tell_starters(namespace, now, convoys, available_convoys, &namespace_waits).await;
         for convoy in convoys.values().filter(|convoy| pass.judged.contains(convoy.name())) {
             // Rows belong to the convoy as the caller read it. A judge tick can win the select before
             // the change that follows; do not publish a new episode from that stale read. The change
@@ -953,7 +958,6 @@ impl ReconcilerWake {
             }
             schedule.waits(convoy.name(), waits.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner()));
         }
-        self.tell_starters(namespace, now, convoys, available_convoys, &namespace_waits).await;
         schedule.namespace_waits(namespace_waits.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner()));
         schedule.hold_readings(readings.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner()));
         Ok(())
@@ -2142,8 +2146,11 @@ impl ReconcilerWake {
         context: String,
     ) -> Result<(), String> {
         self.subscriptions.inner.supervisor_context.lock().await.remove(&context_key);
-        let ladder = Ladder { policy, receivers: &tick.inputs.receivers, convoys: &tick.inputs.available_convoys };
+        let ladder = Ladder { policy, receivers: &tick.inputs.receivers, convoys: &tick.inputs.available_convoys, now: tick.now };
         let climbed = self.subscriptions.climb(tick.namespace, convoy, condition, prior, ladder, start).await?;
+        if let Some(again) = climbed.again {
+            tick.due(again);
+        }
         match climbed.told {
             Some(true) => self.subscriptions.person_told(tick.namespace, convoy.name(), condition).await,
             Some(false) => tick.retry(),
@@ -2324,6 +2331,7 @@ struct Ladder<'a, C> {
     policy: &'a [SupervisionTarget],
     receivers: &'a flotilla_messaging::MessageReceiverSnapshot,
     convoys: &'a [C],
+    now: DateTime<Utc>,
 }
 
 /// What a climb did besides the rung it recorded.
@@ -2333,6 +2341,8 @@ struct Climbed {
     told: Option<bool>,
     /// A person stands in for a supervising crew that could not be found.
     unreached: bool,
+    /// When whether the starting session has the question is to be judged again.
+    again: Option<DateTime<Utc>>,
 }
 
 impl super::LeafSubscriptionTable {
@@ -2363,11 +2373,16 @@ impl super::LeafSubscriptionTable {
         let mut unavailable_target = None;
         let mut delivery_failed = false;
         // The person at the end of the ladder hears every stall that reaches the operator.
-        let mut person = ladder.policy.iter().rev().find_map(named_person);
+        // A crew's question in a convoy a session started is that session's person's (#5459).
+        let sessions = match condition.source {
+            StallEvidenceSource::Crew => off_frame(|| self.session_person(namespace, convoy)).await,
+            _ => None,
+        };
+        let mut person = sessions.as_deref().or_else(|| ladder.policy.iter().rev().find_map(named_person));
         let mut person_reached = false;
         for (index, target) in ladder.policy.iter().enumerate().skip(start) {
             if let Some(named) = named_person(target) {
-                person = Some(named);
+                person = sessions.as_deref().or(Some(named));
                 person_reached = true;
                 condition.supervision_index = Some(index);
                 break;
@@ -2425,9 +2440,10 @@ impl super::LeafSubscriptionTable {
                         let fell_back = prior.is_none_or(|prior| {
                             prior.rung != StallRung::Operator || !prior.evidence.ends_with(&format!("supervisor delivery failed: {error}"))
                         });
-                        condition.evidence.push_str(&format!("; supervisor delivery failed: {error}"));
+                        super::supervision::add_evidence(&mut condition.evidence, &format!("; supervisor delivery failed: {error}"));
                         condition.supervision_exhausted = false;
-                        if fell_back {
+                        let untold = sessions.is_some() && !self.told_person(namespace, convoy.name(), condition).await;
+                        if (fell_back || untold) && !self.session_asked(namespace, convoy, condition, ladder.now, &mut climbed).await {
                             climbed.told = Some(self.tell_operator(namespace, convoy, condition, person).await);
                         }
                         delivery_failed = true;
@@ -2451,7 +2467,15 @@ impl super::LeafSubscriptionTable {
             }
             unavailable_target = Some(target);
         }
-        if condition.supervisor.is_none() && !delivery_failed {
+        if condition.supervisor.is_none()
+            && !delivery_failed
+            && self.session_asked(namespace, convoy, condition, ladder.now, &mut climbed).await
+        {
+            // The person's rung is reached and not taken: judged again from here.
+            condition.supervision_message = None;
+            condition.supervision_index = prior.and_then(|stalled| stalled.supervision_index);
+            condition.supervision_exhausted = false;
+        } else if condition.supervisor.is_none() && !delivery_failed {
             // The person's message is the stall's own, not a lower rung's.
             condition.supervision_message = None;
             let changed = prior.is_none_or(|prior| !at_operator(prior) || prior.evidence != condition.evidence);
@@ -2474,6 +2498,45 @@ impl super::LeafSubscriptionTable {
         Ok(climbed)
     }
 
+    /// Whether the question stall `condition` is waits with the session that started `convoy`, no
+    /// person told of it; `climbed` says when that is judged again.
+    async fn session_asked(
+        &self,
+        namespace: &str,
+        convoy: &ConvoyRead,
+        condition: &StalledCondition,
+        now: DateTime<Utc>,
+        climbed: &mut Climbed,
+    ) -> bool {
+        let Some((_, role)) = condition.seat().filter(|_| condition.source == StallEvidenceSource::Crew) else { return false };
+        if self.told_person(namespace, convoy.name(), condition).await {
+            return false;
+        }
+        let (has_it, again) = off_frame(|| self.session_has_it(namespace, convoy.name(), role, condition.began_at, now)).await;
+        climbed.again = again;
+        has_it
+    }
+
+    /// The principal who hears a question of `convoy` when the session that started it does not: the
+    /// person the session says it works for, else whoever holds the project's operator role. None
+    /// for a convoy no such session started.
+    async fn session_person(&self, namespace: &str, convoy: &ConvoyRead) -> Option<String> {
+        let Some(Starter::Session(session)) = starter(convoy) else { return None };
+        let session = self.message_primitives().outside_session(&session).unwrap_or_else(|error| {
+            tracing::warn!(convoy = %convoy.name(), %session, %error, "whom a starting session works for does not read");
+            None
+        });
+        if let Some(person) = session.and_then(|session| session.on_behalf_of) {
+            return Some(format!("principal:{}", person.name()));
+        }
+        let operator = flotilla_protocol::PrincipalRef::OPERATOR_ROLE;
+        let project = self.inner.reads.projects.get_read(namespace, &convoy.launch.project).await.inspect_err(|error| {
+            tracing::warn!(convoy = %convoy.name(), %error, "who holds the project's operator role does not read");
+        });
+        let holder = project.ok().and_then(|project| project.object.spec.role_definitions.get(operator)?.principal.clone());
+        Some(holder.map_or_else(|| format!("principal:{operator}"), String::from))
+    }
+
     /// Tells `person`, or without one the convoy's dispatching principal, of the stall
     /// `condition`; whether it was told.
     async fn tell_operator(&self, namespace: &str, convoy: &ConvoyRead, condition: &StalledCondition, person: Option<&str>) -> bool {
@@ -2487,9 +2550,10 @@ impl super::LeafSubscriptionTable {
     }
 
     /// Notes the stall a crew declared on convoy `name`, once the first of its supervision to be
-    /// reached is told: the notes are memory, and what is sent outlives them. Where nobody can be
-    /// told it is noted all the same, and the judge tries again. The send may be slow, and holds up
-    /// this convoy's stalls alone. A caller may hold the convoy's message lock: none is taken here.
+    /// reached is told, after the session that started the convoy, if one did (#5459): the notes are
+    /// memory, and what is sent outlives them. Where nobody can be told it is noted all the same, and
+    /// the judge tries again. The send may be slow, and holds up this convoy's stalls alone. A caller
+    /// may hold the convoy's message lock: none is taken here.
     pub(crate) async fn declare_stall(&self, namespace: &str, name: &str, stall: DeclaredStall) -> Result<(), String> {
         let DeclaredStall { vessel, role, message, .. } = &stall;
         let declared = &stall.patch();
@@ -2515,10 +2579,15 @@ impl super::LeafSubscriptionTable {
             state.phase = CrewWorkPhase::Stalled;
             state.message = Some(message.clone());
         }
+        let now = self.inner.clock.now();
+        if let Some(Starter::Session(session)) = starter(&stalled) {
+            // One that could not be asked is asked again by the judge, and a person told meanwhile.
+            off_frame(|| self.tell_starter(namespace, now, &stalled, To::Session(&session))).await;
+        }
         let mut condition = noted.clone();
         let climbed = match self.seat_ladder(namespace, &convoy, seat).await {
             Ok(ladder) => {
-                let rungs = Ladder { policy: &ladder.policy, receivers: &ladder.receivers, convoys: &ladder.convoys };
+                let rungs = Ladder { policy: &ladder.policy, receivers: &ladder.receivers, convoys: &ladder.convoys, now };
                 self.climb(namespace, &stalled, &mut condition, None, rungs, 0).await
             }
             Err(error) => Err(error),
@@ -2584,6 +2653,14 @@ impl super::LeafSubscriptionTable {
         if !ended.is_empty() {
             tracing::debug!(namespace, convoy = %convoy.name(), ?ended, "stall records ended");
         }
+        // A question asked of the session that started the convoy stands while its seat is stalled,
+        // whoever the stall has reached.
+        let stalled: HashSet<_> = stalls.iter().map(|condition| stall_subject(convoy, condition)).collect();
+        let settled: Vec<_> = (convoy.crew.iter())
+            .flat_map(|(vessel, roles)| roles.keys().map(|role| crew_role_address(project, convoy.name(), vessel, role)))
+            .filter(|seat| !stalled.contains(seat))
+            .collect();
+        self.message_primitives().end_questions(namespace, &settled, "the seat's stall ended").await?;
         Ok(())
     }
 
@@ -2599,8 +2676,9 @@ impl super::LeafSubscriptionTable {
     /// Notes again, once per namespace after a start, the stalls that were open before it: the notes
     /// are memory, and what a stall's supervision was sent is its durable record. A stall told to a
     /// person is one of the stall judge's open attentions, and one with a supervising crew the open
-    /// escalation its seat awaits a reply to. A stall whose ladder does not read is noted without it.
-    /// Whether they are noted: without a designation no message reads.
+    /// escalation its seat awaits a reply to. One asked of the session that started its convoy is that
+    /// open question, and the session is not asked again. A stall whose ladder does not read is noted
+    /// without it. Whether they are noted: without a designation no message reads.
     pub(crate) async fn restore_stalls(&self, namespace: &str) -> Result<bool, String> {
         let mut restored = self.inner.stalls_restored.lock().await;
         if restored.contains(namespace) {
@@ -2610,13 +2688,28 @@ impl super::LeafSubscriptionTable {
             return Ok(false);
         }
         let convoys = self.listed_convoys()?;
-        let told = off_frame(|| self.restore_told_stalls(namespace, &convoys)).await?;
+        let mut asked: HashMap<(String, String), SessionQuestion> = HashMap::new();
+        for question in self.message_primitives().open_questions()? {
+            let launches = flotilla_resources::convoy::engine::convoy_records(&question.seat);
+            if let Some(convoy) = convoys.iter().find(|convoy| convoy.here && launches.iter().any(|name| name == convoy.name())) {
+                asked.insert((convoy.name().to_owned(), question.seat.name().to_owned()), question);
+            }
+        }
+        let told = off_frame(|| self.restore_told_stalls(namespace, &convoys, &asked)).await?;
         for convoy in convoys.iter().filter(|convoy| convoy.here && !convoy.is_over()) {
             for (work, roles) in &convoy.launch.seats {
-                for (role, stall) in roles.iter().filter_map(|(role, seat)| Some((role, seat.stalled.as_ref()?))) {
-                    let noted = convoy.notes.stalls.about(Some((work, role))).is_some();
-                    if !noted && !told.contains(&(convoy.name().to_owned(), role.clone())) {
-                        off_frame(|| self.restore_supervised_stall(namespace, convoy, (work, role), stall)).await;
+                for (role, seat) in roles {
+                    let key = (convoy.name().to_owned(), role.clone());
+                    let question = asked.get(&key);
+                    // A question's own record says what was declared, as a supervised stall's does.
+                    let from_question = |question: &SessionQuestion| SeatStall {
+                        report: Some(question.text.clone()),
+                        reason: question.reason,
+                        proposed_disposition: question.proposed_disposition,
+                    };
+                    let Some(stall) = question.map(from_question).or_else(|| seat.stalled.clone()) else { continue };
+                    if convoy.notes.stalls.about(Some((work, role))).is_none() && !told.contains(&key) {
+                        off_frame(|| self.restore_supervised_stall(namespace, convoy, (work, role), &stall, question)).await;
                     }
                 }
             }
@@ -2626,8 +2719,14 @@ impl super::LeafSubscriptionTable {
     }
 
     /// Notes again each stall a person was told of: the seat reads Stalled at the operator rung with
-    /// the attention's text as its report, its ladder consumed. Returns the launches and roles told.
-    async fn restore_told_stalls(&self, namespace: &str, convoys: &[Arc<ConvoyRead>]) -> Result<HashSet<(String, String)>, String> {
+    /// the attention's text as its report, its ladder consumed. One in `asked`, a question a session
+    /// was asked too, is noted from that record. Returns the launches and roles told.
+    async fn restore_told_stalls(
+        &self,
+        namespace: &str,
+        convoys: &[Arc<ConvoyRead>],
+        asked: &HashMap<(String, String), SessionQuestion>,
+    ) -> Result<HashSet<(String, String)>, String> {
         let mut told = HashSet::new();
         for attention in self.inner.reads.attentions.open(namespace, Some(Sender::StallJudge), None).await? {
             // Only a launch held here is this home's to note and, later, to withdraw.
@@ -2641,6 +2740,9 @@ impl super::LeafSubscriptionTable {
             self.inner.operator_told.lock().await.seats.entry(key).or_default().insert(role.clone());
             // A stall about no seat is judged afresh.
             let Some(role) = role else { continue };
+            if asked.contains_key(&(name.clone(), role.clone())) {
+                continue;
+            }
             told.insert((name.clone(), role.clone()));
             let works: Vec<_> = convoy.crew.iter().filter(|(_, roles)| roles.contains_key(&role)).map(|(work, _)| work).collect();
             let [work] = works.as_slice() else {
@@ -2685,18 +2787,31 @@ impl super::LeafSubscriptionTable {
 
     /// Notes again the stall seat `(vessel, role)` of `convoy` declared, as its open stall record
     /// carries it, with the supervising crew that holds it. Where none does any more, as when the
-    /// crew was replaced, the judge tells its ladder afresh.
-    async fn restore_supervised_stall(&self, namespace: &str, convoy: &ConvoyRead, (vessel, role): (&str, &str), stall: &SeatStall) {
+    /// crew was replaced, the judge tells its ladder afresh. One a session was asked as `asked` is
+    /// still with the session.
+    async fn restore_supervised_stall(
+        &self,
+        namespace: &str,
+        convoy: &ConvoyRead,
+        (vessel, role): (&str, &str),
+        stall: &SeatStall,
+        asked: Option<&SessionQuestion>,
+    ) {
         // A stall no crew declared is judged afresh.
         let (Some(report), Some(reason)) = (&stall.report, stall.reason) else { return };
         let escalated = self.open_escalation(namespace, convoy, (vessel, role), report).await.unwrap_or_else(|error| {
             tracing::warn!(namespace, convoy = %convoy.name(), %vessel, %role, %error, "who holds a declared stall could not be read");
             None
         });
+        let at = (escalated.as_ref().map(|escalated| escalated.sent_at)).or(asked.map(|question| question.asked_at));
+        let at = at.unwrap_or_else(|| self.inner.clock.now());
+        if let Some(question) = asked {
+            self.asked_before(namespace, convoy.name(), &format!("{vessel}/{role}"), at, question);
+        }
         let declared = DeclaredStall {
             vessel: vessel.to_owned(),
             role: role.to_owned(),
-            at: escalated.as_ref().map_or_else(|| self.inner.clock.now(), |escalated| escalated.sent_at),
+            at,
             reason,
             proposed_disposition: stall.proposed_disposition,
             message: report.clone(),

@@ -431,6 +431,13 @@ pub trait Delivery: Send + Sync {
     /// Admits the Message `document` at `home`, the home of its inbox: the record admitted, or
     /// the one that suppressed it, and the home holding it.
     async fn admit(&self, home: &str, namespace: &str, document: serde_json::Value) -> Result<flotilla_messaging::Admitted, Undelivered>;
+
+    /// Whether `home`, a session's, handed message `message` to a wait of that session, or the
+    /// session took it. False where the home does not answer, or is an older build that cannot.
+    async fn handed(&self, home: &str, message: &Address) -> bool {
+        let _ = (home, message);
+        false
+    }
 }
 
 /// Why a message was not admitted at its home.

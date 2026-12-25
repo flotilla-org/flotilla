@@ -25,9 +25,8 @@ fn subject_reference(address: flotilla_address::Address, revision: String) -> Re
 }
 
 /// Immutable producer key shared by escalation publication and pre-replication replies.
-pub(crate) fn turn_message_producer_key(source: &str, subject_revision: &str) -> String {
-    format!("turn-delivery:{source}:{subject_revision}")
-}
+pub(crate) use flotilla_resources::turn_message_producer_key;
+
 #[derive(Debug, Clone)]
 pub(super) struct DeliveryError {
     pub(super) reason: String,

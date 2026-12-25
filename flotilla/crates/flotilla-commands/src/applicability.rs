@@ -62,6 +62,7 @@ pub fn tui_actionable_action(action: &CommandAction) -> bool {
         | CommandAction::QueryResourceGet { .. }
         // A person's inbox listing is a CLI report.
         | CommandAction::PersonInbox { .. }
+        | CommandAction::QuerySessionHanded { .. }
         // A shell is viewed by the CLI that started it, never from a palette.
         | CommandAction::EnvironmentShell { .. }
         | CommandAction::ResourceWatch { .. } => false,

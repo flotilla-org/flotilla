@@ -44,6 +44,7 @@ mod random_faults;
 mod reconciled_remote_turn;
 mod restored_homes;
 mod session_logs;
+mod session_wait;
 mod stalls_over_restarts;
 mod stalls_to_people;
 mod standing_ended_runs;

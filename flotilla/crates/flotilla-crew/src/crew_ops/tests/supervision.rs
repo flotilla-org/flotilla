@@ -1118,10 +1118,16 @@ fn awaiting_records_take_the_stall_or_the_expectations_kind() {
     let outcome =
         IntentExpectation::Outcome { condition: "project:p/convoy:c/role:coder .phase == Done".parse().expect("a canonical condition") };
     let stall = flotilla_messaging::StallOf { about: "p/c/work/coder".into(), report: None, reason: None, proposed_disposition: None };
-    assert_eq!(super::super::awaiting_kind(&IntentExpectation::Nothing, Some(&stall)), None);
-    assert_eq!(super::super::awaiting_kind(&IntentExpectation::Reply, Some(&stall)), Some("stall"));
-    assert_eq!(super::super::awaiting_kind(&IntentExpectation::Reply, None), Some("reply"));
-    assert_eq!(super::super::awaiting_kind(&outcome, None), Some("outcome"));
+    let seat: flotilla_address::Address = "project:p/convoy:c/role:coder".parse().expect("a seat");
+    let session: flotilla_address::Address = "host:h/session:outside-1".parse().expect("a session");
+    assert_eq!(super::super::awaiting_kind(&IntentExpectation::Nothing, Some(&stall), &seat), None);
+    assert_eq!(super::super::awaiting_kind(&IntentExpectation::Reply, Some(&stall), &seat), Some("stall"));
+    assert_eq!(super::super::awaiting_kind(&IntentExpectation::Reply, None, &seat), Some("reply"));
+    assert_eq!(super::super::awaiting_kind(&outcome, None, &seat), Some("outcome"));
+    // The same question asked of the session that started the convoy stands beside the stall's
+    // record rather than replacing it (#5459).
+    assert_eq!(super::super::awaiting_kind(&IntentExpectation::Reply, Some(&stall), &session), Some("question"));
+    assert_eq!(super::super::awaiting_kind(&IntentExpectation::Reply, None, &session), Some("reply"));
 }
 
 // Resume names the environment's recorded loss even before the vessel status

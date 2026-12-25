@@ -13,7 +13,7 @@ use flotilla_messaging::QuestionStanding;
 use flotilla_resources::{
     attentions::{self, Attentions, Fact, OpenAttention, Reclaiming, Sender, Subject},
     convoy::engine::{convoy_reference_address, split_launch, standing_name},
-    ConvoyEnsure, Project, ResourceObject,
+    outside_session, ConvoyEnsure, Project, ResourceObject,
 };
 use flotilla_schema::Timestamp;
 use flotilla_state_machines::{
@@ -111,7 +111,8 @@ impl MessagePrimitives {
     /// that message is held here (#5152). The message is the escalation the stall recorded as
     /// `escalation`, its record name, in the supervising seat's inbox (`supervisor`, a convoy
     /// record and role) or a person role's; else the stall-judge's message about the seat, which
-    /// no escalation names.
+    /// no escalation names, or, where no person was told, the question in the inbox of `starter`,
+    /// the session flotilla did not start that started the convoy.
     pub async fn question_standing(
         &self,
         namespace: &str,
@@ -119,6 +120,7 @@ impl MessagePrimitives {
         began: DateTime<Utc>,
         escalation: Option<&str>,
         supervisor: Option<(&str, &str)>,
+        starter: Option<&Address>,
     ) -> Result<QuestionStanding, String> {
         let waits = |id: &str| id.parse::<Address>().map(QuestionStanding::Waits).map_err(|error| error.to_string());
         let Some(record) = escalation else {
@@ -133,7 +135,15 @@ impl MessagePrimitives {
                     return Ok(QuestionStanding::Answered);
                 }
             }
-            return Ok(QuestionStanding::Untold);
+            // No person was told: the session that started the convoy may have it (#5459).
+            let Some(starter) = starter.filter(|starter| outside_session(starter).is_some()) else { return Ok(QuestionStanding::Untold) };
+            let Some(held) = self.keyed_reads().convoy(convoy).await? else { return Ok(QuestionStanding::Untold) };
+            let seat = child(&convoy_reference_address(convoy, &held.convoy.launch.project)?, Kind::Role, role)?;
+            return Ok(match self.question_to_session(starter, &seat, began)? {
+                Some((_, true)) => QuestionStanding::Answered,
+                Some((message, false)) => QuestionStanding::Waits(message),
+                None => QuestionStanding::Untold,
+            });
         };
         let mut inboxes = Vec::new();
         if let Some((convoy, role)) = supervisor {
@@ -153,7 +163,7 @@ impl MessagePrimitives {
     }
 
     /// Whether a reply to message `id`, homed at `home`, is held here.
-    fn answered(&self, id: &str, home: String) -> Result<bool, String> {
+    pub(crate) fn answered(&self, id: &str, home: String) -> Result<bool, String> {
         let replies = self
             .read()
             .and_then(|read| read.select::<_, Resource<Message>>(&MessageSpec::by_reply(&MessageRef::new(id, home))))

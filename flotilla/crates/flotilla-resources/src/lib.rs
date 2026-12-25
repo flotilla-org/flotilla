@@ -125,6 +125,8 @@ pub mod resource;
 pub mod retention;
 mod review_bundle;
 pub mod standing_roles;
+mod started_convoys;
+pub use started_convoys::{child_ended_key, child_ended_source, outside_session, turn_message_producer_key};
 mod status_patch;
 pub mod terminal_reads;
 pub mod terminal_records;
@@ -221,7 +223,7 @@ pub use manifest_root::{
 };
 pub use message::{
     message_record_name, Message, MessageExpectation, MessagePhase, MessageReference, MessageRelation, MessageSpec, MessageStatus,
-    MessageSubmission, OperatorMessageDelivery, ResolvedMessageReceiver, STALL_KIND,
+    MessageSubmission, OperatorMessageDelivery, ResolvedMessageReceiver, QUESTION_KIND, STALL_KIND,
 };
 pub use message_inbox::{
     convoy_crew_seats, convoy_of_segment, convoy_seat_turns, convoy_segment, crew_convoy_prefix, crew_role_address,

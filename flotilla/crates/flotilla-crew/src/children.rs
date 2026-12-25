@@ -53,6 +53,25 @@ pub fn starting_seat(convoy: &ConvoyRead) -> Option<StartingSeat> {
     (parent != convoy.name()).then(|| StartingSeat { convoy: parent.to_owned(), role: role.to_owned() })
 }
 
+/// Who is told what becomes of a convoy they started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Starter {
+    /// A crew member, told as its next turn.
+    Seat(StartingSeat),
+    /// A session flotilla did not start, by its address, which reads its inbox with `session.wait`
+    /// (#5459).
+    Session(flotilla_address::Address),
+}
+
+/// Who started `convoy`: [`starting_seat`], or a session flotilla did not start.
+pub fn starter(convoy: &ConvoyRead) -> Option<Starter> {
+    if let Some(seat) = starting_seat(convoy) {
+        return Some(Starter::Seat(seat));
+    }
+    let session: flotilla_address::Address = convoy.launch.started_by.as_ref()?.session.parse().ok()?;
+    flotilla_resources::outside_session(&session).is_some().then_some(Starter::Session(session))
+}
+
 /// What a started convoy has come to, as its record says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChildState {
@@ -68,6 +87,8 @@ pub struct ChildState {
     pub finished_at: Option<DateTime<Utc>>,
     /// The oldest question its crew asks, by stalling.
     pub question: Option<ChildQuestion>,
+    /// Every question its crew asks, oldest first.
+    pub questions: Vec<ChildQuestion>,
     /// The oldest stall judged of a crew that declared none, once it waits on a person.
     pub judged: Option<ChildQuestion>,
     /// Why its vessels cannot be placed, while they wait for capacity.
@@ -136,8 +157,8 @@ impl ChildState {
         let title = convoy.launch.title.clone().filter(|title| !title.trim().is_empty());
         let called = title.unwrap_or_else(|| convoy.role().to_owned());
         let (phase, finished_at) = (convoy.phase, convoy.finished_at());
-        let oldest = |waits: fn(&StalledCondition) -> bool| {
-            convoy
+        let asked = |waits: fn(&StalledCondition) -> bool| {
+            let mut asked: Vec<_> = convoy
                 .stalls()
                 .filter(|stall| waits(stall))
                 .filter_map(|stall| {
@@ -153,11 +174,13 @@ impl ChildState {
                         supervisor: stall.supervisor.clone(),
                     })
                 })
-                .min_by_key(|question| question.began_at)
+                .collect();
+            asked.sort_by_key(|question| question.began_at);
+            asked
         };
-        let question = oldest(|stall| stall.source == StallEvidenceSource::Crew);
+        let questions = asked(|stall| stall.source == StallEvidenceSource::Crew);
         let judged =
-            oldest(|stall| stall.source != StallEvidenceSource::Crew && stall.rung == StallRung::Operator && stall.supervision_exhausted);
+            asked(|stall| stall.source != StallEvidenceSource::Crew && stall.rung == StallRung::Operator && stall.supervision_exhausted);
         let refusal = convoy.stalls().find(|stall| stall.cause == Some(StallCause::Capacity)).map(|stall| stall.evidence.clone());
         let report = convoy.promises().find_map(|promise| {
             let kept = promise.kind == PromiseKind::Report && promise.state == PromiseState::Kept;
@@ -175,8 +198,9 @@ impl ChildState {
                 .map(str::to_owned)
                 .or_else(|| (phase == ConvoyPhase::Failed && convoy.launch.ended.is_none()).then(|| failed_work_reason(convoy))),
             finished_at,
-            question,
-            judged,
+            question: questions.first().cloned(),
+            questions,
+            judged: judged.into_iter().next(),
             refusal,
             report,
         })

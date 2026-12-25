@@ -71,15 +71,18 @@ fn vessel_ending(launch: &VesselRecord) -> Option<(LifecycleReading, String)> {
 pub use flotilla_store::resolve_convoy_record;
 
 /// The sender's awaiting-reply record kind for a send (#3587 layer 7): none
-/// for a send expecting nothing, a stall for a stalled crew's supervision,
+/// for a send expecting nothing, a stall for a stalled crew's supervision, a
+/// question for the same asked of the session that started its convoy (#5459),
 /// else the expectation's own.
 fn awaiting_kind(
     expectation: &flotilla_messaging::IntentExpectation,
     stall_of: Option<&flotilla_messaging::StallOf>,
+    inbox: &flotilla_address::Address,
 ) -> Option<&'static str> {
     use flotilla_messaging::IntentExpectation;
     match (expectation, stall_of) {
         (IntentExpectation::Nothing, _) => None,
+        (_, Some(_)) if flotilla_resources::outside_session(inbox).is_some() => Some(flotilla_resources::QUESTION_KIND),
         // A stalled crew's supervision is a stall, whatever it expects back.
         (_, Some(_)) => Some(flotilla_resources::STALL_KIND),
         (IntentExpectation::Reply, None) => Some("reply"),
@@ -2956,7 +2959,7 @@ impl CrewService {
         home: Option<String>,
         stall_of: Option<&flotilla_messaging::StallOf>,
     ) -> Result<(), String> {
-        let Some(kind) = awaiting_kind(&intent.expectation, stall_of) else { return Ok(()) };
+        let Some(kind) = awaiting_kind(&intent.expectation, stall_of, &intent.inbox) else { return Ok(()) };
         let Some(home) = home else {
             // A receiver home off the engine path answers without it, on every repeat.
             tracing::debug!(message_name = %name, "the receiver home reported no admitting home; no awaiting-reply record");
