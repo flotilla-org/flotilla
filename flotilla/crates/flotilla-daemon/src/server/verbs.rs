@@ -35,10 +35,24 @@ impl Verbs {
     /// The catalog as `GET /verbs` lists it (#4967): each verb's `verbs` row without its
     /// presentation-only columns (`key`, `default`, `confirm`, `reads`, `source`), with its
     /// parameters. `idempotent`, `picks` and `when` say what an MCP tool needs (#4201): its
-    /// hint, whether it takes one subject or several, and when it applies.
+    /// hint, whether it takes one subject or several, and when it applies; `own_session` and
+    /// `outside`, which callers it is offered to and without a subject (#5459).
     pub(crate) fn listing(&self) -> serde_json::Value {
-        const LISTED: [&str; 11] =
-            ["name", "subject", "label", "help", "effect", "idempotent", "picks", "when", "crew", "result_subject", "broken"];
+        const LISTED: [&str; 13] = [
+            "name",
+            "subject",
+            "label",
+            "help",
+            "effect",
+            "idempotent",
+            "picks",
+            "when",
+            "crew",
+            "own_session",
+            "outside",
+            "result_subject",
+            "broken",
+        ];
         const PARAM: [&str; 6] = ["name", "help", "type", "required", "default", "options"];
         let (verbs, params) = self.catalog.rows();
         let pick = |row: &flotilla_protocol::table::Row, keys: &[&str]| -> serde_json::Map<String, serde_json::Value> {

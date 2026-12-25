@@ -282,7 +282,8 @@ async fn an_unknown_outcome_does_not_withdraw_a_message_sharing_its_condition_te
 
 // Behaviour: a message dropped undelivered, its inbox unbound past the threshold, tells the
 // operator of its sender's context with a dead letter sent as turn-rules about it: a crew's, the
-// operator role of the crew's project; a fleet role's, the fleet's operator.
+// operator role of the crew's project; a fleet role's, the fleet's operator. One to a session flotilla
+// did not start, whose app a person may leave closed for days, is kept 30 days (#5459).
 #[tokio::test(start_paused = true)]
 async fn a_message_dropped_undelivered_sends_a_dead_letter_to_its_senders_operator() {
     use flotilla_engine_messages::sweep::OpenMessages;
@@ -295,6 +296,9 @@ async fn a_message_dropped_undelivered_sends_a_dead_letter_to_its_senders_operat
     primitives.admit(&from_crew, &intent(CREW, REVIEWER)).await.expect("handoff");
     let from_rules = flotilla_resources::message_record_name(CREW, "system:turn-rules", "rule@1");
     primitives.admit(&from_rules, &intent("system:turn-rules", CREW)).await.expect("turn");
+    let session: flotilla_address::Address = format!("host:{}/session:outside-1", primitives.home()).parse().expect("a session");
+    let news = flotilla_messaging::Intent { inbox: session.clone(), ..intent("system:turn-rules", CREW) };
+    primitives.admit(&flotilla_resources::message_record_name(session.as_str(), "system:turn-rules", "news"), &news).await.expect("news");
     let mut open = OpenMessages::default();
     let now = flotilla_schema::Timestamp::from_datetime(&start);
     assert_eq!(primitives.sweep(NAMESPACE, now, &mut open).await.expect("sweep").undeliverable, 0);
@@ -315,6 +319,12 @@ async fn a_message_dropped_undelivered_sends_a_dead_letter_to_its_senders_operat
         assert_eq!(letter.spec().sender.as_str(), "fleet:lab/role:turn-rules");
         assert!(letter.spec().references.iter().any(|reference| reference.subject && reference.address.as_str() == dropped), "{letter:?}");
     }
+
+    let later = start + chrono::Duration::days(30) + chrono::Duration::seconds(1);
+    clock.set(later);
+    primitives.sweep(NAMESPACE, flotilla_schema::Timestamp::from_datetime(&later), &mut open).await.expect("sweep");
+    let [(_, news)] = primitives.inbox_messages(&session).expect("messages").try_into().expect("the session's");
+    assert!(matches!(news.state(), MessageState::Dropped { .. }), "{news:?}");
 }
 
 // Behaviour (#4869): a message waiting in a bound inbox is never undeliverable, so a sweep past the

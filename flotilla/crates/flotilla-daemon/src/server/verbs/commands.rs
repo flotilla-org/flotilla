@@ -192,6 +192,10 @@ impl ConvoyCommands for RoutedCommands {
         }
     }
 
+    async fn session_wait(&self, session: &Address, received: Vec<Address>, timeout: Duration) -> Result<Value, String> {
+        self.daemon.session_wait(session, &received, timeout).await
+    }
+
     /// A message verb, run here as the caller (#5002).
     async fn message(&self, caller: &CommandCaller, call: MessageCall) -> Result<Value, String> {
         match call {
@@ -202,6 +206,9 @@ impl ConvoyCommands for RoutedCommands {
                 };
                 let message = self.daemon.message_send(caller, &namespace, &send).await?;
                 Ok(flotilla_crew::verbs::sent(&message))
+            }
+            MessageCall::SendSession(send) => {
+                self.daemon.session_send(caller, &send).await.map(|message| flotilla_crew::verbs::sent(&message))
             }
             MessageCall::Acknowledge { message } => self.daemon.message_acknowledge(caller, &message).await.map(|()| Value::Null),
             MessageCall::Answer { message, text } => {

@@ -37,8 +37,8 @@ conversation is a new session.
 
 What the agent does is recorded as its session: a convoy it starts has it in `started_by_session`,
 with the thread that made the call in `started_by_thread`, and a message it sends is from its
-address. It may do what this machine's user may do. A question from a convoy it started goes to the
-person, as from one they started themselves.
+address. It may do what this machine's user may do. What its convoys come to, and what is sent to
+it, reach it through [`session_wait`](#hearing-from-flotilla).
 
 | Address | Of |
 | --- | --- |
@@ -49,7 +49,62 @@ The server holds one stream open to the daemon from the first call until it exit
 (`POST /v1/session`). The session's `channel` is `Attached` while a stream of its conversation is
 open and `Detached` once the last one closes. When the daemon restarts, the agent's next call opens
 the stream again. A detached session stays, and can come back, while a convoy it started is open or
-a message to it waits; after that it ends.
+its end is still to be told, or a message to it waits; after that it ends.
+
+### Hearing from flotilla
+
+flotilla can't type into an agent it did not start, so the agent asks, with `session_wait` (#5459):
+
+```
+session_wait {}
+  -> { "events": [ { "message": "host:kiwi/session:outside-7f3a/message:m1",
+                     "from": "project:flotilla/convoy:fix-login/role:coder",
+                     "about": "project:flotilla/convoy:fix-login",
+                     "text": "Convoy Fix login asks: keep the old cookie name? …",
+                     "needs_answer": "host:kiwi/session:outside-7f3a/message:m1" } ],
+       "more": false }
+
+message_answer { "subject": "host:kiwi/session:outside-7f3a/message:m1", "text": "Yes, keep it" }
+
+session_wait { "received": ["host:kiwi/session:outside-7f3a/message:m1"] }
+```
+
+It names no convoy and no session: the daemon knows the session by its connection. An event is one of:
+
+- a convoy it started ended, with its report;
+- a convoy it started asks a question;
+- a convoy it started can't be placed yet, and why, once for each reason;
+- a message someone sent it;
+- a reply to a message it sent, with `in_reply_to` naming that message.
+
+**How to wait.** After starting a convoy, call `session_wait`. When it returns, act on the events, then
+call it again with the `message` of each event you have read in `received`. Go on while you expect
+news. A call returns at once with everything waiting, oldest first; else with the first event to
+come; else with no events at its `timeout` (50 seconds unless given, 180 at most, and a longer one is
+cut, which `timeout_cut` says). `more` says others did not fit: call again.
+
+**Nothing is lost.** Being returned is not being received, as a call may be cut off. Until you name an
+event in `received`, answer it or acknowledge it, the next wait returns it again, marked `again`. One
+that could not be received is listed in `not_received` with why, such as a question someone else
+answered meanwhile. Cancelling a wait takes nothing. Events wait while the agent's app is closed or
+the daemon restarts, for up to 30 days.
+
+**To answer**, call `message_answer` on the address in `needs_answer`. That is the only way to answer
+needed: the text reaches the crew that asked as its next turn.
+
+**Who else hears a question.** One the session takes is the session's. A person hears it too when the
+session does not take it: after 5 seconds when no wait returned it, or 2 minutes when one did. An open
+connection is not listening. The person is the one the session [works for](#whom-it-works-for), else
+whoever holds the project's `operator` role. The first answer counts and closes the other copy. A
+stall flotilla noticed itself, rather than one a crew declared, goes to the person alone.
+
+**Sending.** `session_send` sends a session a message: any crew, person or session may, to its
+address. With `"expects": "reply"` the answer comes back to whoever sent it.
+
+`convoy_wait` is not for these sessions: it is left out of their tools where the harness's id is in the
+environment, as Claude Code's is, and refused where only a call gives it, as Codex's does. An agent
+whose harness gives no id has no session to send to: it uses `convoy_wait`, and `session_wait` refuses
+it, as it does a person at a shell, whose messages are in their inbox.
 
 ### Whom it works for
 
@@ -74,10 +129,11 @@ Each verb the daemon lists to the caller (`GET /verbs`) is one tool, beside [`ta
 | `name` | its name with `.` as `_` (`convoy.abandon` is `convoy_abandon`): MCP allows `.`, the Claude API refuses it |
 | `title` | its label |
 | `description` | its help, then `Applies when:` and its `when` conditions |
-| `inputSchema` | `subject`, or `subjects` for a verb that picks `each` or `set`; its parameters, each described by the doc comment on its field in the verb's declaration (`help` in `verbs_params`); an optional `invocation` id |
+| `inputSchema` | `subject`, or `subjects` for a verb that picks `each` or `set`, or neither for one that acts on the calling session; its parameters, each described by the doc comment on its field in the verb's declaration (`help` in `verbs_params`); an optional `invocation` id |
 | `annotations` | `readOnlyHint` and `destructiveHint` from its effect, `idempotentHint` from its declaration |
 
-A broken verb lists no tool, nor, for a crew, a verb no crew may call. A verb's `confirm` is not
+A broken verb lists no tool, nor, for a crew, a verb no crew may call, nor, for an agent known to have
+a session, a verb such a session has another for (`outside` in `verbs`). A verb's `confirm` is not
 an elicitation: the harness asks its user before a tool call as it does for any tool.
 
 ## Calls
@@ -89,7 +145,7 @@ daemon checks and records the agent as the caller ([who is calling](#who-is-call
 condition that failed; a refusal of the whole call is `isError` with the daemon's message. The
 answer is the result's `structuredContent`.
 
-Calls run side by side, each answered as it finishes, so a `convoy_wait` holds up no other tool.
+Calls run side by side, each answered as it finishes, so a `session_wait` or `convoy_wait` holds up no other tool.
 `notifications/cancelled` drops the call it names: nothing answers it, and its wait ends at the
 daemon too. What a verb had already changed stays changed. When the input ends, unanswered calls
 are dropped the same way and the process ends.

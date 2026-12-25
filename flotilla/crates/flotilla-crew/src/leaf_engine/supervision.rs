@@ -74,6 +74,14 @@ fn declared_policy(
     })
 }
 
+/// Says `why` a supervisor was not reached after a stall's `evidence`, once however often it is
+/// judged: evidence read back after a restart already says it.
+pub(super) fn add_evidence(evidence: &mut String, why: &str) {
+    if !evidence.contains(why) {
+        evidence.push_str(why);
+    }
+}
+
 // One resolution seam for command-time escalation and asynchronous stall judgment.
 type SupervisorCandidate = (String, String, String, StallRung);
 
@@ -112,7 +120,7 @@ pub(super) fn resolve_target(
                         "matching convoys are terminal or the stalled convoy itself".to_string()
                     }
                 };
-                evidence.push_str(&format!("; no live {convoy_role}{missing} for project {project} ({detail})"));
+                add_evidence(evidence, &format!("; no live {convoy_role}{missing} for project {project} ({detail})"));
             }
             supervisor
         }

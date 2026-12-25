@@ -12,6 +12,7 @@
 //! | a live Environment held for one of those vessels | its holder, `vessel:<name>` | Environment `by_holder` |
 //! | an AccessDelivery to its crew | its access, a crew member's role address | AccessDelivery `by_access` |
 //! | an open AccountBinding of its crew | its requester, a seat's role address | AccountBinding `by_requester` |
+//! | the news of its end, not yet sent to the session flotilla did not start that started it (#5459) | the message in that session's inbox | Message `by_inbox` |
 //! | its standing role, until a newer run of the role replaces it or no home declares the role | the role, from its admission | Convoy `by_launch` and `open_by_role`; the ConvoyEnsure by name |
 //!
 //! A crew's terminal sessions run in its vessel's environment, which is not released while a
@@ -30,6 +31,7 @@
 use std::collections::BTreeSet;
 
 use flotilla_address::{Address, Kind as AddressKind};
+use flotilla_engine_messages::session_inbox::owes_its_end;
 use flotilla_engine_store::views::{Found, ViewRead};
 use flotilla_provisioning::stored::{
     account::{AccountBinding, BindingLabel, BindingSpec},
@@ -72,6 +74,9 @@ pub fn holds(read: &ViewRead, convoy: &Resource<Convoy>, home: &str) -> Result<B
     let (convoy_address, seats) = addresses(convoy).map_err(unaddressable)?;
     let roles: BTreeSet<&str> = spec.seats.iter().map(|row| row.record.role.as_str()).collect();
 
+    if owes_its_end(read, name, convoy)? {
+        holds.insert(format!("news:{name}"));
+    }
     for seat in &seats {
         for label in [MessageLabel::Pending, MessageLabel::Awaiting] {
             first::<_, Resource<Message>>(read, &MessageSpec::by_inbox(seat, &label), &mut holds, "message")?;

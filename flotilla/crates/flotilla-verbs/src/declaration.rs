@@ -24,6 +24,7 @@
 //! assert!(declaration.invocation && !declaration.idempotent && !declaration.set);
 //! assert_eq!(declaration.result, None);
 //! assert!(declaration.crew.is_empty() && !declaration.crew_only);
+//! assert!(!declaration.own_session && declaration.outside.is_none());
 //! assert_eq!(declaration.params[0].ty, ParamType::Text);
 //! assert!(declaration.params[0].required);
 //! assert_eq!(declaration.params[0].help, Some("Why the convoy is abandoned."));
@@ -76,10 +77,13 @@ pub enum CrewGrant {
     /// A message addressed to an inbox the crew's session holds (#5002): its seat, or the
     /// project's standing role it holds.
     Inbox,
+    /// Any subject of the verb's kind: a session's address, which anyone may send to (#5459).
+    Any,
 }
 
 impl CrewGrant {
-    pub const ALL: [CrewGrant; 5] = [CrewGrant::Own, CrewGrant::Started, CrewGrant::Project, CrewGrant::Supervised, CrewGrant::Inbox];
+    pub const ALL: [CrewGrant; 6] =
+        [CrewGrant::Own, CrewGrant::Started, CrewGrant::Project, CrewGrant::Supervised, CrewGrant::Inbox, CrewGrant::Any];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -88,6 +92,7 @@ impl CrewGrant {
             CrewGrant::Project => "project",
             CrewGrant::Supervised => "supervised",
             CrewGrant::Inbox => "inbox",
+            CrewGrant::Any => "any",
         }
     }
 }
@@ -178,6 +183,13 @@ pub struct VerbDeclaration {
     /// subject against the caller first. Such a verb may itself call a subject's home to run it
     /// there, as `convoy.wait` does (#5089); that call is held open until it answers.
     pub here: bool,
+    /// Whether the verb acts on the session that calls it (#5459): the route takes its subject from
+    /// the caller's connection, so a request names none, and refuses a caller with no session of
+    /// its own, or one naming another's.
+    pub own_session: bool,
+    /// The verb a session flotilla did not start runs instead of this one, which the route refuses
+    /// it (#5459); none for a verb it may run.
+    pub outside: Option<&'static str>,
     pub params: Vec<ParamDeclaration>,
 }
 

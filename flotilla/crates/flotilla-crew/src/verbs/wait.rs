@@ -56,7 +56,16 @@ pub struct WaitReads {
 /// asks a question or changes. A convoy whose home does not answer is answered from the copy held
 /// here, with why in `unreached`.
 #[derive(Verb, serde::Deserialize)]
-#[verb(name = "convoy.wait", subject = "convoy", effect = "read", idempotent, set, here, crew(own, started, supervised))]
+#[verb(
+    name = "convoy.wait",
+    subject = "convoy",
+    effect = "read",
+    idempotent,
+    set,
+    here,
+    outside = "session.wait",
+    crew(own, started, supervised)
+)]
 pub(super) struct Wait {
     /// How long to wait at most: a duration such as `90s`, `2m` or `1m 30s`, or a plain number of
     /// seconds; 50 seconds unless given. One wait is never longer than 180 seconds: a longer
@@ -66,21 +75,20 @@ pub(super) struct Wait {
     timeout: Option<String>,
 }
 
-impl Wait {
-    /// How long to wait, and what to tell a caller whose timeout was cut to it.
-    fn timeout(&self) -> Result<(Duration, Option<String>), Failure> {
-        let Some(text) = self.timeout.as_deref() else { return Ok((DEFAULT_WAIT, None)) };
-        let asked = match text.parse() {
-            Ok(seconds) => Duration::from_secs(seconds),
-            Err(_) => humantime::parse_duration(text).map_err(|error| {
-                Failure::Refused(format!("timeout: `{text}` is no duration such as `90s` or `2m`, nor a number of seconds: {error}"))
-            })?,
-        };
-        let cut = (asked > LONGEST_WAIT).then(|| {
-            format!("asked {text}, cut to {} seconds, the longest one wait waits; call again to keep waiting", LONGEST_WAIT.as_secs())
-        });
-        Ok((asked.min(LONGEST_WAIT), cut))
-    }
+/// How long a wait asked for `timeout` waits, and what to tell a caller whose timeout was cut to
+/// it.
+pub(super) fn cut_timeout(timeout: Option<&str>) -> Result<(Duration, Option<String>), Failure> {
+    let Some(text) = timeout else { return Ok((DEFAULT_WAIT, None)) };
+    let asked = match text.parse() {
+        Ok(seconds) => Duration::from_secs(seconds),
+        Err(_) => humantime::parse_duration(text).map_err(|error| {
+            Failure::Refused(format!("timeout: `{text}` is no duration such as `90s` or `2m`, nor a number of seconds: {error}"))
+        })?,
+    };
+    let cut = (asked > LONGEST_WAIT).then(|| {
+        format!("asked {text}, cut to {} seconds, the longest one wait waits; call again to keep waiting", LONGEST_WAIT.as_secs())
+    });
+    Ok((asked.min(LONGEST_WAIT), cut))
 }
 
 pub(super) struct WaitConvoys {
@@ -104,6 +112,7 @@ impl Watched {
     fn shown(&self) -> Result<ChildState, String> {
         self.state.clone().map(|mut state| {
             state.question = state.question.or(state.judged.take()).filter(|question| question.message.is_some());
+            state.questions.clear();
             state
         })
     }
@@ -207,7 +216,7 @@ impl NativeVerb for WaitConvoys {
     type Params = Wait;
 
     async fn run(&self, call: Call<'_>, params: &Wait) -> Result<Option<Value>, Failure> {
-        let (timeout, cut) = params.timeout()?;
+        let (timeout, cut) = cut_timeout(params.timeout.as_deref())?;
         let reads = self.commands.wait_reads().await.map_err(Failure::Failed)?;
         let namespace = call
             .subjects
@@ -398,7 +407,7 @@ mod tests {
             false => tc.draw(gs::integers::<u64>().max_value(2 * longest)),
         };
         for text in [seconds.to_string(), format!("{seconds}s"), format!("{}m {}s", seconds / 60, seconds % 60)] {
-            let (waits, cut) = Wait { timeout: Some(text.clone()) }.timeout().unwrap_or_else(|_| panic!("`{text}` is a timeout"));
+            let (waits, cut) = cut_timeout(Some(&text)).unwrap_or_else(|_| panic!("`{text}` is a timeout"));
             assert_eq!(waits.as_secs(), seconds.min(longest), "{text}");
             assert_eq!(cut.is_some(), seconds > longest, "{text}: {cut:?}");
         }
