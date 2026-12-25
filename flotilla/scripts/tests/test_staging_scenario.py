@@ -217,17 +217,25 @@ class Tables(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
 
 
 class Watched(http.server.BaseHTTPRequestHandler):
+    # Chunked, as the daemon streams a watch. An HTTP/1.0 answer ends with its connection, and
+    # http.client would end the bridge on reading its headers.
+    protocol_version = "HTTP/1.1"
+
     def do_GET(self):
         self.server.asked.append(unquote(self.path))
         self.send_response(200)
+        self.send_header("Transfer-Encoding", "chunked")
         self.end_headers()
         self.say({"type": "rows", "rows": self.server.rows, "partial": False}, {"type": "synced"}, {"type": "progress"})
         self.server.created.wait(10)
         self.say(*self.server.after)
+        self.wfile.write(b"0\r\n\r\n")
+        self.close_connection = True
 
     def say(self, *messages):
         for message in messages:
-            self.wfile.write(json.dumps(message).encode() + b"\n")
+            line = json.dumps(message).encode() + b"\n"
+            self.wfile.write(b"%x\r\n%s\r\n" % (len(line), line))
 
     def log_message(self, *_):
         pass
