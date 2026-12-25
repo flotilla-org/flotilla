@@ -1809,7 +1809,10 @@ impl MessagePrimitives {
         if self.registered(agent_session) {
             return Ok(self.consumer(agent_session));
         }
-        let (vessel, role) = (launch.vessel().map(str::to_owned), launch.role().to_owned());
+        let (vessel, role) = match launch {
+            ports::HeldLaunch::Terminal { launch, .. } => (launch.vessel.clone(), launch.role.clone()),
+            ports::HeldLaunch::Feeder(launch) => (Some(launch.vessel.clone()), launch.role().unwrap_or_default().to_owned()),
+        };
         let (sessions, name) = (Arc::clone(&self.sessions), agent_session.to_owned());
         // Store reads: off the async workers.
         let request = self

@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
-use cleat::{runtime::RuntimeLayout, vt::VtEngineKind};
+use cleat::runtime::RuntimeLayout;
+use cleat_protocol::vt::VtEngineKind;
 
 #[test]
 fn named_sessions_use_supplied_name_as_id() {

@@ -18,9 +18,10 @@ use crate::{
     convoy::view::ConvoyReading,
     convoy_compose::phases_known,
     convoy_records::ConvoyRecord,
-    crew_sessions::{self, chosen, newest_launches, CrewLaunch},
     environment_records::EnvironmentRecord,
     lifecycle_reads::LifecycleReads,
+    terminal_reads::chosen,
+    terminal_records::{newest_launches, TerminalRecord},
     vessel_records::{interrupted_message, VesselRecord},
     CrewWorkPhase, RepositoryKey, Stance, VesselPhase, VesselPower, VesselPowerState, VesselRequirement, WorkPhase,
 };
@@ -264,11 +265,21 @@ fn join(reads: &dyn LifecycleReads, launch: VesselRecord, convoy: HeldConvoy) ->
         .inspect_err(|error| unknown("environment", error))
         .ok()
         .flatten();
-    let sessions =
-        crew_sessions::launches_aboard(reads, &launch.name).inspect_err(|error| unknown("crew sessions", error)).unwrap_or_default();
+    let terminals = reads
+        .terminals()
+        .and_then(|terminals| terminals.of_vessel(&launch.name))
+        .inspect_err(|error| unknown("terminal sessions", error))
+        .unwrap_or_default();
+    let feeders = reads
+        .feeders()
+        .and_then(|feeders| feeders.of_vessel(&launch.name))
+        .inspect_err(|error| unknown("feeders", error))
+        .unwrap_or_default();
     let requirement = convoy.as_ref().and_then(|(convoy, phases)| Some((convoy, phases, requirement_of(convoy, launch.work())?)));
     let interrupted = requirement
-        .map(|(_, phases, requirement)| launch.interrupted_roles(requirement, &sessions, |index| crew_active(phases, requirement, index)))
+        .map(|(_, phases, requirement)| {
+            launch.interrupted_roles(requirement, &terminals, &feeders, |index| crew_active(phases, requirement, index))
+        })
         .unwrap_or_default();
     let phase = launch.phase_with(&interrupted);
 
@@ -309,7 +320,8 @@ fn join(reads: &dyn LifecycleReads, launch: VesselRecord, convoy: HeldConvoy) ->
     };
 
     let mut limits = environment.as_ref().and_then(|environment| environment.launch.as_ref()?.configured_limits.clone());
-    if let Some(own) = newest_launches(sessions).values().find_map(CrewLaunch::limits) {
+    let sessions = newest_launches(terminals);
+    if let Some(own) = sessions.values().find_map(TerminalRecord::limits) {
         limits = Some(limits.unwrap_or_default().with_overrides(own));
     }
     let here = reads.vessels().is_ok_and(|vessels| vessels.home() == launch.home);
@@ -336,7 +348,7 @@ mod tests {
     use super::*;
     use crate::{
         feeder_records::FeederRecord,
-        terminal_records::{TerminalLaunchSource, TerminalRecord, PROCESS_EXITED},
+        terminal_records::{TerminalLaunchSource, PROCESS_EXITED},
         ConvoyPhase,
     };
 
@@ -368,10 +380,15 @@ mod tests {
         }
     }
 
-    fn interrupted(launch: &VesselRecord, convoy: &ConvoyReading, launches: &[CrewLaunch]) -> BTreeMap<String, String> {
+    fn interrupted(
+        launch: &VesselRecord,
+        convoy: &ConvoyReading,
+        terminals: &[TerminalRecord],
+        feeders: &[FeederRecord],
+    ) -> BTreeMap<String, String> {
         let workflow = crate::single_agent_workflow_spec();
         let requirement = &workflow.vessels[0];
-        launch.interrupted_roles(requirement, launches, |index| crew_active(convoy, requirement, index))
+        launch.interrupted_roles(requirement, terminals, feeders, |index| crew_active(convoy, requirement, index))
     }
 
     fn terminal(reading: LifecycleReading) -> TerminalRecord {
@@ -418,8 +435,8 @@ mod tests {
         ];
         for (work, crew, terminal, phase) in cases {
             let convoy = phases(work, crew);
-            let launches = [terminal.clone().into()];
-            let interrupted = interrupted(&ready, &convoy, &launches);
+            let terminals = [terminal.clone()];
+            let interrupted = interrupted(&ready, &convoy, &terminals, &[]);
             assert_eq!(ready.phase_with(&interrupted), phase, "{work:?} {crew:?} {:?}", terminal.reading);
             assert_eq!(interrupted.contains_key("coder"), phase == VesselPhase::Interrupted);
         }
@@ -433,8 +450,8 @@ mod tests {
             let mut next = exited.clone();
             next.name = "terminal-c-work#2-coder#3".into();
             next.reading = reading;
-            let launches = [lost.clone().into(), next.into()];
-            let interrupted = interrupted(&ready, &convoy, &launches);
+            let terminals = [lost.clone(), next];
+            let interrupted = interrupted(&ready, &convoy, &terminals, &[]);
             assert_eq!(ready.phase_with(&interrupted), phase);
         }
     }
@@ -443,9 +460,6 @@ mod tests {
         FeederRecord {
             name: format!("feeder-c-work#2-coder#{launch}"),
             home: "kiwi".into(),
-            environment_home: "a".into(),
-            requested_at: crate::clock::fixed(),
-            since: crate::clock::fixed(),
             environment: "env-c-work-2".into(),
             vessel: "c-work#2".into(),
             cwd: "/work".into(),
@@ -475,10 +489,8 @@ mod tests {
             (vec![lost, feeder(2, LifecycleReading::Released)], VesselPhase::Interrupted),
         ];
         for (feeders, phase) in cases {
-            let last = feeders.last().map(|feeder| feeder.reading.clone());
-            let launches: Vec<CrewLaunch> = feeders.into_iter().map(CrewLaunch::from).collect();
-            let interrupted = interrupted(&ready, &convoy, &launches);
-            assert_eq!(ready.phase_with(&interrupted), phase, "{last:?}");
+            let interrupted = interrupted(&ready, &convoy, &[], &feeders);
+            assert_eq!(ready.phase_with(&interrupted), phase, "{:?}", feeders.last().map(|feeder| &feeder.reading));
             assert_eq!(interrupted.contains_key("coder"), phase == VesselPhase::Interrupted);
         }
     }

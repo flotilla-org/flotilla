@@ -13,8 +13,8 @@ use std::{
 use flotilla_address::{Address, Kind as AddressKind, GITHUB_FORGE_ID};
 use flotilla_resources::{
     address::{record_name as address_record_name, repository_address},
-    crew_sessions::CrewLaunch,
     repository::forge_service_url_key,
+    terminal_records::TerminalRecord,
     ForgeSpec, MessageReference as OldReference, ProjectSpec, RepositorySpec, WorkflowSnapshot,
 };
 use flotilla_state_machines::machines::consumer::Receiver;
@@ -37,7 +37,7 @@ pub struct FramedConvoy {
 /// A terminal session's newest launch as framing reads it, with the convoy its vessel serves.
 #[derive(Debug, Clone)]
 pub struct FramedSession {
-    pub launch: CrewLaunch,
+    pub record: TerminalRecord,
     pub convoy: Option<String>,
 }
 
@@ -183,7 +183,7 @@ impl FramingRecords {
     /// A crew session's seat, the address its convoy role's messages are received at.
     fn seat(&self, session: &str) -> Result<Address, String> {
         let held = self.session(session).ok_or_else(|| format!("session `{session}` was not read"))?;
-        if !held.launch.is_agent() {
+        if !held.record.is_agent() {
             return Err(format!("session `{session}` is no crew session"));
         }
         let convoy = held.convoy.as_deref().ok_or_else(|| format!("session `{session}` is held for no convoy"))?;
@@ -191,7 +191,7 @@ impl FramingRecords {
         // A standing launch's record name is its address, not a segment.
         Address::project(&project)
             .map_err(|error| error.to_string())
-            .and_then(|project| flotilla_resources::convoy::engine::seat_address(&project, convoy, held.launch.role()))
+            .and_then(|project| flotilla_resources::convoy::engine::seat_address(&project, convoy, &held.record.role))
             .map_err(|error| format!("session `{session}`'s seat: {error}"))
     }
 
@@ -309,11 +309,11 @@ impl ViewLookups for FramingRecords {
     /// while that is the launch.
     fn session(&self, receiver: &Receiver) -> Option<(String, String)> {
         let held = self.session(flotilla_resources::terminal_records::launched(&receiver.id))?;
-        if held.launch.crew_id() != Some(receiver.id.as_str()) {
+        if held.record.agent_session.as_deref() != Some(receiver.id.as_str()) {
             return None;
         }
-        held.launch.agent()?;
-        Some((held.launch.name().to_owned(), held.launch.identity()?.to_owned()))
+        held.record.agent()?;
+        Some((held.record.name.clone(), held.record.session_id()?.to_owned()))
     }
     fn record(&self, address: &Address, revision: &str) -> Option<OldReference> {
         let reference =

@@ -20,11 +20,7 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
 };
 
-use flotilla_resources::{
-    crew_sessions,
-    lifecycle_reads::{LifecycleReads, RecordChange},
-    WorkflowSnapshot,
-};
+use flotilla_resources::{lifecycle_reads::LifecycleReads, lifecycle_reads::RecordChange, WorkflowSnapshot};
 use tracing::{info_span, Instrument};
 
 use crate::{
@@ -70,15 +66,16 @@ pub enum RoutingFacts {
     Convoy { project: String, standing: Option<(String, String)>, ended: bool, seats: Box<WorkflowSnapshot> },
     /// A vessel launch's work: routing reads which launches a work has, never a launch's state.
     Vessel { convoy: String, convoy_home: String, launch_of: String },
-    /// A session launch's vessel and role, whether it runs an agent, what it runs as
-    /// and whether it ended.
+    /// A session launch's vessel and role, whether it runs an agent, the pool session it runs
+    /// under and whether it ended.
     Session { vessel: Option<String>, role: String, agent: bool, session_id: Option<String>, ended: bool },
 }
 
 /// A change to a record role routing reads, as the engine follows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RoutingChange {
-    Session(RecordChange),
+    Terminal(RecordChange),
+    Feeder(RecordChange),
     Convoy(RecordChange),
     Vessel(RecordChange),
 }
@@ -87,32 +84,53 @@ pub enum RoutingChange {
 pub fn touched(reads: &dyn LifecycleReads, change: &RoutingChange) -> Result<Touched, String> {
     let here = LifecycleReads::home(reads)?;
     Ok(match change {
-        RoutingChange::Session(RecordChange::Changed { name, home }) => {
-            let key: RecordKey = ("CrewSession", name.clone(), home.clone());
-            let Some(launch) = crew_sessions::launch(reads, name, Some(home))? else {
-                let session = flotilla_resources::terminal_records::launched(name).to_owned();
+        RoutingChange::Terminal(RecordChange::Changed { name, home }) => {
+            let key: RecordKey = ("TerminalSession", name.clone(), home.clone());
+            let session = flotilla_resources::terminal_records::launched(name).to_owned();
+            let Some(launch) = reads.terminals()?.get(name, Some(home))? else {
                 return Ok(Touched::Session { name: session, convoy: None, role: None, here: home == here, facts: Some((key, None)) });
             };
-            let holder = match launch.vessel() {
+            let holder = match &launch.vessel {
                 Some(vessel) => reads.joins()?.read(reads, |joins| joins.holder(vessel, home).map(|holder| holder.convoy.clone()))?,
                 // Another home's session held for no vessel seats no role here.
                 None if home != here => return Ok(Touched::Nothing),
                 None => None,
             };
             let facts = RoutingFacts::Session {
-                vessel: launch.vessel().map(str::to_owned),
-                role: launch.role().to_owned(),
+                vessel: launch.vessel.clone(),
+                role: launch.role.clone(),
                 agent: launch.is_agent(),
-                session_id: launch.identity().map(str::to_owned),
-                ended: launch.reading().ended(),
+                session_id: launch.session_id().map(str::to_owned),
+                ended: launch.reading.ended(),
             };
             Touched::Session {
-                name: launch.session().to_owned(),
+                name: session,
                 convoy: holder,
-                role: Some(launch.role().to_owned()),
+                role: Some(launch.role.clone()),
                 here: home == here,
                 facts: Some((key, Some(Box::new(facts)))),
             }
+        }
+        RoutingChange::Feeder(RecordChange::Changed { name, home }) => {
+            let key: RecordKey = ("Process", name.clone(), home.clone());
+            let session = flotilla_resources::feeder_records::launched(name).to_owned();
+            // A feeder's launches are read at this home only.
+            if home != here {
+                return Ok(Touched::Nothing);
+            }
+            let Some(launch) = reads.feeders()?.get(name)? else {
+                return Ok(Touched::Session { name: session, convoy: None, role: None, here: true, facts: Some((key, None)) });
+            };
+            let holder = reads.joins()?.read(reads, |joins| joins.holder(&launch.vessel, home).map(|holder| holder.convoy.clone()))?;
+            let role = launch.role().map(str::to_owned);
+            let facts = RoutingFacts::Session {
+                vessel: Some(launch.vessel.clone()),
+                role: role.clone().unwrap_or_default(),
+                agent: true,
+                session_id: launch.feeder_id().map(str::to_owned),
+                ended: launch.reading.ended(),
+            };
+            Touched::Session { name: session, convoy: holder, role, here: true, facts: Some((key, Some(Box::new(facts)))) }
         }
         RoutingChange::Convoy(RecordChange::Changed { name, home }) => {
             let facts = reads.convoys()?.get(name, Some(home))?.map(|record| {
@@ -138,7 +156,8 @@ pub fn touched(reads: &dyn LifecycleReads, change: &RoutingChange) -> Result<Tou
             // A launch's name is never used again, so a gone one names no convoy to route.
             None => Touched::Everything,
         },
-        RoutingChange::Session(RecordChange::Rescanned)
+        RoutingChange::Terminal(RecordChange::Rescanned)
+        | RoutingChange::Feeder(RecordChange::Rescanned)
         | RoutingChange::Convoy(RecordChange::Rescanned)
         | RoutingChange::Vessel(RecordChange::Rescanned) => Touched::Everything,
     })

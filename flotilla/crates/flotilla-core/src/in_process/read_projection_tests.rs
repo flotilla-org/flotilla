@@ -44,7 +44,7 @@ mod tests {
     use flotilla_discovery_api::EnvironmentBag;
     use flotilla_protocol::{qualified_path::HostId, EvidenceFreshness, HostSummary, IssueSource, NodeInfo, Relationship, SystemInfo};
     use flotilla_provider_runtime::ProcessCommandRunner;
-    use flotilla_resources::{convoy_notes::NotePatch, convoy_reads::ConvoyRead, crew_sessions};
+    use flotilla_resources::{convoy_notes::NotePatch, convoy_reads::ConvoyRead, terminal_reads};
     use flotilla_resources::{
         ChangeRequest, ChangeRequestReviewObservation, ChangeRequestSpec, ConvoyPhase, ConvoySpec, CrewWorkState, DeclaredSubject,
         DispatchQueueEntry, FulfilmentKindSpec, HostSpec, InputMeta, Observation, ObservedChangeRequestState, ObservedChecks,
@@ -1001,7 +1001,7 @@ mod tests {
         );
 
         let engine = flotilla_provisioning_testkit::EnvironmentFixture::default();
-        let sessions = crew_sessions::listed(fixture.lifecycles.as_ref()).expect("sessions");
+        let sessions = terminal_reads::listed(fixture.lifecycles.as_ref()).expect("sessions");
         let merged_rows = fixture
             .fleet
             .rows(&ProjectionReads::live(&fixture.resources), &sessions, "flotilla", &fixture.registry, engine.reads.as_ref())
@@ -1530,10 +1530,10 @@ mod tests {
         let mut convoy = read_with_crew("job", BTreeMap::from([("work".into(), BTreeMap::from([("coder".into(), working)]))]));
         convoy.phase = ConvoyPhase::Active;
         convoy.work.insert("work".into(), flotilla_resources::WorkState::builder().phase(flotilla_resources::WorkPhase::Complete).build());
-        assert_eq!(explained_unclaimed_work(&convoy, &[], |_| None).len(), 1);
+        assert_eq!(explained_unclaimed_work(&convoy, &[]).len(), 1);
         for phase in [ConvoyPhase::Abandoned, ConvoyPhase::Landed, ConvoyPhase::Failed] {
             convoy.phase = phase;
-            assert!(explained_unclaimed_work(&convoy, &[], |_| None).is_empty());
+            assert!(explained_unclaimed_work(&convoy, &[]).is_empty());
         }
     }
 
@@ -1785,7 +1785,7 @@ mod tests {
                 }
             }
             let (launch, crew) = target.expect("the target");
-            crew_sessions::listed(fixture.lifecycles.as_ref()).expect("the held sessions");
+            terminal_reads::listed(fixture.lifecycles.as_ref()).expect("the held sessions");
             let mut costs = Vec::new();
             for (project, crew, convoy) in
                 [(Some("app"), None, None), (None, Some(crew.as_str()), None), (None, None, Some(launch.as_str()))]
@@ -1862,7 +1862,7 @@ mod tests {
                     )
                     .await;
             }
-            crew_sessions::listed(fixture.lifecycles.as_ref()).expect("the held sessions");
+            terminal_reads::listed(fixture.lifecycles.as_ref()).expect("the held sessions");
             let (explanation, reads) = measure(fixture.projections().explain_convoy("flotilla", "guide@flotilla")).await;
             let explanation = explanation.expect("explain");
             assert_eq!(

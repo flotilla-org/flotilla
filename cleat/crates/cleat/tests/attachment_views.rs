@@ -12,6 +12,10 @@ use std::{
 };
 
 use cleat::{
+    runtime::{RuntimeLayout, TerminalSize},
+    server::SessionService,
+};
+use cleat_protocol::{
     packet::{
         Ack, ChannelRole, CloseView, ControlError, ControlHello, DirectoryDelta, Input, OpenAttachment, OpenChannel, OpenView, PacketFrame,
         RenderPacket, Resize, RoleRequest, RoleState, ViewFrame, Viewport, CHANNEL_CONTROL, MIN_SUPPORTED_PROTOCOL_VERSION,
@@ -22,8 +26,6 @@ use cleat::{
     },
     protocol::AttachmentIdentity,
     provider::{TerminalInputEvent, TerminalPasteEvent, TerminalViewportKind, ViewState, ViewStatus, ViewportCommand},
-    runtime::{RuntimeLayout, TerminalSize},
-    server::SessionService,
     vt::VtEngineKind,
 };
 

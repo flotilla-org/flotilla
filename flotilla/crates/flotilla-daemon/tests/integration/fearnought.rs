@@ -41,7 +41,7 @@ async fn servers(daemon: &TestDaemon) -> Vec<PublicationEntry> {
 }
 
 /// Waits, in virtual time, until `done` holds of the servers Tender lists.
-pub(crate) async fn servers_until(daemon: &TestDaemon, what: &str, done: impl Fn(&[PublicationEntry]) -> bool) -> Vec<PublicationEntry> {
+async fn servers_until(daemon: &TestDaemon, what: &str, done: impl Fn(&[PublicationEntry]) -> bool) -> Vec<PublicationEntry> {
     for _ in 0..600 {
         let listed = servers(daemon).await;
         if done(&listed) {

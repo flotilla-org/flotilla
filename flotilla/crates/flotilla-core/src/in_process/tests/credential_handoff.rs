@@ -9,7 +9,7 @@ use super::support::{admit, convoy_engine, designate_fleet, held, install_engine
 use crate::in_process::{terminal_session_name, InProcessDaemon};
 use crate::testkits::discovery::fake_discovery;
 use flotilla_provisioning_testkit::Ending;
-use flotilla_resources::crew_sessions;
+use flotilla_resources::terminal_reads;
 use flotilla_resources::terminal_records::{TerminalLaunchRequest, TerminalLaunchSource};
 
 /// A frozen workflow of the one vessel `requirement`.
@@ -132,7 +132,7 @@ async fn contained_codex_to_claude_handoff_stages_credentials_for_the_latent_rev
     let read = held(&lifecycles, &two_crew);
     assert_eq!(read.crew["work"]["coder"].phase, CrewWorkPhase::Working);
     assert_eq!(read.crew["work"]["reviewer"].phase, CrewWorkPhase::Pending);
-    assert_eq!(crew_sessions::get(daemon.lifecycle_reads().as_ref(), &reviewer_session), Ok(None));
+    assert_eq!(terminal_reads::get(daemon.lifecycle_reads().as_ref(), &reviewer_session), Ok(None));
 
     daemon.crew_handoff_internal(&requested, "reviewer", "Please review the implementation.").await.expect("handoff to latent reviewer");
     assert_eq!(probe.staged.load(std::sync::atomic::Ordering::SeqCst), 1);

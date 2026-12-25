@@ -8,7 +8,7 @@ use flotilla_resources::terminal_records::{AgentLaunch, TerminalLaunchFacts, Ter
 use flotilla_resources::ResumeIntent;
 use std::collections::BTreeSet;
 
-use flotilla_resources::crew_sessions::{self, CrewSession};
+use flotilla_resources::terminal_reads::{self, TerminalRead};
 
 use super::*;
 
@@ -25,11 +25,11 @@ fn resume_coder_under(case: &Case, harness: &str) {
 fn coder_session_started(case: &Case) -> DateTime<Utc> {
     let session = coder_session(case);
     assert!(session.is_running(), "the coder's session started");
-    session.terminal().expect("a terminal").launch.since
+    session.launch.since
 }
 
-fn coder_session(case: &Case) -> CrewSession {
-    let sessions = crew_sessions::listed(case.home.reads().as_ref()).expect("sessions");
+fn coder_session(case: &Case) -> TerminalRead {
+    let sessions = terminal_reads::listed(case.home.reads().as_ref()).expect("sessions");
     sessions.into_iter().find(|session| session.role() == "coder").expect("the coder's session")
 }
 

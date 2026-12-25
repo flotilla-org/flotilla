@@ -19,13 +19,16 @@ use super::{
     announce_seat_state, broadcast_directory_remove, broadcast_directory_upsert, default_vt_engine, directory_entry_for_session,
     sync_packet_geometry, HostedSession, PacketClient,
 };
+use cleat_protocol::{
+    packet::{ChannelRedirect, ChannelRole, ControlError, SessionRedirect, MSG_CONTROL_ERROR, MSG_CONTROL_REDIRECT, PROTOCOL_VERSION},
+    protocol::TransferResult,
+};
+
 use crate::{
     child_observation::ChildObserver,
     host::actor::SessionActor,
     http_uds,
-    packet::{ChannelRedirect, ChannelRole, ControlError, SessionRedirect, MSG_CONTROL_ERROR, MSG_CONTROL_REDIRECT, PROTOCOL_VERSION},
     platform::{ipc::SessionStream, pty::PtyChild},
-    protocol::TransferResult,
     runtime::{RuntimeLayout, SessionMetadata},
     session_runtime::{AdoptedSession, SessionRuntime},
     transfer::{self, AdoptionOffer, CommitOutcome, HandshakeFailure, SourceDecision, SourceEvent, TargetProtocol},
@@ -574,7 +577,7 @@ impl TransferHub {
                 engine.as_str()
             ));
         }
-        engine.ensure_available()
+        crate::vt::ensure_available(engine)
     }
 
     fn finish_adoption(
@@ -647,7 +650,7 @@ impl OutgoingTransfer {
 
 /// Shared by the generation preflight and the per-session commit gate.
 pub(super) fn incompatible_clients(hosted: &HostedSession, protocol: TargetProtocol, packet_clients: &[PacketClient]) -> Vec<String> {
-    let packet_compatible = protocol.accepts(PROTOCOL_VERSION) || protocol.accepts(crate::packet::MIN_SUPPORTED_PROTOCOL_VERSION);
+    let packet_compatible = protocol.accepts(PROTOCOL_VERSION) || protocol.accepts(cleat_protocol::packet::MIN_SUPPORTED_PROTOCOL_VERSION);
     let mut incompatible = Vec::new();
     if !packet_compatible {
         for client in packet_clients.iter().filter(|client| !client.dead) {
@@ -760,7 +763,7 @@ fn prepare_outgoing(
     Ok(())
 }
 
-fn describe_client(identity: &crate::protocol::AttachmentIdentity, role: ChannelRole) -> String {
+fn describe_client(identity: &cleat_protocol::protocol::AttachmentIdentity, role: ChannelRole) -> String {
     let role = match role {
         ChannelRole::Controller => "controller",
         ChannelRole::Watcher => "watcher",

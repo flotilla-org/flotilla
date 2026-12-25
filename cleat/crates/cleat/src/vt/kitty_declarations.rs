@@ -2,7 +2,7 @@
 //! never interprets payloads or decides whether a graphics command succeeded:
 //! only declarations actually present in Ghostty are admitted to the registry.
 use super::ghostty_ffi::KittyVirtualDeclaration;
-use crate::provider::TerminalVirtualPlacement;
+use cleat_protocol::provider::TerminalVirtualPlacement;
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct Command {
@@ -270,10 +270,9 @@ fn same_declaration(a: &KittyVirtualDeclaration, b: &KittyVirtualDeclaration) ->
 
 #[cfg(test)]
 mod tests {
-    use crate::{
-        provider::DirtyState,
-        vt::{ghostty::GhosttyVtEngine, VtEngine},
-    };
+    use cleat_protocol::provider::DirtyState;
+
+    use crate::vt::{ghostty::GhosttyVtEngine, VtEngine};
 
     const IMAGE: &[u8] = b"\x1b_Ga=t,i=7,f=32,s=1,v=1;ESIz/w==\x1b\\";
     const OMITTED: &[u8] = b"\x1b_Ga=p,i=7,U=1,c=4,r=2;\x1b\\";
@@ -465,7 +464,7 @@ mod tests {
             e.feed(&stream[split..]).unwrap();
             let actual = e.virtual_placements();
             // Image generation is process-global; compare stable session metadata.
-            let normalize = |mut ps: Vec<crate::provider::TerminalVirtualPlacement>| {
+            let normalize = |mut ps: Vec<cleat_protocol::provider::TerminalVirtualPlacement>| {
                 for p in &mut ps {
                     p.generation = 0;
                 }

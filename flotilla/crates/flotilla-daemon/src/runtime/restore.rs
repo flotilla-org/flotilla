@@ -25,7 +25,7 @@ use flotilla_engine_messages::{CrewSeat, EarlierThread};
 use flotilla_environment::environment::VesselAgent;
 use flotilla_protocol::agent_choice;
 use flotilla_provider_runtime::ChannelLabel;
-use flotilla_resources::{crew_sessions, lifecycle_reads::LifecycleReads, vessel_records::VesselRecord};
+use flotilla_resources::{lifecycle_reads::LifecycleReads, vessel_records::VesselRecord};
 use flotilla_schema::reads::carry;
 use flotilla_session_log_shipper::{newest_memory, restore_set, summary, ByteSource, Follow, MemoryFile, Restored};
 use flotilla_state_machines::machines::convoy::ConvoyId;
@@ -227,8 +227,15 @@ fn last_launch(reads: &dyn LifecycleReads, home: &str, thread: &EarlierThread) -
     let (name, at) = (thread.last_run_by.as_str(), thread.last_run_at.as_str());
     // An environment's name is its own home's.
     let here = |environment: String| (at == home).then_some(environment);
-    let launch = crew_sessions::launch(reads, name, Some(at))?;
-    Ok(launch.map(|launch| LastLaunch { environment: here(launch.environment().to_owned()), unshipped: CrewLaunch::of(&launch).err() }))
+    if let Some(feeder) = reads.feeders()?.at(name, at)? {
+        let unshipped = CrewLaunch::feeder(&feeder).err();
+        return Ok(Some(LastLaunch { environment: here(feeder.environment), unshipped }));
+    }
+    let terminal = reads.terminals()?.get(name, Some(at))?;
+    Ok(terminal.map(|terminal| {
+        let unshipped = CrewLaunch::terminal(&terminal).err();
+        LastLaunch { environment: here(terminal.environment), unshipped }
+    }))
 }
 
 /// The harness home being rebuilt, and where from.

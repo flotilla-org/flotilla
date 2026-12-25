@@ -593,8 +593,8 @@ impl LeafSubscriptionTable {
                 attention: ConvoyAttention { source: source.to_string(), reason, raised_at: now },
             }
         } else {
-            let sessions = flotilla_resources::crew_sessions::of_convoy(self.inner.lifecycle_reads.as_ref(), convoy_name)?;
-            if sessions.iter().any(|session| session.seats(&rule.to.vessel, &rule.to.role) && !session.is_agent()) {
+            let sessions = flotilla_resources::terminal_reads::of_convoy(self.inner.lifecycle_reads.as_ref(), convoy_name)?;
+            if sessions.iter().any(|session| session.seats(&rule.to.vessel, &rule.to.role) && !session.launch.is_agent()) {
                 return Err(DeliveryError::permanent("turn-delivery target is not an agent"));
             }
             let admission = self.deliver(&request).await?;

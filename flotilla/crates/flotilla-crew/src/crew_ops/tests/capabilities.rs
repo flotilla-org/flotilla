@@ -6,7 +6,7 @@ use flotilla_protocol::CrewCommandContext;
 use flotilla_provisioning_testkit::TerminalsFixture;
 use flotilla_resources::terminal_records::{TerminalLaunchRequest, TerminalLaunchSource};
 use flotilla_resources::{
-    crew_sessions::{self, CrewState},
+    terminal_reads::{self, TerminalState},
     CrewWorkPhase,
 };
 use tokio::sync::RwLock;
@@ -60,8 +60,8 @@ async fn capabilities_use_live_deliveries_and_supersede_changed_cards() {
         .role("coder".into())
         .build();
     let reads = held.engine.reads();
-    let session = |name: &str| crew_sessions::get(reads.as_ref(), name).expect("read").expect("session");
-    assert_eq!(session("session").state(), CrewState::Running);
+    let session = |name: &str| terminal_reads::get(reads.as_ref(), name).expect("read").expect("session");
+    assert_eq!(session("session").state(), TerminalState::Running);
     // A running session whose grants can't be read sorts before the healthy session and must
     // not starve it of observations. Its different role cannot receive this card.
     let broken = held.engine.launch_session(&TerminalLaunchRequest {
@@ -70,7 +70,7 @@ async fn capabilities_use_live_deliveries_and_supersede_changed_cards() {
         role: "broken".into(),
         ..TerminalsFixture::agent(&held.vessel, "broken", "resume-env")
     });
-    assert_eq!(session("000-malformed").state(), CrewState::Running, "launch {broken} runs");
+    assert_eq!(session("000-malformed").state(), TerminalState::Running, "launch {broken} runs");
     let first = crew.query_capabilities(&context).await.expect("first live card");
     assert!(first.contains("You can push `.github/workflows`"));
     crate::crew_capabilities::observe_launch_card("flotilla", "session", &first, &crew.capability_cards, reads.as_ref())
@@ -82,7 +82,7 @@ async fn capabilities_use_live_deliveries_and_supersede_changed_cards() {
         let card = crew.query_capabilities(&context).await.expect("refreshed card");
         assert!(!card.contains("You can push `.github/workflows`"));
         if index == 0 {
-            crate::crew_capabilities::observe_card("flotilla", session("session").launch(), &card, &crew.capability_cards, reads.as_ref())
+            crate::crew_capabilities::observe_card("flotilla", &session("session").launch, &card, &crew.capability_cards, reads.as_ref())
                 .await
                 .expect("first change notified");
             continue;
@@ -101,20 +101,20 @@ async fn capabilities_use_live_deliveries_and_supersede_changed_cards() {
         assert!(error.contains("000-malformed"));
         assert!(error.contains("read vessel missing-vessel"));
         assert_eq!(surface.listed::<Message>().local("flotilla").await.expect("messages").len(), 2, "the healthy session is notified");
-        crate::crew_capabilities::observe_card("flotilla", session("session").launch(), &card, &crew.capability_cards, reads.as_ref())
+        crate::crew_capabilities::observe_card("flotilla", &session("session").launch, &card, &crew.capability_cards, reads.as_ref())
             .await
             .expect("duplicate observation");
     }
     source.1.write().await.insert("pinned service".into(), "127.0.0.1:7423".into());
     let card = crew.query_capabilities(&context).await.expect("endpoint change");
     assert!(card.contains("`127.0.0.1:7423` → pinned service"));
-    crate::crew_capabilities::observe_card("flotilla", session("session").launch(), &card, &crew.capability_cards, reads.as_ref())
+    crate::crew_capabilities::observe_card("flotilla", &session("session").launch, &card, &crew.capability_cards, reads.as_ref())
         .await
         .expect("environment notification");
     source.0.write().await.clear();
     let card = crew.query_capabilities(&context).await.expect("revoked credential");
     assert!(!card.contains("Credential `github`"));
-    crate::crew_capabilities::observe_card("flotilla", session("session").launch(), &card, &crew.capability_cards, reads.as_ref())
+    crate::crew_capabilities::observe_card("flotilla", &session("session").launch, &card, &crew.capability_cards, reads.as_ref())
         .await
         .expect("revocation notification");
     let messages = surface.listed::<Message>().local("flotilla").await.expect("messages");
@@ -165,7 +165,7 @@ async fn an_unseen_session_gets_a_full_card_once_then_delivered_deltas() {
     use flotilla_resources::Message;
     let (crew, surface, _, held) = fixture(CrewWorkPhase::Working).await;
     let reads = held.engine.reads();
-    let session = crew_sessions::CrewLaunch::from(held.engine.fixture().terminals.record("session"));
+    let session = held.engine.fixture().terminals.record("session");
     let unseen = "## Your capabilities\n### Credentials\n- unseen\n";
     let first = "## Your capabilities\n### Credentials\n- known\n";
     let tracker = CapabilityCardTracker::with_message_path(crew.message_path.clone());
@@ -227,8 +227,8 @@ async fn failing_source_never_publishes_an_empty_card() {
         },
         None,
     );
-    let session = crew_sessions::get(held.engine.reads().as_ref(), "session").expect("read").expect("session");
-    assert_eq!(session.state(), CrewState::Running);
+    let session = terminal_reads::get(held.engine.reads().as_ref(), "session").expect("read").expect("session");
+    assert_eq!(session.state(), TerminalState::Running);
     let source = Delivery(RwLock::new(BTreeMap::new()), std::sync::atomic::AtomicBool::new(false));
     let tracker = CapabilityCardTracker::with_message_path(crew.message_path.clone());
     refresh_cards(
@@ -295,8 +295,8 @@ async fn an_ended_convoys_crew_is_sent_no_card() {
     source.0.write().await.insert("pinned service".into(), "127.0.0.1:7423".into());
     let convoy = held.convoy();
     held.engine.engine().abandon(&convoy.launch, "operator", "torn down").await.expect("abandon");
-    let session = crew_sessions::get(held.engine.reads().as_ref(), "session").expect("read").expect("session");
-    assert_eq!(session.state(), CrewState::Running, "its crew still runs");
+    let session = terminal_reads::get(held.engine.reads().as_ref(), "session").expect("read").expect("session");
+    assert_eq!(session.state(), TerminalState::Running, "its crew still runs");
     refresh().await.expect("refresh");
     let messages = surface.listed::<Message>().local("flotilla").await.expect("messages");
     assert!(messages.is_empty(), "no card is sent to an ended convoy's crew: {messages:?}");
@@ -347,11 +347,10 @@ async fn image_capabilities_of(environment: impl Fn(&str) -> flotilla_resources:
     engine.image_builds.host("builder", "amd64");
     let build = engine.image_builds.demand(&image_build_spec());
     engine.environments.request("resume-env", &environment(&build), None);
-    let session = crew_sessions::get(held.engine.reads().as_ref(), "session").expect("read").expect("session");
+    let mut session = terminal_reads::get(held.engine.reads().as_ref(), "session").expect("read").expect("session");
     // A command-source card exercises the same image reader without unrelated vessel-placement setup.
-    let mut launch = session.terminal().expect("a terminal").launch.clone();
-    launch.source = TerminalLaunchSource::Tool { command: "true".into() };
-    let session = crew_sessions::of_launch(held.engine.reads().as_ref(), launch).expect("session");
+    session.launch.source = TerminalLaunchSource::Tool { command: "true".into() };
+    let session = flotilla_resources::crew_sessions::CrewSession::from(session);
     let endpoints = BTreeMap::new();
     let accounts = std::sync::Arc::clone(&held.engine.home.engine.ports.accounts);
     let cards = held.engine.card_records();
@@ -386,7 +385,7 @@ async fn read_by_a_card_change(count: usize) -> (u64, u64) {
         primitives.admit(&format!("open-{index}"), &intent).await.expect("admit an open message");
     }
     let reads = held.engine.reads();
-    let session = crew_sessions::CrewLaunch::from(held.engine.fixture().terminals.record("session"));
+    let session = held.engine.fixture().terminals.record("session");
     let tracker = CapabilityCardTracker::with_message_path(crew.message_path.clone());
     for card in ["## Your capabilities\n- first\n", "## Your capabilities\n- second\n"] {
         observe_card("flotilla", &session, card, &tracker, reads.as_ref()).await.expect("observe");

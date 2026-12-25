@@ -10,10 +10,12 @@ fn main() {
     };
 
     use cleat::{
-        packet::{ChannelRole, PacketClient, PacketFrame},
-        provider::TerminalInputEvent,
         runtime::{RuntimeLayout, TerminalSize},
         server::SessionService,
+    };
+    use cleat_protocol::{
+        packet::{ChannelRole, PacketClient, PacketFrame},
+        provider::TerminalInputEvent,
         vt::VtEngineKind,
     };
     let browsing = std::env::args().any(|arg| arg == "--history");
@@ -61,8 +63,8 @@ fn main() {
             client.open_channel(channel, "latency", ChannelRole::Watcher).unwrap();
             loop {
                 let frame = client.read_frame().unwrap();
-                if frame.msg_type == cleat::packet::MSG_SESSION_RENDER {
-                    let update = frame.decode::<cleat::packet::RenderPacket>().unwrap().update;
+                if frame.msg_type == cleat_protocol::packet::MSG_SESSION_RENDER {
+                    let update = frame.decode::<cleat_protocol::packet::RenderPacket>().unwrap().update;
                     client.ack(frame.channel, update.render_generation).unwrap();
                     if frame.channel == channel {
                         break;
@@ -72,7 +74,11 @@ fn main() {
             client
                 .viewport(
                     channel,
-                    if channel == 2 { cleat::provider::ViewportCommand::Top } else { cleat::provider::ViewportCommand::DeltaRows(-10) },
+                    if channel == 2 {
+                        cleat_protocol::provider::ViewportCommand::Top
+                    } else {
+                        cleat_protocol::provider::ViewportCommand::DeltaRows(-10)
+                    },
                 )
                 .unwrap();
         }
@@ -91,15 +97,17 @@ fn main() {
         client.input(1, TerminalInputEvent::RawBytes(bytes)).unwrap();
         let elapsed = loop {
             let frame = client.read_frame().unwrap();
-            if frame.msg_type != cleat::packet::MSG_SESSION_RENDER {
+            if frame.msg_type != cleat_protocol::packet::MSG_SESSION_RENDER {
                 continue;
             }
-            let update = frame.decode::<cleat::packet::RenderPacket>().unwrap().update;
+            let update = frame.decode::<cleat_protocol::packet::RenderPacket>().unwrap().update;
             client.ack(frame.channel, update.render_generation).unwrap();
             if frame.channel != 1 {
                 history_frames += 1;
                 if frame.channel == 3 {
-                    for command in [cleat::provider::ViewportCommand::Bottom, cleat::provider::ViewportCommand::DeltaRows(-10)] {
+                    for command in
+                        [cleat_protocol::provider::ViewportCommand::Bottom, cleat_protocol::provider::ViewportCommand::DeltaRows(-10)]
+                    {
                         client.viewport(3, command).unwrap();
                     }
                 }

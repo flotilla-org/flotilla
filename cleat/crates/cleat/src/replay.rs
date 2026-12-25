@@ -93,7 +93,8 @@ fn play_at_size<W: Write, S: FnMut(Duration), I: Iterator<Item = Result<Event, S
             let _ = presentation.0.drain_replies();
             let _ = presentation.0.drain_session_replies();
             if rendered {
-                let dirty = if was_rendered { crate::provider::DirtyState::Partial } else { crate::provider::DirtyState::Full };
+                let dirty =
+                    if was_rendered { cleat_protocol::provider::DirtyState::Partial } else { cleat_protocol::provider::DirtyState::Full };
                 let update = presentation.0.render_update(dirty)?;
                 let mut bytes = Vec::new();
                 presentation.1.apply_and_render(&mut bytes, &update)?;

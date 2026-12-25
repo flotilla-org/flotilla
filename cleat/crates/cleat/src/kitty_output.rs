@@ -5,10 +5,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{
-    image_delivery::{Image, ImageKey},
-    provider::{TerminalImagePlacement, TerminalImageResource, TerminalRenderUpdate},
-};
+use cleat_protocol::image_delivery::{Image, ImageKey};
+use cleat_protocol::provider::{TerminalImagePlacement, TerminalImageResource, TerminalRenderUpdate};
 
 #[derive(Debug)]
 struct Upload {
@@ -119,7 +117,7 @@ impl KittyOutput {
                 // Bound outstanding uploads when a terminal isn't reading.
                 if self.pending.len() >= 8
                     || self.pending.values().map(|u| u.image.bytes().len()).sum::<usize>().saturating_add(image.bytes().len())
-                        > crate::image_delivery::MAX_VIEW_IMAGE_BYTES
+                        > cleat_protocol::image_delivery::MAX_VIEW_IMAGE_BYTES
                 {
                     continue;
                 }
@@ -288,7 +286,9 @@ fn clipped(p: &TerminalImagePlacement, update: &TerminalRenderUpdate, origin: (u
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{image_backing::RetainedImage, provider::*};
+    use cleat_protocol::image_backing::RetainedImage;
+    use cleat_protocol::provider::*;
+
     #[test]
     fn file_upload_error_falls_back_and_success_does_not_reupload() {
         let image = RetainedImage::from_owned(TerminalImageBytes { image_id: 7, generation: 1, bytes: vec![1, 2, 3] });

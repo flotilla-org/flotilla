@@ -39,10 +39,11 @@ use flotilla_credentials::{CredentialStore, GithubAppRefreshWake, GithubAppScope
 use flotilla_crew::crew_capabilities::CardScope;
 use flotilla_resources::{
     account_access::AccountChange,
-    crew_sessions::{self, CrewSession, CrewState},
+    crew_sessions::{self, CrewSession},
     is_prepared_snapshot,
     lifecycle_reads::LifecycleReads,
     lifecycle_reads::RecordChange,
+    terminal_reads::TerminalState,
     terminal_records::launched,
     vessel_records::{environment_vessels, EnvironmentVessel, EnvironmentVessels, VesselWithoutConvoy},
     CredentialGrant, CredentialGrantSpec, CredentialSpec, FulfilmentGrant, FulfilmentKind, Project, ReadWatchEvent, Repository,
@@ -53,6 +54,7 @@ use flotilla_store::{
     load_metrics::{attributed, inherit, ControllerLoadMetrics},
 };
 use futures::{stream, StreamExt};
+use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 use tracing::{debug, info, info_span, warn, Instrument};
 
@@ -852,7 +854,9 @@ async fn sleep_until(deadline: Option<tokio::time::Instant>) {
 
 /// Names the environment of each crew session at this home whose environment or phase changed.
 async fn watch_sessions(reads: Arc<dyn LifecycleReads>, events: Arc<CredentialEvents>) {
-    let followed = LifecycleReads::home(reads.as_ref()).and_then(|home| Ok((crew_sessions::changes(reads.as_ref())?, home)));
+    let followed = reads.terminals().map(|terminals| (terminals.changes(), terminals.home().to_owned()));
+    // None where this home runs no feeders.
+    let mut feeders = reads.feeders().ok().map(|feeders| feeders.changes());
     let (mut changes, here) = match followed {
         Ok(followed) => followed,
         Err(error) => {
@@ -860,19 +864,23 @@ async fn watch_sessions(reads: Arc<dyn LifecycleReads>, events: Arc<CredentialEv
             return;
         }
     };
-    let mut seen = BTreeMap::<String, (String, CrewState)>::new();
+    let mut seen = BTreeMap::<String, (String, TerminalState)>::new();
     events.record(|pending| pending.all = true);
     loop {
-        let name = match changes.next().await {
+        let change = match &mut feeders {
+            Some(feeders) => tokio::select! { change = changes.recv() => change, change = feeders.recv() => change },
+            None => changes.recv().await,
+        };
+        let name = match change {
             // Only this home's sessions are crews whose credentials it delivers.
-            Some(RecordChange::Changed { home, .. }) if home != here => continue,
-            Some(RecordChange::Changed { name, .. }) => launched(&name).to_owned(),
+            Ok(RecordChange::Changed { home, .. }) if home != here => continue,
+            Ok(RecordChange::Changed { name, .. }) => launched(&name).to_owned(),
             // Changes went unseen: deliver everything again.
-            Some(RecordChange::Rescanned) => {
+            Ok(RecordChange::Rescanned) | Err(RecvError::Lagged(_)) => {
                 events.record(|pending| pending.all = true);
                 continue;
             }
-            None => {
+            Err(RecvError::Closed) => {
                 warn!("credential delivery stops following crew sessions; other events still wake it");
                 return;
             }

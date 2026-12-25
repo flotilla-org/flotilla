@@ -64,7 +64,7 @@ use flotilla_provider_runtime::CommandOutput;
 use flotilla_provider_runtime::CommandRunner;
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::convoy_reads::{self, ConvoyRead};
-use flotilla_resources::crew_sessions::{self, CrewState};
+use flotilla_resources::terminal_reads::{self, TerminalState};
 use flotilla_resources::terminal_records::{
     AgentLaunch, TerminalLaunchFacts, TerminalLaunchRequest, TerminalLaunchSource, TerminalRecords,
 };
@@ -3094,7 +3094,7 @@ async fn replicate_governor_to_source(a: &InProcessDaemon, b: &InProcessDaemon, 
 async fn await_replicated_session(a: &InProcessDaemon, crew_id: &str) {
     let reads = a.lifecycle_reads();
     eventually(Duration::from_secs(5), Duration::from_millis(10), "the source reads the replicated session", || async {
-        crew_sessions::get(reads.as_ref(), crew_id).expect("sessions").is_some_and(|session| session.holder().is_some())
+        terminal_reads::get(reads.as_ref(), crew_id).expect("sessions").is_some_and(|session| session.holder.is_some())
     })
     .await;
 }
@@ -3435,9 +3435,9 @@ async fn exited_crew_resume_scenario(remote_home: bool) {
     let (node, result) = await_command_finished(&mut events, id).await;
     assert_eq!(node, *home.node_id());
     assert!(matches!(result, CommandValue::ConvoyBriefQueued { .. }), "resume rejected: {result:?}");
-    let session = crew_sessions::get(home.lifecycle_reads().as_ref(), "exited-session").expect("sessions").expect("same terminal");
-    assert_eq!(session.state(), CrewState::Starting);
-    assert_eq!(session.terminal().expect("a terminal").launch.cwd, "/warm/checkout");
+    let session = terminal_reads::get(home.lifecycle_reads().as_ref(), "exited-session").expect("sessions").expect("same terminal");
+    assert_eq!(session.state(), TerminalState::Starting);
+    assert_eq!(session.launch.cwd, "/warm/checkout");
     let inbox = backend.listed::<flotilla_resources::Message>().local("flotilla").await.unwrap();
     assert_eq!(inbox.len(), 1);
     assert!(inbox[0].spec.body.contains("finish the review"));
@@ -4028,7 +4028,7 @@ async fn capabilities_routing_scenario(remote: bool, workflows: bool) {
         // staged before the launch installs after it and resets the home without it.
         let reads = topology.leader.lifecycle_reads();
         eventually(Duration::from_secs(5), Duration::from_millis(10), "the owner's session should replicate to the leader", || async {
-            crew_sessions::get(reads.as_ref(), &launch).expect("sessions").is_some_and(|session| !session.here())
+            terminal_reads::get(reads.as_ref(), &launch).expect("sessions").is_some_and(|session| !session.here)
         })
         .await;
         apply_convoy_replica_feed(&topology.follower, "flotilla", &convoy, topology.leader_host.clone()).await;

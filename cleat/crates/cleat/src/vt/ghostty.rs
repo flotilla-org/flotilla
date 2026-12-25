@@ -3,6 +3,20 @@ use std::{
     sync::{Arc, Weak},
 };
 
+use cleat_protocol::{
+    provider::{
+        DirtyState, TerminalCellFlags, TerminalCellWidth, TerminalCursor as ProviderCursor, TerminalCursorStyle as ProviderCursorStyle,
+        TerminalImagePlacement, TerminalImageResource, TerminalRenderCell, TerminalRenderRow, TerminalRenderStyle, TerminalRenderUpdate,
+        TerminalRenderUpdateOp, TerminalRenderUpdateOpKind, TerminalRgb, TerminalScrollbackExtent, TerminalScrollbarState,
+        TerminalStyleColor, TerminalStyleColorTag, TerminalViewportKind, ViewportCommand, ViewportCommandOutcome,
+        TERMINAL_IMAGE_PLACEMENT_VIRTUAL,
+    },
+    vt::{
+        CellFlags, CellWidth, CursorState, CursorStyle, MouseReportFormat, MouseTrackingMode, ResolvedCell, Rgb, ScreenGrid,
+        TerminalColors, TerminalModeState,
+    },
+};
+
 use super::{
     ghostty_ffi::{
         self, GhosttyCellContentTag, GhosttyCellSemanticContent, GhosttyCellSnapshot, GhosttyCellWide, GhosttyFormatterFormat,
@@ -14,14 +28,7 @@ use super::{
         GHOSTTY_MODE_SGR_MOUSE, GHOSTTY_MODE_SGR_PIXELS_MOUSE, GHOSTTY_MODE_SYNCHRONIZED_OUTPUT, GHOSTTY_MODS_ALT, GHOSTTY_MODS_CTRL,
         GHOSTTY_MODS_SHIFT,
     },
-    CellFlags, CellWidth, ClientCapabilities, ColorLevel, CursorState, CursorStyle, MouseAction, MouseButton, MouseModifiers,
-    MouseReportFormat, MouseTrackingMode, ResolvedCell, Rgb, ScreenGrid, TerminalColors, TerminalModeState, VtEngine,
-};
-use crate::provider::{
-    DirtyState, TerminalCellFlags, TerminalCellWidth, TerminalCursor as ProviderCursor, TerminalCursorStyle as ProviderCursorStyle,
-    TerminalImagePlacement, TerminalImageResource, TerminalRenderCell, TerminalRenderRow, TerminalRenderStyle, TerminalRenderUpdate,
-    TerminalRenderUpdateOp, TerminalRenderUpdateOpKind, TerminalRgb, TerminalScrollbackExtent, TerminalScrollbarState, TerminalStyleColor,
-    TerminalStyleColorTag, TerminalViewportKind, ViewportCommand, ViewportCommandOutcome, TERMINAL_IMAGE_PLACEMENT_VIRTUAL,
+    ClientCapabilities, ColorLevel, MouseAction, MouseButton, MouseModifiers, VtEngine,
 };
 
 const DEFAULT_MAX_SCROLLBACK: usize = 10_000;
@@ -44,7 +51,7 @@ pub struct GhosttyVtEngine {
     terminal: TerminalHandle,
     declaration_observer: super::kitty_declarations::Observer,
     declaration_registry: super::kitty_declarations::Registry,
-    virtual_declarations: Vec<crate::provider::TerminalVirtualPlacement>,
+    virtual_declarations: Vec<cleat_protocol::provider::TerminalVirtualPlacement>,
     declaration_stamp: Option<(usize, u64)>,
     declaration_unavailable: [bool; 2],
     history_reader: Option<HistoryReader>,
@@ -343,7 +350,7 @@ fn rgb_to_ghostty(rgb: Rgb) -> ghostty_ffi::GhosttyColorRgb {
 }
 
 impl VtEngine for GhosttyVtEngine {
-    fn virtual_placements(&self) -> Vec<crate::provider::TerminalVirtualPlacement> {
+    fn virtual_placements(&self) -> Vec<cleat_protocol::provider::TerminalVirtualPlacement> {
         self.virtual_declarations.clone()
     }
     fn feed(&mut self, bytes: &[u8]) -> Result<(), String> {
@@ -392,7 +399,7 @@ impl VtEngine for GhosttyVtEngine {
     fn program_status_tracker(&self) -> Option<crate::program_status::ProgramStatusTracker> {
         Some(self.terminal.program_status_tracker())
     }
-    fn program_status(&self) -> Option<Vec<crate::program_status::ProgramStatusRecord>> {
+    fn program_status(&self) -> Option<Vec<cleat_protocol::program_status::ProgramStatusRecord>> {
         Some(self.terminal.program_status())
     }
     fn title(&self) -> Option<String> {
@@ -426,7 +433,7 @@ impl VtEngine for GhosttyVtEngine {
         Ok(())
     }
 
-    fn encode_key(&mut self, event: &crate::provider::TerminalKeyEvent) -> Result<Vec<u8>, String> {
+    fn encode_key(&mut self, event: &cleat_protocol::provider::TerminalKeyEvent) -> Result<Vec<u8>, String> {
         self.key_encoder.encode(self.terminal.raw_terminal(), event)
     }
 
@@ -503,7 +510,7 @@ impl VtEngine for GhosttyVtEngine {
         }
     }
 
-    fn capture_attachment_view(&mut self, id: u128) -> Result<Option<crate::provider::CapturedView>, String> {
+    fn capture_attachment_view(&mut self, id: u128) -> Result<Option<cleat_protocol::provider::CapturedView>, String> {
         let Some(mut view) = self.attachment_views.remove(&id) else {
             return Ok(None);
         };
@@ -558,8 +565,10 @@ impl VtEngine for GhosttyVtEngine {
         let Some(frame) = result? else {
             return Ok(None);
         };
-        let mut update =
-            TerminalRenderUpdate::from_snapshot(crate::provider::TerminalSnapshot::from_screen_grid(frame.grid.clone(), DirtyState::Full));
+        let mut update = TerminalRenderUpdate::from_snapshot(cleat_protocol::provider::TerminalSnapshot::from_screen_grid(
+            frame.grid.clone(),
+            DirtyState::Full,
+        ));
         for link in &frame.links {
             if let Some(cell) = update
                 .ops
@@ -589,13 +598,13 @@ impl VtEngine for GhosttyVtEngine {
                 data_len: image.bytes.len(),
             })
             .collect();
-        Ok(Some(crate::provider::CapturedView {
+        Ok(Some(cleat_protocol::provider::CapturedView {
             update,
             discarded: frame.history_discarded,
             images: frame
                 .images
                 .iter()
-                .map(|image| crate::provider::TerminalImageBytes {
+                .map(|image| cleat_protocol::provider::TerminalImageBytes {
                     image_id: image.image_id,
                     generation: image.generation,
                     bytes: image.bytes.clone(),
@@ -604,7 +613,7 @@ impl VtEngine for GhosttyVtEngine {
             links: frame
                 .links
                 .iter()
-                .map(|link| crate::provider::TerminalViewLink { col: link.col, row: link.row, uri: link.uri.clone() })
+                .map(|link| cleat_protocol::provider::TerminalViewLink { col: link.col, row: link.row, uri: link.uri.clone() })
                 .collect(),
         }))
     }
@@ -1308,7 +1317,7 @@ pub struct HistoryFrame {
     /// Ready image versions; pending images have placements but no entry yet.
     pub images: Vec<Arc<HistoryImage>>,
     pub placements: Vec<TerminalImagePlacement>,
-    pub virtual_placements: Vec<crate::provider::TerminalVirtualPlacement>,
+    pub virtual_placements: Vec<cleat_protocol::provider::TerminalVirtualPlacement>,
 }
 
 #[derive(Debug)]
@@ -1758,7 +1767,9 @@ mod clipboard_regression {
 #[cfg(test)]
 mod clipboard_contract {
     use super::*;
-    use crate::{clipboard::*, packet::*};
+    use cleat_protocol::packet::*;
+
+    use crate::clipboard::*;
     fn engine() -> GhosttyVtEngine {
         GhosttyVtEngine::new(80, 24)
     }
@@ -1796,7 +1807,7 @@ mod clipboard_contract {
                         assert_eq!(outer.drain_clipboard().0, events);
                         assert!(inner.drain_clipboard().0.is_empty());
                         inner.resize(81, 25).unwrap();
-                        inner.render_update(crate::provider::DirtyState::Full).unwrap();
+                        inner.render_update(cleat_protocol::provider::DirtyState::Full).unwrap();
                         inner.screen_text().unwrap();
                         assert!(inner.drain_clipboard().0.is_empty());
                         let replay = inner.replay_payload(&ClientCapabilities::conservative_fallback()).unwrap().unwrap();
@@ -1869,5 +1880,86 @@ mod clipboard_contract {
         assert_eq!(events.len(), MAX_CLIPBOARD_EVENTS);
         assert_eq!(dropped, 2);
         assert!(vt.screen_text().unwrap().contains("terminal still progresses"));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod image_delivery_tests {
+    use std::collections::HashSet;
+
+    use cleat_protocol::image_delivery::{CaptureImages, ImageReceiver, ImageTransfer, RenderBundle};
+
+    use super::*;
+
+    #[test]
+    fn direct_file_and_shm_inputs_survive_source_removal_and_late_capture() {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        struct ShmName(std::ffi::CString);
+        impl Drop for ShmName {
+            fn drop(&mut self) {
+                unsafe {
+                    libc::shm_unlink(self.0.as_ptr());
+                }
+            }
+        }
+
+        for medium in ["d", "f", "s"] {
+            let bytes = [11, 22, 33, 255];
+            let file = tempfile::NamedTempFile::new().unwrap();
+            std::fs::write(file.path(), bytes).unwrap();
+            let name = std::ffi::CString::new(format!("/c206-{}", &uuid::Uuid::new_v4().simple().to_string()[..12])).unwrap();
+            let _shm_cleanup = ShmName(name.clone());
+            let payload = match medium {
+                "d" => crate::kitty_output::base64(&bytes),
+                "f" => crate::kitty_output::base64(file.path().to_str().unwrap().as_bytes()),
+                _ => {
+                    let fd = unsafe { libc::shm_open(name.as_ptr(), libc::O_CREAT | libc::O_EXCL | libc::O_RDWR, 0o600) };
+                    assert!(fd >= 0);
+                    let shm = unsafe { std::fs::File::from_raw_fd(fd) };
+                    assert_eq!(unsafe { libc::ftruncate(shm.as_raw_fd(), bytes.len() as libc::off_t) }, 0);
+                    let mapping = unsafe {
+                        libc::mmap(
+                            std::ptr::null_mut(),
+                            bytes.len(),
+                            libc::PROT_READ | libc::PROT_WRITE,
+                            libc::MAP_SHARED,
+                            shm.as_raw_fd(),
+                            0,
+                        )
+                    };
+                    assert_ne!(mapping, libc::MAP_FAILED);
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(bytes.as_ptr(), mapping.cast::<u8>(), bytes.len());
+                        libc::munmap(mapping, bytes.len());
+                    }
+                    crate::kitty_output::base64(name.as_bytes())
+                }
+            };
+            let mut source = GhosttyVtEngine::new(10, 10);
+            source.feed(format!("\x1b_Ga=T,C=1,q=0,i=7,f=32,s=1,v=1,c=1,r=1,t={medium};{payload}\x1b\\").as_bytes()).unwrap();
+            assert!(String::from_utf8_lossy(&source.drain_replies()).contains("OK"));
+            if medium == "s" {
+                assert_eq!(unsafe { libc::shm_unlink(name.as_ptr()) }, -1, "engine must consume the original shm name");
+            }
+            drop(file);
+            let update = source.render_update(cleat_protocol::provider::DirtyState::Full).unwrap();
+            assert_eq!(update.image_resources.len(), 1);
+            let mut capture = CaptureImages::default();
+            let assets = capture
+                .capture(&update.image_resources, |id, generation, copy| source.with_image_resource_data(id, generation, copy))
+                .unwrap();
+            drop(source);
+            assert_eq!(assets[0].bytes(), &bytes);
+            let mut receiver = ImageReceiver::default();
+            let mut transfer =
+                ImageTransfer::negotiated(3, RenderBundle::live(update.clone(), assets), &mut HashSet::new(), false).unwrap();
+            let offer = transfer.next(3).unwrap().unwrap().decode::<cleat_protocol::packet::ImageFile>().unwrap();
+            assert!(receiver.file(&offer));
+            transfer
+                .file_result(cleat_protocol::packet::ImageFileResult { image_id: 7, generation: offer.generation, acquired: true })
+                .unwrap();
+            drop(transfer);
+            assert_eq!(receiver.commit(&update.image_resources).unwrap()[0].bytes(), &bytes);
+        }
     }
 }

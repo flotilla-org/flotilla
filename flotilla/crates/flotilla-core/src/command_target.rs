@@ -1,7 +1,7 @@
 //! Domain decision for the host on which a command executes.
 
 use flotilla_protocol::{qualified_path::HostId, CommandAction, NodeId};
-use flotilla_resources::crew_sessions::{self, CrewSession};
+use flotilla_resources::terminal_reads::{self, TerminalRead};
 use flotilla_store::off_frame;
 
 use crate::in_process::{ExistingConvoyTarget, InProcessDaemon};
@@ -62,10 +62,10 @@ impl std::fmt::Display for TargetError {
 impl std::error::Error for TargetError {}
 
 impl InProcessDaemon {
-    /// The other home that holds session `name`; none where this one does, or none does.
+    /// The other home that holds terminal session `name`; none where this one does, or none does.
     pub(crate) fn session_origin(&self, name: &str) -> Result<Option<NodeId>, String> {
-        let session = crew_sessions::get(self.lifecycle_reads().as_ref(), name)?;
-        Ok(session.as_ref().and_then(CrewSession::origin).map(NodeId::new))
+        let session = terminal_reads::get(self.lifecycle_reads().as_ref(), name)?;
+        Ok(session.as_ref().and_then(TerminalRead::origin).map(NodeId::new))
     }
 
     pub async fn resolve_command_target(

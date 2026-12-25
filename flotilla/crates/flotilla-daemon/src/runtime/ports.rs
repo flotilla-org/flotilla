@@ -27,7 +27,7 @@ use flotilla_provisioning::reconcilers::{CloneRuntime, ForgeDefaultBranchResolve
 use flotilla_resources::{canonicalize_repo_url, CloneCredentials, Forge, ForgeIdentity};
 use flotilla_vcs::vcs::CheckoutMaterialisationError;
 use flotilla_vcs::vcs::CheckoutRegistration;
-use flotilla_vcs::vcs::WorktreeMetadata;
+use flotilla_vcs::vcs::{GitToken, WorktreeMetadata};
 use tracing::warn;
 
 use super::state::ControllerRuntimeState;
@@ -120,6 +120,13 @@ impl GithubTokenSource for StoreReadTokens {
     }
     async fn rejected(&self, credential: &str, repositories: &BTreeSet<String>, token: &str) {
         self.0.github_read_token_rejected(credential, repositories, token).await
+    }
+    async fn charter_token(&self, repository: &str) -> Result<GitToken, String> {
+        let value = self.0.charter_read_token(repository).await?;
+        Ok(GitToken { credential: flotilla_credentials::CHARTER_CREDENTIAL.into(), value })
+    }
+    async fn charter_token_rejected(&self, repository: &str, token: &str) {
+        self.0.charter_read_token_rejected(repository, token).await
     }
 }
 

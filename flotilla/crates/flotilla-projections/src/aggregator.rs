@@ -38,7 +38,7 @@ use flotilla_resources::{
     convoy_reads::{self, ConvoyRead, ConvoyReads},
     convoy_records::UnreadableLaunch,
     crew_changes::{self, CrewChange},
-    crew_sessions::{self, CrewSession},
+    terminal_reads::{self, TerminalRead},
     vessel_placement_decision,
     vessel_reads::{self, VesselRead},
 };
@@ -856,7 +856,7 @@ impl Aggregator {
         };
         self.crews.replace_convoys(&convoys, vessels, crews);
         for name in &sessions {
-            match crew_sessions::named(self.lifecycle_reads.as_ref(), name) {
+            match terminal_reads::named(self.lifecycle_reads.as_ref(), name) {
                 Ok(named) => convoys.extend(self.crews.replace_session(name, named)),
                 Err(error) => tracing::warn!(session = %name, %error, "a session could not be read; its row keeps what was last read"),
             }
@@ -897,7 +897,7 @@ impl Aggregator {
     /// Reads every convoy and crew anew, holding what was last read where any cannot be.
     fn read_every_convoy(&mut self) -> Result<(), String> {
         let reads = self.lifecycle_reads.as_ref();
-        let (convoys, vessels, sessions) = (convoy_reads::listed(reads)?, vessel_reads::listed(reads)?, crew_sessions::listed(reads)?);
+        let (convoys, vessels, sessions) = (convoy_reads::listed(reads)?, vessel_reads::listed(reads)?, terminal_reads::listed(reads)?);
         self.convoys.replace(reads.convoys()?.home(), convoys);
         self.crews.replace(vessels, sessions);
         Ok(())
@@ -1158,8 +1158,10 @@ impl Aggregator {
     fn convoys_running_in(&self, key: &AgentSessionKey) -> Vec<ConvoyKey> {
         self.crews
             .sessions()
-            .filter(|session| session.crew_id() == Some(key.name.as_str()) && session.launch().home() == key.home.as_str())
-            .filter_map(CrewSession::convoy)
+            .filter(|session| {
+                session.launch.agent_session.as_deref() == Some(key.name.as_str()) && session.launch.home == key.home.as_str()
+            })
+            .filter_map(TerminalRead::convoy)
             .flat_map(|convoy| self.convoys.named(convoy).cloned())
             .collect()
     }
@@ -1167,13 +1169,13 @@ impl Aggregator {
     /// The AgentSession of the crew member running in `session`, the one its home holds under the
     /// launch the session's view shows, as this home reads it at `now`: this home's own are always
     /// current, another home's while that home is heard from.
-    fn agent_view(&self, session: &CrewSession, now: chrono::DateTime<chrono::Utc>) -> Option<AgentActivityView> {
-        let home = flotilla_protocol::NodeId::new(session.launch().home());
+    fn agent_view(&self, session: &TerminalRead, now: chrono::DateTime<chrono::Utc>) -> Option<AgentActivityView> {
+        let home = flotilla_protocol::NodeId::new(&session.launch.home);
         let own = Some(&home) == self.agent_session_home.as_ref();
         let heard = self.agent_session_heard.get(&home).copied();
         let current = own || agent_activity::home_current(heard, now);
         let stale_at = heard.filter(|_| current && !own).map(agent_activity::home_stale_at);
-        let name = session.crew_id()?.to_owned();
+        let name = session.launch.agent_session.clone()?;
         let reading = self.agent_sessions.get(&AgentSessionKey { home, name })?.clone();
         Some(AgentActivityView { reading, current, stale_at, progress: None })
     }
@@ -1493,7 +1495,7 @@ impl Aggregator {
         let mut replica_replacements: HashMap<HostName, Vec<IndependentRow>> = HashMap::new();
         for session in self.crews.sessions() {
             let Some(row) = self.summarize_independent(session) else { continue };
-            if session.here() {
+            if session.here {
                 local_replacement.push(row);
             } else {
                 replica_replacements.entry(row.host.clone()).or_default().push(row);
@@ -1674,7 +1676,7 @@ impl Aggregator {
     }
 
     /// `session`'s reference, on the host of its home.
-    fn terminal_session_ref(&self, session: &CrewSession) -> Option<ResourceRef> {
+    fn terminal_session_ref(&self, session: &TerminalRead) -> Option<ResourceRef> {
         let host = self.host_of(session.origin())?;
         Some(ResourceRef::new(CREW_API, "TerminalSession", &self.engine_namespace, session.name()).on_host(host))
     }
@@ -1688,18 +1690,17 @@ impl Aggregator {
         ResourceRef::new(api_version(Checkout::API_PATHS), Checkout::API_PATHS.kind, namespace, name).on_host(self.local_host.clone())
     }
 
-    fn summarize_independent(&self, session: &CrewSession) -> Option<IndependentRow> {
+    fn summarize_independent(&self, session: &TerminalRead) -> Option<IndependentRow> {
         if session.convoy().is_some() || !session.is_running() {
             return None;
         }
-        let terminal = session.terminal()?.launch;
         let resource = self.terminal_session_ref(session)?;
         let host = resource.host.clone().expect("terminal session read reference is host-qualified");
         // The session's facet as `flotilla attach` selects it: its launch under its home.
-        let facet = flotilla_address::Address::root(flotilla_address::Kind::Host, &terminal.home)
-            .and_then(|host| host.child(flotilla_address::Kind::Terminal, &terminal.name))
+        let facet = flotilla_address::Address::root(flotilla_address::Kind::Host, &session.launch.home)
+            .and_then(|host| host.child(flotilla_address::Kind::Terminal, &session.launch.name))
             .map(|address| address.to_string());
-        let endpoint = terminal.cleat_endpoint();
+        let endpoint = session.launch.cleat_endpoint();
         Some(
             IndependentRow::builder()
                 .resource(resource)
@@ -1787,7 +1788,7 @@ impl Aggregator {
     }
 
     /// The sessions of work `vessel` of `convoy` at `host`.
-    fn vessel_sessions<'a>(&'a self, convoy: &str, vessel: &'a str, host: &'a HostName) -> impl Iterator<Item = &'a CrewSession> {
+    fn vessel_sessions<'a>(&'a self, convoy: &str, vessel: &'a str, host: &'a HostName) -> impl Iterator<Item = &'a TerminalRead> {
         self.crews
             .convoy_sessions(convoy)
             .filter(move |session| session.work() == Some(vessel) && self.host_of(session.origin()).as_ref() == Some(host))
@@ -2005,7 +2006,7 @@ impl Aggregator {
         let vessel_resource = launch.map(|vessel| Self::vessel_ref(convoy_ref, vessel.name(), &vessel_host));
         let stance = launch.and_then(VesselRead::stance).map(|stance| stance.to_string());
         let facts = launch.and_then(|vessel| vessel.environment.as_ref()?.launch.as_ref());
-        let sessions: Vec<&CrewSession> = self.vessel_sessions(&convoy_ref.name, &definition.name, &vessel_host).collect();
+        let sessions: Vec<&TerminalRead> = self.vessel_sessions(&convoy_ref.name, &definition.name, &vessel_host).collect();
         let crew = definition
             .crew
             .iter()
@@ -2015,7 +2016,7 @@ impl Aggregator {
                     CrewSource::Agent { selector, prompt, .. } => prompt.clone().unwrap_or_else(|| selector.capability.clone()),
                 };
                 let session = sessions.iter().copied().find(|session| session.role() == process.role);
-                let agent = session.and_then(|session| session.agent());
+                let agent = session.and_then(|session| session.launch.agent());
                 CrewMemberSummary {
                     session: session.map(|session| format!("{}/{}", vessel_host, session.name())),
                     adapter: agent.map(|agent| agent.adapter.clone()),
@@ -2046,7 +2047,7 @@ impl Aggregator {
             .collect::<BTreeSet<_>>();
         let terminal_condition = (!terminal_conditions.is_empty()).then(|| terminal_conditions.into_iter().collect::<Vec<_>>().join("; "));
         // #3460: an idle agent that cannot take a turn needs an operator, and says why; so does
-        // one that refused every turn offered it past the bound (#4795).
+        // one whose terminal refused every turn offered it past the bound (#4795).
         let obstruction = sessions
             .iter()
             .filter_map(|session| {
@@ -2098,7 +2099,7 @@ impl Aggregator {
         // A Running session with an endpoint offers attach; attaching says why when it cannot.
         let attachable = sessions
             .iter()
-            .filter(|session| session.is_running() && session.terminal().is_some_and(|terminal| terminal.launch.cleat_endpoint().is_some()))
+            .filter(|session| session.is_running() && session.launch.cleat_endpoint().is_some())
             .min_by_key(|session| session.name());
         VesselRow::builder()
             .maybe_environment_kind(launch.and_then(|launch| self.vessel_environment_kind(convoy, launch)))
@@ -2133,7 +2134,7 @@ impl Aggregator {
             .host(vessel_host.clone())
             .maybe_carried_by(carried_by)
             .maybe_materialize(attachable.map(|session| session.name().to_owned()))
-            .maybe_cleat_endpoint(attachable.and_then(|session| session.terminal()?.launch.cleat_endpoint()))
+            .maybe_cleat_endpoint(attachable.and_then(|session| session.launch.cleat_endpoint()))
             .complete_work(state.is_some_and(|state| !state.phase.is_terminal()))
             .surface_state(surface_state)
             .build()
@@ -2265,7 +2266,7 @@ fn unreadable_row(resource: &ResourceRef, home: HostName, launch: &UnreadableLau
         .build()
 }
 
-type ConvoyAndCrews = (ConvoyReads, Vec<VesselRead>, Vec<CrewSession>);
+type ConvoyAndCrews = (ConvoyReads, Vec<VesselRead>, Vec<TerminalRead>);
 
 /// Convoy `name` at every home, with its vessels and sessions.
 fn read_convoy(reads: &dyn crate::ports::LifecycleReads, name: &str) -> Result<ConvoyAndCrews, String> {
@@ -2274,7 +2275,7 @@ fn read_convoy(reads: &dyn crate::ports::LifecycleReads, name: &str) -> Result<C
     if convoys.convoys.is_empty() {
         return Ok((convoys, Vec::new(), Vec::new()));
     }
-    Ok((convoys, vessel_reads::of_convoy(reads, name)?, crew_sessions::of_convoy(reads, name)?))
+    Ok((convoys, vessel_reads::of_convoy(reads, name)?, terminal_reads::of_convoy(reads, name)?))
 }
 
 fn convoy_phase(phase: ResourceConvoyPhase) -> ConvoyPhase {
@@ -3824,23 +3825,8 @@ mod tests {
         vessel
     }
 
-    /// A terminal's session as its reads give it, built part by part.
-    #[derive(Clone)]
-    struct HeldSession {
-        launch: TerminalRecord,
-        here: bool,
-        holder: Option<VesselRecord>,
-        observation: TerminalObservation,
-    }
-
-    impl From<HeldSession> for CrewSession {
-        fn from(held: HeldSession) -> Self {
-            Self::builder().launch(held.launch).here(held.here).maybe_holder(held.holder).observation(held.observation).build()
-        }
-    }
-
     /// Running session `name` at this home, held for no vessel; its AgentSession is named by its launch.
-    fn session_read(name: &str) -> HeldSession {
+    fn session_read(name: &str) -> TerminalRead {
         let launch = TerminalRecord {
             name: test_launch(name),
             home: OWN_HOME.into(),
@@ -3858,11 +3844,11 @@ mod tests {
             facts: Some(TerminalLaunchFacts { endpoint: Some(("/run/cleat".into(), "default".into())), agent: None, build_jobs: None }),
             agent_session: Some(test_launch(name)),
         };
-        HeldSession { launch, here: true, holder: None, observation: TerminalObservation::default() }
+        TerminalRead { launch, here: true, holder: None, observation: TerminalObservation::default(), environment_unavailable: None }
     }
 
     /// Running session `name` of `role` in work `work` of `convoy`, at this home.
-    fn crew_session(name: &str, role: &str, convoy: &str, work: &str) -> HeldSession {
+    fn crew_session(name: &str, role: &str, convoy: &str, work: &str) -> TerminalRead {
         let mut session = session_read(name);
         let holder = vessel_read(convoy, work).launch;
         session.launch.role = role.into();
@@ -3872,7 +3858,7 @@ mod tests {
     }
 
     /// `session` as another home holds it.
-    fn session_at(home: &str, mut session: HeldSession) -> HeldSession {
+    fn session_at(home: &str, mut session: TerminalRead) -> TerminalRead {
         session.launch.home = home.into();
         session.here = false;
         if let Some(holder) = &mut session.holder {
@@ -3883,8 +3869,7 @@ mod tests {
 
     /// `aggregator` reads `vessels` and `sessions` as all the crews there are of their convoys, and
     /// projects them.
-    async fn read_crews(aggregator: &mut Aggregator, vessels: Vec<VesselRead>, sessions: Vec<HeldSession>) {
-        let sessions: Vec<CrewSession> = sessions.into_iter().map(CrewSession::from).collect();
+    async fn read_crews(aggregator: &mut Aggregator, vessels: Vec<VesselRead>, sessions: Vec<TerminalRead>) {
         let convoys: BTreeSet<String> = vessels
             .iter()
             .map(|vessel| vessel.launch.convoy.clone())
@@ -4548,7 +4533,7 @@ mod tests {
                     vessel = vessel_at(home, vessel);
                     sessions = sessions.into_iter().map(|session| session_at(home, session)).collect();
                 }
-                aggregator.crews.replace(vec![vessel], sessions.into_iter().map(CrewSession::from).collect());
+                aggregator.crews.replace(vec![vessel], sessions);
                 aggregator.read_engine_checkouts();
                 let row = aggregator.summarize(&reference, HostName::new("local"), &HeldConvoy::Read(convoy.clone()));
                 assert_eq!(row.phase, Some(ConvoyPhase::Active), "readiness must not rewrite lifecycle");
@@ -4591,10 +4576,6 @@ mod tests {
             Err("scripted readings read no engine".into())
         }
         fn joins(&self) -> Result<&flotilla_resources::held_joins::HeldJoins, String> {
-            Err("scripted readings read no engine".into())
-        }
-
-        fn deliveries(&self) -> Result<&flotilla_resources::launch_observations::DeliveryObservations, String> {
             Err("scripted readings read no engine".into())
         }
         fn reading(
@@ -5176,7 +5157,7 @@ mod tests {
                     flotilla_resources::clock::now(),
                 )
                 .await;
-                aggregator.crews.replace(Vec::new(), vec![session.into()]);
+                aggregator.crews.replace(Vec::new(), vec![session]);
                 hold_convoy(&mut aggregator, convoy).await;
                 let result = state.result_set().await;
                 let row = &result.rows.as_convoys().unwrap()[0];
@@ -5279,7 +5260,7 @@ mod tests {
                     version: None,
                 });
                 let session = if remote { session_at("remote-placement", session) } else { session };
-                aggregator.crews.replace(Vec::new(), vec![session.into()]);
+                aggregator.crews.replace(Vec::new(), vec![session]);
                 let resource = ResourceRef::new("flotilla/v1", "Convoy", "flotilla", convoy.name()).on_host(HostName::new("kiwi"));
                 let row = aggregator.summarize_vessel(&resource, &convoy, &definition, &Ok(BTreeMap::new()));
                 assert_eq!(row.crew[0].adapter.as_deref(), Some("codex"));

@@ -95,7 +95,7 @@ async fn queued_turn_case(rung: TurnDeliveryRung, state: usize, age: i64) {
     assert!(convoy.notes.attention.is_none());
     assert_eq!(convoy.phase, terminal_phase, "receipt observations must preserve the terminal outcome");
     assert_eq!(convoy.notes.turn_deliveries["review"].episodes.len(), 1);
-    assert_eq!(queued_turn_evidence(None, None), (false, "crew session unavailable".into()));
+    assert_eq!(queued_turn_evidence(None, None), (false, "terminal session unavailable".into()));
 }
 
 // A health tick applies all queued observations atomically, with one change of the
@@ -124,7 +124,7 @@ async fn queued_turn_observations_write_once_per_convoy() {
     assert!(attention.reason.contains("checks"));
     for delivery in observed.notes.turn_deliveries.values() {
         let TurnDeliveryOutcome::Queued { blocking_reason, .. } = &delivery.episodes[0].outcome else { panic!("queued") };
-        assert_eq!(blocking_reason, "crew session unavailable");
+        assert_eq!(blocking_reason, "terminal session unavailable");
     }
     case.wake.observe_queued_turns("flotilla", &observed, &BTreeMap::new(), now).await.unwrap();
     assert!(noted.try_recv().is_err(), "unchanged batches must not write");

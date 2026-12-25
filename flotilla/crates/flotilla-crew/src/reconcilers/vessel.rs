@@ -2,9 +2,8 @@ use flotilla_resources::account_access::{AccountChange, AccountRecords};
 use flotilla_resources::artifact_records::{ArtifactChange, ArtifactChanges};
 use flotilla_resources::checkout_path::checkout_path_component;
 use flotilla_resources::checkout_records::{CheckoutRecords, HOLDER_ENDED, HOLDER_NOT_OPEN};
-use flotilla_resources::crew_sessions::{self, CrewLaunch};
 use flotilla_resources::environment_records::{EnvironmentRecord, EnvironmentRecords};
-use flotilla_resources::lifecycle_reads::{LifecycleReads, NoLifecycleReads, TerminalsOnly};
+use flotilla_resources::lifecycle_reads::{LifecycleReads, NoLifecycleReads};
 use flotilla_resources::vessel_planning::{Held, HeldKind, VesselPlan, VesselPlanner};
 use flotilla_resources::vessel_records::VesselRecord;
 use flotilla_store::PlacementImageSourceStoreExt;
@@ -181,9 +180,9 @@ impl VesselPlanning {
         self.lifecycle_reads.clones().map_err(ResourceError::other)
     }
 
-    /// The engine's terminal records, to launch in one.
+    /// The engine's terminal sessions (#3108).
     fn terminals(&self) -> Result<&dyn TerminalRecords, ResourceError> {
-        self.lifecycle_reads.terminals(TerminalsOnly::LAUNCH).map_err(ResourceError::other)
+        self.lifecycle_reads.terminals().map_err(ResourceError::other)
     }
 
     /// The engine's feeder processes.
@@ -1574,13 +1573,12 @@ impl ConvoyVesselWake {
                 RecordChange::Rescanned => ConvoyWoken::Every,
             })
         });
-        let sessions = crew_sessions::changes(self.reads.as_ref())
-            .map_err(ResourceError::other)?
-            .map(|change| match change {
+        let sessions = broadcast_wakes(self.reads.terminals().map_err(ResourceError::other)?.changes(), |change| {
+            Some(match change {
                 RecordChange::Changed { name, home } => ConvoyWoken::Launch(Composed::Session { name, home }),
                 RecordChange::Rescanned => ConvoyWoken::Every,
             })
-            .boxed();
+        });
         // An artifact wakes the vessels of the convoy it belongs to: a crew's brief it waits for.
         let artifacts = self
             .artifacts
@@ -1629,9 +1627,10 @@ impl ConvoyVesselWake {
                     None => return Ok(None),
                 },
                 Composed::Session { name, home } => {
-                    let launch = crew_sessions::launch(reads.as_ref(), &name, Some(&home))?;
-                    let Some(vessel) = launch.as_ref().and_then(CrewLaunch::vessel) else { return Ok(None) };
-                    match reads.vessels()?.get(vessel, Some(&home))? {
+                    let Some(vessel) = reads.terminals()?.get(&name, Some(&home))?.and_then(|session| session.vessel) else {
+                        return Ok(None);
+                    };
+                    match reads.vessels()?.get(&vessel, Some(&home))? {
                         Some(vessel) => (vessel.convoy, vessel.convoy_home),
                         None => return Ok(None),
                     }

@@ -72,8 +72,8 @@ use flotilla_read_surface::ResourceReads;
 use flotilla_replay_testkit::Masks;
 use flotilla_replay_testkit::ReplayHttpClient;
 use flotilla_replay_testkit::Session;
-use flotilla_resources::crew_sessions::{self, CrewSession};
 use flotilla_resources::environment_records::EnvironmentRecords;
+use flotilla_resources::terminal_reads::{self, TerminalRead};
 use flotilla_resources::terminal_records::{TerminalLaunchRequest, TerminalLaunchSource, TerminalRecord};
 use flotilla_resources::{
     clone_key, Checkout, CheckoutSpec, CheckoutSpec as ResourceCheckoutSpec, CloneSpec, ConditionValue, ConvoyEnsure, ConvoyEnsureSpec,

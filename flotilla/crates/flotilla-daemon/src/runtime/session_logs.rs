@@ -34,7 +34,11 @@ use flotilla_engine_messages::SessionObserved;
 use flotilla_environment::environment::{EntryKind, VesselAgent};
 use flotilla_protocol::table::Row;
 use flotilla_protocol::{SessionLogListing, SessionLogPage, SessionLogPart};
-use flotilla_resources::{crew_sessions, lifecycle_reads::RecordChange, terminal_records::AgentLaunch};
+use flotilla_resources::{
+    feeder_records::FeederRecord,
+    lifecycle_reads::RecordChange,
+    terminal_records::{AgentLaunch, TerminalRecord},
+};
 use flotilla_schema::{Describe, RowWriter, TableSet};
 use flotilla_session_log_shipper::{
     read_page, spawn, ByteSource, Cursor, Follow, Followed, Listed as Entry, ListedKind, Memory, Progress, ReadError, Settings, Shipping,
@@ -91,9 +95,9 @@ pub(super) fn spawn_session_logs(state: Arc<ControllerRuntimeState>, stores: Sto
 
 async fn ship(mut logs: Shippers) {
     let reads = logs.state.daemon.lifecycle_reads();
-    let mut launches = match crew_sessions::changes(reads.as_ref()) {
-        Ok(changes) => changes,
-        Err(error) => return warn!(%error, "the crews' launches cannot be followed; no session log is shipped"),
+    let (mut feeders, mut terminals) = match (reads.feeders(), reads.terminals()) {
+        (Ok(feeders), Ok(terminals)) => (feeders.changes(), terminals.changes()),
+        (Err(error), _) | (_, Err(error)) => return warn!(%error, "the crews' launches cannot be followed; no session log is shipped"),
     };
     let home = logs.state.daemon.message_primitives().home().to_owned();
     // A session identified, or its turn ended, is recorded on its AgentSession.
@@ -103,10 +107,14 @@ async fn ship(mut logs: Shippers) {
     logs.follow_live().await;
     loop {
         tokio::select! {
-            change = launches.next() => match change {
-                Some(RecordChange::Changed { home: at, .. }) if at != home => {}
-                Some(_) => logs.follow_live().await,
-                None => return,
+            change = feeders.recv() => match change {
+                Ok(RecordChange::Changed { .. } | RecordChange::Rescanned) | Err(RecvError::Lagged(_)) => logs.follow_live().await,
+                Err(RecvError::Closed) => return,
+            },
+            change = terminals.recv() => match change {
+                Ok(RecordChange::Changed { home: at, .. }) if at != home => {}
+                Ok(RecordChange::Changed { .. } | RecordChange::Rescanned) | Err(RecvError::Lagged(_)) => logs.follow_live().await,
+                Err(RecvError::Closed) => return,
             },
             Ok(()) = registered.changed() => logs.follow_live().await,
             session = observed.recv() => match session {
@@ -122,7 +130,8 @@ async fn ship(mut logs: Shippers) {
 /// longer answers holds it no longer than this, and leaves its generations open.
 pub(super) const CLOSE_BOUND: Duration = Duration::from_secs(30);
 
-/// A running crew's launch, whose AgentSession's log is shipped.
+/// A running crew's launch, whose AgentSession's log is shipped: a feeder, or an agent's
+/// terminal.
 #[derive(Clone)]
 pub(super) struct CrewLaunch {
     /// The launch's name.
@@ -149,29 +158,43 @@ const NO_VERSION: Waiting = "its launch recorded no harness version";
 pub(super) const NO_LOG: Waiting = "its launch's harness version has no recorded session log";
 
 impl CrewLaunch {
-    /// Launch `launch`, when it is a crew's.
-    pub(super) fn of(launch: &crew_sessions::CrewLaunch) -> Result<Self, Waiting> {
-        Self::logged(launch, ran(launch.agent()))
+    /// A feeder's launch, when it is a crew's.
+    pub(super) fn feeder(record: &FeederRecord) -> Result<Self, Waiting> {
+        let agent_session = record.agent_session.clone().ok_or(NO_SESSION)?;
+        let (home, log) = ran(record.agent.as_ref())?;
+        Ok(Self {
+            name: record.name.clone(),
+            environment: record.environment.clone(),
+            vessel: record.vessel.clone(),
+            agent_session,
+            home,
+            log,
+        })
     }
 
-    /// [`Self::of`], its log read as the newest recorded version writes it where its own version's
-    /// is not recorded: for a reader that knows what it looks for, never to ship.
-    pub(super) fn as_latest(launch: &crew_sessions::CrewLaunch) -> Result<Self, Waiting> {
-        let agent = launch.agent();
-        let ran = ran(agent).or_else(|why| {
-            let home = agent.and_then(|agent| agent.home.as_ref()).ok_or(NO_HOME)?.into();
+    /// An agent's terminal launch, when it is a crew's.
+    pub(super) fn terminal(record: &TerminalRecord) -> Result<Self, Waiting> {
+        let (vessel, agent_session, agent) = Self::crew(record)?;
+        let (home, log) = ran(agent)?;
+        Ok(Self { name: record.name.clone(), environment: record.environment.clone(), vessel, agent_session, home, log })
+    }
+
+    /// [`Self::terminal`], its log read as the newest recorded version writes it where its own
+    /// version's is not recorded: for a reader that knows what it looks for, never to ship.
+    pub(super) fn terminal_as_latest(record: &TerminalRecord) -> Result<Self, Waiting> {
+        let (vessel, agent_session, agent) = Self::crew(record)?;
+        let home = agent.and_then(|agent| agent.home.as_ref()).ok_or(NO_HOME)?.into();
+        let log = ran(agent).map(|(_, log)| log).or_else(|why| {
             let logs = agent.and_then(|agent| flotilla_protocol::agent_choice::session_logs(&agent.adapter));
-            logs.map(|logs| (home, logs.latest())).ok_or(why)
-        });
-        Self::logged(launch, ran)
+            logs.map(|logs| logs.latest()).ok_or(why)
+        })?;
+        Ok(Self { name: record.name.clone(), environment: record.environment.clone(), vessel, agent_session, home, log })
     }
 
-    /// `launch`, which `ran` in a harness home with a session log.
-    fn logged(launch: &crew_sessions::CrewLaunch, ran: Result<(PathBuf, &'static dyn SessionLog), Waiting>) -> Result<Self, Waiting> {
-        let vessel = launch.vessel().ok_or(NO_VESSEL)?.to_owned();
-        let agent_session = launch.crew_id().ok_or(NO_SESSION)?.to_owned();
-        let (home, log) = ran?;
-        Ok(Self { name: launch.name().to_owned(), environment: launch.environment().to_owned(), vessel, agent_session, home, log })
+    fn crew(record: &TerminalRecord) -> Result<(String, String, Option<&AgentLaunch>), Waiting> {
+        let vessel = record.vessel.clone().ok_or(NO_VESSEL)?;
+        let agent_session = record.agent_session.clone().ok_or(NO_SESSION)?;
+        Ok((vessel, agent_session, record.facts.as_ref().and_then(|facts| facts.agent.as_ref())))
     }
 
     pub(super) fn log(&self) -> &'static dyn SessionLog {
@@ -471,14 +494,16 @@ impl Shippers {
         Self { state, stores, settings, shipments, unopened: BTreeMap::new(), waiting: BTreeMap::new(), table }
     }
 
-    /// Follows this home's running crews as they are now.
+    /// Follows this home's running crews as they are now: its feeders and its agents' terminals.
     async fn follow_live(&mut self) {
         let reads = self.state.daemon.lifecycle_reads();
         // Store reads: off the async workers.
         let live = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
-            let running =
-                crew_sessions::live_launches(reads.as_ref())?.into_iter().filter(|launch| launch.is_running() && launch.is_agent());
-            Ok::<Vec<_>, String>(running.map(|launch| CrewLaunch::of(&launch).map_err(|why| (launch.name().to_owned(), why))).collect())
+            let feeders = reads.feeders()?.live()?.into_iter().filter(FeederRecord::is_running);
+            let terminals = reads.terminals()?.live()?.into_iter().filter(|record| record.is_running() && record.is_agent());
+            let feeders = feeders.map(|record| CrewLaunch::feeder(&record).map_err(|why| (record.name, why)));
+            let terminals = terminals.map(|record| CrewLaunch::terminal(&record).map_err(|why| (record.name, why)));
+            Ok::<Vec<_>, String>(feeders.chain(terminals).collect())
         }))
         .await
         .unwrap_or_else(|error| Err(error.to_string()));
@@ -1065,10 +1090,17 @@ impl SessionLogReader {
         let reads = state.daemon.lifecycle_reads();
         let session = seat.session.clone();
         let launch = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
-            let running = crew_sessions::live_launches(reads.as_ref())?
+            let mine = |agent_session: &Option<String>| agent_session.as_deref() == Some(session.as_str());
+            let feeder = reads.feeders()?.live()?.into_iter().find(|record| record.is_running() && mine(&record.agent_session));
+            if let Some(record) = feeder {
+                return Ok::<_, String>(CrewLaunch::feeder(&record).ok());
+            }
+            let terminal = reads
+                .terminals()?
+                .live()?
                 .into_iter()
-                .find(|launch| launch.is_running() && launch.is_agent() && launch.crew_id() == Some(session.as_str()));
-            Ok::<_, String>(running.and_then(|launch| CrewLaunch::of(&launch).ok()))
+                .find(|record| record.is_running() && record.is_agent() && mine(&record.agent_session));
+            Ok(terminal.and_then(|record| CrewLaunch::terminal(&record).ok()))
         }))
         .await
         .map_err(|error| error.to_string())??;

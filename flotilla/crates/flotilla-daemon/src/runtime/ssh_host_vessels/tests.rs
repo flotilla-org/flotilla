@@ -713,7 +713,7 @@ async fn an_unreadable_session_leaves_no_agent_of_its_environment_taken_for_gone
     };
     let home = EngineReads::open_in("home", "flotilla");
     let reads = home.lifecycle();
-    let session = reads.terminals(flotilla_resources::lifecycle_reads::TerminalsOnly::LAUNCH).expect("terminals").codes()[0];
+    let session = reads.terminals().expect("terminals").codes()[0];
     let unreadable = vec![unreadable(session, "terminal-later#1", "home", &[("environment", ENVIRONMENT)])];
     let reads = WithUnreadable { reads: Arc::clone(&reads), unreadable };
     let refused = VesselLiveness::read(&reads, ENVIRONMENT).err().expect("not known");

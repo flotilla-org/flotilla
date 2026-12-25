@@ -5,8 +5,8 @@ use chrono::{DateTime, Utc};
 use flotilla_config::ConfigStore;
 use flotilla_protocol::{CrewCommandContext, DaemonEvent, HostName};
 use flotilla_resources::{
-    crew_sessions::CrewState, ConvoyPhase, ConvoySpec, CrewSource, CrewWorkPhase, Selector, TerminalAttention, TerminalAttentionSource,
-    TerminalAttentionState,
+    terminal_reads::TerminalState, ConvoyPhase, ConvoySpec, CrewSource, CrewWorkPhase, Selector, TerminalAttention,
+    TerminalAttentionSource, TerminalAttentionState,
 };
 use futures::StreamExt;
 
@@ -509,7 +509,7 @@ async fn resume_relaunches_exited_active_and_interrupted_crew() {
         .expect("resume exited agent");
     let relaunched = terminals.record("resume-staging-session");
     assert_ne!(relaunched.name, exited.name, "the resume starts the session's next launch");
-    assert_eq!((relaunched.cwd.as_str(), relaunched.state()), (exited.cwd.as_str(), CrewState::Starting));
+    assert_eq!((relaunched.cwd.as_str(), relaunched.state()), (exited.cwd.as_str(), TerminalState::Starting));
     assert!(resources
         .listed::<flotilla_resources::Message>()
         .local("flotilla")

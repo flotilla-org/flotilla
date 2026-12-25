@@ -1,5 +1,5 @@
 //! The convoy launches whose composed phases may have changed: a launch's phases are composed from
-//! its own record, its seats' stall records, its vessels, their crew sessions, and the notes
+//! its own record, its seats' stall records, its vessels, their sessions and feeders, and the notes
 //! its home holds in memory ([`flotilla_resources::convoy_compose`]). Each is followed by its port's
 //! cursor, and the notes by their count, so a pass reads only what changed.
 
@@ -9,7 +9,6 @@ use std::{
 };
 
 use flotilla_resources::{
-    crew_sessions,
     engine_records::UnloggedRead,
     lifecycle_reads::{ChangeCursor, LifecycleReads, RecordChange},
 };
@@ -26,7 +25,9 @@ pub(crate) struct PhaseChanges {
 struct Cursors {
     convoys: Cursor,
     vessels: Cursor,
-    sessions: Cursor,
+    terminals: Cursor,
+    /// None where this home serves no feeders.
+    feeders: Option<Cursor>,
 }
 
 impl std::fmt::Debug for PhaseChanges {
@@ -47,8 +48,15 @@ impl PhaseChanges {
     /// Follows the changes from now; none where a kind they are read from cannot be followed.
     pub(crate) fn open(reads: &dyn LifecycleReads) -> Option<Self> {
         let convoys = reads.convoys().ok()?;
-        let cursors =
-            Cursors { convoys: convoys.cursor()?, vessels: reads.vessels().ok()?.cursor()?, sessions: crew_sessions::cursor(reads).ok()?? };
+        let cursors = Cursors {
+            convoys: convoys.cursor()?,
+            vessels: reads.vessels().ok()?.cursor()?,
+            terminals: reads.terminals().ok()?.cursor()?,
+            feeders: match reads.feeders() {
+                Ok(feeders) => Some(feeders.cursor()?),
+                Err(_) => None,
+            },
+        };
         Some(Self { cursors: Mutex::new(cursors), notes: convoys.memory().notes_read() })
     }
 
@@ -61,18 +69,24 @@ impl PhaseChanges {
         let notes = memory.notes_read();
         let noted = memory.noted_since(Some(&self.notes));
         self.notes = notes;
-        let (convoys, vessels, sessions) = (cursors.convoys.pass()?, cursors.vessels.pass()?, cursors.sessions.pass()?);
+        let (convoys, vessels, terminals) = (cursors.convoys.pass()?, cursors.vessels.pass()?, cursors.terminals.pass()?);
+        let feeders = cursors.feeders.as_mut().map(|feeders| feeders.pass()).transpose()?.unwrap_or_default();
         if !wants {
             return Ok(Changed::Launches(BTreeSet::new()));
         }
-        let (Ok(mut launches), Some(convoys), Some(mut vessels), Some(sessions)) = (noted, named(convoys), named(vessels), named(sessions))
+        let (Ok(mut launches), Some(convoys), Some(mut vessels), Some(terminals), Some(feeders)) =
+            (noted, named(convoys), named(vessels), named(terminals), named(feeders))
         else {
             return Ok(Changed::Any);
         };
         launches.extend(convoys.into_iter().map(|(name, _)| name));
-        for (session, home) in sessions {
-            let launch = crew_sessions::launch(reads, &session, Some(&home))?;
-            vessels.extend(launch.and_then(|launch| Some((launch.vessel()?.to_owned(), home))));
+        for (terminal, home) in terminals {
+            let vessel = reads.terminals()?.get(&terminal, Some(&home))?.and_then(|terminal| terminal.vessel);
+            vessels.extend(vessel.map(|vessel| (vessel, home)));
+        }
+        for (feeder, home) in feeders {
+            let feeder = reads.feeders()?.at(&feeder, &home)?;
+            vessels.extend(feeder.map(|feeder| (feeder.vessel, home)));
         }
         for (vessel, home) in vessels {
             launches.extend(reads.vessels()?.get(&vessel, Some(&home))?.map(|vessel| vessel.convoy));

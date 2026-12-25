@@ -53,8 +53,8 @@ use axum::{
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use flotilla_protocol::{AgentHarness, AgentHookTerminalRef, EnvironmentId};
 use flotilla_resources::{
-    crew_sessions::{self, CrewSession, CrewState},
     lifecycle_reads::LifecycleReads,
+    terminal_reads::{self, TerminalRead, TerminalState},
 };
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
@@ -284,7 +284,7 @@ impl HookEndpoint {
                 return None;
             }
         };
-        Some(HookLaunch { base_url: format!("{origin}{HOOKS_PATH}/claude-code"), token: key.mint(&terminal, session.launch().name()) })
+        Some(HookLaunch { base_url: format!("{origin}{HOOKS_PATH}/claude-code"), token: key.mint(&terminal, &session.launch.name) })
     }
 }
 
@@ -383,10 +383,10 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
     (values.next().is_none() && scheme.eq_ignore_ascii_case("Bearer")).then_some(token)
 }
 
-/// Terminal session `name` at this home: only what runs in a terminal calls hooks. A hook token's generation is its launch's name, so the session's
+/// Session `name` at this home. A hook token's generation is its launch's name, so the session's
 /// next launch refuses this launch's tokens.
-fn held(sessions: &dyn LifecycleReads, name: &str) -> Result<Option<CrewSession>, String> {
-    Ok(crew_sessions::get(sessions, name)?.filter(|session| session.here() && session.terminal().is_some()))
+fn held(sessions: &dyn LifecycleReads, name: &str) -> Result<Option<TerminalRead>, String> {
+    Ok(terminal_reads::get(sessions, name)?.filter(|session| session.here))
 }
 
 /// Whether a token's terminal launch still exists, has not ended, and runs in
@@ -402,9 +402,9 @@ fn live_terminal(
     let Some(daemon) = &state.daemon else { return false };
     match held(daemon.lifecycle_reads().as_ref(), &terminal.session_name) {
         Ok(session) => session.is_some_and(|session| {
-            session.launch().name() == generation
-                && session.state() != CrewState::Stopped
-                && environment.is_none_or(|environment| session.environment() == environment.as_str())
+            session.launch.name == generation
+                && session.state() != TerminalState::Stopped
+                && environment.is_none_or(|environment| session.launch.environment == environment.as_str())
         }),
         Err(error) => {
             tracing::warn!(namespace = %terminal.namespace, session_name = %terminal.session_name, %error, "failed to validate hook token session");

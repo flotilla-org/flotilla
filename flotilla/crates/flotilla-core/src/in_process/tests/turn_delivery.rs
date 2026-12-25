@@ -6,7 +6,7 @@ use std::sync::Arc;
 use flotilla_config::ConfigStore;
 use flotilla_protocol::HostName;
 use flotilla_resources::{
-    crew_sessions::CrewState,
+    terminal_reads::TerminalState,
     terminal_records::{TerminalLaunchRequest, TerminalLaunchSource},
     ConvoySpec, CrewWorkPhase, TerminalAttention, TerminalAttentionSource, TerminalAttentionState, TurnDeliveryRung,
 };
@@ -48,7 +48,7 @@ async fn fresh_turn_stores_intent_independently_of_boot_brief() {
     assert_eq!(messages[0].spec.body, "fresh turn");
     assert_eq!(messages[0].spec.sender, "system:turn-rules");
     assert_eq!(messages[0].spec.receiver, format!("flotilla/{}/work/coder", probe.convoy));
-    assert_eq!(relaunched.state(), CrewState::Starting);
+    assert_eq!(relaunched.state(), TerminalState::Starting);
 }
 
 #[tokio::test(start_paused = true)]
@@ -76,12 +76,12 @@ async fn repeated_standing_turn_does_not_restart_a_lost_session_after_delivery()
     assert_eq!(probe.staged.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert_eq!(crew_messages(&daemon, "flotilla").await.len(), 1);
     let session = terminals.record("resume-staging-session");
-    assert_eq!((session.name.as_str(), session.state()), (lost.as_str(), CrewState::Lost), "no next launch was started");
+    assert_eq!((session.name.as_str(), session.state()), (lost.as_str(), TerminalState::Lost), "no next launch was started");
 }
 
 #[tokio::test(start_paused = true)]
 async fn turn_delivery_reopens_work_and_stages_credentials_before_queuing_every_rung() {
-    for phase in [CrewState::Running, CrewState::Starting, CrewState::Stopped] {
+    for phase in [TerminalState::Running, TerminalState::Starting, TerminalState::Stopped] {
         let temp = tempfile::tempdir().expect("tempdir");
         std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"turn-credential-test\"\n").expect("daemon config");
         let daemon = InProcessDaemon::new(
@@ -136,8 +136,8 @@ async fn turn_delivery_reopens_work_and_stages_credentials_before_queuing_every_
             },
         });
         match phase {
-            CrewState::Running => engine.terminals.ready(&launch, "pool-session", &Default::default()),
-            CrewState::Stopped => {
+            TerminalState::Running => engine.terminals.ready(&launch, "pool-session", &Default::default()),
+            TerminalState::Stopped => {
                 engine.terminals.ready(&launch, "pool-session", &Default::default());
                 engine.terminals.exited(&launch, "exit 0");
             }
@@ -166,8 +166,8 @@ async fn turn_delivery_reopens_work_and_stages_credentials_before_queuing_every_
         assert_eq!(messages[0].spec.body, "rebase the PR");
         // Admitted and not yet received: the engine's pending Message.
         assert_eq!(messages[0].status.as_ref().expect("status").phase, flotilla_resources::MessagePhase::Deliverable);
-        if phase == CrewState::Stopped {
-            assert_eq!(engine.terminals.record("turn-credential-session").state(), CrewState::Starting);
+        if phase == TerminalState::Stopped {
+            assert_eq!(engine.terminals.record("turn-credential-session").state(), TerminalState::Starting);
         }
     }
 }

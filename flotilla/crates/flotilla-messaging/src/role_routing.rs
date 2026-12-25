@@ -7,7 +7,7 @@ use std::{
     sync::Arc,
 };
 
-use flotilla_resources::{convoy_reads::ConvoyRead, crew_sessions::CrewSession, lifecycle_reads::LifecycleReads};
+use flotilla_resources::{convoy_reads::ConvoyRead, lifecycle_reads::LifecycleReads, terminal_reads::TerminalRead};
 use serde::{Deserialize, Serialize};
 
 use crate::{CascadeCatalog, CascadeDeclarations, CascadeSources, MessageReceiverSnapshot, Project, ResolvedCascade, ResourceError};
@@ -132,7 +132,7 @@ fn topic_candidates_from_declarations(
                     continue;
                 }
                 if sender.is_some_and(|sender| {
-                    sender == address || holder.as_ref().is_some_and(|holder| session_has_address(holder, &name, sender))
+                    sender == address || holder.as_ref().is_some_and(|holder| terminal_has_address(holder, &name, sender))
                 }) {
                     continue;
                 }
@@ -153,11 +153,11 @@ fn topic_candidates_from_declarations(
     Ok(result)
 }
 
-fn session_has_address(session: &CrewSession, project: &str, address: &str) -> bool {
+fn terminal_has_address(terminal: &TerminalRead, project: &str, address: &str) -> bool {
     matches!(flotilla_resources::parse_crew_role_address(address), Some((p, convoy, vessel, role))
         if p == project
-        && session.convoy() == Some(convoy.as_str())
-        && session.seats(vessel, role))
+        && terminal.convoy() == Some(convoy.as_str())
+        && terminal.seats(vessel, role))
 }
 
 /// The address book of the crew member at `own_address`, from the convoys and definitions held now.
@@ -260,7 +260,7 @@ fn address_book(
 pub struct CharterBriefInput<'a> {
     pub project: &'a crate::ResourceObject<Project>,
     pub convoy: Option<&'a ConvoyRead>,
-    pub holder: &'a CrewSession,
+    pub holder: &'a TerminalRead,
     pub role: &'a str,
     pub revision: &'a str,
     pub cascade: &'a ResolvedCascade,
@@ -342,8 +342,8 @@ async fn reconcile_charter_notifications_from_receivers(
     let Some(sender) = inbox.sender().await? else { return Ok(()) };
     let convoys = receivers.convoys();
     let mut cascades = BTreeMap::new();
-    for holder in receivers.sessions() {
-        let Some(vessel) = holder.holder().filter(|_| holder.here() && holder.is_agent()) else { continue };
+    for holder in receivers.terminals() {
+        let Some(vessel) = holder.holder.as_ref().filter(|_| holder.here && holder.launch.is_agent()) else { continue };
         let convoy = convoys.iter().find(|convoy| convoy.name() == vessel.convoy);
         let Some(project) = convoy.map(|convoy| &convoy.launch.project) else { continue };
         let role = holder.role().to_owned();

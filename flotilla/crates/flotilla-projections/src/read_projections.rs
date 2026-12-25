@@ -38,16 +38,17 @@ use flotilla_resources::attentions::{self, Attentions, Sender};
 use flotilla_resources::resolve_project_issue_sources_from_inventory;
 use flotilla_resources::{
     address::{leaf_address, leaf_record_name, record_name},
-    agent_activity, bound_change_request_address,
+    bound_change_request_address,
     convoy_reads::{self, ConvoyRead},
-    convoy_subject_rows,
-    crew_sessions::{self, CrewSession, CrewState},
-    evaluate_landing_settlement, expected_change_request_leaves, expected_checkout_refs,
+    convoy_subject_rows, evaluate_landing_settlement, expected_change_request_leaves, expected_checkout_refs,
     lifecycle_reads::LifecycleReads,
-    repository_display_labels, vessel_placement_decision, vessel_reads, ChangeRequestStatus, Clock, ConditionValue, CrewWorkPhase, Forge,
-    FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, Host as ResourceHost, HostStatus as ResourceHostStatus,
-    IssueSourceResolution, IssueSourceUnavailable, Project, ReadResourceList, ReadResourceObject, Repository, RepositoryKey,
-    ResourceObject, ResourceProvenance, SettlementMode, WorkPhase as ResourceWorkPhase, WorkflowTemplate, HEARTBEAT_READY_TTL_SECS,
+    repository_display_labels,
+    terminal_reads::{self, TerminalRead, TerminalState},
+    terminal_records::launched,
+    vessel_placement_decision, vessel_reads, ChangeRequestStatus, Clock, ConditionValue, CrewWorkPhase, Forge, FulfilmentKind,
+    FulfilmentKindSpec, FulfilmentRealisation, Host as ResourceHost, HostStatus as ResourceHostStatus, IssueSourceResolution,
+    IssueSourceUnavailable, Project, ReadResourceList, ReadResourceObject, Repository, RepositoryKey, ResourceObject, ResourceProvenance,
+    SettlementMode, TerminalAttentionState, WorkPhase as ResourceWorkPhase, WorkflowTemplate, HEARTBEAT_READY_TTL_SECS,
 };
 use flotilla_store::{
     kind_ports::{KindKeyed, KindListed},
@@ -79,9 +80,9 @@ pub trait LeafSubscriptionRead: Send + Sync {
 
 /// Immutable receiver evidence gathered from one request snapshot.
 pub trait MessageReceiverRead: Send + Sync {
-    fn sessions(&self) -> &[CrewSession];
+    fn terminals(&self) -> &[TerminalRead];
     fn may_address_convoy(&self, address: &str, project: &str, convoy: &str) -> bool;
-    fn resolve(&self, address: &str) -> Result<Option<CrewSession>, String>;
+    fn resolve(&self, address: &str) -> Result<Option<TerminalRead>, String>;
     /// The Messages in the old shape when they live on the engine (#3317):
     /// the local replica's, every home's. None reads the old store.
     fn messages(&self) -> Option<&[ReadResourceObject<flotilla_resources::Message>]> {
@@ -90,7 +91,7 @@ pub trait MessageReceiverRead: Send + Sync {
 }
 
 /// Resolve receiver evidence through the messaging resolver at the composition boundary, from
-/// the convoys and sessions the request already read.
+/// the convoys and terminals the request already read.
 /// On the engine path the evidence carries the messages to `receivers` (old addresses) and each
 /// `named` (receiver, record) message, read through the inboxes' indexes and by key.
 #[async_trait]
@@ -99,7 +100,7 @@ pub trait MessageReceiverLoader: Send + Sync {
         &self,
         namespace: &str,
         convoys: Vec<ConvoyRead>,
-        sessions: Vec<CrewSession>,
+        terminals: Vec<TerminalRead>,
         receivers: &[String],
         named: &[(String, String)],
     ) -> Result<Box<dyn MessageReceiverRead>, String>;
@@ -1211,7 +1212,7 @@ impl ReadProjections<'_> {
         // only what the rows are drawn from.
         let fulfilments = self.fulfilment_list(namespace).await?;
         let mut snapshot = project_ops::RequestSnapshot::new(self.node_id.clone(), namespace);
-        let sessions = crew_sessions::listed(self.lifecycles)?;
+        let sessions = terminal_reads::listed(self.lifecycles)?;
         snapshot.copy(&*self.reads.hosts).await?;
         snapshot.copy(&*self.reads.projects).await?;
         snapshot.copy(&*self.reads.fleet_designations).await?;
@@ -1227,13 +1228,14 @@ impl ReadProjections<'_> {
         project: Option<&str>,
         crew_id: Option<&str>,
         convoy: Option<&str>,
-    ) -> Result<(ViewSnapshot, Vec<CrewSession>, Option<String>, BTreeSet<String>), String> {
+    ) -> Result<(ViewSnapshot, Vec<TerminalRead>, Option<String>, BTreeSet<String>), String> {
         use flotilla_resources::FLEET_DESIGNATION_NAME;
         let scoped = project.is_some() || crew_id.is_some() || convoy.is_some();
         // The crew's convoy is found from its session first: no store relation joins them.
         let crew_convoy = match crew_id.filter(|_| project.is_none()) {
             Some(crew_id) => {
-                let session = crew_sessions::of_crew(self.lifecycles, crew_id)?;
+                let sessions = terminal_reads::named(self.lifecycles, launched(crew_id))?;
+                let session = sessions.iter().find(|session| session.launch.crew_id() == Some(crew_id));
                 let session = session.ok_or_else(|| format!("unknown FLOTILLA_CREW_ID `{crew_id}`"))?;
                 Some(session.convoy().ok_or_else(|| format!("crew identity `{crew_id}` is of no convoy held here"))?.to_owned())
             }
@@ -1260,20 +1262,21 @@ impl ReadProjections<'_> {
         let sessions = if scoped {
             let mut sessions = Vec::new();
             for name in &matching {
-                sessions.extend(crew_sessions::of_convoy(self.lifecycles, name)?);
+                sessions.extend(terminal_reads::of_convoy(self.lifecycles, name)?);
             }
             sessions
         } else {
-            crew_sessions::listed(self.lifecycles)?
+            terminal_reads::listed(self.lifecycles)?
         };
-        let mut host_names = crate::fleet::environment_hosts(self.lifecycles, sessions.iter().map(|session| session.environment()))?
-            .into_values()
-            .collect::<BTreeSet<_>>();
+        let mut host_names =
+            crate::fleet::environment_hosts(self.lifecycles, sessions.iter().map(|session| session.launch.environment.as_str()))?
+                .into_values()
+                .collect::<BTreeSet<_>>();
         let summary = self.host_registry.local_host_summary().await;
         if let Some(host) = summary.environment_id.host_id() {
             host_names.insert(host.to_string());
         }
-        for origin in sessions.iter().filter_map(CrewSession::origin).map(NodeId::new).collect::<BTreeSet<_>>() {
+        for origin in sessions.iter().filter_map(TerminalRead::origin).map(NodeId::new).collect::<BTreeSet<_>>() {
             if let Some(environment) = self.host_registry.environment_id_for_node(&origin).await {
                 if let Some(host) = environment.host_id() {
                     host_names.insert(host.to_string());
@@ -1619,10 +1622,9 @@ impl ReadProjections<'_> {
             })
             .collect();
 
-        let observed_sessions = receivers.sessions();
-        let unclaimed_work =
-            explained_unclaimed_work(&convoy, observed_sessions, |session| crew_sessions::agent_view(self.lifecycles, session));
-        let selected_sessions = crew_sessions::crew(&convoy, observed_sessions);
+        let observed_sessions = receivers.terminals();
+        let unclaimed_work = explained_unclaimed_work(&convoy, observed_sessions);
+        let selected_sessions = terminal_reads::crew(&convoy, observed_sessions);
         // Each queued turn's Message: its delivery evidence says whether the turn arrived.
         let mut queued_messages = BTreeMap::new();
         for message_id in
@@ -1683,7 +1685,7 @@ impl ReadProjections<'_> {
             .filter(|session| session.convoy() == Some(convoy.name()))
             .map(|session| ExplainedCrewDelivery {
                 terminal_condition: crate::terminal_health::condition(session),
-                // #3460, #4795: what keeps a turn from being given: the screen, or its refusals.
+                // #3460, #4795: what keeps a turn from being typed: the screen, or its refusals.
                 obstruction: session.delivery_obstruction(),
                 session: session.name().to_owned(),
                 role: session.role().to_owned(),
@@ -1750,8 +1752,11 @@ impl ReadProjections<'_> {
         // Sessions can predate placement evidence. Include their realized
         // environment hosts, without attributing an unrelated host's failure.
         host_names.extend(
-            crate::fleet::environment_hosts(self.lifecycles, selected_sessions.values().map(|session| session.environment()))?
-                .into_values(),
+            crate::fleet::environment_hosts(
+                self.lifecycles,
+                selected_sessions.values().map(|session| session.launch.environment.as_str()),
+            )?
+            .into_values(),
         );
         warnings.extend(message_controller_warnings(&*self.reads.hosts, namespace, host_names).await?);
         warnings.sort();
@@ -1863,14 +1868,7 @@ impl ReadProjections<'_> {
     }
 }
 
-/// The work of `convoy`'s crews that nothing settles though its agent stopped or idles, `agent` giving
-/// what each session's agent is last known to do.
-pub fn explained_unclaimed_work(
-    convoy: &ConvoyRead,
-    sessions: &[CrewSession],
-    agent: impl Fn(&CrewSession) -> Option<agent_activity::AgentActivityView>,
-) -> Vec<ExplainedUnclaimedWork> {
-    let agent = &agent;
+pub fn explained_unclaimed_work(convoy: &ConvoyRead, sessions: &[TerminalRead]) -> Vec<ExplainedUnclaimedWork> {
     if convoy.is_over() {
         return Vec::new();
     }
@@ -1885,9 +1883,12 @@ pub fn explained_unclaimed_work(
                 let session = sessions.iter().find(|session| session.convoy() == Some(convoy.name()) && session.seats(vessel, role));
                 let evidence = if convoy.work.get(vessel).is_some_and(|work| work.phase == ResourceWorkPhase::Complete) {
                     "work_complete"
-                } else if session.is_some_and(|session| session.state() == CrewState::Stopped) {
+                } else if session.is_some_and(|session| session.state() == TerminalState::Stopped) {
                     "session_stopped"
-                } else if session.is_some_and(|session| session.is_idle(agent(session).as_ref())) {
+                } else if session
+                    .and_then(|session| session.observation.attention.as_ref())
+                    .is_some_and(|attention| attention.state == TerminalAttentionState::Idle)
+                {
                     "turn_idle"
                 } else {
                     return None;
@@ -1977,7 +1978,7 @@ pub fn explain_subject_observation(
     }
 }
 
-/// Gather only the receiver evidence that can affect this convoy: its crews' sessions, and the
+/// Gather only the receiver evidence that can affect this convoy: its terminals, and the
 /// standing role it is the current generation of.
 pub async fn convoy_receiver_evidence(
     loader: &dyn MessageReceiverLoader,
@@ -1988,7 +1989,7 @@ pub async fn convoy_receiver_evidence(
     convoy: &ConvoyRead,
 ) -> Result<(Box<dyn MessageReceiverRead>, Option<ResourceObject<Project>>, BTreeSet<String>), String> {
     let project_name = convoy.launch.project.as_str();
-    let sessions = crew_sessions::of_convoy(lifecycles, convoy.name())?;
+    let terminals = terminal_reads::of_convoy(lifecycles, convoy.name())?;
     // The standing role this convoy is the current generation of: its project's role address is
     // an alias. `convoys` holds the role's live generations.
     let current = convoy
@@ -2001,7 +2002,7 @@ pub async fn convoy_receiver_evidence(
     // its status names.
     let seats = flotilla_resources::convoy_crew_seats(convoy).into_iter().chain(aliases.iter().cloned()).collect::<Vec<_>>();
     let named = flotilla_resources::convoy_seat_turns(convoy);
-    let receivers = loader.load(namespace, convoys.to_vec(), sessions, &seats, &named).await?;
+    let receivers = loader.load(namespace, convoys.to_vec(), terminals, &seats, &named).await?;
     Ok((receivers, project, aliases))
 }
 

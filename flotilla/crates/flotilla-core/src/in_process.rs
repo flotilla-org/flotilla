@@ -15,7 +15,7 @@ use flotilla_observation::sources::{
 };
 use flotilla_provisioning::engine::checkout_actuator::BranchLookupError;
 use flotilla_resources::address::{remote_change_request_subject, same_subject};
-use flotilla_resources::crew_sessions::{self, CrewSession};
+use flotilla_resources::crew_sessions::CrewSession;
 #[cfg(test)]
 use flotilla_resources::ProjectSpec;
 use flotilla_vcs::forge_credentials::{ForgeCredentialRunner, GitHttpCredentials};
@@ -854,6 +854,9 @@ pub struct DaemonState {
     forge_budgets: flotilla_forge_github::forge_budget::ForgeBudgets,
     /// What mints the tokens granted projects' GitHub is read with, once the runtime installs it.
     github_tokens: github_readers::InstalledSource,
+    /// What the fleet charter's repository is fetched with; `None` for the host's own Git
+    /// credentials.
+    charter_git_tokens: Option<Arc<dyn flotilla_vcs::vcs::GitTokens>>,
     /// Set once by the daemon runtime: this daemon's version, start time and blob sync reading.
     local_host_identity: std::sync::OnceLock<local_host::LocalHostIdentity>,
     /// The tables the daemon runtime serves from this host's memory.
@@ -1370,6 +1373,10 @@ impl InProcessDaemon {
         }
         install_engine_port(&resource_reads, Arc::clone(&engine.observations) as Arc<dyn flotilla_store::ServesKinds>)?;
         let github_tokens = Arc::new(std::sync::OnceLock::new());
+        let charter_git_tokens = daemon_config.charter_token_repository()?.map(|repository| {
+            Arc::new(github_readers::CharterGitTokens { repository, source: Arc::clone(&github_tokens) })
+                as Arc<dyn flotilla_vcs::vcs::GitTokens>
+        });
         discovery.observation_credentials.install_readers(Arc::new(github_readers::GrantedGithubReaders::new(
             &resource_reads,
             unaccounted_runner,
@@ -1784,6 +1791,7 @@ impl InProcessDaemon {
             issue_query_port: Arc::clone(&issue_query_port),
             forge_budgets,
             github_tokens,
+            charter_git_tokens,
             local_host_identity: std::sync::OnceLock::new(),
             memory_tables: std::sync::Mutex::new(memory_tables),
             crew_changes,
@@ -2062,7 +2070,13 @@ impl InProcessDaemon {
     pub async fn command_runner_for_session(&self, session: &CrewSession) -> Option<Result<Arc<dyn CommandRunner>, String>> {
         let access = self.ssh_host_vessels.read().expect("SSH host vessels lock poisoned").clone();
         if let Some(runner) = match access {
-            Some(access) => access.runner(session.environment(), session.launch().vessel()).await,
+            Some(access) => {
+                let vessel = match session {
+                    CrewSession::Terminal(session) => session.launch.vessel.as_deref(),
+                    CrewSession::Feeder(feeder) => Some(feeder.launch.vessel.as_str()),
+                };
+                access.runner(session.environment(), vessel).await
+            }
             None => None,
         } {
             return Some(runner);
@@ -2106,6 +2120,7 @@ impl InProcessDaemon {
             .with_forges(forges.into_iter().map(|forge| forge.spec).collect())
             .with_charter_cache(self.charter_cache())
             .with_charter_heads(Arc::clone(&self.charter_heads))
+            .with_git_tokens(self.charter_git_tokens.clone())
             .with_probe(self.discovery.blocking_probe.clone()),
         ))
     }
@@ -2561,7 +2576,7 @@ impl InProcessDaemon {
     /// discovered checkout or a worktree registration.
     pub fn local_charter_vcs(&self) -> Result<Arc<dyn flotilla_vcs::vcs::Vcs>, String> {
         let runner = self.local_command_runner().ok_or("local charter runner unavailable")?;
-        Ok(Arc::new(flotilla_vcs::vcs::FlotillaVcs::object_cache(runner)))
+        Ok(Arc::new(flotilla_vcs::vcs::FlotillaVcs::object_cache(runner).with_tokens(self.charter_git_tokens.clone())))
     }
 
     pub async fn local_vcs_for_checkout(&self, checkout: &Path) -> Result<Arc<dyn flotilla_vcs::vcs::Vcs>, String> {
@@ -4084,7 +4099,7 @@ impl InProcessDaemon {
     /// provider edge charter reconciliation wakes on.
     pub async fn observe_charter_heads(&self) {
         let Some(runner) = self.local_command_runner() else { return };
-        let vcs = flotilla_vcs::vcs::FlotillaVcs::object_cache(runner);
+        let vcs = flotilla_vcs::vcs::FlotillaVcs::object_cache(runner).with_tokens(self.charter_git_tokens.clone());
         for (head, error) in self.charter_heads.observe(&self.charter_cache(), &vcs).await {
             warn!(%head, %error, "a charter source's head could not be observed");
         }
@@ -4991,8 +5006,13 @@ impl InProcessDaemon {
     async fn inspect_session_checkouts(&self, namespace: &str, session: &str) -> Result<(), String> {
         let primitives = self.message_primitives();
         let reads = self.lifecycle_reads();
-        let launch = crew_sessions::launch(reads.as_ref(), session, None)?.ok_or_else(|| format!("no crew session {session} here"))?;
-        let (environment, cwd) = (launch.environment().to_owned(), launch.cwd());
+        let (environment, cwd) = match reads.terminals()?.get(session, None)? {
+            Some(terminal) => (terminal.environment, terminal.cwd),
+            None => {
+                let feeder = reads.feeders()?.get(session)?.ok_or_else(|| format!("no terminal session or feeder {session} here"))?;
+                (feeder.environment, feeder.cwd)
+            }
+        };
         let cwd = std::path::PathBuf::from(cwd);
         let launches = tokio::task::spawn_blocking(carry(move || reads.checkouts()?.in_environment(&environment, None)))
             .await

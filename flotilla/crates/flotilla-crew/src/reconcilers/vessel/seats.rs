@@ -13,8 +13,8 @@ use flotilla_agent::adapter::{seat_members, AgentRequirement, CrewBriefMember, S
 use flotilla_protocol::{agent_choice::fed_shape, LifecycleReading};
 use flotilla_resources::{
     address::artifact_slot_record_name,
-    crew_sessions::CrewState,
     feeder_records::{FeederLaunchRequest, FeederRecord},
+    terminal_reads::TerminalState,
     terminal_records::{launched, TerminalLaunchRequest, TerminalLaunchSource, TerminalRecord},
     terminal_session_name,
     vessel_planning::{Held, HeldKind},
@@ -75,13 +75,13 @@ impl VesselPlanning {
                     }
                     let state = record.state();
                     let stopped = || record.not_running().unwrap_or_else(|| format!("terminal session {terminal_name} stopped"));
-                    if state == CrewState::Failed {
+                    if state == TerminalState::Failed {
                         return Ok(Seated::Failed(stopped()));
                     }
                     // A crew agent that exited or whose launch its pool lost interrupts its work:
                     // its next launch waits for the convoy to record that interruption.
                     let agent = matches!(process.source, CrewSource::Agent { .. });
-                    if state == CrewState::Stopped || (agent && state == CrewState::Lost) {
+                    if state == TerminalState::Stopped || (agent && state == TerminalState::Lost) {
                         if agent {
                             let (active, work_phase) = wanted_running(seating, obj.work(), &process.role, should_start);
                             if !active {
@@ -96,13 +96,13 @@ impl VesselPlanning {
                         return Ok(Seated::Failed(stopped()));
                     }
                     // A tool's launch its pool lost is never revived: the next launch replaces it.
-                    if state == CrewState::Lost {
+                    if state == TerminalState::Lost {
                         if act {
                             self.terminals()?.renew(&terminal_name).map_err(ResourceError::other)?;
                         }
                         return Ok(seating.waiting(format!("terminal session {terminal_name} to relaunch")));
                     }
-                    if state == CrewState::Starting || (should_start && state != CrewState::Running) {
+                    if state == TerminalState::Starting || (should_start && state != TerminalState::Running) {
                         return Ok(seating.waiting(format!("terminal session {terminal_name} to become running")));
                     }
                 }

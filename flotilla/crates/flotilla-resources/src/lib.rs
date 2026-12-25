@@ -4,9 +4,10 @@
 #![allow(clippy::double_must_use)]
 
 pub mod access_delivery;
-pub mod account_access;
 pub mod account_usage;
 pub mod agent_activity;
+pub use agent_activity::{crew_attention, crew_attention_reason};
+pub mod account_access;
 pub mod decision_documents;
 pub use access_delivery::{AccessDelivery, AccessDeliverySpec};
 pub use account_access::{AccountBinding, AccountBindingSpec, AccountProvision, AccountProvisionSpec};
@@ -93,7 +94,6 @@ pub mod image_build_records;
 mod issue;
 pub mod labels;
 pub mod launch_name;
-pub mod launch_observations;
 mod leaf;
 pub mod lifecycle_reads;
 mod manifest_root;
@@ -128,6 +128,7 @@ pub mod standing_roles;
 mod started_convoys;
 pub use started_convoys::{child_ended_key, child_ended_source, outside_session, turn_message_producer_key};
 mod status_patch;
+pub mod terminal_reads;
 pub mod terminal_records;
 #[doc(hidden)]
 pub mod terminal_session;

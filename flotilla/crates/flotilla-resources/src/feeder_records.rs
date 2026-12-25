@@ -7,11 +7,10 @@
 //! segment filled; the thread it serves is its AgentSession's.
 
 use crate::lifecycle_reads::RecordChange;
-use chrono::{DateTime, Utc};
 use flotilla_protocol::LifecycleReading;
 
 pub use crate::clone_records::launched;
-use crate::TerminalBrief;
+use crate::{terminal_reads::TerminalState, TerminalBrief};
 
 /// What the reason of a launch whose feeder exited on its own starts with.
 pub const FEEDER_EXITED: &str = "the feeder exited";
@@ -46,9 +45,7 @@ pub struct FeederRecord {
     /// Its launch name, `<process>#<n>`.
     pub name: String,
     pub home: String,
-    /// The environment it runs in, and that environment's home.
     pub environment: String,
-    pub environment_home: String,
     pub vessel: String,
     pub cwd: String,
     /// Its AgentSession's name, at `home`.
@@ -57,10 +54,6 @@ pub struct FeederRecord {
     pub model: Option<String>,
     pub shape: String,
     pub brief: TerminalBrief,
-    /// When this launch was requested.
-    pub requested_at: DateTime<Utc>,
-    /// When it entered its current state.
-    pub since: DateTime<Utc>,
     pub reading: LifecycleReading,
     /// The harness it ran, fixed when it was realised: absent before.
     pub agent: Option<crate::terminal_records::AgentLaunch>,
@@ -77,6 +70,21 @@ impl FeederRecord {
 
     pub fn is_running(&self) -> bool {
         self.feeder_id().is_some()
+    }
+
+    /// What this launch is doing: a feeder that exited stopped, and one gone with its vessel's
+    /// server was lost.
+    pub fn state(&self) -> TerminalState {
+        match &self.reading {
+            LifecycleReading::Ready { .. } => TerminalState::Running,
+            LifecycleReading::InProgress | LifecycleReading::Retrying { .. } | LifecycleReading::Exhausted { .. } => {
+                TerminalState::Starting
+            }
+            LifecycleReading::Released => TerminalState::Stopped,
+            LifecycleReading::Lost { .. } if self.exited_with(FEEDER_EXITED) => TerminalState::Stopped,
+            LifecycleReading::Lost { .. } => TerminalState::Lost,
+            LifecycleReading::Failed { .. } | LifecycleReading::GaveUp { .. } => TerminalState::Failed,
+        }
     }
 
     /// Whether its feeder exited on its own before its agent did anything.
@@ -125,16 +133,10 @@ pub trait FeederRecords: Send + Sync {
     fn cursor(&self) -> Option<Box<dyn crate::lifecycle_reads::ChangeCursor<RecordChange>>>;
     /// Launch `name` at this home, or a name's newest launch there.
     fn get(&self, name: &str) -> Result<Option<FeederRecord>, String>;
-    /// Launch `name`, or a name's newest launch, held at `home`.
+    /// Launch `name` held at `home`.
     fn at(&self, name: &str, home: &str) -> Result<Option<FeederRecord>, String>;
-    /// Launch `name`, or a name's newest launch, at each home holding it.
-    fn named(&self, name: &str) -> Result<Vec<FeederRecord>, String>;
-    /// Every launch at every home this store holds that can be read.
-    fn every(&self) -> Result<Vec<FeederRecord>, String>;
     /// The launches held for `vessel`, across homes.
     fn of_vessel(&self, vessel: &str) -> Result<Vec<FeederRecord>, String>;
-    /// The launches held for each of `vessels`, across homes, in one read.
-    fn of_vessels(&self, vessels: &[String]) -> Result<Vec<FeederRecord>, String>;
     /// Every launch that runs in environment `environment` at this home and can be read.
     fn of_environment(&self, environment: &str) -> Result<Vec<FeederRecord>, String>;
     /// This home's live launches that can be read.

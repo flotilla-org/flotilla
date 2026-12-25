@@ -19,14 +19,16 @@
 //! shape.
 
 use crate::lifecycle_reads::RecordChange;
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Mutex,
+};
 
 use chrono::{DateTime, Utc};
 use flotilla_protocol::{result_set::CleatEndpoint, ConfiguredResourceLimits, LifecycleReading};
 
 pub use crate::clone_records::launched;
 use crate::{
-    launch_observations::{Observations, Observed},
     ScreenObstruction, Selector, TerminalAttention, TerminalAttentionSource, TerminalAttentionState, TerminalBrief, TerminalOccupancy,
 };
 
@@ -121,6 +123,18 @@ impl TerminalRecord {
         matches!(self.reading, LifecycleReading::Ready { .. })
     }
 
+    /// Why `environment`, the one this launch runs in, cannot serve it, if it cannot: it ended, or
+    /// it is not ready while the launch waits on it. A launch that has itself ended has nothing to
+    /// be served, and an environment with no record here says nothing.
+    pub fn environment_unavailable(&self, environment: Option<&crate::environment_records::EnvironmentRecord>) -> Option<String> {
+        let environment = environment?;
+        let waiting =
+            matches!(self.reading, LifecycleReading::InProgress | LifecycleReading::Retrying { .. } | LifecycleReading::Exhausted { .. });
+        let unavailable = (self.is_running() && environment.reading.ended()) || (waiting && !environment.reading.is_ready());
+        unavailable
+            .then(|| format!("environment {}: {}", environment.name, environment.reading.reason().unwrap_or_else(|| "unavailable".into())))
+    }
+
     /// The harness and model its crew asked for; none for a tool's.
     pub fn selector(&self) -> Option<Selector> {
         match &self.source {
@@ -188,6 +202,22 @@ impl TerminalRecord {
     pub fn launch_number(&self) -> u64 {
         crate::launch_name::LaunchName::number_of(&self.name)
     }
+}
+
+/// Each session's newest launch among `records`, by home and session name: a later launch of a
+/// session at one home replaces an earlier one. Launches at different homes are never compared.
+pub fn newest_launches(records: impl IntoIterator<Item = TerminalRecord>) -> BTreeMap<(String, String), TerminalRecord> {
+    let mut newest = BTreeMap::<(String, String), TerminalRecord>::new();
+    for record in records {
+        let key = (record.home.clone(), record.session_name().to_owned());
+        match newest.get(&key) {
+            Some(held) if held.launch_number() >= record.launch_number() => {}
+            _ => {
+                newest.insert(key, record);
+            }
+        }
+    }
+    newest
 }
 
 /// What a requester asks a launch to run, at this home.
@@ -280,6 +310,12 @@ pub struct TerminalObservation {
     pub occupancy: TerminalOccupancy,
     /// Why its crew cannot reach this daemon, when it cannot (#3618).
     pub daemon_unreachable: Option<String>,
+    /// When the turn this home typed and holds unconfirmed was submitted (#3108).
+    pub delivery_unconfirmed_since: Option<DateTime<Utc>>,
+    /// Why that turn's receipt cannot be confirmed at all, when it cannot.
+    pub delivery_unconfirmable: Option<String>,
+    /// The turns this home offered in a row that the terminal refused untyped (#4795).
+    pub delivery_refusals: Option<crate::DeliveryRefusals>,
 }
 
 impl TerminalObservation {
@@ -287,6 +323,21 @@ impl TerminalObservation {
     /// screen, and identical readings are rate-limited.
     pub fn should_record_attention(&self, incoming: &TerminalAttention) -> bool {
         self.attention.as_ref().is_none_or(|previous| previous.should_replace_with(incoming))
+    }
+
+    /// Whether this says something `before` did not. A screen re-read that confirms the held
+    /// attention moves its `as_of` and says nothing new: readers judging freshness read the held
+    /// `as_of` when they look, at their own deadline, so the confirmation wakes nobody. A hook
+    /// reading is an event of its own, and always says something.
+    fn says_more_than(&self, before: &TerminalObservation) -> bool {
+        match (&self.attention, &before.attention) {
+            (Some(now), Some(then))
+                if now.source == TerminalAttentionSource::Screen && now.source == then.source && now.state == then.state =>
+            {
+                TerminalObservation { attention: before.attention.clone(), ..self.clone() } != *before
+            }
+            _ => self != before,
+        }
     }
 
     /// The current screen obstruction that needs an operator, including input dialogs.
@@ -337,25 +388,91 @@ impl TerminalObservation {
     }
 }
 
-impl Observed for TerminalObservation {
-    /// Whether this says something `before` did not. A screen re-read that confirms the held
-    /// attention moves its `as_of` and says nothing new: readers judging freshness read the held
-    /// `as_of` when they look, at their own deadline, so the confirmation wakes nobody. A hook
-    /// reading is an event of its own, and always says something.
-    fn says_more_than(&self, before: &TerminalObservation) -> bool {
-        match (&self.attention, &before.attention) {
-            (Some(now), Some(then))
-                if now.source == TerminalAttentionSource::Screen && now.source == then.source && now.state == then.state =>
-            {
-                TerminalObservation { attention: before.attention.clone(), ..self.clone() } != *before
-            }
-            _ => self != before,
-        }
+/// This home's observations of its launches, by launch name, held in memory. A change wakes the
+/// readers that subscribed.
+#[derive(Debug)]
+pub struct TerminalObservations {
+    held: Mutex<HashMap<String, TerminalObservation>>,
+    changes: tokio::sync::broadcast::Sender<String>,
+    /// How many times an observation changed since this home started: told and counted together.
+    changed: Mutex<u64>,
+}
+
+impl Default for TerminalObservations {
+    fn default() -> Self {
+        Self { held: Mutex::new(HashMap::new()), changes: tokio::sync::broadcast::channel(256).0, changed: Default::default() }
     }
 }
 
-/// This home's observations of its terminals' launches.
-pub type TerminalObservations = Observations<TerminalObservation>;
+impl TerminalObservations {
+    /// How many times an observation has changed since this home started. Counted after each
+    /// change is in place, so a reader that reads this before the observations sees those changes.
+    pub fn changed(&self) -> u64 {
+        *self.changed.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Tells the subscribers and counts the change as one step: a subscriber that reads the count
+    /// and then drains its receiver has received every change counted, and one woken by the change
+    /// reads a count that holds it.
+    fn noted(&self, name: &str) {
+        let mut changed = self.changed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _ = self.changes.send(name.to_owned());
+        *changed = changed.saturating_add(1);
+    }
+
+    /// What is observed of launch `name`, if anything.
+    pub fn get(&self, name: &str) -> Option<TerminalObservation> {
+        self.lock().get(name).cloned()
+    }
+
+    /// Changes launch `name`'s observation with `change`; a change that says something new wakes
+    /// the subscribers. Whether it did.
+    pub fn update(&self, name: &str, change: impl FnOnce(&mut TerminalObservation)) -> bool {
+        let changed = {
+            let mut held = self.lock();
+            let observation = held.entry(name.to_owned()).or_default();
+            let before = observation.clone();
+            change(observation);
+            observation.says_more_than(&before)
+        };
+        if changed {
+            self.noted(name);
+        }
+        changed
+    }
+
+    /// Changes launch `name`'s observation with `change` only while it is observed: an ended,
+    /// forgotten launch is not observed again. Whether it said something new.
+    pub fn amend(&self, name: &str, change: impl FnOnce(&mut TerminalObservation)) -> bool {
+        let changed = {
+            let mut held = self.lock();
+            let Some(observation) = held.get_mut(name) else { return false };
+            let before = observation.clone();
+            change(observation);
+            observation.says_more_than(&before)
+        };
+        if changed {
+            self.noted(name);
+        }
+        changed
+    }
+
+    /// Forgets launch `name`, which has ended.
+    pub fn forget(&self, name: &str) {
+        if self.lock().remove(name).is_some() {
+            self.noted(name);
+        }
+    }
+
+    /// The launches whose observation changed from now on.
+    pub fn subscribe(&self) -> tokio::sync::broadcast::Receiver<String> {
+        self.changes.subscribe()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, TerminalObservation>> {
+        self.held.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -395,6 +512,13 @@ mod tests {
         let endpoint = running.cleat_endpoint().expect("a running cleat launch has an endpoint");
         assert_eq!(endpoint.session, "terminal-convoy-c-work#12007-coder");
         assert_eq!((endpoint.runtime_root.as_str(), endpoint.daemon.as_str()), ("/var/lib/flotilla/cleat", "default@1"));
+    }
+
+    #[test]
+    fn the_newest_launch_is_judged_within_its_home() {
+        let newest = newest_launches([record("t#9", "a"), record("t#12", "a"), record("t#3", "b")]);
+        assert_eq!(newest[&("a".into(), "t".into())].name, "t#12");
+        assert_eq!(newest[&("b".into(), "t".into())].name, "t#3");
     }
 
     #[test]

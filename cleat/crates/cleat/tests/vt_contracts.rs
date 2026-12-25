@@ -1,6 +1,7 @@
 #[cfg(feature = "ghostty-vt")]
 use cleat::vt::ghostty::GhosttyVtEngine;
-use cleat::vt::{passthrough::PassthroughVtEngine, ClientCapabilities, ColorLevel, ScreenGrid, VtEngine};
+use cleat::vt::{passthrough::PassthroughVtEngine, ClientCapabilities, ColorLevel, VtEngine};
+use cleat_protocol::vt::ScreenGrid;
 
 pub trait EngineFixture {
     type Engine: VtEngine;

@@ -27,7 +27,7 @@ use flotilla_messaging::MessageReceiverSnapshot;
 use flotilla_protocol::{CallerCrew, CommandCaller};
 use flotilla_resources::{
     convoy_reads::{self, ConvoyRead},
-    crew_sessions, Project, StallSupervisor,
+    terminal_reads, Project, StallSupervisor,
 };
 use flotilla_store::{CascadeDeclarations, ConvoyName};
 use flotilla_verbs::{CrewGrant, VerbDeclaration};
@@ -231,13 +231,10 @@ async fn binding(daemon: &InProcessDaemon, crew: &CallerCrew, target: Option<&st
     // crew runs where its vessel is placed, which need not be either's home (#5078).
     let lifecycles = daemon.lifecycle_reads();
     let project = convoy_reads::held(lifecycles.as_ref(), &crew.convoy)?.launch.project;
-    let session = crew_sessions::of_crew(lifecycles.as_ref(), &crew.crew_id)?;
-    let session = session.ok_or_else(|| format!("no session held here runs as crew {}", crew.crew_id))?;
+    let Some(terminal) = crew.terminal_session.as_ref() else { return Ok(None) };
+    let session = terminal_reads::get(lifecycles.as_ref(), terminal)?;
+    let session = session.ok_or_else(|| format!("terminal session {terminal} is not held here"))?;
     let (Some(holder_convoy), Some(work)) = (session.convoy(), session.work()) else { return Ok(None) };
-    // A caller on the host itself states its own seat: one that is not its session's is no binding.
-    if (holder_convoy, session.role()) != (crew.convoy.as_str(), crew.role.as_str()) {
-        return Ok(None);
-    }
     let seat = StallSupervisor { convoy: holder_convoy.into(), vessel: work.into(), role: session.role().into() };
     let projects = reads.listed::<Project>().listed(&crew.namespace).await.map_err(|e| e.to_string())?;
     let convoys = convoy_reads::listed(lifecycles.as_ref())?.convoys;

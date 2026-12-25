@@ -1,10 +1,9 @@
+use cleat_protocol::provider::{TerminalCellFlags as Flags, TerminalCellWidth, TerminalCursorStyle};
 use terminal_screen::*;
-
-use crate::provider::{TerminalCellFlags as Flags, TerminalCellWidth, TerminalCursorStyle};
 
 // Convert full render data without losing styles or physical row metadata.
 // The full render update supplies row metadata and resolved cell styles.
-pub fn grid_from_update(update: crate::provider::TerminalRenderUpdate) -> Result<ScreenGrid, String> {
+pub fn grid_from_update(update: cleat_protocol::provider::TerminalRenderUpdate) -> Result<ScreenGrid, String> {
     let generation = update.render_generation;
     let mut cells = vec![Cell::default(); usize::from(update.cols) * usize::from(update.rows)];
     let mut metadata = vec![RowMetadata::default(); usize::from(update.rows)];
@@ -160,7 +159,7 @@ mod tests {
     // or spill cells into the next row. Generate valid and off-by-one bounds.
     #[test]
     fn provider_row_bounds_are_checked() {
-        use crate::provider::{TerminalRenderCell, TerminalRenderRow, TerminalRenderUpdate, TerminalRenderUpdateOp};
+        use cleat_protocol::provider::{TerminalRenderCell, TerminalRenderRow, TerminalRenderUpdate, TerminalRenderUpdateOp};
         for rows in 1..=3 {
             for cols in 1..=3 {
                 for row in [0, rows - 1, rows, rows + 1] {

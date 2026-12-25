@@ -119,7 +119,7 @@ pub(crate) fn stored_agent(agent: &AgentLaunch) -> StoredAgent {
     }
 }
 
-pub(crate) fn time(at: Timestamp) -> DateTime<Utc> {
+fn time(at: Timestamp) -> DateTime<Utc> {
     at.to_datetime().unwrap_or(DateTime::UNIX_EPOCH)
 }
 

@@ -23,7 +23,7 @@ use flotilla_provisioning::engine::terminal_actuator::{
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
     convoy_reads,
-    lifecycle_reads::{LifecycleReads, TerminalsOnly},
+    lifecycle_reads::LifecycleReads,
     terminal_records::{AgentLaunch, TerminalLaunchFacts, TerminalLaunchSource, TerminalRecord},
     vessel_reads,
     vessel_records::{launched, work_of, VesselRecord},
@@ -53,10 +53,9 @@ use flotilla_agent::adapter::CLAUDE_CODE_SHELL_ENV;
 use flotilla_crew::crew_capabilities::{CardRecords, CardSeat};
 
 /// What one turn's typing into a crew's terminal came to.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TerminalDeliveryOutcome {
-    /// It was refused, taking nothing, for this reason.
-    Deferred(String),
+    Deferred(&'static str),
     Confirmed,
     /// The pool took it; whether the agent does is for its transcript to say.
     Typed,
@@ -300,7 +299,7 @@ pub(super) async fn submit(
                 Some("draft-unavailable") => "composer preparation unavailable; no input sent",
                 _ => "cleat controller is active; no input sent",
             };
-            return Ok(TerminalDeliveryOutcome::Deferred(reason.into()));
+            return Ok(TerminalDeliveryOutcome::Deferred(reason));
         }
         Err(error) => {
             warn!(%session_id, %error, "message write has an ambiguous outcome; holding without resending");
@@ -663,7 +662,7 @@ impl TerminalControllerRuntime {
             .observe(&batch, &*runner, Path::new(&launch.cwd).join(flotilla_agent::process::exit_receipt(&launch.name)), || async {
                 // The batch is every running agent launch in the environment, here.
                 let terminals = self.state.daemon.lifecycle_reads();
-                let terminals = terminals.terminals(TerminalsOnly::EXIT_RECEIPTS)?;
+                let terminals = terminals.terminals()?;
                 Ok(terminals
                     .of_environment(&launch.environment, terminals.home())?
                     .into_iter()
@@ -774,7 +773,7 @@ impl TerminalControllerRuntime {
         let reads = self.state.daemon.lifecycle_reads();
         let sessions = reads.agent_sessions()?;
         let launches = reads
-            .terminals(TerminalsOnly::LAUNCH)?
+            .terminals()?
             .of_vessel(vessel)?
             .into_iter()
             .filter(|record| record.home == launch.home && record.session_name() == launch.session_name())

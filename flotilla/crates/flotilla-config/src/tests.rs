@@ -899,3 +899,39 @@ fn notify_ntfy_is_optional_and_strict() {
     let unnamed = NtfyConfig { person: "robert".into(), url: "https://ntfy".into(), topic: "t".into(), token_file: "t".into() };
     assert!(unnamed.person_name().is_err());
 }
+
+// Behaviour (#5540): `[manifests] git_credential` names the one repository its token is for, and a
+// setting that could not be followed is refused, without repeating a URL that holds a password.
+#[test]
+fn a_charter_is_fetched_with_a_token_only_where_that_can_be_done() {
+    const RELAY: &str = "[relay]\nendpoint = \"https://r.example\"\ninstall_id = \"i\"\nconsumer_token_file = \"/t\"\n";
+    let read = |relay: &str, setting: &str, binding: &str| {
+        let manifests =
+            format!("[manifests]\ndir = \"/d\"\nsource = \"s\"\nreconciler_root = \"h\"\n{setting}\n[manifests.binding]\n{binding}\n");
+        toml::from_str::<DaemonConfig>(&format!("{relay}{manifests}")).expect("daemon.toml").charter_token_repository()
+    };
+    let at = |repo: &str| format!("kind = \"repository\"\nrepo = \"{repo}\"\nbranch = \"main\"");
+    let set = "git_credential = \"flotilla-work\"";
+    for repo in ["https://github.com/acme/fleet", "https://github.com/acme/fleet.git", "https://GitHub.com/acme/fleet/"] {
+        assert_eq!(read(RELAY, set, &at(repo)), Ok(Some("acme/fleet".into())), "{repo}");
+        assert_eq!(read(RELAY, "", &at(repo)), Ok(None), "{repo} without the setting");
+    }
+    for repo in [
+        "git@github.com:acme/fleet.git",
+        "ssh://git@github.com/acme/fleet",
+        "http://github.com/acme/fleet",
+        "https://me:hunter2@github.com/acme/fleet",
+        "https://github.com.example/acme/fleet",
+        "https://forge.example/acme/fleet",
+        "https://github.com/acme",
+        "https://github.com/acme/fleet/tree",
+        "https://github.com/acme/..",
+    ] {
+        let refused = read(RELAY, set, &at(repo)).expect_err(repo);
+        assert!(refused.contains("https://github.com/<owner>/<name>") && !refused.contains("hunter2"), "{refused}");
+    }
+    let refused = read("", set, &at("https://github.com/acme/fleet")).expect_err("no relay");
+    assert!(refused.contains("needs [relay], which this host does not have"), "{refused}");
+    let refused = read(RELAY, set, "kind = \"local_directory\"\ndirectory = \"/fleet\"").expect_err("a directory");
+    assert!(refused.contains("[manifests.binding] of kind \"repository\""), "{refused}");
+}

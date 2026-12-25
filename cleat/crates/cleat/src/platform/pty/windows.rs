@@ -26,9 +26,11 @@ use windows_sys::Win32::{
 };
 
 use super::conpty::{self, ConptyApi, ConptyPreference};
+use cleat_protocol::protocol::{ConptyInfo, ConptyKind};
+
 use crate::{
     platform::ipc::{handle_has_available_bytes, SessionListener, SessionStream},
-    protocol::{ConptyInfo, ConptyKind, SignalTarget},
+    protocol::SignalTarget,
     runtime::{AmbientSessionCoordinates, SessionMetadata, SessionProgram, AMBIENT_COORDINATE_ENV_NAMES},
 };
 
@@ -525,10 +527,9 @@ fn last_error(operation: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{quote_windows_arg, windows_shell_command};
-    use crate::{
-        runtime::{SessionMetadata, TerminalSize},
-        vt::VtEngineKind,
-    };
+    use cleat_protocol::vt::VtEngineKind;
+
+    use crate::runtime::{SessionMetadata, TerminalSize};
 
     // Declared mode's native CreateProcessW block contains only declarations,
     // engine defaults and fresh coordinates; names collide case-insensitively.
@@ -586,7 +587,7 @@ mod tests {
             environment: Vec::new(),
             record: false,
             initial_size: TerminalSize::default(),
-            colors: crate::vt::TerminalColors::default(),
+            colors: cleat_protocol::vt::TerminalColors::default(),
         };
 
         let command = windows_shell_command(&session);

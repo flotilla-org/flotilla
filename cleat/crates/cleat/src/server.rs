@@ -5,6 +5,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+use cleat_protocol::{
+    protocol::{AttachmentIdentity, SessionInfo, SessionStatus},
+    vt::VtEngineKind,
+};
 use http::{Method, StatusCode};
 use serde::de::DeserializeOwned;
 
@@ -14,13 +18,11 @@ use crate::{
         daemon::is_session_daemon_alive,
         ipc::{set_stream_read_timeout, try_connect_session_stream, SessionStream},
     },
-    protocol::{AttachmentIdentity, SessionInfo, SessionStatus},
     runtime::{discoverable_runtime_roots, validate_daemon_name, DaemonCoordinates, RuntimeLayout, TerminalSize},
     session::{
         attach_foreground, attach_packet_foreground, ensure_session_started, run_session_daemon, start_session_in_running_daemon,
         watch_foreground, ForegroundAttach, SessionStartOptions,
     },
-    vt::VtEngineKind,
 };
 
 // A total response deadline, rather than an idle timeout that a trickling peer
@@ -133,14 +135,14 @@ pub struct TransferOptions {
 pub struct DrainGeneration {
     pub name: String,
     pub generation: Option<u64>,
-    pub build: Option<crate::build_info::BuildInfo>,
+    pub build: Option<cleat_protocol::build_info::BuildInfo>,
     pub session_count: usize,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct DrainReport {
     pub changed: bool,
-    pub installed: crate::build_info::BuildInfo,
+    pub installed: cleat_protocol::build_info::BuildInfo,
     pub old: DrainGeneration,
     pub current: DrainGeneration,
     pub warning: Option<String>,
@@ -158,7 +160,7 @@ struct RetirementOutcome {
 pub struct HandoverReport {
     #[serde(flatten)]
     pub drain: DrainReport,
-    pub moved: Vec<crate::protocol::TransferResult>,
+    pub moved: Vec<cleat_protocol::protocol::TransferResult>,
     pub stayed: Vec<HandoverStayed>,
 }
 
@@ -299,7 +301,12 @@ impl SessionService {
     /// Move a live session to the daemon `to` names (Transfer). The source
     /// daemon runs the exchange; the session keeps running throughout.
     #[cfg(unix)]
-    pub fn transfer(&self, id: &str, to: &SessionService, options: TransferOptions) -> Result<crate::protocol::TransferResult, String> {
+    pub fn transfer(
+        &self,
+        id: &str,
+        to: &SessionService,
+        options: TransferOptions,
+    ) -> Result<cleat_protocol::protocol::TransferResult, String> {
         if !self.layout.session_dir(id).exists() {
             return Err(format!("missing session {id}"));
         }
@@ -327,7 +334,7 @@ impl SessionService {
     }
 
     /// Query only the running daemon, without starting one or negotiating packets.
-    pub fn daemon_build_info(&self) -> Result<Option<crate::build_info::BuildInfo>, String> {
+    pub fn daemon_build_info(&self) -> Result<Option<cleat_protocol::build_info::BuildInfo>, String> {
         Ok(self.daemon_build_status()?.build)
     }
 
@@ -447,7 +454,7 @@ impl SessionService {
         recovery.reclaim(&self.layout)?;
         let old_service = Self::new(self.layout.resolved()?);
         let old_status = old_service.daemon_build_status()?;
-        let installed = crate::build_info::BuildInfo::current();
+        let installed = crate::build_info::current();
         if installed.git_sha.is_none() {
             return Err("installed client has no git SHA; rebuild with revision metadata before draining".into());
         }
@@ -683,7 +690,7 @@ impl SessionService {
             SessionStartOptions {
                 record,
                 initial_size,
-                colors: crate::vt::TerminalColors::default(),
+                colors: cleat_protocol::vt::TerminalColors::default(),
                 tags: Vec::new(),
                 environment_policy: crate::runtime::ChildEnvironmentPolicy::Inherit,
                 environment: Vec::new(),
@@ -739,7 +746,7 @@ impl SessionService {
             argv: session.argv,
             tags: session.tags,
             status: SessionStatus::Detached,
-            screen_activity: crate::protocol::ScreenActivity::Stable,
+            screen_activity: cleat_protocol::screen_activity::ScreenActivity::Stable,
             stable_since: None,
             last_output_at: None,
             controller: None,
@@ -776,7 +783,7 @@ impl SessionService {
                 continue;
             }
             let pid_before = daemon_service.registered_daemon_pid();
-            match daemon_service.http_json::<_, crate::protocol::InspectResult>(
+            match daemon_service.http_json::<_, cleat_protocol::protocol::InspectResult>(
                 id,
                 Method::GET,
                 &format!("/sessions/{}", crate::session_name::path_segment(id)),
@@ -964,7 +971,7 @@ impl SessionService {
             // Shutdown polling must never auto-start the daemon it is waiting on.
             if !self.layout.session_dir(id).exists()
                 || self
-                    .http_json::<_, crate::protocol::InspectResult>(
+                    .http_json::<_, cleat_protocol::protocol::InspectResult>(
                         id,
                         Method::GET,
                         &format!("/sessions/{}", crate::session_name::path_segment(id)),
@@ -1214,7 +1221,7 @@ impl SessionService {
                     argv: session.argv,
                     tags: session.tags,
                     status: SessionStatus::Attached,
-                    screen_activity: crate::protocol::ScreenActivity::Stable,
+                    screen_activity: cleat_protocol::screen_activity::ScreenActivity::Stable,
                     stable_since: None,
                     last_output_at: None,
                     controller: None,
@@ -1238,7 +1245,7 @@ impl SessionService {
                 &self.layout,
                 &info.id,
                 options.identity,
-                crate::packet::ChannelRole::Controller,
+                cleat_protocol::packet::ChannelRole::Controller,
                 options.strict,
                 options.take,
             )?
@@ -1254,14 +1261,14 @@ impl SessionService {
         if vt_engine == VtEngineKind::Passthrough.as_str() {
             watch_foreground(&self.layout, id, identity)
         } else {
-            attach_packet_foreground(&self.layout, id, identity, crate::packet::ChannelRole::Watcher, false, false)
+            attach_packet_foreground(&self.layout, id, identity, cleat_protocol::packet::ChannelRole::Watcher, false, false)
         }
     }
 
     pub fn connect_packets(
         &self,
         id: &str,
-    ) -> Result<(crate::packet::PacketClient<SessionStream>, crate::packet::DirectorySnapshot), String> {
+    ) -> Result<(cleat_protocol::packet::PacketClient<SessionStream>, cleat_protocol::packet::DirectorySnapshot), String> {
         if !self.layout.session_dir(id).exists() {
             return Err(format!("missing session {id}"));
         }
@@ -1277,7 +1284,7 @@ impl SessionService {
     pub fn connect_directory(
         &self,
         selectors: &[String],
-    ) -> Result<(crate::packet::PacketClient<SessionStream>, crate::packet::DirectorySnapshot), String> {
+    ) -> Result<(cleat_protocol::packet::PacketClient<SessionStream>, cleat_protocol::packet::DirectorySnapshot), String> {
         let (client, directory, _) = self.connect_subscription(selectors, None, false, false)?;
         Ok((client, directory))
     }
@@ -1286,7 +1293,7 @@ impl SessionService {
         &self,
         selectors: &[String],
         stable_threshold: Duration,
-    ) -> Result<(crate::packet::PacketClient<SessionStream>, crate::packet::ActivitySnapshot), String> {
+    ) -> Result<(cleat_protocol::packet::PacketClient<SessionStream>, cleat_protocol::packet::ActivitySnapshot), String> {
         if stable_threshold.is_zero() {
             return Err("screen activity stability threshold must be greater than zero".to_string());
         }
@@ -1302,13 +1309,13 @@ impl SessionService {
 
     /// Subscribe to session-attributed store snapshots on the activity event path.
     /// An initial ProgramStatusChanged event is sent for every selected session.
-    pub fn connect_program_status(&self, selectors: &[String]) -> Result<crate::packet::PacketClient<SessionStream>, String> {
+    pub fn connect_program_status(&self, selectors: &[String]) -> Result<cleat_protocol::packet::PacketClient<SessionStream>, String> {
         let (client, _, _) = self.connect_subscription(selectors, None, true, false)?;
         Ok(client)
     }
 
     /// Subscribe to role changes and status snapshots, including their initial values.
-    pub fn connect_recognizer(&self, selectors: &[String]) -> Result<crate::packet::PacketClient<SessionStream>, String> {
+    pub fn connect_recognizer(&self, selectors: &[String]) -> Result<cleat_protocol::packet::PacketClient<SessionStream>, String> {
         let (client, _, _) = self.connect_subscription(selectors, None, true, true)?;
         Ok(client)
     }
@@ -1320,7 +1327,11 @@ impl SessionService {
         program_status: bool,
         recognizer_roles: bool,
     ) -> Result<
-        (crate::packet::PacketClient<SessionStream>, crate::packet::DirectorySnapshot, Option<crate::packet::ActivitySnapshot>),
+        (
+            cleat_protocol::packet::PacketClient<SessionStream>,
+            cleat_protocol::packet::DirectorySnapshot,
+            Option<cleat_protocol::packet::ActivitySnapshot>,
+        ),
         String,
     > {
         crate::session::ensure_daemon_started(&self.layout)?;
@@ -1350,27 +1361,36 @@ impl SessionService {
         }
         let _ = response.write_output_warning(&mut std::io::stderr());
 
-        let mut client = crate::packet::PacketClient::new(stream);
+        let mut client = cleat_protocol::packet::PacketClient::new(stream);
         let hello = client.read_frame().map_err(|err| format!("read packet hello: {err}"))?;
-        if hello.channel != crate::packet::CHANNEL_CONTROL || hello.msg_type != crate::packet::MSG_CONTROL_HELLO {
+        if hello.channel != cleat_protocol::packet::CHANNEL_CONTROL || hello.msg_type != cleat_protocol::packet::MSG_CONTROL_HELLO {
             return Err("packet stream did not start with control hello".to_string());
         }
-        let hello = hello.decode::<crate::packet::ControlHello>().map_err(|err| format!("decode packet hello: {err}"))?;
+        let hello = hello.decode::<cleat_protocol::packet::ControlHello>().map_err(|err| format!("decode packet hello: {err}"))?;
         if !hello.compatible_with_current() {
             return Err(format!("unsupported packet protocol version {}", hello.version));
         }
 
         let directory = client.read_frame().map_err(|err| format!("read packet directory: {err}"))?;
-        if directory.channel != crate::packet::CHANNEL_CONTROL || directory.msg_type != crate::packet::MSG_CONTROL_DIRECTORY_SNAPSHOT {
+        if directory.channel != cleat_protocol::packet::CHANNEL_CONTROL
+            || directory.msg_type != cleat_protocol::packet::MSG_CONTROL_DIRECTORY_SNAPSHOT
+        {
             return Err("packet stream did not send a directory snapshot after hello".to_string());
         }
-        let directory = directory.decode::<crate::packet::DirectorySnapshot>().map_err(|err| format!("decode packet directory: {err}"))?;
+        let directory =
+            directory.decode::<cleat_protocol::packet::DirectorySnapshot>().map_err(|err| format!("decode packet directory: {err}"))?;
         let activity = if screen_activity_stable_ms.is_some() {
             let frame = client.read_frame().map_err(|err| format!("read packet activity snapshot: {err}"))?;
-            if frame.channel != crate::packet::CHANNEL_CONTROL || frame.msg_type != crate::packet::MSG_CONTROL_ACTIVITY_SNAPSHOT {
+            if frame.channel != cleat_protocol::packet::CHANNEL_CONTROL
+                || frame.msg_type != cleat_protocol::packet::MSG_CONTROL_ACTIVITY_SNAPSHOT
+            {
                 return Err("packet stream did not send an activity snapshot after the directory".to_string());
             }
-            Some(frame.decode::<crate::packet::ActivitySnapshot>().map_err(|err| format!("decode packet activity snapshot: {err}"))?)
+            Some(
+                frame
+                    .decode::<cleat_protocol::packet::ActivitySnapshot>()
+                    .map_err(|err| format!("decode packet activity snapshot: {err}"))?,
+            )
         } else {
             None
         };
@@ -1390,7 +1410,7 @@ impl SessionService {
         self.http_json(id, Method::GET, &format!("/sessions/{}/screen{query}", crate::session_name::path_segment(id)), &())
     }
 
-    pub fn inspect(&self, id: &str) -> Result<crate::protocol::InspectResult, String> {
+    pub fn inspect(&self, id: &str) -> Result<cleat_protocol::protocol::InspectResult, String> {
         if !self.layout.session_dir(id).exists() {
             return Err(format!("missing session {id}"));
         }
@@ -1666,7 +1686,7 @@ fn sweep_dead_daemon_sessions(layout: &RuntimeLayout, err: String) -> Result<Vec
             argv: None,
             tags: Vec::new(),
             status: SessionStatus::Detached,
-            screen_activity: crate::protocol::ScreenActivity::Stable,
+            screen_activity: cleat_protocol::screen_activity::ScreenActivity::Stable,
             stable_since: None,
             last_output_at: None,
             controller: None,
@@ -1737,7 +1757,7 @@ fn parse_vt_engine_kind(s: &str) -> VtEngineKind {
     }
 }
 
-fn session_info_from_inspect(result: crate::protocol::InspectResult, status: SessionStatus) -> SessionInfo {
+fn session_info_from_inspect(result: cleat_protocol::protocol::InspectResult, status: SessionStatus) -> SessionInfo {
     SessionInfo {
         id: result.session.id,
         vt_engine: parse_vt_engine_kind(&result.session.vt_engine),
@@ -1758,11 +1778,11 @@ fn session_info_from_inspect(result: crate::protocol::InspectResult, status: Ses
     }
 }
 
-fn has_controller_attachment(attachments: &[crate::protocol::AttachmentInspect]) -> bool {
+fn has_controller_attachment(attachments: &[cleat_protocol::protocol::AttachmentInspect]) -> bool {
     attachments.iter().any(|attachment| attachment.role == "controller")
 }
 
-fn controller_identity(attachments: &[crate::protocol::AttachmentInspect]) -> Option<AttachmentIdentity> {
+fn controller_identity(attachments: &[cleat_protocol::protocol::AttachmentInspect]) -> Option<AttachmentIdentity> {
     attachments.iter().find(|attachment| attachment.role == "controller").map(|attachment| attachment.identity.clone())
 }
 
@@ -1994,7 +2014,7 @@ mod tests {
         listener.set_nonblocking(true).unwrap();
         let (stop, stopped) = mpsc::channel();
         let daemon = thread::spawn(move || {
-            let live: crate::protocol::InspectResult = serde_json::from_value(serde_json::json!({
+            let live: cleat_protocol::protocol::InspectResult = serde_json::from_value(serde_json::json!({
                 "session": {"id": "alpha", "state": "detached", "vt_engine": "passthrough"},
                 "terminal": {"rows": 24, "cols": 80},
                 "process": {"leader_pid": 1},

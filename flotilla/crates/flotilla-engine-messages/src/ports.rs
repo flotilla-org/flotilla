@@ -18,9 +18,7 @@ use flotilla_address::{Address, Condition, Kind};
 use flotilla_protocol::LeafAddress;
 use flotilla_resources::{
     convoy_records::ConvoyRecord,
-    crew_role_address,
-    crew_sessions::{self, CrewLaunch},
-    evaluate_leaf,
+    crew_role_address, evaluate_leaf,
     feeder_records::FeederRecord,
     lifecycle_reads::{record_codes, LifecycleReads, RecordSet},
     terminal_records::TerminalRecord,
@@ -40,8 +38,6 @@ use super::{
 #[derive(Debug, Clone)]
 pub struct RoleHolder {
     pub launch: HeldLaunch,
-    /// The convoy it is crew of.
-    pub convoy: String,
     pub inboxes: BTreeSet<Address>,
 }
 
@@ -52,6 +48,8 @@ pub enum HeldLaunch {
     Terminal {
         /// Its running launch, as the engine holds it.
         launch: Box<TerminalRecord>,
+        /// The vessel launch it is held for.
+        holder: Box<VesselRecord>,
         session_id: String,
     },
     /// A feeder of its vessel's Fearnought server, given runs (`fearnought`).
@@ -59,15 +57,6 @@ pub enum HeldLaunch {
 }
 
 impl HeldLaunch {
-    /// Running launch `launch`; none where it does not run.
-    fn of(launch: &CrewLaunch) -> Option<Self> {
-        let session_id = launch.identity()?.to_owned();
-        match (launch.terminal(), launch.feeder()) {
-            (Some(terminal), _) => Some(Self::Terminal { launch: Box::new(terminal.clone()), session_id }),
-            (None, feeder) => feeder.cloned().map(Box::new).map(Self::Feeder),
-        }
-    }
-
     /// The session's name, which its launches share.
     pub fn session(&self) -> &str {
         match self {
@@ -98,30 +87,6 @@ impl HeldLaunch {
         match self {
             Self::Terminal { session_id, .. } => session_id,
             Self::Feeder(launch) => &launch.name,
-        }
-    }
-
-    /// The vessel launch it is held for.
-    pub fn vessel(&self) -> Option<&str> {
-        match self {
-            Self::Terminal { launch, .. } => launch.vessel.as_deref(),
-            Self::Feeder(launch) => Some(&launch.vessel),
-        }
-    }
-
-    /// The role it is crew in.
-    pub fn role(&self) -> &str {
-        match self {
-            Self::Terminal { launch, .. } => &launch.role,
-            Self::Feeder(launch) => launch.role().unwrap_or_default(),
-        }
-    }
-
-    /// The pool session it is typed into; none where it is given its turns another way.
-    pub fn typed_into(&self) -> Option<&str> {
-        match self {
-            Self::Terminal { session_id, .. } => Some(session_id),
-            Self::Feeder(_) => None,
         }
     }
 
@@ -202,27 +167,37 @@ fn route_over(
     roles: &FleetRoles,
     sessions: Option<BTreeSet<String>>,
 ) -> Result<Routed, String> {
+    let (terminals, feeders) = (reads.terminals()?, reads.feeders().ok());
     let unread = Unread(reads);
-    let launches = match sessions {
-        None => crew_sessions::live_launches(reads)?,
-        Some(sessions) => {
-            let mut launches = Vec::new();
-            for session in sessions {
-                launches.extend(unread.passed(&session, crew_sessions::launch(reads, &session, None))?.flatten());
+    let mut launches = Vec::new();
+    match sessions {
+        None => {
+            launches.extend(terminals.live()?.into_iter().map(|launch| Session::Terminal(Box::new(launch))));
+            if let Some(feeders) = feeders {
+                launches.extend(feeders.live()?.into_iter().map(|launch| Session::Feeder(Box::new(launch))));
             }
-            launches
         }
-    };
+        Some(sessions) => {
+            for session in sessions {
+                let terminal = terminals.get(&session, None);
+                launches.extend(unread.passed(&session, terminal)?.flatten().map(|launch| Session::Terminal(Box::new(launch))));
+                if let Some(feeders) = feeders {
+                    let feeder = feeders.get(&session);
+                    launches.extend(unread.passed(&session, feeder)?.flatten().map(|launch| Session::Feeder(Box::new(launch))));
+                }
+            }
+        }
+    }
     let mut routed = Routed::default();
-    for launch in launches.into_iter().filter(CrewLaunch::is_agent) {
-        let (Some(held), Some(vessel)) = (HeldLaunch::of(&launch), launch.vessel()) else { continue };
-        let Some(holder) = reads.joins()?.read(reads, |joins| joins.holder(vessel, launch.home()).cloned())? else { continue };
+    for launch in launches {
+        let Some(running) = launch.running() else { continue };
+        let Some(holder) = reads.joins()?.read(reads, |joins| joins.holder(&running.vessel, &running.home).cloned())? else { continue };
         routed.candidates.push(RoutedSession {
-            session: launch.session().to_owned(),
+            session: running.session.clone(),
             convoy: holder.convoy.clone(),
-            role: launch.role().to_owned(),
+            role: running.role.clone(),
         });
-        let Some(addresses) = unread.passed(launch.session(), addresses(reads, homes, &holder, &launch))? else { continue };
+        let Some(addresses) = unread.passed(&running.session, addresses(reads, homes, &holder, &running))? else { continue };
         let mut inboxes = BTreeSet::new();
         for address in addresses {
             match roles.inbox(&address) {
@@ -230,9 +205,17 @@ fn route_over(
                 Err(error) => tracing::debug!(%address, %error, "role holds no engine inbox"),
             }
         }
-        if !inboxes.is_empty() {
-            routed.holders.push(RoleHolder { launch: held, convoy: holder.convoy, inboxes });
+        if inboxes.is_empty() {
+            continue;
         }
+        let launch = match launch {
+            Session::Terminal(launch) => {
+                let session_id = launch.session_id().unwrap_or_default().to_owned();
+                HeldLaunch::Terminal { launch, holder: Box::new(holder), session_id }
+            }
+            Session::Feeder(launch) => HeldLaunch::Feeder(launch),
+        };
+        routed.holders.push(RoleHolder { launch, inboxes });
     }
     Ok(routed)
 }
@@ -247,7 +230,7 @@ impl Unread<'_> {
             Ok(found) => return Ok(Some(found)),
             Err(error) => error,
         };
-        let sets = [RecordSet::Convoys, RecordSet::Vessels, RecordSet::CrewSessions];
+        let sets = [RecordSet::Convoys, RecordSet::Vessels, RecordSet::Terminals, RecordSet::Feeders];
         if self.0.unreadable(&record_codes(self.0, &sets))?.is_empty() {
             return Err(error);
         }
@@ -261,25 +244,69 @@ fn addresses(
     reads: &dyn LifecycleReads,
     homes: &BTreeSet<String>,
     holder: &VesselRecord,
-    running: &CrewLaunch,
+    running: &SeatLaunch,
 ) -> Result<Vec<String>, String> {
     let Some(convoy) = reads.convoys()?.get(&holder.convoy, Some(&holder.convoy_home))? else { return Ok(Vec::new()) };
     let mut addresses = Vec::new();
     let work = holder.work();
-    if convoy.ended.is_none() && sole_live(&seat_launches(reads, homes, &convoy.name, &convoy.home, work, running.role())?, running) {
+    if convoy.ended.is_none() && sole_live(&seat_launches(reads, homes, &convoy.name, &convoy.home, work, &running.role)?, running) {
         // A standing generation's record name holds `/`; the address escapes it.
-        addresses.push(crew_role_address(&convoy.project, &convoy.name, work, running.role()));
+        addresses.push(crew_role_address(&convoy.project, &convoy.name, work, &running.role));
     }
     if standing_holder(reads, homes, &convoy, running)? {
-        addresses.push(format!("{}/{}", convoy.project, running.role()));
+        addresses.push(format!("{}/{}", convoy.project, running.role));
     }
     Ok(addresses)
 }
 
-/// Whether `launch` is the one agent's launch among `launches` that has not ended.
-fn sole_live(launches: &[CrewLaunch], launch: &CrewLaunch) -> bool {
-    let mut live = launches.iter().filter(|other| other.is_agent() && !other.reading().ended());
-    live.next().is_some_and(|only| only.name() == launch.name() && only.home() == launch.home()) && live.next().is_none()
+/// A crew session's launch at this home, as routing reads it.
+enum Session {
+    Terminal(Box<TerminalRecord>),
+    Feeder(Box<FeederRecord>),
+}
+
+impl Session {
+    /// What routing reads of a running agent's launch aboard a vessel; none for a tool's, one
+    /// that is not running and one held for no vessel.
+    fn running(&self) -> Option<SeatLaunch> {
+        match self {
+            Self::Terminal(launch) if launch.is_agent() && launch.session_id().is_some() => Some(SeatLaunch {
+                session: launch.session_name().to_owned(),
+                name: launch.name.clone(),
+                home: launch.home.clone(),
+                vessel: launch.vessel.clone()?,
+                role: launch.role.clone(),
+                live: true,
+            }),
+            Self::Feeder(launch) if launch.is_running() => Some(SeatLaunch {
+                session: flotilla_resources::feeder_records::launched(&launch.name).to_owned(),
+                name: launch.name.clone(),
+                home: launch.home.clone(),
+                vessel: launch.vessel.clone(),
+                role: launch.role()?.to_owned(),
+                live: true,
+            }),
+            _ => None,
+        }
+    }
+}
+
+/// One crew launch of a seat: a terminal's or a feeder's.
+#[derive(Debug, Clone)]
+pub(crate) struct SeatLaunch {
+    pub session: String,
+    pub name: String,
+    pub home: String,
+    pub vessel: String,
+    pub role: String,
+    /// An agent's launch that has not ended.
+    pub live: bool,
+}
+
+/// Whether `launch` is the one live launch among `launches`.
+fn sole_live(launches: &[SeatLaunch], launch: &SeatLaunch) -> bool {
+    let mut live = launches.iter().filter(|other| other.live);
+    live.next().is_some_and(|only| only.name == launch.name && only.home == launch.home) && live.next().is_none()
 }
 
 /// Whether `launch`, crew of `convoy`, holds its project's role named as its own: `convoy` is a
@@ -289,10 +316,10 @@ fn standing_holder(
     reads: &dyn LifecycleReads,
     homes: &BTreeSet<String>,
     convoy: &ConvoyRecord,
-    launch: &CrewLaunch,
+    launch: &SeatLaunch,
 ) -> Result<bool, String> {
     let declared = convoy.admission.ensure_admission.as_ref();
-    if !declared.is_some_and(|ensure| ensure.project_ref == convoy.project && ensure.role == launch.role()) {
+    if !declared.is_some_and(|ensure| ensure.project_ref == convoy.project && ensure.role == launch.role) {
         return Ok(false);
     }
     let convoys = reads.convoys()?;
