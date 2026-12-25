@@ -133,7 +133,7 @@ pub async fn convoy_explain_surfaces_queued_turn_age_and_blocker() {
     assert_eq!(turns[0].queued_at, queued_at.to_rfc3339());
     assert_eq!(turns[0].age_seconds, 601);
     assert!(turns[0].overdue);
-    assert_eq!(turns[0].blocking_reason, "terminal session unavailable");
+    assert_eq!(turns[0].blocking_reason, "crew session unavailable");
 }
 
 pub async fn convoy_explain_refuses_multiple_terminal_generations() {
