@@ -270,6 +270,9 @@ struct LeafSubscriptionTableInner {
     decisions: crate::decision_log::DecisionLog,
     supervisor_context: Mutex<HashMap<stalls::SupervisorContextKey, String>>,
     operator_told: Mutex<stalls::OperatorTold>,
+    /// The namespaces whose open stalls are noted again since the start. Held while a stall's
+    /// durable record and its note are written or withdrawn, so neither is read without the other.
+    stall_records: Mutex<HashSet<String>>,
     #[cfg(test)]
     snapshot_loads: AtomicUsize,
     #[cfg(test)]
@@ -391,6 +394,7 @@ impl LeafSubscriptionTable {
                 decisions: Default::default(),
                 supervisor_context: Default::default(),
                 operator_told: Default::default(),
+                stall_records: Default::default(),
                 #[cfg(test)]
                 snapshot_loads: AtomicUsize::new(0),
                 #[cfg(test)]

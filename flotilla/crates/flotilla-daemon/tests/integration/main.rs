@@ -41,6 +41,7 @@ mod project_rekey;
 mod reconciled_remote_turn;
 mod restored_homes;
 mod session_logs;
+mod stalls_over_restarts;
 mod stalls_to_people;
 mod standing_rolls;
 mod standing_two_homes;

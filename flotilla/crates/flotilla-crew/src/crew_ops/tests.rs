@@ -77,10 +77,14 @@ impl WorkCredentialReconciler for StagingProbe {
         let convoy = convoy_reads::held(self.convoys.as_ref(), launch).expect("convoy");
         // The coder's work is reopened first: its home notes the resume it is staging for. A
         // stalled coder's seat reads as its stall, which a turn that is not guidance leaves, and
-        // staging for another seat in the environment finds it so.
+        // staging for another seat in the environment finds it so. A supervisor in another convoy is
+        // told of a stall before the coder's seat notes it.
         let coder = &convoy.crew["work"]["coder"];
+        let resumed = |convoy: &ConvoyRead| convoy.crew.values().flat_map(|crew| crew.values()).any(|seat| seat.resume_brief_id.is_some());
+        let listed = convoy_reads::listed(self.convoys.as_ref()).expect("convoys").convoys;
+        let supervising = listed.iter().any(|other| other.name() != launch && resumed(other));
         assert!(
-            coder.phase == CrewWorkPhase::Stalled || (coder.task_assigned && coder.resume_brief_id.is_some()),
+            supervising || coder.phase == CrewWorkPhase::Stalled || (coder.task_assigned && coder.resume_brief_id.is_some()),
             "staging follows the noted reopen: {coder:?}"
         );
         self.calls.fetch_add(1, Ordering::SeqCst);

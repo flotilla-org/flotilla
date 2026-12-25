@@ -1055,17 +1055,15 @@ impl CrewService {
                     return Err(format!("promise `{id}` is already terminal"));
                 }
                 if promise.source != PromiseSource::Crew || !promise.submissions.is_empty() {
-                    self.note(
-                        name,
-                        &NotePatch::StallCrew {
-                            vessel: context.vessel.clone(),
-                            role: context.caller_role.clone(),
-                            at: self.clock.now(),
-                            reason: flotilla_protocol::StallReason::Decision,
-                            proposed_disposition: Some(flotilla_protocol::StallProposedDisposition::ReduceScope),
-                            message: format!("retraction-proposed: promise `{id}` ({:?}): {reason}", promise.source),
-                        },
-                    )?;
+                    let declared = NotePatch::StallCrew {
+                        vessel: context.vessel.clone(),
+                        role: context.caller_role.clone(),
+                        at: self.clock.now(),
+                        reason: flotilla_protocol::StallReason::Decision,
+                        proposed_disposition: Some(flotilla_protocol::StallProposedDisposition::ReduceScope),
+                        message: format!("retraction-proposed: promise `{id}` ({:?}): {reason}", promise.source),
+                    };
+                    off_frame(|| self.leaf_subscriptions.declare_stall(namespace, name, &declared)).await?;
                     return Ok(());
                 }
                 PromiseOperation::Retract { id, reason }
@@ -1166,19 +1164,15 @@ impl CrewService {
         if !matches!(phase, Some(CrewWorkPhase::Working | CrewWorkPhase::Stalled)) {
             return Err("only working crew can declare a stall".to_string());
         }
-        self.note(
-            &context.convoy,
-            &NotePatch::StallCrew {
-                vessel: context.vessel.clone(),
-                role: context.caller_role.clone(),
-                at: flotilla_resources::clock::now(),
-                reason,
-                proposed_disposition,
-                message,
-            },
-        )
-        .map(|_| ())
-        .map_err(|error| error.to_string())
+        let declared = NotePatch::StallCrew {
+            vessel: context.vessel.clone(),
+            role: context.caller_role.clone(),
+            at: flotilla_resources::clock::now(),
+            reason,
+            proposed_disposition,
+            message,
+        };
+        off_frame(|| self.leaf_subscriptions.declare_stall(&context.namespace, &context.convoy, &declared)).await
     }
 
     pub async fn supervise(&self, request: CrewSupervisionRequest<'_>, catalog: &CascadeCatalog) -> Result<CommandValue, String> {
@@ -1186,6 +1180,7 @@ impl CrewService {
         if message.trim().is_empty() {
             return Err("crew supervision requires a non-empty message".to_string());
         }
+        off_frame(|| self.leaf_subscriptions.restore_stalls(namespace)).await?;
         let convoy = self.convoy(convoy_name)?;
         if let Some(principal) = principal.filter(|_| {
             convoy.notes.stalls.naming(vessel, role).is_none()
@@ -1990,6 +1985,8 @@ impl CrewService {
         if prompt.trim().is_empty() {
             return Err("convoy resume requires a non-empty prompt".to_string());
         }
+        // A stall noted again after its answer would hold the crew it let go.
+        off_frame(|| self.leaf_subscriptions.restore_stalls(namespace)).await?;
         let message_lock = self.convoy_message_lock(namespace, name).await;
         let _message_guard = message_lock.lock().await;
         self.convoy_resume_with_sender_locked(namespace, name, prompt, target, attribution, intent).await
@@ -2515,7 +2512,7 @@ impl CrewService {
             request.source, request.vessel, request.role, request.convoy
         );
         if let Party::Seat { convoy, role, .. } = &request.sender {
-            match self.stall_sender_seat(convoy, role, &evidence).await {
+            match self.stall_sender_seat(&request.namespace, convoy, role, &evidence).await {
                 Ok(()) => return reason,
                 Err(error) => warn!(%convoy, %role, %error, "an undeliverable turn's sender could not stall; telling the operator"),
             }
@@ -2542,7 +2539,7 @@ impl CrewService {
     }
 
     /// Stalls the working seat of `role` in convoy `convoy`, with `evidence` as its report.
-    async fn stall_sender_seat(&self, convoy: &str, role: &str, evidence: &str) -> Result<(), String> {
+    async fn stall_sender_seat(&self, namespace: &str, convoy: &str, role: &str, evidence: &str) -> Result<(), String> {
         let sender = self.convoy(convoy)?;
         if sender.is_over() {
             return Err("its convoy has ended".into());
@@ -2562,7 +2559,7 @@ impl CrewService {
             proposed_disposition: None,
             message: evidence.to_owned(),
         };
-        self.note(convoy, &stalled).map(|_| ()).map_err(|error| error.to_string())
+        off_frame(|| self.leaf_subscriptions.declare_stall(namespace, convoy, &stalled)).await
     }
 
     /// Tells the operator of `request`'s convoy's project that its turn cannot be delivered, once
