@@ -192,6 +192,24 @@ fn check_config_refuses_as_a_start_refuses() {
     assert!(accepted.status.success(), "{accepted:?}");
 }
 
+// A charter that could not be fetched as `git_credential` says (#5540) is refused by the check and
+// by a start in the same words, before the start writes a store.
+#[test]
+fn a_charter_credential_that_cannot_be_used_is_refused_before_anything_is_written() {
+    let host = Host::new();
+    host.daemon_toml(
+        "[manifests]\ndir = \"/charter\"\nsource = \"s\"\nreconciler_root = \"h\"\ngit_credential = \"flotilla-work\"\n\
+         [manifests.binding]\nkind = \"repository\"\nrepo = \"https://github.com/acme/fleet\"\nbranch = \"main\"\n",
+    );
+    for arguments in [&["--check-config"][..], &["--timeout", "1"]] {
+        let refused = host.flotillad(arguments);
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        let refusal = String::from_utf8(refused.stderr).expect("UTF-8 error");
+        assert!(refusal.contains("needs [relay], which this host does not have"), "{refusal}");
+    }
+    assert!(host.store().is_empty(), "the refused start wrote a store");
+}
+
 // A host names its fleet (#4980): without the key, the check and a start each refuse, saying the
 // key is missing, and the start writes no store.
 #[test]

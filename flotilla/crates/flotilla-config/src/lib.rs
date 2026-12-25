@@ -806,6 +806,53 @@ pub struct ResourceManifestsConfig {
     pub source: String,
     /// Stable Host resource name of the sole daemon allowed to reconcile it.
     pub reconciler_root: String,
+    /// What Git signs in to `binding`'s repository with (#5540). Absent, whatever this host's Git
+    /// has; it is said here because the charter is what declares credentials and grants.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git_credential: Option<ManifestGitCredential>,
+}
+
+/// `[manifests] git_credential`.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum ManifestGitCredential {
+    /// A GitHub App token minted by flotilla.work for this host's `[relay]` install, which reads
+    /// the bound repository alone. This host's own Git credentials are never tried.
+    FlotillaWork,
+}
+
+/// The `owner/name` of the GitHub repository at `url`, if it is an HTTPS github.com URL that
+/// carries no credential of its own: what an App token can be fetched with.
+pub fn github_https_repository(url: &str) -> Option<String> {
+    let path = url.strip_prefix("https://")?.split_once('/').filter(|(host, _)| host.eq_ignore_ascii_case("github.com"))?.1;
+    let path = path.trim_end_matches('/');
+    let path = path.strip_suffix(".git").unwrap_or(path);
+    let named = |part: &str| {
+        !part.is_empty() && !part.starts_with('.') && part.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    };
+    path.split_once('/').filter(|(owner, name)| named(owner) && named(name)).map(|_| path.to_owned())
+}
+
+impl DaemonConfig {
+    /// The GitHub repository (`owner/name`) the fleet's charter is fetched from with a token minted
+    /// by flotilla.work; `None` where `[manifests]` does not ask for one. A setting that could not
+    /// be followed is refused rather than fetched with another credential.
+    pub fn charter_token_repository(&self) -> Result<Option<String>, String> {
+        let Some(manifests) = self.manifests.as_ref().filter(|manifests| manifests.git_credential.is_some()) else {
+            return Ok(None);
+        };
+        let setting = "[manifests] git_credential = \"flotilla-work\"";
+        if self.relay.is_none() {
+            return Err(format!("{setting} needs [relay], which this host does not have"));
+        }
+        let Some(flotilla_resources::CharterSource::Repository { repo, .. }) = &manifests.binding else {
+            return Err(format!("{setting} needs a [manifests.binding] of kind \"repository\""));
+        };
+        // The URL is not repeated: one that is refused may hold a credential.
+        github_https_repository(repo).map(Some).ok_or_else(|| {
+            format!("{setting} needs [manifests.binding] repo to be https://github.com/<owner>/<name>, with no user or password in it")
+        })
+    }
 }
 
 /// Host-local structured daemon logging settings.

@@ -22,13 +22,13 @@ tokio.workspace = true
 tokio.features = ["full"]
 sha2.workspace = true
 minijinja.workspace = true
+tempfile.workspace = true
 futures.workspace = true
 
 [dev-dependencies]
 flotilla-build-features-logging = {workspace = true}
 flotilla-replay-testkit = {workspace = true}
 flotilla-discovery-testkit = {workspace = true}
-tempfile.workspace = true
 tokio = {workspace = true, features = ["full", "test-util"]}
 
 [lints.rust.unexpected_cfgs]
