@@ -427,7 +427,8 @@ async fn admission_refuses_no_obligations() {
     assert!(!fixture.engine.holds(&convoy));
 }
 
-// Behaviour: abandonment is the engine's Abandon; an ended engine convoy has nothing to abandon.
+// Behaviour: abandonment is the engine's Abandon; an ended engine convoy refuses another, saying how
+// it ended, and keeps its first reason.
 #[tokio::test]
 async fn abandonment_ends_the_engine_convoy() {
     let fixture = fixture();
@@ -435,7 +436,9 @@ async fn abandonment_ends_the_engine_convoy() {
     fixture.engine.abandon(&convoy, "alice", "superseded").await.expect("abandoned");
     let engine = fixture.convoys.get("c").expect("the log reads").expect("held");
     assert_eq!(engine.state().reason(), Some("superseded"));
-    fixture.engine.abandon(&convoy, "alice", "again").await.expect("already ended");
+    let refused = fixture.engine.abandon(&convoy, "alice", "again").await.expect_err("already ended");
+    assert!(refused.contains("already ended (abandoned: superseded)"), "{refused}");
+    assert_eq!(fixture.convoys.get("c").expect("the log reads").expect("held").state().reason(), Some("superseded"));
 }
 
 // Behaviour: an operator's delete abandons the convoy and, with nothing holding it, retires it in

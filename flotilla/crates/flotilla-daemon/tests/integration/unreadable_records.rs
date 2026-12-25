@@ -78,7 +78,7 @@ async fn board(daemon: &TestDaemon, shown: impl Fn(&BTreeMap<String, (bool, usiz
 }
 
 /// The decided store under `dir`.
-fn decided(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+pub(crate) fn decided(dir: &std::path::Path) -> Option<std::path::PathBuf> {
     std::fs::read_dir(dir).ok()?.flatten().map(|entry| entry.path()).find_map(|path| match path.is_dir() {
         true => decided(&path),
         false => (path.file_name()? == "decided.sqlite").then_some(path),

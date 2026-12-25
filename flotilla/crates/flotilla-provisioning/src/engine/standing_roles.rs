@@ -55,14 +55,17 @@ pub fn record(values: &RunningValues) -> StandingRoleRecord {
 impl StandingRoles for EngineStandingRoles {
     async fn get(&self, ensure: &str) -> Result<Option<RunningValues>, String> {
         let here = self.log.home().to_owned();
-        // A role is admitted at one home; this home's copy first, else the one that admits it.
-        let homes = std::iter::once(here.clone()).chain(self.service.homes().into_iter().filter(|home| *home != here));
-        for home in homes {
-            if let Some(found) = self.log.get::<StandingRoleRecord>(ensure, &home).map_err(|error| error.to_string())? {
-                return Ok(Some(values(found.spec)));
+        // A role that moved home leaves its earlier home's copy behind: the copy that counted the
+        // latest end is the role's, this home's of two alike.
+        let mut newest: Option<RunningValues> = None;
+        for home in std::iter::once(here.clone()).chain(self.service.homes().into_iter().filter(|home| *home != here)) {
+            let Some(found) = self.log.get::<StandingRoleRecord>(ensure, &home).map_err(|error| error.to_string())? else { continue };
+            let found = values(found.spec);
+            if newest.as_ref().is_none_or(|newest| found.counted_through > newest.counted_through) {
+                newest = Some(found);
             }
         }
-        Ok(None)
+        Ok(newest)
     }
 
     async fn put(&self, ensure: &str, values: &RunningValues) -> Result<(), String> {

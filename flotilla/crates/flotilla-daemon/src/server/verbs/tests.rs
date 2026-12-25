@@ -155,7 +155,7 @@ async fn the_registered_verbs_are_not_broken() {
     let explain = verbs.iter().find(|row| row["name"] == "convoy.explain").expect("convoy.explain");
     assert_eq!((&explain["label"], &explain["picks"]), (&json!("Explain convoy"), &json!("each")));
     let abandon = verbs.iter().find(|row| row["name"] == "convoy.abandon").expect("convoy.abandon");
-    assert_eq!((&abandon["label"], &abandon["when"][3]), (&json!("Abandon convoy"), &json!(".status.phase != Ended")));
+    assert_eq!((&abandon["label"], &abandon["person_when"][3]), (&json!("Abandon convoy"), &json!(".status.phase != Ended")));
 }
 
 /// A verb over a set of convoys.

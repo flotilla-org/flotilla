@@ -778,7 +778,7 @@ async fn convoy_abandon_abandons_each_live_convoy_and_not_a_landed_one() {
         (&abandon["label"], &abandon["effect"], &abandon["broken"]),
         (&json!("Abandon convoy"), &json!("destructive"), &Value::Null)
     );
-    assert_eq!(abandon["when"][0], ".status.phase != Landed", "{abandon:?}");
+    assert_eq!(abandon["person_when"][0], ".status.phase != Landed", "{abandon:?}");
 
     let address = |launch: &String| format!("convoy:{}", flotilla_address::encode(launch));
     let subjects = [address(&launches[0]), address(&launches[1])];
@@ -796,7 +796,8 @@ async fn convoy_abandon_abandons_each_live_convoy_and_not_a_landed_one() {
     let request = json!({"invocation": "i-2", "subjects": [subject], "params": {"reason": "superseded"}});
     let (status, body) = invoke(&router, CallerAuth::Bearer, "convoy.abandon", request).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["outcomes"], json!([{"subject": subject, "status": "not_applicable", "condition": ".status.phase != Landed"}]));
+    let reason = format!("convoy `{}` has already ended (delivered: claim); there is nothing to abandon", launches[2]);
+    assert_eq!(body["outcomes"], json!([{"subject": subject, "status": "refused", "reason": reason}]));
     let convoy = convoy_reads::held(daemon.lifecycle_reads().as_ref(), &launches[2]).expect("convoy");
     assert_eq!(convoy.phase, flotilla_resources::ConvoyPhase::Landed);
 }
@@ -968,19 +969,12 @@ async fn a_client_reads_the_convoy_verbs_from_the_daemons_watches() {
         ConvoyPhase::Abandoned,
         ConvoyPhase::Ended,
     ] {
-        let expected = match phase {
-            ConvoyPhase::Pending | ConvoyPhase::Active | ConvoyPhase::Interrupted | ConvoyPhase::Landing => {
-                rigging_verbs::Applicability::Applies
-            }
-            ConvoyPhase::Landed | ConvoyPhase::Failed | ConvoyPhase::Abandoned | ConvoyPhase::Ended => {
-                rigging_verbs::Applicability::NotApplicable { condition: format!(".status.phase != {phase:?}") }
-            }
-        };
+        let open = matches!(phase, ConvoyPhase::Pending | ConvoyPhase::Active | ConvoyPhase::Interrupted | ConvoyPhase::Landing);
         let row = rigging_verbs::Fields::from_iter([
             ("status.phase".to_owned(), serde_json::to_value(phase).unwrap()),
             ("metadata.name".to_owned(), json!("convoy-a")),
         ]);
-        assert_eq!(rigging_verbs::applies(abandon, &row), expected, "{phase:?}");
+        assert_eq!(rigging_verbs::for_person(abandon, &row), open, "{phase:?}");
         assert_eq!(rigging_verbs::confirm_text(abandon, &row).as_deref(), Some("Abandon convoy-a? Uncommitted work may be lost."));
     }
 }

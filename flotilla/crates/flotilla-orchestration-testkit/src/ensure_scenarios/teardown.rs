@@ -17,10 +17,10 @@ pub async fn concurrent_convoy_phase_change_prevents_operator_abandonment() {
     engine(&daemon).vessels.request(&name, "work", "local");
 
     // On the engine the convoy's edges are serialized: a landing that wins the race ends it, and
-    // the abandonment then finds nothing open to abandon.
+    // the abandonment is then refused, and changes nothing.
     let racing = Arc::clone(&daemon);
     let racing_name = name.clone();
-    daemon
+    let refused = daemon
         .crew()
         .abandon_convoy_internal_with_hook(&name, "operator abandons", None, || async move {
             let current = generation(&racing, &racing_name).launch;
@@ -30,7 +30,8 @@ pub async fn concurrent_convoy_phase_change_prevents_operator_abandonment() {
             engine.deliver(&current, "claim", &landed(&*engine)).await.expect("concurrent landing");
         })
         .await
-        .expect("an ended convoy is left as it is");
+        .expect_err("an ended convoy refuses");
+    assert!(refused.contains("already ended (delivered: claim)"), "{refused}");
 
     let current = generation(&daemon, &name);
     assert_eq!(current.phase, ConvoyPhase::Landed);
@@ -57,10 +58,7 @@ pub async fn reconcile_now_acknowledges_recordless_teardown_and_readmits_the_ens
         .expect("reconcile-now acknowledges the record wipe");
 
     assert_eq!(outcome, "started quartermaster@standing-project");
-    let generations = generations(&daemon);
-    assert_eq!(generations.len(), 2);
-    assert!(generations.iter().any(|convoy| convoy.launch.name == failed_ref && convoy.launch.launch == failed.launch.launch));
-    assert!(generations.iter().any(|convoy| convoy.launch.launch > failed.launch.launch));
+    assert!(open_generation(&daemon).launch.launch > failed.launch.launch);
     assert!(open_holds(&daemon).await.is_empty());
 }
 
@@ -81,7 +79,7 @@ pub async fn reconcile_now_waits_for_periodic_backing_inspection_and_keeps_one_g
 
     let (daemon, _reads, _clock, _temp) = standing_ensure_fixture().await;
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("initial admission");
-    fail_ensured_generation(&daemon).await;
+    let failed = fail_ensured_generation(&daemon).await;
     let backing = Arc::new(PausedBacking { entered: Default::default(), release: Default::default() });
     let periodic = tokio::spawn({
         let daemon = Arc::clone(&daemon);
@@ -102,12 +100,10 @@ pub async fn reconcile_now_waits_for_periodic_backing_inspection_and_keeps_one_g
     daemon.reconcile_convoy_ensure_now("flotilla", "quartermaster", &RecordlessBacking).await.expect("idempotent forced pass");
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("subsequent periodic pass");
 
-    let convoys = generations(&daemon);
-    assert_eq!(convoys.len(), 2, "one failed generation and one replacement");
-    let live = convoys.iter().filter(|convoy| !convoy.is_over()).collect::<Vec<_>>();
-    assert_eq!(live.len(), 1);
+    let live = open_generation(&daemon);
+    assert_ne!(live.launch.name, failed);
     let role = quartermaster(&daemon).await;
-    assert_eq!(role.convoy_ref.as_deref(), Some(live[0].launch.name.as_str()));
+    assert_eq!(role.convoy_ref, Some(live.launch.name));
     assert_eq!(role.last_failure, None, "a stale periodic pass must not overwrite the forced recovery");
     assert_eq!(role.next_attempt, None);
     assert_eq!(role.hold, None);
@@ -199,12 +195,10 @@ pub async fn standing_ensure_holds_failed_convoy_while_backing_is_live_then_rest
         daemon.reconcile_convoy_ensures_once("flotilla").await.expect("restart dead backing"),
         vec!["started quartermaster@standing-project"]
     );
-    let generations = generations(&daemon);
-    assert_eq!(generations.len(), 2);
-    assert!(generations.iter().any(|convoy| convoy.launch.name == first_ref && convoy.launch.launch == first.launch.launch));
-    let replacement = generations.iter().find(|convoy| convoy.launch.launch > first.launch.launch).expect("replacement");
+    let replacement = open_generation(&daemon);
+    assert!(replacement.launch.launch > first.launch.launch);
     let running = quartermaster(&daemon).await;
-    assert_eq!(running.convoy_ref.as_deref(), Some(replacement.launch.name.as_str()));
+    assert_eq!(running.convoy_ref, Some(replacement.launch.name));
     assert_eq!(running.hold, None);
 }
 

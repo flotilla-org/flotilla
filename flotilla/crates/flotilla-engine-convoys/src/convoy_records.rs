@@ -587,6 +587,15 @@ fn end_of(cause: AbandonCause, reason: String) -> ConvoyEnd {
     }
 }
 
+/// How a launch in `state` ended, where it has and still holds it: a retired one does not.
+pub(crate) fn end_held(state: &ConvoyState) -> Option<ConvoyEnd> {
+    match state {
+        ConvoyState::Open { .. } | ConvoyState::Retired => None,
+        ConvoyState::Delivered { disposition, .. } => Some(ConvoyEnd::Delivered { disposition: disposition.to_string() }),
+        ConvoyState::Abandoned { cause, reason, .. } => Some(end_of(*cause, reason.to_string())),
+    }
+}
+
 /// The edges whose entry tells how a launch ended.
 const END_EDGES: [ConvoyEdgeKind; 2] = [ConvoyEdgeKind::Deliver, ConvoyEdgeKind::Abandon];
 
@@ -683,15 +692,12 @@ fn entry(
 ) -> Result<Option<Result<ConvoyRecord, UnreadableLaunch>>, StoreError> {
     let Found { home, version, value: convoy, created_at, .. } = launch;
     let identity = Identity { kind: <Resource<Convoy> as Kind>::CODE, name: convoy.name().to_owned(), home: home.to_string() };
-    let held = |end: ConvoyEnd, at: Timestamp| Some(Ending::Held(end, time(at)));
     let ended = match convoy.state() {
-        ConvoyState::Open { .. } => None,
-        ConvoyState::Delivered { disposition, .. } => held(ConvoyEnd::Delivered { disposition: disposition.to_string() }, convoy.since()),
-        ConvoyState::Abandoned { cause, reason, .. } => held(end_of(*cause, reason.to_string()), convoy.since()),
         ConvoyState::Retired if retired == Retired::Skip => return Ok(None),
         // Retired is ended. A replica restored from a snapshot taken after the end may not hold
         // the entry saying how: it reads as ended, how not held here.
         ConvoyState::Retired => Some(views.history(&identity, end_entry)?.map_or(Ending::NotHeld, |(end, at)| Ending::Held(end, time(at)))),
+        state => end_held(state).map(|end| Ending::Held(end, time(convoy.since()))),
     };
     let is_retired = matches!(convoy.state(), ConvoyState::Retired);
     let home = &*home;
