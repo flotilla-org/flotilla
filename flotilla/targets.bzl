@@ -13,6 +13,11 @@ _QUINT_TOOLS = {
     "JRE": "$(location toolchains//quint:jre)",
     "QUINT": "$(location toolchains//quint:quint)",
 }
+# The action cache takes a genrule's output only under this label (buck2/README.md).
+# The traces' and graphs' inputs are the specs and scripts in srcs, and the pinned
+# tools; beside them the runs use only the host's shell, coreutils, awk and
+# python3, whose version changes nothing in what is written.
+_QUINT_STORED = ["large_copy"]
 _QUINT_PLATFORM = ["prelude//os:linux", "prelude//cpu:x86_64"]
 
 # check.sh lists eight scenarios: two to a shard.
@@ -32,6 +37,7 @@ def _quint_targets():
         out = "traces",
         env = _QUINT_TOOLS,
         cmd = "run=`mktemp -d` && trap 'rm -rf \"$run\"' EXIT && QUINT_RUN_DIR=\"$run/run\" ci/quint/tools.sh specs/primitives/check.sh --part traces && mkdir -p \"$OUT\" && cp \"$run\"/run/*.itf.json \"$OUT/\"",
+        labels = _QUINT_STORED,
         target_compatible_with = _QUINT_PLATFORM,
     )
     native.genrule(
@@ -40,6 +46,7 @@ def _quint_targets():
         out = "graphs",
         env = _QUINT_TOOLS,
         cmd = "run=`mktemp -d` && trap 'rm -rf \"$run\"' EXIT && QUINT_RUN_DIR=\"$run/run\" ci/quint/tools.sh ci/quint/with-server.sh specs/primitives/check.sh --part graphs && mkdir -p \"$OUT\" && cp \"$run\"/run/graphs/*.graph.json \"$OUT/\"",
+        labels = _QUINT_STORED,
         target_compatible_with = _QUINT_PLATFORM,
     )
 
