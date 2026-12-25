@@ -2431,6 +2431,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "fearnought-wasm-host"
+version = "0.1.0"
+dependencies = [
+ "fearnought-wasm",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "ff"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

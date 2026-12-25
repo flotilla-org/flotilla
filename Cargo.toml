@@ -21,6 +21,7 @@ members = [
     "fearnought/crates/fearnought",
     "fearnought/crates/fearnought-client",
     "fearnought/crates/fearnought-wasm",
+    "fearnought/crates/fearnought-wasm-host",
     "fearnought/crates/rich-text",
     "fearnought/crates/surface",
     "flotilla",

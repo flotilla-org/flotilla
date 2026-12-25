@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Fearnought conversation demo</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/demo/style.css" />
+  </head>
+  <body>
+    <header>
+      <label>Conversation <select id="conversation"></select></label>
+      <label>Theme <select id="theme"><option value="light dark">System</option><option>light</option><option>dark</option></select></label>
+      <button id="find" type="button">Find</button>
+      <button id="step" type="button" hidden>Play on</button>
+      <output id="said"></output>
+    </header>
+    <main></main>
+    <script type="module" src="/demo/main.ts"></script>
+  </body>
+</html>

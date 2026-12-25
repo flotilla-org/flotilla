@@ -1,0 +1,68 @@
+import { expect, test, type Page } from "@playwright/test";
+import { drawn, loaded, open, scroller, wheel } from "./demo";
+
+test.use({ viewport: { width: 900, height: 700 } });
+
+/** What a copy puts on the clipboard. */
+async function copied(page: Page): Promise<{ text: string; html: string }> {
+  await page.evaluate(() => {
+    document.addEventListener(
+      "copy",
+      (event) => {
+        const { clipboardData: data, defaultPrevented } = event;
+        if (defaultPrevented) Object.assign(window, { copied: { text: data!.getData("text/plain"), html: data!.getData("text/html") } });
+      },
+      { once: true },
+    );
+  });
+  await page.keyboard.press("ControlOrMeta+c");
+  await page.waitForFunction(() => "copied" in window);
+  return page.evaluate(() => (window as unknown as { copied: { text: string; html: string } }).copied);
+}
+
+async function drag(page: Page, from: string, to: string) {
+  const [a, b] = [(await page.getByText(from).last().boundingBox())!, (await page.getByText(to).last().boundingBox())!];
+  await page.mouse.move(a.x + 1, a.y + a.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(b.x + 40, b.y + b.height / 2, { steps: 5 });
+  await page.mouse.up();
+  await drawn(page);
+}
+
+test("a drag selects across blocks, and copies as text and as a document", async ({ page }) => {
+  await open(page, "long");
+  await loaded(page);
+  await drag(page, "The builder's entry point is short:", "What is left to do:");
+  const { text, html } = await copied(page);
+  expect(text).toMatch(/^The builder's entry point is short:\n/);
+  expect(text).toContain("    let mut builder = Builder::new(&words);\n");
+  expect(text).toMatch(/Tokeniser\tsrc\/tokenise\.rs\t41/);
+  expect(text).toMatch(/\nWh[^\n]*$/);
+  expect(html).toContain("<table>");
+  expect(html).toContain("<code>src/tokenise.rs</code>");
+});
+
+test("a selection holds what it scrolled away from", async ({ page }) => {
+  await open(page, "long");
+  await loaded(page);
+  await drag(page, "The builder's entry point is short:", "What is left to do:");
+  const before = await page.evaluate(() => getSelection()!.anchorNode!.textContent);
+  for (let i = 0; i < 6; i++) {
+    await wheel(page, -700);
+  }
+  await expect(page.getByText("What is left to do:").last()).not.toBeInViewport();
+  expect(await page.evaluate(() => getSelection()!.anchorNode!.textContent)).toBe(before);
+  const { text } = await copied(page);
+  expect(text).toMatch(/^The builder's entry point is short:\n[^]*\nWh/);
+});
+
+test("select all takes the whole conversation, drawn or not", async ({ page }) => {
+  await open(page, "long");
+  await loaded(page);
+  await scroller(page).focus();
+  await page.keyboard.press("ControlOrMeta+a");
+  await drawn(page);
+  const { text } = await copied(page);
+  expect(text).toMatch(/^Run the benchmarks and the watcher in the background\./);
+  expect(text).toMatch(/src\/script\.rs\s*$/);
+});
