@@ -39,6 +39,94 @@ pub fn home_stale_at(heard: DateTime<Utc>) -> DateTime<Utc> {
     heard + HOME_HEARD_WITHIN
 }
 
+/// A turn submitted to an agent, by what will show that the agent took it up.
+#[derive(Debug, Clone)]
+pub struct Submission {
+    pub at: DateTime<Utc>,
+    /// Which of its launch's prompts it is, by this daemon's count. A harness submits a prompt as
+    /// the agent takes it up, one at a time in the order given: the launch's brief, then each turn.
+    pub prompt: u64,
+    pub behind: Behind,
+    /// What the harness's prompts say of it, once they carry their text: then nothing else does.
+    pub typed: std::sync::Arc<TypedText>,
+}
+
+/// The text of a turn typed to an agent, and whether a prompt submitted to it since held that. A
+/// harness may drop, reorder or join what was typed, so its place among the prompts does not tell.
+#[derive(Debug)]
+pub struct TypedText {
+    lines: Vec<String>,
+    seen: std::sync::Mutex<Seen>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Seen {
+    /// No prompt has come with its text.
+    Untold,
+    Awaited,
+    TakenUp,
+}
+
+impl TypedText {
+    fn seen(&self) -> Seen {
+        *self.seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn see(&self, seen: Seen) {
+        *self.seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = seen;
+    }
+}
+
+/// `text`'s lines, but for what a composer rewrites: whitespace, control characters, and the 8-bit
+/// control sequences and link marks Codex takes out of a paste, with all that follows one with no end.
+/// Those spelled with an escape stay: cleat types that as a space.
+fn lines(text: &str) -> Vec<String> {
+    let mut plain = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once(['\u{9b}', '\u{9d}']) {
+        plain.push_str(before);
+        let link = rest[before.len()..].starts_with('\u{9d}');
+        rest = match after.strip_prefix("8;") {
+            Some(mark) if link => mark.split_once(['\u{7}', '\u{9c}']).map_or("", |(_, rest)| rest),
+            _ if link => after,
+            _ => after.split_once(|c| ('@'..='~').contains(&c)).map_or("", |(_, rest)| rest),
+        };
+    }
+    plain.push_str(rest);
+    let kept = |line: &str| line.chars().filter(|c| !c.is_whitespace() && !c.is_control()).collect::<String>();
+    plain.split(['\n', '\r']).map(kept).filter(|line| !line.is_empty()).collect()
+}
+
+/// Notes which of the turns `typed`, in the order they were typed, the prompt `text` holds: whole
+/// lines of it, the longest turn that fits, and of equal ones the first. Codex may have joined them
+/// in any order, and with a person's.
+fn see_prompt(typed: &[std::sync::Arc<TypedText>], text: &str) {
+    let mut awaited: Vec<_> = typed.iter().filter(|turn| turn.seen() != Seen::TakenUp).collect();
+    awaited.iter().for_each(|turn| turn.see(Seen::Awaited));
+    let prompt = lines(text);
+    let mut rest = prompt.as_slice();
+    while !rest.is_empty() {
+        let fits = |turn: &std::sync::Arc<TypedText>| !turn.lines.is_empty() && rest.starts_with(&turn.lines);
+        let held = (0..awaited.len()).rev().filter(|index| fits(awaited[*index])).max_by_key(|index| awaited[*index].lines.len());
+        let read = held.map_or(1, |index| {
+            let turn = awaited.remove(index);
+            turn.see(Seen::TakenUp);
+            turn.lines.len()
+        });
+        rest = &rest[read..];
+    }
+}
+
+/// What an agent had yet to finish as a turn was submitted to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Behind {
+    Nothing,
+    /// A turn under way, or one still waiting.
+    Turn,
+    /// Its launch's brief, which nothing had shown it begin.
+    Brief,
+}
+
 /// An AgentSession as this home reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentActivityView {
@@ -80,6 +168,36 @@ impl CrewProgress {
     pub fn latest(&self) -> DateTime<Utc> {
         [self.tool_at, self.output_at, self.prompt_submit_at].into_iter().flatten().fold(self.watched_from, std::cmp::max)
     }
+
+    /// A turn being submitted at `at` to `agent`, which has made this progress. `briefed` is when its
+    /// launch was requested, where that was given a brief, and `waiting` the last prompt of the turns
+    /// submitted before it that are still to be taken up. `typed` is its text, as
+    /// [`ProgressFacts::typed`] follows it.
+    pub fn submission(
+        &self,
+        agent: Option<&AgentActivityView>,
+        at: DateTime<Utc>,
+        briefed: Option<DateTime<Utc>>,
+        waiting: Option<u64>,
+        typed: std::sync::Arc<TypedText>,
+    ) -> Submission {
+        let brief_unheard = self.prompts == 0
+            && !agent.is_some_and(AgentActivityView::reported)
+            && briefed.is_some_and(|requested| requested >= self.watched_from);
+        let ahead = self.prompts.max(u64::from(brief_unheard)).max(waiting.unwrap_or(0));
+        // A prompt is heard before the activity it begins is recorded.
+        let recorded = agent.and_then(|agent| agent.reading.activity_since).map(|since| since.timestamp_micros());
+        let beginning = self.prompt_submit_at.is_some_and(|prompted| recorded.is_none_or(|since| since <= prompted.timestamp_micros()));
+        let behind = match agent.and_then(AgentActivityView::live_activity) {
+            // Its screen may show its composer before it begins, or it may have no hooks.
+            Some(AgentActivity::Idle | AgentActivity::Interrupted) if brief_unheard => Behind::Turn,
+            _ if brief_unheard => Behind::Brief,
+            Some(AgentActivity::Working | AgentActivity::NeedsInput) => Behind::Turn,
+            _ if beginning || ahead > self.prompts => Behind::Turn,
+            _ => Behind::Nothing,
+        };
+        Submission { at, prompt: ahead + 1, behind, typed }
+    }
 }
 
 /// This home's crews' [`CrewProgress`], by the AgentSession of the launch that made it: what one
@@ -106,6 +224,10 @@ struct Held {
     progress: CrewProgress,
     /// The output last seen, so the same output again is not new.
     output_digest: Option<String>,
+    /// The turns typed to it that delivery still holds, in order.
+    typed: Vec<std::sync::Weak<TypedText>>,
+    /// Whether its prompts come with their text.
+    prompts_tell: bool,
 }
 
 impl ProgressFacts {
@@ -152,15 +274,29 @@ impl ProgressFacts {
         new
     }
 
-    /// A prompt was submitted to the agent at `at`.
-    pub fn prompt_submit(&self, session: &str, at: DateTime<Utc>) {
-        self.sessions
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .entry(session.to_owned())
-            .or_insert_with(|| self.empty())
-            .progress
-            .prompts += 1;
+    /// Follows `text`, about to be typed to the agent, through its prompts for as long as it is held.
+    pub fn typed(&self, session: &str, text: &str) -> std::sync::Arc<TypedText> {
+        let mut sessions = self.sessions.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let held = sessions.entry(session.to_owned()).or_insert_with(|| self.empty());
+        let seen = if held.prompts_tell { Seen::Awaited } else { Seen::Untold };
+        let typed = std::sync::Arc::new(TypedText { lines: lines(text), seen: seen.into() });
+        held.typed.retain(|typed| typed.strong_count() > 0);
+        held.typed.push(std::sync::Arc::downgrade(&typed));
+        typed
+    }
+
+    /// A prompt was submitted to the agent at `at`: `text`, where its harness says.
+    pub fn prompt_submit(&self, session: &str, at: DateTime<Utc>, text: Option<&str>) {
+        {
+            let mut sessions = self.sessions.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let held = sessions.entry(session.to_owned()).or_insert_with(|| self.empty());
+            held.progress.prompts += 1;
+            if let Some(text) = text {
+                held.prompts_tell = true;
+                let typed: Vec<_> = held.typed.iter().filter_map(std::sync::Weak::upgrade).collect();
+                see_prompt(&typed, text);
+            }
+        }
         self.record(session, "prompt-submit", at, |progress| &mut progress.prompt_submit_at);
         self.turn_evidence(session);
     }
@@ -192,6 +328,8 @@ impl ProgressFacts {
                 hook_at: None,
             },
             output_digest: None,
+            typed: Vec::new(),
+            prompts_tell: false,
         }
     }
 
@@ -245,30 +383,72 @@ impl AgentActivityView {
     /// Whether the agent's own hooks have been heard since `started`: an activity a hook
     /// reported since then, or, as this daemon saw, any hook or tool call since then.
     pub fn hook_seen_since(&self, started: DateTime<Utc>) -> bool {
-        (!self.from_screen() && self.reading.activity.is_some() && self.reading.activity_since.is_some_and(|since| since >= started))
+        (self.reported() && self.reading.activity_since.is_some_and(|since| since >= started))
             || self.progress.is_some_and(|progress| {
                 [progress.hook_at, progress.tool_at, progress.prompt_submit_at].into_iter().flatten().any(|at| at >= started)
             })
     }
 
-    /// Whether the agent took up a turn submitted at `submitted`, when this daemon had seen
-    /// `prompts` prompts submitted to it: another was submitted since, it began working after it,
-    /// its hooks recorded a change of activity after it (a turn it already finished, as a daemon
-    /// started since reads it), or this daemon saw a prompt submitted or a tool called after it.
-    /// A screen read is not counted: a redraw can show a change the agent never made, and an Idle
-    /// recorded before the submission is no change. An ended session takes no receipt, so its
-    /// end confirms nothing.
-    pub fn took_up_after(&self, submitted: DateTime<Utc>, prompts: u64) -> bool {
-        self.working_since().is_some_and(|since| since > submitted)
-            || (self.reading.ended.is_none()
-                && !self.from_screen()
-                && self.reading.activity.is_some()
-                && self.reading.activity_since.is_some_and(|since| since > submitted))
-            || self.progress.is_some_and(|progress| {
-                progress.prompts > prompts
-                    || progress.prompt_submit_at.is_some_and(|at| at > submitted)
-                    || progress.tool_at.is_some_and(|at| at > submitted)
-            })
+    /// `submission`, typed before now. Where an earlier daemon typed it, what that heard of the launch's
+    /// prompts is lost: what its agent has done since tells instead, unless it is still on the turn it
+    /// was on then.
+    pub fn submitted_before(&self, submission: Submission) -> Submission {
+        if self.progress.is_some_and(|progress| progress.watched_from <= submission.at) {
+            return submission;
+        }
+        if submission.typed.seen() == Seen::Awaited {
+            submission.typed.see(Seen::Untold);
+        }
+        let behind = if self.working_since().is_some_and(|since| since <= submission.at) { Behind::Turn } else { Behind::Nothing };
+        Submission { behind, ..submission }
+    }
+
+    /// Whether `submission` waits on a prompt: its own, or as far as that can be told, another ahead of
+    /// it. An agent with no hooks heard since its brief does not say.
+    pub fn was_behind(&self, submission: &Submission) -> bool {
+        if submission.typed.seen() == Seen::Awaited {
+            return true;
+        }
+        match submission.behind {
+            Behind::Nothing => false,
+            Behind::Turn => self.hooks_heard(),
+            Behind::Brief => true,
+        }
+    }
+
+    /// Whether the agent took up `submission`: its prompt was submitted, told by its text, or by its
+    /// place where the harness's prompts come without. By its place, for one behind no other, so
+    /// does anything the agent began or its hooks recorded since, as a tool called or a turn already
+    /// finished: what follows one that was behind may be of the turn before it. An agent with no hooks
+    /// heard is told by its screen: it is idle once it has taken up all it was given, but the Idle of
+    /// one that was idle already may be a redraw. An ended session takes no receipt, so its end
+    /// confirms nothing.
+    pub fn took_up(&self, submission: &Submission) -> bool {
+        match submission.typed.seen() {
+            Seen::TakenUp => return true,
+            Seen::Awaited => return false,
+            Seen::Untold => {}
+        }
+        if self.progress.is_some_and(|progress| progress.prompts >= submission.prompt) {
+            return true;
+        }
+        let since = |at: Option<DateTime<Utc>>| at.is_some_and(|at| at > submission.at);
+        if self.was_behind(submission) {
+            return !self.hooks_heard() && self.live_activity() == Some(AgentActivity::Idle) && since(self.reading.activity_since);
+        }
+        since(self.working_since())
+            || (self.reading.ended.is_none() && self.reported() && since(self.reading.activity_since))
+            || self.progress.is_some_and(|progress| since(progress.prompt_submit_at) || since(progress.tool_at))
+    }
+
+    /// Whether this daemon has heard the agent's hooks, or its record holds what they reported.
+    fn hooks_heard(&self) -> bool {
+        self.hook_seen_since(DateTime::<Utc>::MIN_UTC)
+    }
+
+    /// Whether the agent's hooks reported the recorded activity.
+    fn reported(&self) -> bool {
+        self.reading.activity.is_some() && !self.from_screen()
     }
 
     /// Whether the recorded activity was read from the agent's screen rather than reported by it.
@@ -364,7 +544,11 @@ pub fn crew_attention_reason(session: &TerminalRead) -> Option<String> {
 mod tests {
     use flotilla_protocol::{AgentActivity, AgentSessionEnd, AgentSessionReading, CrewAttention, LifecycleReading};
 
-    use super::{crew_attention, home_current, AgentActivityView, ProgressFacts, HOME_HEARD_WITHIN};
+    use std::collections::VecDeque;
+
+    use hegel::generators as gs;
+
+    use super::{crew_attention, home_current, AgentActivityView, ProgressFacts, Submission, HOME_HEARD_WITHIN};
     use crate::{
         terminal_reads::{sample, TerminalRead},
         ScreenObstruction, TerminalAttention, TerminalAttentionSource, TerminalAttentionState,
@@ -405,24 +589,146 @@ mod tests {
         assert!(!home_current(None, now));
     }
 
-    // #5356: a turn can be submitted in the instant the turn before it ended, and taken up in that
-    // instant too. Only a prompt seen since tells that it was: the activity at that instant may be
-    // the earlier turn's.
-    #[test]
-    fn a_turn_taken_up_in_the_instant_it_was_submitted_is_told_by_its_prompt() {
-        let submitted = crate::clock::fixed();
-        let facts = ProgressFacts::new(submitted - chrono::Duration::hours(1));
-        let took_up = |activity, prompts| {
-            let view = AgentActivityView { progress: Some(facts.get("launch")), ..agent(activity, true) };
-            view.took_up_after(submitted, prompts)
+    /// An agent whose hooks are all heard, and what this home's daemon holds of it.
+    struct Modelled {
+        now: chrono::DateTime<chrono::Utc>,
+        facts: ProgressFacts,
+        view: AgentActivityView,
+        /// Whether its harness says what each prompt was.
+        tells: bool,
+        /// Hooks heard whose activity is not recorded yet.
+        unrecorded: VecDeque<(AgentActivity, &'static str)>,
+        /// The prompts still to be submitted to it, each what it holds: its brief, nothing; then the
+        /// turns typed, by their index, and a person's words, `None`.
+        given: VecDeque<Vec<Option<usize>>>,
+        in_turn: bool,
+        /// Each turn submitted, and whether it was taken up.
+        turns: Vec<(Submission, bool)>,
+    }
+
+    impl Modelled {
+        fn view(&self) -> AgentActivityView {
+            AgentActivityView { progress: Some(self.facts.get("launch")), ..self.view.clone() }
+        }
+
+        /// Turn `index`'s text: each is the start of the next, but for an unfinished sequence.
+        fn text(index: usize) -> String {
+            let red = "\u{9b}31mr\u{9d}ed \x1b[0m\u{9d}8;;https://example.com\u{7}link";
+            format!("[from the rules]\r\n\r\ngo {red}{}\n\u{9b}31", "\r\non".repeat(index))
+        }
+
+        /// [`Self::text`] as cleat types it and Codex submits it.
+        fn submitted(index: usize) -> String {
+            format!("[from the rules]\n\ngo red  [0mlink{}", "\non".repeat(index))
+        }
+
+        fn step(&mut self, step: Step, which: usize) {
+            let briefed = self.facts.get("launch").prompts > 0;
+            // Of what was typed: its brief is a launch's own.
+            let typed = usize::from(!briefed)..self.given.len();
+            match step {
+                Step::Time => self.now += chrono::Duration::milliseconds(1),
+                Step::Type => {
+                    let view = self.view();
+                    let waiting = self.turns.iter().map(|(turn, _)| turn).filter(|turn| !view.took_up(turn)).map(|turn| turn.prompt).max();
+                    let text = self.facts.typed("launch", &Self::text(self.turns.len()));
+                    let turn = self.facts.get("launch").submission(Some(&view), self.now, Some(self.now), waiting, text);
+                    self.given.push_back(vec![Some(self.turns.len())]);
+                    self.turns.push((turn, false));
+                }
+                Step::TakeUp => {
+                    let Some(given) = self.given.pop_front() else { return };
+                    self.in_turn = true;
+                    self.facts.hook("launch", self.now);
+                    let text = given.iter().map(|given| given.map_or("go\non".into(), Self::submitted)).collect::<Vec<_>>().join("\n");
+                    let text = match (briefed, which % 2) {
+                        (false, _) => "brief".into(),
+                        (true, 0) => text,
+                        // With what `/ide` puts before it.
+                        (true, _) => format!("# Context from my IDE setup:\n\n## My request for Codex:\n{text}"),
+                    };
+                    self.facts.prompt_submit("launch", self.now, self.tells.then_some(text.as_str()));
+                    self.unrecorded.push_back((AgentActivity::Working, "UserPromptSubmit"));
+                    given.into_iter().flatten().for_each(|turn| self.turns[turn].1 = true);
+                }
+                Step::Tool if self.in_turn => {
+                    self.facts.hook("launch", self.now);
+                    self.facts.tool("launch", self.now);
+                    self.unrecorded.push_back((AgentActivity::Working, "PreToolUse"));
+                }
+                Step::Stop if self.in_turn => {
+                    self.in_turn = false;
+                    self.facts.hook("launch", self.now);
+                    self.unrecorded.push_back((AgentActivity::Idle, "Stop"));
+                }
+                Step::Record => {
+                    let Some((activity, cause)) = self.unrecorded.pop_front() else { return };
+                    if self.view.reading.activity != Some(activity) {
+                        self.view.reading.activity = Some(activity);
+                        self.view.reading.activity_since = Some(self.now);
+                        self.view.reading.activity_cause = Some(cause.into());
+                    }
+                }
+                Step::Vanish if self.tells && !typed.is_empty() => drop(self.given.remove(typed.start + which % typed.len())),
+                Step::Merge if self.tells && typed.len() > 1 => {
+                    let first = typed.start + which % (typed.len() - 1);
+                    let next = self.given.remove(first + 1).expect("the next one typed");
+                    self.given[first].extend(next);
+                }
+                Step::Person if self.tells => self.given.push_back(vec![None]),
+                _ => {}
+            }
+        }
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum Step {
+        /// Some time passes; without it, steps share an instant.
+        Time,
+        /// A turn is typed, at any point from before the brief is heard.
+        Type,
+        /// The next prompt given is submitted, on its own or steered into the turn under way.
+        TakeUp,
+        Tool,
+        Stop,
+        /// A hook's activity is recorded, which lags the hook.
+        Record,
+        /// A turn typed is dropped, or taken back by a person.
+        Vanish,
+        /// Something typed becomes one prompt with the next.
+        Merge,
+        /// A person types too.
+        Person,
+    }
+
+    // Behaviour (#5481, #5356): a turn is taken up once a prompt that holds it is submitted, and not by
+    // the launch's brief, another turn, or their tools and stops. Where the harness says what each
+    // prompt was, that holds too when a typed turn vanishes, or becomes one prompt with the next or
+    // with what a person typed.
+    #[hegel::test(test_cases = 1000)]
+    fn a_turn_is_taken_up_by_its_own_prompt_alone(tc: hegel::TestCase) {
+        use Step::*;
+        let start = crate::clock::fixed();
+        let mut view = agent(AgentActivity::Idle, true);
+        (view.reading.activity, view.reading.activity_since, view.reading.activity_cause) = (None, None, None);
+        let mut agent = Modelled {
+            now: start,
+            facts: ProgressFacts::new(start),
+            view,
+            tells: tc.draw(gs::booleans()),
+            unrecorded: VecDeque::new(),
+            given: VecDeque::from([Vec::new()]),
+            in_turn: false,
+            turns: Vec::new(),
         };
-        facts.prompt_submit("launch", submitted);
-        let before = facts.get("launch").prompts;
-        assert!(!took_up(AgentActivity::Working, before), "an earlier turn began at that instant");
-        assert!(!took_up(AgentActivity::Idle, before), "an earlier turn ended at that instant");
-        facts.prompt_submit("launch", submitted);
-        assert!(took_up(AgentActivity::Working, before));
-        assert!(took_up(AgentActivity::Idle, before), "over already");
+        for drawn in tc.draw(gs::vecs(gs::integers::<u8>().max_value(35)).max_size(40)) {
+            let step = [Time, Type, TakeUp, Tool, Stop, Record, Vanish, Merge, Person][usize::from(drawn % 9)];
+            agent.step(step, usize::from(drawn / 9));
+            let view = agent.view();
+            for (turn, taken) in &agent.turns {
+                assert_eq!(view.took_up(turn), *taken, "after {step:?}: {turn:?}");
+            }
+        }
     }
 
     #[test]
