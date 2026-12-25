@@ -1,7 +1,7 @@
 //! A crew is one crew whichever way it runs, in a terminal or as a conversation fed to its vessel's
 //! Fearnought server (#5420): it is found, addressed, held for, told of and allowed the same. Each
 //! test here runs its one case for a crew run each way.
-use std::time::Duration;
+use std::{path::PathBuf, time::Duration};
 
 use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
 use flotilla_dummy_fleet::{
@@ -17,6 +17,7 @@ use serde_json::json;
 
 use crate::{
     crew_away_from_home::{convoy_address, crew_on},
+    fearnought::servers_until,
     message_delivery::operator_message,
     text,
 };
@@ -90,25 +91,25 @@ impl Seat {
     }
 }
 
-/// The vessel of a crew run [`WAYS`]' second way out of reach, so no turn is taken, until restored: a
-/// terminal's refusals are the pool's own (`refusal_rate`).
-struct Unreachable(Vec<(std::path::PathBuf, std::path::PathBuf)>);
+/// What gives turns to a crew run one of [`WAYS`], out of reach until restored: a fed crew's server. A
+/// terminal crew's refusals are its pool's own (`refusal_rate`), so nothing of it is hidden.
+struct Unreachable(Option<(PathBuf, PathBuf)>);
 
 impl Unreachable {
-    async fn hide(daemon: &TestDaemon) -> Self {
-        let listed = daemon.publications().await;
-        let sockets = listed.into_iter().filter(|entry| entry.publication.label.0 == "agent-view").filter_map(|entry| entry.endpoint);
-        let hidden = sockets.map(|socket| (std::path::PathBuf::from(&socket), std::path::Path::new(&socket).with_extension("hidden")));
-        let hidden: Vec<_> = hidden.collect();
-        for (socket, away) in &hidden {
-            std::fs::rename(socket, away).expect("hide the socket");
+    async fn hide(daemon: &TestDaemon, way: &str) -> Self {
+        if way == "tui" {
+            return Self(None);
         }
-        Self(hidden)
+        let listed = servers_until(daemon, "the vessel's server published", |listed| !listed.is_empty()).await;
+        let socket = PathBuf::from(listed[0].endpoint.clone().expect("a socket"));
+        let hidden = socket.with_extension("hidden");
+        std::fs::rename(&socket, &hidden).expect("hide the socket");
+        Self(Some((socket, hidden)))
     }
 
     fn restore(self) {
-        for (socket, away) in self.0 {
-            std::fs::rename(away, socket).expect("restore the socket");
+        if let Some((socket, hidden)) = self.0 {
+            std::fs::rename(hidden, socket).expect("restore the socket");
         }
     }
 }
@@ -121,7 +122,7 @@ async fn a_message_waiting_for_a_live_crew_holds_its_convoys_landing() {
     for way in WAYS {
         let daemon = TestDaemon::builder().tender(true).terminal("refusal_rate = 1.0").start().await;
         let seat = Seat::start(&daemon, "landing", way).await;
-        let hidden = Unreachable::hide(&daemon).await;
+        let hidden = Unreachable::hide(&daemon, way).await;
         seat.tell(&daemon, "waiting").await;
         let done = CommandAction::CrewComplete { context: seat.context(), message: None, disposition: None };
         assert_eq!(daemon.execute(done).await, CommandValue::Ok, "{way}");
@@ -170,7 +171,7 @@ async fn a_message_waiting_at_a_crews_address_is_shown_as_that_crews() {
     for way in WAYS {
         let daemon = TestDaemon::builder().tender(true).terminal("refusal_rate = 1.0").start().await;
         let seat = Seat::start(&daemon, "addressed", way).await;
-        let hidden = Unreachable::hide(&daemon).await;
+        let hidden = Unreachable::hide(&daemon, way).await;
         seat.tell(&daemon, "told").await;
         let explain = CommandAction::QueryExplainConvoy { namespace: Some(NAMESPACE.into()), name: seat.convoy.clone() };
         let CommandValue::ConvoyExplanation(explained) = daemon.execute(explain).await else { panic!("{way}: an explanation") };
@@ -196,7 +197,7 @@ async fn a_crew_that_keeps_refusing_its_turns_is_told_to_a_person_with_the_reaso
     for (way, why) in [(WAYS[0], "composer selector did not match"), (WAYS[1], "fearnought")] {
         let daemon = TestDaemon::builder().tender(true).terminal("refusal_rate = 1.0").start().await;
         let seat = Seat::start(&daemon, "refusing", way).await;
-        let hidden = Unreachable::hide(&daemon).await;
+        let hidden = Unreachable::hide(&daemon, way).await;
         seat.tell(&daemon, "refused").await;
 
         tokio::time::sleep(Duration::from_secs(5)).await;
