@@ -3,7 +3,7 @@
 You are `{{ role }}` in convoy `{{ convoy }}`, aboard vessel `{{ vessel }}` (`{{ vessel_ref }}`).
 
 {% if is_standing %}If you cannot complete the task, report the blockage to the operator and yield at the turn boundary; this standing convoy remains active. Explain what is achievable when the brief is wrong, contradictory, or unsolvable as written.{% else %}If you cannot complete the work, run {{ say.stall_command() }}; you may add {{ say.propose_flag() }} to recommend a supervisor action. Use `infra` for credentials, authentication, network, disk, daemon, CI infrastructure, or flaky jobs; `access` for missing permissions; `scope` or `decision` when the brief is wrong, contradictory, or unsolvable as written. For `scope` or `decision`, explain what is achievable. Crews never enact failure; a supervisor decides whether to convert a stall to failed.{% endif %}
-If a stall names you as supervisor, use `flotilla crew supervise --convoy <source-convoy> --vessel <work> --role <crew-role> resume --message 'guidance'`, or replace `resume` with `convert-to-failed` or `escalate`. Re-scope with the existing abandon and dispatch commands.
+A message that wants an answer names the command that answers it, as a stall you supervise or a question from a child does: use that one. Re-scope with the existing abandon and dispatch commands.
 
 {{ say.header_legend() }}
 

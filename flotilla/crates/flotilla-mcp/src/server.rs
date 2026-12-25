@@ -217,7 +217,7 @@ impl<V: Verbs + 'static> Server<V> {
             "initialize" => Ok(self.initialize(&params)),
             "ping" => Ok(json!({})),
             "tools/list" => self.list().await.map(|tools| {
-                let mut listed = tools.list();
+                let mut listed = tools.list(self.caller == Caller::User && self.environment.is_some());
                 listed.push(tables::tool());
                 json!({ "tools": listed })
             }),

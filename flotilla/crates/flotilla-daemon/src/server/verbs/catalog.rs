@@ -196,10 +196,14 @@ impl Catalog {
         layout.property("type", array());
         layout.property(
             "description",
-            json!("how a crew caller may reach the verb's subjects: own, started, project, supervised (#4967); none: the user's alone"),
+            json!("how a crew caller may reach the verb's subjects: own, started, project, supervised, inbox, any (#4967); none: the user's alone"),
         );
         layout.column("crew_only", ColumnType::Bool, true);
-        layout.property("description", json!("whether only a crew can run the verb: it acts as the crew that calls it"));
+        layout.property("description", json!("whether no person can run the verb: it acts as the crew, or the session, that calls it"));
+        layout.column("own_session", ColumnType::Bool, true);
+        layout.property("description", json!("whether the verb acts on the session that calls it, so a call names no subject (#5459)"));
+        layout.column("outside", ColumnType::Text, false);
+        layout.property("description", json!("the verb a session flotilla did not start runs instead; this one is refused it (#5459)"));
         layout.column("person_when", ColumnType::Cbor, true);
         layout.property("type", array());
         layout.property(
@@ -237,7 +241,8 @@ impl Catalog {
         let mut verbs = Vec::new();
         let mut params = Vec::new();
         for entry in self.entries.values() {
-            let VerbDeclaration { name, subject, effect, idempotent, result, crew, crew_only, .. } = &entry.declaration;
+            let VerbDeclaration { name, subject, effect, idempotent, result, crew, crew_only, own_session, outside, .. } =
+                &entry.declaration;
             let presentation = &entry.presentation;
             verbs.push(Row::from([
                 ("name".into(), json!(name)),
@@ -254,7 +259,9 @@ impl Catalog {
                 ("reads".into(), json!(entry.reads())),
                 ("result_subject".into(), json!(result.map(Kind::as_str))),
                 ("crew".into(), json!(crew.iter().map(|grant| grant.as_str()).collect::<Vec<_>>())),
-                ("crew_only".into(), json!(crew_only)),
+                ("crew_only".into(), json!(*crew_only || *own_session)),
+                ("own_session".into(), json!(own_session)),
+                ("outside".into(), json!(outside)),
                 ("person_when".into(), json!(presentation.person_when)),
                 ("source".into(), json!("builtin")),
                 ("broken".into(), json!(entry.broken)),

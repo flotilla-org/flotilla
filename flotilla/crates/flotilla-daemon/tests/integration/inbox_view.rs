@@ -273,15 +273,15 @@ async fn a_question_waits_until_it_is_answered() {
     assert_eq!(offered(row(&asked).await), [""; 0], "only the agent can take what is sent to it");
 }
 
-// Behaviour: the verbs that act as the crew calling them are for no person, and the daemon refuses
-// a person one.
+// Behaviour: the verbs that act as the crew calling them, or as the session calling them (#5459), are
+// for no person, and the daemon refuses a person one.
 #[tokio::test(start_paused = true)]
 async fn the_crews_own_verbs_are_for_no_person() {
     let fleet = fleet().await;
     let verbs = verbs(&fleet).await;
     let crews: Vec<_> = verbs.iter().filter(|verb| verb["crew_only"] == json!(true)).map(|verb| text(verb, "name")).collect();
     let own = ["artifact.put", "convoy.artifacts", "convoy.handoff", "convoy.promise", "convoy.retract", "convoy.stall", "convoy.submit"];
-    assert_eq!(crews, [&own[..], &["project.artifact", "project.artifacts"]].concat());
+    assert_eq!(crews, [&own[..], &["project.artifact", "project.artifacts", "session.wait"]].concat());
 
     let convoy = start(&fleet, "crewed", "reporter ask=Which?").await;
     worker_in(&fleet, &convoy, CrewWorkPhase::Working).await;

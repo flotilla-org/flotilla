@@ -15,6 +15,7 @@ use flotilla_engine_convoys::{
 };
 use flotilla_engine_messages::{
     awaiting::{AwaitingReplies, OpenAwaiting, STALL},
+    outside::Conversation,
     sweep::OpenMessages,
     MessagePrimitives,
 };
@@ -67,7 +68,7 @@ use flotilla_schema_sqlite::stream::{Service, Watermark};
 use flotilla_state_machines::{
     kinds::{stock, Catalog},
     machines::{
-        agent_session::{AgentSession, AgentSessionLabel, AgentSessionRequest, EndReason},
+        agent_session::{AgentSession, AgentSessionLabel, AgentSessionRequest, EndReason, StartedBy},
         awaiting_reply::{Awaited, AwaitingReplySpec},
         convoy::{
             Abandon, AbandonCause, AdmissionBytes, AdmittedPromise, Authority, Convoy, ConvoyId, ConvoyLabel, ConvoyRequest, Deliver, Keep,
@@ -791,6 +792,74 @@ async fn a_role_with_no_open_run_holds_only_its_newest() {
     }
     let held: Vec<bool> = runs.iter().map(|run| fixture.holds_of(run).contains("standing-role:ensure-coder")).collect();
     assert_eq!(held, [false, false, true]);
+}
+
+// Behaviour (#5459, #5361): an ended standing run that owes its starter's session the news of its end
+// has two holds. Each goes by itself, in either order, and the run retires when the second is gone.
+#[tokio::test(start_paused = true)]
+async fn a_standing_run_is_held_until_it_is_replaced_and_its_news_is_sent() {
+    for replaced_first in [true, false] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fixture = Fixture::standing(&dir, "ensure-coder");
+        fixture.abandon();
+        let definitions = EngineReads::open_in(HOME, NAMESPACE);
+        designate_fleet(&definitions, NAMESPACE).await;
+        let messages = EngineMessagesHome::over(Arc::clone(&fixture.service), NAMESPACE, &definitions);
+        let conversation = Conversation { harness: "claude".into(), id: "thread".into() };
+        let connection = messages.primitives().connect_outside(conversation, None).await.expect("connected");
+        let session = connection.address.clone();
+
+        let standing = flotilla_resources::convoy::engine::standing_name("fleet", "coder").expect("a role's name");
+        let run = |started_by| ConvoyRequest {
+            launch_of: standing.clone(),
+            role: "coder".into(),
+            started_by,
+            ..request(Fixture::ensured("ensure-coder"))
+        };
+        let starter = StartedBy { harness: "claude".into(), thread: "thread".into(), call: None, session: session.clone() };
+        let ended = admit(&fixture.convoys, run(Some(starter)), Timestamp(5_000_000));
+        let stop = Abandon {
+            by: SeatName::new("coder", ""),
+            cause: AbandonCause::Operator,
+            reason: "stopped".into(),
+            authority: Ref::new("granted"),
+        };
+        fixture.convoys.apply(&standing, stop, Timestamp(6_000_000)).expect("abandoned");
+        let (role, news) = ("standing-role:ensure-coder".to_owned(), format!("news:{ended}"));
+        assert_eq!(fixture.holds_of(&ended), BTreeSet::from([role.clone(), news.clone()]));
+
+        let mut convoy_writes = EngineWatch::start(Arc::clone(&fixture.service), [<Resource<Convoy> as Kind>::CODE]).expect("watch");
+        let follower = retire::follow(Arc::clone(&fixture.convoys), clock()).expect("follow");
+        for (step, replace) in [replaced_first, !replaced_first].into_iter().enumerate() {
+            if replace {
+                admit(&fixture.convoys, run(None), Timestamp(7_000_000));
+            } else {
+                let convoy = fixture.convoys.launch(&ended).expect("the log reads").expect("launch");
+                let key = flotilla_resources::child_ended_key(&ended, convoy.since().to_datetime().expect("a time"));
+                let about = flotilla_messaging::IntentReference::new(
+                    launch_address(&project(), &ended).expect("the run's address"),
+                    flotilla_address::Revision::new("1").expect("revision"),
+                );
+                let mut told = intent("system:started-convoys", "fleet/operator", MessageRelation::System, "ended");
+                (told.inbox, told.references) = (session.clone(), vec![about]);
+                let sender = told.sender.clone();
+                let name = flotilla_address::message_record_name(session.as_str(), sender.as_str(), &key);
+                messages.primitives().admit(&name, &told).await.expect("told");
+            }
+            if step == 0 {
+                let left = if replaced_first { &news } else { &role };
+                assert_eq!(fixture.holds_of(&ended), BTreeSet::from([left.clone()]), "replaced first: {replaced_first}");
+            }
+        }
+        let retired = async {
+            while fixture.convoys.launch(&ended).expect("the log reads").expect("launch").label() != ConvoyLabel::Retired {
+                convoy_writes.woken().await;
+                convoy_writes.take();
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(30), retired).await.expect("retired once neither holds it");
+        follower.abort();
+    }
 }
 
 /// The one stall record's name.

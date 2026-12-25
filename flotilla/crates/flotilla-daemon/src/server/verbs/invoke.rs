@@ -175,7 +175,25 @@ impl Verbs {
         if let Some(broken) = &entry.broken {
             return Err(Refusal::Conflict(format!("verb `{name}` is broken: {broken}")));
         }
+        let own = own_session(entry, caller)?;
+        let request = match &own {
+            Some(own) if request.subjects.is_empty() => Invocation { subjects: vec![own.to_string()], ..request },
+            _ => request,
+        };
         let addresses = self.addresses(entry, &request)?;
+        if let Some(other) = own.as_ref().and_then(|own| addresses.iter().find(|address| *address != own)) {
+            return Err(Refusal::Unauthorized { subject: other.to_string(), reason: format!("`{name}` is for the session that calls it") });
+        }
+        // Asked again at a convoy's home on the session's behalf, it is that home's to answer.
+        if let (Some(instead), Some(session), None, Arrival::Client) = (entry.declaration.outside, &caller.session, &caller.crew, arrival) {
+            let tool = instead.replace('.', "_");
+            return Err(Refusal::Unauthorized {
+                subject: session.session.clone(),
+                reason: format!(
+                    "a session flotilla did not start hears what its convoys come to with `{instead}` (MCP tool `{tool}`), not `{name}`"
+                ),
+            });
+        }
         let given = request.params.clone();
         let params = params(entry, request.params)?;
         for address in &addresses {
@@ -348,6 +366,23 @@ fn check(entry: &Entry, address: &Address, row: Row) -> Result<Subject, Box<Outc
         return Err(Box::new(Outcome::not_applicable(address.to_string(), failing.text.clone())));
     }
     Ok(Subject { address: address.clone(), row })
+}
+
+/// The session `caller` calls as, for a verb that acts on it; none for any other verb. A caller with
+/// no session of its own, such as a person at a shell, is refused (#5459).
+fn own_session(entry: &Entry, caller: &CommandCaller) -> Result<Option<Address>, Refusal> {
+    if !entry.declaration.own_session || caller.crew.is_some() {
+        return Ok(None);
+    }
+    let name = entry.declaration.name;
+    let Some(session) = &caller.session else {
+        let reason = format!(
+            "`{name}` is for an agent flotilla did not start, whose harness names its conversation to `flotilla mcp`; \
+             a person's messages are in their inbox: `flotilla message inbox`"
+        );
+        return Err(Refusal::Unauthorized { subject: caller_kind(caller).1, reason });
+    };
+    session.session.parse().map(Some).map_err(|error| Refusal::Invalid(format!("session `{}`: {error}", session.session)))
 }
 
 /// Who the caller is, as the invocation's span names it (#4967): `crew` and the crew's id,

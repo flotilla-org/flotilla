@@ -14,13 +14,15 @@ use flotilla_address::Address;
 use flotilla_verbs::{Call, Duplicate, Failure, NativeVerb, Verb, VerbRegistry};
 use serde_json::{json, Value};
 
-use super::{convoy, vessel_name, ConvoyCommands};
+use super::{convoy, session::SessionSend, vessel_name, ConvoyCommands};
 
 /// What a message verb asks the daemon to do as its caller.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MessageCall {
     /// Sends a message. Answers `{"message": <address>}`.
     Send(MessageSend),
+    /// Sends a session flotilla did not start a message (#5459). Answers `{"message": <address>}`.
+    SendSession(SessionSend),
     /// The caller's receipt of `message`. Answers nothing.
     Acknowledge { message: Address },
     /// The caller's receipt of `message`, then `text` as its one reply. Answers

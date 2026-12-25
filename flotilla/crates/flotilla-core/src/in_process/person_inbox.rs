@@ -83,7 +83,7 @@ impl InProcessDaemon {
     }
 
     /// The namespace a message verb acts in for `caller`: a crew's own, else this host's.
-    async fn message_namespace(&self, caller: &CommandCaller) -> String {
+    pub(super) async fn message_namespace(&self, caller: &CommandCaller) -> String {
         match &caller.crew {
             Some(crew) => crew.namespace.clone(),
             None => self.provisioning_namespace().await,
@@ -106,17 +106,19 @@ impl InProcessDaemon {
     /// not start from its session, anyone else from the role they hold in the convoy's project. Named from
     /// its invocation. The message's address.
     pub async fn message_send(&self, caller: &CommandCaller, namespace: &str, send: &MessageSend) -> Result<Address, String> {
-        let sender = match &caller.crew {
-            Some(crew) => {
-                let own = convoy_reads::held(self.lifecycle_reads().as_ref(), &crew.convoy)
-                    .map_err(|error| format!("the sending crew's convoy `{}` is not read here: {error}", crew.convoy))?;
-                MessageAttribution::seat(&own.launch.project, &crew.convoy, &crew.role)
-            }
-            None => MessageAttribution::operator(Some(&caller.recorded())),
-        };
+        let sender = self.message_sender(caller)?;
         let attribution = MessageAttribution { invocation: Some(send.invocation.clone()), ..sender };
         let target = (send.vessel.as_deref(), send.role.as_deref());
         self.crew.send_message(namespace, &send.convoy, &send.text, target, attribution, send.expects_reply).await
+    }
+
+    /// Who a message `caller` sends is from: a crew's own seat, an agent flotilla did not start's own
+    /// session, else the person.
+    pub(super) fn message_sender(&self, caller: &CommandCaller) -> Result<MessageAttribution, String> {
+        let Some(crew) = &caller.crew else { return Ok(MessageAttribution::operator(Some(&caller.recorded()))) };
+        let own = convoy_reads::held(self.lifecycle_reads().as_ref(), &crew.convoy)
+            .map_err(|error| format!("the sending crew's convoy `{}` is not read here: {error}", crew.convoy))?;
+        Ok(MessageAttribution::seat(&own.launch.project, &crew.convoy, &crew.role))
     }
 
     /// `message.acknowledge` (#5002): `caller`'s receipt of `message`, which must be addressed to
@@ -206,7 +208,8 @@ impl QuestionMessages for QuestionsOnTheEngine {
     async fn standing(&self, namespace: &str, convoy: &ConvoyRead, question: &ChildQuestion) -> Result<QuestionStanding, String> {
         let supervisor = question.supervisor.as_ref().map(|supervisor| (supervisor.convoy.as_str(), supervisor.role.as_str()));
         let seat = (convoy.name(), question.role.as_str());
-        self.0.question_standing(namespace, seat, question.began_at, question.message.as_deref(), supervisor).await
+        let starter = convoy.launch.started_by.as_ref().and_then(|starter| starter.session.parse().ok());
+        self.0.question_standing(namespace, seat, question.began_at, question.message.as_deref(), supervisor, starter.as_ref()).await
     }
 
     /// The stall-judge's messages come and go without their convoy changing.

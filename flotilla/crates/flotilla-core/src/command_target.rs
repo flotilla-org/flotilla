@@ -139,6 +139,7 @@ impl InProcessDaemon {
             | A::QueryMessageContacts { .. }
             | A::QueryCrewList { .. }
             | A::PersonInbox { .. }
+            | A::QuerySessionHanded { .. }
             | A::QueryDaemonLogs { .. }
             | A::QuerySessionLogs { .. }
             | A::QuerySessionLog { .. }

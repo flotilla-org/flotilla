@@ -6,7 +6,8 @@
 //!   but the Claude API refuses a tool name holding one, so `convoy.abandon` is `convoy_abandon`.
 //! - `title`: its label.
 //! - `description`: its help, then its `when` conditions as text.
-//! - `inputSchema`: `subject` (or `subjects`, for a verb that picks `each` or `set`), its
+//! - `inputSchema`: `subject` (or `subjects`, for a verb that picks `each` or `set`; neither, for
+//!   one that acts on the session calling it), its
 //!   parameters, and an optional `invocation` id.
 //! - `annotations`: `readOnlyHint` and `destructiveHint` from its effect, `idempotentHint` from
 //!   its declaration.
@@ -66,6 +67,10 @@ struct Verb {
     name: String,
     /// Whether it takes `subjects` (`each`, `set`) rather than one `subject`.
     many: bool,
+    /// Whether it acts on the session that calls it, which the daemon knows, so a call names none.
+    own_session: bool,
+    /// Whether a session flotilla did not start has another verb for it (#5459).
+    outside: bool,
     /// Its subject-kind parameters, whose addresses complete under the context.
     subject_params: Vec<String>,
     tool: Value,
@@ -111,9 +116,11 @@ impl Tools {
         (Self { verbs }, skipped)
     }
 
-    /// The `tools/list` entries, by name.
-    pub fn list(&self) -> Vec<Value> {
-        self.verbs.values().map(|verb| verb.tool.clone()).collect()
+    /// The `tools/list` entries, by name. With `session`, for an agent known to have a session of
+    /// its own, without the verbs such a session has another for: a call to one is still sent, and
+    /// the route's refusal names the other.
+    pub fn list(&self, session: bool) -> Vec<Value> {
+        self.verbs.values().filter(|verb| !(session && verb.outside)).map(|verb| verb.tool.clone()).collect()
     }
 
     /// Whether `tool` is one of these.
@@ -132,14 +139,10 @@ impl Tools {
             Some(other) => return Err(CallError(format!("`{INVOCATION}` is a nonempty string, not {other}"))),
         };
         let typed = match (verb.many, params.remove(SUBJECTS), params.remove(SUBJECT)) {
-            (true, Some(Value::Array(subjects)), None) => subjects,
-            (false, None, Some(subject)) => vec![subject],
-            (true, _, _) => return Err(CallError(format!("`{SUBJECTS}` is required: a nonempty array of subject addresses"))),
-            (false, _, _) => return Err(CallError(format!("`{SUBJECT}` is required: one subject address"))),
+            (_, None, None) if verb.own_session => Vec::new(),
+            (_, _, Some(subject)) if verb.own_session => vec![subject],
+            (many, subjects, subject) => self::subjects(many, subjects, subject)?,
         };
-        if typed.is_empty() {
-            return Err(CallError(format!("`{SUBJECTS}` names no subject")));
-        }
         let subjects = typed
             .iter()
             .map(|subject| match subject.as_str() {
@@ -157,6 +160,17 @@ impl Tools {
     }
 }
 
+/// The subjects a call gives, as `subjects` for a verb that takes several and `subject` for one.
+fn subjects(many: bool, subjects: Option<Value>, subject: Option<Value>) -> Result<Vec<Value>, CallError> {
+    match (many, subjects, subject) {
+        (true, Some(Value::Array(subjects)), None) if subjects.is_empty() => Err(CallError(format!("`{SUBJECTS}` names no subject"))),
+        (true, Some(Value::Array(subjects)), None) => Ok(subjects),
+        (false, None, Some(subject)) => Ok(vec![subject]),
+        (true, _, _) => Err(CallError(format!("`{SUBJECTS}` is required: a nonempty array of subject addresses"))),
+        (false, _, _) => Err(CallError(format!("`{SUBJECT}` is required: one subject address"))),
+    }
+}
+
 /// The MCP name of verb `name`.
 fn tool_name(name: &str) -> String {
     name.chars().map(|character| if character.is_ascii_alphanumeric() || character == '-' { character } else { '_' }).collect()
@@ -170,7 +184,10 @@ fn verb(tool_name: &str, name: &str, row: &Value, context: &Context) -> Verb {
     let mut properties = Map::new();
     let mut required = Vec::new();
     let address = json!({"type": "string", "description": address_description(subject_kind, context)});
-    if many {
+    let own_session = row["own_session"].as_bool().unwrap_or(false);
+    if own_session {
+        // The daemon knows the calling session by its connection.
+    } else if many {
         properties.insert(SUBJECTS.into(), json!({"type": "array", "minItems": 1, "items": address}));
         required.push(json!(SUBJECTS));
     } else {
@@ -211,7 +228,7 @@ fn verb(tool_name: &str, name: &str, row: &Value, context: &Context) -> Verb {
             "idempotentHint": row["idempotent"].as_bool().unwrap_or(false),
         },
     });
-    Verb { name: name.to_owned(), many, subject_params, tool }
+    Verb { name: name.to_owned(), many, own_session, outside: row["outside"].is_string(), subject_params, tool }
 }
 
 /// How an address of `kind` is described: an example (the caller's own, where its context has

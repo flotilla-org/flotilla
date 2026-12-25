@@ -23,6 +23,7 @@
 use std::collections::BTreeSet;
 
 use flotilla_address::Address;
+use flotilla_engine_messages::session_inbox::owes_its_end;
 use flotilla_engine_store::views::ViewRead;
 use flotilla_provisioning::stored::{
     process::{Process, ProcessRequest},
@@ -106,13 +107,19 @@ pub fn holds(
 }
 
 /// What keeps `address`, a disconnected session flotilla did not start, live: a convoy it started
-/// that is open, at whichever home, and a message in its inbox that is not over. No index names a
+/// that is open, at whichever home, or whose end it is still to be told (#5459), and a message in its
+/// inbox that is not over. No index names a
 /// convoy's starter, so every convoy not yet retired is read, only while such a session waits.
 pub fn holds_disconnected(read: &ViewRead, address: &Address) -> Result<BTreeSet<String>, StoreError> {
     let mut holds = BTreeSet::new();
     for convoy in read.query::<_, Resource<Convoy>>(&ConvoySpec::unretired())? {
-        if convoy.value.label() == ConvoyLabel::Open && started_by(&convoy.value, address) {
+        if !started_by(&convoy.value, address) {
+            continue;
+        }
+        if convoy.value.label() == ConvoyLabel::Open {
             holds.insert(format!("convoy:{}", convoy.name));
+        } else if owes_its_end(read, &convoy.name, &convoy.value)? {
+            holds.insert(format!("news:{}", convoy.name));
         }
     }
     for label in [MessageLabel::Pending, MessageLabel::Awaiting] {

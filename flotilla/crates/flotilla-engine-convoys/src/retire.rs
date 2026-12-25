@@ -232,7 +232,11 @@ fn convoy_here(vessel: &Resource<Vessel>, home: &str) -> Vec<String> {
 fn named(read: &ViewRead, identity: &Identity, home: &str) -> Option<Vec<String>> {
     let (kind, name, at) = (identity.kind, identity.name.as_str(), identity.home.as_str());
     if kind == <Resource<Message> as Kind>::CODE {
-        read.get::<Resource<Message>>(name, at).ok().flatten().map(|message| convoy_records(&message.spec().inbox))
+        read.get::<Resource<Message>>(name, at).ok().flatten().map(|message| {
+            // One to a session names the convoy it is about, whose end it may tell (#5459).
+            let about = message.spec().references.iter().flat_map(|reference| convoy_records(&reference.address));
+            convoy_records(&message.spec().inbox).into_iter().chain(about).collect()
+        })
     } else if kind == <Resource<AwaitingReply> as Kind>::CODE {
         read.get::<Resource<AwaitingReply>>(name, at)
             .ok()

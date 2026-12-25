@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use flotilla_address::Address;
 use flotilla_engine_messages::ports::{Delivery, Undelivered};
 use flotilla_protocol::{
     call::{CallEvent, CommandCall},
@@ -42,6 +43,11 @@ pub trait OwnerCalls: Send + Sync {
     }
 }
 
+/// How long a session's home has to say whether the session was handed a message. The call has no
+/// limit of its own, and a laptop put to sleep holds its connections open without answering: the
+/// person would not hear the question while the judge waited on it.
+const HANDED_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Delivery of a message to its inbox's home, as a Message apply at that home.
 pub(crate) struct CallDelivery(pub(crate) Arc<dyn OwnerCalls>);
 
@@ -58,6 +64,14 @@ impl Delivery for CallDelivery {
             Called::Incompatible(reason) | Called::Refused(reason) => Err(Undelivered::Refused(reason)),
             Called::Unreachable(reason) | Called::Lost(reason) => Err(Undelivered::Unreachable(reason)),
         }
+    }
+
+    async fn handed(&self, home: &str, message: &Address) -> bool {
+        let command = Command::builder().action(CommandAction::QuerySessionHanded { message: message.to_string() }).build();
+        let mut progress = |_| {};
+        let call = self.0.call(home, CommandCall { command, on_behalf_of: None }, &mut progress);
+        let Ok(called) = tokio::time::timeout(HANDED_WITHIN, call).await else { return false };
+        matches!(called, Called::Answered(answer, _) if *answer == CommandValue::Ok)
     }
 }
 

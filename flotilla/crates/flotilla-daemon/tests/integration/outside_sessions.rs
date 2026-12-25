@@ -21,17 +21,21 @@ use flotilla_protocol::{commands::CommandValue, table::Row, CommandAction};
 use flotilla_resources::{FleetDesignation, FleetPerson, FLEET_DESIGNATION_NAME};
 use serde_json::{json, Value};
 
-struct Fleet {
-    fleet: TestDaemon,
-    socket: PathBuf,
+pub(crate) struct Fleet {
+    pub(crate) fleet: TestDaemon,
+    pub(crate) socket: PathBuf,
     serving: MainSocket,
     directory: tempfile::TempDir,
 }
 
 impl Fleet {
     /// A fleet whose designation lists the person `robert`.
-    async fn start() -> Self {
-        let fleet = TestDaemon::builder().start().await;
+    pub(crate) async fn start() -> Self {
+        Self::of(TestDaemon::builder().start().await).await
+    }
+
+    /// `fleet`, whose designation then lists the person `robert`.
+    pub(crate) async fn of(fleet: TestDaemon) -> Self {
         let mut designation = fleet.get::<FleetDesignation>(FLEET_DESIGNATION_NAME).await.expect("the designation").spec;
         designation.people = vec![FleetPerson { name: "robert".into(), instances: Vec::new() }];
         fleet.apply::<FleetDesignation>(FLEET_DESIGNATION_NAME, designation).await;
@@ -42,7 +46,7 @@ impl Fleet {
     }
 
     /// The same fleet after its daemon stopped and started again on the same store.
-    async fn restarted(self) -> Self {
+    pub(crate) async fn restarted(self) -> Self {
         let Self { fleet, socket, serving, directory } = self;
         drop(serving);
         let fleet = fleet.restart().await;
@@ -52,30 +56,30 @@ impl Fleet {
     }
 
     /// `flotilla mcp` as an agent's harness runs it, with `--for works_for`.
-    fn agent(&self, works_for: Option<&str>) -> Agent {
+    pub(crate) fn agent(&self, works_for: Option<&str>) -> Agent {
         let verbs =
             SocketVerbs::new(DaemonEndpoint::Local(self.socket.clone()), Default::default()).working_for(works_for.map(str::to_owned));
         Agent(Server::new(verbs, Context::default(), Caller::User))
     }
 
     /// The sessions flotilla did not start: a crew's names its role.
-    async fn sessions(&self) -> Vec<Row> {
+    pub(crate) async fn sessions(&self) -> Vec<Row> {
         self.fleet.rows("agent_session", "").await.into_iter().filter(|row| row.get("role").is_none_or(Value::is_null)).collect()
     }
 
     /// The one such session.
-    async fn session(&self) -> Row {
+    pub(crate) async fn session(&self) -> Row {
         let [one] = self.sessions().await.try_into().unwrap_or_else(|rows| panic!("one session: {rows:?}"));
         one
     }
 
     /// Waits until session `address` is `column` `value`.
-    async fn until(&self, address: &str, column: &str, value: &str) -> Row {
+    pub(crate) async fn until(&self, address: &str, column: &str, value: &str) -> Row {
         self.fleet.wait_row(value, "agent_session", "", |row| text(row, "address") == address && text(row, column) == value).await
     }
 
     /// Waits until the store has no session `address`.
-    async fn until_gone(&self, address: &str) {
+    pub(crate) async fn until_gone(&self, address: &str) {
         for _ in 0..600 {
             if self.sessions().await.iter().all(|row| text(row, "address") != address) {
                 return;
@@ -86,17 +90,17 @@ impl Fleet {
     }
 
     /// The convoy of the task named `task`.
-    async fn convoy(&self, task: &str) -> Row {
+    pub(crate) async fn convoy(&self, task: &str) -> Row {
         self.fleet.wait_row("held", "convoy", "", |row| text(row, "role") == task).await
     }
 }
 
-fn text(row: &Row, column: &str) -> String {
+pub(crate) fn text(row: &Row, column: &str) -> String {
     row.get(column).and_then(Value::as_str).unwrap_or_default().to_owned()
 }
 
 /// `convoy_start`'s arguments for task `name`, whose worker runs `script`.
-fn start(name: &str, script: &str) -> Value {
+pub(crate) fn start(name: &str, script: &str) -> Value {
     json!({
         "subject": format!("project:{}", catalog::FLEET_PROJECT),
         "brief": format!("Find where X is decided.\n{SCRIPT_LINE_PREFIX} {script}"),
@@ -108,30 +112,30 @@ fn start(name: &str, script: &str) -> Value {
 }
 
 /// One agent's connection: dropped, its MCP server is gone.
-struct Agent(Server<SocketVerbs>);
+pub(crate) struct Agent(pub(crate) Server<SocketVerbs>);
 
 impl Agent {
-    async fn request(&self, method: &str, params: Value) -> Value {
+    pub(crate) async fn request(&self, method: &str, params: Value) -> Value {
         let line = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).to_string();
         self.0.answer(&line).await.expect("a request is answered")
     }
 
     /// Calls `tool` as conversation `thread` of Codex, which names it in the call's `_meta`.
-    async fn call(&self, thread: Option<&str>, tool: &str, arguments: Value) -> Value {
+    pub(crate) async fn call(&self, thread: Option<&str>, tool: &str, arguments: Value) -> Value {
         self.call_as(thread.map_or(Value::Null, |thread| json!({"threadId": thread})), tool, arguments).await
     }
 
     /// Calls `tool` with `meta` as the call's `_meta`.
-    async fn call_as(&self, meta: Value, tool: &str, arguments: Value) -> Value {
+    pub(crate) async fn call_as(&self, meta: Value, tool: &str, arguments: Value) -> Value {
         self.request("tools/call", json!({"name": tool, "arguments": arguments, "_meta": meta})).await["result"].clone()
     }
 
-    async fn read(&self, thread: Option<&str>) -> Value {
+    pub(crate) async fn read(&self, thread: Option<&str>) -> Value {
         self.call(thread, "table_read", json!({"table": "message"})).await
     }
 
     /// Starts task `name`, whose worker runs `script`: its convoy's address.
-    async fn start(&self, thread: Option<&str>, name: &str, script: &str) -> String {
+    pub(crate) async fn start(&self, thread: Option<&str>, name: &str, script: &str) -> String {
         let started = self.call(thread, "convoy_start", start(name, script)).await;
         assert_eq!(started["isError"], json!(false), "convoy_start: {started}");
         started["structuredContent"]["outcomes"][0]["result"]["convoy"].as_str().expect("the convoy's address").to_owned()
@@ -202,7 +206,8 @@ async fn a_harnesss_subagents_are_one_session_and_start_as_their_own_threads() {
 
 // Behaviour (#5323): a session follows its connections. When the last closes it is detached, and
 // stays while a convoy it started is open; the same conversation calling again, also after the
-// daemon restarted, is the same session. Once nothing it started is open and it is gone, it ends.
+// daemon restarted, is the same session. Once nothing it started is open and it is gone, it is kept
+// only by the news of its convoy's end (#5459), and ends when that is read.
 #[tokio::test(start_paused = true)]
 async fn a_conversation_that_returns_is_the_same_session_until_nothing_holds_it() {
     let fleet = Fleet::start().await;
@@ -240,6 +245,11 @@ async fn a_conversation_that_returns_is_the_same_session_until_nothing_holds_it(
     fleet.until(&address, "channel", "Detached").await;
     let (status, abandoned) = invoke_verb(&fleet.socket, "convoy.abandon", &convoy, json!({"reason": "done with"})).await;
     assert_eq!((status, &abandoned["outcomes"][0]["status"]), (200, &json!("done")), "{abandoned}");
+    let news = fleet.fleet.wait_row("the end is told", "message", "", |row| text(row, "inbox") == address).await;
+    let last = fleet.agent(None);
+    let read = last.call(Some("thread-1"), "message_acknowledge", json!({"subject": news["address"]})).await;
+    assert_eq!(read["isError"], json!(false), "{read}");
+    drop(last);
     fleet.until_gone(&address).await;
 }
 
@@ -308,23 +318,4 @@ async fn an_agent_that_names_no_conversation_calls_as_the_user() {
     // The first call's conversation is the connection's: a later call naming another makes none.
     claude.read(Some("thread-9")).await;
     assert_eq!(fleet.session().await["address"], session["address"]);
-}
-
-// Behaviour (#5323): a question from a convoy such a session started reaches the person, as one
-// from a convoy the person started does, and nothing waits on the session.
-#[tokio::test(start_paused = true)]
-async fn a_question_from_a_convoy_a_session_started_reaches_the_person() {
-    let fleet = Fleet::start().await;
-    let agent = fleet.agent(Some("robert"));
-    agent.start(Some("thread-1"), "asking", "reporter ask=Which-file?").await;
-    let address = text(&fleet.session().await, "address");
-    let asked = fleet
-        .fleet
-        .wait_row("asked", "message", "", |row| {
-            text(row, "inbox") == "fleet:lab/role:operator" && row["body"].to_string().contains("Which file?")
-        })
-        .await;
-    assert_eq!(text(&asked, "inbox"), "fleet:lab/role:operator");
-    let to_session = fleet.fleet.rows("message", "").await.into_iter().filter(|row| text(row, "inbox") == address).count();
-    assert_eq!(to_session, 0, "the session is asked nothing");
 }

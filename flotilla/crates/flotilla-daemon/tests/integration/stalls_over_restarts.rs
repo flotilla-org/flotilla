@@ -32,7 +32,7 @@ enum Answer {
 
 /// A fleet whose ladder is the supervising crews `first` and `second`, who take their turns without
 /// acting on them, then `principal:operator`.
-async fn fleet() -> TestDaemon {
+pub(crate) async fn fleet() -> TestDaemon {
     let fleet = stalls_to_people::fleet().await;
     let crew = |role: &str| SupervisionTarget::ProjectCrew { convoy_role: role.into(), vessel: String::new(), role: "worker".into() };
     let ladder = vec![crew("first"), crew("second"), SupervisionTarget::Address { address: "principal:operator".into() }];
