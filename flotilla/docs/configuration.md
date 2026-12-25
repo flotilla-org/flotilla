@@ -19,7 +19,7 @@ fleets: Tender says who may connect, and the fleet is flotilla's boundary on top
 another fleet's door is ignored, with one `debug` line naming that fleet. Each host names its
 fleet on the requests it makes of another host's door (the `flotilla-fleet` header), and a home
 refuses replication and command calls from a host that names another fleet, naming both, so a
-door reached another way does not federate two fleets either. `flotilla resource apply` of a
+door reached another way does not federate two fleets either. `flotilla manifest apply` of a
 `FleetDesignation` naming another fleet than the host's, or none, is refused, so no home holds one
 for its fleet's other hosts to replicate. A charter whose
 `FleetDesignation` names another fleet, or none, is refused whole before anything is applied:
@@ -120,7 +120,7 @@ inbox: any connected person lists them with `flotilla message inbox`, and the fi
 acknowledge one takes it.
 
 An instance is listed once, as one home or one person's, and a person once; each instance is 64
-lowercase hex digits. `flotilla resource apply` refuses a designation that breaks either rule, and
+lowercase hex digits. `flotilla manifest apply` refuses a designation that breaks either rule, and
 one that names no fleet or no homes, as a charter's is refused.
 
 A host whose fleet lists no homes, because it holds no designation yet or holds one without any,
@@ -132,7 +132,7 @@ in place.
 ### Starting a fleet, and adding a home
 
 1. On the first host, bind the charter (`[manifests]`, [below](#resource-manifests)) or apply its
-   Project and `FleetDesignation` with `flotilla resource apply --file`. Its `homes` list that
+   Project and `FleetDesignation` with `flotilla manifest apply --file`. Its `homes` list that
    host's own fingerprint.
 2. To add a home, pair its Tender with the first host's, and add its fingerprint to `homes` in the
    charter. The first host's door is then published to it. A host that lists no homes follows each
@@ -496,7 +496,7 @@ subject): `fleet.weigh` sets a base weight, a feature multiplier, a feature's
 runs a family, and with a `weight` adds one of its names to the family's
 weighted versions; `fleet.drop` removes a cell, one version (`spelling`) or a
 row; and `fleet.surface` sets the default surface. Set `reserve_percent` and
-`at_limit` with `flotilla resource apply`, which also creates the first record.
+`at_limit` with `flotilla manifest apply`, which also creates the first record.
 
 ### Accounts on a dummy fleet
 
@@ -1596,7 +1596,7 @@ inputs. A project's ops stores must share one home host so the operational
 materializer can validate their combined declarations before writing.
 
 Every authored record carries its input revision as provenance. Run
-`flotilla resource explain <kind> <name>` to inspect its source, path and commit
+`flotilla manifest explain <kind> <name>` to inspect its source, path and commit
 (or local revision). `flotilla manifest status` includes each source's last
 applied revision and refusal reason; source refusals also raise fleet-health
 attention. Fetch and parse failures retain the last applied revision and its

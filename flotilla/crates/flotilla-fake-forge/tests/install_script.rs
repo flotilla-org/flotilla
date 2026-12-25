@@ -116,7 +116,7 @@ fn printed_bindings_preserve_original_forges() {
     }
     assert_eq!(std::fs::read_dir(&apply).expect("apply dir").count(), 1, "only daemon config, no replacement resources");
     let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(!stdout.contains("flotilla resource apply"), "{stdout}");
+    assert!(!stdout.contains("flotilla manifest apply"), "{stdout}");
     assert!(stdout.contains("[dummy_fleet.shared_forge]"), "{stdout}");
     let single = tempfile::tempdir().expect("stage dir");
     let output = stage(single.path(), &["--forge", "github=github=github.com"]);

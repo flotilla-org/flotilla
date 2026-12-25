@@ -18,10 +18,10 @@ use flotilla_dummy_fleet::{
     catalog::{self, DUMMY_FULFILMENT_KIND},
     DUMMY_AGENT_ADAPTER, SCRIPT_LINE_PREFIX,
 };
-use flotilla_protocol::{result_set::front_door_publication_name, CommandAction, CommandValue, PrincipalRef};
+use flotilla_protocol::{result_set::front_door_publication_name, table::Row, CommandAction, CommandValue, PrincipalRef};
 use flotilla_resources::{
     convoy_reads::ConvoyRead, ConvoyPhase, FleetDesignation, FleetDesignationSpec, FleetPerson, FulfilmentKind, FulfilmentRealisation,
-    FLEET_DESIGNATION_NAME, TASK_WORKFLOW,
+    Project, ProjectSpec, FLEET_DESIGNATION_NAME, TASK_WORKFLOW,
 };
 use serde_json::Value;
 use tender_types::api::Instance;
@@ -220,7 +220,7 @@ async fn a_listed_person_opens_a_terminal_through_a_home() {
     let kinds = daemon.list::<FulfilmentKind>().await;
     let kind = kinds.iter().find(|kind| kind.spec.realisation == FulfilmentRealisation::HostDirect).expect("the host-direct kind");
     let name = start(&machine, &daemon, "shown", &kind.metadata.name, "reporter ask=Shown?").await.launch.name;
-    let openable = |row: &flotilla_protocol::table::Row| row.get("openable").and_then(|value| value.as_str()) == Some("Realised");
+    let openable = |row: &Row| row.get("openable").and_then(|value| value.as_str()) == Some("Realised");
     daemon.wait_row("the crew's terminal", "terminal_session", "", openable).await;
     daemon.wait_row("its agent session", "agent_session", "", |_| true).await;
 
@@ -275,21 +275,24 @@ async fn a_person_of_two_fleets_chooses_and_is_never_guessed_for() {
         let said = String::from_utf8_lossy(&output.stderr).trim().to_owned();
         (said, String::from_utf8_lossy(&output.stdout).into_owned())
     };
-    let designation = ["--json", "resource", "get", "FleetDesignation", FLEET_DESIGNATION_NAME];
-    let (at_kiwi, at_feta) = (kiwi.account_tender().identity().await.fingerprint.0, feta.account_tender().identity().await.fingerprint.0);
-    let (said, read) = acted(machine.run(&designation).await);
-    assert!(said == "fleet: lab@kiwi" && read.contains(&at_kiwi), "{said}: {read}");
-    let (said, read) = acted(machine.run(&[&designation[..], &["--fleet", "lab@feta"]].concat()).await);
-    assert!(said == "fleet: lab@feta" && read.contains(&at_feta), "{said}: {read}");
+    let (at_kiwi, at_feta) = ("held-by-kiwi", "held-by-feta");
+    for (daemon, project) in [(&kiwi, at_kiwi), (&feta, at_feta)] {
+        daemon.apply::<Project>(project, ProjectSpec::builder().display_name(project.to_owned()).repositories(vec![]).build()).await;
+    }
+    let projects = ["--json", "project", "list"];
+    let (said, read) = acted(machine.run(&projects).await);
+    assert!(said == "fleet: lab@kiwi" && read.contains(at_kiwi), "{said}: {read}");
+    let (said, read) = acted(machine.run(&[&projects[..], &["--fleet", "lab@feta"]].concat()).await);
+    assert!(said == "fleet: lab@feta" && read.contains(at_feta), "{said}: {read}");
     machine.daemon = Some(door(&feta.account_tender().identity().await, &feta));
-    let (_, read) = acted(machine.run(&designation).await);
-    assert!(read.contains(&at_feta), "FLOTILLA_DAEMON wins: {read}");
-    let refused = machine.refusal(&[&designation[..], &["--fleet", "lab@kiwi"]].concat()).await;
+    let (_, read) = acted(machine.run(&projects).await);
+    assert!(read.contains(at_feta), "FLOTILLA_DAEMON wins: {read}");
+    let refused = machine.refusal(&[&projects[..], &["--fleet", "lab@kiwi"]].concat()).await;
     assert!(refused.contains("FLOTILLA_DAEMON"), "never quietly the other: {refused}");
     machine.daemon = None;
 
     drop(kiwi);
-    refused_with(&machine, &designation, "kiwi").await;
+    refused_with(&machine, &projects, "kiwi").await;
 }
 
 // Behaviour: a machine whose own flotillad is down has not thereby chosen the only other fleet it can
@@ -326,6 +329,16 @@ async fn a_fleet_of_two_homes_is_one_and_either_serves() {
     assert_eq!(listed(&one)["fleets"][0]["homes"].as_array().map(Vec::len), Some(2), "{one:?}");
     once(&machine, &["convoy", "list"], |output| output.status.success()).await;
 
+    // Following each other, each home holds both designations, and goes by its own.
+    let linked = TestDaemon::link(&kiwi, &feta).await;
+    for daemon in [&kiwi, &feta] {
+        let theirs = |row: &Row| row.get("resource.home").and_then(|home| home.as_str()) != Some(daemon.home().as_str());
+        daemon.wait_row("the other home's designation", "fleet_designation_homes", "", theirs).await;
+    }
+    let one = once(&machine, &["--json", "fleet", "list"], |output| listed(output)["fleets"].as_array().map(Vec::len) == Some(1)).await;
+    assert_eq!(listed(&one)["fleets"][0]["homes"].as_array().map(Vec::len), Some(2), "{one:?}");
+
+    drop(linked);
     drop(feta);
     once(&machine, &["convoy", "list"], |output| output.status.success()).await;
 }

@@ -1,5 +1,6 @@
 pub mod args;
 pub mod image_check;
+pub mod retired;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},

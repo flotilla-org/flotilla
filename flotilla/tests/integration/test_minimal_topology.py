@@ -6,7 +6,7 @@ that node-b, reached through its front door, answers via the CLI JSON output.
 
 import pytest
 
-from conftest import docker_exec, flotilla_json, wait_for
+from conftest import docker_exec, flotilla_json, home_of, table, wait_for
 
 
 def test_both_daemons_running(topology):
@@ -73,18 +73,17 @@ def test_status_shows_repos(topology):
 def test_repository_federates_by_canonical_remote(topology):
     """A repository tracked on node-b is visible in node-a's replica view."""
     canonical_remote = "https://github.com/flotilla-org/compose-replica-source"
+    home = home_of(topology["node-b"])
 
     wait_for(
         lambda: any(
-            (record.get("object") or {}).get("spec", {}).get("identity")
+            row["resource.home"] == home
+            and row["spec"]["identity"]
             == {
                 "kind": "remote",
                 "canonical_remote": canonical_remote,
             }
-            for record in flotilla_json(
-                topology["node-a"],
-                "resource list repositories --include-replicas",
-            )["records"]
+            for row in table(topology["node-a"], "repository", "resource.home", "spec")
         ),
         f"node-a sees node-b's repository replica for {canonical_remote}",
         timeout=30,

@@ -2,9 +2,9 @@
 """The staging lane's scenario: the health signal for one install, driven from outside.
 
 Everything goes through the installed `flotilla` CLI against this host's daemon, and the peer's
-through ssh, as an operator would, but for one table watched on this daemon's socket, since the
-CLI prints a table once. Nothing polls: each wait is `flotilla wait`, a table's watch, or a list
-followed by a watch from its cursor, and each has a deadline. Steps:
+through ssh, as an operator would, but for the tables watched, since the CLI prints a table once:
+those are read on this daemon's socket, and the peer's over `flotilla daemon-bridge` there. Nothing
+polls: each wait is `flotilla wait` or a table's watch, and each has a deadline. Steps:
 
 1. this daemon answers and names its local Host;
    drydockd answers on its socket here, and a vessel is launched through one of its Docker Engine
@@ -30,7 +30,6 @@ import http.client
 import json
 import math
 import os
-import selectors
 import shlex
 import socket
 import subprocess
@@ -64,10 +63,6 @@ class StepFailed(Exception):
     pass
 
 
-# A watch's answer when its cursor is no longer served.
-Expired = object()
-
-
 class Daemon:
     """The `flotilla` CLI against one host's daemon: this one, or the peer's over ssh."""
 
@@ -81,6 +76,11 @@ class Daemon:
             return command
         remote = " ".join(part if part.startswith("~/") else shlex.quote(part) for part in command)
         return ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", self.peer, f"FLOTILLA_CONTAINED_HOST_DAEMON=1 {remote}"]
+
+    def connection(self, limit):
+        """An HTTP connection to the daemon: on its socket here, or through `flotilla daemon-bridge`
+        on the peer, which carries its bytes."""
+        return BridgeConnection(self.argv(["daemon-bridge"], limit), limit) if self.peer else UnixConnection(DAEMON_SOCKET, limit)
 
     def run(self, *args, limit=60):
         result = subprocess.run(self.argv(args, limit), capture_output=True, text=True, timeout=limit + 15,
@@ -96,31 +96,16 @@ class Daemon:
             raise StepFailed(f"tender identity{self.where()}: {result.stderr.strip()[-400:]}")
         return json.loads(result.stdout)["fingerprint"]
 
-    def listed(self, kind):
-        """Every record of `kind` this daemon holds (its own and replicas), and the list's cursor."""
-        code, out, err = self.run("resource", "list", kind)
-        if code:
-            raise StepFailed(f"resource list {kind}{self.where()}: {(err or out).strip()[-400:]}")
-        document = json.loads(out)
-        return [record["object"] for record in document.get("records", []) if record.get("object")], document["cursor"]
+    def rows(self, table, condition, deadline, what):
+        """The rows of `table`, every home's, that satisfy `condition` now."""
+        with TableWatch(self, table, condition, deadline, what) as watch:
+            return watch.synced()
 
-    def await_record(self, kind, matches, deadline, what):
-        """The first record of `kind` (its own or a replica) for which `matches` holds: listed now,
-        or seen by a watch from the list's cursor. A watch whose cursor expires lists again."""
-        while True:
-            objects, cursor = self.listed(kind)
-            for item in objects:
-                if matches(item):
-                    return item
-            found = self.watch(kind, cursor, matches, deadline, what, replicas=True)
-            if found is not Expired:
-                return found
-
-    def watch(self, kind, cursor, matches, deadline, what, replicas=False):
-        """The first record of `kind` after `cursor` for which `matches` holds, or Expired when the
-        daemon no longer serves that cursor (a replica's views reloaded from a checkpoint)."""
-        with Watch(self, kind, deadline, what, cursor=cursor, replicas=replicas) as watch:
-            return watch.find(matches)
+    def await_row(self, table, condition, deadline, what):
+        """The first row of `table`, whichever home's, to satisfy `condition`: there now, or arriving."""
+        with TableWatch(self, table, condition, deadline, what) as watch:
+            held = watch.synced()
+            return held[0] if held else watch.arrival()
 
     def wait(self, leaf, deadline, what):
         limit = deadline - time.monotonic()
@@ -134,54 +119,6 @@ class Daemon:
         return f" on {self.peer}" if self.peer else ""
 
 
-class Watch:
-    """`flotilla resource watch` as a stream of records, read until a deadline and ended on exit."""
-
-    def __init__(self, daemon, kind, deadline, what, cursor=None, replicas=False):
-        limit = deadline - time.monotonic()
-        if limit <= 0:
-            raise StepFailed(f"{what}{daemon.where()}: not by the deadline")
-        args = ["resource", "watch", kind] + (["--from-cursor", cursor] if cursor else []) + (["--include-replicas"] if replicas else [])
-        self.where, self.deadline, self.what = daemon.where(), deadline, what
-        self.process = subprocess.Popen(daemon.argv(args, limit), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                        stdin=subprocess.DEVNULL, text=True, env=ENV)
-        self.selector = selectors.DefaultSelector()
-        self.selector.register(self.process.stdout, selectors.EVENT_READ)
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *_):
-        self.selector.close()
-        self.process.kill()
-        self.process.wait()
-
-    def envelopes(self):
-        """Each envelope the watch sends; Expired once if the daemon no longer serves its cursor."""
-        while (remaining := self.deadline - time.monotonic()) > 0:
-            if not self.selector.select(remaining):
-                break
-            line = self.process.stdout.readline()
-            if not line:
-                self.process.wait()
-                error = self.process.stderr.read()
-                if "expired" in error:
-                    yield Expired
-                    return
-                raise StepFailed(f"{self.what}{self.where}: the watch ended: {error.strip()[-400:]}")
-            yield json.loads(line)
-        raise StepFailed(f"{self.what}{self.where}: not by the deadline")
-
-    def find(self, matches):
-        for envelope in self.envelopes():
-            if envelope is Expired:
-                return Expired
-            for record in envelope.get("records", []):
-                item = record.get("object")
-                if item and record.get("type") != "DELETED" and matches(item):
-                    return item
-
-
 class UnixConnection(http.client.HTTPConnection):
     def __init__(self, path, timeout):
         super().__init__("localhost", timeout=timeout)
@@ -191,6 +128,29 @@ class UnixConnection(http.client.HTTPConnection):
         self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self.sock.settimeout(self.timeout)
         self.sock.connect(str(self.socket_path))
+
+
+class BridgeConnection(http.client.HTTPConnection):
+    """HTTP over the standard input and output of `argv`, which is ended with the connection."""
+
+    def __init__(self, argv, timeout):
+        super().__init__("localhost", timeout=timeout)
+        self.argv, self.bridge = argv, None
+        # What it had said on standard error by its end: why it carried nothing.
+        self.said = ""
+
+    def connect(self):
+        self.sock, theirs = socket.socketpair()
+        self.sock.settimeout(self.timeout)
+        with theirs:
+            self.bridge = subprocess.Popen(self.argv, stdin=theirs, stdout=theirs, stderr=subprocess.PIPE, env=ENV)
+
+    def close(self):
+        super().close()
+        if self.bridge:
+            self.bridge.kill()
+            self.said = self.bridge.communicate()[1].decode(errors="replace").strip()[-400:]
+            self.bridge = None
 
 
 def drydock(method, path, deadline, body=None):
@@ -214,12 +174,12 @@ def drydock(method, path, deadline, body=None):
 
 
 class TableWatch:
-    """The rows of one of this daemon's tables that satisfy `condition` (GET
+    """The rows of one of `daemon`'s tables, every home's, that satisfy `condition` (GET
     /tables/<table>/rows?watch), as they are and then as each changes, read until a deadline."""
 
-    def __init__(self, table, condition, deadline, what):
-        self.table, self.deadline, self.what = table, deadline, what
-        self.connection = UnixConnection(DAEMON_SOCKET, self.remaining())
+    def __init__(self, daemon, table, condition, deadline, what):
+        self.table, self.deadline, self.what = table, deadline, f"{what}{daemon.where()}"
+        self.connection = daemon.connection(self.remaining())
         try:
             self.connection.request("GET", f"/tables/{table}/rows?watch=true&where={quote(condition)}",
                                     headers={"Accept": "application/x-ndjson"})
@@ -227,12 +187,12 @@ class TableWatch:
             self.sock = self.connection.sock
             self.response = self.connection.getresponse()
             refused = self.response.read().decode(errors="replace") if self.response.status != 200 else None
-        except OSError as error:
+        except (OSError, http.client.HTTPException) as error:
             self.connection.close()
-            raise StepFailed(f"{what}: this daemon does not answer on {DAEMON_SOCKET}: {error}") from error
+            raise StepFailed(f"{self.what}: the daemon does not answer: {getattr(self.connection, 'said', '') or error}") from error
         if refused is not None:
             self.connection.close()
-            raise StepFailed(f"{what}: watching {table}: {self.response.status} {refused.strip()[-400:]}")
+            raise StepFailed(f"{self.what}: watching {table}: {self.response.status} {refused.strip()[-400:]}")
 
     def __enter__(self):
         return self
@@ -276,7 +236,7 @@ class TableWatch:
 
 
 def named(name):
-    return lambda item: item["metadata"]["name"] == name
+    return f'resource.name == "{name}"'
 
 
 class Scenario:
@@ -303,14 +263,20 @@ class Scenario:
 
     @staticmethod
     def local_host(daemon):
-        code, out, err = daemon.run("resource", "list", "Host", "--local-only")
-        names = [record["object"]["metadata"]["name"] for record in json.loads(out).get("records", []) if record.get("object")] if code == 0 else []
+        """The name of the Host `daemon` runs on, and its home, as rows name it in `resource.home`."""
+        def ask(*args):
+            code, out, err = daemon.run(*args)
+            if code:
+                raise StepFailed(f"{' '.join(args)}{daemon.where()}: {(err or out).strip()[-400:]}")
+            return json.loads(out)
+        names = [host["host"] for host in ask("host", "list")["hosts"] if host["is_local"]]
         if len(names) != 1:
-            raise StepFailed(f"no single local Host{daemon.where()}: {(err or out).strip()[-400:]}")
-        return names[0]
+            raise StepFailed(f"no single local Host{daemon.where()}: {names}")
+        status = ask("host", names[0], "status")
+        return status["environment_id"].removeprefix("host:"), status["node"]["node_id"]
 
     def daemon(self):
-        self.host = self.local_host(self.here)
+        self.host, self.home = self.local_host(self.here)
         _, out, _ = self.here.run("--version")
         self.version = out.strip()
         return f"{self.host} ({self.version})"
@@ -333,9 +299,13 @@ class Scenario:
         return f"vessel {vessel['id']} launched on {provider} through drydockd, then destroyed"
 
     def replication(self):
-        self.peer_host = self.local_host(self.there)
-        self.here.await_record("Host", named(self.peer_host), self.deadline, f"a replica of the peer's Host {self.peer_host}")
-        self.there.await_record("Host", named(self.host), self.deadline, f"a replica of this Host {self.host}")
+        self.peer_host, peer_home = self.local_host(self.there)
+
+        # The row its own home wrote: one of the same name from another home is no replica of it.
+        def written(host, home):
+            return f'{named(host)} && resource.home == "{home}"'
+        self.here.await_row("host", written(self.peer_host, peer_home), self.deadline, f"a replica of the peer's Host {self.peer_host}")
+        self.there.await_row("host", written(self.host, self.home), self.deadline, f"a replica of this Host {self.host}")
         return f"{self.host} <-> {self.peer_host}"
 
     def seed(self):
@@ -344,11 +314,10 @@ class Scenario:
         # Without one each daemon's dummy forge is its own, and only the seed host's is observed,
         # so crews run on the seed host only (`lane.json` "crews").
         self.kind = f"dummy-crews-{self.lane['crews']}"
-        kinds, _ = self.here.listed("FulfilmentKind")
-        projects, _ = self.here.listed("Project")
-        have_kind = any(item["metadata"]["name"] == self.kind for item in kinds)
-        own_kind = self.lane["crews"] == self.lane["name"] and not have_kind
-        seeding = self.lane.get("seed") and not any(item["metadata"]["name"] == FLEET_PROJECT for item in projects)
+        def held(table, name):
+            return self.here.rows(table, named(name), self.deadline, f"whether {name} is seeded")
+        own_kind = self.lane["crews"] == self.lane["name"] and not held("fulfilment_kind", self.kind)
+        seeding = self.lane.get("seed") and not held("project", FLEET_PROJECT)
         applied = []
         if seeding or own_kind:
             with tempfile.TemporaryDirectory(prefix="lane-catalog.") as directory:
@@ -372,22 +341,22 @@ class Scenario:
                         # The standing governor is a long runner the lane does not want; the rest
                         # is applied once, by the seed host.
                         continue
-                    code, _, err = self.here.run("resource", "apply", "--file", path)
+                    code, _, err = self.here.run("manifest", "apply", "--file", path)
                     if code:
                         raise StepFailed(f"applying {kind} {document['metadata']['name']} failed: {err.strip()}")
                     applied.append(f"{kind}/{document['metadata']['name']}")
         # A host that does not seed waits for the seed host's catalog to replicate here.
-        self.here.await_record("FulfilmentKind", named(self.kind), self.deadline, f"the {self.kind} FulfilmentKind")
-        self.here.await_record("Project", named(FLEET_PROJECT), self.deadline, f"the {FLEET_PROJECT} Project")
-        self.here.await_record("WorkflowTemplate", named(TEMPLATE), self.deadline, f"the {TEMPLATE} WorkflowTemplate")
+        self.here.await_row("fulfilment_kind", named(self.kind), self.deadline, f"the {self.kind} FulfilmentKind")
+        self.here.await_row("project", named(FLEET_PROJECT), self.deadline, f"the {FLEET_PROJECT} Project")
+        self.here.await_row("workflow_template", named(TEMPLATE), self.deadline, f"the {TEMPLATE} WorkflowTemplate")
         # The daemon starts with a designation of another fleet in its store, and runs its fleet's
         # roles under that name.
         fleet = tomllib.loads(DAEMON_TOML.read_text()).get("fleet")
-        designation = self.here.await_record("FleetDesignation", named("fleet"), self.deadline, "the FleetDesignation")["spec"]
-        stored = designation.get("fleet")
+        stored = self.here.await_row("fleet_designation", named("fleet"), self.deadline, "the FleetDesignation")["fleet"]
         if stored != fleet:
             raise StepFailed(f"the stored FleetDesignation names fleet {stored}, and {DAEMON_TOML} names {fleet}")
-        if not designation.get("homes"):
+        # Held with the designation: a row arrives with its lists.
+        if not held("fleet_designation_homes", "fleet"):
             raise StepFailed("the stored FleetDesignation lists no homes, so no host serves another")
         return f"applied {', '.join(applied) or 'nothing (already seeded)'}; fleet {fleet}"
 
@@ -412,7 +381,7 @@ class Scenario:
         # The create answers with the convoy's name, not its launch's, which admission numbers, and
         # a retired launch leaves the table: a watch opened before the create sees its row arrive,
         # from the Project's home when admission runs the create there.
-        with TableWatch("convoys", f'spec.role == "{self.convoy}"', min(self.deadline, time.monotonic() + 120),
+        with TableWatch(self.here, "convoys", f'spec.role == "{self.convoy}"', min(self.deadline, time.monotonic() + 120),
                         f"the launch of {self.convoy}") as watch:
             if held := watch.synced():
                 raise StepFailed(f"{self.convoy} is already launched as {held[0]['metadata.name']}")

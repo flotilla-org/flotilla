@@ -8,7 +8,7 @@ name = "flotilla-dummy-fleet"
 version = "0.1.0"
 edition = "2021"
 
-# Writes the catalog as documents for `flotilla resource apply --file`
+# Writes the catalog as documents for `flotilla manifest apply --file`
 # (scripts/rehearsal/dummy-fleet-seed.sh).
 license = "Apache-2.0 OR MIT"
 [[bin]]

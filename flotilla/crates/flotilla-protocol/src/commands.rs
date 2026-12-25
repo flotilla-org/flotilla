@@ -190,7 +190,7 @@ pub struct ResourceReadRecord {
     pub object: Option<serde_json::Value>,
 }
 
-/// Stable envelope returned by resource get/list/watch.
+/// Stable envelope the resource reads and watches return.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
 pub struct ResourceReadEnvelope {
     #[serde(rename = "apiVersion")]
@@ -1591,12 +1591,12 @@ impl Command {
         let about = |verb: &'static str, kind: &str, name: &str| Some(RecordCommand { verb, kind: kind.to_owned(), name: name.to_owned() });
         match &self.action {
             CommandAction::ProjectRefresh { name } => about("project refresh", "Project", name),
-            CommandAction::ResourceReconcileNow { kind, name, .. } => about("resource reconcile-now", kind, name),
+            CommandAction::ResourceReconcileNow { kind, name, .. } => about("reconcile", kind, name),
             CommandAction::ResourceApply { document, .. } => match (
                 document.get("kind").and_then(serde_json::Value::as_str),
                 document.pointer("/metadata/name").and_then(serde_json::Value::as_str),
             ) {
-                (Some(kind), Some(name)) => about("resource apply", kind, name),
+                (Some(kind), Some(name)) => about("manifest apply", kind, name),
                 _ => None,
             },
             _ => None,

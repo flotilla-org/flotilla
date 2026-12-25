@@ -22,14 +22,14 @@ enum Command {
         #[arg(long)]
         config: PathBuf,
     },
-    /// Write a seed from Repository records, as `flotilla resource list
-    /// repositories` prints them on each rehearsal host.
+    /// Write a seed from the `repository` table's rows, as `flotilla table repository --columns
+    /// resource.name,spec,default_branch` prints them on each rehearsal host.
     Seed {
-        /// A `flotilla resource list repositories` output file; repeat for each host.
+        /// A file of those rows; repeat for each host.
         #[arg(long = "repositories", required = true)]
         repositories: Vec<PathBuf>,
         /// `SERVICE_URL=MOUNT`: serve the repositories of the forge Repository
-        /// records name by SERVICE_URL under MOUNT, e.g. `https://github.com=github`.
+        /// rows name by SERVICE_URL under MOUNT, e.g. `https://github.com=github`.
         #[arg(long = "forge", required = true, value_parser = parse_mount)]
         forges: Vec<(String, String)>,
         /// Where to write the seed (standard output by default).
@@ -51,7 +51,7 @@ fn write_seed(repositories: &[PathBuf], forges: Vec<(String, String)>, output: O
         let text = std::fs::read_to_string(path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
         inputs.push(serde_json::from_str(&text).map_err(|error| format!("{} is not JSON: {error}", path.display()))?);
     }
-    let generated = flotilla_fake_forge::seed::seed_from_repository_records(&inputs, &forges)?;
+    let generated = flotilla_fake_forge::seed::seed_from_repository_rows(&inputs, &forges)?;
     for line in &generated.skipped {
         eprintln!("skipped {line}");
     }

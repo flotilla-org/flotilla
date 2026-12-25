@@ -150,10 +150,6 @@ def names(column, name):
     return select
 
 
-def objects(response):
-    return [record['object'] for record in response['records'] if record.get('object') is not None]
-
-
 def verify_baseline(report):
     if (not isinstance(report, dict) or not isinstance(report.get('environment'), dict)
             or not isinstance(report.get('git'), dict) or not isinstance(report.get('skills'), list)
@@ -220,25 +216,46 @@ def registry_credential(host_home, live_spec=None):
             'lifecycle': lifecycle}
 
 
+class Installed:
+    """The installed client, asking this host's own daemon about this host. It may be older than this
+    script, so it is asked only what every client since the tables began answers."""
+
+    def __init__(self, log):
+        self.commands = Commands({**os.environ, 'FLOTILLA_CONTAINED_HOST_DAEMON': '1'}, log)
+
+    def ask(self, *args):
+        return json.loads(self.commands.run(['flotilla', '--json', *args]))
+
+    def host(self):
+        """This host's home, as each row's `resource.home` names it, and its Host's name."""
+        local = [host['host'] for host in self.ask('host', 'list')['hosts'] if host['is_local']]
+        if len(local) != 1:
+            raise ValueError(f'expected one local host, found {local}')
+        status = self.ask('host', local[0], 'status')
+        return status['node']['node_id'], status['environment_id'].removeprefix('host:')
+
+
+def declared_credential(row):
+    """The declaration a `credential_spec` row holds, as far as a registry's goes."""
+    adapter = re.sub(r'(?<!^)(?=[A-Z])', '-', row['consumer']).lower()
+    consumer = {key: row[f'consumer_{key}'] for key in ('registry', 'username') if row[f'consumer_{key}'] is not None}
+    return {'consumer': {'adapter': adapter, **consumer}, 'source': {'kind': row['source'].lower(), 'path': row['source_path']},
+            'lifecycle': row['lifecycle'].lower()}
+
+
 def live_registry_spec(log):
     """Read the host declaration; command/decoding failures must not select defaults."""
-    # Use the installed client matching the live daemon, on this host's own daemon only.
-    commands = Commands({**os.environ, 'FLOTILLA_CONTAINED_HOST_DAEMON': '1'}, log)
+    installed = Installed(log)
     try:
-        records = objects(json.loads(commands.run([
-            'flotilla', '--json', 'resource', 'list', 'credentialspecs', '--local-only'])))
-        for item in records:
-            name = item['metadata']['name']
-            if not isinstance(name, str) or not name:
-                raise ValueError('missing or invalid metadata name')
-            if name == REGISTRY_CREDENTIAL:
-                spec = item['spec']
-                if not isinstance(spec, dict):
-                    raise ValueError('missing or invalid spec')
-                return spec
-    except (CanaryFailure, KeyError, TypeError, ValueError) as error:
+        # The table holds every home's declarations; the token is this host's.
+        home, _ = installed.host()
+        rows = installed.ask('table', 'credential_spec')
+        if not isinstance(rows, list):
+            raise ValueError('the credential_spec table is not rows')
+        declared = [row for row in rows if row['resource.home'] == home and row['resource.name'] == REGISTRY_CREDENTIAL]
+        return declared_credential(declared[0]) if declared else None
+    except (AttributeError, CanaryFailure, KeyError, TypeError, ValueError) as error:
         raise CanaryFailure(f'{REGISTRY_CREDENTIAL}: invalid host credential declarations: {error}') from error
-    return None
 
 
 CREW_PROJECT = 'flotilla'
@@ -258,19 +275,18 @@ def live_canary_image(log):
     if override is not None:
         canary_image(override)
         return override
-    commands = Commands({**os.environ, 'FLOTILLA_CONTAINED_HOST_DAEMON': '1'}, log)
+    installed = Installed(log)
     try:
         def table(name):
-            return json.loads(commands.run(['flotilla', '--json', 'table', name]))
-        hosts = {item['metadata']['name'] for item in objects(json.loads(commands.run(
-            ['flotilla', '--json', 'resource', 'list', 'hosts', '--local-only'])))}
+            return installed.ask('table', name)
+        _, host = installed.host()
         convoys = {row['resource.name'] for row in table('convoy') if row['project'] == f'project:{CREW_PROJECT}'}
         # A launch's image is its environment's, which names the vessel it is held for.
         facts = {(row['resource.home'], row['resource.name']): row for row in table('environment_launch_facts')}
         images = {(row['resource.home'], row['holder']): vessel_image(facts[key]) for row in table('environment')
                   if row.get('holder') and (key := (row['resource.home'], row['resource.name'])) in facts}
         # Vessels made on this host, whichever home admitted their convoy; a home numbers its launches in order.
-        imaged = [(row['launch'], image) for row in table('vessel') if row['host'] in hosts and row['convoy'] in convoys
+        imaged = [(row['launch'], image) for row in table('vessel') if row['host'] == host and row['convoy'] in convoys
                   and (image := images.get((row['resource.home'], f'vessel:{row["resource.name"]}')))]
         if not imaged:
             raise CanaryFailure(f'canary image: no {CREW_PROJECT} crew image on this host: no vessel of project '
@@ -316,9 +332,6 @@ class Canary:
 
     def cli(self, *args):
         return self.commands.run([str(self.release / 'bin/flotilla'), '--socket', str(self.socket), '--json', *args])
-
-    def list(self, kind):
-        return objects(json.loads(self.cli('resource', 'list', kind, '--local-only')))
 
     def rows(self, table):
         return self.commands.rows(self.socket, table)
@@ -387,7 +400,7 @@ class Canary:
         document = self.root / f'{name}.json'
         document.write_text(json.dumps({'apiVersion': 'flotilla.work/v1', 'kind': kind,
                                        'metadata': {'name': name, 'namespace': 'flotilla'}, 'spec': spec}))
-        self.cli('resource', 'apply', '--file', str(document))
+        self.cli('manifest', 'apply', '--file', str(document))
 
     def exercise(self):
         self.prepare()
@@ -410,14 +423,15 @@ class Canary:
                 str(self.release / 'bin/flotillad'), '--timeout', '0',
                 '--config-dir', str(self.root / 'config'), '--state-dir', str(self.root / 'state'),
                 '--socket', str(self.socket)], log)
-            self.wait('isolated daemon ready', lambda: self.list('hosts'))
+            self.wait('isolated daemon ready', lambda: self.rows('host'))
             self.admit_convoy()
 
     def admit_convoy(self):
-        hosts = self.list('hosts')
+        # Rows of every home: another's here would mean the probe had joined a fleet.
+        hosts = self.rows('host')
         if len(hosts) != 1:
             raise CanaryFailure('canary must have exactly one unfederated host')
-        host = hosts[0]['metadata']['name']
+        host = hosts[0]['resource.name']
         image = canary_image(self.image if self.image is not None else os.environ.get('FLEET_CANARY_IMAGE'))
         repo = self.root / 'repository'
         repo.mkdir()
@@ -445,11 +459,10 @@ class Canary:
             'image': image})
         # A literal image offers the adapters its host probed it for.
         self.wait('host probes the canary image for its harness', lambda: any(
-            'fleet-canary' in (((item.get('status') or {}).get('fulfilment_facts') or {}).get('fleet-canary') or {}).get('harnesses', {})
-            for item in self.list('hosts')))
+            (row['facts_key'], row['key']) == ('fleet-canary', 'fleet-canary')
+            for row in self.rows('host_observation_facts_harnesses')))
         self.wait('host observes registry credential', lambda: any(
-            REGISTRY_CREDENTIAL in item.get('status', {}).get('capabilities', {}).get('held_credentials', [])
-            for item in self.list('hosts')))
+            row['value'] == REGISTRY_CREDENTIAL for row in self.rows('host_observation_held_credentials')))
         self.apply('WorkflowTemplate', 'fleet-canary', {
             'exit': 'claim', 'vessels': [{'name': 'work', 'crew': [
                 {'role': 'probe', 'selector': {'capability': 'code'},

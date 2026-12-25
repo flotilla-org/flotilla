@@ -1,5 +1,5 @@
 //! Write the dummy fleet's catalog as resource documents, one JSON file per
-//! document, for `flotilla resource apply --file` on a daemon running with
+//! document, for `flotilla manifest apply --file` on a daemon running with
 //! `[dummy_fleet]`, ending with the Fleet project's standing governor. Prints
 //! the files in apply order, one path per line.
 //!

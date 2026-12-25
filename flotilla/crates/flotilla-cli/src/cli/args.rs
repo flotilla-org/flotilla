@@ -1,4 +1,5 @@
 use std::{
+    ffi::OsString,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -142,16 +143,21 @@ pub enum SubCommand {
     /// tool call runs its verb as the agent that launched it.
     #[command(disable_help_flag = true)]
     Mcp(McpArgs),
-    /// Inspect raw daemon resources
+    /// Validate resource documents and stored records
     Resource {
         #[command(subcommand)]
         command: ResourceSubCommand,
     },
-    /// Inspect manifest document reconciliation
+    /// Apply manifest documents, and inspect and settle the records they declare
     Manifest {
         #[command(subcommand)]
         command: ManifestSubCommand,
     },
+    /// Reset one record's backoff and reconcile it now, at its home
+    ///
+    /// To wake the reconciliation of a dependency no refusal names, touch an annotation on its
+    /// document with `flotilla manifest apply`.
+    Reconcile(ReconcileArgs),
     /// Store and retrieve crew artifacts
     Artifact {
         #[command(subcommand)]
@@ -613,6 +619,53 @@ pub enum ManifestSubCommand {
         #[arg(long)]
         host: Option<String>,
     },
+    /// Create or update the record a manifest document declares
+    Apply(ManifestApplyArgs),
+    /// Make the manifest overwrite a drifted live spec
+    Sync(ManifestRecordArgs),
+    /// Write the live spec back to its manifest
+    Adopt(ManifestRecordArgs),
+    /// Explain the charter source and applied revision that authored a record
+    Explain(ManifestRecordArgs),
+    /// Delete exactly one record at its home, bypassing lifecycle gates
+    Delete(ManifestRecordArgs),
+}
+
+#[derive(clap::Args)]
+pub struct ManifestApplyArgs {
+    /// Manifest document path (JSON or YAML)
+    #[arg(short, long)]
+    pub file: PathBuf,
+    /// Default namespace when metadata.namespace is omitted
+    #[arg(long, default_value = "flotilla")]
+    pub namespace: String,
+    /// Run the command at another host
+    #[arg(long)]
+    pub host: Option<String>,
+}
+
+/// One record, by its kind and name.
+#[derive(clap::Args)]
+pub struct ManifestRecordArgs {
+    /// Kind or plural name, e.g. projects or WorkflowTemplate
+    pub kind: String,
+    /// Exact record name
+    pub name: String,
+    #[arg(long, default_value = "flotilla")]
+    pub namespace: String,
+    /// Run the command at another host
+    #[arg(long)]
+    pub host: Option<String>,
+}
+
+#[derive(clap::Args)]
+pub struct ReconcileArgs {
+    /// Clone, Convoy, ConvoyEnsure, CredentialDelivery, ManifestRoot or Repository
+    pub kind: String,
+    /// Exact name
+    pub name: String,
+    #[arg(long, default_value = "flotilla")]
+    pub namespace: String,
 }
 
 #[derive(clap::Subcommand)]
@@ -662,186 +715,13 @@ pub enum WebSubCommand {
 
 #[derive(clap::Subcommand)]
 pub enum ResourceSubCommand {
-    /// List resources of a kind
-    List(ResourceListArgs),
-    /// Create or update a raw resource document
-    Apply(ResourceApplyArgs),
     /// Validate resource documents, or a daemon's stored records, against the schema of the
     /// flotillad beside this binary, which runs it (`flotillad validate`)
     #[command(disable_help_flag = true)]
     Validate(ValidateArgs),
-    /// Make the manifest overwrite a drifted live spec
-    Sync(ResourceManifestResolutionArgs),
-    /// Write the live spec back to its manifest
-    Adopt(ResourceManifestResolutionArgs),
-    /// Reset backoff and immediately reconcile one operator target.
-    ///
-    /// Interim fallback for dependencies that cannot be named by a refusal:
-    /// use `resource apply` to touch an annotation and wake reconciliation by
-    /// bumping the object's resource version.
-    ReconcileNow(ResourceReconcileNowArgs),
-    /// Replace the status subresource after typed validation
-    PatchStatus(ResourceStatusPatchArgs),
-    /// Get one resource by name
-    Get(ResourceGetArgs),
-    /// Explain the charter source and applied revision that authored a record
-    Explain(ResourceGetArgs),
-    /// Delete exactly one raw resource object, bypassing lifecycle gates
-    Delete(ResourceDeleteArgs),
-    /// Remove a declared transport remote from a Repository
-    RemoveRemote(ResourceRemoveRemoteArgs),
-    /// Remove standing multi-authored Host records from non-home roots
-    DedupSweep(ResourceDedupSweepArgs),
-    /// Watch resources of a kind
-    Watch(ResourceWatchArgs),
-}
-
-#[derive(clap::Args)]
-pub struct ResourceDedupSweepArgs {
-    /// Resource namespace
-    #[arg(long, default_value = "flotilla")]
-    pub namespace: String,
-}
-
-#[derive(clap::Args, bon::Builder)]
-pub struct ResourceListArgs {
-    /// Resource kind or plural name, e.g. convoys or WorkflowTemplate
-    pub kind: String,
-    /// Show only resources belonging to this project
-    #[arg(long)]
-    pub project: Option<String>,
-    /// Resource namespace
-    #[arg(long, default_value = "flotilla")]
-    pub namespace: String,
-    /// Run the query at another host
-    #[arg(long)]
-    pub host: Option<String>,
-    /// Show only records authored by the queried host
-    #[arg(long)]
-    pub local_only: bool,
-    /// Include read-only replicas from peer roots (the default)
-    #[arg(long, conflicts_with = "local_only")]
-    pub include_replicas: bool,
-}
-
-#[derive(clap::Args)]
-pub struct ResourceGetArgs {
-    /// Resource kind or plural name, e.g. convoys or WorkflowTemplate
-    pub kind: String,
-    /// Resource name
-    pub name: String,
-    /// Resource namespace
-    #[arg(long, default_value = "flotilla")]
-    pub namespace: String,
-    /// Run the query at another host
-    #[arg(long)]
-    pub host: Option<String>,
-}
-
-#[derive(clap::Args)]
-pub struct ResourceReconcileNowArgs {
-    /// Resource kind, or manifest-root
-    pub kind: String,
-    /// Resource or manifest-root name
-    pub name: String,
-    /// Resource namespace
-    #[arg(long, default_value = "flotilla")]
-    pub namespace: String,
-}
-
-#[derive(clap::Args)]
-pub struct ResourceManifestResolutionArgs {
-    /// Exact resource kind or plural name
-    pub kind: String,
-    /// Exact resource name
-    pub name: String,
-    /// Resource namespace
-    #[arg(long, default_value = "flotilla")]
-    pub namespace: String,
-    /// Run the mutation at another host
-    #[arg(long)]
-    pub host: Option<String>,
-}
-
-#[derive(clap::Args, bon::Builder)]
-pub struct ResourceWatchArgs {
-    /// Resource kind or plural name, e.g. convoys or WorkflowTemplate
-    pub kind: String,
-    /// Restrict the stream to one resource name
-    pub name: Option<String>,
-    /// Resource namespace
-    #[arg(long, default_value = "flotilla")]
-    pub namespace: String,
-    /// Run the watch at another host
-    #[arg(long)]
-    pub host: Option<String>,
-    /// Include read-only replicas from peer roots
-    #[arg(long)]
-    pub include_replicas: bool,
-    /// Resume strictly after a cursor emitted by an earlier read or watch
-    #[arg(long)]
-    pub from_cursor: Option<flotilla_protocol::ResourceCursor>,
-}
-
-#[derive(clap::Args)]
-pub struct ResourceDeleteArgs {
-    /// Exact resource kind or plural name
-    pub kind: String,
-    /// Exact resource name
-    pub name: String,
-    /// Resource namespace
-    #[arg(long, default_value = "flotilla")]
-    pub namespace: String,
-    /// Collect a read-only replica from this origin root
-    #[arg(long, value_name = "ORIGIN_ROOT")]
-    pub replica: Option<String>,
-    /// Delete the authoritative record on this peer host (including incorrectly authored residue)
-    #[arg(long)]
-    pub host: Option<String>,
-}
-
-#[derive(clap::Args)]
-pub struct ResourceRemoveRemoteArgs {
-    /// Repository resource name (its stable Repository key)
-    pub name: String,
-    /// Remote URL to remove
-    pub remote: String,
-    /// Resource namespace
-    #[arg(long, default_value = "flotilla")]
-    pub namespace: String,
-    /// Run the mutation at another host
-    #[arg(long)]
-    pub host: Option<String>,
-}
-
-#[derive(clap::Args)]
-pub struct ResourceApplyArgs {
-    /// Resource document path (JSON or YAML)
-    #[arg(short, long)]
-    pub file: PathBuf,
-    /// Default namespace when metadata.namespace is omitted
-    #[arg(long, default_value = "flotilla")]
-    pub namespace: String,
-    /// Run the mutation at another host
-    #[arg(long)]
-    pub host: Option<String>,
-}
-
-#[derive(clap::Args)]
-pub struct ResourceStatusPatchArgs {
-    /// Exact resource kind or plural name
-    pub kind: String,
-    /// Exact resource name
-    pub name: String,
-    /// Status document path (JSON or YAML)
-    #[arg(short, long)]
-    pub file: PathBuf,
-    /// Resource namespace
-    #[arg(long, default_value = "flotilla")]
-    pub namespace: String,
-    /// Run the mutation at another host
-    #[arg(long)]
-    pub host: Option<String>,
+    /// Any other name, with its arguments: refused, naming what replaced it (`retired`)
+    #[command(external_subcommand)]
+    Retired(Vec<OsString>),
 }
 
 #[derive(clap::Subcommand)]
@@ -880,7 +760,7 @@ pub enum FleetSubCommand {
     /// Remove every record this host's store holds of a home whose front door is gone; the daemon
     /// reads without them once restarted
     ForgetHome {
-        /// The home's node id, as `flotilla resource list --include-replicas` names a record's home
+        /// The home's node id, as `resource.home` names it in every table's rows (`flotilla table host`)
         home: String,
     },
 }
@@ -892,7 +772,7 @@ impl SubCommand {
     pub fn acts_on_a_fleet(&self) -> bool {
         match self {
             Self::Fleet { command } => command.is_none(),
-            Self::Resource { command: ResourceSubCommand::Validate(_) } | Self::Store(_) => false,
+            Self::Resource { .. } | Self::Store(_) => false,
             Self::Table(args) => !asks_for_help(&args.args),
             Self::Mcp(args) => !asks_for_help(&args.args),
             Self::Daemon(_)
@@ -1093,10 +973,10 @@ mod tests {
     // The documented one-way rollback recovery command must remain parseable.
     #[test]
     fn workflow_retirement_restoration_command_parses() {
-        let parsed = Cli::try_parse_from(["flotilla", "resource", "apply", "--file", "/path/to/restore-0.json"])
+        let parsed = Cli::try_parse_from(["flotilla", "manifest", "apply", "--file", "/path/to/restore-0.json"])
             .expect("documented restoration command");
-        assert!(matches!(parsed.command, Some(SubCommand::Resource {
-            command: ResourceSubCommand::Apply(ResourceApplyArgs { file, .. })
+        assert!(matches!(parsed.command, Some(SubCommand::Manifest {
+            command: ManifestSubCommand::Apply(ManifestApplyArgs { file, .. })
         }) if file == Path::new("/path/to/restore-0.json")));
     }
 
@@ -1242,157 +1122,32 @@ mod tests {
         }) if root == "manifest-123" && namespace == "flotilla"));
     }
 
+    // Glue: each record command takes a kind and a name, in the default namespace at this host
+    // unless told otherwise; `reconcile` takes no host, since the record's home decides where it runs.
     #[test]
-    fn cli_parses_resource_subcommands() {
-        let scoped = Cli::try_parse_from(["flotilla", "resource", "list", "convoys", "--project", "island"])
-            .expect("project resource list should parse");
-        assert!(matches!(
-            scoped.command,
-            Some(SubCommand::Resource {
-                command: ResourceSubCommand::List(ResourceListArgs { project: Some(project), .. })
-            }) if project == "island"
-        ));
-        let list = Cli::try_parse_from(["flotilla", "resource", "list", "convoys", "--host", "feta"]).expect("resource list should parse");
-        assert!(matches!(
-            list.command,
-            Some(SubCommand::Resource {
-                command: ResourceSubCommand::List(ResourceListArgs {
-                    kind,
-                    project: None,
-                    namespace,
-                    host: Some(host),
-                    local_only: false,
-                    include_replicas: false,
-                })
-            }) if kind == "convoys" && namespace == "flotilla" && host == "feta"
-        ));
-
-        let include_replicas = Cli::try_parse_from(["flotilla", "resource", "list", "hosts", "--include-replicas"])
-            .expect("legacy explicit replica selection should still parse");
-        assert!(matches!(
-            include_replicas.command,
-            Some(SubCommand::Resource {
-                command: ResourceSubCommand::List(ResourceListArgs {
-                    kind,
-                    project: None,
-                    namespace,
-                    host: None,
-                    local_only: false,
-                    include_replicas: true,
-                })
-            }) if kind == "hosts" && namespace == "flotilla"
-        ));
-
-        let get = Cli::try_parse_from(["flotilla", "resource", "get", "convoys", "demo", "--namespace", "ops"])
-            .expect("resource get should parse");
-        assert!(matches!(
-            get.command,
-            Some(SubCommand::Resource {
-                command: ResourceSubCommand::Get(ResourceGetArgs { kind, name, namespace, host: None })
-            }) if kind == "convoys" && name == "demo" && namespace == "ops"
-        ));
-
-        let reconcile = Cli::try_parse_from(["flotilla", "resource", "reconcile-now", "ConvoyEnsure", "quartermaster"])
-            .expect("resource reconcile-now should parse");
-        assert!(matches!(
-            reconcile.command,
-            Some(SubCommand::Resource {
-                command: ResourceSubCommand::ReconcileNow(ResourceReconcileNowArgs { kind, name, namespace })
-            }) if kind == "ConvoyEnsure" && name == "quartermaster" && namespace == "flotilla"
-        ));
-        assert!(
-            Cli::try_parse_from(["flotilla", "resource", "reconcile-now", "ConvoyEnsure", "quartermaster", "--host", "feta"]).is_err(),
-            "the record's home decides where it runs"
-        );
-
-        let sync = Cli::try_parse_from(["flotilla", "resource", "sync", "projects", "cleat", "--namespace", "ops"])
-            .expect("manifest sync should parse");
-        assert!(matches!(
-            sync.command,
-            Some(SubCommand::Resource {
-                command: ResourceSubCommand::Sync(ResourceManifestResolutionArgs { kind, name, namespace, host: None })
-            }) if kind == "projects" && name == "cleat" && namespace == "ops"
-        ));
-        let adopt = Cli::try_parse_from(["flotilla", "resource", "adopt", "projects", "cleat", "--namespace", "ops"])
-            .expect("manifest adopt should parse");
-        assert!(matches!(
-            adopt.command,
-            Some(SubCommand::Resource {
-                command: ResourceSubCommand::Adopt(ResourceManifestResolutionArgs { kind, name, namespace, host: None })
-            }) if kind == "projects" && name == "cleat" && namespace == "ops"
-        ));
-
-        let delete =
-            Cli::try_parse_from(["flotilla", "resource", "delete", "workflowtemplates", "scratch", "--namespace", "ops", "--host", "feta"])
-                .expect("resource delete should parse");
-        assert!(matches!(
-            delete.command,
-            Some(SubCommand::Resource {
-                command: ResourceSubCommand::Delete(ResourceDeleteArgs { kind, name, namespace, replica: None, host: Some(host) })
-            }) if kind == "workflowtemplates" && name == "scratch" && namespace == "ops" && host == "feta"
-        ));
-
-        let collect =
-            Cli::try_parse_from(["flotilla", "resource", "delete", "convoys", "orphan", "--replica", "retired-root", "--host", "feta"])
-                .expect("replica collection should parse");
-        assert!(matches!(
-            collect.command,
-            Some(SubCommand::Resource {
-                command: ResourceSubCommand::Delete(ResourceDeleteArgs {
-                    replica: Some(origin),
-                    host: Some(host),
-                    ..
-                })
-            }) if origin == "retired-root" && host == "feta"
-        ));
-
-        let apply = Cli::try_parse_from(["flotilla", "resource", "apply", "-f", "demand.yaml", "--namespace", "ops", "--host", "feta"])
-            .expect("resource apply should parse");
-        assert!(matches!(
-            apply.command,
-            Some(SubCommand::Resource {
-                command: ResourceSubCommand::Apply(ResourceApplyArgs { file, namespace, host: Some(host) })
-            }) if file.as_path() == Path::new("demand.yaml") && namespace == "ops" && host == "feta"
-        ));
-
-        let patch_status =
-            Cli::try_parse_from(["flotilla", "resource", "patch-status", "usages", "usage-ada", "-f", "status.json", "--namespace", "ops"])
-                .expect("resource patch-status should parse");
-        assert!(matches!(
-            patch_status.command,
-            Some(SubCommand::Resource {
-                command: ResourceSubCommand::PatchStatus(ResourceStatusPatchArgs { kind, name, file, namespace, host: None })
-            }) if kind == "usages"
-                && name == "usage-ada"
-                && file.as_path() == Path::new("status.json")
-                && namespace == "ops"
-        ));
-
-        let watch = Cli::try_parse_from([
-            "flotilla",
-            "resource",
-            "watch",
-            "convoys",
-            "convoy-a",
-            "--from-cursor",
-            &flotilla_protocol::ResourceCursor::from_position("7", None).to_string(),
-            "--json",
-        ])
-        .expect("resource watch should parse");
-        assert!(watch.json);
-        assert!(matches!(
-            watch.command,
-            Some(SubCommand::Resource {
-                command: ResourceSubCommand::Watch(ResourceWatchArgs {
-                    kind,
-                    name: Some(name),
-                    namespace,
-                    host: None,
-                    include_replicas: false,
-                    from_cursor: Some(_),
-                })
-            }) if kind == "convoys" && name == "convoy-a" && namespace == "flotilla"
-        ));
+    fn cli_parses_record_commands() {
+        let record = |verb: &str, rest: &[&str]| {
+            let cli = Cli::try_parse_from([&["flotilla", "manifest", verb, "projects", "cleat"], rest].concat()).expect(verb);
+            let Some(SubCommand::Manifest { command }) = cli.command else { panic!("{verb} is a manifest command") };
+            let (named, args) = match command {
+                ManifestSubCommand::Sync(args) => ("sync", args),
+                ManifestSubCommand::Adopt(args) => ("adopt", args),
+                ManifestSubCommand::Explain(args) => ("explain", args),
+                ManifestSubCommand::Delete(args) => ("delete", args),
+                ManifestSubCommand::Status { .. } | ManifestSubCommand::Apply(_) => panic!("{verb} names a record"),
+            };
+            assert_eq!((named, args.kind.as_str(), args.name.as_str()), (verb, "projects", "cleat"));
+            (args.namespace, args.host)
+        };
+        for verb in ["sync", "adopt", "explain", "delete"] {
+            assert_eq!(record(verb, &[]), ("flotilla".into(), None));
+            assert_eq!(record(verb, &["--namespace", "ops", "--host", "feta"]), ("ops".into(), Some("feta".into())));
+        }
+        let reconcile = ["flotilla", "reconcile", "ConvoyEnsure", "quartermaster"];
+        let cli = Cli::try_parse_from(reconcile).expect("reconcile");
+        assert!(matches!(cli.command, Some(SubCommand::Reconcile(ReconcileArgs { kind, name, namespace }))
+            if kind == "ConvoyEnsure" && name == "quartermaster" && namespace == "flotilla"));
+        assert!(Cli::try_parse_from([&reconcile[..], &["--host", "feta"]].concat()).is_err());
     }
 
     #[test]

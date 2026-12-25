@@ -527,7 +527,7 @@ unchanged after validation. The script exports `restore-*.json` manifests with
 specs, names, namespaces, labels and annotations, without server-owned identities
 or statuses. Startup retirement creates causal tombstones: rolling back the
 binary alone does not restore these definitions. After rollback, explicitly
-restore a reviewed definition with `flotilla resource apply --file /path/to/restore-0.json`.
+restore a reviewed definition with `flotilla manifest apply --file /path/to/restore-0.json`.
 Applying it while the candidate is still installed will let startup retire it
 again. Update unsupported Project defaults or provide a Project-scoped replacement
 before the roll. Live acceptance requires an operator on a fleet host.
