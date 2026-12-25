@@ -8,6 +8,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
+use futures::StreamExt;
 use tokio::sync::{broadcast::error::RecvError, mpsc};
 
 use super::state::ControllerRuntimeState;
@@ -60,19 +61,19 @@ impl EnvironmentWaits {
     }
 
     /// Asks on `rechecks` for the next try of each name that waited for an environment, as this
-    /// daemon takes it up, its agent answers or a probe of this host answers. It hears what comes
-    /// from this call on, and ends once nothing receives the names.
+    /// daemon takes it up, its agent answers or what a probe found is active on this host. It hears
+    /// what comes from this call on, and ends once nothing receives the names.
     pub(super) fn retry(self: Arc<Self>, rechecks: mpsc::Sender<String>) -> impl Future<Output = ()> + Send {
         let mut registered = self.state.environment_registered.subscribe();
         let mut answering = self.state.agents_answering.subscribe();
-        let mut facts = self.state.daemon.environment_manager().local_facts();
+        let mut host = self.state.local_host_changes();
         async move {
             loop {
                 let open = tokio::select! {
                     changed = registered.changed() => changed.is_ok(),
                     // Answers missed by lagging are covered as any is: everything waiting is looked at.
                     answered = answering.recv() => answered != Err(RecvError::Closed),
-                    changed = facts.changed() => changed.is_ok(),
+                    changed = host.next() => changed.is_some(),
                     () = rechecks.closed() => false,
                 };
                 if !open {

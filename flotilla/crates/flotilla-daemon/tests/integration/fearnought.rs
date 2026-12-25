@@ -5,13 +5,17 @@ use crate::text;
 use flotilla_resources::convoy_reads::ConvoyRead;
 use std::time::Duration;
 
-use flotilla_daemon_testkit::daemon::TestDaemon;
+use flotilla_daemon_testkit::{
+    daemon::TestDaemon,
+    fearnought::{ProbeAnswer, CLAUDE},
+};
 use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FEEDER_FULFILMENT_KIND, FLEET_PROJECT};
 use flotilla_environment::environment::dummy::AGENT_HELLO;
 use flotilla_protocol::{commands::CommandValue, table::Row, CommandAction, CrewCommandContext};
 use flotilla_resources::DispatchWeightsSpec;
 use flotilla_session_log_shipper::Generation;
 use tender_types::{api::PublicationEntry, Availability};
+use tokio::sync::watch;
 
 use crate::{dummy_accounts::declare, host_direct_kind, lines, moved_crews::tell, session_logs::shipped_log};
 
@@ -21,6 +25,11 @@ async fn start(daemon: &TestDaemon, name: &str, kind: &str, choice: &str) -> Com
     let CommandAction::ConvoyStart { intent } = &mut start else { unreachable!("a convoy start") };
     intent.agent_overrides = vec![choice.parse().expect("the dummy harness declares it")];
     daemon.execute(start).await
+}
+
+/// What a probe of the host's PATH answers, first `answer`.
+fn probe(answer: ProbeAnswer) -> (watch::Sender<ProbeAnswer>, watch::Receiver<ProbeAnswer>) {
+    watch::channel(answer)
 }
 
 /// The vessels' Fearnought servers Tender lists available.
@@ -49,7 +58,13 @@ async fn servers_until(daemon: &TestDaemon, what: &str, done: impl Fn(&[Publicat
 #[tokio::test(start_paused = true)]
 async fn a_host_takes_an_sdk_role_only_with_the_feeders_beside_the_server() {
     for feeders in [false, true] {
-        let daemon = TestDaemon::builder().host_direct(true).fearnought(true).feeders(feeders).claude_code(true).start().await;
+        let daemon = TestDaemon::builder()
+            .host_direct(true)
+            .fearnought(true)
+            .feeders(feeders)
+            .claude_code(probe(ProbeAnswer::Found).1)
+            .start()
+            .await;
         // Claude Code's crews need a subscription; without one the refusal is another.
         declare(&daemon, DispatchWeightsSpec::builtin()).await;
         let kind = host_direct_kind(&daemon).await;
@@ -656,8 +671,8 @@ async fn a_feeder_that_exits_at_every_launch_stops_and_says_why() {
 // answers, the same launch runs, and only what then exits counts towards the limit.
 #[tokio::test(start_paused = true)]
 async fn a_feeder_waits_for_its_programs_probe_and_the_wait_is_no_failed_launch() {
-    let answers = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).test_feeder_answers(answers.clone()).tender(true).start().await;
+    let (answer, answers) = probe(ProbeAnswer::Unanswered);
+    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).test_feeder_probe(answers).tender(true).start().await;
     let kind = host_direct_kind(&daemon).await;
     let mut start = flotilla_dummy_fleet::catalog::dispatch("late", CrewMix::Coder.workflow_name(), &kind);
     let CommandAction::ConvoyStart { intent } = &mut start else { unreachable!("a convoy start") };
@@ -679,7 +694,7 @@ async fn a_feeder_waits_for_its_programs_probe_and_the_wait_is_no_failed_launch(
     tokio::time::sleep(Duration::from_secs(3600)).await;
     assert_eq!(launches().await, [text(&waiting, "resource.name")], "one launch, waiting");
 
-    answers.store(true, std::sync::atomic::Ordering::SeqCst);
+    answer.send_replace(ProbeAnswer::Found);
     daemon
         .wait_convoy("the convoy failed after its feeder's exits", |found| {
             found.name() == convoy && found.message().unwrap_or_default().contains("exited with code 7 at launch, 3 times in a row")
@@ -687,6 +702,117 @@ async fn a_feeder_waits_for_its_programs_probe_and_the_wait_is_no_failed_launch(
         .await;
     let launches = launches().await;
     assert!(launches.len() == 3 && launches.iter().any(|launch| launch == text(&waiting, "resource.name")), "{launches:?}");
+}
+
+/// A crew of Claude Code on a host restarted while its probe for `claude` answers otherwise than it
+/// did when the crew was placed there.
+struct Restarted {
+    daemon: TestDaemon,
+    claude: watch::Sender<ProbeAnswer>,
+    /// The table its launches are rows of.
+    table: &'static str,
+    launch: String,
+}
+
+impl Restarted {
+    /// The crew's feeder, ended once the host was restarted, with its server's socket.
+    async fn feeder(answer: ProbeAnswer) -> (Self, std::path::PathBuf) {
+        let (claude, daemon, kind) = Self::host().await;
+        let fed = Fed::start_as(&daemon, "claude", &kind, "coding=claude-code:opus:sdk").await;
+        assert!(prepared(&fed.socket).await, "its first launch is prepared");
+        claude.send_replace(answer);
+        let daemon = daemon.restart().await;
+        stop_feeder(&fed.socket, &fed.feeder).await;
+        (Self { daemon, claude, table: "process", launch: fed.session }, fed.socket)
+    }
+
+    /// The crew's terminal, lost once the host was restarted.
+    async fn terminal(answer: ProbeAnswer) -> Self {
+        let (claude, daemon, kind) = Self::host().await;
+        let started = start(&daemon, "claude", &kind, "coding=claude-code:opus").await;
+        assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
+        let convoy = convoy_named(&daemon, "claude").await;
+        let table = "terminal_session";
+        let running = daemon.wait_row("the coder's terminal running", table, "", |row| text(row, "state") == "Realised").await;
+        claude.send_replace(answer);
+        let daemon = daemon.restart().await;
+        assert!(daemon.lose_crew(&convoy, "coder"), "the coder's session");
+        Self { daemon, claude, table, launch: text(&running, "resource.name").to_owned() }
+    }
+
+    async fn host() -> (watch::Sender<ProbeAnswer>, TestDaemon, String) {
+        let (claude, answers) = probe(ProbeAnswer::Found);
+        let daemon = TestDaemon::builder()
+            .host_direct(true)
+            .fearnought(true)
+            .claude_code(answers)
+            .terminal(r#"other_harness_script = "supervisor""#)
+            .tender(true)
+            .start()
+            .await;
+        declare(&daemon, DispatchWeightsSpec::builtin()).await;
+        let kind = host_direct_kind(&daemon).await;
+        (claude, daemon, kind)
+    }
+
+    /// The crew's next launch, once `done` holds of it.
+    async fn relaunch(&self, done: impl Fn(&Row) -> bool) -> Row {
+        let next = |row: &Row| text(row, "resource.name") != self.launch && done(row);
+        self.daemon.wait_row("the coder's relaunch", self.table, "", next).await
+    }
+
+    /// Checks that the crew's next launch waits an hour, and that the same launch runs once `claude`
+    /// is found.
+    async fn waits_until_found(&self) {
+        let waiting = self.relaunch(|_| true).await;
+        tokio::time::sleep(Duration::from_secs(3600)).await;
+        let rows = self.daemon.rows(self.table, "").await;
+        let since: Vec<_> = rows.iter().filter(|row| text(row, "resource.name") != self.launch).collect();
+        let [held] = since[..] else { panic!("one launch, waiting: {since:?}") };
+        assert_eq!(text(held, "resource.name"), text(&waiting, "resource.name"));
+        assert_ne!(text(held, "state"), "Realised", "{held:?}");
+        self.claude.send_replace(ProbeAnswer::Found);
+        let running = self.relaunch(|row| text(row, "state") == "Realised").await;
+        assert_eq!(text(&running, "resource.name"), text(&waiting, "resource.name"), "the launch that waited runs");
+    }
+
+    /// Checks that the crew's next launch is refused for its harness.
+    async fn is_refused(&self) {
+        self.relaunch(|row| text(row, "state") == "GaveUp" && text(row, "cause_detail").contains("claude-code unavailable")).await;
+    }
+}
+
+/// Whether the newest feeder of the server at `socket` was given Claude Code's settings, written with
+/// its brief as its workspace is prepared, and the `claude` the host's probe found.
+async fn prepared(socket: &std::path::Path) -> bool {
+    let feeders = ask(socket, reqwest::Method::GET, "/feeders", None).await;
+    let newest = feeders.as_array().expect("feeders").last().expect("a feeder").clone();
+    let argv: Vec<_> = newest["argv"].as_array().expect("its command").iter().filter_map(|arg| arg.as_str()).collect();
+    argv.contains(&"--settings-file") && argv.ends_with(&["--claude", CLAUDE])
+}
+
+// Behaviour (#5462): a feeder launched while the probe for its harness's program has given no answer
+// waits, however long that takes, and starts with its workspace prepared once the harness is found.
+// The wait is no launch that failed.
+#[tokio::test(start_paused = true)]
+async fn a_feeder_waits_for_its_harnesss_probe_and_starts_prepared() {
+    let (crew, socket) = Restarted::feeder(ProbeAnswer::Unanswered).await;
+    crew.waits_until_found().await;
+    assert!(prepared(&socket).await, "its workspace was prepared");
+}
+
+// Behaviour (#5462): a terminal's launch waits for the same probe as a feeder's does.
+#[tokio::test(start_paused = true)]
+async fn a_terminal_waits_for_its_harnesss_probe() {
+    Restarted::terminal(ProbeAnswer::Unanswered).await.waits_until_found().await;
+}
+
+// Behaviour (#5462): a harness the probe found absent refuses a feeder's launch, as it does a
+// terminal's.
+#[tokio::test(start_paused = true)]
+async fn a_harness_that_is_absent_refuses_a_feeder_as_it_does_a_terminal() {
+    Restarted::feeder(ProbeAnswer::Absent).await.0.is_refused().await;
+    Restarted::terminal(ProbeAnswer::Absent).await.is_refused().await;
 }
 
 /// A convoy whose coder runs as a feeder, idle after its brief.
@@ -702,7 +828,11 @@ struct Fed {
 
 impl Fed {
     async fn start(daemon: &TestDaemon, name: &str, kind: &str) -> Self {
-        let started = start(daemon, name, kind, "coding=dummy:feeder").await;
+        Self::start_as(daemon, name, kind, "coding=dummy:feeder").await
+    }
+
+    async fn start_as(daemon: &TestDaemon, name: &str, kind: &str, choice: &str) -> Self {
+        let started = start(daemon, name, kind, choice).await;
         assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
         let convoy = convoy_named(daemon, name).await;
         let running = daemon.wait_row("the coder's feeder running", "process", "", |row| text(row, "state") == "Realised").await;
