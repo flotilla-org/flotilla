@@ -1433,7 +1433,7 @@ struct HostMeasure<'a> {
 }
 
 impl Measure for HostMeasure<'_> {
-    fn heights(&mut self, window: &Window, heights: &mut [f32]) {
+    fn heights(&mut self, _: &View, window: &Window, heights: &mut [f32]) {
         window_out(self.entries, window);
         // SAFETY: the caller of wheelhouse_rich_text_place's contract; the
         // buffers are as long as count says.

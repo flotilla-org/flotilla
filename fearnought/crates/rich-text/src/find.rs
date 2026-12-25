@@ -28,6 +28,18 @@ pub struct FindStatus {
     pub current: Option<usize>,
 }
 
+impl FindStatus {
+    /// Such as "3 of 12", "12", "100000+" and "No results".
+    pub fn label(&self) -> String {
+        let more = if self.capped || !self.done { "+" } else { "" };
+        match self.current {
+            Some(current) => format!("{} of {}{more}", current + 1, self.count),
+            None if self.count == 0 && self.done => "No results".to_owned(),
+            None => format!("{}{more}", self.count),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct Find {
     regex: Regex,
@@ -66,6 +78,17 @@ impl Find {
 
     pub fn matches(&self) -> &[Match] {
         &self.matches
+    }
+
+    /// The Block `key`'s matches found so far, and which of all matches the
+    /// first is.
+    pub fn matches_in(&self, doc: &Tree, key: Key) -> (usize, &[Match]) {
+        let Some(entry) = doc.entry_of(key, Part::Block) else { return (0, &[]) };
+        // Matches are in document order.
+        let before = |m: &Match| doc.entry_of(m.key, Part::Block).is_some_and(|e| e < entry);
+        let from = self.matches.partition_point(before);
+        let count = self.matches[from..].iter().take_while(|m| m.key == key).count();
+        (from, &self.matches[from..from + count])
     }
 
     /// At least one Block.

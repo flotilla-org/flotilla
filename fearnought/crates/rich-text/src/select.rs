@@ -8,6 +8,7 @@ use pulldown_cmark::html::push_html;
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, Parser, Tag, TagEnd};
 
 use super::ingest::{options, Segment, SpanSource};
+use super::present::{scheme, WEB_SCHEMES};
 use super::tree::{Attr, Detail, Key, Kind, NodeId, Part, Span, Tree, NO_STRING};
 use super::view::{View, Was};
 
@@ -114,11 +115,11 @@ fn clamp(doc: &Tree, point: Point, before: &[Was]) -> Option<Point> {
 /// `start` and `end` are char boundaries of the Block's text, as
 /// `normalize` leaves a selection's endpoints.
 #[derive(Debug, Clone, Copy)]
-struct Piece {
-    id: NodeId,
-    entry: usize,
-    start: u32,
-    end: u32,
+pub(crate) struct Piece {
+    pub id: NodeId,
+    pub entry: usize,
+    pub start: u32,
+    pub end: u32,
 }
 
 impl View {
@@ -159,7 +160,7 @@ impl View {
         self.selection = None;
     }
 
-    fn pieces(&self, doc: &Tree) -> Vec<Piece> {
+    pub(crate) fn pieces(&self, doc: &Tree) -> Vec<Piece> {
         let Some(selection) = self.selection else { return vec![] };
         let (start, end) = selection.ordered(doc);
         let (Some(first), Some(last)) = (doc.entry_of(start.key, Part::Block), doc.entry_of(end.key, Part::Block)) else {
@@ -386,14 +387,9 @@ fn html(markdown: &str) -> String {
     out
 }
 
-/// Relative, or http, https or mailto. Browsers drop whitespace and
-/// control characters from a URL before reading its scheme, so this does too.
+/// Relative, or http, https or mailto.
 fn safe_href(url: &str) -> bool {
-    let url: String = url.chars().filter(|c| !c.is_ascii_whitespace() && !c.is_ascii_control()).collect();
-    match url.find(|c: char| !c.is_ascii_alphanumeric() && !"+-.".contains(c)) {
-        Some(end) if url[end..].starts_with(':') => ["http", "https", "mailto"].iter().any(|s| url[..end].eq_ignore_ascii_case(s)),
-        _ => true,
-    }
+    scheme(url).is_none_or(|scheme| WEB_SCHEMES.contains(&scheme.as_str()))
 }
 
 /// A list item's marker as written, its number made the one shown, and as

@@ -346,10 +346,12 @@ fn html_copy_has_the_plain_copys_text(tc: TestCase) {
     let (anchor, focus) = (point(&mut c), point(&mut c));
     view.select(doc, anchor, focus).unwrap();
     let Some(plain) = view.copy(doc, Format::Plain) else { return };
-    let html = view.copy(doc, Format::Html).unwrap();
-    assert!(!html.contains("class=") && !html.contains("style="), "{html}");
     // The plain copy's text without its list markers, task boxes and
     // footnote labels, which HTML gives as markup.
     let blocks: Vec<String> = view.copied_blocks(doc).iter().flat_map(|block| words(block)).collect();
-    assert_eq!(words(&html_text(&html)), blocks, "\nsource:\n{source}\nhtml:\n{html}\nplain:\n{plain}\n");
+    // Made from the source, and from the Tree alone.
+    for html in [view.copy(doc, Format::Html).unwrap(), view.copy_html(doc).unwrap()] {
+        assert!(!html.contains("class=") && !html.contains("style="), "{html}");
+        assert_eq!(words(&html_text(&html)), blocks, "\nsource:\n{source}\nhtml:\n{html}\nplain:\n{plain}\n");
+    }
 }

@@ -2417,6 +2417,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "fearnought-wasm"
+version = "0.1.0"
+dependencies = [
+ "console_error_panic_hook",
+ "conversation-events",
+ "js-sys",
+ "rich-text",
+ "serde",
+ "serde_json",
+ "tsify",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "ff"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

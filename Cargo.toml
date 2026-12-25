@@ -20,6 +20,7 @@ members = [
     "fearnought/crates/conversation-events",
     "fearnought/crates/fearnought",
     "fearnought/crates/fearnought-client",
+    "fearnought/crates/fearnought-wasm",
     "fearnought/crates/rich-text",
     "fearnought/crates/surface",
     "flotilla",

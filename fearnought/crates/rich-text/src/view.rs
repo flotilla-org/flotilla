@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use super::find::Find;
 use super::heights::{Entry as Row, HeightIndex};
 use super::select::Selection;
-use super::tree::{Detail, Entry, EntryEdit, Key, Kind, NodeId, Part, Tree};
+use super::tree::{Detail, Entry, EntryEdit, Key, Kind, NodeId, Part, SectionKind, ToolStatus, Tree};
 
 /// For estimates.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -94,7 +94,7 @@ pub trait Measure {
     /// The heights of `window`'s entries at the current width, in order,
     /// into `heights`, which comes as long as the entries; a non-finite one
     /// (an entry the frontend can't lay out) leaves its entry as it is.
-    fn heights(&mut self, window: &Window, heights: &mut [f32]);
+    fn heights(&mut self, view: &View, window: &Window, heights: &mut [f32]);
     /// The Block's lines in order, and a stamp that changes whenever the
     /// Block is laid out anew; `None` while it has none.
     fn lines(&mut self, key: Key) -> Option<(u64, &[Line])>;
@@ -142,6 +142,12 @@ pub struct View {
     /// there was none, so every item is new.
     seen: Option<(Key, Part)>,
     collapsed: HashSet<Key>,
+    /// Containers fold as they come ([`View::fold_as_they_come`]).
+    folding: bool,
+    /// Those folded so, and those opened for an answer: each only once, so a
+    /// later toggle holds.
+    folded: HashSet<Key>,
+    asked: HashSet<Key>,
     pub(crate) selection: Option<Selection>,
     pub(crate) find: Option<Find>,
     /// The anchor's key and byte as the last [`View::place`] left it, and
@@ -208,6 +214,9 @@ impl View {
             at_end: false,
             seen: last_item(doc),
             collapsed: HashSet::new(),
+            folding: false,
+            folded: HashSet::new(),
+            asked: HashSet::new(),
             selection: None,
             find: None,
             held: None,
@@ -318,6 +327,12 @@ impl View {
 
     /// One splice's entries, as it left the tree.
     pub(crate) fn apply_edit(&mut self, doc: &Tree, edit: &EntryEdit) {
+        let opened = if self.folding {
+            let new = edit.at..edit.at + edit.inserted;
+            self.fold(doc, new.chain(edit.stale.iter().copied()).map(|i| doc.entries()[i]).filter(|e| e.part == Part::Header))
+        } else {
+            vec![]
+        };
         self.heights.remove(edit.at..edit.at + edit.removed);
         let rows: Vec<Row> = doc.entries()[edit.at..edit.at + edit.inserted].iter().map(|&e| self.row(doc, e)).collect();
         self.heights.insert(edit.at, &rows);
@@ -326,6 +341,7 @@ impl View {
             self.heights.set(i, row.stale());
         }
         debug_assert_eq!(self.heights.len(), doc.entries().len());
+        opened.into_iter().for_each(|id| self.rehide(doc, id));
         if let Some(selection) = &mut self.selection {
             if !selection.clamp(doc, &edit.was) {
                 self.selection = None;
@@ -599,6 +615,48 @@ impl View {
         Ok(())
     }
 
+    /// Tool calls, Tool Runs, reasoning, subagents, notices and commands come
+    /// collapsed from now on, those here included. One waiting on an answer
+    /// opens, with what holds it, since the choices are inside it.
+    pub fn fold_as_they_come(&mut self, doc: &Tree) {
+        self.folding = true;
+        self.fold(doc, doc.entries().iter().copied().filter(|e| e.part == Part::Header));
+        for (i, &entry) in doc.entries().iter().enumerate() {
+            let hidden = self.hidden(doc, entry);
+            self.heights.set(i, self.heights.get(i).with_hidden(hidden));
+        }
+    }
+
+    /// Returns the Containers it opened that may have rows to show again.
+    fn fold(&mut self, doc: &Tree, headers: impl Iterator<Item = Entry>) -> Vec<NodeId> {
+        let mut opened = vec![];
+        let mut waiting = vec![];
+        for Entry { node, .. } in headers {
+            let (folds, waits) = match doc.detail(node) {
+                Detail::ToolRun(_) => (true, false),
+                Detail::Section { section, status, .. } => (*section != SectionKind::Message, *status == ToolStatus::Waiting),
+                _ => continue,
+            };
+            let key = doc.key(node);
+            if folds && self.folded.insert(key) {
+                self.collapsed.insert(key);
+            }
+            if waits && self.asked.insert(key) {
+                waiting.push(node);
+            }
+        }
+        for node in waiting {
+            let mut at = Some(node);
+            while let Some(id) = at {
+                if self.collapsed.remove(&doc.key(id)) {
+                    opened.push(id);
+                }
+                at = doc.parent(id);
+            }
+        }
+        opened
+    }
+
     fn rehide(&mut self, doc: &Tree, id: NodeId) {
         let (first, end) = doc.entry_range(id);
         for i in first..end {
@@ -699,7 +757,7 @@ impl View {
             self.window_into(doc, out);
             heights.clear();
             heights.resize(out.entries.len(), f32::INFINITY);
-            measure.heights(out, &mut heights);
+            measure.heights(self, out, &mut heights);
             let mut changed = false;
             for (e, &height) in out.entries.iter().zip(&heights) {
                 if !height.is_finite() {

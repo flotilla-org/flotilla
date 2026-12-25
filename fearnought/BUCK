@@ -975,6 +975,115 @@ rustfmt_check(
 )
 
 export_file(
+    name = "fearnought-wasm.Cargo.toml",
+    src = "crates/fearnought-wasm/Cargo.toml",
+    mode = "reference",
+)
+
+rust_library(
+    name = "fearnought-wasm",
+    srcs = glob(["crates/fearnought-wasm/**"], exclude = ["crates/fearnought-wasm/target/**", "crates/fearnought-wasm/**/node_modules/**", "crates/fearnought-wasm/tests/**", "crates/fearnought-wasm/benches/**"]),
+    crate = "fearnought_wasm",
+    crate_root = "crates/fearnought-wasm/src/lib.rs",
+    edition = "2021",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "fearnought_wasm",
+        "CARGO_MANIFEST_DIR": "$(location :fearnought-wasm.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "A conversation for the browser: Rich Text's window as page elements, with generated TypeScript types",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
+        "CARGO_PKG_NAME": "fearnought-wasm",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//fearnought:conversation-events",
+        "//fearnought:rich-text",
+        "//third-party:console_error_panic_hook",
+        "//third-party:js-sys",
+        "//third-party:serde",
+        "//third-party:serde_json",
+        "//third-party:tsify",
+        "//third-party:wasm-bindgen",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    doctests = False,
+    incremental_enabled = incremental(),
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "fearnought-wasm-unittest",
+    srcs = glob(["crates/fearnought-wasm/**"], exclude = ["crates/fearnought-wasm/target/**", "crates/fearnought-wasm/**/node_modules/**"]),
+    crate = "fearnought_wasm",
+    crate_root = "crates/fearnought-wasm/src/lib.rs",
+    edition = "2021",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "fearnought_wasm",
+        "CARGO_MANIFEST_DIR": "$(location :fearnought-wasm.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "A conversation for the browser: Rich Text's window as page elements, with generated TypeScript types",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
+        "CARGO_PKG_NAME": "fearnought-wasm",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//fearnought:conversation-events",
+        "//fearnought:rich-text",
+        "//third-party:console_error_panic_hook",
+        "//third-party:js-sys",
+        "//third-party:serde",
+        "//third-party:serde_json",
+        "//third-party:tsify",
+        "//third-party:wasm-bindgen",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "fearnought/crates/fearnought-wasm",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rustfmt_check(
+    name = "fearnought-wasm-rustfmt",
+    srcs = glob(["crates/fearnought-wasm/**"], exclude = ["crates/fearnought-wasm/target/**", "crates/fearnought-wasm/**/node_modules/**"]),
+    roots = {
+        "2021": ["crates/fearnought-wasm/src/lib.rs"],
+    },
+    config = "rustfmt.toml",
+)
+
+export_file(
     name = "rich-text.Cargo.toml",
     src = "crates/rich-text/Cargo.toml",
     mode = "reference",
