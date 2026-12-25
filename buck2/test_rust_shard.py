@@ -4,8 +4,10 @@
 """
 import contextlib
 import io
+import os
 import random
 import sys
+import tempfile
 import unittest
 
 import rust_shard
@@ -84,6 +86,19 @@ class Durations(unittest.TestCase):
             status, took = rust_shard.run([sys.executable, "-c", script], ["a", "b", "c"], 2)
         self.assertEqual((status, set(took)), (101, {"a", "b"}))
         self.assertIn(b"noise", output.buffer.getvalue())
+
+    # A process a test left behind holds the output open until the test here lets it go.
+    def test_a_process_left_behind_does_not_keep_the_run_waiting(self):
+        with tempfile.TemporaryDirectory() as directory:
+            hold = f"{directory}/hold"
+            os.mkfifo(hold)
+            script = f"import subprocess; subprocess.Popen(['cat', {hold!r}]); print('test a ... ok\\nlast words', end='')"
+            output = io.TextIOWrapper(io.BytesIO())
+            with contextlib.redirect_stdout(output):
+                status, took = rust_shard.run([sys.executable, "-c", script], ["a"], 1)
+            with open(hold, "wb"):
+                pass
+        self.assertEqual((status, set(took), output.buffer.getvalue()), (0, {"a"}, b"test a ... ok\nlast words"))
 
 
 if __name__ == "__main__":

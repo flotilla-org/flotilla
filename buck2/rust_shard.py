@@ -24,6 +24,9 @@ from pathlib import Path
 # libtest's line as a test ends: `test a::b ... ok`, `test a::b - should panic ... FAILED`, `test a::b ... ignored, why`.
 RESULT = re.compile(r"test (\S+)(?: - .*)? \.\.\. (ok|FAILED|ignored)\b")
 
+# Written after the binary's output, to end its reading: no line of libtest's holds a NUL.
+END = b"\0end\n"
+
 
 def listed(output):
     """The tests of libtest's terse listing: `name: test` lines among any `name: benchmark`."""
@@ -65,20 +68,23 @@ def run(command, tests, threads):
     def read(output):
         for line in output:
             at = time.monotonic() - begun
-            sys.stdout.buffer.write(line)
+            sys.stdout.buffer.write(line.removesuffix(END))
             sys.stdout.buffer.flush()
+            if line.endswith(END):
+                return
             if found := RESULT.match(line.decode(errors="replace")):
                 ended.append((at, found[1], found[2] == "ok"))
 
-    process = subprocess.Popen(command, stdout=subprocess.PIPE)
-    reader = threading.Thread(target=read, args=(process.stdout,), daemon=True)
-    reader.start()
-    status = process.wait()
-    # Not to the output's end: a process a test left behind may hold it open.
-    reader.join(5)
-    if not reader.is_alive():
-        process.stdout.close()
-    return status, durations(tests, list(ended), threads)
+    outlet, inlet = os.pipe()
+    with open(outlet, "rb") as output:
+        reader = threading.Thread(target=read, args=(output,), daemon=True)
+        reader.start()
+        status = subprocess.Popen(command, stdout=inlet).wait()
+        # The pipe may stay open after the binary: a process a test left behind can hold it.
+        os.write(inlet, END)
+        os.close(inlet)
+        reader.join()
+    return status, durations(tests, ended, threads)
 
 
 def main(target, which, binary):
@@ -101,7 +107,7 @@ def main(target, which, binary):
         directory.mkdir(parents=True, exist_ok=True)
         name = f"{target}-{index}".replace("/", "_").replace(":", "_")
         (directory / f"{name}.json").write_text(json.dumps({case(target, test): s for test, s in took.items()}), encoding="utf-8")
-    return status if status >= 0 else 128 - status
+    return status
 
 
 if __name__ == "__main__":
