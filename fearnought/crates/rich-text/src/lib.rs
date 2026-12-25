@@ -256,9 +256,11 @@ impl RichText {
 
     /// Ingests earlier lines for about `budget`, inserting them at the
     /// front; the anchor keeps each View still. Returns the bytes left.
-    pub fn backfill(&mut self, budget: Duration) -> usize {
+    /// `clock` reads the time since any fixed moment: a browser has no
+    /// `Instant`.
+    pub fn backfill(&mut self, budget: Duration, clock: impl Fn() -> Duration) -> usize {
         let Some(mut conversation) = self.conversation.take() else { return 0 };
-        let left = self.edit(|sink| conversation.backfill(budget, sink));
+        let left = self.edit(|sink| conversation.backfill(budget, clock, sink));
         self.conversation = Some(conversation);
         left
     }
@@ -282,7 +284,7 @@ impl RichText {
     /// [`RichText::backfill_remaining`] is 0.
     pub fn copy_all(&mut self) -> Option<String> {
         self.conversation.as_ref()?;
-        while self.backfill(Duration::from_secs(1)) > 0 {}
+        while self.backfill(Duration::from_secs(1), || Duration::ZERO) > 0 {}
         self.conversation.as_ref().map(|c| c.transcript())
     }
 

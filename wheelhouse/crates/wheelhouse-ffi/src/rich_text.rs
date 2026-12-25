@@ -11,7 +11,7 @@
 //! handle's generation and a delta's fields, can't panic and aren't guarded.
 use super::*;
 use std::ffi::c_void;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ::rich_text::{
     copy_block, Alert, Align, Anchor, Attr, Color, CopyAction, Delta, Detail, FindOptions, FindStatus, Format, Input, Key, Line, ListOp,
@@ -916,7 +916,8 @@ pub unsafe extern "C" fn wheelhouse_rich_text_backfill(
     }
     run(h, error_out, |h| {
         let budget = if budget_us == 0 { BACKFILL_BUDGET } else { Duration::from_micros(budget_us) };
-        let left = h.rich.backfill(budget);
+        let started = Instant::now();
+        let left = h.rich.backfill(budget, || started.elapsed());
         if let Some(out) = remaining_out.as_mut() {
             *out = left as u64;
         }
