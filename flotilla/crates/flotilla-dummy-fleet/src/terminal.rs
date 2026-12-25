@@ -690,6 +690,7 @@ mod tests {
         pool.ensure_session(SESSION, "flotilla-dummy-crew", &path, &launch_environment(&CrewScript::Supervisor), &[])
             .await
             .expect("launch");
+        takes_input(&fleet).await;
         for convoy in ["convoy-b", "convoy-c"] {
             let turn = format!(
                 "[from flotilla (supervision)]\n\nSupervise stalled crew coder@work in convoy fleet/{convoy}.\n\
@@ -841,6 +842,16 @@ mod tests {
         tokio::time::timeout(ACT_WITHIN, recorded.recv()).await.expect("crew acts").expect("port open")
     }
 
+    /// Wait until the crew's harness takes input.
+    async fn takes_input(fleet: &DummyFleet) {
+        let takes = async {
+            while !fleet.sessions.get(SESSION).expect("session").briefed.load(Ordering::Acquire) {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        };
+        tokio::time::timeout(ACT_WITHIN, takes).await.expect("the launch prompt is submitted");
+    }
+
     /// Wait until the session shows idle.
     async fn idle(fleet: &DummyFleet) {
         let idle = async {
@@ -970,6 +981,7 @@ mod tests {
                 RESPONDER_TURNS as u64
             };
             if responder && !failed && !stalled {
+                takes_input(&fleet).await;
                 delivered += hand_tasks().await;
             }
             while seen.len() < expected.len() {
