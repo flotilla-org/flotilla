@@ -295,6 +295,21 @@ impl MemoryTender {
         Ok(lease)
     }
 
+    /// Replace the audience the publisher holding `lease` asked for, within
+    /// its ceiling as ever. The publication keeps its generation, its route
+    /// and the streams of callers still admitted; those of the others close.
+    pub fn set_audience(&self, session: &Session, lease: &Lease, audience: BTreeSet<Fingerprint>) -> Result<(), Error> {
+        let mut state = self.state()?;
+        state.check_lease(session, lease)?;
+        state.records.get_mut(&lease.id).expect("validated lease").requested_audience = Some(audience);
+        state.reaudience();
+        let admitted = state.records[&lease.id].publication.audience.clone();
+        state.close_lingering(|lingering| {
+            lingering.id == lease.id && lingering.publisher == lease.publisher && !admitted.contains(&lingering.stream.caller)
+        });
+        state.notify()
+    }
+
     pub fn host(&self) -> Fingerprint {
         self.inner.lock().expect("state lock").host.clone()
     }

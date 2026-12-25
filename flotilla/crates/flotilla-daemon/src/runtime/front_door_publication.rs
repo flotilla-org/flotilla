@@ -1,10 +1,10 @@
 //! flotillad's HTTP front door, the main socket the one router serves, published through the
 //! Tender instance of the account this daemon runs as, under that instance's own scope. Its
 //! audience is the fleet's homes and every person's instances, as the designation lists them
-//! (#4981): only they get a Binding to it, and a change to them publishes it again to the new
-//! audience. A caller relayed through the Binding is who the designation says its instance is.
-//! While the designation lists no home the door is published to nobody, and the host is degraded
-//! saying so (#5372).
+//! (#4981): only they get a Binding to it, and it follows a change to them. A caller relayed through
+//! the Binding is who the designation says its instance is. While the designation lists no home the
+//! door is published to nobody, and the host is degraded saying so (#5372); while it lists others and
+//! not this host's own instance, the host is degraded saying what that stops (#5546).
 //!
 //! A pass compares the socket with this instance's publication as Tender lists it, so a Tender
 //! restart (which withdraws every API publication under a new epoch) is answered by publishing
@@ -13,7 +13,7 @@
 //! clean stop does, and the retired names of its door: the bare `flotilla/http`, and its home's
 //! `flotilla/http/<home>` from before the name carried the fleet (#4980).
 
-use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc};
 
 use flotilla_protocol::result_set::{front_door_publication_name, FRONT_DOOR_PUBLICATION_LABEL, FRONT_DOOR_PUBLICATION_NAME};
 use flotilla_store::load_metrics::{attributed, caller};
@@ -41,28 +41,20 @@ pub(super) struct FrontDoorPublisher {
     home: String,
     /// The fleet's members, whom the door is published to.
     members: FleetMembers,
-    /// Where a designation listing no home is reported.
+    /// Where a designation listing no home, or not this host, is reported.
     health: RuntimeHealth,
     /// Held across a pass, so passes and the stop take turns.
-    state: Mutex<PassState>,
+    turn: Mutex<Turn>,
 }
 
+/// What one pass leaves the next.
 #[derive(Default)]
-struct PassState {
+struct Turn {
     /// Set by a clean stop, which withdraws the door, so no pass publishes after.
     stopped: bool,
-    /// The door as this publisher last published it. Tender lists only the audience it narrowed a
-    /// request to, and narrows the request again at each change to the Trusted Group: what was
-    /// requested is known to its writer alone.
-    published: Option<Published>,
-}
-
-/// One publication of the door: Tender's run (its epoch) and the publication's generation name
-/// it, and `audience` is what was requested.
-struct Published {
-    epoch: String,
-    generation: u64,
-    audience: BTreeSet<Fingerprint>,
+    /// The instance this host publishes through, as Tender last said: known still while Tender is
+    /// out of reach.
+    own: Option<Fingerprint>,
 }
 
 impl FrontDoorPublisher {
@@ -74,22 +66,28 @@ impl FrontDoorPublisher {
         members: FleetMembers,
         health: RuntimeHealth,
     ) -> Self {
-        Self { tender, socket, fleet, home, members, health, state: Mutex::new(PassState::default()) }
+        Self { tender, socket, fleet, home, members, health, turn: Mutex::default() }
     }
 
     /// Publish the socket to the fleet's members unless this instance already publishes exactly
     /// that, or withdraw it while the fleet lists no home.
     pub(super) async fn pass(&self) {
-        let mut state = self.state.lock().await;
-        if state.stopped {
+        let mut turn = self.turn.lock().await;
+        if turn.stopped {
             return;
         }
-        // Read before Tender is, so a host without Tender says it too.
-        let designation = self.members.designation().await;
-        if let Ok(designation) = &designation {
-            self.health.report_no_homes(designation.as_ref().err());
+        // Said before Tender is read, so a host without Tender says it too.
+        self.report_unlisted(turn.own.as_ref()).await;
+        let listed = self.tender.listing().await;
+        if let Ok((_, instance, _)) = &listed {
+            let own = instance.owner();
+            if turn.own != own {
+                turn.own = own;
+                self.report_unlisted(turn.own.as_ref()).await;
+            }
         }
-        let (control, instance, listing) = match self.tender.listing().await {
+        let audience = self.members.audience().await;
+        let (control, instance, listing) = match listed {
             Ok(found) => found,
             Err(reason) => {
                 return self.tender.unreachable(reason);
@@ -114,10 +112,9 @@ impl FrontDoorPublisher {
                 }
             }
         }
-        let audience: BTreeSet<Fingerprint> = match designation {
-            Ok(Ok(designation)) => designation.instances().map(|instance| Fingerprint(instance.to_owned())).collect(),
+        let audience = match audience {
+            Ok(Ok(members)) => members,
             Ok(Err(none)) => {
-                state.published = None;
                 let held =
                     |entry: &PublicationEntry| entry.publication.id == id && entry.publication.availability != Availability::Withdrawn;
                 if listing.publications.iter().any(held) {
@@ -130,32 +127,20 @@ impl FrontDoorPublisher {
             }
             Err(reason) => return warn!(publication = %id, %reason, "the HTTP front door's audience is unknown; retrying when it changes"),
         };
-        // The door is current when it is this publisher's own publication, in this run of Tender,
-        // requested to the members as they now are. One it cannot account for, left by an earlier
-        // run of this daemon, is published again.
         let epoch = listing.epoch;
         let held = listing
             .publications
             .into_iter()
-            .find(|entry| entry.publication.id == id && entry.publication.availability != Availability::Withdrawn)
-            .and_then(|entry| Some((entry.endpoint?, entry.publication.generation)));
-        let current = |generation: u64| {
-            state
-                .published
-                .as_ref()
-                .is_some_and(|published| published.epoch == epoch && published.generation == generation && published.audience == audience)
-        };
-        match held {
-            Some((published, generation)) if published == self.socket && current(generation) => return,
-            // Tender keeps a live publication's audience: a new one replaces it by withdrawal.
-            Some((published, _)) if published == self.socket => match control.withdraw(&id).await {
-                Ok(()) => info!(publication = %id, "withdrew the front door to publish it to the fleet's members as they now are"),
-                Err(error) => {
-                    return warn!(publication = %id, %error, "withdrawing the front door for its new audience failed; retrying next pass");
+            .find(|entry| entry.publication.id == id && entry.publication.availability != Availability::Withdrawn);
+        match held.as_ref().and_then(|entry| Some((entry, entry.endpoint.as_ref()?))) {
+            Some((entry, published)) if *published == self.socket => {
+                if let Err(error) = self.tender.admit(&control, &epoch, entry, &audience).await {
+                    warn!(publication = %id, %error, "changing the front door's audience failed; retrying next pass");
                 }
-            },
+                return;
+            }
             // Tender keeps a live publication's socket: a new one replaces it by withdrawal.
-            Some((earlier, _)) => match control.withdraw(&id).await {
+            Some((_, earlier)) => match control.withdraw(&id).await {
                 Ok(()) => info!(publication = %id, earlier = %earlier.display(), "withdrew the front door's earlier socket"),
                 Err(error) => {
                     return warn!(publication = %id, %error, "withdrawing the front door's earlier socket failed; retrying next pass");
@@ -168,21 +153,28 @@ impl FrontDoorPublisher {
             label: Label(FRONT_DOOR_PUBLICATION_LABEL.to_owned()),
             display: "flotillad HTTP front door".to_owned(),
             endpoint: self.socket.clone(),
-            audience: Some(audience.clone()),
+            audience: Some(audience),
         };
-        match control.publish(&request).await {
+        match self.tender.publish(&control, &epoch, request).await {
             Ok(publication) => {
-                info!(publication = %publication.id, availability = ?publication.availability, "published the HTTP front door");
-                state.published = Some(Published { epoch, generation: publication.generation, audience });
+                info!(publication = %publication.id, availability = ?publication.availability, "published the HTTP front door")
             }
             Err(error) => warn!(publication = %id, %error, "publishing the HTTP front door failed; retrying when Tender changes"),
         }
     }
 
+    /// Reports what the designation leaves out that this host needs, whose own instance is `own`. A
+    /// designation that cannot be read leaves what is reported.
+    async fn report_unlisted(&self, own: Option<&Fingerprint>) {
+        if let Ok(unlisted) = self.members.unlisted(own).await {
+            self.health.report_unlisted(unlisted.as_ref());
+        }
+    }
+
     /// Withdraw the door, if this instance publishes this daemon's socket as it, and publish it no more.
     async fn withdraw(&self) {
-        let mut state = self.state.lock().await;
-        state.stopped = true;
+        let mut turn = self.turn.lock().await;
+        turn.stopped = true;
         let (control, instance, listing) = match self.tender.listing().await {
             Ok(found) => found,
             Err(reason) => return warn!(%reason, "the HTTP front door is not withdrawn: no Tender instance answers"),

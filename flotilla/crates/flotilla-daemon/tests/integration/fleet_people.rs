@@ -74,16 +74,16 @@ async fn bound_to(tender: &TestTender, publication: &PublicationId) -> PathBuf {
     panic!("no available Binding of {publication}");
 }
 
-/// Waits until the door has been published again to the fleet's members `times` times, as its
+/// Waits until the door's audience has been changed to the fleet's members `times` times, as its
 /// publisher's own line records each.
-async fn republications(logs: &flotilla_log_testkit::Logs, republished: &str, times: usize) {
+async fn audience_changes(logs: &flotilla_log_testkit::Logs, changed: &str, times: usize) {
     for _ in 0..600 {
-        if logs.lines().iter().filter(|line| line.contains(republished)).count() >= times {
+        if logs.lines().iter().filter(|line| line.contains(changed)).count() >= times {
             return;
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
-    panic!("the door was not published again {times} times: {}", logs.text());
+    panic!("the door's audience was not changed {times} times: {}", logs.text());
 }
 
 /// How a client fares connecting at `socket` and starting a convoy: its refusal, if any.
@@ -132,17 +132,17 @@ async fn the_front_door_admits_the_fleets_homes_and_people_and_refuses_anyone_el
     };
     first.account_tender().publish(&published).await;
 
-    let republished = format!(
-        "withdrew the front door to publish it to the fleet's members as they now are publication=tender/{}:{}",
+    let changed = format!(
+        "changed a publication's audience to the fleet's members as they now are publication=tender/{}:{}",
         home.fingerprint.0,
         front_door_publication_name("lab", &first.home())
     );
-    // Joining the hosts listed the second beside the first: the door was published again to both.
-    republications(&logs, &republished, 1).await;
+    // Joining the hosts listed the second beside the first: the door's audience became both.
+    audience_changes(&logs, &changed, 1).await;
     // A person is listed first and paired after: the door is published to them while their
     // instance is not yet trusted, and they are bound to it once it is.
     first.apply::<FleetDesignation>(FLEET_DESIGNATION_NAME, designation(&[&home, &other_home], &[("james", &studio)])).await;
-    republications(&logs, &republished, 2).await;
+    audience_changes(&logs, &changed, 2).await;
     first.account_tender().trust(&studio, "studio").await;
     until_bound(&person, &home, true).await;
     let door = binding_path(
@@ -183,9 +183,9 @@ async fn the_front_door_admits_the_fleets_homes_and_people_and_refuses_anyone_el
         })
         .await;
     drop(client);
-    // Two changes to the fleet's members, two new publications of the door: the door stays as it
+    // Two changes to the fleet's members, two changes of the door's audience: the door stays as it
     // is while they do.
-    assert_eq!(logs.lines().iter().filter(|line| line.contains(&republished)).count(), 2, "{}", logs.text());
+    assert_eq!(logs.lines().iter().filter(|line| line.contains(&changed)).count(), 2, "{}", logs.text());
 
     first.apply::<FleetDesignation>(FLEET_DESIGNATION_NAME, designation(&[&home, &other_home], &[])).await;
     until_bound(&person, &home, false).await;
