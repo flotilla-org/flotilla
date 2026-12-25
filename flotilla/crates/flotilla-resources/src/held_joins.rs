@@ -1,6 +1,6 @@
-//! The live Vessel and terminal session launches the reads join, held once per read port (#3108).
+//! The live Vessel and crew session launches the reads join, held once per read port (#3108).
 //!
-//! A listing of terminal sessions and the Message path's role holders read Vessel launches and
+//! A listing of crew sessions and the Message path's role holders read Vessel launches and
 //! session launches (each with its launch facts) from here: the first read fills [`HeldJoins`] with
 //! one read of each kind, and each pass after decodes each launch that changed once, by name and
 //! home.
@@ -18,9 +18,8 @@ use std::{
 };
 
 use crate::{
-    lifecycle_reads::RecordChange,
-    lifecycle_reads::{ChangeCursor, LifecycleReads, Told},
-    terminal_records::{launched, TerminalRecord},
+    crew_sessions::{self, CrewLaunch},
+    lifecycle_reads::{ChangeCursor, LifecycleReads, RecordChange, Told},
     vessel_records::VesselRecord,
 };
 
@@ -37,7 +36,7 @@ pub struct HeldJoins {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HeldCount {
     pub vessels: usize,
-    pub terminals: usize,
+    pub sessions: usize,
 }
 
 struct Held {
@@ -47,12 +46,12 @@ struct Held {
     /// Every Vessel launch held, by name and home.
     vessels: BTreeMap<Key, VesselRecord>,
     /// Every session launch held, by name and home.
-    terminals: BTreeMap<Key, TerminalRecord>,
+    sessions: BTreeMap<Key, CrewLaunch>,
     /// The sessions held for each Vessel launch name, by name and home.
     by_vessel: BTreeMap<String, Vec<Key>>,
     /// The ended launches held: those an eviction looks at.
     ended_vessels: BTreeSet<Key>,
-    ended_terminals: BTreeSet<Key>,
+    ended_sessions: BTreeSet<Key>,
     /// The commits the cursors were told of before the last pass or full read that completed:
     /// while the count has not moved, a pass would read nothing, and none is made.
     passed: Option<u64>,
@@ -64,7 +63,7 @@ struct Held {
 
 struct Cursors {
     vessels: Option<Box<dyn ChangeCursor<RecordChange>>>,
-    terminals: Option<Box<dyn ChangeCursor<RecordChange>>>,
+    sessions: Option<Box<dyn ChangeCursor<RecordChange>>>,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -97,10 +96,10 @@ impl HeldJoins {
                     passed: cursors.as_ref().and_then(Cursors::told),
                     cursors,
                     vessels: BTreeMap::new(),
-                    terminals: BTreeMap::new(),
+                    sessions: BTreeMap::new(),
                     by_vessel: BTreeMap::new(),
                     ended_vessels: BTreeSet::new(),
-                    ended_terminals: BTreeSet::new(),
+                    ended_sessions: BTreeSet::new(),
                     unchecked: false,
                     here: reads.vessels().map(|vessels| vessels.home().to_owned()).unwrap_or_default(),
                 };
@@ -115,7 +114,7 @@ impl HeldJoins {
     /// How many launches are held.
     pub fn held(&self) -> HeldCount {
         let state = locked(&self.state);
-        state.as_ref().map_or_else(HeldCount::default, |held| HeldCount { vessels: held.vessels.len(), terminals: held.terminals.len() })
+        state.as_ref().map_or_else(HeldCount::default, |held| HeldCount { vessels: held.vessels.len(), sessions: held.sessions.len() })
     }
 }
 
@@ -125,18 +124,18 @@ impl Cursors {
             Ok(vessels) => Some(vessels.cursor()?),
             Err(_) => None,
         };
-        let terminals = match reads.terminals() {
-            Ok(terminals) => Some(terminals.cursor()?),
+        let sessions = match crew_sessions::cursor(reads) {
+            Ok(sessions) => Some(sessions?),
             Err(_) => None,
         };
-        Some(Self { vessels, terminals })
+        Some(Self { vessels, sessions })
     }
 
     /// The commits the cursors were told of, summed; none where any cannot tell.
     fn told(&self) -> Option<u64> {
         let vessels = self.vessels.as_ref().map(|cursor| cursor.told());
-        let terminals = self.terminals.as_ref().map(|cursor| cursor.told());
-        let told: Option<Vec<Told>> = [vessels, terminals].into_iter().flatten().collect();
+        let sessions = self.sessions.as_ref().map(|cursor| cursor.told());
+        let told: Option<Vec<Told>> = [vessels, sessions].into_iter().flatten().collect();
         told.map(|told| told.iter().map(Told::get).fold(0, u64::saturating_add))
     }
 }
@@ -146,7 +145,7 @@ impl Held {
     fn pass(&mut self, reads: &dyn LifecycleReads) -> Result<(), String> {
         let Some(cursors) = self.cursors.as_mut() else { return self.refill(reads) };
         let mut vessels = Vec::new();
-        let mut terminals = Vec::new();
+        let mut sessions = Vec::new();
         let mut rescanned = false;
         if let Some(cursor) = cursors.vessels.as_mut() {
             for change in cursor.pass()? {
@@ -156,10 +155,10 @@ impl Held {
                 }
             }
         }
-        if let Some(cursor) = cursors.terminals.as_mut() {
+        if let Some(cursor) = cursors.sessions.as_mut() {
             for change in cursor.pass()? {
                 match change {
-                    RecordChange::Changed { name, home } => terminals.push((name, home)),
+                    RecordChange::Changed { name, home } => sessions.push((name, home)),
                     RecordChange::Rescanned => rescanned = true,
                 }
             }
@@ -174,19 +173,16 @@ impl Held {
                 self.set_vessel((name, home), record);
             }
         }
-        if !terminals.is_empty() {
-            let port = reads.terminals()?;
-            for (name, home) in terminals {
-                let record = port.get(&name, Some(&home))?;
-                // One that did not read until now (#5339) kept no hold on its ended vessel launch.
-                let vessel = record.as_ref().and_then(|record| record.vessel.as_deref());
-                if let Some(vessel) = vessel.filter(|vessel| self.named_vessels(vessel).next().is_none()) {
-                    if let Some(vessel) = reads.vessels().ok().map(|vessels| vessels.find(vessel)).transpose()?.flatten() {
-                        self.hold_vessel(vessel);
-                    }
+        for (name, home) in sessions {
+            let launch = crew_sessions::launch(reads, &name, Some(&home))?;
+            // One that did not read until now (#5339) kept no hold on its ended vessel launch.
+            let vessel = launch.as_ref().and_then(CrewLaunch::vessel);
+            if let Some(vessel) = vessel.filter(|vessel| self.named_vessels(vessel).next().is_none()) {
+                if let Some(vessel) = reads.vessels().ok().map(|vessels| vessels.find(vessel)).transpose()?.flatten() {
+                    self.hold_vessel(vessel);
                 }
-                self.set_terminal((name, home), record);
             }
+            self.set_session((name, home), launch);
         }
         Ok(())
     }
@@ -197,21 +193,21 @@ impl Held {
             Ok(port) => port.every()?,
             Err(_) => Vec::new(),
         };
-        let terminals = match reads.terminals() {
-            Ok(port) => port.every()?,
+        let sessions = match crew_sessions::codes(reads) {
+            Ok(_) => crew_sessions::every_launch(reads)?,
             Err(_) => Vec::new(),
         };
         self.vessels.clear();
-        self.terminals.clear();
+        self.sessions.clear();
         self.by_vessel.clear();
         self.ended_vessels.clear();
-        self.ended_terminals.clear();
+        self.ended_sessions.clear();
         self.unchecked = true;
         for record in vessels {
             self.hold_vessel(record);
         }
-        for record in terminals {
-            self.hold_terminal(record);
+        for launch in sessions {
+            self.hold_session(launch);
         }
         Ok(())
     }
@@ -224,10 +220,10 @@ impl Held {
         self.unchecked = true;
     }
 
-    fn set_terminal(&mut self, key: Key, record: Option<TerminalRecord>) {
-        self.drop_terminal(&key);
-        if let Some(record) = record {
-            self.hold_terminal(record);
+    fn set_session(&mut self, key: Key, launch: Option<CrewLaunch>) {
+        self.drop_session(&key);
+        if let Some(launch) = launch {
+            self.hold_session(launch);
         }
         self.unchecked = true;
     }
@@ -240,15 +236,15 @@ impl Held {
         self.vessels.insert(key, record);
     }
 
-    fn hold_terminal(&mut self, record: TerminalRecord) {
-        let key = (record.name.clone(), record.home.clone());
-        if let Some(vessel) = record.vessel.clone() {
-            self.by_vessel.entry(vessel).or_default().push(key.clone());
+    fn hold_session(&mut self, launch: CrewLaunch) {
+        let key = (launch.name().to_owned(), launch.home().to_owned());
+        if let Some(vessel) = launch.vessel() {
+            self.by_vessel.entry(vessel.to_owned()).or_default().push(key.clone());
         }
-        if record.reading.ended() {
-            self.ended_terminals.insert(key.clone());
+        if launch.reading().ended() {
+            self.ended_sessions.insert(key.clone());
         }
-        self.terminals.insert(key, record);
+        self.sessions.insert(key, launch);
     }
 
     /// Stops holding Vessel launch `key`.
@@ -257,12 +253,12 @@ impl Held {
         self.ended_vessels.remove(key);
     }
 
-    fn drop_terminal(&mut self, key: &Key) {
-        let Some(held) = self.terminals.remove(key) else { return };
-        if let Some(vessel) = held.vessel.as_ref() {
+    fn drop_session(&mut self, key: &Key) {
+        let Some(held) = self.sessions.remove(key) else { return };
+        if let Some(vessel) = held.vessel() {
             remove_key(&mut self.by_vessel, vessel, key);
         }
-        self.ended_terminals.remove(key);
+        self.ended_sessions.remove(key);
     }
 
     /// Evicts each ended launch nothing held is joined to.
@@ -273,27 +269,26 @@ impl Held {
         // A launch evicted can let another go: a newest launch once no older one is held, a
         // Vessel launch once no session names it.
         loop {
-            let terminals = unneeded(&self.ended_terminals, &self.terminals, |launch| self.terminal_needed(launch));
-            terminals.iter().for_each(|key| self.drop_terminal(key));
+            let sessions = unneeded(&self.ended_sessions, &self.sessions, |launch| self.session_needed(launch));
+            sessions.iter().for_each(|key| self.drop_session(key));
             let vessels = unneeded(&self.ended_vessels, &self.vessels, |launch| self.vessel_needed(launch));
             vessels.iter().for_each(|key| self.drop_vessel(key));
-            if terminals.is_empty() && vessels.is_empty() {
+            if sessions.is_empty() && vessels.is_empty() {
                 break;
             }
         }
     }
 
-    /// Whether ended session launch `record` is still read.
-    fn terminal_needed(&self, record: &TerminalRecord) -> bool {
+    /// Whether ended session launch `launch` is still read.
+    fn session_needed(&self, launch: &CrewLaunch) -> bool {
         // A live Vessel launch's sessions are all listed.
-        if record.vessel.as_deref().is_some_and(|vessel| self.named_vessels(vessel).any(|(_, held)| !held.reading.ended())) {
+        if launch.vessel().is_some_and(|vessel| self.named_vessels(vessel).any(|(_, held)| !held.reading.ended())) {
             return true;
         }
-        let session = launched(&record.name);
-        let mut others = self.session_launches(session, &record.home).filter(|other| other.name != record.name);
+        let mut others = self.session_launches(launch.session(), launch.home()).filter(|other| other.name() != launch.name());
         // An older launch: nothing reads it in place of the newest. The newest, ended: kept
         // until no older one is held.
-        !others.clone().any(|other| other.launch_number() > record.launch_number()) && others.next().is_some()
+        !others.clone().any(|other| other.number() > launch.number()) && others.next().is_some()
     }
 
     /// Whether ended Vessel launch `launch` is still read: a session held names it as its holder.
@@ -308,13 +303,13 @@ impl Held {
     }
 
     /// The launches held of session `session` at `home`.
-    fn session_launches<'a>(&'a self, session: &'a str, home: &'a str) -> impl Iterator<Item = &'a TerminalRecord> + Clone + 'a {
+    fn session_launches<'a>(&'a self, session: &'a str, home: &'a str) -> impl Iterator<Item = &'a CrewLaunch> + Clone + 'a {
         let prefix = format!("{session}#");
-        self.terminals
+        self.sessions
             .range((prefix.clone(), String::new())..)
             .take_while(move |((name, _), _)| name.starts_with(&prefix))
             .map(|(_, launch)| launch)
-            .filter(move |record| record.home == home && launched(&record.name) == session)
+            .filter(move |launch| launch.home() == home && launch.session() == session)
     }
 }
 
@@ -352,7 +347,7 @@ impl Joins<'_> {
     }
 
     /// Every session launch held, at every home.
-    pub fn terminals(&self) -> impl Iterator<Item = &TerminalRecord> {
-        self.held.terminals.values()
+    pub fn launches(&self) -> impl Iterator<Item = &CrewLaunch> {
+        self.held.sessions.values()
     }
 }

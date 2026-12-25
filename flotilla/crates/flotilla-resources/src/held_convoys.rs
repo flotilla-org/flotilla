@@ -1,7 +1,7 @@
 //! The convoys every home lists, held once for a reader that reads them all again and again: the
 //! first read lists them, and each read after takes in what was written since the last, reading
 //! only the convoys it changed. What changes a convoy's reading is its own record, its works'
-//! vessel launches with their sessions and feeders, and this home's notes on it.
+//! vessel launches with their crew sessions, and this home's notes on it.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -10,6 +10,7 @@ use std::{
 
 use crate::{
     convoy_reads::{self, ConvoyRead},
+    crew_sessions,
     engine_records::UnloggedRead,
     lifecycle_reads::{ChangeCursor, LifecycleReads, RecordChange},
 };
@@ -26,8 +27,7 @@ pub struct HeldConvoys {
 struct Held {
     convoys: Cursor,
     vessels: Cursor,
-    terminals: Cursor,
-    feeders: Option<Cursor>,
+    sessions: Cursor,
     notes: UnloggedRead,
     /// Each home's launches of each name.
     held: BTreeMap<String, Vec<Arc<ConvoyRead>>>,
@@ -67,20 +67,13 @@ impl Held {
     /// Follows what changes a convoy's reading from now on; none where the port holds no log.
     fn follow(reads: &dyn LifecycleReads) -> Result<Option<Self>, String> {
         let notes = reads.convoys()?.memory().notes_read();
-        let feeders = match reads.feeders() {
-            Ok(feeders) => match feeders.cursor() {
-                Some(cursor) => Some(cursor),
-                None => return Ok(None),
-            },
-            Err(_) => None,
-        };
-        let (Some(convoys), Some(vessels), Some(terminals)) =
-            (reads.convoys()?.cursor(), reads.vessels()?.cursor(), reads.terminals()?.cursor())
+        let (Some(convoys), Some(vessels), Some(sessions)) =
+            (reads.convoys()?.cursor(), reads.vessels()?.cursor(), crew_sessions::cursor(reads)?)
         else {
             return Ok(None);
         };
         let (held, unread, listing) = Default::default();
-        Ok(Some(Self { convoys, vessels, terminals, feeders, notes, held, unread, listing }))
+        Ok(Some(Self { convoys, vessels, sessions, notes, held, unread, listing }))
     }
 
     /// The convoys written since the last read; none where any may have been.
@@ -92,21 +85,16 @@ impl Held {
         // Every cursor passes, whatever another tells.
         let convoys = written(&mut self.convoys)?;
         let vessels = written(&mut self.vessels)?;
-        let terminals = written(&mut self.terminals)?;
-        let feeders = self.feeders.as_mut().map_or(Ok(Some(Vec::new())), written)?;
-        let (Some(convoys), Some(mut vessels), Some(terminals), Some(feeders)) = (convoys, vessels, terminals, feeders) else {
+        let sessions = written(&mut self.sessions)?;
+        let (Some(convoys), Some(mut vessels), Some(sessions)) = (convoys, vessels, sessions) else {
             return Ok(None);
         };
         changed.extend(convoys.into_iter().map(|(name, _)| name));
-        // A session and a feeder are of a vessel launch at their own home. One no longer held
-        // cannot say whose it was.
-        for (session, home) in terminals {
-            let Some(session) = reads.terminals()?.get(&session, Some(&home))? else { return Ok(None) };
-            vessels.extend(session.vessel.map(|vessel| (vessel, home)));
-        }
-        for (feeder, home) in feeders {
-            let Some(feeder) = reads.feeders()?.at(&feeder, &home)? else { return Ok(None) };
-            vessels.push((feeder.vessel, home));
+        // A crew session is of a vessel launch at its own home. One no longer held cannot say whose
+        // it was.
+        for (session, home) in sessions {
+            let Some(session) = crew_sessions::launch(reads, &session, Some(&home))? else { return Ok(None) };
+            vessels.extend(session.vessel().map(|vessel| (vessel.to_owned(), home)));
         }
         for (vessel, home) in vessels {
             let Some(vessel) = reads.vessels()?.get(&vessel, Some(&home))? else { return Ok(None) };

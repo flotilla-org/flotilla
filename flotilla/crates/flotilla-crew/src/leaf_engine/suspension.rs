@@ -12,7 +12,7 @@ use flotilla_environment::environment::power::{Activity, ProcessTree};
 use flotilla_protocol::AgentActivity;
 use flotilla_resources::{
     agent_activity::AgentActivityView,
-    terminal_reads::TerminalRead,
+    crew_sessions::CrewSession,
     vessel_reads::{self, VesselRead},
     VesselPhase, VesselPower, VesselPowerState,
 };
@@ -85,7 +85,7 @@ fn sample(activity: &Activity) -> Option<Sample> {
 
 /// A crew seat as the suspension judge reads it.
 pub(super) struct Seat<'a> {
-    pub(super) session: &'a TerminalRead,
+    pub(super) session: &'a CrewSession,
     pub(super) vessel: &'a VesselRead,
     pub(super) agent: Option<&'a AgentActivityView>,
     /// A message to the seat is on its way.
@@ -138,6 +138,9 @@ impl LeafSubscriptionTable {
         if seat.message_waiting || !seat.session.is_running() {
             return None;
         }
+        // A crew that runs in no terminal suspends no vessel, however long it idles: one whose crew
+        // has none stays up.
+        seat.session.terminal()?;
         // Between turns: a turn under way, a prompt to answer or an unknown reading never idles.
         let agent = seat.agent.filter(|agent| matches!(agent.live_activity(), Some(AgentActivity::Idle | AgentActivity::Interrupted)))?;
         // A resume restarts the quiet clock: the delivery it was for has yet to be answered.

@@ -98,7 +98,7 @@ impl Transcript {
         let adapter = &launch.agent()?.adapter;
         flotilla_protocol::agent_choice::session_logs(adapter).filter(|logs| logs.records_prompts())?;
         let agent_session = launch.agent_session.clone()?;
-        Some(CrewLaunch::terminal_as_latest(launch).map(|launch| Self { state: Arc::clone(state), launch, agent_session }))
+        Some(CrewLaunch::as_latest(&launch.clone().into()).map(|launch| Self { state: Arc::clone(state), launch, agent_session }))
     }
 
     /// The harness and thread the session's hooks last named.
@@ -178,7 +178,7 @@ const NOT_RECORDED: Waiting = "flotilla does not know how that version records w
 /// Why `launch`'s transcript cannot be relied on, as its record says, at whichever home it is.
 pub(super) fn unrecorded(launch: &TerminalRecord) -> Option<String> {
     flotilla_protocol::agent_choice::session_logs(&launch.agent()?.adapter).filter(|logs| logs.records_prompts())?;
-    let why = CrewLaunch::terminal(launch).err()?;
+    let why = CrewLaunch::of(&launch.clone().into()).err()?;
     cannot_confirm(launch, if why == NO_LOG { NOT_RECORDED } else { why })
 }
 

@@ -13,8 +13,9 @@ use flotilla_resources::terminal_records::{TerminalLaunchRequest, TerminalLaunch
 use flotilla_resources::{
     convoy_notes::NotePatch,
     convoy_reads::{self, ConvoyRead},
+    crew_sessions,
     lifecycle_reads::LifecycleReads,
-    terminal_reads, ChangeRequestStatus, ConvoySpec, CrewSource, CrewWorkPhase, Selector, TerminalBrief, WorkflowSnapshot,
+    ChangeRequestStatus, ConvoySpec, CrewSource, CrewWorkPhase, Selector, TerminalBrief, WorkflowSnapshot,
 };
 
 use crate::engine_home::EngineHome;
@@ -434,26 +435,36 @@ async fn resume_reads_environment_lifecycle_without_a_copy() {
     assert!(error.contains("lost, recoverable") && !error.contains("stale"));
 }
 
-// A crew restart starts an ended session's next launch; a repeated or late restart while that
-// launch lives starts no third.
+// A crew restart starts an ended session's next launch, however it runs; a repeated or late
+// restart while that launch lives starts no third.
 #[tokio::test(start_paused = true)]
 async fn crew_restart_starts_the_next_launch_once() {
     use flotilla_provisioning_testkit::TerminalsFixture;
     let (mut crew, _reads, _, _config) = fixture(CrewWorkPhase::Working).await;
-    let engine = flotilla_provisioning_testkit::EngineFixture::default();
-    let terminals = &engine.terminals;
-    Arc::get_mut(&mut crew).expect("unique service").lifecycle_reads = engine.reads();
-    let request = TerminalsFixture::agent("v1", "coder", "env");
-    let first = terminals.request(&request);
-    terminals.ready(&first, "first-runtime", &Default::default());
-    terminals.exited(&first, "agent exited with code 0");
-    let stopped = terminal_reads::of_launch(engine.reads().as_ref(), terminals.record(&first)).expect("stopped");
-    crew.restart_terminal(&stopped).expect("request next");
-    let next = terminals.record(&request.session).name;
-    assert_ne!(next, first);
-    crew.restart_terminal(&stopped).expect("retry same intent");
-    terminals.ready(&next, "next-runtime", &Default::default());
-    crew.restart_terminal(&stopped).expect("late writer");
-    assert_eq!(terminals.record(&request.session).name, next, "no third launch");
-    assert!(terminals.record(&request.session).is_running());
+    let home = flotilla_provisioning_testkit::EngineReads::open("home");
+    let (terminals, feeders) = (&home.engine.terminals, home.engine.feeders.as_ref().expect("feeders"));
+    let reads = home.lifecycle();
+    Arc::get_mut(&mut crew).expect("unique service").lifecycle_reads = Arc::clone(&reads);
+    let typed = terminals.request(&TerminalsFixture::agent("v1", "coder", "env"));
+    terminals.ready(&typed, "first-runtime", &Default::default());
+    terminals.exited(&typed, "agent exited with code 0");
+    let fed = feeders.request("v1", "reviewer", "env");
+    feeders.ready(&fed);
+    feeders.exited(&fed);
+    for first in [typed, fed] {
+        let launch = |name: &str| crew_sessions::launch(reads.as_ref(), name, None).expect("read").expect("launch");
+        let ended = launch(&first);
+        let stopped = crew_sessions::of_launch(reads.as_ref(), ended.clone()).expect("stopped");
+        crew.restart_session(&stopped).expect("request next");
+        let next = launch(ended.session()).name().to_owned();
+        assert_ne!(next, first);
+        crew.restart_session(&stopped).expect("retry same intent");
+        match ended.terminal() {
+            Some(_) => terminals.ready(&next, "next-runtime", &Default::default()),
+            None => feeders.ready(&next),
+        }
+        crew.restart_session(&stopped).expect("late writer");
+        assert_eq!(launch(ended.session()).name(), next, "no third launch");
+        assert!(launch(ended.session()).is_running());
+    }
 }

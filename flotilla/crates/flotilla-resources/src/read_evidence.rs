@@ -1,16 +1,16 @@
 use crate::{
-    terminal_reads::{TerminalRead, TerminalState},
+    crew_sessions::{CrewSession, CrewState},
     Message, MessagePhase, ResourceObject, UnmetSettlementExpectation,
 };
 use flotilla_protocol::ExplainedUnmetExpectation;
 use std::collections::BTreeMap;
 /// The session of `role` in work `work` among `sessions`.
-pub fn queued_turn_session<'a>(sessions: &'a BTreeMap<String, TerminalRead>, work: &str, role: &str) -> Option<&'a TerminalRead> {
+pub fn queued_turn_session<'a>(sessions: &'a BTreeMap<String, CrewSession>, work: &str, role: &str) -> Option<&'a CrewSession> {
     sessions.values().find(|session| session.seats(work, role))
 }
 /// Whether a queued turn's message reached its receiver, and if not, what holds it: the
 /// Message's own delivery evidence when its record is held, else what the receiving session shows.
-pub fn queued_turn_evidence(message: Option<&ResourceObject<Message>>, session: Option<&TerminalRead>) -> (bool, String) {
+pub fn queued_turn_evidence(message: Option<&ResourceObject<Message>>, session: Option<&CrewSession>) -> (bool, String) {
     match message {
         Some(message) => match &message.status {
             Some(status) => queued_message_evidence(status.phase, status.reason.as_deref()),
@@ -29,17 +29,17 @@ pub fn queued_message_evidence(phase: MessagePhase, reason: Option<&str>) -> (bo
 }
 
 /// Whether a queued turn with no message arrived, as its session says; and why not.
-pub fn queued_session_evidence(session: Option<&TerminalRead>) -> (bool, String) {
-    let Some(session) = session else { return (false, "terminal session unavailable".into()) };
-    let detail = if session.observation.delivery_unconfirmed_since.is_some() {
-        "a turn typed into the session is held unconfirmed; waiting for the agent's record to confirm it".into()
+pub fn queued_session_evidence(session: Option<&CrewSession>) -> (bool, String) {
+    let Some(session) = session else { return (false, "crew session unavailable".into()) };
+    let detail = if session.delivery().unconfirmed_since.is_some() {
+        "a turn given to the session is held unconfirmed; waiting for the agent's record to confirm it".into()
     } else {
-        match (session.state(), &session.observation.attention) {
-            (TerminalState::Running, Some(attention)) => {
+        match (session.state(), session.terminal().and_then(|terminal| terminal.observation.attention.as_ref())) {
+            (CrewState::Running, Some(attention)) => {
                 format!("attention {:?}; waiting for turn readiness or submission evidence", attention.state)
             }
-            (TerminalState::Running, None) => "waiting for startup readiness or submission evidence".into(),
-            (state, _) => format!("terminal {state:?}; waiting for startup readiness"),
+            (CrewState::Running, None) => "waiting for startup readiness or submission evidence".into(),
+            (state, _) => format!("crew session {state:?}; waiting for startup readiness"),
         }
     };
     (false, detail)

@@ -245,6 +245,8 @@ pub struct LifecycleReadPort {
     convoys: Option<Arc<dyn flotilla_resources::convoy_records::ConvoyRecords>>,
     /// The Vessel and session launches its views join, held once.
     joins: flotilla_resources::held_joins::HeldJoins,
+    /// What this home observes of the turns it offers its crew sessions.
+    deliveries: flotilla_resources::launch_observations::DeliveryObservations,
 }
 
 impl LifecycleReadPort {
@@ -262,6 +264,7 @@ impl LifecycleReadPort {
             vessels: None,
             convoys: None,
             joins: Default::default(),
+            deliveries: Default::default(),
         }
     }
 
@@ -339,8 +342,11 @@ impl flotilla_resources::lifecycle_reads::LifecycleReads for LifecycleReadPort {
         self.agent_sessions.as_deref().ok_or_else(|| "this read port serves no AgentSessions".to_owned())
     }
 
-    fn terminals(&self) -> Result<&dyn flotilla_resources::terminal_records::TerminalRecords, String> {
-        self.terminals.as_deref().ok_or_else(|| "this read port serves no terminal sessions".to_owned())
+    fn terminals(
+        &self,
+        why: flotilla_resources::lifecycle_reads::TerminalsOnly,
+    ) -> Result<&dyn flotilla_resources::terminal_records::TerminalRecords, String> {
+        self.terminals.as_deref().ok_or_else(|| format!("this read port serves no terminal records, for {why}"))
     }
 
     fn feeders(&self) -> Result<&dyn flotilla_resources::feeder_records::FeederRecords, String> {
@@ -357,6 +363,10 @@ impl flotilla_resources::lifecycle_reads::LifecycleReads for LifecycleReadPort {
 
     fn joins(&self) -> Result<&flotilla_resources::held_joins::HeldJoins, String> {
         Ok(&self.joins)
+    }
+
+    fn deliveries(&self) -> Result<&flotilla_resources::launch_observations::DeliveryObservations, String> {
+        Ok(&self.deliveries)
     }
 
     fn unreadable(&self, kinds: &[KindCode]) -> Result<Vec<UnreadableRecord>, String> {

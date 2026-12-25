@@ -136,14 +136,10 @@ impl ConvoyReconciler {
         let (name, work, seat) = (convoy.name().to_owned(), vessel.to_owned(), role.to_owned());
         let live = tokio::task::spawn_blocking(carry(move || -> Result<bool, String> {
             let launch_of = vessel_resource_name(flotilla_resources::convoy::launch_of(&name), &work);
-            let terminals = reads.terminals()?;
+            let here = reads.home()?;
             for launch in reads.vessels()?.of_convoy(&name)?.into_iter().filter(|launch| launch.launch_of == launch_of) {
-                let sessions = terminal_records::newest_launches(terminals.of_vessel(&launch.name)?);
-                if sessions.values().any(|session| {
-                    session.home == terminals.home()
-                        && session.role == seat
-                        && matches!(session.reading, flotilla_protocol::LifecycleReading::Ready { .. })
-                }) {
+                let sessions = crew_sessions::newest_launches(crew_sessions::launches_aboard(reads.as_ref(), &launch.name)?);
+                if sessions.values().any(|session| session.home() == here && session.role() == seat && session.is_running()) {
                     return Ok(true);
                 }
             }
@@ -465,14 +461,9 @@ pub fn session_launch_convoy(
     home: &str,
     here: &str,
 ) -> Result<Option<String>, String> {
-    let Some(terminal) = reads.terminals()?.get(name, Some(home))? else { return Ok(None) };
-    let Some(vessel) = terminal.vessel else { return Ok(None) };
-    let vessels = reads.vessels()?;
-    let record = match vessels.get(&vessel, Some(home))? {
-        Some(record) => Some(record),
-        None => vessels.find(&vessel)?,
-    };
-    Ok(record.filter(|record| record.convoy_home == here).map(|record| record.convoy))
+    let Some(launch) = crew_sessions::launch(reads, name, Some(home))? else { return Ok(None) };
+    let holder = crew_sessions::holder(reads, &launch)?;
+    Ok(holder.filter(|holder| holder.convoy_home == here).map(|holder| holder.convoy))
 }
 
 impl ConvoyReconciler {

@@ -50,6 +50,11 @@ impl Told {
         Self { count: std::sync::Arc::new(count) }
     }
 
+    /// The writes each of `counts` counts, as one count.
+    pub fn together(counts: Vec<Self>) -> Self {
+        Self::new(move || counts.iter().map(Self::get).fold(0, u64::saturating_add))
+    }
+
     /// The writes counted so far.
     pub fn get(&self) -> u64 {
         (self.count)()
@@ -138,14 +143,15 @@ pub trait LifecycleReads: Send + Sync {
         Err("AgentSessions are not served without the engine".into())
     }
 
-    /// The engine's terminal sessions (#3108): every terminal session reader and requester goes
-    /// through them. Unavailable where no engine is installed.
-    fn terminals(&self) -> Result<&dyn crate::terminal_records::TerminalRecords, String> {
-        Err("terminal sessions are not served without the engine".into())
+    /// The engine's terminal records (#3108), for `why` a caller asks terminals alone. A crew may run
+    /// without one, so a question about a crew is asked of [`crate::crew_sessions`]. Unavailable where
+    /// no engine is installed.
+    fn terminals(&self, why: TerminalsOnly) -> Result<&dyn crate::terminal_records::TerminalRecords, String> {
+        Err(format!("terminal records are not served without the engine, for {why}"))
     }
 
-    /// The engine's feeder processes: every reader and requester of a crew agent run as a
-    /// Fearnought conversation goes through them. Unavailable where no engine is installed.
+    /// The engine's feeder processes, for what Fearnought alone is asked: a question about a crew is
+    /// asked of [`crate::crew_sessions`]. Unavailable where no engine is installed.
     fn feeders(&self) -> Result<&dyn crate::feeder_records::FeederRecords, String> {
         Err("feeder processes are not served without the engine".into())
     }
@@ -167,6 +173,10 @@ pub trait LifecycleReads: Send + Sync {
     /// adapter answers it, so a wrapper hands on its port's joins rather than dropping them.
     fn joins(&self) -> Result<&crate::held_joins::HeldJoins, String>;
 
+    /// What this home observes of the turns it offers its crew sessions, held in memory once for this
+    /// port. Every adapter answers it, as it does [`Self::joins`].
+    fn deliveries(&self) -> Result<&crate::launch_observations::DeliveryObservations, String>;
+
     /// The reading of `name` homed at `origin` (a replica's origin root; `None` for this home), or
     /// `None` when the engine holds no such resource: it was written before the engine took over.
     ///
@@ -183,13 +193,43 @@ pub trait LifecycleReads: Send + Sync {
     }
 }
 
+/// Why a caller reads terminals alone, where a crew may run without one: each is about what only a
+/// terminal has. A new reason is added here, where it is read beside the others.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TerminalsOnly(&'static str);
+
+impl TerminalsOnly {
+    /// The read of crew sessions, which reads each way a crew runs.
+    pub(crate) const CREW_SESSIONS: Self = Self("the crew sessions it is one source of");
+    /// Launching in a terminal: the request a terminal's launch is made with, and what became of it.
+    pub const LAUNCH: Self = Self("launching in a terminal");
+    /// A shell a person opens, which no crew runs.
+    pub const SHELL: Self = Self("a person's shell");
+    /// The sessions a terminal pool's daemon holds, which a roll of that daemon must carry over.
+    pub const POOL_ROLL: Self = Self("a terminal pool's roll");
+    /// The Cleat daemons terminals run in, which are published to attach to.
+    pub const POOL_DAEMONS: Self = Self("the daemons terminals run in");
+    /// The hooks a harness in a terminal calls, and the tokens they call with.
+    pub const HOOKS: Self = Self("the hooks of a harness in a terminal");
+    /// The receipts a terminal's process leaves as it exits.
+    pub const EXIT_RECEIPTS: Self = Self("the exit receipts of terminals' processes");
+    /// The turns typed into a terminal, which its harness's transcript alone confirms.
+    pub const TYPED_TURNS: Self = Self("the turns typed into terminals");
+}
+
+impl std::fmt::Display for TerminalsOnly {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(self.0)
+    }
+}
+
 /// One of the record sets [`LifecycleReads`] serves, for a view naming those it reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RecordSet {
     Convoys,
     Vessels,
-    Terminals,
-    Feeders,
+    /// The launches of crew sessions, however each runs.
+    CrewSessions,
     Environments,
     Checkouts,
     Clones,
@@ -202,8 +242,7 @@ pub fn record_codes(reads: &dyn LifecycleReads, sets: &[RecordSet]) -> Vec<floti
         let served = match set {
             RecordSet::Convoys => reads.convoys().map(|records| records.codes()),
             RecordSet::Vessels => reads.vessels().map(|records| records.codes()),
-            RecordSet::Terminals => reads.terminals().map(|records| records.codes()),
-            RecordSet::Feeders => reads.feeders().map(|records| records.codes()),
+            RecordSet::CrewSessions => crate::crew_sessions::codes(reads),
             RecordSet::Environments => reads.environments().map(|records| records.codes()),
             RecordSet::Checkouts => reads.checkouts().map(|records| records.codes()),
             RecordSet::Clones => reads.clones().map(|records| records.codes()),
@@ -227,6 +266,10 @@ impl LifecycleReads for NoLifecycleReads {
 
     fn joins(&self) -> Result<&crate::held_joins::HeldJoins, String> {
         Err("held joins are not served without the engine".into())
+    }
+
+    fn deliveries(&self) -> Result<&crate::launch_observations::DeliveryObservations, String> {
+        Err("delivery observations are not served without the engine".into())
     }
 }
 
@@ -278,8 +321,8 @@ impl LifecycleReads for LateLifecycleReads {
         self.installed.get().ok_or_else(|| "provisioning lifecycle reads are not installed".to_owned())?.agent_sessions()
     }
 
-    fn terminals(&self) -> Result<&dyn crate::terminal_records::TerminalRecords, String> {
-        self.installed.get().ok_or_else(|| "provisioning lifecycle reads are not installed".to_owned())?.terminals()
+    fn terminals(&self, why: TerminalsOnly) -> Result<&dyn crate::terminal_records::TerminalRecords, String> {
+        self.installed.get().ok_or_else(|| "provisioning lifecycle reads are not installed".to_owned())?.terminals(why)
     }
 
     fn feeders(&self) -> Result<&dyn crate::feeder_records::FeederRecords, String> {
@@ -296,6 +339,10 @@ impl LifecycleReads for LateLifecycleReads {
 
     fn joins(&self) -> Result<&crate::held_joins::HeldJoins, String> {
         self.installed.get().ok_or_else(|| "provisioning lifecycle reads are not installed".to_owned())?.joins()
+    }
+
+    fn deliveries(&self) -> Result<&crate::launch_observations::DeliveryObservations, String> {
+        self.installed.get().ok_or_else(|| "provisioning lifecycle reads are not installed".to_owned())?.deliveries()
     }
 
     fn try_reading(

@@ -167,14 +167,14 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
     let session_of = |daemon: &InProcessDaemon, role: &str| sessions_here(daemon).into_iter().find(|session| session.role() == role);
     // The work runs once its vessel is ready; its crews are seated after, the coder first.
     wait_until(|| {
-        let seated = session_of(&daemon, "coder").is_some_and(|session| session.launch.agent().is_some());
+        let seated = session_of(&daemon, "coder").is_some_and(|session| session.agent().is_some());
         async move { seated }
     })
     .await;
     let coder = session_of(&daemon, "coder").expect("coder session");
     let coder_name = coder.name().to_owned();
-    let coder_id = coder.launch.crew_id().expect("coder identity").to_owned();
-    assert_eq!(coder.launch.agent().map(|agent| agent.adapter.as_str()), Some("codex"));
+    let coder_id = coder.crew_id().expect("coder identity").to_owned();
+    assert_eq!(coder.agent().map(|agent| agent.adapter.as_str()), Some("codex"));
     // The tool crew is seated beside the coder, its session ensured in the pool.
     wait_until(|| {
         let requested = session_of(&daemon, "watcher").is_some();
@@ -192,7 +192,7 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
     for (name, expected) in [
         ("FLOTILLA_CREW_ID", coder_id.as_str()),
         ("FLOTILLA_CONVOY", coder.convoy().expect("the coder's convoy")),
-        ("FLOTILLA_VESSEL", coder.launch.vessel.as_deref().expect("the coder's vessel")),
+        ("FLOTILLA_VESSEL", coder.launch().vessel().expect("the coder's vessel")),
         ("FLOTILLA_CREW_ROLE", "coder"),
         ("FLOTILLA_NAMESPACE", NAMESPACE),
         ("FLOTILLA_TERMINAL_SESSION", coder_launch.session_name.as_str()),
@@ -308,10 +308,10 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
     })
     .await;
     let reviewer = session_of(&daemon, "reviewer").expect("reviewer session");
-    let reviewer_id = reviewer.launch.crew_id().expect("reviewer identity").to_owned();
-    assert_eq!(reviewer.launch.agent().map(|agent| agent.adapter.as_str()), Some("codex"));
+    let reviewer_id = reviewer.crew_id().expect("reviewer identity").to_owned();
+    assert_eq!(reviewer.agent().map(|agent| agent.adapter.as_str()), Some("codex"));
     // Each has shown that it takes input.
-    daemon.crew_progress().working(&reviewer.launch.name);
+    daemon.crew_progress().working(reviewer.launch().name());
     pool.set_captured_screen(reviewer.name(), "› Ask Codex to do anything").await;
     wait_until(|| {
         let pool = Arc::clone(&pool);
@@ -362,7 +362,7 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
         .expect("running coder handoff should be accepted in its durable inbox")
         .metadata
         .name;
-    daemon.crew_progress().working(&coder.launch.name);
+    daemon.crew_progress().working(coder.launch().name());
     pool.set_captured_screen(&coder_name, "› Ask Codex to do anything").await;
     wait_until(|| {
         let pool = Arc::clone(&pool);
@@ -437,7 +437,7 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
                 .session_name(session.name().to_owned())
                 .status(TerminalStatus::Running)
                 .command("persisted process".to_string())
-                .working_directory(ExecutionEnvironmentPath::new(session.launch.cwd))
+                .working_directory(ExecutionEnvironmentPath::new(session.terminal().expect("a terminal").launch.cwd.clone()))
                 .build()
         })
         .collect();
@@ -459,8 +459,7 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
         Vec::new(),
     );
     wait_until(|| {
-        let relaunched =
-            session_of(&daemon, "coder").is_some_and(|coder| coder.is_running() && coder.launch.crew_id() != Some(coder_id.as_str()));
+        let relaunched = session_of(&daemon, "coder").is_some_and(|coder| coder.is_running() && coder.crew_id() != Some(coder_id.as_str()));
         async move { relaunched }
     })
     .await;
@@ -480,7 +479,7 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
     // one ended lost.
     let reads = daemon.lifecycle_reads();
     let lost = reads
-        .terminals()
+        .terminals(flotilla_resources::lifecycle_reads::TerminalsOnly::LAUNCH)
         .and_then(|terminals| terminals.every())
         .expect("terminal launches")
         .into_iter()
@@ -488,11 +487,11 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
         .filter(|launch| matches!(launch.reading, flotilla_protocol::LifecycleReading::Lost { .. }))
         .count();
     assert!(lost >= 1, "the coder's lost launch should be durably observable");
-    let revived_coder_id = session_of(&daemon, "coder").expect("revived coder").launch.crew_id().expect("revived identity").to_owned();
+    let revived_coder_id = session_of(&daemon, "coder").expect("revived coder").crew_id().expect("revived identity").to_owned();
     let reviewer = session_of(&daemon, "reviewer").expect("reviewer session after restart");
-    let reviewer_id = reviewer.launch.crew_id().expect("revived reviewer identity").to_owned();
+    let reviewer_id = reviewer.crew_id().expect("revived reviewer identity").to_owned();
     daemon.crew_progress().working(&revived_coder_id);
-    daemon.crew_progress().working(&reviewer.launch.name);
+    daemon.crew_progress().working(reviewer.launch().name());
 
     let ledgers = surface.listed::<flotilla_resources::Artifact>();
     let prior_ledger = ledgers.get(NAMESPACE, &ledger_name).await.expect("coder ledger");

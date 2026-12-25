@@ -9,6 +9,7 @@ mod conversations;
 mod convoy_create_cli;
 mod convoy_titles;
 mod crew_away_from_home;
+mod crew_either_way;
 mod crew_skills;
 mod daemon_crashes;
 mod decision_documents;

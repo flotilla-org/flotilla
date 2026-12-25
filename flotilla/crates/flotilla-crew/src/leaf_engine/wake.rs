@@ -15,13 +15,12 @@ use flotilla_resources::{
     convoy_notes::NotePatch,
     convoy_reads::ConvoyRead,
     crew_changes::{self, CrewChange},
-    crew_sessions,
+    crew_sessions::{self, CrewSession},
     held_convoys::SharedConvoys,
     instantiate_exit, instantiate_turn_delivery,
     lifecycle_reads::{record_codes, RecordChange, RecordSet},
     promises::{PromiseKind, PromiseState, Promises},
     subject_relationship_conflicts,
-    terminal_reads::TerminalRead,
     unreadable::refused_by,
     vessel_reads, ChangeRequest, CheckoutSpec, ControllerRetry, ControllerRetryDisposition, ConvoyPhase, CrewWorkPhase, Forge,
     InstantiatedExit, LeafMaker, ResourceError, ResourceObject, RetryCeiling, TerminalAttentionSource, TurnDeliveryOutcome, WorkPhase,
@@ -191,7 +190,7 @@ impl ReconcilerWake {
         &self,
         namespace: &str,
         convoy: &ConvoyRead,
-        sessions: &BTreeMap<String, TerminalRead>,
+        sessions: &BTreeMap<String, CrewSession>,
         now: DateTime<Utc>,
     ) -> Result<(), String> {
         let primitives = self.subscriptions.message_primitives();
@@ -204,7 +203,7 @@ impl ReconcilerWake {
     pub(super) async fn observe_queued_turns_from_messages(
         &self,
         convoy: &ConvoyRead,
-        sessions: &BTreeMap<String, TerminalRead>,
+        sessions: &BTreeMap<String, CrewSession>,
         messages: &[flotilla_messaging::SeatMessage],
         now: DateTime<Utc>,
     ) -> Result<(), String> {

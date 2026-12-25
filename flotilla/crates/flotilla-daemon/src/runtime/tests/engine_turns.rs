@@ -152,7 +152,13 @@ fn crew_request(
 /// as its first hook creates it.
 fn run_crew_session(daemon: &Arc<InProcessDaemon>, agent: &flotilla_resources::terminal_records::AgentLaunch, launch: &str, session: &str) {
     let reads = daemon.lifecycle_reads();
-    let vessel = reads.terminals().expect("terminals").get(launch, None).expect("read the launch").expect("the launch").vessel;
+    let vessel = reads
+        .terminals(flotilla_resources::lifecycle_reads::TerminalsOnly::LAUNCH)
+        .expect("terminals")
+        .get(launch, None)
+        .expect("read the launch")
+        .expect("the launch")
+        .vessel;
     let request = flotilla_engine_messages::session_request(reads.vessels().expect("vessels"), vessel.as_deref(), "coder");
     let now = Timestamp::from_datetime(&daemon.clock().now());
     daemon.message_primitives().sessions().ensure(launch, request.expect("its seat"), now).expect("the launch's session");
@@ -251,9 +257,9 @@ impl EngineCrew {
     }
 
     /// The crew's session as it reads here, with what this home observes of it.
-    fn session(&self) -> TerminalRead {
+    fn session(&self) -> CrewSession {
         let reads = self.daemon.lifecycle_reads();
-        terminal_reads::get(reads.as_ref(), &self.launch).expect("read the session").expect("the session")
+        crew_sessions::get(reads.as_ref(), &self.launch).expect("read the session").expect("the session")
     }
 
     /// The time on the daemon's clock.
@@ -323,8 +329,8 @@ async fn held_turn_confirmed(adapter: &str, evidence: Evidence) -> bool {
     assert!(!crew.delivered("held-turn").await, "nothing yet confirms the held turn");
     // The session's view shows the held turn, so the crew reads as delivery unconfirmed.
     let held = crew.session();
-    assert!(held.observation.delivery_unconfirmed_since.is_some(), "the view shows the held turn");
-    assert_eq!(flotilla_resources::crew_attention(&held, None), Some(flotilla_protocol::CrewAttention::DeliveryUnconfirmed));
+    assert!(held.delivery().unconfirmed_since.is_some(), "the view shows the held turn");
+    assert_eq!(held.attention(None), Some(flotilla_protocol::CrewAttention::DeliveryUnconfirmed));
     let after = crew.now() + chrono::Duration::milliseconds(1);
     match evidence {
         Evidence::Working => {
@@ -337,7 +343,7 @@ async fn held_turn_confirmed(adapter: &str, evidence: Evidence) -> bool {
     assert_eq!(pool.deliveries.load(Ordering::SeqCst), 1, "a confirmed turn is never retyped");
     let confirmed = crew.delivered("held-turn").await;
     if confirmed {
-        assert_eq!(crew.session().observation.delivery_unconfirmed_since, None, "a confirmed turn is no longer shown held");
+        assert_eq!(crew.session().delivery().unconfirmed_since, None, "a confirmed turn is no longer shown held");
     }
     confirmed
 }
@@ -583,7 +589,13 @@ async fn a_store_that_refuses_a_session_fails_the_pass_until_it_takes_it() {
 
 /// Launch `launch`'s record.
 fn launch_record(daemon: &Arc<InProcessDaemon>, launch: &str) -> flotilla_resources::terminal_records::TerminalRecord {
-    daemon.lifecycle_reads().terminals().expect("terminals").get(launch, None).expect("read the launch").expect("the launch")
+    daemon
+        .lifecycle_reads()
+        .terminals(flotilla_resources::lifecycle_reads::TerminalsOnly::LAUNCH)
+        .expect("terminals")
+        .get(launch, None)
+        .expect("read the launch")
+        .expect("the launch")
 }
 
 /// Whether launch `launch`'s AgentSession is Live, as the decided store holds it: None when it
@@ -1062,7 +1074,7 @@ async fn a_turn_cleat_refuses_for_controller_input_is_typed_once_the_controller_
         assert_eq!(probe.retries.load(Ordering::SeqCst), 0, "no harness restart");
         assert_eq!(probe.draft.lock().expect("composer").as_deref(), abandoned.then_some(DRAFT), "the draft is typed back");
         assert!(crew.state.composer_drafts.held("agent").is_empty(), "nothing left held in memory");
-        assert_eq!(crew.session().launch.name, crew.launch);
+        assert_eq!(crew.session().launch().name(), crew.launch);
     }
 }
 
@@ -1127,7 +1139,14 @@ async fn a_launch_waits_for_its_environments_registration() {
     let crew = engine_crew("codex", lossy_pool()).await;
     let runtime = TerminalControllerRuntime { state: Arc::clone(&crew.state) };
     let reads = crew.daemon.lifecycle_reads();
-    let record = |launch: &str| reads.terminals().expect("terminals").get(launch, None).expect("read launch").expect("launch held");
+    let record = |launch: &str| {
+        reads
+            .terminals(flotilla_resources::lifecycle_reads::TerminalsOnly::LAUNCH)
+            .expect("terminals")
+            .get(launch, None)
+            .expect("read launch")
+            .expect("launch held")
+    };
     assert_eq!(runtime.launch_waits_for(&record(&crew.launch)).await, Ok(None), "the host's own environment is registered");
 
     let held = record(&crew.launch);

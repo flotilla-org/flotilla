@@ -3,7 +3,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use flotilla_config::ConfigStore;
 use flotilla_protocol::HostName;
-use flotilla_resources::{terminal_reads, ConvoySpec};
+use flotilla_resources::{crew_sessions, ConvoySpec};
 use futures::{FutureExt, StreamExt};
 
 use super::support::{crew_messages, designate_fleet, held, here, install_engine_messages, test_engine};
@@ -103,12 +103,16 @@ async fn supervisor_turn_reconciliation_noop_contract() {
 
 async fn assert_supervisor_turn_passes_are_idle(daemon: &InProcessDaemon, namespace: &str, state: &str, passes: usize) {
     let reads = daemon.lifecycle_reads();
-    let sessions = || terminal_reads::listed(reads.as_ref()).expect("the sessions");
+    let sessions = || crew_sessions::listed(reads.as_ref()).expect("the sessions");
     // This namespace has no concurrent writers, so list-to-subscribe cannot miss a write.
     let before_sessions = sessions();
     let before_convoys = here(&reads);
     // Read from the log, so it holds every session written from now on and none written before.
-    let mut session_changes = reads.terminals().expect("the terminal sessions").cursor().expect("a cursor over the log");
+    let mut session_changes = reads
+        .terminals(flotilla_resources::lifecycle_reads::TerminalsOnly::LAUNCH)
+        .expect("the terminal sessions")
+        .cursor()
+        .expect("a cursor over the log");
     let mut convoy_changes = flotilla_resources::crew_changes::changes(Arc::clone(&reads));
     for pass in 0..passes {
         daemon.crew().reconcile_pending_supervisor_turns_once(namespace).await.expect("idle pass succeeds");
