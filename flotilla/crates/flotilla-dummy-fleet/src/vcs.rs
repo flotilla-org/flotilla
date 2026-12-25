@@ -307,6 +307,12 @@ impl Vcs for DummyVcs {
         VcsCheck::True(Vec::new())
     }
 
+    /// A dummy checkout is a plain directory: it commits nothing a harness's runtime files must be
+    /// excluded from.
+    async fn inside_work_tree(&self) -> Result<bool, String> {
+        Ok(false)
+    }
+
     async fn head_in_history_of(&self, _revision: &str) -> Result<bool, String> {
         Ok(true)
     }

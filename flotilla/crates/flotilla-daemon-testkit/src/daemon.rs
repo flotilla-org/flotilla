@@ -29,7 +29,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
-        atomic::AtomicBool,
         atomic::{AtomicU64, Ordering},
         Arc,
     },
@@ -55,7 +54,7 @@ use tender_types::api::{Instance, PublicationEntry};
 use super::{
     disk::{Disk, Ending, Held},
     dummy_crew::DummyCrewInstalled,
-    fearnought::{ClaudeOnPath, LateTestFeeder, OnPath},
+    fearnought::{claude_feeder, OnPath, PathProbe, ProbeAnswer},
     process::Process,
     tender::TestTender,
 };
@@ -128,8 +127,8 @@ struct Composition {
     host_direct: bool,
     fearnought: bool,
     feeders: bool,
-    test_feeder_answers: Option<Arc<AtomicBool>>,
-    claude_code: bool,
+    test_feeder_probe: Option<watch::Receiver<ProbeAnswer>>,
+    claude_code: Option<watch::Receiver<ProbeAnswer>>,
     tender: Option<Arc<TestTender>>,
     /// The store session logs ship to, kept across restarts as a fleet store outlives a daemon.
     session_logs: Option<Arc<dyn object_store::ObjectStore>>,
@@ -209,11 +208,11 @@ impl TestDaemon {
         /// With `fearnought`, put its feeders there too; the fleet release installs the server alone.
         #[builder(default = true)]
         feeders: bool,
-        /// With `fearnought`, the probe for the test feeder gives no answer until this is set.
-        test_feeder_answers: Option<Arc<AtomicBool>>,
-        /// Put Claude Code on the host's PATH, so its roles can be placed there; nothing runs it.
-        #[builder(default)]
-        claude_code: bool,
+        /// With `fearnought`, what the probe for the test feeder answers.
+        test_feeder_probe: Option<watch::Receiver<ProbeAnswer>>,
+        /// Probe the host's PATH for Claude Code, whose roles can be placed there once it is found;
+        /// nothing runs it.
+        claude_code: Option<watch::Receiver<ProbeAnswer>>,
         /// Run the account's Tender beside the daemon, which publishes its endpoints there.
         #[builder(default)]
         tender: bool,
@@ -254,7 +253,7 @@ impl TestDaemon {
             host_direct,
             fearnought,
             feeders,
-            test_feeder_answers,
+            test_feeder_probe,
             claude_code,
             tender: match tender_of {
                 Some(daemon) => Some(Arc::clone(daemon.composition.tender.as_ref().expect("a TestDaemon started with Tender"))),
@@ -370,12 +369,13 @@ fn discovery(dir: &HostDir, composition: &Composition) -> flotilla_discovery::Di
     let mut discovery = fake_discovery_with_host_directories(dir.path());
     if composition.fearnought {
         let detectors = Arc::get_mut(&mut discovery.host_detectors).expect("unshared detectors");
-        let late = composition.test_feeder_answers.clone();
-        detectors.push(Box::new(OnPath { feeders: composition.feeders, late: late.is_some() }));
-        detectors.extend(late.map(|answers| Box::new(LateTestFeeder(answers)) as _));
+        let late = composition.test_feeder_probe.clone();
+        let claude_feeder = composition.claude_code.as_ref().map(|_| claude_feeder(dir.path()));
+        detectors.push(Box::new(OnPath { feeders: composition.feeders, late: late.is_some(), claude_feeder }));
+        detectors.extend(late.map(|answer| Box::new(PathProbe::test_feeder(answer)) as _));
     }
-    if composition.claude_code {
-        Arc::get_mut(&mut discovery.host_detectors).expect("unshared detectors").push(Box::new(ClaudeOnPath));
+    if let Some(answer) = composition.claude_code.clone() {
+        Arc::get_mut(&mut discovery.host_detectors).expect("unshared detectors").push(Box::new(PathProbe::claude(answer)));
     }
     let mut env = vec![
         ("FLOTILLA_PROBE_MODELS", String::new()),
