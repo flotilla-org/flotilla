@@ -1350,7 +1350,7 @@ uishell_sidebar_cards_ui(RD_WindowState *ws, B32 sidebar_visible)
   {
     for(U64 i = 0; i < ArrayCount(ws->sidebar->cards); i++)
     {
-      if(ws->sidebar->cards[i].open) { ui_state->mouse = wm_mouse_from_window(ws->os); break; }
+      if(ws->sidebar->cards[i].open) { ui_state->mouse = uishell_pointer_from_window(ws); break; }
     }
   }
   uishell_sidebar_cards_ui_at(ws, now_time_us(), wm_window_is_focused(ws->os), sidebar_visible);

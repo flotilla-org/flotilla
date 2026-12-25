@@ -5810,6 +5810,7 @@ internal UI_BOX_CUSTOM_DRAW(rd_panel_corners_draw)
 #include "uishell/uishell_inbox.c"
 #include "uishell/uishell_section_table.c"
 #include "uishell/uishell_arrange.c"
+#include "uishell/uishell_touch.c"
 #include "uishell/uishell_connect.c"
 
 // How `panel` stands in its area, whose size is `area`, given its share of it
@@ -8258,6 +8259,7 @@ rd_window_frame(void)
         ui_state->tooltip_bounds = popups && rd_setting_b32_from_name(str8_lit("popup_tooltips")) ? bounds : r2f32p(0, 0, 0, 0);
         ui_state->popup_bounds = popups && rd_setting_b32_from_name(str8_lit("popup_cards")) ? bounds : r2f32p(0, 0, 0, 0);
       }
+      if(ws->touch_pointing) { ui_state->mouse = ws->touch_pointer; }
       if(rd_state->frame_replay.suppress_input) { ui_state->mouse = v2f32(-10000, -10000); }
       if(rd_state->frame_replay.inject_input) { ui_state->mouse = rd_state->frame_replay.mouse; }
       ui_push_font(rd_font_from_slot(RD_FontSlot_Main));
@@ -12591,6 +12593,7 @@ rd_window_state_release(RD_WindowState *ws)
   rd_drag_kill_from_window(ws->cfg_id);
   uishell_sidebar_release(ws->sidebar);
   if(ws->arrange) { wheelhouse_arrange_free(ws->arrange); }
+  if(ws->touch) { wheelhouse_touch_free(ws->touch); }
   uishell_capture_forget(ws->ui);
   ui_state_release(ws->ui);
   // Renderer teardown uses the native handle, so it must finish before
@@ -13010,6 +13013,8 @@ rd_frame(void)
   //
   ProfScope("consume events")
   {
+    wm_event_list_concat_in_place(&events, &rd_state->frame_replay.wm_events);
+    uishell_touch_events(rd_frame_arena(), &events);
     for(WM_Event *event = events.first, *next = 0;
         event != 0;
         event = next)

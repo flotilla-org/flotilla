@@ -810,6 +810,11 @@ struct RD_WindowState
   WheelhouseArrange *arrange;
   WheelhouseArrangeState arrange_state;
 
+  // Its fingers, once one has touched it, and the pointer they leave behind.
+  WheelhouseTouch *touch;
+  B32 touch_pointing;
+  Vec2F32 touch_pointer;
+
   // The panel menu (#827): the View it was opened for, and a request from
   // the `panel_menu` command for the frame to open it.
   RD_ViewAddress panel_menu_view;
@@ -977,6 +982,8 @@ struct RD_FrameReplay
   B32 inject_input;
   Vec2F32 mouse;
   UI_EventList events;
+  // Come after the window manager's own, for one frame.
+  WM_EventList wm_events;
   // No window has a drawable or one coming, as when each is covered or its
   // display asleep: every frame builds unpresented.
   B32 no_presentation;
@@ -1599,6 +1606,7 @@ internal void rd_workspace_surface_mark_unversioned_view(void);
 internal F32 rd_workspace_preview_demand_width(RD_WindowState *ws, U64 workspace_id);
 internal void rd_window_surface_cache_evict(RD_WindowState *ws);
 internal RD_WindowState *rd_window_state_from_os_handle(WM_Window os);
+internal Vec2F32 uishell_pointer_from_window(RD_WindowState *ws);
 internal CFG_Node *uishell_workspace_cfg_from_cfg(CFG_Node *cfg);
 
 //- Panel addresses (shell_arrangement.h)

@@ -271,6 +271,12 @@ flag = "arrange"
 prefix = "arrange"
 os = ["linux", "macos", "windows"]
 
+# Fingers on a screen, from the window manager's events on (#5509).
+[[diagnostic]]
+flag = "touch"
+prefix = "touch"
+os = ["linux", "macos", "windows"]
+
 # Menus in popup windows past the window's edge: clicked there (#851), and
 # see-through with clicks on their shadow left to the app below (#875, #876).
 [[diagnostic]]
