@@ -142,6 +142,8 @@ struct InFlight {
     /// Seen typed, but behind a turn under way or into a launch being torn down: held with no
     /// bound, and never retyped there, until the agent takes it up or the launch ends.
     waiting: bool,
+    /// Whether the pool failed its write, so that it may not have been typed.
+    unanswered: bool,
     /// What the harness's transcript says of it, for one that records its prompts there: then
     /// nothing else is evidence of it.
     prompt: Option<Arc<TypedPrompt>>,
@@ -1104,7 +1106,8 @@ impl MessageDelivery {
                 Ok(TerminalDeliveryOutcome::Confirmed) => self.record_turn(turn).await,
                 // Typed, but no stable busy signal followed: held, never retyped, until the agent's
                 // record confirms it or the hold runs out.
-                Ok(TerminalDeliveryOutcome::Unconfirmed(TerminalDeliveryFailure::SubmissionUnconfirmed)) => {
+                Ok(TerminalDeliveryOutcome::Unconfirmed(failure)) => {
+                    let turn = InFlight { unanswered: failure == TerminalDeliveryFailure::WriteUnanswered, ..turn };
                     let until = hold_from_now();
                     info!(%session, messages = ?turn.members, submitted_at = %turn.submission.at, "a turn typed without confirmation is held");
                     self.held.hold(turn.names(), until);
@@ -1928,8 +1931,8 @@ impl MessageDelivery {
             HeldLaunch::Terminal { launch, .. } => Some(launch.requested_at),
             HeldLaunch::Feeder(_) => None,
         };
-        // One held for no other reason may never have reached the agent.
-        let waiting = self.held_turns.iter().filter(|turn| turn.consumer.id == holder.consumer.id && self.waits(turn));
+        // One whose write went unanswered may never have reached the agent.
+        let waiting = self.held_turns.iter().filter(|turn| turn.consumer.id == holder.consumer.id && !turn.unanswered);
         let waiting = waiting.map(|turn| turn.submission.prompt).max();
         let progress = self.state.daemon.crew_progress().get(&holder.consumer.id);
         let submission = progress.submission(agent.as_ref(), submitted_at, briefed, waiting);
@@ -1983,7 +1986,8 @@ impl MessageDelivery {
         deliveries.insert(key.clone(), PendingTerminalDelivery { task, engine_turn: EngineTurn::new(stop) });
         let consumer = holder.consumer.clone();
         drop(deliveries);
-        self.inflight.insert(key, InFlight { consumer, members, submission, confirmed: false, waiting: false, prompt, taken });
+        self.inflight
+            .insert(key, InFlight { consumer, members, submission, confirmed: false, waiting: false, unanswered: false, prompt, taken });
         Ok(true)
     }
 }

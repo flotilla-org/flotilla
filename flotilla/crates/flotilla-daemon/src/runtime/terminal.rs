@@ -68,7 +68,10 @@ pub enum TerminalDeliveryOutcome {
 /// Why a typed turn's submission was not confirmed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TerminalDeliveryFailure {
+    /// It was typed, and no stable busy signal followed.
     SubmissionUnconfirmed,
+    /// The pool failed the write, which may have been typed or not.
+    WriteUnanswered,
 }
 
 /// An engine turn reserved in a crew's terminal, which owns its receipt (#3894).
@@ -295,7 +298,7 @@ pub(super) async fn submit(
         }
         Err(error) => {
             warn!(%session_id, %error, "message write has an ambiguous outcome; holding without resending");
-            return Ok(TerminalDeliveryOutcome::Unconfirmed(TerminalDeliveryFailure::SubmissionUnconfirmed));
+            return Ok(TerminalDeliveryOutcome::Unconfirmed(TerminalDeliveryFailure::WriteUnanswered));
         }
     }
     Ok(TerminalDeliveryOutcome::Typed)

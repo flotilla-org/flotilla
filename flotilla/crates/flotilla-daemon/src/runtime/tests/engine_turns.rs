@@ -793,6 +793,30 @@ async fn a_turn_behind_one_longer_than_its_hold_is_typed_once_and_confirmed_by_i
     assert_eq!((pool.deliveries.load(Ordering::SeqCst), crew.delivered("behind").await), (1, true));
 }
 
+// Behaviour (#5481): a turn typed into an idle agent whose screen never shows it busy is still ahead
+// of the next one typed: its prompt confirms it alone.
+#[tokio::test(start_paused = true)]
+async fn a_turn_typed_after_one_held_unconfirmed_is_not_confirmed_by_that_ones_prompt() {
+    let mut probe = DeliveryProbePool::new(vec![ScreenActivity::Stable]);
+    probe.screens = vec!["› Ask Codex to do anything".into()];
+    let pool = Arc::new(probe);
+    let crew = engine_crew("codex", pool.clone()).await;
+    let store = flotilla_agent::shared_in_memory_agent_state_store();
+    codex_hook(&crew.daemon, &store, "user-prompt-submit").await;
+    codex_hook(&crew.daemon, &store, "stop").await;
+    let mut delivery = crew.delivery();
+    for (typed, name) in ["first", "second"].into_iter().enumerate() {
+        crew.send(name, "system:turn-rules", MessageRelation::System, name).await;
+        passes(&mut delivery, 20).await;
+        assert_eq!((pool.deliveries.load(Ordering::SeqCst), crew.delivered(name).await), (typed + 1, false));
+    }
+    for received in [(true, false), (true, true)] {
+        codex_hook(&crew.daemon, &store, "user-prompt-submit").await;
+        passes(&mut delivery, 2).await;
+        assert_eq!((crew.delivered("first").await, crew.delivered("second").await), received);
+    }
+}
+
 // Behaviour: a launch can report taking its turn up and end while a pass runs, after that pass
 // confirmed what it had heard. Its end judges the turn again: received where its log closed, and
 // due again where it never did, since the next launch may not find the turn there.
