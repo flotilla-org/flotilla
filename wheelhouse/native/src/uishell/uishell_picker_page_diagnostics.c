@@ -57,8 +57,8 @@ uishell_picker_canned_field(Arena *arena, char *name, char *label, String8 value
   return push_str8f(arena, "{'name':'%s','label':'%s','value':%S,%s,'options':[%S]}", name, label, held, source, options);
 }
 
-// `convoy preview` of a fleet with two harnesses, four models, of which
-// one is never drawn, and three machines, of which one is full.
+// `convoy preview` of a fleet with two harnesses, six models, of which one is
+// never drawn and two can't be run, and three machines, of which one is full.
 internal uint32_t
 uishell_picker_canned_preview(const WheelhouseText *argv, size_t count, WheelhouseText *answer)
 {
@@ -80,7 +80,7 @@ uishell_picker_canned_preview(const WheelhouseText *argv, size_t count, Wheelhou
   String8 harness = str8_prefix(agent, colon), model = str8_skip(agent, colon + 1);
   B32 change = str8_match(workflow, str8_lit("change"), 0);
 
-  String8 models[] = {str8_lit("opus"), str8_lit("sonnet"), str8_lit("astra"), str8_lit("fable")};
+  String8 models[] = {str8_lit("opus"), str8_lit("sonnet"), str8_lit("astra"), str8_lit("fable"), str8_lit("haiku"), str8_lit("lodestar")};
   String8 harnesses[] = {str8_lit("claude-code"), str8_lit("codex")};
   String8 harness_options = {0}, model_options = {0};
   for EachElement(h, harnesses)
@@ -93,8 +93,10 @@ uishell_picker_canned_preview(const WheelhouseText *argv, size_t count, Wheelhou
   {
     B32 runs = !harness.size || str8_match(harness, harnesses[m == 2], 0);
     String8 clash = runs ? str8_zero() : push_str8f(arena, ",'clashes':[{'field':'harness','role':'coder','reason':'%S does not run %S'}]", harness, models[m]);
-    char *undrawn = m == 3 ? ",'never_drawn':'the dispatch weights give it none for `code`'" : "";
-    model_options = push_str8f(arena, "%S%s{'value':'%S','harness':'%S'%S%s}", model_options, m ? "," : "", models[m], harnesses[m == 2], clash, undrawn);
+    char *more = m == 3 ? ",'never_drawn':'the dispatch weights give it none for `code`'" :
+                 m == 4 ? ",'refused':'no harness that can be used runs it'" :
+                 m == 5 ? ",'refused':'no harness that can be used runs it','details':['opencode: no CredentialGrant authorizes an account that supplies `lodestar`']" : "";
+    model_options = push_str8f(arena, "%S%s{'value':'%S','harness':'%S'%S%s}", model_options, m ? "," : "", models[m], harnesses[m == 2], clash, more);
   }
   char *of_coder = "'role':'coder','capability':'code'";
   char *harness_source = "'source':{'kind':'draw'},'odds':[{'value':'codex','chance':0.7},{'value':'claude-code','chance':0.3}]";
@@ -568,6 +570,8 @@ uishell_picker_page_diagnostics(RD_WindowState *ws)
   //- Menus: over the page, closed by a choice, Escape or a press elsewhere.
   {
     String8 chip = str8_lit("###picker_model=code_chip"), menu = str8_lit("###picker_menu");
+    Vec2F32 full = d->dim;
+    d->dim.y = 900;
     uishell_picker_diag_state(d, UIShell_PickerShot_ModelMenu);
     Rng2F32 at = uishell_parts_diag_box(chip)->rect, rect = uishell_parts_diag_box(menu)->rect;
     B32 under = rect.y0 >= at.y1 && rect.y1 <= d->dim.y;
@@ -580,7 +584,6 @@ uishell_picker_page_diagnostics(RD_WindowState *ws)
     uishell_picker_diag_click(d, str8_lit("###picker_work_3_tile"));
     B32 elsewhere = ui_box_is_nil(uishell_parts_diag_box(menu)) && uishell_picker_diag_shows(str8_lit("What do you need done?"));
     PageCheck(under && escaped && again && elsewhere, "a menu lies under its chip, and Escape, its chip or a press elsewhere closes it, which still does what it does there");
-    Vec2F32 full = d->dim;
     d->dim.y = at.y1 + 2*d->font_size;
     uishell_picker_diag_state(d, UIShell_PickerShot_ModelMenu);
     PageCheck(uishell_parts_diag_box(menu)->rect.y1 <= uishell_parts_diag_box(chip)->rect.y0 && uishell_parts_diag_box(menu)->rect.y0 >= 0, "with no room under its chip it goes over it");

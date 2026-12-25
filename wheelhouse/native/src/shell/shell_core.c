@@ -6233,6 +6233,7 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
             // Saved sizes keep the drag's minimum too, so a section expanded
             // later still shows its header. Later frames lay out from the
             // resized copy (rd_boundary_resize_show).
+            if(sidebar_boundary && !resize->moved && mouse_delta.v[split_axis] != 0 && uishell_sidebar_boundary_moved(mount, min_child, max_child, total_size)) { resize->base = 0; }
             rd_boundary_resize_move(pct_delta, 50.f/Max(1.f, total_size), mouse_delta.v[split_axis] != 0);
             is_changing_panel_boundaries = 1;
           }

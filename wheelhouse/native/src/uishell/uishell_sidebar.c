@@ -136,6 +136,9 @@ struct UIShell_SidebarSection
   // The row holding keyboard focus last frame, by its key's hash: it is
   // built wherever it is, and a row newly focused out of view scrolls in.
   U64 nav_row;
+  // In a sidebar sized by hand: nobody has sized this one, so it takes no
+  // more than its rows need (sidebar-headers.md).
+  B32 content_sized;
 };
 
 // The local sections, groups and pins the core keeps, as it reads them
@@ -4126,18 +4129,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
   for(U64 n = 0; n < section_count; n++)
   {
     String8 key = uishell_sidebar_string(nodes[sections[n]].key);
-    UIShell_SidebarSection *section = state->sections;
-    for(; section; section = section->next)
-    {
-      if(str8_match(section->key, key, 0)) { break; }
-    }
-    if(!section)
-    {
-      section = push_array(ws->arena, UIShell_SidebarSection, 1);
-      section->key = push_str8_copy(ws->arena, key);
-      section->next = state->sections;
-      state->sections = section;
-    }
+    UIShell_SidebarSection *section = uishell_sidebar_section_open(ws, state, key);
     if(section_panel && str8_match(only_section, key, 0))
     { section->collapsed = uishell_sidebar_section_collapsed(rd_cfg_from_view(uishell_regs()->view)); }
     if(sections[n] == reveal_section)
@@ -5479,7 +5471,12 @@ uishell_sidebar_manual_sizing(CFG_Node *window, B32 manual)
   CFG_Node *flag = cfg_node_child_from_string(window, str8_lit("sidebar_layout_sized"));
   if(manual)
   { cfg_node_child_from_string_or_alloc(rd_state->cfg, window, str8_lit("sidebar_layout_sized")); }
-  else if(flag != &cfg_nil_node) { cfg_node_release(rd_state->cfg, flag); }
+  else if(flag != &cfg_nil_node)
+  {
+    cfg_node_release(rd_state->cfg, flag);
+    UIShell_SidebarState *state = rd_window_state_from_cfg__existing(window)->sidebar;
+    for(UIShell_SidebarSection *s = state ? state->sections : 0; s; s = s->next) { s->content_sized = 0; }
+  }
 }
 
 // Default stacked panels keep secondary sections bounded by their content;
@@ -5534,6 +5531,14 @@ internal B32
 uishell_sidebar_section_folded(CFG_Node *view)
 {
   return uishell_sidebar_section_collapsed(view) || uishell_sidebar_section_table_rows(view) == 0;
+}
+
+// The height a table's section has for its rows in `room`: whole rows, as it
+// fits its lines to its height and doesn't scroll.
+internal F32
+uishell_sidebar_table_height(F32 room, F32 row_height, F32 inset)
+{
+  return floor_f32(room/row_height)*row_height + inset + 1.f;
 }
 
 internal B32
@@ -5628,12 +5633,77 @@ uishell_sidebar_collapse_space(RD_PanelNode *panel, F32 extent, F32 header)
   { uishell_sidebar_collapse_space(child, panel->split_axis == Axis2_Y ? extent*child->pct_of_parent : extent, header); }
 }
 
+// The section nobody has sized that `panel`, one of the sidebar's own stack,
+// shows; 0 when it shows anything else.
+internal UIShell_SidebarSection *
+uishell_sidebar_panel_content_sized(UIShell_SidebarState *state, RD_PanelNode *panel)
+{
+  if(panel->first != &rd_nil_panel_node || panel->tabs.count != 1) { return 0; }
+  UIShell_SidebarSection *section = uishell_sidebar_section_from_key(state, uishell_sidebar_section_key(rd_cfg_from_view(panel->tabs.first->v)));
+  return section && section->content_sized ? section : 0;
+}
+
+// In a sidebar sized by hand, a section nobody has sized has a share like the
+// others'. It keeps what its rows need of that, and the next open section
+// below it (or above) has the rest. In memory only. `only`: that section
+// alone, or 0.
+internal void
+uishell_sidebar_fit_space(UIShell_SidebarState *state, RD_PanelNode *root, F32 extent, F32 row_height, UIShell_SidebarSection *only)
+{
+  if(root->split_axis != Axis2_Y || extent <= 0) { return; }
+  F32 inset = 2*rd_panel_area_inset_px((RD_PanelOwner){.kind = RD_PanelOwnerKind_Sidebar}, 0, ui_top_font_size()), total = 0, unused = 0;
+  for(RD_PanelNode *p = root->first; p != &rd_nil_panel_node; p = p->next) { total += Max(0.f, p->pct_of_parent); }
+  for(RD_PanelNode *p = root->first; p != &rd_nil_panel_node; p = p->next)
+  {
+    UIShell_SidebarSection *section = uishell_sidebar_panel_content_sized(state, p);
+    if(!section || (only && section != only) || uishell_sidebar_panel_collapsed(p, row_height, &unused)) { continue; }
+    U64 rows = uishell_sidebar_section_table_rows(rd_cfg_from_view(p->tabs.first->v));
+    F32 content = rows != max_U64 ? uishell_sidebar_table_height(rows*row_height, row_height, inset) : section->content_height;
+    F32 freed = p->pct_of_parent - total*(row_height + content)/extent;
+    if(content <= 0 || freed <= 0) { continue; }
+    RD_PanelNode *to = &rd_nil_panel_node;
+    for(RD_PanelNode *n = p->next; to == &rd_nil_panel_node && n != &rd_nil_panel_node; n = n->next) { if(!uishell_sidebar_panel_collapsed(n, row_height, &unused)) { to = n; } }
+    for(RD_PanelNode *n = p->prev; to == &rd_nil_panel_node && n != &rd_nil_panel_node; n = n->prev) { if(!uishell_sidebar_panel_collapsed(n, row_height, &unused)) { to = n; } }
+    if(to == &rd_nil_panel_node) { continue; }
+    p->pct_of_parent -= freed;
+    to->pct_of_parent += freed;
+  }
+}
+
+// A drag of the boundary between `a` and `b` has begun to move, in a sidebar
+// `extent` tall: one of them that nobody had sized is sized from here on, as
+// it is shown. Returns whether that changed the live arrangement's weights.
+internal B32
+uishell_sidebar_boundary_moved(UIShell_WorkspaceMount *mount, RD_PanelNode *a, RD_PanelNode *b, F32 extent)
+{
+  UIShell_SidebarState *state = rd_window_state_from_cfg__existing(mount->window_cfg)->sidebar;
+  RD_PanelNode *sides[] = {a, b};
+  UIShell_SidebarSection *sized[2] = {0};
+  for EachElement(i, sides) { sized[i] = state ? uishell_sidebar_panel_content_sized(state, sides[i]) : 0; }
+  if(!sized[0] && !sized[1]) { return 0; }
+  Temp scratch = scratch_begin(0, 0);
+  RD_PanelTree tree = rd_panel_tree_from_arrangement(scratch.arena, mount->owner, rd_arrangement_live(mount->owner));
+  for(RD_PanelNode *p = tree.root->first; p != &rd_nil_panel_node; p = p->next) { if(uishell_sidebar_panel_absent(p)) { p->pct_of_parent = 0; } }
+  for EachElement(i, sized)
+  {
+    if(!sized[i]) { continue; }
+    uishell_sidebar_fit_space(state, tree.root, extent, uishell_sidebar_row_height(), sized[i]);
+    sized[i]->content_sized = 0;
+  }
+  for(RD_PanelNode *p = tree.root->first; p != &rd_nil_panel_node; p = p->next)
+  { if(!uishell_sidebar_panel_absent(p)) { rd_arrangement_present_weight(p->address, p->pct_of_parent); } }
+  scratch_end(scratch);
+  return 1;
+}
+
 internal void uishell_sidebar_size_panels_saved(UIShell_ControlledSplit *split, UIShell_WorkspaceMount *mount, Rng2F32 rect);
 
 internal void
 uishell_sidebar_size_panels(UIShell_ControlledSplit *split, UIShell_WorkspaceMount *mount, Rng2F32 rect)
 {
   uishell_sidebar_size_panels_saved(split, mount, rect);
+  UIShell_SidebarState *state = rd_window_state_from_cfg__existing(split->owner_cfg)->sidebar;
+  if(state) { uishell_sidebar_fit_space(state, mount->panel_tree.root, dim_2f32(rect).y, uishell_sidebar_row_height(), 0); }
   uishell_sidebar_collapse_space(mount->panel_tree.root, dim_2f32(rect).y, uishell_sidebar_row_height());
 }
 
@@ -5728,11 +5798,7 @@ uishell_sidebar_size_panels_saved(UIShell_ControlledSplit *split, UIShell_Worksp
     U64 table_rows = uishell_sidebar_section_table_rows(view);
     listed[n] = table_rows != max_U64;
     collapsed[n] = uishell_sidebar_section_folded(view);
-    UIShell_SidebarSection *section = state->sections;
-    for(; section; section = section->next)
-    {
-      if(str8_match(section->key, key, 0)) { break; }
-    }
+    UIShell_SidebarSection *section = uishell_sidebar_section_from_key(state, key);
     contents[n] = listed[n] ? table_rows*row_height : section ? section->content_height : 7*row_height;
     // A placed section still needs its title, movement and close controls
     // when it has no content. Closing its View is the explicit way to hide it.
@@ -5748,8 +5814,7 @@ uishell_sidebar_size_panels_saved(UIShell_ControlledSplit *split, UIShell_Worksp
   {
     if(i == flexible || collapsed[i]) { continue; }
     heights[i] = Min(Min(contents[i], 7*row_height), remaining*0.4f);
-    // Whole rows: it fits its lines to its height, and doesn't scroll.
-    if(listed[i]) { heights[i] = floor_f32(heights[i]/row_height)*row_height + inset + 1.f; }
+    if(listed[i]) { heights[i] = uishell_sidebar_table_height(heights[i], row_height, inset); }
     remaining -= heights[i];
   }
   if(flexible < count) { heights[flexible] = remaining; }

@@ -69,6 +69,9 @@ pub struct Offer {
     #[serde(default)]
     pub clashes: Vec<Clash>,
     pub refused: Option<String>,
+    /// What stands behind `refused`, by line.
+    #[serde(default)]
+    pub details: Vec<String>,
     /// Why no draw settles on it, though it can be chosen.
     pub never_drawn: Option<String>,
     /// For a model: the harness that goes with it.
