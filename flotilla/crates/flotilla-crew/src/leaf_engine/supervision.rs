@@ -77,10 +77,12 @@ fn declared_policy(
 // One resolution seam for command-time escalation and asynchronous stall judgment.
 type SupervisorCandidate = (String, String, String, StallRung);
 
+/// The supervisor `target` names now, if one does; why a Project's crew is missing is added to
+/// `evidence`.
 pub(super) fn resolve_target(
     receivers: &MessageReceiverSnapshot,
     convoy: &ConvoyRead,
-    condition: &mut StalledCondition,
+    evidence: &mut String,
     target: &SupervisionTarget,
     available_convoys: &[impl Borrow<ConvoyRead>],
 ) -> Result<Option<SupervisorCandidate>, String> {
@@ -110,7 +112,7 @@ pub(super) fn resolve_target(
                         "matching convoys are terminal or the stalled convoy itself".to_string()
                     }
                 };
-                condition.evidence.push_str(&format!("; no live {convoy_role}{missing} for project {project} ({detail})"));
+                evidence.push_str(&format!("; no live {convoy_role}{missing} for project {project} ({detail})"));
             }
             supervisor
         }
@@ -201,23 +203,26 @@ pub(crate) enum EscalationAdmission {
     Refused(Box<flotilla_protocol::CommandValue>),
 }
 
+/// The supervision ladder of a stall about one seat, with the receivers and convoys its rungs
+/// resolve among.
+pub(super) struct SeatLadder {
+    pub(super) policy: Vec<SupervisionTarget>,
+    pub(super) receivers: MessageReceiverSnapshot,
+    pub(super) convoys: Vec<ConvoyRead>,
+}
+
+/// The rung holding a stall, as the open escalation it was sent says.
+pub(super) struct Escalated {
+    pub(super) index: usize,
+    pub(super) rung: StallRung,
+    pub(super) supervisor: StallSupervisor,
+    pub(super) message: flotilla_protocol::ResourceRef,
+    pub(super) sent_at: chrono::DateTime<chrono::Utc>,
+}
+
 impl super::LeafSubscriptionTable {
-    /// Admit the next supervisor's obligation before transferring ownership. A
-    /// failed lookup or delivery leaves the source stall and its cursor intact.
-    /// Admission is durable before the caller commits ownership: if its later
-    /// publication or CAS fails, the receiver may already have been notified.
-    /// The deterministic producer key makes retrying that admission idempotent.
-    pub(crate) async fn escalate_stall(
-        &self,
-        namespace: &str,
-        convoy: &ConvoyRead,
-        (sender, party): (&str, &super::Party),
-        message: &str,
-        source_vessel: &str,
-        source_role: &str,
-    ) -> Result<EscalationAdmission, String> {
-        use flotilla_protocol::CommandValue;
-        use flotilla_resources::{LeafMaker, StallSupervisor};
+    /// The ladder of a stall about `seat` in `convoy`, each record it needs read by its key.
+    pub(super) async fn seat_ladder(&self, namespace: &str, convoy: &ConvoyRead, seat: Option<(&str, &str)>) -> Result<SeatLadder, String> {
         let reads = &self.inner.reads;
         let project = convoy.launch.project.as_str();
         let projects = match reads.projects.get_read(namespace, project).await {
@@ -254,24 +259,92 @@ impl super::LeafSubscriptionTable {
         }
         let receivers = MessageReceiverSnapshot::load_for_addresses(self.inner.lifecycle_reads.as_ref(), &addresses)
             .map_err(|error| error.to_string())?;
+        let policy = supervision_policy(SupervisionRoutes { declarations: &declarations, receivers: &receivers }, convoy, &projects, seat)?;
+        Ok(SeatLadder { policy, receivers, convoys })
+    }
+
+    /// The last rung of its ladder awaited for a reply about the stall seat `(vessel, role)` of
+    /// `convoy` declared as `report`: by the seat, or by whoever ruled that it go up the ladder.
+    pub(super) async fn open_escalation(
+        &self,
+        namespace: &str,
+        convoy: &ConvoyRead,
+        (vessel, role): (&str, &str),
+        report: &str,
+    ) -> Result<Option<Escalated>, String> {
+        let messages = self.message_primitives();
+        let project = convoy.launch.project.as_str();
+        let seat = super::Party::Seat { project: project.to_owned(), convoy: convoy.name().to_owned(), role: role.to_owned() };
+        let person = super::Party::operator(&convoy.launch.admission.dispatching_principal_ref.name);
+        let mut senders = BTreeSet::new();
+        for party in [seat, person] {
+            senders.insert(party.inbox(messages.as_ref(), namespace, project).await?);
+        }
+        let about = [flotilla_resources::convoy::engine::convoy_address(convoy)?];
+        let SeatLadder { policy, receivers, convoys } = self.seat_ladder(namespace, convoy, Some((vessel, role))).await?;
+        let mut open = None;
+        for (index, target) in policy.iter().enumerate() {
+            let found = resolve_target(&receivers, convoy, &mut String::new(), target, &convoys)?;
+            let Some((holder, work, held, rung)) = found else { continue };
+            let supervising = std::iter::once(convoy).chain(&convoys).find(|candidate| candidate.name() == holder);
+            let mut addresses: Vec<String> =
+                supervising.map(|supervising| crew_role_address(&supervising.launch.project, &holder, &work, &held)).into_iter().collect();
+            if let SupervisionTarget::Address { address } = target {
+                addresses.push(address.clone());
+            }
+            let mut inboxes = Vec::new();
+            for address in addresses {
+                let inbox = flotilla_resources::convoy::engine::role_inbox(&address)?;
+                for sender in &senders {
+                    let awaited = messages.awaited_reply_from(sender, &inbox, &about).await.map_err(|error| error.to_string())?;
+                    let Some(name) = awaited else { continue };
+                    let named = [(address.clone(), name.clone())];
+                    let sent = messages.sent_messages(namespace, &named).await.map_err(|error| error.to_string())?;
+                    // The sender may await this supervisor about something else.
+                    let Some(escalation) = sent.into_iter().find(|message| message.body.contains(report)) else { continue };
+                    open = Some(Escalated {
+                        index,
+                        rung,
+                        supervisor: StallSupervisor { convoy: holder.clone(), vessel: work.clone(), role: held.clone() },
+                        message: flotilla_protocol::ResourceRef::new("flotilla.work/v1", "Message", namespace, &name),
+                        sent_at: escalation.standing.created,
+                    });
+                }
+                inboxes.push(inbox);
+            }
+            senders.extend(inboxes);
+        }
+        Ok(open)
+    }
+
+    /// Admit the next supervisor's obligation before transferring ownership. A
+    /// failed lookup or delivery leaves the source stall and its cursor intact.
+    /// Admission is durable before the caller commits ownership: if its later
+    /// publication or CAS fails, the receiver may already have been notified.
+    /// The deterministic producer key makes retrying that admission idempotent.
+    pub(crate) async fn escalate_stall(
+        &self,
+        namespace: &str,
+        convoy: &ConvoyRead,
+        (sender, party): (&str, &super::Party),
+        message: &str,
+        source_vessel: &str,
+        source_role: &str,
+    ) -> Result<EscalationAdmission, String> {
+        use flotilla_protocol::CommandValue;
+        use flotilla_resources::LeafMaker;
         let stalled = convoy
             .notes
             .stalls
             .naming(source_vessel, source_role)
             .ok_or_else(|| format!("crew `{source_vessel}/{source_role}` is not stalled"))?;
-        let policy = supervision_policy(
-            SupervisionRoutes { declarations: &declarations, receivers: &receivers },
-            convoy,
-            &projects,
-            stalled.seat(),
-        )?;
+        let SeatLadder { policy, receivers, convoys } = self.seat_ladder(namespace, convoy, stalled.seat()).await?;
         let mut condition = stalled.clone();
         let mut start = stalled.supervision_index.map_or(0, |index| index.saturating_add(1));
         // Old records may have an owner without a cursor. Live subscription
         // changes may also shift indices. Find the current owner in today's path.
         for (index, target) in policy.iter().enumerate() {
-            let mut probe = stalled.clone();
-            if let Some((target_convoy, vessel, role, _)) = resolve_target(&receivers, convoy, &mut probe, target, &convoys)? {
+            if let Some((target_convoy, vessel, role, _)) = resolve_target(&receivers, convoy, &mut String::new(), target, &convoys)? {
                 if stalled
                     .supervisor
                     .as_ref()
@@ -301,7 +374,7 @@ impl super::LeafSubscriptionTable {
                 condition.maker = Some(LeafMaker::Actor { vessel: source_vessel.into(), role: source_role.into() });
                 return Ok(EscalationAdmission::Admitted { receiver: person.to_owned(), condition: Box::new(condition) });
             }
-            let candidate = resolve_target(&receivers, convoy, &mut condition, target, &convoys)?;
+            let candidate = resolve_target(&receivers, convoy, &mut condition.evidence, target, &convoys)?;
             let Some((target_convoy, vessel, role, rung)) = candidate else {
                 continue;
             };

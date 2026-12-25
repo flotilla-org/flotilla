@@ -3,7 +3,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use flotilla_protocol::{CrewCommandContext, PrincipalRef, ResourceRef};
+use flotilla_protocol::{CrewCommandContext, PrincipalRef, ResourceRef, StallReason};
 use flotilla_resources::{
     convoy::engine::{EngineConvoyPath, EngineConvoys},
     convoy_notes::NotePatch,
@@ -1251,7 +1251,7 @@ async fn a_peer_handoff_leaves_its_receivers_stall_for_guidance() {
 #[tokio::test(start_paused = true)]
 async fn a_stall_resumed_by_the_operator_withdraws_its_escalation() {
     use flotilla_engine_messages::sweep::OpenMessages;
-    use flotilla_protocol::{CrewSupervisionAction, StallReason};
+    use flotilla_protocol::CrewSupervisionAction;
     let (crew, reads, probe, held) = fixture(CrewWorkPhase::Working).await;
     probe.fail.store(false, Ordering::SeqCst);
     crew.set_turn_delivery_actuator(Arc::new(CrewTurnDeliveryActuator { crew: Arc::downgrade(&crew) })).await;
@@ -1293,4 +1293,253 @@ async fn a_stall_resumed_by_the_operator_withdraws_its_escalation() {
     assert_eq!(held.messages().sweep(&mut open).await.expect("sweep").sender_withdrew, 1);
     let withdrawn = escalations().await;
     assert!(withdrawn[0].status.as_ref().is_some_and(|status| status.phase.is_terminal()), "the escalation is withdrawn: {withdrawn:?}");
+}
+
+// Behaviour: a stall outlives a restart from the moment its command returns, before any judge has
+// seen it, with a supervising crew or with a person: the answer that is the first thing after the
+// start is taken, and a judge that comes first finds the crew stalled.
+#[tokio::test(start_paused = true)]
+async fn a_stall_only_just_declared_outlives_a_restart() {
+    use flotilla_protocol::CrewSupervisionAction;
+    let governor = Crewed { name: "governor", role: "governor", work: "watch", member: "governor", session: "governor-session" };
+    for (supervised, judged_first) in [(true, false), (true, true), (false, false), (false, true)] {
+        let case = format!("supervised: {supervised}, judged first: {judged_first}");
+        let prelude = if supervised { std::slice::from_ref(&governor) } else { &[] };
+        let (crew, reads, probe, held) = prelude_fixture(CrewWorkPhase::Working, prelude, |_, _| {}).await;
+        probe.fail.store(false, Ordering::SeqCst);
+        crew.set_turn_delivery_actuator(Arc::new(CrewTurnDeliveryActuator { crew: Arc::downgrade(&crew) })).await;
+        let context =
+            CrewCommandContext::builder().convoy(held.launch.clone()).vessel_ref(held.vessel.clone()).role("coder".into()).build();
+        crew.stall(&context, StallReason::Decision, None, "Which way?".into()).await.expect("the coder stalls");
+
+        let crew = held.restarted(&probe).await;
+        let stall = || held.convoy().notes.stalls.about(Some(("work", "coder"))).cloned();
+        assert!(stall().is_none(), "{case}: a restarted home's notes are empty");
+        if judged_first {
+            held.reconcile_stalls(&crew).await.expect("judge");
+            let stall = stall().unwrap_or_else(|| panic!("{case}: the stall is noted again"));
+            assert_eq!(stall.supervisor.map(|supervisor| supervisor.role), supervised.then(|| "governor".to_owned()), "{case}");
+            assert_eq!(held.convoy().crew["work"]["coder"].phase, CrewWorkPhase::Stalled, "{case}");
+        }
+        let principal = PrincipalRef::implicit_for_namespace("flotilla");
+        let answer = CrewSupervisionRequest {
+            namespace: "flotilla",
+            convoy_name: &held.launch,
+            vessel: "work",
+            role: "coder",
+            operation: CrewSupervisionAction::Resume,
+            message: "Go left.",
+            actor_crew_id: None,
+            principal: Some(&principal),
+        };
+        let answered = crew.supervise(answer, &catalog(&reads)).await;
+        assert_eq!(answered, Ok(flotilla_protocol::CommandValue::Ok), "{case}");
+        held.reconcile_stalls(&crew).await.expect("judge");
+        assert_eq!(stall(), None, "{case}: an answered stall does not come back");
+    }
+}
+
+/// The crew's own delivery, but what `slow`'s crew sends waits until it is let go: a supervisor's
+/// vessel that is slow to wake, or its home to answer.
+struct SlowSend {
+    delivery: CrewTurnDeliveryActuator,
+    slow: String,
+    sends: std::sync::atomic::AtomicUsize,
+    sending: tokio::sync::Notify,
+    let_go: tokio::sync::Semaphore,
+}
+
+impl SlowSend {
+    fn by(crew: &Arc<CrewService>, launch: &str) -> Arc<Self> {
+        Arc::new(Self {
+            delivery: CrewTurnDeliveryActuator { crew: Arc::downgrade(crew) },
+            slow: launch.to_owned(),
+            sends: Default::default(),
+            sending: Default::default(),
+            let_go: tokio::sync::Semaphore::new(0),
+        })
+    }
+}
+
+#[async_trait]
+impl TurnDeliveryActuator for SlowSend {
+    async fn hold(&self, request: &CrewTurnIntent, act: &HoldAct, reason: &str) -> Result<(), String> {
+        self.delivery.hold(request, act, reason).await
+    }
+    async fn deliver(&self, request: &CrewTurnIntent) -> Result<CrewTurnAdmission, String> {
+        if matches!(&request.sender, crate::leaf_engine::Party::Seat { convoy, .. } if *convoy == self.slow) {
+            self.sends.fetch_add(1, Ordering::SeqCst);
+            self.sending.notify_one();
+            let _let_go = self.let_go.acquire().await.expect("let go");
+        }
+        self.delivery.deliver(request).await
+    }
+}
+
+// Behaviour: a supervisor slow to be told of one crew's stall holds up that crew's convoy alone. A
+// resume, an answer, a stall and the judge's pass in other convoys finish meanwhile; and the crew
+// that ran its command twice has its stall noted once and told once.
+#[tokio::test(start_paused = true)]
+async fn a_slow_send_holds_up_its_own_convoys_stalls_alone() {
+    use flotilla_protocol::{CommandValue, CrewSupervisionAction};
+    let crewed = |name, role, member, session| Crewed { name, role, work: "work", member, session };
+    let prelude = [
+        crewed("governor", "governor", "governor", "governor-session"),
+        crewed("resumed", "resumed", "coder", "resumed-session"),
+        crewed("answered", "answered", "coder", "answered-session"),
+        crewed("stalling", "stalling", "coder", "stalling-session"),
+        crewed("judged", "judged", "coder", "judged-session"),
+    ];
+    let (crew, reads, probe, held) = prelude_fixture(CrewWorkPhase::Working, &prelude, |_, _| {}).await;
+    probe.fail.store(false, Ordering::SeqCst);
+    let slow = SlowSend::by(&crew, &held.launch);
+    crew.set_turn_delivery_actuator(slow.clone()).await;
+    let [_, resumed, answered, stalling, judged] =
+        held.prelude.iter().map(|(launch, _)| launch.clone()).collect::<Vec<_>>().try_into().expect("five launches");
+    let stall = |launch: &str| stall_coder(&crew, &held, launch);
+    let noted = |launch: &str| held.engine.view(launch).notes.stalls.about(Some(("work", "coder"))).cloned();
+    stall(&answered).await.expect("the answered crew stalls");
+    held.engine.patch(&judged, &untold("coder"));
+
+    let waiting = tokio::spawn(stall(&held.launch));
+    slow.sending.notified().await;
+    let again = tokio::spawn(stall(&held.launch));
+    assert_eq!(noted(&held.launch), None, "it is noted once it is told");
+
+    let principal = PrincipalRef::implicit_for_namespace("flotilla");
+    let answer = |launch| CrewSupervisionRequest {
+        namespace: "flotilla",
+        convoy_name: launch,
+        vessel: "work",
+        role: "coder",
+        operation: CrewSupervisionAction::Resume,
+        message: "Go left.",
+        actor_crew_id: None,
+        principal: Some(&principal),
+    };
+    let minute = std::time::Duration::from_secs(60);
+    let meanwhile = "it does not wait for another convoy's send";
+    let resume = crew.resume("flotilla", &resumed, "Carry on.", Some("work"), Some("coder"));
+    tokio::time::timeout(minute, resume).await.expect(meanwhile).expect("the resume");
+    let catalog = catalog(&reads);
+    let ruled = tokio::time::timeout(minute, crew.supervise(answer(&answered), &catalog)).await.expect(meanwhile);
+    assert_eq!(ruled, Ok(CommandValue::Ok));
+    tokio::time::timeout(minute, stall(&stalling)).await.expect(meanwhile).expect("another crew stalls");
+    tokio::time::timeout(minute, held.reconcile_stalls(&crew)).await.expect(meanwhile).expect("judge");
+    let supervised = |launch: &str| noted(launch).map(|stall| stall.supervisor.is_some());
+    assert_eq!([&answered, &stalling, &judged].map(|launch| supervised(launch)), [None, Some(true), Some(true)]);
+    assert!(!waiting.is_finished() && !again.is_finished() && noted(&held.launch).is_none(), "the slow send still waits");
+
+    slow.let_go.add_permits(1);
+    for command in [waiting, again] {
+        command.await.expect("the command ran").expect("the coder stalls");
+    }
+    held.reconcile_stalls(&crew).await.expect("judge");
+    assert_eq!(supervised(&held.launch), Some(true));
+    assert_eq!(slow.sends.load(Ordering::SeqCst), 1, "its supervisor is told once");
+}
+
+// Behaviour: the judge passes by a convoy whose crew is still being heard, and judges it as soon as
+// that ends, though it ends with nothing noted: here the crew's work settled meanwhile.
+#[tokio::test(start_paused = true)]
+async fn the_judge_comes_back_to_a_convoy_whose_declaration_ended() {
+    let governor = Crewed { name: "governor", role: "governor", work: "watch", member: "governor", session: "governor-session" };
+    let (crew, _reads, probe, held) = prelude_fixture(CrewWorkPhase::Working, &[governor], |snapshot, _| {
+        with_member(snapshot, "aide");
+        snapshot.vessels[0].crew[0].promises = vec![flotilla_resources::TemplatePromise::decision_ledger("coder")];
+    })
+    .await;
+    probe.fail.store(false, Ordering::SeqCst);
+    let slow = SlowSend::by(&crew, &held.launch);
+    crew.set_turn_delivery_actuator(slow.clone()).await;
+    held.crew_session("aide", "aide-session");
+    held.assign("work", "aide");
+    let woken = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (names, mut wakes) = (Arc::clone(&woken), crew.leaf_subscriptions.reconciler_wakes("flotilla".into()));
+    let judge = tokio::spawn(async move {
+        while let Some(name) = futures::StreamExt::next(&mut wakes).await {
+            names.lock().expect("woken").push(name.expect("the judge runs"));
+        }
+    });
+    let context = CrewCommandContext::builder().convoy(held.launch.clone()).vessel_ref(held.vessel.clone()).role("coder".into()).build();
+    let stalling = Arc::clone(&crew);
+    let stalling = tokio::spawn(async move { stalling.stall(&context, StallReason::Decision, None, "Which way?".into()).await });
+    slow.sending.notified().await;
+
+    held.engine.keep(&held.launch, "work", "coder").await;
+    held.engine.patch(&held.launch, &untold("aide"));
+    let supervised = || held.convoy().notes.stalls.about(Some(("work", "aide"))).map(|stall| stall.supervisor.is_some());
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    assert_eq!(supervised(), Some(false), "it is passed by while the declaration waits");
+    assert!(woken.lock().expect("woken").is_empty());
+
+    slow.let_go.add_permits(2);
+    stalling.await.expect("the command ran").expect("the coder's command");
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    assert_eq!(woken.lock().expect("woken").as_slice(), std::slice::from_ref(&held.launch), "the declaration's end wakes the judge");
+    assert_eq!(supervised(), Some(true), "the judge has told the aide's stall");
+    assert!(held.convoy().notes.stalls.about(Some(("work", "coder"))).is_none(), "settled work owes no answer");
+    judge.abort();
+}
+
+// Behaviour: a pass waiting on one convoy's send does not judge the others from what it read before
+// it: what a crew declares meanwhile, in place of an earlier stall, stands.
+#[tokio::test(start_paused = true)]
+async fn a_stall_declared_during_a_slow_pass_stands() {
+    let crewed = |name, member, session| Crewed { name, role: name, work: "work", member, session };
+    let prelude = [
+        crewed("governor", "governor", "governor-session"),
+        crewed("one", "coder", "one-session"),
+        crewed("two", "coder", "two-session"),
+        crewed("three", "coder", "three-session"),
+        crewed("four", "coder", "four-session"),
+        crewed("five", "coder", "five-session"),
+    ];
+    let (crew, _reads, probe, held) = prelude_fixture(CrewWorkPhase::Working, &prelude, |_, _| {}).await;
+    probe.fail.store(false, Ordering::SeqCst);
+    let slow = SlowSend::by(&crew, &held.launch);
+    crew.set_turn_delivery_actuator(slow.clone()).await;
+    let others: Vec<_> = held.prelude[1..].iter().map(|(launch, _)| launch.clone()).collect();
+    for launch in others.iter().chain([&held.launch]) {
+        held.engine.patch(launch, &untold("coder"));
+    }
+    let judging = Arc::clone(&crew);
+    let pass = tokio::spawn(async move { judging.reconcile_crew_stalls_once("flotilla").await });
+    slow.sending.notified().await;
+    // Each stall is named by when it began.
+    tokio::time::advance(std::time::Duration::from_secs(1)).await;
+    for launch in &others {
+        stall_coder(&crew, &held, launch).await.expect("another crew stalls");
+    }
+    slow.let_go.add_permits(1);
+    pass.await.expect("the pass ran").expect("judge");
+    for launch in &others {
+        let stall = held.engine.view(launch).notes.stalls.about(Some(("work", "coder"))).cloned().expect("its stall");
+        assert_eq!(stall.evidence, "Which way?", "{launch}");
+    }
+}
+
+/// The coder of convoy `launch` runs `crew stall` with a question.
+fn stall_coder(
+    crew: &Arc<CrewService>,
+    held: &Held,
+    launch: &str,
+) -> impl std::future::Future<Output = Result<(), String>> + Send + 'static {
+    let vessels = flotilla_resources::vessel_reads::of_convoy(held.engine.reads().as_ref(), launch).expect("vessels");
+    let context =
+        CrewCommandContext::builder().convoy(launch.to_owned()).vessel_ref(vessels[0].name().to_owned()).role("coder".into()).build();
+    let crew = Arc::clone(crew);
+    async move { crew.stall(&context, StallReason::Decision, None, "Which way?".into()).await }
+}
+
+/// The stall `role` of `work` declared, noted with nobody told.
+fn untold(role: &str) -> NotePatch {
+    NotePatch::StallCrew {
+        vessel: "work".into(),
+        role: role.into(),
+        at: flotilla_resources::clock::now(),
+        reason: StallReason::Decision,
+        proposed_disposition: None,
+        message: "Told to nobody yet.".into(),
+    }
 }
