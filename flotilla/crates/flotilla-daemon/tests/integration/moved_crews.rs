@@ -534,18 +534,21 @@ async fn a_message_waiting_as_its_crew_moves_twice_quickly_is_taken_up_once() {
     role.taken_up_once(&["waiting"]).await;
 }
 
-// Behaviour (#5481): a launch typed what waited for it before it began its brief, and moved on while on
-// that, took nothing up: the message is the next launch's.
+// Behaviour (#5489): what waits for a crew is typed to its launch only once that has begun its brief. A
+// launch moved on before then is typed nothing, and the message is the next launch's.
 #[tokio::test(start_paused = true)]
-async fn a_message_typed_before_its_launch_began_its_brief_goes_on_with_the_crew() {
+async fn a_message_waiting_as_its_crew_moves_on_before_its_brief_goes_on_with_the_crew() {
     let mut role = Move::ready(TERMINAL, &format!("session_start_delay_ms = 20_000\n{LONG_TURNS}")).await;
     let home = role.old.kind.clone();
     let (first, _) = role.launched(&role.old.fleet).await;
     role.queue_behind_a_turn(&["waiting"]).await;
-    let typed = role.new.counts().turns_received;
+    let before = role.new.counts();
     role.roll().await;
-    typed_after(&role.new, typed).await;
-    role.launched(&role.new).await;
+    while role.new.counts().sessions_launched == before.sessions_launched {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert_eq!(role.new.counts().turns_received, before.turns_received, "nothing is typed before the brief");
     role.roll_onto(&home).await;
     let (back, _) = role.launched_after(&role.old.fleet, &first).await;
     role.received_once_by(&back, &["waiting"]).await;
@@ -708,8 +711,9 @@ async fn a_message_a_running_launch_took_up_last_is_known_to_a_host_that_catches
     logged(&logs, &["the launch waits for its crew's last one to end"]).await;
     let old = role.old.fleet.stop().await;
     let (running, _) = launched(&role.new, &role.convoy, "").await;
-    // The launch's first turn ends, and it sits idle until old is back for a moment.
-    tokio::time::sleep(Duration::from_secs(65 * 60)).await;
+    // Typed while old is back for a moment, the message waits behind the launch's first turn, which
+    // ends once old is down again.
+    tokio::time::sleep(Duration::from_secs(30 * 60)).await;
     assert_eq!(status(&role.new, "waiting").await.0, "Pending");
     role.old_uplink.now_serves(Serves::Promptly);
     role.old.fleet = old.start().await;

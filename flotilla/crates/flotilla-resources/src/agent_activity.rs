@@ -169,6 +169,11 @@ impl CrewProgress {
         [self.tool_at, self.output_at, self.prompt_submit_at].into_iter().flatten().fold(self.watched_from, std::cmp::max)
     }
 
+    /// Whether no hook of `agent`'s has shown it at work.
+    fn unheard(&self, agent: Option<&AgentActivityView>) -> bool {
+        self.prompts == 0 && self.tool_at.is_none() && !agent.is_some_and(AgentActivityView::reported)
+    }
+
     /// A turn being submitted at `at` to `agent`, which has made this progress. `briefed` is when its
     /// launch was requested, where that was given a brief, and `waiting` the last prompt of the turns
     /// submitted before it that are still to be taken up. `typed` is its text, as
@@ -181,9 +186,8 @@ impl CrewProgress {
         waiting: Option<u64>,
         typed: std::sync::Arc<TypedText>,
     ) -> Submission {
-        let brief_unheard = self.prompts == 0
-            && !agent.is_some_and(AgentActivityView::reported)
-            && briefed.is_some_and(|requested| requested >= self.watched_from);
+        // Those of a launch from before this daemon were not heard here.
+        let brief_unheard = self.unheard(agent) && briefed.is_some_and(|requested| requested >= self.watched_from);
         let ahead = self.prompts.max(u64::from(brief_unheard)).max(waiting.unwrap_or(0));
         // A prompt is heard before the activity it begins is recorded.
         let recorded = agent.and_then(|agent| agent.reading.activity_since).map(|since| since.timestamp_micros());
@@ -224,6 +228,8 @@ struct Held {
     progress: CrewProgress,
     /// The output last seen, so the same output again is not new.
     output_digest: Option<String>,
+    /// Whether its harness's screen has shown it working.
+    worked: bool,
     /// The turns typed to it that delivery still holds, in order.
     typed: Vec<std::sync::Weak<TypedText>>,
     /// Whether its prompts come with their text.
@@ -308,6 +314,25 @@ impl ProgressFacts {
         }
     }
 
+    /// The harness's screen showed it working.
+    pub fn working(&self, session: &str) {
+        let first = {
+            let mut sessions = self.sessions.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let held = sessions.entry(session.to_owned()).or_insert_with(|| self.empty());
+            !std::mem::replace(&mut held.worked, true)
+        };
+        if first {
+            self.turn_evidence(session);
+        }
+    }
+
+    /// Whether nothing shows yet that `agent`, `session`'s, takes input: a harness may show an empty
+    /// composer and drop what is typed there until it has begun its launch's brief (#5489).
+    pub fn starting(&self, session: &str, agent: Option<&AgentActivityView>) -> bool {
+        let worked = self.sessions.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(session).is_some_and(|held| held.worked);
+        !worked && self.get(session).unheard(agent)
+    }
+
     /// The session's progress so far; empty when none has been seen since this daemon started.
     pub fn get(&self, session: &str) -> CrewProgress {
         self.sessions
@@ -327,6 +352,7 @@ impl ProgressFacts {
                 prompts: 0,
                 hook_at: None,
             },
+            worked: false,
             output_digest: None,
             typed: Vec::new(),
             prompts_tell: false,
@@ -729,6 +755,26 @@ mod tests {
                 assert_eq!(view.took_up(turn), *taken, "after {step:?}: {turn:?}");
             }
         }
+    }
+
+    // Behaviour (#5489): a briefed launch takes input once a prompt, a tool, an activity its hooks
+    // reported or a screen at work shows it at its brief; another hook does not.
+    #[test]
+    fn a_briefed_launch_takes_input_once_it_shows_work() {
+        let start = crate::clock::fixed();
+        let mut silent = agent(AgentActivity::Idle, true);
+        (silent.reading.activity, silent.reading.activity_since, silent.reading.activity_cause) = (None, None, None);
+        let starting = |show: &dyn Fn(&ProgressFacts)| {
+            let facts = ProgressFacts::new(start);
+            show(&facts);
+            facts.starting("launch", Some(&silent))
+        };
+        assert!(starting(&|_| {}));
+        assert!(starting(&|facts| facts.hook("launch", start)));
+        assert!(!starting(&|facts| facts.prompt_submit("launch", start, None)));
+        assert!(!starting(&|facts| facts.tool("launch", start)));
+        assert!(!starting(&|facts| facts.working("launch")));
+        assert!(!ProgressFacts::new(start).starting("launch", Some(&agent(AgentActivity::Working, true))));
     }
 
     #[test]

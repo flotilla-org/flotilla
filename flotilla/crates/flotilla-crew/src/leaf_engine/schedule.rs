@@ -223,6 +223,17 @@ impl StallSchedule {
         self.charter |= pass.charter;
     }
 
+    /// Puts back convoy `name` of `pass`, which was not judged, for the next pass.
+    pub(super) fn put_back_convoy(&mut self, pass: &Pass, name: &str) {
+        if pass.first.contains(name) {
+            self.seen.remove(name);
+        }
+        if pass.ended.contains(name) {
+            self.ended_judged.remove(name);
+        }
+        self.changed.insert(name.to_owned());
+    }
+
     /// Whether `seat`'s messages are to be read for `turns`: they changed since they were last
     /// read, or that read asked for other turns.
     pub(super) fn unread(&self, seat: &str, turns: &[String]) -> bool {

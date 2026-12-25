@@ -338,6 +338,12 @@ impl From<&LaunchedCrew> for CrewIdentity {
     }
 }
 
+/// A turn its harness gives a crew, and when it was queued, where the crew was at work then.
+pub(crate) struct GivenTurn {
+    pub(crate) text: String,
+    pub(crate) queued_at: Option<i64>,
+}
+
 /// A crew runs its script over its session's turns. A crew resumed in another process runs it
 /// again from the start over the turns its session recorded, taking each command's recorded
 /// outcome rather than sending it, without pausing and without counting or reporting what it
@@ -346,7 +352,7 @@ pub(crate) struct Crew {
     fleet: Arc<DummyFleet>,
     session: Arc<DummySession>,
     identity: CrewIdentity,
-    turns: mpsc::UnboundedReceiver<String>,
+    turns: mpsc::UnboundedReceiver<GivenTurn>,
     /// Peer tasks that arrived while the crew waited for guidance.
     held: VecDeque<String>,
     script_finished: bool,
@@ -378,7 +384,7 @@ impl Crew {
         fleet: Arc<DummyFleet>,
         session: Arc<DummySession>,
         identity: CrewIdentity,
-        turns: mpsc::UnboundedReceiver<String>,
+        turns: mpsc::UnboundedReceiver<GivenTurn>,
         replay: VecDeque<Outcome>,
     ) -> Self {
         let replayed = !replay.is_empty();
@@ -430,7 +436,7 @@ impl Crew {
         self.replayed = false;
         if let Some(said) = said(&act) {
             // Claude Code writes what the model said before it runs the tool call.
-            self.transcribe_turn(Speaker::Assistant, &said).await;
+            self.transcribe_turn(Speaker::Assistant, &said, None).await;
         }
         let result = self.send(act).await;
         self.acted(match &result {
@@ -475,6 +481,7 @@ impl Crew {
             tokio::time::sleep(Duration::from_millis(self.fleet.config.agent.session_start_delay_ms)).await;
             self.hook("session-start").await;
         }
+        self.session.take_input();
         self.mark(true).await;
         self.think().await;
         let ending = match self.begin().await {
@@ -889,9 +896,10 @@ impl Crew {
     async fn await_guidance(&mut self) -> Option<String> {
         loop {
             self.mark(false).await;
-            let turn = self.turns.recv().await?;
-            self.transcribe_turn(Speaker::User, &turn).await;
+            let GivenTurn { text: turn, queued_at } = self.turns.recv().await?;
+            // Claude Code writes a prompt once its hooks have run.
             self.mark(true).await;
+            self.transcribe_turn(Speaker::User, &turn, queued_at).await;
             if is_peer_turn(&turn) {
                 self.held.push_back(turn);
             } else {
@@ -957,14 +965,17 @@ impl Crew {
     async fn next_turn(&mut self) -> Option<String> {
         self.mark(false).await;
         let turn = match self.held.pop_front() {
-            Some(turn) => turn,
+            Some(turn) => {
+                self.mark(true).await;
+                turn
+            }
             None => {
-                let turn = self.turns.recv().await?;
-                self.transcribe_turn(Speaker::User, &turn).await;
+                let GivenTurn { text: turn, queued_at } = self.turns.recv().await?;
+                self.mark(true).await;
+                self.transcribe_turn(Speaker::User, &turn, queued_at).await;
                 turn
             }
         };
-        self.mark(true).await;
         self.think().await;
         Some(turn)
     }
@@ -1067,11 +1078,11 @@ impl Crew {
 
     /// Write a turn into the crew's transcript, as Claude Code does, unless it is resuming: the
     /// turns it replays are already there.
-    async fn transcribe_turn(&self, speaker: Speaker, text: &str) {
+    async fn transcribe_turn(&self, speaker: Speaker, text: &str, queued_at: Option<i64>) {
         if self.resuming() {
             return;
         }
-        if let Err(error) = self.link().transcribe_turn(speaker, text).await {
+        if let Err(error) = self.link().transcribe_turn(speaker, text, queued_at).await {
             tracing::debug!(crew = %self.identity.subject(), %error, "dummy crew transcript not written");
         }
     }
@@ -1082,6 +1093,9 @@ impl Crew {
         // Claude Code writes its transcript's line before it runs the hook.
         if let Err(error) = self.link().transcribe(event).await {
             tracing::debug!(crew = %self.identity.subject(), event, %error, "dummy crew transcript not written");
+        }
+        if self.fleet.config.agent.hooks_unheard {
+            return;
         }
         if let Err(error) = self.fleet.hook(&self.link(), event).await {
             tracing::debug!(crew = %self.identity.subject(), event, %error, "dummy crew hook failed");

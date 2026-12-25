@@ -22,6 +22,8 @@
 #import <AppKit/NSCursor.h>
 #import <AppKit/NSDragging.h>
 #import <AppKit/NSEvent.h>
+#import <AppKit/NSGestureRecognizer.h>
+#import <AppKit/NSTouch.h>
 #import <AppKit/NSScroller.h>
 #import <AppKit/NSMenu.h>
 #import <AppKit/NSMenuItem.h>
@@ -78,6 +80,33 @@ struct MAC_WM_FileDropNode
   Vec2F32 pos;
   String8List paths;
 };
+
+typedef struct MAC_WM_TouchNode MAC_WM_TouchNode;
+struct MAC_WM_TouchNode
+{
+  MAC_WM_TouchNode *next;
+  WM_Window window;
+  WM_TouchPhase phase;
+  U64 finger;
+  Vec2F32 pos;
+  U64 timestamp_us;
+};
+
+// A window's fingers (mac_touch.c).
+typedef struct MAC_WM_Finger MAC_WM_Finger;
+struct MAC_WM_Finger
+{
+  id identity; // AppKit's, only while it is down
+  U64 id;
+};
+
+@interface MAC_WM_TouchRecognizer : NSGestureRecognizer<NSGestureRecognizerDelegate>
+{
+  MAC_WM_Finger fingers[10];
+  U64 dragging_window; // the finger that moves the window, or 0
+  NSPoint drag_offset;
+}
+@end
 
 @interface MAC_WM_WindowDelegate : NSObject<NSWindowDelegate>
 {
@@ -166,6 +195,11 @@ struct MAC_WM_State
   MAC_WM_FileDropNode *first_pending_file_drop;
   MAC_WM_FileDropNode *last_pending_file_drop;
   MAC_WM_FileDropNode *free_file_drop_node;
+  MAC_WM_TouchNode *first_pending_touch;
+  MAC_WM_TouchNode *last_pending_touch;
+  MAC_WM_TouchNode *free_touch_node;
+  U64 touch_count;
+  B32 pumping; // in wm_get_events
   B32 key_is_down[WM_Key_COUNT];
   B32 suppress_reentrant_frame; // set during toggleFullScreen: - its synchronous notifications must not re-enter the frame hook
   NSAppleEventManagerSuspensionID quit_suspension; // the quit Apple Event, answered once teardown is done
@@ -192,6 +226,8 @@ internal void mac_wm_push_menu_command_for_window(MAC_WM_Window *window, String8
 // shutdown, Quit from the Dock), which waits for this answer.
 internal void mac_wm_quit_finished(void);
 internal B32 mac_wm_pasteboard_has_file_paths(NSPasteboard *pasteboard);
+internal void mac_wm_add_touch_recognizer(NSWindow *ns_window);
+internal void mac_wm_take_touches(Arena *arena, WM_EventList *events);
 internal void mac_wm_push_file_drop(MAC_WM_Window *window, Vec2F32 pos, NSPasteboard *pasteboard);
 internal MAC_WM_ChromeMode mac_wm_chrome_mode_from_window_decorations(B32 enabled);
 internal MAC_WM_MenuMode mac_wm_menu_mode_from_native_menu_bar(B32 enabled);

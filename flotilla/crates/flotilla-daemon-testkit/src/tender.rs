@@ -1,23 +1,27 @@
 //! The account's Tender daemon, running beside a test daemon as it runs beside `flotillad`: on a
 //! thread and runtime of its own, as a process of its own would be.
 
-use std::{path::PathBuf, thread::JoinHandle};
+use std::{collections::BTreeMap, path::PathBuf, sync::Mutex, thread::JoinHandle};
 
 use flotilla_provider_runtime::{ChannelLabel, HttpClient, ReqwestHttpClient};
 use tender::daemon::{Daemon, Paths};
 use tender_types::{
     api::{
-        BindingEntry, Instance, PeerRoute, PublicationEntry, PublicationList, PublishEndpoint, TrustedInstance, BINDINGS, IDENTITY,
-        PUBLICATIONS, PUBLISH, TRUSTED,
+        BindingEntry, Diagnostics, Instance, PeerRoute, PublicationEntry, PublicationList, PublishEndpoint, TrustedInstance, BINDINGS,
+        DIAGNOSTICS, IDENTITY, PUBLICATIONS, PUBLISH, TRUSTED,
     },
     Publication,
 };
 use tokio::sync::oneshot;
 
+use super::route::Route;
+
 pub struct TestTender {
     pub runtime: PathBuf,
     stop: Option<oneshot::Sender<()>>,
     thread: Option<JoinHandle<()>>,
+    /// The way to each instance it trusts, by fingerprint.
+    routes: Mutex<BTreeMap<String, Route>>,
 }
 
 impl TestTender {
@@ -38,7 +42,7 @@ impl TestTender {
             });
         });
         ready.recv().expect("Tender started");
-        Self { runtime, stop: Some(stop), thread: Some(thread) }
+        Self { runtime, stop: Some(stop), thread: Some(thread), routes: Mutex::default() }
     }
 
     /// Its live publications, as its control API lists them.
@@ -62,30 +66,65 @@ impl TestTender {
         self.control(reqwest::Method::GET, IDENTITY, None).await
     }
 
-    /// Trusts `other` as `name`, reached at its peer socket on this machine.
+    /// Trusts `other` as `name`, reached at its peer socket on this machine through a [`Route`]
+    /// of its own, which [`TestTender::route`] cuts and heals.
     pub async fn trust(&self, other: &Instance, name: &str) {
-        let member =
-            TrustedInstance { key: other.key.clone(), name: name.to_owned(), route: Some(PeerRoute::local(other.peer_socket.clone())) };
+        let route = {
+            let mut routes = self.routes.lock().expect("routes");
+            let socket = self.runtime.with_file_name(format!("r{}", routes.len()));
+            let route = routes.entry(other.fingerprint.0.clone()).or_insert_with(|| Route::open(socket, &other.peer_socket));
+            PeerRoute::local(route.socket.clone())
+        };
+        let member = TrustedInstance { key: other.key.clone(), name: name.to_owned(), route: Some(route) };
         let _: serde_json::Value = self.control(reqwest::Method::POST, TRUSTED, Some(serde_json::to_vec(&member).expect("member"))).await;
+    }
+
+    /// Cuts or heals the way from this instance to `other`, which it trusts.
+    pub(crate) fn route(&self, other: &Instance, up: bool) {
+        let routes = self.routes.lock().expect("routes");
+        let route = routes.get(&other.fingerprint.0).unwrap_or_else(|| panic!("no route to {}", other.fingerprint.0));
+        if up {
+            route.heal();
+        } else {
+            route.cut();
+        }
     }
 
     /// Waits until this instance holds an available Binding of `other`'s front door: Tender
     /// follows a new member, and binds its publications, in its own time.
     pub async fn bound_to_front_door_of(&self, other: &Instance) {
         let scope = tender_types::Scope::instance(&other.fingerprint);
-        for _ in 0..600 {
-            let bindings: Vec<BindingEntry> = self.control(reqwest::Method::GET, BINDINGS, None).await;
-            if bindings.iter().any(|binding| {
+        self.until(&format!("an available Binding of {}'s front door", other.fingerprint.0), BINDINGS, |bindings: Vec<BindingEntry>| {
+            bindings.iter().any(|binding| {
                 binding.publication.scope == scope
                     && flotilla_protocol::result_set::front_door(&binding.publication.name).is_some()
                     && matches!(binding.state, tender_types::BindingState::Available { .. })
-            }) {
+            })
+        })
+        .await;
+    }
+
+    /// Waits until this instance has a direct route to `other`, or, unless `direct`, until it has
+    /// none: another instance both trust may still relay it. What is bound stays on the route it
+    /// took while that lasts, as Tender leaves it.
+    pub(crate) async fn reaches_directly(&self, other: &Instance, direct: bool) {
+        let what = if direct { "a direct route" } else { "an end to the direct route" };
+        self.until(&format!("{what} to {}", other.fingerprint.0), DIAGNOSTICS, |found: Diagnostics| {
+            found.routes.iter().any(|route| route.instance == other.fingerprint && route.hops == 1) == direct
+        })
+        .await;
+    }
+
+    /// Reads `path` until `done` holds of its answer.
+    async fn until<T: serde::de::DeserializeOwned>(&self, what: &str, path: &str, done: impl Fn(T) -> bool) {
+        for _ in 0..600 {
+            if done(self.control(reqwest::Method::GET, path, None).await) {
                 return;
             }
             // Tender's work is real time: the runtime counts the wait as its own.
             let _ = tokio::task::spawn_blocking(|| std::thread::sleep(std::time::Duration::from_millis(50))).await;
         }
-        panic!("no available Binding of {}'s front door", other.fingerprint.0);
+        panic!("Tender never held {what}");
     }
 
     async fn control<T: serde::de::DeserializeOwned>(&self, method: reqwest::Method, path: &str, body: Option<Vec<u8>>) -> T {

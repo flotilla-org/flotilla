@@ -143,6 +143,12 @@ impl DummyFleet {
         })
     }
 
+    /// Open and observe change requests on `other`'s dummy forge from now on, as crews on several
+    /// hosts working in one repository do. Called before this fleet's crews open any.
+    pub fn share_forge_of(&self, other: &Self) {
+        self.forge.share(&other.forge);
+    }
+
     pub fn config(&self) -> &DummyFleetConfig {
         &self.config
     }
@@ -212,8 +218,8 @@ impl DummyFleet {
             }
             Event::Lost { session } => self.sessions.restore_lost(session),
             Event::SessionsDestroyed { environment } => self.sessions.restore_destroyed(environment),
-            Event::Turn { session, text, key, at_unix_ms } => match self.sessions.get(&session) {
-                Some(session) => session.restore_turn(crate::terminal::DeliveredTurn { text, key, at_unix_ms }),
+            Event::Turn { session, text, key, at_unix_ms, dropped, queued_at } => match self.sessions.get(&session) {
+                Some(session) => session.restore_turn(crate::terminal::DeliveredTurn { text, key, at_unix_ms, dropped, queued_at }),
                 None => tracing::warn!(%session, "dummy fleet state delivers a turn to an unknown session"),
             },
             Event::Acted { session, outcome } => {

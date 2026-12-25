@@ -1025,6 +1025,11 @@ impl TurnHolds {
         self.until.contains_key(message)
     }
 
+    /// Whether `message` is held with no end.
+    pub fn is_open(&self, message: &str) -> bool {
+        self.until.get(message).is_some_and(Option::is_none)
+    }
+
     /// Releases every hold that has run out by `now`, and names their messages.
     pub fn expire(&mut self, now: tokio::time::Instant) -> Vec<String> {
         let mut expired = Vec::new();

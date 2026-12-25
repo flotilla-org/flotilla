@@ -286,3 +286,74 @@ async fn a_crew_whose_terminal_keeps_refusing_is_told_to_a_person_with_the_reaso
     assert!(fleet.counts().turns_received >= 1, "the waiting turn is typed: {:?}", fleet.counts());
     assert_eq!(told_of_refusals(&fleet).await, [], "nothing is left to tell a person");
 }
+
+/// Sends the coder of convoy `name` message `message`.
+async fn send_to_coder(fleet: &TestDaemon, name: &str, message: &str) {
+    let project = flotilla_address::Address::project("fleet").expect("the fleet project");
+    let inbox = flotilla_resources::convoy::engine::seat_address(&project, name, "coder").expect("the coder's seat");
+    let document = operator_message(message, &inbox.to_string());
+    let applied = fleet.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document }).await;
+    assert!(!matches!(applied, CommandValue::Error { .. }), "the message is admitted: {applied:?}");
+}
+
+/// Whether message `message` has been received.
+async fn received(fleet: &TestDaemon, message: &str) -> bool {
+    let ours = |row: &flotilla_protocol::table::Row| crate::text(row, "resource.name").ends_with(&format!("/message:{message}"));
+    let row = fleet.rows("message", "").await.into_iter().find(ours).expect("the message");
+    !crate::text(&row, "receiver_id").is_empty()
+}
+
+fn hold() -> Duration {
+    flotilla_resources::delivery_hold::DELIVERY_HOLD_FOR.to_std().expect("a hold")
+}
+
+/// The waiting person-inbox items that say a typed turn was not seen taken up.
+async fn told_of_held_turns(fleet: &TestDaemon) -> usize {
+    let waiting = crate::person_push::person_inbox(fleet).await;
+    waiting.iter().filter(|item| item.body.contains("not seen taken up")).count()
+}
+
+// Behaviour (#5490): a turn the pool accepts a moment after it is submitted, and the agent drops, is
+// typed once more as its hold ends, and received.
+#[tokio::test(start_paused = true)]
+async fn a_turn_its_agent_drops_is_typed_once_more_as_its_hold_ends() {
+    let fleet =
+        TestDaemon::builder().agent("stall_rate = 1.0\ndropped_turns = 1").terminal("answer_delay_ms = 50").resync(RESYNC).start().await;
+    let name = stalled_coder(&fleet).await;
+    let before = fleet.counts().turns_received;
+    send_to_coder(&fleet, &name, "dropped").await;
+    tokio::time::sleep(hold() - Duration::from_secs(5)).await;
+    assert_eq!(fleet.counts().turns_received, before + 1, "it is held first");
+    assert!(!received(&fleet, "dropped").await);
+    tokio::time::sleep(Duration::from_secs(15)).await;
+    assert_eq!(fleet.counts().turns_received, before + 2, "it is typed again as its hold ends");
+    assert!(received(&fleet, "dropped").await);
+    tokio::time::sleep(3 * hold()).await;
+    assert_eq!(fleet.counts().turns_received, before + 2, "once");
+    assert_eq!(told_of_held_turns(&fleet).await, 0);
+}
+
+// Behaviour (#5489, #5490): a launch whose hooks never reach the daemon shows neither that it takes
+// input nor what it took up. A message to it says what it waits for, is typed once, and a person is told
+// that it was not seen taken up, once, until its launch ends.
+#[tokio::test(start_paused = true)]
+async fn a_message_to_a_crew_whose_hooks_are_never_heard_is_typed_once_and_told_to_a_person() {
+    let fleet = TestDaemon::builder().agent("stall_rate = 1.0\ndropped_turns = 1\nhooks_unheard = true").resync(RESYNC).start().await;
+    let name = stalled_coder(&fleet).await;
+    send_to_coder(&fleet, &name, "unheard").await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let messages = fleet.list::<flotilla_resources::Message>().await;
+    let reasons: Vec<_> = messages.iter().filter_map(|message| message.status.as_ref()?.reason.as_deref()).collect();
+    assert!(reasons.iter().any(|reason| reason.contains("begin its brief")), "what the message waits for: {reasons:?}");
+    assert_eq!(fleet.counts().turns_received, 0);
+    tokio::time::sleep(hold() + Duration::from_secs(5)).await;
+    assert_eq!(fleet.counts().turns_received, 1, "it is typed all the same");
+    assert_eq!(told_of_held_turns(&fleet).await, 0, "its hold is not over");
+    tokio::time::sleep(3 * hold()).await;
+    assert_eq!(fleet.counts().turns_received, 1, "and never again");
+    assert!(!received(&fleet, "unheard").await);
+    assert_eq!(told_of_held_turns(&fleet).await, 1);
+    assert!(fleet.end_crew(&name, "coder"), "its launch ends");
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    assert_eq!(told_of_held_turns(&fleet).await, 0, "nothing is held any more");
+}
