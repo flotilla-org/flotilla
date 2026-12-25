@@ -10,10 +10,11 @@ use flotilla_config::ConfigStore;
 use flotilla_protocol::{HostName, PlacementDecision};
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
-    image_build_name, image_build_records::ImageBuildRecords, image_identity, CrewDefaults, CrewDefaultsSpec, CrewSource, CrewSpec,
-    FleetDesignation, FleetDesignationSpec, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, Host, ImageBuildCapacity,
-    ImageBuildReservation, ImageBuildSpec, ImageCacheBinding, ImageDelivery, ImageLayer, ImageLayerSource, ImageLayerSpec, ImageLayerTier,
-    ImageSelection, PlacementImageSource, Project, ProjectSpec, VesselRequirement, WorkflowTemplateSpec, FLEET_DESIGNATION_NAME,
+    image_build_name, image_build_records::ImageBuildRecords, image_identity, CapabilityNeed, CrewDefaults, CrewDefaultsSpec, CrewSource,
+    CrewSpec, FleetDesignation, FleetDesignationSpec, FulfilmentGrant, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, Host,
+    ImageBuildCapacity, ImageBuildReservation, ImageBuildSpec, ImageCacheBinding, ImageDelivery, ImageLayer, ImageLayerSource,
+    ImageLayerSpec, ImageLayerTier, ImageSelection, PlacementImageSource, Project, ProjectSpec, VesselRequirement, WorkflowTemplateSpec,
+    FLEET_DESIGNATION_NAME,
 };
 
 use super::support::{create_docker_placement, put_host, test_engine, test_meta, TestEngine};
@@ -243,6 +244,31 @@ async fn leg_needs_compose_per_vessel_images() {
     assert_eq!(pins.len(), 2, "different images pin each vessel");
     assert_eq!(layer_names(&build_for(&fixture, &pins["demo"])), ["base-ubuntu-24.04", "display-x11", "crew-utilities", "harness-codex"]);
     assert_eq!(layer_names(&build_for(&fixture, &pins["review"])), ["base-ubuntu-24.04", "crew-utilities", "harness-codex"]);
+}
+
+// #5563: the image layer a need to draw selects does not stand for the card. A host that composes
+// images takes the work only once its kind grants one, and is refused by the need's name until then.
+#[tokio::test(start_paused = true)]
+async fn a_need_to_draw_waits_on_the_hosts_card_and_not_its_image() {
+    let mut layers = catalogue();
+    layers.push(layer("gpu-vulkan", ImageLayerTier::Shared, &["gpu:vulkan"], &[]));
+    let fixture = fixture(layers, None).await;
+    let workflow = WorkflowTemplateSpec::builder().vessels(vec![vessel("work", vec![agent("coder", "codex")], &["gpu:vulkan"])]).build();
+    let needs = BTreeSet::from([CapabilityNeed::GpuVulkan]);
+    let intent = flotilla_protocol::ConvoyStartIntent::builder().project_ref("flotilla".into()).build();
+    let place = || fixture.daemon.admission.resolve_capability_placement(NS, "flotilla", &[], &workflow, &needs, &intent);
+
+    let Err(refused) = place().await else { panic!("no host here can draw") };
+    assert!(refused.contains("crew-policy: uncovered `gpu:vulkan`"), "{refused}");
+
+    let kinds = fixture.resources.keyed::<FulfilmentKind>();
+    let mut kind = kinds.get(NS, "crew-policy").await.expect("kind");
+    kind.spec.grants.insert(FulfilmentGrant::gpu_vulkan());
+    kinds.update(NS, &test_meta("crew-policy"), &kind.metadata.resource_version, kind.spec).await.expect("a card is found");
+    let (placed, _) = place().await.expect("the host can draw");
+    assert_eq!(placed.selected.expect("a kind").metadata.name, "crew-policy");
+    let (image, _) = admit(&fixture, &workflow).await.expect("admit");
+    assert_eq!(layer_names(&build_for(&fixture, &image)), ["base-ubuntu-24.04", "gpu-vulkan", "crew-utilities", "harness-codex"]);
 }
 
 // Two providers of one need, or none, refuse admission naming the need, and

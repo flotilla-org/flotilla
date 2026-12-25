@@ -69,6 +69,7 @@ CREATE TABLE "host" (
   "image_builds_reservation_disk_bytes" INTEGER,
   "max_vessels" INTEGER,
   "single_tenant" INTEGER NOT NULL CHECK ("single_tenant" IN (0, 1)),
+  "max_gpu_vessels" INTEGER,
   CHECK (CASE WHEN "connection" = 'dm'
       THEN "connection_owning_daemon" IS NULL
       END),
@@ -112,7 +113,8 @@ CREATE VIEW "host_view" AS SELECT
   "host"."image_builds_reservation_cpu",
   "host"."image_builds_reservation_disk_bytes",
   "host"."max_vessels",
-  "host"."single_tenant"
+  "host"."single_tenant",
+  "host"."max_gpu_vessels"
 FROM "host";
 CREATE TABLE "host_observation" (
   "id" INTEGER PRIMARY KEY REFERENCES "resource_identity" ("id"),
@@ -211,6 +213,8 @@ CREATE TABLE "host_observation_facts" (
   "key" TEXT NOT NULL,
   "crew_pool_missing" INTEGER CHECK ("crew_pool_missing" IN (0, 1)),
   "gui_session_logged_in" INTEGER NOT NULL CHECK ("gui_session_logged_in" IN (0, 1)),
+  "gpu_adapter" TEXT,
+  "gpu_unmet" TEXT,
   PRIMARY KEY ("host_observation", "key"),
   FOREIGN KEY ("host_observation") REFERENCES "host_observation" ("id") ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;
@@ -307,7 +311,9 @@ CREATE VIEW "host_observation_facts_view" AS SELECT
   "host_observation_facts"."host_observation",
   "host_observation_facts"."key",
   "host_observation_facts"."crew_pool_missing",
-  "host_observation_facts"."gui_session_logged_in"
+  "host_observation_facts"."gui_session_logged_in",
+  "host_observation_facts"."gpu_adapter",
+  "host_observation_facts"."gpu_unmet"
 FROM "host_observation_facts";
 CREATE VIEW "host_observation_facts_harnesses_view" AS SELECT
   "host_observation_facts_harnesses"."host_observation",

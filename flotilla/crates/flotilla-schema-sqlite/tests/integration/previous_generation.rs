@@ -1,4 +1,4 @@
-//! A store the previous generation wrote, before a lease stored its realisation and a convoy its
+//! A store the previous generation wrote, before a lease stored its realisation or its card and a convoy its
 //! held branches: its `vessel` table lacks `realisation` and keeps the retired `live_by_host`
 //! index, and it holds no `convoy_branches` table.
 
@@ -21,6 +21,7 @@ fn predate(conn: &Connection) {
          DROP INDEX vessel_live_by_host_realisation;
          ALTER TABLE vessel DROP COLUMN realisation;
          DELETE FROM codes WHERE kind = 've' AND field = 'realisation';
+         ALTER TABLE vessel DROP COLUMN gpu;
          CREATE INDEX \"vessel_live_by_host\" ON \"vessel\" (\"host\") WHERE \"state\" IN ('rq', 'rl', 'rg');
          DROP VIEW convoy_branches_view;
          DROP TABLE convoy_branches;",
@@ -29,7 +30,7 @@ fn predate(conn: &Connection) {
 }
 
 // Behaviour (ADR 0047 N→N+1): a convoy and a lease the previous generation wrote open and decode
-// under this build, which adds the column and the table: the lease reads no realisation, the
+// under this build, which adds the column and the table: the lease reads no realisation and no card, the
 // convoy holds no branches, and both read back as written. Inspected before it is opened, it reads
 // the same, and is left as it was.
 #[hegel::test]
@@ -39,8 +40,11 @@ fn a_store_the_previous_generation_wrote_opens_and_decodes(tc: hegel::TestCase) 
         .clone()
         .with_spec(flotilla_state_machines::machines::convoy::ConvoySpec { branches: Records::new(), ..convoy.spec().clone() });
     let vessel = fixtures::vessel::generate(&tc, Pick::Draw);
-    let vessel =
-        vessel.clone().with_spec(flotilla_state_machines::machines::vessel::VesselSpec { realisation: None, ..vessel.spec().clone() });
+    let vessel = vessel.clone().with_spec(flotilla_state_machines::machines::vessel::VesselSpec {
+        realisation: None,
+        gpu: false,
+        ..vessel.spec().clone()
+    });
 
     let dir = tempfile::tempdir().expect("directory");
     let path = dir.path().join("decided.sqlite");
@@ -71,5 +75,5 @@ fn a_store_the_previous_generation_wrote_opens_and_decodes(tc: hegel::TestCase) 
     assert_eq!(loaded_convoy.spec(), convoy.stamped(None, convoy_stamp.version).spec());
     assert_eq!(loaded_vessel.spec(), vessel.stamped(None, vessel_stamp.version).spec());
     assert!(loaded_convoy.spec().branches.is_empty());
-    assert_eq!(loaded_vessel.spec().realisation, None);
+    assert_eq!((loaded_vessel.spec().realisation, loaded_vessel.spec().gpu), (None, false));
 }
