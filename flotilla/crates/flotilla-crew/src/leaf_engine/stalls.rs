@@ -814,7 +814,6 @@ impl ReconcilerWake {
     /// Withdraws the stall records about the convoy and its seats that its notes no longer hold; a
     /// failed withdrawal is judged again after a while.
     async fn end_settled_stalls(&self, tick: StallTick<'_>, convoy: &ConvoyRead) {
-        let _records = self.subscriptions.inner.stall_records.lock().await;
         if let Err(error) = self.subscriptions.end_unheld_stalls(tick.namespace, convoy).await {
             tracing::warn!(namespace = tick.namespace, convoy = %convoy.name(), %error, "ending settled stall records failed");
             tick.retry();
@@ -901,6 +900,7 @@ impl ReconcilerWake {
             .map(|(_, name)| name.clone())
             .collect();
         for name in gone {
+            let Some(_records) = self.subscriptions.inner.stall_records.try_hold(&name) else { continue };
             self.settle_operator_attention(tick, &name, None).await;
         }
         for convoy in convoys.values().filter(|convoy| pass.judged.contains(convoy.name())) {
@@ -910,6 +910,18 @@ impl ReconcilerWake {
             // be actuated from an old caller map.
             if current.get(convoy.name()) != Some(&convoy) {
                 tracing::debug!(namespace, convoy = %convoy.name(), "skipping an obsolete or non-local convoy read");
+                continue;
+            }
+            // A crew of its own is declaring a stall, which may wait on a slow send; the end of that
+            // wakes the judge.
+            let Some(_records) = self.subscriptions.inner.stall_records.try_hold(convoy.name()) else {
+                tracing::debug!(namespace, convoy = %convoy.name(), "its stalls are judged once the one being declared is noted");
+                schedule.put_back_convoy(&pass, convoy.name());
+                continue;
+            };
+            // One noted since the convoy was read is judged from the read its note changes.
+            if !convoy.is_over() && self.subscriptions.held_stalls(convoy) != convoy.notes.stalls {
+                schedule.put_back_convoy(&pass, convoy.name());
                 continue;
             }
             // Whether its crew holds an undelivered turn or a question is not known (#5339).
@@ -2203,7 +2215,6 @@ impl ReconcilerWake {
         if !self.subscriptions.inner.operator_told.lock().await.seats.contains_key(&key) {
             return;
         }
-        let _records = self.subscriptions.inner.stall_records.lock().await;
         let current = convoy.map(|convoy| self.subscriptions.held_stalls(convoy)).unwrap_or_default();
         let settled: Vec<Option<String>> = match self.subscriptions.inner.operator_told.lock().await.seats.get(&key) {
             Some(roles) => {
@@ -2237,6 +2248,50 @@ fn told_subject(convoy: &str, role: Option<String>) -> Subject {
     match role {
         Some(role) => Subject::ConvoyRole { convoy: convoy.to_owned(), role },
         None => Subject::convoy(convoy),
+    }
+}
+
+/// Which convoys' stall records are being written, noted or withdrawn: one task at a time for each
+/// convoy, none waiting for another's.
+#[derive(Default)]
+pub(super) struct StallRecords(std::sync::Mutex<HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>);
+
+/// Convoy `name`'s records held for a declaration. Its end wakes the judge, which passed the convoy
+/// by meanwhile.
+struct Declaring<'a> {
+    held: Option<tokio::sync::OwnedMutexGuard<()>>,
+    name: &'a str,
+    judge: &'a tokio::sync::broadcast::Sender<String>,
+}
+
+impl Drop for Declaring<'_> {
+    fn drop(&mut self) {
+        // Let go first: the judge woken finds them free.
+        self.held.take();
+        let _ = self.judge.send(self.name.to_owned());
+    }
+}
+
+impl StallRecords {
+    fn of(&self, name: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut convoys = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        convoys.retain(|_, records| records.strong_count() > 0);
+        let held = convoys.get(name).and_then(std::sync::Weak::upgrade);
+        held.unwrap_or_else(|| {
+            let records = Arc::default();
+            convoys.insert(name.to_owned(), Arc::downgrade(&records));
+            records
+        })
+    }
+
+    /// Holds convoy `name`'s records, once no other task does.
+    async fn declaring<'a>(&self, name: &'a str, judge: &'a tokio::sync::broadcast::Sender<String>) -> Declaring<'a> {
+        Declaring { held: Some(self.of(name).lock_owned().await), name, judge }
+    }
+
+    /// Holds convoy `name`'s records, unless another task does.
+    fn try_hold(&self, name: &str) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        self.of(name).try_lock_owned().ok()
     }
 }
 
@@ -2431,17 +2486,24 @@ impl super::LeafSubscriptionTable {
         told.is_ok()
     }
 
-    /// Notes the stall a crew declared on convoy `name`, once the
-    /// first of its supervision to be reached is told: the notes are memory, and what is sent
-    /// outlives them. Where nobody can be told it is noted all the same, and the judge tries again.
+    /// Notes the stall a crew declared on convoy `name`, once the first of its supervision to be
+    /// reached is told: the notes are memory, and what is sent outlives them. Where nobody can be
+    /// told it is noted all the same, and the judge tries again. The send may be slow, and holds up
+    /// this convoy's stalls alone. A caller may hold the convoy's message lock: none is taken here.
     pub(crate) async fn declare_stall(&self, namespace: &str, name: &str, stall: DeclaredStall) -> Result<(), String> {
         let DeclaredStall { vessel, role, message, .. } = &stall;
         let declared = &stall.patch();
-        if let Err(error) = self.restore_stalls(namespace).await {
-            tracing::warn!(convoy = name, %error, "a stall is declared before the open ones could be read");
-        }
-        let _records = self.inner.stall_records.lock().await;
         let reads = self.inner.lifecycle_reads.as_ref();
+        let restored = self.restore_stalls(namespace).await.unwrap_or_else(|error| {
+            tracing::warn!(convoy = name, %error, "a stall is declared before the open ones could be read");
+            false
+        });
+        let _records = self.inner.stall_records.declaring(name, &self.inner.reconciler_tx).await;
+        if !restored {
+            // The judge tells it, once it has noted the open ones again.
+            let _restoring = self.inner.stalls_restored.lock().await;
+            return note(&self.inner.convoy_engine, &convoy_reads::held(reads, name)?, declared).map(|_| ());
+        }
         let convoy = convoy_reads::held(reads, name)?;
         let mut stalled = note_with(&self.inner.convoy_engine, &convoy, |_| {})?;
         declared.apply(&convoy, &mut stalled.notes);
@@ -2466,7 +2528,8 @@ impl super::LeafSubscriptionTable {
             tracing::warn!(convoy = name, %vessel, %role, %error, "a declared stall is told to nobody yet");
             condition = noted.clone();
         }
-        let current = convoy_reads::held(reads, name)?;
+        // What was sent is noted even where the convoy no longer reads.
+        let current = convoy_reads::held(reads, name).unwrap_or(convoy);
         if self.note_supervised(&current, declared, &noted, condition.clone())? {
             if told {
                 self.person_told(namespace, name, &condition).await;
@@ -2501,7 +2564,7 @@ impl super::LeafSubscriptionTable {
     }
 
     /// Withdraws the stall records about `convoy` and its seats that its notes do not hold, read
-    /// now: the caller holds `stall_records`, so none is declared meanwhile.
+    /// now: the caller holds the convoy's `stall_records`, so none is declared meanwhile.
     async fn end_unheld_stalls(&self, namespace: &str, convoy: &ConvoyRead) -> Result<(), String> {
         let stalls = self.held_stalls(convoy);
         let project = convoy.launch.project.as_str();
@@ -2537,11 +2600,14 @@ impl super::LeafSubscriptionTable {
     /// are memory, and what a stall's supervision was sent is its durable record. A stall told to a
     /// person is one of the stall judge's open attentions, and one with a supervising crew the open
     /// escalation its seat awaits a reply to. A stall whose ladder does not read is noted without it.
-    pub(crate) async fn restore_stalls(&self, namespace: &str) -> Result<(), String> {
-        let mut restored = self.inner.stall_records.lock().await;
-        // Without a designation no message reads; its change judges again.
-        if restored.contains(namespace) || self.message_primitives().delivery_wait(namespace).await?.is_some() {
-            return Ok(());
+    /// Whether they are noted: without a designation no message reads.
+    pub(crate) async fn restore_stalls(&self, namespace: &str) -> Result<bool, String> {
+        let mut restored = self.inner.stalls_restored.lock().await;
+        if restored.contains(namespace) {
+            return Ok(true);
+        }
+        if self.message_primitives().delivery_wait(namespace).await?.is_some() {
+            return Ok(false);
         }
         let convoys = self.listed_convoys()?;
         let told = off_frame(|| self.restore_told_stalls(namespace, &convoys)).await?;
@@ -2556,7 +2622,7 @@ impl super::LeafSubscriptionTable {
             }
         }
         restored.insert(namespace.to_owned());
-        Ok(())
+        Ok(true)
     }
 
     /// Notes again each stall a person was told of: the seat reads Stalled at the operator rung with
