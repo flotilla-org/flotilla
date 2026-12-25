@@ -1129,11 +1129,14 @@ uishell_rt_frame(Arena *arena, UIShell_RtModel *m, UIShell_RtTheme *t, UIShell_R
   // Indents, outermost last: count them innermost first, then flip x.
   F32 depth_x[8] = {0};
   U32 quotes = 0;
-  for(UIShell_RtNode *a = parent; a != 0 && a->key != WHEELHOUSE_RICH_ROOT_KEY; a = uishell_rt_node(m, a->parent))
+  // Whether nothing follows it in each: what follows a list isn't its item.
+  B32 last = 1;
+  for(UIShell_RtNode *c = n, *a = parent; a != 0 && a->key != WHEELHOUSE_RICH_ROOT_KEY; c = a, a = uishell_rt_node(m, a->parent))
   {
+    last = last && a->child_count && a->children[a->child_count-1] == c->key;
     switch(a->kind)
     {
-      case WHEELHOUSE_RICH_KIND_LIST: { f.indent += list_indent; tight |= a->tight; } break;
+      case WHEELHOUSE_RICH_KIND_LIST: { f.indent += list_indent; tight |= a->tight && !last; } break;
       case WHEELHOUSE_RICH_KIND_FOOTNOTE: { f.indent += list_indent; } break;
       case WHEELHOUSE_RICH_KIND_QUOTE:
       {
@@ -1156,7 +1159,7 @@ uishell_rt_frame(Arena *arena, UIShell_RtModel *m, UIShell_RtTheme *t, UIShell_R
     default:
     case WHEELHOUSE_RICH_KIND_PARAGRAPH:
     {
-      f.pad_bottom = tight ? floor_f32(px*0.2f) : t->look.paragraph_gap;
+      f.pad_bottom = tight ? t->look.item_gap : t->look.paragraph_gap;
     } break;
     case WHEELHOUSE_RICH_KIND_HEADING:
     {

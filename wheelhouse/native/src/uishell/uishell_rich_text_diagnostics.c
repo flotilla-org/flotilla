@@ -3150,6 +3150,15 @@ uishell_rt_diag_check_text(UIShell_RtDiag *d, UIShell_RichTextState *s)
   F32 below = uishell_rt_diag_filled(s, after).y0 - uishell_rt_diag_filled(s, code).y1;
   fprintf(stderr, "AGENT_VIEW_SPACING code above %.1f below %.1f\n", above, below);
   RichCheck(above > 0 && abs_f32(above - below) < 1.f, "the same space above a code Block as below it");
+  before = uishell_rt_diag_block_with(s, str8_lit("They share one datum."));
+  UIShell_RtNode *first = uishell_rt_diag_block_with(s, str8_lit("The buoys are"));
+  UIShell_RtNode *last = uishell_rt_diag_block_with(s, str8_lit("The wreck is"));
+  after = uishell_rt_diag_block_with(s, str8_lit("Nothing else"));
+  above = uishell_rt_diag_filled(s, first).y0 - uishell_rt_diag_filled(s, before).y1;
+  below = uishell_rt_diag_filled(s, after).y0 - uishell_rt_diag_filled(s, last).y1;
+  F32 between = uishell_rt_diag_filled(s, last).y0 - uishell_rt_diag_filled(s, first).y1;
+  fprintf(stderr, "AGENT_VIEW_SPACING list above %.1f below %.1f between %.1f\n", above, below, between);
+  RichCheck(abs_f32(above - below) < 1.f && between < above, "the same space above a list as below it, and less between its items");
 }
 
 // A View too short for the conversation, at its end and then at its start:
