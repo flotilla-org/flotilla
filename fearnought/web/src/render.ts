@@ -370,6 +370,11 @@ export class Page {
     return last;
   }
 
+  /** Only the forms `keys` have an answer on its way. */
+  sent(keys: bigint[]) {
+    for (const { key, form } of this.drawn.values()) form?.answered(keys.includes(key));
+  }
+
   isTable(key: bigint): boolean {
     return this.drawn.get(key)?.node.kind === "table";
   }

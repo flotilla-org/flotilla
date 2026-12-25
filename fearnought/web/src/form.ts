@@ -25,6 +25,7 @@ export class FormView {
   readonly el = element("form", "fn-questions");
   private readonly name = `fearnought-form-${++forms}`;
   private controls: Control[] = [];
+  private sent = false;
 
   constructor(private readonly input: (id: string, input: FormInput, value: string) => void) {
     this.el.addEventListener("submit", (event) => event.preventDefault());
@@ -43,6 +44,20 @@ export class FormView {
       control.item = item;
       control.show(item);
     });
+    if (this.sent) this.disable(true);
+  }
+
+  /** Takes no input while its answer is on its way. */
+  answered(sent: boolean) {
+    if (sent === this.sent) return;
+    this.sent = sent;
+    this.disable(sent);
+    // A button may have been disabled before.
+    if (!sent) for (const control of this.controls) control.show(control.item);
+  }
+
+  private disable(disabled: boolean) {
+    for (const el of this.el.querySelectorAll<HTMLInputElement>("button, input, textarea")) el.disabled = disabled;
   }
 
   private build(items: Item[]) {

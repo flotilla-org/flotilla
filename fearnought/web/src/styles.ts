@@ -154,7 +154,7 @@ const CSS_TEXT = `
   .fearnought .fn-button { min-height: 2.4em; padding: 0.35em 1em; border: 1px solid var(--_border); border-radius: 6px; background: var(--_surface); cursor: pointer; }
   .fearnought .fn-button.fn-primary { background: var(--_accent); border-color: var(--_accent); color: var(--_on-accent); }
   .fearnought .fn-button.fn-borderless { background: none; border-color: transparent; color: var(--_muted); }
-  .fearnought .fn-button:disabled { opacity: 0.5; cursor: default; }
+  .fearnought :is(.fn-button, .fn-choice input, .fn-field input, .fn-field textarea):disabled { opacity: 0.5; cursor: default; }
 
   .fearnought .fn-find { display: flex; align-items: center; gap: 0.4em; padding: 0.5em 0.75em; border-bottom: 1px solid var(--_border); font-size: 0.92em; }
   .fearnought .fn-find input[type="search"] { flex: 1; max-width: 20em; }

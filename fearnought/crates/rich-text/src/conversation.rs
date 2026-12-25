@@ -1432,6 +1432,11 @@ impl Conversation {
         open.min_by_key(|a| self.items[&a.key].order).map(|a| (a.key, a.interrupt.reason.as_str()))
     }
 
+    /// The surfaces of the open Interrupts, as their Embeds' keys.
+    pub fn open_surfaces(&self) -> impl Iterator<Item = Key> + '_ {
+        self.asks.values().filter(|a| a.answer.is_none() && self.items.contains_key(&a.key)).map(|a| a.surface_key())
+    }
+
     /// Applies an input to the open Interrupt surface `key`: a RunAgentInput
     /// to post when it completes an answer.
     pub fn surface_input(&mut self, key: Key, component: &str, input: Input, sink: &mut Sink) -> Option<String> {

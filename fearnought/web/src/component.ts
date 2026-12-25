@@ -11,7 +11,10 @@ export type { Binding, EarlierRequest } from "./binding";
 export type { OpenTarget } from "./render";
 
 export interface ConversationCallbacks {
-  /** The user answered a question: post `input`, a RunAgentInput as JSON, to the conversation. */
+  /**
+   * The user answered a question: post `input`, a RunAgentInput as JSON, to
+   * the conversation, or call `answerFailed`.
+   */
   onAnswer?: ((input: string) => void) | undefined;
   /**
    * The user followed a link. The browser opens a URL unless `event`'s
@@ -180,6 +183,12 @@ export class ConversationWidget {
     this.conversation.pageFailed(request.id);
   }
 
+  /** The `input` that `onAnswer` gave couldn't be posted: the user can answer again. */
+  answerFailed(input: string) {
+    this.conversation.answerFailed(input);
+    this.schedule();
+  }
+
   /** Replaces the callbacks given, and leaves the others. */
   update(callbacks: ConversationCallbacks) {
     Object.assign(this.callbacks, callbacks);
@@ -264,6 +273,7 @@ export class ConversationWidget {
     } while (placement.again && round < ROUNDS);
     if (placement.again) this.schedule();
 
+    this.page.sent(placement.sent);
     this.position(placement);
     this.keepSelection(selected);
     this.marks.show(
@@ -275,7 +285,8 @@ export class ConversationWidget {
     this.latest.hidden = placement.atEnd;
     this.latest.textContent = placement.unread > 0 ? `↓ ${placement.unread} new` : "↓ Latest";
     this.activity.hidden = !placement.busy && !placement.waiting;
-    const doing = placement.waiting ? "Waiting for your answer" : placement.tool ? `Working: ${placement.tool}` : "Working…";
+    const asking = placement.answered ? "Answer sent" : "Waiting for your answer";
+    const doing = placement.waiting ? asking : placement.tool ? `Working: ${placement.tool}` : "Working…";
     if (!this.activity.hidden && this.activity.textContent !== doing) this.activity.textContent = doing;
 
     if (placement.earlier) this.callbacks.onLoadEarlier?.(placement.earlier);

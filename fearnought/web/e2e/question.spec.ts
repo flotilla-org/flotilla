@@ -30,3 +30,32 @@ test("a question is answered through its form, and an approval by its button", a
   await expect(page.getByText("did you mean build?")).toBeVisible();
   await expect(page.getByRole("status").filter({ hasText: /Waiting|Working/ })).toHaveCount(0);
 });
+
+test("a question is answered once, or again if the answer couldn't be sent", async ({ page }) => {
+  await open(page, "question");
+  await page.evaluate(() => {
+    const answers: string[] = [];
+    Object.assign(window, { answers });
+    window.demo.widget()!.update({ onAnswer: (input) => answers.push(input) });
+  });
+  const answers = () => page.evaluate(() => (window as unknown as { answers: string[] }).answers);
+  const letters = page.getByRole("radio", { name: /Two letters/ });
+  const other = page.getByRole("textbox", { name: "Other" }).last();
+  const submit = page.getByRole("button", { name: "Submit" });
+  await letters.check();
+  await other.fill("scripts");
+  await submit.dblclick();
+  await expect(submit).toBeDisabled();
+  await expect(letters).toBeDisabled();
+  await expect(other).toBeDisabled();
+  await expect(page.getByRole("status").filter({ hasText: "Answer sent" })).toBeVisible();
+  expect(await answers()).toHaveLength(1);
+
+  await page.evaluate(([input]) => window.demo.widget()!.answerFailed(input!), await answers());
+  await expect(page.getByRole("status").filter({ hasText: "Waiting for your answer" })).toBeVisible();
+  await expect(letters).toBeChecked();
+  await expect(other).toHaveValue("scripts");
+  await submit.click();
+  const [first, second, ...more] = await answers();
+  expect([second, more]).toEqual([first, []]);
+});

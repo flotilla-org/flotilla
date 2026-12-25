@@ -34,6 +34,9 @@ pub struct Conversation {
     /// The page of older items last asked for.
     asked: Option<Asked>,
     asks: u32,
+    /// The forms answered, each with what the host was given to post, until
+    /// the stream brings the answer.
+    sent: Vec<(Key, String)>,
     /// The find under way, for the View after a stream starts over.
     query: Option<(String, FindOptions)>,
 }
@@ -82,6 +85,7 @@ impl Conversation {
             started: false,
             asked: None,
             asks: 0,
+            sent: vec![],
             query: None,
         }
     }
@@ -103,6 +107,7 @@ impl Conversation {
                     (self.rich, self.view) = opened(RichText::watch_conversation(self.thread.as_deref()));
                     self.drawing = Drawing::default();
                     self.asked = None;
+                    self.sent.clear();
                     if let Some((query, options)) = &self.query {
                         let (_, view) = self.rich.view_mut(self.view).expect("just opened");
                         view.find(query, *options).expect("it was a query before");
@@ -239,6 +244,9 @@ impl Conversation {
         });
         let (busy, tool) = self.rich.conversation_activity();
         let waiting = self.rich.conversation_open_interrupt().is_some();
+        let rich = &self.rich;
+        self.sent.retain(|(key, _)| rich.conversation_open_surfaces().any(|open| open == *key));
+        let answered = waiting && rich.conversation_open_surfaces().all(|open| self.sent.iter().any(|(key, _)| *key == open));
         let placement = Placement {
             first: self.window.entries.first().map_or(0.0, |e| e.top),
             top,
@@ -250,6 +258,8 @@ impl Conversation {
             earlier,
             busy: busy && !waiting,
             waiting,
+            sent: self.sent.iter().map(|(key, _)| key.0).collect(),
+            answered,
             tool: tool.unwrap_or_default().to_owned(),
             matches,
         };
@@ -329,8 +339,12 @@ impl Conversation {
 
     /// What the user did to component `id` of the form `key`: `press`,
     /// `choose` a value, `check` (`true` or `false`) or `text`. Returns the
-    /// RunAgentInput to post, as JSON, once that completes an answer.
+    /// RunAgentInput to post, as JSON, once that completes an answer; the
+    /// form then takes no more input unless `answerFailed`.
     pub fn answer(&mut self, key: u64, id: &str, input: &str, value: &str) -> Result<Option<String>, JsError> {
+        if self.sent.iter().any(|(sent, _)| sent.0 == key) {
+            return Ok(None);
+        }
         let input = match input {
             "press" => Input::Press,
             "choose" => Input::Choose(value),
@@ -338,7 +352,16 @@ impl Conversation {
             "text" => Input::Text(value),
             other => return Err(error(format!("no input {other}"))),
         };
-        Ok(self.rich.conversation_surface_input(Key(key), id, input))
+        let body = self.rich.conversation_surface_input(Key(key), id, input);
+        self.sent.extend(body.iter().map(|body| (Key(key), body.clone())));
+        Ok(body)
+    }
+
+    /// `body`, which `answer` returned, couldn't be posted: its form takes
+    /// input again.
+    #[wasm_bindgen(js_name = answerFailed)]
+    pub fn answer_failed(&mut self, body: &str) {
+        self.sent.retain(|(_, sent)| sent != body);
     }
 
     fn view(&mut self) -> (&Tree, &mut View) {

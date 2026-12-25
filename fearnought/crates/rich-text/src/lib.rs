@@ -200,6 +200,12 @@ impl RichText {
         Some((key, reason.to_owned()))
     }
 
+    /// The surface Embeds of a watched thread's open Interrupts, which take
+    /// input.
+    pub fn conversation_open_surfaces(&self) -> impl Iterator<Item = Key> + '_ {
+        self.conversation.iter().flat_map(|c| c.open_surfaces())
+    }
+
     /// Applies an input to an open Interrupt's surface Embed `key`: the
     /// RunAgentInput to post when it completes an answer.
     pub fn conversation_surface_input(&mut self, key: Key, component: &str, input: Input) -> Option<String> {

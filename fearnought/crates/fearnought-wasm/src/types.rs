@@ -182,6 +182,10 @@ pub struct Placement {
     /// The turn is running; `waiting` instead if it needs an answer.
     pub busy: bool,
     pub waiting: bool,
+    /// The forms whose answers are on their way, which take no more input.
+    pub sent: Vec<u64>,
+    /// Every answer it waits for is on its way.
+    pub answered: bool,
     /// The running tool's title.
     pub tool: String,
     pub matches: Vec<Match>,
