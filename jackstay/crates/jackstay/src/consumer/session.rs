@@ -7,7 +7,7 @@ use std::{
     fmt,
     ptr::NonNull,
     sync::{
-        Arc, Mutex, MutexGuard,
+        Arc, Condvar, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
@@ -246,9 +246,31 @@ impl Cancel {
     }
 }
 
+struct FrameTimeout {
+    since: Instant,
+    allowance: Duration,
+    interval: Duration,
+}
+
+impl FrameTimeout {
+    fn remaining(&self, now: Instant) -> Duration {
+        self.allowance.saturating_sub(now.duration_since(self.since))
+    }
+
+    fn admitted(&mut self, now: Instant) {
+        // A later frame cannot repair a gap, even if the viewer never saw it.
+        if !self.remaining(now).is_zero() {
+            self.since = now;
+            self.allowance = self.interval;
+        }
+    }
+}
+
 #[derive(Default)]
 struct Inner {
+    frame_timeout: Option<FrameTimeout>,
     stop: bool,
+    stop_on_disconnect: bool,
     media_done: bool,
     input_done: bool,
     connect: bool,
@@ -278,6 +300,12 @@ struct Inner {
 }
 
 impl Inner {
+    fn frame_admitted(&mut self) {
+        if let Some(timeout) = &mut self.frame_timeout {
+            timeout.admitted(Instant::now());
+        }
+    }
+
     fn clear_pending(&mut self) {
         self.pending.clear();
         self.text_bytes = 0;
@@ -286,6 +314,7 @@ impl Inner {
     /// Forget what the producer reported, and any navigation not yet sent: it
     /// was meant for that page.
     fn forget_affordances(&mut self) {
+        self.presentation_dirty = false;
         self.navigate_url = None;
         self.navigate_verb = 0;
         let state = &mut self.state;
@@ -357,6 +386,7 @@ impl Inner {
 }
 
 struct Shared {
+    media_changed: Condvar,
     inner: Mutex<Inner>,
     wake: Option<Wake>,
     media: String,
@@ -395,6 +425,7 @@ impl Shared {
         };
         let superseded = {
             let mut inner = self.lock();
+            inner.frame_admitted();
             inner.state.width = width;
             inner.state.height = height;
             inner.state.frame_version += 1;
@@ -424,8 +455,25 @@ pub struct Session {
     workers: Option<(JoinHandle<()>, JoinHandle<()>)>,
 }
 
+/// Limits on CPU publication frames before copying into a session mailbox.
+/// Does not limit producer resources or native imports.
+#[derive(Clone, Copy, Debug)]
+pub struct CpuLimits {
+    /// Per connection, including control, claims and page-rounded CPU pool.
+    pub max_arena_bytes: u64,
+    pub max_width: u32,
+    pub max_height: u32,
+    pub min_interval: Duration,
+}
+
 impl Session {
     pub fn start(config: Config) -> std::io::Result<Self> {
+        Self::start_with_cpu_limits(config, None)
+    }
+
+    /// Conflate faster CPU publications at acquisition, without holding a lease
+    /// or delaying cancellation and presentation updates for a full interval.
+    pub fn start_with_cpu_limits(config: Config, limits: Option<CpuLimits>) -> std::io::Result<Self> {
         let Config {
             media,
             input,
@@ -441,6 +489,7 @@ impl Session {
         inner.state.input_status.set("Observation only");
         let control_on_media = reconnects_for_control(&route);
         let shared = Arc::new(Shared {
+            media_changed: Condvar::new(),
             inner: Mutex::new(inner),
             wake,
             media,
@@ -450,7 +499,7 @@ impl Session {
         let media_shared = shared.clone();
         let media = thread::Builder::new()
             .name("jackstay-consumer-media".into())
-            .spawn(move || media_worker(&media_shared, route, native))?;
+            .spawn(move || media_worker(&media_shared, route, native, limits))?;
         let input_shared = shared.clone();
         let input = thread::Builder::new()
             .name("jackstay-consumer-input".into())
@@ -478,6 +527,7 @@ impl Session {
         };
         Self {
             shared: Arc::new(Shared {
+                media_changed: Condvar::new(),
                 inner: Mutex::new(inner),
                 wake: None,
                 media: String::new(),
@@ -486,6 +536,27 @@ impl Session {
             }),
             workers: None,
         }
+    }
+
+    /// Before connecting, bound the wait from this call to the first frame
+    /// and between consecutive mailbox admissions. A gap at least as long as
+    /// the allowance permanently suppresses frame delivery for this session.
+    /// The viewer schedules expiry and stops the session using the remaining
+    /// time from [`Self::snapshot_with_timeout`].
+    pub fn require_frame_progress(&self, first: Duration, interval: Duration) {
+        self.shared.lock().frame_timeout.get_or_insert_with(|| FrameTimeout {
+            since: Instant::now(),
+            allowance: first,
+            interval,
+        });
+    }
+
+    /// Call before connecting when a grant covers one established attachment.
+    /// Setup can retry until it succeeds. After that attachment ends, discard
+    /// untaken images and finish both workers instead of reopening the name.
+    /// A new grant needs a new session.
+    pub fn stop_on_disconnect(&self) {
+        self.shared.lock().stop_on_disconnect = true;
     }
 
     /// Connect, or reconnect for control. Recovery after a disconnect never
@@ -497,6 +568,7 @@ impl Session {
             if !inner.state.connected || (self.shared.control_on_media && control && inner.input.is_none()) {
                 inner.request = inner.request.wrapping_add(1);
                 inner.connect = true;
+                self.shared.media_changed.notify_one();
                 if let Some(cancel) = &inner.cancel {
                     cancel.cancel();
                 }
@@ -536,6 +608,7 @@ impl Session {
         inner.presented = true;
         if changed && inner.state.affordances {
             inner.presentation_dirty = true;
+            self.shared.media_changed.notify_one();
         }
     }
 
@@ -559,6 +632,7 @@ impl Session {
         if ok {
             inner.navigate_verb = verb;
             inner.navigate_url = url;
+            self.shared.media_changed.notify_one();
         }
         ok
     }
@@ -593,9 +667,17 @@ impl Session {
     /// frame once: a GPU frame whenever one waits, a CPU frame only when its
     /// version is not `after`. Never allocates.
     pub fn snapshot(&self, state: &mut State, take: bool, after: u64) -> Taken {
+        self.snapshot_with_timeout(state, take, after).0
+    }
+
+    /// Like [`Self::snapshot`], returning the remaining frame allowance
+    /// under the same lock. None means no timeout was requested. Zero means
+    /// expired, in which case no frame can be taken.
+    pub fn snapshot_with_timeout(&self, state: &mut State, take: bool, after: u64) -> (Taken, Option<Duration>) {
         let mut inner = self.shared.lock();
+        let remaining = inner.frame_timeout.as_ref().map(|timer| timer.remaining(Instant::now()));
         let mut taken = Taken::None;
-        if take {
+        if take && remaining != Some(Duration::ZERO) {
             if let Some(frame) = inner.native.take() {
                 if let Some(timeline) = inner.timelines.iter_mut().find(|t| t.incarnation == frame.incarnation) {
                     timeline.outstanding += 1;
@@ -608,7 +690,7 @@ impl Session {
         *state = inner.state;
         state.stopped = inner.media_done && inner.input_done;
         state.frame_pending = inner.pixels.is_some() || inner.native.is_some();
-        taken
+        (taken, remaining)
     }
 
     /// Return a GPU frame. `release_value` names the viewer's release fence
@@ -663,6 +745,7 @@ impl Session {
         let mut inner = self.shared.lock();
         inner.stop = true;
         inner.state.control = false;
+        self.shared.media_changed.notify_one();
         inner.clear_pending();
         if let Some(cancel) = &inner.cancel {
             cancel.cancel();
@@ -738,6 +821,7 @@ pub struct Incarnation<'a> {
     /// Control was asked for on the media link's handshake.
     report_unavailable: bool,
     affordances: Option<affordances::Host>,
+    live_since_ns: Option<u64>,
 }
 
 impl<'a> Incarnation<'a> {
@@ -756,6 +840,7 @@ impl<'a> Incarnation<'a> {
             input_status: FT_STATUS_EMPTY,
             report_unavailable: false,
             affordances: None,
+            live_since_ns: None,
         }
     }
 
@@ -763,11 +848,31 @@ impl<'a> Incarnation<'a> {
         self.id
     }
 
+    /// Call before native setup for a live producer driven by presentation
+    /// demand. Without the track, return a setup failure so the session
+    /// reconnects. Only opt in when native frame timestamps use the same
+    /// host monotonic clock as [`crate::model::host_time_ns`]. The session
+    /// discards frames timestamped before this call. Remote or stream-relative
+    /// clocks need conversion to this clock domain before using this policy.
+    #[must_use]
+    pub fn require_live_presentation(&mut self) -> bool {
+        self.live_since_ns = Some(crate::model::host_time_ns());
+        self.affordances.is_some()
+    }
+
     /// Whether this incarnation should end: the session stops, the viewer
-    /// asked to reconnect, or (`import`) it refused imported frames.
+    /// asked to reconnect, it lost a required presentation track, or
+    /// (`import`) it refused imported frames.
     pub fn stopping(&self, import: bool) -> bool {
         let inner = self.shared.lock();
-        inner.stop || inner.request != self.request || (import && inner.import_refused)
+        inner.stop
+            || inner.request != self.request
+            || (import && inner.import_refused)
+            || (self.live_since_ns.is_some() && self.affordances.is_none())
+    }
+
+    pub(super) fn track_finished(&self) -> bool {
+        self.affordances.as_ref().is_none_or(affordances::Host::finished)
     }
 
     pub fn import_refused(&self) -> bool {
@@ -808,6 +913,15 @@ impl<'a> Incarnation<'a> {
     pub fn post_native(&self, frame: Box<FtAcquiredFrame>, descriptor: &FrameDescriptor, texture: *mut c_void, readiness: *mut c_void) {
         let (superseded, pixels) = {
             let mut inner = self.shared.lock();
+            // Readiness can finish after the channel worker queued Closed,
+            // before tick consumes it. Check at admission under the mailbox lock.
+            if self
+                .live_since_ns
+                .is_some_and(|start| descriptor.timestamp_ns < start || self.track_finished())
+            {
+                return;
+            }
+            inner.frame_admitted();
             inner.state.width = descriptor.width;
             inner.state.height = descriptor.height;
             inner.state.frame_version += 1;
@@ -1022,7 +1136,7 @@ fn cancelled_or(cancel: &CpuCancel, status: FtStatus) -> FtStatus {
 
 // One CPU incarnation on an open link: attach, then copy leases into the
 // latest-frame mailbox until the producer goes or the request changes.
-fn cpu_run(shared: &Shared, link: Link, want_input: bool, request: u32, handshake: bool) -> FtStatus {
+fn cpu_run(shared: &Shared, link: Link, want_input: bool, request: u32, handshake: bool, limits: Option<CpuLimits>) -> FtStatus {
     let mut incarnation = Incarnation::new(shared, request, want_input);
     let mut media = Some(link);
     let mut result = FT_STATUS_OK;
@@ -1073,7 +1187,7 @@ fn cpu_run(shared: &Shared, link: Link, want_input: bool, request: u32, handshak
         result = if cancel.cancelled() {
             FT_STATUS_CANCELLED
         } else {
-            match client.attach(1) {
+            match client.attach_bounded(1, limits.map(|l| l.max_arena_bytes)) {
                 Ok(attached) => {
                     consumer = Some(attached);
                     FT_STATUS_OK
@@ -1084,6 +1198,7 @@ fn cpu_run(shared: &Shared, link: Link, want_input: bool, request: u32, handshak
     }
     incarnation.setup(result, Path::Cpu, None, (result == FT_STATUS_OK).then_some("CPU frames"));
     let mut cursor = 0;
+    let mut last_copy: Option<Instant> = None;
     while result == FT_STATUS_OK {
         let (Some(client), Some(consumer), Some(cancel)) = (client.as_mut(), consumer.as_mut(), &cancel) else {
             break;
@@ -1101,10 +1216,27 @@ fn cpu_run(shared: &Shared, link: Link, want_input: bool, request: u32, handshak
         if consumer.events().closed {
             break;
         }
+        if let (Some(limit), Some(last)) = (limits, last_copy) {
+            let remaining = limit.min_interval.saturating_sub(last.elapsed());
+            if !remaining.is_zero() {
+                // Check and park under the same lock as the control updates.
+                // Recompute from last_copy after a wake so control traffic
+                // neither advances nor resets the next acquisition.
+                drop(shared.media_changed.wait_timeout_while(shared.lock(), remaining, |inner| {
+                    !inner.stop && inner.request == request && !inner.presentation_dirty && inner.navigate_verb == 0
+                }));
+                continue;
+            }
+        }
         match consumer.acquire_latest(cursor) {
             Ok(AcquireOutcome::Frame(lease)) => {
                 let d = *lease.descriptor();
-                let posted = d.height != 0
+                let allowed = limits.is_none_or(|limit| d.width <= limit.max_width && d.height <= limit.max_height);
+                if limits.is_some() {
+                    last_copy = Some(Instant::now());
+                }
+                let posted = allowed
+                    && d.height != 0
                     && incarnation.post_pixels(
                         d.width,
                         d.height,
@@ -1121,6 +1253,11 @@ fn cpu_run(shared: &Shared, link: Link, want_input: bool, request: u32, handshak
                 }
             }
             Ok(AcquireOutcome::Reconfiguration) => {
+                if limits.is_some() {
+                    // This worker drops each frame lease before polling again.
+                    // Release the old pool before admitting its successor.
+                    consumer.relinquish_configuration();
+                }
                 result = if cancel.cancelled() {
                     FT_STATUS_CANCELLED
                 } else {
@@ -1187,7 +1324,7 @@ fn attach(shared: &Shared, attach: &mut dyn Attach, link: &mut Link) -> Result<P
     Ok(publication)
 }
 
-fn media_worker(shared: &Shared, mut route: Route, native: Option<Box<dyn NativeMedia>>) {
+fn media_worker(shared: &Shared, mut route: Route, native: Option<Box<dyn NativeMedia>>, limits: Option<CpuLimits>) {
     loop {
         let (stop, start, want_input, request) = {
             let mut inner = shared.lock();
@@ -1223,7 +1360,7 @@ fn media_worker(shared: &Shared, mut route: Route, native: Option<Box<dyn Native
                     .map_or_else(
                         |status| status,
                         |(link, publication, handshake)| match publication {
-                            Publication::Cpu => cpu_run(shared, link, want_input, request, handshake),
+                            Publication::Cpu => cpu_run(shared, link, want_input, request, handshake, limits),
                             Publication::Native => native_link(shared, native.as_deref(), link, handshake, want_input, request),
                         },
                     )
@@ -1234,7 +1371,13 @@ fn media_worker(shared: &Shared, mut route: Route, native: Option<Box<dyn Native
             let setup_failed = !inner.state.connected;
             inner.state.connecting = false;
             inner.state.connected = false;
-            if !inner.stop {
+            if !inner.stop && inner.stop_on_disconnect && !setup_failed {
+                inner.stop = true;
+                inner.state.control = false;
+                inner.clear_pending();
+                inner.pixels = None;
+                inner.state.media_status.set("Disconnected");
+            } else if !inner.stop {
                 if result != FT_STATUS_OK && result != FT_STATUS_CLOSED {
                     let stage = if setup_failed { "setup" } else { "video" };
                     inner
@@ -1441,4 +1584,30 @@ pub(super) fn wait_ready_for_test(read: &mut dyn FnMut() -> u64, value: u64, req
         session.shared.lock().request = 1;
     }
     incarnation.wait_ready(read, value, Duration::ZERO)
+}
+
+#[test]
+fn progress_uses_every_admission_including_superseded_images() {
+    let start = Instant::now();
+    let ms = Duration::from_millis;
+    let mut timer = FrameTimeout {
+        since: start,
+        allowance: ms(8000),
+        interval: ms(1500),
+    };
+    // The first two images are replaced before a delayed viewer wakes.
+    for arrival in [7999, 9400, 10800] {
+        timer.admitted(start + ms(arrival));
+    }
+    assert_eq!(timer.remaining(start + ms(12100)), ms(200));
+    timer.admitted(start + ms(12300));
+    timer.admitted(start + ms(12301));
+    assert!(timer.remaining(start + ms(12302)).is_zero());
+    let mut missed = FrameTimeout {
+        since: start,
+        allowance: ms(8000),
+        interval: ms(1500),
+    };
+    missed.admitted(start + ms(8001));
+    assert!(missed.remaining(start + ms(8002)).is_zero());
 }

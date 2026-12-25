@@ -67,6 +67,11 @@ pub struct ConfigurationDescriptor {
 }
 
 impl ConfigurationGrant {
+    pub(in crate::acquisition) fn resource_bytes(&self) -> u64 {
+        // ResourceLayout checked the sum after rounding both regions.
+        (self.layout.len + self.layout.payload_len) as u64
+    }
+
     /// Export only to the incarnation's already monitored process. The host
     /// must transfer this single-use offer to that process and relinquish its
     /// setup FD. Dropping an exported FD is not recipient retirement proof.
