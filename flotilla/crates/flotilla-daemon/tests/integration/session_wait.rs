@@ -150,8 +150,8 @@ async fn a_message_is_returned_until_the_session_says_it_read_it() {
 }
 
 // Behaviour (#5459): a daemon that restarts while messages wait loses none: the session's next call
-// after it is answered with them. A question asked before the restart is still the session's to
-// answer, asked once, and its answer reaches the crew.
+// after it is answered with them. A question asked before the restart is asked once, goes to a person
+// too when the session does not take it, and is still the session's to answer.
 #[tokio::test(start_paused = true)]
 async fn what_waited_over_a_restart_is_returned_after_it() {
     let fleet = Fleet::start().await;
@@ -166,8 +166,7 @@ async fn what_waited_over_a_restart_is_returned_after_it() {
     let events = session.wait(json!({})).await;
     assert_eq!(events.iter().map(|event| event["message"].clone()).collect::<Vec<_>>().len(), 2, "{events:#?}");
     assert!(events.iter().any(|event| said(event) == "Before the restart."), "{events:#?}");
-    // Long enough for the convoy's home to judge the stall again.
-    tokio::time::sleep(Duration::from_secs(120)).await;
+    person_told(&fleet.fleet, OPERATOR, "Which file?").await;
     message_in(&fleet.fleet, &question, "Pending").await;
     session.done("message_answer", json!({"subject": question, "text": "Look in main.rs."})).await;
     let mut heard = Vec::new();
@@ -177,8 +176,8 @@ async fn what_waited_over_a_restart_is_returned_after_it() {
     assert_eq!(asked, 1, "asked once");
 }
 
-// Behaviour (#5459, #5484): a question a supervising crew holds too when the daemon restarts goes on up
-// its ladder from there: each supervisor, the session and the person are asked once, and the session's
+// Behaviour (#5459, #5484): a question that has reached its second supervising crew when the daemon
+// restarts goes on up its ladder from there: each supervisor, the session and the person are asked once, and the session's
 // answer still reaches the crew.
 #[tokio::test(start_paused = true)]
 async fn a_question_a_supervisor_holds_too_is_asked_of_each_once_over_a_restart() {
@@ -189,7 +188,7 @@ async fn a_question_a_supervisor_holds_too_is_asked_of_each_once_over_a_restart(
     let supervisor = |role: &str| format!("/convoy:{}/", fleet.fleet.convoy_of(role).launch.name.replace('#', "%23"));
     let supervisors = ["first", "second"].map(supervisor);
     let asks = |row: &Row| row["body"].to_string().contains("Which file?");
-    fleet.fleet.wait_row("a supervisor is asked", "message", "", |row| asks(row) && text(row, "inbox").contains(&supervisors[0])).await;
+    fleet.fleet.wait_row("the second is asked", "message", "", |row| asks(row) && text(row, "inbox").contains(&supervisors[1])).await;
     let copy = fleet.fleet.wait_row("the session is asked", "message", "", |row| asks(row) && text(row, "inbox") == address).await;
 
     let fleet = fleet.restarted().await;
