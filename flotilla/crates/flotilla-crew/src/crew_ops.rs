@@ -55,8 +55,8 @@ use flotilla_agent::adapter::CrewBriefTemplateResolver;
 
 use crate::crew_capabilities::{credential_references, session_card, CapabilityCardTracker, CardRecords};
 use crate::leaf_engine::{
-    crew_role_address, turn_message_producer_key, CrewTurnAdmission, CrewTurnIntent, EscalationAdmission, LeafSubscriptionTable, Party,
-    ResourceIntentPublisher, TurnDeliveryActuator,
+    crew_role_address, turn_message_producer_key, CrewTurnAdmission, CrewTurnIntent, DeclaredStall, EscalationAdmission,
+    LeafSubscriptionTable, Party, ResourceIntentPublisher, TurnDeliveryActuator,
 };
 
 use flotilla_config::ConfigStore;
@@ -1055,7 +1055,7 @@ impl CrewService {
                     return Err(format!("promise `{id}` is already terminal"));
                 }
                 if promise.source != PromiseSource::Crew || !promise.submissions.is_empty() {
-                    let declared = NotePatch::StallCrew {
+                    let declared = DeclaredStall {
                         vessel: context.vessel.clone(),
                         role: context.caller_role.clone(),
                         at: self.clock.now(),
@@ -1063,7 +1063,7 @@ impl CrewService {
                         proposed_disposition: Some(flotilla_protocol::StallProposedDisposition::ReduceScope),
                         message: format!("retraction-proposed: promise `{id}` ({:?}): {reason}", promise.source),
                     };
-                    off_frame(|| self.leaf_subscriptions.declare_stall(namespace, name, &declared)).await?;
+                    off_frame(|| self.leaf_subscriptions.declare_stall(namespace, name, declared)).await?;
                     return Ok(());
                 }
                 PromiseOperation::Retract { id, reason }
@@ -1164,7 +1164,7 @@ impl CrewService {
         if !matches!(phase, Some(CrewWorkPhase::Working | CrewWorkPhase::Stalled)) {
             return Err("only working crew can declare a stall".to_string());
         }
-        let declared = NotePatch::StallCrew {
+        let declared = DeclaredStall {
             vessel: context.vessel.clone(),
             role: context.caller_role.clone(),
             at: flotilla_resources::clock::now(),
@@ -1172,7 +1172,7 @@ impl CrewService {
             proposed_disposition,
             message,
         };
-        off_frame(|| self.leaf_subscriptions.declare_stall(&context.namespace, &context.convoy, &declared)).await
+        off_frame(|| self.leaf_subscriptions.declare_stall(&context.namespace, &context.convoy, declared)).await
     }
 
     pub async fn supervise(&self, request: CrewSupervisionRequest<'_>, catalog: &CascadeCatalog) -> Result<CommandValue, String> {
@@ -2551,7 +2551,7 @@ impl CrewService {
             .map(|(vessel, _)| vessel)
             .collect::<Vec<_>>();
         let [vessel] = working.as_slice() else { return Err(format!("{} working seats hold role `{role}`", working.len())) };
-        let stalled = NotePatch::StallCrew {
+        let stalled = DeclaredStall {
             vessel: (*vessel).clone(),
             role: role.to_owned(),
             at: self.clock.now(),
@@ -2559,7 +2559,7 @@ impl CrewService {
             proposed_disposition: None,
             message: evidence.to_owned(),
         };
-        off_frame(|| self.leaf_subscriptions.declare_stall(namespace, convoy, &stalled)).await
+        off_frame(|| self.leaf_subscriptions.declare_stall(namespace, convoy, stalled)).await
     }
 
     /// Tells the operator of `request`'s convoy's project that its turn cannot be delivered, once

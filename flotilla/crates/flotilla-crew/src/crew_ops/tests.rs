@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -65,6 +66,8 @@ struct StagingProbe {
     convoys: Arc<dyn LifecycleReads>,
     /// The fixture's convoy launch.
     launch: std::sync::OnceLock<String>,
+    /// The turns of other convoys' crews it has staged for.
+    others: std::sync::Mutex<BTreeSet<String>>,
     fail: AtomicBool,
     calls: AtomicUsize,
 }
@@ -78,11 +81,13 @@ impl WorkCredentialReconciler for StagingProbe {
         // The coder's work is reopened first: its home notes the resume it is staging for. A
         // stalled coder's seat reads as its stall, which a turn that is not guidance leaves, and
         // staging for another seat in the environment finds it so. A supervisor in another convoy is
-        // told of a stall before the coder's seat notes it.
+        // told of a stall before the coder's seat notes it: its new turn excuses the one staging.
         let coder = &convoy.crew["work"]["coder"];
-        let resumed = |convoy: &ConvoyRead| convoy.crew.values().flat_map(|crew| crew.values()).any(|seat| seat.resume_brief_id.is_some());
         let listed = convoy_reads::listed(self.convoys.as_ref()).expect("convoys").convoys;
-        let supervising = listed.iter().any(|other| other.name() != launch && resumed(other));
+        let turns = (listed.iter().filter(|other| other.name() != launch))
+            .flat_map(|other| other.crew.values().flat_map(|crew| crew.values()).filter_map(|seat| seat.resume_brief_id.clone()))
+            .collect::<BTreeSet<_>>();
+        let supervising = !turns.is_subset(&std::mem::replace(&mut *self.others.lock().expect("others"), turns.clone()));
         assert!(
             supervising || coder.phase == CrewWorkPhase::Stalled || (coder.task_assigned && coder.resume_brief_id.is_some()),
             "staging follows the noted reopen: {coder:?}"
@@ -331,6 +336,7 @@ async fn build_fixture(
     let probe = Arc::new(StagingProbe {
         convoys: engine.reads(),
         launch: std::sync::OnceLock::new(),
+        others: Default::default(),
         fail: AtomicBool::new(true),
         calls: AtomicUsize::new(0),
     });

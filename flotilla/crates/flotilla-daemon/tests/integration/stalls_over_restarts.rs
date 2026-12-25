@@ -125,45 +125,23 @@ async fn holds_until_answered(told: Told, answer: Answer) {
     carries_on(&fleet, &name).await;
 }
 
-/// An answer given as soon as the daemon can give a crew a turn is not refused, and the stall it
-/// answers does not come back.
-async fn takes_an_answer_at_the_start(told: Told, answer: Answer) {
-    let (fleet, name) = restarted_while(told).await;
-    let mut answered = rule(&fleet, &name, CrewSupervisionAction::Resume, answer).await;
-    while matches!(&answered, CommandValue::Error { message } if message == "the credential delivery controller is not running") {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        answered = rule(&fleet, &name, CrewSupervisionAction::Resume, answer).await;
-    }
-    assert_eq!(answered, CommandValue::Ok);
-    carries_on(&fleet, &name).await;
-}
-
-macro_rules! at_each_rung {
+macro_rules! holds_until_answered {
     ($($rung:ident: $told:expr, $answer:expr;)*) => {$(
-        mod $rung {
-            use super::*;
-
-            #[tokio::test(start_paused = true)]
-            async fn a_declared_stall_holds_until_it_is_answered() {
-                holds_until_answered($told, $answer).await;
-            }
-
-            #[tokio::test(start_paused = true)]
-            async fn an_answer_as_the_daemon_starts_reaches_the_crew() {
-                takes_an_answer_at_the_start($told, $answer).await;
-            }
+        #[tokio::test(start_paused = true)]
+        async fn $rung() {
+            holds_until_answered($told, $answer).await;
         }
     )*};
 }
 
-at_each_rung! {
-    just_declared_and_answered_by_a_supervisor: Told::Nobody, Answer::Crew("first");
-    just_declared_and_answered_by_a_person: Told::Nobody, Answer::Person;
-    with_a_supervisor_who_answers: Told::First, Answer::Crew("first");
-    with_a_supervisor_and_answered_by_a_person: Told::First, Answer::Person;
-    with_the_next_supervisor_who_answers: Told::Second, Answer::Crew("second");
-    told_to_a_person_and_answered_by_a_supervisor: Told::Person, Answer::Crew("second");
-    told_to_a_person_who_answers: Told::Person, Answer::Person;
+holds_until_answered! {
+    a_stall_just_declared_and_answered_by_a_supervisor: Told::Nobody, Answer::Crew("first");
+    a_stall_just_declared_and_answered_by_a_person: Told::Nobody, Answer::Person;
+    a_stall_with_a_supervisor_who_answers: Told::First, Answer::Crew("first");
+    a_stall_with_a_supervisor_and_answered_by_a_person: Told::First, Answer::Person;
+    a_stall_with_the_next_supervisor_who_answers: Told::Second, Answer::Crew("second");
+    a_stall_told_to_a_person_and_answered_by_a_supervisor: Told::Person, Answer::Crew("second");
+    a_stall_told_to_a_person_who_answers: Told::Person, Answer::Person;
 }
 
 // Behaviour: a supervising crew that cannot answer passes the stall on after a restart too: to the

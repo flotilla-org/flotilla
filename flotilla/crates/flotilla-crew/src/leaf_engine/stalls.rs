@@ -2240,6 +2240,30 @@ fn told_subject(convoy: &str, role: Option<String>) -> Subject {
     }
 }
 
+/// The stall a crew seat declared, and when.
+pub(crate) struct DeclaredStall {
+    pub(crate) vessel: String,
+    pub(crate) role: String,
+    pub(crate) at: DateTime<Utc>,
+    pub(crate) reason: flotilla_protocol::StallReason,
+    pub(crate) proposed_disposition: Option<flotilla_protocol::StallProposedDisposition>,
+    pub(crate) message: String,
+}
+
+impl DeclaredStall {
+    /// What notes it on its convoy.
+    fn patch(&self) -> NotePatch {
+        NotePatch::StallCrew {
+            vessel: self.vessel.clone(),
+            role: self.role.clone(),
+            at: self.at,
+            reason: self.reason,
+            proposed_disposition: self.proposed_disposition,
+            message: self.message.clone(),
+        }
+    }
+}
+
 /// What resolves the rungs of a stall's supervision ladder.
 struct Ladder<'a, C> {
     policy: &'a [SupervisionTarget],
@@ -2407,13 +2431,12 @@ impl super::LeafSubscriptionTable {
         told.is_ok()
     }
 
-    /// Notes the stall `declared`, a crew's [`NotePatch::StallCrew`], on convoy `name`, once the
+    /// Notes the stall a crew declared on convoy `name`, once the
     /// first of its supervision to be reached is told: the notes are memory, and what is sent
     /// outlives them. Where nobody can be told it is noted all the same, and the judge tries again.
-    pub(crate) async fn declare_stall(&self, namespace: &str, name: &str, declared: &NotePatch) -> Result<(), String> {
-        let NotePatch::StallCrew { vessel, role, message, .. } = declared else {
-            return Err("only a crew's own stall is declared".into());
-        };
+    pub(crate) async fn declare_stall(&self, namespace: &str, name: &str, stall: DeclaredStall) -> Result<(), String> {
+        let DeclaredStall { vessel, role, message, .. } = &stall;
+        let declared = &stall.patch();
         if let Err(error) = self.restore_stalls(namespace).await {
             tracing::warn!(convoy = name, %error, "a stall is declared before the open ones could be read");
         }
@@ -2604,14 +2627,15 @@ impl super::LeafSubscriptionTable {
             tracing::warn!(namespace, convoy = %convoy.name(), %vessel, %role, %error, "who holds a declared stall could not be read");
             None
         });
-        let declared = NotePatch::StallCrew {
+        let declared = DeclaredStall {
             vessel: vessel.to_owned(),
             role: role.to_owned(),
             at: escalated.as_ref().map_or_else(|| self.inner.clock.now(), |escalated| escalated.sent_at),
             reason,
             proposed_disposition: stall.proposed_disposition,
             message: report.clone(),
-        };
+        }
+        .patch();
         let mut notes = convoy.notes.clone();
         declared.apply(convoy, &mut notes);
         let Some(noted) = notes.stalls.about(Some((vessel, role))).cloned() else { return };
