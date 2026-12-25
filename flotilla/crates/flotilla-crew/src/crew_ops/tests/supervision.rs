@@ -1294,3 +1294,47 @@ async fn a_stall_resumed_by_the_operator_withdraws_its_escalation() {
     let withdrawn = escalations().await;
     assert!(withdrawn[0].status.as_ref().is_some_and(|status| status.phase.is_terminal()), "the escalation is withdrawn: {withdrawn:?}");
 }
+
+// Behaviour: a stall outlives a restart from the moment its command returns, before any judge has
+// seen it, with a supervising crew or with a person: the answer that is the first thing after the
+// start is taken, and a judge that comes first finds the crew stalled.
+#[tokio::test(start_paused = true)]
+async fn a_stall_only_just_declared_outlives_a_restart() {
+    use flotilla_protocol::{CrewSupervisionAction, StallReason};
+    let governor = Crewed { name: "governor", role: "governor", work: "watch", member: "governor", session: "governor-session" };
+    for (supervised, judged_first) in [(true, false), (true, true), (false, false), (false, true)] {
+        let case = format!("supervised: {supervised}, judged first: {judged_first}");
+        let prelude = if supervised { std::slice::from_ref(&governor) } else { &[] };
+        let (crew, reads, probe, held) = prelude_fixture(CrewWorkPhase::Working, prelude, |_, _| {}).await;
+        probe.fail.store(false, Ordering::SeqCst);
+        crew.set_turn_delivery_actuator(Arc::new(CrewTurnDeliveryActuator { crew: Arc::downgrade(&crew) })).await;
+        let context =
+            CrewCommandContext::builder().convoy(held.launch.clone()).vessel_ref(held.vessel.clone()).role("coder".into()).build();
+        crew.stall(&context, StallReason::Decision, None, "Which way?".into()).await.expect("the coder stalls");
+
+        let crew = held.restarted(&probe).await;
+        let stall = || held.convoy().notes.stalls.about(Some(("work", "coder"))).cloned();
+        assert!(stall().is_none(), "{case}: a restarted home's notes are empty");
+        if judged_first {
+            held.reconcile_stalls(&crew).await.expect("judge");
+            let stall = stall().unwrap_or_else(|| panic!("{case}: the stall is noted again"));
+            assert_eq!(stall.supervisor.map(|supervisor| supervisor.role), supervised.then(|| "governor".to_owned()), "{case}");
+            assert_eq!(held.convoy().crew["work"]["coder"].phase, CrewWorkPhase::Stalled, "{case}");
+        }
+        let principal = PrincipalRef::implicit_for_namespace("flotilla");
+        let answer = CrewSupervisionRequest {
+            namespace: "flotilla",
+            convoy_name: &held.launch,
+            vessel: "work",
+            role: "coder",
+            operation: CrewSupervisionAction::Resume,
+            message: "Go left.",
+            actor_crew_id: None,
+            principal: Some(&principal),
+        };
+        let answered = crew.supervise(answer, &catalog(&reads)).await;
+        assert_eq!(answered, Ok(flotilla_protocol::CommandValue::Ok), "{case}");
+        held.reconcile_stalls(&crew).await.expect("judge");
+        assert_eq!(stall(), None, "{case}: an answered stall does not come back");
+    }
+}

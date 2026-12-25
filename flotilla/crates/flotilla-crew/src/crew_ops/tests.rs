@@ -125,6 +125,18 @@ impl Held {
         self.engine.view(&self.launch)
     }
 
+    /// The home's crew service after its daemon restarts: what the notes held is gone.
+    async fn restarted(&self, probe: &Arc<StagingProbe>) -> Arc<CrewService> {
+        for launch in std::iter::once(&self.launch).chain(self.prelude.iter().map(|(launch, _)| launch)) {
+            self.engine.engine().memory().forget(launch);
+        }
+        let config = Arc::new(ConfigStore::with_base(self._config.path()));
+        let crew = crew_service(&self.engine, self.engine.message_path(), config, probe);
+        crew.set_resource_intent_publisher(Arc::downgrade(&self.publisher));
+        crew.set_turn_delivery_actuator(Arc::new(super::CrewTurnDeliveryActuator { crew: Arc::downgrade(&crew) })).await;
+        crew
+    }
+
     /// `crew`'s stall pass.
     async fn reconcile_stalls(&self, crew: &CrewService) -> Result<(), String> {
         crew.reconcile_crew_stalls_once("flotilla").await
@@ -257,23 +269,14 @@ async fn prelude_fixture(
     build_fixture(phase, None, crew_spec(), prelude, shape).await
 }
 
-/// The fixture at a home whose fleet is designated, its crew
-/// service on `message_path`, or on the home's Message path when that is not set.
-async fn build_fixture(
-    phase: CrewWorkPhase,
-    message_path: Option<crate::ports::MessagePath>,
-    spec: ConvoySpec,
-    prelude: &[Crewed<'_>],
-    shape: impl FnOnce(&mut WorkflowSnapshot, &[(String, String)]),
-) -> (Arc<CrewService>, ResourceReads, Arc<StagingProbe>, Held) {
-    let config_dir = tempfile::tempdir().expect("config directory");
-    let config = Arc::new(ConfigStore::with_base(config_dir.path()));
+/// The crew service of the home `engine`, as its daemon composes it at a start.
+fn crew_service(
+    engine: &EngineHome,
+    message_path: crate::ports::MessagePath,
+    config: Arc<ConfigStore>,
+    probe: &Arc<StagingProbe>,
+) -> Arc<CrewService> {
     let namespace = Arc::new(std::sync::RwLock::new("flotilla".into()));
-    let engine = EngineHome::open("flotilla", "host");
-    let reads = engine.surface().clone();
-    designate_fleet(&reads, "flotilla").await;
-    let message_path = message_path.unwrap_or_else(|| engine.message_path());
-    let published_on = message_path.clone();
     let refresher = ChangeRequestRefresher::new(
         engine.change_request_reads(),
         "host".into(),
@@ -288,14 +291,8 @@ async fn build_fixture(
         engine.reads(),
         crate::leaf_engine::Engines { messages: message_path.clone(), convoys: engine.path() },
     );
-    let probe = Arc::new(StagingProbe {
-        convoys: engine.reads(),
-        launch: std::sync::OnceLock::new(),
-        fail: AtomicBool::new(true),
-        calls: AtomicUsize::new(0),
-    });
     let reconciler: Arc<dyn WorkCredentialReconciler> = probe.clone();
-    let crew = Arc::new(
+    Arc::new(
         CrewService::builder()
             .reads(engine.crew_reads())
             .accounts(Arc::clone(&engine.home.engine.ports.accounts))
@@ -312,7 +309,32 @@ async fn build_fixture(
             .message_path(message_path)
             .convoy_engine(engine.path())
             .build(),
-    );
+    )
+}
+
+/// The fixture at a home whose fleet is designated, its crew
+/// service on `message_path`, or on the home's Message path when that is not set.
+async fn build_fixture(
+    phase: CrewWorkPhase,
+    message_path: Option<crate::ports::MessagePath>,
+    spec: ConvoySpec,
+    prelude: &[Crewed<'_>],
+    shape: impl FnOnce(&mut WorkflowSnapshot, &[(String, String)]),
+) -> (Arc<CrewService>, ResourceReads, Arc<StagingProbe>, Held) {
+    let config_dir = tempfile::tempdir().expect("config directory");
+    let config = Arc::new(ConfigStore::with_base(config_dir.path()));
+    let engine = EngineHome::open("flotilla", "host");
+    let reads = engine.surface().clone();
+    designate_fleet(&reads, "flotilla").await;
+    let message_path = message_path.unwrap_or_else(|| engine.message_path());
+    let published_on = message_path.clone();
+    let probe = Arc::new(StagingProbe {
+        convoys: engine.reads(),
+        launch: std::sync::OnceLock::new(),
+        fail: AtomicBool::new(true),
+        calls: AtomicUsize::new(0),
+    });
+    let crew = crew_service(&engine, message_path, config, &probe);
     // A Done coder has kept what it owed: it owes a decision ledger to have something to keep.
     let promises = match phase {
         CrewWorkPhase::Done => vec![flotilla_resources::TemplatePromise::decision_ledger("coder")],
