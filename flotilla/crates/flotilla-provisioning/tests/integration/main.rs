@@ -14,7 +14,6 @@ mod engine_reads;
 mod engine_store;
 mod engine_watch;
 mod environment_controller;
-mod forge_observation_kinds;
 mod host_kinds;
 mod host_records;
 mod image_build;

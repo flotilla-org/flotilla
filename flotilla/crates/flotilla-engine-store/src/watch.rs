@@ -188,7 +188,8 @@ mod tests {
     // entries ticks is read directly.
     #[tokio::test]
     async fn a_pass_over_another_kinds_entries_does_not_tick() {
-        let service = Arc::new(Service::open(std::path::Path::new(":memory:"), HOME, registry().expect("registry")).expect("service"));
+        let dir = tempfile::tempdir().expect("directory");
+        let service = Arc::new(Service::open(&dir.path().join("engine.sqlite"), HOME, registry().expect("registry")).expect("service"));
         let mut watch = EngineWatch::start(Arc::clone(&service), [Resource::<Message>::CODE]).expect("watch");
         let sender = tokio::sync::watch::channel(0u64).0;
 

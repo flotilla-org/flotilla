@@ -142,19 +142,12 @@ fn a_replica_reads_the_ending_from_its_snapshot(tc: hegel::TestCase) {
     };
     let followed = replica_of();
     {
-        let (events, changes) = {
-            let mut origin = origin.lock().expect("origin");
-            let mut read = origin.read().expect("read");
-            let events = read.changes_since(HOME, 0, 100).expect("changes");
-            let changes = read.changes_of(&events).expect("their changes");
-            (events, changes)
-        };
+        let mut origin = origin.lock().expect("origin");
+        let events = origin.read().expect("read").changes_since(HOME, 0, 100).expect("changes");
         let mut store = followed.lock().expect("replica");
         let mut write = store.write().expect("write");
-        // Each entry's change first, as the stream sends it (#4024).
-        changes.iter().for_each(|change| write.record_change(change).expect("change"));
         for event in &events {
-            write.apply(event).expect("applied");
+            flotilla_schema_sqlite_testkit::carry(&mut origin, &mut write, event).expect("applied");
         }
         // The replica follows the origin's home, as replication records it.
         write.advance_watermark(HOME, Watermark::ZERO).expect("followed");
@@ -179,8 +172,10 @@ fn a_replica_reads_the_ending_from_its_snapshot(tc: hegel::TestCase) {
         };
         let mut store = seeded.lock().expect("replica");
         let mut write = store.write().expect("write");
+        write.reset_replica(HOME).expect("a full copy");
         write.restore(&snapshot).expect("restored");
-        write.advance_watermark(HOME, Watermark::ZERO).expect("followed");
+        write.finish_snapshot(HOME, snapshot.version).expect("copied");
+        write.advance_watermark(HOME, Watermark { home_seq: snapshot.version, applied_through: Timestamp::ZERO }).expect("followed");
         write.commit().expect("commit");
     }
     assert_eq!(StoreReads::new(seeded).checkout(&a, HOME).expect("read").expect("held").judgement, expected);

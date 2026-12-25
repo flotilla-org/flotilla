@@ -8,10 +8,11 @@ use std::{
 };
 
 use flotilla_schema::reads::{within, CallerReads, UNATTRIBUTED};
-use flotilla_schema::{KindRegistry, NewChange, Timestamp};
-use flotilla_schema_sqlite::{stream::Service, Hold, StoreHandle};
+use flotilla_schema::{Kind, KindRegistry, NewChange, State, Timestamp};
+use flotilla_schema_sqlite::{stream::Service, Hold, Store, StoreError, StoreHandle};
+use rusqlite::Connection;
 
-use crate::fixtures::store;
+use crate::fixtures::{store, ticket::TicketState, Ticket, LOCAL};
 
 fn timed() -> (Arc<StoreHandle>, Arc<Mutex<Vec<Hold>>>) {
     let handle = Arc::new(StoreHandle::new(store()));
@@ -86,4 +87,120 @@ fn a_read_waits_for_no_write_and_sees_every_commit_before_it() {
         "a read beginning after a commit sees it, while the writer still holds the store"
     );
     drop(writer);
+}
+
+fn ticket() -> Ticket {
+    Ticket { queue: "q".into(), title: "one".into(), state: State::new(TicketState::Draft, Timestamp(1)) }
+}
+
+/// Creates ticket `name`, telling `began` once it has the turn to write: its position.
+fn make(handle: &StoreHandle, name: &str, began: impl FnOnce()) -> Result<u64, StoreError> {
+    let mut store = handle.lock().expect("lock");
+    let mut write = store.write()?;
+    began();
+    let made = write.insert(name, &ticket(), &NewChange::new("test", Timestamp(1)))?;
+    write.commit()?;
+    Ok(made.version)
+}
+
+fn shown(store: &mut Store, name: &str) -> bool {
+    store.read().expect("read").resolve(Ticket::CODE, name, LOCAL).expect("resolve").is_some()
+}
+
+// Behaviour: while a write waits for the disk, it is not reported done and no reader sees it, and
+// nobody is told of it otherwise: a write it refuses, and a read made with the turn to write, wait
+// too. Once it is on disk each sees it.
+#[test]
+fn a_write_waiting_for_the_disk_is_told_to_nobody() {
+    let handle = StoreHandle::new(store());
+    let (tell, told) = mpsc::channel();
+    let (began, begun) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let handle = &handle;
+        handle.reader().expect("reader").between_commits(|| {
+            let done = tell.clone();
+            scope.spawn(move || {
+                make(handle, "one", || began.send(()).expect("begun")).expect("made");
+                done.send(("the write", shown(&mut handle.reader().expect("reader"), "one"))).expect("told");
+            });
+            // The next to take the turn takes it once the write is queued.
+            begun.recv().expect("the write begins");
+            let refused = tell.clone();
+            scope.spawn(move || {
+                make(handle, "one", || ()).expect_err("it is made already");
+                refused.send(("the refused write", shown(&mut handle.reader().expect("reader"), "one"))).expect("told");
+            });
+            let read = tell.clone();
+            scope.spawn(move || {
+                read.send(("the read", shown(&mut handle.lock().expect("lock"), "one"))).expect("told");
+            });
+            assert_eq!(told.recv_timeout(Duration::from_millis(200)), Err(mpsc::RecvTimeoutError::Timeout));
+            assert!(!shown(&mut handle.reader().expect("reader"), "one"), "a reader does not wait, and is not shown it");
+        });
+        for _ in 0..3 {
+            let (who, shown) = told.recv_timeout(Duration::from_secs(30)).expect("told once it is on disk");
+            assert!(shown, "{who} was told, and cannot read it");
+        }
+    });
+}
+
+// Behaviour: writes that reach the disk together are shown in their order: each is shown to its
+// writer once it is reported done, and what readers see never goes back.
+#[test]
+fn writes_flushed_together_are_shown_in_order() {
+    let handle = StoreHandle::new(store());
+    for round in 0..20 {
+        std::thread::scope(|scope| {
+            let handle = &handle;
+            let (began, begun) = mpsc::channel();
+            handle.reader().expect("reader").between_commits(|| {
+                for writer in 0..8 {
+                    let began = began.clone();
+                    scope.spawn(move || {
+                        let version = make(handle, &format!("{round}-{writer}"), || began.send(()).expect("begun")).expect("made");
+                        for _ in 0..50 {
+                            let through = handle.reader().expect("reader").read().expect("read").last_sequence(LOCAL).expect("position");
+                            assert!(through >= version, "a write at {version} was reported done, and readers are at {through}");
+                        }
+                    });
+                }
+                (0..8).for_each(|_| begun.recv().expect("each write begins"));
+            });
+        });
+    }
+}
+
+// Behaviour: a write the disk refuses is not kept, nor is one decided on it while it waited: both
+// are told so and no reader sees either. The next write carries on from the last one kept, and a
+// restart holds that.
+#[test]
+fn a_write_the_disk_refuses_takes_those_decided_on_it_with_it() {
+    let handle = StoreHandle::new(store());
+    let kept = make(&handle, "kept", || ()).expect("made");
+    let file = handle.reader().expect("reader").file().to_owned();
+    let disk = Connection::open(file).expect("the store's file");
+    disk.execute_batch("CREATE TRIGGER refuse BEFORE INSERT ON entry WHEN NEW.name = 'refused' BEGIN SELECT RAISE(ABORT, 'full'); END")
+        .expect("the disk refuses");
+    std::thread::scope(|scope| {
+        let handle = &handle;
+        let (began, begun) = mpsc::channel();
+        let (first, second) = handle.reader().expect("reader").between_commits(|| {
+            let first = scope.spawn(move || make(handle, "refused", || began.send(()).expect("begun")));
+            begun.recv().expect("the first begins");
+            let (began, begun) = mpsc::channel();
+            let second = scope.spawn(move || make(handle, "behind it", || began.send(()).expect("begun")));
+            begun.recv().expect("the second begins");
+            (first, second)
+        });
+        first.join().expect("the first").expect_err("the disk refused it");
+        second.join().expect("the second").expect_err("what it was decided on is not kept");
+    });
+    let mut reader = handle.reader().expect("reader");
+    assert!(shown(&mut reader, "kept") && !shown(&mut reader, "refused") && !shown(&mut reader, "behind it"));
+    drop(reader);
+    disk.execute_batch("DROP TRIGGER refuse").expect("the disk takes writes");
+    assert_eq!(make(&handle, "behind it", || ()).expect("made now"), kept + 2, "the next change and its entry");
+    let mut reader = handle.reader().expect("reader");
+    assert!(shown(&mut reader, "behind it") && !shown(&mut reader, "refused"));
+    assert!(reader.replayed().expect("replayed").iter().all(|log| log.differ.is_empty()), "the log holds the same");
 }

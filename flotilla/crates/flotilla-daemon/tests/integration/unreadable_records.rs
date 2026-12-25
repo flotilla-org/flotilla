@@ -1,7 +1,7 @@
 //! A stored record this build cannot decode costs that record alone (#5339): it is known to be
 //! there and unreadable, everything else is served, and it reads as soon as it can. Each record is
 //! one convoy started by a session whose address is of a form no build has, written to a stopped
-//! home's store and log as the later build that has the form would have written it.
+//! home's log as the later build that has the form would have written it.
 
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -9,11 +9,11 @@ use flotilla_daemon_testkit::daemon::{StoppedDaemon, TestDaemon, NAMESPACE};
 use flotilla_dummy_fleet::catalog::{self, CrewMix, DUMMY_FULFILMENT_KIND};
 use flotilla_protocol::{commands::CommandValue, table::Row, CommandAction, QueryId, ResultSet};
 use flotilla_resources::{convoy_reads::ConvoyRead, ConvoyPhase, Project};
-use flotilla_schema::{Change, Effect, Value};
-use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
+use flotilla_schema::Value;
 
 use crate::{
     host_direct_kind,
+    later_build::{later_build, stored, Cell, LaterBuild},
     message_delivery::{delivery_passes, operator_message},
     standing_rolls::{Standing, TERMINAL},
 };
@@ -22,7 +22,6 @@ use crate::{
 const LATER_FORM: &str = "berth:later/session:s1";
 /// One every build has.
 const KNOWN_FORM: &str = "project:fleet/convoy:elder/role:coder/session:s1";
-const COLUMNS: [&str; 3] = ["started_by_harness", "started_by_thread", "started_by_session"];
 
 /// Starts convoy `name`, its crew's vessel placed on `kind`: its record's name.
 async fn started_on(daemon: &TestDaemon, name: &str, kind: &str) -> String {
@@ -53,8 +52,7 @@ enum Later<'a> {
     Deleted,
 }
 
-/// `home` stopped, and convoy `name` as the later build there then writes it, its rows and its log
-/// entry alike.
+/// `home` stopped, and convoy `name` as the later build there then writes it.
 async fn written(home: TestDaemon, name: &str, later: Later<'_>) -> StoppedDaemon {
     let dir = home.config_dir();
     let home = home.stop().await;
@@ -77,90 +75,37 @@ async fn board(daemon: &TestDaemon, shown: impl Fn(&BTreeMap<String, (bool, usiz
     read(&daemon.wait_query(QueryId::Convoys { scope: None }, |set| shown(&read(set))).await)
 }
 
-/// The decided store under `dir`.
-pub(crate) fn decided(dir: &std::path::Path) -> Option<std::path::PathBuf> {
-    std::fs::read_dir(dir).ok()?.flatten().map(|entry| entry.path()).find_map(|path| match path.is_dir() {
-        true => decided(&path),
-        false => (path.file_name()? == "decided.sqlite").then_some(path),
-    })
-}
-
+/// Appends what the later build under `dir` writes to its log.
 fn write(dir: &std::path::Path, name: &str, later: Later<'_>) {
-    fn interned(store: &Transaction<'_>, domain: &str, text: &str) -> i64 {
-        store.execute("INSERT OR IGNORE INTO strings (domain, s) VALUES (?1, ?2)", [domain, text]).expect("intern");
-        store.query_row("SELECT id FROM strings WHERE domain = ?1 AND s = ?2", [domain, text], |row| row.get(0)).expect("interned")
-    }
-    let mut store = Connection::open(decided(dir).expect("the decided store")).expect("open the decided store");
-    // The stopped home's last write may still be under way: this one waits for it.
-    let store = store.transaction_with_behavior(TransactionBehavior::Immediate).expect("begin");
-    let named = match later {
-        Later::VesselPriority => "JOIN vessel r ON r.id = i.id WHERE instr(n.s, ?1)",
-        Later::StartedBy(_) | Later::Deleted => "JOIN convoy r ON r.id = i.id WHERE n.s = ?1",
-    };
-    let name = match later {
-        // Its vessel's name starts with the convoy's, without its launch number.
-        Later::VesselPriority => launch_of(name),
-        Later::StartedBy(_) | Later::Deleted => name,
-    };
-    let (record, at, seq): (i64, i64, i64) = store
-        .query_row(&format!("SELECT i.id, i.home, i.seq FROM resource_identity i JOIN strings n ON n.id = i.name {named}"), [name], |row| {
-            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-        })
-        .optional()
-        .expect("read")
-        .unwrap_or_else(|| panic!("no record of convoy {name}"));
-    let last: i64 = store.query_row("SELECT last FROM home_sequence WHERE home = ?1", [at], |row| row.get(0)).expect("sequence");
-    let (change, entry) = (last + 1, last + 2);
-    let writer: i64 = store.query_row("SELECT writer FROM change WHERE home = ?1 LIMIT 1", [at], |row| row.get(0)).expect("a writer");
-    store
-        .execute("INSERT INTO change (home, seq, writer, at) SELECT ?1, ?2, ?3, max(at) FROM change", params![at, change, writer])
-        .expect("change");
-    let (cause, effect) = match later {
-        Later::Deleted => {
-            store.execute("DELETE FROM convoy WHERE id = ?1", [record]).expect("delete the row");
-            ("delete", Effect::default())
-        }
+    let mut build = later_build(dir);
+    match later {
         Later::VesselPriority => {
-            store.execute("UPDATE vessel SET priority = -1 WHERE id = ?1", [record]).expect("rewrite the row");
-            let values = BTreeMap::from([("priority".to_owned(), Value::Int(-1))]);
-            ("edit", Effect { changes: vec![Change::Set { row: Vec::new(), field: "priority".into(), values }], ..Effect::default() })
+            let vessel = build.records("vessel").into_iter().find(|vessel| vessel.name.contains(launch_of(name)));
+            build.write("vessel", &vessel.expect("the convoy's vessel"), &[("priority", Cell::Int(-1))]);
         }
         Later::StartedBy(session) => {
-            store
-                .execute(
-                    "UPDATE convoy SET started_by_harness = ?1, started_by_thread = 't1', started_by_session = ?2 WHERE id = ?3",
-                    [interned(&store, "hn", "claude-code"), interned(&store, "ad", session), record],
-                )
-                .expect("rewrite the row");
-            let values = [Value::Str("claude-code".into()), Value::Text("t1".into()), Value::Str(session.into())];
-            let values: BTreeMap<_, _> = COLUMNS.into_iter().map(str::to_owned).zip(values).collect();
-            ("edit", Effect { changes: vec![Change::Set { row: Vec::new(), field: "started_by".into(), values }], ..Effect::default() })
+            let convoy = build.record("convoy", name);
+            let started_by = [
+                ("started_by_harness", Cell::Text("claude-code")),
+                ("started_by_thread", Cell::Text("t1")),
+                ("started_by_session", Cell::Text(session)),
+            ];
+            build.write("convoy", &convoy, &started_by);
         }
-    };
-    store
-        .execute(
-            "INSERT INTO log (home, home_seq, change, resource, prev_seq, cause, effect) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![at, entry, change, record, seq, cause, effect.encode().expect("effect")],
-        )
-        .expect("log");
-    store.execute("UPDATE resource_identity SET seq = ?1 WHERE id = ?2", [entry, record]).expect("identity");
-    store.execute("UPDATE home_sequence SET last = ?1 WHERE home = ?2", [entry, at]).expect("sequence");
-    store.commit().expect("commit");
-}
-
-/// Runs `sql` on the store of the stopped daemon under `dir`.
-pub(crate) fn rewrite(dir: &std::path::Path, sql: &str) {
-    let store = Connection::open(decided(dir).expect("the decided store")).expect("open the decided store");
-    store.execute_batch(sql).expect("the store is rewritten");
+        Later::Deleted => {
+            let convoy = build.record("convoy", name);
+            build.delete(&convoy);
+        }
+    }
 }
 
 /// Writes `state` as the state of session `name` in the store of the stopped daemon under `dir`: the
 /// one it had. No build reads `zz`.
 pub(crate) fn session_state(dir: &std::path::Path, name: &str, state: &str) -> String {
-    let store = Connection::open(decided(dir).expect("the decided store")).expect("open the decided store");
-    let of = "WHERE id IN (SELECT i.id FROM resource_identity i JOIN strings n ON n.id = i.name WHERE n.s = ?1)";
-    let was = store.query_row(&format!("SELECT state FROM agent_session {of}"), [name], |row| row.get(0)).expect("the session's state");
-    assert_eq!(store.execute(&format!("UPDATE agent_session SET state = ?2 {of}"), [name, state]), Ok(1));
+    let mut build = later_build(dir);
+    let session = build.record("agent_session", name);
+    let Value::Text(was) = build.column("agent_session", &session, "state") else { panic!("a session's state is a code") };
+    build.write("agent_session", &session, &[("state", Cell::Text(state))]);
     was
 }
 
@@ -168,21 +113,20 @@ pub(crate) fn session_state(dir: &std::path::Path, name: &str, state: &str) -> S
 /// store of the stopped daemon under `dir`: flotilla then reads there what the crew takes up, as it
 /// does not of a dummy.
 pub(crate) fn ran_claude_code(dir: &std::path::Path, name: &str) {
-    let store = Connection::open(decided(dir).expect("the decided store")).expect("open the decided store");
-    store.execute("INSERT OR IGNORE INTO strings (domain, s) VALUES ('ad', 'claude-code')", []).expect("intern");
-    let ran = "UPDATE terminal_launch_facts SET agent_version = '2.1.354',
-         agent_adapter = (SELECT id FROM strings WHERE domain = 'ad' AND s = 'claude-code')
-         WHERE id IN (SELECT i.id FROM resource_identity i JOIN strings n ON n.id = i.name WHERE n.s = ?1)";
-    assert_eq!(store.execute(ran, [name]), Ok(1));
+    let mut build = later_build(dir);
+    let facts = build.record("terminal_launch_facts", name);
+    let ran = [("agent_version", Cell::Text("2.1.354")), ("agent_adapter", Cell::Text("claude-code"))];
+    build.write("terminal_launch_facts", &facts, &ran);
 }
 
 /// Writes that the process of terminal launch `name` was seen to end, in the store of the stopped
 /// daemon under `dir`, after everything else it wrote.
 pub(crate) fn terminal_ended(dir: &std::path::Path, name: &str) {
-    let store = Connection::open(decided(dir).expect("the decided store")).expect("open the decided store");
-    let ended = "UPDATE terminal_session SET state = 'go', ending = 'lo', identity = NULL, state_since = (SELECT max(at) FROM change)
-         WHERE state = 'rl' AND id IN (SELECT i.id FROM resource_identity i JOIN strings n ON n.id = i.name WHERE n.s = ?1)";
-    assert_eq!(store.execute(ended, [name]), Ok(1));
+    let mut build = later_build(dir);
+    let terminal = build.record("terminal_session", name);
+    assert_eq!(build.column("terminal_session", &terminal, "state"), Value::Text("rl".into()), "it ran");
+    let ended = [("state", Cell::Text("go")), ("ending", Cell::Text("lo")), ("identity", Cell::Null), ("state_since", Cell::LastWrite)];
+    build.write("terminal_session", &terminal, &ended);
 }
 
 fn text<'a>(row: &'a Row, column: &str) -> &'a str {
@@ -218,14 +162,7 @@ async fn costs_that_record_alone(daemon: &TestDaemon, name: &str, other: &str, p
 
 /// The home holding convoy `name`'s record, as `daemon`'s store has it.
 fn home_of(daemon: &TestDaemon, name: &str) -> String {
-    let store = Connection::open(decided(&daemon.config_dir()).expect("the decided store")).expect("open the decided store");
-    let home = store.query_row(
-        "SELECT h.s FROM resource_identity i JOIN strings n ON n.id = i.name JOIN strings h ON h.id = i.home
-         JOIN convoy c ON c.id = i.id WHERE n.s = ?1",
-        [name],
-        |row| row.get(0),
-    );
-    home.expect("the convoy's home")
+    stored(&daemon.config_dir()).record("convoy", name).home
 }
 
 /// The project homed at `here` of the pair below.
@@ -298,10 +235,12 @@ async fn no_controller_tries_a_convoy_of_an_unreadable_vessel_again_on_time() {
     daemon.wait_convoy("the convoy under way", |convoy: &ConvoyRead| convoy.name() == elder && convoy.phase == ConvoyPhase::Active).await;
     let dir = daemon.config_dir();
     let stopped = daemon.stop().await;
-    let store = Connection::open(decided(&dir).expect("the decided store")).expect("open the decided store");
+    let mut build = later_build(&dir);
+    let vessels = build.records("vessel");
+    let [vessel] = &vessels[..] else { panic!("one vessel: {vessels:?}") };
     // No build writes a priority below 0.
-    assert_eq!(store.execute("UPDATE vessel SET priority = -1", []).expect("rewrite"), 1);
-    drop(store);
+    build.write("vessel", vessel, &[("priority", Cell::Int(-1))]);
+    drop(build);
     let daemon = stopped.start().await;
     let kinds: Vec<_> = unreadable(&daemon).await.into_iter().map(|[kind, _, column, _]| (kind, column)).collect();
     assert_eq!(kinds, [("Vessel".to_owned(), "priority".to_owned())]);
@@ -322,11 +261,7 @@ async fn an_unreadable_vessel_costs_the_crew_table_its_own_convoy_alone() {
     assert_eq!(daemon.rows("crew", "").await.len(), 2);
     let dir = daemon.config_dir();
     let stopped = daemon.stop().await;
-    let store = Connection::open(decided(&dir).expect("the decided store")).expect("open the decided store");
-    let one = "UPDATE vessel SET priority = -1 WHERE id = (SELECT i.id FROM resource_identity i JOIN strings n ON n.id = i.name
-               WHERE i.id IN (SELECT id FROM vessel) AND instr(n.s, ?1))";
-    assert_eq!(store.execute(one, [launch_of(&elder)]).expect("rewrite"), 1);
-    drop(store);
+    write(&dir, &elder, Later::VesselPriority);
     let daemon = stopped.start().await;
     let rows = daemon.rows("crew", "").await;
     assert!(rows.len() == 1 && text(&rows[0], "convoy").contains(launch_of(&other)), "{rows:?}");
@@ -425,7 +360,7 @@ async fn an_unreadable_message_costs_its_own_seat() {
     let dir = tempfile::tempdir().expect("tempdir");
     let open = || {
         let kinds = flotilla_provisioning::stored::decided_registry().expect("kinds");
-        let service = Arc::new(Service::open(&dir.path().join("decided.sqlite"), "home", kinds).expect("store"));
+        let service = Arc::new(Service::open(&dir.path().join("engine.sqlite"), "home", kinds).expect("store"));
         let reads = flotilla_read_surface::ResourceReads::new();
         reads.serve_in(NAMESPACE);
         let ports = open_ports(&service, "home", Arc::new(flotilla_store_testkit::PausedClock::start())).expect("ports");
@@ -441,13 +376,10 @@ async fn an_unreadable_message_costs_its_own_seat() {
         home.primitives().admit(name, &sent).await.expect("admitted");
     }
     drop((home, reads));
-    let store = Connection::open(dir.path().join("decided.sqlite")).expect("open the store");
-    let changed = store.execute(
-        "UPDATE message SET admitted_seq = -1 WHERE id IN (SELECT i.id FROM resource_identity i JOIN strings n ON n.id = i.name
-         WHERE n.s LIKE '%broken%')",
-        [],
-    );
-    assert_eq!(changed.expect("rewrite"), 1);
+    let mut build = LaterBuild::over(&dir.path().join("engine.sqlite"), flotilla_provisioning::stored::decided_registry().expect("kinds"));
+    let message = build.records("message").into_iter().find(|message| message.name.contains("broken")).expect("the message");
+    build.write("message", &message, &[("admitted_seq", Cell::Int(-1))]);
+    drop(build);
 
     let (home, _reads) = open();
     let seats = [broken.clone(), whole.clone()];
@@ -461,38 +393,41 @@ async fn an_unreadable_message_costs_its_own_seat() {
 /// A table whose first record is broken by a value no build writes in one of its columns (a code no
 /// build has, a number out of its field's range, or another kind's document), and whether the tasks
 /// that need the record say so again on their own tick.
-type Broken = (&'static str, &'static str, bool);
+type Broken = (&'static str, &'static str, Cell<'static>, bool);
 
 const TICKS: bool = true;
 const QUIET: bool = false;
-const DOCUMENT: &str = "(SELECT kinds FROM convoy LIMIT 1)";
+const LATER_CODE: Cell<'static> = Cell::Text("zz");
+const NEGATIVE: Cell<'static> = Cell::Int(-1);
+/// Stands for the document of a convoy's kinds, which is no other kind's.
+const DOCUMENT: Cell<'static> = Cell::Null;
 
 /// Each kind a home with a crew at work holds and that has such a value.
 const BROKEN: [Broken; 16] = [
-    ("agent_session", "state = 'zz'", QUIET),
+    ("agent_session", "state", LATER_CODE, QUIET),
     // Its retention stops until it reads, tried ten times.
-    ("artifact", "size = -1", TICKS),
-    ("checkout", "state = 'zz'", QUIET),
-    ("clone", "state = 'zz'", QUIET),
-    ("convoy", "priority = -1", QUIET),
-    ("environment", "state = 'zz'", QUIET),
-    ("environment_launch_facts", "configured_limits_cpus = -1", QUIET),
-    ("forge", "forge_kind = 'zz'", QUIET),
-    ("fulfilment_kind", "cost_class = 'zz'", QUIET),
-    ("host", "max_vessels = -1", QUIET),
-    ("person", "state = 'zz'", QUIET),
+    ("artifact", "size", NEGATIVE, TICKS),
+    ("checkout", "state", LATER_CODE, QUIET),
+    ("clone", "state", LATER_CODE, QUIET),
+    ("convoy", "priority", NEGATIVE, QUIET),
+    ("environment", "state", LATER_CODE, QUIET),
+    ("environment_launch_facts", "configured_limits_cpus", NEGATIVE, QUIET),
+    ("forge", "forge_kind", LATER_CODE, QUIET),
+    ("fulfilment_kind", "cost_class", LATER_CODE, QUIET),
+    ("host", "max_vessels", NEGATIVE, QUIET),
+    ("person", "state", LATER_CODE, QUIET),
     // A stall is told to the project's people at each check, once they are known.
-    ("project", "definition = ", TICKS),
-    ("repository", "spec = ", QUIET),
-    ("service", "state = 'zz'", QUIET),
-    ("terminal_session", "state = 'zz'", QUIET),
-    ("vessel", "priority = -1", QUIET),
+    ("project", "definition", DOCUMENT, TICKS),
+    ("repository", "spec", DOCUMENT, QUIET),
+    ("service", "state", LATER_CODE, QUIET),
+    ("terminal_session", "state", LATER_CODE, QUIET),
+    ("vessel", "priority", NEGATIVE, QUIET),
 ];
 
-/// A home with convoy `elder`'s crew at work stopped, the first record of `table` broken as `set`,
+/// A home with convoy `elder`'s crew at work stopped, the first record of `table` with `cell` in `column`,
 /// and the home started again. What it lists, serves and starts, and what it says as only time
 /// passes, is as the record alone being unreadable allows.
-async fn one_broken((table, set, ticks): Broken) {
+async fn one_broken((table, column, cell, ticks): Broken) {
     let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::WARN);
     let _captured = tracing::dispatcher::set_default(&dispatch);
     let daemon = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
@@ -506,18 +441,22 @@ async fn one_broken((table, set, ticks): Broken) {
     .expect("the crew's session");
     let dir = daemon.config_dir();
     let stopped = daemon.stop().await;
-    let store = Connection::open(decided(&dir).expect("the decided store")).expect("open the decided store");
-    let set = if set.ends_with("= ") { format!("{set}{DOCUMENT}") } else { set.to_owned() };
-    let broken = store.execute(&format!("UPDATE {table} SET {set} WHERE id = (SELECT min(id) FROM {table})"), []);
-    assert_eq!(broken, Ok(1), "{table}");
-    let name: String = store
-        .query_row(
-            &format!("SELECT n.s FROM resource_identity i JOIN strings n ON n.id = i.name WHERE i.id = (SELECT min(id) FROM {table})"),
-            [],
-            |row| row.get(0),
-        )
-        .expect("its name");
-    drop(store);
+    let mut build = later_build(&dir);
+    let cell = match cell {
+        Cell::Null => {
+            let convoy = build.record("convoy", &elder);
+            let Value::Object(kinds) = build.column("convoy", &convoy, "kinds") else { panic!("a convoy's kinds are a document") };
+            Cell::Document(kinds)
+        }
+        cell => cell,
+    };
+    let record = build.records(table).into_iter().next().unwrap_or_else(|| panic!("a {table} is stored"));
+    build.write(table, &record, &[(column, cell)]);
+    drop(build);
+    // The daemon starts from a snapshot holding it, and its own next one, which its end is checked
+    // from, holds it as it was.
+    later_build(&dir).snapshot();
+    let name = record.name;
 
     let daemon = stopped.start().await;
     let listed_now: Vec<_> = unreadable(&daemon).await.into_iter().map(|[_, name, ..]| name).collect();
@@ -609,76 +548,14 @@ async fn identified(daemon: &TestDaemon, convoy: &str) -> String {
 
 /// The states of the sessions of the coder's seat in `convoy`, as stored under `dir`.
 fn stored_sessions(dir: &std::path::Path, convoy: &str) -> Vec<String> {
-    let store = Connection::open(decided(dir).expect("the decided store")).expect("open the decided store");
-    let sql =
-        "SELECT s.state FROM agent_session s JOIN resource_identity i ON i.id = s.convoy JOIN strings n ON n.id = i.name WHERE n.s = ?1";
-    let mut sessions = store.prepare(sql).expect("query");
-    let states = sessions.query_map([convoy], |row| row.get(0)).expect("sessions");
-    states.collect::<Result<_, _>>().expect("states")
-}
-
-/// Writes `state` as the state of session `name` in the store under `dir`, and in its home's log, as
-/// a write to a store whose daemon runs does.
-fn repaired(dir: &std::path::Path, name: &str, state: &str) {
-    let mut store = Connection::open(decided(dir).expect("the decided store")).expect("open the decided store");
-    let store = store.transaction_with_behavior(TransactionBehavior::Immediate).expect("begin");
-    let (record, home, seq): (i64, i64, i64) = store
-        .query_row(
-            "SELECT i.id, i.home, i.seq FROM resource_identity i JOIN strings n ON n.id = i.name
-             JOIN agent_session s ON s.id = i.id WHERE n.s = ?1",
-            [name],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .expect("the session");
-    store.execute("UPDATE agent_session SET state = ?1 WHERE id = ?2", params![state, record]).expect("rewrite the row");
-    let last: i64 = store.query_row("SELECT last FROM home_sequence WHERE home = ?1", [home], |row| row.get(0)).expect("sequence");
-    // A state is written as one unit: its label with every column of its data.
-    let columns = [
-        "state",
-        "state_since",
-        "channel",
-        "activity",
-        "activity_since",
-        "activity_cause",
-        "stop_notice",
-        "stop_resets_at",
-        "harness",
-        "thread_id",
-        "reason",
-    ];
-    let sql = format!("SELECT {} FROM agent_session WHERE id = ?1", columns.join(", "));
-    let values = store
-        .query_row(&sql, [record], |row| {
-            let value = |(at, column): (usize, &&str)| {
-                let value = match row.get(at)? {
-                    rusqlite::types::Value::Null => return Ok(None),
-                    rusqlite::types::Value::Integer(number) => Value::Int(number),
-                    rusqlite::types::Value::Text(text) => Value::Text(text),
-                    other => panic!("{column}: {other:?}"),
-                };
-                Ok(Some(((*column).to_owned(), value)))
-            };
-            columns.iter().enumerate().filter_map(|column| value(column).transpose()).collect::<Result<BTreeMap<_, _>, _>>()
-        })
-        .expect("the state");
-    let effect = Effect { changes: vec![Change::State { row: Vec::new(), field: "state".into(), values }], ..Effect::default() };
-    store
-        .execute(
-            "INSERT INTO change (home, seq, writer, at)
-             SELECT home, ?2, writer, at FROM change WHERE home = ?1 ORDER BY seq DESC LIMIT 1",
-            params![home, last + 1],
-        )
-        .expect("change");
-    store
-        .execute(
-            "INSERT INTO log (home, home_seq, change, resource, prev_seq, cause, effect) VALUES (?1, ?2, ?3, ?4, ?5, 'edit', ?6)",
-            params![home, last + 2, last + 1, record, seq, effect.encode().expect("effect")],
-        )
-        .expect("log");
-    store.execute("UPDATE resource_identity SET seq = ?1 WHERE id = ?2", params![last + 2, record]).expect("identity");
-    store.execute("UPDATE agent_session SET version = ?1 WHERE id = ?2", params![last + 2, record]).expect("version");
-    store.execute("UPDATE home_sequence SET last = ?1 WHERE home = ?2", params![last + 2, home]).expect("sequence");
-    store.commit().expect("commit");
+    let mut build = stored(dir);
+    let mut sessions = build.records("agent_session");
+    sessions.retain(|session| matches!(build.column("agent_session", session, "convoy"), Value::Ref(of) if of.name == convoy));
+    let state = |session| match build.column("agent_session", session, "state") {
+        Value::Text(state) => state,
+        other => panic!("a session's state: {other:?}"),
+    };
+    sessions.iter().map(state).collect()
 }
 
 /// A host whose convoys `broken` and `whole` each have a crew at work, started again over a store in
@@ -716,8 +593,7 @@ impl OneUnread {
 
 // Behaviour (#5457): a running crew whose own host cannot read its session costs that crew's
 // messages alone. Every other crew there is given its messages, one launched since among them. The
-// crew's own wait, longer than a message to nobody would, and are given to it once each when the
-// store's next change shows the session readable, with no restart.
+// crew's own wait, longer than a message to nobody would.
 #[tokio::test(start_paused = true)]
 async fn a_crew_whose_session_does_not_read_holds_back_its_own_messages_alone() {
     let (logs, passes) = delivery_passes();
@@ -747,23 +623,11 @@ async fn a_crew_whose_session_does_not_read_holds_back_its_own_messages_alone() 
     assert_eq!(message_state(daemon, "to-broken").await, "Pending");
     host.is_kept().await;
     assert_eq!(daemon.counts().turns_received, turns + 2, "nothing is typed to the broken crew");
-
-    repaired(&daemon.config_dir(), &host.session, &host.was);
-    // The daemon follows its log on its own writes.
-    let last = started(daemon, "last").await;
-    received(daemon, "to-broken").await;
-    sent(daemon, "to-last", &last).await;
-    received(daemon, "to-last").await;
-    tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
-    assert_eq!(daemon.counts().turns_received, turns + 4, "each message is typed once");
-    assert_eq!(unreadable(daemon).await, [] as [[String; 4]; 0]);
-    // It carried on in the session it had, which this host ends as any other's.
-    daemon.wait_logged("agent_session", &host.session, "Ended").await;
-    assert_eq!(stored_sessions(&daemon.config_dir(), &host.broken).len(), 1, "no second session was made");
 }
 
 // Behaviour (#5457): the same crew's messages after a restart over the repaired record, as a build
-// that reads it makes: each is given once.
+// that reads it makes: each is given once, in the session the crew had, which this host then ends as
+// any other's. Only the home's own process writes its log, so nothing repairs a running one's.
 #[tokio::test(start_paused = true)]
 async fn messages_that_waited_for_an_unreadable_session_are_given_once_after_a_restart_that_reads_it() {
     let host = OneUnread::start().await;
@@ -779,4 +643,7 @@ async fn messages_that_waited_for_an_unreadable_session_are_given_once_after_a_r
     received(&daemon, "to-broken").await;
     tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
     assert_eq!(daemon.counts().turns_received, turns + 2, "each message is typed once");
+    assert_eq!(unreadable(&daemon).await, [] as [[String; 4]; 0]);
+    daemon.wait_logged("agent_session", &host.session, "Ended").await;
+    assert_eq!(stored_sessions(&daemon.config_dir(), &host.broken).len(), 1, "no second session was made");
 }

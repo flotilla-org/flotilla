@@ -1,14 +1,9 @@
 use std::{
     path::{Path, PathBuf},
-    sync::{mpsc, Arc},
-    time::Duration,
+    sync::Arc,
 };
 
-use flotilla_schema::Timestamp;
-use flotilla_schema_sqlite::{
-    stream::{Frame, Service},
-    StoreError, WalPolicy,
-};
+use flotilla_schema_sqlite::{stream::Service, LogOptions, StoreOptions, WalPolicy};
 
 use crate::fixtures::{addr, message, origin, registry};
 
@@ -20,7 +15,8 @@ fn policy() -> WalPolicy {
 
 fn open(dir: &Path) -> (Arc<Service>, PathBuf) {
     let path = dir.join("store.sqlite");
-    let service = Service::open_with_wal(&path, "home", registry(), policy()).expect("service");
+    let options = StoreOptions { log: LogOptions { wal: policy(), ..LogOptions::default() }, ..StoreOptions::default() };
+    let service = Service::open_with(&path, "home", registry(), options).expect("service");
     (Arc::new(service), dir.join("store.sqlite-wal"))
 }
 
@@ -56,32 +52,20 @@ fn the_log_shrinks_to_its_limit_once_a_burst_is_checkpointed() {
     assert!(log_bytes(&wal) <= LIMIT, "the log file is {} bytes, past its {LIMIT}-byte limit", log_bytes(&wal));
 }
 
-// A reader holding a read transaction (here a snapshot round whose consumer has not taken its
-// first frame) keeps every checkpoint from completing: the starved checkpoints are counted and
-// warned of, naming the readers. Once it ends its round, the next checkpoint completes and the
-// log shrinks back.
+// A reader holding a read transaction (here an operator's own connection to the file; no read of
+// the store holds one) keeps every checkpoint from completing: the starved checkpoints are counted
+// and warned of. Once it ends, the next checkpoint completes and the log shrinks back.
 #[test]
 fn a_held_reader_starves_checkpoints_until_it_ends() {
+    let (logging, logs) = flotilla_log_testkit::capture(tracing::Level::INFO);
+    let _logging = tracing::dispatcher::set_default(&logging);
     let dir = tempfile::tempdir().expect("dir");
     let (service, wal) = open(dir.path());
     burst(&service, "seed", 1);
-    let (entered, holding) = mpsc::channel();
-    let (release, released) = mpsc::channel::<()>();
-    let reader = Arc::clone(&service);
-    let round = std::thread::spawn(move || {
-        reader.serve(None, Timestamp(2), |bytes| {
-            if matches!(Frame::decode(bytes)?, Frame::Begin { .. }) {
-                entered.send(()).map_err(|_| StoreError::Stream("test gone".into()))?;
-                released.recv().map_err(|_| StoreError::Stream("test gone".into()))?;
-            }
-            Ok(())
-        })
-    });
-    holding.recv_timeout(Duration::from_secs(10)).expect("the round holds its read");
+    let reader = rusqlite::Connection::open(dir.path().join("store.sqlite")).expect("a connection of its own");
+    reader.execute_batch("BEGIN; SELECT count(*) FROM log;").expect("a held read");
     let before = service.wal();
 
-    let (logging, logs) = flotilla_log_testkit::capture(tracing::Level::INFO);
-    let _logging = tracing::dispatcher::set_default(&logging);
     for round in 0..4 {
         burst(&service, &format!("held-{round}"), 1000);
     }
@@ -90,11 +74,9 @@ fn a_held_reader_starves_checkpoints_until_it_ends() {
     assert_eq!(starved.complete, before.complete, "{starved:?}");
     assert!(starved.uncheckpointed > 0, "{starved:?}");
     assert!(log_bytes(&wal) > LIMIT, "the held log is {} bytes", log_bytes(&wal));
-    assert!(logs.text().contains("readers are holding the log"), "{}", logs.text());
-    assert!(logs.text().contains("serving round of `home` from a snapshot"), "the warning names the round: {}", logs.text());
+    assert!(logs.text().contains("another connection to the file is reading it"), "{}", logs.text());
 
-    release.send(()).expect("release");
-    round.join().expect("round").expect("served");
+    drop(reader);
     burst(&service, "released", 1);
     let released = service.wal();
     assert_eq!(released.uncheckpointed, 0, "{released:?}");

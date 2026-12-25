@@ -13,7 +13,6 @@ flotilla-schema-sqlite = {workspace = true}
 flotilla-state-machines = {workspace = true}
 futures = {workspace = true}
 imbl = {workspace = true}
-rusqlite = {workspace = true, default-features = true, features = ["bundled", "functions", "hooks"]}
 serde = {workspace = true, features = ["derive", "rc"]}
 tokio = {workspace = true, features = ["full"]}
 tracing = {workspace = true, default-features = true}
@@ -21,7 +20,9 @@ tracing = {workspace = true, default-features = true}
 [dev-dependencies]
 tokio = {workspace = true, features = ["full", "test-util"]}
 flotilla-quint-testkit = {workspace = true}
+flotilla-schema-sqlite-testkit = {workspace = true}
 hegeltest = {workspace = true}
+rusqlite = {workspace = true, default-features = true, features = ["bundled"]}
 serde_json = {workspace = true}
 tempfile = {workspace = true}
 

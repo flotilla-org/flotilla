@@ -5,7 +5,7 @@ captured from (`r1144/`, captured on feta on 2026-12-22). Each holds two parts:
 
 - `<Kind>.json`: the documents the daemon serves for each kind (`apiVersion`, `kind`, `spec`,
   `status`).
-- `store/<Kind>.json`: the decided store's resources (`decided.sqlite`), each as the replication
+- `store/<Kind>.json`: the engine store's resources (`engine.sqlite`), each as the replication
   feed a follower receives for it: its snapshot's named rows, every entry of it the store holds,
   and the changes they belong to, with each frozen, inline (`#[store(cbor)]`) and edge-argument
   CBOR document written as JSON. The format is `flotilla_provisioning_testkit::store_corpus`'s.
@@ -27,8 +27,8 @@ After each fleet roll, on a rolled fleet host with its daemon running, from a ch
 rolled build:
 
 ```sh
-sqlite3 STATE_DIR/decided.sqlite ".backup /tmp/decided-copy.sqlite"   # flotillad's --state-dir
-scripts/capture-stored-corpus r<release> --store /tmp/decided-copy.sqlite
+sqlite3 STATE_DIR/engine.sqlite ".backup /tmp/engine-copy.sqlite"   # flotillad's --state-dir
+scripts/capture-stored-corpus r<release> --store /tmp/engine-copy.sqlite
 ```
 
 The script asks the daemon which kinds it serves and lists each kind's records in every

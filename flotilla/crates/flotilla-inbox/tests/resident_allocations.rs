@@ -13,10 +13,8 @@ use std::{
 use flotilla_engine_store::store::{Store, StoreHandle};
 use flotilla_inbox::{sqlite::StoreLog, InboxBackend, Rules};
 use flotilla_inbox_testkit::{consumer, inbox, spec, Evidence, SessionPort, Supervisors};
-use flotilla_schema_sqlite::StoreOptions;
-use flotilla_state_machines::machines::message::MessageBody;
+use flotilla_state_machines::machines::message::{Message, MessageBody, MessageSpec};
 use futures::TryStreamExt;
-use rusqlite::Connection;
 
 struct LiveAllocator;
 static LIVE: AtomicIsize = AtomicIsize::new(0);
@@ -52,24 +50,44 @@ unsafe impl GlobalAlloc for LiveAllocator {
 #[global_allocator]
 static ALLOCATOR: LiveAllocator = LiveAllocator;
 
-// Behaviour: once the replica and fixed-size store caches are warm, another
-// equal block of open messages grows only by its budgeted Pending keys; values plateau.
+/// Message `n` of `block`, of the workload's size.
+fn message(block: usize, n: usize) -> MessageSpec {
+    let mut value = spec();
+    value.body = MessageBody::text(format!("{block}/{n}:{}", "x".repeat(2048))).expect("body");
+    value
+}
+
+/// What the store alone retains of one block of the workload's messages: it holds every record's
+/// rows in memory (#5081).
+fn retained_by_the_store() -> isize {
+    use flotilla_schema::{NewChange, State, Timestamp};
+    use flotilla_state_machines::{machines::message::MessageState, Resource, Version};
+    let mut store = Store::in_memory("test", flotilla_state_machines::kinds().expect("registry")).expect("store");
+    let mut retained = Vec::new();
+    for block in 0..3 {
+        for n in 0..32 {
+            let value = message(block, n);
+            let name = flotilla_inbox::keyed_name(&inbox(), &value.sender, &format!("{block}/{n}")).expect("message address");
+            let record = Resource::<Message>::stored(&name, value, State::new(MessageState::Pending, Timestamp(10)), Version(0));
+            let mut write = store.write().expect("write");
+            write.insert(&name, &record, &NewChange::new("test", Timestamp(10))).expect("insert");
+            write.commit().expect("commit");
+        }
+        retained.push(LIVE.load(Ordering::SeqCst));
+    }
+    retained[2] - retained[1]
+}
+
+// Behaviour: once the replica is warm, another equal block of open messages grows the inbox, beyond
+// what the store itself holds of them, only by its budgeted Pending keys; values plateau.
 // This fixed workload measures allocation/rate behavior, not gate logic.
 #[tokio::test(flavor = "current_thread")]
 async fn bounded_resident_allocation_workload() {
     calibrate();
+    let stored = retained_by_the_store();
     const BUDGET: usize = 32 * 1024;
-    // Small, explicitly bounded source caches isolate the replica plateau.
-    // Production Store defaults have the same two-generation policy at 65,536.
-    let store = Arc::new(StoreHandle::new(
-        Store::open_with(
-            Connection::open_in_memory().expect("db"),
-            "test",
-            flotilla_state_machines::kinds().expect("registry"),
-            StoreOptions { string_cache: 8, identity_cache: 8, ..StoreOptions::default() },
-        )
-        .expect("store"),
-    ));
+    let store = Store::in_memory("test", flotilla_state_machines::kinds().expect("registry")).expect("store");
+    let store = Arc::new(StoreHandle::new(store));
     let evidence = Arc::new(Evidence::default());
     let log = CountingLog::new(store.clone());
     let backend = SqliteInbox::open_with_budget("test", log.clone(), evidence, Arc::new(Supervisors), BUDGET).expect("open");
@@ -78,9 +96,7 @@ async fn bounded_resident_allocation_workload() {
     let mut retained = Vec::new();
     for block in 0..3 {
         for n in 0..32 {
-            let mut value = spec();
-            value.body = MessageBody::text(format!("{block}/{n}:{}", "x".repeat(2048))).expect("body");
-            backend.enqueue(value).await.expect("enqueue");
+            backend.enqueue(message(block, n)).await.expect("enqueue");
         }
         let residency = backend.residency_blocking();
         assert!(residency.accounted_bytes <= BUDGET, "{residency:?}");
@@ -88,7 +104,7 @@ async fn bounded_resident_allocation_workload() {
         retained.push(LIVE.load(Ordering::SeqCst));
         eprintln!("messages={} retained_rust_bytes={} residency={residency:?}", (block + 1) * 32, retained[block]);
     }
-    assert!(retained[2] - retained[1] < BUDGET as isize, "resident allocations plateau: {retained:?}");
+    assert!(retained[2] - retained[1] - stored < BUDGET as isize, "resident allocations plateau: {retained:?}, the store's {stored}");
     log.reset_read_counts();
     let mut pending = backend.pending(&inbox(), &consumer("a"), &Rules::default()).await.expect("pending");
     let mut count = 0;

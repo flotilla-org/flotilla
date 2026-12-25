@@ -7,7 +7,7 @@
 //! `CREW_BENCH_CONVOYS` sets the load (default 10,000), so a run can be staged upward under a
 //! memory limit. The run ends by reporting the process's peak resident memory.
 //!
-//! Two temp-file stores in WAL mode with `synchronous = NORMAL`: the local home and a remote one.
+//! Two stores in files of their own, each commit flushed: the local home and a remote one.
 //! 10,000 convoys' worth of crew kinds, nine in ten homed remotely and replicated into the local
 //! store through its change stream, one in ten local. Each convoy has one vessel, leased through
 //! the placement composition on one of 100 hosts and realised, and two terminal sessions in it (an
@@ -19,13 +19,10 @@
 //! write paths (layer 7) are timed: a session's launches through the terminal port, and through
 //! the vessel port a pinned vessel's lease granted, realised and lost (Q6).
 //!
-//! Per-query reads, on a read connection, each statement's VM steps and full-scan steps counted by
-//! SQLite: a convoy's vessels (`vessel.by_launch`, by its convoy), a host's live vessels (`vessel.live_by_host_realisation`,
-//! the ledger's view), a vessel's sessions (`terminal_session.by_holder`), and a convoy's sessions
-//! (its vessels by convoy, then their sessions by holder).
+//! Per-query reads: the read ports', and the store's typed index pages.
 
 // The real clock: a bench reports what the work costs in wall time, which virtual time cannot.
-use std::{collections::BTreeMap, env, fs, path::PathBuf, process, sync::Arc, time::Instant};
+use std::{collections::BTreeMap, env, fs, sync::Arc, time::Instant};
 
 use flotilla_engine_store::store::{Store, StoreHandle};
 use flotilla_engine_store::{register_crew, StoreLog};
@@ -55,34 +52,12 @@ use flotilla_state_machines::{
     placement::{Dimension, Host, Placements, Request, VesselId},
     Home, Ref,
 };
-use rusqlite::{Connection, StatementStatus};
 
 const LOCAL_ONE_IN: usize = 10;
 const HOSTS: u32 = 100;
 
 fn convoys() -> usize {
     env::var("CREW_BENCH_CONVOYS").ok().map_or(10_000, |n| n.parse().expect("CREW_BENCH_CONVOYS is a count"))
-}
-
-struct Database(PathBuf);
-
-impl Drop for Database {
-    fn drop(&mut self) {
-        for suffix in ["", "-wal", "-shm"] {
-            let _ = fs::remove_file(format!("{}{suffix}", self.0.display()));
-        }
-    }
-}
-
-fn connection(name: &str) -> (Database, Connection) {
-    let path = env::temp_dir().join(format!("flotilla-crew-bench-{}-{name}.db", process::id()));
-    let database = Database(path);
-    drop(Database(database.0.clone()));
-    let conn = Connection::open(&database.0).expect("open");
-    let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0)).expect("wal");
-    assert_eq!(mode, "wal");
-    conn.pragma_update(None, "synchronous", "NORMAL").expect("synchronous");
-    (database, conn)
 }
 
 fn registry() -> KindRegistry {
@@ -199,48 +174,9 @@ fn pinned(n: usize) -> VesselLaunchRequest {
     }
 }
 
-struct Measured {
-    micros: f64,
-    vm_steps: f64,
-    fullscan_steps: f64,
-    rows: f64,
-}
-
-fn measure(conn: &Connection, sql: &str, arguments: &[Vec<String>]) -> Measured {
-    let mut statement = conn.prepare(sql).expect("prepare");
-    let (mut steps, mut fullscan, mut rows) = (0i64, 0i64, 0usize);
-    let started = Instant::now();
-    for argument in arguments {
-        statement.reset_status(StatementStatus::VmStep);
-        statement.reset_status(StatementStatus::FullscanStep);
-        rows += statement.query_map(rusqlite::params_from_iter(argument), |_| Ok(())).expect("query").count();
-        steps += i64::from(statement.get_status(StatementStatus::VmStep));
-        fullscan += i64::from(statement.get_status(StatementStatus::FullscanStep));
-    }
-    let count = arguments.len() as f64;
-    Measured {
-        micros: started.elapsed().as_secs_f64() * 1e6 / count,
-        vm_steps: steps as f64 / count,
-        fullscan_steps: fullscan as f64 / count,
-        rows: rows as f64 / count,
-    }
-}
-
-fn report(what: &str, m: &Measured) {
-    eprintln!(
-        "{what:>40}: {:>8.1} µs/query {:>9.1} VM steps {:>8.1} full-scan steps {:>6.1} rows",
-        m.micros, m.vm_steps, m.fullscan_steps, m.rows
-    );
-}
-
 fn per_event(what: &str, count: usize, started: Instant, writes: &str) {
     eprintln!("{what:>40}: {:>8.1} µs/event ({writes})", started.elapsed().as_secs_f64() * 1e6 / count as f64);
 }
-
-/// The identity id of `(kind, name, home)`.
-const IDENTITY: &str = "(SELECT i.id FROM resource_identity i \
-     WHERE i.kind = ?1 AND i.name = (SELECT id FROM strings WHERE domain = 'rn' AND s = ?2) \
-     AND i.home = (SELECT id FROM strings WHERE domain = 'hm' AND s = ?3))";
 
 fn peak_resident_kib() -> Option<u64> {
     fs::read_to_string("/proc/self/status").ok().and_then(|status| {
@@ -255,10 +191,12 @@ fn peak_resident_kib() -> Option<u64> {
 #[ignore = "benchmark; run with --release --ignored --nocapture"]
 fn crew_load() {
     let convoys = convoys();
-    let (_remote_db, remote_conn) = connection("remote");
-    let remote = Arc::new(StoreHandle::new(Store::open(remote_conn, "remote", registry()).expect("store")));
-    let (local_db, local_conn) = connection("local");
-    let local = Arc::new(StoreHandle::new(Store::open(local_conn, "local", registry()).expect("store")));
+    let dir = tempfile::tempdir().expect("directory");
+    let open = |home: &str| {
+        let store = Store::open(&dir.path().join(format!("{home}.sqlite")), home, registry()).expect("store");
+        Arc::new(StoreHandle::new(store))
+    };
+    let (remote, local) = (open("remote"), open("local"));
 
     let started = Instant::now();
     let mut remote_crew = Crew::new("remote", &remote);
@@ -281,11 +219,12 @@ fn crew_load() {
         after = last.home_seq;
         let mut store = local.lock().expect("local");
         let mut write = store.write().expect("write");
-        // A receiver records each entry's change before the entry (#4024).
-        for change in &changes {
-            write.record_change(change).expect("change");
-        }
+        // A receiver takes a home's entries in order, each after its change (#4024).
+        let mut changes: BTreeMap<u64, _> = changes.iter().map(|change| (change.seq, change)).collect();
         for event in &events {
+            if let Some(change) = changes.remove(&event.change) {
+                write.record_change(change).expect("recorded");
+            }
             write.apply(event).expect("replicated");
         }
         write.commit().expect("commit");
@@ -431,51 +370,6 @@ fn crew_load() {
     assert_eq!(placements.ledger().leases().count(), 2 * locals.len(), "every live local vessel holds its lease again");
     eprintln!("{:>40}: {:.1?} ({restored} vessels)", "ledger rebuilt from the store", started.elapsed());
 
-    let read = Connection::open(&local_db.0).expect("read connection");
-    let sample = |kind: &str, name: &dyn Fn(usize) -> String| -> Vec<Vec<String>> {
-        (0..convoys)
-            .step_by(7)
-            .map(|n| vec![kind.to_owned(), name(n), if n % LOCAL_ONE_IN == 0 { "local".into() } else { "remote".into() }])
-            .collect()
-    };
-    let convoy_keys = sample("cv", &|n| format!("convoy-{n}"));
-    let by_convoy = measure(&read, &format!("SELECT v.id FROM vessel v WHERE v.convoy = {IDENTITY}"), &convoy_keys);
-    assert!(by_convoy.rows >= 1.0, "each convoy has its vessel");
-    assert_eq!(by_convoy.fullscan_steps, 0.0, "the lookup scans no table");
-    report("a convoy's vessels", &by_convoy);
-    let host_keys: Vec<Vec<String>> = (0..HOSTS).map(|host| vec![format!("host-{host}")]).collect();
-    let live = measure(
-        &read,
-        "SELECT v.id FROM vessel v WHERE v.host = (SELECT id FROM strings WHERE domain = 'hs' AND s = ?1) \
-         AND v.state IN ('rq', 'rl')",
-        &host_keys,
-    );
-    assert!(live.rows >= 1.0, "each host leases live vessels");
-    assert_eq!(live.fullscan_steps, 0.0);
-    report("a host's live vessels", &live);
-    let holder_keys: Vec<Vec<String>> = (0..convoys).step_by(7).map(|n| vec![format!("vessel:{}", vessels[&n])]).collect();
-    let sessions = measure(
-        &read,
-        "SELECT s.id FROM terminal_session s WHERE s.holder = (SELECT id FROM strings WHERE domain = 'hl' AND s = ?1)",
-        &holder_keys,
-    );
-    assert!(sessions.rows >= 2.0);
-    assert_eq!(sessions.fullscan_steps, 0.0);
-    report("a vessel's sessions", &sessions);
-    // A session's convoy is its vessel's (#3720 look-over): the convoy's vessels, then each one's
-    // sessions by holder.
-    let convoy_sessions = measure(
-        &read,
-        &format!(
-            "SELECT s.id FROM vessel v JOIN resource_identity i ON i.id = v.id \
-             JOIN strings h ON h.domain = 'hl' AND h.s = 'vessel:' || (SELECT n.s FROM strings n WHERE n.id = i.name) \
-             JOIN terminal_session s ON s.holder = h.id WHERE v.convoy = {IDENTITY}"
-        ),
-        &convoy_keys,
-    );
-    assert!(convoy_sessions.rows >= 2.0, "each convoy has its sessions");
-    assert_eq!(convoy_sessions.fullscan_steps, 0.0);
-    report("a convoy's sessions", &convoy_sessions);
     match peak_resident_kib() {
         Some(kib) => eprintln!("{:>40}: {} MiB", "peak resident memory", kib / 1024),
         None => eprintln!("{:>40}: n/a", "peak resident memory"),

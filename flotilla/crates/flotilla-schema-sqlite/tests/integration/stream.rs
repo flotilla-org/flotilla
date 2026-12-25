@@ -1,15 +1,15 @@
-use flotilla_schema::{Code, Kind, Timestamp};
+use flotilla_schema::{engine::EntryLog, Code, Kind, Timestamp};
 use flotilla_schema_sqlite::{
     stream::{self, Follower, Frame, Received, Watermark},
-    Store, StoreError,
+    Store, StoreError, StoreHandle, StoreOptions,
 };
 use hegel::generators as gs;
-use rusqlite::Connection;
 
+use crate::engine_state::{earlier, earlier_kinds, later, later_kinds};
 use crate::fixtures::{addr, message, origin, registry, Message, Resource};
 
 fn store(home: &str) -> Store {
-    Store::open(Connection::open_in_memory().expect("memory"), home, registry()).expect("store")
+    Store::in_memory(home, registry()).expect("store")
 }
 fn insert(store: &mut Store, name: &str) -> flotilla_schema_sqlite::Stamp {
     let mut write = store.write().expect("write");
@@ -75,8 +75,8 @@ fn a_round_reports_its_snapshot_and_the_entries_it_applied() {
     assert_eq!(sync(&mut a, &mut b, Some(2), 3).expect("again"), Received { snapshot: false, applied: 0 });
 }
 
-// Expunge removes history and advances its floor in the same transaction. Rollback restores
-// both. A cursor below the committed floor receives a fresh snapshot, clearing stale bodies.
+// The floor rises, and an expunged record's entries go, once every snapshot kept is past the
+// expunge; an expunge rolled back moves neither. A cursor below the committed floor receives a fresh snapshot, clearing stale bodies.
 #[test]
 fn expunge_floor_rollback_and_fresh_snapshot() {
     let mut a = store("a");
@@ -95,8 +95,11 @@ fn expunge_floor_rollback_and_fresh_snapshot() {
     let mut write = a.write().expect("write");
     write.expunge::<Resource<Message>>(old.id, &origin()).expect("expunge");
     write.commit().expect("commit");
-    assert_eq!(a.read().expect("read").resume_floor("a").expect("floor"), 4);
+    insert(&mut a, "first");
+    a.snapshot_now().expect("snapshot");
     let new = insert(&mut a, "new");
+    a.snapshot_now().expect("snapshot");
+    assert_eq!(a.read().expect("read").resume_floor("a").expect("floor"), 5, "just before the expunge");
     sync(&mut a, &mut b, Some(1), 4).expect("resnapshot");
     assert_eq!(mark(&mut b, "a").applied_through, Timestamp(100), "resnapshot cannot regress applied time");
     assert!(b.read().expect("read").resolve(Resource::<Message>::CODE, "old", "a").expect("identity").is_none());
@@ -140,7 +143,7 @@ fn stalled_stream_and_invalid_watermarks_do_not_advance() {
         write.advance_watermark("a", Watermark { home_seq: 2, applied_through: Timestamp(20) }).expect("pending mark");
     }
     assert_eq!(b.applied_watermark("a").applied_through, Timestamp(12), "rolled-back marks never reach resident gate inputs");
-    let b = Store::open(b.into_connection(), "b", registry()).expect("restart");
+    let b = b.restarted("b", registry(), StoreOptions::default()).expect("restart");
     // A keepalive alone is heard in memory only: a restart reads the heard time of the last
     // round that wrote, the snapshot's.
     assert_eq!(b.applied_watermark("a").applied_through, Timestamp(10), "startup rebuilds committed resident inputs");
@@ -184,7 +187,7 @@ fn a_keepalive_alone_is_heard_without_a_commit() {
     sync(&mut a, &mut b, Some(2), 13).expect("tail");
     assert_eq!(b.applied_watermark("a").applied_through, Timestamp(13));
     assert_eq!((commits.load(Ordering::SeqCst), heard.load(Ordering::SeqCst)), (1, 1), "a round that writes commits its heard time");
-    let b = Store::open(b.into_connection(), "b", registry()).expect("restart");
+    let b = b.restarted("b", registry(), StoreOptions::default()).expect("restart");
     assert_eq!(b.applied_watermark("a"), Watermark { home_seq: 4, applied_through: Timestamp(13) }, "a written round persists both");
 }
 
@@ -274,23 +277,24 @@ fn snapshot_frames_preserve_all_kind_shapes(tc: hegel::TestCase) {
     }
 }
 
-// A stored maximum sequence is not proof of a complete prefix: direct per-resource apply
-// can see an independent resource's later event first. Gate progress must refuse the hole.
+// A home's log is taken in order: an entry past the next is refused, so what is held is always a
+// complete prefix, and the watermark moves only as far as that.
 #[test]
-fn watermark_rejects_holes_even_when_later_rows_are_stored() {
+fn a_hole_in_a_homes_log_is_refused() {
     let mut a = store("a");
     let mut b = store("b");
     insert(&mut a, "one");
     insert(&mut a, "two");
-    insert(&mut a, "three");
     let events = a.read().expect("read").changes_since("a", 0, 10).expect("events");
     let mut write = b.write().expect("write");
-    crate::fixtures::carry_changes(&mut a, &mut write, &events[2..]);
-    write.apply(&events[2]).expect("independent resource");
-    assert!(write.advance_watermark("a", Watermark { home_seq: events[2].home_seq, applied_through: Timestamp(1) }).is_err());
-    assert!(write.advance_watermark("a", Watermark { home_seq: 1, applied_through: Timestamp(1) }).is_err());
-    write.commit().expect("commit rows only");
-    assert_eq!(b.applied_watermark("a"), Watermark::ZERO);
+    let skipped = crate::fixtures::carry(&mut a, &mut write, &events[1]);
+    assert!(matches!(skipped, Err(StoreError::Stream(_))), "{skipped:?}");
+    crate::fixtures::carry(&mut a, &mut write, &events[0]).expect("in order");
+    let mark = |home_seq| Watermark { home_seq, applied_through: Timestamp(1) };
+    assert!(write.advance_watermark("a", mark(events[0].home_seq)).is_err(), "each position in turn");
+    assert!(write.advance_watermark("a", mark(1)).is_ok());
+    assert!(write.advance_watermark("a", mark(events[0].home_seq)).is_ok());
+    assert!(write.advance_watermark("a", mark(events[0].home_seq + 1)).is_err(), "past what is held");
 }
 
 // A snapshot larger than an identity page/cache journal still installs atomically and can
@@ -306,7 +310,7 @@ fn large_snapshot_crosses_identity_pages_and_cache_bounds() {
     }
     write.commit().expect("commit");
     sync(&mut a, &mut b, None, 10).expect("large snapshot");
-    let mut b = Store::open(b.into_connection(), "b", registry()).expect("restart");
+    let mut b = b.restarted("b", registry(), StoreOptions::default()).expect("restart");
     assert_eq!(b.applied_watermark("a").home_seq, 6000, "each insert's change and entry");
     for index in [0, 1023, 1024, 2048, 2999] {
         assert!(present(&mut b, "a", &format!("m{index}")));
@@ -478,8 +482,8 @@ struct GrowingSnapshot {
 fn oversized_resource_uses_chunks_and_restores_atomically() {
     let mut kinds = flotilla_schema::KindRegistry::new();
     kinds.register::<GrowingSnapshot>().unwrap();
-    let mut a = Store::open(Connection::open_in_memory().unwrap(), "a", kinds.clone()).unwrap();
-    let mut b = Store::open(Connection::open_in_memory().unwrap(), "b", kinds).unwrap();
+    let mut a = Store::in_memory("a", kinds.clone()).unwrap();
+    let mut b = Store::in_memory("b", kinds).unwrap();
     let mut write = a.write().unwrap();
     let stamp = write.insert("large", &GrowingSnapshot { entries: Default::default() }, &origin()).unwrap();
     write.commit().unwrap();
@@ -593,4 +597,123 @@ fn a_change_recorded_again_with_other_content_is_refused() {
     assert!(matches!(refused, Err(StoreError::MalformedEvent(flotilla_schema_sqlite::Malformed::ChangeMismatch { .. }))), "{refused:?}");
     write.commit().expect("commit");
     assert_eq!(b.read().expect("read").change("a", held.seq).expect("read"), Some(held));
+}
+
+// Behaviour (#4708): a home forgotten leaves nothing: no record, entry, position or time heard, at
+// once and after a restart, also one from snapshots taken before it went, while the other homes
+// keep theirs. The host's own home is not forgotten. Followed again, it begins with a full copy.
+#[test]
+fn a_forgotten_home_leaves_nothing_and_can_be_followed_again() {
+    let (mut a, mut b, mut here) = (store("a"), store("b"), store("here"));
+    insert(&mut a, "a1");
+    insert(&mut b, "b1");
+    insert(&mut here, "own");
+    sync(&mut a, &mut here, None, 1).expect("a's snapshot");
+    sync(&mut b, &mut here, None, 1).expect("b's snapshot");
+    insert(&mut a, "a2");
+    sync(&mut a, &mut here, Some(2), 2).expect("a's tail");
+    here.snapshot_now().expect("snapshots");
+    let mut write = here.write().expect("write");
+    assert!(matches!(write.forget("here"), Err(StoreError::OwnHome { .. })));
+    write.forget("a").expect("forget");
+    write.commit().expect("commit");
+    for restarted in [false, true] {
+        if restarted {
+            here = here.restarted("here", registry(), StoreOptions::default()).expect("restart");
+        }
+        assert!(!present(&mut here, "a", "a1") && !present(&mut here, "a", "a2"), "restarted: {restarted}");
+        assert_eq!(mark(&mut here, "a"), Watermark::ZERO, "restarted: {restarted}");
+        let mut read = here.read().expect("read");
+        assert_eq!(read.last_sequence("a").expect("position"), 0, "restarted: {restarted}");
+        assert_eq!(read.changes_since("a", 0, 10).expect("entries"), [], "restarted: {restarted}");
+        assert!(present(&mut here, "b", "b1") && present(&mut here, "here", "own"), "restarted: {restarted}");
+    }
+    assert_eq!(sync(&mut a, &mut here, None, 3).expect("a full copy"), Received { snapshot: true, applied: 0 });
+    assert!(present(&mut here, "a", "a1") && present(&mut here, "a", "a2"));
+}
+
+// Behaviour (#5081): a host that meets a kind it does not know in a home's log keeps that log's last
+// snapshot, which it can start from, and takes no new one, also once restarted; its own log's go on.
+// The build that knows the kind then reads what came meanwhile, and takes one.
+#[test]
+fn a_home_sending_an_unknown_kind_keeps_its_last_snapshot() {
+    let mut a = Store::in_memory("a", later_kinds()).expect("a later build");
+    let mut here = Store::in_memory("here", earlier_kinds()).expect("an earlier build");
+    let pass = |gate: Option<&str>| later::Pass { holder: "bo".into(), gate: gate.map(str::to_owned) };
+    let put = |store: &mut Store, name: &str, note: bool| {
+        let mut write = store.write().expect("write");
+        match note {
+            true => write.insert(name, &later::Note { body: "a note".into() }, &origin()),
+            false => write.insert(name, &pass(None), &origin()),
+        }
+        .expect("insert");
+        write.commit().expect("commit");
+    };
+    put(&mut a, "p1", false);
+    sync(&mut a, &mut here, None, 1).expect("a full copy");
+    put(&mut a, "n1", true);
+    put(&mut a, "p2", false);
+    sync(&mut a, &mut here, Some(2), 2).expect("its tail");
+    for restarted in [false, true] {
+        if restarted {
+            here = here.restarted("here", earlier_kinds(), StoreOptions::default()).expect("restart");
+            let started = here.started().iter().find(|log| log.log == "a").expect("a's log");
+            assert_eq!(started.snapshot, Some(2), "it starts from the copy");
+        }
+        let mut write = here.write().expect("write");
+        write.insert(if restarted { "own-2" } else { "own-1" }, &earlier::Pass { holder: "cy".into() }, &origin()).expect("insert");
+        write.commit().expect("commit");
+        let taken: Vec<_> = here.snapshot_now().expect("snapshots").into_iter().map(|saved| saved.info.log).collect();
+        assert_eq!(taken, ["here"], "restarted: {restarted}");
+        assert_eq!(here.read().expect("read").last_sequence("a").expect("position"), 6, "it follows on past the note");
+    }
+    let mut here = here.restarted("here", later_kinds(), StoreOptions::default()).expect("the later build");
+    let mut read = here.read().expect("read");
+    let id = read.resolve(later::Note::CODE, "n1", "a").expect("resolve").expect("the note");
+    assert_eq!(read.load::<later::Note>(id).expect("load").expect("held").value.body, "a note");
+    assert!(here.snapshot_now().expect("snapshots").iter().any(|saved| saved.info.log == "a"));
+}
+
+// Behaviour: a document collection that begins while a full copy waits for the disk leaves the
+// documents the copy names, though nothing else does: the copy's records read once it is there.
+// What no record names goes with the next collection.
+#[test]
+fn a_collection_leaves_what_a_waiting_full_copy_names() {
+    let mut a = store("a");
+    insert(&mut a, "a1");
+    let handle = StoreHandle::new(store("here"));
+    let copy = |a: &mut Store| sync(a, &mut handle.lock().expect("lock"), None, 1).expect("a full copy");
+    copy(&mut a);
+    let forget = || {
+        let mut here = handle.lock().expect("lock");
+        let mut write = here.write().expect("write");
+        write.forget("a").expect("forget");
+        write.commit().expect("commit");
+    };
+    forget();
+    let unlinked = || handle.reader().expect("reader").log().unlinked_documents().expect("documents").len();
+    assert!(unlinked() > 0, "the forgotten home's documents are still there, named by nothing");
+    std::thread::scope(|scope| {
+        let (began, begun) = std::sync::mpsc::channel();
+        let (handle, a) = (&handle, &mut a);
+        handle.reader().expect("reader").between_commits(|| {
+            scope.spawn(move || {
+                let mut here = handle.lock().expect("lock");
+                began.send(()).expect("begun");
+                sync(a, &mut here, None, 2).expect("a full copy");
+            });
+            begun.recv().expect("the copy begins");
+            // Its turn is free again once it is queued.
+            drop(handle.lock().expect("lock"));
+            scope.spawn(move || handle.reader().expect("reader").snapshot_now().expect("a collection"));
+            // Time for the collection to decide what goes.
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        });
+    });
+    let mut here = handle.reader().expect("reader");
+    assert!(present(&mut here, "a", "a1"), "the copy's record reads");
+    drop(here);
+    forget();
+    handle.reader().expect("reader").snapshot_now().expect("a collection");
+    assert_eq!(unlinked(), 0, "what nothing names is collected");
 }

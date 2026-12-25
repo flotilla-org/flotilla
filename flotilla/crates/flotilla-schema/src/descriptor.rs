@@ -105,7 +105,7 @@ pub struct Table {
     /// enclosing it in its parent row): a log entry written under one still names this table.
     pub field_aliases: Vec<String>,
     /// Columns an earlier generation stored that this one no longer declares (ADR 0047 N→N+1):
-    /// opening rebuilds a table holding one without it, and a log entry naming one drops it.
+    /// a snapshot or a log entry naming one drops it.
     /// Set by [`crate::KindRegistry::retire_columns`], with a note of when it can go.
     pub retired: Vec<String>,
     /// Earlier names of columns, as `(old, current)`: a renamed field's columns keep their
