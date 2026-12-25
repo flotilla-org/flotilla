@@ -773,10 +773,10 @@ mod tests {
             let size = Size { cpus: 1.0, memory_bytes: GIB, disk_bytes: Some(4 * GIB) };
             let prepare = PrepareRequest {
                 image_digest: digest.clone(),
-                platform: None,
+                platform: Some(platform()),
                 size: size.clone(),
-                route: None,
-                tools_digest: "tools".into(),
+                route: Some(ImageRouteKind::RegistryPull),
+                tools_digest: digest.clone(),
                 image_pull: Some(RegistryCredential { username: "bot".into(), secret: Secret::new("pull") }),
             };
             let prepared = configure(ownership, json!({}), script.clone()).await.unwrap().prepare(prepare, &key()).await.unwrap();
