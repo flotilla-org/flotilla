@@ -1,0 +1,23 @@
+[package]
+name = "prism-fathom"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[features]
+default = []
+school-audit = []
+pass-timing = ["prism-world/pass-timing"]
+
+[dependencies]
+prism-world = { path = "../world" }
+wgpu = { version = "=31.0.1", default-features = false, features = ["metal", "std", "wgsl"] }
+glam = { version = "0.33", features = ["bytemuck"] }
+bytemuck = { version = "1", features = ["derive"] }
+
+# Offscreen examples and tests own the adapter. Embedding hosts choose theirs.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+wgpu = { version = "=31.0.1", default-features = false, features = ["vulkan"] }
+
+[dev-dependencies]
+prism-capture = { path = "../capture" }

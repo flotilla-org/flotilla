@@ -71,6 +71,10 @@
 #include "uishell/uishell_logical_state.h"
 
 //- rjf: [c]
+#if OS_MAC && defined(WHEELHOUSE_JACKSTAY)
+internal B32 uishell_ambient_capture(void);
+#define MAC_PREPARE_ENVIRONMENT uishell_ambient_capture
+#endif
 #include "base/base_inc.c"
 #include "win32/win32_inc.c"
 #include "artifact_cache/artifact_cache.c"
@@ -106,6 +110,7 @@
 #include "uishell/uishell_rich_text.c"
 #include "uishell/uishell_agent_documents.c"
 #include "uishell/uishell_jackstay.c"
+#include "uishell/uishell_ambient.c"
 #include "shell/shell_inc.c"
 #include "uishell/uishell_capture.c"
 #include "uishell/uishell_automation.c"
@@ -177,6 +182,7 @@ frame(void)
   // session cleanup without building another frame from that retired state.
   // SIGTERM, SIGINT or SIGHUP quit as Exit does, so the Dashboard's
   // connectors are stopped below entry_point's loop (quit.rs).
+  U64 ambient_frame = rd_state->frame_index;
   local_persist B32 quit_signalled = 0;
   if(!rd_state->quit && !quit_signalled && wheelhouse_quit_signalled())
   {
@@ -215,7 +221,8 @@ frame(void)
     uishell_overview_benchmark_end();
   }
   uishell_jackstay_tick(0,rd_state->quit);
-  return rd_state->quit && !uishell_jackstay_pending();
+  B32 ambient_pending = uishell_ambient_end(ambient_frame, rd_state->quit);
+  return rd_state->quit && !ambient_pending && !uishell_jackstay_pending();
 }
 
 // The user's automation setting (`automation: off | observe | full`),

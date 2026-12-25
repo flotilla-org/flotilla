@@ -1695,6 +1695,10 @@ main(int argc, char **argv)
     pthread_mutex_init(&mac_state.entity_mutex, 0);
     atexit(mac_ipc_name_node_cleanup);
 
+#if defined(MAC_PREPARE_ENVIRONMENT)
+    if(!MAC_PREPARE_ENVIRONMENT()) { return 1; }
+#endif
+
     // cache default environment
     {
       U64 env_count = 0;

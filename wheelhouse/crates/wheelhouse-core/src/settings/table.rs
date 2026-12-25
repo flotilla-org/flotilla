@@ -47,6 +47,7 @@ Scope { name: "user", inherits: None, settings: &[
     switch("overlay_scrollbars", true).label("Overlay Scroll Bars").about("Draws thin scroll bars that float over content and fade out when idle, instead of the classic gutter scroll bars."),
     text("look", Some("cards")).label("Look").about("The shape of the window, apart from the theme's colors: cards, rounded panels with gaps on a ground of their own; classic, flush panels with lines between them. It sets what Panel Ground, Panel Corner Radius, Panel Gap, Panel Border, Rounded Corner Amount, Tab Style, Row Padding and Section Padding are when they aren't set."),
     switch("panel_ground", false).label("Panel Ground").about("Draws the window behind the panels, the sidebar and the title bar in the theme's ground color, with no line between them. A panel alone in its workspace fills it, with no gap or rounded corners."),
+    text("welcome_background", Some("off")).label("Welcome Background").about("Mac Welcome and empty panels. Choose off, garden, eddy, spool, vesper or copper. Prefix a name with still: to pause motion."),
     amount("panel_corner_radius", 0.0, 0.0, 2.0).label("Panel Corner Radius").about("How far panels' corners are rounded, in ems of their text."),
     amount("row_padding", 0.0, 0.0, 1.0).label("Row Padding").about("Extra height for the sidebar's and menus' rows, in ems. Terminals, tables and code keep their own density."),
     amount("section_padding", 0.0, 0.0, 2.0).label("Section Padding").about("Extra space around a page and the sidebar's groups, in ems."),

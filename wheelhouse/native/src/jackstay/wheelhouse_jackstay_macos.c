@@ -97,6 +97,9 @@ static ft_status wh_js_macos_run(WH_JS_Run *run, ft_local_connection **link,
         result = ready;
       }
       if (result == FT_STATUS_OK) {
+        // Presentation can close during the readiness wait. Drain the
+        // control track before the mailbox makes its final admission check.
+        wh_js_run_tick(run);
         cursor = d.cursor;
         wh_js_run_post_frame(run, &frame, &d, surface, readiness);
       }

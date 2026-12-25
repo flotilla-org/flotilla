@@ -8511,6 +8511,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "prism-capture"
+version = "0.1.0"
+dependencies = [
+ "wgpu",
+]
+
+[[package]]
 name = "prism-core"
 version = "0.1.0"
 dependencies = [
@@ -8518,6 +8525,28 @@ dependencies = [
  "glam",
  "serde",
  "serde_json",
+ "wgpu",
+]
+
+[[package]]
+name = "prism-fathom"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "glam",
+ "prism-capture",
+ "prism-world",
+ "wgpu",
+]
+
+[[package]]
+name = "prism-loom"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "glam",
+ "prism-capture",
+ "prism-world",
  "wgpu",
 ]
 
