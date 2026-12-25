@@ -434,7 +434,7 @@ where
         if !signaled {
             self.stop();
             return Err(ArenaError::RecoveryRequired {
-                reason: "render signal timed out".into(),
+                reason: "render completion cancelled".into(),
             });
         }
         self.commit_pending()

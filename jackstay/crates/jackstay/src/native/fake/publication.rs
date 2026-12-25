@@ -106,7 +106,7 @@ fn private_slots_publish_once_in_order_even_when_both_writes_are_ready() {
 }
 
 #[test]
-fn timeout_cannot_publish_either_private_write() {
+fn cancellation_cannot_publish_either_private_write() {
     let (mut writer, reader) = pair();
     let first = prepare(&mut writer, None, 11);
     let second = prepare(&mut writer, Some(first), 22);
@@ -121,7 +121,7 @@ fn timeout_cannot_publish_either_private_write() {
 }
 
 #[test]
-fn timed_out_pair_drains_only_after_both_late_completions() {
+fn cancelled_pair_drains_only_after_both_late_completions() {
     let (mut writer, reader) = pair();
     let mut timeline = None;
     let mut stage = |predecessor, shade| {

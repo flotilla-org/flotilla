@@ -206,7 +206,7 @@ impl Targets {
                 {
                     *entry = Some((
                         surface.clone(),
-                        wrap(&self.device, surface, self.attachment)?,
+                        if self.attachment { wrap(&self.device, surface, true)? } else { output(&self.device, surface)? },
                     ));
                 }
                 submit(&entry.as_ref().unwrap().1)?;
