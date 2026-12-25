@@ -18,14 +18,6 @@ cargo fetch --locked --manifest-path "$tool/Cargo.toml"
 target/ambient/target/release/prism-ambient compare
 ```
 
-The check includes the ignored Metal test
-`device_loss_holds_the_sample_and_bounds_retries`. It destroys two real
-offscreen devices. The CPU publisher must reconstruct the same sample
-after losing the first device, advance normally, then fail on the second
-loss in that visible session. This bounds reconstruction and prevents an
-animation jump or endless adapter creation. It does not restore a dead
-process or repair a disconnected dashboard.
-
 The comparison checks
 pixels from CPU readback against native surfaces, including retained slots.
 Direct targets are cleared on import and reused after retirement. Staged
@@ -95,10 +87,9 @@ printf 'replace\nrollback\nrevoke\n' | python3 -B "$tool/delivery.py" run "loom-
 The foreground supervisor uses the same `launch` and `preflight` as the
 CPU replay. It stops one publisher before starting the next at the same
 endpoint. The test checks modified files, a mismatched engine handshake,
-operator commands, EOF and supervisor death. It also kills the candidate
-and the restored publisher under `--recover-once`. The expected outcome
-is one return to the original approved record and then exit status 2.
-The default does not restart a failed publisher. A restarted publisher
+operator commands, EOF and supervisor death. The supervisor does
+not automatically restart a failed publisher. A frame failure ends the
+CPU publisher rather than rebuilding its device. A replacement
 has no authority to reclaim the dashboard. Wheelhouse requires an
 explicit fresh offer after disconnect.
 

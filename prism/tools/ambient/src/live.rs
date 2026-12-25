@@ -160,14 +160,14 @@ fn serve_slot(
         }
         let tick = Instant::now();
         if shot.is_none() {
-            shot = Some(device::SceneDevice::new()?);
+            shot = Some(Shot::new()?);
         }
         if slot.lock().unwrap().generation != generation {
             continue;
         }
         let capture = Instant::now();
         let origin = jackstay::model::host_time_ns();
-        let bytes = shot.as_mut().unwrap().capture(index)?;
+        let bytes = shot.as_mut().unwrap().frame(index)?;
         let mut state = slot.lock().unwrap();
         if state.generation != generation {
             continue;
