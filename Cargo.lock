@@ -3132,6 +3132,7 @@ dependencies = [
  "flotilla-tracing",
  "flotilla-transport",
  "libc",
+ "rigging-http-wire",
  "rigging-process",
  "rigging-stream",
  "serde_json",

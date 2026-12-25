@@ -4906,6 +4906,7 @@ rust_test(
         "//flotilla:flotilla-tracing",
         "//flotilla:flotilla-transport",
         "//rigging:fleet-doors",
+        "//rigging:rigging-http-wire",
         "//rigging:rigging-process",
         "//rigging:rigging-stream",
         "//rigging:tender-client",

@@ -27,6 +27,7 @@ libc = {workspace = true, features = ["extra_traits"]}
 uuid = {workspace = true, features = ["v4"]}
 
 [dev-dependencies]
+rigging-http-wire = {workspace = true}
 tokio = {workspace = true, features = ["full", "test-util"]}
 flotilla-test-support = {workspace = true}
 tempfile = {workspace = true}

@@ -7,7 +7,6 @@ use flotilla_change_request::observation::ChangeRequestKey;
 use flotilla_change_request::observation::ChangeRequestObservationSource;
 use flotilla_config::ConfigStore;
 use flotilla_engine_messages_testkit::{designate_fleet, EngineMessagesHome};
-use flotilla_protocol::HostName;
 use flotilla_provider_runtime::ObservationError;
 use flotilla_resources::terminal_records::{TerminalLaunchRequest, TerminalLaunchSource};
 use flotilla_resources::{
@@ -309,7 +308,6 @@ fn crew_service(
             .clock(Arc::new(flotilla_resources::SystemClock))
             .provisioning_namespace(namespace)
             .config(config)
-            .host_name(HostName::new("host"))
             .brief_artifact_writer(Arc::new(RwLock::new(None)))
             .capability_cards(crate::crew_capabilities::CapabilityCardTracker::with_message_path(message_path.clone()))
             .message_path(message_path)

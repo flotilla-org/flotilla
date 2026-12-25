@@ -579,7 +579,6 @@ async fn lost_vessel_resume_explains_rehydration() {
         .clock(crew.clock.clone())
         .provisioning_namespace(crew.provisioning_namespace.clone())
         .config(crew.config.clone())
-        .host_name(crew.host_name.clone())
         .brief_artifact_writer(crew.brief_artifact_writer.clone())
         .capability_cards(crate::crew_capabilities::CapabilityCardTracker::with_message_path(held.engine.message_path()))
         .message_path(held.engine.message_path())

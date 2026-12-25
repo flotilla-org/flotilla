@@ -170,6 +170,15 @@ pub trait ResourceIntentPublisher: Send + Sync {
     ) -> Result<(flotilla_protocol::ResourceRef, Option<String>), String> {
         Ok((self.publish(namespace, document).await?, None))
     }
+    /// The home that would admit the message `document`, where this port can tell.
+    async fn message_home(self: Arc<Self>, _namespace: &str, _document: serde_json::Value) -> Result<Option<String>, String> {
+        Ok(None)
+    }
+    /// Has the crew member `context` names started at `home`, which holds its vessel's sessions, as
+    /// a message to it is admitted there (#5558): `Err` says, naming the host, why it was not.
+    async fn start_crew(self: Arc<Self>, home: &str, _context: flotilla_protocol::CrewCommandContext) -> Result<(), String> {
+        Err(format!("no way to home {home} is installed"))
+    }
 }
 
 #[async_trait]

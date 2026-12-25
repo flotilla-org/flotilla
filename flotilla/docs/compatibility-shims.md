@@ -87,3 +87,4 @@ An optional field that an older record omits is not a shim: absent stays absent.
 | Shim | Where | Accepts | Retires when |
 |---|---|---|---|
 | `hello-without-oldest-version` | `crates/flotilla-protocol/src/versions.rs`, `VersionRange::from_hello` | A Hello without `oldest_version`, from a build before version ranges | Every interface's oldest version is past the last build without ranges |
+| `hosts-without-crew-start` | `crates/flotilla-core/src/in_process.rs`, `HomeMessages::start_crew` | A host whose build cannot start a crew for another home (#5558): it is not asked, and the handoff is refused naming it | The `hosts` interface's oldest version reaches `HOSTS_START_CREW` |
