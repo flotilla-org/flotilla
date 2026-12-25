@@ -330,7 +330,7 @@ async fn held_turn_confirmed(adapter: &str, evidence: Evidence) -> bool {
         Evidence::Working => {
             agents.observe_screen(&crew.launch, Activity::Working, EngineCrew::at(after)).expect("working");
         }
-        Evidence::PromptSubmit => crew.daemon.crew_progress().prompt_submit(&crew.launch, after),
+        Evidence::PromptSubmit => crew.daemon.crew_progress().prompt_submit(&crew.launch, after, None),
     }
     delivery.state.daemon.views().caught_up().await;
     delivery.pass().await.expect("delivery pass");
@@ -504,7 +504,7 @@ async fn holders_follow_changes_to_the_sessions() {
             }
         }
         assert_eq!(pool.inputs.lock().expect("typed inputs").len(), typed + 1, "{name}'s turn is typed once");
-        crew.daemon.crew_progress().prompt_submit(launch, crew.now());
+        crew.daemon.crew_progress().prompt_submit(launch, crew.now(), None);
         for _ in 0..40 {
             passes(delivery, 1).await;
             if crew.delivered_to(convoy, name).await {
@@ -520,7 +520,7 @@ async fn holders_follow_changes_to_the_sessions() {
 
     // A crew started after delivery settled takes its turn.
     let (later, first) = launch_crew(&crew.daemon, &crew.profile, &agent_launch("codex"), "later", "later-agent").await;
-    crew.daemon.crew_progress().prompt_submit(&first, crew.now());
+    crew.daemon.crew_progress().prompt_submit(&first, crew.now(), None);
     crew.primitives.sessions().observe_screen(&first, Activity::Idle, EngineCrew::at(crew.now())).expect("idle after its brief");
     received(&crew, &mut delivery, &pool, &later, &first, "to-first").await;
 
@@ -541,7 +541,7 @@ async fn holders_follow_changes_to_the_sessions() {
     let second = request_crew_session(&crew.daemon, &crew.profile, "codex", &later, "later-agent");
     assert_ne!(second, first, "a new launch of the session");
     run_crew_session(&crew.daemon, &agent_launch("codex"), &second, "later-agent");
-    crew.daemon.crew_progress().prompt_submit(&second, crew.now());
+    crew.daemon.crew_progress().prompt_submit(&second, crew.now(), None);
     crew.primitives.sessions().observe_screen(&second, Activity::Idle, EngineCrew::at(crew.now())).expect("idle after its brief");
     received(&crew, &mut delivery, &pool, &later, &second, "to-second").await;
     let receiver = agents.read(&second, None).expect("read").expect("the second launch's AgentSession");
@@ -752,18 +752,18 @@ async fn a_turn_held_as_its_launch_ends_is_settled_by_that_launchs_own_reports()
         passes(&mut delivery, 20).await;
         assert_eq!(pool.deliveries.load(Ordering::SeqCst), 1, "a held turn is typed once");
         if took_up {
-            crew.daemon.crew_progress().prompt_submit(&crew.launch, crew.now());
+            crew.daemon.crew_progress().prompt_submit(&crew.launch, crew.now(), None);
         }
         engine(&crew.daemon).terminals.exited(&crew.launch, "the agent exited");
         let next = request_crew_session(&crew.daemon, &crew.profile, "codex", &crew.convoy, "agent");
         run_crew_session(&crew.daemon, &agent_launch("codex"), &next, "agent");
         // The next launch is prompted before anything is typed to it, as by its brief.
-        crew.daemon.crew_progress().prompt_submit(&next, crew.now());
+        crew.daemon.crew_progress().prompt_submit(&next, crew.now(), None);
         passes(&mut delivery, 20).await;
         assert_eq!(agent_session_live(&crew.daemon, &crew.launch), Some(false), "the ended launch's AgentSession is ended");
         assert_eq!(crew.delivered("held-turn").await, took_up, "received only by a launch that took it up");
         assert_eq!(pool.deliveries.load(Ordering::SeqCst), if took_up { 1 } else { 2 }, "typed again only when it was not taken");
-        crew.daemon.crew_progress().prompt_submit(&next, crew.now());
+        crew.daemon.crew_progress().prompt_submit(&next, crew.now(), None);
         passes(&mut delivery, 20).await;
         let message = crew.primitives.view_to(NAMESPACE, &crew.receiver(), "held-turn").await.expect("message view").expect("the message");
         let receiver = message.object.status.and_then(|status| status.resolved_receiver).expect("the message is received");
@@ -817,6 +817,40 @@ async fn a_turn_typed_after_one_held_unconfirmed_is_not_confirmed_by_that_ones_p
     }
 }
 
+// Behaviour (#5481): of two turns typed into Codex, the first is dropped. The prompt of the second
+// confirms it alone; the first is not typed again there, and is not received. Then a person's
+// interrupt joins the next two into one prompt, which confirms both.
+#[tokio::test(start_paused = true)]
+async fn a_turn_codex_drops_is_not_confirmed_by_the_next_and_two_it_joins_are_both_confirmed() {
+    let pool = lossy_pool();
+    let crew = engine_crew("codex", pool.clone()).await;
+    let store = flotilla_agent::shared_in_memory_agent_state_store();
+    let prompt = |text: String| {
+        let (daemon, store) = (&crew.daemon, &store);
+        async move { codex_hook_of(daemon, store, "user-prompt-submit", Some(&text)).await }
+    };
+    prompt("Your brief.".into()).await;
+    codex_hook(&crew.daemon, &store, "stop").await;
+    let mut delivery = crew.delivery();
+    for name in ["dropped", "second", "third", "fourth"] {
+        crew.send(name, "system:turn-rules", MessageRelation::System, name).await;
+        passes(&mut delivery, 20).await;
+    }
+    let typed = pool.inputs.lock().expect("inputs").clone();
+    assert_eq!(typed.len(), 4, "{typed:?}");
+    let received = async || [crew.delivered("dropped").await, crew.delivered("second").await, crew.delivered("third").await];
+    prompt(typed[1].clone()).await;
+    codex_hook(&crew.daemon, &store, "pre-tool-use").await;
+    passes(&mut delivery, 2).await;
+    assert_eq!(received().await, [false, true, false]);
+    codex_hook(&crew.daemon, &store, "stop").await;
+    tokio::time::advance(flotilla_resources::delivery_hold::DELIVERY_HOLD_FOR.to_std().expect("the hold")).await;
+    prompt([typed[2].as_str(), &typed[3]].join("\n")).await;
+    passes(&mut delivery, 20).await;
+    assert_eq!((received().await, crew.delivered("fourth").await), ([false, true, true], true));
+    assert_eq!(pool.deliveries.load(Ordering::SeqCst), 4, "none is typed again");
+}
+
 // Behaviour: a launch can report taking its turn up and end while a pass runs, after that pass
 // confirmed what it had heard. Its end judges the turn again: received where its log closed, and
 // due again where it never did, since the next launch may not find the turn there.
@@ -830,7 +864,7 @@ async fn a_turn_reported_taken_as_its_launch_ends_is_received_once_its_log_is_cl
         crew.send("late-report", "system:turn-rules", MessageRelation::System, "wake").await;
         passes(&mut delivery, 20).await;
         assert!(!crew.delivered("late-report").await, "the turn is held");
-        crew.daemon.crew_progress().prompt_submit(&crew.launch, crew.now());
+        crew.daemon.crew_progress().prompt_submit(&crew.launch, crew.now(), None);
         if !closed {
             delivery.logs.never_closes(&crew.launch);
         }
@@ -857,7 +891,7 @@ async fn a_confirmed_turn_whose_message_ended_is_not_retried() {
     assert_eq!(pool.deliveries.load(Ordering::SeqCst), 1, "a held turn is typed once");
     crew.primitives.withdraw(NAMESPACE, &crew.receiver(), "ended-turn", &crew.convoy).await.expect("withdraw the held turn");
     // This daemon saw the agent take the turn up: the turn is confirmed.
-    crew.daemon.crew_progress().prompt_submit(&crew.launch, crew.now() + chrono::Duration::milliseconds(1));
+    crew.daemon.crew_progress().prompt_submit(&crew.launch, crew.now() + chrono::Duration::milliseconds(1), None);
     passes(&mut delivery, 20).await;
     assert_eq!(crew.phase("ended-turn").await, Some(MessagePhase::Expired), "withdrawn reads as expired");
     assert_eq!(pool.deliveries.load(Ordering::SeqCst), 1, "a confirmed turn is never retyped");
@@ -933,6 +967,11 @@ async fn native_codex_hooks_confirm_a_held_turn_only_once_the_agent_takes_it_up(
 
 /// Sends one native Codex hook for session `agent` through the daemon's request dispatch.
 async fn codex_hook(daemon: &Arc<InProcessDaemon>, store: &flotilla_agent::SharedAgentStateStore, event: &str) {
+    codex_hook_of(daemon, store, event, None).await;
+}
+
+/// [`codex_hook`], of the prompt `prompt` where it says one.
+async fn codex_hook_of(daemon: &Arc<InProcessDaemon>, store: &flotilla_agent::SharedAgentStateStore, event: &str, prompt: Option<&str>) {
     let native = match event {
         "session-start" => "SessionStart",
         "subagent-stop" => "SubagentStop",
@@ -944,6 +983,9 @@ async fn codex_hook(daemon: &Arc<InProcessDaemon>, store: &flotilla_agent::Share
     };
     let mut payload = serde_json::json!({"session_id":"held-thread","turn_id":"turn-1","cwd":"/workspace",
         "hook_event_name":native,"transcript_path":"/workspace/transcript.jsonl","stop_hook_active":false,"last_assistant_message":null});
+    if let Some(prompt) = prompt {
+        payload["prompt"] = prompt.into();
+    }
     if event == "subagent-stop" {
         payload["agent_id"] = "child".into();
         payload["agent_type"] = "worker".into();
@@ -972,27 +1014,12 @@ async fn send_hook_from(
     event: &str,
     payload: &serde_json::Value,
 ) {
-    let (harness, parser) = flotilla_agent::parser_for_harness(harness).expect("parser");
-    let parsed = parser.parse_event(event, &serde_json::to_vec(payload).expect("payload")).expect("hook");
+    let terminal = flotilla_protocol::AgentHookTerminalRef { namespace: NAMESPACE.into(), session_name: session.into() };
+    let payload = serde_json::to_vec(payload).expect("payload");
+    let hook = flotilla_agent::hooks::hook_event(harness, event, &payload, Some(terminal), None).expect("hook");
     tokio::time::advance(Duration::from_millis(1)).await;
-    let response = crate::server::dispatch_request_with_state(
-        daemon,
-        store,
-        3028,
-        flotilla_protocol::Request::AgentHook {
-            event: flotilla_protocol::AgentHookEvent::builder()
-                .attachable_id(flotilla_agent::allocate_attachable_id())
-                .harness(harness.clone())
-                .event_type(parsed.event_type.clone())
-                .maybe_session_id(parsed.session_id.clone())
-                .maybe_transcript_path(parsed.transcript_path.clone())
-                .native_codex_hook(parsed.native_codex_hook)
-                .maybe_hook_event(flotilla_agent::hooks::hook_event_name(&harness, event).map(str::to_owned))
-                .terminal(flotilla_protocol::AgentHookTerminalRef { namespace: NAMESPACE.into(), session_name: session.into() })
-                .build(),
-        },
-    )
-    .await;
+    let response =
+        crate::server::dispatch_request_with_state(daemon, store, 3028, flotilla_protocol::Request::AgentHook { event: hook }).await;
     let flotilla_protocol::Message::Response { response, .. } = response else { panic!("hook response") };
     assert!(matches!(*response, flotilla_protocol::ResponseResult::Ok { .. }), "{event}: {response:?}");
 }
@@ -1088,7 +1115,7 @@ async fn message_delivery_runs_on_events_not_a_timer() {
     settle(&metrics).await;
     let hold = flotilla_resources::delivery_hold::DELIVERY_HOLD_FOR.to_std().expect("hold");
     assert_eq!(idle_passes(&metrics, hold / 2).await, 0, "a held turn waits for evidence, not a tick");
-    crew.daemon.crew_progress().prompt_submit(&crew.launch, crew.now());
+    crew.daemon.crew_progress().prompt_submit(&crew.launch, crew.now(), None);
     wait_until("the prompt submit wakes a pass that confirms the turn", async || crew.delivered("held-turn").await).await;
     assert_eq!(pool.deliveries.load(Ordering::SeqCst), 1);
     assert!(!task.is_finished(), "delivery stays live");

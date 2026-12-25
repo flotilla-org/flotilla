@@ -1126,7 +1126,7 @@ impl MessageDelivery {
                         turn.submission.at = typed_at;
                         let reads = self.state.daemon.lifecycle_reads();
                         if let Ok(Some(agent)) = reads.agent_sessions().and_then(|agents| agents.read(&turn.consumer.id, None)) {
-                            turn.submission = agent.submitted_before(turn.submission);
+                            turn.submission = agent.submitted_before(turn.submission.clone());
                         }
                     }
                     if self.waits(&turn) {
@@ -1152,8 +1152,10 @@ impl MessageDelivery {
                 self.held.hold_open([message]);
                 continue;
             }
-            // Behind a turn longer than the hold, it is still to be taken up.
-            if turn.is_some_and(|turn| turn.prompt.is_none() && self.waits(turn)) {
+            // It may be behind a turn longer than the hold. One whose prompts all came without it was
+            // dropped, or is a person's to send: typing it again could give it to the agent twice.
+            // One taken up by now is confirmed below.
+            if turn.is_some_and(|turn| turn.prompt.is_none() && (self.waits(turn) || self.took_up(turn).unwrap_or(true))) {
                 self.held.hold_open([message]);
                 continue;
             }
@@ -1180,7 +1182,7 @@ impl MessageDelivery {
     }
 
     /// Whether the agent has yet to take up `turn`, seen typed: its hooks say another prompt was ahead
-    /// of it, or its launch is being torn down.
+    /// of it or that none has held it, or its launch is being torn down.
     fn waits(&self, turn: &InFlight) -> bool {
         let waits = || {
             if self.ending(&turn.consumer.id)? {
@@ -1934,8 +1936,14 @@ impl MessageDelivery {
         // One whose write went unanswered may never have reached the agent.
         let waiting = self.held_turns.iter().filter(|turn| turn.consumer.id == holder.consumer.id && !turn.unanswered);
         let waiting = waiting.map(|turn| turn.submission.prompt).max();
-        let progress = self.state.daemon.crew_progress().get(&holder.consumer.id);
-        let submission = progress.submission(agent.as_ref(), submitted_at, briefed, waiting);
+        let facts = self.state.daemon.crew_progress();
+        let submission = facts.get(&holder.consumer.id).submission(
+            agent.as_ref(),
+            submitted_at,
+            briefed,
+            waiting,
+            facts.typed(&holder.consumer.id, &text),
+        );
         let typed_members: Vec<String> = members.iter().map(|message| message.name.to_string()).collect();
         let stop = tokio_util::sync::CancellationToken::new();
         let teardown = stop.clone();
