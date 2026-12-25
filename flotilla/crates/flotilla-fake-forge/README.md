@@ -106,7 +106,7 @@ startup before any repository is created.
 rehearsal host and prints what every rehearsal host needs.
 
 1. On each rehearsal host with copied stores, list its repositories:
-   `flotilla resource list repositories > <host>.json`.
+   `flotilla table repository --columns resource.name,spec,default_branch > <host>.json`.
 2. Generate the seed. Each `--forge` maps the service URL that Repository
    records name in `spec.forge.service_url` to a mount on the fake:
 

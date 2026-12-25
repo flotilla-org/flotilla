@@ -414,12 +414,17 @@ for h in b3 b5; do ssh $h 'systemctl --user restart flotillad.service'; done
 replication. Applied before step 4 it is refused, naming both fleets.
 
 ```sh
-cd ~ && ~/.local/bin/flotilla --json resource get FleetDesignation fleet | python3 -c '
-import json, sys
-found = json.load(sys.stdin)["records"][0]["object"]
-found["spec"]["fleet"] = "staging"
-print(json.dumps({"apiVersion": found["apiVersion"], "kind": found["kind"], "metadata": {"name": "fleet"}, "spec": found["spec"]}))
-' >move-5278/designation.json && ~/.local/bin/flotilla resource apply --file move-5278/designation.json
+cd ~ && python3 -c '
+import json, subprocess
+def rows(table):
+    out = subprocess.run([".local/bin/flotilla", "--json", "table", table], check=True, capture_output=True, text=True).stdout
+    return [row for row in json.loads(out) if row["resource.name"] == "fleet"]
+held, = rows("fleet_designation")
+if held["image_cache_repository"] or rows("fleet_designation_people"):
+    raise SystemExit("the designation has an image cache or people: write it out by hand")
+spec = {"fleet": "staging", "project": held["project"], "homes": [row["value"] for row in rows("fleet_designation_homes")]}
+print(json.dumps({"apiVersion": "flotilla.work/v1", "kind": "FleetDesignation", "metadata": {"name": "fleet"}, "spec": spec}))
+' >move-5278/designation.json && ~/.local/bin/flotilla manifest apply --file move-5278/designation.json
 ```
 
 Then run this checkout's scenario on both. It fails while the stored name differs from
@@ -452,9 +457,9 @@ systemctl --user daemon-reload && systemctl --user reload drydockd.service && sy
 ## The scenario
 
 `scenario` drives only the installed `flotilla` CLI, here and on the peer over
-ssh, except that it watches the `convoys` table on this daemon's socket for the launch
-its dispatch becomes. It does not poll: it waits with `flotilla wait`, or lists a kind
-and watches it. Each step has a deadline (the whole run defaults to 15 minutes):
+ssh, except that it watches tables on this daemon's socket and, over `flotilla
+daemon-bridge`, on the peer's. It does not poll: it waits with `flotilla wait` or a
+table's watch. Each step has a deadline (the whole run defaults to 15 minutes):
 
 1. the daemon answers and names its local Host, and drydockd answers on its socket: a
    vessel is launched through drydockd's API with a `docker_engine` instance's launch

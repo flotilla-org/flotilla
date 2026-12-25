@@ -93,18 +93,16 @@ pub struct GeneratedSeed {
     pub skipped: Vec<String>,
 }
 
-/// Generate a seed from Repository records, as `flotilla resource list
-/// repositories` prints them on each rehearsal host (an envelope with
-/// `records[].object`), or as a plain array of Repository objects.
+/// Generate a seed from the `repository` table's rows, as `flotilla table repository --columns
+/// resource.name,spec,default_branch` prints them on each rehearsal host.
 ///
-/// `mounts` pairs a forge's service URL, as Repository records name it in
-/// `spec.forge.service_url`, with the mount it has on the fake. Service URLs
+/// `mounts` pairs a forge's service URL, as a row names it in `spec.forge.service_url`, with the mount it has on the fake. Service URLs
 /// compare without case or a trailing `/`; a service or a mount given twice is
 /// refused rather than one mapping silently winning. Records are merged
 /// across inputs: a repository appears once per mount, compared
 /// case-insensitively as Forgejo compares names, with the first default
-/// branch a record reports. A listing that seeds nothing is refused.
-pub fn seed_from_repository_records(inputs: &[serde_json::Value], mounts: &[(String, String)]) -> Result<GeneratedSeed, String> {
+/// branch a row reports. A listing that seeds nothing is refused.
+pub fn seed_from_repository_rows(inputs: &[serde_json::Value], mounts: &[(String, String)]) -> Result<GeneratedSeed, String> {
     let mut by_service: BTreeMap<String, &String> = BTreeMap::new();
     let mut mounted = std::collections::BTreeSet::new();
     for (service, mount) in mounts {
@@ -118,22 +116,14 @@ pub fn seed_from_repository_records(inputs: &[serde_json::Value], mounts: &[(Str
     let mut repositories: BTreeMap<(String, String), SeedRepository> = BTreeMap::new();
     let mut skipped = std::collections::BTreeSet::new();
     for input in inputs {
-        let objects: Vec<&serde_json::Value> = match input {
-            serde_json::Value::Array(objects) => objects.iter().collect(),
-            serde_json::Value::Object(envelope) => match envelope.get("records") {
-                Some(serde_json::Value::Array(records)) => records.iter().filter_map(|record| record.get("object")).collect(),
-                _ => return Err("input is neither a resource list envelope with `records` nor an array of Repository objects".into()),
-            },
-            _ => return Err("input is neither a resource list envelope with `records` nor an array of Repository objects".into()),
+        let serde_json::Value::Array(rows) = input else {
+            return Err("input is not the `repository` table's rows".into());
         };
-        for object in objects {
-            match object.get("kind").and_then(serde_json::Value::as_str) {
-                Some("Repository") => {}
-                Some(kind) => return Err(format!("input holds a {kind} record; expected Repository records")),
-                None => return Err("input holds a record without a kind; expected Repository records".into()),
-            }
-            let name = object["metadata"]["name"].as_str().unwrap_or("(unnamed)");
-            let forge = &object["spec"]["forge"];
+        for row in rows {
+            let (Some(name), Some(_)) = (row["resource.name"].as_str(), row["spec"].as_object()) else {
+                return Err("input holds a row without `resource.name` and `spec`; expected the `repository` table's".into());
+            };
+            let forge = &row["spec"]["forge"];
             let (Some(service), Some(full_name)) = (forge["service_url"].as_str(), forge["repository"].as_str()) else {
                 skipped.insert(format!("Repository {name}: names no forge repository"));
                 continue;
@@ -146,7 +136,7 @@ pub fn seed_from_repository_records(inputs: &[serde_json::Value], mounts: &[(Str
                 skipped.insert(format!("Repository {name}: forge repository `{full_name}` is not owner/name"));
                 continue;
             };
-            let branch = object["status"]["default_branch"].as_str().filter(|branch| !branch.trim().is_empty());
+            let branch = row["default_branch"].as_str().filter(|branch| !branch.trim().is_empty());
             let entry = repositories.entry(((*mount).clone(), full_name.to_ascii_lowercase())).or_insert_with(|| SeedRepository {
                 owner: owner.to_string(),
                 name: repo.to_string(),

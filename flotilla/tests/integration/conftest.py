@@ -194,26 +194,38 @@ def tender_fingerprint(service: str, compose_file: str = COMPOSE_FILE) -> str:
     return json.loads(identity.stdout)["fingerprint"]
 
 
+def apply_manifest(service: str, kind: str, name: str, spec: dict, compose_file: str = COMPOSE_FILE):
+    """Write a record at `service`, its home."""
+    envelope = json.dumps({"apiVersion": "flotilla.work/v1", "kind": kind,
+                           "metadata": {"name": name, "namespace": "flotilla"}, "spec": spec})
+    path = f"/tmp/{kind}.json"
+    result = docker_exec(
+        service,
+        f"printf %s {shlex.quote(envelope)} >{path} && flotilla manifest apply --file {path}",
+        compose_file=compose_file,
+    )
+    assert result.returncode == 0, f"applying {kind} failed on {service}:\n{result.stdout}\n{result.stderr}"
+
+
+def home_of(service: str, compose_file: str = COMPOSE_FILE) -> str:
+    """The home `service` is, as each table's rows name it in `resource.home`."""
+    return flotilla_json(service, f"host {service} status", compose_file=compose_file)["node"]["node_id"]
+
+
+def table(service: str, name: str, *columns: str, compose_file: str = COMPOSE_FILE) -> list[dict]:
+    """The rows of table `name` that `service` holds: every home's."""
+    chosen = f" --columns {','.join(columns)}" if columns else ""
+    return flotilla_json(service, f"table {name}{chosen}", compose_file=compose_file)
+
+
 def designate_fleet(service: str, homes: tuple[str, ...], compose_file: str = COMPOSE_FILE):
     """Apply the fleet's designation at `service`, listing every node of `homes`. A node serves only
     the homes its designation lists (#5372); the others have theirs by following `service`."""
-    documents = {
-        "Project": {"name": "fleet", "spec": {
-            "display_name": "Fleet", "default_workflow_ref": "none", "repositories": []}},
-        "FleetDesignation": {"name": "fleet", "spec": {
-            "fleet": "integration", "project": "fleet",
-            "homes": [tender_fingerprint(home, compose_file) for home in homes]}},
-    }
-    for kind, document in documents.items():
-        envelope = json.dumps({"apiVersion": "flotilla.work/v1", "kind": kind,
-                               "metadata": {"name": document["name"], "namespace": "flotilla"}, "spec": document["spec"]})
-        path = f"/tmp/{kind}.json"
-        result = docker_exec(
-            service,
-            f"printf %s {shlex.quote(envelope)} >{path} && flotilla resource apply --file {path}",
-            compose_file=compose_file,
-        )
-        assert result.returncode == 0, f"applying {kind} failed on {service}:\n{result.stdout}\n{result.stderr}"
+    apply_manifest(service, "Project", "fleet", {
+        "display_name": "Fleet", "default_workflow_ref": "none", "repositories": []}, compose_file)
+    apply_manifest(service, "FleetDesignation", "fleet", {
+        "fleet": "integration", "project": "fleet",
+        "homes": [tender_fingerprint(home, compose_file) for home in homes]}, compose_file)
 
 
 def pair_tender(service: str, other: str, compose_file: str = COMPOSE_FILE):

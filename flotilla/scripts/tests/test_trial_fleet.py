@@ -106,7 +106,7 @@ class ImageCacheConfigTest(unittest.TestCase):
 
 
 class DesignationTest(unittest.TestCase):
-    # `resource apply` refuses a designation with no fleet or no homes (#5372).
+    # `manifest apply` refuses a designation with no fleet or no homes (#5372).
     def test_it_names_the_fleet_and_one_home_with_or_without_tender(self):
         with tempfile.TemporaryDirectory() as directory:
             tender = Path(directory, 'tender')

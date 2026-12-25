@@ -25,6 +25,15 @@ pub enum RepoVerb {
         /// Project member alias, forge slug, absolute path, or explicitly relative path (./checkout)
         repo: String,
     },
+    /// Remove a declared transport remote from a Repository, at its home
+    RemoveRemote {
+        /// Exact Repository name (its key)
+        name: String,
+        /// The remote's URL, or a normalized equivalent of it
+        remote: String,
+        #[arg(long, default_value = "flotilla")]
+        namespace: String,
+    },
     /// Refresh repository data (use subject for specific repo, or `repo all refresh` for all)
     Refresh,
     /// Check out a branch in a repository
@@ -52,6 +61,12 @@ impl RepoNoun {
                 provisioning_target: None,
                 context_repo: None,
                 action: CommandAction::UntrackRepo { repo: RepoSelector::Query(repo) },
+            })),
+            (_, Some(RepoVerb::RemoveRemote { name, remote, namespace })) => Ok(Resolved::Ready(Command {
+                node_id: None,
+                provisioning_target: None,
+                context_repo: None,
+                action: CommandAction::RepositoryRemoteRemove { namespace, name, remote },
             })),
             (subject, Some(RepoVerb::Refresh)) => {
                 // `repo myslug refresh` → refresh specific, `repo refresh` or `repo all refresh` → refresh all
@@ -121,6 +136,16 @@ mod tests {
     fn repo_remove() {
         let resolved = parse(&["repo", "remove", "owner/repo"]).resolve().unwrap();
         crate::test_utils::assert_ready(resolved, CommandAction::UntrackRepo { repo: RepoSelector::Query("owner/repo".into()) });
+    }
+
+    // Glue: the record's name and the remote reach the command as given.
+    #[test]
+    fn repo_remove_remote() {
+        let resolved = parse(&["repo", "remove-remote", "key", "git@host:a/b"]).resolve().expect("remove-remote");
+        crate::test_utils::assert_ready(
+            resolved,
+            CommandAction::RepositoryRemoteRemove { namespace: "flotilla".into(), name: "key".into(), remote: "git@host:a/b".into() },
+        );
     }
 
     #[test]

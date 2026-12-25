@@ -9,8 +9,10 @@ use std::{
 
 use fleet_doors::{choose, doors, fleets, front_door_publication_name, to_ask, Door, Fleet, Unchosen};
 use flotilla_config::ConfigStore;
+use flotilla_daemon_api::daemon::DaemonHandle;
 use flotilla_paths::path_policy::daemon_socket_path;
-use flotilla_resources::{FleetDesignationSpec, FLEET_DESIGNATION_NAME};
+use flotilla_protocol::{Command, CommandAction, CommandValue};
+use flotilla_resources::FLEET_DESIGNATION_NAME;
 use rigging_process::EnvVars;
 use rigging_stream::local;
 use tender_client::TenderControl;
@@ -19,10 +21,9 @@ use tender_types::{
     Fingerprint, PublicationId, Scope,
 };
 
-use crate::{
-    resource::{ResourceClient, ResourceListRequest},
-    DaemonEndpoint, SocketDaemon,
-};
+use uuid::Uuid;
+
+use crate::{crew_verbs, DaemonEndpoint, SocketDaemon};
 
 /// What this machine's own flotillad is called while its `daemon.toml` names no fleet.
 const UNNAMED: &str = "here";
@@ -178,12 +179,31 @@ fn endpoint(door: &Door, config_dir: &Path, env: &dyn EnvVars) -> Result<DaemonE
 /// The Tender instances of the homes the fleet's designation lists at `home`; `None` when it lists
 /// none.
 async fn listed_homes(home: DaemonEndpoint) -> Result<Option<BTreeSet<Fingerprint>>, String> {
-    let client = ResourceClient::new(SocketDaemon::connect_endpoint(&home).await?);
-    let kind = "fleetdesignations".to_owned();
-    let read = client.list(ResourceListRequest::builder().kind(kind).build()).await?;
-    let mut held = read.records.iter().filter_map(|record| record.object.as_ref());
-    let designation = held.find(|object| object.pointer("/metadata/name").and_then(|name| name.as_str()) == Some(FLEET_DESIGNATION_NAME));
-    let Some(spec) = designation.and_then(|object| object.get("spec").cloned()) else { return Ok(None) };
-    let spec: FleetDesignationSpec = serde_json::from_value(spec).map_err(|error| error.to_string())?;
-    Ok(Some(spec.homes.into_iter().map(Fingerprint).collect()).filter(|homes: &BTreeSet<_>| !homes.is_empty()))
+    let mut listed = BTreeMap::<String, BTreeSet<Fingerprint>>::new();
+    for message in crew_verbs::read(home.open().await?, DESIGNATED_HOMES, &BTreeMap::new(), "the fleet's homes").await? {
+        for row in message["rows"].as_array().into_iter().flatten() {
+            let text = |field: &str| row[field].as_str().map(str::to_owned).ok_or_else(|| format!("a listed home has no {field}"));
+            if text("resource.name")? == FLEET_DESIGNATION_NAME {
+                listed.entry(text("resource.home")?).or_default().insert(Fingerprint(text("value")?));
+            }
+        }
+    }
+    // Where several homes' records are held, the daemon goes by its own, else the first home's: so
+    // does this, and only then needs to know which home is its own.
+    let own = if listed.len() > 1 { own_home(&home).await? } else { None };
+    Ok(own.and_then(|own| listed.remove(&own)).or_else(|| listed.into_values().next()))
+}
+
+/// The homes each held designation lists: a row for each, naming the home whose record it is.
+const DESIGNATED_HOMES: &str = "/tables/fleet_designation_homes/rows?limit=10000";
+
+/// The node id of the host the daemon at `home` runs on.
+async fn own_home(home: &DaemonEndpoint) -> Result<Option<String>, String> {
+    let query = Command { node_id: None, provisioning_target: None, context_repo: None, action: CommandAction::QueryHostList {} };
+    match SocketDaemon::connect_endpoint(home).await?.execute_query(query, Uuid::new_v4()).await? {
+        CommandValue::HostList(list) => {
+            Ok(list.hosts.into_iter().find(|host| host.is_local).and_then(|host| host.node).map(|node| node.node_id.to_string()))
+        }
+        other => Err(format!("unexpected answer to the host list: {other:?}")),
+    }
 }

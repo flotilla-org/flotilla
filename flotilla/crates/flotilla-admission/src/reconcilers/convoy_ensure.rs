@@ -62,7 +62,7 @@ impl EnsureAdmissionRetry {
 }
 
 /// What a role past the refusal limit needs before it is admitted again.
-const ADMISSION_REFUSED_NEEDS: &str = "a changed declaration or dependency, an acknowledgement, or reconcile-now";
+const ADMISSION_REFUSED_NEEDS: &str = "a changed declaration or dependency, an acknowledgement, or `flotilla reconcile`";
 
 /// The reason standing role `ensure`'s restart-limit hold gives its person: how many launches of
 /// its crew failed in a row, what failed last, and the command that starts it again, `restart`.
@@ -77,7 +77,7 @@ fn restart_command(ensure: &str, open: bool) -> String {
     if open {
         ensure_roll_command(ensure)
     } else {
-        format!("flotilla resource reconcile-now ConvoyEnsure {ensure}")
+        format!("flotilla reconcile ConvoyEnsure {ensure}")
     }
 }
 

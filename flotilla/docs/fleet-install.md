@@ -677,8 +677,8 @@ host's own home, a home still followed through its front door, and a home the ho
 holds nothing of. The daemon's resident views follow each home's log forward and do
 not see a home reset behind them, so restart flotillad afterwards
 (`systemctl --user restart flotillad.service` on Linux) for its reads, host-name
-resolution and placement to drop the forgotten records. `flotilla resource list <kind> --include-replicas --json` names each record's
-home as its `originRoot`.
+resolution and placement to drop the forgotten records. `flotilla table <table>` names each row's home in
+`resource.home`.
 
 ### Running a refused canary again
 

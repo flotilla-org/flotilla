@@ -5,9 +5,11 @@
 target/
 !target/release/flotilla
 !target/release/flotillad
+!target/release/flotilla-table
 !target/release/tender
 !target/debug/flotilla
 !target/debug/flotillad
+!target/debug/flotilla-table
 !target/debug/tender
 .git/
 docs/
@@ -30,9 +32,11 @@ docs/agents/*
 */target/
 !flotilla/target/release/flotilla
 !flotilla/target/release/flotillad
+!flotilla/target/release/flotilla-table
 !flotilla/target/release/tender
 !flotilla/target/debug/flotilla
 !flotilla/target/debug/flotillad
+!flotilla/target/debug/flotilla-table
 !flotilla/target/debug/tender
 **/node_modules/
 flotilla/docs/

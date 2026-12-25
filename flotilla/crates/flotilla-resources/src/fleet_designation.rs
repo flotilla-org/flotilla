@@ -29,7 +29,7 @@ impl Resource for FleetDesignation {
 }
 
 /// Why a host of fleet `own` (`None` where the daemon is given no fleet) does not take the
-/// FleetDesignation `document` as authored, in a charter or by `resource apply`: it names another
+/// FleetDesignation `document` as authored, in a charter or by `manifest apply`: it names another
 /// fleet or none (#4980), or no homes, which would leave the fleet's front doors shut (#5372).
 /// The reason follows "the FleetDesignation".
 pub fn designation_refusal(document: &serde_json::Value, own: Option<&str>) -> Option<String> {

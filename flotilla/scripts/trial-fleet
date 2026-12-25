@@ -499,7 +499,6 @@ class Trial:
         self.drydockd = None
         self.forge_process = None
         self.local_root = None
-        self.host_filesystem = False
         self.convoys = set()
         self.environments = set()
         self.convoy = None
@@ -549,19 +548,16 @@ class Trial:
     def cli(self, *args, **kwargs):
         return self.run([self.root / 'generation/bin/flotilla', '--socket', self.socket, '--json', *args], **kwargs).stdout
 
-    def objects(self, kind):
-        response = json.loads(self.cli('resource', 'list', kind, '--local-only'))
-        return [record['object'] for record in response['records'] if record.get('object') is not None]
-
-    def rows(self, table):
-        return json.loads(self.cli('table', table))
+    def rows(self, table, *columns):
+        """Every row of `table`: its columns shown by default, or `columns`."""
+        return json.loads(self.cli('table', table, *(['--columns', ','.join(columns)] if columns else [])))
 
     def apply(self, kind, name, spec, labels=None):
         document = self.root / 'resources' / f'{kind}-{name}.json'
         document.parent.mkdir(exist_ok=True)
         metadata = {'name': name, 'namespace': 'flotilla', **({'labels': labels} if labels else {})}
         document.write_text(json.dumps({'apiVersion': 'flotilla.work/v1', 'kind': kind, 'metadata': metadata, 'spec': spec}))
-        self.cli('resource', 'apply', '--file', document)
+        self.cli('manifest', 'apply', '--file', document)
 
     def watch(self, args, *, seconds):
         """Run `args` for `seconds`, then interrupt it as Ctrl-C would."""
@@ -671,22 +667,18 @@ class Trial:
             [str(self.root / 'generation/bin/flotillad'), '--timeout', '0', '--config-dir', str(self.root / 'config'),
              '--state-dir', str(self.root / 'state'), '--socket', str(self.socket)],
             env=self.environment(), cwd='/', stdout=log, stderr=log, start_new_session=True)
-        hosts = self.wait('flotillad answers', lambda: self.objects('hosts'), timeout=120)
+        hosts = self.wait('flotillad answers', lambda: self.rows('host'), timeout=120)
         if len(hosts) != 1:
             raise TrialFailure(f'expected one unfederated host, found {len(hosts)}')
-        self.host = hosts[0]['metadata']['name']
+        self.host = hosts[0]['resource.name']
 
     def provider_ready(self):
         def ready():
-            for host in self.objects('hosts'):
-                advertised = ((host.get('status') or {}).get('capabilities') or {}).get('environment_providers') or []
-                for provider in advertised:
-                    if provider.get('instance') == self.instance:
-                        readiness = provider.get('readiness') or {}
-                        if readiness.get('state') == 'ready':
-                            self.host_filesystem = bool((provider.get('capabilities') or {}).get('host_filesystem'))
-                            return provider
-                        raise TrialFailure(f'provider {self.instance} is {readiness.get("state")}: {readiness.get("reason")}')
+            for provider in self.rows('host_observation_providers'):
+                if provider['key'] == self.instance:
+                    if provider['readiness'] == 'Ready':
+                        return provider
+                    raise TrialFailure(f'provider {self.instance} is {provider["readiness"]}: {provider["readiness_reason"]}')
             raise TrialFailure(f'no host advertises provider {self.instance}')
         return self.wait(f'provider {self.instance} ready', ready, timeout=120)
 
@@ -728,11 +720,11 @@ class Trial:
         # The checkout's origin resolves through the clone rewrite to the bare
         # repository; the Repository's forge identity is the trial's forge URL.
         url = f'{FORGE_SERVICE}/{TRIAL_REPOSITORY}'
-        repositories = [item for item in self.objects('repositories')
-                        if (item['spec'].get('identity') or {}).get('canonical_remote') == url]
+        repositories = [row for row in self.rows('repository', 'resource.name', 'spec')
+                        if (row['spec'].get('identity') or {}).get('canonical_remote') == url]
         if len(repositories) != 1:
             raise TrialFailure(f'project add registered {len(repositories)} repositories for {url}')
-        self.apply('Repository', repositories[0]['metadata']['name'], {
+        self.apply('Repository', repositories[0]['resource.name'], {
             'identity': {'kind': 'remote', 'canonical_remote': url}, 'remotes': [url],
             'forge': {'service_url': FORGE_SERVICE, 'repository': TRIAL_REPOSITORY}})
 
@@ -765,11 +757,11 @@ class Trial:
         self.run([*git, 'fetch', '-q', real['push_url'], 'main:refs/remotes/origin/main'], operator=True)
         self.run([*git, 'branch', '-q', '--set-upstream-to=origin/main', 'main'])
         self.cli('project', 'add', repo, '--name', TRIAL_PROJECT)
-        repositories = [item for item in self.objects('repositories') if url in (item['spec'].get('remotes') or [])]
+        repositories = [row for row in self.rows('repository', 'resource.name', 'spec') if url in (row['spec'].get('remotes') or [])]
         if len(repositories) != 1:
             raise TrialFailure(f'project add registered {len(repositories)} repositories for {url}')
         owner, name = repository.split('/')
-        self.apply('Repository', repositories[0]['metadata']['name'], {
+        self.apply('Repository', repositories[0]['resource.name'], {
             'identity': {'kind': 'forge', 'forge_ref': forge_id, 'owner': owner, 'repo_name': name}, 'remotes': [url],
             'forge': {'service_url': service, 'repository': repository}})
 
@@ -798,8 +790,8 @@ class Trial:
                 'selector': {'host_action': {'action': f'image-{action}', 'hosts': [self.host]}},
                 'credentials': [f'trial-registry-{action}']})
         self.apply('FleetDesignation', 'fleet', designation_spec(cache, trial_home()))
-        host, = [item for item in self.objects('hosts') if item['metadata']['name'] == self.host]
-        self.apply('Host', self.host, {**host['spec'], 'image_build_capacity': {
+        host, = self.rows('host')
+        self.apply('Host', self.host, {'display_name': host['display_name'], 'expected_concurrent_rust_crews': 4, 'image_build_capacity': {
             'kind': 'builder', 'architecture': 'amd64', 'slots': 1, 'reservation': {'cpu': 2, 'disk_bytes': 8 << 30}}})
         self.apply('ImageLayer', 'installation-harness-fleet-canary-1.0.0', {
             'name': 'harness-fleet-canary', 'version': '1.0.0', 'tier': 'agent_runtime', 'source': 'installation',
@@ -918,7 +910,7 @@ class Trial:
         for process in (self.daemon, self.drydockd, self.forge_process):
             stop(process)
         problems.extend(sweep(self.root))
-        left = [path for path in vessel_state(self.convoys, self.environments) if path.exists()] if self.host_filesystem else []
+        left = [path for path in vessel_state(self.convoys, self.environments) if path.exists()]
         if left:
             for path in left:
                 remove_tree(path)

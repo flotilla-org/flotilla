@@ -180,7 +180,7 @@ makes no claim to serve the WORKLOAD target or ceiling.
 
 - TUI and wheelhouse tables: active work first, finished rows windowed, with an explicit
   "N of ~M" and paging; never the whole history.
-- `convoy list`, `resource list` and agent-facing JSON: a result limit with
+- `convoy list`, `flotilla table` and agent-facing JSON: a result limit with
   `"complete": false` when truncated.
 - Agent briefs and context: summaries with links, never raw collections.
 

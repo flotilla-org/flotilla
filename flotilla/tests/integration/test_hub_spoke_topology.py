@@ -16,10 +16,12 @@ from conftest import (
     designate_fleet,
     docker_exec,
     flotilla_json,
+    home_of,
     pair_tender,
     start_daemon,
     start_tender,
     stop_daemon,
+    table,
     wait_for,
 )
 
@@ -53,27 +55,18 @@ def hub_json(service: str, args: str, timeout: int = 30) -> dict | list:
 
 def local_repository_key(node: str) -> str:
     """Address the adopted identity on this host, not a fleet-wide path."""
-    hosts = hub_json(node, "resource list hosts")["records"]
-    host_ref = next(
-        (
-            record["object"]["metadata"]["name"]
-            for record in hosts
-            if record["object"]["spec"]["display_name"] == node
-        ),
-        None,
-    )
-    assert host_ref is not None, f"no Host for {node}: {hosts}"
-    repositories = hub_json(node, "resource list repositories")["records"]
+    home = home_of(node, compose_file=HUB_SPOKE_COMPOSE)
+    repositories = table(node, "repository", "resource.home", "resource.name", "spec", compose_file=HUB_SPOKE_COMPOSE)
     repository_key = next(
         (
-            record["object"]["metadata"]["name"]
-            for record in repositories
-            if record["object"]["spec"]["identity"].get("git_common_dir") == f"{REPO_PATH}/.git"
-            and record["object"]["spec"]["identity"].get("host_ref") == host_ref
+            row["resource.name"]
+            for row in repositories
+            if row["resource.home"] == home
+            and row["spec"]["identity"].get("git_common_dir") == f"{REPO_PATH}/.git"
         ),
         None,
     )
-    assert repository_key is not None, f"no adopted Repository for {node} ({host_ref}): {repositories}"
+    assert repository_key is not None, f"no adopted Repository for {node} ({home}): {repositories}"
     return repository_key
 
 
