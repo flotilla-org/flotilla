@@ -1,3 +1,4 @@
+use flotilla_resources::convoy_notes::NotePatch;
 use flotilla_store_testkit::cr_name;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -7,11 +8,12 @@ use flotilla_protocol::HostName;
 use flotilla_resources::{
     terminal_reads::TerminalState,
     terminal_records::{TerminalLaunchRequest, TerminalLaunchSource},
-    Convoy as ResourceConvoy, ConvoySpec, CrewWorkPhase, TerminalAttention, TerminalAttentionSource, TerminalAttentionState,
-    TurnDeliveryRung,
+    ConvoySpec, CrewWorkPhase, TerminalAttention, TerminalAttentionSource, TerminalAttentionState, TurnDeliveryRung,
 };
 
-use super::support::{crew_messages, ensure_vessel, observe_attention, receive_turn, resume_staging_fixture, RecordingWorkCredentials};
+use super::support::{
+    crew_messages, ensure_vessel, held, observe_attention, receive_turn, resume_staging_fixture, RecordingWorkCredentials,
+};
 use crate::in_process::InProcessDaemon;
 use crate::testkits::discovery::fake_discovery;
 
@@ -96,7 +98,7 @@ async fn turn_delivery_reopens_work_and_stages_credentials_before_queuing_every_
         // The coder's work is kept: the convoy is Landing, its work Complete and its crew Done.
         let mut snapshot = super::support::stall_workflow_snapshot(vec![super::support::claim_crew("coder")]);
         snapshot.vessels[0].credential_refs = BTreeSet::from(["github-crew-pr".to_string()]);
-        let convoy = super::admit_snapshot(
+        let convoy = super::admit(
             &daemon,
             "turn-credential-work",
             ConvoySpec::builder().project_ref("flotilla".into()).workflow_ref("implement-review".to_string()).build(),
@@ -105,13 +107,13 @@ async fn turn_delivery_reopens_work_and_stages_credentials_before_queuing_every_
         .await;
         super::complete_work(&daemon, &convoy, "work").await;
         let credentials = Arc::new(RecordingWorkCredentials {
-            reads: resources.clone(),
+            reads: daemon.lifecycle_reads(),
             convoy: convoy.clone(),
             delivered: tokio::sync::Mutex::new(BTreeSet::new()),
             fail_next: std::sync::atomic::AtomicBool::new(true),
         });
         daemon.set_work_credential_reconciler(credentials.clone()).await;
-        let convoys = resources.listed::<ResourceConvoy>();
+        let lifecycles = daemon.lifecycle_reads();
         let vessel = ensure_vessel(&engine, &convoy, "work");
         let launch = engine.terminals.request(&TerminalLaunchRequest {
             session: "turn-credential-session".to_string(),
@@ -152,10 +154,10 @@ async fn turn_delivery_reopens_work_and_stages_credentials_before_queuing_every_
             .sender(flotilla_crew::leaf_engine::Party::fleet("turn-rules"))
             .build();
         assert!(daemon.deliver_standing_turn(&request).await.is_err(), "failed staging must prevent delivery");
-        let after_failure = convoys.get("flotilla", &convoy).await.expect("convoy after failed staging").status.expect("status");
+        let after_failure = held(&lifecycles, &convoy);
         assert_eq!(after_failure.phase, flotilla_resources::ConvoyPhase::Landing);
         assert_eq!(after_failure.work["work"].phase, flotilla_resources::WorkPhase::Complete);
-        assert_eq!(after_failure.crew_work["work"]["coder"].phase, CrewWorkPhase::Done);
+        assert_eq!(after_failure.crew["work"]["coder"].phase, CrewWorkPhase::Done);
         assert!(credentials.delivered.lock().await.is_empty());
         daemon.deliver_standing_turn(&request).await.expect("retry conflicting turn");
         assert_eq!(*credentials.delivered.lock().await, BTreeSet::from(["github-crew-pr".to_string()]));
@@ -182,7 +184,7 @@ async fn idle_crew_nudges_are_bounded_and_credential_staged() {
     for limit in [0, 2] {
         let clock = Arc::new(VirtualClock::new(flotilla_resources::clock::now() + chrono::Duration::hours(1)));
         // The coder's work is open, its convoy Active, under the standard exit table and the nudge ceiling.
-        let (daemon, resources, probe) = resume_staging_fixture_shaped(clock.clone(), false, |_, snapshot| {
+        let (daemon, _resources, probe) = resume_staging_fixture_shaped(clock.clone(), false, |_, snapshot| {
             snapshot.exit = Some(flotilla_resources::ExitDeclaration::standard_table());
             snapshot.stall_nudges.insert(
                 "work/coder".to_string(),
@@ -191,7 +193,7 @@ async fn idle_crew_nudges_are_bounded_and_credential_staged() {
         })
         .await;
         probe.fail_next.store(false, std::sync::atomic::Ordering::SeqCst);
-        let convoys = resources.listed::<ResourceConvoy>();
+        let lifecycles = daemon.lifecycle_reads();
         // The vessel is realised and the session ready: the coder is at work.
         let vessel = ensure_vessel(&probe.engine, &probe.convoy, "work");
         probe.engine.vessels.ready(&vessel, "resume-env");
@@ -206,7 +208,8 @@ async fn idle_crew_nudges_are_bounded_and_credential_staged() {
         hook(Activity::Idle, "Stop", clock.now());
         let expected_rung = if limit == 0 { StallRung::Operator } else { StallRung::Nudge };
         daemon.reconcile_crew_stalls_once("flotilla").await.expect("first stall judgement");
-        let first = convoys.get("flotilla", &probe.convoy).await.expect("convoy").status.expect("status").stalled.expect("stalled");
+        let judged = held(&lifecycles, &probe.convoy);
+        let first = judged.stalled().expect("stalled");
         assert_eq!(first.rung, expected_rung);
         assert_eq!(first.nudge_history.len(), limit.min(1) as usize);
         if limit == 0 {
@@ -231,32 +234,30 @@ async fn idle_crew_nudges_are_bounded_and_credential_staged() {
                 hook(Activity::Idle, "Stop", clock.now());
                 observe_attention(&probe.engine, &launch, idle(idle_again));
                 daemon.reconcile_crew_stalls_once("flotilla").await.expect("next idle episode judgement");
-                let stalled =
-                    convoys.get("flotilla", &probe.convoy).await.expect("convoy").status.expect("status").stalled.expect("stalled");
+                let judged = held(&lifecycles, &probe.convoy);
+                let stalled = judged.stalled().expect("stalled");
                 assert_eq!(stalled.nudge_history.len(), 2);
                 assert_eq!(stalled.rung, desired_rung);
             }
-            let stalled = convoys.get("flotilla", &probe.convoy).await.expect("convoy").status.expect("status").stalled.expect("stalled");
+            let judged = held(&lifecycles, &probe.convoy);
+            let stalled = judged.stalled().expect("stalled");
             assert_eq!(stalled.nudge_history.len(), 2);
         }
         // The coder's work is kept and the convoy delivered: it lands.
         super::complete_work(&daemon, &probe.convoy, "work").await;
-        let landing = convoys.get("flotilla", &probe.convoy).await.expect("convoy");
+        let landing = held(&lifecycles, &probe.convoy);
         let engine = super::convoy_engine(&daemon);
         engine
             .deliver(
-                &landing,
+                &landing.launch,
                 "claim",
                 &flotilla_resources::convoy::engine::SettlementEvidence::after(engine.position().expect("position")),
             )
             .await
             .expect("land");
-        assert_eq!(
-            convoys.get("flotilla", &probe.convoy).await.expect("convoy").status.expect("status").phase,
-            flotilla_resources::ConvoyPhase::Landed
-        );
+        assert_eq!(held(&lifecycles, &probe.convoy).phase, flotilla_resources::ConvoyPhase::Landed);
         daemon.reconcile_crew_stalls_once("flotilla").await.expect("clear stall");
-        assert!(convoys.get("flotilla", &probe.convoy).await.expect("convoy").status.expect("status").stalled.is_none());
+        assert!(held(&lifecycles, &probe.convoy).stalled().is_none());
     }
 }
 
@@ -273,8 +274,8 @@ async fn an_idle_seat_whose_open_promises_are_all_submitted_is_not_nudged() {
 
     let coder = coder().await;
     let pr = submit_pr(&coder).await;
-    let Coder { daemon, resources, probe, clock, launch, .. } = coder;
-    let convoys = resources.listed::<ResourceConvoy>();
+    let Coder { daemon, probe, clock, launch, .. } = coder;
+    let lifecycles = daemon.lifecycle_reads();
     let engine = super::convoy_engine(&daemon);
 
     // The coder goes idle, waiting on the forge.
@@ -282,12 +283,12 @@ async fn an_idle_seat_whose_open_promises_are_all_submitted_is_not_nudged() {
     daemon.reconcile_crew_stalls_once("flotilla").await.expect("stall judgement");
     // This fixture has no forge, so its change request's observation may stall on its own; the
     // seat is not stalled and not nudged.
-    let status = convoys.get("flotilla", &probe.convoy).await.expect("convoy").status.expect("status");
-    assert!(status.stalls.about(Some(("work", "coder"))).is_none(), "{:?}", status.stalls);
+    let read = held(&lifecycles, &probe.convoy);
+    assert!(read.notes.stalls.about(Some(("work", "coder"))).is_none(), "{:?}", read.notes.stalls);
     assert!(
-        !status.stalls.iter().any(|stalled| matches!(stalled.maker, Some(flotilla_resources::LeafMaker::Actor { .. }))),
+        !read.notes.stalls.iter().any(|stalled| matches!(stalled.maker, Some(flotilla_resources::LeafMaker::Actor { .. }))),
         "{:?}",
-        status.stalls
+        read.notes.stalls
     );
     assert!(crew_messages(&daemon, "flotilla").await.is_empty(), "no nudge to submit what is submitted");
 
@@ -299,18 +300,18 @@ async fn an_idle_seat_whose_open_promises_are_all_submitted_is_not_nudged() {
         submitted_at: submission.submitted_at,
         verdict: SubmissionVerdict { accepted: false, who: "forge".into(), at: clock.now(), why: "PR closed without merging".into() },
     };
-    let current = convoys.get("flotilla", &probe.convoy).await.expect("convoy");
-    engine.promise(&current, "work", "coder", &rejected, Actor::Observer).await.expect("reject the submission");
-    let status = convoys.get("flotilla", &probe.convoy).await.expect("convoy").status.expect("status");
+    let current = held(&lifecycles, &probe.convoy);
+    engine.promise(&current.launch, "work", "coder", &rejected, Actor::Observer).await.expect("reject the submission");
+    let convoy = held(&lifecycles, &probe.convoy);
     assert_eq!(
-        owned(&status, "work", "coder").iter().find(|promise| promise.id == pr.id).expect("the PR promise").state,
+        owned(&convoy.launch.promises, "work", "coder").iter().find(|promise| promise.id == pr.id).expect("the PR promise").state,
         PromiseState::Open
     );
     clock.advance(chrono::Duration::seconds(1));
     idle_coder(&daemon, &probe, &clock, &launch);
     daemon.reconcile_crew_stalls_once("flotilla").await.expect("stall judgement after the rejection");
-    let status = convoys.get("flotilla", &probe.convoy).await.expect("convoy").status.expect("status");
-    let stalled = status.stalls.about(Some(("work", "coder"))).expect("the seat is stalled");
+    let convoy = held(&lifecycles, &probe.convoy);
+    let stalled = convoy.notes.stalls.about(Some(("work", "coder"))).expect("the seat is stalled");
     assert_eq!(stalled.rung, StallRung::Nudge);
     assert!(crew_messages(&daemon, "flotilla")
         .await
@@ -330,19 +331,19 @@ async fn an_idle_seat_given_a_turn_after_its_submission_is_nudged() {
     let coder = coder().await;
     let pr = submit_pr(&coder).await;
     deliver_review_fix(&coder).await;
-    let Coder { daemon, resources, probe, clock, launch, .. } = coder;
-    let convoys = resources.listed::<ResourceConvoy>();
-    let status = convoys.get("flotilla", &probe.convoy).await.expect("convoy").status.expect("status");
+    let Coder { daemon, probe, clock, launch, .. } = coder;
+    let lifecycles = daemon.lifecycle_reads();
+    let convoy = held(&lifecycles, &probe.convoy);
     assert_eq!(
-        owned(&status, "work", "coder").iter().find(|promise| promise.id == pr.id).expect("the PR promise").state,
+        owned(&convoy.launch.promises, "work", "coder").iter().find(|promise| promise.id == pr.id).expect("the PR promise").state,
         PromiseState::Submitted
     );
 
     clock.advance(chrono::Duration::seconds(1));
     idle_coder(&daemon, &probe, &clock, &launch);
     daemon.reconcile_crew_stalls_once("flotilla").await.expect("stall judgement");
-    let status = convoys.get("flotilla", &probe.convoy).await.expect("convoy").status.expect("status");
-    let stalled = status.stalls.about(Some(("work", "coder"))).expect("the seat is stalled");
+    let convoy = held(&lifecycles, &probe.convoy);
+    let stalled = convoy.notes.stalls.about(Some(("work", "coder"))).expect("the seat is stalled");
     assert_eq!(stalled.rung, StallRung::Nudge);
     assert!(crew_messages(&daemon, "flotilla")
         .await
@@ -374,10 +375,10 @@ async fn a_seat_that_resubmits_after_a_review_fix_is_not_nudged() {
         )
         .await
         .expect("submit the fixed PR again");
-    let Coder { daemon, resources, probe, clock, launch, .. } = coder;
-    let convoys = resources.listed::<ResourceConvoy>();
-    let convoy = convoys.get("flotilla", &probe.convoy).await.expect("convoy");
-    let recorded = daemon.convoy_engine_path().recorded_promises(&convoy, None).expect("recorded read");
+    let Coder { daemon, probe, clock, launch, .. } = coder;
+    let lifecycles = daemon.lifecycle_reads();
+    let convoy = held(&lifecycles, &probe.convoy);
+    let recorded = daemon.convoy_engine_path().recorded_promises(&convoy.launch).expect("recorded read");
     let resubmitted = recorded.expect("held")["work"]["coder"].iter().find(|promise| promise.id == pr.id).expect("the PR promise").clone();
     assert_eq!(resubmitted.submissions.len(), 2, "the fix is a second submission");
     assert!(resubmitted.submissions.iter().all(|submission| submission.submitted_at.is_some()), "{resubmitted:?}");
@@ -386,11 +387,11 @@ async fn a_seat_that_resubmits_after_a_review_fix_is_not_nudged() {
     clock.advance(chrono::Duration::seconds(1));
     idle_coder(&daemon, &probe, &clock, &launch);
     daemon.reconcile_crew_stalls_once("flotilla").await.expect("stall judgement");
-    let status = convoys.get("flotilla", &probe.convoy).await.expect("convoy").status.expect("status");
+    let status = held(&lifecycles, &probe.convoy);
     assert!(
-        !status.stalls.iter().any(|stalled| matches!(stalled.maker, Some(flotilla_resources::LeafMaker::Actor { .. }))),
+        !status.notes.stalls.iter().any(|stalled| matches!(stalled.maker, Some(flotilla_resources::LeafMaker::Actor { .. }))),
         "{:?}",
-        status.stalls
+        status.notes.stalls
     );
     assert_eq!(crew_messages(&daemon, "flotilla").await.len(), nudges, "no nudge after the resubmission");
 }
@@ -402,18 +403,18 @@ async fn a_checks_passed_turn_after_submission_does_not_nudge_the_idle_seat() {
     let coder = coder().await;
     submit_pr(&coder).await;
     deliver_rule_turn(&coder, CHECKS_RULE, CHECKS_BRIEF, "head-1@pass", false).await;
-    let Coder { daemon, resources, probe, clock, launch, .. } = coder;
-    let convoys = resources.listed::<ResourceConvoy>();
+    let Coder { daemon, probe, clock, launch, .. } = coder;
+    let lifecycles = daemon.lifecycle_reads();
     let nudges = crew_messages(&daemon, "flotilla").await.len();
 
     clock.advance(chrono::Duration::seconds(1));
     idle_coder(&daemon, &probe, &clock, &launch);
     daemon.reconcile_crew_stalls_once("flotilla").await.expect("stall judgement");
-    let status = convoys.get("flotilla", &probe.convoy).await.expect("convoy").status.expect("status");
+    let convoy = held(&lifecycles, &probe.convoy);
     assert!(
-        !status.stalls.iter().any(|stalled| matches!(stalled.maker, Some(flotilla_resources::LeafMaker::Actor { .. }))),
+        !convoy.notes.stalls.iter().any(|stalled| matches!(stalled.maker, Some(flotilla_resources::LeafMaker::Actor { .. }))),
         "{:?}",
-        status.stalls
+        convoy.notes.stalls
     );
     assert_eq!(crew_messages(&daemon, "flotilla").await.len(), nudges, "no nudge for a checks-passed turn");
 }
@@ -429,15 +430,15 @@ async fn a_checks_failed_turn_after_submission_nudges_the_idle_seat_naming_the_t
     let coder = coder().await;
     submit_pr(&coder).await;
     deliver_rule_turn(&coder, CHECKS_RULE, CHECKS_BRIEF, "head-1@fail:e3b0c44298fc1c14", true).await;
-    let Coder { daemon, resources, probe, clock, launch, .. } = coder;
-    let convoys = resources.listed::<ResourceConvoy>();
+    let Coder { daemon, probe, clock, launch, .. } = coder;
+    let lifecycles = daemon.lifecycle_reads();
     let before: BTreeSet<String> = crew_messages(&daemon, "flotilla").await.into_iter().map(|message| message.metadata.name).collect();
 
     clock.advance(chrono::Duration::seconds(1));
     idle_coder(&daemon, &probe, &clock, &launch);
     daemon.reconcile_crew_stalls_once("flotilla").await.expect("stall judgement");
-    let status = convoys.get("flotilla", &probe.convoy).await.expect("convoy").status.expect("status");
-    assert_eq!(status.stalls.about(Some(("work", "coder"))).expect("the seat is stalled").rung, StallRung::Nudge);
+    let convoy = held(&lifecycles, &probe.convoy);
+    assert_eq!(convoy.notes.stalls.about(Some(("work", "coder"))).expect("the seat is stalled").rung, StallRung::Nudge);
     let nudges: Vec<_> = crew_messages(&daemon, "flotilla")
         .await
         .into_iter()
@@ -465,7 +466,7 @@ async fn a_checks_failed_turn_nudges_the_idle_seat_while_its_pr_is_observed_curr
     observe_pr(&coder, "head-1", flotilla_resources::ObservedChecks::Fail).await;
     deliver_rule_turn(&coder, CHECKS_RULE, CHECKS_BRIEF, "head-1@fail:e3b0c44298fc1c14", true).await;
     let Coder { daemon, resources, probe, clock, launch, .. } = coder;
-    let convoys = resources.listed::<ResourceConvoy>();
+    let lifecycles = daemon.lifecycle_reads();
     let before = crew_messages(&daemon, "flotilla").await.len();
 
     clock.advance(chrono::Duration::seconds(1));
@@ -475,9 +476,14 @@ async fn a_checks_failed_turn_nudges_the_idle_seat_while_its_pr_is_observed_curr
     let observed = records.get("flotilla", &cr_name("github.com", "flotilla-org/flotilla", 2200)).await.expect("the PR's record");
     let observed_at = observed.status.expect("observed").state.observed_at;
     assert!(clock.now().signed_duration_since(observed_at) < chrono::Duration::minutes(1), "the PR is observed current");
-    let status = convoys.get("flotilla", &probe.convoy).await.expect("convoy").status.expect("status");
-    assert_eq!(status.stalls.about(Some(("work", "coder"))).map(|stalled| stalled.rung), Some(StallRung::Nudge), "{:?}", status.stalls);
-    assert!(status.stalls.about(None).is_none(), "the observer is not stalled: {:?}", status.stalls);
+    let convoy = held(&lifecycles, &probe.convoy);
+    assert_eq!(
+        convoy.notes.stalls.about(Some(("work", "coder"))).map(|stalled| stalled.rung),
+        Some(StallRung::Nudge),
+        "{:?}",
+        convoy.notes.stalls
+    );
+    assert!(convoy.notes.stalls.about(None).is_none(), "the observer is not stalled: {:?}", convoy.notes.stalls);
     let messages = crew_messages(&daemon, "flotilla").await;
     assert_eq!(messages.len(), before + 1, "one nudge");
     assert!(messages
@@ -507,8 +513,8 @@ async fn a_resubmission_after_a_turn_answers_it_with_the_head_unchanged() {
     observe_pr(&coder, "head-1", flotilla_resources::ObservedChecks::Pass).await;
     deliver_review_fix(&coder).await;
     resubmit_pr(&coder, &pr).await;
-    let convoy = coder.resources.keyed::<ResourceConvoy>().get("flotilla", &coder.probe.convoy).await.expect("convoy");
-    let recorded = coder.daemon.convoy_engine_path().recorded_promises(&convoy, None).expect("recorded read");
+    let convoy = held(&coder.daemon.lifecycle_reads(), &coder.probe.convoy);
+    let recorded = coder.daemon.convoy_engine_path().recorded_promises(&convoy.launch).expect("recorded read");
     let resubmitted = recorded.expect("held")["work"]["coder"].iter().find(|promise| promise.id == pr.id).expect("the PR promise").clone();
     assert_eq!(resubmitted.submissions.len(), 2, "the resubmission is recorded: {resubmitted:?}");
     assert_not_nudged(coder).await;
@@ -560,15 +566,20 @@ async fn a_turn_owed_at_a_restart_still_nudges_the_idle_seat_after_it() {
     observe_pr(&coder, "head-1", flotilla_resources::ObservedChecks::Fail).await;
     deliver_subject_turn(&coder, CHECKS_RULE, CHECKS_BRIEF, "head-1@fail:e3b0c44298fc1c14", true, "head-1").await;
     restart(&coder);
-    let Coder { daemon, resources, probe, clock, launch, .. } = coder;
-    let convoys = resources.listed::<ResourceConvoy>();
+    let Coder { daemon, probe, clock, launch, .. } = coder;
+    let lifecycles = daemon.lifecycle_reads();
     let before = crew_messages(&daemon, "flotilla").await.len();
 
     clock.advance(chrono::Duration::seconds(1));
     idle_coder(&daemon, &probe, &clock, &launch);
     daemon.reconcile_crew_stalls_once("flotilla").await.expect("stall judgement");
-    let status = convoys.get("flotilla", &probe.convoy).await.expect("convoy").status.expect("status");
-    assert_eq!(status.stalls.about(Some(("work", "coder"))).map(|stalled| stalled.rung), Some(StallRung::Nudge), "{:?}", status.stalls);
+    let convoy = held(&lifecycles, &probe.convoy);
+    assert_eq!(
+        convoy.notes.stalls.about(Some(("work", "coder"))).map(|stalled| stalled.rung),
+        Some(StallRung::Nudge),
+        "{:?}",
+        convoy.notes.stalls
+    );
     let messages = crew_messages(&daemon, "flotilla").await;
     assert_eq!(messages.len(), before + 1, "one nudge");
     assert!(messages
@@ -638,7 +649,7 @@ async fn a_resumed_seat_that_owes_a_turn_is_not_nudged_inside_the_resume_grace()
 
     let coder = owing_coder_resumed_from_its_stall().await;
     {
-        let Coder { daemon, resources, probe, .. } = &coder;
+        let Coder { daemon, probe, .. } = &coder;
         let before = crew_messages(daemon, "flotilla").await.len();
         // The run's nudge came on the judge's second pass after the resume: the first had noted
         // the idle seat, which then read Stalled.
@@ -652,8 +663,8 @@ async fn a_resumed_seat_that_owes_a_turn_is_not_nudged_inside_the_resume_grace()
                 after.iter().map(|message| &message.spec.body).collect::<Vec<_>>()
             );
         }
-        let status = resources.keyed::<ResourceConvoy>().get("flotilla", &probe.convoy).await.expect("convoy").status.expect("status");
-        let stalled = status.stalls.about(Some(("work", "coder")));
+        let convoy = held(&daemon.lifecycle_reads(), &probe.convoy);
+        let stalled = convoy.notes.stalls.about(Some(("work", "coder")));
         assert!(stalled.is_none_or(|stalled| stalled.rung != StallRung::Nudge && stalled.nudge_history.is_empty()), "{stalled:?}");
     }
 
@@ -662,13 +673,18 @@ async fn a_resumed_seat_that_owes_a_turn_is_not_nudged_inside_the_resume_grace()
     let open = flotilla_resources::ObservedChangeRequestState::Open;
     observe_pr_as(&coder, open, "head-1", flotilla_resources::ObservedChecks::Fail, true).await;
     deliver_subject_turn(&coder, REVIEW_RULE, REVIEW_BRIEF, "head-1", true, "head-1").await;
-    let Coder { daemon, resources, probe, clock, launch, .. } = coder;
+    let Coder { daemon, probe, clock, launch, .. } = coder;
     let before = crew_messages(&daemon, "flotilla").await.len();
     clock.advance(chrono::Duration::minutes(3));
     idle_coder(&daemon, &probe, &clock, &launch);
     daemon.reconcile_crew_stalls_once("flotilla").await.expect("stall judgement after the grace");
-    let status = resources.keyed::<ResourceConvoy>().get("flotilla", &probe.convoy).await.expect("convoy").status.expect("status");
-    assert_eq!(status.stalls.about(Some(("work", "coder"))).map(|stalled| stalled.rung), Some(StallRung::Nudge), "{:?}", status.stalls);
+    let convoy = held(&daemon.lifecycle_reads(), &probe.convoy);
+    assert_eq!(
+        convoy.notes.stalls.about(Some(("work", "coder"))).map(|stalled| stalled.rung),
+        Some(StallRung::Nudge),
+        "{:?}",
+        convoy.notes.stalls
+    );
     let messages = crew_messages(&daemon, "flotilla").await;
     assert_eq!(messages.len(), before + 1, "one nudge");
     assert!(messages
@@ -715,10 +731,10 @@ async fn the_nudge_ladder_continues_after_a_restart() {
         }
     };
     let stalled = |coder: &Coder| {
-        let (resources, convoy) = (coder.resources.clone(), coder.probe.convoy.clone());
+        let (daemon, convoy) = (coder.daemon.clone(), coder.probe.convoy.clone());
         async move {
-            let status = resources.keyed::<ResourceConvoy>().get("flotilla", &convoy).await.expect("convoy").status.expect("status");
-            status.stalls.about(Some(("work", "coder"))).cloned().expect("the seat is stalled")
+            let convoy = held(&daemon.lifecycle_reads(), &convoy);
+            convoy.notes.stalls.about(Some(("work", "coder"))).cloned().expect("the seat is stalled")
         }
     };
     let nudges = |coder: &Coder| {
@@ -759,8 +775,8 @@ async fn owing_coder_resumed_from_its_stall() -> Coder {
     submit_pr(&coder).await;
     observe_pr(&coder, "head-1", flotilla_resources::ObservedChecks::Fail).await;
     deliver_subject_turn(&coder, CHECKS_RULE, CHECKS_BRIEF, "head-1@fail:e3b0c44298fc1c14", true, "head-1").await;
-    let Coder { daemon, resources, probe, clock, launch, context } = &coder;
-    let convoys = resources.listed::<ResourceConvoy>();
+    let Coder { resources: _, daemon, probe, clock, launch, context } = &coder;
+    let lifecycles = daemon.lifecycle_reads();
     clock.advance(chrono::Duration::seconds(1));
     idle_coder(daemon, probe, clock, launch);
     daemon
@@ -769,8 +785,13 @@ async fn owing_coder_resumed_from_its_stall() -> Coder {
         .await
         .expect("declare the stall");
     daemon.reconcile_crew_stalls_once("flotilla").await.expect("stall judgement of the declaration");
-    let status = convoys.get("flotilla", &probe.convoy).await.expect("convoy").status.expect("status");
-    assert_eq!(status.stalls.about(Some(("work", "coder"))).map(|stalled| stalled.rung), Some(StallRung::Operator), "{:?}", status.stalls);
+    let read = held(&lifecycles, &probe.convoy);
+    assert_eq!(
+        read.notes.stalls.about(Some(("work", "coder"))).map(|stalled| stalled.rung),
+        Some(StallRung::Operator),
+        "{:?}",
+        read.notes.stalls
+    );
 
     // Minutes later the operator resumes it, and the coder receives the guidance.
     clock.advance(chrono::Duration::minutes(4));
@@ -788,7 +809,7 @@ async fn owing_coder_resumed_from_its_stall() -> Coder {
                 .message("Leave the PR as it is for now.")
                 .principal(&principal)
                 .build(),
-            &super::super::crew_catalog(&daemon.resource_reads, daemon.lifecycle_reads()),
+            &super::super::cascade_catalog(&daemon.resource_reads),
         )
         .await
         .expect("operator resume");
@@ -804,17 +825,17 @@ async fn owing_coder_resumed_from_its_stall() -> Coder {
 
 /// [`assert_not_nudged`], keeping the coder.
 async fn assert_not_nudged_again(coder: &Coder) {
-    let Coder { daemon, resources, probe, clock, launch, .. } = coder;
-    let convoys = resources.listed::<ResourceConvoy>();
+    let Coder { daemon, probe, clock, launch, .. } = coder;
+    let lifecycles = daemon.lifecycle_reads();
     let before = crew_messages(daemon, "flotilla").await.len();
     clock.advance(chrono::Duration::seconds(1));
     idle_coder(daemon, probe, clock, launch);
     daemon.reconcile_crew_stalls_once("flotilla").await.expect("stall judgement");
-    let status = convoys.get("flotilla", &probe.convoy).await.expect("convoy").status.expect("status");
+    let convoy = held(&lifecycles, &probe.convoy);
     assert!(
-        !status.stalls.iter().any(|stalled| matches!(stalled.maker, Some(flotilla_resources::LeafMaker::Actor { .. }))),
+        !convoy.notes.stalls.iter().any(|stalled| matches!(stalled.maker, Some(flotilla_resources::LeafMaker::Actor { .. }))),
         "{:?}",
-        status.stalls
+        convoy.notes.stalls
     );
     let after = crew_messages(daemon, "flotilla").await;
     assert_eq!(after.len(), before, "no nudge: {:?}", after.iter().map(|message| &message.spec.body).collect::<Vec<_>>());
@@ -860,17 +881,17 @@ async fn resubmit_pr(coder: &Coder, pr: &flotilla_resources::promises::Promise) 
 
 /// The idle coder is judged and neither stalled nor sent anything.
 async fn assert_not_nudged(coder: Coder) {
-    let Coder { daemon, resources, probe, clock, launch, .. } = coder;
-    let convoys = resources.listed::<ResourceConvoy>();
+    let Coder { daemon, probe, clock, launch, .. } = coder;
+    let lifecycles = daemon.lifecycle_reads();
     let before = crew_messages(&daemon, "flotilla").await.len();
     clock.advance(chrono::Duration::seconds(1));
     idle_coder(&daemon, &probe, &clock, &launch);
     daemon.reconcile_crew_stalls_once("flotilla").await.expect("stall judgement");
-    let status = convoys.get("flotilla", &probe.convoy).await.expect("convoy").status.expect("status");
+    let convoy = held(&lifecycles, &probe.convoy);
     assert!(
-        !status.stalls.iter().any(|stalled| matches!(stalled.maker, Some(flotilla_resources::LeafMaker::Actor { .. }))),
+        !convoy.notes.stalls.iter().any(|stalled| matches!(stalled.maker, Some(flotilla_resources::LeafMaker::Actor { .. }))),
         "{:?}",
-        status.stalls
+        convoy.notes.stalls
     );
     let after = crew_messages(&daemon, "flotilla").await;
     assert_eq!(after.len(), before, "no nudge: {:?}", after.iter().map(|message| &message.spec.body).collect::<Vec<_>>());
@@ -963,8 +984,8 @@ async fn deliver_rule_turn(coder: &Coder, source: &str, brief: &str, revision: &
 async fn admit_rule_turn(coder: &Coder, source: &str, brief: &str, revision: &str, owes: bool, head: Option<&str>) -> String {
     use flotilla_resources::{Clock, TurnDeliveryEpisode, TurnDeliveryOutcome};
 
-    let Coder { daemon, resources, probe, clock, .. } = coder;
-    let convoys = resources.listed::<ResourceConvoy>();
+    let Coder { daemon, probe, clock, .. } = coder;
+    let lifecycles = daemon.lifecycle_reads();
     clock.advance(chrono::Duration::seconds(1));
     let subject = head.map(|head| {
         let pr = flotilla_address::Address::change_request(&flotilla_address::Forge::github(), "flotilla-org/flotilla", 2200).expect("PR");
@@ -983,33 +1004,24 @@ async fn admit_rule_turn(coder: &Coder, source: &str, brief: &str, revision: &st
         .build();
     let admission = daemon.crew.deliver_turn(&turn).await.expect("deliver the turn");
     let record = admission.message.name.clone();
-    let engine_path = daemon.convoy_engine_path();
-    flotilla_store::note_convoy(
-        &engine_path,
-        &*convoys,
-        "flotilla",
-        &probe.convoy,
-        &flotilla_resources::external_patches::record_turn_delivery(
-            source.into(),
-            TurnDeliveryEpisode {
-                subject_revision: revision.into(),
-                evidence_at: clock.now(),
-                judged_claim_at: clock.now(),
-                outcome: TurnDeliveryOutcome::MessageAccepted {
-                    new_turn: admission.new_turn,
-                    rung: admission.rung,
-                    message: admission.message,
-                    accepted_at: clock.now(),
-                },
-                owes,
+    let noted = NotePatch::RecordTurnDelivery {
+        source: source.into(),
+        episode: TurnDeliveryEpisode {
+            subject_revision: revision.into(),
+            evidence_at: clock.now(),
+            judged_claim_at: clock.now(),
+            outcome: TurnDeliveryOutcome::MessageAccepted {
+                new_turn: admission.new_turn,
+                rung: admission.rung,
+                message: admission.message,
+                accepted_at: clock.now(),
             },
-            "work".into(),
-            "coder".into(),
-            turn.brief.clone(),
-        ),
-    )
-    .await
-    .expect("note the delivery");
+            owes,
+        },
+        vessel: "work".into(),
+        role: "coder".into(),
+    };
+    flotilla_store::note_convoy(&daemon.convoy_engine_path(), lifecycles.as_ref(), &probe.convoy, &noted).expect("note the delivery");
     record
 }
 
@@ -1021,29 +1033,29 @@ async fn a_seat_nudged_before_its_submission_is_not_nudged_after_it() {
 
     let coder = coder().await;
     {
-        let Coder { daemon, resources, probe, clock, launch, .. } = &coder;
+        let Coder { daemon, probe, clock, launch, .. } = &coder;
         idle_coder(daemon, probe, clock, launch);
         daemon.reconcile_crew_stalls_once("flotilla").await.expect("stall judgement before the submission");
-        let status = resources.keyed::<ResourceConvoy>().get("flotilla", &probe.convoy).await.expect("convoy").status.expect("status");
-        assert_eq!(status.stalls.about(Some(("work", "coder"))).expect("the seat is stalled").rung, StallRung::Nudge);
+        let convoy = held(&daemon.lifecycle_reads(), &probe.convoy);
+        assert_eq!(convoy.notes.stalls.about(Some(("work", "coder"))).expect("the seat is stalled").rung, StallRung::Nudge);
         for nudge in crew_messages(daemon, "flotilla").await {
             receive_turn(daemon, &nudge.spec.receiver, &nudge.metadata.name, "resume-staging-session", clock.now()).await;
         }
     }
     submit_pr(&coder).await;
-    let Coder { daemon, resources, probe, clock, launch, .. } = coder;
-    let convoys = resources.listed::<ResourceConvoy>();
+    let Coder { daemon, probe, clock, launch, .. } = coder;
+    let lifecycles = daemon.lifecycle_reads();
     let nudges = crew_messages(&daemon, "flotilla").await.len();
-    assert!(convoys.get("flotilla", &probe.convoy).await.expect("convoy").status.expect("status").crew_work["work"]["coder"].task_assigned);
+    assert!(held(&lifecycles, &probe.convoy).crew["work"]["coder"].task_assigned);
 
     clock.advance(chrono::Duration::seconds(1));
     idle_coder(&daemon, &probe, &clock, &launch);
     daemon.reconcile_crew_stalls_once("flotilla").await.expect("stall judgement after the submission");
-    let status = convoys.get("flotilla", &probe.convoy).await.expect("convoy").status.expect("status");
+    let convoy = held(&lifecycles, &probe.convoy);
     assert!(
-        !status.stalls.iter().any(|stalled| matches!(stalled.maker, Some(flotilla_resources::LeafMaker::Actor { .. }))),
+        !convoy.notes.stalls.iter().any(|stalled| matches!(stalled.maker, Some(flotilla_resources::LeafMaker::Actor { .. }))),
         "{:?}",
-        status.stalls
+        convoy.notes.stalls
     );
     assert_eq!(crew_messages(&daemon, "flotilla").await.len(), nudges, "no nudge after the submission");
 }
@@ -1069,7 +1081,7 @@ struct Coder {
 async fn submit_pr(coder: &Coder) -> flotilla_resources::promises::Promise {
     use flotilla_resources::promises::{owned, PromiseKind, PromiseState};
 
-    let convoys = coder.resources.listed::<ResourceConvoy>();
+    let lifecycles = coder.daemon.lifecycle_reads();
     coder
         .daemon
         .crew
@@ -1084,13 +1096,17 @@ async fn submit_pr(coder: &Coder) -> flotilla_resources::promises::Promise {
         )
         .await
         .expect("submit the PR");
-    let current = convoys.get("flotilla", &coder.probe.convoy).await.expect("convoy");
+    let current = held(&lifecycles, &coder.probe.convoy);
     super::convoy_engine(&coder.daemon)
-        .verdict(&current, "template/decision-ledger", true, "operator", "ledger seen")
+        .verdict(&current.launch, "template/decision-ledger", true, "operator", "ledger seen")
         .await
         .expect("ledger kept");
-    let status = convoys.get("flotilla", &coder.probe.convoy).await.expect("convoy").status.expect("status");
-    let pr = owned(&status, "work", "coder").iter().find(|promise| promise.kind == PromiseKind::Pr).expect("the PR promise").clone();
+    let status = held(&lifecycles, &coder.probe.convoy);
+    let pr = owned(&status.launch.promises, "work", "coder")
+        .iter()
+        .find(|promise| promise.kind == PromiseKind::Pr)
+        .expect("the PR promise")
+        .clone();
     assert_eq!(pr.state, PromiseState::Submitted);
     pr
 }

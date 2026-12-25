@@ -69,25 +69,19 @@ async fn a_declared_stall_with_no_row_reaches_the_operator() {
     let vessel = home.vessel(&work, "work", "env");
     home.seat(&work, (&vessel, "work"), ("coder", "coder-session"), CrewWorkPhase::Working).await;
     let case = Case { surface, home, wake, delivery, work, vessel, governors: BTreeMap::new() };
-    let work = case.work.clone();
-    case.note(|status| {
-        external_patches::mark_crew_stalled(
-            work,
-            "work".into(),
-            "coder".into(),
-            flotilla_resources::clock::now(),
-            flotilla_resources::StallReason::Infra,
-            None,
-            "blocked".into(),
-        )
-        .apply(status)
-    })
-    .await;
+    case.patch(&NotePatch::StallCrew {
+        vessel: "work".into(),
+        role: "coder".into(),
+        at: flotilla_resources::clock::now(),
+        reason: flotilla_resources::StallReason::Infra,
+        proposed_disposition: None,
+        message: "blocked".into(),
+    });
     for _ in 0..2 {
         case.judge(&case.wake, flotilla_resources::clock::now()).await;
-        let status = case.status().await;
-        assert_eq!(status.crew_work["work"]["coder"].phase, CrewWorkPhase::Stalled);
-        let stall = status.stalled.expect("the declared stall is recorded");
+        let read = case.convoy();
+        assert_eq!(read.crew["work"]["coder"].phase, CrewWorkPhase::Stalled);
+        let stall = read.stalled().expect("the declared stall is recorded");
         assert_eq!(
             (stall.rung, stall.supervisor.as_ref(), &stall.source),
             (StallRung::Operator, None, &StallEvidenceSource::Crew),
@@ -114,28 +108,22 @@ async fn an_operator_stall_over_a_rejected_promise_names_its_verdict_commands() 
     let engine = case.home.engine();
     let (id, reference, submitted_at) = ("pr-18", "cr/github.com/team/one/18".to_string(), flotilla_resources::clock::now());
     let declare = PromiseOperation::Declare { id: id.into(), kind: PromiseKind::Pr, source: PromiseSource::Crew };
-    engine.promise(&case.convoy().await, "work", "coder", &declare, Actor::Crew).await.expect("the coder declares its PR");
+    engine.promise(&case.convoy().launch, "work", "coder", &declare, Actor::Crew).await.expect("the coder declares its PR");
     let submission =
         Submission { reference: reference.clone(), metadata: BTreeMap::new(), submitted_at: Some(submitted_at), verdict: None };
     let submit = PromiseOperation::Submit { id: id.into(), kind: PromiseKind::Pr, source: PromiseSource::Crew, submission };
-    engine.promise(&case.convoy().await, "work", "coder", &submit, Actor::Crew).await.expect("the coder submits its PR");
+    engine.promise(&case.convoy().launch, "work", "coder", &submit, Actor::Crew).await.expect("the coder submits its PR");
     let verdict = SubmissionVerdict { accepted: false, who: "forge".into(), at: submitted_at, why: "closed-unmerged".into() };
     let reject = PromiseOperation::Verdict { id: id.into(), reference, submitted_at: Some(submitted_at), verdict };
-    engine.promise(&case.convoy().await, "work", "coder", &reject, Actor::Observer).await.expect("the forge rejects it");
-    let work = case.work.clone();
-    case.note(|status| {
-        external_patches::mark_crew_stalled(
-            work,
-            "work".into(),
-            "coder".into(),
-            flotilla_resources::clock::now(),
-            flotilla_resources::StallReason::Decision,
-            None,
-            "my PR was closed without merging".into(),
-        )
-        .apply(status)
-    })
-    .await;
+    engine.promise(&case.convoy().launch, "work", "coder", &reject, Actor::Observer).await.expect("the forge rejects it");
+    case.patch(&NotePatch::StallCrew {
+        vessel: "work".into(),
+        role: "coder".into(),
+        at: flotilla_resources::clock::now(),
+        reason: flotilla_resources::StallReason::Decision,
+        proposed_disposition: None,
+        message: "my PR was closed without merging".into(),
+    });
     case.judge(&case.wake, flotilla_resources::clock::now()).await;
 
     let told = stall_attentions(&case).await;
@@ -161,11 +149,11 @@ async fn unnamed_operator_stall_is_told_once_and_withdrawn_when_it_closes() {
     loop {
         coder_reads(&case, TerminalAttentionState::Idle, at(tick)).await;
         tick += 1;
-        if case.status().await.stalled.is_some_and(|stall| stall.rung == StallRung::Operator) || tick == 20 {
+        if case.stalled().is_some_and(|stall| stall.rung == StallRung::Operator) || tick == 20 {
             break;
         }
     }
-    let stall = case.status().await.stalled.expect("the idle coder stalls");
+    let stall = case.stalled().expect("the idle coder stalls");
     assert_eq!((stall.rung, stall.supervisor.as_ref()), (StallRung::Operator, None), "{stall:?}");
     let told = stall_attentions(&case).await;
     let [attention] = told.as_slice() else { panic!("one attention for the stalled seat: {told:?}") };
@@ -176,7 +164,7 @@ async fn unnamed_operator_stall_is_told_once_and_withdrawn_when_it_closes() {
     }
     assert_eq!(stall_attentions(&case).await, told, "judging the same stall again tells no one again");
     coder_reads(&case, TerminalAttentionState::Working, at(tick + 3)).await;
-    assert!(case.status().await.stalled.is_none(), "the working coder's stall closes");
+    assert!(case.stalled().is_none(), "the working coder's stall closes");
     assert!(stall_attentions(&case).await.is_empty(), "the closed stall's attention is withdrawn");
 }
 
@@ -188,50 +176,41 @@ async fn told_stall_is_noted_again_after_a_restart() {
     let case = unsupervised_launch().await;
     let start = flotilla_resources::clock::now();
     let at = |tick: i64| start + chrono::Duration::seconds(tick);
-    case.home
-        .note(&case.work, |status| {
-            flotilla_resources::ConvoyStatusPatch::MarkCrewStalled {
-                convoy: case.work.clone(),
-                vessel: "work".into(),
-                role: "coder".into(),
-                at: start,
-                reason: flotilla_resources::StallReason::Decision,
-                proposed_disposition: None,
-                message: "Need a decision on the schema".into(),
-            }
-            .apply(status);
-        })
-        .await;
+    case.home.patch(
+        &case.work,
+        &NotePatch::StallCrew {
+            vessel: "work".into(),
+            role: "coder".into(),
+            at: start,
+            reason: flotilla_resources::StallReason::Decision,
+            proposed_disposition: None,
+            message: "Need a decision on the schema".into(),
+        },
+    );
     coder_reads(&case, TerminalAttentionState::Idle, at(1)).await;
     let told = stall_attentions(&case).await;
     let [attention] = told.as_slice() else { panic!("one attention for the declared stall: {told:?}") };
     assert!(attention.reason.contains("Need a decision on the schema"), "{}", attention.reason);
 
     let case = restart(case).await;
-    assert!(case.status().await.stalled.is_none(), "a restarted home's notes are empty");
+    assert!(case.stalled().is_none(), "a restarted home's notes are empty");
     for tick in 2..5 {
         coder_reads(&case, TerminalAttentionState::Idle, at(tick)).await;
     }
-    let status = case.status().await;
-    assert_eq!(status.crew_work["work"]["coder"].phase, CrewWorkPhase::Stalled, "{:?}", status.crew_work);
-    let stall = status.stalled.expect("the told stall is noted again");
+    let read = case.convoy();
+    assert_eq!(read.crew["work"]["coder"].phase, CrewWorkPhase::Stalled, "{:?}", read.crew);
+    let stall = read.stalled().expect("the told stall is noted again");
     assert_eq!((stall.rung, stall.supervisor.as_ref(), stall.seat()), (StallRung::Operator, None, Some(("work", "coder"))));
     assert_eq!(stall_attentions(&case).await, told, "the restarted home tells no one again");
 
-    case.home
-        .note(&case.work, |status| {
-            flotilla_resources::ConvoyStatusPatch::ResumeCrewWork {
-                intent: flotilla_resources::ResumeIntent::Reopen,
-                vessel: "work".into(),
-                role: "coder".into(),
-                resumed_at: at(5),
-                prompt: "Use the second schema".into(),
-                brief_id: None,
-            }
-            .apply(status);
-        })
-        .await;
+    case.patch(&NotePatch::ResumeCrewWork {
+        intent: flotilla_resources::ResumeIntent::Reopen,
+        vessel: "work".into(),
+        role: "coder".into(),
+        resumed_at: at(5),
+        brief_id: None,
+    });
     coder_reads(&case, TerminalAttentionState::Working, at(6)).await;
-    assert!(case.status().await.stalled.is_none(), "the new turn closes the stall");
+    assert!(case.stalled().is_none(), "the new turn closes the stall");
     assert!(stall_attentions(&case).await.is_empty(), "and withdraws its attention");
 }

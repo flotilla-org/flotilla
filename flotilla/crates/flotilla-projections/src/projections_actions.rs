@@ -137,7 +137,15 @@ impl ProjectionsActions<'_> {
 
     /// The fleet's stalled crew work.
     pub async fn crew_stalls(&self, full: bool) -> Result<CrewStallsResponse, String> {
-        read_projections::ReadProjections::crew_stalls(&self.read.reads, self.attentions, &self.namespace, full, self.clock.now()).await
+        read_projections::ReadProjections::crew_stalls(
+            &self.read.reads,
+            self.read.lifecycles,
+            self.attentions,
+            &self.namespace,
+            full,
+            self.clock.now(),
+        )
+        .await
     }
 
     pub async fn execute_query(&self, command: Command) -> Result<CommandValue, String> {

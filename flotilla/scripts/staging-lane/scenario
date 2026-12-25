@@ -2,7 +2,8 @@
 """The staging lane's scenario: the health signal for one install, driven from outside.
 
 Everything goes through the installed `flotilla` CLI against this host's daemon, and the peer's
-through ssh, as an operator would. Nothing polls: each wait is `flotilla wait`, or a list
+through ssh, as an operator would, but for one table watched on this daemon's socket, since the
+CLI prints a table once. Nothing polls: each wait is `flotilla wait`, a table's watch, or a list
 followed by a watch from its cursor, and each has a deadline. Steps:
 
 1. this daemon answers and names its local Host;
@@ -50,12 +51,12 @@ FLEET_PROJECT = "fleet"
 TEMPLATE = "dummy-coder"
 # The catalog's plain per-vessel kind; the lane applies it under a per-host name.
 CATALOG_KIND = "dummy-crews"
-ROLE_LABEL = "flotilla.work/role"
 ENV = {**os.environ, "FLOTILLA_CONTAINED_HOST_DAEMON": "1"}
 # drydockd's API socket, which drydockd.socket holds (fleet-install).
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
 DRYDOCK_SOCKET = CONFIG / "drydock/run/drydock.sock"
 DAEMON_TOML = CONFIG / "flotilla/daemon.toml"
+DAEMON_SOCKET = CONFIG / "flotilla/run/flotilla.sock"
 DRYDOCK_ENGINE_MODULE = "docker_engine"
 
 
@@ -171,13 +172,6 @@ class Watch:
             yield json.loads(line)
         raise StepFailed(f"{self.what}{self.where}: not by the deadline")
 
-    def established(self):
-        """Returns once the watch has answered, so a change made after this is seen."""
-        for envelope in self.envelopes():
-            if envelope is Expired:
-                raise StepFailed(f"{self.what}{self.where}: the watch expired before it began")
-            return
-
     def find(self, matches):
         for envelope in self.envelopes():
             if envelope is Expired:
@@ -217,6 +211,68 @@ def drydock(method, path, deadline, body=None):
     if response.status >= 300:
         raise StepFailed(f"drydockd {method} {path}: {response.status} {text.strip()[-600:]}")
     return json.loads(text) if text.strip() else None
+
+
+class TableWatch:
+    """The rows of one of this daemon's tables that satisfy `condition` (GET
+    /tables/<table>/rows?watch), as they are and then as each changes, read until a deadline."""
+
+    def __init__(self, table, condition, deadline, what):
+        self.table, self.deadline, self.what = table, deadline, what
+        self.connection = UnixConnection(DAEMON_SOCKET, self.remaining())
+        try:
+            self.connection.request("GET", f"/tables/{table}/rows?watch=true&where={quote(condition)}",
+                                    headers={"Accept": "application/x-ndjson"})
+            # Kept, since the connection lets go of its socket for a response that closes it.
+            self.sock = self.connection.sock
+            self.response = self.connection.getresponse()
+            refused = self.response.read().decode(errors="replace") if self.response.status != 200 else None
+        except OSError as error:
+            self.connection.close()
+            raise StepFailed(f"{what}: this daemon does not answer on {DAEMON_SOCKET}: {error}") from error
+        if refused is not None:
+            self.connection.close()
+            raise StepFailed(f"{what}: watching {table}: {self.response.status} {refused.strip()[-400:]}")
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.response.close()
+        self.connection.close()
+
+    def remaining(self):
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise StepFailed(f"{self.what}: not by the deadline")
+        return remaining
+
+    def messages(self):
+        while True:
+            self.sock.settimeout(self.remaining())
+            try:
+                line = self.response.readline()
+            except TimeoutError as error:
+                raise StepFailed(f"{self.what}: not by the deadline") from error
+            if not line:
+                raise StepFailed(f"{self.what}: the watch of {self.table} ended")
+            message = json.loads(line)
+            if message["type"] == "resync":
+                raise StepFailed(f"{self.what}: the watch of {self.table} was resynced: {message.get('reason')}")
+            yield message
+
+    def synced(self):
+        """The rows there are now; `arrival` sees a change made after this."""
+        rows = []
+        for message in self.messages():
+            if message["type"] == "rows":
+                rows += message["rows"]
+            elif message["type"] == "synced":
+                return rows
+
+    def arrival(self):
+        """The next row that comes to satisfy the condition."""
+        return next(message["row"] for message in self.messages() if message["type"] == "upsert")
 
 
 def named(name):
@@ -353,34 +409,30 @@ class Scenario:
     def dispatch(self):
         stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d%H%M%S")
         self.convoy = f"lane-{self.lane['name']}-{stamp}"
-        # The launch is named by admission, not by its role, and a landed launch leaves the list:
-        # a watch of Convoys, established before the create, sees it added. It includes replicas,
-        # since admission may run the create at the Project's home. (A cursor from a list does not
-        # serve: it expires when a peer home's replica reloads from a checkpoint.)
-        with Watch(self.here, "Convoy", min(self.deadline, time.monotonic() + 120), f"the launch of {self.convoy}",
-                   replicas=True) as watch:
-            watch.established()
+        # The create answers with the convoy's name, not its launch's, which admission numbers, and
+        # a retired launch leaves the table: a watch opened before the create sees its row arrive,
+        # from the Project's home when admission runs the create there.
+        with TableWatch("convoys", f'spec.role == "{self.convoy}"', min(self.deadline, time.monotonic() + 120),
+                        f"the launch of {self.convoy}") as watch:
+            if held := watch.synced():
+                raise StepFailed(f"{self.convoy} is already launched as {held[0]['metadata.name']}")
             code, out, err = self.here.run("convoy", self.convoy, "create", "--template", TEMPLATE, "--project", FLEET_PROJECT,
                                            "--ref", f"dummy/{self.convoy}", "--fulfilment", self.kind, limit=120)
             if code:
                 raise StepFailed(f"convoy create refused: {(err or out).strip()[-600:]}")
-            launch = watch.find(lambda item: item["metadata"].get("labels", {}).get(ROLE_LABEL) == self.convoy)
-        if launch is Expired:
-            raise StepFailed(f"the watch for the launch of {self.convoy} expired")
-        self.launch = launch["metadata"]["name"]
+            self.launch = watch.arrival()["metadata.name"]
         return f"{self.convoy} as {self.launch}"
 
     def lands(self):
         self.here.wait(f"convoy/{self.launch} .status.phase == Landed", self.deadline, f"convoy {self.launch} Landed")
-        code, out, err = self.here.run("resource", "get", "Convoy", self.launch)
+        code, out, err = self.here.run("convoy", self.launch, "explain")
         if code:
             raise StepFailed(f"reading {self.launch}: {(err or out).strip()[-400:]}")
-        status = json.loads(out)["records"][0]["object"].get("status") or {}
-        self.convoy_record = status
-        if status.get("disposition") != "merged":
-            raise StepFailed(f"convoy {self.launch} Landed with disposition {status.get('disposition')}, not merged")
-        merged = [submission["reference"]
-                  for roles in (status.get("promises") or {}).values() for promises in roles.values() for promise in promises
+        self.explained = json.loads(out)
+        disposition = self.explained["settlement"].get("disposition")
+        if disposition != "merged":
+            raise StepFailed(f"convoy {self.launch} Landed with disposition {disposition}, not merged")
+        merged = [submission["reference"] for promise in self.explained.get("promises") or []
                   if promise.get("kind") == "pr" and promise.get("state") == "kept"
                   for submission in promise.get("submissions") or [] if (submission.get("verdict") or {}).get("accepted")]
         if not merged:
@@ -466,7 +518,7 @@ class Scenario:
             "convoy": getattr(self, "convoy", None),
             "launch": self.launch,
             "drydock_vessel": getattr(self, "drydock_vessel", None),
-            "convoy_status": getattr(self, "convoy_record", None),
+            "convoy_explained": getattr(self, "explained", None),
             "diagnosis": diagnosis,
         }
         results = LANE / "results"

@@ -324,9 +324,10 @@ mod tests {
     }
     use crate::{
         app::NamespaceModel,
-        convoy_model::{ConvoyId, ConvoyPhase, ConvoySummary},
+        convoy_model::{ConvoyId, ConvoySummary},
         status_bar::StatusBarAction,
     };
+    use flotilla_protocol::result_set::ConvoyPhase;
 
     fn attention_convoy(name: &str, needs_attention: bool) -> ConvoySummary {
         ConvoySummary::builder()
@@ -338,7 +339,6 @@ mod tests {
             .phase(ConvoyPhase::Active)
             .project_ref("flotilla".to_string())
             .vessels(Vec::new())
-            .initializing(false)
             .surface_state(if needs_attention {
                 flotilla_protocol::result_set::SurfaceState::NeedsYou
             } else {

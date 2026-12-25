@@ -9,6 +9,7 @@
 //! bytes the agent carries over its link (drydock's own forward is covered by
 //! flotilla-environment's agent tests).
 
+use flotilla_resources::convoy_reads;
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -24,7 +25,6 @@ use flotilla_protocol::{
     AgentEventType, AgentHarness, AgentHookEvent, AgentHookTerminalRef, AttachableId, Command, CommandAction, CommandValue,
     CrewCommandContext, EnvironmentId, Message, NodeId, Request, Response, ResponseResult,
 };
-use flotilla_resources::Convoy;
 use flotilla_test_support::TestSocketDir;
 use flotilla_transport::message::{unix_message_session, MessageSession};
 use tokio::{net::UnixListener, task::JoinHandle};
@@ -183,10 +183,8 @@ async fn promise(fixture: &Fixture, claims: &[(&str, &str)], of: &str, promise_i
 
 /// Whether convoy `of`'s launch holds the coder's promise `promise_id`.
 async fn promised(daemon: &flotilla_core::in_process::InProcessDaemon, of: &str, promise_id: &str) -> bool {
-    let convoy = daemon.resource_reads().keyed::<Convoy>().get("flotilla", &current_launch(daemon, of)).await.expect("convoy");
-    flotilla_resources::promises::owned(convoy.status.as_ref().expect("status"), "work", "coder")
-        .iter()
-        .any(|promise| promise.id == promise_id)
+    let convoy = convoy_reads::held(daemon.lifecycle_reads().as_ref(), &current_launch(daemon, of)).expect("convoy");
+    flotilla_resources::promises::owned(&convoy.launch.promises, "work", "coder").iter().any(|promise| promise.id == promise_id)
 }
 
 const OWN: PlacedCrew<'static> = PlacedCrew { convoy: "own", session: "own-session" };
@@ -317,9 +315,9 @@ async fn a_crew_runs_its_former_allowlist_as_verbs() {
         let value = run(Ask::promise(&operation).expect("a promise")).await;
         assert!(!matches!(value, CommandValue::Error { .. }), "{value:?}");
     }
-    let convoy = fixture.daemon.resource_reads().keyed::<Convoy>().get("flotilla", &seat.convoy).await.expect("own convoy");
+    let convoy = convoy_reads::held(fixture.daemon.lifecycle_reads().as_ref(), &seat.convoy).expect("own convoy");
     let state = |id: &str| {
-        flotilla_resources::promises::owned(convoy.status.as_ref().expect("status"), "work", "coder")
+        flotilla_resources::promises::owned(&convoy.launch.promises, "work", "coder")
             .iter()
             .find(|promise| promise.id == id)
             .map(|promise| promise.state)
@@ -328,8 +326,8 @@ async fn a_crew_runs_its_former_allowlist_as_verbs() {
     assert_eq!(state("dropped"), Some(flotilla_resources::promises::PromiseState::Retracted));
     let renamed = run(Ask::rename(&seat.convoy, "Renamed")).await;
     assert!(!matches!(renamed, CommandValue::Error { .. }), "{renamed:?}");
-    let convoy = fixture.daemon.resource_reads().keyed::<Convoy>().get("flotilla", &seat.convoy).await.expect("own convoy");
-    assert_eq!(convoy.spec.title.as_deref(), Some("Renamed"));
+    let convoy = convoy_reads::held(fixture.daemon.lifecycle_reads().as_ref(), &seat.convoy).expect("own convoy");
+    assert_eq!(convoy.launch.title.as_deref(), Some("Renamed"));
     // The test daemon has no session capability source; the card's verb reaches its handler,
     // which says so, as the command did.
     let card = run(Ask::capabilities(&context)).await;
@@ -340,8 +338,8 @@ async fn a_crew_runs_its_former_allowlist_as_verbs() {
     }
     let stalled = run(Ask::stall(flotilla_protocol::StallReason::Decision, None, "which way?")).await;
     assert!(!matches!(stalled, CommandValue::Error { .. }), "{stalled:?}");
-    let convoy = fixture.daemon.resource_reads().keyed::<Convoy>().get("flotilla", &seat.convoy).await.expect("own convoy");
-    assert!(convoy.status.and_then(|status| status.stalled).is_some(), "the crew's stall is recorded");
+    let convoy = convoy_reads::held(fixture.daemon.lifecycle_reads().as_ref(), &seat.convoy).expect("own convoy");
+    assert!(convoy.stalled().is_some(), "the crew's stall is recorded");
 
     // Its own convoy's session logs (#4960), named or not, reach their reader, which this test
     // daemon has not installed; another convoy's are refused before anything runs.
@@ -368,8 +366,8 @@ async fn a_crew_runs_its_former_allowlist_as_verbs() {
     assert!(refused.contains(&format!("{}: not started by this crew", called.subject)), "{refused}");
     let called = Ask::explain(&sibling).from(&seat).unwrap();
     assert!(call(&fixture.guest, &claims, &called).await.expect_err("refused").contains("not started by this crew"));
-    let convoy = fixture.daemon.resource_reads().keyed::<Convoy>().get("flotilla", &sibling).await.expect("sibling convoy");
-    assert!(convoy.metadata.deletion_timestamp.is_none(), "the refused abandon did not run");
+    let convoy = convoy_reads::held(fixture.daemon.lifecycle_reads().as_ref(), &sibling).expect("sibling convoy");
+    assert!(!convoy.is_over(), "the refused abandon did not run");
     fixture.stop().await;
 }
 
@@ -571,8 +569,8 @@ async fn an_mcp_client_in_a_vessel_calls_verbs_as_its_crew() {
     )
     .await;
     assert_eq!(stalled["result"]["isError"], false, "{stalled}");
-    let convoy = fixture.daemon.resource_reads().keyed::<Convoy>().get("flotilla", &launch).await.expect("own convoy");
-    assert!(convoy.status.and_then(|status| status.stalled).is_some(), "the crew's stall is recorded on its own convoy");
+    let convoy = convoy_reads::held(fixture.daemon.lifecycle_reads().as_ref(), &launch).expect("own convoy");
+    assert!(convoy.stalled().is_some(), "the crew's stall is recorded on its own convoy");
 
     let refused = request(
         "tools/call",
@@ -582,8 +580,8 @@ async fn an_mcp_client_in_a_vessel_calls_verbs_as_its_crew() {
     assert_eq!(refused["result"]["isError"], true, "{refused}");
     let text = refused["result"]["content"][0]["text"].as_str().unwrap();
     assert!(text.contains("(403 unauthorized)") && text.contains("not started by this crew"), "{text}");
-    let convoy = fixture.daemon.resource_reads().keyed::<Convoy>().get("flotilla", &sibling).await.expect("sibling convoy");
-    assert!(convoy.metadata.deletion_timestamp.is_none(), "the refused abandon did not run");
+    let convoy = convoy_reads::held(fixture.daemon.lifecycle_reads().as_ref(), &sibling).expect("sibling convoy");
+    assert!(!convoy.is_over(), "the refused abandon did not run");
 
     // The table routes take no crew in a vessel, and the tool answers with their refusal.
     let refused = request("tools/call", serde_json::json!({"name": "table_read", "arguments": {"table": "message"}})).await;

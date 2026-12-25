@@ -13,7 +13,7 @@ use flotilla_messaging::QuestionStanding;
 use flotilla_resources::{
     attentions::{self, Attentions, Fact, OpenAttention, Reclaiming, Sender, Subject},
     convoy::engine::{convoy_reference_address, split_launch, standing_name},
-    ConvoyEnsure, Project, ResourceError, ResourceObject,
+    ConvoyEnsure, Project, ResourceObject,
 };
 use flotilla_schema::Timestamp;
 use flotilla_state_machines::{
@@ -137,10 +137,8 @@ impl MessagePrimitives {
         };
         let mut inboxes = Vec::new();
         if let Some((convoy, role)) = supervisor {
-            match self.keyed_reads().kinds().convoys.get_read(namespace, convoy).await {
-                Ok(read) => inboxes.push(child(&convoy_reference_address(convoy, &read.object.spec.project_ref)?, Kind::Role, role)?),
-                Err(ResourceError::NotFound { .. }) => {}
-                Err(error) => return Err(error.to_string()),
+            if let Some(held) = self.keyed_reads().convoy(convoy).await? {
+                inboxes.push(child(&convoy_reference_address(convoy, &held.convoy.launch.project)?, Kind::Role, role)?);
             }
         }
         inboxes.extend(self.person_inboxes(namespace).await?);
@@ -274,13 +272,12 @@ impl MessagePrimitives {
             let inbox = self.person_inbox(namespace, roles, &principal, Some(project)).await?;
             return Ok((Cause::Refused { role: self.standing_role(namespace, ensure, project, role).await? }, inbox));
         };
-        let (convoy, held) =
-            self.convoy_read(namespace, name).await?.ok_or_else(|| format!("convoy `{name}` is not in this home's records"))?;
+        let (convoy, held) = self.convoy_read(name).await?.ok_or_else(|| format!("convoy `{name}` is not in this home's records"))?;
         let principal = match fact {
             Fact::Stalled { person: Some(person), .. } => person.clone(),
-            _ => format!("principal:{}", convoy.object.spec.dispatching_principal_ref.name),
+            _ => format!("principal:{}", convoy.convoy.launch.admission.dispatching_principal_ref.name),
         };
-        let inbox = self.person_inbox(namespace, roles, &principal, Some(&convoy.object.spec.project_ref)).await?;
+        let inbox = self.person_inbox(namespace, roles, &principal, Some(&convoy.convoy.launch.project)).await?;
         let cause = match fact {
             Fact::Hold { .. } => Cause::Hold { convoy: held },
             // What could not be removed is read at the convoy's revision that finished it, as a
@@ -303,7 +300,7 @@ impl MessagePrimitives {
                 // A vessel's view is versioned by its launch, so its newest launch is its revision.
                 let launch = self
                     .keyed_reads()
-                    .vessel(name, &convoy.home, vessel)
+                    .vessel(name, &convoy.convoy.launch.home, vessel)
                     .await?
                     .ok_or_else(|| format!("convoy `{name}` has no vessel `{vessel}`"))?;
                 let vessel = Read { address: child(&held.address, Kind::Vessel, vessel)?, revision: launch.name };
@@ -328,12 +325,10 @@ impl MessagePrimitives {
     }
 
     /// Convoy `name` as this home reads it, and its address at that revision.
-    pub(crate) async fn convoy_read(&self, namespace: &str, name: &str) -> Result<Option<(HeldConvoy, Read)>, String> {
-        let Some(convoy) = self.keyed_reads().convoy(namespace, name).await.map_err(|error| error.to_string())? else { return Ok(None) };
-        let read = Read {
-            address: super::convoy_reference_address(name, &convoy.object.spec.project_ref)?,
-            revision: convoy.object.metadata.resource_version.clone(),
-        };
+    pub(crate) async fn convoy_read(&self, name: &str) -> Result<Option<(HeldConvoy, Read)>, String> {
+        let Some(convoy) = self.keyed_reads().convoy(name).await? else { return Ok(None) };
+        let read =
+            Read { address: super::convoy_reference_address(name, &convoy.convoy.launch.project)?, revision: convoy.convoy.revision() };
         Ok(Some((convoy, read)))
     }
 

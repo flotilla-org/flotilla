@@ -481,9 +481,10 @@ mod tests {
 
     use super::*;
     use crate::{
-        convoy_model::{ConvoyId, ConvoyPhase, ConvoySummary, VesselSummary, WorkPhase},
+        convoy_model::{ConvoyId, ConvoySummary, VesselSummary},
         table_view::{Alignment, CellValue, ProjectedColumn, ProjectedRow, TableState},
     };
+    use flotilla_protocol::result_set::{ConvoyPhase, WorkPhase};
 
     fn view() -> TableView {
         TableView {
@@ -572,7 +573,7 @@ mod tests {
                 .build()
         }
 
-        fn convoy(name: &str, phase: ConvoyPhase, initializing: bool, vessels: Vec<VesselSummary>, message: Option<&str>) -> ConvoySummary {
+        fn convoy(name: &str, phase: ConvoyPhase, vessels: Vec<VesselSummary>, message: Option<&str>) -> ConvoySummary {
             let readiness = Readiness::aggregate(vessels.iter().map(|vessel| &vessel.readiness));
             ConvoySummary::builder()
                 .readiness(readiness)
@@ -585,7 +586,6 @@ mod tests {
                 .maybe_message(message.map(ToString::to_string))
                 .project_ref("flotilla".to_string())
                 .vessels(vessels)
-                .initializing(initializing)
                 .build()
         }
 
@@ -602,32 +602,23 @@ mod tests {
             convoy(
                 "tables",
                 ConvoyPhase::Pending,
-                true,
                 vec![vessel("implement", WorkPhase::Pending), vessel("review", WorkPhase::Pending)],
                 Some("waiting for workflow status"),
             ),
             convoy(
                 "release",
                 ConvoyPhase::Active,
-                false,
                 vec![vessel("implement", WorkPhase::Complete), vessel("review", WorkPhase::Running), vessel("publish", WorkPhase::Pending)],
                 Some("review is running"),
             ),
-            convoy(
-                "docs",
-                ConvoyPhase::Landed,
-                false,
-                vec![vessel("write", WorkPhase::Complete), vessel("review", WorkPhase::Complete)],
-                None,
-            ),
+            convoy("docs", ConvoyPhase::Landed, vec![vessel("write", WorkPhase::Complete), vessel("review", WorkPhase::Complete)], None),
             convoy(
                 "deploy",
                 ConvoyPhase::Failed,
-                false,
                 vec![vessel("build", WorkPhase::Complete), vessel("ship", WorkPhase::Failed)],
                 Some("workspace launch failed"),
             ),
-            convoy("governor", ConvoyPhase::Active, false, vec![blocked], Some("Forgejo authentication refused")),
+            convoy("governor", ConvoyPhase::Active, vec![blocked], Some("Forgejo authentication refused")),
         ];
         for (index, id) in [(1, "815"), (2, "812")] {
             convoys[index].subjects.push(flotilla_protocol::result_set::ConvoySubjectRow {

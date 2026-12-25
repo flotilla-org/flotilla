@@ -24,7 +24,7 @@ use flotilla_provisioning::engine::controller::BackingEvent;
 use flotilla_provisioning::reconcilers::clone::runtime::CloneFlights;
 use flotilla_provisioning::reconcilers::ForgeDefaultBranchResolver;
 use flotilla_resources::environment_records::EnvironmentRecord;
-use flotilla_resources::{vessel_reads, Convoy, Host, HostSpec, ResourceError, ResourceObject};
+use flotilla_resources::{convoy_records::ConvoyRecord, vessel_reads, Host, HostSpec, ResourceError};
 use flotilla_store::load_metrics::ControllerMetricsRegistry;
 use tokio::sync::{Mutex, Semaphore};
 
@@ -679,16 +679,12 @@ pub(super) async fn canonical_runtime_host_id(
 
 #[async_trait]
 impl StandingConvoyBackingInspector for ControllerRuntimeState {
-    async fn verify_backing_dead(&self, convoy: &ResourceObject<Convoy>) -> Result<(), String> {
+    async fn verify_backing_dead(&self, convoy: &ConvoyRecord) -> Result<(), String> {
         // The convoy's environments are those held for its works' launches; an ended one's backing was
         // torn down or observed gone.
-        let works = convoy
-            .status
-            .as_ref()
-            .and_then(|status| status.workflow_snapshot.as_ref())
-            .map(|snapshot| snapshot.vessels.iter().map(|requirement| requirement.name.clone()).collect::<std::collections::BTreeSet<_>>())
-            .unwrap_or_default();
-        let convoy_name = convoy.metadata.name.clone();
+        let vessels = &convoy.admission.workflow_snapshot.vessels;
+        let works = vessels.iter().map(|requirement| requirement.name.clone()).collect::<BTreeSet<_>>();
+        let convoy_name = convoy.name.clone();
         let reads = self.daemon.lifecycle_reads();
         let (launched, environments) = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
             let environments = reads.environments()?;
@@ -705,15 +701,11 @@ impl StandingConvoyBackingInspector for ControllerRuntimeState {
         .map_err(|error| format!("could not inspect backing environments: {error}"))?
         .map_err(|error| format!("could not inspect backing environments: {error}"))?;
         if environments.is_empty() {
-            if flotilla_admission::convoy_ensure::never_provisioned(convoy, launched) {
+            if !launched {
                 return Ok(());
             }
             let local_host_id = CanonicalHostId::resolved(&self.local_host_ref);
-            let home = convoy
-                .status
-                .as_ref()
-                .and_then(|status| status.placement_decision.as_ref())
-                .map(|decision| &decision.target_host.reference);
+            let home = convoy.admission.placement_decision.as_ref().map(|decision| &decision.target_host.reference);
             if home != Some(&local_host_id) || !*self.local_backing_observed.borrow() {
                 return Err("no backing environment evidence is available".to_string());
             }
@@ -735,19 +727,11 @@ impl StandingConvoyBackingInspector for ControllerRuntimeState {
             for (_, provider) in providers {
                 handles.extend(provider.list().await.map_err(|error| format!("Docker backing liveness check failed: {error}"))?);
             }
-            let expected_environments = convoy
-                .status
-                .as_ref()
-                .and_then(|status| status.workflow_snapshot.as_ref())
-                .map(|snapshot| {
-                    snapshot
-                        .vessels
-                        .iter()
-                        .map(|requirement| format!("env-{}-{}", convoy.metadata.name, requirement.name))
-                        .collect::<BTreeSet<_>>()
-                })
-                .filter(|names| !names.is_empty())
-                .ok_or_else(|| "backing is not verifiable: convoy has no frozen vessel names".to_string())?;
+            let expected_environments =
+                vessels.iter().map(|requirement| format!("env-{}-{}", convoy.name, requirement.name)).collect::<BTreeSet<_>>();
+            if expected_environments.is_empty() {
+                return Err("backing is not verifiable: convoy has no frozen vessel names".to_string());
+            }
             if handles.iter().any(|handle| expected_environments.contains(handle.id().as_str())) {
                 return Err("backing is not verified dead: matching Docker container remains".to_string());
             }
@@ -764,7 +748,7 @@ impl StandingConvoyBackingInspector for ControllerRuntimeState {
         let local_host_id = CanonicalHostId::resolved(&self.local_host_ref);
         for environment in &environments {
             let host_ref = &environment.spec.docker.as_ref().expect("Docker environment checked above").host_ref;
-            let canonical = canonical_runtime_host_id(&self.daemon, &convoy.metadata.namespace, &local_host_id, host_ref).await?;
+            let canonical = canonical_runtime_host_id(&self.daemon, &self.namespace, &local_host_id, host_ref).await?;
             if canonical != local_host_id {
                 return Err(format!("Environment/{} is backed by remote host {host_ref}", environment.name));
             }

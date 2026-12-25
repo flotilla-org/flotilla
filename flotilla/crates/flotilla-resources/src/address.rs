@@ -330,7 +330,7 @@ pub fn issue_reference_address(reference: &IssueRef, forges: &[ForgeSpec]) -> Re
 /// lowercased host with the repository path as given.
 ///
 /// Subjects are stored in convoy specs and statuses and compared by equality
-/// (`ConvoyStatus::discover_subject`, the declared-subject dedupe), so new
+/// (a linked subject, the declared-subject dedupe), so new
 /// subjects keep the spelling existing ones were written with; converging it
 /// onto [`subject_for`] would duplicate subjects already recorded. Leaves and
 /// submission text are not spelled here; they go through [`leaf_for`].

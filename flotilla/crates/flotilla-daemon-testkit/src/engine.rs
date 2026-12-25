@@ -10,13 +10,13 @@ use flotilla_resources::{
     agent_activity::AgentSessionReads,
     checkout_records::CheckoutRecords,
     clone_records::CloneRecords,
+    convoy_records::ConvoyRecord,
     convoy_records::ConvoyRecords,
     environment_records::EnvironmentRecords,
     image_build_records::ImageBuildRecords,
     lifecycle_reads::{LifecycleReads, ProvisioningKind},
     terminal_records::{TerminalLaunchFacts, TerminalLaunchRequest, TerminalRecords},
     vessel_records::VesselRecords,
-    Convoy, ResourceObject,
 };
 use flotilla_schema_sqlite::stream::Service;
 
@@ -163,7 +163,7 @@ impl std::ops::Deref for Environments {
 
 /// Admits `convoy` on `daemon`'s Convoy path, which its decided store brings, as the next launch of what it is a launch of, the way
 /// admission does, and returns the launch.
-pub async fn admit_convoy(daemon: &InProcessDaemon, convoy: ResourceObject<Convoy>) -> String {
+pub async fn admit_convoy(daemon: &InProcessDaemon, convoy: ConvoyRecord) -> String {
     flotilla_engine_convoys_testkit::launch(&daemon.convoy_engine_path(), convoy).await
 }
 

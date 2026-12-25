@@ -7,9 +7,9 @@ use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
 use flotilla_dummy_fleet::catalog::{self, CrewMix};
 use flotilla_environment::environment::dummy::AGENT_HELLO;
 use flotilla_protocol::{commands::CommandValue, table::Row, CommandAction, StandingRoleHold, StandingRoleRow};
+use flotilla_resources::convoy_reads::ConvoyRead;
 use flotilla_resources::{
-    Convoy, ConvoyEnsure, ConvoyEnsureSpec, ConvoyPhase, Project, ProjectRepositorySpec, RepositoryKey, RepositorySpec, ResourceObject,
-    WorkflowTemplate,
+    ConvoyEnsure, ConvoyEnsureSpec, ConvoyPhase, Project, ProjectRepositorySpec, RepositoryKey, RepositorySpec, WorkflowTemplate,
 };
 
 use crate::host_direct_kind;
@@ -91,30 +91,27 @@ impl Standing {
     }
 
     /// The role's convoys.
-    async fn convoys(&self) -> Vec<ResourceObject<Convoy>> {
-        let ensured = |convoy: &ResourceObject<Convoy>| {
-            convoy.metadata.annotations.get(flotilla_resources::ENSURED_FROM_ANNOTATION).map(String::as_str) == Some(ENSURE)
-        };
-        self.fleet.every::<Convoy>().await.into_iter().filter(ensured).collect()
+    async fn convoys(&self) -> Vec<ConvoyRead> {
+        let ensured = |convoy: &ConvoyRead| convoy.launch.ensured_from() == Some(ENSURE);
+        self.fleet.every_convoy().await.into_iter().filter(ensured).collect()
     }
 
     /// The role's one convoy, once Active.
     pub(crate) async fn active_convoy(&self) -> String {
         let active = self
             .fleet
-            .wait("the role's convoy Active", |convoy: &ResourceObject<Convoy>| {
-                convoy.metadata.annotations.get(flotilla_resources::ENSURED_FROM_ANNOTATION).map(String::as_str) == Some(ENSURE)
-                    && convoy.status.as_ref().is_some_and(|status| status.phase == ConvoyPhase::Active)
+            .wait_convoy("the role's convoy Active", |convoy: &ConvoyRead| {
+                convoy.launch.ensured_from() == Some(ENSURE) && convoy.phase == ConvoyPhase::Active
             })
             .await;
-        active.metadata.name
+        active.launch.name
     }
 
     /// Waits until the role's crew has kept its promises, its convoy `convoy` Landing.
     pub(crate) async fn finished(&self, convoy: &str) {
         self.fleet
-            .wait("the role's convoy Landing", |landing: &ResourceObject<Convoy>| {
-                landing.metadata.name == convoy && landing.status.as_ref().is_some_and(|status| status.phase == ConvoyPhase::Landing)
+            .wait_convoy("the role's convoy Landing", |landing: &ConvoyRead| {
+                landing.launch.name == convoy && landing.phase == ConvoyPhase::Landing
             })
             .await;
     }
@@ -228,9 +225,9 @@ impl Standing {
     /// Asserts the role is still the one convoy `convoy`, open.
     async fn one_open_convoy(&self, convoy: &str) {
         let convoys = self.convoys().await;
-        assert_eq!(convoys.iter().map(|convoy| convoy.metadata.name.as_str()).collect::<Vec<_>>(), [convoy], "the role keeps its convoy");
-        let status = convoys[0].status.as_ref().expect("status");
-        assert!(!status.phase.is_terminal(), "{:?}: {:?}", status.phase, status.message);
+        assert_eq!(convoys.iter().map(|convoy| convoy.launch.name.as_str()).collect::<Vec<_>>(), [convoy], "the role keeps its convoy");
+        let status = &convoys[0];
+        assert!(!status.phase.is_terminal(), "{:?}: {:?}", status.phase, status.message());
     }
 }
 
@@ -252,8 +249,8 @@ async fn a_roll_onto_an_added_repository_keeps_the_convoy_and_resumes_the_crews_
     let (relaunched, continued) = standing.identified_launch(&[first]).await;
     assert_eq!(continued, thread, "{relaunched} continues the crew's thread");
     standing.one_open_convoy(&convoy).await;
-    let convoy = standing.fleet.get::<Convoy>(&convoy).await.expect("the rolled convoy");
-    let repositories: Vec<_> = convoy.spec.repositories.iter().map(|repository| repository.repo_ref.clone()).collect();
+    let convoy = standing.fleet.convoy(&convoy).expect("the rolled convoy");
+    let repositories: Vec<_> = convoy.launch.admission.repositories.iter().map(|repository| repository.repo_ref.clone()).collect();
     assert_eq!(repositories, [standing.repository.key(), added], "the convoy works on the added repository");
 }
 
@@ -463,19 +460,14 @@ async fn a_standing_seat_its_supervisor_fails_relaunches_in_the_convoy_with_a_st
     let standing = Standing::start_with("fail_rate = 1.0").await;
     standing.declare(vec![standing.repository.key()], TERMINAL).await;
     let convoy = standing.active_convoy().await;
-    let stalled = |status: &flotilla_resources::ConvoyStatus| {
+    let stalled = |status: &ConvoyRead| {
         status
-            .crew_work
+            .crew
             .get("coder")
             .and_then(|crew| crew.get("coder"))
             .is_some_and(|work| work.phase == flotilla_resources::CrewWorkPhase::Stalled)
     };
-    standing
-        .fleet
-        .wait("the coder stalled", |stalling: &ResourceObject<Convoy>| {
-            stalling.metadata.name == convoy && stalling.status.as_ref().is_some_and(stalled)
-        })
-        .await;
+    standing.fleet.wait_convoy("the coder stalled", |stalling: &ConvoyRead| stalling.launch.name == convoy && stalled(stalling)).await;
     assert!(standing.fleet.rows("vessels", "").await.iter().any(crate::ready_vessel_of(&convoy)), "its vessel still runs");
 
     let failed = standing

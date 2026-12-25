@@ -62,7 +62,7 @@ use super::StartupRestoration;
 use crate::{
     artifact::ArtifactService,
     blobs::TieredBlobStore,
-    dispatch_reconciler::{DaemonDispatchIssueSource, DispatchIssueSource, DispatchReads, DispatchReconciler},
+    dispatch_reconciler::{DaemonDispatchIssueSource, DispatchIssueSource, DispatchReconciler},
     resource_manifest::{materialize_bound_manifest_root, ResourceManifestReconciler},
     sleep_inhibitor,
     supervisor::{supervise, ControllerSupervision},
@@ -603,7 +603,6 @@ pub(super) fn spawn_sleep_inhibitor_task(
     tokio::spawn(async move {
         supervise_controller("sleep_inhibitor", supervision, runtime_health, move || {
             let reads = sleep_inhibitor::SleepInhibitorReads {
-                convoys: surface.listed(),
                 lifecycles: Arc::clone(&lifecycles),
                 hosts: surface.keyed(),
                 namespace: namespace.clone(),
@@ -1171,8 +1170,7 @@ pub(super) fn spawn_dispatch_reconciler_task(daemon: Arc<InProcessDaemon>, names
     let issues = Arc::new(DaemonDispatchIssueSource::new(Arc::clone(&daemon))) as Arc<dyn DispatchIssueSource>;
     let surface = daemon.resource_reads();
     let reads = daemon.lifecycle_reads();
-    let kinds = DispatchReads { projects: surface.listed(), convoys: surface.listed() };
-    let reconciler = DispatchReconciler::new(kinds, daemon.node_id().clone(), namespace.clone(), issues, Arc::clone(&reads));
+    let reconciler = DispatchReconciler::new(surface.listed(), daemon.node_id().clone(), namespace.clone(), issues, Arc::clone(&reads));
     tokio::spawn(attributed(caller("DispatchReconciler"), async move {
         let mut boards = daemon.dispatch_board_changes();
         let mut enrol = true;
@@ -1546,7 +1544,6 @@ pub(super) fn spawn_aggregator_task(
                         event_sink: daemon.event_sink(),
                         issues: daemon.clone(),
                         lifecycles: daemon.lifecycle_reads(),
-                        convoy_engine: daemon.convoy_engine_path(),
                         agent_sessions: daemon.clone(),
                         standing_roles: daemon.clone(),
                         clock: daemon.clock_for_scenarios(),

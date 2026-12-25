@@ -1,15 +1,18 @@
-use flotilla_protocol::{IssueSource, Relationship, Subject, SubjectKind};
-use flotilla_resources::convoy::reconcile::{evaluate_landing_settlement_with_disposition, LandingSettlement};
-use flotilla_resources::ResumeIntent;
-use flotilla_resources::{ConvoySpec, DeclaredSubject, ExitDeclaration, ResourceObject};
 use std::{collections::BTreeMap, time::Duration};
 
-use common::{bootstrapped_convoy_status, convoy_object, task_provisioning_convoy_spec, timestamp, valid_convoy_spec};
+use flotilla_engine_convoys_testkit::{convoy, workflow, EngineHome};
+use flotilla_protocol::{IssueSource, Relationship, Subject, SubjectKind};
 use flotilla_resources::{
-    evaluate_landing_settlement, external_patches, implement_review_workflow_spec, BoundChangeRequest, ChangeRequest,
-    ChangeRequestReviewObservation, ChangeRequestSpec, ChangeRequestStatus, CheckoutSpec, Convoy, ConvoyPhase, ConvoyStatus,
-    ConvoyStatusPatch, CrewWorkPhase, Observation, ObservedChangeRequestState, ObservedCheckoutSpec, ObservedChecks, ObservedMergeability,
-    RepositoryKey, ReviewRefPair, SettlementClaimEvidence, StatusPatch, UnmetSettlementExpectation, WorkPhase, WorkflowSnapshot,
+    convoy::{
+        engine::Actor,
+        reconcile::{evaluate_landing_settlement_with_disposition, LandingSettlement},
+    },
+    convoy_reads::ConvoyRead,
+    convoy_records::{ConvoyEnd, ConvoyNotes, Ending as ConvoyEnding},
+    evaluate_landing_settlement, BoundChangeRequest, ChangeRequest, ChangeRequestReviewObservation, ChangeRequestSpec, ChangeRequestStatus,
+    CheckoutSpec, ConvoyPhase, ConvoyRepositorySpec, ConvoySpec, DeclaredSubject, DiscoveredSubject, ExitDeclaration, Observation,
+    ObservedChangeRequestState, ObservedCheckoutSpec, ObservedChecks, ObservedMergeability, RepositoryKey, ResourceObject,
+    SubjectDiscovery, SubjectDiscoverySource, UnmetSettlementExpectation,
 };
 
 use flotilla_provisioning_testkit::{CheckoutFixture, Ending, VesselsFixture};
@@ -17,7 +20,50 @@ use flotilla_resources::checkout_records::{latest_launches, CheckoutRecord, Chec
 use flotilla_resources::vessel_records::{VesselRecords as _, VesselStep};
 use flotilla_store_testkit::fixtures as common;
 
-use crate::common::cr_name;
+use crate::common::{cr_name, kept, running};
+use common::timestamp;
+
+/// A convoy of project `flotilla` that declares nothing more.
+fn bare_spec() -> ConvoySpec {
+    ConvoySpec::builder().project_ref("flotilla".into()).workflow_ref("review-and-fix".into()).build()
+}
+
+/// The repository `url`, whose work from `source_ref` lands on main, held as `repo-a`.
+fn repository(url: &str, source_ref: &str) -> ConvoyRepositorySpec {
+    ConvoyRepositorySpec::builder()
+        .url(url.to_string())
+        .repo_ref(RepositoryKey("repo-a".to_string()))
+        .source_ref(source_ref.to_string())
+        .target_ref("main".to_string())
+        .workspace_slug("repo-a".to_string())
+        .subpaths(Vec::new())
+        .build()
+}
+
+/// Launch `launch` of `spec`, whose crews in `implement` and `review` kept every promise: it is
+/// Landing, and leaves by `exit`.
+fn landing(launch: &str, spec: ConvoySpec, exit: Option<ExitDeclaration>) -> ConvoyRead {
+    let mut frozen = workflow(common::valid_workflow_template_spec().vessels);
+    frozen.exit = exit;
+    let landing = running(kept(convoy(launch, spec, frozen)), ConvoyNotes::default());
+    assert_eq!(landing.phase, ConvoyPhase::Landing);
+    landing
+}
+
+/// Change request `number` of `scope` on github.com.
+fn change_request(scope: &str, number: u64) -> Subject {
+    Subject {
+        kind: SubjectKind::ChangeRequest,
+        source: IssueSource { service: "github.com".into(), scope: scope.into() },
+        id: number.to_string(),
+    }
+}
+
+/// Links `subject` to `convoy` as what it produces.
+fn link(convoy: &mut ConvoyRead, subject: Subject) {
+    let sources = vec![SubjectDiscovery { source: SubjectDiscoverySource::Operator, at: timestamp(30) }];
+    convoy.launch.subjects.push(DiscoveredSubject { subject, relationship: Relationship::Produces, sources });
+}
 
 /// The engine's checkouts for one convoy at home `home`: engine Convoy `convoy` admitted there,
 /// whose checkouts the convoy reads.
@@ -92,35 +138,12 @@ fn observed(change_requests: &mut ChangeRequests, (scope, number): (&str, u64), 
 /// A landing convoy whose checkout's inspection judged it `landed` (absent: no checkout), its
 /// landed evidence naming `observed_target_ref`; `failing` its home's inspections have failed
 /// since, so the evidence is no longer confirmed.
-async fn reconcile_with_observed_change_request(
-    phase: ConvoyPhase,
-    landed: Option<Option<bool>>,
-    observed_target_ref: Option<&str>,
-    failing: bool,
-) -> LandingSettlement {
+fn settled_with_checkout(landed: Option<Option<bool>>, observed_target_ref: Option<&str>, failing: bool) -> LandingSettlement {
     let checkouts = engine_checkouts("host-a", "convoy-a");
-    let mut status = bootstrapped_convoy_status();
-    status.engine_launch = Some(checkouts.launch("convoy-a"));
-    status.phase = phase;
-    status.branch_subject_scan_at = Some(timestamp(40));
-    for work in status.work.values_mut() {
-        work.phase = WorkPhase::Complete;
-    }
-    for crew in status.crew_work.values_mut() {
-        for member in crew.values_mut() {
-            member.phase = CrewWorkPhase::Done;
-        }
-    }
-    let mut spec = valid_convoy_spec();
-    spec.repositories = vec![flotilla_resources::ConvoyRepositorySpec::builder()
-        .url("https://github.com/example/repo-a".to_string())
-        .repo_ref(RepositoryKey("repo-a".to_string()))
-        .source_ref("main".to_string())
-        .target_ref("main".to_string())
-        .workspace_slug("repo-a".to_string())
-        .subpaths(Vec::new())
-        .build()];
-    let source = convoy_object("convoy-a", spec, Some(status));
+    let mut spec = bare_spec();
+    spec.repositories = vec![repository("https://github.com/example/repo-a", "main")];
+    let mut source = landing(&checkouts.launch("convoy-a"), spec, Some(ExitDeclaration::standard_table()));
+    source.notes.branch_subject_scan_at = Some(timestamp(40));
 
     // Each of the launch's vessels is live.
     let vessels = launch_vessels(&source, VesselsAre::Live);
@@ -162,14 +185,13 @@ enum VesselsAre {
 
 /// The vessel launches of each work `convoy`'s frozen workflow declares, at home `host-a`, as
 /// `state` says.
-fn launch_vessels(convoy: &ResourceObject<Convoy>, state: VesselsAre) -> VesselsFixture {
+fn launch_vessels(convoy: &ConvoyRead, state: VesselsAre) -> VesselsFixture {
     let vessels = VesselsFixture::at("host-a");
     if matches!(state, VesselsAre::NotCreated) {
         return vessels;
     }
-    let snapshot = convoy.status.as_ref().and_then(|status| status.workflow_snapshot.as_ref()).expect("frozen workflow");
-    for requirement in &snapshot.vessels {
-        let launch = vessels.request(&convoy.metadata.name, &requirement.name, "host-a");
+    for requirement in &convoy.workflow().vessels {
+        let launch = vessels.request(convoy.name(), &requirement.name, "host-a");
         if matches!(state, VesselsAre::Ended) {
             vessels.step(&launch, VesselStep::Released);
         }
@@ -182,12 +204,12 @@ fn launch_vessels(convoy: &ResourceObject<Convoy>, state: VesselsAre) -> Vessels
 /// controller's default windows. A disposition is what the controller delivers the launch with.
 fn landing_judgement(
     change_requests: &ChangeRequests,
-    convoy: &ResourceObject<Convoy>,
+    convoy: &ConvoyRead,
     checkouts: &CheckoutFixture,
     vessels: &VesselsFixture,
     now: chrono::DateTime<chrono::Utc>,
 ) -> LandingSettlement {
-    let launches = vessels.vessels.of_convoy(&convoy.metadata.name).expect("vessel launches");
+    let launches = vessels.vessels.of_convoy(convoy.name()).expect("vessel launches");
     evaluate_landing_settlement_with_disposition(
         convoy,
         &held_checkouts(checkouts),
@@ -195,112 +217,13 @@ fn landing_judgement(
         change_requests,
         &[],
         Duration::from_secs(180),
-        Duration::from_secs(30),
         now,
     )
 }
 
-async fn reconcile_with_observed_digest(phase: ConvoyPhase, observed_digest: Option<&str>, existing_attention: bool) -> LandingSettlement {
-    // The engine confirms this home's inspection as of now: the reconcile runs now.
-    let now = flotilla_resources::clock::now();
-    let checkouts = engine_checkouts("host-a", "digest-anchor");
-    let repo_ref = RepositoryKey("repo-a".to_string());
-    let spec = flotilla_resources::ConvoySpec::builder()
-        .project_ref("flotilla".into())
-        .workflow_ref("reviewless".to_string())
-        .adopted_checkout_refs(BTreeMap::from([(repo_ref.clone(), "checkout-a".to_string())]))
-        .build();
-    let claim = SettlementClaimEvidence::builder()
-        .refs(ReviewRefPair::builder().base("refs/heads/main".to_string()).head("refs/heads/topic".to_string()).build())
-        .bundle_url("s3://reviews/digest-anchor/1/".to_string())
-        .claimed_head_digest("claimed-digest".to_string())
-        .build();
-    let mut status = ConvoyStatus {
-        phase,
-        observed_workflow_ref: Some("reviewless".to_string()),
-        engine_launch: Some(checkouts.launch("digest-anchor")),
-        ..Default::default()
-    };
-    if existing_attention {
-        status.attention = Some(
-            flotilla_resources::ConvoyAttention::builder()
-                .source("observed-digest".to_string())
-                .reason("old mismatch".to_string())
-                .raised_at(now)
-                .build(),
-        );
-    }
-    status.crew_work.insert(
-        "work".to_string(),
-        BTreeMap::from([(
-            "coder".to_string(),
-            flotilla_resources::CrewWorkState::builder().phase(CrewWorkPhase::Done).claim_evidence(claim).build(),
-        )]),
-    );
-    status.work.insert("work".to_string(), flotilla_resources::WorkState::builder().phase(WorkPhase::Complete).build());
-    let convoy = convoy_object("digest-anchor", spec, Some(status));
-    put_inspected(
-        &checkouts,
-        "digest-anchor",
-        "checkout-a",
-        (&repo_ref, "topic", "/tmp/checkout-a"),
-        Inspection { remote_digest: observed_digest.map(str::to_string), ..Inspection::default() },
-    );
-
-    landing_judgement(&ChangeRequests::new(), &convoy, &checkouts, &VesselsFixture::default(), now)
-}
-
-#[tokio::test(start_paused = true)]
-async fn approved_claim_settles_when_remote_ref_is_observed_at_claimed_digest() {
-    let settlement = reconcile_with_observed_digest(ConvoyPhase::Landing, Some("claimed-digest"), false).await;
-    assert!(settlement.evaluation.satisfied, "{:?}", settlement.evaluation.unmet);
-    assert_eq!(settlement.disposition.as_deref(), Some("observed-digest"));
-}
-
-#[tokio::test(start_paused = true)]
-async fn different_observed_digest_holds_settlement_and_raises_attention() {
-    let settlement = reconcile_with_observed_digest(ConvoyPhase::Landing, Some("different-digest"), false).await;
-    assert_eq!(settlement.disposition, None, "a mismatched digest holds settlement");
-    // The mismatch is what the controller notes as the convoy's observed-digest attention.
-    assert!(
-        settlement.evaluation.unmet.iter().any(|unmet| matches!(unmet,
-            UnmetSettlementExpectation::ObservedDigestMismatch { claimed, observed, .. }
-                if claimed == "claimed-digest" && observed == "different-digest")),
-        "{:?}",
-        settlement.evaluation.unmet
-    );
-}
-
-#[tokio::test(start_paused = true)]
-async fn observed_digest_attention_clears_when_mismatch_is_no_longer_observed() {
-    let settlement = reconcile_with_observed_digest(ConvoyPhase::Landing, None, true).await;
-    // No mismatch is observed, so the controller clears the observed-digest attention it holds.
-    assert!(
-        !settlement.evaluation.unmet.iter().any(|unmet| matches!(unmet, UnmetSettlementExpectation::ObservedDigestMismatch { .. })),
-        "{:?}",
-        settlement.evaluation.unmet
-    );
-}
-
-fn mark_crew_done(status: &mut flotilla_resources::ConvoyStatus, vessel: &str, role: &str) {
-    let crew = status.crew_work.get_mut(vessel).expect("vessel crew work");
-    let member = crew.get_mut(role).expect("crew member work");
-    member.phase = CrewWorkPhase::Done;
-    member.started_at = Some(timestamp(7));
-    member.finished_at = Some(timestamp(8));
-}
-
 #[test]
 fn landing_convoy_with_no_declared_exit_never_settles() {
-    let mut status = bootstrapped_convoy_status();
-    status.phase = ConvoyPhase::Landing;
-    status.workflow_snapshot.as_mut().expect("workflow snapshot").exit = None;
-    for work in status.work.values_mut() {
-        work.phase = WorkPhase::Complete;
-    }
-    mark_crew_done(&mut status, "implement", "coder");
-    mark_crew_done(&mut status, "review", "reviewer");
-    let convoy = convoy_object("standing", valid_convoy_spec(), Some(status));
+    let convoy = landing("standing#1", bare_spec(), None);
 
     let settlement = evaluate_landing_settlement_with_disposition(
         &convoy,
@@ -309,7 +232,6 @@ fn landing_convoy_with_no_declared_exit_never_settles() {
         &BTreeMap::new(),
         &[],
         Duration::from_secs(180),
-        Duration::from_secs(30),
         timestamp(40),
     );
 
@@ -318,36 +240,18 @@ fn landing_convoy_with_no_declared_exit_never_settles() {
 
 #[test]
 fn missing_change_request_is_reported_once_across_terminal_exit_entries() {
-    let mut status = bootstrapped_convoy_status();
-    status.phase = ConvoyPhase::Landing;
-    status.workflow_snapshot.as_mut().expect("workflow snapshot").exit = Some(flotilla_resources::ExitDeclaration::standard_table());
     let repo_ref = RepositoryKey("repo-a".to_string());
-    let mut spec = valid_convoy_spec();
-    spec.repositories = vec![flotilla_resources::ConvoyRepositorySpec::builder()
-        .url("https://github.com/flotilla-org/flotilla".to_string())
-        .repo_ref(repo_ref.clone())
-        .source_ref("feature/missing-observation".to_string())
-        .target_ref("main".to_string())
-        .workspace_slug("flotilla".to_string())
-        .subpaths(Vec::new())
-        .build()];
+    let mut spec = bare_spec();
+    spec.repositories = vec![repository("https://github.com/flotilla-org/flotilla", "feature/missing-observation")];
     spec.declare_subjects(
         Vec::new(),
         Some(BoundChangeRequest::builder().id("1624".to_string()).repository_ref(repo_ref).title("merged change".to_string()).build()),
     )
     .expect("subjects");
-    let convoy = convoy_object("missing-observation", spec, Some(status));
+    let convoy = landing("missing-observation#1", spec, Some(ExitDeclaration::standard_table()));
 
-    let evaluation = evaluate_landing_settlement(
-        &convoy,
-        &BTreeMap::new(),
-        &[],
-        &BTreeMap::new(),
-        &[],
-        Duration::from_secs(180),
-        Duration::from_secs(180),
-        timestamp(40),
-    );
+    let evaluation =
+        evaluate_landing_settlement(&convoy, &BTreeMap::new(), &[], &BTreeMap::new(), &[], Duration::from_secs(180), timestamp(40));
 
     assert_eq!(
         evaluation
@@ -381,16 +285,7 @@ fn landing_many_old_merged_observations(tc: hegel::TestCase) {
         })
         .collect();
     let spec = ConvoySpec::builder().project_ref("flotilla".into()).workflow_ref("interactive".to_string()).subjects(subjects).build();
-    let mut status = bootstrapped_convoy_status();
-    status.phase = ConvoyPhase::Landing;
-    status.observed_workflow_ref = Some("interactive".to_string());
-    for work in status.work.values_mut() {
-        work.phase = WorkPhase::Complete;
-    }
-    mark_crew_done(&mut status, "implement", "coder");
-    mark_crew_done(&mut status, "review", "reviewer");
-    status.workflow_snapshot.as_mut().expect("snapshot").exit = Some(ExitDeclaration::standard_table());
-    let convoy = convoy_object("many-merged", spec, Some(status));
+    let convoy = landing("many-merged#1", spec, Some(ExitDeclaration::standard_table()));
     let mut records: BTreeMap<_, _> = (1..=count)
         .map(|number| {
             let name = cr_name("github.com", "flotilla-org/flotilla", number as u64);
@@ -409,41 +304,21 @@ fn landing_many_old_merged_observations(tc: hegel::TestCase) {
             )
         })
         .collect();
-    let evaluate = |records: &BTreeMap<_, _>| {
-        evaluate_landing_settlement(&convoy, &BTreeMap::new(), &[], records, &[], Duration::from_secs(180), Duration::from_secs(180), now)
-    };
+    let evaluate =
+        |records: &BTreeMap<_, _>| evaluate_landing_settlement(&convoy, &BTreeMap::new(), &[], records, &[], Duration::from_secs(180), now);
     let evaluation = evaluate(&records);
     assert!(evaluation.satisfied, "old merged observations must settle: {:?}", evaluation.unmet);
     assert!(evaluation.unmet.is_empty(), "explain must not report merged observations as stale");
     // The satisfied exit must drive delivery.
-    let settlement = evaluate_landing_settlement_with_disposition(
-        &convoy,
-        &BTreeMap::new(),
-        &[],
-        &records,
-        &[],
-        Duration::from_secs(180),
-        Duration::from_secs(180),
-        now,
-    );
+    let settlement =
+        evaluate_landing_settlement_with_disposition(&convoy, &BTreeMap::new(), &[], &records, &[], Duration::from_secs(180), now);
     assert!(settlement.disposition.is_some(), "the satisfied exit yields the disposition the launch is delivered with");
     // An unmatched exit explains a false condition, never stale Merged evidence.
     let mut closed_only = convoy.clone();
-    if let Some(ExitDeclaration::Table(entries)) =
-        &mut closed_only.status.as_mut().expect("status").workflow_snapshot.as_mut().expect("snapshot").exit
-    {
+    if let Some(ExitDeclaration::Table(entries)) = &mut closed_only.launch.admission.workflow_snapshot.exit {
         entries.retain(|disposition, _| disposition == "closed-unmerged");
     }
-    let unmatched = evaluate_landing_settlement(
-        &closed_only,
-        &BTreeMap::new(),
-        &[],
-        &records,
-        &[],
-        Duration::from_secs(180),
-        Duration::from_secs(180),
-        now,
-    );
+    let unmatched = evaluate_landing_settlement(&closed_only, &BTreeMap::new(), &[], &records, &[], Duration::from_secs(180), now);
     assert!(!unmatched.satisfied);
     assert_eq!(unmatched.unmet.len(), count);
     assert!(unmatched.unmet.iter().all(|unmet| matches!(unmet, UnmetSettlementExpectation::ChangeRequestConditionFalse { .. })));
@@ -458,17 +333,12 @@ fn landing_many_old_merged_observations(tc: hegel::TestCase) {
 #[test]
 fn landing_requires_each_active_subject_to_reach_either_world_terminal() {
     let now = timestamp(40);
-    let request = |scope: &str, id: &str| flotilla_protocol::Subject {
-        kind: flotilla_protocol::SubjectKind::ChangeRequest,
-        source: flotilla_protocol::IssueSource { service: "github.com".into(), scope: scope.into() },
-        id: id.into(),
-    };
     let subjects = [
-        (request("flotilla-org/flotilla", "2372"), flotilla_protocol::Relationship::Produces),
-        (request("flotilla-org/flotilla", "2394"), flotilla_protocol::Relationship::Produces),
-        (request("flotilla-org/cleat", "281"), flotilla_protocol::Relationship::Adopts),
-        (request("flotilla-org/flotilla", "2339"), flotilla_protocol::Relationship::Produces),
-        (request("flotilla-org/flotilla", "2339"), flotilla_protocol::Relationship::Supersedes),
+        (change_request("flotilla-org/flotilla", 2372), Relationship::Produces),
+        (change_request("flotilla-org/flotilla", 2394), Relationship::Produces),
+        (change_request("flotilla-org/cleat", 281), Relationship::Adopts),
+        (change_request("flotilla-org/flotilla", 2339), Relationship::Produces),
+        (change_request("flotilla-org/flotilla", 2339), Relationship::Supersedes),
     ];
     let spec = flotilla_resources::ConvoySpec::builder()
         .project_ref("flotilla".into())
@@ -485,19 +355,7 @@ fn landing_requires_each_active_subject_to_reach_either_world_terminal() {
                 .collect(),
         )
         .build();
-    let status = ConvoyStatus {
-        phase: ConvoyPhase::Landing,
-        workflow_snapshot: Some(WorkflowSnapshot {
-            cascade: None,
-            stall_nudges: Default::default(),
-            supervision: None,
-            exit: Some(flotilla_resources::ExitDeclaration::standard_table()),
-            turn_delivery: Default::default(),
-            vessels: Vec::new(),
-        }),
-        ..Default::default()
-    };
-    let convoy = convoy_object("multi-cr", spec, Some(status));
+    let convoy = landing("multi-cr#1", spec, Some(ExitDeclaration::standard_table()));
     let mut records = BTreeMap::new();
     for (scope, number, state) in [
         ("flotilla-org/flotilla", 2372, ObservedChangeRequestState::Merged),
@@ -521,9 +379,8 @@ fn landing_requires_each_active_subject_to_reach_either_world_terminal() {
             },
         );
     }
-    let evaluate = |records: &BTreeMap<_, _>| {
-        evaluate_landing_settlement(&convoy, &BTreeMap::new(), &[], records, &[], Duration::from_secs(180), Duration::from_secs(180), now)
-    };
+    let evaluate =
+        |records: &BTreeMap<_, _>| evaluate_landing_settlement(&convoy, &BTreeMap::new(), &[], records, &[], Duration::from_secs(180), now);
     let evaluation = evaluate(&records);
     assert!(evaluation.satisfied, "mixed merged and closed subjects are all terminal");
     // The recorded subject set includes every evaluated active subject, with
@@ -536,62 +393,28 @@ fn landing_requires_each_active_subject_to_reach_either_world_terminal() {
 }
 
 #[test]
-fn landing_waits_for_a_branch_scan_before_treating_an_empty_subject_set_as_no_pr() {
-    let mut spec = valid_convoy_spec();
-    spec.repositories = vec![flotilla_resources::ConvoyRepositorySpec::builder()
-        .url("https://github.com/flotilla-org/flotilla".to_string())
-        .repo_ref(RepositoryKey("repo-a".to_string()))
-        .source_ref("feature/no-pr".to_string())
-        .target_ref("main".to_string())
-        .workspace_slug("flotilla".to_string())
-        .subpaths(Vec::new())
-        .build()];
+fn landing_waits_for_a_branch_scan_or_a_known_subject_before_treating_an_empty_subject_set_as_no_pr() {
+    let mut spec = bare_spec();
+    spec.repositories = vec![repository("https://github.com/flotilla-org/flotilla", "feature/no-pr")];
     spec.adopted_checkout_refs.insert(RepositoryKey("repo-a".to_string()), "checkout-a".to_string());
-    let status = ConvoyStatus {
-        phase: ConvoyPhase::Landing,
-        workflow_snapshot: Some(WorkflowSnapshot {
-            cascade: None,
-            stall_nudges: Default::default(),
-            supervision: None,
-            exit: Some(flotilla_resources::ExitDeclaration::standard_table()),
-            turn_delivery: Default::default(),
-            vessels: Vec::new(),
-        }),
-        ..Default::default()
-    };
-    let convoy = convoy_object("no-pr", spec, Some(status));
-    let evaluate = |convoy: &flotilla_resources::ResourceObject<Convoy>| {
-        evaluate_landing_settlement(
-            convoy,
-            &BTreeMap::new(),
-            &[],
-            &BTreeMap::new(),
-            &[],
-            Duration::from_secs(180),
-            Duration::from_secs(180),
-            timestamp(40),
-        )
+    let convoy = landing("no-pr#1", spec, Some(ExitDeclaration::standard_table()));
+    let evaluate = |convoy: &ConvoyRead| {
+        evaluate_landing_settlement(convoy, &BTreeMap::new(), &[], &BTreeMap::new(), &[], Duration::from_secs(180), timestamp(40))
     };
     assert!(matches!(evaluate(&convoy).unmet.as_slice(), [UnmetSettlementExpectation::SubjectDiscoveryPending { .. }]));
     let mut scanned = convoy;
-    scanned.status.as_mut().expect("status").branch_subject_scan_error = Some("forge lookup unavailable".to_string());
+    scanned.notes.branch_subject_scan_error = Some("forge lookup unavailable".to_string());
     assert!(matches!(
         evaluate(&scanned).unmet.as_slice(),
         [UnmetSettlementExpectation::SubjectDiscoveryPending { error: Some(error), .. }] if error == "forge lookup unavailable"
     ));
-    scanned.status.as_mut().expect("status").discover_subject(
-        flotilla_protocol::Subject {
-            kind: flotilla_protocol::SubjectKind::ChangeRequest,
-            source: flotilla_protocol::provider_data::IssueSource { service: "github.com".into(), scope: "flotilla-org/flotilla".into() },
-            id: "42".into(),
-        },
-        flotilla_protocol::Relationship::Produces,
-        flotilla_resources::SubjectDiscoverySource::Branch,
-        timestamp(40),
-    );
-    assert_eq!(scanned.status.as_ref().expect("status").branch_subject_scan_at, Some(timestamp(40)));
-    assert!(scanned.status.as_ref().expect("status").branch_subject_scan_error.is_none());
-    assert!(!evaluate(&scanned).unmet.iter().any(|unmet| matches!(unmet, UnmetSettlementExpectation::SubjectDiscoveryPending { .. })));
+    let mut known = scanned.clone();
+    link(&mut known, change_request("flotilla-org/flotilla", 42));
+    scanned.notes.branch_subject_scan_at = Some(timestamp(40));
+    for judged in [known, scanned] {
+        let unmet = evaluate(&judged).unmet;
+        assert!(!unmet.iter().any(|unmet| matches!(unmet, UnmetSettlementExpectation::SubjectDiscoveryPending { .. })), "{unmet:?}");
+    }
 }
 
 // Behaviour: a change request the convoy produced whose address does not resolve (its Forge is
@@ -605,41 +428,13 @@ fn a_change_request_without_an_address_holds_settlement_and_says_why() {
         [flotilla_resources::ExitDeclaration::standard_table(), flotilla_resources::ExitDeclaration::Claim(flotilla_resources::ClaimExit)]
     {
         for subjects in [vec![addressed, unaddressed], vec![unaddressed]] {
-            let status = ConvoyStatus {
-                phase: ConvoyPhase::Landing,
-                workflow_snapshot: Some(WorkflowSnapshot {
-                    cascade: None,
-                    stall_nudges: Default::default(),
-                    supervision: None,
-                    exit: Some(exit.clone()),
-                    turn_delivery: Default::default(),
-                    vessels: Vec::new(),
-                }),
-                ..Default::default()
-            };
-            let mut convoy = convoy_object("unaddressed", valid_convoy_spec(), Some(status));
+            let mut convoy = landing("unaddressed#1", bare_spec(), Some(exit.clone()));
             for (service, scope, id) in &subjects {
-                convoy.status.as_mut().expect("status").discover_subject(
-                    flotilla_protocol::Subject {
-                        kind: flotilla_protocol::SubjectKind::ChangeRequest,
-                        source: flotilla_protocol::provider_data::IssueSource { service: (*service).into(), scope: (*scope).into() },
-                        id: (*id).into(),
-                    },
-                    flotilla_protocol::Relationship::Produces,
-                    flotilla_resources::SubjectDiscoverySource::Claim,
-                    timestamp(40),
-                );
+                let source = IssueSource { service: (*service).into(), scope: (*scope).into() };
+                link(&mut convoy, Subject { kind: SubjectKind::ChangeRequest, source, id: (*id).into() });
             }
-            let settlement = evaluate_landing_settlement(
-                &convoy,
-                &BTreeMap::new(),
-                &[],
-                &BTreeMap::new(),
-                &[],
-                Duration::from_secs(180),
-                Duration::from_secs(180),
-                timestamp(40),
-            );
+            let settlement =
+                evaluate_landing_settlement(&convoy, &BTreeMap::new(), &[], &BTreeMap::new(), &[], Duration::from_secs(180), timestamp(40));
             assert!(!settlement.satisfied, "{exit:?} {subjects:?}");
             assert!(
                 matches!(
@@ -654,42 +449,15 @@ fn a_change_request_without_an_address_holds_settlement_and_says_why() {
     }
 }
 
-// Every accepted produced PR discovery completes the scan lifecycle, including
-// repeated discoveries from all sources.
-#[test]
-fn produced_subject_discovery_completes_branch_scan_from_every_source() {
-    use flotilla_protocol::{provider_data::IssueSource, Relationship, Subject, SubjectKind};
-    use flotilla_resources::SubjectDiscoverySource;
-    let mut status = ConvoyStatus::default();
-    let subject = Subject {
-        kind: SubjectKind::ChangeRequest,
-        source: IssueSource { service: "github.com".into(), scope: "flotilla-org/flotilla".into() },
-        id: "42".into(),
-    };
-    for source in
-        [SubjectDiscoverySource::Branch, SubjectDiscoverySource::Claim, SubjectDiscoverySource::Relay, SubjectDiscoverySource::Operator]
-    {
-        status.branch_subject_scan_at = None;
-        status.branch_subject_scan_error = Some("lookup exceeded 10 pages".into());
-        ConvoyStatusPatch::DiscoverSubjects { subjects: vec![(subject.clone(), Relationship::Produces)], source, at: timestamp(30) }
-            .apply(&mut status);
-        assert_eq!(status.branch_subject_scan_at, Some(timestamp(30)));
-        assert!(status.branch_subject_scan_error.is_none());
-        assert_eq!(status.subjects.len(), 1, "rediscovery remains idempotent");
-    }
-}
-
 // A historical scan error is diagnostic once a produced PR is known; without
 // subjects, discovery still gates Landing. Exercise both through the controller's judgement.
 #[tokio::test(start_paused = true)]
 async fn stale_branch_scan_error_only_holds_landing_without_subjects() {
     for known_subject in [false, true] {
         let checkouts = engine_checkouts("host-a", "stale-scan");
-        let mut spec = task_provisioning_convoy_spec();
-        spec.repositories[0].url = "https://github.com/flotilla-org/flotilla".into();
-        let mut status = bootstrapped_convoy_status();
-        status.engine_launch = Some(checkouts.launch("stale-scan"));
-        status.phase = ConvoyPhase::Landing;
+        let mut spec = bare_spec();
+        spec.repositories = vec![repository("https://github.com/flotilla-org/flotilla", "main")];
+        spec.r#ref = Some("feature/stale-scan".to_string());
         // The launch holds its checkout, not yet inspected as landed.
         put_inspected(
             &checkouts,
@@ -698,36 +466,11 @@ async fn stale_branch_scan_error_only_holds_landing_without_subjects() {
             (&spec.repositories[0].repo_ref, "feature/stale-scan", "/tmp/checkout-a"),
             Inspection::default(),
         );
-        status.workflow_snapshot.as_mut().expect("snapshot").exit = Some(flotilla_resources::ExitDeclaration::standard_table());
-        status.branch_subject_scan_at = None;
-        status.branch_subject_scan_error = Some("lookup exceeded 10 pages".into());
+        let mut current = landing(&checkouts.launch("stale-scan"), spec, Some(ExitDeclaration::standard_table()));
+        current.notes.branch_subject_scan_error = Some("lookup exceeded 10 pages".into());
         if known_subject {
-            status.discover_subject(
-                flotilla_protocol::Subject {
-                    kind: flotilla_protocol::SubjectKind::ChangeRequest,
-                    source: flotilla_protocol::provider_data::IssueSource {
-                        service: "github.com".into(),
-                        scope: "flotilla-org/flotilla".into(),
-                    },
-                    id: "42".into(),
-                },
-                flotilla_protocol::Relationship::Produces,
-                flotilla_resources::SubjectDiscoverySource::Operator,
-                timestamp(30),
-            );
-            // Simulate stored pre-fix state rather than relying on discovery's lifecycle.
-            status.branch_subject_scan_at = None;
-            status.branch_subject_scan_error = Some("lookup exceeded 10 pages".into());
+            link(&mut current, change_request("flotilla-org/flotilla", 42));
         }
-        for work in status.work.values_mut() {
-            work.phase = WorkPhase::Complete;
-        }
-        for crew in status.crew_work.values_mut() {
-            for member in crew.values_mut() {
-                member.phase = CrewWorkPhase::Done;
-            }
-        }
-        let current = convoy_object("stale-scan", spec, Some(status));
         let mut requests = ChangeRequests::new();
         observed(&mut requests, ("flotilla-org/flotilla", 42), "host-a", merged_change_request_status(timestamp(40)));
         let settlement = landing_judgement(&requests, &current, &checkouts, &VesselsFixture::default(), timestamp(40));
@@ -746,106 +489,21 @@ async fn stale_branch_scan_error_only_holds_landing_without_subjects() {
 
 #[tokio::test(start_paused = true)]
 async fn landing_discharges_checkout_without_change_request_despite_false_landed_condition() {
-    let settlement = reconcile_with_observed_change_request(ConvoyPhase::Landing, Some(Some(false)), None, false).await;
+    let settlement = settled_with_checkout(Some(Some(false)), None, false);
 
     assert_eq!(settlement.disposition.as_deref(), Some("merged"));
 }
 
 #[tokio::test(start_paused = true)]
 async fn landing_with_settled_change_request_becomes_landed() {
-    let settlement = reconcile_with_observed_change_request(ConvoyPhase::Landing, Some(Some(true)), Some("main"), false).await;
+    let settlement = settled_with_checkout(Some(Some(true)), Some("main"), false);
 
     assert_eq!(settlement.disposition.as_deref(), Some("merged"));
 }
 
 #[tokio::test(start_paused = true)]
-async fn completed_crew_cannot_stall_landing_while_change_request_merges() {
-    let mut status = ConvoyStatus {
-        phase: ConvoyPhase::Active,
-        work: BTreeMap::from([("implement".to_string(), flotilla_resources::WorkState::builder().phase(WorkPhase::Running).build())]),
-        crew_work: BTreeMap::from([(
-            "implement".to_string(),
-            BTreeMap::from([("coder".to_string(), flotilla_resources::CrewWorkState::builder().phase(CrewWorkPhase::Working).build())]),
-        )]),
-        ..Default::default()
-    };
-    external_patches::mark_crew_completed(
-        "implement".to_string(),
-        "coder".to_string(),
-        timestamp(20),
-        Some("https://github.com/flotilla-org/flotilla/pull/42".to_string()),
-        None,
-        None,
-    )
-    .apply(&mut status);
-    assert_eq!(status.phase, ConvoyPhase::Landing);
-
-    external_patches::mark_crew_stalled(
-        "convoy-a".to_string(),
-        "implement".to_string(),
-        "coder".to_string(),
-        timestamp(21),
-        flotilla_protocol::StallReason::Scope,
-        None,
-        "settlement awaits change request merge".to_string(),
-    )
-    .apply(&mut status);
-    assert_eq!(status.crew_work["implement"]["coder"].phase, CrewWorkPhase::Done);
-    assert!(status.stalled.is_none());
-
-    let merged = reconcile_with_observed_change_request(ConvoyPhase::Landing, Some(Some(true)), Some("main"), false).await;
-    assert_eq!(merged.disposition.as_deref(), Some("merged"), "the merged change request settles landing");
-}
-
-// #3145: a resume milliseconds after an accepted claim must preserve Landing
-// and its completion evidence so the ordinary settlement harness reaches Landed.
-#[tokio::test(start_paused = true)]
-async fn resume_after_claim_preserves_landing() {
-    let mut status = ConvoyStatus {
-        phase: ConvoyPhase::Active,
-        work: BTreeMap::from([("implement".into(), flotilla_resources::WorkState::builder().phase(WorkPhase::Running).build())]),
-        crew_work: BTreeMap::from([(
-            "implement".into(),
-            BTreeMap::from([("coder".into(), flotilla_resources::CrewWorkState::builder().phase(CrewWorkPhase::Working).build())]),
-        )]),
-        ..Default::default()
-    };
-    external_patches::mark_crew_completed("implement".into(), "coder".into(), timestamp(20), Some("accepted claim".into()), None, None)
-        .apply(&mut status);
-    let claimed = status.clone();
-    external_patches::resume_crew_work(
-        "implement".into(),
-        "coder".into(),
-        timestamp(20) + chrono::Duration::milliseconds(1),
-        "please complete".into(),
-        None,
-        ResumeIntent::Reminder,
-    )
-    .apply(&mut status);
-    assert_eq!(status, claimed);
-    let mut explicitly_reopened = claimed.clone();
-    ConvoyStatusPatch::ResumeCrewWork {
-        vessel: "implement".into(),
-        role: "coder".into(),
-        resumed_at: timestamp(20) + chrono::Duration::milliseconds(2),
-        prompt: "continue".into(),
-        brief_id: None,
-        intent: ResumeIntent::Reopen,
-    }
-    .apply(&mut explicitly_reopened);
-    assert_eq!(explicitly_reopened.phase, ConvoyPhase::Active);
-    assert_eq!(explicitly_reopened.work["implement"].phase, WorkPhase::Running);
-    assert_eq!(explicitly_reopened.crew_work["implement"]["coder"].phase, CrewWorkPhase::Working);
-    assert!(explicitly_reopened.crew_work["implement"]["coder"].finished_at.is_none());
-
-    assert_eq!(status.phase, ConvoyPhase::Landing);
-    let merged = reconcile_with_observed_change_request(status.phase, Some(Some(true)), Some("main"), false).await;
-    assert_eq!(merged.disposition.as_deref(), Some("merged"), "settlement remains reachable");
-}
-
-#[tokio::test(start_paused = true)]
 async fn landing_on_a_different_target_records_a_fact_and_still_becomes_landed() {
-    let settlement = reconcile_with_observed_change_request(ConvoyPhase::Landing, Some(Some(true)), Some("release"), false).await;
+    let settlement = settled_with_checkout(Some(Some(true)), Some("release"), false);
 
     // The landed target that differs from the declared one no longer becomes a stored fact: the
     // engine's delivery carries no target mismatch (#3108 C4').
@@ -854,14 +512,14 @@ async fn landing_on_a_different_target_records_a_fact_and_still_becomes_landed()
 
 #[tokio::test(start_paused = true)]
 async fn landing_without_checkout_evidence_stays_landing() {
-    let settlement = reconcile_with_observed_change_request(ConvoyPhase::Landing, None, None, false).await;
+    let settlement = settled_with_checkout(None, None, false);
 
     assert_eq!(settlement.disposition, None);
 }
 
 #[tokio::test(start_paused = true)]
 async fn landing_discharges_checkout_without_change_request_despite_stale_landed_evidence() {
-    let settlement = reconcile_with_observed_change_request(ConvoyPhase::Landing, Some(Some(true)), None, true).await;
+    let settlement = settled_with_checkout(Some(Some(true)), None, true);
 
     assert_eq!(settlement.disposition.as_deref(), Some("merged"));
 }
@@ -870,8 +528,8 @@ struct TerminalChangeRequestReconcile {
     evaluation: flotilla_resources::SettlementEvaluation,
     /// The controller's judgement: its vessels, held checkouts and change requests.
     settlement: LandingSettlement,
-    /// The convoy's view, and the change requests observed.
-    convoy: ResourceObject<Convoy>,
+    /// The convoy, and the change requests observed.
+    convoy: ConvoyRead,
     change_requests: ChangeRequests,
     /// The engine's checkouts the convoy reads, and the launch of `checkout-a` when present.
     checkouts: CheckoutFixture,
@@ -888,26 +546,8 @@ async fn reconcile_terminal_bound_change_request(
     let checkouts = engine_checkouts("host-a", "convoy-a");
     let repo_ref = RepositoryKey("repo-a".to_string());
 
-    let mut status = bootstrapped_convoy_status();
-    status.engine_launch = Some(checkouts.launch("convoy-a"));
-    status.phase = ConvoyPhase::Landing;
-    for work in status.work.values_mut() {
-        work.phase = WorkPhase::Complete;
-    }
-    for crew in status.crew_work.values_mut() {
-        for member in crew.values_mut() {
-            member.phase = CrewWorkPhase::Done;
-        }
-    }
-    let mut spec = valid_convoy_spec();
-    spec.repositories = vec![flotilla_resources::ConvoyRepositorySpec::builder()
-        .url("https://github.com/example/repo-a".to_string())
-        .repo_ref(repo_ref.clone())
-        .source_ref("main".to_string())
-        .target_ref("main".to_string())
-        .workspace_slug("repo-a".to_string())
-        .subpaths(Vec::new())
-        .build()];
+    let mut spec = bare_spec();
+    spec.repositories = vec![repository("https://github.com/example/repo-a", "main")];
     if untouched_checkout {
         let context_repo_ref = RepositoryKey("repo-context".to_string());
         spec.repositories.push(
@@ -932,7 +572,7 @@ async fn reconcile_terminal_bound_change_request(
         ),
     )
     .expect("subjects");
-    let source = convoy_object("convoy-a", spec, Some(status));
+    let source = landing(&checkouts.launch("convoy-a"), spec, Some(ExitDeclaration::standard_table()));
 
     let not_landed = Inspection { landed: Some(false), ..Inspection::default() };
     let checkout_launch = checkout_present.then(|| {
@@ -956,11 +596,10 @@ async fn reconcile_terminal_bound_change_request(
     let evaluation = evaluate_landing_settlement(
         &source,
         &held_checkouts(&checkouts),
-        &vessels.vessels.of_convoy("convoy-a").expect("vessel launches"),
+        &vessels.vessels.of_convoy(source.name()).expect("vessel launches"),
         &change_requests,
         &[],
         Duration::from_secs(180),
-        Duration::from_secs(30),
         timestamp(40),
     );
     let settlement = landing_judgement(&change_requests, &source, &checkouts, &vessels, timestamp(40));
@@ -1077,30 +716,10 @@ async fn merged_change_request_discharges_present_context_checkout_without_chang
 #[tokio::test(start_paused = true)]
 async fn federated_open_checkout_holds_landing_on_authority_host() {
     let remote_checkouts = engine_checkouts("feta", "cross-host");
-    let mut status = bootstrapped_convoy_status();
-    status.engine_launch = Some(remote_checkouts.launch("cross-host"));
-    status.phase = ConvoyPhase::Landing;
-    for work in status.work.values_mut() {
-        work.phase = WorkPhase::Complete;
-    }
-    for crew in status.crew_work.values_mut() {
-        for member in crew.values_mut() {
-            member.phase = CrewWorkPhase::Done;
-        }
-    }
-    let mut spec = valid_convoy_spec();
+    let mut spec = bare_spec();
     spec.r#ref = Some("feature/open-pr".to_string());
-    spec.repositories.push(
-        flotilla_resources::ConvoyRepositorySpec::builder()
-            .url("https://github.com/flotilla-org/flotilla".to_string())
-            .repo_ref(RepositoryKey("repo-a".to_string()))
-            .source_ref("feature/open-pr".to_string())
-            .target_ref("main".to_string())
-            .workspace_slug("flotilla".to_string())
-            .subpaths(Vec::new())
-            .build(),
-    );
-    let current = convoy_object("cross-host", spec, Some(status));
+    spec.repositories.push(repository("https://github.com/flotilla-org/flotilla", "feature/open-pr"));
+    let mut current = landing(&remote_checkouts.launch("cross-host"), spec, Some(ExitDeclaration::standard_table()));
 
     put_inspected(
         &remote_checkouts,
@@ -1124,34 +743,23 @@ async fn federated_open_checkout_holds_landing_on_authority_host() {
     let subjects = flotilla_resources::observed_change_request_subjects(&current, &held_checkouts(&remote_checkouts), &[], &state_of)
         .expect("remote checkout evidence");
     assert_eq!(subjects.len(), 1, "the remote checkout's change request is found on its branch");
-    // The controller links it; the view then reads it as a produced subject.
-    let mut status = current.status.clone().expect("status");
-    ConvoyStatusPatch::DiscoverSubjects {
-        subjects: subjects.into_iter().map(|subject| (subject, Relationship::Produces)).collect(),
-        source: flotilla_resources::SubjectDiscoverySource::Branch,
-        at: timestamp(40),
+    // The controller links it; the convoy then reads it as a produced subject, observed as a
+    // submission.
+    for subject in subjects {
+        link(&mut current, subject);
     }
-    .apply(&mut status);
-    let Some(observation @ ConvoyStatusPatch::ObservePromise { .. }) = flotilla_resources::promises::next_observation(
-        &status,
-        "cross-host",
+    let due = flotilla_resources::promises::due_observations(
+        &current,
         &change_requests,
         &BTreeMap::new(),
         &[],
         timestamp(40),
         Duration::from_secs(180),
-    ) else {
-        panic!("the discovered PR is observed as a submission before exit evaluation");
-    };
-    observation.apply(&mut status);
-    assert!(status
-        .promises
-        .values()
-        .flat_map(BTreeMap::values)
-        .flatten()
-        .any(|promise| promise.state == flotilla_resources::promises::PromiseState::Submitted));
-    let mut current = current;
-    current.status = Some(status);
+    );
+    assert!(
+        matches!(due.as_slice(), [due] if matches!(due.operation, flotilla_resources::promises::PromiseOperation::Submit { .. })),
+        "the discovered PR is observed as a submission before exit evaluation"
+    );
     let settlement = landing_judgement(&change_requests, &current, &remote_checkouts, &VesselsFixture::default(), timestamp(40));
     assert_eq!(settlement.disposition, None, "an open remote change request must hold Landing");
 }
@@ -1160,53 +768,47 @@ async fn federated_open_checkout_holds_landing_on_authority_host() {
 // evidence afterwards must not undo it; without recognition, absence still holds.
 #[tokio::test(start_paused = true)]
 async fn collected_merge_evidence_preserves_settlement() {
-    // Every combination of both deletion orders, recognised/unrecognised merge,
-    // and legacy Landed records that predate the persisted disposition.
+    // Every combination of both deletion orders and recognised/unrecognised merge.
     for recognise_merge in [false, true] {
         for checkout_first in [false, true] {
-            for legacy_disposition in [false, true] {
-                let TerminalChangeRequestReconcile { settlement, mut convoy, mut change_requests, checkouts, checkout_launch, .. } =
-                    reconcile_terminal_bound_change_request(true, VesselsAre::Live, false).await;
+            let TerminalChangeRequestReconcile { settlement, mut convoy, mut change_requests, checkouts, checkout_launch, .. } =
+                reconcile_terminal_bound_change_request(true, VesselsAre::Live, false).await;
+            if recognise_merge {
+                // The engine delivered the launch: it reads Landed with the disposition.
+                let disposition = settlement.disposition.clone().expect("merged exit");
+                convoy.launch.ended = Some(ConvoyEnding::Held(ConvoyEnd::Delivered { disposition }, timestamp(40)));
+                convoy = running(convoy.launch, convoy.notes);
+                assert_eq!(convoy.phase, ConvoyPhase::Landed);
+            }
+            if !recognise_merge {
+                let name = cr_name("github.com", "example/repo-a", 42);
+                let status = change_requests.get_mut(&name).and_then(|record| record.status.as_mut()).expect("CR status");
+                status.state = Observation::known(ObservedChangeRequestState::Open, timestamp(40));
+            }
+            for delete_checkout in [checkout_first, !checkout_first] {
+                if delete_checkout {
+                    // Its home releases it: the launch ends.
+                    checkouts.finish(checkout_launch.as_deref().expect("checkout present"), Ending::Released);
+                } else {
+                    change_requests.remove(&cr_name("github.com", "example/repo-a", 42)).expect("collect CR");
+                }
+                let checkout_objects = held_checkouts(&checkouts);
+                let evaluation = evaluate_landing_settlement(
+                    &convoy,
+                    &checkout_objects,
+                    &[],
+                    &change_requests,
+                    &[],
+                    Duration::from_secs(180),
+                    timestamp(40),
+                );
                 if recognise_merge {
-                    // The engine delivered the launch: its view reads Landed with the disposition.
-                    let status = convoy.status.as_mut().expect("status");
-                    status.phase = ConvoyPhase::Landed;
-                    status.disposition = Some(settlement.disposition.clone().expect("merged exit"));
-                    if legacy_disposition {
-                        status.disposition = None;
-                    }
-                }
-                if !recognise_merge {
-                    let name = cr_name("github.com", "example/repo-a", 42);
-                    let status = change_requests.get_mut(&name).and_then(|record| record.status.as_mut()).expect("CR status");
-                    status.state = Observation::known(ObservedChangeRequestState::Open, timestamp(40));
-                }
-                for delete_checkout in [checkout_first, !checkout_first] {
-                    if delete_checkout {
-                        // Its home releases it: the launch ends.
-                        checkouts.finish(checkout_launch.as_deref().expect("checkout present"), Ending::Released);
-                    } else {
-                        change_requests.remove(&cr_name("github.com", "example/repo-a", 42)).expect("collect CR");
-                    }
-                    let checkout_objects = held_checkouts(&checkouts);
-                    let evaluation = evaluate_landing_settlement(
-                        &convoy,
-                        &checkout_objects,
-                        &[],
-                        &change_requests,
-                        &[],
-                        Duration::from_secs(180),
-                        Duration::from_secs(30),
-                        timestamp(40),
-                    );
-                    if recognise_merge {
-                        assert!(evaluation.satisfied, "Landed settlement must survive collection: {:?}", evaluation.unmet);
-                        assert!(evaluation.unmet.is_empty());
-                    } else {
-                        assert!(!evaluation.satisfied, "unrecognised merge cannot discharge missing evidence");
-                        let judgement = landing_judgement(&change_requests, &convoy, &checkouts, &VesselsFixture::default(), timestamp(40));
-                        assert_eq!(judgement.disposition, None, "an unrecognised merge is not delivered");
-                    }
+                    assert!(evaluation.satisfied, "Landed settlement must survive collection: {:?}", evaluation.unmet);
+                    assert!(evaluation.unmet.is_empty());
+                } else {
+                    assert!(!evaluation.satisfied, "unrecognised merge cannot discharge missing evidence");
+                    let judgement = landing_judgement(&change_requests, &convoy, &checkouts, &VesselsFixture::default(), timestamp(40));
+                    assert_eq!(judgement.disposition, None, "an unrecognised merge is not delivered");
                 }
             }
         }
@@ -1216,129 +818,70 @@ async fn collected_merge_evidence_preserves_settlement() {
 // ADR 0061 / #2979: the first merged PR must not settle a three-PR crew.
 // Duplicate observation cannot settle after a partial merge; the promises keep
 // their states and submission evidence without any completion command.
-#[test]
-fn three_pr_promises_hold_completion_and_landing() {
-    use flotilla_resources::promises::{PromiseKind, PromiseOperation, PromiseSource, PromiseState, Submission};
+#[tokio::test(start_paused = true)]
+async fn three_pr_promises_hold_completion_and_landing() {
+    use flotilla_resources::promises::{
+        due_observations, DispatchPromise, PromiseKind, PromiseOperation, PromiseSource, PromiseState, Submission,
+    };
     // Span settlement before launch, during active work, and after interruption,
     // with each number of duplicate observations.
-    for envelope in 0..=2 {
+    for vessel_is in [None, Some(false), Some(true)] {
         for duplicates in 1..=3usize {
-            let interrupted = envelope == 1;
-            let pending = envelope == 2;
-            let mut workflow = implement_review_workflow_spec();
-            workflow.vessels[0].crew.retain(|crew| crew.role == "coder");
-            workflow.vessels[0].crew[0].completion_conditions.clear();
-            workflow.vessels[0].crew[0].promises.clear();
-            workflow.vessels[0].crew[0].deliverer = true;
-            let mut status = ConvoyStatus {
-                phase: if pending {
-                    ConvoyPhase::Pending
-                } else if interrupted {
-                    ConvoyPhase::Interrupted
-                } else {
-                    ConvoyPhase::Active
-                },
-                observed_workflow_ref: Some("review-and-fix".into()),
-                workflow_snapshot: Some(WorkflowSnapshot {
-                    cascade: None,
-                    stall_nudges: Default::default(),
-                    supervision: None,
-                    exit: workflow.exit,
-                    turn_delivery: workflow.turn_delivery,
-                    vessels: workflow.vessels,
-                }),
-                work: BTreeMap::from([(
-                    "work".into(),
-                    flotilla_resources::WorkState::builder()
-                        .phase(if pending {
-                            WorkPhase::Ready
-                        } else if interrupted {
-                            WorkPhase::Interrupted
-                        } else {
-                            WorkPhase::Running
-                        })
-                        .build(),
-                )]),
-                crew_work: BTreeMap::from([(
-                    "work".into(),
-                    BTreeMap::from([(
-                        "coder".into(),
-                        flotilla_resources::CrewWorkState::builder()
-                            .phase(if pending {
-                                CrewWorkPhase::Pending
-                            } else if interrupted {
-                                CrewWorkPhase::Interrupted
-                            } else {
-                                CrewWorkPhase::Working
-                            })
-                            .build(),
-                    )]),
-                )]),
-                ..Default::default()
-            };
-            for (vessel, role, operation) in flotilla_resources::promises::admitted_declarations(&[], &status, false) {
-                flotilla_resources::promises::apply(&mut status, &vessel, &role, &operation);
-            }
-            for number in 1..=3 {
-                flotilla_resources::promises::apply(
-                    &mut status,
-                    "work",
-                    "coder",
-                    &PromiseOperation::Declare { id: format!("B{number}"), kind: PromiseKind::Pr, source: PromiseSource::Dispatch },
-                );
-            }
-            let mut current = convoy_object(
-                "three-pr",
-                flotilla_resources::ConvoySpec::builder().project_ref("flotilla".into()).workflow_ref("review-and-fix".into()).build(),
-                Some(status),
-            );
-            let mut requests = ChangeRequests::new();
-            // The controller's observer: each pass observes the next promise the records settle.
-            let observe = |current: &mut ResourceObject<Convoy>, requests: &ChangeRequests, at| {
-                for _ in 0..16 {
-                    let status = current.status.as_mut().unwrap();
-                    let Some(observation) = flotilla_resources::promises::next_observation(
-                        status,
-                        "three-pr",
-                        requests,
-                        &BTreeMap::new(),
-                        &[],
-                        at,
-                        Duration::from_secs(180),
-                    ) else {
-                        break;
-                    };
-                    observation.apply(status);
-                }
-            };
-            for number in 1..=3 {
-                let address = flotilla_protocol::LeafAddress::ChangeRequest {
-                    service: "github.com".into(),
-                    scope: "flotilla-org/flotilla".into(),
-                    number,
-                };
-                observed(&mut requests, ("flotilla-org/flotilla", number), "host-a", merged_change_request_status(timestamp(40)));
-                ConvoyStatusPatch::Promise {
+            let home = EngineHome::open_in("host-a", "flotilla");
+            let mut declared = flotilla_resources::implement_review_workflow_spec();
+            declared.vessels[0].crew.retain(|crew| crew.role == "coder");
+            declared.vessels[0].crew[0].completion_conditions.clear();
+            declared.vessels[0].crew[0].promises.clear();
+            declared.vessels[0].crew[0].deliverer = false;
+            let mut frozen = workflow(declared.vessels);
+            frozen.exit = declared.exit;
+            let mut spec = bare_spec();
+            spec.promises = (1..=3)
+                .map(|number| DispatchPromise {
+                    label: format!("B{number}"),
+                    kind: PromiseKind::Pr,
                     vessel: "work".into(),
                     role: "coder".into(),
-                    operation: PromiseOperation::Submit {
-                        id: format!("B{number}"),
-                        kind: PromiseKind::Pr,
-                        source: PromiseSource::Crew,
-                        submission: Submission {
-                            reference: address.to_string(),
-                            metadata: BTreeMap::new(),
-                            submitted_at: Some(timestamp(30)),
-                            verdict: None,
-                        },
-                    },
+                })
+                .collect();
+            let launch = home.admit("three-pr", spec, frozen).await;
+            if let Some(lost) = vessel_is {
+                let vessels = &home.engine.engine.vessels;
+                let vessel = vessels.request(&launch, "work", "host-a");
+                vessels.ready(&vessel, "env");
+                if lost {
+                    vessels.step(&vessel, VesselStep::Lost { reason: "gone".into() });
                 }
-                .apply(current.status.as_mut().unwrap());
-                observe(&mut current, &requests, timestamp(55));
-                let promises = &current.status.as_ref().unwrap().promises["work"]["coder"];
-                assert_eq!(promises.iter().filter(|p| p.state == PromiseState::Kept).count(), number as usize + 1);
-                for _ in 0..duplicates {
-                    observe(&mut current, &requests, timestamp(55));
+            }
+            let engine = home.convoys.path();
+            let mut requests = ChangeRequests::new();
+            // The controller's observer: each pass observes what the records settle.
+            let observe = async |requests: &ChangeRequests, at| loop {
+                let current = home.convoy(&launch);
+                let due = due_observations(&current, requests, &BTreeMap::new(), &[], at, Duration::from_secs(180));
+                if due.is_empty() {
+                    return current;
+                }
+                for due in due {
+                    engine.promise(&current.launch, &due.vessel, &due.role, &due.operation, Actor::Observer).await.expect("observed");
+                }
+            };
+            for number in 1..=3 {
+                let submission = Submission {
+                    reference: format!("cr/github.com/flotilla-org/flotilla/{number}"),
+                    metadata: BTreeMap::new(),
+                    submitted_at: Some(timestamp(30)),
+                    verdict: None,
+                };
+                observed(&mut requests, ("flotilla-org/flotilla", number), "host-a", merged_change_request_status(timestamp(40)));
+                let submit =
+                    PromiseOperation::Submit { id: format!("B{number}"), kind: PromiseKind::Pr, source: PromiseSource::Crew, submission };
+                let held = home.convoy(&launch).launch;
+                engine.promise(&held, "work", "coder", &submit, Actor::Crew).await.expect("submit");
+                for _ in 0..=duplicates {
+                    let current = observe(&requests, timestamp(55)).await;
+                    let promises = &current.launch.promises["work"]["coder"];
+                    assert_eq!(promises.iter().filter(|promise| promise.state == PromiseState::Kept).count(), number as usize);
                     let evidence = evaluate_landing_settlement(
                         &current,
                         &BTreeMap::new(),
@@ -1346,17 +889,14 @@ fn three_pr_promises_hold_completion_and_landing() {
                         &requests,
                         &[],
                         Duration::from_secs(180),
-                        Duration::from_secs(180),
                         timestamp(55),
                     );
                     assert_eq!(evidence.satisfied, number == 3);
-                    assert_eq!(evidence.promises.len(), 4);
+                    assert_eq!(evidence.promises.len(), 3);
                 }
             }
-            observe(&mut current, &requests, timestamp(65));
-            let promises = &current.status.as_ref().unwrap().promises["work"]["coder"];
-            assert_eq!(promises.len(), 4);
-            assert!(promises.iter().all(|p| p.state == PromiseState::Kept));
+            let settled = observe(&requests, timestamp(65)).await;
+            assert_eq!(settled.phase, ConvoyPhase::Landing);
         }
     }
 }
@@ -1366,16 +906,9 @@ fn three_pr_promises_hold_completion_and_landing() {
 // evidence, is not.
 #[tokio::test]
 async fn a_landing_on_another_target_is_a_target_mismatch() {
-    let mut spec = valid_convoy_spec();
-    spec.repositories = vec![flotilla_resources::ConvoyRepositorySpec::builder()
-        .url("https://github.com/example/repo-a".to_string())
-        .repo_ref(RepositoryKey("repo-a".to_string()))
-        .source_ref("main".to_string())
-        .target_ref("main".to_string())
-        .workspace_slug("repo-a".to_string())
-        .subpaths(Vec::new())
-        .build()];
-    let convoy = convoy_object("convoy-a", spec, None);
+    let mut spec = bare_spec();
+    spec.repositories = vec![repository("https://github.com/example/repo-a", "main")];
+    let convoy = landing("convoy-a#1", spec, Some(ExitDeclaration::standard_table()));
     for (observed, mismatched) in [(Some("release"), true), (Some("main"), false), (None, false)] {
         let checkouts = engine_checkouts("host-a", "convoy-a");
         put_inspected(

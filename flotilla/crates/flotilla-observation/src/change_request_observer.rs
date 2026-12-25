@@ -12,12 +12,13 @@ use flotilla_provider_runtime::ObservationError;
 use flotilla_resources::{
     address::{stored_spelling_names, subject_address},
     checkout_records::{CheckoutHolder, Launches},
+    convoy_reads::{self, ConvoyRead},
     convoy_subject_rows,
     lifecycle_reads::LifecycleReads,
     lifecycle_reads::RecordChange,
     merge_change_request_history, select_change_requests, ChangeRequest, ChangeRequestReviewObservation, ChangeRequestSpec,
-    ChangeRequestStatus, Clock, Convoy, ConvoyPhase, ForgeSpec, InputMeta, ObservedChangeRequestState, ObservedChecks, ResourceError,
-    ResourceObject, ResourceProvenance, SystemClock,
+    ChangeRequestStatus, Clock, ConvoyPhase, ForgeSpec, InputMeta, ObservedChangeRequestState, ObservedChecks, ResourceError,
+    ResourceProvenance, SystemClock,
 };
 use flotilla_store::{
     kind_ports::KindListed,
@@ -136,8 +137,8 @@ pub struct ChangeRequestObserverReads {
     /// Read and written by name; listed whole as this home's own for its sweeps, and as every
     /// home's to select one.
     pub change_requests: Arc<dyn KindListed<ChangeRequest>>,
-    /// Read by name, and the live and ended ones by query.
-    pub convoys: Arc<dyn KindListed<Convoy>>,
+    /// The convoys, read by name and listed.
+    pub convoys: Arc<dyn LifecycleReads>,
     /// Also what resolves the convoys' change requests: a change to any of its kinds reads every
     /// convoy's demand again.
     pub ownership: SourceOwnership,
@@ -460,20 +461,11 @@ impl ChangeRequestRefresher {
     /// Reads every convoy that has not retired again and what it wants, then demands what they
     /// want together.
     async fn reconcile_convoy_demands(&self, namespace: &str, demands: &mut ConvoyDemands) -> Result<(), String> {
-        let convoys =
-            self.inner.reads.convoys.query(namespace, &flotilla_store::live_convoys_query()).await.map_err(|error| error.to_string())?;
+        let convoys = convoy_reads::one_of_each(convoy_reads::listed(self.inner.reads.convoys.as_ref())?.convoys);
         let forges = self.forges(namespace).await?;
-        // A landed convoy can hold only the engine's checkouts; without them it holds nothing, and
-        // the old store's retained landed convoys are not read.
-        let ended_query = match self.inner.lifecycle.get() {
-            Some(_) => flotilla_store::ended_convoys_query(),
-            None => flotilla_store::abandoned_convoys_query(),
-        };
-        let ended = self.inner.reads.convoys.query(namespace, &ended_query).await.map_err(|error| error.to_string())?;
         let mut wants = HashMap::new();
-        for copy in convoys.into_iter().chain(ended) {
-            let convoy = copy.object;
-            wants.insert(convoy.metadata.name.clone(), self.convoy_wants(demands, &convoy, &forges).await);
+        for convoy in convoys {
+            wants.insert(convoy.name().to_owned(), self.convoy_wants(demands, &convoy, &forges).await);
         }
         // A convoy no longer listed has retired.
         demands.holding.retain(|convoy, _| wants.contains_key(convoy));
@@ -491,17 +483,12 @@ impl ChangeRequestRefresher {
         changed: &BTreeSet<String>,
     ) -> Result<(), String> {
         let forges = self.forges(namespace).await?;
-        let convoys = &self.inner.reads.convoys;
         for name in changed {
-            let convoy = match convoys.get_read(namespace, name).await {
-                Ok(read) => read.object,
-                Err(ResourceError::NotFound { .. }) => {
-                    demands.wants.remove(name);
-                    demands.holding.remove(name);
-                    demands.released.remove(name);
-                    continue;
-                }
-                Err(error) => return Err(error.to_string()),
+            let Some(convoy) = convoy_reads::get(self.inner.reads.convoys.as_ref(), name)?.filter(|convoy| !convoy.launch.retired) else {
+                demands.wants.remove(name);
+                demands.holding.remove(name);
+                demands.released.remove(name);
+                continue;
             };
             let wants = self.convoy_wants(demands, &convoy, &forges).await;
             demands.wants.insert(name.clone(), wants);
@@ -513,20 +500,19 @@ impl ChangeRequestRefresher {
     /// has produced none on yet. An ended one wants the change requests its Submitted pr promises
     /// name while it is abandoned and held, and its change requests while it holds a checkout
     /// still to be released: that release is judged against them.
-    async fn convoy_wants(&self, demands: &mut ConvoyDemands, convoy: &ResourceObject<Convoy>, forges: &[ForgeSpec]) -> ConvoyWants {
-        let name = convoy.metadata.name.clone();
+    async fn convoy_wants(&self, demands: &mut ConvoyDemands, convoy: &ConvoyRead, forges: &[ForgeSpec]) -> ConvoyWants {
         let subjects = || change_request_subjects(convoy, forges).into_iter().map(|(_, address)| address).collect::<Vec<_>>();
-        let Some(status) = convoy.status.as_ref().filter(|status| status.phase.is_terminal()) else {
+        if !convoy.is_over() {
             return ConvoyWants { addresses: subjects(), branches: unproduced_branches(convoy, forges) };
-        };
+        }
         let mut addresses = Vec::new();
         // An abandoned convoy still held is observed for the change requests its Submitted pr
         // promises name, until each resolves (#3108 ruling 1): the resolution releases the demand.
-        if status.phase != ConvoyPhase::Landed {
-            addresses.extend(flotilla_resources::convoy::promises::ended_submissions(status, forges));
+        if convoy.phase != ConvoyPhase::Landed {
+            addresses.extend(flotilla_resources::convoy::promises::ended_submissions(convoy, forges));
         }
         let held = subjects();
-        if !held.is_empty() && self.holds_unreleased(demands, &name).await {
+        if !held.is_empty() && self.holds_unreleased(demands, convoy.name()).await {
             addresses.extend(held);
         }
         ConvoyWants { addresses, branches: Vec::new() }
@@ -1200,15 +1186,15 @@ impl ChangeRequestRefresher {
 /// The branch of each repository of an active convoy that produces no change request yet: the
 /// branches whose change requests nothing else looks for.
 /// The change requests convoy `convoy` names as its subjects, by address, with its name.
-fn change_request_subjects(convoy: &ResourceObject<Convoy>, forges: &[ForgeSpec]) -> Vec<(String, Address)> {
-    let name = &convoy.metadata.name;
+fn change_request_subjects(convoy: &ConvoyRead, forges: &[ForgeSpec]) -> Vec<(String, Address)> {
+    let name = convoy.name();
     convoy_subject_rows(convoy, &ReferenceContext::default())
         .into_iter()
         .filter(|row| row.subject.kind == ConvoySubjectKind::ChangeRequest)
         // Debug, not warn: this re-runs on every convoy, project and Forge change, so an undeclared
         // host would repeat each pass.
         .filter_map(|row| match subject_address(&row.subject, forges) {
-            Ok(address) => Some((name.clone(), address)),
+            Ok(address) => Some((name.to_owned(), address)),
             Err(error) => {
                 tracing::debug!(convoy = %name, %error, "convoy change request subject has no address; not observed");
                 None
@@ -1271,20 +1257,20 @@ fn convoy_events(
     .boxed()
 }
 
-fn unproduced_branches(convoy: &ResourceObject<Convoy>, forges: &[ForgeSpec]) -> Vec<(Address, String)> {
-    let Some(branch) = convoy.spec.r#ref.as_ref() else { return Vec::new() };
-    let active_without_change_request = convoy.status.as_ref().is_some_and(|status| {
-        status.phase == flotilla_resources::ConvoyPhase::Active
-            && !status
-                .subjects
-                .iter()
-                .any(|entry| entry.subject.kind == ConvoySubjectKind::ChangeRequest && entry.relationship == Relationship::Produces)
-    });
+fn unproduced_branches(convoy: &ConvoyRead, forges: &[ForgeSpec]) -> Vec<(Address, String)> {
+    let Some(branch) = convoy.launch.admission.r#ref.as_ref() else { return Vec::new() };
+    let active_without_change_request = convoy.phase == ConvoyPhase::Active
+        && !convoy
+            .launch
+            .subjects
+            .iter()
+            .any(|entry| entry.subject.kind == ConvoySubjectKind::ChangeRequest && entry.relationship == Relationship::Produces);
     if !active_without_change_request {
         return Vec::new();
     }
     convoy
-        .spec
+        .launch
+        .admission
         .repositories
         .iter()
         .filter_map(|repository| flotilla_resources::address::repository_address(&repository.url, forges).ok())
@@ -1436,7 +1422,7 @@ mod tests {
         let reads = ChangeRequestObserverReads {
             namespace: NS.into(),
             change_requests: home.listed(),
-            convoys: home.listed(),
+            convoys: Arc::clone(home.convoys.reads()),
             ownership: ownership(home, at),
         };
         ChangeRequestRefresher::new(reads, at.into(), source, cadence)
@@ -1462,7 +1448,7 @@ mod tests {
 
     /// Links `subject` to launch `launch` as `source` found it.
     async fn link(home: &EngineHome, launch: &str, subject: &flotilla_protocol::Subject, source: SubjectDiscoverySource) {
-        home.convoys.path().link(&home.convoy(launch).await, subject, source, "coder").await.expect("link");
+        home.convoys.path().link(&home.convoy(launch).launch, subject, source, "coder").await.expect("link");
     }
 
     fn cr_name(service: &str, scope: &str, number: u64) -> String {
@@ -1498,12 +1484,12 @@ mod tests {
                 source: PromiseSource::Crew,
                 submission: submission(number),
             };
-            path.promise(&home.convoy(&launch).await, "work", "coder", &submit, Actor::Crew).await.expect("submitted");
+            path.promise(&home.convoy(&launch).launch, "work", "coder", &submit, Actor::Crew).await.expect("submitted");
             launches.push(launch);
         }
         let [abandoned, landed] = <[String; 2]>::try_from(launches).expect("two launches");
-        path.abandon(&home.convoy(&abandoned).await, "operator", "abandoned").await.expect("abandon");
-        flotilla_engine_convoys_testkit::land(&path, &home.convoy(&landed).await).await;
+        path.abandon(&home.convoy(&abandoned).launch, "operator", "abandoned").await.expect("abandon");
+        flotilla_engine_convoys_testkit::land(&path, &home.convoy(&landed).launch).await;
         let mut demands = ConvoyDemands::default();
         refresher.reconcile_convoy_demands(NS, &mut demands).await.expect("reconcile");
         assert_eq!(demanded(&demands), [cr_name("github.com", "org/repo", 42)]);
@@ -1514,7 +1500,7 @@ mod tests {
             submitted_at: None,
             verdict: SubmissionVerdict { accepted: true, who: "forge".into(), at: flotilla_resources::clock::now(), why: "merged".into() },
         };
-        path.promise(&home.convoy(&abandoned).await, "work", "coder", &merged, Actor::Observer).await.expect("merged");
+        path.promise(&home.convoy(&abandoned).launch, "work", "coder", &merged, Actor::Observer).await.expect("merged");
         refresher.reconcile_changed_convoys(NS, &mut demands, &BTreeSet::from([abandoned])).await.expect("reconcile");
         assert!(demands.demanded().is_empty(), "the merge released the demand: {demands:?}");
         stop_refreshes(&refresher).await;
@@ -1648,7 +1634,7 @@ mod tests {
     /// Launch `launch` lands.
     async fn land(home: &EngineHome, launch: &str) {
         let path: EngineConvoyPath = home.convoys.path();
-        flotilla_engine_convoys_testkit::land(&path, &home.convoy(launch).await).await;
+        flotilla_engine_convoys_testkit::land(&path, &home.convoy(launch).launch).await;
     }
 
     async fn stop_refreshes(refresher: &ChangeRequestRefresher) {
@@ -1776,9 +1762,9 @@ mod tests {
             launches.insert(name, home.admit(name, spec, single_agent("coder")).await);
         }
         // An admitted launch's work is ready, so it reads Active; the other has ended.
-        home.convoys.path().abandon(&home.convoy(&launches["abandoned"]).await, "operator", "abandoned").await.expect("abandon");
-        assert_eq!(home.convoy(&launches["active"]).await.status.expect("status").phase, ConvoyPhase::Active);
-        assert_eq!(home.convoy(&launches["abandoned"]).await.status.expect("status").phase, ConvoyPhase::Abandoned);
+        home.convoys.path().abandon(&home.convoy(&launches["abandoned"]).launch, "operator", "abandoned").await.expect("abandon");
+        assert_eq!(home.convoy(&launches["active"]).phase, ConvoyPhase::Active);
+        assert_eq!(home.convoy(&launches["abandoned"]).phase, ConvoyPhase::Abandoned);
 
         refresher.reconcile_convoy_demands(NS, &mut ConvoyDemands::default()).await.expect("reconcile");
         settle().await;

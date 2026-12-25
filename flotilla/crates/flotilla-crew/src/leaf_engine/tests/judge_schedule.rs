@@ -209,7 +209,7 @@ async fn an_idle_judge_reads_no_messages_for_ended_launches() {
         let launch = create_convoy(&home, &format!("ended-{index}"), single_agent("coder")).await;
         home.keep(&launch, "work", "coder").await;
         home.end(&launch, ConvoyPhase::Landed).await;
-        assert_eq!(home.view(&launch).await.status.expect("status").phase, ConvoyPhase::Landed);
+        assert_eq!(home.view(&launch).phase, ConvoyPhase::Landed);
     }
     let messages = CountedMessages::over(home.message_path());
     let (wake, _clock) = paused_wake(&home, messages.path(), Arc::default()).await;
@@ -260,7 +260,7 @@ async fn a_live_seat_stalls_at_its_due_time() {
     assert_eq!(messages.calls().get("seat_standings").copied(), read, "unchanged messages were read again");
     elapse(10, &loop_task).await;
     assert_eq!(nudges(&case), 1, "not nudged once its idle grace ran out");
-    assert_eq!(case.status().await.nudge_obligations[0].history.len(), 1);
+    assert_eq!(case.convoy().notes.nudge_obligations[0].history.len(), 1);
     assert_eq!(messages.calls().get("seat_standings").copied(), read, "the due judgement read unchanged messages: {:?}", messages.calls());
 }
 
@@ -271,21 +271,21 @@ async fn a_new_message_unstalls_a_seat_without_waiting() {
     let (case, _messages, loop_task) = idle_coder_on_the_loop().await;
     // Nudged, and still idle past its backoff, the seat stalls.
     for _ in 0..1200 {
-        if case.status().await.stalled.is_some() {
+        if case.stalled().is_some() {
             break;
         }
         elapse(1, &loop_task).await;
     }
-    assert_eq!(case.status().await.stalled.map(|stall| stall.rung), Some(StallRung::Nudge), "precondition: the idle seat stalled");
+    assert_eq!(case.stalled().map(|stall| stall.rung), Some(StallRung::Nudge), "precondition: the idle seat stalled");
     message_to_coder(&case, "operator-note", "Carry on with the migration.").await;
     // Its next judgement on time is a whole backoff away; the message is judged well before.
     for _ in 0..10 {
-        if case.status().await.stalled.is_none() {
+        if case.stalled().is_none() {
             return;
         }
         elapse(1, &loop_task).await;
     }
-    panic!("a waiting message did not settle the stall: {:?}", case.status().await.stalled);
+    panic!("a waiting message did not settle the stall: {:?}", case.stalled());
 }
 
 // A launch whose status comes to name a turn reads its seats' messages again, though no message
@@ -294,11 +294,9 @@ async fn a_new_message_unstalls_a_seat_without_waiting() {
 async fn a_newly_named_turn_is_read() {
     let (case, messages, loop_task) = idle_coder_on_the_loop().await;
     let read = messages.calls().get("seat_standings").copied().expect("the seat's messages were read");
-    case.note(|status| {
-        status.crew_work.get_mut("work").and_then(|crew| crew.get_mut("coder")).expect("the coder's seat").resume_brief_id =
-            Some("resume-brief".into());
-    })
-    .await;
+    case.note(|notes| {
+        notes.seat_mut("work", "coder").resume_brief_id = Some("resume-brief".into());
+    });
     elapse(1, &loop_task).await;
     assert_eq!(messages.calls().get("seat_standings").copied(), Some(read + 1), "the newly named turn was not read");
 }
@@ -346,7 +344,7 @@ async fn a_seat_change_reads_only_that_seat() {
     reviewer.role = "reviewer".into();
     workflow.vessels[0].crew.push(reviewer);
     let case = supervised_case(workflow, &[]).await;
-    case.note(|status| status.stalls.clear()).await;
+    case.note(|notes| notes.stalls.clear());
     resume_coder(&case);
     case.home.session(&case.vessel, "reviewer", "reviewer-session", "env");
     let (coder, reviewer) = (case.launch("resumed-coder"), case.launch("reviewer-session"));
@@ -398,11 +396,11 @@ async fn a_turn_bound_reads_its_session_again_when_due() {
     let half = (TURN_INACTIVITY_BOUND.num_seconds() / 2) as u64;
     elapse(half, &loop_task).await;
     case.home.agents.progress.tool(&case.home.fixture().terminals.record("resumed-coder").name, clock.now());
-    let inactive = || async { case.status().await.stalls.iter().any(|stall| stall.evidence.starts_with("turn inactivity bound exceeded")) };
+    let inactive = || async { case.convoy().notes.stalls.iter().any(|stall| stall.evidence.starts_with("turn inactivity bound exceeded")) };
     elapse(half + 5, &loop_task).await;
-    assert!(!inactive().await, "a turn that called a tool was judged silent: {:?}", case.status().await.stalls);
+    assert!(!inactive().await, "a turn that called a tool was judged silent: {:?}", case.convoy().notes.stalls);
     elapse(half + 5, &loop_task).await;
-    assert!(inactive().await, "a turn silent for the bound was not judged so: {:?}", case.status().await.stalls);
+    assert!(inactive().await, "a turn silent for the bound was not judged so: {:?}", case.convoy().notes.stalls);
 }
 
 // A supervisor at work on another home is judged from that home's reading while the home is

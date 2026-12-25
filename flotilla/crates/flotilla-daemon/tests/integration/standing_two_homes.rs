@@ -4,6 +4,7 @@
 //! governor. Once linked they keep one, and a registration at one host while the role is rolled
 //! at the other leaves one too. Every name the daemon prints of a generation names it back.
 
+use flotilla_resources::convoy_reads::ConvoyRead;
 use flotilla_resources::launch_name::LaunchName;
 use std::{
     path::{Path, PathBuf},
@@ -18,7 +19,7 @@ use flotilla_discovery_testkit::init_git_repo_with_remote;
 use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FULFILMENT_KIND};
 use flotilla_protocol::{commands::CommandValue, CommandAction};
 use flotilla_provider_runtime::{ChannelLabel, CommandOutput, CommandRunner, HttpClient, ProcessCommandRunner};
-use flotilla_resources::{Convoy, ConvoyEnsure, ResourceObject, WorkflowTemplate, ENSURED_FROM_ANNOTATION, ORIGIN_ROOT_ANNOTATION};
+use flotilla_resources::{ConvoyEnsure, WorkflowTemplate};
 
 const OPS: &str = "https://github.com/robert/ops";
 
@@ -136,12 +137,12 @@ async fn governor_ensure(daemon: &TestDaemon) -> String {
     ensure.unwrap_or_else(|| panic!("wheelhouse's governor ensure: {ensures:?}")).metadata.name.clone()
 }
 
-fn ensured_from(convoy: &ResourceObject<Convoy>, ensure: &str) -> bool {
-    convoy.metadata.annotations.get(ENSURED_FROM_ANNOTATION).map(String::as_str) == Some(ensure)
+fn ensured_from(convoy: &ConvoyRead, ensure: &str) -> bool {
+    convoy.launch.ensured_from() == Some(ensure)
 }
 
-fn live(convoy: &ResourceObject<Convoy>) -> bool {
-    !convoy.status.as_ref().is_some_and(|status| status.phase.is_terminal())
+fn live(convoy: &ConvoyRead) -> bool {
+    !convoy.phase.is_terminal()
 }
 
 /// A generation: its record name and its home. Two homes number their launches apart, so their
@@ -151,8 +152,7 @@ type Generation = (String, String);
 /// The live generations of `ensure` `daemon` holds, every home's.
 async fn live_generations(daemon: &TestDaemon, ensure: &str) -> Vec<Generation> {
     let mut names: Vec<Generation> = daemon
-        .list::<Convoy>()
-        .await
+        .convoys()
         .into_iter()
         .filter(|convoy| ensured_from(convoy, ensure) && live(convoy))
         .map(|convoy| generation_of(daemon, &convoy))
@@ -163,9 +163,9 @@ async fn live_generations(daemon: &TestDaemon, ensure: &str) -> Vec<Generation> 
 }
 
 /// The generation `convoy` is, as `daemon` holds it: its record name and its home.
-fn generation_of(daemon: &TestDaemon, convoy: &ResourceObject<Convoy>) -> Generation {
-    let home = convoy.metadata.annotations.get(ORIGIN_ROOT_ANNOTATION).cloned().unwrap_or_else(|| daemon.home());
-    (convoy.metadata.name.clone(), home)
+fn generation_of(daemon: &TestDaemon, convoy: &ConvoyRead) -> Generation {
+    let home = convoy.origin().map(str::to_owned).unwrap_or_else(|| daemon.home());
+    (convoy.launch.name.clone(), home)
 }
 
 /// Waits at each of `daemons` until it holds a generation of `ensure` that `wanted` selects,
@@ -173,7 +173,7 @@ fn generation_of(daemon: &TestDaemon, convoy: &ResourceObject<Convoy>) -> Genera
 async fn held_at(daemons: [&TestDaemon; 2], ensure: &str, what: &str, live_wanted: bool, wanted: impl Fn(&Generation) -> bool) {
     for daemon in daemons {
         daemon
-            .wait(what, |convoy: &ResourceObject<Convoy>| {
+            .wait_convoy(what, |convoy: &ConvoyRead| {
                 ensured_from(convoy, ensure) && live(convoy) == live_wanted && wanted(&generation_of(daemon, convoy))
             })
             .await;
@@ -215,12 +215,11 @@ async fn a_standing_role_registered_and_rolled_from_two_hosts_keeps_one_open_con
     assert_eq!(governor_ensure(&kiwi).await, ensure, "one ensure name for the role");
     let mut admitted = Vec::new();
     for daemon in [&udder, &kiwi] {
-        let generation = daemon.wait("a governor admitted here", |convoy: &ResourceObject<Convoy>| ensured_from(convoy, &ensure)).await;
-        let name = generation.metadata.name;
+        let generation = daemon.wait_convoy("a governor admitted here", |convoy: &ConvoyRead| ensured_from(convoy, &ensure)).await;
+        let name = generation.launch.name;
         daemon
-            .wait("the governor Active", |convoy: &ResourceObject<Convoy>| {
-                convoy.metadata.name == name
-                    && convoy.status.as_ref().is_some_and(|status| status.phase == flotilla_resources::ConvoyPhase::Active)
+            .wait_convoy("the governor Active", |convoy: &ConvoyRead| {
+                convoy.launch.name == name && convoy.phase == flotilla_resources::ConvoyPhase::Active
             })
             .await;
         admitted.push((name, daemon.home()));
@@ -283,15 +282,14 @@ async fn a_standing_role_registered_and_rolled_from_two_hosts_keeps_one_open_con
 }
 
 /// Every generation of `ensure` `daemon` holds, with its origin and phase, for a failure to show.
-async fn all_generations(daemon: &TestDaemon, ensure: &str) -> Vec<(String, Option<String>, Option<flotilla_resources::ConvoyPhase>)> {
+async fn all_generations(daemon: &TestDaemon, ensure: &str) -> Vec<(String, Option<String>, flotilla_resources::ConvoyPhase)> {
     daemon
-        .list::<Convoy>()
-        .await
+        .convoys()
         .into_iter()
         .filter(|convoy| ensured_from(convoy, ensure))
         .map(|convoy| {
-            let origin = convoy.metadata.annotations.get(ORIGIN_ROOT_ANNOTATION).cloned();
-            (convoy.metadata.name, origin, convoy.status.map(|status| status.phase))
+            let origin = convoy.origin().map(str::to_owned);
+            (convoy.launch.name, origin, convoy.phase)
         })
         .collect()
 }
