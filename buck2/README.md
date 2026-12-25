@@ -74,7 +74,8 @@ For a package `p` in project `proj`:
 - `//proj:p-bin-<bin>`: each binary;
 - `//proj:p-unittest`, `//proj:p-bin-<bin>-unittest`: the library's and binaries' unit tests;
 - `//proj:p-test-<name>`: each integration test (`tests/<name>.rs`). One that takes minutes is
-  built once and run as several tests side by side, `//proj:p-test-<name>-1` and on, which
+  built once and run as several tests side by side, dealt out by what each took in earlier runs
+  (`buck2/rust_shard.py`), `//proj:p-test-<name>-1` and on, which
   `//proj:p-test-<name>` names together: `TEST_SHARDS` in `gen_first_party.py` gives the number.
   Raise it when a shard takes 5 minutes on CI, which ends a test at 15 (#5156).
 
@@ -328,7 +329,10 @@ which a change to the split itself wants: it alters no target, so it selects non
   and of every target it built, as the mean of the earlier time and its own, so the next split
   makes room for it. One test target cannot be split: when it alone passes 5 minutes, shard it
   (`TEST_SHARDS`, above).
-- **The times** are the `linux-test-times` artifact each run's `Test` job uploads. A split reads
+- **A sharded test binary's tests** are timed one by one too (`cases` in the times file), and
+  `buck2/rust_shard.py` deals them to its shards by those times. Every job of a run deals from the
+  plan's file, so each test runs in exactly one shard.
+- **The times** are the `linux-target-times` artifact each run's `Test` job uploads. A split reads
   the newest five of any branch. Without them every test counts alike: the jobs are uneven, and
   still run everything.
 - **System packages**: a job installs only those its tests need. `SYSTEM` in `test_shards.py`
@@ -496,7 +500,9 @@ runs. A step that reads a build's output itself passes `--materializations all`,
 `buck2/lint.py` does.
 
 A genrule's output is uploaded only with a label that prefers local execution
-(`labels = ["large_copy"]` is the prelude's one), as `ghostty-vt-install` has.
+(`labels = ["large_copy"]` is the prelude's one), as `ghostty-vt-install` and the Quint graphs and
+traces have. A C compile is uploaded only with `allow_cache_upload`, which `third_party.bzl` sets for
+the crates' C (SQLite). Set either only where the inputs are declared, or named by the salt.
 
 The salt names the checkout's path because outputs name it: the prelude compiles
 `CARGO_MANIFEST_DIR` and `OUT_DIR` as absolute paths. `CARGO_MANIFEST_DIR` is the crate's

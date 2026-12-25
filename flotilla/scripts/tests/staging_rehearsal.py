@@ -523,7 +523,7 @@ class Rehearsal:
 
     def measured(self, tests):
         """What earlier runs recorded of these tests, in seconds: the split goes by it."""
-        (self.root / "actions" / "times.json").write_text(json.dumps({"tests": tests, "builds": {}}))
+        (self.root / "actions" / "times.json").write_text(json.dumps({"tests": tests, "builds": {}, "cases": {}}))
 
     def trial_outlasts(self, attempt):
         """From now on a trial ends only once this attempt of the commit's tests has started."""

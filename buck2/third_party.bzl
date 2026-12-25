@@ -58,6 +58,10 @@ def _cxx_library(platform = {}, **kwargs):
     })
     native.cxx_library(
         target_compatible_with = _compatible(platform),
+        # The prelude stores a C compile in the action cache only when asked.
+        # The sources and headers are the crate's, and the cache's salt names
+        # the compiler and C library (buck2/cache.sh).
+        allow_cache_upload = True,
         # The prelude strips only ELF and Mach-O objects (`.o`); MSVC's `.obj`
         # fails its check.
         supports_stripping = select({"DEFAULT": True, "prelude//os:windows": False}),

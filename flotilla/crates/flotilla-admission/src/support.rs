@@ -5,6 +5,7 @@ use std::path::Path;
 use chrono::DateTime;
 use chrono::Utc;
 use flotilla_protocol::CanonicalHostId;
+use flotilla_protocol::PlacementRefusal;
 use flotilla_protocol::PlacementTargetHost;
 use flotilla_resources::canonical_placement_host_ref_from_sources;
 use flotilla_resources::unreadable;
@@ -26,6 +27,7 @@ use flotilla_resources::ResourceObject;
 use flotilla_resources::ResourceProvenance;
 use flotilla_resources::WorkflowTemplate;
 use flotilla_resources::WorkflowTemplateSpec;
+use flotilla_resources::DOCKER_POLICY_NAME_PREFIX;
 use flotilla_store::kind_ports::{ApplyMeta, KindKeyed, KindListed, KindQueried};
 use flotilla_store::StoreQuery;
 
@@ -246,6 +248,28 @@ pub fn unready_placement_refusal(
 /// deliberately. A host that declares `max_vessels` takes unpinned convoys
 /// within that cap (#3793).
 pub const SSH_HOST_PIN_ONLY: &str = "SSH host takes only convoys that pin its placement";
+
+/// The kinds a host seeds for itself, as each host closed to crews refuses them: the host seeds
+/// neither, so nothing else says why they are not offered. One held under such a name is something
+/// else's, and is judged as any other kind.
+pub fn closed_host_refusals(hosts: &[ResourceObject<ResourceHost>], kinds: &[ResourceObject<FulfilmentKind>]) -> Vec<PlacementRefusal> {
+    let mut refusals = Vec::new();
+    for host in hosts {
+        let Some(reason) = host.status.as_ref().and_then(ResourceHostStatus::crews_closed) else { continue };
+        let id = &host.metadata.name;
+        for kind in [flotilla_resources::host_direct_environment_name(id), format!("{DOCKER_POLICY_NAME_PREFIX}{id}")] {
+            if kinds.iter().any(|held| held.metadata.name == kind) {
+                continue;
+            }
+            let target_host = PlacementTargetHost {
+                reference: CanonicalHostId::resolved(id.clone()),
+                display_name: Some(&host.spec.display_name).filter(|name| !name.is_empty()).unwrap_or(id).clone(),
+            };
+            refusals.push(PlacementRefusal { kind, target_host, reason: reason.to_owned() });
+        }
+    }
+    refusals
+}
 
 pub fn is_ssh_host(host: &ResourceObject<ResourceHost>) -> bool {
     matches!(host.spec.connection, flotilla_resources::HostConnection::SshHost { .. })

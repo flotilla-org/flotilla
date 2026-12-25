@@ -397,6 +397,13 @@ impl HostStatus {
         self.conditions.iter().any(|condition| condition.value == ConditionValue::False)
     }
 
+    /// Why this host takes no crews of its own, where its `daemon.toml` says so.
+    pub fn crews_closed(&self) -> Option<&str> {
+        let closed =
+            |condition: &&HostCondition| condition.condition_type == CREWS_CLOSED_CONDITION_TYPE && condition.value == ConditionValue::True;
+        self.conditions.iter().find(closed).map(|condition| condition.message.as_str())
+    }
+
     pub fn readiness_blocked(&self) -> bool {
         self.conditions.iter().any(HostCondition::blocks_readiness)
     }
@@ -590,6 +597,10 @@ pub struct HostCondition {
     /// Required by the builder independently of admission readiness.
     pub blocks_forge_observation: bool,
 }
+
+/// The condition of a host whose `daemon.toml` closes it to crews. It is chosen, not a fault: `True`
+/// says the host is closed, and a host open to crews has no such condition.
+pub const CREWS_CLOSED_CONDITION_TYPE: &str = "Placement/CrewsClosed";
 
 impl HostCondition {
     pub fn blocks_forge_observation(&self) -> bool {

@@ -412,6 +412,10 @@ pub struct DaemonConfig {
     /// means unbounded, as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_vessels: Option<u32>,
+    /// Whether this daemon's host takes crews of its own. When `false` it seeds neither its
+    /// `host-direct-<host>` nor its `docker-on-<host>` kind; the drydock kinds it drives still place.
+    #[serde(default = "default_true")]
+    pub takes_crews: bool,
     /// `[docker_vessels]`, parsed and validated by the Docker environment adapter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub docker_vessels: Option<toml::Table>,
@@ -503,6 +507,7 @@ impl Default for DaemonConfig {
             http: HttpListenerConfig::default(),
             web: WebConfig::default(),
             max_vessels: None,
+            takes_crews: true,
             docker_vessels: None,
             drydock: None,
         }
