@@ -271,9 +271,9 @@ impl Touch {
         self.hand = Hand::Up;
     }
 
-    /// Before a frame: what only time changes. The pointer leaves in the
-    /// frame after the last finger does, so that a click's own frame still
-    /// has it there.
+    /// Before a frame: what only time changes. A host acts on [`Act::Leave`]
+    /// from its next frame, so that this one still has the pointer where a
+    /// finger let go.
     pub fn frame(&mut self, now_ms: f64, acts: &mut Vec<Act>) {
         self.hold(now_ms);
         if let Hand::Scrolls { id: None, start, axes, .. } = &mut self.hand {

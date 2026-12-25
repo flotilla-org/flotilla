@@ -153,6 +153,15 @@ uishell_touch_diagnostics(void)
     ui_select_state(saved);
     Vec2F32 from = center_2f32(tab->rect), to = center_2f32(uishell_touch_diag_box(d, left, panel)->rect);
     uishell_touch_diag_finger(d, WM_TouchPhase_Begin, from, 600000);
+    uishell_touch_diag_finger(d, WM_TouchPhase_End, from, 0);
+    uishell_touch_diag_frames(4);
+    Vec2F32 menu = ws->ui->ctx_menu_anchor_off;
+    TouchCheck(ws->ui->ctx_menu_open && length_2f32(sub_2f32(menu, from)) < 1.f, "a long press on a tab opens its menu at the finger (%.0f, %.0f)", menu.x, menu.y);
+    ui_select_state(ws->ui);
+    ui_ctx_menu_close();
+    ui_select_state(saved);
+    uishell_touch_diag_frames(4);
+    uishell_touch_diag_finger(d, WM_TouchPhase_Begin, from, 600000);
     uishell_touch_diag_frames(2);
     for(U32 i = 1; i <= 6; i += 1) { uishell_touch_diag_finger(d, WM_TouchPhase_Move, add_2f32(from, scale_2f32(sub_2f32(to, from), i/6.f)), 0); }
     uishell_touch_diag_frames(3);

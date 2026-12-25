@@ -125,9 +125,6 @@ pub unsafe extern "C" fn wheelhouse_touch_finger(
 ) -> WheelhouseTouchActs {
     let Some(t) = t.as_mut() else { return NONE };
     let (at, now) = ([f64::from(x), f64::from(y)], ms(now_us));
-    if !(x.is_finite() && y.is_finite()) {
-        return NONE;
-    }
     let along = [under.moves_x != 0, under.moves_y != 0];
     let under = match along {
         [false, false] => Under::Content,
