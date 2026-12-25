@@ -68,7 +68,7 @@ async fn serve_session_as(session: MessageSession, daemon: Arc<InProcessDaemon>,
 /// Serves `daemon`'s main socket on `listener`, one session per connection, HTTP with `http`,
 /// each caller named as flotillad's server names it with the account's Tender runtime directory
 /// `tender` and the fleet's designation. While `unanswering` is set, each connection is closed
-/// unanswered.
+/// unanswered. Its connections close with it, as a daemon's do when its process ends.
 pub async fn serve_socket(
     listener: tokio::net::UnixListener,
     daemon: Arc<InProcessDaemon>,
@@ -78,12 +78,14 @@ pub async fn serve_socket(
 ) {
     let tender = Arc::new(tender);
     let members = FleetMembers::new(Arc::clone(&daemon));
+    let mut connections = tokio::task::JoinSet::new();
     while let Ok((stream, _)) = listener.accept().await {
+        while connections.try_join_next().is_some() {}
         if *unanswering.borrow() {
             continue;
         }
         let (daemon, http, tender, members) = (Arc::clone(&daemon), http.clone(), Arc::clone(&tender), members.clone());
-        tokio::spawn(async move {
+        connections.spawn(async move {
             let caller = match main_socket_caller(&stream, &tender, &members).await {
                 Ok(caller) => caller,
                 Err(reason) => return refuse_main_socket(stream, reason).await,

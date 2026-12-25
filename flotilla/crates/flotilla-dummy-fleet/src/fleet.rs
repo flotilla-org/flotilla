@@ -143,6 +143,12 @@ impl DummyFleet {
         })
     }
 
+    /// Open and observe change requests on `other`'s dummy forge from now on, as crews on several
+    /// hosts working in one repository do. Called before this fleet's crews open any.
+    pub fn share_forge_of(&self, other: &Self) {
+        self.forge.share(&other.forge);
+    }
+
     pub fn config(&self) -> &DummyFleetConfig {
         &self.config
     }

@@ -20,6 +20,10 @@ flotilla-discovery = {workspace = true}
 flotilla-discovery-api = {workspace = true}
 flotilla-discovery-testkit = {workspace = true}
 flotilla-dummy-fleet = {workspace = true}
+flotilla-engine-store = {workspace = true}
+flotilla-environment = {workspace = true}
+flotilla-paths = {workspace = true}
+flotilla-terminal = {workspace = true}
 flotilla-engine-convoys-testkit = {workspace = true}
 flotilla-client = {workspace = true}
 flotilla-agent = {workspace = true}
