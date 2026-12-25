@@ -1100,6 +1100,8 @@ uishell_section_placement_diagnostics(String8 source_path)
   p.user = cfg_node_new(state.cfg, cfg_node_root(), str8_lit("user"));
   CFG_Node *window = cfg_node_new(state.cfg, p.user, str8_lit("window"));
   p.sidebar.initialized = 1;
+  // Not a scratch arena, which the code under test uses too.
+  p.ws.arena = arena_alloc();
   p.ws.sidebar = &p.sidebar;
   state.window_state_last_accessed = &p.ws;
   U32 failures = 0;
@@ -1520,6 +1522,7 @@ uishell_section_placement_diagnostics(String8 source_path)
   uishell_sidebar_restart(&p.sidebar);
   wheelhouse_destroy(p.sidebar.core);
   if(p.sidebar.titles_arena) { arena_release(p.sidebar.titles_arena); }
+  arena_release(p.ws.arena);
   if(p.sidebar.roles_arena) { arena_release(p.sidebar.roles_arena); }
   if(p.sidebar.sidebar_notes_arena) { arena_release(p.sidebar.sidebar_notes_arena); }
   uishell_section_placement_release_window(p.user);

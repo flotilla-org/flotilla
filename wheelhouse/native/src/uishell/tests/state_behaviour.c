@@ -1312,6 +1312,35 @@ state_sidebar_size(CFG_Node *window, F32 first)
   scratch_end(scratch);
 }
 
+// How tall section `key` is shown, down to the one after it, `next`.
+internal F32
+state_section_height(RD_WindowState *ws, String8 key, String8 next)
+{
+  ui_select_state(ws->ui);
+  return ui_box_from_key(state_heading_key(next))->rect.y0 - ui_box_from_key(state_heading_key(key))->rect.y0;
+}
+
+// Drags the boundary under section `key`, down by `by`.
+internal void
+state_drag_boundary(RD_WindowState *ws, String8 key, String8 next, F32 by)
+{
+  ui_select_state(ws->ui);
+  Rng2F32 below = ui_box_from_key(state_heading_key(next))->rect;
+  Vec2F32 at = v2f32(center_2f32(below).x, below.y0 - 1);
+  wm_stub_focused = 1;
+  for(U32 step = 0; step < 5; step += 1)
+  {
+    wm_stub_mouse = v2f32(at.x, at.y + by*Clamp(0, (F32)step-1, 2)/2);
+    if(step == 1 || step == 4)
+    { ui_event_list_push(rd_frame_arena(), &ws->ui_events, &(UI_Event){.kind = step == 1 ? UI_EventKind_Press : UI_EventKind_Release, .key = WM_Key_LeftMouseButton, .pos = wm_stub_mouse}); }
+    state_window_frame(ws);
+    MemoryZeroStruct(&ws->ui_events);
+  }
+  wm_stub_focused = 0;
+  wm_stub_mouse = v2f32(0, 0);
+  state_window_frame(ws);
+}
+
 internal void
 state_inbox_phase(CmdLine *cmdline, UI_Theme *theme)
 {
@@ -1351,11 +1380,30 @@ state_inbox_phase(CmdLine *cmdline, UI_Theme *theme)
 #define InboxWaitFor(cond) FollowWaitFor((rd_state->frame_index += 1, (cond)))
 #define InboxShows(expected) InboxWaitFor(str8_match(state_inbox_rows(scratch.arena, ws, 0), str8_lit(expected), 0))
 #define InboxRows "Which rope?;A tide table?;Blue or green?;"
-  state_sidebar_size(window, 0.5f);
+  wm_stub_size.y = 1200;
   InboxShows(InboxRows);
   Rng2F32 first = {0};
   state_inbox_rows(scratch.arena, ws, &first);
   F32 heading = dim_2f32(ui_box_from_key(state_heading_key(str8_lit("inbox")))->rect).y;
+  // Though the others were sized by hand, nobody has sized it: it is as tall
+  // as its rows, after a restart too. Dragged, it is as tall as it is left.
+  String8 inbox_key = str8_lit("inbox"), git_key = str8_lit("git");
+  F32 needs = heading + 3*dim_2f32(first).y, fits = state_section_height(ws, inbox_key, git_key);
+  ws = state_restart(ws, theme, str8_zero());
+  window = cfg_node_from_id(ws->cfg_id);
+  InboxShows(InboxRows);
+  F32 again = state_section_height(ws, inbox_key, git_key);
+  state_drag_boundary(ws, inbox_key, git_key, 60);
+  F32 dragged = state_section_height(ws, inbox_key, git_key);
+  ws = state_restart(ws, theme, str8_zero());
+  window = cfg_node_from_id(ws->cfg_id);
+  InboxShows(InboxRows);
+  F32 kept = state_section_height(ws, inbox_key, git_key);
+  fprintf(stderr, "inbox section: its rows need %.1f, it is %.1f, restarted %.1f, dragged by 60 %.1f, restarted %.1f\n", needs, fits, again, dragged, kept);
+  StateCheck(fits >= needs && fits < needs + heading && abs_f32(again - fits) < 1);
+  StateCheck(dragged > fits + 50 && dragged < fits + 80 && abs_f32(kept - dragged) < 1);
+  wm_stub_size.y = 500;
+  state_window_frame(ws);
   state_sidebar_size(window, (heading + 2.5f*dim_2f32(first).y)/dim_2f32(ws->sidebar->rect).y);
   InboxShows("Which rope?;2 more;");
 

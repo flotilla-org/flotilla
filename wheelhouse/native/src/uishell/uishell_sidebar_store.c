@@ -55,7 +55,7 @@
 //
 //   sidebar_generation: 12
 //   sidebar_presentation: {
-//     section: {key: "attention" weight: 0.25}   the size content gave a section
+//     section: {key: "attention" weight: 0.25}   a section sized from its content
 //     view: {terminal: {slot: "u:1" ...}}        a View of this host's own, whole
 //   }
 //
@@ -67,7 +67,9 @@
 //
 // A docked section the sidebar sizes from its content (no
 // `sidebar_layout_sized`) is committed with weight 1: its size is this
-// device's, kept by section key. Sizes set by dragging are the document's.
+// device's, kept by section key. Sizes set by dragging are the document's;
+// in a sidebar with them, a `weight` here says which sections still size from
+// content: those the core placed, until someone drags one.
 
 internal String8 uishell_sidebar_section_key(CFG_Node *view);
 internal UIShell_SectionTitle *uishell_sidebar_section_title(UIShell_SidebarState *state, String8 key);
@@ -441,6 +443,29 @@ uishell_sidebar_store_device_view(CFG_Node *device, String8 key)
   return &cfg_nil_node;
 }
 
+internal UIShell_SidebarSection *
+uishell_sidebar_section_from_key(UIShell_SidebarState *state, String8 key)
+{
+  UIShell_SidebarSection *section = state->sections;
+  while(section && !str8_match(section->key, key, 0)) { section = section->next; }
+  return section;
+}
+
+// The state kept for section `key`, made on first use.
+internal UIShell_SidebarSection *
+uishell_sidebar_section_open(RD_WindowState *ws, UIShell_SidebarState *state, String8 key)
+{
+  UIShell_SidebarSection *section = uishell_sidebar_section_from_key(state, key);
+  if(!section)
+  {
+    section = push_array(ws->arena, UIShell_SidebarSection, 1);
+    section->key = push_str8_copy(ws->arena, key);
+    section->next = state->sections;
+    state->sections = section;
+  }
+  return section;
+}
+
 typedef struct UIShell_SidebarFollow UIShell_SidebarFollow;
 struct UIShell_SidebarFollow
 {
@@ -551,6 +576,11 @@ uishell_sidebar_store_follow(UIShell_SidebarState *state, CFG_Node *window)
   CFG_Node *device = cfg_node_child_from_string(window, str8_lit("sidebar_presentation"));
   UIShell_SidebarFollow f = {arena};
   f.manual = uishell_sidebar_store_manual(window);
+  RD_WindowState *ws = rd_window_state_from_cfg__existing(window);
+  for(U64 i = 0; f.manual && i < stored->note_count; i += 1)
+  {
+    if(stored->notes[i].kind == WHEELHOUSE_NOTE_PLACED) { uishell_sidebar_section_open(ws, state, uishell_sidebar_string(stored->notes[i].key))->content_sized = 1; }
+  }
   // Every tab, in order.
   U64 *first_tab = push_array(arena, U64, doc->panel_count+1);
   for(U64 i = 0; i < doc->panel_count; i++) { first_tab[i] = f.tab_count; f.tab_count += doc->panels[i].tab_count; }
@@ -599,6 +629,7 @@ uishell_sidebar_store_follow(UIShell_SidebarState *state, CFG_Node *window)
     if(!(section || view) || weight == &cfg_nil_node) { continue; }
     F32 value = (F32)f64_from_str8(weight->first->string);
     if(!(value > 0 && value < 1e30f)) { continue; }
+    if(section && f.manual) { uishell_sidebar_section_open(ws, state, uishell_store_setting(c, str8_lit("key")))->content_sized = 1; }
     f.size_keys[f.size_count] = section ? uishell_store_setting(c, str8_lit("key")) : uishell_store_setting(uishell_sidebar_store_entry_view(c), str8_lit("slot"));
     f.sizes[f.size_count++] = value;
   }
@@ -894,14 +925,17 @@ uishell_sidebar_store_presentation(CFG_State *copy_state, CFG_Node *window, CFG_
   Arena *arena = scratch.arena;
   CFG_Node *device = cfg_node_new(copy_state, copy, str8_lit("sidebar_presentation"));
   B32 manual = uishell_sidebar_store_manual(window);
+  UIShell_SidebarState *state = rd_window_state_from_cfg__existing(window)->sidebar;
   RD_Arrangement *a = uishell_sidebar_store_dock(arena, window);
   for(RD_ArrangementPanel *p = a->root; p != &rd_nil_arrangement_panel; p = rd_arrangement_next(a->root, p))
   {
-    B32 sized = !manual && uishell_sidebar_store_content_sized(a, p);
+    B32 stacked = uishell_sidebar_store_content_sized(a, p);
     for(RD_ArrangementTab *t = p->first_tab; t; t = t->next)
     {
       CFG_Node *view = rd_cfg_from_view(t->view);
       String8 key = uishell_sidebar_store_key(view);
+      UIShell_SidebarSection *own = state ? uishell_sidebar_section_from_key(state, key) : 0;
+      B32 sized = stacked && (!manual || (own && own->content_sized));
       if(!key.size) { continue; }
       if(!str8_match(view->string, str8_lit("sidebar_section"), 0))
       {
