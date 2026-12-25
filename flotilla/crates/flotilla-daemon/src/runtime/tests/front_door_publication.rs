@@ -17,7 +17,7 @@ use crate::runtime::{
 
 /// Has `daemon` hold a designation of the fleet that lists `homes`, as the store takes it:
 /// `manifest apply` and a charter refuse one that lists none, which an older build stored.
-async fn designate(daemon: &InProcessDaemon, homes: Vec<String>) {
+pub(super) async fn designate(daemon: &InProcessDaemon, homes: Vec<String>) {
     let spec = FleetDesignationSpec { fleet: Some("lab".into()), project: "fleet".into(), image_cache: None, homes, people: Vec::new() };
     let namespace = daemon.provisioning_namespace().await;
     let project = ProjectSpec::builder().display_name("Fleet".into()).build();
@@ -32,7 +32,7 @@ async fn designate(daemon: &InProcessDaemon, homes: Vec<String>) {
 
 /// A daemon configured under `dir`, bound to the charter `https://forge.test/charter`, holding a
 /// designation that lists a home.
-async fn designated(dir: &TestSocketDir) -> Arc<InProcessDaemon> {
+pub(super) async fn designated(dir: &TestSocketDir) -> Arc<InProcessDaemon> {
     fs::create_dir_all(dir.path().join("config")).expect("config directory");
     fs::write(
         dir.path().join("config/daemon.toml"),
@@ -189,7 +189,8 @@ async fn a_designation_without_homes_shuts_the_door_naming_its_charter() {
     let publisher = FrontDoorPublisher::new(link, socket, "lab".to_owned(), "kiwi-node".to_owned(), members, health.clone());
     let id = PublicationId { scope: tender.scope().await, name: front_door_publication_name("lab", "kiwi-node") };
 
-    for homes in [vec!["0".repeat(64)], Vec::new(), vec!["0".repeat(64)]] {
+    let own = tender.scope().await.owner().expect("an instance").0;
+    for homes in [vec![own.clone()], Vec::new(), vec![own]] {
         let listed = !homes.is_empty();
         designate(&daemon, homes).await;
         publisher.pass().await;

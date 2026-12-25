@@ -1,13 +1,21 @@
 //! The account's Tender instance as flotillad's publishers share it: its control API, the
-//! host condition saying it cannot be reached, and a watch on its control socket appearing or
-//! going. A Tender restart withdraws every API publication, so each publisher passes again when
-//! the watch fires.
+//! host condition saying it cannot be reached, a watch on its control socket appearing or going, and
+//! the one way a publication is made for the fleet's members and kept to them. A Tender restart
+//! withdraws every API publication, so each publisher passes again when the watch fires.
 
-use std::path::PathBuf;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    sync::Mutex,
+};
 
 use flotilla_resources::{ConditionValue, HostCondition};
 pub(crate) use tender_client::{ControlError, TenderControl, TenderWatch};
-use tender_types::{api::PublicationList, paths::control_socket, Scope};
+use tender_types::{
+    api::{PublicationEntry, PublicationList, PublishEndpoint},
+    paths::control_socket,
+    Fingerprint, Publication, PublicationId, Scope,
+};
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 
@@ -21,11 +29,22 @@ pub(super) struct TenderLink {
     /// The Tender runtime directory of this daemon's account, or why there is none.
     runtime: Result<PathBuf, String>,
     health: RuntimeHealth,
+    /// What this link last published each identity to.
+    published: Mutex<BTreeMap<PublicationId, Published>>,
+}
+
+/// Shim `tender-without-audience`: one publication as this link made it. A Tender that cannot
+/// change an audience in place does not list the one requested either, so what was asked of it is
+/// known to its writer alone. Tender's run (its epoch) and the generation name the publication.
+struct Published {
+    epoch: String,
+    generation: u64,
+    audience: BTreeSet<Fingerprint>,
 }
 
 impl TenderLink {
     pub(super) fn new(runtime: Result<PathBuf, String>, health: RuntimeHealth) -> Self {
-        Self { runtime, health }
+        Self { runtime, health, published: Mutex::default() }
     }
 
     /// Wakes `wake` whenever Tender's control socket may have appeared or gone; none when the
@@ -46,7 +65,66 @@ impl TenderLink {
     pub(super) async fn listing(&self) -> Result<(TenderControl, Scope, PublicationList), String> {
         let (control, scope) = self.instance().await?;
         let listing = control.publications().await.map_err(|error| format!("listing Tender's publications: {error}"))?;
+        let listed: BTreeSet<_> = listing.publications.iter().map(|entry| &entry.publication.id).collect();
+        self.published.lock().expect("published lock poisoned").retain(|id, _| listed.contains(id));
         Ok((control, scope, listing))
+    }
+
+    /// Publishes `request`, whose audience is the fleet's members; `epoch` is Tender's run, from
+    /// its listing.
+    pub(super) async fn publish(
+        &self,
+        control: &TenderControl,
+        epoch: &str,
+        request: PublishEndpoint,
+    ) -> Result<Publication, ControlError> {
+        let publication = control.publish(&request).await?;
+        if let Some(audience) = request.audience {
+            let published = Published { epoch: epoch.to_owned(), generation: publication.generation, audience };
+            self.published.lock().expect("published lock poisoned").insert(request.id, published);
+        }
+        Ok(publication)
+    }
+
+    /// Has `entry`, a live publication of this instance's own, reach `audience` alone. Only the
+    /// streams of callers no longer admitted close. A Tender too old for that publishes it again,
+    /// which closes them all; there, one this link did not publish itself, such as an earlier run
+    /// of this daemon's, is published again too, since whom it was for is not known.
+    pub(super) async fn admit(
+        &self,
+        control: &TenderControl,
+        epoch: &str,
+        entry: &PublicationEntry,
+        audience: &BTreeSet<Fingerprint>,
+    ) -> Result<(), ControlError> {
+        // One with no endpoint here is another publisher's, whose audience is its own to change.
+        let PublicationEntry { publication, endpoint: Some(endpoint), requested_audience } = entry else { return Ok(()) };
+        let id = &publication.id;
+        let current = requested_audience.as_ref() == Some(audience)
+            || self.published.lock().expect("published lock poisoned").get(id).is_some_and(|published| {
+                requested_audience.is_none()
+                    && published.epoch == epoch
+                    && published.generation == publication.generation
+                    && published.audience == *audience
+            });
+        if current {
+            return Ok(());
+        }
+        if control.set_audience(id, audience).await?.is_some() {
+            info!(publication = %id, members = audience.len(), "changed a publication's audience to the fleet's members as they now are");
+            return Ok(());
+        }
+        control.withdraw(id).await?;
+        let request = PublishEndpoint {
+            id: id.clone(),
+            label: publication.label.clone(),
+            display: publication.display.clone(),
+            endpoint: endpoint.clone(),
+            audience: Some(audience.clone()),
+        };
+        self.publish(control, epoch, request).await?;
+        info!(publication = %id, "published again to the fleet's members as they now are: this Tender cannot change an audience in place");
+        Ok(())
     }
 
     pub(super) fn unreachable(&self, reason: String) {

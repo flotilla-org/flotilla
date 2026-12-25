@@ -2,6 +2,7 @@
 use std::{collections::BTreeMap, fs::Permissions, os::unix::fs::PermissionsExt, path::Path, sync::Arc};
 use std::{collections::BTreeSet, time::Duration};
 
+use hegel::{TestCase, generators as gs};
 #[cfg(unix)]
 use sha2::{Digest, Sha256};
 #[cfg(unix)]
@@ -543,6 +544,72 @@ async fn narrowed_grant_revokes_binding(rig: Rig) {
     assert_eq!(watch.recv().await.expect("widened")[0].audience, set(&["kept", "removed"]));
     assert_eq!(rig.tender.bind(&removed, &id).await.expect("restored").state, available(&rig, None));
     round_trip(&rig, &removed, &id, &mut published.incoming).await;
+}
+
+// A publisher replaces its live publication's audience in place. After any
+// sequence of requests, Trusted Group changes and connects: the publication
+// admits exactly what was last asked for within the group, at the generation it
+// was published at; a stream stays open for as long as its caller has been
+// admitted throughout, and closes when it is not; and nobody but the publisher
+// changes it. Audiences and groups range over every subset of four callers, so
+// they cross empty, equal, disjoint and beyond the ceiling.
+#[hegel::test]
+fn an_audience_changes_in_place(tc: TestCase) {
+    const CALLERS: [&str; 4] = ["laptop", "consumer", "owner", "outsider"];
+    let subset = || -> BTreeSet<Fingerprint> { CALLERS.into_iter().filter(|_| tc.draw(gs::booleans())).map(fp).collect() };
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("runtime");
+    runtime.block_on(async {
+        let host = MemoryTender::new(fp("host-key"));
+        let publisher = session("host-key", &host.host());
+        let (mut group, mut requested) = (subset(), subset());
+        host.set_trusted_group(group.clone()).expect("group");
+        CALLERS.into_iter().for_each(|caller| host.allow_connect(fp(caller)).expect("connect"));
+        let service = PublicationId { scope: Scope::instance(&host.host()), name: "service".into() };
+        let asked =
+            PublishRequest { id: service.clone(), label: Label::default(), display: String::new(), audience: Some(requested.clone()) };
+        let mut published = host.publish(&publisher, asked).await.expect("publish");
+        let mut open = Vec::new();
+        for _ in 0..tc.draw(gs::integers::<usize>().min_value(1).max_value(12)) {
+            match tc.draw(gs::integers::<u8>().max_value(2)) {
+                0 => {
+                    requested = subset();
+                    host.set_audience(&publisher, &published.lease, requested.clone()).expect("the publisher's own");
+                }
+                1 => {
+                    group = subset();
+                    host.set_trusted_group(group.clone()).expect("group");
+                }
+                _ => {
+                    let caller = CALLERS[tc.draw(gs::integers::<usize>().max_value(3))];
+                    let connected = host.connect(&session(caller, &host.host()), &service).await;
+                    assert_eq!(connected.is_ok(), requested.contains(&fp(caller)) && group.contains(&fp(caller)));
+                    if let Ok(client) = connected {
+                        open.push((fp(caller), client, published.incoming.recv().await.expect("the stream").stream));
+                    }
+                }
+            }
+            let intruder = Session { caller: fp("outsider"), ..publisher.clone() };
+            assert_eq!(host.set_audience(&intruder, &published.lease, subset()), Err(Error::Denied));
+
+            let admitted: BTreeSet<_> = requested.intersection(&group).cloned().collect();
+            let [listed] = host.publications().try_into().expect("one publication");
+            assert_eq!((listed.audience, listed.generation), (admitted.clone(), published.lease.generation));
+            assert_eq!(listed.availability, Availability::Available);
+            let mut kept = Vec::new();
+            for (caller, mut client, mut service) in open {
+                let mut byte = [0];
+                if admitted.contains(&caller) {
+                    client.write_all(b"k").await.expect("an admitted caller's stream stays open");
+                    service.read_exact(&mut byte).await.expect("and reaches the service");
+                    kept.push((caller, client, service));
+                } else {
+                    let closed = timeout(Duration::from_secs(1), client.read(&mut byte)).await.expect("it closes");
+                    assert_eq!(closed.unwrap_or(0), 0, "a stream of a caller no longer admitted is open");
+                }
+            }
+            open = kept;
+        }
+    });
 }
 
 async fn backpressure_and_cancel(rig: Rig) {

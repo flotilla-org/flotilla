@@ -21,7 +21,7 @@ use rigging_stream::local::connect;
 use tempfile::TempDir;
 use tender::{
     Availability, Error, Fingerprint, Label, PublicKey, Publication, PublicationId, PublishRequest, Scope, Session, Tender,
-    api::{self, Instance, PublicationList, PublishEndpoint, TrustedInstance, TrustedMember, Untrust},
+    api::{self, Instance, PublicationList, PublishEndpoint, SetAudience, TrustedInstance, TrustedMember, Untrust},
     daemon::{Daemon, Paths},
     paths::binding_path,
     ssh::{Identity, SshTender},
@@ -208,6 +208,75 @@ async fn published_endpoint_follows_its_service() {
     let _: () = control.post(api::WITHDRAW, &id).await.expect("withdrawing again changes nothing");
     let unknown: Result<(), _> = control.post(api::WITHDRAW, &PublicationId::new("vessel/test", "never")).await;
     assert_eq!(unknown.expect_err("never published").0, StatusCode::NOT_FOUND);
+}
+
+// Through the control API, a publisher replaces the audience of its live
+// publication and reads back what it asked for: the caller taken out loses its
+// open stream and is refused, while the one that stays keeps its own at the same
+// generation. A publication that recovers after its endpoint was lost comes back
+// to the audience last asked for. Anything not this instance's live publication
+// is refused.
+#[tokio::test]
+async fn a_publications_audience_is_replaced_in_place() {
+    let root = root();
+    let paths = paths(root.path());
+    let daemon = Daemon::start(paths.clone()).await.expect("daemon");
+    let control = Control::new(&paths.control_socket());
+    let host = daemon.instance().fingerprint;
+    let (stays, leaves) = (Identity::generate(), Identity::generate());
+    for member in [&stays, &leaves] {
+        let _: TrustedMember = control.post(api::TRUSTED, &trusted(member)).await.expect("trust");
+    }
+    let service = endpoint(root.path(), "echo");
+    let echo_task = echo(&service);
+    let id = PublicationId::new("vessel/test", "echo");
+    let ask = |audience: &BTreeSet<Fingerprint>| SetAudience { id: id.clone(), audience: audience.clone() };
+    let listed = async || {
+        let list: PublicationList = control.get(api::PUBLICATIONS).await.expect("publications");
+        list.publications.into_iter().find(|entry| entry.publication.id == id).expect("listed")
+    };
+    let unknown: Result<Publication, _> = control.post(api::AUDIENCE, &ask(&BTreeSet::new())).await;
+    assert_eq!(unknown.expect_err("never published").1.code, "unknown_publication");
+
+    let published: Publication = control.post(api::PUBLISH, &publish_request(&id, &service)).await.expect("publish");
+    assert_eq!(listed().await.requested_audience, None, "none asked for is the Trusted Group");
+    let client = SshTender::new(paths.peer_socket(), host.clone(), vec![stays.clone(), leaves.clone()]).expect("client");
+    let session = |identity: &Identity| Session { caller: identity.fingerprint(), pinned_host: host.clone(), via: None };
+    let mut kept = client.connect(&session(&stays), &id).await.expect("connect");
+    let mut closed = client.connect(&session(&leaves), &id).await.expect("connect");
+    echoes(&mut kept).await;
+    echoes(&mut closed).await;
+
+    // One not trusted yet is asked for, listed as such, and not admitted.
+    let asked = BTreeSet::from([stays.fingerprint(), Fingerprint("not-trusted-yet".into())]);
+    let narrowed: Publication = control.post(api::AUDIENCE, &ask(&asked)).await.expect("replace");
+    assert_eq!((narrowed.audience, narrowed.generation), (BTreeSet::from([stays.fingerprint()]), published.generation));
+    assert_eq!(listed().await.requested_audience, Some(asked.clone()));
+    let ended = timeout(Duration::from_secs(5), closed.read(&mut [0])).await.expect("its stream closes");
+    assert_eq!(ended.unwrap_or(0), 0);
+    assert_eq!(client.connect(&session(&leaves), &id).await.err(), Some(Error::Denied));
+    echoes(&mut kept).await;
+
+    echo_task.abort();
+    let _ = echo_task.await;
+    #[cfg(unix)]
+    fs::remove_file(&service).expect("service gone");
+    eventually("dead endpoint becomes unavailable", || async {
+        let _ = client.connect(&session(&stays), &id).await;
+        listed().await.publication.availability == Availability::Unavailable
+    })
+    .await;
+    let asked = BTreeSet::from([leaves.fingerprint()]);
+    let _: Publication = control.post(api::AUDIENCE, &ask(&asked)).await.expect("replace while unavailable");
+    let _echo = echo(&service);
+    eventually("recovered endpoint is published again", || async { listed().await.publication.availability == Availability::Available })
+        .await;
+    assert_eq!(listed().await.publication.audience, asked);
+    assert_eq!(client.connect(&session(&stays), &id).await.err(), Some(Error::Denied));
+
+    let _: () = control.post(api::WITHDRAW, &id).await.expect("withdraw");
+    let withdrawn: Result<Publication, _> = control.post(api::AUDIENCE, &ask(&asked)).await;
+    assert_eq!(withdrawn.expect_err("no longer live").1.code, "withdrawn");
 }
 
 // Only Trusted Group members reach the peer socket's publications; removing a

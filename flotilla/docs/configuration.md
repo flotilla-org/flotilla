@@ -83,7 +83,7 @@ On a machine that uses another's daemon, paths mean different things by command:
 
 ## The fleet's homes and people
 
-The charter's `FleetDesignation` lists who reaches the fleet's front doors, by Tender instance
+The charter's `FleetDesignation` lists who reaches what the fleet's hosts publish, by Tender instance
 fingerprint (`tender identity` prints an instance's):
 
 ```yaml
@@ -107,9 +107,22 @@ spec:
 - A **person** is a principal with a name, independent of machines. Each of their **instances** is
   a Tender identity (one OS account on one machine) acting for them.
 
-Each home's front door is published to the homes and every person's instances, and to no one
-else in the Trusted Group. When the list changes, the door is published again to the new list:
-someone taken out loses their Binding, and is refused on their next call.
+A host publishes these through its account's Tender, each to the homes and every person's
+instances the designation lists, and to no one else in the Trusted Group:
+
+| Publication | Scope and name | What it opens |
+|---|---|---|
+| The front door | the host's own instance, `flotilla/http/<fleet>/<home>` | flotillad's main socket |
+| Each vessel's Cleat daemon | `vessel/<vessel>`, `cleat/<daemon>` | the terminals of the vessel's crew |
+| The Cleat daemon of sessions in no vessel | the host's own instance, `cleat/<home>/<daemon>` | those terminals |
+| Each vessel's Fearnought server | `vessel/<vessel>`, `agent-view/fearnought` | the conversations of the vessel's crew |
+
+All of them follow the list. Someone added is let in once this host's Tender also trusts their
+instance. Someone taken out loses their Bindings, and whatever they have open closes at once. What
+the others have open stays open, and so does a terminal when flotillad restarts and its Tender does
+not. A Tender from before `/v1/audience` cannot change an audience in place: there each change, and
+each start of flotillad, publishes them again, and everyone's open terminals and conversations
+reconnect.
 
 On the main socket a home is a host caller, and a person's instance is that person. Their
 commands run with the full control of the fleet every listed person has, and a convoy they
@@ -124,10 +137,17 @@ lowercase hex digits. `flotilla manifest apply` refuses a designation that break
 one that names no fleet or no homes, as a charter's is refused.
 
 A host whose fleet lists no homes, because it holds no designation yet or holds one without any,
-serves only callers on its own machine. Its door is published to nobody, any Tender caller is
-refused, and the host is degraded (`FleetHomes`). The refusal and the condition name the charter
+serves only callers on its own machine. It publishes neither its door nor its terminals and
+conversations, so `flotilla attach` finds no Binding there either. Any Tender caller is refused,
+and the host is degraded (`FleetHomes`). The refusal and the condition name the charter
 and say what to do. A charter that does not load, or is refused, leaves the last good designation
 in place.
+
+A host whose own Tender instance is not listed, while others are, goes on publishing to those that
+are. Its own Tender gets no Binding, so its terminals and conversations are not reachable on that
+host through Tender, and `flotilla attach` there waits. The host is degraded (`FleetHomes`), naming
+its fingerprint, the fleet and the charter. List the fingerprint under `spec.homes`: the condition
+clears, and an attach already waiting opens the terminal.
 
 ### Starting a fleet, and adding a home
 
@@ -240,7 +260,8 @@ layer. A host's own host-direct kind is granted it while `fearnought` and both
 feeders (`fearnought-claude-sdk-feeder`, `fearnought-codex-feeder`) are on the
 host's PATH; the fleet release installs `fearnought` alone. A vessel's server starts
 before its first feeder and stops after its last, and is published to the
-account's Tender as `agent-view/fearnought` in the vessel's scope. A
+account's Tender as `agent-view/fearnought` in the vessel's scope, for the
+[fleet's homes and people](#the-fleets-homes-and-people) alone. A
 role in a workflow or project definition may name its `shape` beside `agent`
 and `model`; an override replaces a role's whole choice. The bare form applies to the `code` capability — the one every
 stock coding workflow's crew selects on — so `--agent claude-code:opus` is
@@ -1806,7 +1827,8 @@ tables and views it with the client its facet's recipe names (`cleat` for a `cle
 facet), over this host's Tender Binding of the publication the facet's endpoint names. It works
 from any host whose Tender reaches the publishing host, including one that is only dialled
 into: it reads no `hosts.toml` and opens no SSH route to the session. Pair the hosts' Tender
-instances as [fleet install](fleet-install.md) describes.
+instances as [fleet install](fleet-install.md) describes, and list the viewer's among the
+[fleet's homes and people](#the-fleets-homes-and-people): a terminal is published to them alone.
 
 The reference is an address (a session, `host:<home>/terminal:<name>`, a role, vessel, convoy,
 project or host, or a lenient short form such as `convoy/<name>`); `role@project`, the
@@ -1821,7 +1843,11 @@ listed. When every match has ended each is named with why. `--watch`, `--strict`
 choose the seat, which the client enforces. A dropped connection reconnects to the same session
 after a backoff, which starts again once a connection has lasted. A daemon or Tender that
 cannot be reached, as while it restarts, is reached again after the same backoff; an open
-client keeps its seat meanwhile, so a fleet roll does not end the viewer. When the session
+client keeps its seat meanwhile, so a fleet roll does not end the viewer. While this host's
+Tender has no available Binding of the terminal the viewer waits, and after five seconds says what
+it waits for and as much of why as that Tender tells: whether this host publishes the terminal
+itself, or why its Binding is unavailable. `flotilla host list` shows what the host that runs the
+terminal reports. When the session
 ends the viewer stops and says what ended it, or with `--follow` selects again by the reference,
 waiting while nothing matches. A convoy the reference names that fails, is abandoned or ends in
 any other terminal phase, or is deleted, stops the viewer, naming it, whether it was viewing or

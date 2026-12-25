@@ -127,8 +127,8 @@ impl LifecycleReads for WithConvoys {
         Ok(&self.vessels)
     }
 
-    fn terminals(&self) -> Result<&dyn TerminalRecords, String> {
-        self.reads.terminals()?;
+    fn terminals(&self, why: flotilla_resources::lifecycle_reads::TerminalsOnly) -> Result<&dyn TerminalRecords, String> {
+        self.reads.terminals(why)?;
         Ok(&self.terminals)
     }
 
@@ -165,6 +165,10 @@ impl LifecycleReads for WithConvoys {
     /// Its own, so what fills them is read through the counted ports.
     fn joins(&self) -> Result<&HeldJoins, String> {
         Ok(&self.joins)
+    }
+
+    fn deliveries(&self) -> Result<&flotilla_resources::launch_observations::DeliveryObservations, String> {
+        self.reads.deliveries()
     }
 }
 
@@ -406,7 +410,7 @@ struct CountedTerminals {
 
 impl CountedTerminals {
     fn port(&self) -> &dyn TerminalRecords {
-        self.reads.terminals().expect("the reads serve terminals")
+        self.reads.terminals(flotilla_resources::lifecycle_reads::TerminalsOnly::LAUNCH).expect("the reads serve terminals")
     }
 }
 

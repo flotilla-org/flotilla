@@ -14,6 +14,7 @@ pub const IDENTITY: &str = "/v1/identity";
 pub const PUBLICATIONS: &str = "/v1/publications";
 pub const PUBLISH: &str = "/v1/publish";
 pub const WITHDRAW: &str = "/v1/withdraw";
+pub const AUDIENCE: &str = "/v1/audience";
 pub const TRUSTED: &str = "/v1/trusted";
 pub const UNTRUST: &str = "/v1/trusted/remove";
 pub const DIAGNOSTICS: &str = "/v1/diagnostics";
@@ -44,6 +45,15 @@ pub struct PublishEndpoint {
     pub audience: Option<BTreeSet<Fingerprint>>,
 }
 
+/// Replace the audience asked for by a live publication this instance
+/// published. The publication keeps its generation, its route and the streams
+/// of every caller still admitted; those of the others close.
+#[derive(Serialize, Deserialize, Clone, Debug, Eq, PartialEq)]
+pub struct SetAudience {
+    pub id: PublicationId,
+    pub audience: BTreeSet<Fingerprint>,
+}
+
 /// `GET /v1/publications`. The epoch changes whenever the daemon starts, and
 /// a start withdraws every publication made through the API, so a publisher
 /// that sees a new epoch publishes again.
@@ -58,6 +68,11 @@ pub struct PublicationEntry {
     pub publication: Publication,
     /// The local socket, for publications this instance publishes itself.
     pub endpoint: Option<PathBuf>,
+    /// The audience asked for, for publications this instance publishes
+    /// itself; `publication.audience` is the part of it now admitted. `None`
+    /// is the Trusted Group, and what a Tender older than [`AUDIENCE`] lists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_audience: Option<BTreeSet<Fingerprint>>,
 }
 
 /// How this instance reaches a Trusted Group member: over SSH with `ssh`,

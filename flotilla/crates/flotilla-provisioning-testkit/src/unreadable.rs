@@ -63,8 +63,8 @@ impl LifecycleReads for WithUnreadable {
         self.reads.checkouts()
     }
 
-    fn terminals(&self) -> Result<&dyn TerminalRecords, String> {
-        self.reads.terminals()
+    fn terminals(&self, why: flotilla_resources::lifecycle_reads::TerminalsOnly) -> Result<&dyn TerminalRecords, String> {
+        self.reads.terminals(why)
     }
 
     fn feeders(&self) -> Result<&dyn FeederRecords, String> {
@@ -81,5 +81,9 @@ impl LifecycleReads for WithUnreadable {
 
     fn joins(&self) -> Result<&HeldJoins, String> {
         self.reads.joins()
+    }
+
+    fn deliveries(&self) -> Result<&flotilla_resources::launch_observations::DeliveryObservations, String> {
+        self.reads.deliveries()
     }
 }

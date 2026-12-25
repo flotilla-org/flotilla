@@ -101,8 +101,12 @@ impl LifecycleReads for Held {
         self.reads.agent_sessions()
     }
 
-    fn terminals(&self) -> Result<&dyn TerminalRecords, String> {
-        self.reads.terminals()
+    fn terminals(&self, why: flotilla_resources::lifecycle_reads::TerminalsOnly) -> Result<&dyn TerminalRecords, String> {
+        self.reads.terminals(why)
+    }
+
+    fn feeders(&self) -> Result<&dyn flotilla_resources::feeder_records::FeederRecords, String> {
+        self.reads.feeders()
     }
 
     fn vessels(&self) -> Result<&dyn VesselRecords, String> {
@@ -115,6 +119,10 @@ impl LifecycleReads for Held {
 
     fn joins(&self) -> Result<&flotilla_resources::held_joins::HeldJoins, String> {
         self.reads.joins()
+    }
+
+    fn deliveries(&self) -> Result<&flotilla_resources::launch_observations::DeliveryObservations, String> {
+        self.reads.deliveries()
     }
 }
 

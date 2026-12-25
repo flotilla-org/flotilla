@@ -4,11 +4,16 @@
 //! in the vessel's scope. A pass compares the endpoints this home's launches run with this
 //! instance's own `cleat` and `agent-view` publications as Tender lists them, so a Tender restart
 //! (which withdraws every API publication under a new epoch) and a vessel that ended or left here
-//! are settled alike. A pass runs when a terminal or feeder launch here changes, when an
-//! environment's handle is registered, and when Tender's control socket appears or goes.
+//! are settled alike. All of it is published to the fleet's members alone, as the front door is
+//! ([`FleetMembers::audience`]): to nobody while the designation lists nobody. A change to them
+//! changes the audience of what is published in place, so a terminal or conversation open to someone
+//! who stays, stays open. A pass runs when a terminal or feeder launch here changes, when an
+//! environment's handle is registered, when the fleet's members change, and when Tender's control
+//! socket appears or goes.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    fmt::Display,
     path::PathBuf,
     sync::Arc,
 };
@@ -16,17 +21,21 @@ use std::{
 use async_trait::async_trait;
 use flotilla_protocol::result_set::{CleatEndpoint, AGENT_VIEW_PUBLICATION_LABEL, CLEAT_PUBLICATION_LABEL, FEARNOUGHT_PUBLICATION_NAME};
 use flotilla_resources::{
-    feeder_records::FeederRecord, lifecycle_reads::RecordChange, terminal_records::TerminalRecord, unreadable::UnreadableRecord,
+    feeder_records::FeederRecord,
+    lifecycle_reads::{RecordChange, TerminalsOnly},
+    terminal_records::TerminalRecord,
+    unreadable::UnreadableRecord,
 };
 use flotilla_store::load_metrics::{attributed, caller};
+use futures::{stream, StreamExt};
 use tender_types::{
     api::{PublicationEntry, PublishEndpoint},
-    Availability, Label, Publication, PublicationId, Scope,
+    Availability, Fingerprint, Label, Publication, PublicationId, Scope,
 };
 use tokio::{
     sync::{
         broadcast::{self, error::RecvError},
-        mpsc, watch,
+        mpsc, watch, Mutex,
     },
     task::JoinHandle,
 };
@@ -35,8 +44,9 @@ use tracing::{debug, info, warn};
 use super::{
     health::RuntimeHealth,
     state::ControllerRuntimeState,
-    tender_link::{ControlError, TenderLink},
+    tender_link::{ControlError, TenderControl, TenderLink},
 };
+use crate::fleet_members::FleetMembers;
 
 /// One endpoint a launch here runs: a Cleat daemon, and the generation that holds its sessions,
 /// or a vessel's Fearnought server.
@@ -151,67 +161,131 @@ pub(super) struct CleatPublisher {
     tender: TenderLink,
     /// This daemon's home, which names the daemons of its sessions in no vessel.
     home: String,
+    /// The fleet's members, to whom alone everything here is published.
+    members: FleetMembers,
+    /// Held while Tender's publications are read and changed, and never while a socket is looked
+    /// up, so a slow vessel does not hold up a change to the fleet's members.
+    turn: Mutex<()>,
+}
+
+/// Tender as a turn found and left it: the publications here that stay, reaching `audience`.
+struct Settled {
+    control: TenderControl,
+    instance: Scope,
+    epoch: String,
+    held: BTreeMap<PublicationId, PublicationEntry>,
+    /// Whom to publish to; none while nobody is listed, or it is not known who is.
+    audience: Option<BTreeSet<Fingerprint>>,
 }
 
 impl CleatPublisher {
-    pub(super) fn new(runtime: Result<PathBuf, String>, home: impl Into<String>, health: RuntimeHealth) -> Self {
-        Self { tender: TenderLink::new(runtime, health), home: home.into() }
+    pub(super) fn new(runtime: Result<PathBuf, String>, home: impl Into<String>, members: FleetMembers, health: RuntimeHealth) -> Self {
+        Self { tender: TenderLink::new(runtime, health), home: home.into(), members, turn: Mutex::new(()) }
     }
 
-    /// Publish every daemon in `carried` and withdraw this instance's other Cleat and Agent View
-    /// publications, unless `unread`, a launch here that does not read, may be carried by one
-    /// (#5339).
-    pub(super) async fn pass(&self, carried: &[CarriedDaemon], unread: Option<&UnreadableRecord>, sockets: &dyn CleatSockets) {
+    /// Withdraw this instance's Cleat and Agent View publications `keeps` does not hold of, and
+    /// have the others reach the fleet's members as they now are: changed in place, whatever
+    /// becomes of the launches they were made for, and withdrawn while the fleet lists nobody.
+    /// None when Tender does not answer.
+    async fn settle(&self, keeps: impl Fn(&PublicationId, &Scope) -> bool) -> Option<Settled> {
+        let audience = self.members.audience().await;
         let (control, instance, listing) = match self.tender.listing().await {
             Ok(found) => found,
-            Err(reason) => return self.tender.unreachable(reason),
+            Err(reason) => {
+                self.tender.unreachable(reason);
+                return None;
+            }
         };
         self.tender.reachable();
-        let held = own_publications(listing.publications, &instance);
-        let carried = carried.iter().map(|daemon| (daemon.id(&instance), daemon)).collect::<Vec<_>>();
-        let wanted = carried.iter().map(|(id, _)| id).collect::<BTreeSet<_>>();
-        for id in held.keys().filter(|id| !wanted.contains(id)) {
-            if let Some(unread) = unread {
-                info!(publication = %id, %unread, "a publication no launch here is read to run is kept");
-                continue;
-            }
-            match control.withdraw(id).await {
-                Ok(()) => info!(publication = %id, "withdrew a Cleat daemon no launch here runs"),
-                Err(ControlError::Refused { code, .. }) if matches!(code.as_str(), "denied" | "unknown_publication" | "withdrawn") => {
-                    debug!(publication = %id, %code, "a Cleat publication was already withdrawn or taken over");
+        let mut held = own_publications(listing.publications, &instance);
+        let audience = match audience {
+            Ok(Ok(members)) => Some(members),
+            Ok(Err(nobody)) => {
+                for id in std::mem::take(&mut held).keys() {
+                    withdraw(&control, id, &nobody).await;
                 }
-                Err(error) => warn!(publication = %id, %error, "withdrawing a Cleat publication failed; retrying next pass"),
+                None
+            }
+            Err(reason) => {
+                warn!(%reason, "whom Cleat daemons and Fearnought servers are published to is unknown; those published stay as they are");
+                None
+            }
+        };
+        let ended: Vec<_> = held.keys().filter(|id| !keeps(id, &instance)).cloned().collect();
+        for id in ended {
+            held.remove(&id);
+            withdraw(&control, &id, &"no launch here runs it").await;
+        }
+        if let Some(audience) = &audience {
+            for (id, entry) in &held {
+                if let Err(error) = self.tender.admit(&control, &listing.epoch, entry, audience).await {
+                    warn!(publication = %id, %error, "changing the audience of a Cleat daemon or Fearnought server failed; retrying next pass");
+                }
             }
         }
-        for (id, daemon) in carried {
-            let socket = match sockets.socket(daemon).await {
-                Ok(socket) => socket,
+        Some(Settled { control, instance, epoch: listing.epoch, held, audience })
+    }
+
+    /// Have what is published here reach the fleet's members as they now are.
+    pub(super) async fn admit_members(&self) {
+        let _turn = self.turn.lock().await;
+        self.settle(|_, _| true).await;
+    }
+
+    /// Publish every daemon in `carried` to the fleet's members and withdraw this instance's other
+    /// Cleat and Agent View publications, unless `unread`, launches here that do not read, may be
+    /// carried by one (#5339).
+    pub(super) async fn pass(&self, carried: &[CarriedDaemon], unread: Option<&(dyn Display + Sync)>, sockets: &dyn CleatSockets) {
+        let settled = {
+            let _turn = self.turn.lock().await;
+            self.settle(|id, instance| {
+                let runs = carried.iter().any(|daemon| daemon.id(instance) == *id);
+                if let (false, Some(unread)) = (runs, unread) {
+                    info!(publication = %id, %unread, "a publication no launch here is read to run is kept");
+                }
+                runs || unread.is_some()
+            })
+            .await
+        };
+        let Some(Settled { instance, held, audience: Some(_), .. }) = settled else { return };
+        let mut unpublished = Vec::new();
+        for daemon in carried {
+            match sockets.socket(daemon).await {
+                Ok(socket) if held.get(&daemon.id(&instance)).is_some_and(|entry| entry.endpoint.as_ref() == Some(&socket)) => {}
+                Ok(socket) => unpublished.push((daemon, socket)),
                 Err(error) => {
-                    warn!(publication = %id, %error, "a Cleat daemon has no local socket to publish yet");
+                    warn!(vessel = daemon.vessel, name = daemon.name, %error, "a Cleat daemon or Fearnought server has no local socket to publish yet")
+                }
+            }
+        }
+        if unpublished.is_empty() {
+            return;
+        }
+        // Read again: the members, or Tender, may have changed during the lookups.
+        let _turn = self.turn.lock().await;
+        let Some(Settled { control, instance, epoch, held, audience: Some(audience) }) = self.settle(|_, _| true).await else { return };
+        for (daemon, endpoint) in unpublished {
+            let id = daemon.id(&instance);
+            // Tender keeps a live publication's socket: a new one replaces it by withdrawal.
+            if let Some(entry) = held.get(&id) {
+                if entry.endpoint.as_ref() == Some(&endpoint) {
                     continue;
                 }
-            };
-            match held.get(&id) {
-                Some(published) if *published == socket => continue,
-                // Tender keeps a live publication's socket: a new one replaces it by withdrawal.
-                Some(_) => {
-                    if let Err(error) = control.withdraw(&id).await {
-                        warn!(publication = %id, %error, "withdrawing a Cleat daemon's earlier socket failed; retrying next pass");
-                        continue;
-                    }
+                if let Err(error) = control.withdraw(&id).await {
+                    warn!(publication = %id, %error, "withdrawing a Cleat daemon's earlier socket failed; retrying next pass");
+                    continue;
                 }
-                None => {}
             }
             let request = PublishEndpoint {
                 id: id.clone(),
                 label: Label(daemon.label().to_owned()),
                 display: daemon.display.clone(),
-                endpoint: socket,
-                audience: None,
+                endpoint,
+                audience: Some(audience.clone()),
             };
-            match control.publish(&request).await {
+            match self.tender.publish(&control, &epoch, request).await {
                 Ok(publication) => {
-                    info!(publication = %publication.id, availability = ?publication.availability, "published a Cleat daemon")
+                    info!(publication = %publication.id, availability = ?publication.availability, "published a Cleat daemon or Fearnought server")
                 }
                 Err(error) => warn!(publication = %id, %error, "publishing a Cleat daemon failed; retrying next pass"),
             }
@@ -219,18 +293,29 @@ impl CleatPublisher {
     }
 }
 
+async fn withdraw(control: &TenderControl, id: &PublicationId, reason: &(dyn Display + Sync)) {
+    match control.withdraw(id).await {
+        Ok(()) => info!(publication = %id, %reason, "withdrew a Cleat daemon or Fearnought server"),
+        Err(ControlError::Refused { code, .. }) if matches!(code.as_str(), "denied" | "unknown_publication" | "withdrawn") => {
+            debug!(publication = %id, %code, "a Cleat publication was already withdrawn or taken over");
+        }
+        Err(error) => warn!(publication = %id, %error, "withdrawing a Cleat publication failed; retrying next pass"),
+    }
+}
+
 /// This instance's own live publications of Cleat daemons, in vessel scopes and its own, and of
-/// vessels' Fearnought servers, with their sockets.
-fn own_publications(entries: Vec<PublicationEntry>, instance: &Scope) -> BTreeMap<PublicationId, PathBuf> {
+/// vessels' Fearnought servers, with what Tender lists of each.
+fn own_publications(entries: Vec<PublicationEntry>, instance: &Scope) -> BTreeMap<PublicationId, PublicationEntry> {
     entries
         .into_iter()
-        .filter_map(|PublicationEntry { publication, endpoint }| {
-            let Publication { id, label, availability, .. } = publication;
+        .filter(|entry| {
+            let Publication { id, label, availability, .. } = &entry.publication;
             let cleat =
                 label.0 == CLEAT_PUBLICATION_LABEL && (id.scope.is_vessel() || id.scope == *instance) && id.name.starts_with("cleat/");
             let server = label.0 == AGENT_VIEW_PUBLICATION_LABEL && id.scope.is_vessel() && id.name == FEARNOUGHT_PUBLICATION_NAME;
-            ((cleat || server) && availability != Availability::Withdrawn).then_some((id, endpoint?))
+            (cleat || server) && *availability != Availability::Withdrawn && entry.endpoint.is_some()
         })
+        .map(|entry| (entry.publication.id.clone(), entry))
         .collect()
 }
 
@@ -239,15 +324,15 @@ fn own_publications(entries: Vec<PublicationEntry>, instance: &Scope) -> BTreeMa
 pub(super) fn spawn_cleat_publisher(state: Arc<ControllerRuntimeState>, publisher: Arc<CleatPublisher>) -> JoinHandle<()> {
     tokio::spawn(attributed(caller("cleat publications"), async move {
         let reads = state.daemon.lifecycle_reads();
-        let (changes, feeder_changes) = match (reads.terminals(), reads.feeders()) {
+        let (changes, feeder_changes) = match (reads.terminals(TerminalsOnly::POOL_DAEMONS), reads.feeders()) {
             (Ok(terminals), Ok(feeders)) => (terminals.changes(), feeders.changes()),
             (Err(error), _) | (_, Err(error)) => {
                 return warn!(%error, "the launches cannot be followed; no vessel's Cleat daemon or Fearnought server is published")
             }
         };
-        let home = reads.terminals().map(|terminals| terminals.home().to_owned()).unwrap_or_default();
+        let home = reads.terminals(TerminalsOnly::POOL_DAEMONS).map(|terminals| terminals.home().to_owned()).unwrap_or_default();
         let launches = || {
-            let terminals = reads.terminals()?;
+            let terminals = reads.terminals(TerminalsOnly::POOL_DAEMONS)?;
             let feeders = reads.feeders()?;
             let codes = terminals.codes().into_iter().chain(feeders.codes()).collect::<Vec<_>>();
             let unread = reads.unreadable(&codes)?.into_iter().find(|record| record.home == terminals.home());
@@ -261,8 +346,8 @@ pub(super) fn spawn_cleat_publisher(state: Arc<ControllerRuntimeState>, publishe
 
 /// Passes once, then again at each terminal or feeder launch change at this home, each
 /// environment registered (a pass before a provisioned environment's handle is back after a
-/// restart finds no socket for its vessels) and each change to Tender's control socket, until the
-/// launches' feeds close.
+/// restart finds no socket for its vessels), each change to the fleet's members and each to Tender's
+/// control socket, until the launches' feeds close.
 pub(super) async fn follow(
     publisher: &CleatPublisher,
     home: &str,
@@ -277,6 +362,8 @@ pub(super) async fn follow(
     let forward_home = home.to_owned();
     let registrations = wake.clone();
     let feeder_wake = wake.clone();
+    // Weak, so that the launches' feeds closing still ends the passes.
+    let members_wake = wake.downgrade();
     let forward = tokio::spawn(async move {
         loop {
             match changes.recv().await {
@@ -302,18 +389,43 @@ pub(super) async fn follow(
             let _ = registrations.send(());
         }
     });
-    loop {
-        if let Some(tender) = tender.as_mut() {
-            tender.arm();
+    let mut members = publisher.members.changes().await.unwrap_or_else(|reason| {
+        warn!(%reason, "Cleat daemons and Fearnought servers do not follow the fleet's members between passes");
+        stream::pending().boxed()
+    });
+    let passes = async {
+        loop {
+            if let Some(tender) = tender.as_mut() {
+                tender.arm();
+            }
+            match launches() {
+                Ok((carried, unread)) => {
+                    publisher.pass(&carried, unread.as_ref().map(|unread| unread as &(dyn Display + Sync)), sockets).await
+                }
+                Err(error) => {
+                    warn!(%error, "the launches here could not be read; what is published stays until the next change");
+                    publisher.pass(&[], Some(&error), sockets).await;
+                }
+            }
+            if woken.recv().await.is_none() {
+                break;
+            }
+            while woken.try_recv().is_ok() {}
         }
-        match launches() {
-            Ok((carried, unread)) => publisher.pass(&carried, unread.as_ref(), sockets).await,
-            Err(error) => warn!(%error, "the launches here could not be read; publications wait for the next change"),
+    };
+    // Beside the passes, not among them: one may be waiting on a vessel for its socket.
+    let admissions = async {
+        while members.next().await.is_some() {
+            publisher.admit_members().await;
+            if let Some(wake) = members_wake.upgrade() {
+                let _ = wake.send(());
+            }
         }
-        if woken.recv().await.is_none() {
-            break;
-        }
-        while woken.try_recv().is_ok() {}
+        std::future::pending::<()>().await
+    };
+    tokio::select! {
+        () = passes => {}
+        () = admissions => {}
     }
     forward.abort();
     forward_feeders.abort();

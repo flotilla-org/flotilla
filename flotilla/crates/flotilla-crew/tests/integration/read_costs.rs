@@ -17,8 +17,8 @@ use flotilla_resources::{
     address::{artifact_address, record_name},
     convoy_reads,
     convoy_records::OpenLaunches,
+    crew_sessions::{self, CrewSession, CrewState},
     held_convoys::HeldConvoys,
-    terminal_reads::{self, TerminalRead, TerminalState},
     terminal_records::TerminalLaunchFacts,
     vessel_reads,
     vessel_records::{environment_vessels, EnvironmentVessel},
@@ -547,8 +547,8 @@ async fn scoped_session_reads(others: usize) -> flotilla_store::load_metrics::Re
     use flotilla_store::load_metrics::measure;
 
     let CrewedConvoys { store: _store, engine: _engine, convoys, target: (launch, session), .. } = crewed_convoys(others, false).await;
-    let (read, reads) = measure(async { terminal_reads::of_convoy(convoys.reads().as_ref(), &launch) }).await;
-    assert_eq!(read.expect("sessions").iter().map(TerminalRead::name).collect::<Vec<_>>(), [session.as_str()]);
+    let (read, reads) = measure(async { crew_sessions::of_convoy(convoys.reads().as_ref(), &launch) }).await;
+    assert_eq!(read.expect("sessions").iter().map(CrewSession::name).collect::<Vec<_>>(), [session.as_str()]);
     reads
 }
 
@@ -569,7 +569,7 @@ async fn first_listing_reads(convoys: usize, own_environments: bool) -> flotilla
     let crewed = crewed_convoys(convoys - 1, own_environments).await;
     let restarted = EngineFixture::over_service(crewed.store.service());
     let reads = crewed.convoys.serving(restarted.reads());
-    let (listed, counts) = flotilla_store::load_metrics::measure(async { terminal_reads::listed(reads.as_ref()) }).await;
+    let (listed, counts) = flotilla_store::load_metrics::measure(async { crew_sessions::listed(reads.as_ref()) }).await;
     assert_eq!(listed.expect("the sessions").len(), convoys);
     counts
 }
@@ -601,7 +601,7 @@ async fn a_first_listing_reads_each_joined_row_once() {
 async fn a_sessions_change_is_read_once() {
     let crewed = crewed_convoys(4, false).await;
     let convoys = || convoy_reads::listed(crewed.convoys.reads().as_ref()).expect("the convoys");
-    let sessions = || terminal_reads::listed(crewed.convoys.reads().as_ref()).expect("the sessions");
+    let sessions = || crew_sessions::listed(crewed.convoys.reads().as_ref()).expect("the sessions");
     convoys();
     sessions();
     let before = crewed.convoys.keyed_gets();
@@ -611,7 +611,7 @@ async fn a_sessions_change_is_read_once() {
     convoys();
 
     let exited = listed.iter().find(|session| session.name() == crewed.target.1).expect("the target's session");
-    assert!(exited.state() == TerminalState::Stopped, "the listing shows the change: {exited:?}");
+    assert!(exited.state() == CrewState::Stopped, "the listing shows the change: {exited:?}");
     let gets = crewed.convoys.keyed_gets() - before;
     // The convoy listing composes each of the five convoys afresh, each with its work's newest
     // launch read by key; the listing reads the changed launch once.
@@ -627,12 +627,12 @@ async fn ended_launches_leave_the_held_joins() {
 
     let crewed = crewed_convoys(9, false).await;
     let convoys = || convoy_reads::listed(crewed.convoys.reads().as_ref()).expect("the convoys");
-    let sessions = || terminal_reads::listed(crewed.convoys.reads().as_ref()).expect("the sessions");
+    let sessions = || crew_sessions::listed(crewed.convoys.reads().as_ref()).expect("the sessions");
     convoys();
     sessions();
     let joins = crewed.convoys.reads().joins().expect("the held joins");
     let held = joins.held();
-    assert_eq!((held.vessels, held.terminals), (10, 10), "every launch is held: {held:?}");
+    assert_eq!((held.vessels, held.sessions), (10, 10), "every launch is held: {held:?}");
 
     let (ended, live) = crewed.launches.split_at(5);
     let engine = crewed.convoys.path();
@@ -654,7 +654,7 @@ async fn ended_launches_leave_the_held_joins() {
 
     convoys();
     let held = joins.held();
-    assert_eq!((held.vessels, held.terminals), (5, 5), "only the live launches are held: {held:?}");
+    assert_eq!((held.vessels, held.sessions), (5, 5), "only the live launches are held: {held:?}");
 
     // Composed again as its notes change, an ended convoy's works show what they did.
     crewed.convoys.note(&ended[0].0, |notes| notes.branch_subject_scan_error = Some("noted after the end".into()));
@@ -681,12 +681,12 @@ async fn held_before_and_after_ending(convoys: usize) -> (HeldWork, HeldWork) {
         // Each reader reads what changed: the ends, the joins' evictions after them, and those.
         for _ in 0..3 {
             convoy_reads::listed(reads).expect("the convoys");
-            terminal_reads::listed(reads).expect("the sessions");
+            crew_sessions::listed(reads).expect("the sessions");
         }
         let joins = reads.joins().expect("the held joins").held();
         HeldWork {
-            joins: (joins.vessels, joins.terminals),
-            listed: (vessel_reads::listed(reads).expect("the vessels").len(), terminal_reads::listed(reads).expect("the sessions").len()),
+            joins: (joins.vessels, joins.sessions),
+            listed: (vessel_reads::listed(reads).expect("the vessels").len(), crew_sessions::listed(reads).expect("the sessions").len()),
         }
     };
     let running = held().await;
@@ -708,7 +708,7 @@ async fn held_before_and_after_ending(convoys: usize) -> (HeldWork, HeldWork) {
     let lost = crewed.engine.terminals.record(session);
     // Nothing holds it once its vessel and convoy ended: it retired, and reads as absent by name
     // as from the listing (#4421).
-    assert_eq!(terminal_reads::get(reads, lost.session_name()), Ok(None), "a retired session reads as absent by name");
+    assert_eq!(crew_sessions::get(reads, lost.session_name()), Ok(None), "a retired session reads as absent by name");
     assert!(vessel_reads::get(reads, vessel).expect("read").is_some(), "a Vessel launch that ended is read by name");
     (running, ended)
 }

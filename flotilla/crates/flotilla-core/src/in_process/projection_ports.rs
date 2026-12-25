@@ -7,7 +7,7 @@ use flotilla_issue_tracker::IssueProvider;
 use flotilla_projections::{ports::EnvironmentSummaries, read_projections::LeafSubscriptionRead, IssueMaterializationResolver};
 use flotilla_protocol::{EnvironmentInfo, IssueSource, QueryScope, ToolInventory};
 use flotilla_provider_runtime::ObservationError;
-use flotilla_resources::terminal_reads::TerminalRead;
+use flotilla_resources::crew_sessions::CrewSession;
 use flotilla_resources::{normalize_issue_source, LeafFiringRecord, LeafSubscriptionRow, ResolvedIssueSourceBinding};
 
 use super::InProcessDaemon;
@@ -85,7 +85,7 @@ impl flotilla_projections::read_projections::MessageReceiverLoader for MessageRe
         &self,
         namespace: &str,
         convoys: Vec<flotilla_resources::convoy_reads::ConvoyRead>,
-        terminals: Vec<TerminalRead>,
+        sessions: Vec<CrewSession>,
         receivers: &[String],
         named: &[(String, String)],
     ) -> Result<Box<dyn flotilla_projections::read_projections::MessageReceiverRead>, String> {
@@ -96,7 +96,7 @@ impl flotilla_projections::read_projections::MessageReceiverLoader for MessageRe
         } else {
             Some(primitives.seat_messages(namespace, receivers, named).await.map_err(|e| e.to_string())?)
         };
-        Ok(Box::new(MessageReceiverEvidence(flotilla_messaging::MessageReceiverSnapshot::from_observations(convoys, terminals), messages)))
+        Ok(Box::new(MessageReceiverEvidence(flotilla_messaging::MessageReceiverSnapshot::from_observations(convoys, sessions), messages)))
     }
 }
 pub(super) struct MessageReceiverEvidence(
@@ -104,13 +104,13 @@ pub(super) struct MessageReceiverEvidence(
     pub Option<Vec<flotilla_resources::ReadResourceObject<flotilla_resources::Message>>>,
 );
 impl flotilla_projections::read_projections::MessageReceiverRead for MessageReceiverEvidence {
-    fn terminals(&self) -> &[TerminalRead] {
-        self.0.terminals()
+    fn sessions(&self) -> &[CrewSession] {
+        self.0.sessions()
     }
     fn may_address_convoy(&self, address: &str, project: &str, convoy: &str) -> bool {
         self.0.may_address_convoy(address, project, convoy)
     }
-    fn resolve(&self, address: &str) -> Result<Option<TerminalRead>, String> {
+    fn resolve(&self, address: &str) -> Result<Option<CrewSession>, String> {
         self.0.resolve(address).map_err(|e| e.to_string())
     }
     fn messages(&self) -> Option<&[flotilla_resources::ReadResourceObject<flotilla_resources::Message>]> {
@@ -202,8 +202,11 @@ impl flotilla_resources::lifecycle_reads::LifecycleReads for DecidedReads {
         Ok(&self.agent_sessions)
     }
 
-    fn terminals(&self) -> Result<&dyn flotilla_resources::terminal_records::TerminalRecords, String> {
-        self.reads.terminals()
+    fn terminals(
+        &self,
+        why: flotilla_resources::lifecycle_reads::TerminalsOnly,
+    ) -> Result<&dyn flotilla_resources::terminal_records::TerminalRecords, String> {
+        self.reads.terminals(why)
     }
 
     fn feeders(&self) -> Result<&dyn flotilla_resources::feeder_records::FeederRecords, String> {
@@ -220,6 +223,10 @@ impl flotilla_resources::lifecycle_reads::LifecycleReads for DecidedReads {
 
     fn joins(&self) -> Result<&flotilla_resources::held_joins::HeldJoins, String> {
         self.reads.joins()
+    }
+
+    fn deliveries(&self) -> Result<&flotilla_resources::launch_observations::DeliveryObservations, String> {
+        self.reads.deliveries()
     }
 }
 

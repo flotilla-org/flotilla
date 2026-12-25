@@ -7,8 +7,8 @@ use flotilla_resources::held_convoys::SharedConvoys;
 use flotilla_resources::{
     convoy_reads::{self, ConvoyRead},
     convoy_records::ConvoyRecord,
+    crew_sessions::{self, CrewSession},
     lifecycle_reads::LifecycleReads,
-    terminal_reads::{self, TerminalRead},
     *,
 };
 
@@ -29,7 +29,7 @@ fn standing_generations<'a>(convoys: impl IntoIterator<Item = &'a ConvoyRead>) -
 #[derive(Debug)]
 pub struct MessageReceiverSnapshot {
     convoys: SharedConvoys,
-    terminals: Arc<Vec<TerminalRead>>,
+    sessions: Arc<Vec<CrewSession>>,
     /// Each standing role's current generations in this batch, by project and role: the newest
     /// live convoy of each ensure holding it. More than one is an ambiguous holder.
     standing: BTreeMap<(String, String), Vec<String>>,
@@ -72,19 +72,19 @@ impl MessageReceiverSnapshot {
         holders.extend(
             standing_generations(&convoys).into_iter().filter(|(key, _)| standing_roles.contains(key)).flat_map(|(_, names)| names),
         );
-        let mut terminals = Vec::new();
+        let mut sessions = Vec::new();
         for convoy in holders {
-            terminals.extend(terminal_reads::of_convoy(reads, &convoy).map_err(ResourceError::other)?);
+            sessions.extend(crew_sessions::of_convoy(reads, &convoy).map_err(ResourceError::other)?);
         }
-        Ok(Self::from_observations(convoys, terminals))
+        Ok(Self::from_observations(convoys, sessions))
     }
 
     /// Every receiver, for the readers that resolve them all at once: the operator's address book
     /// and a brief's, never a controller's wake.
     pub fn load(reads: &dyn LifecycleReads) -> Result<Self, ResourceError> {
         let convoys = convoy_reads::one_of_each(convoy_reads::listed(reads).map_err(ResourceError::other)?.convoys);
-        let terminals = terminal_reads::listed(reads).map_err(ResourceError::other)?;
-        Ok(Self::from_observations(convoys, terminals))
+        let sessions = crew_sessions::listed(reads).map_err(ResourceError::other)?;
+        Ok(Self::from_observations(convoys, sessions))
     }
 
     /// The receivers in the convoys of `projects` that are not over, which are read by project.
@@ -93,19 +93,19 @@ impl MessageReceiverSnapshot {
         for project in projects {
             convoys.extend(convoy_reads::live_in(reads, project).map_err(ResourceError::other)?.convoys);
         }
-        let terminals = terminal_reads::listed(reads).map_err(ResourceError::other)?;
-        Ok(Self::from_observations(convoy_reads::one_of_each(convoys), terminals))
+        let sessions = crew_sessions::listed(reads).map_err(ResourceError::other)?;
+        Ok(Self::from_observations(convoy_reads::one_of_each(convoys), sessions))
     }
 
     /// Reuse receiver observations already taken by a larger projection.
-    pub fn from_observations(convoys: Vec<ConvoyRead>, terminals: Vec<TerminalRead>) -> Self {
-        Self::from_shared_observations(Arc::new(convoys.into_iter().map(Arc::new).collect()), Arc::new(terminals))
+    pub fn from_observations(convoys: Vec<ConvoyRead>, sessions: Vec<CrewSession>) -> Self {
+        Self::from_shared_observations(Arc::new(convoys.into_iter().map(Arc::new).collect()), Arc::new(sessions))
     }
 
     /// Freeze a receiver batch using the caller's immutable watch generations.
-    pub fn from_shared_observations(convoys: SharedConvoys, terminals: Arc<Vec<TerminalRead>>) -> Self {
+    pub fn from_shared_observations(convoys: SharedConvoys, sessions: Arc<Vec<CrewSession>>) -> Self {
         let standing = standing_generations(convoys.iter().map(Arc::as_ref));
-        Self { convoys, terminals, standing }
+        Self { convoys, sessions, standing }
     }
 
     /// Cheap candidate filter before resolving message addresses. Two-part roles
@@ -126,16 +126,16 @@ impl MessageReceiverSnapshot {
         &self.convoys
     }
     /// The sessions of this batch, at every home.
-    pub fn terminals(&self) -> &[TerminalRead] {
-        &self.terminals
+    pub fn sessions(&self) -> &[CrewSession] {
+        &self.sessions
     }
 
-    pub fn resolve(&self, address: &str) -> Result<Option<TerminalRead>, ResourceError> {
+    pub fn resolve(&self, address: &str) -> Result<Option<CrewSession>, ResourceError> {
         validate_message_address(address)?;
         self.resolve_validated(address)
     }
 
-    fn resolve_validated(&self, address: &str) -> Result<Option<TerminalRead>, ResourceError> {
+    fn resolve_validated(&self, address: &str) -> Result<Option<CrewSession>, ResourceError> {
         let parts: Vec<_> = address.split('/').collect();
         let convoys = &self.convoys;
         let launch = match parts.as_slice() {
@@ -145,7 +145,7 @@ impl MessageReceiverSnapshot {
         let (project, convoy, vessel, role) = match parts.as_slice() {
             [project, _, vessel, role] => (*project, launch.as_deref(), Some(*vessel), *role),
             [project, role] => (*project, None, None, *role),
-            // Principal and system addresses never guess an agent terminal.
+            // Principal and system addresses never guess an agent session.
             _ => return Ok(None),
         };
         let declared_convoy = if convoy.is_none() {
@@ -174,14 +174,14 @@ impl MessageReceiverSnapshot {
             return Err(ResourceError::invalid("role address has multiple current convoy holders"));
         }
         let mut holders = self
-            .terminals
+            .sessions
             .iter()
             .filter(|session| {
                 session.convoy() == Some(convoy.name())
                 // Four-part addresses constrain both vessel and role. A project role
                 // names the declared standing convoy's unique agent holder.
                 && vessel.is_none_or(|vessel| session.seats(vessel, role))
-                && session.launch.is_agent()
+                && session.is_agent()
             })
             .collect::<Vec<_>>();
         // Each vessel launch has its own session, and an ended one stays listed: a
@@ -190,11 +190,11 @@ impl MessageReceiverSnapshot {
         // vessel launch's session does, as the vessel's single session did before
         // launches, so a refusal can still name why it ended.
         if holders.len() > 1 {
-            let ended = |session: &&TerminalRead| session.launch.reading.ended();
+            let ended = |session: &&CrewSession| session.launch().reading().ended();
             if holders.iter().any(|holder| !ended(holder)) {
                 holders.retain(|holder| !ended(holder));
             } else {
-                let launch = |session: &&TerminalRead| session.holder.as_ref().map(|vessel| vessel.launch_number());
+                let launch = |session: &&CrewSession| session.holder().map(|vessel| vessel.launch_number());
                 if let Some(newest) = holders.iter().map(launch).max().flatten() {
                     holders.retain(|holder| launch(holder) == Some(newest));
                 }
@@ -211,7 +211,7 @@ impl MessageReceiverSnapshot {
 }
 
 /// Single-address compatibility seam; batch callers load one snapshot instead.
-pub fn resolve_message_receiver(reads: &dyn LifecycleReads, address: &str) -> Result<Option<TerminalRead>, ResourceError> {
+pub fn resolve_message_receiver(reads: &dyn LifecycleReads, address: &str) -> Result<Option<CrewSession>, ResourceError> {
     validate_message_address(address)?;
     MessageReceiverSnapshot::load_for_addresses(reads, &[address.to_string()])?.resolve_validated(address)
 }

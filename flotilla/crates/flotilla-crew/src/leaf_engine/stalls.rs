@@ -9,7 +9,6 @@ use flotilla_protocol::{arg::shell_quote, AgentActivity, Leaf, LeafAddress, Leaf
 use flotilla_provider_runtime::ObservationError;
 use flotilla_resources::agent_activity::AgentActivityView;
 use flotilla_resources::attentions::{Attention, Fact, Sender, Subject};
-use flotilla_resources::feeder_records::FeederRecord;
 use flotilla_resources::{
     actor_obligation,
     address::{leaf_address, record_name},
@@ -18,9 +17,8 @@ use flotilla_resources::{
     convoy_reads,
     convoy_reads::ConvoyRead,
     convoy_records::SeatStall,
-    crew_sessions::{self, CrewSession},
+    crew_sessions::{self, CrewSession, CrewState},
     lifecycle_reads::{record_codes, RecordSet},
-    terminal_reads::{self, TerminalRead, TerminalState},
     unreadable::refused_by,
     vessel_reads::{self, VesselRead},
     ConvoyAttention, ConvoyPhase, CrewWorkPhase, LeafMaker, NudgeObligation, ResourceObject, StallEvidenceSource, StallNudge, StallRung,
@@ -37,7 +35,6 @@ use super::wake::ReconcilerWake;
 use super::{CrewTurnIntent, LeafSubscriptionRow, LeafWatcher, Party, UnableEvidenceKey};
 use crate::children::{starter, Starter};
 use crate::crew_ops::convoy_message_address;
-use crate::reconcilers::vessel::{feeder_choice, feeder_name};
 
 // Observe lifecycle movement rather than refreshes or failed retry attempts.
 const LAUNCH_PROGRESS_BOUND: chrono::Duration = chrono::Duration::minutes(15);
@@ -92,7 +89,7 @@ impl ReconcilerWake {
         tick: StallTick<'_>,
         convoy: &ConvoyRead,
         vessels: &BTreeMap<String, VesselRead>,
-        sessions: &BTreeMap<String, TerminalRead>,
+        sessions: &BTreeMap<String, CrewSession>,
     ) -> Result<(), String> {
         let StallTick { now, .. } = tick;
         let mut pending = self.subscriptions.inner.pending_launches.lock().await;
@@ -109,48 +106,30 @@ impl ReconcilerWake {
                     let key = format!("{role}@{vessel}");
                     let vessel_record = vessels.values().find(|item| item.work() == vessel);
                     let session = sessions.values().find(|item| item.seats(vessel, role));
-                    let member = requirement.and_then(|requirement| requirement.crew.iter().find(|member| member.role == *role));
-                    // A crew fed to its vessel's Fearnought server runs in no terminal: its launch
-                    // is its feeder's, and its seat Working once that runs.
-                    let fed = member.is_some_and(|member| matches!(feeder_choice(member), Ok(Some(_))));
-                    let feeder = match vessel_record.filter(|_| fed) {
-                        Some(record) => {
-                            let (reads, name) = (Arc::clone(&self.subscriptions.inner.lifecycle_reads), feeder_name(record.name(), role));
-                            tokio::task::spawn_blocking(carry(move || reads.feeders()?.get(&name)))
-                                .await
-                                .map_err(|error| format!("feeder of {key}: {error}"))??
-                        }
-                        None => None,
-                    };
-                    if feeder.as_ref().is_some_and(FeederRecord::is_running) {
-                        continue;
-                    }
                     // Latent agents await handoff, not launch. Only eager or explicitly
                     // assigned roles (or an existing launch) have launch work to diagnose.
                     let eager = requirement.is_some_and(|requirement| {
                         requirement.crew.iter().enumerate().any(|(index, member)| member.role == *role && requirement.starts_eagerly(index))
                     });
-                    let launched = if fed { feeder.is_some() } else { session.is_some() };
-                    if !launched && !eager && !work.task_assigned {
+                    if session.is_none() && !eager && !work.task_assigned {
                         continue;
                     }
                     active.insert(key.clone());
                     let ready_at = vessel_record.filter(|record| record.launch.reading.is_ready()).map(|record| record.launch.since);
                     let signature = format!(
-                        "{:?}/{:?}/{:?}/{:?}/{:?}/{:?}",
+                        "{:?}/{:?}/{:?}/{:?}/{:?}",
                         vessel_record.map(|record| (record.phase, record.environment_name(), &record.checkouts)),
                         ready_at,
-                        session.map(|item| item.launch.requested_at),
-                        session.map(TerminalRead::state),
-                        session.and_then(|item| item.launch.started_at()),
-                        feeder.as_ref().map(|feeder| (&feeder.name, feeder.reading.label()))
+                        session.map(|item| item.launch().requested_at()),
+                        session.map(CrewSession::state),
+                        session.and_then(|item| item.launch().started_at()),
                     );
                     let began = convoy.launch.admitted_at;
                     let anchor = [
                         vessel_record.map(|record| record.launch.requested_at),
                         ready_at,
-                        session.map(|item| item.launch.requested_at),
-                        session.and_then(|item| item.launch.started_at()),
+                        session.map(|item| item.launch().requested_at()),
+                        session.and_then(|item| item.launch().started_at()),
                     ]
                     .into_iter()
                     .flatten()
@@ -161,18 +140,10 @@ impl ReconcilerWake {
                     }
                     tick.due(stage.since + LAUNCH_PROGRESS_BOUND);
                     if now.signed_duration_since(stage.since) >= LAUNCH_PROGRESS_BOUND {
-                        let (launch, evidence) = if fed {
-                            let launch = match &feeder {
-                                Some(feeder) => format!("feeder {} {}", feeder.name, feeder.reading.label()),
-                                None => "no feeder launch".to_owned(),
-                            };
-                            (launch, feeder.as_ref().and_then(|feeder| feeder.reading.reason()))
-                        } else {
-                            (format!("session {:?}", session.map(TerminalRead::state)), session.and_then(|item| item.launch.not_running()))
-                        };
                         diagnostics.push(format!(
-                            "launch progress stalled for {key}: Pending since {began}; no lifecycle progress since {}; vessel {:?}, {launch}; retry evidence {:?}; inspect the launcher and retry or resume the crew after repair",
-                            stage.since, vessel_record.map(|record| record.phase), evidence
+                            "launch progress stalled for {key}: Pending since {began}; no lifecycle progress since {}; vessel {:?}, session {:?}; retry evidence {:?}; inspect the launcher and retry or resume the crew after repair",
+                            stage.since, vessel_record.map(|record| record.phase),
+                            session.map(CrewSession::state), session.and_then(CrewSession::not_running)
                         ));
                     }
                 }
@@ -265,9 +236,11 @@ pub(super) const FIRST_HOOK_GRACE: chrono::Duration = chrono::Duration::minutes(
 
 /// A running crew session that has delivered no hook since it started: its harness, its vessel
 /// and its start.
-fn unhooked_session<'a>(session: &'a TerminalRead, agent: Option<&AgentActivityView>) -> Option<(&'a str, &'a str, DateTime<Utc>)> {
-    let started = session.launch.started_at()?;
-    let harness = &session.launch.agent()?.adapter;
+fn unhooked_session<'a>(session: &'a CrewSession, agent: Option<&AgentActivityView>) -> Option<(&'a str, &'a str, DateTime<Utc>)> {
+    // One that reports by none delivers none.
+    let launch = Some(session.launch()).filter(|launch| launch.reports_by_hook())?;
+    let started = launch.started_at()?;
+    let harness = &launch.agent()?.adapter;
     if flotilla_agent::parser_for_harness(harness).is_err() {
         return None;
     }
@@ -276,11 +249,11 @@ fn unhooked_session<'a>(session: &'a TerminalRead, agent: Option<&AgentActivityV
 }
 
 /// When a crew session still without a hook is reported as missing it.
-pub(super) fn missing_turn_hook_deadline(session: &TerminalRead, agent: Option<&AgentActivityView>) -> Option<DateTime<Utc>> {
+pub(super) fn missing_turn_hook_deadline(session: &CrewSession, agent: Option<&AgentActivityView>) -> Option<DateTime<Utc>> {
     unhooked_session(session, agent).map(|(_, _, started)| started + FIRST_HOOK_GRACE)
 }
 
-pub(super) fn missing_turn_hook(session: &TerminalRead, agent: Option<&AgentActivityView>, now: DateTime<Utc>) -> Option<String> {
+pub(super) fn missing_turn_hook(session: &CrewSession, agent: Option<&AgentActivityView>, now: DateTime<Utc>) -> Option<String> {
     let (adapter, vessel, started) = unhooked_session(session, agent)?;
     (now.signed_duration_since(started) >= FIRST_HOOK_GRACE).then(|| {
         format!("{adapter} crew {}@{vessel} has delivered no hook since session {} started at {started}; check turn hook wiring (Codex notify / Claude managed settings)",
@@ -560,7 +533,7 @@ pub(super) fn is_active_change_request_probe(
 struct StallInputs {
     projects: Arc<flotilla_resources::ReadResourceList<flotilla_resources::Project>>,
     available_convoys: flotilla_resources::held_convoys::SharedConvoys,
-    sessions: Arc<Vec<TerminalRead>>,
+    sessions: Arc<Vec<CrewSession>>,
     vessels: Vec<VesselRead>,
     observation_list: Arc<flotilla_resources::ReadResourceList<flotilla_resources::ChangeRequest>>,
     forges: Vec<flotilla_resources::ForgeSpec>,
@@ -1026,7 +999,7 @@ impl ReconcilerWake {
         let mut snapshot = flotilla_store::ViewSnapshot::new(Some(self.subscriptions.inner.reads.home.clone()));
         let projects = views.projects.snapshot(namespace, &mut snapshot).await.map_err(|error| error.to_string())?;
         let available_convoys = self.subscriptions.listed_convoys()?;
-        let sessions = Arc::new(terminal_reads::listed(self.subscriptions.inner.lifecycle_reads.as_ref())?);
+        let sessions = Arc::new(crew_sessions::listed(self.subscriptions.inner.lifecycle_reads.as_ref())?);
         let vessels = vessel_reads::listed(self.subscriptions.inner.lifecycle_reads.as_ref())?;
         let observation_list = views.change_requests.shared_list().await.map_err(|error| error.to_string())?;
         let forges =
@@ -1122,14 +1095,12 @@ impl ReconcilerWake {
         vessels: &BTreeMap<String, VesselRead>,
     ) {
         for crew in sessions.values() {
-            // What a suspension frees and a delivery wakes is a terminal's: a feeder's vessel stays up.
-            let Some(session) = crew.terminal() else { continue };
-            let (Some(work), role) = (session.work(), session.role()) else { continue };
+            let (Some(work), role) = (crew.work(), crew.role()) else { continue };
             let Some(vessel) = super::suspension::seat_vessel(vessels, work) else { continue };
             let receiver = crew_role_address(&convoy.launch.project, convoy.name(), work, role);
             let message_waiting = tick.inputs.messages.iter().any(|message| message.seat == receiver && message.phase.is_waiting());
             let agent = self.agent_view(tick, crew);
-            let seat = super::suspension::Seat { session, vessel, agent: agent.as_ref(), message_waiting };
+            let seat = super::suspension::Seat { session: crew, vessel, agent: agent.as_ref(), message_waiting };
             if let Some(at) = self.subscriptions.judge_suspension(tick.namespace, tick.now, seat).await {
                 tick.seat_due(Some(crew), at);
             }
@@ -1163,30 +1134,11 @@ impl ReconcilerWake {
     async fn observe_crew_progress(&self, tick: StallTick<'_>, convoy: &ConvoyRead) -> Result<ConvoyChildren, String> {
         let StallTick { now, .. } = tick;
         let messages = &tick.inputs.messages;
-        let selected_sessions = terminal_reads::crew(convoy, tick.inputs.sessions.iter());
+        let selected_sessions = crew_sessions::crew(convoy, tick.inputs.sessions.iter());
         self.observe_queued_turns_from_messages(convoy, &selected_sessions, messages, now).await?;
         let selected_vessels = vessel_reads::crewed(convoy, &tick.inputs.vessels);
         self.observe_launch_progress(tick, convoy, &selected_vessels, &selected_sessions).await?;
-        let mut crew: BTreeMap<String, CrewSession> =
-            selected_sessions.into_iter().map(|(name, session)| (name, CrewSession::from(session))).collect();
-        for requirement in &convoy.workflow().vessels {
-            if requirement.crew.iter().any(|member| matches!(feeder_choice(member), Ok(Some(_)))) {
-                for vessel in selected_vessels.values().filter(|vessel| vessel.work() == requirement.name) {
-                    let fed = self.feeders_of(&vessel.launch).await?;
-                    crew.extend(fed.into_iter().map(|feeder| (feeder.name().to_owned(), feeder)));
-                }
-            }
-        }
-        Ok((crew, selected_vessels))
-    }
-
-    /// The feeders of vessel launch `vessel`'s crew.
-    async fn feeders_of(&self, vessel: &flotilla_resources::vessel_records::VesselRecord) -> Result<Vec<CrewSession>, String> {
-        let (reads, vessel) = (Arc::clone(&self.subscriptions.inner.lifecycle_reads), vessel.clone());
-        // A store read: off the async workers.
-        tokio::task::spawn_blocking(carry(move || crew_sessions::feeders_of(reads.as_ref(), &vessel)))
-            .await
-            .map_err(|error| format!("feeders: {error}"))?
+        Ok((selected_sessions, selected_vessels))
     }
 
     /// Records which crew sessions lack a turn hook, skipping no-op writes.
@@ -1199,13 +1151,11 @@ impl ReconcilerWake {
         let StallTick { now, .. } = tick;
         let mut missing_hooks = Vec::new();
         for crew in selected_sessions.values() {
-            // A feeder runs no hooks: its thread says what they would.
-            let Some(session) = crew.terminal() else { continue };
             let agent = self.agent_view(tick, crew);
-            if let Some(deadline) = missing_turn_hook_deadline(session, agent.as_ref()) {
+            if let Some(deadline) = missing_turn_hook_deadline(crew, agent.as_ref()) {
                 tick.seat_due(Some(crew), deadline);
             }
-            missing_hooks.extend(missing_turn_hook(session, agent.as_ref(), now));
+            missing_hooks.extend(missing_turn_hook(crew, agent.as_ref(), now));
         }
         missing_hooks.sort();
         let reason = (!missing_hooks.is_empty()).then(|| missing_hooks.join("\n"));
@@ -1492,11 +1442,11 @@ impl ReconcilerWake {
             }
             let turn_inactivity = agent.as_ref().and_then(|agent| turn_inactivity_reason(agent, obligation, now));
             let idle_grace = chrono::Duration::seconds(i64::from(idle_grace_seconds(convoy, vessel, role)));
-            let lost_reason = session.filter(|session| session.state() == TerminalState::Lost).and_then(CrewSession::not_running);
+            let lost_reason = session.filter(|session| session.state() == CrewState::Lost).and_then(CrewSession::not_running);
             let agent = agent.filter(|_| session.is_some_and(CrewSession::is_running));
             let crew_phase = convoy.crew.get(vessel).and_then(|crew| crew.get(role)).map(|work| work.phase);
             let launching = crew_phase == Some(CrewWorkPhase::Pending)
-                && (session.is_none() || idle_since.is_some() || session.is_some_and(|session| session.state() == TerminalState::Starting));
+                && (session.is_none() || idle_since.is_some() || session.is_some_and(|session| session.state() == CrewState::Starting));
             if let Some(declared) = declared_stall(convoy, vessel, role) {
                 // The crew's own stall note, whichever rung it has reached: its report, not the
                 // diagnostics the judge added to the note's evidence.
@@ -1504,7 +1454,7 @@ impl ReconcilerWake {
                 Err((report.unwrap_or_else(|| declared.evidence.clone()), StallEvidenceSource::Crew))
             } else if convoy.phase == ConvoyPhase::Landing
                 && convoy.work.get(vessel).is_some_and(|work| work.phase == WorkPhase::Complete)
-                && session.is_none_or(|session| session.state() == TerminalState::Stopped)
+                && session.is_none_or(|session| session.state() == CrewState::Stopped)
             {
                 // A cached actor row can outlive completed work and
                 // its teardown. This actor has no remaining work;
@@ -1605,20 +1555,10 @@ impl ReconcilerWake {
     ) -> RowJudgement {
         let StallTick { now, .. } = tick;
         let judgement: Result<(), (String, StallEvidenceSource)> = {
-            let seated =
+            let session =
                 tick.inputs.sessions.iter().find(|session| session.convoy() == Some(supervisor_convoy) && session.seats(vessel, role));
-            let session = match seated {
-                Some(session) => Some(CrewSession::from(session.clone())),
-                None => match self.fed_seat(tick, supervisor_convoy, vessel, role).await {
-                    Ok(feeder) => feeder,
-                    Err(error) => {
-                        tracing::warn!(convoy = %supervisor_convoy, %vessel, %role, %error, "a supervisor's feeder could not be read");
-                        return RowJudgement::Unknown;
-                    }
-                },
-            };
-            let running = session.as_ref().is_some_and(CrewSession::is_running);
-            let agent = session.as_ref().filter(|_| running).and_then(|session| self.agent_view(tick, session));
+            let running = session.is_some_and(CrewSession::is_running);
+            let agent = session.filter(|_| running).and_then(|session| self.agent_view(tick, session));
             match agent.as_ref().map(|agent| (agent, agent.live_activity())) {
                 Some((agent, _)) if !agent.current => {
                     self.subscriptions.inner.unable_since.lock().await.remove(&row.id);
@@ -1660,16 +1600,6 @@ impl ReconcilerWake {
             }
         };
         RowJudgement::from(judgement)
-    }
-
-    /// The feeder seating `role` in work `work` of convoy `convoy`, if one does.
-    async fn fed_seat(&self, tick: StallTick<'_>, convoy: &str, work: &str, role: &str) -> Result<Option<CrewSession>, String> {
-        for vessel in tick.inputs.vessels.iter().filter(|vessel| vessel.launch.convoy == convoy && vessel.work() == work) {
-            if let Some(feeder) = self.feeders_of(&vessel.launch).await?.into_iter().find(|feeder| feeder.seats(work, role)) {
-                return Ok(Some(feeder));
-            }
-        }
-        Ok(None)
     }
 
     /// Change request `name`'s observation as its copies read now, the most recently confirmed.

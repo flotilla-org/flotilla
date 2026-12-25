@@ -656,6 +656,7 @@ pub(super) fn feeder_record(environment: &str, harness: &str, shape: &str) -> fl
         name: format!("feeder-vessel-{harness}#1"),
         home: "local".into(),
         environment: environment.into(),
+        environment_home: "local".into(),
         vessel: "vessel".into(),
         cwd: "/workspace".into(),
         agent_session: None,
@@ -668,6 +669,8 @@ pub(super) fn feeder_record(environment: &str, harness: &str, shape: &str) -> fl
             artifact_digest: None,
             copies: Vec::new(),
         },
+        requested_at: flotilla_resources::clock::now(),
+        since: flotilla_resources::clock::now(),
         reading: flotilla_protocol::LifecycleReading::InProgress,
         agent: None,
     }
