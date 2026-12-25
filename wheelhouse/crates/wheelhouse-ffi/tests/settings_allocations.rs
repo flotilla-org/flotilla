@@ -50,7 +50,7 @@ fn text(text: &str) -> Text {
     Text { data: text.as_ptr(), len: text.len() }
 }
 
-/// Reads four settings as a frame does, with `gap` saved by the user;
+/// Reads five settings as a frame does, with `gap` saved by the user;
 /// returns the gap, and whether there was anything to tell the user.
 fn frame(h: *mut WheelhouseSettings, gap: &str) -> (f32, bool) {
     let mut last = (0.0, false);
@@ -58,9 +58,13 @@ fn frame(h: *mut WheelhouseSettings, gap: &str) -> (f32, bool) {
         ("animations", WHEELHOUSE_SETTING_SWITCH),
         ("font_size", WHEELHOUSE_SETTING_COUNT),
         ("tab_style", WHEELHOUSE_SETTING_TEXT),
+        ("welcome_background", WHEELHOUSE_SETTING_TEXT),
         ("panel_gap", WHEELHOUSE_SETTING_AMOUNT),
     ] {
         let mut saved = [text(""); WHEELHOUSE_SETTING_LEVELS];
+        if name == "welcome_background" {
+            saved[WHEELHOUSE_SETTING_USER as usize] = text(if gap == "1" { "still:eddy" } else { "copper" });
+        }
         if name == "panel_gap" {
             saved[WHEELHOUSE_SETTING_USER as usize] = text(gap);
         }
