@@ -1,5 +1,4 @@
 //! Local Loom study. Fixed composition, no input or access to host state.
-mod device;
 mod live;
 #[path = "../../../../jackstay/tools/wgpu-metal/metal_target.rs"]
 mod metal_target;

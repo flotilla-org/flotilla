@@ -92,50 +92,17 @@ def launch(key, endpoint):
             child.stdout.close()
 
 
-def command_or_loss(child, pending):
-    # Leased producers only write the ready line. EOF on this private
-    # pipe signals loss without polling or touching the Jackstay stream.
-    while b"\n" not in pending:
-        ready, _, _ = select.select([sys.stdin, child.stdout], [], [])
-        if sys.stdin in ready:
-            data = os.read(sys.stdin.fileno(), 256)
-            if not data:
-                return "revoke"
-            pending.extend(data)
-            if len(pending) > 256 and b"\n" not in pending:
-                raise ValueError("oversize command")
-        else:
-            if os.read(child.stdout.fileno(), 1):
-                raise RuntimeError("unexpected producer response")
-            return None
-    line, _, remainder = pending.partition(b"\n")
-    pending[:] = remainder
-    return line.decode("ascii").strip()
-
-
 def run(args):
     if not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,63}", args.endpoint):
         raise ValueError("invalid local endpoint")
     if args.candidate:
         preflight(args.candidate)
     current = args.approve
-    recovered = False
-    pending = bytearray()
     with ExitStack() as lease:
         child = lease.enter_context(launch(current, args.endpoint))
         while True:
             print("active", current, child.pid, flush=True)
-            cmd = command_or_loss(child, pending) if args.recover_once else sys.stdin.readline().strip()
-            if cmd is None:
-                lease.close()
-                if recovered:
-                    print("producer lost again, recovery exhausted", file=sys.stderr)
-                    return 2
-                recovered = True
-                print("producer lost, restoring approved release", file=sys.stderr)
-                current = args.approve
-                child = lease.enter_context(launch(current, args.endpoint))
-                continue
+            cmd = sys.stdin.readline().strip()
             if cmd in ("revoke", ""):
                 return
             if cmd == "replace" and args.candidate:
@@ -170,8 +137,6 @@ def main():
     live.add_argument("endpoint")
     live.add_argument("--approve", required=True)
     live.add_argument("--candidate", help="also approve this exact replacement")
-    live.add_argument("--recover-once", action="store_true",
-                      help="restore the approved release once on runtime producer loss")
     args = parser.parse_args()
     if args.command == "record":
         record(args.engine, args.lock)
