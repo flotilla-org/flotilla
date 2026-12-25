@@ -475,7 +475,8 @@ async fn attaching_at_a_home_its_designation_leaves_out_says_so_and_opens_once_i
     };
     let listing = async {
         // The publication may land after the viewer's first word.
-        while !says.recv().await.expect("the viewer says why").contains("publishes `cleat/default`") {}
+        let told = async { while !says.recv().await.expect("the viewer says why").contains("publishes `cleat/default`") {} };
+        tokio::time::timeout(std::time::Duration::from_secs(3600), told).await.expect("the viewer says this host publishes it");
         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
         assert!(says.try_recv().is_err(), "said once");
         assert!(recorded_argv(sockets.path()).is_none(), "no client opened");
