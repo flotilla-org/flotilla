@@ -1100,19 +1100,6 @@ uishell_rt_atomic(UIShell_RtNode *n)
   return n->kind == WHEELHOUSE_RICH_KIND_EMBED || n->kind == WHEELHOUSE_RICH_KIND_RULE || uishell_rt_code_embedded(n);
 }
 
-// A code Embed's hover controls, and the gap around them.
-internal F32
-uishell_rt_control_h(UIShell_RtTheme *t)
-{
-  return floor_f32(uishell_rt_px(t)*1.3f);
-}
-
-internal F32
-uishell_rt_control_gap(UIShell_RtTheme *t)
-{
-  return floor_f32(uishell_rt_px(t)*0.25f);
-}
-
 internal UIShell_RtFrame
 uishell_rt_frame(Arena *arena, UIShell_RtModel *m, UIShell_RtTheme *t, UIShell_RtStyleSet *styles, UIShell_RtNode *n)
 {
@@ -1169,7 +1156,7 @@ uishell_rt_frame(Arena *arena, UIShell_RtModel *m, UIShell_RtTheme *t, UIShell_R
     default:
     case WHEELHOUSE_RICH_KIND_PARAGRAPH:
     {
-      f.pad_bottom = floor_f32(px*(tight ? 0.2f : 0.65f));
+      f.pad_bottom = tight ? floor_f32(px*0.2f) : t->look.paragraph_gap;
     } break;
     case WHEELHOUSE_RICH_KIND_HEADING:
     {
@@ -1182,10 +1169,7 @@ uishell_rt_frame(Arena *arena, UIShell_RtModel *m, UIShell_RtTheme *t, UIShell_R
       f.code_embed = uishell_rt_code_embedded(n);
       f.inset_x = floor_f32(px*0.7f);
       f.inset_y = floor_f32(px*0.5f);
-      // An embed's hover controls sit outside it, above its top right: room
-      // is kept for them, so showing them moves nothing.
-      f.pad_top = f.code_embed ? uishell_rt_control_h(t) + 2*uishell_rt_control_gap(t) : floor_f32(px*0.15f);
-      f.pad_bottom = floor_f32(px*0.75f);
+      f.pad_bottom = t->look.paragraph_gap;
       if(str8_match(n->language, str8_lit("mermaid"), StringMatchFlag_CaseInsensitive))
       {
         f.label = str8_lit("Mermaid diagram, shown as its source");
@@ -1929,6 +1913,8 @@ struct UIShell_RichTextState
   U64 defaulted_count;
   // The Container whose hover actions show, and the action last copied.
   U64 hover_key;
+  // The code Block whose controls the mouse shows, or 0.
+  U64 hover_code;
   U32 copied_action;
   // A tool card a Tasks row jumped to, washed in the accent for a moment.
   U64 flash_key;
@@ -3669,30 +3655,12 @@ struct UIShell_RtPlacement
   U32 new_count;
 };
 
-// In a Block's coordinates: the code, and its hover controls right to left
-// from the Block's top right, above it.
+// The code, in a Block's coordinates.
 internal Rng2F32
 uishell_rt_code_rect(UIShell_RtPlaced *p, F32 code_height)
 {
   F32 y0 = p->frame.pad_top + p->frame.inset_y;
   return r2f32p(p->frame.indent, y0, dim_2f32(p->rect).x, y0 + code_height);
-}
-
-// A source/rendered switch, for a language with a Renderer of its own
-// (mermaid, LaTeX), would take the next slot.
-enum
-{
-  UIShell_RtControl_Copy,
-  UIShell_RtControl_Open,
-  UIShell_RtControl_Expand,
-};
-
-internal Rng2F32
-uishell_rt_control_rect(UIShell_RtPlaced *p, UIShell_RtTheme *t, U32 slot)
-{
-  F32 w = floor_f32(uishell_rt_px(t)*3.8f), h = uishell_rt_control_h(t), gap = uishell_rt_control_gap(t);
-  F32 x1 = dim_2f32(p->rect).x - slot*(w + gap), y1 = p->frame.pad_top - gap;
-  return r2f32p(x1 - w, y1 - h, x1, y1);
 }
 
 // A capped Block's "Expand" or "Collapse", under its text.
@@ -4631,13 +4599,10 @@ struct UIShell_RtAction
   U32 action;
   // In the content box's coordinates.
   Rng2F32 rect;
-  // In the margin, an icon; and whether Tab has reached it.
-  B32 margin;
-  B32 focused;
 };
 
-// The most shown at once: a header's three, and the message Tab reached.
-#define UISHELL_RT_ACTIONS_MAX 4
+// The most a header shows.
+#define UISHELL_RT_ACTIONS_MAX 3
 
 internal String8
 uishell_rt_action_label(U32 action)
@@ -4653,11 +4618,11 @@ uishell_rt_action_label(U32 action)
   return str8_zero();
 }
 
-// A hover control's place, in the content box: in the margin left of the
+// A place for a hover control, in the content box: in the margin left of the
 // conversation's item or the document's column that `p` is in, `y` down.
 // No text is ever there, and a page always has this much of it.
 internal Rng2F32
-uishell_rt_margin_control(UIShell_RichTextState *s, UIShell_RtPlacement *pl, UIShell_RtPlaced *p, F32 y)
+uishell_rt_margin_rect(UIShell_RichTextState *s, UIShell_RtPlacement *pl, UIShell_RtPlaced *p, F32 y)
 {
   UIShell_Look *l = &s->theme.look;
   F32 left = pl->content_x;
@@ -4672,6 +4637,147 @@ uishell_rt_margin_control(UIShell_RichTextState *s, UIShell_RtPlacement *pl, UIS
   return r2f32p(x1 - side, y, x1, y + side);
 }
 
+// A control in the margin: what pressing it does, and whether Tab is on it.
+typedef struct UIShell_RtMarginControl UIShell_RtMarginControl;
+struct UIShell_RtMarginControl
+{
+  UIShell_RtStop stop;
+  Rng2F32 rect;
+  B32 focused;
+};
+
+// The most beside one item, and the most shown at once: those of the message
+// and the code under the pointer, and of the code and the stop with the keyboard.
+#define UISHELL_RT_MARGIN_GROUP_MAX 3
+#define UISHELL_RT_MARGIN_MAX (4*UISHELL_RT_MARGIN_GROUP_MAX)
+
+// The message that opens with this Block, when its control is in the margin.
+internal UIShell_RtNode *
+uishell_rt_message_opened_by(UIShell_RichTextState *s, UIShell_RtNode *n)
+{
+  for(UIShell_RtNode *a = uishell_rt_node(&s->model, n->parent); a && a->child_count && a->children[0] == n->key; n = a, a = uishell_rt_node(&s->model, a->parent))
+  {
+    UIShell_RtContainerStyle *st = uishell_rt_container_style(s->styles, a);
+    if(uishell_rt_margin_action(a, st)) { return a; }
+    if(st) { break; }
+  }
+  return 0;
+}
+
+// A code Block's controls, down the margin beside it, under the message's own
+// when the message opens with it. More than its height holds stick out as far
+// above it as below, so the space around an item has room for them.
+internal U64
+uishell_rt_code_controls(UIShell_RichTextState *s, UIShell_RtPlacement *pl, UIShell_RtPlaced *p, UIShell_RtMarginControl *out, F32 *top_out)
+{
+  UIShell_Look *l = &s->theme.look;
+  U64 count = 0;
+  out[count++].stop = (UIShell_RtStop){UIShell_RtStop_CopyButton, p->key, 0, 0};
+  if(p->frame.code_embed)
+  {
+    B32 capped = 0;
+    uishell_rt_code_height(uishell_rt_code(s, p->node), &capped);
+    out[count++].stop = (UIShell_RtStop){UIShell_RtStop_Open, p->key, 0, 0};
+    if(capped) { out[count++].stop = (UIShell_RtStop){UIShell_RtStop_Expand, p->key, 1, 0}; }
+  }
+  F32 above = uishell_rt_message_opened_by(s, p->node) ? l->space_l + l->space_xs : 0;
+  F32 y0 = p->rect.y0 + p->frame.pad_top, y1 = p->rect.y1 - p->frame.pad_bottom;
+  F32 top = y0 - ClampBot(0.f, floor_f32((above + count*l->space_l - (y1 - y0))/2));
+  for EachIndex(i, count) { out[i].rect = uishell_rt_margin_rect(s, pl, p, top + above + i*l->space_l); }
+  *top_out = top;
+  return count;
+}
+
+// The controls an item has in the margin, shown or not.
+internal U64
+uishell_rt_margin_group(UIShell_RichTextState *s, UIShell_RtPlacement *pl, UIShell_RtPlaced *p, UIShell_RtMarginControl *out)
+{
+  F32 y = 0;
+  if(p->node && p->frame.code) { return uishell_rt_code_controls(s, pl, p, out, &y); }
+  if(p->part != WHEELHOUSE_RICH_PART_HEADER || !uishell_rt_margin_action(p->container, p->style)) { return 0; }
+  y = p->row.y1 + floor_f32((uishell_rt_line_px(&s->theme) - s->theme.look.space_l)/2);
+  UIShell_RtNode *first = p->container;
+  for(;first && first->child_count;) { first = uishell_rt_node(&s->model, first->children[0]); }
+  UIShell_RtPlaced *code = first ? uishell_rt_placed(pl, first->key) : 0;
+  if(code && code->node && code->frame.code && uishell_rt_message_opened_by(s, first) == p->container)
+  {
+    UIShell_RtMarginControl under[UISHELL_RT_MARGIN_GROUP_MAX];
+    uishell_rt_code_controls(s, pl, code, under, &y);
+  }
+  out[0].stop = (UIShell_RtStop){UIShell_RtStop_Action, p->key, WHEELHOUSE_RICH_ACTION_MESSAGE, 0};
+  out[0].rect = uishell_rt_margin_rect(s, pl, p, y);
+  return 1;
+}
+
+internal B32
+uishell_rt_stop_control(UIShell_RichTextState *s, UIShell_RtPlacement *pl, UIShell_RtStop *stop, Rng2F32 *rect_out)
+{
+  for(U64 i = 0; i < pl->count; i += 1)
+  {
+    if(pl->v[i].key != stop->key) { continue; }
+    UIShell_RtMarginControl group[UISHELL_RT_MARGIN_GROUP_MAX];
+    U64 count = uishell_rt_margin_group(s, pl, &pl->v[i], group);
+    for EachIndex(k, count) { if(uishell_rt_stop_match(&group[k].stop, stop)) { *rect_out = group[k].rect; return 1; } }
+  }
+  return 0;
+}
+
+// The controls the margin shows, which are the ones that can be pressed. No
+// two overlap: the one Tab is on comes first, then those under the pointer,
+// then the rest of what has the keyboard.
+internal U64
+uishell_rt_margin_controls(UIShell_RichTextState *s, UIShell_RtPlacement *pl, UIShell_RtMarginControl *out)
+{
+  U64 count = 0;
+  UIShell_RtStop *stop = s->focus_stop >= 0 && s->focus_stop_value.kind != UIShell_RtStop_Link ? &s->focus_stop_value : 0;
+  for(U32 pass = 0; pass < 3; pass += 1)
+  {
+    for(U64 i = 0; i < pl->count; i += 1)
+    {
+      UIShell_RtPlaced *p = &pl->v[i];
+      B32 pointed = p->key == s->hover_key || p->key == s->hover_code;
+      B32 keyed = (stop && p->key == stop->key) || p->key == s->focus_embed;
+      if(pass == 1 ? !pointed : !keyed) { continue; }
+      UIShell_RtMarginControl group[UISHELL_RT_MARGIN_GROUP_MAX];
+      U64 group_count = uishell_rt_margin_group(s, pl, p, group);
+      for(U64 k = 0; k < group_count && count < UISHELL_RT_MARGIN_MAX; k += 1)
+      {
+        group[k].focused = stop && uishell_rt_stop_match(&group[k].stop, stop);
+        B32 room = pass != 0 || group[k].focused;
+        for(U64 o = 0; o < count && room; o += 1)
+        {
+          Rng2F32 both = intersect_2f32(out[o].rect, group[k].rect);
+          room = both.x1 <= both.x0 || both.y1 <= both.y0;
+        }
+        if(room) { out[count++] = group[k]; }
+      }
+    }
+  }
+  return count;
+}
+
+internal UIShell_RtMarginControl *
+uishell_rt_margin_control_at(UIShell_RtMarginControl *controls, U64 count, Vec2F32 local)
+{
+  for EachIndex(i, count) { if(contains_2f32(controls[i].rect, local)) { return &controls[i]; } }
+  return 0;
+}
+
+// The code Block a point is on or beside.
+internal U64
+uishell_rt_hovered_code(UIShell_RichTextState *s, UIShell_RtPlacement *pl, Vec2F32 local)
+{
+  for(U64 i = 0; i < pl->count; i += 1)
+  {
+    UIShell_RtPlaced *p = &pl->v[i];
+    if(!p->visible || p->node == 0 || !p->frame.code) { continue; }
+    Rng2F32 r = p->rect;
+    r.x0 = uishell_rt_margin_rect(s, pl, p, 0).x0;
+    if(contains_2f32(r, local)) { return p->key; }
+  }
+  return 0;
+}
+
 // The Container with hover actions under a point in the content box: a
 // row's own, or a Block's nearest that has some.
 internal U64
@@ -4682,7 +4788,7 @@ uishell_rt_hovered(UIShell_RichTextState *s, UIShell_RtPlacement *pl, Vec2F32 lo
     UIShell_RtPlaced *p = &pl->v[i];
     Rng2F32 r = p->part == WHEELHOUSE_RICH_PART_BLOCK ? p->rect : p->row;
     // The margin counts, so the pointer keeps a control on its way to it.
-    r.x0 = Min(r.x0, uishell_rt_margin_control(s, pl, p, 0).x0);
+    r.x0 = Min(r.x0, uishell_rt_margin_rect(s, pl, p, 0).x0);
     if(!contains_2f32(r, local)) { continue; }
     if(p->part != WHEELHOUSE_RICH_PART_BLOCK)
     {
@@ -4702,29 +4808,18 @@ uishell_rt_hovered(UIShell_RichTextState *s, UIShell_RtPlacement *pl, Vec2F32 lo
   return 0;
 }
 
-// The hovered Container's actions, right-aligned in its header row, or in
-// the margin beside its first line: those its style offers that copy
-// something. A message's Tab has reached shows its own too.
+// The hovered Container's actions, right-aligned in its header row: those its
+// style offers that copy something. One with no header has its in the margin.
 internal U64
 uishell_rt_actions(UIShell_RichTextState *s, UIShell_RtPlacement *pl, UIShell_RtAction *out, U64 cap)
 {
   if(s->doc == 0) { return 0; }
   UIShell_RtTheme *t = &s->theme;
   U64 count = 0;
-  B32 stop = s->focus_stop >= 0 && s->focus_stop_value.kind == UIShell_RtStop_Action;
   for(U64 i = 0; i < pl->count; i += 1)
   {
     UIShell_RtPlaced *p = &pl->v[i];
-    B32 hovered = p->key == s->hover_key, focused = stop && p->key == s->focus_stop_value.key;
-    if((!hovered && !focused) || p->part != WHEELHOUSE_RICH_PART_HEADER || p->style == 0) { continue; }
-    if(uishell_rt_margin_action(p->container, p->style))
-    {
-      if(count == cap) { break; }
-      F32 y = p->row.y1 + floor_f32((uishell_rt_line_px(t) - t->look.space_l)/2);
-      out[count++] = (UIShell_RtAction){p->key, WHEELHOUSE_RICH_ACTION_MESSAGE, uishell_rt_margin_control(s, pl, p, y), 1, focused};
-      continue;
-    }
-    if(!hovered || !(p->style->chrome & UIShell_RtChrome_Header)) { continue; }
+    if(p->key != s->hover_key || p->part != WHEELHOUSE_RICH_PART_HEADER || p->style == 0 || !(p->style->chrome & UIShell_RtChrome_Header)) { continue; }
     // Asked once per Container and generation, not every frame it is hovered.
     if(s->actions_key != s->hover_key || s->actions_generation != s->model.generation)
     {
@@ -4788,17 +4883,7 @@ uishell_rt_copy_all(UIShell_RichTextState *s)
 ////////////////////////////////
 //~ Pointer and keys
 
-// A code Block's copy button, and a capped table's expand toggle, in a
-// Block's coordinates.
-internal Rng2F32
-uishell_rt_copy_button_rect(UIShell_RtPlaced *p, UIShell_RtTheme *t)
-{
-  F32 px = uishell_rt_px(t);
-  F32 w = floor_f32(px*4.f), h = floor_f32(px*1.5f);
-  F32 x1 = dim_2f32(p->rect).x - floor_f32(px*0.3f), y0 = p->frame.pad_top + floor_f32(px*0.3f);
-  return r2f32p(x1 - w, y0, x1, y0 + h);
-}
-
+// A table, and a capped one's expand toggle, in a Block's coordinates.
 internal Rng2F32
 uishell_rt_table_rect(UIShell_RtPlaced *p, F32 table_height)
 {
@@ -4875,7 +4960,16 @@ uishell_rt_pointer(UIShell_RichTextState *s, UIShell_RtPlacement *pl, Rng2F32 co
   UIShell_RtTheme *t = &s->theme;
   F32 line = uishell_rt_line_px(t);
   Vec2F32 mouse = ui_mouse();
-  s->hover_key = contains_2f32(content, mouse) ? uishell_rt_hovered(s, pl, sub_2f32(mouse, content.p0)) : 0;
+  // A control under the pointer stays, whatever it lies beside.
+  UIShell_RtMarginControl controls[UISHELL_RT_MARGIN_MAX];
+  U64 control_count = uishell_rt_margin_controls(s, pl, controls);
+  B32 in_content = contains_2f32(content, mouse);
+  if(!in_content || !uishell_rt_margin_control_at(controls, control_count, sub_2f32(mouse, content.p0)))
+  {
+    s->hover_key = in_content ? uishell_rt_hovered(s, pl, sub_2f32(mouse, content.p0)) : 0;
+    s->hover_code = in_content ? uishell_rt_hovered_code(s, pl, sub_2f32(mouse, content.p0)) : 0;
+    control_count = uishell_rt_margin_controls(s, pl, controls);
+  }
   s->pointer_local = sub_2f32(mouse, content.p0);
   UIShell_RtAction actions[UISHELL_RT_ACTIONS_MAX];
   U64 action_count = uishell_rt_actions(s, pl, actions, ArrayCount(actions));
@@ -4970,6 +5064,17 @@ uishell_rt_pointer(UIShell_RichTextState *s, UIShell_RtPlacement *pl, Rng2F32 co
       {
         if(contains_2f32(actions[i].rect, local)) { uishell_rt_do_action(s, actions[i].key, actions[i].action); acted = 1; }
       }
+      UIShell_RtMarginControl *control = uishell_rt_margin_control_at(controls, control_count, local);
+      if(!acted && control)
+      {
+        if(control->stop.kind == UIShell_RtStop_Open)
+        {
+          s->open_press = control->stop.key;
+          s->open_press_pos = evt->pos;
+        }
+        else { uishell_rt_activate_stop(s, &control->stop); }
+        acted = 1;
+      }
       // A Section's header toggles it, or opens its thread.
       for(U64 i = 0; i < pl->count && !acted; i += 1)
       {
@@ -4993,32 +5098,6 @@ uishell_rt_pointer(UIShell_RichTextState *s, UIShell_RtPlacement *pl, Rng2F32 co
         }
       }
       uishell_rt_surface_end_edit(s);
-      if(code)
-      {
-        if(contains_2f32(uishell_rt_control_rect(under, t, UIShell_RtControl_Copy), in_block))
-        {
-          UIShell_RtStop stop = {UIShell_RtStop_CopyButton, under->key, 0, 0};
-          uishell_rt_activate_stop(s, &stop);
-          continue;
-        }
-        if(contains_2f32(uishell_rt_control_rect(under, t, UIShell_RtControl_Open), in_block))
-        {
-          s->open_press = under->key;
-          s->open_press_pos = evt->pos;
-          continue;
-        }
-        if(code_capped && contains_2f32(uishell_rt_control_rect(under, t, UIShell_RtControl_Expand), in_block))
-        {
-          code->expanded = !code->expanded;
-          continue;
-        }
-      }
-      if(under && under->frame.code && !under->frame.code_embed && contains_2f32(uishell_rt_copy_button_rect(under, t), in_block))
-      {
-        UIShell_RtStop stop = {UIShell_RtStop_CopyButton, under->key, 0, 0};
-        uishell_rt_activate_stop(s, &stop);
-        continue;
-      }
       if(table && (capped || table->expanded) && contains_2f32(uishell_rt_expand_rect(under, t, table_height), in_block))
       {
         table->expanded = !table->expanded;
@@ -5057,7 +5136,8 @@ uishell_rt_pointer(UIShell_RichTextState *s, UIShell_RtPlacement *pl, Rng2F32 co
     {
       // Released on "Open" before it became a drag: a click. Any other
       // release ends the press, so a lost one can't open a tab later.
-      B32 on_open = code && under->key == s->open_press && contains_2f32(uishell_rt_control_rect(under, t, UIShell_RtControl_Open), in_block);
+      UIShell_RtMarginControl *control = uishell_rt_margin_control_at(controls, control_count, local);
+      B32 on_open = control && control->stop.kind == UIShell_RtStop_Open && control->stop.key == s->open_press;
       B32 moved = length_2f32(sub_2f32(evt->pos, s->open_press_pos)) > UIShell_DragThresholdPT;
       if(on_open && !moved) { uishell_rt_code_open(s, s->open_press); }
       s->open_press = 0;
@@ -5297,6 +5377,7 @@ uishell_rt_keys(UIShell_RichTextState *s, UIShell_RtPlacement *pl, UIShell_RtSto
 {
   char *error = 0;
   F32 line = uishell_rt_line_px(&s->theme);
+  B32 tabbed = 0;
   for(UI_Event *evt = 0; ui_next_event(&evt);)
   {
     B32 nav = evt->kind == UI_EventKind_Navigate;
@@ -5337,12 +5418,7 @@ uishell_rt_keys(UIShell_RichTextState *s, UIShell_RtPlacement *pl, UIShell_RtSto
         s->focus_stop = next;
         s->focus_stop_value = stops[next];
         s->focus_embed = stops[next].kind == UIShell_RtStop_Embed ? stops[next].key : 0;
-        UIShell_RtPlaced *p = 0;
-        for(U64 i = 0; i < pl->count && p == 0; i += 1) { if(pl->v[i].key == stops[next].key) { p = &pl->v[i]; } }
-        if(p == 0 || !p->visible || p->rect.y0 < 0 || p->rect.y1 > pl->viewport)
-        {
-          wheelhouse_rich_text_reveal(s->doc, s->sub, stops[next].key, stops[next].start, &error);
-        }
+        tabbed = 1;
       }
       ui_eat_event(evt);
       continue;
@@ -5412,6 +5488,23 @@ uishell_rt_keys(UIShell_RichTextState *s, UIShell_RtPlacement *pl, UIShell_RtSto
       } break;
     }
     ui_eat_event(evt);
+  }
+  if(tabbed && s->focus_stop >= 0)
+  {
+    UIShell_RtStop *stop = &s->focus_stop_value;
+    UIShell_RtPlaced *p = 0;
+    for(U64 i = 0; i < pl->count && p == 0; i += 1) { if(pl->v[i].key == stop->key) { p = &pl->v[i]; } }
+    Rng2F32 r = {0};
+    if(uishell_rt_stop_control(s, pl, stop, &r))
+    {
+      // The control itself, which can be out of view while what it is for isn't.
+      F32 by = r.y1 > pl->viewport ? ceil_f32(r.y1 - pl->viewport) : floor_f32(Min(r.y0, 0.f));
+      if(by != 0) { wheelhouse_rich_text_scroll_by(s->doc, s->sub, by, &error); }
+    }
+    else if(p == 0 || !p->visible || p->rect.y0 < 0 || p->rect.y1 > pl->viewport)
+    {
+      wheelhouse_rich_text_reveal(s->doc, s->sub, stop->key, stop->start, &error);
+    }
   }
   UIShell_RtCode *code = s->focus_embed ? uishell_rt_code_of(s, s->focus_embed) : 0;
   if(code)
@@ -6704,17 +6797,30 @@ WH_VIEW_UI_FUNCTION_DEF(rich_text)
     for(U64 i = 0; i < action_count; i += 1)
     {
       B32 copied = copied_showing && s->copied_key == actions[i].key && s->copied_action == actions[i].action;
-      if(actions[i].margin)
-      {
-        uishell_rt_margin_button(&t->look, bars.content_box, actions[i].rect, copied ? RD_IconKind_Check : RD_IconKind_Clipboard,
-                                 copied ? str8_lit("Copied") : str8_lit("Copy message"), UIShell_RtStop_Action, actions[i].key, actions[i].focused);
-        continue;
-      }
       UI_Rect(actions[i].rect) UI_TextAlignment(UI_TextAlign_Center) UI_TagF("weak")
       {
         ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawText|UI_BoxFlag_DrawBorder|UI_BoxFlag_DrawBackground,
                                   "%S###rt_action_%u", copied ? str8_lit("Copied") : uishell_rt_action_label(actions[i].action), actions[i].action);
       }
+    }
+
+    //- The margin's controls, for what is under the pointer or has the keyboard.
+    UIShell_RtMarginControl controls[UISHELL_RT_MARGIN_MAX];
+    U64 control_count = uishell_rt_margin_controls(s, &pl, controls);
+    for EachIndex(i, control_count)
+    {
+      UIShell_RtStop *stop = &controls[i].stop;
+      UIShell_RtCode *c = uishell_rt_code_of(s, stop->key);
+      B32 copied = copied_showing && s->copied_key == stop->key && s->copied_action == stop->start;
+      RD_IconKind icon = copied ? RD_IconKind_Check : RD_IconKind_Clipboard;
+      String8 about = copied ? str8_lit("Copied") : stop->kind == UIShell_RtStop_Action ? str8_lit("Copy message") : str8_lit("Copy code");
+      if(stop->kind == UIShell_RtStop_Open) { icon = RD_IconKind_Window; about = str8_lit("Open in a tab, or drag it out"); }
+      else if(stop->kind == UIShell_RtStop_Expand)
+      {
+        icon = c && c->expanded ? RD_IconKind_UpCaret : RD_IconKind_DownCaret;
+        about = c && c->expanded ? str8_lit("Collapse") : str8_lit("Expand");
+      }
+      uishell_rt_margin_button(&t->look, bars.content_box, controls[i].rect, icon, about, stop->kind, stop->key, controls[i].focused);
     }
 
     //- Headers (#667): the chevron, an icon for the kind, the title, or the
@@ -6916,41 +7022,6 @@ WH_VIEW_UI_FUNCTION_DEF(rich_text)
           {
             ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawText, "%S###rt_code_label", p->frame.label);
           }
-        }
-        // The hover controls, outside it: shown while the pointer is over the
-        // Block, or it or one of them has focus.
-        Rng2F32 screen = shift_2f32(p->rect, content_rect.p0);
-        B32 controls_stop = stop_here && s->focus_stop_value.kind != UIShell_RtStop_Link;
-        if(contains_2f32(screen, mouse) || focused_here || controls_stop)
-        {
-          B32 copied = copied_showing && s->copied_key == p->key;
-          struct { U32 slot; UIShell_RtStopKind stop; char *label; char *key; } controls[] =
-          {
-            {UIShell_RtControl_Copy, UIShell_RtStop_CopyButton, copied ? "Copied" : "Copy", "rt_copy"},
-            {UIShell_RtControl_Open, UIShell_RtStop_Open, "Open", "rt_open"},
-            {UIShell_RtControl_Expand, UIShell_RtStop_Expand, c->expanded ? "Collapse" : "Expand", "rt_expand"},
-          };
-          for EachElement(k, controls)
-          {
-            if(controls[k].slot == UIShell_RtControl_Expand && !capped) { continue; }
-            B32 on = stop_here && s->focus_stop_value.kind == controls[k].stop;
-            UI_Parent(box) UI_Rect(uishell_rt_control_rect(p, t, controls[k].slot)) UI_TextAlignment(UI_TextAlign_Center) UI_TagF(on ? "hover" : "weak")
-            {
-              ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawText|UI_BoxFlag_DrawBorder|(on ? UI_BoxFlag_DrawBackground : 0),
-                                        "%s###%s", controls[k].label, controls[k].key);
-            }
-          }
-        }
-      }
-      else if(p->frame.code)
-      {
-        B32 copied = copied_showing && s->copied_key == p->key;
-        UI_Parent(box) UI_Rect(uishell_rt_copy_button_rect(p, t)) UI_TextAlignment(UI_TextAlign_Center)
-          UI_TagF(stop_here && s->focus_stop_value.kind == UIShell_RtStop_CopyButton ? "hover" : "weak")
-        {
-          ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawText|UI_BoxFlag_DrawBorder|
-                                    (stop_here ? UI_BoxFlag_DrawBackground : 0),
-                                    "%s###rt_copy", copied ? "Copied" : "Copy");
         }
       }
       if(p->frame.table)
