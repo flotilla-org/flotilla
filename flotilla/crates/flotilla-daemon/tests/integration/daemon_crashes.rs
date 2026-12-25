@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use flotilla_daemon_testkit::daemon::TestDaemon;
+use flotilla_daemon_testkit::{daemon::TestDaemon, disk::Held};
 use flotilla_dummy_fleet::catalog::{self, CrewMix, DUMMY_FULFILMENT_KIND};
 use flotilla_protocol::{table::Row, CommandValue};
 use flotilla_resources::WorkflowTemplate;
@@ -128,20 +128,37 @@ async fn a_daemon_killed_as_it_answers_a_write_holds_it() {
     }
 }
 
-/// Kills a daemon as its log reaches each of `points`, a record's kind and state, in the life of a
-/// convoy of its own, whose name the record's holds; each convoy finishes, worked once.
-async fn killed_as(points: &[(&str, &str)]) {
+/// A record's state, as its stored code.
+const REALISED: &str = "Text(\"rl\")";
+const RELEASING: &str = "Text(\"rg\")";
+const DELIVERED: &str = "Text(\"de\")";
+
+/// Kills a daemon at each of `points` in the life of a convoy of its own: a record of a kind, whose
+/// name holds the convoy's, reaches a state, and so many more entries are written. Each convoy
+/// finishes, worked once.
+///
+/// The records are read again at each commit, and the kill follows the reading at once, with
+/// nothing run in between: a state left again directly is still the one the daemon dies in.
+async fn killed_as(points: &[(&str, &str, u64)]) {
     let mut daemon = daemon().await;
-    for (turn, (kind, state)) in points.iter().enumerate() {
+    let home = daemon.home();
+    for (turn, (kind, state, more)) in points.iter().enumerate() {
         let name = dispatch(&daemon, &format!("killed-{turn}")).await;
         let convoy = name.split('#').next().expect("a launch's name").to_owned();
-        let reached = |entry: &Row| text(entry, "name").contains(&convoy) && entry["to"].as_str() == Some(state);
-        let mut changes = daemon.watch_table(kind).await;
-        while !log(&daemon, kind).await.iter().any(reached) {
-            changes.next().await;
+        let past = |at: u64| Tokens::from_iter([Token::new(home.as_str(), at)]);
+        let mut held = daemon.records();
+        let reached =
+            |held: &Held| held.records.iter().any(|((_, of, name), record)| of == kind && name.contains(&convoy) && record.contains(state));
+        while !reached(&held) {
+            daemon.at_least(&past(held.through[&home] + 1)).await;
+            held = daemon.records();
         }
-        drop(changes);
-        daemon = crash(daemon).await;
+        if *more > 0 {
+            daemon.at_least(&past(held.through[&home] + more)).await;
+            held = daemon.records();
+        }
+        daemon = daemon.crash().await.start().await;
+        assert!(daemon.records().through[&home] >= held.through[&home], "entries read before the crash are gone");
         worked_once(&daemon, &name).await;
     }
     fleet_worked_once(&daemon, points.len() as u64);
@@ -150,7 +167,7 @@ async fn killed_as(points: &[(&str, &str)]) {
 // Killed as the convoy's vessel is made, its crew launched, and while the crew takes its turn.
 #[tokio::test(start_paused = true)]
 async fn a_daemon_killed_while_a_crew_works_finishes_its_convoy() {
-    killed_as(&[("checkout", "Realised"), ("environment", "Realised"), ("vessel", "Realised"), ("terminal_session", "Realised")]).await;
+    killed_as(&[("Checkout", REALISED, 0), ("Environment", REALISED, 0), ("Vessel", REALISED, 0), ("TerminalSession", REALISED, 0)]).await;
 }
 
 // Killed while the change request is open, and as it has merged and the convoy delivers.
@@ -164,19 +181,19 @@ async fn a_daemon_killed_while_its_convoy_lands_lands_it() {
     let daemon = crash(daemon).await;
     worked_once(&daemon, &name).await;
     fleet_worked_once(&daemon, 1);
-    killed_as(&[("convoy", "Delivered")]).await;
+    killed_as(&[("Convoy", DELIVERED, 0)]).await;
 }
 
-// Killed as each thing the convoy held is let go of.
+// Killed as each thing the convoy held is let go of, and a little after.
 #[tokio::test(start_paused = true)]
 async fn a_daemon_killed_while_it_tears_a_convoy_down_finishes_the_teardown() {
     killed_as(&[
-        ("terminal_session", "Releasing"),
-        ("terminal_session", "Gone"),
-        ("checkout", "Releasing"),
-        ("vessel", "Releasing"),
-        ("environment", "Releasing"),
-        ("environment", "Gone"),
+        ("TerminalSession", RELEASING, 0),
+        ("TerminalSession", RELEASING, 2),
+        ("Checkout", RELEASING, 0),
+        ("Vessel", RELEASING, 0),
+        ("Environment", RELEASING, 0),
+        ("Environment", RELEASING, 1),
     ])
     .await;
 }
