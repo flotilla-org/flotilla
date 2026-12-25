@@ -12,10 +12,14 @@
 use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 use flotilla_engine_store::{archive::Bundle, drop_retired_tables};
+use flotilla_engine_store::{
+    store::{Store, MAX_PAGE},
+    stream::Service,
+};
 use flotilla_provisioning::{engine::account::EngineAccounts, stored::account::AccountBinding};
 use flotilla_resources::account_access::AccountRecords;
 use flotilla_schema::{Kind, KindRegistry};
-use flotilla_schema_sqlite::{schema_ddl, stream::Service, DdlMode, Store, MAX_PAGE};
+use flotilla_schema_sqlite::{schema_ddl, DdlMode};
 use flotilla_state_machines::Resource;
 use flotilla_store_testkit::PausedClock;
 use rusqlite::Connection;
@@ -252,7 +256,7 @@ fn bundles() -> Vec<(String, Bundle)> {
 }
 
 fn store_of(home: &str) -> Store {
-    Store::open(Connection::open_in_memory().expect("SQLite"), home, registry()).expect("store")
+    Store::in_memory(home, registry()).expect("store")
 }
 
 fn binding_in(store: &mut Store, name: &str) -> Resource<AccountBinding> {

@@ -34,9 +34,9 @@ use std::{
 
 use async_trait::async_trait;
 use flotilla_engine_store::follow::Followed;
+use flotilla_engine_store::{store::StoreError, stream::Service};
 use flotilla_resources::Clock;
 use flotilla_schema::{reads::inherit, Identity, KindCode, Timestamp};
-use flotilla_schema_sqlite::{stream::Service, StoreError};
 use futures::{Stream, StreamExt};
 use tokio::{sync::mpsc, task::JoinSet};
 use tracing::{info, warn};

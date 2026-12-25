@@ -10,11 +10,11 @@ use flotilla_engine_messages::{
     sweep::OpenMessages,
     MessagePrimitives, RequestAnswer, Unanswered,
 };
+use flotilla_engine_store::stream::Service;
 use flotilla_inbox::InboxBackend;
 use flotilla_provisioning_testkit::EngineReads;
 use flotilla_resources::{FleetDesignation, FleetDesignationSpec, InputMeta, Project, ProjectSpec, FLEET_DESIGNATION_NAME};
 use flotilla_schema::{Frozen, Timestamp};
-use flotilla_schema_sqlite::stream::Service;
 use flotilla_state_machines::{
     machines::{
         consumer::ConsumerKind,

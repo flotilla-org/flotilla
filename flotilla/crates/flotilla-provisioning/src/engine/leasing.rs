@@ -9,13 +9,13 @@
 
 use std::{ops::ControlFlow, sync::Arc};
 
+use flotilla_engine_store::store::{StoreError, StoreHandle, Write};
 use flotilla_engine_store::{
     deciding::{walk_every, Decide, DecidingLog, Rules},
     unreadable::Kept,
 };
 use flotilla_resources::vessel_records::{HostCap, LeaseRealisation};
 use flotilla_schema::{Kind, NewChange, Timestamp};
-use flotilla_schema_sqlite::{StoreError, StoreHandle, Write};
 use flotilla_state_machines::{
     machines::{
         lifecycle::Lifecycle,

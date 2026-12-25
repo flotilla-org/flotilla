@@ -4,6 +4,7 @@
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, Weak};
 
 use flotilla_core::in_process::InProcessDaemon;
+use flotilla_engine_store::stream::Service;
 use flotilla_protocol::LifecycleReading;
 use flotilla_provisioning_testkit::{EngineFixture, EnvironmentFixture};
 use flotilla_resources::{
@@ -18,7 +19,6 @@ use flotilla_resources::{
     terminal_records::{TerminalLaunchFacts, TerminalLaunchRequest, TerminalRecords},
     vessel_records::VesselRecords,
 };
-use flotilla_schema_sqlite::stream::Service;
 
 /// An engine installed into a test daemon, by the decided store it is on. The daemon holds the
 /// engine through its lifecycle reads ([`Held`]); this registry only finds it again, so the engine

@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use flotilla_engine_store::store::StoreHandle;
 use flotilla_engine_store::StoreLog;
 use flotilla_provisioning::engine::{
     environments::{launch_facts, EngineEnvironments},
@@ -17,7 +18,6 @@ use flotilla_resources::{
     EnvironmentSpec,
 };
 use flotilla_schema::Timestamp;
-use flotilla_schema_sqlite::StoreHandle;
 use flotilla_state_machines::{
     machines::lifecycle::{LifecycleState, VanishCause},
     Cause, CauseCategory, Outcome,

@@ -65,13 +65,13 @@ use crate::stored::{
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use flotilla_engine_store::follow::Followed;
+use flotilla_engine_store::{store::StoreError, stream::Service};
 use flotilla_resources::{
     attentions::{Attention, Attentions, Fact, Reclaiming},
     unreadable::named_in,
     Clock, LOCAL_RETRY_BACKOFF, LOCAL_RETRY_LIMIT, RELEASE_RETRY_BACKOFF, RELEASE_TOLD_AFTER,
 };
 use flotilla_schema::{reads::carry, Identity, Kind, KindCode, Timestamp};
-use flotilla_schema_sqlite::{stream::Service, StoreError};
 use flotilla_state_machines::{
     machines::{
         convoy::Convoy,

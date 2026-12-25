@@ -52,6 +52,7 @@ mod standing_rolls;
 mod standing_two_homes;
 mod start_preview;
 mod started_convoys;
+mod store_inspection;
 mod stored_corpus;
 mod test_daemon;
 #[path = "../../../../tests/support/integration_modules.rs"]

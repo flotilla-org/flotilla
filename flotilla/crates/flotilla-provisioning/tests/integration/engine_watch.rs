@@ -3,6 +3,7 @@
 use std::{sync::Arc, time::Duration};
 
 use flotilla_engine_store::follow::Followed;
+use flotilla_engine_store::stream::Service;
 use flotilla_provisioning::{
     engine::{kinds::EngineKinds, repositories::EngineRepositories, watch::EngineWatch},
     stored::placement::FulfilmentKindDefinition,
@@ -11,7 +12,6 @@ use flotilla_provisioning_testkit::serve;
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{Clock, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, InputMeta, Repository, RepositorySpec};
 use flotilla_schema::Kind;
-use flotilla_schema_sqlite::stream::Service;
 use flotilla_store::ensure_repository;
 use flotilla_store_testkit::PausedClock;
 use futures::FutureExt;

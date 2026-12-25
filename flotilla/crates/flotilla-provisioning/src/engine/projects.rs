@@ -17,6 +17,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
+use flotilla_engine_store::stream::Service;
 use flotilla_engine_store::{
     plain::{PendingChange, PlainError, PlainLog},
     views::ViewRead,
@@ -29,7 +30,6 @@ use flotilla_resources::{
     ProjectStatus,
 };
 use flotilla_schema::{Kind, KindCode, NewChange, Timestamp};
-use flotilla_schema_sqlite::stream::Service;
 use futures::stream::BoxStream;
 
 use super::provenance;

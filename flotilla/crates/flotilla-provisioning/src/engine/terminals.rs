@@ -12,6 +12,7 @@ use std::sync::{
 };
 
 use chrono::{DateTime, Utc};
+use flotilla_engine_store::{store::StoreHandle, stream::Service};
 use flotilla_resources::{
     lifecycle_reads::RecordChange,
     terminal_records::{
@@ -20,7 +21,6 @@ use flotilla_resources::{
     },
 };
 use flotilla_schema::{Frozen, Kind, Ref, Text, Timestamp};
-use flotilla_schema_sqlite::{stream::Service, StoreHandle};
 use flotilla_state_machines::Resource;
 
 use super::{

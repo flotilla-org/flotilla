@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{TimeZone, Utc};
+use flotilla_engine_store::store::Store;
 use flotilla_protocol::{
     provider::{EnvironmentClass, ProviderAdvertisement, ProviderKind, ProviderReadiness},
     HostSummary,
@@ -16,7 +17,7 @@ use flotilla_provisioning::{
 use flotilla_provisioning_testkit::served_corpus::{self, Checked};
 use flotilla_resources::{ConditionValue, HostCondition, HostConnection, HostSpec, HostStatus};
 use flotilla_schema::Timestamp;
-use flotilla_schema_sqlite::{schema_ddl, DdlMode, Store};
+use flotilla_schema_sqlite::{schema_ddl, DdlMode};
 use serde_json::json;
 
 fn ssh(owner: &str) -> HostSpec {
@@ -294,8 +295,7 @@ fn registry_with_required_flags() -> flotilla_schema::KindRegistry {
 #[test]
 fn stored_required_flags_read_as_known_and_widen_to_unknown() {
     use flotilla_schema::NewChange;
-    let mut old =
-        Store::open(rusqlite::Connection::open_in_memory().expect("memory"), "home", registry_with_required_flags()).expect("old store");
+    let mut old = Store::in_memory("home", registry_with_required_flags()).expect("old store");
     let mut ids = Vec::new();
     let known = |below: bool| host_kinds::HostObservation {
         below_free_space_floor: Some(below),

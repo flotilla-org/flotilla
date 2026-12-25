@@ -6,7 +6,7 @@ import subprocess
 import unittest
 from unittest.mock import patch
 
-from check import (AGENT_CONNECTOR, AGENT_CONNECTOR_FORBIDDEN, CAPABILITY_CRATES, C_FREE_BASE, DISCOVERY_FORBIDDEN, DRYDOCK_COMPOSITION, DRYDOCK_IMPLEMENTATION, READ_SURFACE, READ_SURFACE_DEPENDENTS, RESOURCE_EXEMPTIONS, SCHEMA_CRATES, STATE_MACHINES, c_free_violations,
+from check import (AGENT_CONNECTOR, AGENT_CONNECTOR_FORBIDDEN, CAPABILITY_CRATES, C_FREE_BASE, DISCOVERY_FORBIDDEN, DRYDOCK_COMPOSITION, DRYDOCK_IMPLEMENTATION, READ_SURFACE, READ_SURFACE_DEPENDENTS, RESOURCE_EXEMPTIONS, SCHEMA_CRATES, STATE_MACHINES, STORE_BACKENDS, c_free_violations,
                    vessel_graph_violations, operator_graph_violations, feature_differences, is_testkit, layer, main, own_members, tree_features, violations)
 
 
@@ -123,6 +123,18 @@ class BuildGraphContract(unittest.TestCase):
                     expected = [f"{consumer}: production dependency on {READ_SURFACE}; only the generic read surfaces "
                                 "(flotilla-core, flotilla-daemon, flotilla-executor, flotilla-projections) read through it"]
                     self.assertEqual(violations(metadata), expected if refused else [])
+
+    def test_only_the_store_crates_know_the_store_backend(self):
+        # #5081: the backend is behind flotilla-engine-store's store module; tests may open its file.
+        for backend in STORE_BACKENDS:
+            for consumer in ("flotilla-core", "flotilla-daemon", "flotilla-provisioning", "flotilla-inbox", "flotilla-engine-store",
+                             "flotilla-provisioning-testkit"):
+                for kind in ("normal", "build", "dev"):
+                    with self.subTest(consumer=consumer, backend=backend, kind=kind):
+                        errors = violations(graph(package(consumer, **{kind: (backend,)}), package(backend)))
+                        expected = f"{consumer}: production dependency on {backend}; use flotilla-engine-store's store module"
+                        refused = kind != "dev" and consumer not in ("flotilla-engine-store", "flotilla-provisioning-testkit")
+                        self.assertEqual(expected in errors, refused, errors)
 
     def test_vessel_cli_excludes_dashboard_dependencies(self):
         # ADR 0069: finite generator covers every renderer entry point, even transitively.

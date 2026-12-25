@@ -22,6 +22,10 @@ use flotilla_environment::environment::{
 use flotilla_protocol::LifecycleReading;
 
 use crate::Ending;
+use flotilla_engine_store::{
+    store::StoreHandle,
+    stream::{CommitListener, Committed, Service},
+};
 use flotilla_provisioning::{
     engine::{
         controller::Controller,
@@ -44,10 +48,6 @@ use flotilla_resources::{
     ImageDelivery, ImageLayerProbe, ImageProbeOutcome,
 };
 use flotilla_schema::{Kind, NewChange, Ref, Timestamp};
-use flotilla_schema_sqlite::{
-    stream::{CommitListener, Committed, Service},
-    StoreHandle,
-};
 use flotilla_state_machines::{
     machines::lifecycle::{LifecycleState, VanishCause},
     Cause, CauseCategory, Outcome,

@@ -23,13 +23,13 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use flotilla_address::Address;
+use flotilla_engine_store::{store::StoreError, stream::Service};
 use flotilla_engine_store::{
     views::{Found, ViewRead, Views},
     StoreLog,
 };
 use flotilla_resources::convoy_records::SeatStall;
 use flotilla_schema::Timestamp;
-use flotilla_schema_sqlite::{stream::Service, StoreError};
 use flotilla_state_machines::{
     machines::{
         awaiting_reply::{

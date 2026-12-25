@@ -8,6 +8,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use flotilla_engine_store::stream::{CommitListener, Service};
 use flotilla_engine_store::{
     plain::{PendingChange, PlainLog},
     StoreLog,
@@ -41,7 +42,6 @@ use flotilla_resources::{
     CREDENTIAL_REFS_ENV,
 };
 use flotilla_schema::{Frozen, NewChange, Ref, Timestamp};
-use flotilla_schema_sqlite::stream::{CommitListener, Service};
 use flotilla_state_machines::machines::{
     convoy::{ConvoyId, Priority, VesselClass},
     vessel::{VesselKind, VesselSpec},
@@ -206,7 +206,7 @@ impl World {
         let commits = Arc::new(Notify::new());
         let listener: Arc<CommitListener> = {
             let commits = Arc::clone(&commits);
-            Arc::new(move |_: &flotilla_schema_sqlite::stream::Committed<'_>| commits.notify_waiters())
+            Arc::new(move |_: &flotilla_engine_store::stream::Committed<'_>| commits.notify_waiters())
         };
         service.on_commit(Arc::downgrade(&listener));
         if let Some(observation) = observation {
@@ -838,7 +838,7 @@ fn follow_home(from: &Service, home: &str, target: &Service) {
     .expect("serve home");
     target
         .with_store(|store| {
-            flotilla_schema_sqlite::stream::Follower::new(store).receive(home, |sink| frames.iter().try_for_each(|frame| sink(frame)))
+            flotilla_engine_store::stream::Follower::new(store).receive(home, |sink| frames.iter().try_for_each(|frame| sink(frame)))
         })
         .expect("receive home");
 }

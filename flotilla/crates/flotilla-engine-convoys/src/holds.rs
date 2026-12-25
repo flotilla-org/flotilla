@@ -32,6 +32,7 @@ use std::collections::BTreeSet;
 
 use flotilla_address::{Address, Kind as AddressKind};
 use flotilla_engine_messages::session_inbox::owes_its_end;
+use flotilla_engine_store::store::StoreError;
 use flotilla_engine_store::views::{Found, ViewRead};
 use flotilla_provisioning::stored::{
     account::{AccountBinding, BindingLabel, BindingSpec},
@@ -51,7 +52,6 @@ use flotilla_resources::{
     vessel_resource_name, AccessDeliverySpec, ENSURED_FROM_ANNOTATION,
 };
 use flotilla_schema::{IndexQuery, Kind};
-use flotilla_schema_sqlite::StoreError;
 use flotilla_state_machines::{
     machines::{
         awaiting_reply::{AwaitingReply, AwaitingReplySpec},

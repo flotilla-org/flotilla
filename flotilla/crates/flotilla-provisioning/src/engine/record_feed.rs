@@ -5,9 +5,9 @@
 use std::sync::Arc;
 
 use flotilla_engine_store::follow::Followed;
+use flotilla_engine_store::stream::Service;
 use flotilla_resources::lifecycle_reads::{ChangeCursor, RecordChange};
 use flotilla_schema::KindCode;
-use flotilla_schema_sqlite::stream::Service;
 
 use super::{kind_cursor::KindCursor, reads::StoreReads, watch::EngineWatch};
 

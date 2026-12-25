@@ -420,8 +420,8 @@ async fn a_standing_role_whose_convoy_does_not_read_is_admitted_no_second() {
 #[tokio::test(start_paused = true)]
 async fn an_unreadable_message_costs_its_own_seat() {
     use flotilla_engine_messages_testkit::{designate_fleet, intent, EngineMessagesHome};
+    use flotilla_engine_store::stream::Service;
     use flotilla_provisioning::engine::decided::open_ports;
-    use flotilla_schema_sqlite::stream::Service;
     let dir = tempfile::tempdir().expect("tempdir");
     let open = || {
         let kinds = flotilla_provisioning::stored::decided_registry().expect("kinds");

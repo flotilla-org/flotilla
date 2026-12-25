@@ -22,6 +22,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use flotilla_engine_store::store::StoreError;
 use flotilla_engine_store::views::{Held, ResourceLog};
 use flotilla_resources::attentions::Reclaiming;
 use flotilla_resources::{
@@ -32,7 +33,6 @@ use flotilla_resources::{
 };
 use flotilla_schema::CodeEnum;
 use flotilla_schema::{reads::carry, Identity, Kind, KindCode, Text};
-use flotilla_schema_sqlite::StoreError;
 use flotilla_state_machines::{
     machines::{
         convoy::{Convoy as EngineConvoy, ConvoyId, ConvoyLabel},

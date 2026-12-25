@@ -10,6 +10,10 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use flotilla_address::{Address, Kind as AddressKind};
 use flotilla_engine_store::{
+    store::{Snapshot, StoreError},
+    stream::Service,
+};
+use flotilla_engine_store::{
     unreadable::Selected,
     views::{Found, ViewRead},
     StoreLog,
@@ -17,7 +21,6 @@ use flotilla_engine_store::{
 use flotilla_inbox::{InboxBackend, Observations, Rules};
 use flotilla_resources::convoy::engine::{convoy_records, seat_address, standing_name};
 use flotilla_schema::{reads::carry, CreatedAt, Timestamp};
-use flotilla_schema_sqlite::{stream::Service, Snapshot, StoreError};
 use flotilla_state_machines::{
     machines::{
         agent_session::{AgentSession, AgentSessionSpec},

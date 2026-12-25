@@ -20,13 +20,13 @@ use std::{collections::BTreeMap, sync::Arc, time::Instant};
 use flotilla_engine_convoys::{convoy_engine::ConvoyEngine, convoy_records::EngineConvoyRecords, convoys::Convoys};
 use flotilla_engine_convoys_testkit::{convoy, workflow};
 use flotilla_engine_messages::awaiting::OpenAwaiting;
+use flotilla_engine_store::stream::Service;
 use flotilla_resources::{
     convoy::engine::{Actor, EngineConvoys},
     convoy_records::{ConvoyRecord, ConvoyRecords},
     promises::{PromiseKind, PromiseOperation, PromiseSource, Submission, SubmissionVerdict},
     ConvoySpec, CrewSource, CrewSpec, Forge, ReadResourceList, VesselRequirement, WorkflowSnapshot,
 };
-use flotilla_schema_sqlite::stream::Service;
 use flotilla_store::ViewSnapshot;
 use flotilla_store_testkit::{fixed_now, VirtualClock};
 

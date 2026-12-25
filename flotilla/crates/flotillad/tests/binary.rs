@@ -223,3 +223,38 @@ fn a_start_refused_on_config_leaves_the_store_byte_identical() {
     assert_eq!(refused.status.code(), Some(1), "{refused:?}");
     assert_eq!(host.store(), store, "the refused start changed the store");
 }
+
+// Behaviour: `flotillad store` prints what a stopped host's store holds, one JSON value a line, and
+// leaves the store as it was. Where there is no store, or no such record, it fails saying so.
+#[test]
+fn store_prints_a_stopped_hosts_records() {
+    let host = Host::new();
+    let none = host.flotillad(&["store", "show"]);
+    assert_eq!(none.status.code(), Some(1), "{none:?}");
+    let refusal = String::from_utf8(none.stderr).expect("UTF-8 error");
+    assert!(refusal.contains("no engine store at"), "{refusal}");
+    assert!(host.store().is_empty(), "the refused read made a store");
+
+    let first = host.flotillad(&["--timeout", "1"]);
+    assert!(first.status.success(), "{first:?}");
+    let contents = |host: &Host| {
+        host.store()
+            .into_iter()
+            .filter(|(_, bytes)| !bytes.is_empty())
+            .filter(|(path, _)| !path.to_string_lossy().ends_with("-shm"))
+            .collect::<Vec<_>>()
+    };
+    let store = contents(&host);
+    let shown = host.flotillad(&["store", "show"]);
+    assert!(shown.status.success(), "{shown:?}");
+    let printed = String::from_utf8(shown.stdout).expect("UTF-8");
+    let records: Vec<serde_json::Value> = printed.lines().map(|line| serde_json::from_str(line).expect("a JSON line")).collect();
+    let record = records.first().expect("a started daemon stores records");
+    let name = format!("{}/{}@{}", record["kind"].as_str().unwrap(), record["name"].as_str().unwrap(), record["home"].as_str().unwrap());
+    let history = host.flotillad(&["store", "log", &name]);
+    assert!(history.status.success(), "{history:?}");
+    assert!(!history.stdout.is_empty());
+    let absent = host.flotillad(&["store", "show", "convoy/none"]);
+    assert_eq!(absent.status.code(), Some(1), "{absent:?}");
+    assert_eq!(contents(&host), store, "reading changed the store");
+}

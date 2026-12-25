@@ -4,13 +4,13 @@
 
 use std::{sync::Arc, time::Duration};
 
+use flotilla_engine_store::stream::Service;
 use flotilla_provisioning::engine::kinds::EngineKinds;
 use flotilla_provisioning_testkit::{other_home::OtherHome, serve};
 use flotilla_read_surface::{Fed, KindReads, ResourceReads};
 use flotilla_resources::{
     Clock, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, InputMeta, ReadWatchEvent, Repository, RepositorySpec, ResourceError,
 };
-use flotilla_schema_sqlite::stream::Service;
 use flotilla_store_testkit::PausedClock;
 use futures::StreamExt;
 

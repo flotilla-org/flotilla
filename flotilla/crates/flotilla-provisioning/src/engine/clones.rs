@@ -7,13 +7,13 @@
 
 use std::sync::Arc;
 
+use flotilla_engine_store::store::StoreHandle;
 use flotilla_resources::{
     clone_records::{clone_name, launched, CloneRecord, CloneRecords, CloneRenewal},
     lifecycle_reads::RecordChange,
     CloneSpec, RepositoryKey, RepositorySpec,
 };
 use flotilla_schema::{Kind, Ref, Timestamp};
-use flotilla_schema_sqlite::StoreHandle;
 use flotilla_state_machines::{machines::lifecycle::LifecycleState, CauseCategory, Resource};
 
 use super::{
@@ -89,14 +89,14 @@ impl EngineClones {
     }
 
     /// The port over `service`'s store and homes.
-    pub fn over(lifecycles: Arc<dyn Lifecycles<CloneKind>>, service: Arc<flotilla_schema_sqlite::stream::Service>) -> Self {
+    pub fn over(lifecycles: Arc<dyn Lifecycles<CloneKind>>, service: Arc<flotilla_engine_store::stream::Service>) -> Self {
         let store = service.store();
         Self::new(lifecycles, store, move || service.homes())
     }
 
     /// Follows the clones' records in `service`'s log, at every home, telling
     /// [`CloneRecords::changes`] of each. It runs at the store's commits.
-    pub fn follow(&self, service: Arc<flotilla_schema_sqlite::stream::Service>) -> Result<tokio::task::JoinHandle<()>, String> {
+    pub fn follow(&self, service: Arc<flotilla_engine_store::stream::Service>) -> Result<tokio::task::JoinHandle<()>, String> {
         self.feed.follow(service)
     }
 

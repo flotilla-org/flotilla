@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use flotilla_engine_messages_testkit::EngineMessagesHome;
+use flotilla_engine_store::stream::Service;
 use flotilla_provisioning_testkit::{EngineReads, ENGINE_NAMESPACE};
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
@@ -15,7 +16,6 @@ use flotilla_resources::{
     lifecycle_reads::LifecycleReads,
     Clock, ConvoySpec, HostSpec, HostStatus, WorkflowSnapshot,
 };
-use flotilla_schema_sqlite::stream::Service;
 
 use crate::EngineConvoysHome;
 

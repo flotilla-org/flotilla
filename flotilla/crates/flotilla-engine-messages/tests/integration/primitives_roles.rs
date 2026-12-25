@@ -5,13 +5,13 @@ use flotilla_engine_messages_testkit::agent_session_request;
 use std::sync::Arc;
 
 use flotilla_engine_messages::MessagePrimitives;
+use flotilla_engine_store::stream::Service;
 use flotilla_inbox::InboxBackend;
 use flotilla_messaging::{Intent, IntentExpectation, IntentReference, StallOf};
 use flotilla_provisioning_testkit::EngineReads;
 use flotilla_resources::{
     FleetDesignation, FleetDesignationSpec, InputMeta, MessageRelation, Project, ProjectSpec, FLEET_DESIGNATION_NAME,
 };
-use flotilla_schema_sqlite::stream::Service;
 use flotilla_state_machines::machines::message::{Message, MessageState};
 
 use flotilla_provisioning_testkit::Served;

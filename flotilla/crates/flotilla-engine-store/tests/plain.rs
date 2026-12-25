@@ -8,13 +8,12 @@ use flotilla_engine_store::plain::{register_plain, PendingChange, Plain, PlainEr
 use flotilla_schema::{Kind, KindRegistry, NewChange, Stored, Timestamp};
 use flotilla_schema_sqlite::{Store, StoreHandle};
 use hegel::{generators as gs, TestCase};
-use rusqlite::Connection;
 
 const HOME: &str = "alpha";
 const REPLICA: &str = "beta";
 
 fn open(home: &str, kinds: &KindRegistry) -> Arc<StoreHandle> {
-    Arc::new(StoreHandle::new(Store::open(Connection::open_in_memory().expect("SQLite"), home, kinds.clone()).expect("store")))
+    Arc::new(StoreHandle::new(Store::in_memory(home, kinds.clone()).expect("store")))
 }
 
 /// Applies every entry the home logged after `after` at the replica, each after its change, as the

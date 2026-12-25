@@ -10,6 +10,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use flotilla_engine_store::store::StoreError;
 use flotilla_engine_store::views::Found;
 use flotilla_provider_runtime::{ChannelLabel, CommandRunner};
 use flotilla_provisioning::{
@@ -29,7 +30,6 @@ use flotilla_resources::{
     AccessDeliverySpec,
 };
 use flotilla_schema::{Identity, Kind, KindCode, Timestamp};
-use flotilla_schema_sqlite::StoreError;
 use flotilla_state_machines::{
     machines::convoy::{Convoy as EngineConvoy, ConvoyLabel},
     Cause, CauseCategory, Resource as EngineResource, StateValue,

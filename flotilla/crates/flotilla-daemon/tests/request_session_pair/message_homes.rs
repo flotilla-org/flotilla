@@ -9,6 +9,7 @@ use std::sync::Arc;
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_daemon_api::daemon::DaemonHandle;
 use flotilla_engine_messages::MessagePrimitives;
+use flotilla_engine_store::stream::{Follower, Service};
 use flotilla_inbox::InboxBackend;
 use flotilla_messaging::{IntentExpectation, IntentReference};
 use flotilla_resources::{
@@ -16,7 +17,6 @@ use flotilla_resources::{
     ConvoySpec, MessageRelation, ResourceProvenance, TerminalBrief,
 };
 use flotilla_schema::Timestamp;
-use flotilla_schema_sqlite::stream::{Follower, Service};
 use flotilla_state_machines::{
     machines::message::{Deliver, MessageState, Settle, Settlement},
     Transport,
@@ -58,16 +58,12 @@ struct StoreReads {
 
 #[async_trait::async_trait]
 impl flotilla_engine_messages::ports::HomeReads for StoreReads {
-    async fn find(
-        &self,
-        kind: flotilla_schema::KindCode,
-        name: &str,
-    ) -> Result<Option<flotilla_schema_sqlite::stream::ReadResult>, String> {
+    async fn find(&self, kind: flotilla_schema::KindCode, name: &str) -> Result<Option<flotilla_engine_store::stream::ReadResult>, String> {
         self.served.lock().expect("served").push(name.to_owned());
         let bytes =
             self.home.query(kind, name, Timestamp::from_datetime(&flotilla_resources::clock::now())).map_err(|error| error.to_string())?;
-        match flotilla_schema_sqlite::stream::Frame::decode(&bytes).map_err(|error| error.to_string())? {
-            flotilla_schema_sqlite::stream::Frame::Read { value, served_at, .. } => Ok(Some(flotilla_schema_sqlite::stream::ReadResult {
+        match flotilla_engine_store::stream::Frame::decode(&bytes).map_err(|error| error.to_string())? {
+            flotilla_engine_store::stream::Frame::Read { value, served_at, .. } => Ok(Some(flotilla_engine_store::stream::ReadResult {
                 value,
                 remote: true,
                 age_micros: Timestamp::from_datetime(&flotilla_resources::clock::now()).since(served_at).max(0),

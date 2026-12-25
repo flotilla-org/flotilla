@@ -17,6 +17,7 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use chrono::{DateTime, Utc};
+use flotilla_engine_store::stream::Service;
 use flotilla_engine_store::{
     plain::{PendingChange, PlainError, PlainLog},
     views::ViewRead,
@@ -38,7 +39,6 @@ use flotilla_resources::{
     TRANSPORT_CAPABILITY,
 };
 use flotilla_schema::{reads, Kind, KindCode, NewChange, Text, Timestamp};
-use flotilla_schema_sqlite::stream::Service;
 use futures::stream::BoxStream;
 use serde_json::{json, Value};
 

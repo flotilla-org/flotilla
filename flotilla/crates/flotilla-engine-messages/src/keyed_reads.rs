@@ -9,6 +9,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
+use flotilla_engine_store::stream::Service;
 use flotilla_resources::{
     artifact_records::ArtifactRecords,
     convoy_reads::{self, ConvoyRead},
@@ -22,7 +23,6 @@ use flotilla_resources::{
     ConvoyEnsure, FleetDesignation, Project, ResourceError, ResourceObject,
 };
 use flotilla_schema::reads::carry;
-use flotilla_schema_sqlite::stream::Service;
 use flotilla_store::kind_ports::{KindKeyed, KindListed};
 
 use crate::ports::SeatLaunch;

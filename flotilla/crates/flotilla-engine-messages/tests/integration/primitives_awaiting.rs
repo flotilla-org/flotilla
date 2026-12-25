@@ -6,8 +6,8 @@
 use std::sync::Arc;
 
 use flotilla_engine_messages::awaiting::{record_name, AwaitingReplies, OpenAwaiting, STALL};
+use flotilla_engine_store::stream::{Follower, Service};
 use flotilla_schema::{Address, Timestamp};
-use flotilla_schema_sqlite::stream::{Follower, Service};
 use flotilla_state_machines::machines::{
     awaiting_reply::{Awaited, AwaitingReplyLabel, AwaitingReplySpec},
     message::MessageRef,

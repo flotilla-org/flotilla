@@ -10,9 +10,9 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use flotilla_engine_store::plain::{Listed, PendingChange, Plain, PlainLog};
+use flotilla_engine_store::store::StoreHandle;
 use flotilla_resources::{access_delivery::convoy_of_access, AccessDelivery, AccessDeliverySpec, CONVOY_LABEL};
 use flotilla_schema::{NewChange, Timestamp};
-use flotilla_schema_sqlite::StoreHandle;
 
 use super::{
     plain_controlled::PlainControlled,

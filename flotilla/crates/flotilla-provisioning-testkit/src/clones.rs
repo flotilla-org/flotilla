@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use flotilla_engine_store::store::StoreHandle;
 use flotilla_engine_store::StoreLog;
 use flotilla_provisioning::{
     engine::{
@@ -19,7 +20,6 @@ use flotilla_resources::{
     CloneSpec, RepositorySpec,
 };
 use flotilla_schema::{Text, Timestamp};
-use flotilla_schema_sqlite::StoreHandle;
 use flotilla_state_machines::{
     machines::lifecycle::{LifecycleState, VanishCause},
     Cause, CauseCategory, Outcome,
@@ -158,7 +158,7 @@ impl flotilla_provisioning::engine::clone_actuator::RemoteReachability for NoRem
 /// [`Self::reads`] serves them all. Their changes are followed in the store's log, as the runtime
 /// follows them. Its Checkout controller runs too when it is started with a checkout provider.
 pub struct RunningClones {
-    pub service: Arc<flotilla_schema_sqlite::stream::Service>,
+    pub service: Arc<flotilla_engine_store::stream::Service>,
     /// The environments the clones are made in, on the same store.
     pub environments: crate::EnvironmentFixture,
     pub clones: Arc<EngineClones>,
@@ -181,7 +181,7 @@ impl RunningClones {
     {
         let directory = tempfile::tempdir().expect("directory");
         let service = Arc::new(
-            flotilla_schema_sqlite::stream::Service::open(
+            flotilla_engine_store::stream::Service::open(
                 &directory.path().join("decided.sqlite"),
                 home,
                 flotilla_provisioning::stored::decided_registry().expect("registry"),
@@ -194,7 +194,7 @@ impl RunningClones {
     }
 
     /// [`Self::start`] over a store already open, such as a daemon's own, at its home.
-    pub fn over_service<R>(service: Arc<flotilla_schema_sqlite::stream::Service>, runtime: Arc<R>) -> Self
+    pub fn over_service<R>(service: Arc<flotilla_engine_store::stream::Service>, runtime: Arc<R>) -> Self
     where
         R: flotilla_provisioning::reconcilers::CloneRuntime + 'static,
     {

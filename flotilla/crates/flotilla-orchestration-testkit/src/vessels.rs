@@ -4,9 +4,9 @@
 use std::sync::Arc;
 
 use flotilla_crew::reconcilers::vessel::{ConvoyVesselWake, VesselPlanning};
+use flotilla_engine_store::stream::Service;
 use flotilla_provisioning::engine::{controller::Controller, vessel_actuator::VesselActuator, Lifecycles};
 use flotilla_resources::{account_access::AccountRecords, lifecycle_reads::LifecycleReads};
-use flotilla_schema_sqlite::stream::Service;
 use flotilla_state_machines::machines::vessel::VesselKind;
 use tokio::task::JoinHandle;
 

@@ -9,6 +9,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use flotilla_engine_store::stream::{CommitListener, Service};
 use flotilla_protocol::LifecycleReading;
 use flotilla_provisioning::{
     engine::{controller::Controller, vessel_actuator::VesselActuator},
@@ -21,7 +22,6 @@ use flotilla_resources::{
     vessel_records::{VesselLaunchRequest, VesselRecords},
     EnvironmentSpec, HostDirectEnvironmentSpec,
 };
-use flotilla_schema_sqlite::stream::{CommitListener, Service};
 use flotilla_store_testkit::PausedClock;
 use tokio::sync::Notify;
 
@@ -79,7 +79,7 @@ impl World {
         let commits = Arc::new(Notify::new());
         let listener: Arc<CommitListener> = {
             let commits = Arc::clone(&commits);
-            Arc::new(move |_: &flotilla_schema_sqlite::stream::Committed<'_>| commits.notify_waiters())
+            Arc::new(move |_: &flotilla_engine_store::stream::Committed<'_>| commits.notify_waiters())
         };
         service.on_commit(Arc::downgrade(&listener));
         let vessels = VesselsFixture::over_service(&service);

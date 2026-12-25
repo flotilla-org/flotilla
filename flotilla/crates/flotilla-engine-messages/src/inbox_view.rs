@@ -15,6 +15,7 @@ use std::{
 
 use async_trait::async_trait;
 use flotilla_address::{Address, Kind as AddressKind};
+use flotilla_engine_store::store::StoreError;
 use flotilla_engine_store::{
     views::{Found, ViewRead, Views},
     watch::EngineWatch,
@@ -27,7 +28,6 @@ use flotilla_resources::{
     lifecycle_reads::LifecycleReads,
 };
 use flotilla_schema::{CreatedAt, Describe, Described, Kind, KindCode, RowWriter, TableSet};
-use flotilla_schema_sqlite::StoreError;
 use flotilla_state_machines::{
     machines::{
         agent_session::{AgentSession, AgentSessionSpec},

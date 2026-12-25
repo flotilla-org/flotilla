@@ -10,6 +10,7 @@ mod home;
 pub use counted::KeyedGets;
 use counted::{Meter, WithConvoys};
 use flotilla_engine_convoys::{convoy_engine::ConvoyEngine, convoy_records::EngineConvoyRecords, convoys::Convoys};
+use flotilla_engine_store::stream::Service;
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
     convoy::engine::{split_launch, EngineConvoyPath, SettlementEvidence, VerdictScope},
@@ -18,7 +19,6 @@ use flotilla_resources::{
     lifecycle_reads::LifecycleReads,
     AdmissionDocument, Clock, ConvoySpec, CrewSource, CrewSpec, Selector, VesselRequirement, WorkflowSnapshot,
 };
-use flotilla_schema_sqlite::stream::Service;
 pub use home::EngineHome;
 
 /// One home's engine Convoy path; a decided store it opened lives as long as this value.

@@ -2,8 +2,8 @@
 
 use std::sync::{Mutex, OnceLock};
 
+use flotilla_engine_store::store::Store;
 use flotilla_schema::KindRegistry;
-use flotilla_schema_sqlite::Store;
 use rusqlite::{ffi, Connection};
 
 /// The production kinds and an empty store holding their schema, prepared on first use.
@@ -17,7 +17,7 @@ fn template() -> &'static Template {
     TEMPLATE.get_or_init(|| {
         let kinds = flotilla_provisioning::stored::production_kinds().expect("registry");
         // Opening writes the schema and nothing of its home, so any home serves.
-        let store = Store::open(Connection::open_in_memory().expect("memory"), "template", kinds.clone()).expect("template store");
+        let store = Store::in_memory("template", kinds.clone()).expect("template store");
         Template { kinds, connection: Mutex::new(store.into_connection()) }
     })
 }

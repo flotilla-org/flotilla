@@ -62,7 +62,7 @@ fn failure(error: Failure, encoding: Encoding) -> Response {
 fn params(query: Option<String>) -> Vec<(String, String)> {
     url::form_urlencoded::parse(query.as_deref().unwrap_or("").as_bytes()).into_owned().collect()
 }
-pub(super) fn store(state: &super::HttpRouter) -> Option<std::sync::Arc<flotilla_schema_sqlite::stream::Service>> {
+pub(super) fn store(state: &super::HttpRouter) -> Option<std::sync::Arc<flotilla_engine_store::stream::Service>> {
     state.table_store.clone().or_else(|| state.daemon.as_ref().map(|daemon| daemon.decided_store()))
 }
 pub(super) async fn list(

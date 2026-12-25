@@ -30,7 +30,8 @@ fn predate(conn: &Connection) {
 
 // Behaviour (ADR 0047 N→N+1): a convoy and a lease the previous generation wrote open and decode
 // under this build, which adds the column and the table: the lease reads no realisation, the
-// convoy holds no branches, and both read back as written.
+// convoy holds no branches, and both read back as written. Inspected before it is opened, it reads
+// the same, and is left as it was.
 #[hegel::test]
 fn a_store_the_previous_generation_wrote_opens_and_decodes(tc: hegel::TestCase) {
     let convoy = fixtures::convoy::generate(&tc, Pick::Draw);
@@ -41,18 +42,32 @@ fn a_store_the_previous_generation_wrote_opens_and_decodes(tc: hegel::TestCase) 
     let vessel =
         vessel.clone().with_spec(flotilla_state_machines::machines::vessel::VesselSpec { realisation: None, ..vessel.spec().clone() });
 
-    let mut store = Store::open(Connection::open_in_memory().expect("SQLite"), HOME, fixtures::registry()).expect("store");
+    let dir = tempfile::tempdir().expect("directory");
+    let path = dir.path().join("decided.sqlite");
+    let mut store = Store::open(Connection::open(&path).expect("SQLite"), HOME, fixtures::registry()).expect("store");
     let mut write = store.write().expect("write");
     let convoy_stamp = write.insert(convoy.name(), &convoy, &fixtures::origin()).expect("convoy");
     let vessel_stamp = write.insert(vessel.name(), &vessel, &fixtures::origin()).expect("vessel");
     write.commit().expect("commit");
     let conn = store.into_connection();
     predate(&conn);
+    drop(conn);
+    let before = std::fs::read(&path).expect("the store's file");
 
-    let mut store = Store::open(conn, HOME, fixtures::registry()).expect("the previous generation's store opens");
+    let mut inspected = Store::inspect(&path, fixtures::registry()).expect("the previous generation's store inspects");
+    let mut read = inspected.read().expect("read");
+    let inspected_convoy = read.load::<Resource<Convoy>>(convoy_stamp.id).expect("load").expect("kept").value;
+    let inspected_vessel = read.load::<Resource<Vessel>>(vessel_stamp.id).expect("load").expect("kept").value;
+    drop(read);
+    drop(inspected);
+    assert_eq!(std::fs::read(&path).expect("the store's file"), before);
+
+    let mut store =
+        Store::open(Connection::open(&path).expect("SQLite"), HOME, fixtures::registry()).expect("the previous generation's store opens");
     let mut read = store.read().expect("read");
     let loaded_convoy = read.load::<Resource<Convoy>>(convoy_stamp.id).expect("load").expect("kept").value;
     let loaded_vessel = read.load::<Resource<Vessel>>(vessel_stamp.id).expect("load").expect("kept").value;
+    assert_eq!((inspected_convoy.spec(), inspected_vessel.spec()), (loaded_convoy.spec(), loaded_vessel.spec()));
     assert_eq!(loaded_convoy.spec(), convoy.stamped(None, convoy_stamp.version).spec());
     assert_eq!(loaded_vessel.spec(), vessel.stamped(None, vessel_stamp.version).spec());
     assert!(loaded_convoy.spec().branches.is_empty());

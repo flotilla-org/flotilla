@@ -19,14 +19,13 @@ use flotilla_state_machines::{
     },
     Home, Ref, Resource,
 };
-use rusqlite::Connection;
 
 const HOME: &str = "alpha";
 const DROPPED_AT: Timestamp = Timestamp(50);
 const GRACE: i64 = 10 * 60 * 1_000_000;
 
 fn store(home: &str) -> Store {
-    Store::open(Connection::open_in_memory().expect("SQLite"), home, registry().expect("registry")).expect("store")
+    Store::in_memory(home, registry().expect("registry")).expect("store")
 }
 
 fn inbox() -> Address {

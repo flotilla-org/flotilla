@@ -12,9 +12,7 @@ use std::{
 async fn retired_seats_keep_their_names_and_replicas_follow_seat_edges() {
     let name = "project:flotilla/convoy:governor";
     let address: Address = name.parse().unwrap();
-    let store = Arc::new(StoreHandle::new(
-        Store::open(rusqlite::Connection::open_in_memory().unwrap(), "home", convoy_registry().unwrap()).unwrap(),
-    ));
+    let store = Arc::new(StoreHandle::new(Store::in_memory("home", convoy_registry().unwrap()).unwrap()));
     let home = Home::<Convoy, _>::with_log("home", StoreLog::new(Arc::clone(&store))).unwrap();
     let project: Address = "project:flotilla".parse().unwrap();
     let authority = Ref::new("ensure");
@@ -128,7 +126,7 @@ async fn retired_seats_keep_their_names_and_replicas_follow_seat_edges() {
         assert_eq!(&loaded.value, &*held);
         let changes = read.changes(id, 0, 100).unwrap();
         let headers = read.changes_of(&changes).unwrap();
-        let mut replica = Store::open(rusqlite::Connection::open_in_memory().unwrap(), "replica", convoy_registry().unwrap()).unwrap();
+        let mut replica = Store::in_memory("replica", convoy_registry().unwrap()).unwrap();
         let mut write = replica.write().unwrap();
         // Each entry's change first, as the stream sends it (#4024).
         headers.iter().for_each(|header| write.record_change(header).unwrap());
