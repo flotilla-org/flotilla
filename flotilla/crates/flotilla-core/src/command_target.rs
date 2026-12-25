@@ -120,7 +120,7 @@ impl InProcessDaemon {
             | A::RepositoryRemoteRemove { .. } => TargetReason::RecordHome,
             // The verb route finds its subjects' home and calls that home with it.
             A::InvokeVerb { .. } => TargetReason::LocalMutation,
-            A::QueryCrewCapabilities { .. } => TargetReason::CrewSessionHome,
+            A::QueryCrewCapabilities { .. } | A::CrewStart { .. } => TargetReason::CrewSessionHome,
             A::ArchiveSession { .. } => TargetReason::CrewSessionHome,
             A::QueryHostList { .. }
             | A::QueryExplainProject { .. }
@@ -195,6 +195,7 @@ impl InProcessDaemon {
             A::QueryCrewCapabilities { context } => {
                 off_frame(|| self.crew_session_home(context)).await.map_err(TargetError::CrewSessionHome)?
             }
+            A::CrewStart { context } => self.crew_vessel_home(context).map_err(TargetError::CrewSessionHome)?,
             A::ArchiveSession { session_id } => {
                 if let Some(origin) = self.session_origin(session_id).map_err(TargetError::CrewSessionHome)? {
                     TargetHost::Node(origin)

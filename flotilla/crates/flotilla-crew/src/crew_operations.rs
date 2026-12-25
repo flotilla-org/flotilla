@@ -348,6 +348,7 @@ impl CrewOperations {
             A::CrewHandoff { context, target, message, carries, reassign } => {
                 self.handoff(context, target, message, carries.clone(), reassign).await?;
             }
+            A::CrewStart { context } => self.crew.start_crew(context, &self.catalog).await?,
             A::CrewPromise { context, operation } => self.crew.promise(context, operation.clone()).await?,
             A::CrewComplete { context, message, disposition } => {
                 return self.complete(context, message.clone(), disposition.clone(), caller).await;

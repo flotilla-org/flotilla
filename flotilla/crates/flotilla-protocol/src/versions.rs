@@ -78,6 +78,10 @@ pub fn agree_api_version(stated: &str, group: &str) -> Result<u32, String> {
         .map_err(|refusal| refusal.to_string())
 }
 
+/// The version of [`Interface::Hosts`] from which a host serves
+/// [`CommandAction::CrewStart`](crate::CommandAction::CrewStart).
+pub const HOSTS_START_CREW: u32 = 24;
+
 /// An interface between builds. Each declares its range here, and nowhere else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Interface {
@@ -98,7 +102,7 @@ impl Interface {
     pub const fn range(self) -> VersionRange {
         match self {
             Interface::ClientSocket => VersionRange::new(23, 23),
-            Interface::Hosts => VersionRange::new(23, 23),
+            Interface::Hosts => VersionRange::new(23, HOSTS_START_CREW),
             Interface::Vessel => VersionRange::new(22, 22),
             Interface::ResourceApi => VersionRange::new(1, api_number(RESOURCE_API_VERSION)),
         }

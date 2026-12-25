@@ -1233,6 +1233,13 @@ pub enum CommandAction {
         #[serde(default)]
         reassign: Vec<String>,
     },
+    /// Starts the crew member `context` names aboard its vessel, or its next launch where the last
+    /// ended; one already running is left as it is. A convoy's home asks it of the home the vessel's
+    /// sessions are held at, before work handed to that crew member can reach it (#5558). Served
+    /// from hosts interface version [`HOSTS_START_CREW`](crate::versions::HOSTS_START_CREW).
+    CrewStart {
+        context: CrewCommandContext,
+    },
     CrewPromise {
         context: CrewCommandContext,
         operation: CrewPromiseOperation,
@@ -1630,6 +1637,7 @@ impl Command {
             CommandAction::ConvoyResume { .. } => "Resuming convoy crew...",
             CommandAction::ConvoyWithdrawPendingBrief { .. } => "Withdrawing pending convoy brief...",
             CommandAction::CrewHandoff { .. } => "Handing off to crew member...",
+            CommandAction::CrewStart { .. } => "Starting crew member...",
             CommandAction::CrewPromise { .. } => "Updating crew promises...",
             CommandAction::CrewComplete { .. } => "Forcing crew completion...",
             CommandAction::CrewFail { .. } => "Failing crew work...",

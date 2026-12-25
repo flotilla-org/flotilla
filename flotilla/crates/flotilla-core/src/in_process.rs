@@ -4943,6 +4943,14 @@ impl InProcessDaemon {
         Ok(origin.map_or(crate::command_target::TargetHost::Local, crate::command_target::TargetHost::Node))
     }
 
+    /// Where the vessel of the crew member `context` names runs, its session started or not.
+    pub fn crew_vessel_home(&self, context: &CrewCommandContext) -> Result<crate::command_target::TargetHost, String> {
+        let vessel = context.vessel_ref.as_deref().ok_or("starting a crew member requires its vessel")?;
+        let held = self.lifecycle_reads().vessels()?.find(vessel)?.ok_or_else(|| format!("vessel `{vessel}` is not held here"))?;
+        let home = NodeId::new(held.home);
+        Ok(if home == self.node_id { crate::command_target::TargetHost::Local } else { crate::command_target::TargetHost::Node(home) })
+    }
+
     pub async fn set_session_capability_source(&self, source: Arc<dyn flotilla_capability_contract::SessionCapabilitySource>) {
         *self.crew.capability_source().write().await = Some(source);
     }
@@ -5809,6 +5817,7 @@ impl InProcessDaemon {
             }
             CommandAction::Refresh { repo: None } => return boxed_action!(executor.execute_action_refresh_all(id, &command)),
             CommandAction::CrewHandoff { .. }
+            | CommandAction::CrewStart { .. }
             | CommandAction::ConvoyResume { .. }
             | CommandAction::ConvoyWithdrawPendingBrief { .. }
             | CommandAction::CrewPromise { .. }
@@ -6427,6 +6436,36 @@ impl flotilla_crew::leaf_engine::ResourceIntentPublisher for HomeMessages {
             }
         };
         Ok((ResourceRef::new(flotilla_resources::api_version(MESSAGE_PATHS), "Message", &namespace, &admitted.record), Some(admitted.home)))
+    }
+
+    async fn message_home(self: Arc<Self>, namespace: &str, document: serde_json::Value) -> Result<Option<String>, String> {
+        let daemon = self.0.upgrade().ok_or("the daemon is shutting down")?;
+        let apply = CommandAction::ResourceApply { namespace: namespace.to_owned(), document };
+        Ok(daemon.resource_mutation_origin(&apply).await?.map(|home| home.to_string()))
+    }
+
+    async fn start_crew(self: Arc<Self>, home: &str, context: CrewCommandContext) -> Result<(), String> {
+        use crate::owner_calls::Called;
+        let daemon = self.0.upgrade().ok_or("the daemon is shutting down")?;
+        let role = context.role.clone().unwrap_or_default();
+        let host = daemon.home_named(home).await;
+        let versions = daemon.home_hosts_versions(home).await;
+        if versions.is_some_and(|theirs| theirs.current < flotilla_protocol::versions::HOSTS_START_CREW) {
+            return Err(format!(
+                "crew `{role}` runs on {host}, whose flotilla is too old to start it for another host: update flotilla on {host}, then try again"
+            ));
+        }
+        let command = Command::builder().action(CommandAction::CrewStart { context }).build();
+        let call = flotilla_protocol::call::CommandCall { command, on_behalf_of: None };
+        let reason = match daemon.owner_calls()?.call(home, call, &mut |_| {}).await {
+            Called::Answered(value, _) => match *value {
+                CommandValue::Ok => return Ok(()),
+                CommandValue::Error { message } => message,
+                value => format!("unexpected answer: {value:?}"),
+            },
+            Called::Unreachable(reason) | Called::Incompatible(reason) | Called::Refused(reason) | Called::Lost(reason) => reason,
+        };
+        Err(format!("crew `{role}` could not be started on {host}: {reason}"))
     }
 }
 

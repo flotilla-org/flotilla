@@ -49,7 +49,7 @@ use tokio::sync::{Mutex, RwLock};
 use tracing::warn;
 
 use crate::ports::WorkCredentialReconciler;
-use crate::reconcilers::vessel::{feeder_choice, feeder_name};
+use crate::reconcilers::vessel::{feeder_choice, feeder_name, FeederChoice};
 use flotilla_agent::adapter::CrewBriefTemplateResolver;
 
 use crate::crew_capabilities::{credential_references, session_card, CapabilityCardTracker, CardRecords};
@@ -178,6 +178,46 @@ struct ResolvedCrewContext {
     vessel: String,
     caller_role: String,
     caller_session: Option<CrewSession>,
+}
+
+/// The crew member a handoff gives work to, as its convoy's workflow declares it.
+struct HandoffTarget<'a> {
+    role: &'a str,
+    process: &'a flotilla_resources::CrewSpec,
+    selector: &'a flotilla_resources::Selector,
+    prompt: Option<&'a str>,
+    brief_template: Option<&'a str>,
+    /// The vessel it is aboard.
+    task: &'a flotilla_resources::VesselRequirement,
+    repository_refs: Vec<RepositoryKey>,
+}
+
+impl<'a> HandoffTarget<'a> {
+    fn of(convoy: &'a ConvoyRead, vessel: &str, role: &str) -> Result<Self, String> {
+        let task = convoy
+            .workflow()
+            .vessels
+            .iter()
+            .find(|candidate| candidate.name == vessel)
+            .ok_or_else(|| format!("vessel `{vessel}` is missing from convoy `{}`", convoy.name()))?;
+        let process = task.crew.iter().find(|process| process.role == role).ok_or_else(|| crew_handoff_address_error(role, vessel))?;
+        let CrewSource::Agent { selector, prompt, brief_template } = &process.source else {
+            return Err(format!("crew target `{role}` is a tool process and cannot receive a handoff"));
+        };
+        let repository_refs = task
+            .repository_refs
+            .clone()
+            .unwrap_or_else(|| convoy.launch.admission.repositories.iter().map(|repository| repository.repo_ref.clone()).collect());
+        Ok(Self {
+            role: &process.role,
+            process,
+            selector,
+            prompt: prompt.as_deref(),
+            brief_template: brief_template.as_deref(),
+            task,
+            repository_refs,
+        })
+    }
 }
 
 /// Where a handoff starts its target's terminal: where its vessel's crew already runs.
@@ -1585,24 +1625,10 @@ impl CrewService {
             return Ok(());
         }
         let target = target_role;
-        let task = convoy
-            .workflow()
-            .vessels
-            .iter()
-            .find(|vessel| vessel.name == context.vessel)
-            .ok_or_else(|| format!("vessel `{}` is missing from convoy `{}`", context.vessel, context.convoy))?;
-        let process = task
-            .crew
-            .iter()
-            .find(|process| process.role == target && target != context.caller_role)
-            .ok_or_else(|| crew_handoff_address_error(target, &context.vessel))?;
-        let CrewSource::Agent { selector, prompt, brief_template } = &process.source else {
-            return Err(format!("crew target `{target}` is a tool process and cannot receive a handoff"));
-        };
-        let repository_refs = task
-            .repository_refs
-            .clone()
-            .unwrap_or_else(|| convoy.launch.admission.repositories.iter().map(|repository| repository.repo_ref.clone()).collect());
+        if target == context.caller_role {
+            return Err(crew_handoff_address_error(target, &context.vessel));
+        }
+        let crew = HandoffTarget::of(&convoy, &context.vessel, target)?;
         // The turn as a refusal reports it: the handoff's sender is told, through its seat.
         let refused = CrewTurnIntent::builder()
             .namespace(context.namespace.clone())
@@ -1634,11 +1660,38 @@ impl CrewService {
         );
         intent.references = carries;
         let message_name = intent_record_name(&intent, &format!("handoff:{}", uuid::Uuid::new_v4()));
+        let choice = feeder_choice(crew.process)?;
+        let session_name =
+            if choice.is_some() { feeder_name(&context.vessel_ref, target) } else { terminal_session_name(&context.vessel_ref, target) };
+        let target_session = crew_sessions::get(self.lifecycle_reads.as_ref(), &session_name)?;
+        let anchor_session = if target_session.is_none() { self.handoff_anchor_session(&context)? } else { None };
+        // Its vessel's sessions are held at another home, which alone can start or wake it there.
+        if let Some(home) = self.vessel_away(&context.vessel_ref, target_session.as_ref().or(anchor_session.as_ref()))? {
+            if target_session.as_ref().is_some_and(|session| session.state() == CrewState::Failed) {
+                let reason = format!("crew target `{target}` failed provisioning and cannot be revived");
+                return Err(self.refuse_undeliverable(&refused, reason).await);
+            }
+            let engine = self.deciding(&convoy)?;
+            // Started before its turn is admitted: the turn is admitted at that home, where this
+            // one could not withdraw it.
+            self.start_away(&home, &context.namespace, &convoy, &context.vessel, target, target_session.as_ref())
+                .instrument(tracing::info_span!("crew_handoff.start_away", %home))
+                .await?;
+            self.publish_message_intent(&context.namespace, &message_name, &intent)
+                .instrument(tracing::info_span!("crew_handoff.publish"))
+                .await?;
+            let reopened = self.note(&context.convoy, &NotePatch::HandOff { vessel: context.vessel.clone(), role: target.to_string() })?;
+            if reopened.is_over() {
+                return Err(format!("convoy `{}` became terminal during crew handoff", context.convoy));
+            }
+            let moved = engine.reassign(&convoy.launch, (&context.vessel, &context.caller_role), (&context.vessel, target), reassign).await;
+            return moved.map_err(|error| self.restore_crew_work_after_delivery_failure(&convoy, error));
+        }
         // A target fed to Fearnought is its vessel's feeder: one not running is started as its seat
         // starts it, in the environment and workspace its vessel's other launches run in.
-        if let Some(choice) = feeder_choice(process)? {
+        if let Some(choice) = choice {
             let feeders = self.lifecycle_reads.feeders()?;
-            let name = feeder_name(&context.vessel_ref, target);
+            let name = session_name;
             let newest = feeders.get(&name)?;
             // A launch it gave up is not revived by a handoff, as a terminal's is not.
             if newest.as_ref().is_some_and(|launch| {
@@ -1651,40 +1704,7 @@ impl CrewService {
                 return Err(self.refuse_undeliverable(&refused, reason).await);
             }
             let running = newest.is_some_and(|launch| !launch.reading.ended());
-            let launch = if running {
-                None
-            } else {
-                let aboard = crew_sessions::launches_aboard(self.lifecycle_reads.as_ref(), &context.vessel_ref)?;
-                let (environment, cwd) = aboard
-                    .iter()
-                    .find(|launch| !launch.reading().ended())
-                    .map(|launch| (launch.environment().to_owned(), launch.cwd().to_owned()))
-                    .ok_or_else(|| format!("vessel `{}` has no active session to anchor the handoff", context.vessel_ref))?;
-                let brief = self
-                    .handoff_brief(
-                        catalog,
-                        &context,
-                        &convoy,
-                        target,
-                        (prompt.as_deref(), brief_template.as_deref()),
-                        task,
-                        &repository_refs,
-                        &cwd,
-                    )
-                    .await?;
-                Some(FeederLaunchRequest {
-                    process: name,
-                    environment,
-                    vessel: context.vessel_ref.clone(),
-                    role: target.to_owned(),
-                    cwd,
-                    harness: choice.harness,
-                    model: choice.model,
-                    shape: choice.shape,
-                    effort: None,
-                    brief,
-                })
-            };
+            let launch = if running { None } else { Some(self.feeder_launch(catalog, &context, &convoy, &crew, choice, name).await?) };
             let engine = self.deciding(&convoy)?;
             // Admit the turn before reopening its recipient, as for a terminal (#3894).
             self.publish_message_intent(&context.namespace, &message_name, &intent)
@@ -1703,41 +1723,19 @@ impl CrewService {
             .await;
             if handed_off.is_err() {
                 self.restore_notes(&convoy);
-                if let Err(error) = self.message_primitives().withdraw(&context.namespace, &receiver, &message_name, &context.convoy).await
-                {
-                    tracing::warn!(convoy = %context.convoy, message_name = %message_name, %error, "a failed handoff's admitted turn was not withdrawn");
-                }
+                self.withdraw_undelivered(&context.namespace, &receiver, &message_name, &context.convoy).await;
             }
             return handed_off;
         }
-        let terminal_name = terminal_session_name(&context.vessel_ref, target);
-        let target_session = crew_sessions::get(self.lifecycle_reads.as_ref(), &terminal_name)?;
+        let terminal_name = session_name;
         if target_session.as_ref().is_some_and(|session| session.state() == CrewState::Failed) {
             let reason = format!("crew target `{target}` failed provisioning and cannot be revived");
             return Err(self.refuse_undeliverable(&refused, reason).await);
         }
         let anchor = if target_session.is_none() {
-            let source = if let Some(caller) = context.caller_session.as_ref() {
-                crew_sessions::get(self.lifecycle_reads.as_ref(), caller.name())?
-                    .ok_or_else(|| ResourceError::not_found(caller.name()).to_string())?
-            } else {
-                crew_sessions::of_vessel(self.lifecycle_reads.as_ref(), &context.vessel_ref)?
-                    .into_iter()
-                    .min_by_key(|session| !session.here())
-                    .ok_or_else(|| format!("vessel `{}` has no active session to anchor the handoff", context.vessel_ref))?
-            };
-            if let Some(origin_root) = source.origin() {
-                return Err(format!(
-                    "handoff target has no session on {}; its anchor session belongs to origin {origin_root}; create the target there",
-                    self.host_name
-                ));
-            }
-            let (pool, env) = match source.terminal() {
-                Some(terminal) => (terminal.launch.pool.clone(), terminal.launch.env.clone()),
-                // A fed anchor runs in no pool: its vessel's placement names the one its terminals run in.
-                None => (self.placed_pool(&context.namespace, &convoy, &context.vessel).await?, Default::default()),
-            };
-            Some(HandoffAnchor { environment: source.environment().to_owned(), cwd: source.cwd().to_owned(), pool, env })
+            let source =
+                anchor_session.ok_or_else(|| format!("vessel `{}` has no active session to anchor the handoff", context.vessel_ref))?;
+            Some(self.handoff_anchor(&context.namespace, &convoy, &context.vessel, &source).await?)
         } else {
             None
         };
@@ -1771,15 +1769,6 @@ impl CrewService {
             if reopened.is_over() {
                 return Err(format!("convoy `{}` became terminal during crew handoff", context.convoy));
             }
-            if target_session.as_ref().is_some_and(|session| !session.here()) {
-                if let Err(error) = move_named().await {
-                    return Err(self.restore_crew_work_after_delivery_failure(&convoy, error));
-                }
-                return match send().await {
-                    Ok(_) => Ok(()),
-                    Err(error) => Err(self.restore_crew_work_after_delivery_failure(&convoy, error)),
-                };
-            }
             self.reconcile_or_restore_crew_work(&context.namespace, &environment_ref, &convoy)
                 .instrument(tracing::info_span!("crew_handoff.stage_credentials"))
                 .await?;
@@ -1801,45 +1790,7 @@ impl CrewService {
                     },
                     None => {
                         let anchor = anchor.ok_or_else(|| format!("crew target `{target}` disappeared during credential staging"))?;
-                        let brief = self
-                            .handoff_brief(
-                                catalog,
-                                &context,
-                                &convoy,
-                                target,
-                                (prompt.as_deref(), brief_template.as_deref()),
-                                task,
-                                &repository_refs,
-                                &anchor.cwd,
-                            )
-                            .await?;
-                        // The vessel may have requested the target meanwhile: a launch it gave up
-                        // is not revived by a handoff.
-                        if let Some(current) = self.terminals()?.get(&terminal_name, None)? {
-                            if matches!(
-                                current.reading,
-                                flotilla_protocol::LifecycleReading::Failed { .. } | flotilla_protocol::LifecycleReading::GaveUp { .. }
-                            ) {
-                                return Err(format!("crew target `{target}` failed provisioning and cannot be revived"));
-                            }
-                        }
-                        // Its credentials are delivered at launch from the vessel's requirement.
-                        let _ = task;
-                        self.terminals()?.request(TerminalLaunchRequest {
-                            session: terminal_name.clone(),
-                            environment: anchor.environment,
-                            vessel: Some(context.vessel_ref.clone()),
-                            role: target.to_string(),
-                            pool: anchor.pool,
-                            cwd: anchor.cwd,
-                            env: anchor.env,
-                            source: TerminalLaunchSource::Agent {
-                                capability: selector.capability.clone(),
-                                adapter: selector.adapter.clone(),
-                                model: selector.model.clone(),
-                                brief,
-                            },
-                        })?;
+                        self.request_terminal(catalog, &context, &convoy, &crew, anchor).await?;
                         send().await.map(|_| ())
                     }
                 }
@@ -1854,11 +1805,214 @@ impl CrewService {
         }
         .await;
         if handed_off.is_err() {
-            if let Err(error) = self.message_primitives().withdraw(&context.namespace, &receiver, &message_name, &context.convoy).await {
-                tracing::warn!(convoy = %context.convoy, message_name = %message_name, %error, "a failed handoff's admitted turn was not withdrawn");
-            }
+            self.withdraw_undelivered(&context.namespace, &receiver, &message_name, &context.convoy).await;
         }
         handed_off
+    }
+
+    /// Withdraws the turn a failed handoff admitted, so no orphan turn reaches, or holds, its
+    /// recipient.
+    async fn withdraw_undelivered(&self, namespace: &str, receiver: &str, message_name: &str, convoy: &str) {
+        if let Err(error) = self.message_primitives().withdraw(namespace, receiver, message_name, convoy).await {
+            tracing::warn!(%convoy, %message_name, %error, "a failed handoff's admitted turn was not withdrawn");
+        }
+    }
+
+    /// The session a handoff from `context` starts its target beside: the caller's own, else one
+    /// aboard its vessel, this home's first.
+    fn handoff_anchor_session(&self, context: &ResolvedCrewContext) -> Result<Option<CrewSession>, String> {
+        if let Some(caller) = context.caller_session.as_ref() {
+            return crew_sessions::get(self.lifecycle_reads.as_ref(), caller.name());
+        }
+        Ok(crew_sessions::of_vessel(self.lifecycle_reads.as_ref(), &context.vessel_ref)?.into_iter().min_by_key(|session| !session.here()))
+    }
+
+    /// The other home that holds the sessions of vessel launch `vessel`, none where this one does:
+    /// where `session` of it is held, else, with none read here yet, the vessel's own home.
+    fn vessel_away(&self, vessel: &str, session: Option<&CrewSession>) -> Result<Option<String>, String> {
+        if let Some(session) = session {
+            return Ok(session.origin().map(str::to_owned));
+        }
+        let home = self.vessel(vessel)?.home;
+        Ok((home != self.lifecycle_reads.convoys()?.home()).then_some(home))
+    }
+
+    /// Where a target's terminal starts beside `source`, a session aboard work `work` here.
+    async fn handoff_anchor(
+        &self,
+        namespace: &str,
+        convoy: &ConvoyRead,
+        work: &str,
+        source: &CrewSession,
+    ) -> Result<HandoffAnchor, String> {
+        let (pool, env) = match source.terminal() {
+            Some(terminal) => (terminal.launch.pool.clone(), terminal.launch.env.clone()),
+            // A fed anchor runs in no pool: its vessel's placement names the one its terminals run in.
+            None => (self.placed_pool(namespace, convoy, work).await?, Default::default()),
+        };
+        Ok(HandoffAnchor { environment: source.environment().to_owned(), cwd: source.cwd().to_owned(), pool, env })
+    }
+
+    /// What starts `crew` as feeder `process`, in the environment and workspace its vessel's other
+    /// launches run in.
+    async fn feeder_launch(
+        &self,
+        catalog: &CascadeCatalog,
+        context: &ResolvedCrewContext,
+        convoy: &ConvoyRead,
+        crew: &HandoffTarget<'_>,
+        choice: FeederChoice,
+        process: String,
+    ) -> Result<FeederLaunchRequest, String> {
+        let aboard = crew_sessions::launches_aboard(self.lifecycle_reads.as_ref(), &context.vessel_ref)?;
+        let (environment, cwd) = aboard
+            .iter()
+            .find(|launch| !launch.reading().ended())
+            .map(|launch| (launch.environment().to_owned(), launch.cwd().to_owned()))
+            .ok_or_else(|| format!("vessel `{}` has no active session to anchor the handoff", context.vessel_ref))?;
+        let brief = self.handoff_brief(catalog, context, convoy, crew, &cwd).await?;
+        Ok(FeederLaunchRequest {
+            process,
+            environment,
+            vessel: context.vessel_ref.clone(),
+            role: crew.role.to_owned(),
+            cwd,
+            harness: choice.harness,
+            model: choice.model,
+            shape: choice.shape,
+            effort: None,
+            brief,
+        })
+    }
+
+    /// Requests `crew`'s terminal at `anchor`.
+    async fn request_terminal(
+        &self,
+        catalog: &CascadeCatalog,
+        context: &ResolvedCrewContext,
+        convoy: &ConvoyRead,
+        crew: &HandoffTarget<'_>,
+        anchor: HandoffAnchor,
+    ) -> Result<(), String> {
+        let session = terminal_session_name(&context.vessel_ref, crew.role);
+        let brief = self.handoff_brief(catalog, context, convoy, crew, &anchor.cwd).await?;
+        // The vessel may have requested the target meanwhile: a launch it gave up is not revived
+        // by a handoff.
+        if let Some(current) = self.terminals()?.get(&session, None)? {
+            if matches!(
+                current.reading,
+                flotilla_protocol::LifecycleReading::Failed { .. } | flotilla_protocol::LifecycleReading::GaveUp { .. }
+            ) {
+                return Err(format!("crew target `{}` failed provisioning and cannot be revived", crew.role));
+            }
+        }
+        // Its credentials are delivered at launch from the vessel's requirement.
+        self.terminals()?
+            .request(TerminalLaunchRequest {
+                session,
+                environment: anchor.environment,
+                vessel: Some(context.vessel_ref.clone()),
+                role: crew.role.to_owned(),
+                pool: anchor.pool,
+                cwd: anchor.cwd,
+                env: anchor.env,
+                source: TerminalLaunchSource::Agent {
+                    capability: crew.selector.capability.clone(),
+                    adapter: crew.selector.adapter.clone(),
+                    model: crew.selector.model.clone(),
+                    brief,
+                },
+            })
+            .map(drop)
+    }
+
+    /// Has the crew member in `role` of work `work` running at `home`, which holds its vessel's
+    /// sessions, so that it takes a turn sent to it; `session` is its session as read here.
+    ///
+    /// Nothing is asked where it runs already, nor where its vessel starts it unasked. A vessel
+    /// starts its eager role while that role's work is open. Any other role is wanted running by
+    /// what the convoy's home notes of it, which no other home reads, so its vessel would never
+    /// start it (#5558).
+    async fn start_away(
+        &self,
+        home: &str,
+        namespace: &str,
+        convoy: &ConvoyRead,
+        work: &str,
+        role: &str,
+        session: Option<&CrewSession>,
+    ) -> Result<(), String> {
+        if session.is_some_and(|session| matches!(session.state(), CrewState::Running | CrewState::Starting)) {
+            return Ok(());
+        }
+        let open = convoy
+            .seat(work, role)
+            .is_none_or(|seat| matches!(seat.phase, CrewWorkPhase::Pending | CrewWorkPhase::Working | CrewWorkPhase::Interrupted));
+        let requirement = convoy.workflow().vessels.iter().find(|vessel| vessel.name == work);
+        if open && requirement.is_some_and(|vessel| vessel.eagerly_started_roles().contains(role)) {
+            return Ok(());
+        }
+        let vessel = match session.and_then(CrewSession::holder) {
+            Some(holder) => holder.name.clone(),
+            None => {
+                let launches = self.lifecycle_reads.vessels()?.of_convoy(convoy.name())?;
+                let aboard = launches.into_iter().filter(|vessel| vessel.home == home && vessel.work() == work);
+                let newest = aboard.max_by_key(|vessel| (vessel.requested_at, vessel.launch_number()));
+                newest
+                    .map(|vessel| vessel.name)
+                    .ok_or_else(|| format!("crew `{work}/{role}` cannot start yet: its vessel has not launched"))?
+            }
+        };
+        let context = CrewCommandContext::builder()
+            .namespace(namespace.to_owned())
+            .convoy(convoy.name().to_owned())
+            .vessel_ref(vessel)
+            .role(role.to_owned())
+            .build();
+        self.publisher()?.start_crew(home, context).await
+    }
+
+    /// Starts the crew member `requested` names aboard its vessel, whose sessions this home holds,
+    /// or its next launch where the last ended. One running is left as it is, so asking again
+    /// changes nothing. The convoy, and what its home notes of the crew member, may be another's.
+    #[tracing::instrument(name = "crew_start", skip_all)]
+    pub async fn start_crew(&self, requested: &CrewCommandContext, catalog: &CascadeCatalog) -> Result<(), String> {
+        let context = self.resolve_crew_context(requested).await?;
+        let convoy = self.convoy(&context.convoy)?;
+        if convoy.is_over() {
+            return Err(format!("convoy `{}` is terminal and starts no crew", context.convoy));
+        }
+        let role = context.caller_role.as_str();
+        let crew = HandoffTarget::of(&convoy, &context.vessel, role)?;
+        let choice = feeder_choice(crew.process)?;
+        let name = if choice.is_some() { feeder_name(&context.vessel_ref, role) } else { terminal_session_name(&context.vessel_ref, role) };
+        let aboard = || crew_sessions::of_vessel(self.lifecycle_reads.as_ref(), &context.vessel_ref);
+        if let Some(session) = aboard()?.into_iter().find(|session| session.here() && session.name() == name) {
+            return match session.state() {
+                CrewState::Running | CrewState::Starting => Ok(()),
+                CrewState::Failed => Err(format!("crew target `{role}` failed provisioning and cannot be revived")),
+                CrewState::Stopped | CrewState::Lost => {
+                    self.reconcile_resumed_work_credentials(&context.namespace, session.environment()).await?;
+                    self.restart_session(&session)
+                }
+            };
+        }
+        let source = aboard()?
+            .into_iter()
+            .filter(CrewSession::here)
+            .min_by_key(|session| !session.is_running())
+            .ok_or_else(|| format!("vessel `{}` has no active session to anchor the handoff", context.vessel_ref))?;
+        self.reconcile_resumed_work_credentials(&context.namespace, source.environment()).await?;
+        match choice {
+            Some(choice) => {
+                let request = self.feeder_launch(catalog, &context, &convoy, &crew, choice, name).await?;
+                self.lifecycle_reads.feeders()?.request(request).map(drop)
+            }
+            None => {
+                let anchor = self.handoff_anchor(&context.namespace, &convoy, &context.vessel, &source).await?;
+                self.request_terminal(catalog, &context, &convoy, &crew, anchor).await
+            }
+        }
     }
 
     /// The terminal pool of the kind work `work` of `convoy` was placed on.
@@ -1868,20 +2022,17 @@ impl CrewService {
         Ok(kind.object.spec.pool)
     }
 
-    /// The brief of handoff target `target` aboard `context`'s vessel, its workspace `cwd`: its
+    /// The brief of handoff target `crew` aboard `context`'s vessel, its workspace `cwd`: its
     /// brief artifact's digest where a writer stores briefs, else its body.
-    #[allow(clippy::too_many_arguments)]
     async fn handoff_brief(
         &self,
         catalog: &CascadeCatalog,
         context: &ResolvedCrewContext,
         convoy: &ConvoyRead,
-        target: &str,
-        (prompt, brief_template): (Option<&str>, Option<&str>),
-        task: &flotilla_resources::VesselRequirement,
-        repository_refs: &[RepositoryKey],
+        crew: &HandoffTarget<'_>,
         cwd: &str,
     ) -> Result<TerminalBrief, String> {
+        let HandoffTarget { role: target, prompt, brief_template, task, repository_refs, .. } = crew;
         let current_convoy = self.convoy(&context.convoy)?;
         let current = self.crew_state(context, &current_convoy).await?;
         let repo_roots = crew_brief_repo_roots(self.lifecycle_reads.as_ref(), convoy, repository_refs);
@@ -1892,14 +2043,14 @@ impl CrewService {
             }
         }
         let mut render_options = CrewBriefTemplateResolver::with_config_dir(self.config.base_path().as_path())
-            .render_options_with_fork_stance(brief_template, Some(&convoy.launch.project), repo_roots, fork_stance);
+            .render_options_with_fork_stance(*brief_template, Some(&convoy.launch.project), repo_roots, fork_stance);
         render_options.apply_cascade(convoy.workflow().cascade.as_deref(), target);
         render_options.has_credential_scope = !task.credential_scopes.is_empty();
         let address = crew_role_address(&convoy.launch.project, &context.convoy, &context.vessel, target);
         let book = flotilla_messaging::crew_address_book(self.lifecycle_reads.as_ref(), catalog, &context.namespace, &address)
             .await
             .map_err(|error| error.to_string())?;
-        let mut brief = handoff_crew_brief(context, convoy, target, prompt, &current.members, task, &render_options, Some(cwd), &book)?;
+        let mut brief = handoff_crew_brief(context, convoy, target, *prompt, &current.members, task, &render_options, Some(cwd), &book)?;
         if let Some(writer) = self.brief_artifact_writer.read().await.clone() {
             let subject = format!("{}/handoff/{}", context.convoy, uuid::Uuid::new_v4().simple());
             brief.artifact_digest = Some(
@@ -2303,7 +2454,13 @@ impl CrewService {
             return Ok(ConvoyResumeOutcome::Informational);
         }
         if !session.here() {
-            if let Err(error) = self.publish_message_intent(namespace, &message_name, &resume_intent).await {
+            let delivered = async {
+                if let Some(home) = session.origin() {
+                    self.start_away(home, namespace, convoy, vessel, role, Some(&session)).await?;
+                }
+                self.publish_message_intent(namespace, &message_name, &resume_intent).await
+            };
+            if let Err(error) = delivered.await {
                 return Err(self.restore_crew_work_after_delivery_failure(convoy, error));
             }
             return Ok(ConvoyResumeOutcome::Queued { displaced, waiting: None });
@@ -2745,8 +2902,21 @@ impl CrewService {
         turn: &CrewTurn,
         activation: &mut Option<TurnActivation>,
     ) -> Result<(), String> {
-        let CrewTurn { target, name, holder, .. } = turn;
+        let CrewTurn { target, name, holder, intent, .. } = turn;
         if target.here && (holder.is_some() || request.source == "handoff") {
+            // Its vessel's home where that is another: it starts there before its turn is admitted.
+            let away = match holder {
+                Some(holder) => holder.origin().map(str::to_owned),
+                None => {
+                    let here = self.lifecycle_reads.convoys()?.home();
+                    let home =
+                        self.publisher()?.message_home(&request.namespace, message_document(&request.namespace, name, intent)).await?;
+                    home.filter(|home| home != here)
+                }
+            };
+            if let Some(home) = away {
+                self.start_away(&home, &request.namespace, target, &request.vessel, &request.role, holder.as_ref()).await?;
+            }
             let reopened = self.note(
                 &request.convoy,
                 &NotePatch::ResumeCrewWork {
