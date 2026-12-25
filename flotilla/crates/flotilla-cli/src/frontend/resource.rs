@@ -1,16 +1,16 @@
-use std::sync::Arc;
-
 use color_eyre::Result;
 use flotilla_config::ConfigStore;
 use flotilla_protocol::{commands::CommandValue, output::OutputFormat, Command, CommandAction};
 
-use crate::cli::args::{Cli, DomainCommand, ResourceSubCommand, ResourceWatchArgs};
+use crate::cli::{
+    args::{Cli, DomainCommand, ResourceSubCommand},
+    retired,
+};
 
 use super::connection::{connect_daemon, reset_sigpipe};
-use super::manifest::run_manifest_resolution;
 use super::targets::{
     complete_command_convoy, inject_repo_context, resolve_command_repositories, resolve_environment_target, resolve_host_target,
-    resolve_optional_host_node, set_context_repo,
+    set_context_repo,
 };
 
 pub use crate::frontend::artifact::run_artifact_command;
@@ -76,261 +76,11 @@ pub fn exit_command_error(message: String, format: OutputFormat) -> ! {
     std::process::exit(1);
 }
 
-fn charter_record_explanation(object: &serde_json::Value) -> serde_json::Value {
-    let annotations = &object["metadata"]["annotations"];
-    serde_json::json!({
-        "kind": object["kind"], "namespace": object["metadata"]["namespace"], "name": object["metadata"]["name"],
-        "charter": {
-            "source": annotations["flotilla.work/manifest-source"].as_str()
-                .or_else(|| annotations["flotilla.work/source-repository"].as_str()),
-            "path": annotations["flotilla.work/manifest-path"].as_str()
-                .or_else(|| annotations["flotilla.work/source-entry-path"].as_str()),
-            "revision": annotations["flotilla.work/manifest-revision"].as_str()
-                .or_else(|| annotations["flotilla.work/source-commit"].as_str()),
-            "root": annotations["flotilla.work/manifest-reconciler-root"],
-            "verification_inputs": annotations[flotilla_charter::ops_entry::VERIFICATION_PROVENANCE_ANNOTATION].as_str()
-                .and_then(|encoded| serde_json::from_str::<serde_json::Value>(encoded).ok()),
-        },
-    })
-}
-
-pub async fn run_resource_command(cli: &Cli, command: ResourceSubCommand, format: OutputFormat) -> Result<()> {
-    reset_sigpipe();
-    let explain = matches!(&command, ResourceSubCommand::Explain(_));
+/// `flotilla resource`: only `validate` is left, which the host CLI hands to its daemon's binary.
+pub fn run_resource_command(command: ResourceSubCommand, format: OutputFormat) -> Result<()> {
     match command {
         ResourceSubCommand::Validate(_) => Err(color_eyre::eyre::eyre!("resource validation requires the host CLI")),
-        ResourceSubCommand::List(args) => {
-            let node_id = resolve_optional_host_node(cli, args.host.as_deref()).await?;
-            let daemon = connect_daemon(cli).await?;
-            let mut response = flotilla_client::resource::ResourceClient::new(Arc::clone(&daemon))
-                .list(
-                    flotilla_client::resource::ResourceListRequest::builder()
-                        .kind(args.kind.clone())
-                        .namespace(args.namespace.clone())
-                        .maybe_node_id(node_id.clone())
-                        .include_replicas(args.include_replicas || !args.local_only)
-                        .build(),
-                )
-                .await
-                .map_err(|e| color_eyre::eyre::eyre!(e))?;
-            if let Some(project) = args.project.as_deref() {
-                let kind = response.plural.as_str();
-                if kind != "convoys" {
-                    return Err(color_eyre::eyre::eyre!("--project is unsupported for resource kind `{kind}`"));
-                }
-                response
-                    .records
-                    .retain(|record| record.object.as_ref().is_some_and(|object| object["spec"]["project_ref"].as_str() == Some(project)));
-            }
-            print_resource_read(response)
-        }
-        ResourceSubCommand::Get(args) | ResourceSubCommand::Explain(args) => {
-            let node_id = resolve_optional_host_node(cli, args.host.as_deref()).await?;
-            let daemon = connect_daemon(cli).await?;
-            let response = flotilla_client::resource::ResourceClient::new(Arc::clone(&daemon))
-                .get(
-                    flotilla_client::resource::ResourceGetRequest::builder()
-                        .kind(args.kind)
-                        .name(args.name)
-                        .namespace(args.namespace)
-                        .maybe_node_id(node_id.clone())
-                        .build(),
-                )
-                .await
-                .map_err(|e| color_eyre::eyre::eyre!(e))?;
-            if explain {
-                let explanations: Vec<_> =
-                    response.records.iter().filter_map(|record| record.object.as_ref()).map(charter_record_explanation).collect();
-                if format == OutputFormat::Json {
-                    println!("{}", flotilla_protocol::output::json_pretty(&explanations));
-                } else {
-                    for explanation in explanations {
-                        println!("{}", flotilla_protocol::output::json_pretty(&explanation));
-                    }
-                }
-                Ok(())
-            } else {
-                print_resource_read(response)
-            }
-        }
-        ResourceSubCommand::ReconcileNow(args) => {
-            run_control_command(
-                cli,
-                Command {
-                    node_id: None,
-                    provisioning_target: None,
-                    context_repo: None,
-                    action: CommandAction::ResourceReconcileNow { namespace: args.namespace, kind: args.kind, name: args.name },
-                },
-                format,
-            )
-            .await
-        }
-        ResourceSubCommand::Apply(args) => {
-            let node_id = resolve_optional_host_node(cli, args.host.as_deref()).await?;
-            let raw = std::fs::read_to_string(&args.file)
-                .map_err(|error| color_eyre::eyre::eyre!("read resource document {}: {error}", args.file.display()))?;
-            let document: serde_json::Value = serde_yml::from_str(&raw)
-                .map_err(|error| color_eyre::eyre::eyre!("parse resource document {}: {error}", args.file.display()))?;
-            run_control_command(
-                cli,
-                Command {
-                    node_id,
-                    provisioning_target: None,
-                    context_repo: None,
-                    action: CommandAction::ResourceApply { namespace: args.namespace, document },
-                },
-                format,
-            )
-            .await
-        }
-        ResourceSubCommand::Sync(args) => run_manifest_resolution(cli, args, flotilla_protocol::ManifestResolution::Sync, format).await,
-        ResourceSubCommand::Adopt(args) => run_manifest_resolution(cli, args, flotilla_protocol::ManifestResolution::Adopt, format).await,
-        ResourceSubCommand::PatchStatus(args) => {
-            let node_id = resolve_optional_host_node(cli, args.host.as_deref()).await?;
-            let raw = std::fs::read_to_string(&args.file)
-                .map_err(|error| color_eyre::eyre::eyre!("read status document {}: {error}", args.file.display()))?;
-            let status: serde_json::Value = serde_yml::from_str(&raw)
-                .map_err(|error| color_eyre::eyre::eyre!("parse status document {}: {error}", args.file.display()))?;
-            run_control_command(
-                cli,
-                Command {
-                    node_id,
-                    provisioning_target: None,
-                    context_repo: None,
-                    action: CommandAction::ResourceStatusPatch { namespace: args.namespace, kind: args.kind, name: args.name, status },
-                },
-                format,
-            )
-            .await
-        }
-        ResourceSubCommand::Delete(args) => {
-            let node_id = resolve_optional_host_node(cli, args.host.as_deref()).await?;
-            run_control_command(
-                cli,
-                Command {
-                    node_id,
-                    provisioning_target: None,
-                    context_repo: None,
-                    action: CommandAction::ResourceDelete {
-                        namespace: args.namespace,
-                        kind: args.kind,
-                        name: args.name,
-                        replica_origin: args.replica.map(flotilla_protocol::NodeId::new),
-                    },
-                },
-                format,
-            )
-            .await
-        }
-        ResourceSubCommand::RemoveRemote(args) => {
-            let node_id = resolve_optional_host_node(cli, args.host.as_deref()).await?;
-            run_control_command(
-                cli,
-                Command {
-                    node_id,
-                    provisioning_target: None,
-                    context_repo: None,
-                    action: CommandAction::RepositoryRemoteRemove { namespace: args.namespace, name: args.name, remote: args.remote },
-                },
-                format,
-            )
-            .await
-        }
-        ResourceSubCommand::DedupSweep(args) => {
-            let daemon = connect_daemon(cli).await?;
-            let report = flotilla_client::resource::ResourceClient::new(daemon)
-                .dedup_single_home_records(&args.namespace)
-                .await
-                .map_err(color_eyre::eyre::Report::msg)?;
-            match format {
-                OutputFormat::Json => println!(
-                    "{}",
-                    flotilla_protocol::output::json_pretty(&serde_json::json!({
-                        "inspected_roots": report.inspected_roots,
-                        "duplicate_records": report.duplicate_records,
-                        "deletions": report.deletions.iter().map(|deletion| serde_json::json!({
-                            "kind": deletion.kind,
-                            "name": deletion.name,
-                            "deleted_root": deletion.deleted_root,
-                            "home_root": deletion.home_root,
-                        })).collect::<Vec<_>>(),
-                    }))
-                ),
-                OutputFormat::Human => {
-                    println!(
-                        "inspected {} roots; found {} duplicated records; deleted {} non-home copies",
-                        report.inspected_roots,
-                        report.duplicate_records,
-                        report.deletions.len()
-                    );
-                    for deletion in report.deletions {
-                        println!(
-                            "deleted {}/{} from root {} (home: {})",
-                            deletion.kind, deletion.name, deletion.deleted_root, deletion.home_root
-                        );
-                    }
-                }
-            }
-            Ok(())
-        }
-        ResourceSubCommand::Watch(args) => run_resource_watch(cli, args, format).await,
-    }
-}
-
-fn print_resource_read(response: flotilla_protocol::ResourceReadEnvelope) -> Result<()> {
-    let value = serde_json::to_value(response).map_err(|error| color_eyre::eyre::eyre!("encode resource read: {error}"))?;
-    println!("{}", format_resource_value(&value));
-    Ok(())
-}
-
-fn format_resource_value(value: &serde_json::Value) -> String {
-    // Resource JSON is an editable document in both modes. Display labels must
-    // never replace canonical references or other stored values (#2803).
-    flotilla_protocol::output::json_pretty(value)
-}
-
-async fn run_resource_watch(cli: &Cli, args: ResourceWatchArgs, format: OutputFormat) -> Result<()> {
-    reset_sigpipe();
-    let node_id = resolve_optional_host_node(cli, args.host.as_deref()).await?;
-    let daemon = connect_daemon(cli).await?;
-    let client = flotilla_client::resource::ResourceClient::new(daemon);
-    let mut watch = client
-        .watch(
-            flotilla_client::resource::ResourceWatchRequest::builder()
-                .kind(args.kind)
-                .namespace(args.namespace)
-                .maybe_name(args.name)
-                .maybe_node_id(node_id)
-                .include_replicas(args.include_replicas)
-                .maybe_cursor(args.from_cursor)
-                .build(),
-        )
-        .await
-        .map_err(|e| color_eyre::eyre::eyre!(e))?;
-
-    loop {
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {
-                watch.cancel().await.map_err(|e| color_eyre::eyre::eyre!(e))?;
-                return Ok(());
-            }
-            event = watch.next() => {
-                match event.map_err(|e| color_eyre::eyre::eyre!(e))? {
-                    Some(response) => print_resource_watch_event(&response, format),
-                    None => return Ok(()),
-                }
-            }
-        }
-    }
-}
-
-fn print_resource_watch_event(response: &flotilla_protocol::ResourceReadEnvelope, format: OutputFormat) {
-    match format {
-        OutputFormat::Json => println!("{}", flotilla_protocol::output::json_line(response)),
-        OutputFormat::Human => {
-            println!("{}", flotilla_protocol::output::json_pretty(response));
-        }
+        ResourceSubCommand::Retired(args) => exit_command_error(retired::refusal(&args), format),
     }
 }
 
@@ -435,9 +185,6 @@ pub async fn dispatch(resolved: flotilla_commands::Resolved, cli: &Cli, format: 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::cli::args::SubCommand;
-
-    use clap::Parser;
     #[cfg(unix)]
     use flotilla_protocol::{HostName, NodeId};
     #[test]
@@ -456,25 +203,6 @@ mod tests {
                 attach,
                 "{format:?} {terminal} {asked:?} {configured}"
             );
-        }
-    }
-
-    // Glue: resource explain projects applier-owned provenance from both
-    // authored record formats and parses with the same addressing as get.
-    #[test]
-    fn resource_explain_reports_charter_revision() {
-        let cli = Cli::try_parse_from(["flotilla", "resource", "explain", "projects", "app"]).expect("explain parses");
-        assert!(matches!(cli.command, Some(SubCommand::Resource { command: ResourceSubCommand::Explain(_) })));
-        for (source, path, revision) in
-            [("manifest-source", "manifest-path", "manifest-revision"), ("source-repository", "source-entry-path", "source-commit")]
-        {
-            let annotations = serde_json::json!({ format!("flotilla.work/{source}"): "repo", format!("flotilla.work/{path}"): "input.yaml", format!("flotilla.work/{revision}"): "commit-123" });
-            let explanation = super::charter_record_explanation(
-                &serde_json::json!({ "kind": "Project", "metadata": { "name": "app", "namespace": "flotilla", "annotations": annotations }}),
-            );
-            assert_eq!(explanation["charter"]["revision"], "commit-123");
-            assert_eq!(explanation["charter"]["path"], "input.yaml");
-            assert_eq!(explanation["charter"]["source"], "repo");
         }
     }
 
@@ -501,11 +229,7 @@ mod tests {
             .expect("resource get");
         let CommandValue::ResourceRead(response) = result else { panic!("resource read: {result:?}") };
         let value = serde_json::to_value(response).expect("read envelope");
-        let output = super::format_resource_value(&value);
-        let rendered: serde_json::Value = serde_yml::from_str(&output).expect("parse CLI get output");
-        // All fields, including metadata, status and nested references, stay canonical.
-        assert_eq!(rendered, value);
-        let object = &rendered["records"][0]["object"];
+        let object = &value["records"][0]["object"];
         serde_json::json!({
             "apiVersion": object["apiVersion"], "kind": object["kind"],
             "metadata": { "name": object["metadata"]["name"], "namespace": object["metadata"]["namespace"] },
@@ -520,7 +244,7 @@ mod tests {
         document: serde_json::Value,
     ) -> CommandValue {
         use flotilla_protocol::{Command, CommandAction, DaemonEvent};
-        // Match resource apply's file parser: JSON is decoded through serde_yml.
+        // Match manifest apply's file parser: JSON is decoded through serde_yml.
         let raw = serde_json::to_string(&document).expect("doc.json");
         let document = serde_yml::from_str(&raw).expect("CLI apply file parser");
         let mut events = daemon.subscribe();
@@ -532,7 +256,7 @@ mod tests {
                     .build(),
             )
             .await
-            .expect("dispatch resource apply");
+            .expect("dispatch manifest apply");
         tokio::time::timeout(std::time::Duration::from_secs(30), async {
             loop {
                 if let DaemonEvent::CommandFinished { command_id, result, .. } = events.recv().await.expect("command event") {
@@ -546,8 +270,8 @@ mod tests {
         .expect("apply result")
     }
 
-    // #2803: get output is an editable resource document, applied to the store it was read
-    // from, locally and routed.
+    // #2803: a record's document as read is one `manifest apply` takes, applied to the store it was
+    // read from, locally and routed.
     #[cfg(unix)]
     async fn fulfilment_kind_cli_apply_scenario(target: u8) {
         use std::sync::Arc;

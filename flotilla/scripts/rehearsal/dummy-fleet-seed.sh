@@ -6,7 +6,7 @@
 #
 # The documents come from `dummy-fleet-catalog` (crate flotilla-dummy-fleet),
 # the catalog the test harnesses apply. They are applied in order with
-# `flotilla resource apply --file`, then the script waits until the Repository
+# `flotilla manifest apply --file`, then the script waits until the Repository
 # has a default branch and the Host reports the dummy harness for
 # `dummy-crews`; admission needs both.
 #
@@ -69,13 +69,17 @@ cli() {
 }
 
 if [[ -z $host_ref ]]; then
-  hosts=$(cli resource list Host --local-only) || die "could not list this daemon's Host resource"
-  host_ref=$(python3 -c '
+  hosts=$(cli host list) || die "could not list this daemon's hosts"
+  local_host=$(python3 -c '
 import json, sys
-names = [r["object"]["metadata"]["name"] for r in json.load(sys.stdin)["records"] if r.get("object")]
+names = [host["host"] for host in json.load(sys.stdin)["hosts"] if host["is_local"]]
 if len(names) != 1:
     sys.exit("expected one local Host, found %d: %s" % (len(names), ", ".join(names)))
-print(names[0])' <<<"$hosts") || die "could not tell the local Host's name; pass --host-ref NAME"
+print(names[0])' <<<"$hosts") || die "could not tell which host is this one; pass --host-ref NAME"
+  status=$(cli host "$local_host" status) || die "could not read host $local_host"
+  host_ref=$(python3 -c '
+import json, sys
+print(json.load(sys.stdin)["environment_id"].removeprefix("host:"))' <<<"$status") || die "could not tell the local Host's name; pass --host-ref NAME"
 fi
 
 if [[ -z $out_dir ]]; then out_dir=$(mktemp -d "${TMPDIR:-/tmp}/dummy-fleet-catalog.XXXXXX"); fi
@@ -97,7 +101,7 @@ for document in "${documents[@]}"; do
 import json, sys
 document = json.load(open(sys.argv[1]))
 print(document["kind"], document["metadata"]["name"])' "$document")
-  cli resource apply --file "$document" >/dev/null || die "applying $kind $name ($document) failed"
+  cli manifest apply --file "$document" >/dev/null || die "applying $kind $name ($document) failed"
   echo "applied $kind $name"
   if [[ $kind == Repository ]]; then repository=$name; fi
 done
@@ -105,23 +109,18 @@ done
 
 # Prints what is still missing; nothing when the host can admit dummy convoys.
 missing() {
-  local repo host
-  repo=$(cli resource get Repository "$repository" 2>/dev/null) || repo='{"records":[]}'
-  host=$(cli resource get Host "$host_ref" 2>/dev/null) || host='{"records":[]}'
+  local repo harnesses
+  # A repository may be recorded at another home of the fleet; the host reports its own harnesses.
+  repo=$(cli table repository --where "resource.name==$repository" 2>/dev/null) || repo='[]'
+  harnesses=$(cli table host_observation_facts_harnesses --where "resource.name==$host_ref" 2>/dev/null) || harnesses='[]'
   python3 -c '
 import json, sys
-def status(text):
-    for record in json.loads(text).get("records", []):
-        if record.get("object"):
-            return record["object"].get("status") or {}
-    return {}
 missing = []
-if not status(sys.argv[1]).get("default_branch"):
-    missing.append("Repository %s has no status.default_branch" % sys.argv[3])
-facts = (status(sys.argv[2]).get("fulfilment_facts") or {}).get("dummy-crews") or {}
-if "dummy" not in (facts.get("harnesses") or {}):
+if not any(row["default_branch"] for row in json.loads(sys.argv[1])):
+    missing.append("Repository %s has no default branch" % sys.argv[3])
+if not any((row["facts_key"], row["key"]) == ("dummy-crews", "dummy") for row in json.loads(sys.argv[2])):
     missing.append("Host %s does not report the dummy harness for dummy-crews" % sys.argv[4])
-print("; ".join(missing))' "$repo" "$host" "$repository" "$host_ref"
+print("; ".join(missing))' "$repo" "$harnesses" "$repository" "$host_ref"
 }
 
 deadline=$((SECONDS + wait_secs))

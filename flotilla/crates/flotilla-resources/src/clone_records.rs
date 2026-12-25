@@ -3,7 +3,7 @@
 //!
 //! A clone is one repository cloned once into one environment, shared by the checkouts made from
 //! it. Each try at it is a launch of its own (`clone-<key>#<n>`): a launch that ended (given up,
-//! lost) is never revived. A new request, or `reconcile-now clone`, on an ended clone starts its
+//! lost) is never revived. A new request, or `flotilla reconcile clone`, on an ended clone starts its
 //! next launch, and each checkout names the launch it was made from. Nothing here is stored in
 //! this shape.
 
@@ -81,7 +81,7 @@ pub fn clone_name(repository: &RepositorySpec, environment: &str) -> Result<Stri
     Ok(format!("clone-{}", repository.clone_key(environment)?))
 }
 
-/// What a `reconcile-now` of a clone did.
+/// What a `flotilla reconcile` of a clone did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CloneRenewal {
     /// Its latest launch had ended; this launch was requested after it.

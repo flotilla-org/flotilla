@@ -71,7 +71,7 @@ async fn the_resource_commands_refuse_the_lifecycle_kinds_naming_their_tables() 
         }
         other => panic!("not refused: {other:?}"),
     };
-    // The clone's verb, though, is not a read: `reconcile-now` still renews it, found at this home.
+    // The clone's verb, though, is not a read: `flotilla reconcile` still renews it, found at this home.
     let clone = held[0].1.clone();
     let renewed =
         daemon.execute(CommandAction::ResourceReconcileNow { namespace: "flotilla".into(), kind: "clone".into(), name: clone }).await;

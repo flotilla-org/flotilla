@@ -1,6 +1,5 @@
 """Real-boundary regressions for the multi-host wedge family."""
 
-import json
 import os
 import subprocess
 from pathlib import Path
@@ -8,11 +7,14 @@ from pathlib import Path
 import pytest
 
 from conftest import (
+    apply_manifest,
     compose,
     docker_exec,
     flotilla_json,
+    home_of,
     start_daemon,
     stop_daemon,
+    table,
     wait_for,
 )
 
@@ -30,53 +32,32 @@ def peer_status():
     return flotilla_json("node-a", "host node-b status")
 
 
-def listed_objects(response: dict) -> list[dict]:
-    return [
-        record["object"]
-        for record in response["records"]
-        if record.get("object") is not None
-    ]
-
-
-def replicated_peer_host() -> dict:
+def peer_generation() -> str:
+    """The daemon generation node-b's own Host record at node-a names: each start writes a new one."""
     peer = peer_status()
-    peer_node_id = peer["node"]["node_id"]
-    peer_host_id = peer["environment_id"].removeprefix("host:")
-    listed = flotilla_json(
-        "node-a", "resource list hosts --include-replicas"
-    )
-    for item in listed_objects(listed):
-        annotations = item["metadata"].get("annotations", {})
-        if (
-            item["metadata"]["name"] == peer_host_id
-            and peer_node_id in annotations.values()
-        ):
-            return item
-    raise LookupError(
-        f"no replicated Host from peer {peer_node_id}: "
-        f"{json.dumps(listed, indent=2)}"
+    home, host = peer["node"]["node_id"], peer["environment_id"].removeprefix("host:")
+    rows = table("node-a", "host_observation")
+    return next(
+        row["daemon_generation"]
+        for row in rows
+        if (row["resource.home"], row["resource.name"]) == (home, host)
     )
 
 
-def replicated_host_by_identity(name: str, origin: str) -> dict:
-    listed = flotilla_json(
-        "node-a", "resource list hosts --include-replicas"
+def write_at_peer(name: str):
+    """Write a record at node-b, and wait for it to arrive at node-a from node-b's home."""
+    home = home_of("node-b")
+    apply_manifest("node-b", "Project", name, {
+        "display_name": name, "default_workflow_ref": "none", "repositories": []})
+    wait_for(
+        lambda: any(
+            (row["resource.home"], row["resource.name"]) == (home, name)
+            for row in table("node-a", "project")
+        ),
+        f"node-b's write {name} arrives at node-a",
+        timeout=30,
+        interval=0.5,
     )
-    for item in listed_objects(listed):
-        annotations = item["metadata"].get("annotations", {})
-        if (
-            item["metadata"]["name"] == name
-            and origin in annotations.values()
-        ):
-            return item
-    raise LookupError(
-        f"replicated Host {name} from {origin} disappeared: "
-        f"{json.dumps(listed, indent=2)}"
-    )
-
-
-def heartbeat_at() -> str:
-    return replicated_peer_host()["status"]["heartbeat_at"]
 
 
 def wait_linked():
@@ -147,7 +128,7 @@ def test_00_key_refresh_preserves_published_keys(tmp_path, read_fails):
 def test_01_one_sided_daemon_restart_recovers(topology):
     """#992: a restarted node-b is followed again through its front door, and its writes reach
     node-a."""
-    initial_heartbeat = heartbeat_at()
+    initial_generation = peer_generation()
 
     stop_daemon("node-b")
     start_daemon("node-b")
@@ -161,38 +142,24 @@ def test_01_one_sided_daemon_restart_recovers(topology):
     )
     wait_linked()
     wait_for(
-        lambda: heartbeat_at() > initial_heartbeat,
-        "restarted node-b heartbeat replicates to node-a",
+        lambda: peer_generation() != initial_generation,
+        "what the restarted node-b writes of itself replicates to node-a",
         timeout=30,
         interval=0.5,
     )
-
-    resumed_heartbeat = heartbeat_at()
-    wait_for(
-        lambda: heartbeat_at() > resumed_heartbeat,
-        "periodic node-b heartbeats continue after restart",
-        timeout=40,
-        interval=1.0,
-    )
+    # Two writes, the second made once the first has arrived: node-a goes on following.
+    write_at_peer("after-restart")
+    write_at_peer("still-followed")
 
 
 def test_05_stopped_host_becomes_not_ready(topology):
     """#976: TTL expires honestly."""
-    remote_host = replicated_peer_host()
-    host_id = remote_host["metadata"]["name"]
-    origin = next(
-        value
-        for key, value in remote_host["metadata"]["annotations"].items()
-        if key.endswith("/origin-root")
-    )
     result = compose("stop", "node-b")
     assert result.returncode == 0, result.stderr
 
     wait_for(
-        lambda: replicated_host_by_identity(
-            host_id, origin
-        )["status"]["ready"] is False,
-        "node-b Host replica becomes not-ready after heartbeat TTL",
+        lambda: not peer_entry()["linked"] and peer_entry()["staleness"] == "stale",
+        "node-a holds no link to node-b, and its Host is stale after the heartbeat TTL",
         timeout=70,
         interval=1.0,
     )

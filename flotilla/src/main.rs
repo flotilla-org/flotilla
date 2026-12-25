@@ -17,8 +17,8 @@ use cli::{
     query_installer_health, run_artifact_command, run_attach, run_complete, run_completions, run_control_command, run_daemon,
     run_daemon_bridge, run_daemon_dev_mode, run_daemon_stop, run_domain_command, run_ensure_command, run_fleet_health, run_fleet_list,
     run_fleet_use, run_fleets, run_hook, run_hooks_command, run_image_command, run_logs, run_manifest_command, run_mcp_command,
-    run_resource_command, run_status, run_store_command, run_table_command, run_tui, run_verb_command, run_wait, run_watch,
-    run_web_command,
+    run_reconcile_command, run_resource_command, run_status, run_store_command, run_table_command, run_tui, run_verb_command, run_wait,
+    run_watch, run_web_command,
 };
 
 // Parsing and dispatch run in sequence rather than nested: clap's derived
@@ -156,8 +156,9 @@ async fn run_command(mut cli: Cli, mut command: Option<SubCommand>, format: Outp
         Some(SubCommand::Table(args)) => run_table_command(&cli, args).await,
         Some(SubCommand::Mcp(args)) => run_mcp_command(&cli, args),
         Some(SubCommand::Tui(_)) => run_tui(),
-        Some(SubCommand::Resource { command }) => run_resource_command(&cli, command, format).await,
+        Some(SubCommand::Resource { command }) => run_resource_command(&cli, command, format),
         Some(SubCommand::Manifest { command }) => run_manifest_command(&cli, command, format).await,
+        Some(SubCommand::Reconcile(args)) => run_reconcile_command(&cli, args, format).await,
         Some(SubCommand::Artifact { command }) => run_artifact_command(&cli, command, format).await,
         Some(SubCommand::Store(args)) => run_store_command(&cli, args),
         Some(SubCommand::Archive { command }) => flotilla_cli::frontend::archive::run_archive_command(&cli, command, format).await,

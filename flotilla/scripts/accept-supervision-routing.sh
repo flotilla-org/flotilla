@@ -19,5 +19,5 @@ print(json.dumps(book, indent=2))
 PY
 if [[ ${3:-} == --stall ]]; then
     flotilla crew stall --crew-id "$crew_id" --reason decision --message 'Disposable convoy: supervision routing acceptance'
-    flotilla --json resource list Message
+    flotilla --json table message
 fi

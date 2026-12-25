@@ -2,7 +2,7 @@
 
 use std::{collections::BTreeMap, path::PathBuf, process::Command};
 
-use flotilla_fake_forge::seed::{seed_from_repository_records, Seed};
+use flotilla_fake_forge::seed::{seed_from_repository_rows, Seed};
 use hegel::generators as gs;
 use serde_json::{json, Value};
 
@@ -28,29 +28,29 @@ fn corpus() -> PathBuf {
 }
 
 fn repository(service: &str, full_name: &str, default_branch: Option<&str>) -> Value {
-    let mut record = json!({
-        "apiVersion": "flotilla.work/v1",
-        "kind": "Repository",
-        "metadata": {"name": format!("repo-{full_name}")},
+    json!({
+        "resource.name": format!("repo-{full_name}"),
         "spec": {"identity": {"kind": "remote", "canonical_remote": format!("{service}/{full_name}")},
                  "forge": {"service_url": service, "repository": full_name}},
-    });
-    if let Some(branch) = default_branch {
-        record["status"] = json!({"default_branch": branch});
-    }
-    record
+        "default_branch": default_branch,
+    })
+}
+
+/// Stored Repository `record` as the `repository` table's row of it. The corpus keeps no names.
+fn row(record: &Value) -> Value {
+    json!({ "resource.name": "stored", "spec": record["spec"], "default_branch": record["status"]["default_branch"] })
 }
 
 // Behaviour (#3374): the seed comes from the copied stores' real Repository
-// records. Over the stored-record corpus every github.com repository appears
-// once, with the default branch its status reports. Records naming a forge
-// with no mount are reported as skipped. The corpus keeps one record per
+// records, as their table's rows. Over the stored-record corpus every
+// github.com repository appears once, with the default branch its row reports.
+// Rows naming a forge with no mount are reported as skipped. The corpus keeps one record per
 // shape, so merging replicas is the generated test's below.
 #[test]
 fn the_stored_corpus_seeds_each_github_repository_once() {
-    let records: Value = serde_json::from_str(&std::fs::read_to_string(corpus()).expect("corpus")).expect("JSON");
-    let objects = records.as_array().expect("array of records");
-    let generated = seed_from_repository_records(std::slice::from_ref(&records), &mounts()).expect("seed");
+    let records: Vec<Value> = serde_json::from_str(&std::fs::read_to_string(corpus()).expect("corpus")).expect("JSON");
+    let objects: Vec<_> = records.iter().map(row).collect();
+    let generated = seed_from_repository_rows(&[Value::Array(objects.clone())], &mounts()).expect("seed");
     let github = &generated.seed.forges["github"].repositories;
     let expected: std::collections::BTreeSet<String> = objects
         .iter()
@@ -69,7 +69,7 @@ fn the_stored_corpus_seeds_each_github_repository_once() {
                     .as_str()
                     .is_some_and(|name| name.eq_ignore_ascii_case(&format!("{}/{}", repository.owner, repository.name)))
             })
-            .find_map(|record| record["status"]["default_branch"].as_str());
+            .find_map(|record| record["default_branch"].as_str());
         assert_eq!(repository.default_branch, reported.unwrap_or("main"));
     }
     // Skipped repositories are reported once each, however many replicas name them.
@@ -88,7 +88,7 @@ fn the_stored_corpus_seeds_each_github_repository_once() {
 // across hosts' listings does not change which repositories are seeded.
 // The generator draws 1..=12 records over two mapped forges and one unmapped,
 // three names in varying case, with and without default branches, split
-// across one or two input listings in envelope or array form.
+// across one or two input listings.
 #[hegel::test]
 fn generated_listings_seed_each_mapped_repository_once(tc: hegel::TestCase) {
     let services = ["https://github.com", "https://forgejo.lab.example/", "https://other.example"];
@@ -105,18 +105,10 @@ fn generated_listings_seed_each_mapped_repository_once(tc: hegel::TestCase) {
         })
         .collect();
     let split = tc.draw(gs::integers::<usize>().min_value(0).max_value(count));
-    let envelope = tc.draw(gs::booleans());
-    let wrap = |records: &[Value]| {
-        if envelope {
-            json!({"records": records.iter().map(|object| json!({"type": "object", "object": object})).collect::<Vec<_>>()})
-        } else {
-            Value::Array(records.to_vec())
-        }
-    };
-    let inputs = [wrap(&records[..split]), wrap(&records[split..])];
+    let inputs = [Value::Array(records[..split].to_vec()), Value::Array(records[split..].to_vec())];
     let mounts =
         vec![("https://github.com".to_string(), "github".to_string()), ("https://forgejo.lab.example".to_string(), "lab".to_string())];
-    let generated = seed_from_repository_records(&inputs, &mounts);
+    let generated = seed_from_repository_rows(&inputs, &mounts);
 
     let mount_of = |service: &str| match service {
         "https://github.com" => Some("github"),
@@ -127,7 +119,7 @@ fn generated_listings_seed_each_mapped_repository_once(tc: hegel::TestCase) {
     for record in &records {
         let Some(mount) = mount_of(record["spec"]["forge"]["service_url"].as_str().expect("service")) else { continue };
         let name = record["spec"]["forge"]["repository"].as_str().expect("name").to_ascii_lowercase();
-        let branch = record["status"]["default_branch"].as_str().map(str::to_string);
+        let branch = record["default_branch"].as_str().map(str::to_string);
         let entry = expected.entry((mount.to_string(), name)).or_default();
         if entry.is_empty() {
             *entry = branch.unwrap_or_default();
@@ -164,25 +156,24 @@ fn generated_listings_seed_each_mapped_repository_once(tc: hegel::TestCase) {
     assert_eq!(generated.skipped.len(), unmapped.len(), "each skipped repository is reported once");
 }
 
-// Behaviour: input that is not a listing of Repository records is refused
+// Behaviour: input that is not a listing of `repository` rows is refused
 // rather than producing an empty seed.
 #[test]
 fn other_inputs_are_refused() {
-    assert!(seed_from_repository_records(&[json!({"items": []})], &mounts()).is_err());
-    assert!(seed_from_repository_records(&[json!("text")], &mounts()).is_err());
-    let convoy = json!([{"kind": "Convoy", "metadata": {"name": "c"}, "spec": {}}]);
-    assert!(seed_from_repository_records(&[convoy], &mounts()).expect_err("not repositories").contains("Convoy"));
-    let kindless = json!([{"metadata": {"name": "r"}, "spec": {"forge": {"service_url": "https://github.com", "repository": "a/b"}}}]);
-    assert!(seed_from_repository_records(&[kindless], &mounts()).expect_err("no kind").contains("without a kind"));
+    assert!(seed_from_repository_rows(&[json!({"items": []})], &mounts()).is_err());
+    assert!(seed_from_repository_rows(&[json!("text")], &mounts()).is_err());
+    // Another table's rows, and this one's without the columns that are not shown by default.
+    let other = json!([{"resource.name": "c", "state": "Open"}]);
+    assert!(seed_from_repository_rows(&[other], &mounts()).expect_err("not repositories").contains("`repository` table"));
     let listing = json!([repository("https://github.com", "a/b", None)]);
     let unmapped = json!([repository("https://elsewhere.example", "a/b", None)]);
-    assert!(seed_from_repository_records(&[unmapped], &mounts()).expect_err("nothing seeded").contains("no repository"));
+    assert!(seed_from_repository_rows(&[unmapped], &mounts()).expect_err("nothing seeded").contains("no repository"));
     // A forge mapped twice, even in another spelling, or a mount given to two
     // forges, is refused rather than one mapping silently winning.
     let twice = vec![("https://GitHub.com/".to_string(), "a".to_string()), ("https://github.com".to_string(), "b".to_string())];
-    assert!(seed_from_repository_records(std::slice::from_ref(&listing), &twice).expect_err("mapped twice").contains("mapped twice"));
+    assert!(seed_from_repository_rows(std::slice::from_ref(&listing), &twice).expect_err("mapped twice").contains("mapped twice"));
     let shared = vec![("https://github.com".to_string(), "a".to_string()), ("https://lab.example".to_string(), "a".to_string())];
-    assert!(seed_from_repository_records(&[listing], &shared).expect_err("mount shared").contains("more than one forge"));
+    assert!(seed_from_repository_rows(&[listing], &shared).expect_err("mount shared").contains("more than one forge"));
 }
 
 // Behaviour (glue): the `seed` subcommand writes the seed the service loads,
@@ -191,8 +182,10 @@ fn other_inputs_are_refused() {
 fn the_seed_command_writes_a_loadable_seed() {
     let dir = tempfile::tempdir().expect("dir");
     let listing = dir.path().join("kiwi.json");
-    let records = json!({"records": [{"type": "object", "object": repository("https://github.com", "flotilla-org/flotilla", Some("main"))},
-                                     {"type": "object", "object": repository("https://elsewhere.example", "a/b", None)}]});
+    let records = json!([
+        repository("https://github.com", "flotilla-org/flotilla", Some("main")),
+        repository("https://elsewhere.example", "a/b", None)
+    ]);
     std::fs::write(&listing, records.to_string()).expect("listing");
     let output_path = dir.path().join("seed.json");
     let output = Command::new(binary())

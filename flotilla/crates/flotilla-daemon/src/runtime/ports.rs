@@ -53,7 +53,7 @@ impl OperatorReconciler for RuntimeOperatorReconciler {
                 let roots = self.state.daemon.manifest_roots();
                 let root = roots.root(namespace, name).await?.ok_or_else(|| format!("ManifestRoot {name} not found"))?;
                 if root.spec.host != self.local_root {
-                    return Err(format!("manifest root `{name}` is owned by another host; route reconcile-now to that host"));
+                    return Err(format!("manifest root `{name}` is owned by another host; run `flotilla reconcile` there"));
                 }
                 let manifests = self.manifests.as_ref().ok_or_else(|| "manifest reconciliation is not configured".to_string())?;
                 if root.spec.path != manifests.dir.to_string_lossy() || root.spec.source != manifests.source || root.spec.binding != manifests.binding {
@@ -104,7 +104,7 @@ impl OperatorReconciler for RuntimeOperatorReconciler {
             }
             // Convoy is woken by the daemon itself (`InProcessDaemon::wake_convoy`).
             _ => Err(format!(
-                "resource kind `{kind}` does not support reconcile-now; expected Clone, Convoy, ConvoyEnsure, CredentialDelivery, ManifestRoot, or Repository"
+                "resource kind `{kind}` is not one `flotilla reconcile` acts on; expected Clone, Convoy, ConvoyEnsure, CredentialDelivery, ManifestRoot, or Repository"
             )),
         }
     }

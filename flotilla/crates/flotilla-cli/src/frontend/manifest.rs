@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use color_eyre::Result;
-use flotilla_protocol::{commands::CommandValue, output::OutputFormat, Command, CommandAction};
+use flotilla_protocol::{commands::CommandValue, output::OutputFormat, Command, CommandAction, NodeId};
 
 use binnacle_described::DescribedSource;
 use flotilla_protocol::ConvoyPhase;
@@ -11,15 +11,79 @@ use super::attach::{
     select::{nested, text},
     tables,
 };
-use crate::cli::args::{Cli, EnsureSubCommand, ManifestSubCommand, ResourceManifestResolutionArgs};
+use crate::cli::args::{Cli, EnsureSubCommand, ManifestApplyArgs, ManifestRecordArgs, ManifestSubCommand, ReconcileArgs};
 
 use super::connection::{cli_surface_from, connect_daemon, reset_sigpipe};
 use super::resource::run_control_command;
 use super::targets::resolve_optional_host_node;
 
 pub async fn run_manifest_command(cli: &Cli, command: ManifestSubCommand, format: OutputFormat) -> Result<()> {
+    use flotilla_protocol::ManifestResolution;
     reset_sigpipe();
-    let ManifestSubCommand::Status { root, namespace, host } = command;
+    match command {
+        ManifestSubCommand::Status { root, namespace, host } => run_status(cli, root, namespace, host, format).await,
+        ManifestSubCommand::Apply(args) => run_apply(cli, args, format).await,
+        ManifestSubCommand::Sync(args) => run_resolution(cli, args, ManifestResolution::Sync, format).await,
+        ManifestSubCommand::Adopt(args) => run_resolution(cli, args, ManifestResolution::Adopt, format).await,
+        ManifestSubCommand::Explain(args) => run_explain(cli, args, format).await,
+        ManifestSubCommand::Delete(ManifestRecordArgs { kind, name, namespace, host }) => {
+            let node_id = resolve_optional_host_node(cli, host.as_deref()).await?;
+            run_at(cli, node_id, CommandAction::ResourceDelete { namespace, kind, name, replica_origin: None }, format).await
+        }
+    }
+}
+
+pub async fn run_reconcile_command(cli: &Cli, args: ReconcileArgs, format: OutputFormat) -> Result<()> {
+    let ReconcileArgs { kind, name, namespace } = args;
+    run_at(cli, None, CommandAction::ResourceReconcileNow { namespace, kind, name }, format).await
+}
+
+async fn run_at(cli: &Cli, node_id: Option<NodeId>, action: CommandAction, format: OutputFormat) -> Result<()> {
+    run_control_command(cli, Command { node_id, provisioning_target: None, context_repo: None, action }, format).await
+}
+
+async fn run_apply(cli: &Cli, args: ManifestApplyArgs, format: OutputFormat) -> Result<()> {
+    let node_id = resolve_optional_host_node(cli, args.host.as_deref()).await?;
+    let raw = std::fs::read_to_string(&args.file)
+        .map_err(|error| color_eyre::eyre::eyre!("read manifest document {}: {error}", args.file.display()))?;
+    let document: serde_json::Value =
+        serde_yml::from_str(&raw).map_err(|error| color_eyre::eyre::eyre!("parse manifest document {}: {error}", args.file.display()))?;
+    run_at(cli, node_id, CommandAction::ResourceApply { namespace: args.namespace, document }, format).await
+}
+
+/// Reads the record's annotations by the resource API: no table holds them.
+async fn run_explain(cli: &Cli, args: ManifestRecordArgs, format: OutputFormat) -> Result<()> {
+    use flotilla_client::resource::{ResourceClient, ResourceGetRequest};
+    let node_id = resolve_optional_host_node(cli, args.host.as_deref()).await?;
+    let request = ResourceGetRequest::builder().kind(args.kind).name(args.name).namespace(args.namespace).maybe_node_id(node_id).build();
+    let read = ResourceClient::new(connect_daemon(cli).await?).get(request).await.map_err(|error| color_eyre::eyre::eyre!(error))?;
+    let explained: Vec<_> = read.records.iter().filter_map(|record| record.object.as_ref()).map(charter_record_explanation).collect();
+    match format {
+        OutputFormat::Json => println!("{}", flotilla_protocol::output::json_pretty(&explained)),
+        OutputFormat::Human => explained.iter().for_each(|record| println!("{}", flotilla_protocol::output::json_pretty(record))),
+    }
+    Ok(())
+}
+
+fn charter_record_explanation(object: &serde_json::Value) -> serde_json::Value {
+    let annotations = &object["metadata"]["annotations"];
+    serde_json::json!({
+        "kind": object["kind"], "namespace": object["metadata"]["namespace"], "name": object["metadata"]["name"],
+        "charter": {
+            "source": annotations["flotilla.work/manifest-source"].as_str()
+                .or_else(|| annotations["flotilla.work/source-repository"].as_str()),
+            "path": annotations["flotilla.work/manifest-path"].as_str()
+                .or_else(|| annotations["flotilla.work/source-entry-path"].as_str()),
+            "revision": annotations["flotilla.work/manifest-revision"].as_str()
+                .or_else(|| annotations["flotilla.work/source-commit"].as_str()),
+            "root": annotations["flotilla.work/manifest-reconciler-root"],
+            "verification_inputs": annotations[flotilla_charter::ops_entry::VERIFICATION_PROVENANCE_ANNOTATION].as_str()
+                .and_then(|encoded| serde_json::from_str::<serde_json::Value>(encoded).ok()),
+        },
+    })
+}
+
+async fn run_status(cli: &Cli, root: Option<String>, namespace: String, host: Option<String>, format: OutputFormat) -> Result<()> {
     let node_id = resolve_optional_host_node(cli, host.as_deref()).await?;
     let daemon = connect_daemon(cli).await?;
     let response = flotilla_client::resource::ResourceClient::new(Arc::clone(&daemon))
@@ -150,50 +214,61 @@ impl Generation {
     }
 }
 
+/// The standing roles `ensures`, the `convoy_ensure` table, declares, by name: every home's rows, so
+/// a name may be declared more than once.
+fn declared_ensures(ensures: &DescribedSource) -> Result<Vec<(String, ConvoyEnsureSpec)>> {
+    let declared = |&row: &_| {
+        let name = text(ensures, row, "resource.name").ok_or_else(|| color_eyre::eyre::eyre!("a ConvoyEnsure row has no name"))?;
+        let required = |field: &str| text(ensures, row, field).ok_or_else(|| color_eyre::eyre::eyre!("ConvoyEnsure {name} has no {field}"));
+        let list = |field: &str| nested(ensures, row, field).ok_or_else(|| color_eyre::eyre::eyre!("ConvoyEnsure {name} has no {field}"));
+        let spec = ConvoyEnsureSpec::builder()
+            .project_ref(required("project")?)
+            .role(required("role")?)
+            .maybe_driver_ref(text(ensures, row, "driver"))
+            .workflow_ref(text(ensures, row, "workflow").unwrap_or_default())
+            .maybe_placement_policy(text(ensures, row, "placement"))
+            .maybe_escalation_reason(text(ensures, row, "escalation_reason"))
+            .repositories(serde_json::from_value(list("repositories")?)?)
+            .maybe_presents_as(text(ensures, row, "presents_as"))
+            .agent_overrides(serde_json::from_value(list("agent_overrides")?)?)
+            .build();
+        Ok((name, spec))
+    };
+    ensures.row_keys().iter().map(declared).collect()
+}
+
 /// The ensures whose current generation (newest live convoy ensured from them) was admitted under
 /// another configuration than they declare now. Drift is derived from the generation, never held.
 fn drifted_ensure_names(
-    ensures: impl IntoIterator<Item = serde_json::Value>,
+    ensures: impl IntoIterator<Item = (String, ConvoyEnsureSpec)>,
     generations: impl IntoIterator<Item = Generation>,
-) -> Result<std::collections::BTreeSet<String>> {
-    use flotilla_resources::{ConvoyEnsure, K8sResourceObject, ResourceObject};
+) -> std::collections::BTreeSet<String> {
     let mut current = std::collections::BTreeMap::<String, Generation>::new();
     for generation in generations {
         if current.get(&generation.ensure).is_none_or(|held| held.launch < generation.launch) {
             current.insert(generation.ensure.clone(), generation);
         }
     }
-    let mut names = std::collections::BTreeSet::new();
-    for object in ensures {
-        let ensure = ResourceObject::from_k8s_object(serde_json::from_value::<K8sResourceObject<ConvoyEnsure>>(object)?)?;
-        let Some(generation) = current.get(&ensure.metadata.name) else { continue };
-        let changes = flotilla_resources::admission_changes(&ensure.spec, generation.admitted.as_ref(), generation.branch.as_deref());
-        if !changes.is_empty() {
-            // Replicas share namespace/name identity. Authority routing resolves
-            // the active generation and rejects ambiguous multiple admissions.
-            names.insert(ensure.metadata.name);
-        }
-    }
-    Ok(names)
+    let drifted = |(name, declared): &(String, ConvoyEnsureSpec)| {
+        current.get(name).is_some_and(|generation| {
+            !flotilla_resources::admission_changes(declared, generation.admitted.as_ref(), generation.branch.as_deref()).is_empty()
+        })
+    };
+    // Homes declaring one name are one role: authority routing resolves the active generation and
+    // rejects ambiguous multiple admissions.
+    ensures.into_iter().filter(drifted).map(|(name, _)| name).collect()
 }
 
 pub async fn run_ensure_command(cli: &Cli, command: EnsureSubCommand, format: OutputFormat) -> Result<()> {
-    use flotilla_client::resource::{ResourceClient, ResourceListRequest};
     let EnsureSubCommand::Roll { name, drifted, namespace, host } = command;
     let node_id = resolve_optional_host_node(cli, host.as_deref()).await?;
     let daemon = connect_daemon(cli).await?;
     let names = if drifted {
-        let client = ResourceClient::new(daemon.clone());
-        let request = ResourceListRequest::builder()
-            .kind("ConvoyEnsure".to_string())
-            .namespace(namespace.clone())
-            .maybe_node_id(node_id.clone())
-            .include_replicas(true)
-            .build();
-        let ensures = client.list(request).await.map_err(|error| color_eyre::eyre::eyre!(error))?;
         let at = cli.daemon_endpoint().map_err(|error| color_eyre::eyre::eyre!(error))?;
-        let convoys = tables::read(&at, tables::CONVOYS).await.map_err(|error| color_eyre::eyre::eyre!(error))?;
-        drifted_ensure_names(ensures.records.into_iter().filter_map(|record| record.object), Generation::listed(&convoys)?)?
+        let read = async |table| tables::read(&at, table).await.map_err(|error| color_eyre::eyre::eyre!(error));
+        let ensures = read(tables::ENSURES).await?;
+        let convoys = read(tables::CONVOYS).await?;
+        drifted_ensure_names(declared_ensures(&ensures)?, Generation::listed(&convoys)?)
     } else {
         std::collections::BTreeSet::from([name.expect("clap requires a name without --drifted")])
     };
@@ -229,66 +304,45 @@ pub async fn run_ensure_command(cli: &Cli, command: EnsureSubCommand, format: Ou
     }
 }
 
-pub async fn run_manifest_resolution(
+async fn run_resolution(
     cli: &Cli,
-    args: ResourceManifestResolutionArgs,
+    args: ManifestRecordArgs,
     resolution: flotilla_protocol::ManifestResolution,
     format: OutputFormat,
 ) -> Result<()> {
-    let node_id = resolve_optional_host_node(cli, args.host.as_deref()).await?;
+    let ManifestRecordArgs { kind, name, namespace, host } = args;
+    let node_id = resolve_optional_host_node(cli, host.as_deref()).await?;
     let principal =
         cli_surface_from(std::env::var("FLOTILLA_CREW_ROLE").ok().as_deref(), std::env::var("FLOTILLA_NAMESPACE").ok().as_deref())
             .principal_ref;
     let requested_by = format!("{}/{}", principal.namespace, principal.name);
-    run_control_command(
-        cli,
-        Command {
-            node_id,
-            provisioning_target: None,
-            context_repo: None,
-            action: CommandAction::ResourceManifestResolve {
-                namespace: args.namespace,
-                kind: args.kind,
-                name: args.name,
-                resolution,
-                requested_by,
-            },
-        },
-        format,
-    )
-    .await
+    run_at(cli, node_id, CommandAction::ResourceManifestResolve { namespace, kind, name, resolution, requested_by }, format).await
 }
 
 #[cfg(test)]
 mod tests {
-    use flotilla_resources::{InputMeta, ObjectMeta, Resource, ResourceObject};
+    use binnacle_described::{decode_json_line, DescribedSource, HostRequest, Received, Scope};
+    use flotilla_resources::ConvoyEnsureSpec;
     use serde_json::json;
 
     use super::{tables, Generation};
 
-    /// A record as a store lists it: the selection only reads objects.
-    fn object<T: Resource>(meta: InputMeta, spec: T::Spec) -> ResourceObject<T> {
-        ResourceObject {
-            metadata: ObjectMeta {
-                name: meta.name,
-                namespace: "flotilla".to_owned(),
-                resource_version: "1".to_owned(),
-                labels: meta.labels,
-                annotations: meta.annotations,
-                owner_references: Vec::new(),
-                finalizers: Vec::new(),
-                deletion_timestamp: None,
-                creation_timestamp: Default::default(),
-                merge: None,
-            },
-            spec,
-            status: None,
+    /// `table` holding `rows` of `columns`, each a name and type, the first its key, as its watch
+    /// sends them.
+    fn fed(table: &str, columns: &[(&str, &str)], rows: &[serde_json::Value]) -> DescribedSource {
+        let mut source = DescribedSource::new(table, Scope::new("flotilla"));
+        assert!(matches!(source.poll_request(), Some(HostRequest::OpenWatch(_))));
+        let fields: Vec<_> = columns.iter().map(|(name, ty)| json!({ "name": name, "type": ty })).collect();
+        let schema = json!({ "fields": fields, "primaryKey": [columns[0].0] });
+        for message in [json!({ "type": "table", "schema": schema }), json!({ "type": "rows", "rows": rows })] {
+            let message = decode_json_line(message.to_string().as_bytes()).expect("a watch message");
+            assert!(matches!(source.receive(message), Received::Applied(_)));
         }
+        source
     }
 
-    /// The standing roles' live convoys among `rows` of the `convoys` table, as its watch sends them.
+    /// The standing roles' live convoys among `rows` of the `convoys` table.
     fn generations(rows: &[serde_json::Value]) -> color_eyre::Result<Vec<Generation>> {
-        let field = |(name, ty): (&str, &str)| json!({ "name": name, "type": ty });
         let columns = [
             ("metadata.name", "string"),
             ("ensured_from", "string"),
@@ -297,11 +351,62 @@ mod tests {
             ("ensure_admission", "object"),
             ("spec.ref", "string"),
         ];
-        let mut read = tables::Tables::fed();
-        let schema = json!({ "fields": columns.map(field), "primaryKey": ["metadata.name"] });
-        read.receive(tables::CONVOYS, json!({ "type": "table", "schema": schema }));
-        read.receive(tables::CONVOYS, json!({ "type": "rows", "rows": rows }));
-        Generation::listed(read.convoys())
+        Generation::listed(&fed(tables::CONVOYS, &columns, rows))
+    }
+
+    // Glue: explain projects applier-owned provenance from both authored record formats.
+    #[test]
+    fn explain_reports_charter_revision() {
+        for (source, path, revision) in
+            [("manifest-source", "manifest-path", "manifest-revision"), ("source-repository", "source-entry-path", "source-commit")]
+        {
+            let annotations = json!({ format!("flotilla.work/{source}"): "repo", format!("flotilla.work/{path}"): "input.yaml", format!("flotilla.work/{revision}"): "commit-123" });
+            let explanation = super::charter_record_explanation(
+                &json!({ "kind": "Project", "metadata": { "name": "app", "namespace": "flotilla", "annotations": annotations }}),
+            );
+            assert_eq!(explanation["charter"]["revision"], "commit-123");
+            assert_eq!(explanation["charter"]["path"], "input.yaml");
+            assert_eq!(explanation["charter"]["source"], "repo");
+        }
+    }
+
+    // Behaviour (#5274): a `convoy_ensure` row carries every field a role's drift is judged by, so
+    // the declaration read from it is the one stored, whichever optional fields it holds; a row
+    // without its repositories is an error, not a role declaring none.
+    #[test]
+    fn a_declared_role_is_read_whole_from_its_row() {
+        let columns = [
+            ("resource.name", "string"),
+            ("project", "string"),
+            ("role", "string"),
+            ("driver", "string"),
+            ("workflow", "string"),
+            ("placement", "string"),
+            ("escalation_reason", "string"),
+            ("presents_as", "string"),
+            ("repositories", "array"),
+            ("agent_overrides", "array"),
+        ];
+        let agents = json!([{ "capability": "governor", "adapter": "claude-code" }]);
+        let full = json!({
+            "resource.name": "governor", "project": "demo", "role": "governor", "driver": "kiwi", "workflow": "standing",
+            "placement": "lab", "escalation_reason": "why", "presents_as": "Gov", "repositories": ["a", "b"], "agent_overrides": agents,
+        });
+        let least = json!({ "resource.name": "scout", "project": "demo", "role": "scout", "workflow": "", "repositories": [], "agent_overrides": [] });
+        let read = super::declared_ensures(&fed(tables::ENSURES, &columns, &[full, least.clone()])).expect("typed rows");
+        let stored = [
+            json!({
+                "project_ref": "demo", "role": "governor", "driver_ref": "kiwi", "workflow_ref": "standing", "placement_policy": "lab",
+                "escalation_reason": "why", "presents_as": "Gov", "repositories": ["a", "b"], "agent_overrides": agents,
+            }),
+            json!({ "project_ref": "demo", "role": "scout", "workflow_ref": "", "repositories": [] }),
+        ];
+        let stored = stored.map(|spec| serde_json::from_value::<ConvoyEnsureSpec>(spec).expect("a spec"));
+        assert_eq!(read, [("governor".to_owned(), stored[0].clone()), ("scout".to_owned(), stored[1].clone())]);
+
+        let mut partial = least;
+        partial.as_object_mut().expect("a row").remove("repositories");
+        assert!(super::declared_ensures(&fed(tables::ENSURES, &columns, &[partial])).is_err());
     }
 
     // Behaviour (#3108): an ensure is drifted when its current generation, the newest live convoy
@@ -311,7 +416,6 @@ mod tests {
     #[test]
     fn drifted_batch_selection_reads_each_roles_current_generation() {
         use flotilla_protocol::ConvoyPhase;
-        use flotilla_resources::{ConvoyEnsure, ConvoyEnsureSpec};
         let declared = |role: &str, workflow: &str| {
             ConvoyEnsureSpec::builder()
                 .project_ref("demo".to_string())
@@ -320,11 +424,7 @@ mod tests {
                 .repositories(vec![])
                 .build()
         };
-        let mut ensures = Vec::new();
-        for role in ["governor", "scout", "keeper"] {
-            let ensure = object::<ConvoyEnsure>(InputMeta::builder().name(role.to_string()).build(), declared(role, "standing"));
-            ensures.push(serde_json::to_value(ensure.to_k8s_object()).expect("ensure record"));
-        }
+        let ensures = ["governor", "scout", "keeper"].map(|role| (role.to_owned(), declared(role, "standing")));
         let on_branch = |name: &str, ensure: &str, launch: u64, phase: ConvoyPhase, admitted: &ConvoyEnsureSpec, branch: &str| {
             json!({
                 "metadata.name": name, "ensured_from": ensure, "launch": launch, "status.phase": phase,
@@ -346,7 +446,7 @@ mod tests {
         ];
         let replicated = ensures.iter().chain(ensures.iter()).cloned();
         assert_eq!(
-            super::drifted_ensure_names(replicated, generations(&convoys).expect("typed rows")).expect("typed selection"),
+            super::drifted_ensure_names(replicated, generations(&convoys).expect("typed rows")),
             std::collections::BTreeSet::from(["governor".to_string(), "keeper".to_string()])
         );
         let mut malformed = convoys[0].clone();
