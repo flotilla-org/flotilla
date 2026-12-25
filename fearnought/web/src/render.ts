@@ -370,6 +370,10 @@ export class Page {
     return last;
   }
 
+  isTable(key: bigint): boolean {
+    return this.drawn.get(key)?.node.kind === "table";
+  }
+
   /** The boundary point at a place, if its Block is drawn. */
   pointAt({ key, at }: Place): [globalThis.Node, number] | undefined {
     const drawn = this.drawn.get(key);

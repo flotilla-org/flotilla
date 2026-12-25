@@ -75,3 +75,23 @@ test("select all copies what is shown between folded calls", async ({ page }) =>
   await drawn(page);
   expect((await copied(page)).text).toBe("Shown.");
 });
+
+test("part of a table copies as it is highlighted", async ({ page, context, browserName }) => {
+  test.skip(browserName !== "chromium", "only Chromium lets a test read the clipboard");
+  await context.grantPermissions(["clipboard-read"]);
+  await open(page, "tools");
+  await show(page, [HELLO, ...message("m", 1, "| Vessel | Berth |\n|---|---|\n| Kestrel | four |\n| Plover | seven |\n")]);
+  // From either half of the table, whose ends the wasm side would move to its start or end.
+  for (const cells of [["Vessel", "Berth"], ["Plover", "seven"], ["Berth", "Plover"]] as const) {
+    const [from, to] = await Promise.all(cells.map(async (cell) => (await page.getByText(cell).boundingBox())!));
+    await page.mouse.move(from!.x + 14, from!.y + from!.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(to!.x + 30, to!.y + to!.height / 2, { steps: 5 });
+    await page.mouse.up();
+    await drawn(page);
+    const highlighted = await page.evaluate(() => getSelection()!.toString());
+    expect(highlighted).not.toBe("");
+    await page.keyboard.press("ControlOrMeta+c");
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(highlighted);
+  }
+});

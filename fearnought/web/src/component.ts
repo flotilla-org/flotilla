@@ -366,6 +366,8 @@ export class ConversationWidget {
     if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
     const selected = this.selected();
     if (!event.clipboardData) return;
+    // The wasm side takes a table whole; the browser copies the part shown.
+    if (selected && selected[0].key === selected[1].key && this.page.isTable(selected[0].key)) return;
     // Otherwise what the wasm side has selected, which needn't be on the page.
     if (selected) this.conversation.select(selected[0].key, selected[0].at, selected[1].key, selected[1].at);
     const copied = this.conversation.copy();
