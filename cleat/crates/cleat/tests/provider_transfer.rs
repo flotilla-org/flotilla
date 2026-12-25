@@ -32,7 +32,7 @@ impl Fixture {
         let (provider, session) = unsafe {
             let provider = cleat_provider_open(&CleatProviderDesc {
                 abi_version: CLEAT_PROVIDER_ABI_VERSION,
-                requested_features: cleat::provider::ProviderFeatures::CELL_SNAPSHOTS.bits(),
+                requested_features: cleat_protocol::provider::ProviderFeatures::CELL_SNAPSHOTS.bits(),
                 backend: CLEAT_PROVIDER_BACKEND_IN_PROCESS,
                 runtime_root: root.as_ptr(),
                 runtime_root_len: root.len(),
@@ -201,7 +201,7 @@ fn embedded_holder_child() {
     unsafe {
         let provider = cleat_provider_open(&CleatProviderDesc {
             abi_version: CLEAT_PROVIDER_ABI_VERSION,
-            requested_features: cleat::provider::ProviderFeatures::CELL_SNAPSHOTS.bits(),
+            requested_features: cleat_protocol::provider::ProviderFeatures::CELL_SNAPSHOTS.bits(),
             backend: CLEAT_PROVIDER_BACKEND_DAEMON,
             runtime_root: root.as_ptr(),
             runtime_root_len: root.len(),
@@ -247,7 +247,10 @@ fn killed_embedded_process_releases_lease_and_leaves_recreatable_recording() {
     wait(|| fixture.service().inspect("moving").is_err());
     // Recreation uses the same directory and seeds the replacement VT from the
     // recording, exactly as attach's create-if-missing path does.
-    fixture.service().create(Some("moving".into()), Some(cleat::vt::VtEngineKind::Ghostty), None, Some("cat".into()), true).unwrap();
+    fixture
+        .service()
+        .create(Some("moving".into()), Some(cleat_protocol::vt::VtEngineKind::Ghostty), None, Some("cat".into()), true)
+        .unwrap();
     fixture.service().inspect("moving").expect("inspect recreated session");
     assert!(std::fs::read_to_string(dir.join("session.cast")).unwrap().contains("survives_holder_death"));
 }

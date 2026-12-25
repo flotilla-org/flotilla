@@ -12,10 +12,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cleat::{
-    provider::ProviderFeatures, provider_ffi::*, proxy_command::shell_word, runtime::RuntimeLayout, server::SessionService,
-    vt::VtEngineKind,
-};
+use cleat::{provider_ffi::*, proxy_command::shell_word, runtime::RuntimeLayout, server::SessionService};
+use cleat_protocol::{provider::ProviderFeatures, vt::VtEngineKind};
 
 struct Daemon {
     root: tempfile::TempDir,

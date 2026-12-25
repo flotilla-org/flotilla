@@ -86,6 +86,8 @@ PLATFORM_DEPS = {"cleat": {"windows": ["//cleat:conpty-runtime"]}}
 # search path only inside its out dir).
 VARIANTS = {
     "cleat": {"no-vt": {"remove": ["ghostty-vt"]}},
+    # As a browser or a phone builds it (//cleat:protocol-wasm32 and -ios).
+    "cleat-protocol": {"no-local-images": {"remove": ["local-images"]}},
     # The minimal renderer has no scene producers. Test their interactions separately.
     "prism-world": {
         "performance": {"add": ["performance"], "tests": ["composition", "circuit", "swell"]},

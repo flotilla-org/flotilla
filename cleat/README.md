@@ -129,7 +129,7 @@ Default builds use the Rust-only placeholder engine for development and testing.
 From `cleat/` in the flotilla-org tree, whose one Cargo workspace covers every project, scope the commands to cleat's packages:
 
 ```bash
-pkgs=($(python3 ../flotilla/ci/affected/selection.py --all --project cleat))  # -p cleat -p terminal-screen
+pkgs=($(python3 ../flotilla/ci/affected/selection.py --all --project cleat))  # -p cleat -p cleat-protocol -p terminal-screen
 cargo build "${pkgs[@]}" --locked
 cargo fmt "${pkgs[@]}" --check
 cargo clippy "${pkgs[@]}" --all-targets --locked -- -D warnings

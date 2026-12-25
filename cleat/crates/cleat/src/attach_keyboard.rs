@@ -1,7 +1,7 @@
 //! The outer terminal's keyboard protocol is independent of the application's.
 use std::io::{self, Write};
 
-use crate::provider::{TerminalKey, TerminalKeyAction, TerminalKeyEvent, TerminalModifiers as Mods, TerminalNamedKey as Named};
+use cleat_protocol::provider::{TerminalKey, TerminalKeyAction, TerminalKeyEvent, TerminalModifiers as Mods, TerminalNamedKey as Named};
 
 pub(crate) const QUERY: &[u8] = b"\x1b[?u";
 pub(crate) const FLAGS: u32 = 31;

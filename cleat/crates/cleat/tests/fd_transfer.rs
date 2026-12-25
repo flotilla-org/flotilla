@@ -20,8 +20,8 @@ use cleat::{
     recording::ReplaySnapshot,
     runtime::{SessionMetadata, TerminalSize},
     transfer_manifest::{FdManifestEntry, FdRole, FdTransferManifest},
-    vt::{TerminalColors, VtEngineKind},
 };
+use cleat_protocol::vt::{TerminalColors, VtEngineKind};
 use nix::sys::socket::{sendmsg, ControlMessage, MsgFlags};
 
 fn manifest() -> FdTransferManifest {

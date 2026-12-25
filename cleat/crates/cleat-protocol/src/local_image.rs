@@ -1,53 +1,13 @@
-//! A retained representation independent of transport. Local files are immutable
-//! once published. Clients acquire a hard link before acknowledging an offer;
-//! unlinking either peer's name cannot invalidate the other peer's lifetime.
+//! Images shared through local files, which are immutable once published.
+//! Clients acquire a hard link before acknowledging an offer; unlinking either peer's name cannot invalidate the other peer's lifetime.
 use std::{
     fs::{self, File, OpenOptions},
     io::{self, Write},
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
 #[derive(Debug)]
-pub(crate) enum ImageBacking {
-    Bytes(Vec<u8>),
-    Local(LocalImage),
-}
-impl ImageBacking {
-    pub fn capture(bytes: &[u8]) -> Self {
-        LocalImage::create(bytes).map(Self::Local).unwrap_or_else(|_| Self::Bytes(bytes.to_vec()))
-    }
-    pub fn bytes(&self) -> &[u8] {
-        match self {
-            Self::Bytes(bytes) => bytes,
-            Self::Local(file) => file.bytes(),
-        }
-    }
-    pub fn path(&self) -> Option<&Path> {
-        match self {
-            Self::Bytes(_) => None,
-            Self::Local(file) => Some(&file.path),
-        }
-    }
-}
-
-#[derive(Debug)]
-pub(crate) struct RetainedImage {
-    pub image_id: u32,
-    pub generation: u64,
-    pub backing: ImageBacking,
-}
-impl RetainedImage {
-    pub fn from_owned(image: crate::provider::TerminalImageBytes) -> Arc<Self> {
-        Arc::new(Self { image_id: image.image_id, generation: image.generation, backing: ImageBacking::capture(&image.bytes) })
-    }
-    pub fn bytes(&self) -> &[u8] {
-        self.backing.bytes()
-    }
-}
-
-#[derive(Debug)]
-pub(crate) struct LocalImage {
+pub struct LocalImage {
     path: PathBuf,
     #[cfg(unix)]
     mapping: Option<std::ptr::NonNull<libc::c_void>>,
@@ -136,7 +96,10 @@ impl LocalImage {
             Ok(Self { path, data })
         }
     }
-    fn bytes(&self) -> &[u8] {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+    pub fn bytes(&self) -> &[u8] {
         #[cfg(unix)]
         {
             self.mapping.map_or(&[], |ptr| unsafe { std::slice::from_raw_parts(ptr.as_ptr().cast::<u8>(), self.len) })

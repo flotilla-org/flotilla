@@ -5,14 +5,13 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cleat::{
+use cleat::{runtime::RuntimeLayout, server::SessionService};
+use cleat_protocol::{
     packet::{
         ChannelRole, ControlError, OpenChannel, PacketFrame, Resize, CHANNEL_CONTROL, MSG_CONTROL_ERROR, MSG_CONTROL_OPEN_CHANNEL,
         MSG_SESSION_RESIZE,
     },
     protocol::AttachmentIdentity,
-    runtime::RuntimeLayout,
-    server::SessionService,
     vt::VtEngineKind,
 };
 
@@ -365,7 +364,7 @@ fn output_admission_releases_detach_and_failed_strict_admission() {
 #[test]
 fn output_admission_packet_watcher_blocks_reverse_stream_until_channel_close() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    use cleat::packet::{CloseChannel, MSG_CONTROL_CLOSE_CHANNEL, MSG_SESSION_ROLE};
+    use cleat_protocol::packet::{CloseChannel, MSG_CONTROL_CLOSE_CHANNEL, MSG_SESSION_ROLE};
     let a = Session::new("one");
     let b = Session::with_engine("two", VtEngineKind::Ghostty);
     let (mut packet, head) = b.connect("connect", Some(&a.context()));
@@ -423,7 +422,11 @@ fn output_admission_checks_activity_snapshots_and_dynamic_membership_before_even
             assert!(frame.decode::<ControlError>().unwrap().message.contains("cycle"));
             break;
         }
-        assert_ne!(frame.msg_type, cleat::packet::MSG_CONTROL_ACTIVITY_EVENT, "rejected membership must not produce activity feedback");
+        assert_ne!(
+            frame.msg_type,
+            cleat_protocol::packet::MSG_CONTROL_ACTIVITY_EVENT,
+            "rejected membership must not produce activity feedback"
+        );
     }
 }
 
@@ -448,7 +451,7 @@ fn output_admission_activity_membership_retries_transient_coordinator_contention
         match PacketFrame::read(&mut packet) {
             Ok(frame) => assert_eq!(
                 frame.msg_type,
-                cleat::packet::MSG_CONTROL_DIRECTORY_DELTA,
+                cleat_protocol::packet::MSG_CONTROL_DIRECTORY_DELTA,
                 "busy activity admission must wait without errors or activity events"
             ),
             Err(error) => {
@@ -460,8 +463,11 @@ fn output_admission_activity_membership_retries_transient_coordinator_contention
     lock.unlock().unwrap();
     packet.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     let frame = PacketFrame::read(&mut packet).unwrap();
-    assert_eq!(frame.msg_type, cleat::packet::MSG_CONTROL_ACTIVITY_EVENT);
-    assert!(matches!(frame.decode::<cleat::packet::ActivityEvent>().unwrap(), cleat::packet::ActivityEvent::MembershipAdded { .. }));
+    assert_eq!(frame.msg_type, cleat_protocol::packet::MSG_CONTROL_ACTIVITY_EVENT);
+    assert!(matches!(
+        frame.decode::<cleat_protocol::packet::ActivityEvent>().unwrap(),
+        cleat_protocol::packet::ActivityEvent::MembershipAdded { .. }
+    ));
     rejected(&a, "watch", Some(&b.context()), 409, "cycle");
 }
 
@@ -518,7 +524,7 @@ fn output_admission_keeps_frames_behind_a_waiting_channel_open() {
             break frame;
         }
     };
-    assert_eq!(frame.msg_type, cleat::packet::MSG_SESSION_ROLE);
+    assert_eq!(frame.msg_type, cleat_protocol::packet::MSG_SESSION_ROLE);
     let terminal = b.service.inspect("same").unwrap().terminal;
     assert_eq!((terminal.cols, terminal.rows), (77, 13));
 }

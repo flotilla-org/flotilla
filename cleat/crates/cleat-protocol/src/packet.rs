@@ -2,10 +2,10 @@ use std::io::{Error, ErrorKind, Read, Write};
 
 use serde::{Deserialize, Serialize};
 
-pub use crate::screen_activity::ScreenActivity;
 use crate::{
     protocol::AttachmentIdentity,
     provider::{TerminalInputEvent, TerminalRenderUpdate},
+    screen_activity::ScreenActivity,
 };
 
 /// Version 16 adds opt-in views (several views on one attachment); 15 adds recognizer roles; 14 adds opt-in
@@ -162,7 +162,6 @@ pub struct DirectoryEntry {
     pub rows: u16,
 }
 
-#[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActivitySession {
     pub session_id: String,
@@ -213,7 +212,6 @@ pub enum ActivityEvent {
     },
 }
 
-#[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProgramStatusSession {
     pub session_id: String,

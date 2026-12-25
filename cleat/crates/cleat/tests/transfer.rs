@@ -9,12 +9,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cleat::{
-    asciicast::EventCode,
-    cast_reader::read_all_events_since,
+use cleat::{asciicast::EventCode, cast_reader::read_all_events_since, runtime::RuntimeLayout, server::SessionService};
+use cleat_protocol::{
     protocol::{InspectResult, TransferResult},
-    runtime::RuntimeLayout,
-    server::SessionService,
     vt::VtEngineKind,
 };
 
@@ -228,7 +225,7 @@ fn transfer_moves_a_live_shell_between_daemons() {
 
 /// An attached packet watcher, driven directly over the daemon protocol.
 struct Watcher {
-    client: cleat::packet::PacketClient<std::os::unix::net::UnixStream>,
+    client: cleat_protocol::packet::PacketClient<std::os::unix::net::UnixStream>,
 }
 
 impl Watcher {
@@ -238,39 +235,39 @@ impl Watcher {
         let service = SessionService::new(RuntimeLayout::new(root.path().to_path_buf())).for_session(id).unwrap();
         let (mut client, _) = service.connect_packets(id).unwrap();
         client.get_ref().set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-        client.open_channel(Self::CHANNEL, id, cleat::packet::ChannelRole::Watcher).unwrap();
+        client.open_channel(Self::CHANNEL, id, cleat_protocol::packet::ChannelRole::Watcher).unwrap();
         let mut watcher = Self { client };
         watcher.render();
         watcher
     }
 
     /// Read until the next render on the channel, acknowledging it.
-    fn render(&mut self) -> cleat::packet::RenderPacket {
+    fn render(&mut self) -> cleat_protocol::packet::RenderPacket {
         let render = self.client.read_render(Self::CHANNEL).expect("channel stays open");
         self.client.ack(Self::CHANNEL, render.update.render_generation).unwrap();
         render
     }
 
     /// Read until the channel closes, returning the redirect that preceded it.
-    fn redirected(&mut self) -> cleat::packet::SessionRedirect {
+    fn redirected(&mut self) -> cleat_protocol::packet::SessionRedirect {
         let mut redirect = None;
         loop {
             let frame = self.client.read_frame().expect("redirect before close");
             match (frame.channel, frame.msg_type) {
-                (cleat::packet::CHANNEL_CONTROL, cleat::packet::MSG_CONTROL_REDIRECT) => {
-                    let message = frame.decode::<cleat::packet::ChannelRedirect>().unwrap();
+                (cleat_protocol::packet::CHANNEL_CONTROL, cleat_protocol::packet::MSG_CONTROL_REDIRECT) => {
+                    let message = frame.decode::<cleat_protocol::packet::ChannelRedirect>().unwrap();
                     assert_eq!(message.channel, Self::CHANNEL);
                     redirect = Some(message.redirect);
                 }
-                (cleat::packet::CHANNEL_CONTROL, cleat::packet::MSG_CONTROL_ERROR) => {
-                    let error = frame.decode::<cleat::packet::ControlError>().unwrap();
+                (cleat_protocol::packet::CHANNEL_CONTROL, cleat_protocol::packet::MSG_CONTROL_ERROR) => {
+                    let error = frame.decode::<cleat_protocol::packet::ControlError>().unwrap();
                     if error.channel == Self::CHANNEL {
                         assert!(error.message.contains("moved to"), "{}", error.message);
                         return redirect.expect("redirect precedes the close");
                     }
                 }
-                (channel, cleat::packet::MSG_SESSION_RENDER) if channel == Self::CHANNEL => {
-                    let render = frame.decode::<cleat::packet::RenderPacket>().unwrap();
+                (channel, cleat_protocol::packet::MSG_SESSION_RENDER) if channel == Self::CHANNEL => {
+                    let render = frame.decode::<cleat_protocol::packet::RenderPacket>().unwrap();
                     self.client.ack(Self::CHANNEL, render.update.render_generation).unwrap();
                 }
                 _ => {}
@@ -356,8 +353,8 @@ impl StallingTarget {
                             let body = serde_json::json!({
                                 "service": "cleat-session",
                                 "packet_protocol": {
-                                    "version": cleat::packet::PROTOCOL_VERSION,
-                                    "min_supported_version": cleat::packet::PROTOCOL_VERSION,
+                                    "version": cleat_protocol::packet::PROTOCOL_VERSION,
+                                    "min_supported_version": cleat_protocol::packet::PROTOCOL_VERSION,
                                 },
                             })
                             .to_string();
@@ -534,7 +531,7 @@ fn the_compatibility_gate_refuses_then_drops_incompatible_clients() {
     let redirect = watcher.redirected();
     assert_eq!(redirect.address, "daemon:newer@1");
     assert_eq!(redirect.hosting_epoch, 2);
-    let reason = redirect.incompatibility(cleat::packet::PROTOCOL_VERSION).expect("the client cannot follow");
+    let reason = redirect.incompatibility(cleat_protocol::packet::PROTOCOL_VERSION).expect("the client cannot follow");
     assert!(reason.contains("speaking protocol 99"), "{reason}");
 }
 
@@ -805,7 +802,7 @@ fn handover_refuses_legacy_stream_clients_until_drop_is_requested() {
     let _watcher = cleat::session::watch_foreground(
         &RuntimeLayout::new(root.path().into()),
         "legacy",
-        cleat::protocol::AttachmentIdentity { name: "legacy-watcher".into(), ..Default::default() },
+        cleat_protocol::protocol::AttachmentIdentity { name: "legacy-watcher".into(), ..Default::default() },
     )
     .unwrap();
     let error = root.err_with(&["server", "handover"], &[]);
@@ -847,10 +844,10 @@ fn controller_activity_survives_live_transfer() {
         let service = SessionService::new(RuntimeLayout::new(root.path().to_path_buf())).for_session("controller-history").unwrap();
         let (mut client, _) = service.connect_packets("controller-history").unwrap();
         client.get_ref().set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-        client.open_channel(1, "controller-history", cleat::packet::ChannelRole::Controller).unwrap();
+        client.open_channel(1, "controller-history", cleat_protocol::packet::ChannelRole::Controller).unwrap();
         let render = client.read_render(1).unwrap();
         client.ack(1, render.update.render_generation).unwrap();
-        client.input(1, cleat::provider::TerminalInputEvent::RawBytes(b"echo controller-history\n".to_vec())).unwrap();
+        client.input(1, cleat_protocol::provider::TerminalInputEvent::RawBytes(b"echo controller-history\n".to_vec())).unwrap();
         wait_until("controller generation", Duration::from_secs(5), || {
             service.inspect("controller-history").unwrap().controller_input_generation == generation
         });
@@ -920,7 +917,7 @@ fn transfer_survives_a_vanished_recognizer_addon() {
 #[cfg(feature = "ghostty-vt")]
 #[test]
 fn controller_fence_states_survive_live_transfer() {
-    use cleat::{
+    use cleat_protocol::{
         protocol::{ControllerFenceCause, ControllerFenceState as State},
         provider::{TerminalInputEvent as Event, TerminalKey, TerminalKeyAction, TerminalKeyEvent, TerminalModifiers},
     };
@@ -942,7 +939,7 @@ fn controller_fence_states_survive_live_transfer() {
         let service = service.for_session("fence").unwrap();
         let (mut client, _) = service.connect_packets("fence").unwrap();
         client.get_ref().set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-        client.open_channel(1, "fence", cleat::packet::ChannelRole::Controller).unwrap();
+        client.open_channel(1, "fence", cleat_protocol::packet::ChannelRole::Controller).unwrap();
         let render = client.read_render(1).unwrap();
         client.ack(1, render.update.render_generation).unwrap();
         if state != State::Clear {

@@ -9,7 +9,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use cleat::{runtime::RuntimeLayout, server::SessionService, vt::VtEngineKind};
+use cleat::{runtime::RuntimeLayout, server::SessionService};
+use cleat_protocol::vt::VtEngineKind;
 
 const QUERY: &[u8] = b"\x1b]7501;?\x1b\\";
 const WORKING: &[u8] = b"\x1b]7501;state=working:id=task\x1b\\";
@@ -152,7 +153,7 @@ impl Session {
     fn root(&self) -> &Path {
         self._temp.path()
     }
-    fn wait_status(&self, state: cleat::program_status::ProgramState) {
+    fn wait_status(&self, state: cleat_protocol::program_status::ProgramState) {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             if self.service.inspect("status").unwrap().program_status.iter().any(|r| r.state == state) {
@@ -177,7 +178,7 @@ const SCRIPT: &str =
 fn answered_probe_replay_change_watchers_and_detach() {
     let script = r#"sh -c 'i=0; while [ "$i" -lt 60 ]; do printf "line %s\n" "$i"; i=$((i+1)); done; printf "\033]7501;state=working:id=task\007"; read line; printf "\033]7501;state=done:id=task\007"; sleep 30'"#;
     let session = Session::new(VtEngineKind::Ghostty, script, false);
-    session.wait_status(cleat::program_status::ProgramState::Working);
+    session.wait_status(cleat_protocol::program_status::ProgramState::Working);
     let mut driver = Outer::attach(session.root(), "attach", "auto");
     driver.wait_for(QUERY);
     driver.input(QUERY);
@@ -214,7 +215,7 @@ fn answered_probe_replay_change_watchers_and_detach() {
 fn silent_late_reply_and_overrides() {
     for mode in ["auto", "off", "on"] {
         let session = Session::new(VtEngineKind::Ghostty, SCRIPT, true);
-        session.wait_status(cleat::program_status::ProgramState::Working);
+        session.wait_status(cleat_protocol::program_status::ProgramState::Working);
         let mut outer = Outer::attach(session.root(), "attach", mode);
         if mode == "auto" {
             outer.wait_for(QUERY);
@@ -250,9 +251,9 @@ fn silent_late_reply_and_overrides() {
 fn explicit_acknowledgement_and_send_opt_in() {
     for method in ["api", "send"] {
         let session = Session::new(VtEngineKind::Ghostty, SCRIPT, false);
-        session.wait_status(cleat::program_status::ProgramState::Working);
+        session.wait_status(cleat_protocol::program_status::ProgramState::Working);
         session.service.send_keys("status", b"\n").unwrap();
-        session.wait_status(cleat::program_status::ProgramState::Done);
+        session.wait_status(cleat_protocol::program_status::ProgramState::Done);
         let mut driver = Outer::attach(session.root(), "attach", "on");
         let mut watcher = Outer::attach(session.root(), "watch", "on");
         driver.wait_for(DONE);
@@ -316,7 +317,7 @@ fn cleat_inside_cleat_has_exactly_one_query_reply() {
 #[test]
 fn session_end_clears_emitted_status() {
     let session = Session::new(VtEngineKind::Ghostty, SCRIPT, false);
-    session.wait_status(cleat::program_status::ProgramState::Working);
+    session.wait_status(cleat_protocol::program_status::ProgramState::Working);
     let mut outer = Outer::attach(session.root(), "attach", "on");
     outer.wait_for(WORKING);
     session.service.kill("status").unwrap();

@@ -27,7 +27,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::provider::{DirtyState, TerminalRenderUpdate};
+use cleat_protocol::provider::{DirtyState, TerminalRenderUpdate};
 
 /// Recovery deadline for a batch that never ends; Ghostty uses the same.
 pub(crate) const SYNCHRONIZED_OUTPUT_DEADLINE: Duration = Duration::from_millis(1000);

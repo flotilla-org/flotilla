@@ -1,4 +1,6 @@
-use super::{ClientCapabilities, ScreenGrid, VtEngine};
+use cleat_protocol::vt::ScreenGrid;
+
+use super::{ClientCapabilities, VtEngine};
 
 #[derive(Debug, Clone)]
 pub struct PassthroughVtEngine {

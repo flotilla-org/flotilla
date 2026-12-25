@@ -5,7 +5,7 @@
 use crate::{image_delivery::RenderBundle, provider::DirtyState};
 
 #[derive(Default)]
-pub(crate) struct PacketRenderCache {
+pub struct PacketRenderCache {
     latest: Option<RenderBundle>,
     /// Daemon: the last view given a history capture, for round-robin fairness.
     pub history_cursor: u128,

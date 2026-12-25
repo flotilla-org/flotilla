@@ -791,7 +791,7 @@ pub struct KittyVirtualDeclaration {
     // Ghostty's getter drops the internal/external namespace. This is never
     // exported as the original placement ID; the command observer supplies it.
     pub raw_placement_id: u32,
-    pub declaration: crate::provider::TerminalVirtualPlacement,
+    pub declaration: cleat_protocol::provider::TerminalVirtualPlacement,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1184,7 +1184,7 @@ unsafe extern "C" fn program_status_trampoline(
     userdata: *mut c_void,
     report: *const GhosttyTerminalProgramStatus,
 ) {
-    use crate::program_status::{ProgramKind, ProgramState, ProgramStatusRecord, ProgramStatusSource};
+    use cleat_protocol::program_status::{ProgramKind, ProgramState, ProgramStatusRecord, ProgramStatusSource};
     if userdata.is_null() || report.is_null() {
         return;
     }
@@ -1599,7 +1599,7 @@ impl TerminalHandle {
     pub fn program_status_tracker(&self) -> crate::program_status::ProgramStatusTracker {
         self.effects.program_status.clone()
     }
-    pub fn program_status(&self) -> Vec<crate::program_status::ProgramStatusRecord> {
+    pub fn program_status(&self) -> Vec<cleat_protocol::program_status::ProgramStatusRecord> {
         self.effects.program_status.records()
     }
     pub fn program_ended(&mut self) {
@@ -1787,7 +1787,7 @@ impl TerminalHandle {
                 declarations.push(KittyVirtualDeclaration {
                     image_number: image_u32(image, GhosttyKittyGraphicsImageData::Number, "Number")?,
                     raw_placement_id,
-                    declaration: crate::provider::TerminalVirtualPlacement {
+                    declaration: cleat_protocol::provider::TerminalVirtualPlacement {
                         image_id,
                         generation: resource.generation,
                         columns: placement_u32(iterator.raw, GhosttyKittyGraphicsPlacementData::Columns, "Columns")?,

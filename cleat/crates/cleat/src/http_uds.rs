@@ -1,18 +1,13 @@
 use std::io::{Error, ErrorKind, Read, Write};
 
+use cleat_protocol::provider::{
+    DirtyState, TerminalCellWidth, TerminalCursorStyle, TerminalGeometry, TerminalScrollbarState, TerminalSnapshot, TerminalViewportKind,
+};
 use http::{
     header::{CONNECTION, CONTENT_LENGTH, CONTENT_TYPE, UPGRADE},
     HeaderName, HeaderValue, Method, Request, Response, StatusCode, Uri, Version,
 };
 use serde::{Deserialize, Serialize};
-
-use crate::{
-    provider::{
-        DirtyState, TerminalCellWidth, TerminalCursorStyle, TerminalGeometry, TerminalScrollbarState, TerminalSnapshot,
-        TerminalViewportKind,
-    },
-    vt,
-};
 
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
@@ -132,7 +127,7 @@ impl Route {
 #[derive(Debug, Serialize)]
 pub(crate) struct RedirectResponse {
     pub error: String,
-    pub redirect: crate::packet::SessionRedirect,
+    pub redirect: cleat_protocol::packet::SessionRedirect,
     pub stale_holder: bool,
 }
 
@@ -256,7 +251,7 @@ pub(crate) struct AttachRequest {
     pub rows: u16,
     pub capabilities: AttachCapabilitiesRequest,
     #[serde(default)]
-    pub identity: crate::protocol::AttachmentIdentity,
+    pub identity: cleat_protocol::protocol::AttachmentIdentity,
     #[serde(default)]
     pub take: bool,
     #[serde(default)]
@@ -358,7 +353,7 @@ pub(crate) struct WaitRequest {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(crate) enum WaitConditionRequest {
-    ProgramState { states: Vec<crate::program_status::ProgramState> },
+    ProgramState { states: Vec<cleat_protocol::program_status::ProgramState> },
     OutputIdle { quiet_ms: u64 },
     TextMatch { text: String },
     ScreenStable { stable_ms: u64 },
@@ -401,7 +396,7 @@ pub(crate) struct SignalRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct SessionListResponse {
-    pub sessions: Vec<crate::protocol::InspectResult>,
+    pub sessions: Vec<cleat_protocol::protocol::InspectResult>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
@@ -920,7 +915,7 @@ pub(crate) fn snapshot_response(snapshot: TerminalSnapshot) -> SnapshotResponse 
     }
 }
 
-fn terminal_modes_response(modes: vt::TerminalModeState) -> TerminalModeResponse {
+fn terminal_modes_response(modes: cleat_protocol::vt::TerminalModeState) -> TerminalModeResponse {
     TerminalModeResponse {
         active_alternate_screen: modes.active_alternate_screen,
         application_cursor_keys: modes.application_cursor_keys,
@@ -1035,21 +1030,21 @@ fn viewport_kind_name(kind: TerminalViewportKind) -> &'static str {
     }
 }
 
-fn mouse_tracking_mode_name(mode: vt::MouseTrackingMode) -> &'static str {
+fn mouse_tracking_mode_name(mode: cleat_protocol::vt::MouseTrackingMode) -> &'static str {
     match mode {
-        vt::MouseTrackingMode::None => "none",
-        vt::MouseTrackingMode::X10 => "x10",
-        vt::MouseTrackingMode::Normal => "normal",
-        vt::MouseTrackingMode::Button => "button",
-        vt::MouseTrackingMode::Any => "any",
+        cleat_protocol::vt::MouseTrackingMode::None => "none",
+        cleat_protocol::vt::MouseTrackingMode::X10 => "x10",
+        cleat_protocol::vt::MouseTrackingMode::Normal => "normal",
+        cleat_protocol::vt::MouseTrackingMode::Button => "button",
+        cleat_protocol::vt::MouseTrackingMode::Any => "any",
     }
 }
 
-fn mouse_report_format_name(format: vt::MouseReportFormat) -> &'static str {
+fn mouse_report_format_name(format: cleat_protocol::vt::MouseReportFormat) -> &'static str {
     match format {
-        vt::MouseReportFormat::Legacy => "legacy",
-        vt::MouseReportFormat::Sgr => "sgr",
-        vt::MouseReportFormat::SgrPixels => "sgr_pixels",
+        cleat_protocol::vt::MouseReportFormat::Legacy => "legacy",
+        cleat_protocol::vt::MouseReportFormat::Sgr => "sgr",
+        cleat_protocol::vt::MouseReportFormat::SgrPixels => "sgr_pixels",
     }
 }
 

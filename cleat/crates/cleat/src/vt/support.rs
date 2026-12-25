@@ -1,4 +1,4 @@
-use super::VtEngineKind;
+use cleat_protocol::vt::VtEngineKind;
 
 pub const FUNCTIONAL_ENGINE_NAME: &str = "ghostty";
 pub const FUNCTIONAL_ENGINE_STATUS: &str = "functional";

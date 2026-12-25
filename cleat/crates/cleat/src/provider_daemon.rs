@@ -36,10 +36,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use http::StatusCode;
-
-use crate::{
-    http_uds,
+use cleat_protocol::{
     packet::{
         ChannelExit, ChannelRedirect, ChannelRole, ControlError, ControlHello, DirectoryDelta, DirectoryEntry, DirectorySnapshot,
         OpenChannel, PacketFrame, RenderPacket, SessionRedirect, CHANNEL_CONTROL, MSG_CONTROL_CLOSE_CHANNEL, MSG_CONTROL_DIRECTORY_DELTA,
@@ -47,17 +44,21 @@ use crate::{
         MSG_CONTROL_REDIRECT, MSG_SESSION_ACK, MSG_SESSION_INPUT, MSG_SESSION_RENDER, MSG_SESSION_RESIZE, MSG_SESSION_ROLE,
         PROTOCOL_VERSION,
     },
-    platform::{
-        ipc::{shutdown_stream, try_connect_session_stream, SessionStream},
-        ChildExit,
-    },
     protocol::AttachmentIdentity,
     provider::{
         DirtyState, TerminalCursor, TerminalInputEvent, TerminalRenderUpdate, TerminalRenderUpdateOpKind, TerminalResizeEvent,
         TerminalScrollbarState, TerminalViewportKind,
     },
+};
+use http::StatusCode;
+
+use crate::{
+    http_uds,
+    platform::{
+        ipc::{shutdown_stream, try_connect_session_stream, SessionStream},
+        ChildExit,
+    },
     runtime::RuntimeLayout,
-    vt,
 };
 
 pub(crate) type WakeFn = Arc<dyn Fn() + Send + Sync + 'static>;
@@ -83,10 +84,10 @@ pub(crate) struct LastKnown {
     pub viewport_kind: TerminalViewportKind,
     pub scrollback_offset_rows: u64,
     pub scrollbar: TerminalScrollbarState,
-    pub terminal_modes: vt::TerminalModeState,
+    pub terminal_modes: cleat_protocol::vt::TerminalModeState,
     pub cursor: TerminalCursor,
     pub render_generation: u64,
-    pub virtual_placements: Vec<crate::provider::TerminalVirtualPlacement>,
+    pub virtual_placements: Vec<cleat_protocol::provider::TerminalVirtualPlacement>,
 }
 
 impl LastKnown {
@@ -97,7 +98,7 @@ impl LastKnown {
             viewport_kind: TerminalViewportKind::LiveNormal,
             scrollback_offset_rows: 0,
             scrollbar: TerminalScrollbarState::for_live_viewport(TerminalViewportKind::LiveNormal, rows),
-            terminal_modes: vt::TerminalModeState::default(),
+            terminal_modes: cleat_protocol::vt::TerminalModeState::default(),
             cursor: TerminalCursor::default(),
             render_generation: 0,
             virtual_placements: Vec::new(),
@@ -147,7 +148,7 @@ pub(crate) struct ChannelSlot {
     pub session_id: String,
     pub clipboard: crate::clipboard::ClipboardQueue,
     pub clipboard_upstream_dropped: u64,
-    images: crate::image_delivery::ImageReceiver,
+    images: cleat_protocol::image_delivery::ImageReceiver,
     pub identity: AttachmentIdentity,
     /// Set when the daemon reported an error for this channel (e.g. the
     /// session went away).
@@ -159,10 +160,10 @@ pub(crate) struct ChannelSlot {
     views_protocol: bool,
     /// Views protocol: the latest live render nobody has consumed yet. The
     /// first live view to consume it acks it.
-    live_pending: Option<crate::image_delivery::RenderBundle>,
+    live_pending: Option<cleat_protocol::image_delivery::RenderBundle>,
     /// Views protocol: the attachment's live frame, so a view that is behind
     /// (or new) catches up with one coalesced update.
-    live: crate::render_cache::PacketRenderCache,
+    live: cleat_protocol::render_cache::PacketRenderCache,
     pub views: BTreeMap<u32, ViewSlot>,
     next_view: u32,
 }
@@ -174,10 +175,10 @@ pub(crate) struct ViewSlot {
     /// render, or a history frame. The ack-gated protocol guarantees at most
     /// one arrives before we ack, and we ack on consumption.
     pub pending: Option<TerminalRenderUpdate>,
-    pub pending_images: Vec<crate::image_delivery::Image>,
-    pub pending_links: Vec<crate::provider::TerminalViewLink>,
-    pub view_state: crate::provider::ViewState,
-    pub role_state: Option<crate::packet::RoleState>,
+    pub pending_images: Vec<cleat_protocol::image_delivery::Image>,
+    pub pending_links: Vec<cleat_protocol::provider::TerminalViewLink>,
+    pub view_state: cleat_protocol::provider::ViewState,
+    pub role_state: Option<cleat_protocol::packet::RoleState>,
     pub last: LastKnown,
     /// Size the caller wants; re-asserted after every reconnect.
     pub desired_geometry: TerminalResizeEvent,
@@ -236,15 +237,15 @@ pub(crate) enum RenderAck {
 /// A render taken for presentation by one view.
 pub(crate) struct ConsumedRender {
     pub update: TerminalRenderUpdate,
-    pub images: Vec<crate::image_delivery::Image>,
-    pub links: Vec<crate::provider::TerminalViewLink>,
+    pub images: Vec<cleat_protocol::image_delivery::Image>,
+    pub links: Vec<cleat_protocol::provider::TerminalViewLink>,
     pub ack: Option<RenderAck>,
 }
 
 impl ChannelSlot {
     fn new(session_id: String, identity: AttachmentIdentity, geometry: TerminalResizeEvent, role: ChannelRole) -> Self {
         let mut slot = Self::without_views(session_id, identity);
-        slot.views.insert(crate::packet::DEFAULT_VIEW, ViewSlot::new(geometry, role));
+        slot.views.insert(cleat_protocol::packet::DEFAULT_VIEW, ViewSlot::new(geometry, role));
         slot
     }
 
@@ -262,7 +263,7 @@ impl ChannelSlot {
             live_pending: None,
             live: Default::default(),
             views: BTreeMap::new(),
-            next_view: crate::packet::DEFAULT_VIEW + 1,
+            next_view: cleat_protocol::packet::DEFAULT_VIEW + 1,
         }
     }
 
@@ -375,8 +376,8 @@ impl ViewSlot {
     fn present(
         &mut self,
         mut update: TerminalRenderUpdate,
-        images: Vec<crate::image_delivery::Image>,
-        links: Vec<crate::provider::TerminalViewLink>,
+        images: Vec<cleat_protocol::image_delivery::Image>,
+        links: Vec<cleat_protocol::provider::TerminalViewLink>,
         ack: Option<RenderAck>,
         monotonic: bool,
     ) -> ConsumedRender {
@@ -403,7 +404,7 @@ fn update_dirty_state(update: &TerminalRenderUpdate) -> DirtyState {
 
 #[derive(Default)]
 pub(crate) struct DirectoryState {
-    pub daemon: Option<crate::packet::DirectoryDaemon>,
+    pub daemon: Option<cleat_protocol::packet::DirectoryDaemon>,
     pub entries: HashMap<String, DirectoryEntry>,
     /// Bumped on every snapshot or delta application; FFI callers poll this to
     /// notice changes and re-read the whole (small) list.
@@ -593,11 +594,14 @@ struct ConnectionState {
 }
 
 fn viewless_unsupported() -> String {
-    format!("the daemon predates views (protocol {}) and cannot attach without a default view", crate::packet::VIEWS_PROTOCOL_VERSION)
+    format!(
+        "the daemon predates views (protocol {}) and cannot attach without a default view",
+        cleat_protocol::packet::VIEWS_PROTOCOL_VERSION
+    )
 }
 
 fn views_unsupported() -> String {
-    format!("the daemon predates views (protocol {}); open another session handle instead", crate::packet::VIEWS_PROTOCOL_VERSION)
+    format!("the daemon predates views (protocol {}); open another session handle instead", cleat_protocol::packet::VIEWS_PROTOCOL_VERSION)
 }
 
 /// Where a redirected channel lives now.
@@ -856,13 +860,17 @@ impl DaemonConnection {
         };
         {
             let mut slot = recover_lock(&slot);
-            if connected && !views && view == crate::packet::DEFAULT_VIEW {
+            if connected && !views && view == cleat_protocol::packet::DEFAULT_VIEW {
                 return Err(views_unsupported());
             }
             slot.views.remove(&view).ok_or("view is closed")?;
         }
         if connected && views {
-            self.send_frame_result(PacketFrame::new(channel, crate::packet::MSG_SESSION_CLOSE_VIEW, &crate::packet::CloseView { view }))?;
+            self.send_frame_result(PacketFrame::new(
+                channel,
+                cleat_protocol::packet::MSG_SESSION_CLOSE_VIEW,
+                &cleat_protocol::packet::CloseView { view },
+            ))?;
         }
         Ok(())
     }
@@ -885,7 +893,7 @@ impl DaemonConnection {
                 }
             }
         }
-        self.send_view_frame(view, PacketFrame::new(channel, MSG_SESSION_ROLE, &crate::packet::RoleRequest { role, take }))
+        self.send_view_frame(view, PacketFrame::new(channel, MSG_SESSION_ROLE, &cleat_protocol::packet::RoleRequest { role, take }))
     }
 
     pub(crate) fn close_session_channel(&self, channel: u32) {
@@ -902,8 +910,8 @@ impl DaemonConnection {
             recover_lock(&slot).closed.get_or_insert_with(|| "session handle was destroyed".into());
             let _ = self.send_frame_result(PacketFrame::new(
                 CHANNEL_CONTROL,
-                crate::packet::MSG_CONTROL_CLOSE_CHANNEL,
-                &crate::packet::CloseChannel { channel, reason: None },
+                cleat_protocol::packet::MSG_CONTROL_CLOSE_CHANNEL,
+                &cleat_protocol::packet::CloseChannel { channel, reason: None },
             ));
         }
     }
@@ -925,8 +933,8 @@ impl DaemonConnection {
             event,
             TerminalInputEvent::Focus(_)
                 | TerminalInputEvent::Resize(_)
-                | TerminalInputEvent::Mouse(crate::provider::TerminalMouseEvent {
-                    kind: crate::provider::TerminalMouseEventKind::Wheel,
+                | TerminalInputEvent::Mouse(cleat_protocol::provider::TerminalMouseEvent {
+                    kind: cleat_protocol::provider::TerminalMouseEventKind::Wheel,
                     ..
                 })
         ) && slot.view(view).and_then(|view| view.granted_role) != Some(ChannelRole::Controller)
@@ -935,28 +943,31 @@ impl DaemonConnection {
         }
         drop(slot);
         drop(state);
-        self.send_view_frame(view, PacketFrame::new(channel, MSG_SESSION_INPUT, &crate::packet::Input { event }))
+        self.send_view_frame(view, PacketFrame::new(channel, MSG_SESSION_INPUT, &cleat_protocol::packet::Input { event }))
     }
 
     pub(crate) fn send_resize(&self, channel: u32, view: u32, cols: u16, rows: u16) -> Result<(), String> {
         if let Some(route) = self.route(channel) {
             return route.connection.send_resize(route.channel, view, cols, rows);
         }
-        self.send_view_frame(view, PacketFrame::new(channel, MSG_SESSION_RESIZE, &crate::packet::Resize { cols, rows }))
+        self.send_view_frame(view, PacketFrame::new(channel, MSG_SESSION_RESIZE, &cleat_protocol::packet::Resize { cols, rows }))
     }
 
-    pub(crate) fn size_policy(&self, channel: u32, fixed: Option<crate::packet::Resize>) -> Result<(), String> {
+    pub(crate) fn size_policy(&self, channel: u32, fixed: Option<cleat_protocol::packet::Resize>) -> Result<(), String> {
         if let Some(route) = self.route(channel) {
             return route.connection.size_policy(route.channel, fixed);
         }
-        self.send_frame_result(PacketFrame::new(channel, crate::packet::MSG_SESSION_SIZE_POLICY, &fixed))
+        self.send_frame_result(PacketFrame::new(channel, cleat_protocol::packet::MSG_SESSION_SIZE_POLICY, &fixed))
     }
 
-    pub(crate) fn send_viewport(&self, channel: u32, view: u32, command: crate::provider::ViewportCommand) -> Result<(), String> {
+    pub(crate) fn send_viewport(&self, channel: u32, view: u32, command: cleat_protocol::provider::ViewportCommand) -> Result<(), String> {
         if let Some(route) = self.route(channel) {
             return route.connection.send_viewport(route.channel, view, command);
         }
-        self.send_view_frame(view, PacketFrame::new(channel, crate::packet::MSG_SESSION_VIEWPORT, &crate::packet::Viewport { command }))
+        self.send_view_frame(
+            view,
+            PacketFrame::new(channel, cleat_protocol::packet::MSG_SESSION_VIEWPORT, &cleat_protocol::packet::Viewport { command }),
+        )
     }
 
     pub(crate) fn send_ack(&self, channel: u32, ack: RenderAck) -> Result<(), String> {
@@ -965,10 +976,10 @@ impl DaemonConnection {
         }
         match ack {
             RenderAck::Channel(generation) => {
-                self.send_frame_result(PacketFrame::new(channel, MSG_SESSION_ACK, &crate::packet::Ack { generation }))
+                self.send_frame_result(PacketFrame::new(channel, MSG_SESSION_ACK, &cleat_protocol::packet::Ack { generation }))
             }
             RenderAck::View(view, generation) => {
-                self.send_view_frame(view, PacketFrame::new(channel, MSG_SESSION_ACK, &crate::packet::Ack { generation }))
+                self.send_view_frame(view, PacketFrame::new(channel, MSG_SESSION_ACK, &cleat_protocol::packet::Ack { generation }))
             }
         }
     }
@@ -979,8 +990,8 @@ impl DaemonConnection {
         let views = recover_lock(&self.state).views;
         if views {
             let frame = frame.map_err(|err| format!("encode packet frame: {err}"))?;
-            self.send_frame_result(crate::packet::ViewFrame::wrap(view, &frame))
-        } else if view == crate::packet::DEFAULT_VIEW {
+            self.send_frame_result(cleat_protocol::packet::ViewFrame::wrap(view, &frame))
+        } else if view == cleat_protocol::packet::DEFAULT_VIEW {
             self.send_frame_result(frame)
         } else {
             Err(views_unsupported())
@@ -995,9 +1006,9 @@ impl DaemonConnection {
         let (session_id, identity, default, others) = {
             let mut slot = recover_lock(slot);
             slot.views_protocol = views;
-            let default = slot.view(crate::packet::DEFAULT_VIEW).map(|view| (view.desired_geometry, view.desired_role));
+            let default = slot.view(cleat_protocol::packet::DEFAULT_VIEW).map(|view| (view.desired_geometry, view.desired_role));
             let mut others = Vec::new();
-            for (id, view) in slot.views.iter_mut().filter(|(id, _)| **id != crate::packet::DEFAULT_VIEW) {
+            for (id, view) in slot.views.iter_mut().filter(|(id, _)| **id != cleat_protocol::packet::DEFAULT_VIEW) {
                 if views {
                     view.closed = None;
                     others.push((*id, view.desired_geometry, view.desired_role));
@@ -1015,8 +1026,8 @@ impl DaemonConnection {
             )),
             None if views => self.send_frame_result(PacketFrame::new(
                 CHANNEL_CONTROL,
-                crate::packet::MSG_CONTROL_OPEN_ATTACHMENT,
-                &crate::packet::OpenAttachment { channel, session_id, identity },
+                cleat_protocol::packet::MSG_CONTROL_OPEN_ATTACHMENT,
+                &cleat_protocol::packet::OpenAttachment { channel, session_id, identity },
             )),
             None => {
                 recover_lock(slot).closed = Some(viewless_unsupported());
@@ -1033,8 +1044,12 @@ impl DaemonConnection {
         // Use the existing input event to carry pixels without a protocol bump.
         if let Some((geometry, _)) = default {
             let _ = self.send_view_frame(
-                crate::packet::DEFAULT_VIEW,
-                PacketFrame::new(channel, MSG_SESSION_INPUT, &crate::packet::Input { event: TerminalInputEvent::Resize(geometry) }),
+                cleat_protocol::packet::DEFAULT_VIEW,
+                PacketFrame::new(
+                    channel,
+                    MSG_SESSION_INPUT,
+                    &cleat_protocol::packet::Input { event: TerminalInputEvent::Resize(geometry) },
+                ),
             );
         }
         for (view, geometry, role) in others {
@@ -1045,12 +1060,12 @@ impl DaemonConnection {
     fn send_open_view(&self, channel: u32, view: u32, geometry: TerminalResizeEvent, role: ChannelRole) -> Result<(), String> {
         self.send_frame_result(PacketFrame::new(
             channel,
-            crate::packet::MSG_SESSION_OPEN_VIEW,
-            &crate::packet::OpenView { view, role, take: false },
+            cleat_protocol::packet::MSG_SESSION_OPEN_VIEW,
+            &cleat_protocol::packet::OpenView { view, role, take: false },
         ))?;
         self.send_view_frame(
             view,
-            PacketFrame::new(channel, MSG_SESSION_INPUT, &crate::packet::Input { event: TerminalInputEvent::Resize(geometry) }),
+            PacketFrame::new(channel, MSG_SESSION_INPUT, &cleat_protocol::packet::Input { event: TerminalInputEvent::Resize(geometry) }),
         )
     }
 
@@ -1236,7 +1251,7 @@ impl DaemonConnection {
         let _ = self.send_frame_result(PacketFrame::new(
             CHANNEL_CONTROL,
             MSG_CONTROL_CLOSE_CHANNEL,
-            &crate::packet::CloseChannel { channel, reason: Some(message) },
+            &cleat_protocol::packet::CloseChannel { channel, reason: Some(message) },
         ));
         (self.wake)();
     }
@@ -1292,9 +1307,9 @@ impl DaemonConnection {
                     }
                 }
             }
-            (channel, crate::packet::MSG_SESSION_IMAGE_FILE) if channel != CHANNEL_CONTROL => {
+            (channel, cleat_protocol::packet::MSG_SESSION_IMAGE_FILE) if channel != CHANNEL_CONTROL => {
                 let result = (|| {
-                    let file = frame.decode::<crate::packet::ImageFile>().map_err(|e| format!("invalid image file offer: {e}"))?;
+                    let file = frame.decode::<cleat_protocol::packet::ImageFile>().map_err(|e| format!("invalid image file offer: {e}"))?;
                     let slot = recover_lock(&self.state).channels.get(&channel).cloned().ok_or("image offer for unknown channel")?;
                     let acquired = {
                         let mut slot = recover_lock(&slot);
@@ -1305,15 +1320,15 @@ impl DaemonConnection {
                     };
                     self.send_frame_result(PacketFrame::new(
                         channel,
-                        crate::packet::MSG_SESSION_IMAGE_FILE_RESULT,
-                        &crate::packet::ImageFileResult { image_id: file.image_id, generation: file.generation, acquired },
+                        cleat_protocol::packet::MSG_SESSION_IMAGE_FILE_RESULT,
+                        &cleat_protocol::packet::ImageFileResult { image_id: file.image_id, generation: file.generation, acquired },
                     ))
                 })();
                 if let Err(error) = result {
                     self.fail_image_channel(channel, error);
                 }
             }
-            (channel, crate::packet::MSG_SESSION_IMAGE) if channel != CHANNEL_CONTROL => {
+            (channel, cleat_protocol::packet::MSG_SESSION_IMAGE) if channel != CHANNEL_CONTROL => {
                 let result = (|| {
                     let chunk = frame.decode().map_err(|e| format!("invalid image chunk: {e}"))?;
                     let slot = recover_lock(&self.state).channels.get(&channel).cloned().ok_or("image chunk for unknown channel")?;
@@ -1327,8 +1342,8 @@ impl DaemonConnection {
                     self.fail_image_channel(channel, error);
                 }
             }
-            (channel, crate::packet::MSG_SESSION_CLIPBOARD_LOSS) if channel != CHANNEL_CONTROL => {
-                if let Ok(loss) = frame.decode::<crate::packet::ClipboardLoss>() {
+            (channel, cleat_protocol::packet::MSG_SESSION_CLIPBOARD_LOSS) if channel != CHANNEL_CONTROL => {
+                if let Ok(loss) = frame.decode::<cleat_protocol::packet::ClipboardLoss>() {
                     let slot = recover_lock(&self.state).channels.get(&channel).cloned();
                     if let Some(slot) = slot {
                         recover_lock(&slot).clipboard_upstream_dropped = loss.dropped;
@@ -1336,7 +1351,7 @@ impl DaemonConnection {
                     }
                 }
             }
-            (channel, crate::packet::MSG_SESSION_CLIPBOARD) if channel != CHANNEL_CONTROL => {
+            (channel, cleat_protocol::packet::MSG_SESSION_CLIPBOARD) if channel != CHANNEL_CONTROL => {
                 if let Ok(event) = frame.decode::<crate::clipboard::ClipboardEvent>() {
                     let slot = recover_lock(&self.state).channels.get(&channel).cloned();
                     if let Some(slot) = slot {
@@ -1351,13 +1366,13 @@ impl DaemonConnection {
                     }
                 }
             }
-            (channel, crate::packet::MSG_SESSION_VIEW) if channel != CHANNEL_CONTROL => {
-                if let Ok(wrapped) = frame.decode::<crate::packet::ViewFrame>() {
+            (channel, cleat_protocol::packet::MSG_SESSION_VIEW) if channel != CHANNEL_CONTROL => {
+                if let Ok(wrapped) = frame.decode::<cleat_protocol::packet::ViewFrame>() {
                     let (view, frame) = wrapped.unwrap(channel);
                     self.dispatch_view_frame(view, frame, true);
                 }
             }
-            (channel, _) if channel != CHANNEL_CONTROL => self.dispatch_view_frame(crate::packet::DEFAULT_VIEW, frame, false),
+            (channel, _) if channel != CHANNEL_CONTROL => self.dispatch_view_frame(cleat_protocol::packet::DEFAULT_VIEW, frame, false),
             _ => {}
         }
     }
@@ -1370,7 +1385,7 @@ impl DaemonConnection {
             return;
         };
         match frame.msg_type {
-            MSG_SESSION_RENDER | crate::packet::MSG_SESSION_RENDER_VIRTUAL => {
+            MSG_SESSION_RENDER | cleat_protocol::packet::MSG_SESSION_RENDER_VIRTUAL => {
                 let Ok(packet) = RenderPacket::decode_frame(&frame) else {
                     return;
                 };
@@ -1390,9 +1405,9 @@ impl DaemonConnection {
                     for view in slot.views.values_mut().filter(|view| !view.history) {
                         view.view_state = packet.view.clone();
                     }
-                    slot.live_pending = Some(crate::image_delivery::RenderBundle { packet, images });
+                    slot.live_pending = Some(cleat_protocol::image_delivery::RenderBundle { packet, images });
                 } else if let Some(view) = slot.view_mut(view) {
-                    view.history = wrapped && packet.view.status == crate::provider::ViewStatus::History;
+                    view.history = wrapped && packet.view.status == cleat_protocol::provider::ViewStatus::History;
                     view.pending_images = images;
                     view.pending_links = packet.links;
                     view.view_state = packet.view;
@@ -1401,8 +1416,8 @@ impl DaemonConnection {
                 drop(slot);
                 (self.wake)();
             }
-            crate::packet::MSG_SESSION_CLOSE_VIEW => {
-                if let Ok(close) = frame.decode::<crate::packet::CloseView>() {
+            cleat_protocol::packet::MSG_SESSION_CLOSE_VIEW => {
+                if let Ok(close) = frame.decode::<cleat_protocol::packet::CloseView>() {
                     if let Some(view) = recover_lock(&slot).view_mut(close.view) {
                         view.closed = Some("the daemon refused this view (an attachment holds at most 64 views)".into());
                         view.reset();
@@ -1410,14 +1425,14 @@ impl DaemonConnection {
                     (self.wake)();
                 }
             }
-            crate::packet::MSG_SESSION_VIEW_STATE => {
-                if let Ok(state) = frame.decode::<crate::provider::ViewState>() {
+            cleat_protocol::packet::MSG_SESSION_VIEW_STATE => {
+                if let Ok(state) = frame.decode::<cleat_protocol::provider::ViewState>() {
                     let mut slot = recover_lock(&slot);
                     if let Some(view) = slot.view_mut(view) {
                         // A views attachment sends a view back to its live
                         // stream with a live state: drop the history frame and
                         // catch up from the live frame.
-                        if wrapped && state.status == crate::provider::ViewStatus::Live && view.history {
+                        if wrapped && state.status == cleat_protocol::provider::ViewStatus::Live && view.history {
                             view.history = false;
                             view.live_generation = 0;
                             view.pending = None;
@@ -1431,7 +1446,7 @@ impl DaemonConnection {
                 }
             }
             MSG_SESSION_ROLE => {
-                if let Ok(role_state) = frame.decode::<crate::packet::RoleState>() {
+                if let Ok(role_state) = frame.decode::<cleat_protocol::packet::RoleState>() {
                     let mut slot = recover_lock(&slot);
                     if let Some(view) = slot.view_mut(view) {
                         view.granted_role = Some(role_state.role);
@@ -1584,7 +1599,7 @@ fn upgrade_packet_stream(
         return Err("packet stream did not send a directory snapshot after hello".to_string());
     }
     let directory = directory.decode::<DirectorySnapshot>().map_err(|err| format!("decode packet directory: {err}"))?;
-    let views = views && hello.version >= crate::packet::VIEWS_PROTOCOL_VERSION;
+    let views = views && hello.version >= cleat_protocol::packet::VIEWS_PROTOCOL_VERSION;
     Ok(Connected { stream, directory, warning, views })
 }
 
@@ -1593,10 +1608,9 @@ mod tests {
     use std::{io::Read, sync::atomic::AtomicUsize, time::Instant};
 
     use super::*;
-    use crate::{
-        packet::{Ack, Input},
-        platform::ipc::{bind_session_listener, SessionListener},
-    };
+    use cleat_protocol::packet::{Ack, Input};
+
+    use crate::platform::ipc::{bind_session_listener, SessionListener};
 
     fn test_layout() -> (tempfile::TempDir, RuntimeLayout) {
         #[cfg(unix)]
@@ -1618,8 +1632,8 @@ mod tests {
             let _ = std::fs::remove_file(layout.socket_path());
             // A daemon before views, unless a test asks for one with views.
             let hello = ControlHello {
-                version: crate::packet::VIEWS_PROTOCOL_VERSION - 1,
-                min_supported_version: crate::packet::MIN_SUPPORTED_PROTOCOL_VERSION,
+                version: cleat_protocol::packet::VIEWS_PROTOCOL_VERSION - 1,
+                min_supported_version: cleat_protocol::packet::MIN_SUPPORTED_PROTOCOL_VERSION,
             };
             Self { listener: bind_session_listener(&layout.socket_path()).expect("bind fake daemon socket"), hello }
         }
@@ -1775,12 +1789,12 @@ mod tests {
         assert_eq!((ack.channel, ack.msg_type), (channel, MSG_SESSION_ACK));
         assert_eq!(ack.decode::<Ack>().expect("ack payload"), Ack { generation: 7 });
 
-        connection.send_viewport(channel, 0, crate::provider::ViewportCommand::DeltaRows(-12)).expect("viewport");
+        connection.send_viewport(channel, 0, cleat_protocol::provider::ViewportCommand::DeltaRows(-12)).expect("viewport");
         let viewport = PacketFrame::read(&mut server).expect("viewport frame");
-        assert_eq!((viewport.channel, viewport.msg_type), (channel, crate::packet::MSG_SESSION_VIEWPORT));
+        assert_eq!((viewport.channel, viewport.msg_type), (channel, cleat_protocol::packet::MSG_SESSION_VIEWPORT));
         assert_eq!(
-            viewport.decode::<crate::packet::Viewport>().expect("viewport payload"),
-            crate::packet::Viewport { command: crate::provider::ViewportCommand::DeltaRows(-12) }
+            viewport.decode::<cleat_protocol::packet::Viewport>().expect("viewport payload"),
+            cleat_protocol::packet::Viewport { command: cleat_protocol::provider::ViewportCommand::DeltaRows(-12) }
         );
 
         connection.shutdown();
@@ -1799,7 +1813,7 @@ mod tests {
             connection.open_session_channel("alpha".into(), geometry(80, 24), ChannelRole::Watcher, AttachmentIdentity::default());
         PacketFrame::read(&mut server).unwrap();
         PacketFrame::read(&mut server).unwrap();
-        let declarations = vec![crate::provider::TerminalVirtualPlacement {
+        let declarations = vec![cleat_protocol::provider::TerminalVirtualPlacement {
             handle: 1,
             creation_order: 1,
             image_id: 7,
@@ -1824,7 +1838,7 @@ mod tests {
 
     #[test]
     fn image_dispatch_replies_or_closes_only_the_affected_channel() {
-        use crate::packet::{
+        use cleat_protocol::packet::{
             CloseChannel, ImageChunk, ImageFile, ImageFileResult, MSG_SESSION_IMAGE, MSG_SESSION_IMAGE_FILE, MSG_SESSION_IMAGE_FILE_RESULT,
         };
         for invalid_type in [MSG_SESSION_IMAGE_FILE, MSG_SESSION_IMAGE] {
@@ -1862,7 +1876,7 @@ mod tests {
             .write(&mut server)
             .unwrap();
             let mut update = render_update(1);
-            update.image_resources.push(crate::provider::TerminalImageResource {
+            update.image_resources.push(cleat_protocol::provider::TerminalImageResource {
                 image_id: 7,
                 generation: 1,
                 data_len: 3,
@@ -1920,10 +1934,10 @@ mod tests {
             slot.view_mut(0).unwrap().desired_geometry =
                 TerminalResizeEvent { cell_width_px: 12.0, cell_height_px: 24.0, ..geometry(120, 50) };
             slot.view_mut(0).unwrap().pending = Some(render_update(99));
-            slot.view_mut(0).unwrap().pending_images.push(crate::image_backing::RetainedImage::from_owned(
-                crate::provider::TerminalImageBytes { image_id: 1, generation: 1, bytes: vec![1] },
+            slot.view_mut(0).unwrap().pending_images.push(cleat_protocol::image_backing::RetainedImage::from_owned(
+                cleat_protocol::provider::TerminalImageBytes { image_id: 1, generation: 1, bytes: vec![1] },
             ));
-            slot.view_mut(0).unwrap().pending_links.push(crate::provider::TerminalViewLink {
+            slot.view_mut(0).unwrap().pending_links.push(cleat_protocol::provider::TerminalViewLink {
                 col: 0,
                 row: 0,
                 uri: b"https://example.com".to_vec(),
@@ -1958,7 +1972,7 @@ mod tests {
         PacketFrame::new(
             channel,
             MSG_SESSION_ROLE,
-            &crate::packet::RoleState {
+            &cleat_protocol::packet::RoleState {
                 clipboard_writes: false,
                 role: ChannelRole::Controller,
                 controller: None,
@@ -1980,8 +1994,8 @@ mod tests {
         connection.shutdown();
     }
 
-    fn role_state(role: ChannelRole) -> crate::packet::RoleState {
-        crate::packet::RoleState {
+    fn role_state(role: ChannelRole) -> cleat_protocol::packet::RoleState {
+        cleat_protocol::packet::RoleState {
             clipboard_writes: false,
             role,
             controller: None,
@@ -2021,7 +2035,7 @@ mod tests {
         let connection = DaemonConnection::open(source, Vec::new(), Arc::new(|| {}));
         let mut server = source_daemon.accept(vec![directory_entry("alpha")]);
         wait_until(|| connection.is_connected());
-        let identity = AttachmentIdentity { kind: crate::protocol::AttachmentKind::Tool, name: "driver".into() };
+        let identity = AttachmentIdentity { kind: cleat_protocol::protocol::AttachmentKind::Tool, name: "driver".into() };
         let (channel, slot) = connection.open_session_channel("alpha".into(), geometry(90, 30), ChannelRole::Controller, identity.clone());
         let _open = PacketFrame::read(&mut server).unwrap();
         let _resize = PacketFrame::read(&mut server).unwrap();
@@ -2051,7 +2065,7 @@ mod tests {
         assert_eq!(input.decode::<Input>().unwrap().event, TerminalInputEvent::RawBytes(b"after".to_vec()));
         connection.close_session_channel(channel);
         let close = PacketFrame::read(&mut moved).unwrap();
-        assert_eq!(close.decode::<crate::packet::CloseChannel>().unwrap().channel, open.channel);
+        assert_eq!(close.decode::<cleat_protocol::packet::CloseChannel>().unwrap().channel, open.channel);
         connection.shutdown();
     }
 
@@ -2094,7 +2108,7 @@ mod tests {
         PacketFrame::new(
             CHANNEL_CONTROL,
             MSG_CONTROL_ERROR,
-            &crate::packet::ControlError { channel: closed_channel, message: "session alpha exited".to_string() },
+            &cleat_protocol::packet::ControlError { channel: closed_channel, message: "session alpha exited".to_string() },
         )
         .expect("control error frame")
         .write(&mut server)
@@ -2176,8 +2190,8 @@ mod tests {
     /// The next frame, with the view it was wrapped for.
     fn read_view_frame(server: &mut SessionStream) -> (Option<u32>, PacketFrame) {
         let frame = PacketFrame::read(server).expect("frame");
-        if frame.msg_type == crate::packet::MSG_SESSION_VIEW {
-            let (view, inner) = frame.decode::<crate::packet::ViewFrame>().expect("view frame").unwrap(frame.channel);
+        if frame.msg_type == cleat_protocol::packet::MSG_SESSION_VIEW {
+            let (view, inner) = frame.decode::<cleat_protocol::packet::ViewFrame>().expect("view frame").unwrap(frame.channel);
             (Some(view), inner)
         } else {
             (None, frame)
@@ -2185,7 +2199,7 @@ mod tests {
     }
 
     fn rows_update(generation: u64, full: bool, rows: &[(u16, &str)]) -> TerminalRenderUpdate {
-        use crate::provider::{TerminalRenderCell, TerminalRenderRow, TerminalRenderUpdateOp};
+        use cleat_protocol::provider::{TerminalRenderCell, TerminalRenderRow, TerminalRenderUpdateOp};
         let rows: Vec<_> = rows
             .iter()
             .map(|(row, text)| TerminalRenderRow {
@@ -2250,8 +2264,8 @@ mod tests {
         assert_eq!(connection.open_view(channel, geometry(60, 20), ChannelRole::Watcher), Some(1));
         let (view, open) = read_view_frame(server);
         assert_eq!(
-            (view, open.decode::<crate::packet::OpenView>().unwrap()),
-            (None, crate::packet::OpenView { view: 1, role: ChannelRole::Watcher, take: false })
+            (view, open.decode::<cleat_protocol::packet::OpenView>().unwrap()),
+            (None, cleat_protocol::packet::OpenView { view: 1, role: ChannelRole::Watcher, take: false })
         );
         let (view, resize) = read_view_frame(server);
         assert_eq!((view, resize.decode::<Input>().unwrap().event), (Some(1), TerminalInputEvent::Resize(geometry(60, 20))));
@@ -2320,9 +2334,9 @@ mod tests {
         let history = RenderPacket {
             update: rows_update(6, true, &[(0, "history")]),
             links: Vec::new(),
-            view: crate::provider::ViewState { status: crate::provider::ViewStatus::History, notice: None },
+            view: cleat_protocol::provider::ViewState { status: cleat_protocol::provider::ViewStatus::History, notice: None },
         };
-        crate::packet::ViewFrame::wrap(1, &history.frame(channel, false).unwrap()).unwrap().write(&mut server).unwrap();
+        cleat_protocol::packet::ViewFrame::wrap(1, &history.frame(channel, false).unwrap()).unwrap().write(&mut server).unwrap();
         wait_until(|| recover_lock(&slot).view(1).unwrap().pending.is_some());
         let consumed = recover_lock(&slot).consume(1).expect("history frame");
         assert_eq!((update_text(&consumed.update).as_str(), consumed.ack), ("history", Some(RenderAck::View(1, 6))));
@@ -2336,11 +2350,14 @@ mod tests {
         assert!(recover_lock(&slot).consume(1).is_none());
         assert!(recover_lock(&slot).consume(0).is_some());
 
-        let live_state = crate::provider::ViewState::default();
-        crate::packet::ViewFrame::wrap(1, &PacketFrame::new(channel, crate::packet::MSG_SESSION_VIEW_STATE, &live_state).unwrap())
-            .unwrap()
-            .write(&mut server)
-            .unwrap();
+        let live_state = cleat_protocol::provider::ViewState::default();
+        cleat_protocol::packet::ViewFrame::wrap(
+            1,
+            &PacketFrame::new(channel, cleat_protocol::packet::MSG_SESSION_VIEW_STATE, &live_state).unwrap(),
+        )
+        .unwrap()
+        .write(&mut server)
+        .unwrap();
         wait_until(|| recover_lock(&slot).dirty(1) == DirtyState::Full);
         // It shows history rows: only a whole live grid replaces them.
         let back = recover_lock(&slot).consume(1).expect("return to live");
@@ -2354,7 +2371,7 @@ mod tests {
         assert_eq!((view, ack.decode::<Ack>().unwrap()), (Some(1), Ack { generation: 6 }));
 
         // A view the daemon refuses reports why; the default view carries on.
-        PacketFrame::new(channel, crate::packet::MSG_SESSION_CLOSE_VIEW, &crate::packet::CloseView { view: 1 })
+        PacketFrame::new(channel, cleat_protocol::packet::MSG_SESSION_CLOSE_VIEW, &cleat_protocol::packet::CloseView { view: 1 })
             .unwrap()
             .write(&mut server)
             .unwrap();
@@ -2393,7 +2410,7 @@ mod tests {
         connection.send_resize(channel, 0, 100, 30).unwrap();
         assert_eq!(
             read_view_frame(&mut server),
-            (None, PacketFrame::new(channel, MSG_SESSION_RESIZE, &crate::packet::Resize { cols: 100, rows: 30 }).unwrap())
+            (None, PacketFrame::new(channel, MSG_SESSION_RESIZE, &cleat_protocol::packet::Resize { cols: 100, rows: 30 }).unwrap())
         );
         connection.shutdown();
     }
@@ -2408,15 +2425,16 @@ mod tests {
             let mut server = daemon.accept(vec![directory_entry("alpha")]);
             wait_until(|| connection.is_connected());
             let (channel, slot) = connection.open_attachment_channel("alpha".into(), AttachmentIdentity::default()).unwrap();
-            let open = crate::packet::OpenAttachment { channel, session_id: "alpha".into(), identity: AttachmentIdentity::default() };
+            let open =
+                cleat_protocol::packet::OpenAttachment { channel, session_id: "alpha".into(), identity: AttachmentIdentity::default() };
             assert_eq!(
                 read_view_frame(&mut server),
-                (None, PacketFrame::new(CHANNEL_CONTROL, crate::packet::MSG_CONTROL_OPEN_ATTACHMENT, &open).unwrap())
+                (None, PacketFrame::new(CHANNEL_CONTROL, cleat_protocol::packet::MSG_CONTROL_OPEN_ATTACHMENT, &open).unwrap())
             );
             let view = connection.open_view(channel, geometry(60, 20), ChannelRole::Watcher).expect("view handle");
             let (_, frame) = read_view_frame(&mut server);
-            assert_eq!(frame.decode::<crate::packet::OpenView>().unwrap().view, view);
-            assert!(recover_lock(&slot).view(crate::packet::DEFAULT_VIEW).is_none());
+            assert_eq!(frame.decode::<cleat_protocol::packet::OpenView>().unwrap().view, view);
+            assert!(recover_lock(&slot).view(cleat_protocol::packet::DEFAULT_VIEW).is_none());
             connection.shutdown();
         }
         // A daemon before views closes it instead, and opens nothing for it.
