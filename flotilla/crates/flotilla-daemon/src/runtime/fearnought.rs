@@ -3,11 +3,14 @@
 //!
 //! - **Where it runs.** A host-direct vessel's server runs on this host, from the `fearnought` its
 //!   discovery found; a provisioned vessel's runs aboard, from the one on the vessel's PATH,
-//!   started through its vessel agent and reached through the agent's `fearnought` socket.
-//! - **What marks it.** Its directory holds its socket, its process id and its log; nothing about
-//!   it is stored. Whether it runs is asked of its socket, then of its process. Its log, where its
-//!   feeders' stderr goes, is kept as an artifact of its vessel's convoy when it stops, as it does
-//!   after its last feeder, a failed launch's included.
+//!   started through its vessel agent and reached through sockets the agent forwards.
+//! - **Its sockets.** Conversations are served on one, which is published through Tender; feeders
+//!   are started, listed and stopped on the other, its control socket, which only this daemon
+//!   uses and nothing publishes.
+//! - **What marks it.** Its directory holds its sockets, its process id and its log; nothing about
+//!   it is stored. Whether it runs is asked of its control socket, then of its process. Its log,
+//!   where its feeders' stderr goes, is kept as an artifact of its vessel's convoy when it stops, as
+//!   it does after its last feeder, a failed launch's included.
 //! - **A feeder.** Its program is its connector's launch of the shape; its environment is the
 //!   role's agent material and the crew's identity. Its launch returns once the feeder has
 //!   declared its thread: the one the host chose, where it chose one. Its AgentSession is
@@ -203,8 +206,14 @@ enum At {
 }
 
 impl Place {
+    /// The socket it serves conversations on.
     fn socket(&self) -> PathBuf {
         self.dir.join("s")
+    }
+
+    /// The socket its feeders are controlled on.
+    fn control_socket(&self) -> PathBuf {
+        self.dir.join("c")
     }
 
     fn runner(&self) -> Arc<dyn CommandRunner> {
@@ -221,12 +230,41 @@ impl Place {
         }
     }
 
-    /// The socket this daemon reaches the server at.
-    async fn local(&self) -> Result<PathBuf, String> {
+    /// The socket this daemon reaches the server's conversations at.
+    async fn conversations(&self) -> Result<PathBuf, String> {
         match &self.at {
             At::Host { .. } => Ok(self.socket()),
             At::Vessel(agent) => agent.fearnought_socket(&self.socket()).await,
         }
+    }
+
+    /// The server's answer on its control socket, asked for `record`'s crew.
+    async fn control(&self, record: &FeederRecord, method: Method, path: &str, body: Option<Value>) -> Result<bytes::Bytes, ControlError> {
+        let socket = match &self.at {
+            At::Host { .. } => self.control_socket(),
+            At::Vessel(agent) => agent.fearnought_control_socket(&self.control_socket()).await?,
+        };
+        let error = match request(&socket, method, path, body).await {
+            Ok(answer) => return Ok(answer),
+            Err(error) => error,
+        };
+        // A server started before control had a socket of its own (#5547) lists its feeders among
+        // its conversations, where one started since has no such route.
+        if request(&self.conversations().await?, Method::GET, "/feeders", None).await.is_err() {
+            return Err(ControlError::Failed(error));
+        }
+        Err(ControlError::Older(format!(
+            "the Fearnought server of vessel {} was started by an older build of flotilla and has no control socket: this build can \
+             neither start, message nor stop its crew {} until that server's process ends (its id is in {})",
+            record.vessel,
+            FearnoughtServers::role(record).unwrap_or(&record.name),
+            self.dir.join("pid").display()
+        )))
+    }
+
+    /// The server's feeders.
+    async fn feeders(&self, record: &FeederRecord) -> Result<Vec<FeederEntry>, ControlError> {
+        Ok(read_json("/feeders", &self.control(record, Method::GET, "/feeders", None).await?)?)
     }
 
     async fn sh(&self, script: &str) -> Result<String, String> {
@@ -235,9 +273,18 @@ impl Place {
         self.runner().run("sh", &["-c", script, "fearnought", &dir, &program], Path::new("/"), &ChannelLabel::Default).await
     }
 
+    /// The path of its `fearnought` where that serves no control socket, as one older than this
+    /// flotilla does not. Every build so far gives one version, so it is asked what it takes.
+    async fn older_program(&self) -> Result<Option<String>, String> {
+        let script = r#"path=$(command -v "$2") && help=$("$path" serve --help) || exit 1
+case "$help" in *--control-socket*) ;; *) echo "$path" ;; esac"#;
+        let path = self.sh(script).await?;
+        Ok(Some(path.trim().to_owned()).filter(|path| !path.is_empty()))
+    }
+
     /// Starts the server detached in its directory, recording its process id, and returns once it
-    /// listens on its socket, or fails if it exits first or does not within 10s. The wait runs in
-    /// the script, so the runtime waits on it as on any child.
+    /// listens on both its sockets, or fails if it exits first or does not within 10s. The wait runs
+    /// in the script, so the runtime waits on it as on any child.
     ///
     /// The server carries its directory in its environment, as everything it starts inherits it,
     /// so a server that was lost is reaped whole before another starts: a harness left running
@@ -246,12 +293,12 @@ impl Place {
         let script = format!(
             r#"set -e
 {REAP}
-mkdir -p "$1" && chmod 700 "$1" && rm -f "$1/s"
+mkdir -p "$1" && chmod 700 "$1" && rm -f "$1/s" "$1/c"
 reap "$1"
-FLOTILLA_FEARNOUGHT_SERVER="$1" nohup "$2" serve --socket "$1/s" </dev/null >"$1/log" 2>&1 &
+FLOTILLA_FEARNOUGHT_SERVER="$1" nohup "$2" serve --socket "$1/s" --control-socket "$1/c" </dev/null >"$1/log" 2>&1 &
 echo $! >"$1/pid"
 tries=200
-until [ -S "$1/s" ]; do
+until [ -S "$1/s" ] && [ -S "$1/c" ]; do
     if ! kill -0 "$(cat "$1/pid")" 2>/dev/null || [ "$tries" -eq 0 ]; then cat "$1/log" >&2; exit 1; fi
     tries=$((tries - 1))
     sleep 0.05
@@ -279,6 +326,27 @@ done"#
     /// is also signalled, as before #4742, for a server started before servers carried their mark.
     async fn stop(&self) -> Result<(), String> {
         self.sh(&format!("{REAP}\nkill \"$(cat \"$1/pid\" 2>/dev/null)\" 2>/dev/null\nreap \"$1\"; rm -rf \"$1\"")).await.map(drop)
+    }
+}
+
+/// Why a server gave no answer on its control socket.
+enum ControlError {
+    /// It runs, started by a build that gave it no control socket: what that means for its crew.
+    Older(String),
+    Failed(String),
+}
+
+impl From<String> for ControlError {
+    fn from(error: String) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl From<ControlError> for String {
+    fn from(error: ControlError) -> Self {
+        match error {
+            ControlError::Older(error) | ControlError::Failed(error) => error,
+        }
     }
 }
 
@@ -361,18 +429,41 @@ impl FearnoughtServers {
         Arc::clone(self.vessels.lock().await.entry(vessel.to_owned()).or_default())
     }
 
-    /// The vessel's server's socket, starting the server if none answers. Its caller holds the
-    /// vessel's lock.
-    async fn ensure(&self, record: &FeederRecord) -> Result<(Place, PathBuf), String> {
+    /// The vessel's server, started if none answers. Its caller holds the vessel's lock. One an older
+    /// build started is left as it is, with the crews it runs.
+    async fn ensure(&self, record: &FeederRecord) -> Result<Place, String> {
         let place = self.place(&record.environment, &record.vessel).await?;
-        let local = place.local().await?;
-        if feeders(&local).await.is_ok() {
-            return Ok((place, local));
+        match place.feeders(record).await {
+            Ok(_) => return Ok(place),
+            Err(ControlError::Older(older)) => return Err(older),
+            Err(ControlError::Failed(_)) => {}
         }
         place.start().await.map_err(|error| format!("the vessel's Fearnought server did not start: {error}"))?;
-        feeders(&local).await.map_err(|error| format!("the vessel's Fearnought server did not answer: {error}"))?;
+        let answered = place.feeders(record).await;
+        answered.map_err(|error| format!("the vessel's Fearnought server did not answer: {}", String::from(error)))?;
         info!(vessel = %record.vessel, socket = %place.socket().display(), "started the vessel's Fearnought server");
-        Ok((place, local))
+        Ok(place)
+    }
+
+    /// Why `record`'s launch is refused before anything of it starts: no server of its vessel
+    /// answers, and the `fearnought` there is too old for this flotilla to start one.
+    async fn too_old(&self, record: &FeederRecord) -> Result<Option<String>, String> {
+        let place = self.place(&record.environment, &record.vessel).await?;
+        if !matches!(place.feeders(record).await, Err(ControlError::Failed(_))) {
+            return Ok(None);
+        }
+        let Some(path) = place.older_program().await? else { return Ok(None) };
+        // A vessel on an SSH host has that host's programs, not an image's.
+        let on_host = matches!(place.at, At::Host { .. }) || self.state.ssh_host.contains_key(&record.environment);
+        let (whose, remedy) = match on_host {
+            true => ("the host".to_owned(), "bring the host's `fearnought` up to date with flotilla"),
+            false => (
+                format!("vessel {}", record.vessel),
+                "start the crew again in a new vessel, whose image is built to match, or, if a layer or image of the project's own \
+                 provides `fearnought`, rebuild that first",
+            ),
+        };
+        Ok(Some(format!("the `fearnought` of {whose}, {path}, is older than this flotilla and has no control socket: {remedy}")))
     }
 
     /// The crew's role, from its process's name: `feeder-<vessel>-<role>`.
@@ -536,7 +627,7 @@ impl FearnoughtServers {
         // stop the server between its start and this feeder's.
         let lock = self.lock(&record.vessel).await;
         let held = lock.lock().await;
-        let (place, local) = self.ensure(record).await?;
+        let place = self.ensure(record).await?;
         let requirement = vessel_reads::requirement(self.state.daemon.lifecycle_reads().as_ref(), &record.vessel)?;
         let (mut env, adapter) = self.environment(record, &requirement, &convoy, &role, &place).await?;
         let reads = self.state.daemon.resource_reads();
@@ -624,19 +715,21 @@ impl FearnoughtServers {
         // A thread takes no run until its feeder declares it, which a feeder loading its
         // harness's SDK does only after a while; the reply waits for that, or for its exit.
         let body = json!({ "argv": argv, "cwd": record.cwd, "env": plan.env, "until": "declared" });
-        let started: FeederEntry = request_json(&local, Method::POST, "/feeders", Some(body)).await?;
+        let started = place.control(record, Method::POST, "/feeders", Some(body)).await.map_err(String::from)?;
+        let started: FeederEntry = read_json("/feeders", &started)?;
         drop(held);
         if let FeederState::Exited { why } = &started.state {
             return Err(self.failure(record, &place, format!("the feeder exited before it declared a thread: {why}")).await.into());
         }
         let brief = match thread(&started, plan.thread) {
-            Ok(thread) => self.brief_feeder(record, &prompt, &local, &started, thread).await,
+            Ok(thread) => self.brief_feeder(record, &prompt, &place, &started, thread).await,
             Err(failed) => Err(self.failure(record, &place, failed).await),
         };
         if let Err(error) = brief {
             // A feeder that failed its launch is not left running: its Process holds no identity
             // to release it by.
-            if let Err(stopping) = self::request(&local, Method::DELETE, &format!("/feeders/{}", started.id), None).await {
+            if let Err(stopping) = place.control(record, Method::DELETE, &format!("/feeders/{}", started.id), None).await {
+                let stopping = String::from(stopping);
                 warn!(feeder = %record.name, error = %stopping, "a feeder whose launch failed could not be stopped");
             }
             return Err(error.into());
@@ -650,16 +743,17 @@ impl FearnoughtServers {
         &self,
         record: &FeederRecord,
         brief: &str,
-        local: &Path,
+        place: &Place,
         started: &FeederEntry,
         thread: String,
     ) -> Result<(), String> {
         let id = brief_id(record);
+        let conversations = place.conversations().await?;
         // With no session its thread is never watched, so nothing would read the run's end.
         if record.agent_session.is_some() {
             self.state.feeder_runs.give(&thread, &id, Arc::default());
         }
-        run(local, &thread, &id, brief).await.inspect_err(|_| self.state.feeder_runs.gone(&thread))?;
+        run(&conversations, &thread, &id, brief).await.inspect_err(|_| self.state.feeder_runs.gone(&thread))?;
         if let Some(session) = &record.agent_session {
             let sessions = Arc::clone(self.state.daemon.message_primitives().sessions());
             let (session, harness, thread, thread_given) = (session.clone(), record.harness.clone(), thread.clone(), thread.clone());
@@ -677,7 +771,7 @@ impl FearnoughtServers {
 
     /// What the exit of `record`'s feeder means, `why` as its server says it: see
     /// [`super::agent_exit`].
-    async fn exited(&self, record: &FeederRecord, place: &Place, local: &Path, why: &str) -> Result<FeederLiveness, String> {
+    async fn exited(&self, record: &FeederRecord, place: &Place, why: &str) -> Result<FeederLiveness, String> {
         let session = record.agent_session.as_deref().map(|session| self.state.daemon.message_primitives().sessions().get(session));
         // Its record is gone, so what it did is not known.
         let Some(session) = session.transpose()?.flatten() else {
@@ -685,9 +779,10 @@ impl FearnoughtServers {
         };
         let did = match session.state().identity().map(|(_, thread)| thread.to_owned()) {
             Some(thread) => {
+                let conversations = place.conversations().await?;
                 let page = |before| {
-                    let (local, path) = (local.to_owned(), format!("/threads/{thread}/events?before={before}&limit=500"));
-                    async move { request_json(&local, Method::GET, &path, None).await }
+                    let (conversations, path) = (conversations.clone(), format!("/threads/{thread}/events?before={before}&limit=500"));
+                    async move { read_json(&path, &request(&conversations, Method::GET, &path, None).await?) }
                 };
                 Did::since(&brief_id(record), page).await?
             }
@@ -806,11 +901,11 @@ impl FearnoughtServers {
         let lock = self.lock(&record.vessel).await;
         let _held = lock.lock().await;
         let place = self.place(&record.environment, &record.vessel).await?;
-        let local = place.local().await?;
-        if let Ok(entries) = feeders(&local).await {
-            if entries.iter().any(FeederEntry::live) {
-                return Ok(());
-            }
+        match place.feeders(record).await {
+            Ok(entries) if entries.iter().any(FeederEntry::live) => return Ok(()),
+            // It may run other crews.
+            Err(ControlError::Older(older)) => return Err(older),
+            Ok(_) | Err(ControlError::Failed(_)) => {}
         }
         if let Err(error) = self.keep_log(record, &place).await {
             warn!(feeder = %record.name, %error, "the vessel's Fearnought server's log could not be kept");
@@ -832,6 +927,11 @@ impl FeederProvider for FearnoughtServers {
                     return Err(LaunchFailure::waits(missing));
                 }
             }
+            // Refused before its start, it leaves nothing to end. What could not be asked, its start
+            // meets and says.
+            if let Ok(Some(why)) = self.too_old(record).await {
+                return Err(LaunchFailure::refused(why));
+            }
             let started = self.start_continued(record).await;
             if started.is_ok() {
                 return started;
@@ -849,13 +949,9 @@ impl FeederProvider for FearnoughtServers {
             Ok(place) => place,
             Err(error) => return FeederLiveness::Unavailable(error),
         };
-        let local = match place.local().await {
-            Ok(local) => local,
-            Err(error) => return FeederLiveness::Unavailable(error),
-        };
-        match feeders(&local).await {
+        match place.feeders(record).await {
             Ok(entries) => match entries.into_iter().find(|entry| entry.id.to_string() == feeder) {
-                Some(FeederEntry { state: FeederState::Exited { why }, .. }) => match self.exited(record, &place, &local, &why).await {
+                Some(FeederEntry { state: FeederState::Exited { why }, .. }) => match self.exited(record, &place, &why).await {
                     Ok(exited) => exited,
                     Err(error) => FeederLiveness::Unavailable(format!("what its exited feeder did: {error}")),
                 },
@@ -863,7 +959,8 @@ impl FeederProvider for FearnoughtServers {
                 // A server started again knows none of its predecessor's feeders.
                 None => FeederLiveness::ServerGone,
             },
-            Err(error) => match place.running().await {
+            Err(ControlError::Older(older)) => FeederLiveness::Unavailable(older),
+            Err(ControlError::Failed(error)) => match place.running().await {
                 Ok(false) => FeederLiveness::ServerGone,
                 Ok(true) => FeederLiveness::Unavailable(error),
                 Err(unanswered) => FeederLiveness::Unavailable(format!("{error}; {unanswered}")),
@@ -912,13 +1009,14 @@ pub(super) async fn end_feeder(state: &Arc<ControllerRuntimeState>, record: &Fee
 }
 
 async fn delete_feeder(place: &Place, record: &FeederRecord, feeder: &str) -> Result<(), String> {
-    match request(&place.local().await?, Method::DELETE, &format!("/feeders/{feeder}"), None).await {
+    match place.control(record, Method::DELETE, &format!("/feeders/{feeder}"), None).await {
         Ok(_) => Ok(()),
-        Err(error) if place.running().await == Ok(false) => {
+        Err(ControlError::Older(older)) => Err(older),
+        Err(ControlError::Failed(error)) if place.running().await == Ok(false) => {
             warn!(feeder = %record.name, %error, "its server was already gone");
             Ok(())
         }
-        Err(error) => Err(error),
+        Err(ControlError::Failed(error)) => Err(error),
     }
 }
 
@@ -956,10 +1054,10 @@ async fn place(
     Ok(Place { at: At::Vessel(agent), dir })
 }
 
-/// The socket this daemon reaches vessel `vessel`'s server at, in `environment`, for its
-/// publication.
+/// The socket this daemon reaches the conversations of vessel `vessel`'s server at, in
+/// `environment`, for its publication and its readers.
 pub(super) async fn server_socket(state: &Arc<ControllerRuntimeState>, environment: &str, vessel: &str) -> Result<PathBuf, String> {
-    place(state, Arc::new(flotilla_provider_runtime::ProcessCommandRunner), environment, vessel).await?.local().await
+    place(state, Arc::new(flotilla_provider_runtime::ProcessCommandRunner), environment, vessel).await?.conversations().await
 }
 
 /// How a turn reaches feeder `launch`: as a run of its thread on its vessel's server, queued behind
@@ -975,8 +1073,8 @@ pub(super) async fn channel(state: &Arc<ControllerRuntimeState>, launch: &Feeder
         .get(session)?
         .and_then(|session| session.state().identity().map(|(_, thread)| thread.to_owned()))
         .ok_or_else(|| format!("feeder {}'s thread is not observed yet", launch.name))?;
-    let socket = server_socket(state, &launch.environment, &launch.vessel).await?;
-    let entry = feeders(&socket).await?.into_iter().find(|entry| entry.id.to_string() == feeder);
+    let place = place(state, Arc::new(flotilla_provider_runtime::ProcessCommandRunner), &launch.environment, &launch.vessel).await?;
+    let entry = place.feeders(launch).await.map_err(String::from)?.into_iter().find(|entry| entry.id.to_string() == feeder);
     let Some(FeederEntry { state: FeederState::Running { capabilities }, .. }) = entry else {
         return Err(format!("feeder {} is not running on its server", launch.name));
     };
@@ -984,7 +1082,7 @@ pub(super) async fn channel(state: &Arc<ControllerRuntimeState>, launch: &Feeder
         return Err(format!("feeder {} takes no input", launch.name));
     }
     let mode = ["queue", "steer"].into_iter().find(|mode| capabilities.modes.iter().any(|offered| offered == mode));
-    Ok(Channel::Fearnought { socket, thread, mode })
+    Ok(Channel::Fearnought { socket: place.conversations().await?, thread, mode })
 }
 
 /// Gives a turn to `thread` as a run with the turn's key as its message id, in `mode` where the
@@ -1005,20 +1103,15 @@ pub(super) async fn run_turn(
     request(socket, Method::POST, &format!("/threads/{thread}/run"), Some(input)).await.map(drop).inspect_err(|_| runs.refused(thread, key))
 }
 
-/// The server's feeders.
-pub(super) async fn feeders(local: &Path) -> Result<Vec<FeederEntry>, String> {
-    request_json(local, Method::GET, "/feeders", None).await
-}
-
 /// Posts `text` to `thread` as a user message: a run, queued behind any the agent is in.
 pub(super) async fn run(local: &Path, thread: &str, id: &str, text: &str) -> Result<(), String> {
     let input = json!({ "messages": [{ "id": id, "role": "user", "content": text }] });
     request(local, Method::POST, &format!("/threads/{thread}/run"), Some(input)).await.map(drop)
 }
 
-async fn request_json<T: serde::de::DeserializeOwned>(local: &Path, method: Method, path: &str, body: Option<Value>) -> Result<T, String> {
-    let body = request(local, method, path, body).await?;
-    serde_json::from_slice(&body).map_err(|error| format!("the Fearnought server's answer to {path}: {error}"))
+/// Reads the JSON the server answered `path` with.
+fn read_json<T: serde::de::DeserializeOwned>(path: &str, answer: &[u8]) -> Result<T, String> {
+    serde_json::from_slice(answer).map_err(|error| format!("the Fearnought server's answer to {path}: {error}"))
 }
 
 async fn request(local: &Path, method: Method, path: &str, body: Option<Value>) -> Result<bytes::Bytes, String> {

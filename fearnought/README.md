@@ -14,7 +14,11 @@ Decisions so far: [placement](https://github.com/flotilla-org/wheelhouse/issues/
 
 ## The server
 
-`fearnought serve --socket PATH` starts nothing on its own. Feeders are added with `--feeder 'COMMAND LINE'` or `POST /feeders`, which takes `argv` or `command`, an optional `cwd`, and an optional `env`: variables added to the server's environment for that feeder only, so one server can serve feeders with their own credentials, and an optional `until` (`"declared"`: reply once the feeder has declared a thread, or has exited). `GET /feeders` lists each feeder's state and the threads it has declared. `DELETE /feeders/{id}` stops one, leaving its threads served read-only. See [docs/feeders.md](docs/feeders.md).
+`fearnought serve --socket PATH` serves conversations on PATH and starts nothing on its own. Its feeders are those given with `--feeder 'COMMAND LINE'`, and those added later over the control socket that `--control-socket PATH` names.
+
+Each socket is its owner's alone. The one for conversations is what is shared, as Flotilla does through Tender, so that others can read and join them; it answers 404 to everything below. The control socket is for the program that runs the server and is never published. Without one, nothing can add, list or stop a feeder.
+
+On the control socket, `POST /feeders` takes `argv` or `command`, an optional `cwd`, and an optional `env`: variables added to the server's environment for that feeder only, so one server can serve feeders with their own credentials, and an optional `until` (`"declared"`: reply once the feeder has declared a thread, or has exited). `GET /feeders` lists each feeder's state and the threads it has declared. `DELETE /feeders/{id}` stops one, leaving its threads served read-only. See [docs/feeders.md](docs/feeders.md).
 
 ## Reading and driving a conversation
 

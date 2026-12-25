@@ -67,8 +67,10 @@ impl Exposures {
     }
 }
 
-/// The exposure of the vessel's Fearnought server's socket.
+/// The exposures of the vessel's Fearnought server's sockets: its conversations', which is
+/// published, and its control's, which is not.
 pub(super) const FEARNOUGHT: &str = "fearnought";
+pub(super) const FEARNOUGHT_CONTROL: &str = "fearnought-control";
 
 /// Exposure names are drydock file names: a guest path is named by its digest.
 pub(super) fn path_name(prefix: &str, path: &Path) -> String {

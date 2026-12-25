@@ -32,7 +32,8 @@ const REPLY_WITHIN: Duration = Duration::from_secs(30);
 const RUN_LIMIT: usize = 8 * 1024 * 1024;
 const SEARCH_LIMIT: u32 = 500;
 
-pub fn router(server: Arc<Server>) -> Router {
+/// What conversations are read and joined by.
+pub fn conversations(server: Arc<Server>) -> Router {
     Router::new()
         .route("/threads", get(threads))
         .route("/threads/{id}/events", get(events))
@@ -42,9 +43,12 @@ pub fn router(server: Arc<Server>) -> Router {
         .route("/threads/{id}/files", get(files))
         .route("/threads/{id}/tasks/{task}/stop", post(stop_task))
         .route("/threads/{id}/tasks/{task}/output", get(output))
-        .route("/feeders", get(feeders).post(add_feeder))
-        .route("/feeders/{id}", delete(stop_feeder))
         .with_state(server)
+}
+
+/// What starts, lists and stops feeders, for whoever runs the server.
+pub fn control(server: Arc<Server>) -> Router {
+    Router::new().route("/feeders", get(feeders).post(add_feeder)).route("/feeders/{id}", delete(stop_feeder)).with_state(server)
 }
 
 /// The prototypes' error shape, which Wheelhouse reads as it is.
@@ -178,7 +182,7 @@ async fn run(State(server): State<Arc<Server>>, Path(id): Path<String>, Wire(inp
 }
 
 async fn stop(State(server): State<Arc<Server>>, Path(id): Path<String>) -> Response {
-    control(&server, &id, ControlKind::Stop { thread_id: id.clone() }).await
+    controlled(&server, &id, ControlKind::Stop { thread_id: id.clone() }).await
 }
 
 #[derive(Deserialize)]
@@ -199,11 +203,11 @@ async fn withdraw(State(server): State<Arc<Server>>, Path(id): Path<String>, Wir
 }
 
 async fn stop_task(State(server): State<Arc<Server>>, Path((id, task)): Path<(String, String)>) -> Response {
-    control(&server, &id, ControlKind::StopTask { thread_id: id.clone(), task_id: task }).await
+    controlled(&server, &id, ControlKind::StopTask { thread_id: id.clone(), task_id: task }).await
 }
 
 /// A control answered by one reply, its result the response.
-async fn control(server: &Server, id: &str, kind: ControlKind) -> Response {
+async fn controlled(server: &Server, id: &str, kind: ControlKind) -> Response {
     let feeder = match server.controller(id) {
         Ok(feeder) => feeder,
         Err(refusal) => return refused(id, refusal),

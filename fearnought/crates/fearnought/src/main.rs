@@ -28,8 +28,8 @@ enum Verb {
     /// Serve the Agent View protocol
     ///
     /// On PATH, a Unix socket (in a directory only you can reach) or a named
-    /// pipe on Windows, for the feeders it is given here or later through
-    /// POST /feeders. It starts nothing on its own.
+    /// pipe on Windows, for the feeders it is given here or later through its
+    /// control socket. It starts nothing on its own.
     Serve(Serve),
     #[command(flatten)]
     Conversation(Command),
@@ -39,6 +39,11 @@ enum Verb {
 struct Serve {
     #[arg(long, value_name = "PATH")]
     socket: PathBuf,
+    /// Where feeders are started, listed and stopped (POST, GET and DELETE
+    /// /feeders), a path like --socket's; without it, the feeders are those
+    /// given here
+    #[arg(long, value_name = "PATH")]
+    control_socket: Option<PathBuf>,
     /// A feeder to start; repeatable
     #[arg(long = "feeder", value_name = "COMMAND LINE", value_parser = words)]
     feeders: Vec<Words>,
@@ -102,9 +107,11 @@ fn main() -> ExitCode {
 }
 
 fn start(args: Serve) -> ExitCode {
-    if let Err(error) = prepare(&args.socket) {
-        eprintln!("fearnought: {}: {error}", args.socket.display());
-        return ExitCode::FAILURE;
+    for socket in [Some(&args.socket), args.control_socket.as_ref()].into_iter().flatten() {
+        if let Err(error) = prepare(socket) {
+            eprintln!("fearnought: {}: {error}", socket.display());
+            return ExitCode::FAILURE;
+        }
     }
     let runtime = match Builder::new_multi_thread().enable_all().build() {
         Ok(runtime) => runtime,
@@ -118,7 +125,7 @@ fn start(args: Serve) -> ExitCode {
     options.page_bytes = args.page.map_or(options.page_bytes, NonZeroUsize::get);
     let feeders = args.feeders.into_iter().map(|Words(words)| words).collect();
     let ready = || println!("fearnought: serving on {}", args.socket.display());
-    match runtime.block_on(serve(&args.socket, options, feeders, ready, shutdown())) {
+    match runtime.block_on(serve(&args.socket, args.control_socket.as_deref(), options, feeders, ready, shutdown())) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("fearnought: {}: {error}", args.socket.display());

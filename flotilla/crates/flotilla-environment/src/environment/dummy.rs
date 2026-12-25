@@ -830,7 +830,11 @@ impl super::VesselAgent for DummyVesselAgent {
     }
     #[cfg(unix)]
     async fn fearnought_socket(&self, guest: &Path) -> Result<PathBuf, String> {
-        Ok(self.runner.fearnought.socket(guest.parent().unwrap_or(guest)))
+        Ok(self.runner.fearnought.sockets(guest.parent().unwrap_or(guest)).conversations)
+    }
+    #[cfg(unix)]
+    async fn fearnought_control_socket(&self, guest: &Path) -> Result<PathBuf, String> {
+        Ok(self.runner.fearnought.sockets(guest.parent().unwrap_or(guest)).control)
     }
     async fn push_tools(&self, tools: &[super::EnvironmentTool]) -> Result<(), String> {
         for tool in tools {
@@ -1324,7 +1328,7 @@ impl DummyCommandRunner {
             self.change(DummyFileChange::Made { paths: dir.ancestors().map(Path::to_path_buf).collect() });
             return match self.fearnought.start(self.this.clone(), self.environment.clone(), dir) {
                 Ok(()) => {
-                    for file in ["s", "log"] {
+                    for file in ["s", "c", "log"] {
                         self.change(DummyFileChange::Wrote { path: dir.join(file), content: String::new() });
                     }
                     succeeded("")

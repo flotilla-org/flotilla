@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use flotilla_daemon_testkit::{
     daemon::TestDaemon,
-    fearnought::{ProbeAnswer, CLAUDE},
+    fearnought::{control_socket, older_fearnought, OneSocket, ProbeAnswer, CLAUDE},
 };
 use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FEEDER_FULFILMENT_KIND, FLEET_PROJECT};
 use flotilla_environment::environment::dummy::AGENT_HELLO;
@@ -17,7 +17,12 @@ use flotilla_session_log_shipper::Generation;
 use tender_types::{api::PublicationEntry, Availability};
 use tokio::sync::watch;
 
-use crate::{dummy_accounts::declare, host_direct_kind, lines, moved_crews::tell, session_logs::shipped_log};
+use crate::{
+    dummy_accounts::declare,
+    host_direct_kind, lines,
+    moved_crews::{status, tell},
+    session_logs::shipped_log,
+};
 
 /// Starts a convoy of the coder mix on `kind`, its coder chosen as `choice`.
 async fn start(daemon: &TestDaemon, name: &str, kind: &str, choice: &str) -> CommandValue {
@@ -275,9 +280,10 @@ async fn a_feeder_outlives_a_look_at_its_server_that_gets_no_answer() {
     let (feeder, environment) = (text(&running, "resource.name").to_owned(), text(&running, "environment").to_owned());
     let published = servers_until(&daemon, "the vessel's server published", |listed| !listed.is_empty()).await;
     let socket = published[0].endpoint.clone().expect("a socket");
-    let hidden = std::path::Path::new(&socket).with_extension("hidden");
+    let sockets = [control_socket(&socket), socket];
+    let hidden = |socket: &std::path::Path| std::path::PathBuf::from(format!("{}-hidden", socket.display()));
 
-    std::fs::rename(&socket, &hidden).expect("hide the socket");
+    sockets.iter().for_each(|socket| std::fs::rename(socket, hidden(socket)).expect("hide a socket"));
     assert!(daemon.vendor().fail_commands(&environment, "kill -0", u64::MAX), "{running:?}");
     tokio::time::sleep(Duration::from_secs(10 * 60)).await;
     let state = async |when: &str| {
@@ -287,7 +293,7 @@ async fn a_feeder_outlives_a_look_at_its_server_that_gets_no_answer() {
     };
     state("while nothing answers").await;
 
-    std::fs::rename(&hidden, &socket).expect("restore the socket");
+    sockets.iter().for_each(|socket| std::fs::rename(hidden(socket), socket).expect("restore a socket"));
     assert!(daemon.vendor().fail_commands(&environment, "", 0));
     tokio::time::sleep(Duration::from_secs(60)).await;
     state("answered again").await;
@@ -342,10 +348,10 @@ async fn socket_gone(socket: &std::path::Path, what: &str) {
     panic!("{what}: {} is still there", socket.display());
 }
 
-/// Ends feeder `id` on the server at `socket`, as its own exit would.
+/// Ends feeder `id` on the server whose conversations are at `socket`, as its own exit would.
 async fn stop_feeder(socket: &std::path::Path, id: &str) {
     use flotilla_provider_runtime::{ChannelLabel, HttpClient, ReqwestHttpClient};
-    let client = ReqwestHttpClient::local(socket).expect("a client");
+    let client = ReqwestHttpClient::local(&control_socket(socket)).expect("a client");
     let request = reqwest::Request::new(reqwest::Method::DELETE, format!("http://fearnought/feeders/{id}").parse().expect("url"));
     // The server is another process: the runtime waits on it as its own work.
     let _busy = rigging_process::busy::busy();
@@ -423,6 +429,8 @@ impl Server {
                 .arg("serve")
                 .arg("--socket")
                 .arg(socket)
+                .arg("--control-socket")
+                .arg(control_socket(socket))
                 .process_group(0)
                 .spawn()
                 .expect("the server starts"),
@@ -439,6 +447,17 @@ impl Drop for Server {
 }
 
 async fn ask(socket: &std::path::Path, method: reqwest::Method, path: &str, body: Option<serde_json::Value>) -> serde_json::Value {
+    let (status, answer) = answered(socket, method, path, body).await;
+    assert!(status.is_success(), "{path}: {status} {}", String::from_utf8_lossy(&answer));
+    serde_json::from_slice(&answer).expect("a JSON answer")
+}
+
+async fn answered(
+    socket: &std::path::Path,
+    method: reqwest::Method,
+    path: &str,
+    body: Option<serde_json::Value>,
+) -> (reqwest::StatusCode, Vec<u8>) {
     use flotilla_provider_runtime::{ChannelLabel, HttpClient, ReqwestHttpClient};
     let client = ReqwestHttpClient::local(socket).expect("a client");
     let mut request = reqwest::Request::new(method, format!("http://fearnought{path}").parse().expect("url"));
@@ -449,8 +468,7 @@ async fn ask(socket: &std::path::Path, method: reqwest::Method, path: &str, body
     // The server is another process: the runtime waits on it as its own work.
     let _busy = rigging_process::busy::busy();
     let response = client.execute(request, &ChannelLabel::Default).await.expect("the server answers");
-    assert!(response.status().is_success(), "{path}: {} {}", response.status(), String::from_utf8_lossy(response.body()));
-    serde_json::from_slice(response.body()).expect("a JSON answer")
+    (response.status(), response.body().to_vec())
 }
 
 // The Codex connector's app-server shape runs on a real Fearnought server through Fearnought's
@@ -484,12 +502,14 @@ async fn the_codex_app_server_shape_declares_its_thread_and_takes_runs() {
         .chain(plan.args)
         .chain(["--codex".to_owned(), feeders.join("fake-codex.mjs").display().to_string()])
         .collect();
-    let started = ask(&socket, reqwest::Method::POST, "/feeders", Some(serde_json::json!({ "argv": argv, "cwd": request.cwd }))).await;
+    let started =
+        ask(&control_socket(&socket), reqwest::Method::POST, "/feeders", Some(serde_json::json!({ "argv": argv, "cwd": request.cwd })))
+            .await;
     let id = started["id"].as_u64().expect("a feeder id");
 
     let mut entry = serde_json::Value::Null;
     for _ in 0..400 {
-        let listed = ask(&socket, reqwest::Method::GET, "/feeders", None).await;
+        let listed = ask(&control_socket(&socket), reqwest::Method::GET, "/feeders", None).await;
         entry = listed.as_array().and_then(|feeders| feeders.iter().find(|feeder| feeder["id"] == id).cloned()).unwrap_or_default();
         if entry["threads"].get(0).is_some() && entry["state"] == "running" {
             break;
@@ -782,10 +802,10 @@ impl Restarted {
     }
 }
 
-/// Whether the newest feeder of the server at `socket` was given Claude Code's settings, written with
+/// Whether the newest feeder of the server whose conversations are at `socket` was given Claude Code's settings, written with
 /// its brief as its workspace is prepared, and the `claude` the host's probe found.
 async fn prepared(socket: &std::path::Path) -> bool {
-    let feeders = ask(socket, reqwest::Method::GET, "/feeders", None).await;
+    let feeders = ask(&control_socket(socket), reqwest::Method::GET, "/feeders", None).await;
     let newest = feeders.as_array().expect("feeders").last().expect("a feeder").clone();
     let argv: Vec<_> = newest["argv"].as_array().expect("its command").iter().filter_map(|arg| arg.as_str()).collect();
     argv.contains(&"--settings-file") && argv.ends_with(&["--claude", CLAUDE])
@@ -832,7 +852,11 @@ impl Fed {
     }
 
     async fn start_as(daemon: &TestDaemon, name: &str, kind: &str, choice: &str) -> Self {
-        let started = start(daemon, name, kind, choice).await;
+        Self::started(daemon, name, start(daemon, name, kind, choice).await).await
+    }
+
+    /// The convoy whose start, as `name`, was answered `started`.
+    async fn started(daemon: &TestDaemon, name: &str, started: CommandValue) -> Self {
         assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
         let convoy = convoy_named(daemon, name).await;
         let running = daemon.wait_row("the coder's feeder running", "process", "", |row| text(row, "state") == "Realised").await;
@@ -845,6 +869,11 @@ impl Fed {
         let published = servers_until(daemon, "the vessel's server published", |listed| !listed.is_empty()).await;
         let socket = published[0].endpoint.clone().expect("a socket");
         Self { convoy, session, feeder: text(&running, "identity").to_owned(), thread: text(&idle, "thread_id").to_owned(), socket }
+    }
+
+    /// Its vessel, which its launch is named from.
+    fn vessel(&self) -> &str {
+        self.session.strip_prefix("feeder-").and_then(|name| name.rsplit_once("-coder")).expect("a coder's launch").0
     }
 
     /// `flotilla convoy resume`, with `prompt`.
@@ -1374,4 +1403,187 @@ async fn a_message_to_a_feeder_crew_mid_turn_after_a_restart_is_received_once_ta
         crew.steer("done").await;
         crew.received_once("meanwhile").await;
     }
+}
+
+/// Waits for message `name` to be settled to the session of launch `receiver`.
+async fn received(daemon: &TestDaemon, name: &str, receiver: &str) {
+    let suffix = format!("/message:{name}");
+    let settled = |row: &Row| {
+        text(row, "resource.name").ends_with(&suffix) && text(row, "state") == "Settled" && text(row, "receiver_id") == receiver
+    };
+    daemon.wait_row("the message received", "message", "", settled).await;
+}
+
+// Behaviour (#5547): a vessel's server is published with its conversations alone, on this host and
+// in a provisioned vessel. Through what Tender serves, the crew's conversation is read and joined,
+// and everything that controls feeders is an unknown route. The daemon starts, messages, replaces
+// and ends the crew's feeder all the same, over a control socket no publication names.
+#[tokio::test(start_paused = true)]
+async fn a_crew_is_controlled_on_a_socket_its_publication_does_not_reach() {
+    use reqwest::Method;
+    for aboard in [false, true] {
+        let (daemon, kind) = if aboard {
+            (TestDaemon::builder().tender(true).start().await, DUMMY_FEEDER_FULFILMENT_KIND.to_owned())
+        } else {
+            let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
+            let kind = host_direct_kind(&daemon).await;
+            (daemon, kind)
+        };
+        let fed = Fed::start(&daemon, "split", &kind).await;
+        let control = control_socket(&fed.socket);
+        assert!(control.exists(), "{}", control.display());
+
+        let listed = daemon.publications().await;
+        assert!(listed.iter().all(|entry| entry.endpoint.as_ref() != Some(&control)), "{listed:?}");
+        let [server] = &servers(&daemon).await[..] else { panic!("one server: {listed:?}") };
+        let binding = tender_types::paths::binding_path(&daemon.tender_runtime(), &server.publication.id);
+        for (method, path) in [(Method::GET, "/feeders"), (Method::POST, "/feeders"), (Method::DELETE, "/feeders/1")] {
+            let body = (method == Method::POST).then(|| serde_json::json!({ "argv": ["true"] }));
+            let (status, _) = answered(&binding, method.clone(), path, body).await;
+            assert_eq!(status, reqwest::StatusCode::NOT_FOUND, "{method} {path}, aboard: {aboard}");
+        }
+        let joined = serde_json::json!({ "messages": [{ "id": "joined", "role": "user", "content": "Hello from a View." }] });
+        ask(&binding, Method::POST, &format!("/threads/{}/run", fed.thread), Some(joined)).await;
+        let thread = format!("/threads/{}/events?before={}&limit=500", fed.thread, u64::MAX);
+        let page = ask(&binding, Method::GET, &thread, None).await;
+        assert!(page["events"].as_array().expect("events").iter().any(|event| event["messageId"] == "joined"), "{page}");
+
+        tell(&daemon, &fed.convoy, "second", "Now write the tests.").await;
+        received(&daemon, "second", &fed.session).await;
+
+        let replaced = daemon.wait_row("the coder's feeder replaced", "process", "", |row| {
+            text(row, "state") == "Realised" && !text(row, "resource.name").is_empty() && text(row, "resource.name") != fed.session
+        });
+        let (replaced, ()) = tokio::join!(replaced, stop_feeder(&fed.socket, &fed.feeder));
+        let replaced = text(&replaced, "resource.name").to_owned();
+        tell(&daemon, &fed.convoy, "third", "And the documentation.").await;
+        received(&daemon, "third", &replaced).await;
+
+        let abandon = CommandAction::ConvoyAbandon { namespace: None, name: fed.convoy.clone(), reason: "done".into() };
+        let abandoned = daemon.execute(abandon).await;
+        assert!(matches!(abandoned, CommandValue::ConvoyAbandoned { .. }), "{abandoned:?}");
+        daemon.wait_row("the feeder released", "process", "", |row| text(row, "ending") == "Released").await;
+        for socket in [&fed.socket, &control] {
+            socket_gone(socket, "the server stopped").await;
+        }
+    }
+}
+
+/// Whether `said` names the crew `role` of the vessel of `fed`, and the older build that started
+/// its server.
+fn names_the_older_build(said: &str, fed: &Fed, role: &str) -> bool {
+    said.contains(&format!("vessel {} was started by an older build of flotilla", fed.vessel()))
+        && said.contains(&format!("its crew {role} "))
+}
+
+/// Sends each line logged to a test that waits for one.
+struct LogLines(tokio::sync::mpsc::UnboundedSender<String>);
+
+impl std::io::Write for LogLines {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        let _ = self.0.send(String::from_utf8_lossy(bytes).into_owned());
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+// Behaviour (#5547): a crew whose server an older build started, with one socket, is neither lost
+// nor harmed. A message to it waits, and says which crew cannot take it and that an older build
+// started it. Once the server's process ends, the crew is relaunched on one of this build's,
+// carries on its thread and takes the message.
+#[tokio::test(start_paused = true)]
+async fn a_message_to_a_crew_of_an_older_build_says_so_and_waits_for_its_server_to_end() {
+    let (lines, mut logged) = tokio::sync::mpsc::unbounded_channel();
+    let writer = move || LogLines(lines.clone());
+    let subscriber = tracing_subscriber::fmt().with_ansi(false).with_max_level(tracing::Level::WARN).with_writer(writer).finish();
+    let _logs = tracing::dispatcher::set_default(&flotilla_log_testkit::dispatch(subscriber));
+    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
+    let kind = host_direct_kind(&daemon).await;
+    let fed = Fed::start(&daemon, "older", &kind).await;
+    let older = OneSocket::of(&fed.socket, &control_socket(&fed.socket));
+
+    tell(&daemon, &fed.convoy, "meanwhile", "Now write the tests.").await;
+    // Why a message waits is read with it and changes no row: that its crew was refused it is logged.
+    let refused = async { while !names_the_older_build(&logged.recv().await.expect("the daemon logs"), &fed, "coder") {} };
+    tokio::time::timeout(Duration::from_secs(600), refused).await.expect("the crew is refused its message");
+    let (state, reason) = status(&daemon, "meanwhile").await;
+    assert!(state == "Pending" && names_the_older_build(&reason, &fed, "coder"), "{state}: {reason}");
+
+    drop(older);
+    let relaunched = daemon.wait_row("the coder relaunched", "agent_session", "", |row| {
+        text(row, "resource.name") != fed.session && text(row, "thread_id") == fed.thread
+    });
+    let (relaunched, ()) = tokio::join!(relaunched, kill_server(&fed.socket));
+    received(&daemon, "meanwhile", text(&relaunched, "resource.name")).await;
+}
+
+// Behaviour (#5547): stopping a crew whose server an older build started is refused, and a person
+// is told which crew it is and that an older build started it. A role its vessel starts is refused
+// for the same reason. Its server goes on running until its process is ended, and the crew is then
+// released.
+#[tokio::test(start_paused = true)]
+async fn stopping_a_crew_of_an_older_build_says_so_until_its_server_ends() {
+    use flotilla_resources::Message;
+    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).tender(true).start().await;
+    let kind = host_direct_kind(&daemon).await;
+    let mut start = flotilla_dummy_fleet::catalog::dispatch("older", CrewMix::CoderReviewer.workflow_name(), &kind);
+    let CommandAction::ConvoyStart { intent } = &mut start else { unreachable!("a convoy start") };
+    intent.agent_overrides = vec!["coding=dummy:feeder".parse().expect("the dummy harness declares it")];
+    let fed = Fed::started(&daemon, "older", daemon.execute(start).await).await;
+    let older = OneSocket::of(&fed.socket, &control_socket(&fed.socket));
+    let context = CrewCommandContext {
+        namespace: Some(flotilla_daemon_testkit::daemon::NAMESPACE.into()),
+        convoy: Some(fed.convoy.clone()),
+        vessel_ref: Some(fed.vessel().to_owned()),
+        role: Some("coder".into()),
+        ..Default::default()
+    };
+    let (target, message) = ("reviewer".into(), "Review this.".into());
+    let handoff = CommandAction::CrewHandoff { context, target, message, carries: Vec::new(), reassign: Vec::new() };
+    daemon.execute(handoff).await;
+    daemon
+        .wait_row("the reviewer's launch refused", "process", "", |row| {
+            text(row, "state") == "GaveUp" && names_the_older_build(text(row, "cause_detail"), &fed, "reviewer")
+        })
+        .await;
+    let entries = ask(&fed.socket, reqwest::Method::GET, "/feeders", None).await;
+    assert_eq!(entries[0]["state"], "running", "the coder's feeder is left alone: {entries}");
+
+    let abandon = CommandAction::ConvoyAbandon { namespace: None, name: fed.convoy.clone(), reason: "done".into() };
+    let abandoned = daemon.execute(abandon).await;
+    assert!(matches!(abandoned, CommandValue::ConvoyAbandoned { .. }), "{abandoned:?}");
+    daemon.wait::<Message>("a person told why", |message| names_the_older_build(&message.spec.body, &fed, "coder")).await;
+    ask(&fed.socket, reqwest::Method::GET, "/feeders", None).await;
+
+    drop(older);
+    let released = daemon.wait_row("the feeder released", "process", "", |row| text(row, "ending") == "Released");
+    tokio::join!(released, kill_server(&fed.socket));
+}
+
+// Behaviour (#5547): on a host whose own `fearnought` is older than this flotilla, a feeder's launch
+// is refused once and for good, and its convoy fails saying which program it is and what to do. No
+// server is started with it, and no directory made for one.
+#[tokio::test(start_paused = true)]
+async fn a_host_with_an_older_fearnought_refuses_a_feeder_and_says_why() {
+    let programs = flotilla_test_support::TestDir::new().expect("a directory");
+    let older = older_fearnought(programs.path());
+    let daemon = TestDaemon::builder().host_direct(true).fearnought(true).fearnought_server(older.clone()).start().await;
+    let kind = host_direct_kind(&daemon).await;
+    let started = start(&daemon, "older", &kind, "coding=dummy:feeder").await;
+    assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
+    let convoy = convoy_named(&daemon, "older").await;
+    let says = |said: &str| {
+        let path = older.display().to_string();
+        [path.as_str(), "the host", "older than this flotilla", "up to date"].iter().all(|part| said.contains(part))
+    };
+    daemon.wait_convoy("failed for its host's fearnought", |read| read.name() == convoy && says(&format!("{read:?}"))).await;
+    tokio::time::sleep(Duration::from_secs(3600)).await;
+    let launches = daemon.rows("process", "").await;
+    let feeders: Vec<_> = launches.iter().filter(|row| text(row, "resource.name").starts_with("feeder-")).collect();
+    assert!(matches!(&feeders[..], [row] if text(row, "state") == "GaveUp" && says(text(row, "cause_detail"))), "{feeders:?}");
+    assert!(!programs.path().join("ran").exists(), "no server was started");
+    assert!(!daemon.config_dir().join("fearnought").exists(), "nothing was made for one");
 }
