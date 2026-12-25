@@ -12,6 +12,7 @@ use flotilla_dummy_fleet::{
 };
 use flotilla_protocol::{CommandAction, CommandValue};
 use flotilla_resources::{FulfilmentKind, Host, Project, ResourceObject};
+use flotilla_schema::{Token, Tokens};
 
 use crate::{daemon_crashes::worked_once, text};
 
@@ -77,19 +78,25 @@ pub async fn three_hosts() -> [TestDaemon; 3] {
     hosts
 }
 
-/// Waits until `hosts` hold the same records of every home, a replica being behind its home by what
-/// is on its way.
+/// Waits until `hosts` have read every home's log equally far, as far as any of them has, and
+/// checks that they then hold the same records.
 pub async fn agree(hosts: &[&TestDaemon]) {
-    let mut last = Vec::new();
-    for _ in 0..240 {
-        let held: Vec<_> = hosts.iter().map(|host| host.records()).collect();
-        last = held.windows(2).flat_map(|pair| pair[0].against(&pair[1])).collect();
-        if last.is_empty() {
-            return;
+    let level = async {
+        loop {
+            let held: Vec<_> = hosts.iter().map(|host| host.records()).collect();
+            if held.windows(2).all(|pair| pair[0].through == pair[1].through) {
+                return held;
+            }
+            // What a home writes while the others catch up is waited for in turn.
+            let furthest: Tokens = held.iter().flat_map(|held| &held.through).map(|(home, at)| Token::new(home.as_str(), *at)).collect();
+            for host in hosts {
+                host.at_least(&furthest).await;
+            }
         }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
-    panic!("{} records still differ between hosts:\n{}", last.len(), last.join("\n"));
+    };
+    let held = tokio::time::timeout(Duration::from_secs(120), level).await.expect("the hosts read every home's log equally far");
+    let differ: Vec<_> = held.windows(2).flat_map(|pair| pair[0].against(&pair[1])).collect();
+    assert!(differ.is_empty(), "{} records differ between hosts:\n{}", differ.len(), differ.join("\n"));
 }
 
 // The host observing the repository's change requests dies for good with one open, which a convoy

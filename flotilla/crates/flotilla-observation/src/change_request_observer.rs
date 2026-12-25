@@ -26,7 +26,10 @@ use flotilla_store::{
     StoreQuery,
 };
 
-use crate::{engine_observers::EngineObservers, forge_observation::SourceOwnership};
+use crate::{
+    engine_observers::EngineObservers,
+    forge_observation::{elect, SourceOwnership},
+};
 
 const KIND: &str = "ChangeRequest";
 /// The caller a subject's refresh loop reads as.
@@ -93,6 +96,9 @@ pub struct ConvoyDemands {
     /// What each convoy that has not retired wants, by launch: read again only when it changes,
     /// or when what resolves its change requests does.
     wants: HashMap<String, ConvoyWants>,
+    /// When the first heartbeat that elected another home to observe something wanted goes stale:
+    /// the observers are elected again then, since that home's silence changes no record.
+    elected_until: Option<DateTime<Utc>>,
 }
 
 /// What one convoy wants observed: its change requests' addresses and the branches whose change
@@ -317,18 +323,17 @@ impl ChangeRequestRefresher {
                 let mut convoys_changed = true;
                 let mut changed = BTreeSet::new();
                 let mut checkout_changes = vec![RecordChange::Rescanned];
-                let mut elected = tokio::time::Instant::now();
+                let mut election_due = false;
                 'reconcile: loop {
                     // A convoy whose last checkout was released wants its change requests no more.
                     if !checkout_changes.is_empty() && self.recheck_holding(&mut demands, &checkout_changes).await {
                         convoys_changed = true;
                     }
-                    let judged = convoys_changed || !changed.is_empty() || elected.elapsed() >= self.inner.cadence.state;
                     let reconciled = if convoys_changed {
                         self.reconcile_convoy_demands(namespace, &mut demands).await
                     } else if !changed.is_empty() {
                         self.reconcile_changed_convoys(namespace, &mut demands, &changed).await
-                    } else if judged {
+                    } else if election_due {
                         self.demand_wanted(namespace, &mut demands).await
                     } else {
                         Ok(())
@@ -337,23 +342,18 @@ impl ChangeRequestRefresher {
                         tracing::warn!(%error, "change request convoy demand reconciliation failed");
                         break;
                     }
-                    if judged {
-                        elected = tokio::time::Instant::now();
-                    }
                     retry_delay = Duration::from_secs(1);
                     convoys_changed = false;
                     changed.clear();
                     checkout_changes.clear();
-                    // A host that falls silent writes nothing, so no event says that the sources
-                    // it observed are another's now: while a convoy wants one, the owners are
-                    // elected again at the cadence its state is read at, whatever else happens.
-                    let event = if demands.wants.is_empty() {
-                        events.next().await
-                    } else {
-                        match tokio::time::timeout(self.inner.cadence.state.saturating_sub(elected.elapsed()), events.next()).await {
-                            Ok(event) => event,
-                            Err(_) => continue,
+                    election_due = false;
+                    let event = tokio::select! {
+                        biased;
+                        () = until(demands.elected_until) => {
+                            election_due = true;
+                            continue;
                         }
+                        event = events.next() => event,
                     };
                     match event {
                         Some(Ok(event)) => {
@@ -540,7 +540,7 @@ impl ChangeRequestRefresher {
     /// demands no convoy wants any more, and schedules the wanted branches.
     async fn demand_wanted(&self, namespace: &str, demands: &mut ConvoyDemands) -> Result<(), String> {
         let branches = demands.wants.values().flat_map(|wants| wants.branches.iter().cloned()).collect::<HashSet<_>>();
-        self.reconcile_branch_probes(namespace, branches).await?;
+        demands.elected_until = self.reconcile_branch_probes(namespace, branches).await?;
         let mut wanted = HashSet::new();
         let mut owners = HashMap::new();
         let addresses = demands
@@ -560,9 +560,9 @@ impl ChangeRequestRefresher {
             let owned = if let Some(owned) = owners.get(&source) {
                 *owned
             } else {
-                let owned = crate::forge_observation::source_owner(&self.inner.reads.ownership, namespace, &source)
-                    .await?
-                    .is_some_and(|owner| owner.to_string() == self.inner.authority);
+                let election = elect(&self.inner.reads.ownership, namespace, &source).await?;
+                demands.elected_until = earliest(demands.elected_until, election.until);
+                let owned = election.owner.is_some_and(|owner| owner.to_string() == self.inner.authority);
                 owners.insert(source, owned);
                 owned
             };
@@ -587,11 +587,13 @@ impl ChangeRequestRefresher {
     }
 
     /// Schedules each wanted branch whose repository this observer observes, a new one due at once,
-    /// and drops the branches no longer wanted.
-    async fn reconcile_branch_probes(&self, namespace: &str, wanted: HashSet<(Address, String)>) -> Result<(), String> {
+    /// and drops the branches no longer wanted. Returns when the first of the elections it was
+    /// decided by lapses.
+    async fn reconcile_branch_probes(&self, namespace: &str, wanted: HashSet<(Address, String)>) -> Result<Option<DateTime<Utc>>, String> {
         if self.inner.branch_probe.get().is_none() {
-            return Ok(());
+            return Ok(None);
         }
+        let mut elected_until = None;
         let mut owned = HashSet::new();
         let mut owners = HashMap::new();
         for (repository, branch) in wanted {
@@ -600,7 +602,9 @@ impl ChangeRequestRefresher {
             let observes = match owners.get(&source) {
                 Some(observes) => *observes,
                 None => {
-                    let observes = crate::forge_observation::owns_source(&self.inner.reads.ownership, namespace, &source).await?;
+                    let election = elect(&self.inner.reads.ownership, namespace, &source).await?;
+                    elected_until = earliest(elected_until, election.until);
+                    let observes = election.leaves_to(&self.inner.reads.ownership.home);
                     owners.insert(source, observes);
                     observes
                 }
@@ -621,7 +625,7 @@ impl ChangeRequestRefresher {
         if added {
             self.inner.branch_wake.notify_one();
         }
-        Ok(())
+        Ok(elected_until)
     }
 
     async fn subject_lock(&self, subject: &ChangeRequestKey) -> Arc<Mutex<()>> {
@@ -1219,6 +1223,19 @@ fn change_request_subjects(convoy: &ConvoyRead, forges: &[ForgeSpec]) -> Vec<(St
             }
         })
         .collect()
+}
+
+/// The earlier of two instants, where there is one.
+fn earliest(one: Option<DateTime<Utc>>, other: Option<DateTime<Utc>>) -> Option<DateTime<Utc>> {
+    one.into_iter().chain(other).min()
+}
+
+/// Waits until `at` on the daemon's clock; forever without one.
+async fn until(at: Option<DateTime<Utc>>) {
+    match at {
+        Some(at) => tokio::time::sleep((at - flotilla_resources::clock::now()).to_std().unwrap_or_default()).await,
+        None => std::future::pending().await,
+    }
 }
 
 /// Takes `event` into the next pass: a convoy change lists the convoys again, and a checkout
