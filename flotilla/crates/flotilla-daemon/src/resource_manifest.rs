@@ -304,6 +304,7 @@ impl ResourceManifestReconciler {
                 dir: self.root.clone(),
                 source: self.source.clone(),
                 reconciler_root: self.reconciler_root.clone(),
+                git_credential: None,
             },
         )
         .await?;

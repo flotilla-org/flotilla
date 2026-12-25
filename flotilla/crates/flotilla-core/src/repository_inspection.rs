@@ -12,6 +12,8 @@ use flotilla_provider_runtime::blocking_probe::BlockingProbe;
 use flotilla_provider_runtime::ChannelLabel;
 use flotilla_provider_runtime::CommandRunner;
 use flotilla_vcs::vcs::CheckoutVcsResolver;
+use flotilla_vcs::vcs::FlotillaVcs;
+use flotilla_vcs::vcs::GitTokens;
 use flotilla_vcs::vcs::RepositoryRead;
 use flotilla_vcs::vcs::Vcs;
 
@@ -36,6 +38,7 @@ pub struct GitRepositoryInspector {
     forges: Vec<ForgeSpec>,
     charter_cache: PathBuf,
     charter_heads: Arc<flotilla_charter::charter_heads::CharterHeads>,
+    git_tokens: Option<Arc<dyn GitTokens>>,
     probe: BlockingProbe,
 }
 
@@ -49,6 +52,7 @@ impl GitRepositoryInspector {
             host_ref: host_ref.into(),
             forges: Vec::new(),
             charter_heads: Arc::default(),
+            git_tokens: None,
             probe: BlockingProbe::shared(),
         }
     }
@@ -68,6 +72,16 @@ impl GitRepositoryInspector {
     pub fn with_charter_heads(mut self, heads: Arc<flotilla_charter::charter_heads::CharterHeads>) -> Self {
         self.charter_heads = heads;
         self
+    }
+
+    /// Charter sources and image layers `tokens` has a token for are fetched with it.
+    pub fn with_git_tokens(mut self, tokens: Option<Arc<dyn GitTokens>>) -> Self {
+        self.git_tokens = tokens;
+        self
+    }
+
+    fn charter_vcs(&self) -> FlotillaVcs {
+        FlotillaVcs::object_cache(self.runner.clone()).with_tokens(self.git_tokens.clone())
     }
 
     pub fn with_forges(mut self, forges: Vec<ForgeSpec>) -> Self {
@@ -233,7 +247,7 @@ impl RepositoryInspector for GitRepositoryInspector {
         &self,
         source: &flotilla_resources::CharterSource,
     ) -> Result<flotilla_charter::charter_store::CharterSnapshot, String> {
-        let vcs = flotilla_vcs::vcs::FlotillaVcs::object_cache(self.runner.clone());
+        let vcs = self.charter_vcs();
         self.charter_heads.read(source);
         flotilla_charter::charter_store::read_charter_source(source, &self.charter_cache, Some(&vcs)).await
     }
@@ -242,7 +256,7 @@ impl RepositoryInspector for GitRepositoryInspector {
         &self,
         source: &flotilla_resources::CharterSource,
     ) -> Result<Option<flotilla_charter::charter_store::LayerDirectorySnapshot>, String> {
-        let vcs = flotilla_vcs::vcs::FlotillaVcs::object_cache(self.runner.clone());
+        let vcs = self.charter_vcs();
         self.charter_heads.read(source);
         flotilla_charter::charter_store::read_layer_directory(source, &self.charter_cache, Some(&vcs)).await
     }

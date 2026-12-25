@@ -15,8 +15,8 @@ It installs nothing, needs no sudo and guesses nothing: a value that is missing 
 name, and so is one it does not know. Tokens and keys are named by the path of their file, which
 it never reads, prints, copies or creates. It refuses, naming it, a file it did not write or
 wrote for another fleet, unless that file already says what is wanted; rerunning changes nothing
-that is already so. Tables it does not manage (`[manifests]`, `[[blob_stores]]`, drydock's
-`[registries]`) stay as they are in a file it wrote.
+that is already so. Tables it does not manage (`[[blob_stores]]`, drydock's `[registries]`), and a
+`[manifests]` that FILE does not describe, stay as they are in a file it wrote.
 
 --drydockd-only writes drydockd's part alone, and needs `fleet` and `[drydockd]` alone. It
 refuses unless daemon.toml already names this drydockd.
@@ -54,6 +54,18 @@ both limits inside it, and removes it.
     endpoint = "https://api.flotilla.work"
     install_id = "rehearsal"
     consumer_token_file = "/home/me/.config/flotilla/relay-consumer-token"
+
+    [manifests]                       # optional, on the fleet's home alone: daemon.toml's own table
+    dir = "/home/me/.local/state/flotilla/charter-stores"
+    source = "https://github.com/example/fleet"
+    reconciler_root = "01J..."        #   the host's id: the `host-id` file under flotillad's state
+    git_credential = "flotilla-work"  #   optional: fetch the charter with a token flotilla.work
+                                      #   mints for [relay], and never with this host's Git login
+    [manifests.binding]
+    kind = "repository"               #   or "local_directory", with its directory
+    repo = "https://github.com/example/fleet"
+    branch = "main"
+    path = "fleet"                    #   optional: absent, the repository's root
 
     [tracing]                         # optional: where flotillad sends its traces
     endpoint = "http://127.0.0.1:4318/v1/traces"
@@ -336,6 +348,8 @@ class Description:
             self.daemon["relay"] = {"endpoint": relay.url("endpoint"), "install_id": relay.match("install_id", NAME, "an install's id"),
                                     "consumer_token_file": relay.file("consumer_token_file")}
             relay.done()
+        if "manifests" in table.rest:
+            self.daemon["manifests"] = self.manifests(Table("manifests", table.take("manifests", dict)))
         if "tracing" in table.rest:
             tracing = Table("tracing", table.take("tracing", dict))
             self.daemon["tracing"] = {"endpoint": tracing.url("endpoint")}
@@ -359,9 +373,33 @@ class Description:
             self.follow["after_install"] = after
         follower.done()
 
+    def manifests(self, table):
+        document = {"dir": table.match("dir", r"/.+", "an absolute path"), "source": table.take("source"), "reconciler_root": table.take("reconciler_root")}
+        credential = table.match("git_credential", r"flotilla-work", "flotilla-work, or left out for this host's own Git login", absent=None)
+        binding = Table("manifests.binding", table.take("binding", dict))
+        kind = binding.match("kind", r"repository|local_directory", "repository or local_directory")
+        if kind == "repository":
+            bound = {"kind": kind, "repo": binding.take("repo"), "branch": binding.take("branch")}
+            if path := binding.take("path", absent=None):
+                bound["path"] = path
+        else:
+            bound = {"kind": kind, "directory": binding.match("directory", r"/.+", "an absolute path")}
+        binding.done()
+        table.done()
+        if credential:
+            # What flotillad refuses to start with.
+            if "relay" not in self.daemon:
+                raise Refused("relay is missing, and manifests.git_credential mints on its install")
+            if not re.fullmatch(r"https://github\.com/[A-Za-z0-9_-][A-Za-z0-9._-]*/[A-Za-z0-9_-][A-Za-z0-9._-]*/?", bound.get("repo", "")):
+                raise Refused("manifests.git_credential needs manifests.binding.repo to be https://github.com/<owner>/<name>, without a user or password")
+            document["git_credential"] = credential
+        return {**document, "binding": bound}
+
     def daemon_document(self, current):
         """daemon.toml, given the one this script wrote before: its other tables stay."""
         managed = ("fleet", "machine_id", "host_name", "takes_crews", "dummy_fleet", "forge_overrides", "relay", "tracing", "http", "drydock")
+        # An undescribed `[manifests]` was written by hand, and is the host's own.
+        managed += ("manifests",) if "manifests" in self.daemon else ()
         document = {**self.daemon, **{key: value for key, value in current.items() if key not in managed}}
         drydock = {key: value for key, value in current.get("drydock", {}).items() if key != "drydockd"}
         if self.drydockd:

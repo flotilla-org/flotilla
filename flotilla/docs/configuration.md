@@ -1476,6 +1476,61 @@ checkout. Other hosts receive authored definitions through federation. The
 cache is private to the daemon and must be outside development checkouts.
 `path` is relative to the repository; omit it to read the repository root.
 
+#### A private charter on a new fleet
+
+By default the fetch signs in with whatever this host's Git has: a credential helper,
+`gh`'s login, a `.netrc`. A host with `[relay]` can sign in to a private GitHub repository
+with a token minted by flotilla.work instead, and then needs no Git or `gh` login:
+
+```toml
+[manifests]
+dir = "/home/alice/.local/state/flotilla/charter-stores"
+source = "https://github.com/example/fleet"
+reconciler_root = "01J..."
+git_credential = "flotilla-work"
+
+[manifests.binding]
+kind = "repository"
+repo = "https://github.com/example/fleet"
+branch = "main"
+```
+
+1. Install the flotilla.work GitHub App on the charter's repository, and have the relay's
+   operator bind this host's install to that installation (`relay-admin github bind`,
+   [GitHub App tokens](#github-app-tokens-minted-by-flotillawork)).
+2. Give the host its `[relay]`, start it once, and set `reconciler_root` to the id it made for
+   itself: what the `host-id` file under its state directory holds.
+3. Add `[manifests]` as above, and restart. `scripts/setup-fleet-host` writes both tables
+   ([Setting up a fleet's host](host-setup.md)).
+4. `flotilla manifest status` shows the commit that was applied, or why there is none.
+
+It is a setting of this host because the charter is what declares credentials and grants: on
+an empty store there are none. The token reads the contents of that one repository and nothing
+else. It is held in memory, and handed to Git through a private file that lasts as long as the
+fetch.
+
+With the setting, no other credential is ever tried, and Git runs without this host's own
+configuration, so a proxy or a certificate authority set in `~/.gitconfig` does not apply to
+this fetch (`HTTPS_PROXY` in flotillad's environment does). While the charter cannot be
+fetched, what was applied stays, and `flotilla manifest status` and the fleet's health say
+which of these it is:
+
+| The error says | What it means |
+|---|---|
+| ``the charter's `flotilla-work` credential refused: …`` | flotilla.work answered no; its reason follows |
+| ``the charter's `flotilla-work` credential could not be checked: …`` | flotilla.work could not be reached or did not answer; it is tried again |
+| ``<repo> refused the charter's `flotilla-work` credential: …`` | flotilla.work gave a token, and GitHub did not accept it for this repository |
+
+flotillad does not start, and `flotillad --check-config` fails, when the setting has no
+`[relay]`, no repository binding, or a `repo` that is not `https://github.com/<owner>/<name>`.
+Other image layers and charters in the same repository are fetched with the same token; every
+other repository is fetched with this host's Git login, setting or not.
+
+To move a charter from a local directory to a repository, keep `dir`, `source` and
+`reconciler_root` as they are and change only `[manifests.binding]` (and `git_credential`). The
+resources it applied stay, and are updated in place. A changed `dir` or `source` is another
+charter to flotillad.
+
 A single laptop can bind an ordinary local directory instead:
 
 ```toml

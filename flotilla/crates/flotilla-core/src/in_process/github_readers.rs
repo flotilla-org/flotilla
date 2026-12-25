@@ -8,6 +8,7 @@ use std::{
 };
 
 use async_trait::async_trait;
+use flotilla_config::github_https_repository;
 use flotilla_discovery::observation_credentials::{CredentialReader, GithubReader, GithubReaders, ReadSubject};
 use flotilla_forge_github::{
     credential_runner::{credential_identity, CredentialRunner, ReadTokens},
@@ -21,6 +22,7 @@ use flotilla_resources::{
     CredentialSpec, IssueSourceResolution, Project, Repository, RepositoryKey, RepositoryTrust, ResourceError, ResourceObject,
 };
 use flotilla_store::kind_ports::KindListed;
+use flotilla_vcs::vcs::{GitToken, GitTokens};
 
 /// Installation tokens reach GitHub.com alone.
 const GITHUB: &str = "https://github.com";
@@ -38,6 +40,35 @@ pub trait GithubTokenSource: Send + Sync {
     async fn read_token(&self, credential: &str, repositories: &BTreeSet<String>) -> Result<String, String>;
     /// GitHub no longer accepts `token`.
     async fn rejected(&self, credential: &str, repositories: &BTreeSet<String>, token: &str);
+    /// A token that only fetches `repository` (`owner/name`), the fleet's charter's.
+    async fn charter_token(&self, repository: &str) -> Result<GitToken, String>;
+    /// GitHub no longer accepts `token`.
+    async fn charter_token_rejected(&self, repository: &str, token: &str);
+}
+
+/// Signs the daemon's Git in to the fleet charter's repository, where `daemon.toml` says to with
+/// `[manifests] git_credential`. Every other repository is fetched as the host.
+pub(super) struct CharterGitTokens {
+    /// `owner/name`.
+    pub(super) repository: String,
+    pub(super) source: InstalledSource,
+}
+
+#[async_trait]
+impl GitTokens for CharterGitTokens {
+    async fn token(&self, repo: &str) -> Result<Option<GitToken>, String> {
+        if !github_https_repository(repo).is_some_and(|repository| repository.eq_ignore_ascii_case(&self.repository)) {
+            return Ok(None);
+        }
+        let source = self.source.get().ok_or("the charter's credential could not be checked: this host does not mint tokens yet")?;
+        source.charter_token(&self.repository).await.map(Some)
+    }
+
+    async fn rejected(&self, _repo: &str, token: &GitToken) {
+        if let Some(source) = self.source.get() {
+            source.charter_token_rejected(&self.repository, &token.value).await;
+        }
+    }
 }
 
 pub(super) type InstalledSource = Arc<OnceLock<Arc<dyn GithubTokenSource>>>;

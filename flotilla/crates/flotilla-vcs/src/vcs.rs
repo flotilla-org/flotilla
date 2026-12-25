@@ -529,6 +529,67 @@ impl GitCredentialFile {
     pub fn new(path: PathBuf, guard: impl Send + Sync + 'static) -> Self {
         Self { path, _guard: Box::new(guard) }
     }
+
+    /// `token` in a private file of its own, removed with the credential.
+    #[cfg(unix)]
+    pub async fn holding(token: String) -> Result<Self, String> {
+        use std::{io::Write, os::unix::fs::OpenOptionsExt};
+        let write = move || {
+            let directory = tempfile::Builder::new()
+                .prefix("flotilla-git-token-")
+                .tempdir()
+                .map_err(|error| format!("create token directory: {error}"))?;
+            let path = directory.path().join("token");
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(&path)
+                .and_then(|mut file| file.write_all(token.as_bytes()))
+                .map_err(|error| format!("write token file: {error}"))?;
+            Ok(Self::new(path, directory))
+        };
+        tokio::task::spawn_blocking(write).await.map_err(|error| format!("token file task: {error}"))?
+    }
+
+    /// Refused: only Unix keeps the file private to its owner by mode. No daemon runs elsewhere.
+    #[cfg(not(unix))]
+    pub async fn holding(_token: String) -> Result<Self, String> {
+        Err("a token file needs a Unix host".into())
+    }
+
+    /// The command Git asks for the credential, with GitHub's username for an App token
+    /// (<https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/authenticating-as-a-github-app-installation>).
+    fn helper(&self) -> Result<String, String> {
+        let path = self.path.to_str().filter(|path| !path.contains('\'') && !path.contains('\n'));
+        let path = path.ok_or("credential file path is not representable")?;
+        Ok(format!("!f() {{ test \"$1\" = get || exit 0; printf 'username=x-access-token\\npassword=%s\\n' \"$(cat '{path}')\"; }}; f"))
+    }
+}
+
+/// A token Git signs in to one repository with.
+#[derive(Clone)]
+pub struct GitToken {
+    /// The credential as errors name it.
+    pub credential: String,
+    pub value: String,
+}
+
+/// The tokens a provider's branch fetches sign in with, in place of the host's Git credentials.
+#[async_trait]
+pub trait GitTokens: Send + Sync {
+    /// The token `repo` (as the fetch names it) is fetched with, or `None` for a repository the
+    /// host's own Git credentials fetch. An error is why there is no token for one that needs it:
+    /// nothing is fetched, and no other credential is tried.
+    async fn token(&self, repo: &str) -> Result<Option<GitToken>, String>;
+    /// The server no longer accepts `token`.
+    async fn rejected(&self, repo: &str, token: &GitToken);
+}
+
+/// The scheme and host of `repo`, which its credential is scoped to.
+fn server_of(repo: &str) -> Result<&str, String> {
+    let after_scheme = repo.find("://").map(|at| at + 3).ok_or("a token signs in to an HTTPS repository only")?;
+    Ok(repo[after_scheme..].find('/').map_or(repo, |end| &repo[..after_scheme + end]))
 }
 
 /// Why an exact commit could not be made local. Only `Unavailable` and
@@ -574,6 +635,12 @@ fn is_auth_failure(stderr: &str) -> bool {
     .iter()
     .any(|pattern| stderr.contains(pattern))
         || stderr.lines().any(|line| line.starts_with("remote:") && (line.contains("permission denied") || line.contains("access denied")))
+}
+
+/// Whether the server turned the credential itself away, rather than what it may read.
+fn is_token_rejection(stderr: &str) -> bool {
+    let stderr = stderr.to_ascii_lowercase();
+    ["authentication failed", "requested url returned error: 401"].iter().any(|pattern| stderr.contains(pattern))
 }
 
 /// Refusals of a want for an unadvertised object; these select the fallback.
@@ -835,6 +902,7 @@ pub struct FlotillaVcs {
     runner: Arc<dyn CommandRunner>,
     strategy: GitCheckoutStrategy,
     explicit_checkout: bool,
+    tokens: Option<Arc<dyn GitTokens>>,
 }
 
 impl FlotillaVcs {
@@ -842,7 +910,13 @@ impl FlotillaVcs {
     /// or a bare repository. Factory callers include repository inspection before
     /// the non-bare top-level path is known, so this is not an exact-root contract.
     pub fn new(checkout: ExecutionEnvironmentPath, runner: Arc<dyn CommandRunner>, strategy: GitCheckoutStrategy) -> Self {
-        Self { checkout, runner, strategy, explicit_checkout: false }
+        Self { checkout, runner, strategy, explicit_checkout: false, tokens: None }
+    }
+
+    /// Branch fetches of the repositories `tokens` has a token for sign in with it alone.
+    pub fn with_tokens(mut self, tokens: Option<Arc<dyn GitTokens>>) -> Self {
+        self.tokens = tokens;
+        self
     }
 
     /// A provider for revision object caches only: fetching, tree reads and
@@ -878,6 +952,11 @@ impl FlotillaVcs {
 #[async_trait]
 impl Vcs for FlotillaVcs {
     async fn fetch_revision(&self, cache: &Path, repo: &str, branch: &str) -> Result<String, String> {
+        // Before the cache is touched: without its token, nothing is fetched.
+        let signed_in = match &self.tokens {
+            Some(tokens) => tokens.token(repo).await?.map(|token| (Arc::clone(tokens), token)),
+            None => None,
+        };
         let directory = revision_cache(cache, repo);
         let guard = object_cache_lock(&directory).lock_owned().await;
         let runner = Arc::clone(&self.runner);
@@ -902,26 +981,41 @@ impl Vcs for FlotillaVcs {
             // A hard writer deadline covers every transport and credential
             // helper. The local runner sends SIGTERM, escalates if needed, and
             // reaps Git before returning, while this task still owns exclusion.
-            backend
-                .run_with_timeout(
-                    &[
-                        "-c",
-                        "http.lowSpeedLimit=1",
-                        "-c",
-                        "http.lowSpeedTime=60",
-                        "fetch",
-                        "--depth=1",
-                        "--no-tags",
-                        // No detached maintenance writer may outlive the fetch
-                        // and keep a transaction lock after exclusion is released.
-                        "--no-auto-maintenance",
-                        "--",
-                        &repo,
-                        &format!("refs/heads/{branch}"),
-                    ],
-                    Duration::from_secs(300),
-                )
-                .await?;
+            let reference = format!("refs/heads/{branch}");
+            let fetch = [
+                "-c",
+                "http.lowSpeedLimit=1",
+                "-c",
+                "http.lowSpeedTime=60",
+                "fetch",
+                "--depth=1",
+                "--no-tags",
+                // No detached maintenance writer may outlive the fetch
+                // and keep a transaction lock after exclusion is released.
+                "--no-auto-maintenance",
+                "--",
+                &repo,
+                &reference,
+            ];
+            let deadline = Duration::from_secs(300);
+            match signed_in {
+                None => backend.run_with_timeout(&fetch, deadline).await.map(drop)?,
+                Some((tokens, token)) => {
+                    let file = GitCredentialFile::holding(token.value.clone()).await?;
+                    if let Err(error) = backend.run_signed_in(&fetch, &repo, &file, deadline).await {
+                        // Git redacts what it signs in with; a token never leaves here even if it did not.
+                        let error = bounded_git_error(&error.replace(&token.value, "<token>"));
+                        if is_token_rejection(&error) {
+                            tokens.rejected(&repo, &token).await;
+                        }
+                        return Err(if is_auth_failure(&error) {
+                            format!("{repo} refused {}: {error}", token.credential)
+                        } else {
+                            format!("fetch {repo} with {}: {error}", token.credential)
+                        });
+                    }
+                }
+            }
             Ok(backend.resolve_ref("FETCH_HEAD^{commit}").await?.trim().to_string())
         });
         // Timing out the reader detaches the task; it does not abort the writer.
@@ -1013,13 +1107,7 @@ impl Vcs for FlotillaVcs {
                 return Ok(());
             }
             let helper = match &credential {
-                Some(credential) => {
-                    let path = credential.path.to_str().filter(|path| !path.contains('\'') && !path.contains('\n'));
-                    let path = path.ok_or_else(|| CommitFetchError::Refused("credential file path is not representable".into()))?;
-                    format!(
-                        "credential.helper=!f() {{ test \"$1\" = get || exit 0; printf 'username=x-access-token\\npassword=%s\\n' \"$(cat '{path}')\"; }}; f"
-                    )
-                }
+                Some(credential) => format!("credential.helper={}", credential.helper().map_err(CommitFetchError::Refused)?),
                 None => String::new(),
             };
             // An empty helper first clears every ambient helper; only the
@@ -2110,6 +2198,27 @@ impl<'a> GitCliBackend<'a> {
             return Err("bounded Git transaction requires discovery addressing".into());
         }
         self.runner.run_with_timeout("git", args, self.checkout, &command_channel_label("git", args), timeout).await
+    }
+
+    /// [`Self::run_with_timeout`] for a command that signs in to `repo` with `credential` and with
+    /// nothing else this host holds. A helper in Git's configuration is one of several places a
+    /// host keeps a credential: `.netrc`, an `http.extraHeader` and a `url.<base>.insteadOf` are
+    /// others. So Git runs with no configuration but the cache's and with a home that holds the
+    /// token file alone. `env` sets that up, since its arguments are only names and paths.
+    async fn run_signed_in(&self, args: &[&str], repo: &str, credential: &GitCredentialFile, timeout: Duration) -> Result<String, String> {
+        if !matches!(self.addressing, GitAddressing::Discover) {
+            return Err("bounded Git transaction requires discovery addressing".into());
+        }
+        let home = credential.path.parent().and_then(Path::to_str).ok_or("credential file path is not representable")?;
+        let home = format!("HOME={home}");
+        let helper = format!("credential.{}.helper={}", server_of(repo)?, credential.helper()?);
+        let mut command = Vec::new();
+        for name in ["GIT_ASKPASS", "SSH_ASKPASS", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_TRACE_REDACT"] {
+            command.extend(["-u", name]);
+        }
+        command.extend([&home, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "git", "-c", &helper]);
+        command.extend_from_slice(args);
+        self.runner.run_with_timeout("env", &command, self.checkout, &command_channel_label("git", args), timeout).await
     }
 
     async fn output(&self, args: &[&str]) -> Result<CommandOutput, String> {
