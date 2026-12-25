@@ -873,6 +873,32 @@ capped, though their vessels count in the free-slot figure. Without a cap
 placement stays unbounded. The daemon reads `max_vessels` from
 `daemon.toml` at startup, so a changed cap takes effect after a restart.
 
+#### A host that takes no crews
+
+A fleet's home may run no crews of its own while its crews run on other machines. Say so in that
+host's `~/.config/flotilla/daemon.toml`:
+
+```toml
+takes_crews = false
+```
+
+The default is `true`. The daemon reads the key at startup, so a change takes effect after a
+restart. With `false`:
+
+- The host seeds neither kind of its own, `host-direct-<host-id>` nor `docker-on-<host-id>`, and
+  removes the ones it seeded before. A kind of either name that something else manages is left
+  alone, and so is any other kind an operator applied for the host: delete those yourself.
+- `convoy preview` and `convoy start` refuse both kinds with a reason that names the setting, at
+  every home of the fleet. An unpinned request goes to another host's kind.
+- Kinds on a drydockd this daemon drives place as before, wherever their machines are, and the
+  host still builds images.
+- Crews already on the host stay until their convoys end.
+
+Without the key, the next start seeds both kinds again. `max_vessels = 0` is not the same: it
+leaves host-direct placements open, and it counts the vessels of every drydockd this daemon
+drives. An older flotillad does not know the key: rolled back to one, the host is open to crews
+again.
+
 The free-space floor below is measured on the SSH host's
 `~/dev/flotilla-repos` checkout volume using its remote `df` result.
 
