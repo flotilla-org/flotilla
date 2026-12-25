@@ -258,7 +258,7 @@ async fn a_need_to_draw_waits_on_the_hosts_card_and_not_its_image() {
     let intent = flotilla_protocol::ConvoyStartIntent::builder().project_ref("flotilla".into()).build();
     let place = || fixture.daemon.admission.resolve_capability_placement(NS, "flotilla", &[], &workflow, &needs, &intent);
 
-    let refused = place().await.err().expect("no host here can draw");
+    let Err(refused) = place().await else { panic!("no host here can draw") };
     assert!(refused.contains("crew-policy: uncovered `gpu:vulkan`"), "{refused}");
 
     let kinds = fixture.resources.keyed::<FulfilmentKind>();
