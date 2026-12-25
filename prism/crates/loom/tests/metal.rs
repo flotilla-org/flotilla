@@ -1,4 +1,5 @@
 //! Seeks and held cameras must repeat a frame exactly.
+use prism_capture::{Capture, FORMAT};
 use prism_loom::{block_on, Desk, Loom};
 use prism_world::{Camera, Renderer};
 use wgpu::*;
@@ -10,8 +11,7 @@ struct Stage {
     q: Queue,
     renderer: Renderer,
     scene: Loom,
-    target: Texture,
-    read: Buffer,
+    capture: Capture,
 }
 
 impl Stage {
@@ -19,48 +19,17 @@ impl Stage {
         let adapter =
             block_on(Instance::default().request_adapter(&Default::default())).expect("Metal");
         let (d, q) = block_on(adapter.request_device(&Default::default())).expect("device");
-        let format = TextureFormat::Rgba8UnormSrgb;
-        let target = d.create_texture(&TextureDescriptor {
-            label: None,
-            size: Extent3d {
-                width: SIZE[0],
-                height: SIZE[1],
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: TextureDimension::D2,
-            format,
-            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
-        let read = d.create_buffer(&BufferDescriptor {
-            label: None,
-            size: u64::from(SIZE[0] * 4) * u64::from(SIZE[1]),
-            usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut stage = Self {
-            renderer: Renderer::with_options(&d, format, Loom::options()),
+        Self {
+            renderer: Renderer::with_options(&d, FORMAT, Loom::options()),
             scene: Loom::new(&d),
+            capture: Capture::new(&d, SIZE[0], SIZE[1]),
             d,
             q,
-            target,
-            read,
-        };
-        // New pipelines can settle for a few hundred milliseconds on Metal.
-        for _ in 0..3 {
-            for t in [3., 20.] {
-                stage.film(t);
-            }
-            std::thread::sleep(std::time::Duration::from_millis(300));
         }
-        stage
     }
 
     fn with(&mut self, work: impl FnOnce(&mut Loom, &mut Desk<'_>)) {
-        let view = self.target.create_view(&Default::default());
+        let view = self.capture.view();
         let mut desk = Desk {
             renderer: &mut self.renderer,
             device: &self.d,
@@ -95,23 +64,8 @@ impl Stage {
     }
 
     fn pixels(&self) -> Vec<u8> {
-        let mut e = self.d.create_command_encoder(&Default::default());
-        e.copy_texture_to_buffer(
-            self.target.as_image_copy(),
-            TexelCopyBufferInfo {
-                buffer: &self.read,
-                layout: TexelCopyBufferLayout {
-                    bytes_per_row: Some(SIZE[0] * 4),
-                    ..Default::default()
-                },
-            },
-            self.target.size(),
-        );
-        self.q.submit([e.finish()]);
-        self.read.slice(..).map_async(MapMode::Read, |r| r.unwrap());
-        self.d.poll(PollType::wait_indefinitely()).unwrap();
-        let pixels = self.read.slice(..).get_mapped_range().unwrap().to_vec();
-        self.read.unmap();
+        let mut pixels = Vec::new();
+        self.capture.collect(&self.d, &self.q, &mut pixels).unwrap();
         pixels
     }
 }
