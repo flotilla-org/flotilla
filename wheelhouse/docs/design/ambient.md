@@ -1,7 +1,10 @@
 # Local Mac dashboard image lease
 
 The optional receiver draws in Getting Started and the empty root panel.
-Without a valid lease, the dashboard stays unchanged. This experiment
+The dashboard stays plain by default. Mac users can select a
+[built-in miniature](miniatures.md) in User Settings. A launcher can
+override that preference for one run or supply an external image grant.
+See [theme and backend direction](theme-backgrounds.md) for proposed extensions. The lease experiment
 requires a trusted local launcher. Wheelhouse does not launch the publisher.
 
 Set `WHEELHOUSE_AMBIENT=lease2:<prefix>` and pass a connected stream
@@ -152,3 +155,34 @@ Both sources attach before publication. The early case releases the
 second source after a quarter second and keeps publishing. Expect A2 and
 a blue view. The late case releases it after 8.4 seconds. Expect R2 and
 the original red view. Both must return to Garden when the owner closes.
+
+## Mac integration check
+
+The signed release tested before the PR split includes the Mac touch changes from
+Flotilla #5510. The native touch diagnostic passed ten synthetic checks.
+The scoped core, FFI and three allocation test binaries passed 520 tests
+with three ignored. Ambient snapshots with and without a frame allocated
+nothing. The settings counter saw zero allocations over 1,000 idle and
+1,000 changing reads.
+
+The CPU handoff returned `A1 T1 A2 R3 T2 A4`. An unoffered replacement
+received no demand after the original direct Metal publisher exited, even
+when the host was suspended during replacement. Both Metal tests restored
+Garden, accepted a newly offered CPU source and cleared it on revocation.
+The same scenarios passed in a separate release without the Prism feature
+before the touch rebase.
+
+For the Metal replay, use the local Loom study from Flotilla `c9682bbb`
+and its approved stock 640 × 360 producer. Run its
+`prism/tools/ambient/replay_stall.py` once with `--disconnect` and once
+with `--race`, each with a fresh output directory, `--binary` pointing to
+the signed host and `--approve` naming the locally verified producer record.
+That historical study supplies the launcher and scene. Neither ships in
+Wheelhouse. This check covers Mac desktop frames and simulated input.
+Physical touch and other operating systems remain open.
+
+The [Welcome check](miniatures.md) passed all 28 dark and light launches.
+Plain, frozen Eddy and frozen Copper matched the archived Welcome crops in
+both palettes, excluding navigation and the build label. Saved Eddy matched
+the launch override. The scripts seed the setting directly in an isolated
+profile and do not test typing into the settings editor.
