@@ -3,8 +3,7 @@ use std::{os::unix::net::UnixStream, sync::atomic::AtomicUsize};
 
 use super::*;
 use cleat_protocol::provider::TerminalImageResource;
-
-use crate::{
+use cleat_protocol::{
     image_backing::{ImageBacking, RetainedImage},
     image_delivery::{Image, ImageReceiver},
 };
@@ -26,7 +25,7 @@ fn channel(id: u32, image: Image) -> PacketSessionChannel {
         ..Default::default()
     };
     let mut resident = HashSet::new();
-    let transfer = ImageTransfer::new(id, RenderBundle::live(update, vec![image]), &mut resident).unwrap().local_files(false);
+    let transfer = ImageTransfer::negotiated(id, RenderBundle::live(update, vec![image]), &mut resident, false).unwrap().local_files(false);
     PacketSessionChannel {
         program_status: false,
         status_generation: None,
@@ -192,7 +191,7 @@ fn image_prefetch_is_bounded_and_rotates_across_service_passes() {
     let mut counts = HashMap::<u32, usize>::new();
     for _ in 0..10 {
         client.queue_image_frames(|| Duration::ZERO).unwrap();
-        assert!(client.pending_output.len() <= IMAGE_OUTPUT_HIGH_WATER + crate::image_delivery::IMAGE_CHUNK_BYTES + 64);
+        assert!(client.pending_output.len() <= IMAGE_OUTPUT_HIGH_WATER + cleat_protocol::image_delivery::IMAGE_CHUNK_BYTES + 64);
         let mut bytes = client.pending_output.as_slice().to_vec();
         client.pending_output = PendingOutput::new();
         while let Some(frame) = PacketFrame::read_from_buffer(&mut bytes).unwrap() {

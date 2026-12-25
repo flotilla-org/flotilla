@@ -562,7 +562,7 @@ pub struct CleatImageBacking {
 
 struct OwnedImageBacking {
     name: Vec<u8>,
-    _image: Option<crate::image_delivery::Image>,
+    _image: Option<cleat_protocol::image_delivery::Image>,
 }
 
 #[repr(C)]
@@ -859,7 +859,7 @@ struct DaemonView {
     channel: u32,
     view: u32,
     slot: Arc<Mutex<ChannelSlot>>,
-    images: Vec<crate::image_delivery::Image>,
+    images: Vec<cleat_protocol::image_delivery::Image>,
     image_resources: Vec<TerminalImageResource>,
     links: Vec<cleat_protocol::provider::TerminalViewLink>,
 }

@@ -490,7 +490,7 @@ pub(crate) enum SessionCommand {
     },
     PacketRender {
         full: bool,
-        reply: mpsc::Sender<Result<Option<crate::image_delivery::RenderBundle>, String>>,
+        reply: mpsc::Sender<Result<Option<cleat_protocol::image_delivery::RenderBundle>, String>>,
     },
     ScreenTree {
         reply: mpsc::Sender<Result<terminal_screen::ScreenTree, String>>,
@@ -1171,7 +1171,7 @@ impl SessionActor {
 
     /// Render for the packet cache; `None` while a synchronized-output batch
     /// withholds publication (the cache already holds the retained frame).
-    pub(crate) fn packet_render(&self, full: bool) -> Result<Option<crate::image_delivery::RenderBundle>, String> {
+    pub(crate) fn packet_render(&self, full: bool) -> Result<Option<cleat_protocol::image_delivery::RenderBundle>, String> {
         self.request_result(|reply| SessionCommand::PacketRender { full, reply })
     }
 
@@ -1343,7 +1343,7 @@ struct SessionActorLoopState {
     controller: ControllerActivity,
     submission: Option<Submission>,
     controller_queue: ControllerReplayQueue,
-    images: crate::image_delivery::CaptureImages,
+    images: cleat_protocol::image_delivery::CaptureImages,
     observation: ObservationState,
     presentation: PresentationGate,
     exited: bool,
@@ -1819,7 +1819,7 @@ fn session_actor_handle_command(
                     runtime.with_image_resource_data(id, generation, callback)
                 })?;
                 state.presentation.retain(&update);
-                Ok(Some(crate::image_delivery::RenderBundle::live(update, images)))
+                Ok(Some(cleat_protocol::image_delivery::RenderBundle::live(update, images)))
             })();
             if let Ok(Some(bundle)) = &result {
                 // The daemon cache owns this captured generation, independently

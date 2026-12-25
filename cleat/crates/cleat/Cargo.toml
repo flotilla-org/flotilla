@@ -11,12 +11,11 @@ crate-type = ["rlib", "cdylib"]
 [features]
 ghostty-vt = ["dep:png"]
 # Internal fault injection for daemon C ABI integration tests; never enable in consumers.
-test-image-link-refusal = []
+test-image-link-refusal = ["cleat-protocol/test-image-link-refusal"]
 
 [dependencies]
-bitflags = {workspace = true, default-features = true, features = ["serde"]}
 clap = {workspace = true, features = ["derive", "env"]}
-cleat-protocol = {workspace = true}
+cleat-protocol = {workspace = true, features = ["local-images"]}
 comfy-table = {workspace = true, default-features = true}
 http = {workspace = true}
 httparse = {workspace = true}

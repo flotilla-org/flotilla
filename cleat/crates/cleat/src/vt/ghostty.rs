@@ -1882,3 +1882,84 @@ mod clipboard_contract {
         assert!(vt.screen_text().unwrap().contains("terminal still progresses"));
     }
 }
+
+#[cfg(all(test, unix))]
+mod image_delivery_tests {
+    use std::collections::HashSet;
+
+    use cleat_protocol::image_delivery::{CaptureImages, ImageReceiver, ImageTransfer, RenderBundle};
+
+    use super::*;
+
+    #[test]
+    fn direct_file_and_shm_inputs_survive_source_removal_and_late_capture() {
+        use std::os::fd::{AsRawFd, FromRawFd};
+        struct ShmName(std::ffi::CString);
+        impl Drop for ShmName {
+            fn drop(&mut self) {
+                unsafe {
+                    libc::shm_unlink(self.0.as_ptr());
+                }
+            }
+        }
+
+        for medium in ["d", "f", "s"] {
+            let bytes = [11, 22, 33, 255];
+            let file = tempfile::NamedTempFile::new().unwrap();
+            std::fs::write(file.path(), bytes).unwrap();
+            let name = std::ffi::CString::new(format!("/c206-{}", &uuid::Uuid::new_v4().simple().to_string()[..12])).unwrap();
+            let _shm_cleanup = ShmName(name.clone());
+            let payload = match medium {
+                "d" => crate::kitty_output::base64(&bytes),
+                "f" => crate::kitty_output::base64(file.path().to_str().unwrap().as_bytes()),
+                _ => {
+                    let fd = unsafe { libc::shm_open(name.as_ptr(), libc::O_CREAT | libc::O_EXCL | libc::O_RDWR, 0o600) };
+                    assert!(fd >= 0);
+                    let shm = unsafe { std::fs::File::from_raw_fd(fd) };
+                    assert_eq!(unsafe { libc::ftruncate(shm.as_raw_fd(), bytes.len() as libc::off_t) }, 0);
+                    let mapping = unsafe {
+                        libc::mmap(
+                            std::ptr::null_mut(),
+                            bytes.len(),
+                            libc::PROT_READ | libc::PROT_WRITE,
+                            libc::MAP_SHARED,
+                            shm.as_raw_fd(),
+                            0,
+                        )
+                    };
+                    assert_ne!(mapping, libc::MAP_FAILED);
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(bytes.as_ptr(), mapping.cast::<u8>(), bytes.len());
+                        libc::munmap(mapping, bytes.len());
+                    }
+                    crate::kitty_output::base64(name.as_bytes())
+                }
+            };
+            let mut source = GhosttyVtEngine::new(10, 10);
+            source.feed(format!("\x1b_Ga=T,C=1,q=0,i=7,f=32,s=1,v=1,c=1,r=1,t={medium};{payload}\x1b\\").as_bytes()).unwrap();
+            assert!(String::from_utf8_lossy(&source.drain_replies()).contains("OK"));
+            if medium == "s" {
+                assert_eq!(unsafe { libc::shm_unlink(name.as_ptr()) }, -1, "engine must consume the original shm name");
+            }
+            drop(file);
+            let update = source.render_update(cleat_protocol::provider::DirtyState::Full).unwrap();
+            assert_eq!(update.image_resources.len(), 1);
+            let mut capture = CaptureImages::default();
+            let assets = capture
+                .capture(&update.image_resources, |id, generation, copy| source.with_image_resource_data(id, generation, copy))
+                .unwrap();
+            drop(source);
+            assert_eq!(assets[0].bytes(), &bytes);
+            let mut receiver = ImageReceiver::default();
+            let mut transfer =
+                ImageTransfer::negotiated(3, RenderBundle::live(update.clone(), assets), &mut HashSet::new(), false).unwrap();
+            let offer = transfer.next(3).unwrap().unwrap().decode::<cleat_protocol::packet::ImageFile>().unwrap();
+            assert!(receiver.file(&offer));
+            transfer
+                .file_result(cleat_protocol::packet::ImageFileResult { image_id: 7, generation: offer.generation, acquired: true })
+                .unwrap();
+            drop(transfer);
+            assert_eq!(receiver.commit(&update.image_resources).unwrap()[0].bytes(), &bytes);
+        }
+    }
+}

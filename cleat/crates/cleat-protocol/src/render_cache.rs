@@ -2,23 +2,21 @@
 //! that is behind can catch up with one coalesced update. The daemon keeps one
 //! per session for its channels; a views client keeps one per attachment for
 //! its live views.
-use cleat_protocol::provider::DirtyState;
-
-use crate::image_delivery::RenderBundle;
+use crate::{image_delivery::RenderBundle, provider::DirtyState};
 
 #[derive(Default)]
-pub(crate) struct PacketRenderCache {
+pub struct PacketRenderCache {
     latest: Option<RenderBundle>,
     /// Daemon: the last view given a history capture, for round-robin fairness.
     pub history_cursor: u128,
-    rows: Vec<cleat_protocol::provider::TerminalRenderRow>,
+    rows: Vec<crate::provider::TerminalRenderRow>,
     row_generations: Vec<u64>,
     reset_generation: u64,
 }
 
 impl PacketRenderCache {
     pub fn store(&mut self, mut bundle: RenderBundle) {
-        use cleat_protocol::provider::TerminalRenderUpdateOpKind as Kind;
+        use crate::provider::TerminalRenderUpdateOpKind as Kind;
         let update = &mut bundle.packet.update;
         let generation = update.render_generation;
         if self.latest.as_ref().is_none_or(|previous| {
@@ -28,7 +26,7 @@ impl PacketRenderCache {
                 || previous.terminal_modes.active_alternate_screen != update.terminal_modes.active_alternate_screen
         }) {
             self.rows = (0..update.rows)
-                .map(|row| cleat_protocol::provider::TerminalRenderRow {
+                .map(|row| crate::provider::TerminalRenderRow {
                     row,
                     col_count: update.cols,
                     cells: vec![Default::default(); update.cols as usize],
@@ -69,7 +67,7 @@ impl PacketRenderCache {
     }
 
     pub fn since(&self, generation: u64) -> Option<RenderBundle> {
-        use cleat_protocol::provider::{TerminalRenderUpdateOp, TerminalRenderUpdateOpKind as Kind};
+        use crate::provider::{TerminalRenderUpdateOp, TerminalRenderUpdateOpKind as Kind};
         let mut bundle = self.latest.clone()?;
         let update = &mut bundle.packet.update;
         if generation < self.reset_generation {

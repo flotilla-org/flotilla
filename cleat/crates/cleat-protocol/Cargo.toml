@@ -5,8 +5,16 @@ edition = "2021"
 description = "Cleat's messages, framing and screen state, shared by the daemon and its clients"
 license = "Apache-2.0 OR MIT"
 
+[features]
+# Share images between a daemon and a client on one machine through local files.
+local-images = ["dep:libc", "dep:uuid"]
+# Internal fault injection for daemon C ABI integration tests; never enable in consumers.
+test-image-link-refusal = []
+
 [dependencies]
 bitflags = {workspace = true, default-features = true, features = ["serde"]}
+libc = {workspace = true, optional = true}
 postcard = {workspace = true, features = ["alloc"]}
 serde = {workspace = true, features = ["derive"]}
 serde_json = {workspace = true}
+uuid = {workspace = true, features = ["v4"], optional = true}

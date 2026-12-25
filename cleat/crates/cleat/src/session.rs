@@ -14,6 +14,7 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+use cleat_protocol::image_delivery::{ImageReceiver, ImageTransfer, RenderBundle};
 use cleat_protocol::{
     packet::{
         Ack, ActivityEvent, ActivitySession, ActivitySnapshot, ChannelExit, ChannelRole, CloseChannel, ControlError, ControlHello,
@@ -33,7 +34,6 @@ use http::StatusCode;
 use crate::{
     host::actor::{RawOutputRecovery, RawOutputReplay, RawOutputTap, SessionActor, SessionMouseEvent, SessionWheelEvent},
     http_uds,
-    image_delivery::{ImageReceiver, ImageTransfer, RenderBundle},
     platform::{
         daemon::{is_session_daemon_alive, spawn_daemon_process},
         ipc::{
@@ -2085,7 +2085,7 @@ struct HostedSession {
     focused: bool,
     applied_size: (u16, u16),
     applied_cell_size: (u32, u32),
-    packet_render_cache: crate::render_cache::PacketRenderCache,
+    packet_render_cache: cleat_protocol::render_cache::PacketRenderCache,
     had_foreground_client: bool,
     pending_sends: Vec<PendingSend>,
     pending_waits: Vec<PendingWait>,
@@ -2137,7 +2137,7 @@ impl HostedSession {
             packet_control: Default::default(),
             fixed_size: None,
             focused: false,
-            packet_render_cache: crate::render_cache::PacketRenderCache::default(),
+            packet_render_cache: cleat_protocol::render_cache::PacketRenderCache::default(),
             had_foreground_client: false,
             pending_sends: Vec::new(),
             pending_waits: Vec::new(),
@@ -4917,7 +4917,7 @@ struct PacketSessionChannel {
     last_sent_generation: u64,
     clipboard_loss: u64,
     local_images: bool,
-    image_resident: HashSet<crate::image_delivery::ImageKey>,
+    image_resident: HashSet<cleat_protocol::image_delivery::ImageKey>,
     /// Render deliveries in send order; the front one is being written.
     image_transfers: VecDeque<ImageTransfer>,
 }
@@ -6006,7 +6006,7 @@ fn push_due_packet_renders(
     session_id: &str,
     actor: &SessionActor,
     packet_clients: &mut [PacketClient],
-    render_cache: &mut crate::render_cache::PacketRenderCache,
+    render_cache: &mut cleat_protocol::render_cache::PacketRenderCache,
 ) -> Result<(), String> {
     if !packet_clients.iter().any(|client| client.channels.values().any(|channel| channel.session_id == session_id)) {
         return Ok(());
@@ -6152,7 +6152,7 @@ fn push_due_packet_renders(
             actor.request_result(|reply| crate::host::actor::SessionCommand::CaptureAttachmentView { id: key.view_id(), reply }).map(
                 |capture| match capture {
                     Some(frame) => Some(RenderBundle {
-                        images: frame.images.into_iter().map(crate::image_backing::RetainedImage::from_owned).collect(),
+                        images: frame.images.into_iter().map(cleat_protocol::image_backing::RetainedImage::from_owned).collect(),
                         packet: RenderPacket {
                             update: frame.update,
                             links: frame.links,
@@ -6844,8 +6844,8 @@ mod tests {
         generation: u64,
         kind: TerminalRenderUpdateOpKind,
         rows: Vec<TerminalRenderRow>,
-    ) -> crate::image_delivery::RenderBundle {
-        crate::image_delivery::RenderBundle::live(
+    ) -> cleat_protocol::image_delivery::RenderBundle {
+        cleat_protocol::image_delivery::RenderBundle::live(
             TerminalRenderUpdate {
                 render_generation: generation,
                 cols: 1,
@@ -6860,7 +6860,7 @@ mod tests {
     #[test]
     fn packet_cache_catches_up_each_client_without_cells_for_image_only_changes() {
         use TerminalRenderUpdateOpKind::{FullVisibleReplace, RowReplace};
-        let mut cache = crate::render_cache::PacketRenderCache::default();
+        let mut cache = cleat_protocol::render_cache::PacketRenderCache::default();
         cache.store(cached_update(1, FullVisibleReplace, vec![cached_row(0, "a"), cached_row(1, "b"), cached_row(2, "c")]));
         cache.store(cached_update(2, RowReplace, vec![cached_row(0, "A")]));
         cache.store(cached_update(3, RowReplace, vec![cached_row(2, "C")]));
@@ -6887,7 +6887,7 @@ mod tests {
     #[test]
     fn packet_cache_materializes_overlapping_scrolls_and_resets_on_screen_change() {
         use TerminalRenderUpdateOpKind::{FullVisibleReplace, ScrollCopy};
-        let mut cache = crate::render_cache::PacketRenderCache::default();
+        let mut cache = cleat_protocol::render_cache::PacketRenderCache::default();
         cache.store(cached_update(1, FullVisibleReplace, vec![cached_row(0, "a"), cached_row(1, "b"), cached_row(2, "c")]));
         let mut scroll = cached_update(2, ScrollCopy, vec![]);
         scroll.packet.update.ops[0].src_row = 0;
@@ -6910,7 +6910,7 @@ mod tests {
     #[test]
     fn packet_cache_skips_scroll_rows_outside_the_grid() {
         use TerminalRenderUpdateOpKind::{FullVisibleReplace, ScrollCopy};
-        let mut cache = crate::render_cache::PacketRenderCache::default();
+        let mut cache = cleat_protocol::render_cache::PacketRenderCache::default();
         cache.store(cached_update(1, FullVisibleReplace, vec![cached_row(0, "a"), cached_row(1, "b"), cached_row(2, "c")]));
         let mut scroll = cached_update(2, ScrollCopy, vec![]);
         scroll.packet.update.ops[0].src_row = u16::MAX - 1;
@@ -6924,9 +6924,10 @@ mod tests {
     #[cfg(feature = "ghostty-vt")]
     #[test]
     fn packet_katzensteg_background_image_keeps_default_cells_transparent() {
+        use cleat_protocol::image_delivery::CaptureImages;
         use cleat_protocol::provider::{DirtyState, TerminalStyleColorTag};
 
-        use crate::{image_delivery::CaptureImages, vt::ghostty::GhosttyVtEngine};
+        use crate::vt::ghostty::GhosttyVtEngine;
         let mut source = GhosttyVtEngine::new(4, 2);
         source.set_cell_size(10, 20).unwrap();
         // Katzensteg places frames below non-default cell backgrounds.
@@ -6978,10 +6979,9 @@ mod tests {
     #[cfg(feature = "ghostty-vt")]
     #[test]
     fn packet_images_round_trip_file_upload_replacement_and_pan_through_terminal_engine() {
-        use crate::{
-            image_delivery::CaptureImages,
-            vt::{ghostty::GhosttyVtEngine, VtEngine},
-        };
+        use cleat_protocol::image_delivery::CaptureImages;
+
+        use crate::vt::{ghostty::GhosttyVtEngine, VtEngine};
         let mut source = GhosttyVtEngine::new(10, 10);
         source.set_cell_size(10, 20).unwrap();
         let mut host = GhosttyVtEngine::new(12, 12);
@@ -7049,9 +7049,10 @@ mod tests {
     #[cfg(feature = "ghostty-vt")]
     #[test]
     fn packet_image_replacement_keeps_previous_frame_until_upload_reply() {
+        use cleat_protocol::image_delivery::CaptureImages;
         use cleat_protocol::provider::DirtyState;
 
-        use crate::{image_delivery::CaptureImages, vt::ghostty::GhosttyVtEngine};
+        use crate::vt::ghostty::GhosttyVtEngine;
         let mut source = GhosttyVtEngine::new(4, 2);
         let mut host = GhosttyVtEngine::new(4, 2);
         source.set_cell_size(10, 20).unwrap();
@@ -7098,10 +7099,9 @@ mod tests {
     #[cfg(feature = "ghostty-vt")]
     #[test]
     fn packet_placeholder_cells_become_resolved_image_placements() {
-        use crate::{
-            image_delivery::CaptureImages,
-            vt::{ghostty::GhosttyVtEngine, VtEngine},
-        };
+        use cleat_protocol::image_delivery::CaptureImages;
+
+        use crate::vt::{ghostty::GhosttyVtEngine, VtEngine};
         let mut source = GhosttyVtEngine::new(10, 10);
         source.set_cell_size(10, 20).unwrap();
         source.feed(b"\x1b_Ga=t,i=7,f=32,s=1,v=1;ESIz/w==\x1b\\\x1b_Ga=p,i=7,p=1,U=1,c=1,r=1;\x1b\\").unwrap();

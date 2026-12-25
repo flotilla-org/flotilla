@@ -148,7 +148,7 @@ pub(crate) struct ChannelSlot {
     pub session_id: String,
     pub clipboard: crate::clipboard::ClipboardQueue,
     pub clipboard_upstream_dropped: u64,
-    images: crate::image_delivery::ImageReceiver,
+    images: cleat_protocol::image_delivery::ImageReceiver,
     pub identity: AttachmentIdentity,
     /// Set when the daemon reported an error for this channel (e.g. the
     /// session went away).
@@ -160,10 +160,10 @@ pub(crate) struct ChannelSlot {
     views_protocol: bool,
     /// Views protocol: the latest live render nobody has consumed yet. The
     /// first live view to consume it acks it.
-    live_pending: Option<crate::image_delivery::RenderBundle>,
+    live_pending: Option<cleat_protocol::image_delivery::RenderBundle>,
     /// Views protocol: the attachment's live frame, so a view that is behind
     /// (or new) catches up with one coalesced update.
-    live: crate::render_cache::PacketRenderCache,
+    live: cleat_protocol::render_cache::PacketRenderCache,
     pub views: BTreeMap<u32, ViewSlot>,
     next_view: u32,
 }
@@ -175,7 +175,7 @@ pub(crate) struct ViewSlot {
     /// render, or a history frame. The ack-gated protocol guarantees at most
     /// one arrives before we ack, and we ack on consumption.
     pub pending: Option<TerminalRenderUpdate>,
-    pub pending_images: Vec<crate::image_delivery::Image>,
+    pub pending_images: Vec<cleat_protocol::image_delivery::Image>,
     pub pending_links: Vec<cleat_protocol::provider::TerminalViewLink>,
     pub view_state: cleat_protocol::provider::ViewState,
     pub role_state: Option<cleat_protocol::packet::RoleState>,
@@ -237,7 +237,7 @@ pub(crate) enum RenderAck {
 /// A render taken for presentation by one view.
 pub(crate) struct ConsumedRender {
     pub update: TerminalRenderUpdate,
-    pub images: Vec<crate::image_delivery::Image>,
+    pub images: Vec<cleat_protocol::image_delivery::Image>,
     pub links: Vec<cleat_protocol::provider::TerminalViewLink>,
     pub ack: Option<RenderAck>,
 }
@@ -376,7 +376,7 @@ impl ViewSlot {
     fn present(
         &mut self,
         mut update: TerminalRenderUpdate,
-        images: Vec<crate::image_delivery::Image>,
+        images: Vec<cleat_protocol::image_delivery::Image>,
         links: Vec<cleat_protocol::provider::TerminalViewLink>,
         ack: Option<RenderAck>,
         monotonic: bool,
@@ -1405,7 +1405,7 @@ impl DaemonConnection {
                     for view in slot.views.values_mut().filter(|view| !view.history) {
                         view.view_state = packet.view.clone();
                     }
-                    slot.live_pending = Some(crate::image_delivery::RenderBundle { packet, images });
+                    slot.live_pending = Some(cleat_protocol::image_delivery::RenderBundle { packet, images });
                 } else if let Some(view) = slot.view_mut(view) {
                     view.history = wrapped && packet.view.status == cleat_protocol::provider::ViewStatus::History;
                     view.pending_images = images;
@@ -1934,7 +1934,7 @@ mod tests {
             slot.view_mut(0).unwrap().desired_geometry =
                 TerminalResizeEvent { cell_width_px: 12.0, cell_height_px: 24.0, ..geometry(120, 50) };
             slot.view_mut(0).unwrap().pending = Some(render_update(99));
-            slot.view_mut(0).unwrap().pending_images.push(crate::image_backing::RetainedImage::from_owned(
+            slot.view_mut(0).unwrap().pending_images.push(cleat_protocol::image_backing::RetainedImage::from_owned(
                 cleat_protocol::provider::TerminalImageBytes { image_id: 1, generation: 1, bytes: vec![1] },
             ));
             slot.view_mut(0).unwrap().pending_links.push(cleat_protocol::provider::TerminalViewLink {
