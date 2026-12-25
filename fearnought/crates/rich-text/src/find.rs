@@ -2,7 +2,7 @@
 use regex::{Regex, RegexBuilder};
 
 use super::select::Point;
-use super::tree::{Key, Part, Tree};
+use super::tree::{EntryEdit, Key, Part, Tree};
 use super::view::View;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -48,6 +48,8 @@ pub struct Find {
     done: bool,
     capped: bool,
     current: Option<usize>,
+    /// The current match, while the scan has yet to come back to it.
+    lost: Option<(Key, u32)>,
 }
 
 /// A query that matches nearly everything (`.` as a regex) would otherwise
@@ -61,7 +63,7 @@ impl Find {
     pub fn new(query: &str, options: FindOptions) -> Result<Find, String> {
         let pattern = if options.regex { query.to_owned() } else { regex::escape(query) };
         let regex = RegexBuilder::new(&pattern).case_insensitive(!options.case_sensitive).build().map_err(|e| e.to_string())?;
-        Ok(Find { regex, next: 0, matches: vec![], done: false, capped: false, current: None })
+        Ok(Find { regex, next: 0, matches: vec![], done: false, capped: false, current: None, lost: None })
     }
 
     pub(crate) fn restart(&mut self) {
@@ -70,6 +72,27 @@ impl Find {
         self.done = false;
         self.capped = false;
         self.current = None;
+        self.lost = None;
+    }
+
+    /// Scans again from the first Block the edit touched: what comes in at
+    /// the end costs no more than itself.
+    pub(crate) fn edited(&mut self, doc: &Tree, edit: &EntryEdit) {
+        let spliced = (edit.removed > 0 || edit.inserted > 0).then_some(edit.at);
+        let stale = edit.stale.iter().copied().filter(|&i| doc.entries()[i].part == Part::Block);
+        let Some(from) = stale.chain(spliced).min() else { return };
+        if from < self.next {
+            let before = |m: &Match| doc.entry_of(m.key, Part::Block).is_some_and(|e| e < from);
+            let kept = self.matches.partition_point(before);
+            if let Some(current) = self.current.take_if(|current| *current >= kept) {
+                let Match { key, start, .. } = self.matches[current];
+                self.lost = Some((key, start));
+            }
+            self.capped &= kept == self.matches.len();
+            self.matches.truncate(kept);
+            self.next = from;
+        }
+        self.done = self.capped || self.next >= doc.entries().len();
     }
 
     pub fn status(&self) -> FindStatus {
@@ -108,6 +131,9 @@ impl Find {
                 if self.matches.len() == MATCH_LIMIT {
                     self.capped = true;
                     break;
+                }
+                if self.lost.take_if(|lost| *lost == (key, m.start() as u32)).is_some() {
+                    self.current = Some(self.matches.len());
                 }
                 self.matches.push(Match { key, start: m.start() as u32, end: m.end() as u32 });
             }
@@ -148,6 +174,7 @@ impl View {
             (Some(i), false) => (i + count - 1) % count,
         };
         find.current = Some(current);
+        find.lost = None;
         let m = find.matches[current];
         self.select(doc, Point { key: m.key, byte: m.start }, Point { key: m.key, byte: m.end }).ok()?;
         self.reveal(doc, m.key, m.start).ok()?;

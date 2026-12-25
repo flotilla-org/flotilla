@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::time::Duration;
 
 use conversation_events::parse_line;
 use hegel::TestCase;
@@ -236,6 +237,54 @@ fn an_older_call_never_folds_a_question_away() {
         let shown = view.window(doc).entries;
         assert!(shown.iter().any(|e| matches!(doc.detail(doc.get(e.key).unwrap()), Detail::Embed { surface: Some(_), .. })));
     }
+}
+
+// A find run while a conversation streams in and backfills ends with what a
+// find over the whole of it does, and stays on the match it was on for as
+// long as that match is there. Covers edits before, in and after what is
+// scanned, and scans cut anywhere.
+#[hegel::test(test_cases = 300)]
+fn a_find_keeps_up_with_a_conversation_and_stays_on_its_match(tc: TestCase) {
+    let mut c = Draws(&tc);
+    let items = 1 + c.below(10);
+    let bytes = generate::conversation::jsonl(&generate::conversation::events(&mut c, items));
+    let mut at = c.below(bytes.len());
+    let tuning = conversation::Tuning { tail_items: c.below(4), tail_bytes: usize::MAX, step: Some(1 + c.below(2000)) };
+    let mut rich = RichText::tuned_conversation(&bytes[..at], RING_CAPACITY, tuning);
+    let id = rich.subscribe();
+    rich.view_mut(id).unwrap().1.find("e", FindOptions::default()).unwrap();
+    let mut left = usize::MAX;
+    while at < bytes.len() || left > 0 {
+        let (doc, view) = rich.view_mut(id).unwrap();
+        let steps = c.below(4);
+        for _ in 0..steps {
+            view.find_step(doc, 1 + c.below(60));
+        }
+        if c.chance(3) {
+            view.find_next(doc, c.chance(2));
+        }
+        let find = view.find_state().unwrap();
+        let current = find.status().current.map(|i| find.matches()[i]);
+        if at < bytes.len() && c.chance(2) {
+            let to = at + 1 + c.below(bytes.len() - at);
+            rich.append(&bytes[at..to]);
+            at = to;
+        }
+        left = rich.backfill(Duration::ZERO, || Duration::ZERO);
+
+        let Some(current) = current else { continue };
+        let (doc, view) = rich.view_mut(id).unwrap();
+        while !view.find_step(doc, 60).unwrap().done {}
+        let find = view.find_state().unwrap();
+        let there = find.matches().iter().position(|m| *m == current);
+        assert_eq!(find.status().current, there);
+    }
+    let (doc, view) = rich.view_mut(id).unwrap();
+    while !view.find_step(doc, 60).unwrap().done {}
+    let found = view.find_state().unwrap().matches().to_vec();
+    view.find("e", FindOptions::default()).unwrap();
+    view.find_step(doc, usize::MAX);
+    assert_eq!(found, view.find_state().unwrap().matches());
 }
 
 // Each match is found again under its own Block, counted from the start.

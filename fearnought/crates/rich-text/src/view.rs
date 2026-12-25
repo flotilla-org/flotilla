@@ -343,6 +343,9 @@ impl View {
         }
         debug_assert_eq!(self.heights.len(), doc.entries().len());
         opened.into_iter().for_each(|id| self.rehide(doc, id));
+        if let Some(find) = &mut self.find {
+            find.edited(doc, edit);
+        }
         if let Some(selection) = &mut self.selection {
             if !selection.clamp(doc, &edit.was) {
                 self.selection = None;
@@ -357,9 +360,6 @@ impl View {
         self.collapsed.retain(|&key| doc.get(key).is_some_and(|id| !doc.kind(id).is_block()));
         if !self.anchor.is_some_and(|a| doc.entry_of(a.key, a.part).is_some()) {
             self.restore_anchor(doc, anchor);
-        }
-        if let Some(find) = &mut self.find {
-            find.restart();
         }
     }
 
