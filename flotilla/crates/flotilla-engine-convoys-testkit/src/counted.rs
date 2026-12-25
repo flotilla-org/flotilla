@@ -15,6 +15,7 @@ use flotilla_resources::{
     clone_records::CloneRecords,
     convoy_records::{ConvoyListing, ConvoyMemory, ConvoyRecord, ConvoyRecords},
     environment_records::{EnvironmentObservations, EnvironmentRecord, EnvironmentRecords},
+    feeder_records::FeederRecords,
     held_joins::HeldJoins,
     image_build_records::ImageBuildRecords,
     lifecycle_reads::RecordChange,
@@ -147,6 +148,10 @@ impl LifecycleReads for WithConvoys {
 
     fn checkouts(&self) -> Result<&dyn CheckoutRecords, String> {
         self.reads.checkouts()
+    }
+
+    fn feeders(&self) -> Result<&dyn FeederRecords, String> {
+        self.reads.feeders()
     }
 
     fn image_builds(&self) -> Result<&dyn ImageBuildRecords, String> {

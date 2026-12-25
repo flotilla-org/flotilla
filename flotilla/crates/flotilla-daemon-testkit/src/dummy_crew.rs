@@ -8,32 +8,36 @@ use async_trait::async_trait;
 use flotilla_dummy_fleet::{DUMMY_AGENT_VERSION, DUMMY_CREW_BINARY};
 use flotilla_provider_runtime::{ChannelLabel, CommandOutput, CommandRunner};
 
+/// `$0` of the script that asks Git for a `git-http-token` credential just delivered.
+const GIT_CREDENTIAL_PREFLIGHT: &str = "flotilla-git-http-token-preflight";
+
 pub struct DummyCrewInstalled(pub Arc<dyn CommandRunner>);
 
 impl DummyCrewInstalled {
-    /// A harness probe runs the harness's binary last in its arguments.
-    fn probes_version(args: &[&str]) -> bool {
-        args.ends_with(&[DUMMY_CREW_BINARY, "--version"])
+    /// What the host answers itself: its harness's version, and Git that a delivered credential's
+    /// helper answered.
+    fn answer(args: &[&str]) -> Option<String> {
+        // A harness probe runs the harness's binary last in its arguments.
+        if args.ends_with(&[DUMMY_CREW_BINARY, "--version"]) {
+            return Some(format!("{DUMMY_CREW_BINARY} {DUMMY_AGENT_VERSION}\n"));
+        }
+        matches!(args, ["-c", _, GIT_CREDENTIAL_PREFLIGHT, ..]).then(String::new)
     }
 }
 
 #[async_trait]
 impl CommandRunner for DummyCrewInstalled {
     async fn run(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<String, String> {
-        match Self::probes_version(args) {
-            true => Ok(format!("{DUMMY_CREW_BINARY} {DUMMY_AGENT_VERSION}\n")),
-            false => self.0.run(cmd, args, cwd, label).await,
+        match Self::answer(args) {
+            Some(answer) => Ok(answer),
+            None => self.0.run(cmd, args, cwd, label).await,
         }
     }
 
     async fn run_output(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<CommandOutput, String> {
-        match Self::probes_version(args) {
-            true => Ok(CommandOutput {
-                stdout: format!("{DUMMY_CREW_BINARY} {DUMMY_AGENT_VERSION}\n"),
-                stderr: String::new(),
-                exit_code: Some(0),
-            }),
-            false => self.0.run_output(cmd, args, cwd, label).await,
+        match Self::answer(args) {
+            Some(stdout) => Ok(CommandOutput { stdout, stderr: String::new(), exit_code: Some(0) }),
+            None => self.0.run_output(cmd, args, cwd, label).await,
         }
     }
 
