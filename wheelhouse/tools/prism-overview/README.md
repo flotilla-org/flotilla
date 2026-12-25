@@ -105,8 +105,10 @@ From wheelhouse in a disposable checkout, use a signed release build with
 Prism enabled. Supply a fresh output directory for each command.
 
 ```sh
+git apply tools/prism-overview/reject-device.patch
 WHEELHOUSE_PRISM_BUILD=1 bash native/build.sh release wheelhouse
 python3 tools/prism-overview/verify-retain.py "$out/retain"
+git apply -R tools/prism-overview/reject-device.patch
 git apply tools/prism-overview/worker-delay.patch
 WHEELHOUSE_PRISM_BUILD=1 bash native/build.sh release wheelhouse
 python3 tools/prism-overview/verify-silence.py "$out/silence"
@@ -114,7 +116,7 @@ git apply -R tools/prism-overview/worker-delay.patch
 WHEELHOUSE_PRISM_BUILD=1 bash native/build.sh release wheelhouse
 ```
 
-The patch delays pipeline creation or the call into host submission by
+The first patch simulates an unusable image. The second delays pipeline creation or the call into host submission by
 400 ms. Keep it out of shipped binaries. The 120 and 220 ms budgets
 deliberately fit inside that delay. A busy machine can exhaust 120 ms even
 without the delay. Check the order of gate entry, native fallback, release

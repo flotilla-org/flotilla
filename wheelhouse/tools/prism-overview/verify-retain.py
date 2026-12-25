@@ -24,19 +24,14 @@ def run(pool, fault):
     log = (path / "output.log").read_text()
     assert "panicked" not in log and "applied=0" not in log, path
     rejects = re.findall(r"Reject adoption frame=\d+ shown=(\d+)", log)
-    assert len(rejects) == {"once": 1, "always": 2}.get(fault, 0), path
-    if rejects:
-        assert log.count("Prism adoption rejected, retrying") == 1, path
-        assert re.search(r"World .*result=0 frame=399 .*shown=[1-9]", log), path
-        if fault == "always":
-            assert int(rejects[1]) > int(rejects[0]), path
+    assert len(rejects) == int(fault == "always"), path
     if fault == "always":
+        assert re.search(r"World .*result=0 frame=399 .*shown=[1-9]", log), path
         assert log.count("Prism lost") == 1 and "World mode=" not in log.split("Prism lost")[1], path
     else:
         assert "Prism lost" not in log, path
-    if fault in ("clean", "once"):
         end = re.search(r"World .*zoom=1\.127 .*frame=449 request=(\d+) shown=(\d+)", log)
-        assert end and int(end[1]) == int(end[2]) > int(rejects[0] if rejects else 0), path
+        assert end and int(end[1]) == int(end[2]) > 0, path
     data = (path / "phase-4.ppm").read_bytes()
     assert data.startswith(b"P6\n1540 980\n255\n"), path
     pixels = data.split(b"\n255\n", 1)[1]
@@ -48,10 +43,9 @@ def run(pool, fault):
 reference = None
 for pool in (0, 1):
     clean = run(pool, "clean")
-    recovered = run(pool, "once")
     fallback = run(pool, "always")
-    assert fallback != clean and recovered == clean, pool
+    assert fallback != clean, pool
     if reference is None:
         reference = fallback
     assert fallback == reference, pool
-    print(f"pool {pool}: camera recovered and grouped fallback checked")
+    print(f"pool {pool}: rejected camera cleared and grouped fallback checked")

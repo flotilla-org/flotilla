@@ -3,7 +3,6 @@ extern const void *wh_prism_acquire(void *);
 extern void wh_prism_hold(const void *);
 extern void wh_prism_complete(const void *);
 extern void wh_prism_free(void *);
-extern void wh_prism_reject_image(void *);
 extern _Bool wh_prism_pending(void *, U64 *);
 
 internal R_Handle
@@ -79,19 +78,13 @@ wh_ensure_prism(UIShell_SidebarState *s)
 // The worker signals delivery and disconnection through the application
 // wakeup queue. A disconnected view keeps the native camera and controls.
 internal void
-wh_prism_clear_image(UIShell_SidebarState *s)
+wh_prism_lost(UIShell_SidebarState *s)
 {
   s->world_image_mode=0;
   s->overview_cursor.active=0;
   wheelhouse_spatial_finish_pick(s->core,(WheelhouseSpatialPick){0});
   if(!r_handle_match(s->prism_image,r_handle_zero())) { r_tex2d_release(s->prism_image); }
   s->prism_image=r_handle_zero();
-}
-
-internal void
-wh_prism_lost(UIShell_SidebarState *s)
-{
-  wh_prism_clear_image(s);
   wh_prism_free(s->prism);
   s->prism=0;
   s->prism_disabled=1;
@@ -135,18 +128,11 @@ wh_prism_adopt(UIShell_SidebarState *s,void *raw)
   R_Handle image=uishell_prism_retain(s,raw);
   if(r_handle_match(image,r_handle_zero()))
   {
-    if(s->prism_retry) {wh_prism_lost(s);}
-    else
-    {
-      wh_prism_clear_image(s);
-      wh_prism_reject_image(s->prism);
-      s->prism_retry=1;
-      if(s->prism_trace) {fprintf(stderr,"Prism adoption rejected, retrying\n");}
-    }
+    // A new frame cannot change the worker's Metal device.
+    wh_prism_lost(s);
     rd_request_frame();
     return 0;
   }
-  s->prism_retry=0;
   if(!r_handle_match(s->prism_image,r_handle_zero())) {r_tex2d_release(s->prism_image);}
   s->prism_image=image;
   return 1;
