@@ -317,17 +317,18 @@ impl ChangeRequestRefresher {
                 let mut convoys_changed = true;
                 let mut changed = BTreeSet::new();
                 let mut checkout_changes = vec![RecordChange::Rescanned];
-                let mut election_due = false;
+                let mut elected = tokio::time::Instant::now();
                 'reconcile: loop {
                     // A convoy whose last checkout was released wants its change requests no more.
                     if !checkout_changes.is_empty() && self.recheck_holding(&mut demands, &checkout_changes).await {
                         convoys_changed = true;
                     }
+                    let judged = convoys_changed || !changed.is_empty() || elected.elapsed() >= self.inner.cadence.state;
                     let reconciled = if convoys_changed {
                         self.reconcile_convoy_demands(namespace, &mut demands).await
                     } else if !changed.is_empty() {
                         self.reconcile_changed_convoys(namespace, &mut demands, &changed).await
-                    } else if election_due {
+                    } else if judged {
                         self.demand_wanted(namespace, &mut demands).await
                     } else {
                         Ok(())
@@ -336,23 +337,22 @@ impl ChangeRequestRefresher {
                         tracing::warn!(%error, "change request convoy demand reconciliation failed");
                         break;
                     }
+                    if judged {
+                        elected = tokio::time::Instant::now();
+                    }
                     retry_delay = Duration::from_secs(1);
                     convoys_changed = false;
                     changed.clear();
                     checkout_changes.clear();
-                    election_due = false;
                     // A host that falls silent writes nothing, so no event says that the sources
                     // it observed are another's now: while a convoy wants one, the owners are
-                    // elected again at the cadence its state is read at.
+                    // elected again at the cadence its state is read at, whatever else happens.
                     let event = if demands.wants.is_empty() {
                         events.next().await
                     } else {
-                        match tokio::time::timeout(self.inner.cadence.state, events.next()).await {
+                        match tokio::time::timeout(self.inner.cadence.state.saturating_sub(elected.elapsed()), events.next()).await {
                             Ok(event) => event,
-                            Err(_) => {
-                                election_due = true;
-                                continue;
-                            }
+                            Err(_) => continue,
                         }
                     };
                     match event {
