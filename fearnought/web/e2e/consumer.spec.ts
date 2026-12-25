@@ -28,3 +28,17 @@ test("a host's own module serves the component, and is the only one loaded", asy
   await expect(page.getByRole("article").locator("strong")).toHaveText("when");
   expect(loaded).toEqual([expect.stringMatching(/^\/assets\/fearnought_wasm_host_bg-[\w-]+\.wasm$/)]);
 });
+
+test("a wasm download that failed is tried again by the next conversation", async ({ page }) => {
+  const wasm = /fearnought_wasm_bg\.wasm/;
+  await page.route(wasm, (route) => route.abort(), { times: 1 });
+  const failed = page.waitForEvent("requestfailed", (request) => wasm.test(request.url()));
+  await page.goto("/");
+  await failed;
+  const entry = "/src/index.ts";
+  await page.evaluate(async (entry) => {
+    const { ConversationWidget } = (await import(entry)) as typeof import("../src/index");
+    await ConversationWidget.create(document.querySelector("main")!);
+  }, entry);
+  await expect(page.getByRole("region", { name: "Conversation" })).toBeVisible();
+});
