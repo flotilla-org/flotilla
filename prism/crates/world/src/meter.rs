@@ -13,6 +13,7 @@ pub fn features(available: Features) -> Features {
     available & Features::TIMESTAMP_QUERY
 }
 
+const SLOTS: usize = 6;
 const QUERIES: u32 = 128;
 // A quarter-second pause makes feedback from the old workload misleading.
 const MAX_AGE: Duration = Duration::from_millis(250);
@@ -28,16 +29,48 @@ struct Slot {
     read: Buffer,
     status: Arc<AtomicU8>,
     sent: Option<Instant>,
+    deferred: Option<(u32, Instant)>,
+}
+
+/// Raw device timestamps from one accepted measurement. Only compare
+/// intervals from the same queue. Ticks have no host clock epoch.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct GpuSpan {
+    pub origin: u64,
+    pub start: u64,
+    pub end: u64,
+    pub period_ns: f32,
+}
+
+#[derive(Default)]
+struct Expired {
+    samples: [(GpuSpan, Duration); SLOTS],
+    len: usize,
+}
+
+impl Expired {
+    fn divert(&mut self, span: GpuSpan, age: Duration) -> bool {
+        if age <= MAX_AGE {
+            return false;
+        }
+        self.samples[self.len] = (span, age);
+        self.len += 1;
+        true
+    }
 }
 
 pub struct GpuMeter {
-    slots: [Slot; 4],
+    slots: [Slot; SLOTS],
+    completed: [GpuSpan; SLOTS],
+    ready: usize,
+    expired: Expired,
+    defer: bool,
     active: Option<usize>,
     count: u32,
     period: f32,
     started: Instant,
     last: Option<Instant>,
-    last_origin: u64,
+    span: Option<GpuSpan>,
     last_external: Duration,
 }
 
@@ -74,36 +107,70 @@ impl GpuMeter {
                 read: buffer(BufferUsages::MAP_READ | BufferUsages::COPY_DST, 16),
                 status: Arc::default(),
                 sent: None,
+                deferred: None,
             }),
+            completed: Default::default(),
+            ready: 0,
+            expired: Expired::default(),
+            defer: false,
             active: None,
             count: 0,
             period,
             started: Instant::now(),
             last: None,
-            last_origin: 0,
+            span: None,
             last_external: Duration::ZERO,
         })
     }
 
-    /// Resolve the preceding frame here. Metal may still report the old fragment
-    /// timestamp if we resolve within the same submission as the measured passes.
+    // On Metal an early resolve can return the previous fragment end.
+    // Use completion of the intervening submission as a nonblocking fence.
+    // Sparse compute-only callers keep the lower-latency path.
+    pub(crate) fn for_render(device: &Device, queue: &Queue) -> Option<Self> {
+        let mut meter = Self::new(device, queue)?;
+        meter.defer = device.adapter_info().backend == Backend::Metal;
+        Some(meter)
+    }
+
+    /// Resolve an earlier group and reserve a separate slot for the new one.
     /// Always submit this encoder, even when no new passes will be measured.
     pub fn begin(&mut self, encoder: &mut CommandEncoder) {
-        if let Some(i) = self.active.take().filter(|_| self.count > 0) {
-            let s = &mut self.slots[i];
-            let n = self.count;
+        let next = self
+            .active
+            .take()
+            .filter(|_| self.count > 0)
+            .map(|i| (i, self.count, self.started));
+        if let Some((i, n, started)) = next {
+            let slot = &mut self.slots[i];
+            slot.deferred = Some((n, started));
+            if self.defer {
+                let status = slot.status.clone();
+                encoder.on_submitted_work_done(move || status.store(READY, Ordering::Release));
+            }
+        }
+        for s in &mut self.slots {
+            let Some((n, started)) = s.deferred else {
+                continue;
+            };
+            if self.defer && s.status.swap(PENDING, Ordering::Acquire) != READY {
+                continue;
+            }
+            s.deferred = None;
             encoder.resolve_query_set(&s.queries, 0..n, &s.resolve, 0);
             encoder.copy_buffer_to_buffer(&s.resolve, 0, &s.read, 0, 8);
             encoder.copy_buffer_to_buffer(&s.resolve, u64::from(n - 1) * 8, &s.read, 8, 8);
             let status = s.status.clone();
-            s.sent = Some(self.started);
+            s.sent = Some(started);
             encoder.map_buffer_on_submit(&s.read, MapMode::Read, ..16, move |r| {
                 status.store(if r.is_ok() { READY } else { FAILED }, Ordering::Release)
             });
         }
         self.started = Instant::now();
         self.count = 0;
-        self.active = self.slots.iter().position(|s| s.sent.is_none());
+        self.active = self
+            .slots
+            .iter()
+            .position(|s| s.sent.is_none() && s.deferred.is_none());
         if let Some(i) = self.active {
             self.slots[i].origin = 0;
             self.slots[i].external = Duration::ZERO;
@@ -120,14 +187,20 @@ impl GpuMeter {
         self.last_external
     }
 
-    pub(crate) fn tag(&mut self, origin: u64) {
+    /// Identify the active interval after begin and before the next begin.
+    pub fn tag(&mut self, origin: u64) {
         if let Some(i) = self.active {
             self.slots[i].origin = origin;
         }
     }
 
     pub(crate) fn last_origin(&self) -> u64 {
-        self.last_origin
+        self.span.map_or(0, |span| span.origin)
+    }
+
+    /// Most recent accepted interval. May be unchanged across polls.
+    pub fn last_span(&self) -> Option<GpuSpan> {
+        self.span
     }
 
     /// Attach to each render pass. Drop the whole frame on overflow.
@@ -146,8 +219,22 @@ impl GpuMeter {
         })
     }
 
+    /// Fresh intervals completed by the last poll in slot order, including
+    /// those superseded for feedback. Copy them before polling again.
+    pub fn completed(&self) -> &[GpuSpan] {
+        &self.completed[..self.ready]
+    }
+
+    /// Valid intervals from the last poll that arrived too late for feedback.
+    /// Age runs from group start to poll, independently of device timestamps.
+    pub fn expired(&self) -> &[(GpuSpan, Duration)] {
+        &self.expired.samples[..self.expired.len]
+    }
+
     /// Return the newest fresh measurement in milliseconds, without waiting.
     pub fn poll(&mut self, device: &Device) -> Option<f32> {
+        self.ready = 0;
+        self.expired.len = 0;
         device.poll(PollType::Poll).ok()?;
         let mut result = None;
         for s in &mut self.slots {
@@ -160,7 +247,7 @@ impl GpuMeter {
             if status == FAILED {
                 continue;
             }
-            let ms = s
+            let ticks = s
                 .read
                 .slice(..16)
                 .get_mapped_range()
@@ -172,21 +259,49 @@ impl GpuMeter {
                     if start == 0 || end <= start || end == u64::MAX {
                         return None;
                     }
-                    Some((end - start) as f32 * self.period / 1e6)
+                    Some((start, end))
                 });
             s.read.unmap();
-            if sent.elapsed() <= MAX_AGE
-                && Some(sent) > self.last
-                && ms.is_some_and(|v| v > 0. && v <= MAX_AGE.as_millis() as f32)
-            {
-                result = ms;
-                self.last = Some(sent);
-                self.last_origin = s.origin;
-                self.last_external = s.external;
+            let Some((start, end)) = ticks else { continue };
+            let ms = (end - start) as f32 * self.period / 1e6;
+            if ms > 0. && ms <= MAX_AGE.as_millis() as f32 {
+                let interval = GpuSpan {
+                    origin: s.origin,
+                    start,
+                    end,
+                    period_ns: self.period,
+                };
+                if self.expired.divert(interval, sent.elapsed()) {
+                    continue;
+                }
+                self.completed[self.ready] = interval;
+                self.ready += 1;
+                if Some(sent) > self.last {
+                    result = Some(ms);
+                    self.last = Some(sent);
+                    self.span = Some(interval);
+                    self.last_external = s.external;
+                }
             }
         }
         result
     }
+}
+
+#[test]
+fn only_expired_groups_leave_the_feedback_path() {
+    let mut expired = Expired::default();
+    let span = GpuSpan {
+        origin: 7,
+        ..Default::default()
+    };
+    assert!(!expired.divert(span, MAX_AGE));
+    assert_eq!(expired.len, 0);
+    let late = MAX_AGE + Duration::from_nanos(1);
+    assert!(expired.divert(span, late));
+    assert_eq!(expired.len, 1);
+    assert_eq!(expired.samples[0].0.origin, 7);
+    assert_eq!(expired.samples[0].1, late);
 }
 
 #[test]
@@ -267,12 +382,16 @@ fn gpu_meter() -> Result<(), Box<dyn std::error::Error>> {
         cache: None,
     });
     for (submits, passes) in [(1, 1), (2, 5)] {
-        let mut meter = GpuMeter::new(&device, &q).unwrap();
+        let mut meter = GpuMeter::for_render(&device, &q).unwrap();
         let mut samples = vec![];
         let mut previous = 0;
         for draw in 1..=60 {
             if let Some(ms) = meter.poll(&device) {
                 let origin = meter.last_origin();
+                assert!(meter.completed().iter().any(|s| s.origin == origin));
+                if meter.defer {
+                    assert!(origin + 2 < draw);
+                }
                 assert!(previous < origin && origin + 1 < draw);
                 let expected = if origin.is_multiple_of(2) {
                     Duration::from_micros(origin)
@@ -324,6 +443,42 @@ fn gpu_meter() -> Result<(), Box<dyn std::error::Error>> {
             samples[n * 95 / 100]
         );
         assert!(meter.poll(&device).is_none());
+
+        // Advance the age of outstanding draws without a wall-clock sleep.
+        let feedback = (meter.last_origin(), meter.last_external());
+        meter.started -= MAX_AGE;
+        for slot in &mut meter.slots {
+            if let Some((_, started)) = &mut slot.deferred {
+                *started -= MAX_AGE;
+            }
+        }
+        let last = meter.active.unwrap();
+        for step in 0..=usize::from(meter.defer) {
+            let mut encoder = device.create_command_encoder(&Default::default());
+            meter.begin(&mut encoder);
+            if meter.defer && step == 0 {
+                // Encoding a second lens before submitting the first must
+                // neither resolve nor reuse the outstanding slot.
+                let mut second = device.create_command_encoder(&Default::default());
+                meter.begin(&mut second);
+                assert_ne!(meter.active, Some(last));
+                assert!(meter.slots[last].deferred.is_some());
+                assert!(meter.slots[last].sent.is_none());
+                q.submit([encoder.finish(), second.finish()]);
+            } else {
+                q.submit([encoder.finish()]);
+            }
+            device.poll(PollType::wait_indefinitely())?;
+        }
+        assert!(meter.poll(&device).is_none());
+        assert!(meter.completed().is_empty());
+        assert_eq!((meter.last_origin(), meter.last_external()), feedback);
+        assert!(meter
+            .expired()
+            .iter()
+            .any(|(span, age)| span.origin == 60 && *age > MAX_AGE));
+        assert!(meter.poll(&device).is_none());
+        assert!(meter.expired().is_empty());
     }
     Ok(())
 }

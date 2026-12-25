@@ -60,6 +60,9 @@ cargo run --release --locked -p prism-world --features performance --example vis
 
 ## Host ownership
 
+For custom draws and post effects, see [Writing a Prism layer](LAYERS.md)
+for pass order, depth, motion, instancing and optics.
+
 Use `Renderer::new` for stock rendering. Use `Renderer::with_options`
 for explicit depth, geometry selection, diagnostic scope, optics and
 index retention. A display producer can pass the same options to
@@ -166,3 +169,83 @@ production latency or display intervals. Program and master captures
 on ticks 0, 12, 41 and 69 matched the eager reference byte for byte
 in both modes. Add `--nocapture` to the race command above to see
 the first-frame and worker times.
+
+## Mixed camera sizes
+
+Use `gpu::LensScratch<T>` for transient images that a pass fully overwrites.
+Key each access by `lens.first` and the exact extent. A single view that
+resizes keeps one allocation. A second size in the same frame gets another
+slot. Once the pass observes a full primary-only frame, the next first
+access releases its spare. Drop the owner to release inactive effects.
+Use distinct storage for history or any result consumed by a later lens.
+
+## Optional motion
+
+A perspective layer can supply a velocity field, consume it as HDR blur,
+or do both. Ordinary renderers allocate neither. For a resolving layer that
+requests axial depth, create `motion::MotionField` and `motion::MotionBlur`
+once. In its resolve method use the camera pose at shutter open.
+
+```rust,ignore
+let moves = self.field.encode(lens, encoder, previous, overrides);
+self.blur.apply(lens, encoder, source, moves, target);
+```
+
+* `previous` is an optional world-to-clip matrix for this camera. Use the
+  same shutter on held redraws. Pass None after a cut, seek or lost history
+  to zero the field for this lens. The host owns the timeline.
+* `overrides` can be absent. Independent authors can supply a single
+  depth-tested RGBA16Float image at lens resolution. XY is displacement
+  in pixels since the shutter opened, positive down and right. Z is
+  reciprocal axial distance, zero for no contribution. W controls edge
+  isolation in the blur. A stationary object can override a moving camera.
+  Draw the nearest subject at each pixel. Match visible depth within one
+  half-float step. Surfaces closer than this tolerance need a separate
+  visibility mask. Transparent depth-free surfaces need authored handling.
+* For opaque rigid bodies create a reusable `motion::SubjectPass`. Collect
+  `RigidSubject` entries from each contributor with the current world-space
+  Vertex buffer slice, local u32 triangle indices, transform back to shutter
+  open and isolation. Use `self.subjects.encode(lens, encoder, previous, &bodies)`
+  as the overrides above. A cut or empty list skips the pass. Share the same
+  poses between views. The pass uses pixel centres and two-sided triangles.
+  It adds one RGBA16Float and one Depth32Float attachment per active extent
+  (23.7 MiB at 1080p), plus one pose upload per nonempty view. The scratch
+  images can retain two extents for mixed-size views. Use a custom writer for coverage,
+  displaced vertices or skinning. See `independent_meshes_cross_behind_a_post`.
+* When one shader knows the visible subject at each pixel, use
+  [reprojection](crates/world/src/motion.rs) and
+  [prismMotion](crates/world/src/shaders/motion.slang) there to emit the
+  field directly. Pass the result straight to the filter. Each full-size
+  RGBA16Float buffer costs eight bytes per internal pixel before alignment.
+* Consume the field before encoding another lens into the same storage.
+  The filter keeps HDR alpha and uses two smaller tile images. Avoid also
+  applying the stock course shutter. Draw pre-streaked particles afterwards.
+
+Run the Metal or Vulkan overlap and camera test with
+`cargo test --locked -p prism-world --lib motion_test -- --ignored`.
+It reads field values. Check final filtered pixels in the consuming scene.
+
+## Local point lights
+
+Use `LocalLight::point(position, radius, intensity)?` alongside
+`StripLight::new(...)?` and the existing sun. Pass world metres and linear
+RGB intensity. The inverse-square falloff is bounded by the source radius
+and fades out between 8 and 12 m. Lights are unshadowed. They share the
+strip material response, including diffuse colour and a blurred highlight.
+Specialized passes such as water, spray and fibre have no point response.
+
+Use `mesh.add_light(lamp)` during extraction or `mesh.set_lights(&[strip, lamp])`
+to replace the entire local list on retained geometry. Remove the lamp with
+`mesh.set_lights(&[strip])`. Submit changed lights with `SceneUpdate::Rebuild`.
+The performance world also accepts persistent named lights in `world.emitters`.
+No extra binding or default lamp is required.
+
+The GPU test compares direct green sunlight, a blue strip and a moving red
+point on a single opaque rectangle. Set `PRISM_OPTICS_DIR` to an existing
+directory to save five 512 × 256 RGBA8 sRGB frames.
+
+```sh
+cargo test --locked -p prism-world --features performance --lib -- point_strip_and_sun named_strip_lights --ignored --nocapture --test-threads=1
+```
+
+See [Pictures in a custom material](LAYERS.md#pictures-in-a-custom-material) for texture arrays and cut-out coverage.
