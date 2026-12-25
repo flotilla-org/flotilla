@@ -543,6 +543,7 @@ each host's store:
 
 ```sh
 # on the host, whose daemon may be running
+mkdir -p /var/tmp/rehearsal
 sqlite3 <state-dir>/decided.sqlite ".backup /var/tmp/rehearsal/decided.sqlite"
 # the candidate's binary; the copy is only read, and the log must not exist yet
 flotillad store rehearse-move /var/tmp/rehearsal/decided.sqlite /var/tmp/rehearsal/engine.sqlite
@@ -560,9 +561,22 @@ give `--max-wait-seconds` that much more than its default if they come near it.
 (`systemctl --user stop flotillad.service`, or `launchctl bootout
 gui/$(id -u)/work.flotilla.flotillad`). It refuses a running daemon, an active
 unit or a loaded launch agent, and changes nothing in that case. In place of
-the live-store validation, the candidate validates the stores on disk with
-`flotillad --config-dir … --state-dir … validate --from-store`. This
-check:
+the live-store validation, the candidate validates the stores on disk. To run
+the same check by hand, with `R` the staged generation's directory:
+
+```sh
+R=~/.local/opt/flotilla-fleet/releases/<generation>
+"$R/bin/flotillad" \
+  --config-dir "${XDG_CONFIG_HOME:-$HOME/.config}/flotilla" \
+  --state-dir "${XDG_STATE_HOME:-$HOME/.local/state}/flotilla" \
+  validate --from-store \
+  --skill-sources "$R/share/flotilla/skills" \
+  --skill-catalog "$R/share/flotilla/skills/.flotilla-skill-catalog.json"
+```
+
+The two skill options name the generation's own skills. Without them the check
+refuses a store that holds a crew with frozen skills. For a copy of a store,
+give `--state-dir` the directory the copy is in. This check:
 
 - reads every kept snapshot and every entry of the engine's log, on a copy, and
   says how many;
