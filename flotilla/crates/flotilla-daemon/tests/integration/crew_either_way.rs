@@ -1,5 +1,5 @@
 //! A crew is one crew whichever way it runs, in a terminal or as a conversation fed to its vessel's
-//! Fearnought server (#5420): it is found, addressed, held for, told of and allowed the same. Each
+//! Fearnought server: it is found, addressed, held for, told of and allowed the same. Each
 //! test here runs its one case for a crew run each way.
 use std::{path::PathBuf, time::Duration};
 
