@@ -77,8 +77,9 @@ use flotilla_resources::{
     checkout_records::Launches,
     convoy_reads,
     crew_changes::{self, CrewChange},
+    crew_sessions,
     lifecycle_reads::LifecycleReads,
-    terminal_reads, vessel_reads, ConvoyPhase, Host, Message, ReadWatchEvent, Repository,
+    vessel_reads, ConvoyPhase, Host, Message, ReadWatchEvent, Repository,
 };
 use flotilla_schema::{Cause, CodeEnum, KindCode, KindSpec};
 use flotilla_state_machines::machines::{agent_session::AgentSessionEdgeKind, message::MessageSpec};
@@ -650,9 +651,14 @@ impl FleetTarget for InProcessFleet {
                     errors.push(format!("{}: vessel {} remains", vessel.launch.convoy, vessel.name()));
                 }
             }
-            for terminal in terminal_reads::listed(lifecycle.as_ref())?.into_iter().filter(|terminal| terminal.here) {
+            for terminal in crew_sessions::listed(lifecycle.as_ref())?.into_iter().filter(|terminal| terminal.here()) {
                 if let Some(convoy) = terminal.convoy().filter(|convoy| ended.contains(*convoy)) {
-                    errors.push(format!("{convoy}: session {} remains: {:?} {:?}", terminal.name(), terminal.state(), terminal.launch));
+                    errors.push(format!(
+                        "{convoy}: session {} remains: {:?} {:?}",
+                        terminal.name(),
+                        terminal.state(),
+                        terminal.terminal().expect("a terminal").launch
+                    ));
                 }
             }
             // A checkout launch held for an ended convoy that has not ended itself remains.
@@ -915,7 +921,7 @@ async fn receiver_snapshot_decode_measurement() {
     assert!(report.window.delivered >= 3, "{:?}", report.window);
     // The receiver reads count under their own caller, apart from controller traffic.
     let sessions = fleet.homes[0].daemon.lifecycle_reads();
-    let crew = terminal_reads::listed(sessions.as_ref()).expect("terminals").into_iter().find(|session| session.convoy().is_some());
+    let crew = crew_sessions::listed(sessions.as_ref()).expect("terminals").into_iter().find(|session| session.convoy().is_some());
     let crew = crew.expect("crew terminal");
     let (convoy, work) = (crew.convoy().expect("its convoy"), crew.work().expect("its work"));
     let address = format!("{NAMESPACE}/{convoy}/{work}/{}", crew.role());

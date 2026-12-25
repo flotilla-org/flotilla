@@ -790,7 +790,11 @@ async fn agent_hook(
     // What this home observes of its launches is its own: a daemon with no engine has none.
     let Some(daemon) = daemon.as_ref() else { return Ok(()) };
     let reads = daemon.lifecycle_reads();
-    crate::agent_attention::observe_hook_attention(reads.terminals()?, &terminal.session_name, state)
+    crate::agent_attention::observe_hook_attention(
+        reads.terminals(flotilla_resources::lifecycle_reads::TerminalsOnly::HOOKS)?,
+        &terminal.session_name,
+        state,
+    )
 }
 
 /// Records what a hook reports of the AgentSession of `launch`, its session's current launch here, change-only, keeping duplicate hooks

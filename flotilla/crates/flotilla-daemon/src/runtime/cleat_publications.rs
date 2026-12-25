@@ -16,7 +16,10 @@ use std::{
 use async_trait::async_trait;
 use flotilla_protocol::result_set::{CleatEndpoint, AGENT_VIEW_PUBLICATION_LABEL, CLEAT_PUBLICATION_LABEL, FEARNOUGHT_PUBLICATION_NAME};
 use flotilla_resources::{
-    feeder_records::FeederRecord, lifecycle_reads::RecordChange, terminal_records::TerminalRecord, unreadable::UnreadableRecord,
+    feeder_records::FeederRecord,
+    lifecycle_reads::{RecordChange, TerminalsOnly},
+    terminal_records::TerminalRecord,
+    unreadable::UnreadableRecord,
 };
 use flotilla_store::load_metrics::{attributed, caller};
 use tender_types::{
@@ -239,15 +242,15 @@ fn own_publications(entries: Vec<PublicationEntry>, instance: &Scope) -> BTreeMa
 pub(super) fn spawn_cleat_publisher(state: Arc<ControllerRuntimeState>, publisher: Arc<CleatPublisher>) -> JoinHandle<()> {
     tokio::spawn(attributed(caller("cleat publications"), async move {
         let reads = state.daemon.lifecycle_reads();
-        let (changes, feeder_changes) = match (reads.terminals(), reads.feeders()) {
+        let (changes, feeder_changes) = match (reads.terminals(TerminalsOnly::POOL_DAEMONS), reads.feeders()) {
             (Ok(terminals), Ok(feeders)) => (terminals.changes(), feeders.changes()),
             (Err(error), _) | (_, Err(error)) => {
                 return warn!(%error, "the launches cannot be followed; no vessel's Cleat daemon or Fearnought server is published")
             }
         };
-        let home = reads.terminals().map(|terminals| terminals.home().to_owned()).unwrap_or_default();
+        let home = reads.terminals(TerminalsOnly::POOL_DAEMONS).map(|terminals| terminals.home().to_owned()).unwrap_or_default();
         let launches = || {
-            let terminals = reads.terminals()?;
+            let terminals = reads.terminals(TerminalsOnly::POOL_DAEMONS)?;
             let feeders = reads.feeders()?;
             let codes = terminals.codes().into_iter().chain(feeders.codes()).collect::<Vec<_>>();
             let unread = reads.unreadable(&codes)?.into_iter().find(|record| record.home == terminals.home());

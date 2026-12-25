@@ -18,7 +18,10 @@ use chrono::{DateTime, Utc};
 use flotilla_protocol::LifecycleReading;
 
 pub use crate::clone_records::launched;
-use crate::{feeder_records::FeederRecord, terminal_records::TerminalRecord, CrewSource, VesselPhase, VesselRequirement};
+use crate::{
+    crew_sessions::{self, newest_launches, CrewLaunch},
+    unreadable, CrewSource, VesselPhase, VesselRequirement,
+};
 
 /// One launch of a vessel as a reader sees it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -80,46 +83,31 @@ impl VesselRecord {
     }
 
     /// The crew agents of `requirement` wanted running (`active`, by crew index) whose session
-    /// stopped, by role, each with what became of it ([`interrupted_message`]). A terminal seat's newest launch among `terminals`
-    /// (every launch of each session held for this launch) exited, failed, was lost by its pool or
-    /// was released, or is relaunching; so did a feeder seat's among `feeders`. While this launch
-    /// is ready, any one interrupts it until the next session runs.
+    /// stopped, by role, each with what became of it ([`interrupted_message`]). A seat's newest launch
+    /// among `launches` (every launch of each session held for this launch) exited, failed, was lost
+    /// or was released, or is relaunching. While this launch is ready, any one interrupts it until
+    /// the next session runs.
     pub fn interrupted_roles(
         &self,
         requirement: &VesselRequirement,
-        terminals: &[TerminalRecord],
-        feeders: &[FeederRecord],
+        launches: &[CrewLaunch],
         active: impl Fn(usize) -> bool,
     ) -> BTreeMap<String, String> {
-        let newest: Vec<TerminalRecord> = crate::terminal_records::newest_launches(terminals.iter().cloned()).into_values().collect();
-        let newest_feeders = newest_feeder_launches(feeders);
+        let newest = newest_launches(launches.iter().cloned());
         let mut interrupted = BTreeMap::new();
         for (index, member) in requirement.crew.iter().enumerate() {
             if !matches!(member.source, CrewSource::Agent { .. }) || !active(index) {
                 continue;
             }
-            if let Some(feeder) = newest_feeders.iter().find(|feeder| feeder.role() == Some(member.role.as_str())) {
-                let stopped =
-                    matches!(feeder.reading, LifecycleReading::Lost { .. } | LifecycleReading::Failed { .. } | LifecycleReading::Released);
-                let relaunching = !feeder.is_running()
-                    && feeders.iter().any(|earlier| {
-                        earlier.home == feeder.home && launched(&earlier.name) == launched(&feeder.name) && earlier.name != feeder.name
-                    });
-                if stopped || relaunching {
-                    interrupted.insert(member.role.clone(), stopped_message("feeder", launched(&feeder.name), &feeder.reading));
-                }
-                continue;
-            }
-            let Some(terminal) = newest.iter().find(|terminal| terminal.role == member.role) else { continue };
+            let Some(launch) = newest.values().find(|launch| launch.role() == member.role) else { continue };
             let stopped =
-                matches!(terminal.reading, LifecycleReading::Lost { .. } | LifecycleReading::Failed { .. } | LifecycleReading::Released);
-            let relaunching = !matches!(terminal.reading, LifecycleReading::Ready { .. })
-                && terminals.iter().any(|earlier| {
-                    earlier.home == terminal.home && earlier.session_name() == terminal.session_name() && earlier.name != terminal.name
+                matches!(launch.reading(), LifecycleReading::Lost { .. } | LifecycleReading::Failed { .. } | LifecycleReading::Released);
+            let relaunching = !launch.is_running()
+                && launches.iter().any(|earlier| {
+                    earlier.home() == launch.home() && earlier.session() == launch.session() && earlier.name() != launch.name()
                 });
             if stopped || relaunching {
-                let message = stopped_message("terminal session", terminal.session_name(), &terminal.reading);
-                interrupted.insert(member.role.clone(), message);
+                interrupted.insert(member.role.clone(), stopped_message(launch));
             }
         }
         interrupted
@@ -134,29 +122,17 @@ impl VesselRecord {
     }
 }
 
-/// What became of an agent's stopped `kind`, named `name`: why it failed, or that it is relaunched.
-fn stopped_message(kind: &str, name: &str, reading: &LifecycleReading) -> String {
-    match reading.failure() {
-        Some(reason) => format!("{kind} {name} failed: {reason}"),
-        None => format!("crew {kind} {name} disappeared; relaunching from its durable brief"),
+/// What became of an agent's stopped `launch`: why it failed, or that it is relaunched.
+fn stopped_message(launch: &CrewLaunch) -> String {
+    match launch.reading().failure() {
+        Some(reason) => format!("{} failed: {reason}", launch.described()),
+        None => format!("crew {} disappeared; relaunching from its durable brief", launch.described()),
     }
 }
 
 /// Why a launch is Interrupted: what became of the first of `interrupted`'s stopped sessions.
 pub fn interrupted_message(interrupted: &BTreeMap<String, String>) -> Option<String> {
     interrupted.values().next().cloned()
-}
-
-/// The newest launch of each feeder process among `feeders`, by its home and process.
-pub fn newest_feeder_launches(feeders: &[FeederRecord]) -> Vec<&FeederRecord> {
-    let mut newest = BTreeMap::<(&str, &str), &FeederRecord>::new();
-    for feeder in feeders {
-        let key = (feeder.home.as_str(), launched(&feeder.name));
-        if newest.get(&key).is_none_or(|held| held.launch_number() < feeder.launch_number()) {
-            newest.insert(key, feeder);
-        }
-    }
-    newest.into_values().collect()
 }
 
 /// What a vessel's home asks of its next launch.
@@ -361,7 +337,7 @@ pub struct VesselWithoutConvoy {
 /// unended one it holds.
 ///
 /// For named environments only that environment's records are read: the vessel holding it and
-/// the vessels of the terminal and feeder launches in it. A host's own environment is shared and
+/// the vessels of the crew launches in it. A host's own environment is shared and
 /// held by no vessel; a vessel realised in it seats its crews there before it is ready, so their
 /// launches name it.
 ///
@@ -373,20 +349,11 @@ pub fn environment_vessels(
     environments: Option<&BTreeSet<String>>,
 ) -> Result<EnvironmentVessels, String> {
     let vessels = reads.vessels()?;
-    let terminals = reads.terminals()?;
     let environment_records = reads.environments()?;
-    // A home that runs no feeders serves no feeder records.
-    let feeders = reads.feeders().ok();
     let here = vessels.home().to_owned();
-    let live_launch = |terminal: &TerminalRecord| {
-        terminal.is_agent()
-            && matches!(
-                terminal.reading,
-                LifecycleReading::Ready { .. }
-                    | LifecycleReading::InProgress
-                    | LifecycleReading::Retrying { .. }
-                    | LifecycleReading::Exhausted { .. }
-            )
+    let running_agent = |launch: &CrewLaunch| {
+        let vessel = launch.vessel().filter(|_| launch.is_agent() && launch.is_live())?;
+        Some((vessel.to_owned(), launch.environment().to_owned()))
     };
     let mut found = EnvironmentVessels::default();
     // A session's earlier launches have all ended, so a live launch is its newest.
@@ -400,11 +367,7 @@ pub fn environment_vessels(
     };
     match environments {
         None => {
-            for terminal in terminals.every()?.into_iter().filter(|terminal| terminal.home == here && live_launch(terminal)) {
-                live.extend(terminal.vessel.map(|vessel| (vessel, terminal.environment)));
-            }
-            let fed = feeders.map(|feeders| feeders.live()).transpose()?.unwrap_or_default();
-            live.extend(fed.into_iter().map(|feeder| (feeder.vessel, feeder.environment)));
+            live.extend(crew_sessions::live_launches(reads)?.iter().filter_map(running_agent));
             vessels.every()?.into_iter().filter(|vessel| vessel.home == here).for_each(&mut keep);
         }
         Some(environments) => {
@@ -414,17 +377,9 @@ pub fn environment_vessels(
                     Ok(record) => held.extend(record.and_then(|record| record.vessel)),
                     Err(error) => drop(found.unread.insert(environment.clone(), error)),
                 }
-                for terminal in terminals.of_environment(environment, &here)? {
-                    if live_launch(&terminal) {
-                        live.extend(terminal.vessel.clone().map(|vessel| (vessel, terminal.environment.clone())));
-                    }
-                    held.extend(terminal.vessel);
-                }
-                for feeder in feeders.map(|feeders| feeders.of_environment(environment)).transpose()?.unwrap_or_default() {
-                    if !feeder.reading.ended() {
-                        live.insert((feeder.vessel.clone(), feeder.environment));
-                    }
-                    held.insert(feeder.vessel);
+                for launch in crew_sessions::launches_in(reads, environment)? {
+                    live.extend(running_agent(&launch));
+                    held.extend(launch.vessel().map(str::to_owned));
                 }
             }
             for name in held {
@@ -435,14 +390,12 @@ pub fn environment_vessels(
             }
         }
     }
-    let codes = [vessels.codes(), terminals.codes(), feeders.map(|feeders| feeders.codes()).unwrap_or_default()].concat();
-    for unread in reads.unreadable(&codes)?.into_iter().filter(|unread| unread.home == here) {
+    for unread in reads.unreadable(&unreadable::crew_codes(reads))?.into_iter().filter(|unread| unread.home == here) {
         let mut standing: BTreeSet<String> = unread.texts.get("environment").cloned().into_iter().collect();
         if vessels.codes().contains(&unread.code) {
             standing.extend(environment_records.held(&unread.name).unwrap_or_default().into_iter().map(|held| held.name));
-            standing.extend(terminals.of_vessel(&unread.name).unwrap_or_default().into_iter().map(|terminal| terminal.environment));
-            let fed = feeders.map(|feeders| feeders.of_vessel(&unread.name).unwrap_or_default());
-            standing.extend(fed.into_iter().flatten().map(|feeder| feeder.environment));
+            let aboard = crew_sessions::launches_aboard(reads, &unread.name).unwrap_or_default();
+            standing.extend(aboard.iter().map(|launch| launch.environment().to_owned()));
         }
         let reason = unread.to_string();
         if standing.is_empty() {

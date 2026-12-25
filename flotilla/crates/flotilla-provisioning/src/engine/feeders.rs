@@ -11,14 +11,15 @@ use flotilla_engine_store::stream::Service;
 use flotilla_resources::{
     feeder_records::{launched, FeederLaunchRequest, FeederRecord, FeederRecords},
     lifecycle_reads::RecordChange,
+    terminal_records::AgentLaunch,
 };
 use flotilla_schema::{Frozen, Kind, Ref, Text};
 use flotilla_state_machines::Resource;
 
 use super::{
-    reads::{indexed, keyed, latest, view, ReadError, Reading, StoreReads, View},
+    reads::{indexed, keyed, latest, scan, view, Joined, ReadError, Reading, Scan, StoreReads, View},
     record_feed::RecordFeed,
-    terminals::{agent_view, holder_vessel},
+    terminals::{agent_view, holder_vessel, time},
     EngineError, Lifecycles,
 };
 use crate::stored::{
@@ -51,9 +52,17 @@ pub fn request_of(request: &FeederLaunchRequest, home: &str) -> Result<ProcessRe
 /// `view` as a reader sees it, with the harness its launch was realised with.
 pub(crate) fn record(read: &Reading, view: View<ProcessKind>) -> Result<FeederRecord, ReadError> {
     let agent = read.get::<ProcessLaunchFacts>(&view.name, &view.home)?.map(|found| agent_view(&found.value.agent));
+    Ok(record_with(view, agent))
+}
+
+/// `view` as a reader sees it, with `agent`, the harness its launch was realised with.
+fn record_with(view: View<ProcessKind>, agent: Option<AgentLaunch>) -> FeederRecord {
     let request = view.request;
-    Ok(FeederRecord {
+    FeederRecord {
         environment: request.environment.name.to_string(),
+        environment_home: request.environment.home.to_string(),
+        requested_at: view.created,
+        since: time(view.since),
         vessel: holder_vessel(&request.holder).unwrap_or_default().to_owned(),
         cwd: request.cwd.into(),
         agent_session: request.agent_session.map(|session| session.name.into()),
@@ -65,13 +74,20 @@ pub(crate) fn record(read: &Reading, view: View<ProcessKind>) -> Result<FeederRe
         name: view.name,
         home: view.home,
         agent,
-    })
+    }
+}
+
+/// Launch `name`, or a name's newest launch, held at `home`.
+fn held(read: &Reading, name: &str, home: &str) -> Result<Option<FeederRecord>, ReadError> {
+    let view = if launched(name) != name { keyed::<ProcessKind>(read, name, home)? } else { latest::<ProcessKind>(read, name, home)? };
+    view.map(|view| record(read, view)).transpose()
 }
 
 /// The [`FeederRecords`] port over one decided store, at its home.
 pub struct EngineFeeders {
     lifecycles: Arc<dyn Lifecycles<ProcessKind>>,
     reads: StoreReads,
+    homes: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
     sessions: SessionMaker,
     feed: RecordFeed,
 }
@@ -83,7 +99,8 @@ impl EngineFeeders {
     /// The port over `service`'s store, making each new launch's AgentSession with `sessions`.
     pub fn over(lifecycles: Arc<dyn Lifecycles<ProcessKind>>, service: Arc<Service>, sessions: SessionMaker) -> Self {
         let reads = StoreReads::new(service.store());
-        Self { lifecycles, reads, sessions, feed: RecordFeed::new([<Resource<Process> as Kind>::CODE, ProcessLaunchFacts::CODE]) }
+        let feed = RecordFeed::new([<Resource<Process> as Kind>::CODE, ProcessLaunchFacts::CODE]);
+        Self { lifecycles, reads, homes: Arc::new(move || service.homes()), sessions, feed }
     }
 
     /// Follows the launches in `service`'s log, telling [`FeederRecords::changes`] of each.
@@ -131,27 +148,49 @@ impl FeederRecords for EngineFeeders {
     }
 
     fn get(&self, name: &str) -> Result<Option<FeederRecord>, String> {
-        let home = self.home().to_owned();
-        self.reads
-            .read(|read| {
-                let view = if launched(name) != name {
-                    keyed::<ProcessKind>(read, name, &home)?
-                } else {
-                    latest::<ProcessKind>(read, name, &home)?
-                };
-                view.map(|view| record(read, view)).transpose()
-            })
-            .map_err(|error| format!("engine Process/{name}: {error}"))
+        self.at(name, self.home())
     }
 
     fn at(&self, name: &str, home: &str) -> Result<Option<FeederRecord>, String> {
+        self.reads.read(|read| held(read, name, home)).map_err(|error| format!("engine Process/{name}: {error}"))
+    }
+
+    fn named(&self, name: &str) -> Result<Vec<FeederRecord>, String> {
+        let homes = (self.homes)();
         self.reads
-            .read(|read| keyed::<ProcessKind>(read, name, home)?.map(|view| record(read, view)).transpose())
-            .map_err(|error| format!("engine Process/{name}: {error}"))
+            .read(|read| homes.iter().filter_map(|home| held(read, name, home).transpose()).collect())
+            .map_err(|error| format!("engine Process/{name} at each home: {error}"))
+    }
+
+    fn every(&self) -> Result<Vec<FeederRecord>, String> {
+        let homes = (self.homes)();
+        self.reads
+            .read(|read| {
+                let mut records = Vec::new();
+                for home in &homes {
+                    let mut facts = Joined::<ProcessLaunchFacts>::at(read, home);
+                    records.extend(scan::<ProcessKind, _>(read, home, Scan::Listing, |view| {
+                        let agent = facts.take(&view.name)?.map(|found| agent_view(&found.value.agent));
+                        Ok(record_with(view, agent))
+                    })?);
+                }
+                Ok(records)
+            })
+            .map_err(|error| format!("engine feeders at every home: {error}"))
     }
 
     fn of_vessel(&self, vessel: &str) -> Result<Vec<FeederRecord>, String> {
         self.records(&format!("of vessel {vessel}"), |read| indexed(read, &ProcessRequest::by_holder(&Holder::vessel(vessel))))
+    }
+
+    fn of_vessels(&self, vessels: &[String]) -> Result<Vec<FeederRecord>, String> {
+        self.records(&format!("of {} vessels", vessels.len()), |read| {
+            let mut views = Vec::new();
+            for vessel in vessels {
+                views.extend(indexed(read, &ProcessRequest::by_holder(&Holder::vessel(vessel)))?);
+            }
+            Ok(views)
+        })
     }
 
     fn of_environment(&self, environment: &str) -> Result<Vec<FeederRecord>, String> {
