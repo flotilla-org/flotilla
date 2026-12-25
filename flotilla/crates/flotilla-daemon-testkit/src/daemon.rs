@@ -127,6 +127,7 @@ struct Composition {
     host_direct: bool,
     fearnought: bool,
     feeders: bool,
+    fearnought_server: Option<std::path::PathBuf>,
     test_feeder_probe: Option<watch::Receiver<ProbeAnswer>>,
     claude_code: Option<watch::Receiver<ProbeAnswer>>,
     tender: Option<Arc<TestTender>>,
@@ -208,6 +209,8 @@ impl TestDaemon {
         /// With `fearnought`, put its feeders there too; the fleet release installs the server alone.
         #[builder(default = true)]
         feeders: bool,
+        /// With `fearnought`, the server put there in place of the built one.
+        fearnought_server: Option<std::path::PathBuf>,
         /// With `fearnought`, what the probe for the test feeder answers.
         test_feeder_probe: Option<watch::Receiver<ProbeAnswer>>,
         /// Probe the host's PATH for Claude Code, whose roles can be placed there once it is found;
@@ -253,6 +256,7 @@ impl TestDaemon {
             host_direct,
             fearnought,
             feeders,
+            fearnought_server,
             test_feeder_probe,
             claude_code,
             tender: match tender_of {
@@ -371,7 +375,8 @@ fn discovery(dir: &HostDir, composition: &Composition) -> flotilla_discovery::Di
         let detectors = Arc::get_mut(&mut discovery.host_detectors).expect("unshared detectors");
         let late = composition.test_feeder_probe.clone();
         let claude_feeder = composition.claude_code.as_ref().map(|_| claude_feeder(dir.path()));
-        detectors.push(Box::new(OnPath { feeders: composition.feeders, late: late.is_some(), claude_feeder }));
+        let server = composition.fearnought_server.clone();
+        detectors.push(Box::new(OnPath { feeders: composition.feeders, late: late.is_some(), claude_feeder, server }));
         detectors.extend(late.map(|answer| Box::new(PathProbe::test_feeder(answer)) as _));
     }
     if let Some(answer) = composition.claude_code.clone() {

@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use common::{is_text, prompt, settle, test_feeder, test_feeder_path, waker, Served, Watcher, WITHIN};
 use conversation_events::{Capabilities, FileKind, Hello, Root, TaskOutput};
 use fearnought_client::{Connection, Output, PostStatus, Update};
+use reqwest::Method;
 use serde_json::{from_slice, from_value, json, Value};
 
 fn hello_of(watcher: &Watcher) -> Hello {
@@ -60,6 +61,52 @@ fn a_feeder_that_exits_mid_run_ends_its_run_with_an_error() {
     assert!(!capabilities.input && capabilities.roots.iter().all(|r| r.search.is_none()), "{capabilities:?}");
     let feeders = served.until("/feeders", "the feeder exited", |v| v[0]["state"] == "exited");
     assert!(feeders[0]["why"].as_str().unwrap().contains('3'), "{feeders}");
+}
+
+// Behaviour (#5547): feeders are controlled on the control socket and nowhere
+// else. The conversation socket, by which a conversation is read and joined,
+// answers every such request as any route it doesn't know, and does nothing of
+// it; so does a server given no control socket, whose feeders are those it was
+// started with. The control socket serves no conversation.
+#[test]
+fn feeders_are_controlled_on_the_control_socket_alone() {
+    for controlled in [true, false] {
+        let feeders = [test_feeder("--thread t1")];
+        let served = if controlled { Served::start(&feeders, &[]) } else { Served::uncontrolled(&feeders) };
+        served.until("/threads", "the thread", |v| v.as_array().is_some_and(|t| !t.is_empty()));
+        let on = |socket, method, path, body| served.ask(socket, method, path, body);
+        let unknown = on(&served.socket, Method::GET, "/no-such-route", None);
+        assert_eq!(unknown.0, 404);
+        let added = json!({"argv": [test_feeder_path(), "--thread", "t2"], "until": "declared"});
+        for (method, path, body) in
+            [(Method::GET, "/feeders", None), (Method::POST, "/feeders", Some(added)), (Method::DELETE, "/feeders/1", None)]
+        {
+            assert_eq!(on(&served.socket, method.clone(), path, body), unknown, "{method} {path}, controlled: {controlled}");
+        }
+        let endpoint = served.endpoint();
+        let mut watcher = Watcher::open(&endpoint, "t1");
+        assert_eq!(prompt(&endpoint, "t1", "hello"), PostStatus::Accepted);
+        watcher.until_event("its echo", is_text("echo: hello"));
+        assert_eq!(served.get("/threads").1.as_array().unwrap().len(), 1, "no feeder was added");
+        if controlled {
+            assert_eq!(on(&served.control, Method::GET, "/feeders", None).1[0]["state"], "running");
+            assert_eq!(on(&served.control, Method::GET, "/threads", None).0, 404);
+        } else {
+            #[cfg(unix)]
+            assert!(!served.control.exists());
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn each_socket_is_its_owners_alone() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let served = Served::start(&[], &[]);
+    for socket in [&served.socket, &served.control] {
+        assert_eq!(socket.metadata().unwrap().permissions().mode() & 0o777, 0o600, "{}", socket.display());
+    }
 }
 
 #[test]

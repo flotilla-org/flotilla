@@ -3,7 +3,7 @@
 
 use std::env::var;
 use std::io::{BufRead, BufReader};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::process::id;
 use std::process::{Child, Command, Stdio};
@@ -35,7 +35,9 @@ pub fn test_feeder(args: &str) -> String {
 pub struct Served {
     child: Child,
     pub socket: PathBuf,
-    /// The socket's directory, which goes once the server in it is stopped.
+    /// Its control socket, or where it would be, for a server started without one.
+    pub control: PathBuf,
+    /// The sockets' directory, which goes once the server in it is stopped.
     #[cfg(unix)]
     _dir: tempfile::TempDir,
 }
@@ -71,16 +73,28 @@ impl Served {
         Served::start_with(feeders, flags, &[])
     }
 
+    /// As [`Served::start`], with no control socket named.
+    pub fn uncontrolled(feeders: &[String]) -> Served {
+        Served::spawn(feeders, &[], &[], false)
+    }
+
     /// As [`Served::start`], with `env` set for the server and its feeders.
     pub fn start_with(feeders: &[String], flags: &[&str], env: &[(&str, &str)]) -> Served {
+        Served::spawn(feeders, flags, env, true)
+    }
+
+    fn spawn(feeders: &[String], flags: &[&str], env: &[(&str, &str)], controlled: bool) -> Served {
         #[cfg(unix)]
         let dir = private_dir();
         #[cfg(unix)]
-        let socket = dir.path().join("s.sock");
+        let (socket, control) = (dir.path().join("s.sock"), dir.path().join("c.sock"));
         #[cfg(windows)]
-        let socket = endpoint();
+        let (socket, control) = (endpoint(), endpoint());
         let mut command = Command::new(SERVER);
         command.arg("serve").arg("--socket").arg(&socket).args(flags).envs(env.iter().copied());
+        if controlled {
+            command.arg("--control-socket").arg(&control);
+        }
         for feeder in feeders {
             command.arg("--feeder").arg(feeder);
         }
@@ -92,6 +106,7 @@ impl Served {
         Served {
             child,
             socket,
+            control,
             #[cfg(unix)]
             _dir: dir,
         }
@@ -122,19 +137,15 @@ impl Served {
         self.send(method, path, body, None).unwrap()
     }
 
+    /// What the server answers on `socket`, one of its two.
+    pub fn ask(&self, socket: &Path, method: Method, path: &str, body: Option<Value>) -> (u16, Value) {
+        send(socket, method, path, body, None).unwrap()
+    }
+
+    /// On the socket that serves `path`: feeders' control on its own.
     fn send(&self, method: Method, path: &str, body: Option<Value>, within: Option<Duration>) -> Result<(u16, Value), String> {
-        let client = ReqwestHttpClient::local(&self.socket).unwrap();
-        let mut request = Request::new(method.clone(), Url::parse("http://agent/").unwrap().join(path).unwrap());
-        if let Some(body) = body {
-            request.headers_mut().insert("content-type", "application/json".parse().unwrap());
-            *request.body_mut() = Some(to_vec(&body).unwrap().into());
-        }
-        *request.timeout_mut() = within;
-        let label = http_channel_label(method.as_str(), path);
-        let runtime = Builder::new_current_thread().enable_all().build().unwrap();
-        let response = runtime.block_on(client.execute(request, &label))?;
-        let value = from_slice(response.body()).unwrap_or_else(|_| Value::from(String::from_utf8_lossy(response.body()).into_owned()));
-        Ok((response.status().as_u16(), value))
+        let socket = if path.starts_with("/feeders") { &self.control } else { &self.socket };
+        send(socket, method, path, body, within)
     }
 
     /// Waits for `done` to hold of what `path` answers.
@@ -149,6 +160,21 @@ impl Served {
             thread::sleep(Duration::from_millis(20));
         }
     }
+}
+
+fn send(socket: &Path, method: Method, path: &str, body: Option<Value>, within: Option<Duration>) -> Result<(u16, Value), String> {
+    let client = ReqwestHttpClient::local(socket).unwrap();
+    let mut request = Request::new(method.clone(), Url::parse("http://agent/").unwrap().join(path).unwrap());
+    if let Some(body) = body {
+        request.headers_mut().insert("content-type", "application/json".parse().unwrap());
+        *request.body_mut() = Some(to_vec(&body).unwrap().into());
+    }
+    *request.timeout_mut() = within;
+    let label = http_channel_label(method.as_str(), path);
+    let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+    let response = runtime.block_on(client.execute(request, &label))?;
+    let value = from_slice(response.body()).unwrap_or_else(|_| Value::from(String::from_utf8_lossy(response.body()).into_owned()));
+    Ok((response.status().as_u16(), value))
 }
 
 /// A watch and everything it has delivered so far.

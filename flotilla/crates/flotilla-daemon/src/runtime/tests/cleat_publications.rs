@@ -71,8 +71,17 @@ impl TestTender {
 
     /// This instance's publication `id`, as its control API lists it, and the listing's epoch.
     pub async fn listed(&self, id: &PublicationId) -> (String, Option<tender_types::api::PublicationEntry>) {
-        let listing: tender_types::api::PublicationList = self.get(tender_types::api::PUBLICATIONS).await;
+        let listing = self.listing().await;
         (listing.epoch, listing.publications.into_iter().find(|entry| &entry.publication.id == id))
+    }
+
+    /// Every publication this instance lists.
+    pub async fn publications(&self) -> Vec<tender_types::api::PublicationEntry> {
+        self.listing().await.publications
+    }
+
+    async fn listing(&self) -> tender_types::api::PublicationList {
+        self.get(tender_types::api::PUBLICATIONS).await
     }
 
     /// This instance's own scope, `tender/<fingerprint>`.

@@ -75,6 +75,8 @@ pub struct OnPath {
     pub late: bool,
     /// Claude Code's feeder, where a test runs one.
     pub claude_feeder: Option<PathBuf>,
+    /// The server there, where it is not the built one.
+    pub server: Option<PathBuf>,
 }
 
 #[async_trait]
@@ -82,7 +84,8 @@ impl HostDetector for OnPath {
     async fn detect(&self, _runner: &dyn CommandRunner, _env: &dyn EnvVars) -> Result<Vec<EnvironmentAssertion>, NoAnswer> {
         let built = |name: &str| binaries().iter().find(|(built, _)| built == name).map(|(_, path)| path.clone());
         let claude = |name: &str| self.claude_feeder.clone().filter(|_| name == SDK_FEEDER);
-        let stand_in = |name| built(name).or_else(|| claude(name)).unwrap_or_else(test_feeder);
+        let server = |name: &str| self.server.clone().filter(|_| name == FEARNOUGHT);
+        let stand_in = |name| server(name).or_else(|| built(name)).or_else(|| claude(name)).unwrap_or_else(test_feeder);
         Ok(FEARNOUGHT_PROGRAMS
             .into_iter()
             .filter(|name| self.feeders || *name == FEARNOUGHT)
@@ -111,11 +114,7 @@ exec '{}' --thread "$thread"
 "#,
         test_feeder().display()
     );
-    // Written by a child: a process another test starts meanwhile would inherit a file open here,
-    // and a file open for writing cannot be run.
-    let written = Command::new("sh").args(["-c", r#"printf %s "$2" >"$1" && chmod 755 "$1""#, "sh"]).arg(&path).arg(script).status();
-    assert!(written.is_ok_and(|status| status.success()), "write {}", path.display());
-    path
+    write_program(&path, &script)
 }
 
 /// What the host's PATH probe for a program answers.
@@ -161,19 +160,103 @@ impl HostDetector for PathProbe {
 }
 
 /// Ends the Fearnought servers a test daemon's host left running under `state`, as their host
-/// going does, and returns once they have ended: the directory each was started in records its
-/// process, and holds the lock beside its socket, which it keeps until it stops serving.
+/// going does, and returns once they have ended.
 pub fn stop_servers(state: &Path) {
     let Ok(servers) = std::fs::read_dir(state.join("fearnought")) else { return };
-    for server in servers.flatten() {
-        if let Ok(pid) = std::fs::read_to_string(server.path().join("pid")) {
-            let lock = std::fs::File::open(server.path().join("s.lock"));
-            let signalled = Command::new("kill").arg(pid.trim()).status().is_ok_and(|status| status.success());
-            if let (true, Ok(lock)) = (signalled, lock) {
-                let _ = lock.lock();
-            }
+    servers.flatten().for_each(|server| stop_server(&server.path()));
+}
+
+/// Ends the Fearnought server started in `dir`, if one runs, and returns once it has ended: the
+/// directory records its process, and holds the locks beside its sockets, which it keeps until it
+/// stops serving.
+pub fn stop_server(dir: &Path) {
+    let Ok(pid) = std::fs::read_to_string(dir.join("pid")) else { return };
+    let locks = ["s.lock", "c.lock"].map(|lock| std::fs::File::open(dir.join(lock)));
+    if Command::new("kill").arg(pid.trim()).status().is_ok_and(|status| status.success()) {
+        for lock in locks.into_iter().flatten() {
+            let _ = lock.lock();
         }
     }
+}
+
+/// The control socket of the vessel's server whose conversations are at `conversations` on this
+/// host: beside it under a host-direct vessel, drydock's exposures and the dummy vendor's forwards.
+pub fn control_socket(conversations: &Path) -> PathBuf {
+    match conversations.extension().and_then(|extension| extension.to_str()) {
+        Some("sock") => conversations.with_file_name("fearnought-control.sock"),
+        Some(_) => conversations.with_extension("c"),
+        None => conversations.with_file_name("c"),
+    }
+}
+
+/// Makes the running server whose sockets are `conversations` and `control` one an older build
+/// started (before #5547): it serves everything at `conversations` and has no control socket. The
+/// server behind it goes on, its sockets moved aside. Dropped, it leaves `conversations` answering
+/// nothing.
+pub struct OneSocket(tokio::task::JoinHandle<()>);
+
+impl OneSocket {
+    pub fn of(conversations: &Path, control: &Path) -> Self {
+        let aside = [conversations, control].map(|socket| {
+            let mut aside = socket.as_os_str().to_owned();
+            aside.push("-aside");
+            let aside = PathBuf::from(aside);
+            std::fs::rename(socket, &aside).expect("move a socket aside");
+            aside
+        });
+        let listener = tokio::net::UnixListener::bind(conversations).expect("the one socket");
+        Self(tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                tokio::spawn(carry(stream, aside.clone()));
+            }
+        }))
+    }
+}
+
+impl Drop for OneSocket {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Carries a connection to the socket that serves the path its first request names.
+async fn carry(mut from: tokio::net::UnixStream, [conversations, control]: [PathBuf; 2]) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut head = Vec::new();
+    while !head.contains(&b'\n') {
+        if !from.read_buf(&mut head).await.is_ok_and(|read| read > 0) {
+            return;
+        }
+    }
+    let path = String::from_utf8_lossy(&head).split(' ').nth(1).unwrap_or_default().to_owned();
+    let socket = if path.starts_with("/feeders") { control } else { conversations };
+    let Ok(mut to) = tokio::net::UnixStream::connect(socket).await else { return };
+    if to.write_all(&head).await.is_ok() {
+        let _ = tokio::io::copy_bidirectional(&mut from, &mut to).await;
+    }
+}
+
+/// Writes in `dir` a stand-in for a `fearnought` older than this flotilla: `serve` takes no
+/// `--control-socket`. Run as anything but its help, it leaves the file `ran` beside it.
+pub fn older_fearnought(dir: &Path) -> PathBuf {
+    let ran = dir.join("ran");
+    let script = format!(
+        r#"#!/bin/sh
+if [ "$*" = "serve --help" ]; then echo 'Usage: fearnought serve --socket <PATH>'; exit; fi
+: >'{}'
+exit 2
+"#,
+        ran.display()
+    );
+    write_program(&dir.join(FEARNOUGHT), &script)
+}
+
+/// Writes `script` as the program `path`, by a child: a process another test starts meanwhile
+/// would inherit a file open here, and a file open for writing cannot be run.
+fn write_program(path: &Path, script: &str) -> PathBuf {
+    let written = Command::new("sh").args(["-c", r#"printf %s "$2" >"$1" && chmod 755 "$1""#, "sh"]).arg(path).arg(script).status();
+    assert!(written.is_ok_and(|status| status.success()), "write {}", path.display());
+    path.to_owned()
 }
 
 /// Fearnought's feeders directory: the one Buck gives the test in `FEARNOUGHT_TEST_FEEDERS`, or
