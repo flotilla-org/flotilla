@@ -72,7 +72,7 @@ uishell_touch_act(Arena *arena, RD_WindowState *ws, WheelhouseTouchActs acts, U6
     switch(act.kind)
     {
       default:{}break;
-      case WHEELHOUSE_TOUCH_POINT:        { kind = WM_EventKind_MouseMove; ws->touch_pointing = 1; ws->touch_pointer = pos; }break;
+      case WHEELHOUSE_TOUCH_POINT:        { kind = WM_EventKind_MouseMove; ws->touch_pointing = 1; ws->touch_leaving = 0; ws->touch_pointer = pos; }break;
       case WHEELHOUSE_TOUCH_PRESS:        { kind = WM_EventKind_Press;   key = WM_Key_LeftMouseButton; }break;
       case WHEELHOUSE_TOUCH_RELEASE:      { kind = WM_EventKind_Release; key = WM_Key_LeftMouseButton; }break;
       case WHEELHOUSE_TOUCH_MENU_PRESS:   { kind = WM_EventKind_Press;   key = WM_Key_RightMouseButton; }break;
@@ -88,7 +88,7 @@ uishell_touch_act(Arena *arena, RD_WindowState *ws, WheelhouseTouchActs acts, U6
         key = WM_Key_LeftMouseButton;
         pos = v2f32(-10000, -10000);
       }break;
-      case WHEELHOUSE_TOUCH_LEAVE:        { ws->touch_pointer = v2f32(-10000, -10000); rd_request_frame(); }break;
+      case WHEELHOUSE_TOUCH_LEAVE:        { ws->touch_leaving = 1; rd_request_frame(); }break;
     }
     if(kind == WM_EventKind_Null) { continue; }
     WM_Event *event = wm_event_list_push_new(arena, out, kind);
@@ -109,6 +109,12 @@ internal void
 uishell_touch_events(Arena *arena, WM_EventList *events)
 {
   WM_EventList out = {0};
+  // The pointer goes a frame after the last finger: what it lets go of is
+  // dropped where the pointer is.
+  for(RD_WindowState *ws = rd_state->first_window_state; ws != &rd_nil_window_state; ws = ws->order_next)
+  {
+    if(ws->touch_leaving) { ws->touch_leaving = 0; ws->touch_pointer = v2f32(-10000, -10000); }
+  }
   for(WM_Event *event = events->first, *next = 0; event != 0; event = next)
   {
     next = event->next;

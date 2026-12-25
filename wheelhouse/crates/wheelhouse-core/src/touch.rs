@@ -16,6 +16,9 @@ const AXIS_LOCK: f64 = 2.0;
 /// Fingers nearer than this are as far apart as this: their distance is too
 /// small to divide by.
 const PINCH_MIN: f64 = 20.0;
+/// A tap on a glide this fast, in points a millisecond, only stops it. The
+/// last second of a glide is slower, and looks still.
+const CATCH_SPEED: f64 = 0.1;
 /// How many fingers are followed; more are ignored.
 pub const FINGERS: usize = 10;
 
@@ -130,7 +133,10 @@ impl Touch {
         match self.hand {
             _ if ignored && self.fingers.len() == 1 => self.hand = Hand::Spent,
             Hand::Up => self.land(id, at, under, false, now_ms, acts),
-            Hand::Scrolls { id: None, .. } => self.land(id, at, under, true, now_ms, acts),
+            Hand::Scrolls { id: None, axes: [x, y], .. } => {
+                let caught = x.speed().hypot(y.speed()) >= CATCH_SPEED;
+                self.land(id, at, under, caught, now_ms, acts);
+            }
             Hand::Landed { .. } | Hand::Scrolls { .. } => {
                 let [a, b] = [self.fingers[0], self.fingers[1]];
                 let middle = middle(a.at, b.at);
@@ -290,7 +296,7 @@ impl Touch {
     /// moving.
     pub fn due_ms(&self, now_ms: f64) -> Option<f64> {
         match self.hand {
-            Hand::Landed { ms, caught: false, .. } => Some(ms + LONG_PRESS_MS),
+            Hand::Landed { ms, .. } => Some(ms + LONG_PRESS_MS),
             Hand::Scrolls { id: None, .. } => Some(now_ms),
             Hand::Up if self.pointing => Some(now_ms),
             _ => None,
@@ -305,7 +311,7 @@ impl Touch {
     /// A finger that didn't move while it was down long enough holds, though
     /// no frame came in between.
     fn hold(&mut self, now_ms: f64) {
-        if let Hand::Landed { id, start, ms, caught: false, .. } = self.hand {
+        if let Hand::Landed { id, start, ms, .. } = self.hand {
             if now_ms - ms >= LONG_PRESS_MS {
                 self.hand = Hand::Held { id, start };
             }

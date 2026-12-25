@@ -813,6 +813,7 @@ struct RD_WindowState
   // Its fingers, once one has touched it, and the pointer they leave behind.
   WheelhouseTouch *touch;
   B32 touch_pointing;
+  B32 touch_leaving;
   Vec2F32 touch_pointer;
 
   // The panel menu (#827): the View it was opened for, and a request from

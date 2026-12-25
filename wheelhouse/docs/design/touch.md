@@ -9,7 +9,7 @@ application its touches.
 | Fingers | What the UI gets |
 |---|---|
 | A tap | A click |
-| A finger that moves | A precise scroll of what it landed on, which glides on after it lifts. One that starts along an axis keeps to it. A tap stops the glide and clicks nothing |
+| A finger that moves | A precise scroll of what it landed on, which glides on after it lifts. One that starts along an axis keeps to it. A tap stops the glide and clicks nothing, but for its slow end, where it is a tap |
 | A long press | A right click, when it lifts |
 | A long press that then moves | A drag with the left button, from where it landed: this is how a panel, a tab or a row moves, and how text is selected |
 | A finger that lands within 12 points of a boundary and moves across it | A drag of the boundary |

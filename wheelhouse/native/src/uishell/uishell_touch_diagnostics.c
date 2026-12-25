@@ -142,6 +142,26 @@ uishell_touch_diagnostics(void)
     TouchCheck(held && uishell_touch_diag_idle(d), "a cancelled touch lets go of the boundary");
   }
 
+  //- A long press on a tab takes it, and it lands where the finger lifts.
+  {
+    CFG_Node *dragged = rd_fixture_view(right, str8_lit("text"), str8_zero(), 0);
+    RD_ViewAddress view = rd_view_address_from_cfg(dragged);
+    uishell_touch_diag_frames(10);
+    UI_State *saved = ui_state;
+    ui_select_state(ws->ui);
+    UI_Box *tab = ui_box_from_key(rd_tab_list_item_key(ui_key_from_stringf(rd_panel_ui_key(right), "tab_bar"), view));
+    ui_select_state(saved);
+    Vec2F32 from = center_2f32(tab->rect), to = center_2f32(uishell_touch_diag_box(d, left, panel)->rect);
+    uishell_touch_diag_finger(d, WM_TouchPhase_Begin, from, 600000);
+    uishell_touch_diag_frames(2);
+    for(U32 i = 1; i <= 6; i += 1) { uishell_touch_diag_finger(d, WM_TouchPhase_Move, add_2f32(from, scale_2f32(sub_2f32(to, from), i/6.f)), 0); }
+    uishell_touch_diag_frames(3);
+    B32 dragging = rd_drag_is_active();
+    uishell_touch_diag_finger(d, WM_TouchPhase_End, to, 0);
+    uishell_touch_diag_frames(4);
+    TouchCheck(dragging && !rd_drag_is_active() && rd_panel_address_match(rd_panel_from_view(view), left), "a tab held and moved to another panel lands there (dragged %u)", dragging);
+  }
+
   //- What each gesture is to the rest of the frame.
   in_right = center_2f32(uishell_touch_diag_box(d, right, panel)->rect);
   {

@@ -117,6 +117,36 @@ fn a_scroll_along_one_axis_keeps_to_it_and_a_slanted_one_has_both() {
     assert_eq!(scrolled(&glass.told()), [15.0, -25.0]);
 }
 
+/// A flick, which then glides on for `ms`.
+fn gliding(ms: f64) -> Glass {
+    let mut glass = Glass::default();
+    glass.down(1, AT);
+    for i in 1..=6 {
+        glass.after(8.0).to(1, [100.0, 100.0 - 12.0 * f64::from(i)]);
+    }
+    glass.up(1, [100.0, 28.0]);
+    for _ in 0..(ms / 8.0) as u32 {
+        glass.after(8.0).frame();
+    }
+    glass.told();
+    glass
+}
+
+#[test]
+fn a_tap_as_a_glide_dies_away_clicks() {
+    let mut glass = gliding(1200.0);
+    assert!(glass.touch.due_ms(glass.ms).is_some(), "it still glides");
+    glass.down(2, AT).after(30.0).up(2, AT);
+    assert_eq!(glass.told(), [Act::Move(AT), Act::Press(Button::Left, AT), Act::Release(Button::Left, AT)]);
+}
+
+#[test]
+fn a_long_press_on_a_glide_is_one() {
+    let mut glass = gliding(16.0);
+    glass.down(2, AT).after(LONG_PRESS_MS).frame().up(2, AT);
+    assert_eq!(glass.told()[1], Act::Press(Button::Right, AT));
+}
+
 #[test]
 fn a_long_press_opens_a_menu_when_it_lifts() {
     let mut glass = Glass::default();
