@@ -66,7 +66,7 @@ use super::{
     primitives::Channel,
     restore::{log_fresh_thread, rebuild_home, Launching, Rebuilt},
     ssh_host_vessels::{compose_session_environment, vessel_base, VesselAccess},
-    state::ControllerRuntimeState,
+    state::{ControllerRuntimeState, OnHost},
     terminal::{declare_claude_shell, placed_harness_version, TerminalControllerRuntime},
 };
 use crate::{blobs::BlobStore, kind_reads::card_records};
@@ -331,23 +331,19 @@ impl FearnoughtServers {
         self.waits.wait(&record.environment, &record.name);
     }
 
-    /// Where this host's discovery found `program`, which `record`'s launch runs here: the launch
-    /// waits while the probe for it has not answered, as it is then unknown and not missing.
-    fn host_program(&self, record: &FeederRecord, program: &str) -> Result<PathBuf, LaunchFailure> {
-        let look = || {
-            let bag = self.state.daemon.local_environment_bag().ok_or("this host's discovery is unavailable")?;
-            Ok::<_, String>((bag.find_binary(program).map(|path| path.as_path().to_path_buf()), bag.is_unanswered(program)))
-        };
+    /// What `record`'s launch needs of this host, by `look`: the launch waits while a probe that has
+    /// not answered leaves it unknown.
+    fn on_host<T>(&self, record: &FeederRecord, look: impl Fn() -> Result<OnHost<T>, String>) -> Result<T, LaunchFailure> {
         let mut looked = look()?;
-        if let (None, true) = looked {
+        if let OnHost::Unknown(_) = looked {
             self.wait(record);
             // Answered meanwhile, it may have been missed by the retry.
             looked = look()?;
         }
         match looked {
-            (Some(path), _) => Ok(path),
-            (None, true) => Err(LaunchFailure::waits(format!("whether `{program}` is on this host's PATH is not known yet"))),
-            (None, false) => Err(LaunchFailure::refused(format!("`{program}` is not on this host's PATH"))),
+            OnHost::Found(found) => Ok(found),
+            OnHost::Unknown(why) => Err(LaunchFailure::waits(why)),
+            OnHost::Missing(why) => Err(LaunchFailure::refused(why)),
         }
     }
 
@@ -530,7 +526,8 @@ impl FearnoughtServers {
         let launcher = launcher(&record.harness).ok_or_else(|| format!("no connector launches {}", record.harness))?;
         let role = Self::role(record)?.to_owned();
         if record.environment == self.state.host_direct_environment_name {
-            self.host_program(record, FEARNOUGHT)?;
+            self.on_host(record, || self.state.host_program(FEARNOUGHT))?;
+            self.on_host(record, || self.state.host_adapter(&record.harness))?;
         }
         self.state.start_directory(&record.environment, None, Some(&record.vessel), Path::new(&record.cwd)).await?;
         let vessel = self.vessel(record).await?;
@@ -619,7 +616,7 @@ impl FearnoughtServers {
         };
         let program = match &place.at {
             // A host-direct feeder is the one this host's discovery found, beside its server.
-            At::Host { .. } => self.host_program(record, &plan.program)?.display().to_string(),
+            At::Host { .. } => self.on_host(record, || self.state.host_program(&plan.program))?.display().to_string(),
             At::Vessel(_) => plan.program.clone(),
         };
         let argv: Vec<String> = std::iter::once(program).chain(plan.args).collect();

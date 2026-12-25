@@ -83,6 +83,10 @@ pub struct DummyTerminalConfig {
     /// daemon's socket is `<runtime_root>/<daemon>/socket`, which a test may serve.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_root: Option<String>,
+    /// The script a crew of another harness runs, such as `supervisor`, which idles; without one it
+    /// is refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_harness_script: Option<String>,
 }
 
 /// What the dummy VCS reports of the checkouts it made. Each checkout's draw is by its path, so a
