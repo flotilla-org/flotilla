@@ -1,13 +1,13 @@
 //! Native presentation documents and nested placement. See docs/design/overview-acceptance.md.
 use super::items::{default_structure, OverviewItems, ITEM_ATTENTION, KIND, STATUS};
 use super::items::{CONVOY, COST, HOST, PROJECT, PRS, REVENUE, SPEND};
-use super::logical::{count, whole, Cluster, Group, GroupKey, LogicalLayout};
+use super::logical::{count, Cluster, Group, GroupKey, LogicalLayout};
 use super::profiles::{self, Catalog, Setting};
 use super::scene::{Scene, SceneCluster, SceneGroup, SceneOptions, SceneRect, SceneTile, ViewMode};
 use crate::subject_source::subject_id;
 use crate::{EntityRef, PlacementKey, WorkspaceId};
 use binnacle_core::{AggregateValue, Condition, Value};
-use binnacle_group::items::{membership, Body, GroupKey as Key, Query, Structure};
+use binnacle_group::items::{membership, Body, GroupKey as Key, GroupWalk, Query, Structure};
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -109,7 +109,7 @@ pub struct Caption {
     pub text: String,
     pub rect: SceneRect,
 }
-#[derive(Default)]
+#[derive(Clone, Debug, Default)]
 struct Node {
     parent: u64,
     id: u64,
@@ -124,8 +124,10 @@ struct Node {
     size: (f64, f64),
     pos: (f64, f64),
 }
-#[derive(Default)]
+#[derive(Clone, Debug)]
 pub(super) struct Tree {
+    structure: Structure,
+    closed: LogicalLayout,
     nodes: Vec<Node>,
     pub(super) metrics: Vec<Metrics>,
 }
@@ -141,27 +143,24 @@ pub struct Metrics {
     pub size: f64,
 }
 impl Tree {
-    pub(super) fn resolve(
-        doc: &Document,
-        items: &OverviewItems,
-        current: Option<WorkspaceId>,
-        collapsed: &BTreeSet<PlacementKey>,
-    ) -> (LogicalLayout, Self) {
+    /// One membership snapshot. Selection, collapse and camera never change
+    /// the partition or the aggregates computed by Binnacle.
+    pub(super) fn resolve(doc: &Document, items: &OverviewItems) -> Self {
         let mut structure = doc.structure(default_structure(), |f| f.binding().1);
         structure.values.extend([
             AggregateValue::new(Some(COST), "sum"),
             AggregateValue::new(Some(REVENUE), "maximum"),
             AggregateValue::new(Some(PRS), "sum"),
         ]);
-        let focus = current.and_then(|w| items.open_in(w)).map(|id| membership(&items.description, &items.read, &structure, id));
         let mut layout = LogicalLayout::default();
         let mut metrics = vec![];
         let axes = doc.resolution(0, None);
         let mut nodes = vec![Node { profile: doc.arrangement(0, None), ..Node::default() }];
         // Queries keep their Binnacle membership path. Keep only leaf queries for lazy opening.
-        let mut stack = vec![(0usize, 0usize, 0u64, Query::new(structure))];
+        let mut walk = GroupWalk::new(&items.description, &items.read, &structure);
+        let mut stack = vec![(0usize, 0usize, 0u64, Query::new(structure.clone()))];
         while let Some((parent, depth, parent_id, q)) = stack.pop() {
-            let Body::Groups(groups) = whole(items, &q) else { continue };
+            let Body::Groups(groups) = walk.answer(&q.page(0..u64::MAX)).body else { continue };
             let field = doc.levels[depth].by;
             let start = stack.len();
             for g in groups.groups {
@@ -218,19 +217,18 @@ impl Tree {
                 let mut node =
                     Node { parent: parent_id, id: id.0, depth: depth + 1, path, group, title: title.clone(), profile, ..Node::default() };
                 if depth + 1 == doc.levels.len() {
-                    let current = focus.as_ref().is_some_and(|m| m.contains(&g.members.within));
                     let key = PlacementKey::Subject(entity);
                     let clusters = &mut layout.groups[group].clusters;
                     node.cluster = Some(clusters.len());
                     clusters.push(Cluster {
                         id,
-                        collapsed: !current && collapsed.contains(&key),
+                        collapsed: false,
                         key,
                         is_group_head: false,
                         label: title,
                         count: g.count as usize,
                         attention: count(g.aggregates.get(1)),
-                        current,
+                        current: false,
                         tiles: vec![],
                         open: false,
                         members: g.members,
@@ -242,7 +240,17 @@ impl Tree {
             }
             stack[start..].reverse();
         }
-        (layout, Self { nodes, metrics })
+        Self { nodes, metrics, structure, closed: layout }
+    }
+
+    pub(super) fn layout(&self, items: &OverviewItems, current: Option<WorkspaceId>, collapsed: &BTreeSet<PlacementKey>) -> LogicalLayout {
+        let focus = current.and_then(|w| items.open_in(w)).map(|id| membership(&items.description, &items.read, &self.structure, id));
+        let mut layout = self.closed.clone();
+        for cluster in layout.groups.iter_mut().flat_map(|g| &mut g.clusters) {
+            cluster.current = focus.as_ref().is_some_and(|m| m.contains(&cluster.members.within));
+            cluster.collapsed = !cluster.current && collapsed.contains(&cluster.key);
+        }
+        layout
     }
 
     pub(super) fn place(&mut self, layout: &LogicalLayout, options: SceneOptions, captions: &mut Vec<Caption>) -> Scene {

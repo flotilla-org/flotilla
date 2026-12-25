@@ -532,6 +532,29 @@ fn the_engine_groups_as_the_naive_model_does(tc: TestCase) {
     check(&store, &model, &Query::new(structure.clone()), page);
 }
 
+#[hegel::test(test_cases = 300)]
+fn grouped_walk_matches_independent_queries(tc: TestCase) {
+    use binnacle_group::items::{GroupWalk, answer};
+    let rows: Vec<_> = tc.draw(items()).iter().map(Drawn::item).collect();
+    let mut structure = tc.draw(structure());
+    if tc.draw(gs::booleans()) {
+        structure.levels.push(GroupBy::field(Key(999)));
+    }
+    let desc = description();
+    let mut walk = GroupWalk::new(&desc, &rows, &structure);
+    let mut stack = vec![Query::new(structure.clone())];
+    while let Some(query) = stack.pop() {
+        let whole = query.clone().page(0..u64::MAX);
+        let expected = answer(&desc, &rows, &whole);
+        assert_eq!(walk.answer(&whole), expected);
+        let page = query.page(1..3);
+        assert_eq!(walk.answer(&page), answer(&desc, &rows, &page));
+        if let Body::Groups(groups) = expected.body {
+            stack.extend(groups.groups.into_iter().map(|g| g.members));
+        }
+    }
+}
+
 #[hegel::test(test_cases = 100)]
 fn a_page_of_groups_is_a_slice_of_all_of_them(tc: TestCase) {
     let items = tc.draw(items());
@@ -812,4 +835,40 @@ fn category_order_precedes_paging_and_selects_first_in_source_independent_order(
     let groups = page(&structure, 0..10);
     assert_eq!(groups.copies, 0);
     assert_eq!(keys(groups), vec![k("c"), k("d"), GroupKey::Overflow]);
+}
+
+#[test]
+fn each_narrowing_matches_enumeration_even_for_blank_and_duplicate_values() {
+    let rows = [
+        Item::new(Key(1), 4, 1).with_values(TAG, [Value::Blank, text("a"), text("a"), text("b")]),
+        Item::new(Key(2), 4, 1).with_values(TAG, [Value::Blank]),
+    ];
+    let desc = description();
+    for missing in [Missing::Hide, Missing::Overflow] {
+        let structure = Structure {
+            levels: vec![GroupBy::Field {
+                field: Key(100),
+                several: Several::Each,
+                missing,
+            }],
+            ..Structure::default()
+        };
+        for key in [
+            GroupKey::Value(text("a")),
+            GroupKey::Value(text("b")),
+            GroupKey::Value(Value::Blank),
+            GroupKey::Overflow,
+            GroupKey::Mixed,
+        ] {
+            let q = Query::new(structure.clone()).narrowed(key);
+            let expected: Vec<_> = [Key(1), Key(2)]
+                .into_iter()
+                .filter(|&id| membership(&desc, &rows, &structure, id).contains(&q.within))
+                .collect();
+            let Body::Members(m) = binnacle_group::items::answer(&desc, &rows, &q).body else {
+                panic!()
+            };
+            assert_eq!(m.ids, expected);
+        }
+    }
 }

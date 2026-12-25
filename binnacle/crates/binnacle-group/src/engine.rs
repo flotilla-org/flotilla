@@ -336,6 +336,23 @@ impl<'a, I: ItemRead> Items<'a, I> {
         Self { items, by_id }
     }
 
+    /// Narrowing checks one key. Under Each the presence of a nonblank
+    /// value is sufficient, regardless of duplicates or category order.
+    fn belongs(&self, i: usize, level: &Level, key: &GroupKey) -> bool {
+        if let (
+            Level::Field {
+                field,
+                several: Several::Each,
+                ..
+            },
+            GroupKey::Value(value),
+        ) = (level, key)
+        {
+            return *value != Value::Blank && self.items[i].values(*field).contains(value);
+        }
+        self.keys(i, level).contains(key)
+    }
+
     /// The groups item `i` is in at `level`, each once.
     fn keys(&self, i: usize, level: &Level) -> Vec<GroupKey> {
         let item = &self.items[i];
@@ -488,12 +505,59 @@ pub fn membership<I: ItemRead>(
 /// for the parent, its distinct items, how many no group holds and how many
 /// several do, and its figures over the distinct items.
 pub fn answer<I: ItemRead>(description: &Description, items: &[I], query: &Query) -> Response {
-    let applied = applied(description, &query.structure);
+    evaluate(
+        &mut GroupWalk::new(description, items, &query.structure),
+        query,
+        false,
+    )
+}
+
+/// A traversal of an immutable item source. When reading whole levels, retain
+/// the row indices already partitioned for the next level. Each child consumes
+/// its partition once. Out-of-order, repeated and paged reads remain valid.
+/// Drop the walk after constructing the hierarchy. The items must provide
+/// stable values for its lifetime, including through interior mutability.
+pub struct GroupWalk<'a, I> {
+    structure: &'a Structure,
+    description: &'a Description,
+    applied: Applied<'a>,
+    lookup: Items<'a, I>,
+    pending: HashMap<Vec<GroupKey>, Vec<usize>>,
+}
+
+impl<'a, I: ItemRead> GroupWalk<'a, I> {
+    pub fn new(description: &'a Description, items: &'a [I], structure: &'a Structure) -> Self {
+        let applied = applied(description, structure);
+        let lookup = Items::new(items, &applied.levels);
+        Self {
+            structure,
+            description,
+            applied,
+            lookup,
+            pending: HashMap::new(),
+        }
+    }
+
+    /// Follow the member queries returned by a parent. Other structures
+    /// use the ordinary evaluator and cannot reuse these partitions.
+    pub fn answer(&mut self, query: &Query) -> Response {
+        if &query.structure != self.structure {
+            return answer(self.description, self.lookup.items, query);
+        }
+        evaluate(self, query, true)
+    }
+}
+
+fn evaluate<I: ItemRead>(
+    walk: &mut GroupWalk<'_, I>,
+    query: &Query,
+    retain_children: bool,
+) -> Response {
+    let description = walk.description;
+    let lookup = &walk.lookup;
+    let items = lookup.items;
+    let applied = &walk.applied;
     let mut not_applied = applied.not_applied.clone();
-    let lookup = Items::new(items, &applied.levels);
-    let mut kept: Vec<usize> = (0..items.len())
-        .filter(|&i| applied.slicers.keeps(&items[i]))
-        .collect();
     if query.within.len() > applied.levels.len() {
         not_applied.push(NotApplied::Within);
         return Response {
@@ -505,9 +569,15 @@ pub fn answer<I: ItemRead>(description: &Description, items: &[I], query: &Query
             not_applied,
         };
     }
-    for (key, level) in query.within.iter().zip(&applied.levels) {
-        kept.retain(|&i| lookup.keys(i, level).contains(key));
-    }
+    let mut kept = walk.pending.remove(&query.within).unwrap_or_else(|| {
+        let mut rows: Vec<usize> = (0..items.len())
+            .filter(|&i| applied.slicers.keeps(&items[i]))
+            .collect();
+        for (key, level) in query.within.iter().zip(&applied.levels) {
+            rows.retain(|&i| lookup.belongs(i, level, key));
+        }
+        rows
+    });
     let value = |field: Key, i: usize| match description.field_at(field) {
         Some(f) => items[i].values(f).first().cloned().unwrap_or(Value::Blank),
         None => Value::Blank,
@@ -581,10 +651,20 @@ pub fn answer<I: ItemRead>(description: &Description, items: &[I], query: &Query
             groups[at].1.push(i);
         }
     }
+    let save = retain_children
+        && query.within.len() + 1 < applied.levels.len()
+        && query.range.start == 0
+        && query.range.end >= groups.len() as u64;
     let mut answered: Vec<(GroupKey, u64, Vec<Figure>)> = (groups.into_iter())
         .map(|(key, rows)| {
             let figures = figures(&rows);
-            (key, rows.len() as u64, figures)
+            let count = rows.len() as u64;
+            if save {
+                let mut path = query.within.clone();
+                path.push(key.clone());
+                walk.pending.insert(path, rows);
+            }
+            (key, count, figures)
         })
         .collect();
     let order: GroupOrder = applied.structure.order;

@@ -1859,7 +1859,7 @@ fn regrouping_preserves_the_workspace_and_focus(tc: TestCase) {
         for inner in [Field::Convoy, Field::Kind, Field::Status, Field::Attention] {
             doc.levels[0].by = outer;
             doc.levels[1].by = inner;
-            let (mut layout, _) = Tree::resolve(&doc, &items, current, &BTreeSet::new());
+            let mut layout = Tree::resolve(&doc, &items).layout(&items, current, &BTreeSet::new());
             for g in 0..layout.groups.len() {
                 for c in 0..layout.groups[g].clusters.len() {
                     layout.open(&items, g, c, current);
@@ -1888,7 +1888,8 @@ fn documents_preserve_placements_through_nested_layouts(tc: TestCase) {
     let expected: BTreeSet<_> = entries.iter().map(|e| e.workspace_id).collect();
     let mut b = Book::read(include_str!("../../examples/fourth.json")).unwrap();
     for i in 0..7 {
-        let (mut layout, mut tree) = Tree::resolve(b.draft(), &items, current, &BTreeSet::new());
+        let mut tree = Tree::resolve(b.draft(), &items);
+        let mut layout = tree.layout(&items, current, &BTreeSet::new());
         for g in 0..layout.groups.len() {
             for c in 0..layout.groups[g].clusters.len() {
                 layout.open(&items, g, c, current);
@@ -1906,6 +1907,32 @@ fn documents_preserve_placements_through_nested_layouts(tc: TestCase) {
                 layout.groups[t.group].clusters[t.cluster].tiles.iter().any(|x| Some(x.workspace_id) == current)
             );
         }
+        // Reuse after an open, a new selection, collapse and resize must
+        // produce the same projection as starting from this document.
+        let next = entries.last().map(|e| e.workspace_id);
+        let collapsed = layout.clusters().map(|(_, _, c)| c.key.clone()).collect();
+        let mut fresh = Tree::resolve(b.draft(), &items);
+        let project = |t: &mut Tree| {
+            let layout = t.layout(&items, next, &collapsed);
+            assert!(layout.clusters().all(|(_, _, c)| !c.is_open() && c.collapsed != c.current));
+            let options = SceneOptions { aspect: 0.65, ..Default::default() };
+            let scene = t.place(&layout, options, &mut vec![]);
+            (layout, scene)
+        };
+        assert_eq!(project(&mut tree), project(&mut fresh));
+        // Only membership is reusable. A changed selection must also
+        // reset the old view and label choices, even for repeated items.
+        for tile in layout.groups.iter_mut().flat_map(|g| &mut g.clusters).flat_map(|c| &mut c.tiles) {
+            tile.show_label = false;
+            tile.view = ItemView::LivePreview;
+        }
+        let mut reused = tree.layout(&items, next, &BTreeSet::new());
+        let mut queried = fresh.layout(&items, next, &BTreeSet::new());
+        for (g, c, _) in layout.clusters() {
+            reused.open_from(&items, g, c, next, Some(&layout));
+            queried.open(&items, g, c, next);
+        }
+        assert_eq!(reused, queried);
         b.add();
         b.profile(i, None);
     }
@@ -1932,7 +1959,8 @@ fn fourth_pass_placements() {
     items.enrich(&facts.into_iter().map(|f| (f.id.clone(), f)).collect());
     for (i, reference) in js["references"].as_array().unwrap().iter().enumerate() {
         book.jump(i);
-        let (mut layout, mut tree) = Tree::resolve(book.draft(), &items, None, &BTreeSet::new());
+        let mut tree = Tree::resolve(book.draft(), &items);
+        let mut layout = tree.layout(&items, None, &BTreeSet::new());
         let expected = &js["expected"][i];
         for (level, target) in ["groups", "members"].iter().enumerate() {
             assert_eq!(serde_json::to_value(book.draft().resolution(level, None).values).unwrap(), expected[*target]);
@@ -1971,7 +1999,8 @@ fn fourth_pass_placements() {
     // A local choice follows the picked path and affects its children only.
     book.jump(0);
     book.add();
-    let (layout, mut tree) = Tree::resolve(book.draft(), &items, None, &BTreeSet::new());
+    let mut tree = Tree::resolve(book.draft(), &items);
+    let layout = tree.layout(&items, None, &BTreeSet::new());
     let mut captions = vec![];
     tree.place(&layout, SceneOptions::default(), &mut captions);
     let picked = captions.iter().find(|c| c.depth == 2).unwrap();
@@ -1983,7 +2012,8 @@ fn fourth_pass_placements() {
     book.choose_local(picked.id, "Grid").unwrap();
     assert_ne!(book.draft().arrangement(2, Some(picked.id)), default);
     assert_eq!(book.draft().arrangement(2, Some(other.id)), default);
-    let (layout, mut tree) = Tree::resolve(book.draft(), &items, None, &BTreeSet::new());
+    let mut tree = Tree::resolve(book.draft(), &items);
+    let layout = tree.layout(&items, None, &BTreeSet::new());
     let mut moved = vec![];
     tree.place(&layout, SceneOptions::default(), &mut moved);
     assert!(moved.iter().any(|c| c.id == picked.id && c.path == picked.path));
@@ -2433,4 +2463,21 @@ fn spatial_projection_tracks_profile_axes_and_depth_independently_of_membership(
     assert!(!projection.refresh_with_depth(&window, true));
     assert!(projection.refresh(&window));
     assert_eq!(projection.tiles()[0], flat);
+}
+
+#[test]
+fn switching_from_overview_publishes_only_destination_detail() {
+    let mut window = long_row();
+    window.set_budget(Budget { width: 750., ..Budget::default() });
+    assert_eq!(opened(&window), [0]);
+    let version = window.content_version();
+    let from = window.camera(6000.);
+    let destination = Some(tab_workspace_id(12));
+    window.update_unchanged(destination, 1.6, 6000.);
+    assert_eq!(window.camera(6000.), from);
+    assert_eq!(opened(&window).len(), 12);
+    assert_eq!(window.content_version(), version + 1);
+    window.update_unchanged(destination, 1.6, 11000.);
+    assert_eq!(window.camera(11000.), window.target());
+    assert_eq!(window.content_version(), version + 1);
 }
