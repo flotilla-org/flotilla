@@ -1,5 +1,5 @@
 ---
-source: crates/wheelhouse-rich-text/src/conversation_tests.rs
+source: crates/rich-text/src/conversation_tests.rs
 expression: outline(whole(CONVERSATION).doc())
 ---
 Root

@@ -18,7 +18,7 @@ use conversation_events::{
     CONTRACT, DIFF, MARKDOWN, STATUS, STATUS_IDLE,
 };
 use serde_json::{json, Value};
-use wheelhouse_surface::{Form, Input, Item as SurfaceItem, ItemKind as SurfaceKind, Surface, Variant};
+use surface::{Form, Input, Item as SurfaceItem, ItemKind as SurfaceKind, Surface, Variant};
 
 use super::documents::{Document, Documents};
 use super::ingest::{parse_into, Staged};

@@ -8,7 +8,7 @@ use super::conversation::Tuning;
 use super::property_tests::{follow, fresh, same, Draws, Model};
 use super::tests::outline;
 use super::*;
-use wheelhouse_testkit::rich_text::{self as generate, Choose};
+use crate::testkit::{self as generate, Choose};
 
 pub(crate) const CONVERSATION: &[u8] = include_bytes!("fixtures/conversation.jsonl");
 

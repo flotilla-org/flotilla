@@ -4,8 +4,8 @@ use conversation_events::{Capabilities, Event, Page};
 use std::collections::HashMap;
 use std::time::Duration;
 
-pub use wheelhouse_stream::{ListOp, SubscriptionId, UnknownSubscription};
-pub use wheelhouse_surface::{Input, Item as SurfaceItem, ItemKind as SurfaceKind, Variant as SurfaceVariant};
+pub use stream::{ListOp, SubscriptionId, UnknownSubscription};
+pub use surface::{Input, Item as SurfaceItem, ItemKind as SurfaceKind, Variant as SurfaceVariant};
 
 mod conversation;
 mod documents;
@@ -28,6 +28,8 @@ mod conversation_tests;
 mod property_tests;
 #[cfg(test)]
 mod scale_tests;
+#[cfg(test)]
+mod testkit;
 #[cfg(test)]
 mod tests;
 

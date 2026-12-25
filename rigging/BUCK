@@ -3428,6 +3428,102 @@ rustfmt_check(
 )
 
 export_file(
+    name = "stream.Cargo.toml",
+    src = "crates/stream/Cargo.toml",
+    mode = "reference",
+)
+
+rust_library(
+    name = "stream",
+    srcs = glob(["crates/stream/**"], exclude = ["crates/stream/target/**", "crates/stream/**/node_modules/**", "crates/stream/tests/**", "crates/stream/benches/**"]),
+    crate = "stream",
+    crate_root = "crates/stream/src/lib.rs",
+    edition = "2021",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "stream",
+        "CARGO_MANIFEST_DIR": "$(location :stream.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
+        "CARGO_PKG_NAME": "stream",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//third-party:serde",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    doctests = False,
+    incremental_enabled = incremental(),
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "stream-unittest",
+    srcs = glob(["crates/stream/**"], exclude = ["crates/stream/target/**", "crates/stream/**/node_modules/**"]),
+    crate = "stream",
+    crate_root = "crates/stream/src/lib.rs",
+    edition = "2021",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "stream",
+        "CARGO_MANIFEST_DIR": "$(location :stream.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
+        "CARGO_PKG_NAME": "stream",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//third-party:hegeltest",
+        "//third-party:serde",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/stream",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rustfmt_check(
+    name = "stream-rustfmt",
+    srcs = glob(["crates/stream/**"], exclude = ["crates/stream/target/**", "crates/stream/**/node_modules/**"]),
+    roots = {
+        "2021": ["crates/stream/src/lib.rs"],
+    },
+    config = "rustfmt.toml",
+)
+
+export_file(
     name = "tender.Cargo.toml",
     src = "crates/tender/Cargo.toml",
     mode = "reference",

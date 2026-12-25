@@ -3,8 +3,8 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 
-use wheelhouse_stream::{list_ops, ListOp};
-use wheelhouse_surface::Item as SurfaceItem;
+use stream::{list_ops, ListOp};
+use surface::Item as SurfaceItem;
 
 use super::ingest::{SourceInfo, Staged};
 use super::pages::{Pages, Source, TextRange, PAGE};

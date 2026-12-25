@@ -3,6 +3,15 @@
 load("//buck2/script_test:defs.bzl", "script_test")
 
 def targets():
+    # What Wheelhouse's C client of Rich Text reads (//wheelhouse:ffi-rich-text).
+    for fixture in ["blocks.md", "gfm.md", "extensions.md", "conversation.jsonl"]:
+        native.export_file(
+            name = "rich-text-" + fixture,
+            src = "crates/rich-text/src/fixtures/" + fixture,
+            mode = "reference",
+            visibility = ["PUBLIC"],
+        )
+
     # Each feeder's own tests, then fearnought-client against the real server
     # running each feeder: the feeders integration test's ignored cases, which
     # need Node and Python (ci/test-feeders.sh).

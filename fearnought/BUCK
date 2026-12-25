@@ -974,6 +974,213 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "rich-text.Cargo.toml",
+    src = "crates/rich-text/Cargo.toml",
+    mode = "reference",
+)
+
+rust_library(
+    name = "rich-text",
+    srcs = glob(["crates/rich-text/**"], exclude = ["crates/rich-text/target/**", "crates/rich-text/**/node_modules/**", "crates/rich-text/tests/**", "crates/rich-text/benches/**"]),
+    crate = "rich_text",
+    crate_root = "crates/rich-text/src/lib.rs",
+    edition = "2021",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "rich_text",
+        "CARGO_MANIFEST_DIR": "$(location :rich-text.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
+        "CARGO_PKG_NAME": "rich-text",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//fearnought:conversation-events",
+        "//fearnought:surface",
+        "//rigging:stream",
+        "//third-party:pulldown-cmark",
+        "//third-party:regex",
+        "//third-party:serde",
+        "//third-party:serde_json",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    doctests = False,
+    incremental_enabled = incremental(),
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "rich-text-unittest",
+    srcs = glob(["crates/rich-text/**"], exclude = ["crates/rich-text/target/**", "crates/rich-text/**/node_modules/**"]),
+    crate = "rich_text",
+    crate_root = "crates/rich-text/src/lib.rs",
+    edition = "2021",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "rich_text",
+        "CARGO_MANIFEST_DIR": "$(location :rich-text.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
+        "CARGO_PKG_NAME": "rich-text",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//fearnought:conversation-events",
+        "//fearnought:surface",
+        "//rigging:stream",
+        "//third-party:hegeltest",
+        "//third-party:insta",
+        "//third-party:pulldown-cmark",
+        "//third-party:regex",
+        "//third-party:serde",
+        "//third-party:serde_json",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "fearnought/crates/rich-text",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rustfmt_check(
+    name = "rich-text-rustfmt",
+    srcs = glob(["crates/rich-text/**"], exclude = ["crates/rich-text/target/**", "crates/rich-text/**/node_modules/**"]),
+    roots = {
+        "2021": ["crates/rich-text/src/lib.rs"],
+    },
+    config = "rustfmt.toml",
+)
+
+export_file(
+    name = "surface.Cargo.toml",
+    src = "crates/surface/Cargo.toml",
+    mode = "reference",
+)
+
+rust_library(
+    name = "surface",
+    srcs = glob(["crates/surface/**"], exclude = ["crates/surface/target/**", "crates/surface/**/node_modules/**", "crates/surface/tests/**", "crates/surface/benches/**"]),
+    crate = "surface",
+    crate_root = "crates/surface/src/lib.rs",
+    edition = "2021",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "surface",
+        "CARGO_MANIFEST_DIR": "$(location :surface.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "A2UI v1.0 surfaces: the subset of the basic catalog Wheelhouse draws (wheelhouse#695)",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
+        "CARGO_PKG_NAME": "surface",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//third-party:serde",
+        "//third-party:serde_json",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    doctests = False,
+    incremental_enabled = incremental(),
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "surface-unittest",
+    srcs = glob(["crates/surface/**"], exclude = ["crates/surface/target/**", "crates/surface/**/node_modules/**"]),
+    crate = "surface",
+    crate_root = "crates/surface/src/lib.rs",
+    edition = "2021",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "surface",
+        "CARGO_MANIFEST_DIR": "$(location :surface.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "A2UI v1.0 surfaces: the subset of the basic catalog Wheelhouse draws (wheelhouse#695)",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
+        "CARGO_PKG_NAME": "surface",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//third-party:hegeltest",
+        "//third-party:serde",
+        "//third-party:serde_json",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "fearnought/crates/surface",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rustfmt_check(
+    name = "surface-rustfmt",
+    srcs = glob(["crates/surface/**"], exclude = ["crates/surface/target/**", "crates/surface/**/node_modules/**"]),
+    roots = {
+        "2021": ["crates/surface/src/lib.rs"],
+    },
+    config = "rustfmt.toml",
+)
+
 filegroup(
     name = "feeders",
     srcs = glob(["feeders/**"]),
