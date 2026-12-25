@@ -300,6 +300,7 @@ impl<M: Machine> Provider for Vessels<M> {
             platform,
             image_digest: r.image_digest,
             tools_digest: r.tools_digest,
+            image_user: None,
         })
     }
     async fn provision(&self, r: ProvisionRequest, c: &Credentials) -> ProvisionResult {

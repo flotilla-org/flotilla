@@ -16,6 +16,7 @@ use crate::{
         api::{Api, Auth, Body},
         endpoint::Endpoint,
         image::{check_prepare, content_name},
+        image_user::ImageUsers,
         vessels::{not_found, unavailable},
     },
     module::*,
@@ -165,6 +166,7 @@ impl Module for FirecrackerModule {
             kernel: kernel_setting.path.clone(),
             kernel_identity,
             settings,
+            image_users: ImageUsers::new(http.clone()),
             http,
             systemd: tokio::sync::OnceCell::new(),
             readiness: Mutex::new(Readiness::Unknown { reason: "the host has not been checked yet".into() }),
@@ -185,6 +187,10 @@ struct Record {
     platform: Platform,
     prepared: String,
     kernel: String,
+    /// The user its image declares; absent when it is not known, as for a VM
+    /// made before it was recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    image_user: Option<String>,
 }
 
 pub struct Firecracker {
@@ -197,6 +203,7 @@ pub struct Firecracker {
     kernel_identity: String,
     settings: Settings,
     http: Arc<dyn HttpClient>,
+    image_users: ImageUsers,
     systemd: tokio::sync::OnceCell<Systemd>,
     readiness: Mutex<Readiness>,
 }
@@ -232,7 +239,7 @@ fn unknown(provider: &str, id: &str, record: Record, error: ProtocolError) -> En
             tags: Some(BTreeMap::from([("kernel".to_owned(), record.kernel)])),
         }),
         mounts: None,
-        image_user: None,
+        image_user: record.image_user,
     }
 }
 
@@ -385,7 +392,7 @@ impl Firecracker {
                 tags: Some(BTreeMap::from([("kernel".to_owned(), record.kernel)])),
             }),
             mounts: None,
-            image_user: None,
+            image_user: record.image_user,
         })
     }
 
@@ -573,12 +580,14 @@ impl Provider for Firecracker {
         let (_, platform) = check_prepare(FIRECRACKER, &r, &[ImageRouteKind::RegistryPull], &platform())?;
         let id = content_name("fc-base-", 24, &[&r.image_digest, &platform.to_string(), BASE_FORMAT]);
         let base = self.vms.cache.join("bases").join(format!("{id}.ext4"));
+        let image_user = self.image_users.read(&r.image_digest, &platform, r.image_pull.as_ref()).await;
         let prepared = Prepared {
             provider: self.name.clone(),
             id,
             platform: platform.clone(),
             image_digest: r.image_digest.clone(),
             tools_digest: r.tools_digest.clone(),
+            image_user,
         };
         let _building = self.vms.hold(&prepared.id).await;
         if base.exists() {
@@ -626,6 +635,7 @@ impl Provider for Firecracker {
             platform: platform(),
             prepared: prepared.id.clone(),
             kernel: self.kernel_identity.clone(),
+            image_user: prepared.image_user.clone(),
         };
         let made = async {
             std::fs::DirBuilder::new().mode(0o700).create(&dir).map_err(FIRECRACKER.io_failure(format!("making {}", dir.display())))?;

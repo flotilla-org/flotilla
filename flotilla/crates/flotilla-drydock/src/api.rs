@@ -157,6 +157,26 @@ mod tests {
 
     use super::*;
 
+    // Flotilla holds what a prepare returned and hands it back at the provision, so all drydock
+    // put in it, the image's declared user included, comes back.
+    #[test]
+    fn a_prepared_form_comes_back_whole() {
+        let platform = wire::Platform::new("linux", "amd64");
+        let text = |text: &str| text.to_owned();
+        for image_user in [None, Some(text("")), Some(text("1000:1000"))] {
+            let prepared = wire::Prepared {
+                provider: text("a"),
+                id: text("opaque"),
+                platform: platform.clone(),
+                image_digest: text("image"),
+                tools_digest: text("tools"),
+                image_user,
+            };
+            let held: flotilla::Prepared = convert(&prepared).unwrap();
+            assert_eq!(to_drydock::<wire::Prepared>(&held).unwrap(), prepared);
+        }
+    }
+
     // An egress capture crosses to drydock's own shapes whole, its authorization included, and
     // drydock's answer, with what only drydock reads, comes back.
     #[test]

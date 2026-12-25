@@ -12,7 +12,13 @@ import {
   type Sandbox,
   type SandboxCreateParams,
 } from "modal";
-import { parseImageRef, type ImageRef } from "../oci.js";
+import {
+  IMAGE_USER,
+  ImageUsers,
+  imageUserTag,
+  taggedImageUser,
+} from "../image-user.js";
+import { parseImageRef, type Fetch, type ImageRef } from "../oci.js";
 import {
   creating,
   made,
@@ -28,12 +34,16 @@ import { Clients } from "./clients.js";
 
 const MiB = 1024 * 1024;
 /** The tags drydock puts on a sandbox: the client's label, who it was made
- * for, and on a shared account the instance that made it. */
+ * for, on a shared account the instance that made it, and the user its image
+ * declares, when it is known. */
 export const TAGS = {
   provider: "drydock.provider",
   label: "flotilla.label",
   caller: "drydock.caller",
+  imageUser: IMAGE_USER,
 } as const;
+/** Modal's limit on a sandbox's tags, keys and values together. */
+const TAG_BYTES = 512;
 const AGENT = "/opt/drydock/drydock-agent";
 const SOCKET = "/run/drydock/agent.sock";
 const TOKEN_FILE = "/run/drydock/tcp.token";
@@ -294,7 +304,10 @@ const sdkClient: Connect = ({ token_id, token_secret }, environment) =>
     environment,
   });
 
-export function modalModule(connect: Connect = sdkClient): ProviderModule {
+export function modalModule(
+  connect: Connect = sdkClient,
+  fetcher: Fetch = fetch,
+): ProviderModule {
   return {
     name: "modal",
     version: "0.1.0",
@@ -305,7 +318,7 @@ export function modalModule(connect: Connect = sdkClient): ProviderModule {
       const settings = { ...DEFAULTS, ...config.settings } as Settings;
       const shared =
         (config.ownership ?? "shared_account") === "shared_account";
-      return new Modal(name, settings, shared, connect);
+      return new Modal(name, settings, shared, connect, fetcher);
     },
   };
 }
@@ -354,13 +367,16 @@ class Modal implements Provider {
   private clients: Clients<ModalClient>;
   private apps = new WeakMap<ModalClient, Promise<App>>();
   private tokens = new Map<string, string>();
+  private imageUsers: ImageUsers;
 
   constructor(
     private name: string,
     private settings: Settings,
     private shared: boolean,
     connect: Connect,
+    fetcher: Fetch,
   ) {
+    this.imageUsers = new ImageUsers(fetcher);
     this.clients = new Clients((key) =>
       connect(JSON.parse(key) as Token, settings.environment),
     );
@@ -478,12 +494,18 @@ class Modal implements Provider {
         return (await image.build(app)).imageId;
       });
     });
+    const imageUser = await this.imageUsers.read(
+      request.image_digest,
+      PLATFORM,
+      pull,
+    );
     return {
       id,
       provider: this.name,
       platform,
       image_digest: request.image_digest,
       tools_digest: request.tools_digest,
+      ...(imageUser !== undefined && { image_user: imageUser }),
     };
   }
 
@@ -501,6 +523,11 @@ class Modal implements Provider {
     const tags: Record<string, string> = { [TAGS.label]: request.label };
     if (request.caller != null) tags[TAGS.caller] = request.caller;
     if (this.shared) tags[TAGS.provider] = this.name;
+    const imageUser = request.prepared.image_user ?? undefined;
+    const taken = Buffer.byteLength(Object.entries(tags).flat().join(""));
+    const room = TAG_BYTES - taken - TAGS.imageUser.length;
+    const imageUserValue = imageUserTag(imageUser, room);
+    if (imageUserValue !== undefined) tags[TAGS.imageUser] = imageUserValue;
     return this.using(credential, async (client) => {
       const app = await this.app(client);
       let image;
@@ -540,11 +567,15 @@ class Modal implements Provider {
           ...this.row(sandbox.sandboxId, undefined),
           label: request.label,
           ...(request.caller != null && { caller: request.caller }),
+          ...(imageUser !== undefined && { image_user: imageUser }),
         },
       };
     });
   }
 
+  /** Starts the agent, as root: "Modal containers always run as root (uid 0).
+   * The `USER` instruction is ignored"
+   * (https://modal.com/docs/guide/existing-images). */
   private async ensureAgent(sandbox: Sandbox) {
     const process = await call(() =>
       sandbox.exec(AGENT_START, {
@@ -586,10 +617,12 @@ class Modal implements Provider {
     const { exit, tags } = observed;
     const label = tags[TAGS.label];
     const caller = tags[TAGS.caller];
+    const imageUser = taggedImageUser(tags[TAGS.imageUser]);
     return {
       ...row,
       ...(label !== undefined && { label }),
       ...(caller !== undefined && { caller }),
+      ...(imageUser !== undefined && { image_user: imageUser }),
       state: exit === null ? { state: "running" } : { state: "gone" },
       vendor:
         exit === null

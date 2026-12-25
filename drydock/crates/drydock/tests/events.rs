@@ -110,6 +110,7 @@ fn provision(daemon: &Arc<Daemon>) -> tokio::task::JoinHandle<Result<Provisioned
         platform: Platform::new("linux", "amd64"),
         image_digest: "image".into(),
         tools_digest: "tools".into(),
+        image_user: None,
     };
     let request = ProvisionRequest {
         caller: None,

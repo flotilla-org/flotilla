@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { modalModule, resources, TAGS } from "../dist/modal/index.js";
 import { AGENT_TOKEN, CREDENTIAL, StandIn } from "./support/modal.ts";
+import { image, Registries } from "./support/namespace.ts";
 import type { Provider, Types } from "../src/provider.ts";
 
 const MiB = 1024 ** 2;
@@ -14,7 +15,11 @@ async function setup(
   ownership?: Types["Ownership"],
 ) {
   const standIn = new StandIn();
-  const module = modalModule(() => standIn.client() as any);
+  const registries = new Registries();
+  const module = modalModule(
+    () => standIn.client() as any,
+    registries.fetch as any,
+  );
   const signal = new AbortController().signal;
   const provider: Provider = await module.configure(
     "modal",
@@ -25,6 +30,7 @@ async function setup(
   const provision = (
     label = "work",
     egress: Types["EgressRequest"] = { mode: "open" },
+    prepared: Partial<Types["Prepared"]> = {},
   ) =>
     provider.provision(
       {
@@ -37,11 +43,21 @@ async function setup(
           platform: { os: "linux", architecture: "amd64" },
           image_digest: `198.51.100.1/base@${DIGEST}`,
           tools_digest: `198.51.100.1/tools@${DIGEST}`,
+          ...prepared,
         },
       },
       context,
     );
-  return { standIn, provider, context, provision };
+  const prepare = (image_digest: string) =>
+    provider.prepare(
+      {
+        size: SIZE,
+        image_digest,
+        tools_digest: `198.51.100.1/tools@${DIGEST}`,
+      },
+      context,
+    );
+  return { standIn, registries, provider, context, prepare, provision };
 }
 
 test("a requested disk is accepted and not applied", () => {
@@ -302,4 +318,41 @@ test("reach to an ended sandbox is refused in Modal's words", async () => {
     assert.match(e.detail.reason, /has already finished/);
     return true;
   });
+});
+
+// The user the image declares, read from its registry at prepare, is reported
+// at provision and, from the sandbox's tag, by every later read. An image that
+// cannot be read reports none, and Modal's limit on all of a sandbox's tags
+// is never passed for it.
+test("the image's declared user is reported and kept as a tag", async () => {
+  const { standIn, registries, provider, context, prepare, provision } =
+    await setup();
+  for (const [user, tag] of [
+    ["1000:1000", "1000:1000"],
+    ["", "_"],
+  ]) {
+    const declared = image(
+      registries,
+      "198.51.100.1",
+      "base",
+      `layer${tag}`,
+      false,
+      user,
+    );
+    const prepared = await prepare(declared);
+    const { environment } = await provision("work", undefined, prepared);
+    assert.equal(environment.image_user, user);
+    const { params } = standIn.rows.get(environment.id)!;
+    assert.equal(params.tags[TAGS.imageUser], tag);
+    const read = await provider.inspect(environment.id, context);
+    assert.equal(read.image_user, user);
+  }
+  const unread = await prepare(`198.51.100.1/base@${DIGEST}`);
+  assert.ok(!("image_user" in unread));
+  const unknown = await provision("work", undefined, unread);
+  assert.ok(!("image_user" in unknown.environment));
+  const long = "l".repeat(512 - "flotilla.labeldrydock.providermodal".length);
+  const full = await provision(long, undefined, { image_user: "" });
+  assert.equal(full.environment.image_user, "");
+  assert.ok(!(TAGS.imageUser in standIn.rows.get(full.environment.id)!.tags));
 });
