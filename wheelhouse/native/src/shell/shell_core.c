@@ -1441,7 +1441,7 @@ rd_view_drag_preview_is_live(CFG_Node *view)
 
 WH_VIEW_UI_FUNCTION_DEF(getting_started)
 {
-  (void)ctx;
+  uishell_ambient_draw(rd_window_state_from_cfg__existing(cfg_node_from_id(uishell_regs()->window)), dim_2f32(ctx->rect));
   Temp scratch = scratch_begin(0, 0);
   ui_set_next_flags(UI_BoxFlag_DefaultFocusNav);
   UI_Focus(UI_FocusKind_On) UI_WidthFill UI_HeightFill UI_NamedColumn(str8_lit("empty_view"))
@@ -6956,6 +6956,11 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
             }
             uishell_placement_annotate_view(view_container_box, selected_tab, UI_AnnotationFlag_Selected|(panel_has_keys ? UI_AnnotationFlag_Focused : 0));
             
+            UI_Parent(view_container_box) if(rd_view_address_is_nil(selected_tab) && panel->parent == &rd_nil_panel_node)
+            {
+              uishell_ambient_draw(rd_window_state_from_cfg__existing(cfg_node_from_id(uishell_regs()->window)), dim_2f32(view_rect));
+            }
+
             //- rjf: build empty view
             UI_Parent(view_container_box) if(rd_view_address_is_nil(selected_tab) && panel->parent != &rd_nil_panel_node)
             {
