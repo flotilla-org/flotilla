@@ -437,6 +437,7 @@ pub(super) async fn apply_host_heartbeat_with_credentials(
         );
     }
     conditions.extend(file_descriptor_pressure_condition());
+    conditions.extend((!profile.takes_crews).then(|| crews_closed_condition(&profile.display_name)));
     conditions.extend(daemon.generation_conditions().await);
     if let Some(condition) = daemon_forgejo_credential_condition(daemon, namespace).await {
         conditions.push(condition);
@@ -468,6 +469,20 @@ pub(super) async fn apply_host_heartbeat_with_credentials(
         .map_err(|err| err.to_string())?;
     memory.published = Some(report);
     Ok(())
+}
+
+/// Every home's admission reads this to say why the host's own kinds are not there.
+fn crews_closed_condition(host: &str) -> HostCondition {
+    HostCondition::builder()
+        .condition_type(flotilla_resources::CREWS_CLOSED_CONDITION_TYPE)
+        .value(ConditionValue::True)
+        .reason("TakesNoCrews")
+        .message(format!("host `{host}` takes no crews of its own: its daemon.toml sets `takes_crews = false`"))
+        .observed_at(flotilla_resources::clock::now())
+        .blocks_readiness(false)
+        // Closing a host to crews leaves what it observes as it was.
+        .blocks_forge_observation(false)
+        .build()
 }
 
 /// Whether the host's credentials changed for the better: it holds one that `published`, its stored

@@ -2993,8 +2993,19 @@ impl AdmissionReadContext<'_> {
         .into_iter()
         .filter(|kind| !is_prepared_snapshot(&kind.metadata.labels, PLACEMENT_SNAPSHOT_KIND))
         .collect::<Vec<_>>();
+        let hosts = home_copy_wins_by_name(
+            self.kinds
+                .hosts
+                .query(namespace, &StoreQuery { include_replicas: true, ..Default::default() })
+                .await
+                .map_err(|error| error.to_string())?,
+        );
+        let mut rejected = crate::support::closed_host_refusals(&hosts, &kinds);
         if purpose == PlacementPurpose::Routing {
             if let Some(pin) = pin {
+                if let Some(closed) = rejected.iter().find(|refusal| refusal.kind == pin) {
+                    return Err(format!("fulfilment kind `{pin}` is not offered: {}", closed.reason));
+                }
                 let kind = kinds.into_iter().find(|kind| kind.metadata.name == pin);
                 let Some(kind) = kind else { return Err(self.kind_not_found(pin).await?) };
                 return Ok((PlacementResolution::selected(kind), Vec::new()));
@@ -3003,22 +3014,15 @@ impl AdmissionReadContext<'_> {
                 return Ok((PlacementResolution::none(), Vec::new()));
             }
         }
-        if kinds.is_empty() {
+        if kinds.is_empty() && rejected.is_empty() {
             unreadable::none(self.kinds.fulfilment_kinds.unreadable().await.map_err(|error| error.to_string())?)?;
             return Err(match needs.iter().next() {
                 Some(need) => format!("no fulfilment kind covers role need `{need}`"),
                 None => "no fulfilment kind is registered".to_string(),
             });
         }
-        let hosts = home_copy_wins_by_name(
-            self.kinds
-                .hosts
-                .query(namespace, &StoreQuery { include_replicas: true, ..Default::default() })
-                .await
-                .map_err(|error| error.to_string())?,
-        );
         if let Some(pin) = pin {
-            if !kinds.iter().any(|kind| kind.metadata.name == pin) {
+            if !kinds.iter().any(|kind| kind.metadata.name == pin) && !rejected.iter().any(|refusal| refusal.kind == pin) {
                 return Err(self.kind_not_found(pin).await?);
             }
         }
@@ -3026,7 +3030,6 @@ impl AdmissionReadContext<'_> {
         let refused_clones =
             if purpose == PlacementPurpose::Admission { self.refused_clones(repositories, workflow).await? } else { BTreeMap::new() };
         let mut candidates = Vec::new();
-        let mut rejected = Vec::new();
         let composed_images = tokio::sync::OnceCell::new();
         let declarations = self.runtime.discovery.account_declarations();
         for mut kind in kinds {

@@ -4,6 +4,7 @@ mod aggregator;
 mod branch_freshness;
 mod branch_lookup;
 mod clone_refusals;
+mod closed_hosts;
 mod composed_vessels;
 mod conversations;
 mod convoy_create_cli;

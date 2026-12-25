@@ -322,6 +322,7 @@ impl DaemonRuntime {
             result_phase("probe_local_provider_registry", probe_local_provider_registry(&daemon, &config, drydock)).await?;
         let mut profile = result_phase("build_local_profile", build_local_profile(&daemon, &local_registry)).await?;
         profile.max_vessels = daemon_config.max_vessels;
+        profile.takes_crews = daemon_config.takes_crews;
         let host_direct_environment_name = host_direct_environment_name(&profile.host_id);
         // Shim `checkout-archive-folder-sweep` (#5094): where older builds archived checkout work.
         let mut archive_roots = vec![CheckoutArchiveRoot {
