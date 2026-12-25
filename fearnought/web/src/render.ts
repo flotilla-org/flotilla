@@ -53,7 +53,7 @@ function make<K extends keyof HTMLElementTagNameMap>(tag: K, className = "", tex
 
 const FOLLOWING = 4; // Node.DOCUMENT_POSITION_FOLLOWING: Node here is the wasm side's.
 
-const color = (name: string) => (name.startsWith("#") ? name : `var(--fearnought-${name})`);
+const color = (name: string) => (name.startsWith("#") ? name : `var(--_${name})`);
 
 const sameStyle = (a: Run, b: Run) =>
   a.at === b.at &&

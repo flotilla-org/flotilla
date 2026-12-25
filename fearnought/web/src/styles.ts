@@ -25,7 +25,7 @@ const CSS_TEXT = `
     --_gap: var(--fearnought-gap, 0.75em);
     --_radius: var(--fearnought-radius, 8px);
     --_mono: var(--fearnought-mono-font, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
-    ${ANSI.map(([light, dark], i) => `--fearnought-ansi-${i}: light-dark(${light}, ${dark});`).join("\n    ")}
+    ${ANSI.map(([light, dark], i) => `--_ansi-${i}: var(--fearnought-ansi-${i}, light-dark(${light}, ${dark}));`).join("\n    ")}
     position: relative;
     display: flex;
     flex-direction: column;

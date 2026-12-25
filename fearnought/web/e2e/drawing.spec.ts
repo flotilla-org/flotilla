@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { drawn, open, scroller, scrollTo } from "./demo";
+import { command, drawn, HELLO, open, scroller, scrollTo, show } from "./demo";
 
 test.use({ viewport: { width: 900, height: 1800 } });
 
@@ -79,4 +79,21 @@ test("destroy takes everything off the page", async ({ page }) => {
   await open(page, "long");
   await page.evaluate(() => window.demo.widget()!.destroy());
   await expect(page.locator("main > *")).toHaveCount(0);
+});
+
+test("terminal output has the host's colours, and swaps them in reverse video", async ({ page }) => {
+  await open(page, "tools", "&theme=light");
+  await show(page, [HELLO, ...command("paint", 1, "\x1b[31mred\x1b[0m \x1b[32mgreen\x1b[0m \x1b[7mreversed\x1b[0m")]);
+  await page.getByRole("button", { name: /paint/ }).click();
+  const color = (text: string, property: string) =>
+    page.getByText(text, { exact: true }).evaluate((el, property) => getComputedStyle(el).getPropertyValue(property), property);
+  expect(await color("red", "color")).toBe("rgb(207, 34, 46)");
+  const [text, background] = await page
+    .locator(".fearnought")
+    .evaluate((el) => [getComputedStyle(el).color, getComputedStyle(el).backgroundColor]);
+  expect([await color("reversed", "color"), await color("reversed", "background-color")]).toEqual([background, text]);
+
+  await page.evaluate(() => document.documentElement.style.setProperty("--fearnought-ansi-1", "rgb(1, 2, 3)"));
+  expect(await color("red", "color")).toBe("rgb(1, 2, 3)");
+  expect(await color("green", "color")).toBe("rgb(17, 99, 41)");
 });
