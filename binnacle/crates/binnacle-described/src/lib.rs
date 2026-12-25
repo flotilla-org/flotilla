@@ -15,11 +15,13 @@
 mod about;
 mod answer;
 mod clause;
+mod event;
 mod facet;
 mod keys;
 mod layout;
 mod listing;
 mod message;
+mod pace;
 mod percent;
 mod scope;
 mod source;
@@ -28,6 +30,7 @@ mod wire;
 
 pub use about::{About, Fill};
 pub use answer::{VerbAnswer, not_done, std_random};
+pub use event::{Event, Unserved};
 pub use facet::{Endpoint, Facet, Relation};
 pub use listing::{ListedKind, Listing};
 pub use message::{
@@ -35,6 +38,7 @@ pub use message::{
     Message, Row, RowsMessage, Schema, Subject, TableMessage, address_kind, decode_cbor_item,
     decode_json_line, encode_cbor_item, encode_json_line,
 };
+pub use pace::{Backoff, Follow, VERB_RETRIES, jitter};
 pub use percent::{decoded, encoded};
 pub use scope::{CommandRequest, HostRequest, ROW_CAP, Scope, VerbRequest, WatchRequest};
 pub use source::{

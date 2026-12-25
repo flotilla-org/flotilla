@@ -420,6 +420,21 @@ pub struct WebDescribed {
     decoder: Option<Decoder>,
 }
 
+/// For a host in the same wasm module, which serves the source itself.
+impl WebDescribed {
+    pub fn source_mut(&mut self) -> &mut DescribedSource {
+        &mut self.source
+    }
+
+    /// Takes `messages` as [`WebDescribed::feed`] takes a body's.
+    pub fn take(&mut self, messages: Vec<Message>) -> JsValue {
+        let mut fed = Fed::default();
+        messages.into_iter().for_each(|m| fed.take(Ok(m)));
+        fed.apply(&mut self.source);
+        fed.finish(&mut self.source, Vec::new())
+    }
+}
+
 #[wasm_bindgen]
 impl WebDescribed {
     /// The rows of `table` in `namespace`, narrowed by each of `wheres`, its
@@ -493,6 +508,12 @@ impl WebDescribed {
     /// the source's Facets and verbs: again after the verbs change.
     pub fn declare(&mut self, grid: &mut WebGrid) {
         self.source.declare(&mut grid.grid);
+    }
+
+    /// As `declare`, of the Row Actions alone.
+    #[wasm_bindgen(js_name = declareActions)]
+    pub fn declare_actions(&self, grid: &mut WebGrid) {
+        self.source.declare_actions(&mut grid.grid);
     }
 
     /// Answers the source's part of a `RowActionsRequested` for `rows`.

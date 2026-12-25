@@ -138,6 +138,7 @@ members = [
     "wheelhouse/crates/wheelhouse-suite",
     "wheelhouse/crates/wheelhouse-surface",
     "wheelhouse/crates/wheelhouse-tables",
+    "wheelhouse/crates/wheelhouse-tables-http",
     "wheelhouse/crates/wheelhouse-terminal",
     "wheelhouse/crates/wheelhouse-testkit",
     "wheelhouse/crates/wheelhouse-text",
@@ -171,7 +172,9 @@ binnacle-group = {path = "binnacle/crates/binnacle-group"}
 binnacle-layout = {path = "binnacle/crates/binnacle-layout"}
 binnacle-memory = {path = "binnacle/crates/binnacle-memory"}
 binnacle-ratatui = {path = "binnacle/crates/binnacle-ratatui"}
+binnacle-surface = {path = "binnacle/crates/binnacle-surface"}
 binnacle-testkit = {path = "binnacle/crates/binnacle-testkit"}
+binnacle-wasm = {path = "binnacle/crates/binnacle-wasm"}
 bitflags = {version = "2", default-features = false}
 block2 = "0.5"
 bon = "3"
@@ -502,6 +505,7 @@ wheelhouse-stream = {path = "wheelhouse/crates/wheelhouse-stream"}
 wheelhouse-surface = {path = "wheelhouse/crates/wheelhouse-surface"}
 wheelhouse-suite = {path = "wheelhouse/crates/wheelhouse-suite"}
 wheelhouse-tables = {path = "wheelhouse/crates/wheelhouse-tables"}
+wheelhouse-tables-http = {path = "wheelhouse/crates/wheelhouse-tables-http"}
 wheelhouse-terminal = {path = "wheelhouse/crates/wheelhouse-terminal"}
 wheelhouse-testkit = {path = "wheelhouse/crates/wheelhouse-testkit"}
 wheelhouse-text = {path = "wheelhouse/crates/wheelhouse-text"}

@@ -1,0 +1,16 @@
+[package]
+name = "binnacle-surface"
+version = "0.1.0"
+description = "A sans-IO client of flotillad's surface WebSocket: many Described Tables' watches on one connection"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/flotilla-org/binnacle"
+
+[dependencies]
+binnacle-described.workspace = true
+ciborium.workspace = true
+serde = {workspace = true, features = ["derive"]}
+
+[dev-dependencies]
+hegeltest.workspace = true
+binnacle-format.workspace = true

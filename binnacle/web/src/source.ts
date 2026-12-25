@@ -9,6 +9,7 @@ import { valueLabel } from "./labels";
 import type { RendererChoice } from "./renderer";
 import type { RowActionProvider } from "./rowitems";
 import type { SortDirection } from "./snapshot";
+import type { WebGrid } from "./wasm";
 
 export type MaybePromise<T> = T | Promise<T>;
 
@@ -613,8 +614,11 @@ export interface AxisMethods<Id, CrossId, FieldId = CrossId> {
    * by, so it is pinned before it comes into a Window.
    */
   grandTotal?: Id;
-  /** The axis's IDs are its Positions, so the widget keeps no Key Interner for it. */
-  identity?: "position";
+  /**
+   * The axis's IDs are its Positions, or the Grid's Keys themselves
+   * (`bigint`s never reused), so the widget keeps no Key Interner for it.
+   */
+  identity?: "position" | "key";
 }
 
 /**
@@ -624,6 +628,21 @@ export interface AxisMethods<Id, CrossId, FieldId = CrossId> {
  */
 export type AxisSource<Id, CrossId, FieldId = CrossId> = AxisMethods<Id, CrossId, FieldId> &
   ([Id] extends [Primitive] ? { idKey?: (id: Id) => Primitive } : { idKey: (id: Id) => Primitive });
+
+/**
+ * The Row Actions of a source that runs in wasm beside the Grid and tells it
+ * of them itself, marks included. Its rows' IDs are their Keys (`identity`
+ * `"key"`).
+ */
+export interface GridActions {
+  declare(grid: WebGrid): void;
+  /** Answers a `RowActionsRequested` for `rows`. */
+  answer(grid: WebGrid, rows: bigint[]): void;
+  /** Runs `action` on `rows`; `false` where it is not the source's. */
+  invoke(grid: WebGrid, action: string, rows: bigint[], values: Record<string, string | number | boolean>): boolean;
+  /** Hands the source the way to change the Grid at any other time; returns how to detach. */
+  attach(change: (act: (grid: WebGrid) => void) => void): () => void;
+}
 
 export interface TableSource<RowId, ColId, V = unknown> {
   rows: AxisSource<RowId, ColId>;
@@ -653,6 +672,8 @@ export interface TableSource<RowId, ColId, V = unknown> {
    * `GridOptions.onAction`.
    */
   actions?: RowActionProvider<RowId>;
+  /** Set, in place of `actions`, if the source gives the Grid its Row Actions itself. */
+  gridActions?: GridActions;
   /** Hands the source its sinks for Change Notices and news; returns how to detach. */
   attach?(sink: TableSink<RowId, ColId>): () => void;
 }

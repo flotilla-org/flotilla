@@ -13,7 +13,9 @@ export {
   type GroupingInfo,
   type HeaderClick,
   type MenuAt,
+  type Opened,
 } from "./widget";
+export type { FacetOpening, FacetSubject } from "./effects";
 export { createFilterBar, type FilterBar, type FilterBarOptions } from "./filterbar";
 export { createColumnMenu, type ColumnMenu } from "./columnmenu";
 export type {
@@ -58,6 +60,7 @@ export type {
   FailedRequest,
   FilterSpec,
   ListedValue,
+  GridActions,
   FindCount,
   FindMatch,
   FindMethods,

@@ -2,6 +2,7 @@
 //! many cells match, stepping visits each of them once in order and then
 //! wraps, every match stepped to is marked, and closing find clears it all.
 use binnacle_core::{Action, Axis, FindQuery, TextQuery, Viewport};
+use binnacle_format::Timestamp;
 use std::collections::HashSet;
 use std::time::Duration;
 use wheelhouse_tables::{Metrics, Stepped, Table};
@@ -103,7 +104,7 @@ fn the_count_follows_a_view_spec_and_new_rows() {
     let mut after = before;
     for _ in 0..200 {
         now += Duration::from_millis(250);
-        table.tick(&mut grid, now);
+        table.tick(&mut grid, now, Timestamp::from_unix_nanos(0));
         table.pump(&mut grid, |_| {});
         after = table.find_count().expect("find is open").total;
         if after != before {

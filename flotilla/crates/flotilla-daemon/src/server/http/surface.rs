@@ -1,7 +1,11 @@
 //! The surface WebSocket, `GET /v1/surface`: table and named-query subscriptions, the
 //! connection-owned requests and command progress, on one ordered channel per connection.
 //! Every subscription is a table read of [`TableSource`]; this module only carries it.
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+    time::Duration,
+};
 
 use axum::{
     extract::{Request, State},
@@ -48,7 +52,7 @@ pub(super) const WRITE_LIMIT: Duration = Duration::from_secs(10);
 pub(super) const OPEN_LIMIT: usize = 256;
 /// The server's own message types, beside the table messages.
 #[cfg(test)]
-pub(super) const SERVER_TYPES: &[&str] = &["hello", "error", "command_step", "command_outcome", "wait_fired"];
+pub(super) const SERVER_TYPES: &[&str] = &["hello", "ended", "error", "command_step", "command_outcome", "wait_fired"];
 /// Close code for a consumer whose send queue overflowed; it resumes by cursor.
 const OVERFLOW: u16 = 1013;
 const TOO_BIG: u16 = 1009;
@@ -140,6 +144,9 @@ struct Subscribe {
     conditions: Vec<String>,
     #[serde(default)]
     scope: Vec<String>,
+    /// Each variable `scope` and `where` may read, by name, as `bind.<variable>` gives it.
+    #[serde(default)]
+    bind: BTreeMap<String, String>,
     values: Option<Vec<String>>,
     sort: Option<Vec<String>>,
     columns: Option<Vec<String>>,
@@ -547,6 +554,7 @@ impl Connection {
             let mut params: Vec<(String, String)> = vec![("watch".into(), "true".into()), ("limit".into(), MAX_LIMIT.to_string())];
             params.extend(subscribe.scope.into_iter().map(|condition| ("scope".into(), condition)));
             params.extend(subscribe.conditions.into_iter().map(|condition| ("where".into(), condition)));
+            params.extend(subscribe.bind.into_iter().map(|(variable, value)| (format!("bind.{variable}"), value)));
             let lists = [("sort", subscribe.sort), ("columns", subscribe.columns), ("values", subscribe.values)];
             params.extend(lists.into_iter().filter_map(|(name, list)| Some((name.to_owned(), list?.join(",")))));
             params.extend(subscribe.namespace.map(|namespace| ("namespace".to_owned(), namespace)));
@@ -554,7 +562,9 @@ impl Connection {
             let query = Query::parse(&source.ordered(params), &description.table)?;
             let resume = subscribe.cursor.map(|cursor| Resume { incarnation: cursor.incarnation, sequence: cursor.sequence });
             let messages = source.messages(description, query, resume).await?;
-            Ok(messages.map(body_of).boxed())
+            // A watch can end for good while the connection lives; a client told nothing would wait for ever.
+            let ended = futures::stream::once(async { json!({"type": "ended"}) });
+            Ok(messages.map(body_of).chain(ended).boxed())
         });
         Ok((query, work))
     }

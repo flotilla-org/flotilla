@@ -4759,16 +4759,22 @@ rust_library(
         "--check-cfg=cfg(feature,values())",
     ],
     deps = [
-        "//rigging:rigging-paths",
-        "//rigging:rigging-process",
         "//third-party:serde",
         "//third-party:sha2",
     ] + select({
         "prelude//os:macos": [
+            "//rigging:rigging-paths",
+            "//rigging:rigging-process",
             "//third-party:libc",
         ],
-        "prelude//os:windows": [],
+        "prelude//os:windows": [
+            "//rigging:rigging-paths",
+            "//rigging:rigging-process",
+        ],
+        "prelude//os:none": [],
         "DEFAULT": [
+            "//rigging:rigging-paths",
+            "//rigging:rigging-process",
             "//third-party:libc",
         ],
     }),
@@ -4808,18 +4814,24 @@ rust_test(
         "--check-cfg=cfg(feature,values())",
     ],
     deps = [
-        "//rigging:rigging-paths",
-        "//rigging:rigging-process",
         "//third-party:hegeltest",
         "//third-party:serde",
         "//third-party:serde_json",
         "//third-party:sha2",
     ] + select({
         "prelude//os:macos": [
+            "//rigging:rigging-paths",
+            "//rigging:rigging-process",
             "//third-party:libc",
         ],
-        "prelude//os:windows": [],
+        "prelude//os:windows": [
+            "//rigging:rigging-paths",
+            "//rigging:rigging-process",
+        ],
+        "prelude//os:none": [],
         "DEFAULT": [
+            "//rigging:rigging-paths",
+            "//rigging:rigging-process",
             "//third-party:libc",
         ],
     }),

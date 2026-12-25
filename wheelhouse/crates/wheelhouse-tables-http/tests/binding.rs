@@ -4,6 +4,7 @@
 //! connection to the Binding's Local Endpoint to the fake, as a Binding
 //! does. On Unix the endpoints are sockets; on Windows, named pipes.
 
+#[path = "../../wheelhouse-tables/tests/support/mod.rs"]
 mod support;
 
 use std::path::PathBuf;
@@ -23,7 +24,8 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{broadcast, oneshot};
 use wheelhouse_core::sidebar::{Action, HostEffect};
 use wheelhouse_core::{EntityRef, Sidebar};
-use wheelhouse_tables::{Answer, Binding, Provider, Standing, Subject, Tender, Ticket};
+use wheelhouse_tables::{Answer, Standing, Subject, Ticket};
+use wheelhouse_tables_http::{Binding, ServedProvider, Tender};
 
 const PUBLICATION: &str = "tender/ab12:flotilla/http";
 
@@ -270,7 +272,7 @@ fn tcp(fake: &Running) -> std::net::SocketAddr {
 struct Remote {
     fake: Running,
     tender: FakeTender,
-    provider: Provider,
+    provider: ServedProvider,
     sidebar: Sidebar,
     woken: Receiver<()>,
 }
@@ -294,7 +296,7 @@ impl Remote {
         assert!(matches!(binding.endpoint, Endpoint::Unix(_) | Endpoint::Pipe(_)));
         let (wake, woken) = channel();
         let wake = Mutex::new(wake);
-        let provider = Provider::through(
+        let provider = ServedProvider::through(
             binding,
             Box::new(move || {
                 let _ = wake.lock().unwrap().send(());

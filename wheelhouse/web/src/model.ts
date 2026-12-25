@@ -1,9 +1,6 @@
 // The page's model of the sidebar, built only from the core's deltas
 // (docs/design/change-stream.md): sections in order, each with its nodes by
-// key and its child lists by parent key ("" for the section's own). Each
-// delta is applied whole, inside one store update, so nothing renders a
-// half-applied change.
-import { createStore, produce, reconcile } from "solid-js/store";
+// key and its child lists by parent key ("" for the section's own).
 import type { ActivationError, Delta, ListOp, Node, Section, Variable, View } from "./core/wheelhouse_wasm";
 
 export interface SectionModel {
@@ -20,6 +17,8 @@ export interface Model {
   diagnostics: string[];
   errors: ActivationError[];
 }
+
+export const emptyModel = (): Model => ({ generation: 0, order: [], sections: {}, variables: [], diagnostics: [], errors: [] });
 
 function applyList(list: string[], ops: ListOp[]) {
   for (const op of ops) {
@@ -81,19 +80,6 @@ export function applyDelta(model: Model, delta: Delta) {
     }
   }
   model.generation = delta.generation;
-}
-
-const empty = (): Model => ({ generation: 0, order: [], sections: {}, variables: [], diagnostics: [], errors: [] });
-
-/// The model, a delta's whole application to it, and its reset to the
-/// initial model, to follow again from a new subscription's first delta.
-export function createModel() {
-  const [model, setModel] = createStore<Model>(empty());
-  return {
-    model,
-    apply: (delta: Delta) => setModel(produce((m) => applyDelta(m, delta))),
-    reset: () => setModel(reconcile(empty())),
-  };
 }
 
 /// The model in the shape of the core's View, to compare with a fresh one.

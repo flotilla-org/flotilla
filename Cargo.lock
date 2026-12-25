@@ -803,6 +803,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "binnacle-surface"
+version = "0.1.0"
+dependencies = [
+ "binnacle-described",
+ "binnacle-format",
+ "ciborium",
+ "hegeltest 0.49.2",
+ "serde",
+]
+
+[[package]]
 name = "binnacle-testkit"
 version = "0.1.0"
 dependencies = [
@@ -11814,6 +11825,7 @@ dependencies = [
  "wheelhouse-rich-text",
  "wheelhouse-suite",
  "wheelhouse-tables",
+ "wheelhouse-tables-http",
  "wheelhouse-testkit",
  "wheelhouse-text",
 ]
@@ -11910,21 +11922,35 @@ version = "0.1.0"
 dependencies = [
  "binnacle-core",
  "binnacle-described",
- "binnacle-described-http",
  "binnacle-format",
  "binnacle-group",
  "binnacle-layout",
  "binnacle-memory",
+ "hegeltest 0.49.2",
+ "rigging-verbs",
+ "serde_json",
+ "tender-types",
+ "wheelhouse-core",
+]
+
+[[package]]
+name = "wheelhouse-tables-http"
+version = "0.1.0"
+dependencies = [
+ "binnacle-core",
+ "binnacle-described",
+ "binnacle-described-http",
+ "binnacle-format",
  "binnacle-testkit",
  "hegeltest 0.49.2",
  "http-body-util",
  "hyper",
  "hyper-util",
- "rigging-verbs",
  "serde_json",
  "tender-types",
  "tokio",
  "wheelhouse-core",
+ "wheelhouse-tables",
 ]
 
 [[package]]
@@ -11977,12 +12003,20 @@ dependencies = [
 name = "wheelhouse-wasm"
 version = "0.1.0"
 dependencies = [
+ "binnacle-core",
+ "binnacle-described",
+ "binnacle-format",
+ "binnacle-surface",
+ "binnacle-wasm",
+ "ciborium",
  "hegeltest 0.49.2",
+ "js-sys",
  "serde",
  "serde_json",
  "tsify",
  "wasm-bindgen",
  "wheelhouse-core",
+ "wheelhouse-tables",
  "wheelhouse-testkit",
 ]
 

@@ -10,7 +10,8 @@ use binnacle_testkit::fake_tables::{FakeTable, FakeTables, Running, Step};
 use std::path::PathBuf;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
-use wheelhouse_tables::{Link, Metrics, Table};
+use wheelhouse_tables::Metrics;
+use wheelhouse_tables_http::{ServedLink, ServedTable};
 
 const METRICS: Metrics = Metrics { line: 20.0, digit: 8.0 };
 const WAIT: Duration = Duration::from_secs(10);
@@ -20,23 +21,23 @@ fn fake() -> Running {
     FakeTables::new().table(FakeTable::generated("crews", 10)).start().expect("the fake starts")
 }
 
-fn link(fake: &Running, table: &str) -> Link {
+fn link(fake: &Running, table: &str) -> ServedLink {
     let url = format!("{}/tables/{table}?namespace=flotilla", fake.url().expect("a TCP fake"));
-    Link::parse(&url).expect("the link parses")
+    ServedLink::parse(&url).expect("the link parses")
 }
 
 /// A table open on `link`, and how often it woke its host.
 struct Host {
-    table: Table,
+    table: ServedTable,
     grid: binnacle_core::Grid,
     woken: mpsc::Receiver<()>,
 }
 
 impl Host {
-    fn open(link: &Link) -> Host {
+    fn open(link: &ServedLink) -> Host {
         let (wake, woken) = mpsc::channel();
         let wake = std::sync::Mutex::new(wake);
-        let (table, grid) = Table::open_described(
+        let (table, grid) = ServedTable::open(
             link,
             METRICS,
             0,
@@ -334,8 +335,9 @@ fn a_link_parses_back_to_what_wrote_it(tc: hegel::TestCase) {
     let table = tc.draw(text().filter(|t: &String| !t.contains('/')));
     let namespace = tc.draw(gs::optional(text()));
     let wheres = tc.draw(gs::vecs(text()).max_size(3));
-    let link = Link::parse(&written(&endpoint, &table, namespace.as_deref(), &wheres)).expect("parses");
-    assert_eq!(link.endpoint, endpoint);
+    let ServedLink { endpoint: read, link } =
+        ServedLink::parse(&written(&endpoint, &table, namespace.as_deref(), &wheres)).expect("parses");
+    assert_eq!(read, endpoint);
     assert_eq!(link.table, table);
     assert_eq!(link.namespace, namespace.unwrap_or_else(|| "default".into()));
     assert_eq!(link.wheres, wheres);
@@ -356,13 +358,13 @@ fn what_is_no_table_link_parses_to_nothing() {
         "http://host/tables/%ff",
         "http://host/tables/crews?where=%e2%82",
     ] {
-        assert_eq!(Link::parse(text), None, "{text}");
+        assert_eq!(ServedLink::parse(text), None, "{text}");
     }
 }
 
 #[test]
 fn a_plus_in_a_query_is_a_space_and_an_escaped_one_is_a_plus() {
-    let link = Link::parse("http://host/tables/crews?where=a+%3E+1&where=b%2Bc").expect("parses");
+    let link = ServedLink::parse("http://host/tables/crews?where=a+%3E+1&where=b%2Bc").expect("parses").link;
     assert_eq!(link.wheres, ["a > 1", "b+c"]);
 }
 
