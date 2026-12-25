@@ -4,7 +4,8 @@
 //! through a daemon's resource socket, so a stopped host's store is opened by a daemon composed
 //! as the candidate composes one, over a copy of the store, with none of the controllers that
 //! make a running daemon act on the host. The copy keeps the real store as the roll finds it:
-//! opening a store migrates it, and the first start does that to the real one.
+//! an earlier build's store is moved to the log as the first start moves the real one, and every
+//! kept snapshot and entry is read.
 
 use std::{
     path::{Path, PathBuf},
@@ -21,12 +22,13 @@ use flotilla_paths::path_context::DaemonHostPath;
 use flotilla_protocol::HostName;
 use tokio::{net::UnixListener, task::JoinHandle};
 
-use crate::server::serve_local_http;
+use crate::{server::serve_local_http, store_inspection::StoreInspection};
 
 /// A copy of a stopped host's engine store, opened by a daemon that serves its resource API on
 /// [`StoppedStore::socket`] until this is dropped.
 pub struct StoppedStore {
     socket: PathBuf,
+    read: String,
     _daemon: Arc<InProcessDaemon>,
     serving: JoinHandle<()>,
     followers: Vec<JoinHandle<()>>,
@@ -40,19 +42,19 @@ impl StoppedStore {
     /// first start begins empty.
     pub async fn open(config: &ConfigStore, observation_roots: Vec<PathBuf>) -> Result<Option<Self>, String> {
         let state_dir = config.state_dir().as_path();
-        let engine = state_dir.join(decided::ENGINE_STORE);
-        if !engine.exists() {
-            return Ok(None);
-        }
+        // The candidate's start moves an earlier build's store, so the copy is of whichever is here.
+        let files = [decided::ENGINE_STORE, decided::EARLIER_ENGINE_STORE].map(|name| state_dir.join(name));
+        let Some(engine) = files.iter().find(|file| file.exists()) else { return Ok(None) };
         let copy =
             tempfile::Builder::new().prefix("flotilla-validate-").tempdir().map_err(|error| format!("create the store copy: {error}"))?;
         let copied_state = copy.path().join("state");
         std::fs::create_dir_all(&copied_state).map_err(|error| format!("create {}: {error}", copied_state.display()))?;
-        for suffix in ["", "-wal"] {
-            let from = PathBuf::from(format!("{}{suffix}", engine.display()));
-            if suffix.is_empty() || from.exists() {
-                let to = copied_state.join(format!("{}{suffix}", decided::ENGINE_STORE));
-                std::fs::copy(&from, &to).map_err(|error| format!("copy {}: {error}", from.display()))?;
+        for file in files.iter().filter(|file| file.exists()) {
+            for suffix in ["", "-wal"] {
+                let from = PathBuf::from(format!("{}{suffix}", file.display()));
+                if let Some(name) = from.file_name().filter(|_| from.exists()) {
+                    std::fs::copy(&from, copied_state.join(name)).map_err(|error| format!("copy {}: {error}", from.display()))?;
+                }
             }
         }
         let daemon_config = config.load_daemon_config()?;
@@ -81,6 +83,8 @@ impl StoppedStore {
         )
         .await
         .map_err(|error| format!("open a copy of {}: {error}", engine.display()))?;
+        // The start decoded each log's newest snapshot and what follows it; the rest is read too.
+        let read = StoreInspection::open(&copied_state)?.check().map_err(|error| format!("a copy of {}: {error}", engine.display()))?;
 
         let followers =
             crate::runtime::open_engine_reads(&daemon).await.map_err(|error| format!("read a copy of {}: {error}", engine.display()))?;
@@ -88,7 +92,12 @@ impl StoppedStore {
         let socket = copy.path().join("resources.sock");
         let listener = UnixListener::bind(&socket).map_err(|error| format!("bind {}: {error}", socket.display()))?;
         let serving = tokio::spawn(serve_resource_socket(listener, Arc::clone(&daemon)));
-        Ok(Some(Self { socket, _daemon: daemon, serving, followers, _copy: copy }))
+        Ok(Some(Self { socket, read, _daemon: daemon, serving, followers, _copy: copy }))
+    }
+
+    /// How much of the log this build read, beside the records.
+    pub fn read(&self) -> &str {
+        &self.read
     }
 
     /// The socket the copy's resource API is served on.

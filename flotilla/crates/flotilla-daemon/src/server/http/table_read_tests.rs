@@ -20,12 +20,15 @@ use flotilla_schema_sqlite_testkit::{
 };
 use hegel::{generators as gs, TestCase};
 use rigging_condition::{Checked, Condition, Field, Literal, Operand, Relop, Values};
+use rusqlite::Connection;
 use serde_json::Value;
 use std::{collections::BTreeSet, future::Future, sync::Arc};
 
 /// A decided store of `registry` at the fixtures' home, as `fill` wrote it, served as tables.
 struct Served {
     service: Arc<Service>,
+    /// What the store holds, as kind tables, which nothing under test reads.
+    tables: std::path::PathBuf,
     _directory: tempfile::TempDir,
 }
 
@@ -38,7 +41,14 @@ fn served(registry: KindRegistry, fill: impl FnOnce(&mut Store)) -> Served {
             Ok(())
         })
         .expect("fill");
-    Served { service, _directory: directory }
+    let tables = directory.path().join("kind-tables.db");
+    service
+        .with_reader(|store| {
+            fixtures::write_kind_tables(store, || Connection::open(&tables).expect("SQLite"));
+            Ok(())
+        })
+        .expect("the kind tables");
+    Served { service, tables, _directory: directory }
 }
 
 impl Served {
@@ -59,7 +69,7 @@ impl Served {
         })
     }
 
-    /// The cells of `column` in an independent reading of storage: the table's readable view,
+    /// The cells of `column` in an independent reading: the readable view of the table SQLite keeps,
     /// which names codes through the `codes` table, or for the log, `log_view` with `cause` named
     /// by the log's declared vocabulary. `None` for an inherited key column, which the view leaves
     /// coded. A withdrawn row is no row of the read, and nor is a row of a record whose `root` row
@@ -91,14 +101,10 @@ impl Served {
                 format!("SELECT \"{column}\" FROM \"{}_view\" WHERE 1{kept}{live}", stored.name)
             }
         };
-        let cells = self
-            .service
-            .with_reader(|store| {
-                let mut statement = store.connection().prepare(&sql)?;
-                let cells = statement.query_map([], |row| row.get::<_, Option<String>>(0))?.collect::<Result<Vec<_>, _>>()?;
-                Ok(cells)
-            })
-            .expect("the oracle reads storage");
+        let conn = Connection::open(&self.tables).expect("the kind tables");
+        let mut statement = conn.prepare(&sql).expect("the oracle's read");
+        let cells = statement.query_map([], |row| row.get::<_, Option<String>>(0)).expect("the oracle reads");
+        let cells = cells.collect::<Result<Vec<_>, _>>().expect("the oracle's cells");
         let named = cells.into_iter().map(|cell| {
             let named = match (log, cell) {
                 (Some(cause), Some(code)) if column == "cause" => {

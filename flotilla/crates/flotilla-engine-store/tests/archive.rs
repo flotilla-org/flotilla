@@ -7,7 +7,7 @@ use flotilla_engine_store::{
     archive::{archived, bundle_key, ArchiveKinds, Archiver, Bundle, Due, Prepared, Stage, ARCHIVE_AFTER_MICROS, ARCHIVE_WRITER},
     registry, MessageLog,
 };
-use flotilla_schema::{Address, Cause, Identity, Kind, Timestamp};
+use flotilla_schema::{Address, Cause, Identity, Kind, NewChange, Timestamp};
 use flotilla_schema_sqlite::{
     stream::{self, Follower, Frame},
     Store, StoreHandle,
@@ -144,6 +144,14 @@ async fn a_dropped_message_ships_a_week_later_and_leaves_in_two_writes() {
     let floor = store.read().expect("read").resume_floor(HOME).expect("floor");
     assert!(floor <= cursor, "the follower's cursor is servable: floor {floor}, cursor {cursor}");
     assert!(!follow(&mut store, &mut follower, Some(cursor)), "the expunge is tailed");
+    // Its history goes once every snapshot kept is past its expunge: the second is a later one.
+    cursor = follower.read().expect("read").watermark(HOME).expect("watermark").home_seq;
+    [&mut *store, &mut follower].into_iter().for_each(|host| drop(host.snapshot_now().expect("a snapshot")));
+    let mut write = store.write().expect("write");
+    write.open_change(&NewChange::new("test", expunge_at)).expect("a later write");
+    write.commit().expect("commit");
+    assert!(!follow(&mut store, &mut follower, Some(cursor)), "the later write is tailed");
+    [&mut *store, &mut follower].into_iter().for_each(|host| drop(host.snapshot_now().expect("a snapshot")));
     for host in [&mut *store, &mut follower] {
         let mut read = host.read().expect("read");
         assert!(read.resolve(Resource::<Message>::CODE, &dropped, HOME).expect("resolve").is_none(), "expunged");

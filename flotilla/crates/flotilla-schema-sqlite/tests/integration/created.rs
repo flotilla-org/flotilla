@@ -2,8 +2,7 @@
 //! old creation time an import's create carries, held on its identity and read by `Read::created`.
 
 use flotilla_schema::{ChangeItem, CreatedAt, Edge, EdgeEvent, Identity, Kind, NewChange, State, Timestamp};
-use flotilla_schema_sqlite::{stream, ResourceId, Store, StoreError};
-use rusqlite::Connection;
+use flotilla_schema_sqlite::{stream, ResourceId, Store};
 
 use crate::fixtures::{
     registry, store,
@@ -16,7 +15,7 @@ const IMPORTED: CreatedAt = CreatedAt(100_123_456_789);
 
 /// A store homed at `home`.
 fn store_at(home: &str) -> Store {
-    Store::open(Connection::open_in_memory().expect("memory"), home, registry()).expect("store")
+    Store::in_memory(home, registry()).expect("store")
 }
 
 /// Streams `source`'s home to `target`: a snapshot when `after` is none, else the entries after it.
@@ -84,10 +83,10 @@ fn a_resource_reads_the_time_of_the_change_that_created_it() {
     assert_eq!(created(&mut store, again.id), widened(500), "a recreate is a new creation");
 }
 
-// Behaviour: an identity first written as a change's item, before its resource is created, has no
-// creation time; the resource's create then gives it that create's time.
+// Behaviour: a record a change names as an item before it is created is not held, so it has no
+// creation time to read; its create then gives it that create's time.
 #[test]
-fn a_referenced_identity_has_no_creation_time_until_its_create() {
+fn a_named_record_is_held_from_its_create() {
     let mut store = store();
     let named = Identity { kind: Dossier::CODE, name: "later".into(), home: LOCAL.into() };
     let mut write = store.write().expect("write");
@@ -95,16 +94,12 @@ fn a_referenced_identity_has_no_creation_time_until_its_create() {
         .insert("first", &Dossier::sample(0), &at(100).with_items([ChangeItem { record: named.clone(), revision: None }]))
         .expect("insert");
     write.commit().expect("commit");
-    let id = store.read().expect("read").resolve(Dossier::CODE, "later", LOCAL).expect("resolve").expect("the item's identity");
-    assert_eq!(created(&mut store, id), None, "named, not created");
-    let error = store.read().expect("read").creation_time(id).expect_err("a held object's creation time is never made up");
-    assert!(matches!(error, StoreError::NotCreated { identity } if identity == named), "names the record");
+    assert_eq!(store.read().expect("read").resolve(Dossier::CODE, "later", LOCAL).expect("resolve"), None, "named, not created");
 
     let mut write = store.write().expect("write");
     let stamp = write.insert("later", &Dossier::sample(0), &at(200)).expect("insert");
     write.commit().expect("commit");
-    assert_eq!(stamp.id, id);
-    assert_eq!(created(&mut store, id), widened(200));
+    assert_eq!(created(&mut store, stamp.id), widened(200));
 }
 
 // Behaviour (import): a create given an old creation time reads it to the nanosecond, whether its

@@ -82,25 +82,6 @@ pub fn convoy_registry() -> Result<KindRegistry, RegistryError> {
     Ok(kinds)
 }
 
-/// The tables of fields the engine no longer stores, each with its readable view.
-///
-/// - Shim `drop-convoy-quota-table`: the Convoy's quota, which admission always granted empty and
-///   nothing reads. Retires when no store holds the table.
-/// - Shim `drop-account-binding-candidate-tables` (#5047): an AccountBinding's candidates and
-///   exclusions, which only `convoy explain` displayed; the launch's decision document holds them
-///   now, with each candidate's odds. Retires when no store holds the tables.
-pub const RETIRED_TABLES: &[&str] = &["convoy_quota", "account_binding_candidates", "account_binding_exclusions"];
-
-/// Drops [`RETIRED_TABLES`], with their readable views, from an older store. Opening ignores a
-/// table no kind declares, and an older entry's rows for one are left out, so this only discards
-/// the retired rows. Run it before the store opens; on a store without them it changes nothing.
-#[doc(hidden)]
-pub fn drop_retired_tables(connection: &rusqlite::Connection) -> rusqlite::Result<()> {
-    let batch: String =
-        RETIRED_TABLES.iter().map(|table| format!("DROP VIEW IF EXISTS \"{table}_view\";\nDROP TABLE IF EXISTS \"{table}\";\n")).collect();
-    connection.execute_batch(&batch)
-}
-
 /// Registers the engine's crew kind (#3629 layer 6): Vessel, the
 /// placement lease, under its production code.
 pub fn register_crew(kinds: &mut KindRegistry) -> Result<(), RegistryError> {
@@ -142,13 +123,8 @@ where
     }
 }
 
-// A panicking write drops rusqlite's rollback-on-drop transaction and its
-// Pending overlay (IDs and watermarks). Shared caches contain only committed
-// IDs; a partially promoted commit leaves valid entries or cache misses. Reads
-// cache only committed IDs, and identity removal only invalidates cache entries.
-// No resource state is cached in Store, so there is nothing to rebuild here.
-// Recover as the provisioning home wrappers do above this log.
-fn lock_store(store: &StoreHandle) -> StoreGuard<'_> {
+// A write that panics leaves its draft behind it and nothing else, so there is nothing to rebuild.
+fn lock_store(store: &StoreHandle) -> StoreGuard {
     store.lock().unwrap_or_else(|poisoned| {
         let store = poisoned.into_inner();
         tracing::warn!(home = store.home(), "recovering poisoned decided-store lock");

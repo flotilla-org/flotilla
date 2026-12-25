@@ -210,8 +210,7 @@ async fn an_edge_on_a_moved_resource_is_refused_as_a_moved_read() {
 
 // Behaviour (#3755): a panic in one writer rolls back its rows and cached IDs;
 // another kind's home can then create and apply edges, and homes can reopen.
-// This deterministic scenario uses real in-memory SQLite and unwinds while the
-// shared mutex and a populated write transaction are both held.
+// This deterministic scenario unwinds while the turn to write and a populated write are both held.
 #[tokio::test]
 async fn poisoned_writer_does_not_take_down_other_homes() {
     let store = store();
@@ -227,7 +226,6 @@ async fn poisoned_writer_does_not_take_down_other_homes() {
         panic!("writer panicked before commit");
     }));
     assert!(panic.is_err());
-    assert!(store.is_poisoned());
 
     // The already-open Message home must survive another kind's writer panic.
     let message = name("after-panic");

@@ -19,19 +19,13 @@ fn open(home: &str, kinds: &KindRegistry) -> Arc<StoreHandle> {
 /// Applies every entry the home logged after `after` at the replica, each after its change, as the
 /// change stream does, and returns the last sequence applied.
 fn follow(home: &Arc<StoreHandle>, replica: &Arc<StoreHandle>, after: u64) -> u64 {
-    let (events, changes) = {
-        let mut home = home.lock().expect("home");
-        let mut read = home.read().expect("read");
-        let events = read.changes_since(HOME, after, 256).expect("changes");
-        let changes = read.changes_of(&events).expect("their changes");
-        (events, changes)
-    };
+    let mut home = home.lock().expect("home");
+    let events = home.read().expect("read").changes_since(HOME, after, 256).expect("changes");
     let mut replica = replica.lock().expect("replica");
     let mut write = replica.write().expect("write");
-    changes.iter().for_each(|change| write.record_change(change).expect("record change"));
     let mut last = after;
     for event in &events {
-        write.apply(event).expect("replica applies the home's entry");
+        flotilla_schema_sqlite_testkit::carry(&mut home, &mut write, event).expect("replica applies the home's entry");
         last = event.home_seq;
     }
     write.commit().expect("commit");
@@ -240,6 +234,7 @@ fn since_names_written_resources_and_expires_after_a_snapshot() {
     {
         let mut store = replica.lock().expect("replica");
         let mut write = store.write().expect("write");
+        write.reset_replica(HOME).expect("a full copy");
         write.restore(&snapshot).expect("restore");
         write.finish_snapshot(HOME, version).expect("cut");
         write.commit().expect("commit");

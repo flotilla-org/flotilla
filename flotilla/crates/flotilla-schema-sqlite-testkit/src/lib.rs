@@ -29,6 +29,7 @@ pub mod agent_session;
 pub mod awaiting_reply;
 pub mod convoy;
 pub mod engine;
+pub mod later_build;
 pub mod message;
 pub mod person;
 pub mod service;
@@ -37,13 +38,17 @@ pub mod terminal;
 pub mod ticket;
 pub mod vessel;
 
-use std::fmt::Debug;
+use std::{
+    fmt::Debug,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use chrono::{DateTime, Utc};
 use flotilla_schema::{
+    engine::{start_logs, EntryLog, PageLimit},
     Address, Edge, EdgeEvent, Event, Identity, Kind, KindCode, KindRegistry, NewChange, Position, Records, Ref, Timestamp,
 };
-use flotilla_schema_sqlite::{Store, Write};
+use flotilla_schema_sqlite::{Applied, SqliteState, Store, StoreError, StoreOptions, Write};
 pub use flotilla_state_machines::{
     machines::{
         agent_session::AgentSession, awaiting_reply::AwaitingReply, convoy::Convoy, message::Message, person::Person, service::Service,
@@ -52,7 +57,7 @@ pub use flotilla_state_machines::{
     Resource,
 };
 use hegel::{generators as gs, TestCase};
-use rusqlite::Connection;
+use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 
 pub use self::{
@@ -96,6 +101,15 @@ pub fn carry_changes(source: &mut Store, write: &mut Write<'_>, events: &[Event]
     }
 }
 
+/// Applies `event` in `write`, its change ahead of it, as a stream sends them: entries arrive in the
+/// order of their home's log.
+pub fn carry(source: &mut Store, write: &mut Write<'_>, event: &Event) -> Result<Applied, StoreError> {
+    for change in source.read()?.changes_of(std::slice::from_ref(event))? {
+        write.record_change(&change)?;
+    }
+    write.apply(event)
+}
+
 /// An edge event from `from` to `to`, with a drawn writer and time.
 pub fn event<L, E, A>(tc: &TestCase, edge: E, from: L, to: L, payload: Payload<A>) -> EdgeEvent<L, E, Payload<A>> {
     EdgeEvent { edge, from, to, at: timestamp(tc), arguments: payload }
@@ -132,8 +146,44 @@ pub fn registry() -> KindRegistry {
     registry
 }
 
+/// `store` closed and opened again by this build.
+pub fn restarted(store: Store) -> Store {
+    let home = store.home().to_owned();
+    store.restarted(&home, registry(), StoreOptions::default()).expect("the store opens again")
+}
+
+/// The kind tables a host's store was before the engine log, holding what `store` does.
+pub fn kind_tables(store: &Store) -> Connection {
+    static TABLES: AtomicU64 = AtomicU64::new(0);
+    // A name every connection to one database uses; it is there while any is open.
+    let name = format!("file:kind-tables-{}?mode=memory&cache=shared", TABLES.fetch_add(1, Ordering::Relaxed));
+    let tables = Connection::open(&name).expect("connection");
+    write_kind_tables(store, || Connection::open(&name).expect("connection"));
+    tables
+}
+
+/// Writes what `store` holds as a host's store was before the engine log: its records in their
+/// kind tables and its entries, through the state backend that keeps those, and when each other
+/// home was last heard.
+pub fn write_kind_tables(store: &Store, open: impl Fn() -> Connection) {
+    let mut state = SqliteState::open(open(), store.kinds().clone()).expect("the state opens");
+    start_logs(&**store.log(), &mut state, PageLimit::default()).expect("the log rebuilds");
+    drop(state);
+    let conn = open();
+    for info in store.log().logs().expect("logs") {
+        if let Some(at) = info.heard_at {
+            conn.execute("INSERT OR IGNORE INTO strings (domain, s) VALUES ('hm', ?1)", [&info.name]).expect("home");
+            conn.execute(
+                "INSERT INTO stream_watermark (home, home_seq, applied_through) SELECT id, ?2, ?3 FROM strings WHERE domain = 'hm' AND s = ?1",
+                params![info.name, info.next - 1, at.0],
+            )
+            .expect("watermark");
+        }
+    }
+}
+
 pub fn store() -> Store {
-    Store::open(Connection::open_in_memory().expect("in-memory database"), LOCAL, registry()).expect("open store")
+    Store::in_memory(LOCAL, registry()).expect("open store")
 }
 
 /// How a generator chooses each enum variant, option and collection size: drawn by Hegel, or

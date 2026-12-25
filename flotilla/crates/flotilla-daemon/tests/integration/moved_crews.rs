@@ -14,7 +14,9 @@ use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
 use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_CLOUD_FULFILMENT_KIND, DUMMY_FEEDER_FULFILMENT_KIND, DUMMY_FULFILMENT_KIND};
 use flotilla_environment::environment::dummy::AGENT_HELLO;
 use flotilla_protocol::{commands::CommandValue, table::Row, CommandAction};
-use flotilla_resources::{FleetDesignation, FleetDesignationSpec, FulfilmentKind, Host, Message, ResourceObject, FLEET_DESIGNATION_NAME};
+use flotilla_resources::{
+    FleetDesignation, FleetDesignationSpec, FulfilmentKind, Host, Message, ResourceObject, WorkflowTemplate, FLEET_DESIGNATION_NAME,
+};
 use futures::stream::BoxStream;
 use object_store::{
     memory::InMemory, path::Path, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta, ObjectStore, PutMultipartOptions,
@@ -22,11 +24,12 @@ use object_store::{
 };
 
 use crate::{
+    later_build::{later_build, Cell},
     lines, logged,
     message_delivery::operator_message,
     session_logs::shipped_log,
     standing_rolls::{Standing, FEEDER, TERMINAL},
-    unreadable_records::{ran_claude_code, rewrite, session_state, terminal_ended},
+    unreadable_records::{ran_claude_code, session_state, terminal_ended},
 };
 
 /// Longer than any wait here.
@@ -383,6 +386,26 @@ async fn with_session_state(daemon: TestDaemon, name: &str, state: &str) -> (Tes
     (stopped.start().await, was)
 }
 
+/// Waits until `there` holds all that `here`'s log has now. Each of a test's calls has a `mark` of
+/// its own.
+async fn followed(here: &TestDaemon, there: &TestDaemon, mark: u32) {
+    // The operator's write comes after everything there, and is what they can name.
+    here.apply::<WorkflowTemplate>("mark", CrewMix::Coder.workflow(mark)).await;
+    there.at_least(&here.written()).await;
+}
+
+/// `daemon`, with each record it has removed gone from its log too, which a follower that was
+/// behind then catches up with by a full copy: once two snapshots, all it keeps, are past it.
+async fn past_what_it_removed(mut daemon: TestDaemon) -> TestDaemon {
+    for mark in [1, 2] {
+        let (dir, stopped) = (daemon.config_dir(), daemon.stop().await);
+        later_build(&dir).snapshot();
+        daemon = stopped.start().await;
+        daemon.apply::<WorkflowTemplate>("mark", CrewMix::Coder.workflow(mark)).await;
+    }
+    daemon
+}
+
 /// The text of message `name`: its own, as no other message's is part of it.
 fn said(name: &str) -> String {
     format!("<{name}>")
@@ -669,7 +692,7 @@ async fn a_launch_that_took_a_message_up_is_kept_until_the_messages_host_has_rec
     let taken = |bytes: &[u8]| String::from_utf8_lossy(bytes).contains(&said("waiting"));
     shipped_log(&role.new, "claude-code", &thread_of(&moved), |generation| taken(&generation.bytes)).await;
     end_launch(&role.new, &role.convoy, &moved).await;
-    role.new = down_for_a_week(role.new).await;
+    role.new = past_what_it_removed(down_for_a_week(role.new).await).await;
     assert!(kept(&role.new, &moved).await, "{:?}", logged_of(&role.new, &moved).await);
 
     role.old.fleet = old.start().await;
@@ -724,6 +747,7 @@ async fn a_message_a_running_launch_took_up_last_is_known_to_a_host_that_catches
     tokio::time::sleep(Duration::from_secs(40 * 60)).await;
     assert_eq!(logged_of(&role.new, &running).await.last().map(String::as_str), Some("Receive"));
     assert_eq!(logged_of(&role.new, &removed).await, Vec::<String>::new(), "new has removed a record since old was up");
+    role.new = past_what_it_removed(role.new).await;
 
     role.old.fleet = old.start().await;
     assert_eq!(text(&role.settled("waiting").await, "receiver_id"), running);
@@ -768,18 +792,24 @@ async fn a_launch_kept_for_a_host_that_is_down_stays_while_the_fleets_homes_are_
     receipted(&role.new, &moved).await;
     end_launch(&role.new, &role.convoy, &moved).await;
 
-    let own = role.new.account_tender().identity().await.fingerprint.0;
-    let names_none = "DELETE FROM fleet_designation_homes;".to_owned();
-    // It would name `new` alone, but this build can't read a cache without its credentials.
-    let unreadable = format!(
-        "INSERT INTO fleet_designation_homes SELECT id, '{own}' FROM fleet_designation;
-         PRAGMA ignore_check_constraints = ON;
-         UPDATE fleet_designation SET image_cache_repository = 'registry.example.test/cache', image_cache_pull_credential = NULL;"
-    );
-    let missing = "DELETE FROM fleet_designation_homes; DELETE FROM fleet_designation;".to_owned();
-    for (list, what) in [(names_none, "names no homes"), (unreadable, "does not read"), (missing, "is not there")] {
+    for what in ["names no homes", "does not read", "is not there"] {
         let (dir, stopped) = (role.new.config_dir(), role.new.stop().await);
-        rewrite(&dir, &list);
+        let mut build = later_build(&dir);
+        for designation in build.records("fleet_designation") {
+            match what {
+                "names no homes" => build.empty(&designation, "fleet_designation_homes"),
+                // This build can't read a cache without its credentials.
+                "does not read" => {
+                    let cache = [
+                        ("image_cache_repository", Cell::Text("registry.example.test/cache")),
+                        ("image_cache_pull_credential", Cell::Null),
+                    ];
+                    build.write("fleet_designation", &designation, &cache);
+                }
+                _ => build.delete(&designation),
+            }
+        }
+        drop(build);
         role.new = stopped.start().await;
         tokio::time::sleep(Duration::from_secs(60)).await;
         assert!(kept(&role.new, &moved).await, "the list {what}: {:?}", logged_of(&role.new, &moved).await);
@@ -925,7 +955,7 @@ async fn an_earlier_launch_that_cannot_be_read_holds_up_its_own_crews_messages_a
 
     let ended;
     (role.old.fleet, ended) = with_session_state(role.old.fleet, &first, "zz").await;
-    (role.new, _) = with_session_state(role.new, &first, "zz").await;
+    followed(&role.old.fleet, &role.new, 1).await;
     role.tell_from(&role.new, "to-the-moved").await;
     let other = role.old.fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     launched(&role.old.fleet, &other, "").await;
@@ -935,12 +965,13 @@ async fn an_earlier_launch_that_cannot_be_read_holds_up_its_own_crews_messages_a
     role.undelivered("to-the-moved").await;
 
     (role.old.fleet, _) = with_session_state(role.old.fleet, &first, &ended).await;
-    (role.new, _) = with_session_state(role.new, &first, &ended).await;
+    followed(&role.old.fleet, &role.new, 2).await;
     role.received_once_by(&moved, &["to-the-moved"]).await;
 }
 
 // Behaviour: a host that can't read the ended launch of a crew moved off it still delivers its other
-// crews' messages, and what waits there for the moved crew is taken up at the other host, once.
+// crews' messages. What waits there for the moved crew is taken up at the other host, once, when a
+// build that reads the launch has run here: what this home's log says of it is all any host reads.
 #[tokio::test(start_paused = true)]
 async fn a_host_that_cannot_read_a_moved_crews_ended_launch_serves_its_other_crews() {
     let mut role = Move::ready(TERMINAL, LONG_TURNS).await;
@@ -949,7 +980,8 @@ async fn a_host_that_cannot_read_a_moved_crews_ended_launch_serves_its_other_cre
     role.roll().await;
     let new = role.new.stop().await;
     role.old.fleet.wait_logged("agent_session", &first, "Ended").await;
-    (role.old.fleet, _) = with_session_state(role.old.fleet, &first, "zz").await;
+    let ended;
+    (role.old.fleet, ended) = with_session_state(role.old.fleet, &first, "zz").await;
     let other = role.old.fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     launched(&role.old.fleet, &other, "").await;
     tell(&role.old.fleet, &other, "to-the-other", "Carry on.").await;
@@ -957,6 +989,7 @@ async fn a_host_that_cannot_read_a_moved_crews_ended_launch_serves_its_other_cre
     role.old.fleet.wait_row("the other crew's message received", "message", "", settled).await;
     assert_eq!(status(&role.old.fleet, "waiting").await.0, "Pending");
     role.new = new.start().await;
+    (role.old.fleet, _) = with_session_state(role.old.fleet, &first, &ended).await;
     let (moved, _) = role.launched(&role.new).await;
     role.received_once_by(&moved, &["waiting"]).await;
 }

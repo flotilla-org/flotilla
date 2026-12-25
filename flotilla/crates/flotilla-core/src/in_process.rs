@@ -3089,7 +3089,7 @@ impl InProcessDaemon {
         tokio::task::spawn_blocking(move || {
             service.with_store(|store| {
                 let mut write = store.write()?;
-                write.reset_replica(&home)?;
+                write.forget(&home)?;
                 write.commit()
             })
         })

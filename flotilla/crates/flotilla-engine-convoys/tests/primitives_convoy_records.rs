@@ -411,6 +411,18 @@ async fn a_replica_resumes_past_a_carried_end_and_an_expunge_takes_it() {
         })
         .expect("expunged at its home");
     resume("the expunge");
+    // They go once every snapshot kept is past the expunge; the second is a later one.
+    home_a.with_store(|store| store.snapshot_now()).expect("a snapshot");
+    home_b
+        .with_store(|store| {
+            let mut write = store.write()?;
+            write.open_change(&NewChange::new("test", Timestamp(6_000_000)))?;
+            write.commit()
+        })
+        .expect("a later write");
+    let cursor = home_a.watermark("home-b").expect("cursor").home_seq;
+    round(&home_b, Some(cursor), &home_a);
+    home_a.with_store(|store| store.snapshot_now()).expect("a snapshot");
     let held = home_a.with_store(|store| store.read()?.changes_since("home-b", 0, 1_000)).expect("the replica's log");
     assert!(held.iter().all(|event| event.home_seq != ended), "the carried end goes with the launch: {held:?}");
 }

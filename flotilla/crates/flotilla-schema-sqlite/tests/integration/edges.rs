@@ -12,7 +12,6 @@ use flotilla_schema::{
 };
 use flotilla_schema_sqlite::{Applied, ResourceId, Snapshot, Stamp, Store, StoreError};
 use hegel::{generators as gs, TestCase};
-use rusqlite::Connection;
 
 use crate::fixtures::{
     origin, registry, store,
@@ -30,17 +29,6 @@ fn snapshot(store: &mut Store, id: ResourceId) -> Snapshot {
 /// Rows of every table by key.
 fn by_key(snapshot: &Snapshot) -> Vec<BTreeMap<Vec<Value>, Vec<Value>>> {
     snapshot.rows.tables.iter().map(|rows| rows.iter().map(|Row { key, values }| (key.clone(), values.clone())).collect()).collect()
-}
-
-/// Rows of the shared `strings`, `resource_identity` and `objects` tables, which writes add to when a
-/// value names a new string or resource, or freezes new bytes (a roll's admission, #4957).
-fn interned(conn: &Connection) -> u64 {
-    conn.query_row(
-        "SELECT (SELECT count(*) FROM strings) + (SELECT count(*) FROM resource_identity) + (SELECT count(*) FROM objects)",
-        [],
-        |row| row.get(0),
-    )
-    .expect("count")
 }
 
 /// What one change of an effect addresses, in the kind's table numbering: the table, the row's full
@@ -118,18 +106,14 @@ fn touch(set: &TableSet, change: &Change, sequence: i64) -> Touch {
     }
 }
 
-/// Applies `edge` and returns the event it logged and the rows SQLite counted as written,
-/// excluding new `strings` and `resource_identity` rows.
-fn apply_counted<K: Kind>(store: &mut Store, current: Stamp, edge: Edge<K>) -> (Stamp, Event, u64) {
-    let before = (store.connection().total_changes(), interned(store.connection()));
+/// Applies `edge` and returns the event it logged.
+fn apply_edge<K: Kind>(store: &mut Store, current: Stamp, edge: Edge<K>) -> (Stamp, Event) {
     let mut write = store.write().expect("write");
     let stamp = write.apply_edge(current, edge.clone(), &flotilla_schema::NewChange::new("test", edge.at())).expect("edge");
     let mut changes = write.changes(current.id, current.version, 10).expect("changes");
     write.commit().expect("commit");
-    let conn = store.connection();
-    let written = conn.total_changes() - before.0 - (interned(conn) - before.1);
     assert_eq!(changes.len(), 1, "one entry per edge");
-    (stamp, changes.remove(0), written)
+    (stamp, changes.remove(0))
 }
 
 fn touches_only_declared_rows<K: Fixture>(tc: &TestCase) {
@@ -142,7 +126,7 @@ fn touches_only_declared_rows<K: Fixture>(tc: &TestCase) {
         let current = store.read().expect("read").load::<K>(stamp.id).expect("load").expect("present");
         let before = snapshot(&mut store, stamp.id);
         let Some((edge, _)) = current.value.edge(tc, Pick::Draw) else { return };
-        let (next, change, written) = apply_counted(&mut store, stamp, edge);
+        let (next, change) = apply_edge(&mut store, stamp, edge);
         let after = snapshot(&mut store, stamp.id);
         assert_eq!((change.home_seq, after.version), (next.version, next.version));
         let stamped = Value::Int(i64::try_from(next.version).expect("stored"));
@@ -151,7 +135,6 @@ fn touches_only_declared_rows<K: Fixture>(tc: &TestCase) {
         let (old, new) = (by_key(&before), by_key(&after));
         let (mut inserted, mut updated, mut deleted) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
         let mut set_rows: BTreeMap<(usize, Vec<Value>), Vec<Range<usize>>> = BTreeMap::new();
-        let (mut root_state_set, mut root_other_sets) = (false, 0);
         let sequence = i64::try_from(next.version).expect("stored");
         assert!(matches!(change.cause, Cause::Edge { .. }));
         for logged in &change.effect.changes {
@@ -191,14 +174,6 @@ fn touches_only_declared_rows<K: Fixture>(tc: &TestCase) {
                     deleted.insert((index, key));
                 }
                 Change::Set { field, .. } | Change::State { field, .. } => {
-                    let state = matches!(logged, Change::State { .. });
-                    if index == 0 {
-                        if state {
-                            root_state_set = true;
-                        } else {
-                            root_other_sets += 1;
-                        }
-                    }
                     let range = columns.first().map_or(0, |(column, _)| *column)..columns.last().map_or(0, |(column, _)| column + 1);
                     assert_eq!(&new[index][&key][range.clone()], &values[..], "{name}.{field} holds the logged values");
                     set_rows.entry((index, key)).or_default().push(range);
@@ -229,14 +204,6 @@ fn touches_only_declared_rows<K: Fixture>(tc: &TestCase) {
                 }
             }
         }
-        // One statement per appended row, per row edit and per set field or state of a records
-        // row; the root's state as one unit by one statement, and each of its other set fields by
-        // one; then the home and identity sequences and the log entry, and the change it opened
-        // with the home sequence that change took (#4024).
-        let root = usize::from(root_state_set) + root_other_sets;
-        let record_sets = set_rows.iter().filter(|((index, _), _)| *index != 0).map(|(_, columns)| columns.len()).sum::<usize>();
-        let statements = inserted.len() + updated.len() + deleted.len() + record_sets + root.max(1) + 5;
-        assert_eq!(written, statements as u64, "rows written by {change:?}");
         stamp = next;
     }
 }
@@ -417,7 +384,7 @@ fn edges_are_owner_checked_and_optimistic() {
     ));
     write.commit().expect("commit");
 
-    let mut remote = Store::open(Connection::open_in_memory().expect("db"), "remote", registry()).expect("open");
+    let mut remote = Store::in_memory("remote", registry()).expect("open");
     let mut write = remote.write().expect("write");
     write.insert("far", &Dossier::sample(0), &origin()).expect("insert");
     write.commit().expect("commit");
@@ -498,11 +465,11 @@ fn edges_carry_the_objects_they_set() {
     assert_eq!(puts, [1, 1, 0], "the insert's workflow, the edge's placement, none for clearing it");
     assert!(changes[1].effect.objects.contains_key(&placement().hash()));
 
-    let mut replica = Store::open(Connection::open_in_memory().expect("db"), "replica", registry()).expect("open");
+    let mut replica = Store::in_memory("replica", registry()).expect("open");
     let mut write = replica.write().expect("write");
-    crate::fixtures::carry_changes(&mut source, &mut write, &changes[..2]);
-    for change in &changes[..2] {
-        assert!(matches!(write.apply(change).expect("apply"), Applied::Applied(_)));
+    let log = source.read().expect("read").changes_since(LOCAL, 0, 10).expect("log");
+    for change in &log[..3] {
+        assert!(matches!(crate::fixtures::carry(&mut source, &mut write, change).expect("apply"), Applied::Applied(_)));
     }
     let id = write.resolve(Dossier::CODE, "b", LOCAL).expect("resolve").expect("present");
     let value = write.load::<Dossier>(id).expect("load").expect("present").value;

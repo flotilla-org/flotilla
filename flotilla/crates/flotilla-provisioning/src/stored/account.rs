@@ -53,8 +53,8 @@ pub struct BindingSpec {
     pub grants: BTreeMap<GrantName, GrantScope>,
     /// How the credential was chosen, with a draw's chance. The candidates, their odds and the
     /// exclusions' reasons are the launch's decision document's (#5047): the tables
-    /// `account_binding_candidates` and `account_binding_exclusions` that held them are dropped
-    /// on opening (`drop_retired_tables`), and an older entry's rows for them are left out.
+    /// `account_binding_candidates` and `account_binding_exclusions` that held them are
+    /// declared no more, and an older entry's rows for them are left out.
     pub selection: Selection,
     /// The epoch lineage, oldest first. Appended only by `observe_epoch`.
     #[store(records)]

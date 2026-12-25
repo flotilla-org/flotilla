@@ -10,7 +10,9 @@ use flotilla_provisioning::{
     stored::{self, clone::CloneKind},
 };
 use flotilla_resources::CloneSpec;
-use flotilla_schema::{KindRegistry, Timestamp};
+use flotilla_schema::Timestamp;
+use flotilla_schema_sqlite::moving::copy;
+use flotilla_schema_sqlite_testkit::write_kind_tables;
 use flotilla_state_machines::{machines::lifecycle::LifecycleState, Cause, CauseCategory, Outcome};
 
 const HOME: &str = "home";
@@ -18,8 +20,7 @@ const HOME: &str = "home";
 fn store() -> Arc<StoreHandle> {
     // The production kinds: a checkout is held for an engine Convoy (#3108).
     let registry = stored::production_kinds().expect("registry");
-    let connection = rusqlite::Connection::open_in_memory().expect("memory");
-    Arc::new(StoreHandle::new(Store::open(connection, HOME, registry).expect("store")))
+    Arc::new(StoreHandle::new(Store::in_memory(HOME, registry).expect("store")))
 }
 
 fn clones(store: &Arc<StoreHandle>) -> Arc<dyn Lifecycles<CloneKind>> {
@@ -133,8 +134,8 @@ async fn every_kind_survives_a_reopened_home() {
     assert_eq!(restored.spec(), held.newest_launch("clone-a").expect("the engine reads").expect("held").spec());
 }
 
-// Behaviour (ADR 0047, look-over B): a clone stored before `discovered` existed opens as not
-// discovered, its column added in place, so a clone the previous generation cloned is never
+// Behaviour (ADR 0047, look-over B): a clone stored before `discovered` existed moves as not
+// discovered, so a clone the previous generation cloned is never
 // treated as found.
 #[tokio::test]
 async fn a_clone_stored_before_discovered_reads_as_not_discovered() {
@@ -142,12 +143,16 @@ async fn a_clone_stored_before_discovered_reads_as_not_discovered() {
     let home = clones(&store);
     realise_clone(home.as_ref(), false);
     drop(home);
-    let connection = Arc::try_unwrap(store).unwrap_or_else(|_| panic!("store still held")).into_inner().into_connection();
+    let store = Arc::try_unwrap(store).unwrap_or_else(|_| panic!("store still held")).into_inner();
+    let dir = tempfile::tempdir().expect("directory");
+    let (old, new) = (dir.path().join("decided.sqlite"), dir.path().join("engine.sqlite"));
+    let open = || rusqlite::Connection::open(&old).expect("SQLite");
+    write_kind_tables(&store, open);
     // The previous generation's table: no `discovered` column.
-    connection.execute_batch("DROP VIEW clone_view; ALTER TABLE clone DROP COLUMN discovered;").expect("predate discovered");
-    let mut registry = KindRegistry::new();
-    stored::register(&mut registry).expect("registry");
-    let reopened = Arc::new(StoreHandle::new(Store::open(connection, HOME, registry).expect("the old shape opens")));
+    open().execute_batch("DROP VIEW clone_view; ALTER TABLE clone DROP COLUMN discovered;").expect("predate discovered");
+    let kinds = stored::production_kinds().expect("registry");
+    assert_eq!(copy(&old, &new, &kinds, &mut |_| {}).expect("the old shape moves").differences, []);
+    let reopened = Arc::new(StoreHandle::new(Store::open(&new, HOME, kinds).expect("the log opens")));
     let restored = clones(&reopened).newest_launch("clone-a").expect("the engine reads").expect("restored");
     assert!(!restored.spec().discovered);
     assert_eq!(restored.state(), &LifecycleState::Realised { identity: "/clones/repo".into() });

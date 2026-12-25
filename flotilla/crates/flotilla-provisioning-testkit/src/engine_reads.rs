@@ -47,7 +47,7 @@ impl EngineReads {
     pub fn open_with(home: &str, namespace: &str, clock: Arc<dyn Clock>) -> Self {
         let dir = TestDir::new().expect("decided store directory");
         let registry = flotilla_provisioning::stored::decided_registry().expect("decided store kinds");
-        let service = Arc::new(Service::open(&dir.path().join("decided.sqlite"), home, registry).expect("decided store"));
+        let service = Arc::new(Service::open(&dir.path().join("engine.sqlite"), home, registry).expect("decided store"));
         let surface = ResourceReads::new();
         surface.serve_in(namespace);
         let ports = open_ports(&service, home, clock).expect("decided store ports");

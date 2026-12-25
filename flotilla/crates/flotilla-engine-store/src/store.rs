@@ -5,33 +5,53 @@
 //! names `flotilla-schema-sqlite` or `rusqlite` in its production dependencies
 //! (`ci/build-graph/check.py`).
 
-use std::path::Path;
+use std::{io, path::Path};
 
-use flotilla_schema::KindRegistry;
+use flotilla_schema::{
+    engine::{DurableError, LogError},
+    KindRegistry,
+};
+use flotilla_schema_sqlite::moving::settle as settle_store;
 pub use flotilla_schema_sqlite::{
-    AboutCursor, AboutPage, Applied, CarriedEdges, CarriedEntry, ChangeId, Cursor, Hold, HoldTimer, InChange, Loaded, LogReads, Malformed,
-    NeedsReceipts, Observed, Observer, Page, Read, Reader, ResourceId, Snapshot, Staged, Stamp, Store, StoreError, StoreGuard, StoreHandle,
+    AboutCursor, AboutPage, Applied, CarriedEdges, CarriedEntry, ChangeId, Cursor, Hold, HoldTimer, InChange, Loaded, LogCheck, LogReads,
+    Malformed, NeedsReceipts, Page, Read, Reader, Replayed, ResourceId, Snapshot, Stamp, Store, StoreError, StoreGuard, StoreHandle,
     StreamResourceLimit, TableHeader, TableRead, WaitingFor, WalReading, Write, MAX_PAGE,
 };
 
-use crate::{drop_retired_tables, stream};
+/// A host's store moved from the kind tables an earlier build kept: shim `engine-store-move`.
+pub use flotilla_schema_sqlite::moving::{copy as rehearse_move, Difference, MoveError, MoveStep, Moved, MovedLog, OnStep};
+
+use crate::stream;
+
+/// The store's file in a daemon's state directory.
+pub const FILE: &str = "engine.sqlite";
+/// The file earlier builds kept the store in. Once moved it holds a marker they refuse to open
+/// (shim `engine-store-move`).
+pub const EARLIER_FILE: &str = "decided.sqlite";
 
 /// Opens the store at `path`, homed at `home` and holding `kinds`, creating it when there is none.
-/// Tables no kind declares any more go first (shim `drop-convoy-quota-table`).
 pub fn open(path: &Path, home: &str, kinds: KindRegistry) -> Result<stream::Service, StoreError> {
-    if path.exists() {
-        drop_retired_tables(&rusqlite::Connection::open(path)?)?;
-    }
     stream::Service::open(path, home, kinds)
 }
 
+/// Moves the store an earlier build kept in `state_dir` to [`FILE`], once: none when there is
+/// nothing to move. `available` says the bytes free where a path is.
+pub fn settle(state_dir: &Path, kinds: &KindRegistry, available: &dyn Fn(&Path) -> io::Result<u64>) -> Result<Option<Moved>, MoveError> {
+    let mut told = |step: MoveStep| tracing::info!(step = step.describe(), "moving the engine's store to its log");
+    settle_store(&state_dir.join(EARLIER_FILE), &state_dir.join(FILE), kinds, available, &mut told)
+}
+
 /// What an operator does about a store this build refuses for its shape. The store holds this
-/// host's writes since the roll, so deleting it throws them away: the remedy is a build that opens it.
+/// host's writes, so deleting it throws them away: the remedy is a build that opens it.
 pub fn remedy(error: &StoreError) -> &'static str {
-    use StoreError::{KindTableDrift, KindTableUnwritable, LegacyDictionarySchema, LegacyLogSchema};
+    use StoreError::{Durable, KindTableDrift, LegacyDictionarySchema, LegacyLogSchema, Log};
     match error {
-        LegacyDictionarySchema | LegacyLogSchema | KindTableDrift { .. } | KindTableUnwritable { .. } => {
-            "; do not delete it: deleting it throws away every write since the roll; keep it, back it up, and install a generation that opens it"
+        LegacyDictionarySchema
+        | LegacyLogSchema
+        | KindTableDrift { .. }
+        | Log(LogError::Format { .. })
+        | Durable(DurableError::Start { .. } | DurableError::Log(LogError::Format { .. })) => {
+            "; do not delete it: deleting it throws away every write it holds; keep it, back it up, and install a generation that opens it"
         }
         _ => "",
     }

@@ -266,8 +266,7 @@ pub struct ProviderImages {
 #[derive(Clone, Debug, PartialEq, Eq, Stored)]
 pub struct Facts {
     /// The kind's crew terminal pool is missing here, which keeps the kind full; none when the
-    /// probe did not say. Stored rows from before it was optional hold 0 or 1 and read as known;
-    /// opening widens the column to nullable.
+    /// probe did not say. Records from before it was optional hold 0 or 1 and read as known.
     pub crew_pool_missing: Option<bool>,
     pub gui_session_logged_in: bool,
     /// Version by harness.
@@ -299,13 +298,12 @@ pub struct HostObservation {
     /// The image architecture (`amd64`, `arm64`); none for an SSH host.
     pub architecture: Option<Text>,
     /// Free disk is below admission's floor; none when either figure is unknown, which placement
-    /// and clones treat as unusable. Stored rows from before it was optional (#4142) hold 0 or 1
-    /// and read as known; opening widens the column to nullable.
+    /// and clones treat as unusable. Records from before it was optional (#4142) hold 0 or 1
+    /// and read as known.
     /// Moves to an external observation (metrics) after the transition (owner, #3108).
     pub below_free_space_floor: Option<bool>,
     /// An SSH host's owning daemon keeps a central Codex login; none when the host does not say.
-    /// Stored rows from before it was optional hold 0 or 1 and read as known; opening widens the
-    /// column to nullable.
+    /// Records from before it was optional hold 0 or 1 and read as known.
     pub codex_central_login: Option<bool>,
     /// Only conditions that can block readiness or forge observation; diagnostics are metrics.
     #[store(child)]

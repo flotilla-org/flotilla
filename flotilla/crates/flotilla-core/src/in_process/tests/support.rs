@@ -74,6 +74,8 @@ impl WorkCredentialReconciler for RecordingWorkCredentials {
 }
 
 pub(super) struct SessionStagingProbe {
+    /// The daemon's own directory, which it reads its store in for as long as it runs.
+    pub(super) _directory: Option<tempfile::TempDir>,
     /// The launch of `resume-staging` the session works for.
     pub(super) convoy: String,
     pub(super) session: String,
@@ -115,6 +117,7 @@ pub(super) async fn resume_staging_fixture_shaped(
 ) -> (Arc<InProcessDaemon>, ResourceReads, Arc<SessionStagingProbe>) {
     let temp = tempfile::tempdir().expect("tempdir");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"resume-staging-test\"\n").expect("daemon config");
+
     let daemon = InProcessDaemon::new_with_resource_backend_and_clock(
         Vec::new(),
         Arc::new(ConfigStore::with_base(temp.path())),
@@ -169,6 +172,7 @@ pub(super) async fn resume_staging_fixture_shaped(
         },
     });
     let probe = Arc::new(SessionStagingProbe {
+        _directory: Some(temp),
         convoy: launch,
         session: "resume-staging-session".to_string(),
         environment: "resume-env".to_string(),

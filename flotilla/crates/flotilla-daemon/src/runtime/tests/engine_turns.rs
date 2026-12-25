@@ -553,8 +553,8 @@ async fn a_store_that_refuses_a_session_fails_the_pass_until_it_takes_it() {
     let crew = engine_crew("claude-code", lossy_pool()).await;
     let mut delivery = crew.delivery();
     passes(&mut delivery, 5).await;
-    let store = rusqlite::Connection::open(crew.config.base_path().as_path().join("decided.sqlite")).expect("open the decided store");
-    let refuse = "CREATE TRIGGER refuse BEFORE INSERT ON agent_session BEGIN SELECT RAISE(ABORT, 'no answer'); END";
+    let store = rusqlite::Connection::open(crew.config.base_path().as_path().join("engine.sqlite")).expect("open the engine's store");
+    let refuse = "CREATE TRIGGER refuse BEFORE INSERT ON entry WHEN NEW.kind = 'as' BEGIN SELECT RAISE(ABORT, 'no answer'); END";
 
     store.execute_batch(refuse).expect("the store refuses");
     let convoy = admit_convoy(

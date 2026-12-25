@@ -1,7 +1,10 @@
 //! A resource's rows held in memory, moved by its log entries: the same lowering a store runs on
 //! its tables, applied to [`Rows`] instead (#4662). A view built this way depends on the log alone.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use flotilla_schema::{Cause, Event, Hash, KindCode, KindRegistry, Row, Rows, Value};
 
@@ -13,12 +16,16 @@ use crate::{
 
 /// Every registered kind's lowering, to move rows held in memory by log entries.
 pub struct Lowering {
-    kinds: BTreeMap<KindCode, KindSql>,
+    kinds: Arc<BTreeMap<KindCode, KindSql>>,
 }
 
 impl Lowering {
     pub fn new(kinds: &KindRegistry) -> Self {
-        Self { kinds: kinds.iter().map(|set| (set.code, KindSql::render(set))).collect() }
+        Self::over(Arc::new(kinds.iter().map(|set| (set.code, KindSql::render(set))).collect()))
+    }
+
+    pub(crate) fn over(kinds: Arc<BTreeMap<KindCode, KindSql>>) -> Self {
+        Self { kinds }
     }
 
     /// The rows `event` leaves its resource with, from `rows`, the rows it held before: none once
@@ -26,6 +33,14 @@ impl Lowering {
     /// rows already held. `unread` when the entry marks a closed kind's record unread: it named a
     /// part this build does not declare.
     pub fn apply(&self, rows: Option<Rows>, event: &Event) -> Result<Option<Lowered>, StoreError> {
+        let Some(mut lowered) = self.move_rows(rows, event)? else { return Ok(None) };
+        lowered.rows.objects.extend(event.effect.objects.iter().map(|(hash, bytes)| (*hash, bytes.clone())));
+        forget_unnamed_objects(&mut lowered.rows);
+        Ok(Some(lowered))
+    }
+
+    /// [`Lowering::apply`] of the rows alone: the documents `event` carries are left where they are.
+    pub(crate) fn move_rows(&self, rows: Option<Rows>, event: &Event) -> Result<Option<Lowered>, StoreError> {
         let sql = self.kinds.get(&event.kind).ok_or(StoreError::UnknownKind { code: event.kind })?;
         let (create, delete) = match event.cause {
             Cause::Create => (true, false),
@@ -42,7 +57,6 @@ impl Lowering {
             (None, false) if delete => return Ok(None),
             (None, false) => return Err(Malformed::Shape { table: sql.tables[0].name.clone() }.into()),
         };
-        rows.objects.extend(event.effect.objects.iter().map(|(hash, bytes)| (*hash, bytes.clone())));
         let mut unread = false;
         for op in ops {
             if matches!(op, Op::Unread) {
@@ -51,7 +65,6 @@ impl Lowering {
                 return Ok(None);
             }
         }
-        forget_unnamed_objects(&mut rows);
         Ok(Some(Lowered { rows, unread }))
     }
 }

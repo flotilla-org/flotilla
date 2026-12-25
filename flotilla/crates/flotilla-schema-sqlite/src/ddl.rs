@@ -200,8 +200,6 @@ fn readable(set: &TableSet, table: &Table) -> (String, String) {
     (name, sql)
 }
 
-/// One table's `CREATE TABLE` statement, without its `;`. Without `IF NOT EXISTS` it is the text
-/// SQLite keeps in `sqlite_schema`, which widening an existing table compares against.
 /// The columns the store supplies a table beyond its identity: a closed kind's root `unread`.
 /// They follow the declared columns, so a table an earlier build created gains them at the end.
 pub(crate) fn store_columns(table: &Table) -> impl Iterator<Item = &ColumnDef> {

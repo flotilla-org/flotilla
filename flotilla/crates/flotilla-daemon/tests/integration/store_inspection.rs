@@ -8,11 +8,11 @@ use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FULFILMENT_KIND};
 use flotilla_resources::WorkflowTemplate;
 use serde_json::{json, Value};
 
-use crate::unreadable_records::{decided, rewrite};
+use crate::later_build::{later_build, store_file, Cell};
 
 /// What a daemon under `dir` left, opened for reading alone.
 fn inspection(dir: &std::path::Path) -> StoreInspection {
-    let store = decided(dir).expect("the decided store");
+    let store = store_file(dir).expect("the engine's store");
     StoreInspection::open(store.parent().expect("its state directory")).expect("the store opens")
 }
 
@@ -124,7 +124,11 @@ async fn a_record_this_build_cannot_decode_prints_as_it_is_stored() {
     };
     let before = print(&mut inspection(&dir));
     // No build writes a priority below 0.
-    rewrite(&dir, "UPDATE vessel SET priority = -1");
+    let mut build = later_build(&dir);
+    for vessel in build.records("vessel") {
+        build.write("vessel", &vessel, &[("priority", Cell::Int(-1))]);
+    }
+    drop(build);
     let after = print(&mut inspection(&dir));
     let (mut vessels, mut others) = (0, 0);
     assert_eq!(before.keys().collect::<Vec<_>>(), after.keys().collect::<Vec<_>>());
@@ -132,6 +136,9 @@ async fn a_record_this_build_cannot_decode_prints_as_it_is_stored() {
         if name.starts_with("Vessel/") {
             vessels += 1;
             was["value"]["priority"] = json!(-1);
+            for written in ["position", "why"] {
+                was[written] = after[&name][written].clone();
+            }
         } else {
             others += 1;
         }
