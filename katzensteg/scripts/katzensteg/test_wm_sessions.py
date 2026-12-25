@@ -502,6 +502,18 @@ while not (root / 'end').exists():
 
 
 class ScreenContentAssertions(unittest.TestCase):
+    def test_a_redraw_shows_only_when_its_synchronized_update_ends(self):
+        # The WM redraws back to front: a covered window is drawn, then the one
+        # over it. A wait asked partway through must see the last whole redraw.
+        screen = Screen()
+        draw = lambda text: b"\x1b[?2026h\x1b[4;1Hbehind\x1b[4;1H" + text + b"\x1b[?2026l"
+        screen.feed(draw(b"first "))
+        redraw = draw(b"second")
+        for end in range(len(redraw)):
+            screen.feed(redraw[end:end + 1])
+            shown = SessionWindows.text(screen, 4).strip()
+            self.assertEqual(shown, "second" if end + 1 == len(redraw) else "first", f"{end + 1} bytes read")
+
     def test_program_markers_exclude_chrome_and_cannot_match_command_echo(self):
         # Session content assertions ignore window borders. A complete marker
         # exists only in trap output, which may follow the terminal's ^C echo.
