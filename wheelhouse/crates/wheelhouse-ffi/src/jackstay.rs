@@ -28,7 +28,6 @@ const MEDIA_CPU: u32 = 0;
 const MEDIA_D3D11: u32 = 1;
 const MEDIA_MACOS: u32 = 2;
 const MEDIA_PORTHOLE: u32 = 3;
-const MEDIA_AMBIENT: u32 = 4;
 const MEDIA_AMBIENT_METAL: u32 = 6;
 const MEDIA_AMBIENT_LEASED: u32 = 7;
 /// `WH_JS_URL_MAX`: a LOAD url's bound.
@@ -318,7 +317,7 @@ pub unsafe extern "C" fn wh_js_open(
         return ptr::null_mut();
     };
     let route = match endpoint.kind {
-        MEDIA_CPU | MEDIA_AMBIENT | MEDIA_AMBIENT_LEASED => Route::Link { publication: Publication::Cpu, handshake: endpoint.handshake },
+        MEDIA_CPU | MEDIA_AMBIENT_LEASED => Route::Link { publication: Publication::Cpu, handshake: endpoint.handshake },
         MEDIA_D3D11 => Route::Link { publication: Publication::Native, handshake: false },
         MEDIA_MACOS | MEDIA_AMBIENT_METAL => Route::Service,
         MEDIA_PORTHOLE if !session.is_empty() && !token.is_empty() => {
@@ -336,7 +335,7 @@ pub unsafe extern "C" fn wh_js_open(
         Box::new(move || wake.call()) as Box<dyn Fn() + Send + Sync>
     });
     let config = Config { media, input, route, native, wake };
-    let limits = matches!(endpoint.kind, MEDIA_AMBIENT | MEDIA_AMBIENT_LEASED).then_some(CpuLimits {
+    let limits = (endpoint.kind == MEDIA_AMBIENT_LEASED).then_some(CpuLimits {
         max_arena_bytes: 16 * 1024 * 1024,
         max_width: 640,
         max_height: 360,

@@ -45,7 +45,7 @@ time.sleep(20)
             env.update(WHEELHOUSE_LUCHS=str(probe), PROBE_MARK="preserved", PROBE_FD=str(client.fileno()))
             if mode:
                 env.update(WHEELHOUSE_AMBIENT=mode, WH_AMBIENT_OWNER_FD=str(client.fileno()),
-                           WH_AMBIENT_OWNER_WAKE="1", WH_AMBIENT_METAL_IDS=",1,", WH_AMBIENT_METAL_TOKEN=secrets.token_hex())
+                           WH_AMBIENT_METAL_IDS=",1,", WH_AMBIENT_METAL_TOKEN=secrets.token_hex())
             args = [binary, f"--automation_socket:{root / 'listen'}"]
             args.extend(f"--{k}:{root / k}" for k in ("dashboard", "user", "project"))
             with subprocess.Popen(args, env=env, pass_fds=(client.fileno(),)) as host:
@@ -61,7 +61,7 @@ time.sleep(20)
                     print(mode or "default", result, flush=True)
                     if result != [[], not mode, "preserved"]:
                         raise RuntimeError("connector inherited lease state or lost unrelated state")
-                    if bool(select.select([owner], [], [], 0)[0]) != (mode == "lease2:bad prefix"):
+                    if bool(select.select([owner], [], [], 0)[0]) != (mode in ("lease:test", "lease2:bad prefix")):
                         raise RuntimeError("host did not retain exactly the valid owner streams")
                 finally:
                     host.terminate()

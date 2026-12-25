@@ -11,7 +11,6 @@ struct UIShell_AmbientSource
 {
   char endpoint[128];
   UIShell_JackstayMedia media;
-  U64 last_image_us, retry_us;
   B32 native;
   B32 stopping;
 };
@@ -28,7 +27,6 @@ struct UIShell_Ambient
   int owner;
   dispatch_source_t owner_read;
   B32 owner_paused;
-  B32 events, wake;
   U8 serial, accepted;
   char prefix[64];
   char *metal_ids, *metal_token;
@@ -44,14 +42,12 @@ uishell_ambient_capture(void)
   UIShell_Ambient *a = &uishell_ambient;
   char *mode = getenv("WHEELHOUSE_AMBIENT");
   char *value = getenv("WH_AMBIENT_OWNER_FD");
-  char *wake = getenv("WH_AMBIENT_OWNER_WAKE");
   char *ids = getenv("WH_AMBIENT_METAL_IDS");
   char *token = getenv("WH_AMBIENT_METAL_TOKEN");
-  if(!mode && !value && !wake && !ids && !token) { return 1; }
-  a->events = mode && !strncmp(mode,"lease2:",7);
+  if(!mode && !value && !ids && !token) { return 1; }
   if(value)
   {
-    char *prefix = a->events ? mode+7 : mode && !strncmp(mode,"lease:",6) ? mode+6 : 0;
+    char *prefix = mode && !strncmp(mode,"lease2:",7) ? mode+7 : 0;
     char *end = 0;
     long fd = strtol(value, &end, 10);
     int one = 1, kind = 0;
@@ -70,7 +66,6 @@ uishell_ambient_capture(void)
       {
         MemoryCopy(a->prefix,prefix,strlen(prefix)+1);
         a->owner = (int)fd;
-        a->wake = a->events || (wake && !strcmp(wake,"1"));
         if(ids && !(a->metal_ids = strndup(ids,strlen(ids)))) { return 0; }
         if(token && !(a->metal_token = strndup(token,strlen(token)))) { return 0; }
         a->enabled = 1;
@@ -78,7 +73,7 @@ uishell_ambient_capture(void)
     }
   }
   return !unsetenv("WHEELHOUSE_AMBIENT") && !unsetenv("WH_AMBIENT_OWNER_FD") &&
-         !unsetenv("WH_AMBIENT_OWNER_WAKE") && !unsetenv("WH_AMBIENT_METAL_IDS") &&
+         !unsetenv("WH_AMBIENT_METAL_IDS") &&
          !unsetenv("WH_AMBIENT_METAL_TOKEN");
 }
 
@@ -86,7 +81,7 @@ internal void
 uishell_ambient_configure(UIShell_Ambient *a)
 {
   a->configured = 1;
-  if(!a->owner || !a->wake) { return; }
+  if(!a->owner) { return; }
   int fd = a->owner;
   // A silent or dead publisher cannot wake the UI for its own replacement.
   a->owner_read = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ,fd,0,dispatch_get_main_queue());
@@ -169,7 +164,7 @@ uishell_ambient_stop(UIShell_AmbientSource *a)
     a->stopping = 1;
   }
 
-  a->media.version = a->last_image_us = 0;
+  a->media.version = 0;
 }
 
 internal U8
@@ -178,13 +173,11 @@ uishell_ambient_receive(UIShell_AmbientSource *a, U64 now)
   if(a->stopping) { return 0; }
   if(!a->media.session)
   {
-    if(now < a->retry_us) { rd_request_frame_at(a->retry_us); return 0; }
-    WH_JS_Endpoint ep = {a->endpoint, "", true, WH_JS_MEDIA_AMBIENT, 0, 0};
-    if(uishell_ambient.events) { ep.kind = WH_JS_MEDIA_AMBIENT_LEASED; }
+    WH_JS_Endpoint ep = {a->endpoint, "", true, WH_JS_MEDIA_AMBIENT_LEASED, 0, 0};
     WH_JS_Gpu gpu = {0};
     if(a->native)
     {
-      ep.kind = uishell_ambient.events ? WH_JS_MEDIA_AMBIENT_METAL : WH_JS_MEDIA_MACOS;
+      ep.kind = WH_JS_MEDIA_AMBIENT_METAL;
       ep.input = a->endpoint;
       ep.token = uishell_ambient.metal_token;
       if(!ep.token || !ep.token[0]) { return 'D'; }
@@ -196,11 +189,9 @@ uishell_ambient_receive(UIShell_AmbientSource *a, U64 now)
       }
     }
     a->media.session = wh_js_create(ep, gpu, uishell_jackstay_wake, 0);
-    a->retry_us = now+2000000;
-    if(!a->media.session) { rd_request_frame_at(a->retry_us); return 0; }
+    if(!a->media.session) { uishell_ambient_stop(a); return 'D'; }
     wh_js_connect(a->media.session, false);
     wh_js_present(a->media.session, 640, 360, 1, true, false);
-    a->last_image_us = now;
   }
   WH_JS_State state = {0};
   WH_JS_Frame frame = {0};
@@ -210,41 +201,34 @@ uishell_ambient_receive(UIShell_AmbientSource *a, U64 now)
     if(frame.version && frame.width && frame.height &&
        frame.width <= 640 && frame.height <= 360)
     {
-      B32 usable = uishell_jackstay_take_frame(&a->media, &frame);
-      if(!usable && uishell_ambient.events)
+      if(!uishell_jackstay_take_frame(&a->media, &frame))
       {
         uishell_ambient_stop(a);
         return 'D';
-      }
-      if(a->media.version == frame.version)
-      {
-        a->last_image_us = now;
       }
     }
     else
     {
       if(frame.native) { wh_js_frame_release(a->media.session,&frame,0); }
       else { wh_js_pixels_free(frame.pixels); }
-      // Repeated invalid imports must not keep a mailbox lease alive.
-      if(uishell_ambient.events) { uishell_ambient_stop(a); return 'D'; }
+      uishell_ambient_stop(a);
+      return 'D';
     }
   }
-  U64 deadline = remaining == UINT64_MAX ? a->last_image_us + (a->media.version ? 1500000 : 8000000) : now + remaining;
-  if(state.stopped || now >= deadline)
+  if(state.stopped || !remaining)
   {
     uishell_ambient_stop(a);
-    a->retry_us = now+2000000;
-    rd_request_frame_at(a->retry_us);
     return state.stopped ? 'D' : 'T';
   }
-  rd_request_frame_at(deadline);
+  rd_request_frame_at(now + remaining);
   return 0;
 }
+
 internal B32
 uishell_ambient_reap(UIShell_AmbientSource *source)
 {
   if(!source->stopping) { return 0; }
-  if(!wh_js_destroy(&source->media.session)) { rd_request_frame_at(now_time_us()+50000); return 1; }
+  if(!wh_js_destroy(&source->media.session)) { return 1; }
   uishell_jackstay_release_gpu(&source->media);
   MemoryZeroStruct(&source->media);
   source->stopping = 0;
@@ -278,15 +262,11 @@ uishell_ambient_revoke(UIShell_Ambient *a)
   uishell_ambient_stop(&a->spare);
 }
 
-// A legacy owner reads a single receipt. An event owner must also be
-// able to distinguish loss of the live source from a pending offer.
 internal void
 uishell_ambient_report(UIShell_Ambient *a, U8 kind, U8 generation)
 {
   U8 event[2] = {kind, generation};
-  U8 receipt = kind == 'A' ? generation : 0;
-  size_t len = a->events ? sizeof(event) : sizeof(receipt);
-  if(send(a->owner, a->events ? event : &receipt, len, MSG_DONTWAIT) != (ssize_t)len)
+  if(send(a->owner, event, sizeof(event), MSG_DONTWAIT) != (ssize_t)sizeof(event))
   {
     uishell_ambient_revoke(a);
   }
@@ -321,7 +301,6 @@ uishell_ambient_offer(UIShell_Ambient *a, U64 now)
     char match[8];
     snprintf(match,sizeof(match),",%u,",(unsigned)id);
     next->native = ids && strstr(ids,match) != 0;
-    next->retry_us = 0;
   }
   if(!next->endpoint[0]) { return; }
   uishell_ambient_receive(next, now);
@@ -367,7 +346,7 @@ uishell_ambient_draw(RD_WindowState *window, Vec2F32 size)
     if(a->live.endpoint[0])
     {
       U8 loss = uishell_ambient_receive(&a->live, now);
-      if(loss && a->events && a->owner)
+      if(loss && a->owner)
       {
         // One terminal event per accepted generation. A late publisher
         // must not resurrect its slot while the owner decides what to do.
