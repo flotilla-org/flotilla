@@ -188,6 +188,26 @@ async fn declarations(ownership: &SourceOwnership, namespace: &str) -> Result<De
 /// idempotent per-item observation records absorb. This daemon never judges itself unready for
 /// want of evidence. Admission readiness never withdraws forge observation.
 pub async fn source_owner(ownership: &SourceOwnership, namespace: &str, source: &IssueSource) -> Result<Option<NodeId>, String> {
+    elect(ownership, namespace, source).await.map(|elected| elected.owner)
+}
+
+/// A source's observer as [`source_owner`] elects it.
+pub(crate) struct Election {
+    pub(crate) owner: Option<NodeId>,
+    /// When the heartbeat that elected another home goes stale. Silence writes nothing, so no
+    /// change says so: a watcher of the owner elects again then. None for this home, which never
+    /// judges itself by its heartbeat's age alone, and for no owner.
+    pub(crate) until: Option<DateTime<Utc>>,
+}
+
+impl Election {
+    /// Whether the elected observer is `home`, or there is none to leave the source to.
+    pub(crate) fn leaves_to(&self, home: &NodeId) -> bool {
+        self.owner.as_ref().is_none_or(|owner| owner == home)
+    }
+}
+
+pub(crate) async fn elect(ownership: &SourceOwnership, namespace: &str, source: &IssueSource) -> Result<Election, String> {
     let now = flotilla_resources::clock::now();
     let preferred = declarations(ownership, namespace).await?.preferred_observer(source).map(|(_, home)| home);
     let local = ownership.home.clone();
@@ -220,24 +240,25 @@ pub async fn source_owner(ownership: &SourceOwnership, namespace: &str, source: 
     // This daemon is a candidate before its own Host is written.
     candidates.entry(local).or_insert((None, ObserverHealth::Ready));
     let ready = |home: &NodeId| candidates.get(home).is_some_and(|(_, health)| *health == ObserverHealth::Ready);
+    let elected = |home: &NodeId| Election {
+        owner: Some(home.clone()),
+        until: candidates
+            .get(home)
+            .filter(|_| *home != ownership.home)
+            .and_then(|(heartbeat, _)| *heartbeat)
+            .map(|at| at + HEARTBEAT_MAX_AGE),
+    };
     if let Some(preferred) = preferred.as_ref().filter(|home| ready(home)) {
-        return Ok(Some(preferred.clone()));
+        return Ok(elected(preferred));
     }
     if preferred.is_none() && !hosts {
-        return Ok(None);
+        return Ok(Election { owner: None, until: None });
     }
-    candidates
-        .iter()
-        .find_map(|(root, (_, health))| (*health == ObserverHealth::Ready).then(|| root.clone()))
-        .map(Some)
-        .ok_or_else(|| NO_READY_FORGE_OBSERVER.into())
+    candidates.keys().find(|home| ready(home)).map(elected).ok_or_else(|| NO_READY_FORGE_OBSERVER.into())
 }
 
 pub(crate) async fn owns_source(ownership: &SourceOwnership, namespace: &str, source: &IssueSource) -> Result<bool, String> {
-    match source_owner(ownership, namespace, source).await? {
-        Some(owner) => Ok(owner == ownership.home),
-        None => Ok(true),
-    }
+    Ok(elect(ownership, namespace, source).await?.leaves_to(&ownership.home))
 }
 
 /// The daemon's resolver of owners: a forge source's records are its elected observer's

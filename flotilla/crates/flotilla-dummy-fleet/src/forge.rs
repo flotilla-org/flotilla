@@ -5,7 +5,7 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 
@@ -39,6 +39,9 @@ pub(crate) struct DummyChangeRequest {
 }
 
 /// Change requests per repository (`owner/name`), numbered per repository.
+type Repositories = Mutex<HashMap<String, BTreeMap<u64, DummyChangeRequest>>>;
+
+/// A forge's settings and what it holds.
 pub(crate) struct DummyForge {
     service_url: String,
     host: String,
@@ -48,7 +51,9 @@ pub(crate) struct DummyForge {
     checks_after: Option<Duration>,
     checks_fail_rate: f64,
     branch_lookup: Duration,
-    repositories: Mutex<HashMap<String, BTreeMap<u64, DummyChangeRequest>>>,
+    repositories: Arc<Repositories>,
+    /// Another fleet's repositories, read and written in place of `repositories`.
+    shared: OnceLock<Arc<Repositories>>,
 }
 
 impl DummyForge {
@@ -65,12 +70,19 @@ impl DummyForge {
             checks_after: config.change_request.checks_after_ms.map(Duration::from_millis),
             checks_fail_rate: config.change_request.checks_fail_rate,
             branch_lookup: Duration::from_millis(config.change_request.branch_lookup_ms),
-            repositories: Mutex::new(HashMap::new()),
+            repositories: Arc::default(),
+            shared: OnceLock::new(),
         }
     }
 
     fn repositories(&self) -> std::sync::MutexGuard<'_, HashMap<String, BTreeMap<u64, DummyChangeRequest>>> {
-        self.repositories.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.shared.get().unwrap_or(&self.repositories).lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Hold what `other` holds from now on: one forge that two fleets' crews open change requests on.
+    pub(crate) fn share(&self, other: &Self) {
+        let theirs = Arc::clone(other.shared.get().unwrap_or(&other.repositories));
+        assert!(self.shared.set(theirs).is_ok(), "a dummy forge is shared once");
     }
 
     pub(crate) fn host(&self) -> &str {
