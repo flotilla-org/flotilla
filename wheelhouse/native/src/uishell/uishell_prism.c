@@ -4,6 +4,7 @@ extern void wh_prism_hold(const void *);
 extern void wh_prism_complete(const void *);
 extern void wh_prism_free(void *);
 extern void wh_prism_reject_image(void *);
+extern _Bool wh_prism_pending(void *, U64 *);
 
 internal R_Handle
 uishell_prism_retain(UIShell_SidebarState *s,void *raw)
@@ -54,6 +55,13 @@ wh_ensure_prism(UIShell_SidebarState *s)
     if(s->prism_requested)
     {
       s->prism_trace = getenv("WHEELHOUSE_PRISM_TRACE") != 0;
+      char *limit=getenv("WH_PRISM_SILENCE_MS");
+      if(limit && *limit)
+      {
+        char *end=0;
+        unsigned long ms=strtoul(limit,&end,10);
+        if(!*end && ms && ms<=UINT32_MAX) {s->prism_timeout_us=(U64)ms*1000;}
+      }
       char *pool = getenv("WH_PRISM_POOL");
       s->prism_pool = pool && pool[0] == '1';
       char *models = getenv("WH_WORLD_MODELS");
@@ -88,6 +96,35 @@ wh_prism_lost(UIShell_SidebarState *s)
   s->prism=0;
   s->prism_disabled=1;
   if(s->prism_trace) {fprintf(stderr,"Prism lost frame=%llu, using native overview\n",(unsigned long long)rd_state->frame_index);}
+}
+
+// Use the shell's existing frame deadline. Always drain the worker first.
+// A newer camera request alone cannot keep an unresponsive worker alive.
+internal B32
+wh_prism_silent(UIShell_SidebarState *s)
+{
+  if(!s->prism_timeout_us) {return 0;}
+  U64 after=0;
+  if(!wh_prism_pending(s->prism,&after))
+  {
+    s->prism_deadline_us=0;
+    return 0;
+  }
+  U64 now=now_time_us();
+  if(!s->prism_deadline_us || s->prism_after!=after)
+  {
+    s->prism_after=after;
+    s->prism_deadline_us=now+s->prism_timeout_us;
+  }
+  if(now<s->prism_deadline_us)
+  {
+    rd_request_frame_at(s->prism_deadline_us);
+    return 0;
+  }
+  if(s->prism_trace) {fprintf(stderr,"Prism silent after=%llu\n",(unsigned long long)after);}
+  wh_prism_lost(s);
+  rd_request_frame();
+  return 1;
 }
 
 // Rust has selected a candidate but native adoption can still reject
@@ -134,7 +171,7 @@ uishell_prism_layer(UIShell_Overview *o, UI_Box *scene)
   void *raw = 0;
   int result = wheelhouse_flat_render(s->core, s->prism, f, (const void **)&raw, counts);
   if(result == -3) { wh_prism_lost(s); return; }
-  if(result == -2) { return; }
+  if(result == -2 || wh_prism_silent(s)) { return; }
   U64 live = counts[0], cards = counts[1];
   if(s->prism_trace)
   {

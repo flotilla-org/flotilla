@@ -395,6 +395,7 @@ struct UIShell_SidebarState
   // What's let go of while moving glides on, slowing.
 #if WH_PRISM
   void *prism;
+  U64 prism_timeout_us, prism_deadline_us, prism_after;
   R_Handle prism_image, lens_atlas;
   U32 lens_mode, world_image_mode;
   WheelhouseSpatialPose world_pose;

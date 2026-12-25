@@ -108,6 +108,9 @@ pub struct Layer<H: Host> {
     pub(crate) spare: [Tiles; 3],
     pub(crate) sent: u64,
     pub(crate) shown: u64,
+    // A completed request can be obsolete or blocked by a full target pool.
+    // Either proves the worker is responding, even without a new shown image.
+    answered: u64,
     pub(crate) jobs: SyncSender<Scene>,
     pub(crate) results: Receiver<Delivery<H::Target>>,
     pub(crate) startup_labels: Option<Snapshot>,
@@ -117,6 +120,15 @@ pub struct Layer<H: Host> {
 }
 
 impl<H: Host> Layer<H> {
+    /// The last completed request while another is still outstanding.
+    /// Initial labels leave the image pending. A pool-full reply completes
+    /// the request until the host releases a slot and submits again.
+    pub fn pending_after(&self) -> Option<u64> {
+        // A second reply can sit behind startup labels after a coalesced
+        // wake. Let the next drawable consume it before declaring silence.
+        (self.sent > self.answered && self.signal.pending.load(Ordering::Acquire) == 0).then_some(self.answered)
+    }
+
     /// Use this token when submitting a change after asynchronous preparation.
     pub fn requested_motion(&self) -> (u64, MotionProvider) {
         (self.scene.generation, self.scene.provider)
@@ -142,6 +154,7 @@ impl<H: Host> Layer<H> {
             spare: std::array::from_fn(|_| empty_tiles()),
             sent: 0,
             shown: 0,
+            answered: 0,
             jobs,
             results,
             startup_labels: None,
@@ -369,6 +382,10 @@ impl<H: Host> Layer<H> {
         if self.sent != self.scene.rev && !self.signal.waiting.load(Ordering::Acquire) {
             match self.jobs.try_send(self.scene.clone()) {
                 Ok(()) => {
+                    // The same revision can be resubmitted after backpressure.
+                    if self.answered >= self.scene.rev {
+                        self.answered = self.shown;
+                    }
                     self.sent = self.scene.rev;
                 }
                 Err(TrySendError::Disconnected(_)) => return Step::Lost,
@@ -376,6 +393,9 @@ impl<H: Host> Layer<H> {
             }
         }
         let reply = self.results.try_recv();
+        if let Ok(Delivery::Full(rev) | Delivery::Frame(rev, ..)) = &reply {
+            self.answered = *rev;
+        }
         // Consume at most one image per drawable. If another is queued
         // (or the worker has exited), guarantee another opportunity to poll.
         if reply.is_ok() && self.signal.wake.is_some() && self.signal.pending.fetch_sub(1, Ordering::Relaxed) > 1 {
@@ -689,6 +709,7 @@ mod tests {
         ALLOCS.set(0);
         draw(&mut layer);
         assert_eq!(ALLOCS.get(), 0);
+        assert_eq!(layer.pending_after(), Some(0));
         assert_eq!(layer.pick_generation(0, 1), job.generation);
         assert!(layer.displayed.is_none());
         assert!(layer.hit(0.5, 0.5).is_none());
@@ -700,6 +721,41 @@ mod tests {
         draw(&mut layer);
         assert_eq!(layer.pick_generation(0, 1), 0);
         assert_eq!(rx.try_recv().unwrap().generation, layer.scene.generation);
+    }
+
+    #[test]
+    fn silence_tracks_replies_across_coalescing_and_pool_retries() {
+        extern "C" fn wake() {}
+        let (jobs, rx) = sync_channel(1);
+        let (tx, results) = sync_channel(2);
+        let mut layer = Layer::<Headless>::new(jobs, results);
+        layer.signal = Arc::new(Signal { wake: Some(wake), ..Default::default() });
+        let out = Output { replies: tx, signal: layer.signal.clone() };
+        let tile = Tile { group: 1, cluster: 2, item: 3, ..Default::default() };
+        let draw = |l: &mut Layer<Headless>, yaw| {
+            let pose = LensState { mode: 1, zoom: 1., yaw, ..Default::default() };
+            assert_eq!(l.step(Batch::Spatial(&[tile]), 160, 128, &mut 0, pose), Step::Waiting);
+        };
+        draw(&mut layer, 0.);
+        let job = rx.recv().unwrap();
+        draw(&mut layer, 1.);
+        let next = rx.recv().unwrap();
+        assert_eq!(layer.pending_after(), Some(0));
+        let (labels, _) = world::Stage::default().draw(&mut Mesh::default(), &job);
+        out.send(Delivery::Labels(job.rev, labels)).unwrap();
+        out.send(Delivery::Full(job.rev)).unwrap();
+        draw(&mut layer, 1.);
+        assert_eq!(layer.pending_after(), None);
+        draw(&mut layer, 1.);
+        assert_eq!(layer.pending_after(), Some(job.rev));
+        layer.signal.waiting.store(true, Ordering::Release);
+        out.send(Delivery::Full(next.rev)).unwrap();
+        draw(&mut layer, 1.);
+        assert_eq!(layer.pending_after(), None);
+        layer.signal.released();
+        draw(&mut layer, 1.);
+        assert_eq!(rx.recv().unwrap().rev, next.rev);
+        assert!(layer.pending_after().is_some());
     }
 
     #[test]
