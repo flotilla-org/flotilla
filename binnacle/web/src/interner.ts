@@ -69,6 +69,9 @@ export function createInterner<Id>(idKey?: (id: Id) => Primitive, seated: [Id, b
   };
 }
 
+/** The interner for `identity: "key"`: the ID is the Key. */
+export const keyInterner: KeyInterner<bigint> = { key: (id) => id, id: (key) => key, rebuild() {} };
+
 /** The interner for `identity: "position"`: the Key is the Position. */
 export const positionInterner: KeyInterner<number> = {
   key: (position) => BigInt(position),

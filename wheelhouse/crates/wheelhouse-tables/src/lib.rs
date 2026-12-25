@@ -840,6 +840,12 @@ impl Table {
         }
     }
 
+    /// The Keys of what `axis` shows at `range`, for a host that draws the
+    /// rows itself.
+    pub fn shown(&mut self, axis: Axis, range: Range<u64>) -> Vec<Key> {
+        self.window(axis, range).0
+    }
+
     /// The Keys at `range` on `axis`, and their outlines where it is grouped.
     fn window(&mut self, axis: Axis, range: Range<u64>) -> (Vec<Key>, Option<Vec<Outline>>) {
         match &mut self.kind {

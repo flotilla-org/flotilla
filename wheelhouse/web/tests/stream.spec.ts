@@ -27,7 +27,7 @@ function shown(view: any): number {
 test.beforeEach(async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  await page.goto("/");
+  await page.goto("/?fixture");
   await page.waitForFunction(() => (window as any).wheelhouse !== undefined);
   expect(errors).toEqual([]);
 });

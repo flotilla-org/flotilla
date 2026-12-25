@@ -4,7 +4,7 @@
 // In-Memory Table Source over the rows. Rows are named by the source's row
 // Keys, columns by field name, as a Default View names them.
 
-import type { WebDescribed } from "../wasm/binnacle_wasm.js";
+import type { WebDescribed, WebGrid } from "../wasm/binnacle_wasm.js";
 import { AXIS_CODE, NOTICE_CODE, type AxisName } from "./codes";
 import type { TypedValue, Zone } from "./format";
 import type { Layout } from "./layout";
@@ -47,6 +47,13 @@ export interface DescribedOptions {
   zone?: Zone;
   /** Called after a `feed` or `ended` that met messages which did not decode, with the latest one's text. */
   onError?: (message: string) => void;
+  /**
+   * Whether a row's menu offers its Facets and, where its host gives the
+   * source its server's verbs, those. The verbs' requests come from
+   * `pollRequest` in the wasm module, so such a table is hosted there, through
+   * `exchange`.
+   */
+  actions?: boolean;
 }
 
 /** The watch a Described Table asks its host to open: `GET {target}`. */
@@ -125,6 +132,13 @@ export interface DescribedTable {
   feed(bytes: Uint8Array): void;
   /** The body ended: the source asks for its watch again, and the next one's rows replace these in place. */
   ended(): void;
+  /**
+   * For a host in the same wasm module: `carry` takes the source's requests
+   * and gives it what came, and returns what `WebDescribed::take` did, or
+   * `undefined` where nothing had come. Needs `actions`, and a widget showing
+   * the table. Whether anything came.
+   */
+  exchange(carry: (table: WebDescribed, grid: WebGrid) => unknown): boolean;
   status(): DescribedStatus;
   columns(): DescribedColumn[];
   /** Property `name` of `field` as the schema sent it, or `undefined`. */
@@ -238,7 +252,7 @@ const located = ([code, position]: Float64Array): Located =>
  * column's unit and role. An empty namespace throws.
  */
 export function fromDescribed(table: string, scope: DescribedScope, options: DescribedOptions = {}): DescribedTable {
-  const { zone, onError } = options;
+  const { zone, onError, actions = false } = options;
   let wasm: WebDescribed | undefined = new (bridge().WebDescribed)(table, scope.namespace, scope.wheres ?? [], zone);
   const live = (): WebDescribed => {
     if (!wasm) throw new Error("binnacle: this described table was destroyed");
@@ -253,6 +267,8 @@ export function fromDescribed(table: string, scope: DescribedScope, options: Des
   const sinks = new Set<TableSink<bigint, string>>();
   /** The View Spec applied last and its totals, which change as rows come and go. */
   let applied: { spec: KeyedViewSpec; totals: Totals } | null = null;
+  /** How to change the widget's Grid, while a widget shows the table. */
+  let change: ((act: (grid: WebGrid) => void) => void) | null = null;
   const listeners = new Set<() => void>();
   const requestListeners = new Set<() => void>();
   /**
@@ -421,8 +437,26 @@ export function fromDescribed(table: string, scope: DescribedScope, options: Des
   };
 
   const source: TableSource<bigint, string, TypedValue> = {
+    ...(actions
+      ? {
+          gridActions: {
+            declare: (grid) => live().declareActions(grid),
+            answer: (grid, rows) => live().answerRowActions(grid, keys(rows)),
+            invoke(grid, action, rows, values) {
+              const ran = live().invoke(grid, action, keys(rows), values);
+              all(asking());
+              return ran;
+            },
+            attach(to) {
+              change = to;
+              return () => (change = null);
+            },
+          },
+        }
+      : {}),
     rows: {
       ...axisMethods("rows"),
+      identity: "key",
       support: (by: string): Support => {
         const key = colKey(by);
         return key === undefined ? {} : (live().support(AXIS_CODE.rows, key) as Support);
@@ -507,6 +541,14 @@ export function fromDescribed(table: string, scope: DescribedScope, options: Des
     ended() {
       counts.reconnects++;
       fed(live().ended() as Fed);
+    },
+    exchange(carry) {
+      let r: Fed | undefined;
+      change?.((grid) => (r = carry(live(), grid) as Fed));
+      if (r === undefined) return false;
+      const took = r;
+      all([() => fed(took), ...asking()]);
+      return true;
     },
     status: () => ({ ...(live().status() as WasmStatus), ...counts }),
     columns: () => live().columns() as DescribedColumn[],

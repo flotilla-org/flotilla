@@ -12,12 +12,10 @@ let loaded = false;
 /**
  * Loads and instantiates the wasm module once; later calls share the first
  * load. `source` overrides where it comes from (bytes in tests, a URL when a
- * host serves the file itself).
+ * host serves the file itself); by default the glue finds it beside itself.
  */
 export function loadBinnacle(source?: BufferSource | URL): Promise<void> {
-  loading ??= init({
-    module_or_path: source ?? new URL("../wasm/binnacle_wasm_bg.wasm", import.meta.url),
-  }).then(() => {
+  loading ??= init(source && { module_or_path: source }).then(() => {
     loaded = true;
   });
   return loading;

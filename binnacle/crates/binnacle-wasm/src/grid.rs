@@ -71,6 +71,13 @@ pub struct WebGrid {
     encoded: Encoded,
 }
 
+impl WebGrid {
+    /// For a host in the same wasm module.
+    pub fn grid_mut(&mut self) -> &mut Grid {
+        &mut self.grid
+    }
+}
+
 #[wasm_bindgen]
 impl WebGrid {
     #[wasm_bindgen(constructor)]

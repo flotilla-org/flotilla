@@ -908,7 +908,7 @@
 "wheelhouse-testkit 0.1.0": {"binaries": [], "dependencies": ["conversation-events 0.1.0", "hegeltest 0.49.2", "wheelhouse-core 0.1.0", "wheelhouse-rich-text 0.1.0"], "directory": "wheelhouse/crates/wheelhouse-testkit"},
 "wheelhouse-text 0.1.0": {"binaries": [], "dependencies": ["fontique 0.12.0", "parley 0.12.0", "read-fonts 0.41.0"], "directory": "wheelhouse/crates/wheelhouse-text"},
 "wheelhouse-tui 0.1.0": {"binaries": ["wheelhouse-tui"], "dependencies": ["crossterm 0.28.1", "serde_json 1.0.157", "wheelhouse-core 0.1.0", "wheelhouse-terminal 0.1.0"], "directory": "wheelhouse/crates/wheelhouse-tui"},
-"wheelhouse-wasm 0.1.0": {"binaries": [], "dependencies": ["serde 1.0.230", "serde_json 1.0.157", "tsify 0.5.8", "wasm-bindgen 0.2.130", "wheelhouse-core 0.1.0"], "directory": "wheelhouse/crates/wheelhouse-wasm"},
+"wheelhouse-wasm 0.1.0": {"binaries": [], "dependencies": ["binnacle-core 0.1.0", "binnacle-described 0.1.0", "binnacle-format 0.1.0", "binnacle-surface 0.1.0", "binnacle-wasm 0.1.0", "js-sys 0.3.107", "serde 1.0.230", "serde_json 1.0.157", "tsify 0.5.8", "wasm-bindgen 0.2.130", "wheelhouse-core 0.1.0", "wheelhouse-tables 0.1.0"], "directory": "wheelhouse/crates/wheelhouse-wasm"},
 "wide 0.7.33": {"dependencies": ["bytemuck 1.25.2", "safe_arch 0.7.4"]},
 "winapi 0.3.9": {"dependencies": ["winapi-i686-pc-windows-gnu 0.4.0", "winapi-x86_64-pc-windows-gnu 0.4.0"]},
 "winapi-i686-pc-windows-gnu 0.4.0": {"dependencies": []},

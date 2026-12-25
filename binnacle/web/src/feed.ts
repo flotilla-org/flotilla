@@ -8,7 +8,7 @@ import { AXES, AXIS_CODE, EDGE_CODE, FIND, GRAND_TOTAL, NOTICE_CODE, QUICK_FILTE
 import { createValueCache, FAILED, PENDING } from "./cache";
 import type { Content } from "./content";
 import type { Effect } from "./effects";
-import { createInterner, positionInterner, type KeyInterner } from "./interner";
+import { createInterner, keyInterner, positionInterner, type KeyInterner } from "./interner";
 import { createSettler, type Request } from "./settle";
 import { shownItems } from "./snapshot";
 import type {
@@ -231,7 +231,9 @@ function axisOf<Id>(source: AxisMethods<Id, unknown> & { idKey?: (id: Id) => str
     source,
     interner: position
       ? (positionInterner as unknown as KeyInterner<Id>)
-      : createInterner(source.idKey, source.grandTotal === undefined ? [] : [[source.grandTotal, GRAND_TOTAL]]),
+      : source.identity === "key"
+        ? (keyInterner as unknown as KeyInterner<Id>)
+        : createInterner(source.idKey, source.grandTotal === undefined ? [] : [[source.grandTotal, GRAND_TOTAL]]),
     position,
     waiting: null,
     failed: null,
