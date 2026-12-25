@@ -453,7 +453,29 @@ pub async fn post_as<S: AsyncRead + AsyncWrite + Unpin>(
     let body = serde_json::to_vec(invocation).map_err(|error| format!("{verb} invocation: {error}"))?;
     let call = Call { method: "POST", path: &format!("/verbs/{verb}"), body, claims, session };
     let answer = exchange(stream, call, verb).await?;
-    serde_json::from_slice(&answer).map_err(|error| format!("{verb} answer: {error}"))
+    let mut answer = serde_json::from_slice(&answer).map_err(|error| format!("{verb} answer: {error}"))?;
+    untag_integers(&mut answer);
+    serde_json::from_value(answer).map_err(|error| format!("{verb} answer: {error}"))
+}
+
+/// Reads back the integers the daemon's JSON writes as `{"u64": "…"}` or `{"i64": "…"}`, those
+/// beyond ±(2^53 − 1), as the numbers they are.
+fn untag_integers(value: &mut Value) {
+    match value {
+        Value::Object(values) => {
+            let tagged = values.iter().next().filter(|_| values.len() == 1).and_then(|(tag, number)| match tag.as_str() {
+                "u64" => number.as_str()?.parse::<u64>().ok().map(Value::from),
+                "i64" => number.as_str()?.parse::<i64>().ok().map(Value::from),
+                _ => None,
+            });
+            match tagged {
+                Some(number) => *value = number,
+                None => values.values_mut().for_each(untag_integers),
+            }
+        }
+        Value::Array(values) => values.iter_mut().for_each(untag_integers),
+        _ => {}
+    }
 }
 
 /// Opens the stream an agent flotilla did not start is known to the daemon over `stream` by
@@ -693,6 +715,27 @@ mod tests {
             Ask::rename("a", "t").value(Invoked { invocation: "i".into(), outcomes: vec![] }),
             error("the daemon answered with no outcome")
         );
+    }
+
+    // Behaviour (#5558): a verb's answer reads as the daemon said it, whatever integers it holds:
+    // the daemon's JSON writes those beyond ±(2^53 − 1), such as the seed `convoy explain` shows,
+    // as tagged strings. The peer stands in for the daemon's socket, writing as its encoder does.
+    #[tokio::test]
+    async fn an_answers_wide_integers_read_as_numbers() {
+        let explained = json!({
+            "seeds": [0, (1_u64 << 53) - 1, 1_u64 << 53, u64::MAX, -(1_i64 << 53), i64::MIN],
+            "look_alikes": [{"u64": "seven"}, {"u64": 7}, {"u64": "7", "of": "two"}],
+        });
+        let outcome = json!({"subject": "convoy:a", "status": "done", "result": explained});
+        let mut said = json!({"invocation": "one", "outcomes": [outcome]});
+        rigging_http_wire::json_safe_integers(&mut said);
+        let (client, mut daemon) = tokio::io::duplex(1 << 16);
+        let answer = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\n\r\n{said}", said.to_string().len());
+        daemon.write_all(answer.as_bytes()).await.unwrap();
+        daemon.shutdown().await.unwrap();
+        let invocation = serde_json::from_value(json!({"invocation": "one", "subjects": ["convoy:a"]})).unwrap();
+        let invoked = post(client, "convoy.explain", &invocation, &BTreeMap::new()).await.unwrap();
+        assert_eq!(done(invoked).unwrap(), Some(explained));
     }
 
     // Behaviour: an answer reads whole, its body de-chunked when the daemon chunks it.

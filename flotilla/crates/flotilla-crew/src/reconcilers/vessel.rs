@@ -621,7 +621,7 @@ pub(crate) struct Seating {
 }
 
 mod seats;
-pub(crate) use seats::{feeder_choice, feeder_name};
+pub(crate) use seats::{feeder_choice, feeder_name, FeederChoice};
 
 impl VesselPlanning {
     /// `obj`'s convoy, at the home that holds it: this one's, or the one that placed `obj` here.

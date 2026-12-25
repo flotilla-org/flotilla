@@ -39,6 +39,7 @@ fn command_action_name(command: &Command) -> &'static str {
         CommandAction::CrewStall { .. } => "crew_stall",
         CommandAction::CrewSupervise { .. } => "crew_supervise",
         CommandAction::CrewHandoff { .. } => "crew_handoff",
+        CommandAction::CrewStart { .. } => "crew_start",
         CommandAction::ResourceApply { .. } => "resource_apply",
         CommandAction::ResourceDelete { .. } => "resource_delete",
         CommandAction::ResourceStatusPatch { .. } => "resource_status_patch",
@@ -64,6 +65,7 @@ fn command_subject(action: &CommandAction) -> String {
         | CommandAction::CrewPromise { context, .. }
         | CommandAction::CrewFail { context, .. }
         | CommandAction::CrewStall { context, .. }
+        | CommandAction::CrewStart { context }
         | CommandAction::CrewHandoff { context, .. } => format!(
             "crew:{}/{}/{}/{}",
             context.namespace.as_deref().unwrap_or("default"),

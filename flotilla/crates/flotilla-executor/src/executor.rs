@@ -186,6 +186,7 @@ pub async fn build_plan(cmd: Command, providers_data: Arc<ProviderData>, local_h
         | CommandAction::CrewStall { .. }
         | CommandAction::CrewSupervise { .. }
         | CommandAction::CrewHandoff { .. }
+        | CommandAction::CrewStart { .. }
         | CommandAction::ConvoyCreate { .. }
         | CommandAction::ConvoyStart { .. }
         | CommandAction::ConvoyPreview { .. }
