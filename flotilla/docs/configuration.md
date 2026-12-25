@@ -263,7 +263,8 @@ before its first feeder and stops after its last, and the socket it serves
 conversations on is published to the account's Tender as
 `agent-view/fearnought` in the vessel's scope, for the
 [fleet's homes and people](#the-fleets-homes-and-people) alone; its feeders'
-control has a socket of its own, which is not published. A
+control has a socket of its own, which is not published. A launch that would start a
+server with a `fearnought` too old to have a control socket is refused. A
 role in a workflow or project definition may name its `shape` beside `agent`
 and `model`; an override replaces a role's whole choice. The bare form applies to the `code` capability — the one every
 stock coding workflow's crew selects on — so `--agent claude-code:opus` is
