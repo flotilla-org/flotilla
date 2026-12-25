@@ -9,13 +9,16 @@ pub use surface::{Input, Item as SurfaceItem, ItemKind as SurfaceKind, Variant a
 
 mod conversation;
 mod documents;
+mod drawing;
 mod find;
 #[doc(hidden)]
 pub mod generate;
 pub mod heights;
+mod html;
 mod ingest;
 mod log;
 mod pages;
+mod present;
 mod ring;
 mod select;
 mod tail;
@@ -24,6 +27,8 @@ mod view;
 
 #[cfg(test)]
 mod conversation_tests;
+#[cfg(test)]
+mod drawing_tests;
 #[cfg(test)]
 mod property_tests;
 #[cfg(test)]
@@ -35,9 +40,11 @@ mod tests;
 
 pub use conversation::{CopyAction, SURFACE_MEDIA_TYPE, TAIL_BYTES, TAIL_ITEMS};
 pub use documents::{Document, Typed};
+pub use drawing::{Drawing, Placed};
 pub use find::{Find, FindOptions, FindStatus, Match, FIND_BUDGET, MATCH_LIMIT};
 pub use log::{CHUNK_BYTES, CHUNK_LINES, LINE_CAP};
 pub use pages::PAGE;
+pub use present::{byte_at_utf16, diff_lines, duration, fixed_rgb, target, utf16_len, DiffLine, Header, Marks, Run, Target};
 pub use ring::{Delta, Op, RING_CAPACITY};
 pub use select::{copy_block, rendered, Format, Point, Selection};
 pub use tree::{
@@ -151,6 +158,14 @@ impl RichText {
     /// page back from.
     pub fn conversation_earlier(&self) -> (u64, u64) {
         self.conversation.as_ref().map_or((0, 0), |c| c.earlier())
+    }
+
+    /// The `seq` to ask for older items before, once View `id` reads near the
+    /// start of what is loaded.
+    pub fn earlier_wanted(&self, id: SubscriptionId) -> Option<u64> {
+        let (earlier, oldest) = self.conversation_earlier();
+        let near = self.view(id).is_ok_and(|view| view.near_start(&self.doc));
+        (earlier > 0 && near).then_some(oldest)
     }
 
     /// The watched thread's `status` document, if it publishes one.

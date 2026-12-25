@@ -202,6 +202,8 @@ fn html_copy_is_semantic() {
     ] {
         assert!(html.contains(expected), "{expected:?} not in:\n{html}");
     }
+    let html = view.copy_html(doc).unwrap();
+    assert!(html.contains("&lt;div&gt;an HTML block&lt;/div&gt;") && !html.contains("<div>"), "{html}");
     let mut rich = RichText::open(GFM);
     let id = rich.subscribe();
     let (doc, view) = rich.view_mut(id).unwrap();
@@ -335,6 +337,8 @@ fn html_copy_keeps_only_safe_link_targets() {
         assert!(html.contains(&format!("<a href=\"{safe}\">")), "{safe} not in:\n{html}");
     }
     assert_eq!(html.matches("<a ").count(), 6, "{html}");
+    let html = view.copy_html(doc).unwrap();
+    assert!(!html.to_lowercase().contains("script:") && !html.contains("data:"), "{html}");
 }
 
 #[test]
