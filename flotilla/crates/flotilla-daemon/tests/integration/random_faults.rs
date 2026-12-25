@@ -251,7 +251,8 @@ fn a_fleet_recovers_from_the_sequences_kept() {
 
 #[test]
 fn a_fleet_recovers_from_faults_drawn_at_random() {
-    let mut settings = hegel::Settings::new();
+    // A case runs the fleet, which its health check takes for slow drawing.
+    let mut settings = hegel::Settings::new().suppress_health_check([hegel::HealthCheck::TooSlow]);
     if std::env::var_os("HEGEL_TEST_CASES").is_none() {
         // A case is three hosts and minutes of their time: a few here, any number by hand. One
         // that fails is reported as it was drawn, without the many runs that shrinking takes.
