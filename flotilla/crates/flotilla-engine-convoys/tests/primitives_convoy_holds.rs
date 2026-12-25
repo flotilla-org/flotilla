@@ -212,7 +212,11 @@ impl Fixture {
     }
 
     fn holds(&self) -> BTreeSet<String> {
-        let convoy = self.convoys.get("fix-it").expect("the log reads").expect("launch");
+        self.holds_of(&self.launch)
+    }
+
+    fn holds_of(&self, launch: &str) -> BTreeSet<String> {
+        let convoy = self.convoys.launch(launch).expect("the log reads").expect("launch");
         let read = Views::of(&self.service.store()).and_then(|views| views.read()).expect("views");
         holds(&read, &convoy, HOME).expect("holds")
     }
@@ -754,6 +758,29 @@ async fn the_home_retires_a_standing_run_once_a_newer_one_replaces_it() {
     tokio::time::timeout(std::time::Duration::from_secs(30), retired).await.expect("retired once replaced");
     assert_eq!(fixture.convoys.launch(&newer).expect("the log reads").expect("launch").label(), ConvoyLabel::Open);
     follower.abort();
+}
+
+// Behaviour: of a role's ended runs with none open, only the one admitted last is held.
+#[tokio::test(start_paused = true)]
+async fn a_role_with_no_open_run_holds_only_its_newest() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fixture = Fixture::standing(&dir, "ensure-coder");
+    fixture.abandon();
+    let standing = flotilla_resources::convoy::engine::standing_name("fleet", "coder").expect("a role's name");
+    let mut runs = vec![fixture.launch.clone()];
+    for at in [6_000_000, 8_000_000] {
+        let run = ConvoyRequest { launch_of: standing.clone(), role: "coder".into(), ..request(Fixture::ensured("ensure-coder")) };
+        runs.push(admit(&fixture.convoys, run, Timestamp(at)));
+        let stopped = Abandon {
+            by: SeatName::new("coder", ""),
+            cause: AbandonCause::Failed,
+            reason: "failed".into(),
+            authority: Ref::new("granted"),
+        };
+        fixture.convoys.apply(&standing, stopped, Timestamp(at + 1_000_000)).expect("ended");
+    }
+    let held: Vec<bool> = runs.iter().map(|run| fixture.holds_of(run).contains("standing-role:ensure-coder")).collect();
+    assert_eq!(held, [false, false, true]);
 }
 
 /// The one stall record's name.

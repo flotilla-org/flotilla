@@ -139,7 +139,7 @@ pub fn holds(read: &ViewRead, convoy: &Resource<Convoy>, home: &str) -> Result<B
 
 /// Whether another run of standing role `role` has replaced ended run `convoy`, homed at `home`: one
 /// that is open, or one admitted after it. The role's runs are the launches of its standing name;
-/// one it adopted keeps its own name, and is found while it is open. An unreadable launch is no
+/// one it adopted keeps its own name, and counts while it is open. An unreadable launch is no
 /// evidence of a replacement.
 fn replaced(read: &ViewRead, convoy: &Resource<Convoy>, home: &str, role: &str) -> Result<bool, StoreError> {
     let Some(this) = read.found::<Resource<Convoy>>(convoy.name(), home)? else { return Ok(false) };
@@ -149,10 +149,10 @@ fn replaced(read: &ViewRead, convoy: &Resource<Convoy>, home: &str, role: &str) 
     // Each home numbers its own launches, so the number only orders launches admitted at one instant.
     let admitted = |run: &Found<Resource<Convoy>>| (run.created_at, run.value.spec().launch, run.home.to_string());
     let launches = read.select::<_, Resource<Convoy>>(&ConvoySpec::by_launch(project, &standing.into()))?;
-    if launches.found.iter().any(|run| run.value.label() == ConvoyLabel::Open || admitted(run) > admitted(&this)) {
+    if launches.found.iter().any(|run| admitted(run) > admitted(&this)) {
         return Ok(true);
     }
-    // An ad hoc convoy may hold the same role: only an ensured one is the standing role's.
+    // The open run may be the earlier, or adopted. An ad hoc convoy may hold the same role: only an ensured one is the standing role's.
     let open = read.select::<_, Resource<Convoy>>(&ConvoySpec::open_by_role(project, &role.into()))?;
     Ok(open.found.iter().any(|run| {
         AdmissionDocument::decode(&run.name, run.value.spec().admission.value().bytes())
