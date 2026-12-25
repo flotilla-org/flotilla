@@ -118,6 +118,22 @@ impl<P: Producer> Builder<P> {
         self
     }
     pub fn start(self) -> io::Result<Source> {
+        self.launch(false)
+    }
+    /// Like [Self::start], but suspend the pump between connections. Only
+    /// valid after [Self::without_input]. Callbacks still run once at startup
+    /// and may run during handshake or teardown. Only use this if the source
+    /// does not need to publish or advance while disconnected.
+    pub fn start_on_demand(self) -> io::Result<Source> {
+        if !matches!(self.input_track, InputTrack::Off) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "on-demand pumping requires input disabled",
+            ));
+        }
+        self.launch(true)
+    }
+    fn launch(self, on_demand: bool) -> io::Result<Source> {
         if self.max_connections == 0 {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "zero connection limit"));
         }
@@ -126,7 +142,7 @@ impl<P: Producer> Builder<P> {
         let target = Target::new(self.input).map_err(|e| io::Error::other(format!("{e:?}")))?;
         let listener = Arc::new(Listener::bind(&self.endpoint).map_err(io::Error::other)?);
         let stop = Arc::new(AtomicBool::new(false));
-        let workers = Arc::new(Mutex::new(Vec::<Peer>::new()));
+        let workers = Arc::new(Mutex::new(Peers::default()));
         let peers = workers.clone();
         let flag = stop.clone();
         let accept_listener = listener.clone();
@@ -154,6 +170,14 @@ impl<P: Producer> Builder<P> {
             .flatten()
             .collect(),
         });
+        // A single pending notification covers every admission before the
+        // next pump turn. Cancelling the listener drops the only sender.
+        let (wake, observed) = if on_demand {
+            let (tx, rx) = std::sync::mpsc::sync_channel(1);
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
         let accept = thread::Builder::new().name("jackstay-source-accept".into()).spawn(move || {
             while !flag.load(Ordering::Acquire) {
                 let c = match accept_listener.accept() {
@@ -166,8 +190,9 @@ impl<P: Producer> Builder<P> {
                     }
                 };
                 // Internal owner poisoning needs the recovery policy tracked in #58.
-                let mut peers = peers.lock().unwrap();
-                peers.retain_mut(Peer::alive);
+                let mut guard = peers.lock().unwrap();
+                guard.reap(limit, on_demand);
+                let peers = &mut guard.workers;
                 if flag.load(Ordering::Acquire) {
                     break;
                 }
@@ -212,12 +237,15 @@ impl<P: Producer> Builder<P> {
                         worker: Some(worker),
                         channels,
                     });
+                    if let Some(wake) = &wake {
+                        let _ = wake.try_send(());
+                    }
                 }
             }
         })?;
         let source_arena = arena.clone();
         let flag = stop.clone();
-        let peers = workers.clone();
+        let peers = PumpPeers { workers, observed };
         let pump_listener = listener.clone();
         let worker = match thread::Builder::new()
             .name("jackstay-source-pump".into())
@@ -332,11 +360,43 @@ fn apply_logical(target: &Target, current: &mut Geometry, width: f64, height: f6
     Ok(())
 }
 
+#[derive(Default)]
+struct Peers {
+    workers: Vec<Peer>,
+    closed: usize,
+}
+
+impl Peers {
+    fn reap(&mut self, limit: usize, on_demand: bool) {
+        self.workers.retain_mut(|peer| {
+            if self.closed == limit || peer.alive() {
+                return true;
+            }
+            // A finished track holds only Closed, unless the pump
+            // already consumed it. Preserve that edge across rapid
+            // reconnects, bounded to one batch of retired viewers.
+            if on_demand
+                && let Some(channels) = peer.channels.lock().unwrap().as_ref()
+                && let Some(track) = &channels.affordances
+                && matches!(track.poll(), Some(Event::Closed))
+            {
+                self.closed += 1;
+            }
+            false
+        });
+    }
+}
+
+struct PumpPeers {
+    workers: Arc<Mutex<Peers>>,
+    observed: Option<std::sync::mpsc::Receiver<()>>,
+}
+
 fn pump<P: Producer>(
     mut p: P,
     arena: Arc<Mutex<ArenaProducer>>,
     target: Target,
-    peers: Arc<Mutex<Vec<Peer>>>,
+    peers: PumpPeers,
     stop: Arc<AtomicBool>,
     listener: Arc<Listener>,
     mut capacity: usize,
@@ -386,9 +446,16 @@ fn pump<P: Producer>(
             snapshots.insert(snapshot.domain(), snapshot);
         }
         let mut events = Vec::new();
+        let idle;
         {
-            let peers = peers.lock().unwrap();
-            for peer in peers.iter() {
+            let mut guard = peers.workers.lock().unwrap();
+            let Peers { workers, closed } = &mut *guard;
+            // Retire prior demand before applying any successor presentation.
+            events.resize_with(std::mem::take(closed), || Event::Closed);
+            // Check for exit before draining the final Closed event. A peer
+            // that finishes during the drain gets another turn.
+            idle = peers.observed.is_some() && !workers.iter_mut().any(Peer::alive);
+            for peer in workers.iter() {
                 let mut channels = peer.channels.lock().unwrap();
                 if let Some(c) = channels.as_mut()
                     && let Some(a) = c.affordances.as_ref()
@@ -481,7 +548,13 @@ fn pump<P: Producer>(
                 break;
             }
         }
-        thread::sleep(Duration::from_millis(5));
+        if idle && let Some(wake) = &peers.observed {
+            if wake.recv().is_err() {
+                break;
+            }
+        } else {
+            thread::sleep(Duration::from_millis(5));
+        }
     }
     // Caller callback panics are isolated above. Recovery from a library-internal
     // invariant panic/poisoned owner needs a separate ownership policy (#58):
@@ -490,7 +563,8 @@ fn pump<P: Producer>(
     // servers before draining the executor and freeing its target.
     stop.store(true, Ordering::Release);
     listener.cancel();
-    let mut peers = peers.lock().unwrap();
+    let mut guard = peers.workers.lock().unwrap();
+    let peers = &mut guard.workers;
     for peer in peers.iter() {
         peer.shutdown.shutdown();
     }
@@ -503,7 +577,7 @@ fn pump<P: Producer>(
             drop(c.affordances.take());
         }
     }
-    drop(peers);
+    drop(guard);
     while let Some(work) = target.next() {
         let id = work.id;
         let outcome = callback(|| p.execute(work)).unwrap_or_else(|e| {

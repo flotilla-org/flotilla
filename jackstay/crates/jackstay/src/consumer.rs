@@ -10,6 +10,7 @@ mod tests;
 
 pub use link::{Link, Tracks, Want, select_tracks};
 pub use session::{
-    Attach, AttachError, Config, CpuFrame, Incarnation, NativeFrame, NativeMedia, Pixels, Publication, Route, Session, Taken, Wake,
+    Attach, AttachError, Config, CpuFrame, CpuLimits, Incarnation, NativeFrame, NativeMedia, Pixels, Publication, Route, Session, Taken,
+    Wake,
 };
 pub use state::{Path, State, Text};

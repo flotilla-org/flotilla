@@ -417,6 +417,26 @@ char *porthole_native_stage_blit(void *metalPtr, void *poolPtr, uint32_t slotId,
 }
 
 // Consumes the stage: encodes the timeline signal after the blit and commits.
+// A renderer may use a different queue every frame. Order timeline
+// advances across queues so a later value cannot release an earlier write.
+static void signalReady(id<MTLCommandBuffer> buffer, id<MTLSharedEvent> event, uint64_t value) {
+  if (value > 1 && event.signaledValue < value - 1) {
+    [buffer encodeWaitForEvent:event value:value - 1];
+  }
+  [buffer encodeSignalEvent:event value:value];
+  [buffer commit];
+}
+
+char *porthole_native_render_ready(void *queuePtr, void *eventPtr, uint64_t value) {
+  @autoreleasepool {
+    id<MTLCommandQueue> queue = (__bridge id<MTLCommandQueue>)queuePtr;
+    id<MTLCommandBuffer> buffer = [queue commandBuffer];
+    if (!buffer) return porthole_native_copy_error(@"missing renderer command buffer");
+    signalReady(buffer, (__bridge id<MTLSharedEvent>)eventPtr, value);
+    return NULL;
+  }
+}
+
 char *porthole_native_stage_commit(void *stagePtr, void *eventPtr, uint64_t value) {
   PortholeNativeStage *stage = (__bridge_transfer PortholeNativeStage *)stagePtr;
   id<MTLSharedEvent> event = (__bridge id<MTLSharedEvent>)eventPtr;

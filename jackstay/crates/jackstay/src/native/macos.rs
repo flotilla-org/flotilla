@@ -83,6 +83,7 @@ mod ffi {
         pub fn porthole_native_object_release(object: *mut c_void);
         pub fn porthole_native_event_from_handle(metal: *mut c_void, handle: *mut c_void, out_event: *mut *mut c_void) -> *mut c_char;
         pub fn porthole_native_event_signaled_value(event: *mut c_void) -> u64;
+        pub fn porthole_native_render_ready(queue: *mut c_void, event: *mut c_void, value: u64) -> *mut c_char;
         pub fn porthole_native_event_signal_cpu(event: *mut c_void, value: u64);
         pub fn porthole_native_event_notify(
             event: *mut c_void,
@@ -375,6 +376,8 @@ impl Drop for MacosSurfacePool {
 /// The stream's `MTLSharedEvent`.
 #[derive(Debug)]
 pub struct MacosFence {
+    waiter: Option<std::sync::Arc<ConsumerFence>>,
+    last_render: Option<u64>,
     raw: NonNull<c_void>,
     fence_id: u64,
 }
@@ -420,6 +423,207 @@ impl MacosFrameBackend {
     pub fn metal(&self) -> &MetalContext {
         &self.metal
     }
+}
+
+impl super::arena::NativeArenaProducer<MacosFrameBackend> {
+    /// Give a renderer exclusive write access to one recyclable IOSurface.
+    /// The closure runs at most once, and never when the arena drops the frame.
+    /// The queue signals the producer timeline after the submitted writes.
+    ///
+    /// # Safety
+    /// Return a live Metal command queue valid until this call returns. Submit
+    /// all writes on it before returning from the closure. Never access the
+    /// slot outside that submission, including through cached texture views.
+    pub unsafe fn render_into(
+        &mut self,
+        timestamp_ns: u64,
+        render: impl FnOnce(&IoSurface, u32) -> Result<*mut c_void>,
+    ) -> std::result::Result<crate::acquisition::arena::PublishOutcome, crate::acquisition::arena::ArenaError> {
+        self.publish_with(timestamp_ns, None, |_, pool, slot, fence, value| {
+            // SAFETY: the caller satisfies the queue and surface contract.
+            unsafe { render_slot(pool, slot, fence, value, render) }
+        })
+    }
+
+    /// Hold one retired slot private until the ordered Metal signal. Control
+    /// traffic and shutdown can take the producer lock during the wait.
+    /// A competing write or reconfiguration is rejected until publication.
+    ///
+    /// # Safety
+    /// The same queue and surface restrictions as [Self::render_into] apply.
+    pub unsafe fn render_completed(
+        owner: &std::sync::Mutex<Self>,
+        timestamp_ns: u64,
+        render: impl FnOnce(&IoSurface, u32) -> Result<*mut c_void>,
+    ) -> std::result::Result<crate::acquisition::arena::PublishOutcome, crate::acquisition::arena::ArenaError> {
+        // SAFETY: caller owns the queue and submission.
+        match unsafe { begin_render(owner, None, timestamp_ns, render) }? {
+            Some(ticket) => {
+                let (_, ready) = completion(&ticket);
+                finish_render(owner, ticket, ready)
+            }
+            None => Ok(PublishOutcome::Dropped),
+        }
+    }
+}
+
+use crate::acquisition::arena::{ArenaError, PublishOutcome};
+use std::sync::{Arc, Mutex, mpsc};
+type SharedWriter = Mutex<super::arena::NativeArenaProducer<MacosFrameBackend>>;
+type Ticket = (Arc<ConsumerFence>, u64, u64);
+
+unsafe fn begin_render(
+    owner: &SharedWriter,
+    predecessor: Option<(u64, u64)>,
+    timestamp_ns: u64,
+    render: impl FnOnce(&IoSurface, u32) -> Result<*mut c_void>,
+) -> std::result::Result<Option<Ticket>, ArenaError> {
+    let lock = || owner.lock().map_err(|_| ArenaError::Closed);
+    let mut wait = None;
+    let prepared = lock()?.prepare_with(timestamp_ns, None, predecessor, |backend, pool, slot, fence, value| {
+        if fence.waiter.is_none() {
+            let handle = backend.export_sync_handle(fence)?;
+            fence.waiter = Some(std::sync::Arc::new(ConsumerFence::from_handle(&backend.metal, &handle)?));
+        }
+        // SAFETY: the caller satisfies the queue and surface contract.
+        unsafe { render_slot(pool, slot, fence, value, render) }?;
+        wait = Some((fence.waiter.as_ref().unwrap().clone(), value, fence.fence_id));
+        Ok(())
+    })?;
+    if !prepared {
+        return Ok(None);
+    }
+    Ok(wait)
+}
+// A separate one-shot per ticket keeps publication FIFO even when Metal
+// delivers the callbacks in reverse order. A late callback after cancellation
+// owns only its sender, never the event, arena or device.
+fn completion((event, value, _): &Ticket) -> (mpsc::SyncSender<bool>, mpsc::Receiver<bool>) {
+    let (cancel, ready) = mpsc::sync_channel(1);
+    let signal = cancel.clone();
+    event.on_signal(*value, move || {
+        let _ = signal.try_send(true);
+    });
+    (cancel, ready)
+}
+
+fn finish_render(
+    owner: &SharedWriter,
+    (event, value, id): Ticket,
+    ready: mpsc::Receiver<bool>,
+) -> std::result::Result<PublishOutcome, ArenaError> {
+    let signaled = ready.recv().unwrap_or(false);
+    drop(event);
+    owner.lock().map_err(|_| ArenaError::Closed)?.finish_render(id, value, signaled)
+}
+
+/// Serial Metal queue, two private writes at most, one ordered completion
+/// worker. Drain before changing queues or retiring the producing device.
+pub struct RenderPipeline {
+    owner: Arc<SharedWriter>,
+    tickets: Option<mpsc::SyncSender<(Ticket, mpsc::Receiver<bool>)>>,
+    replies: mpsc::Receiver<std::result::Result<PublishOutcome, ArenaError>>,
+    worker: Option<std::thread::JoinHandle<()>>,
+    last: Option<(u64, u64)>,
+    pending: std::collections::VecDeque<mpsc::SyncSender<bool>>,
+}
+
+impl RenderPipeline {
+    pub fn new(owner: Arc<SharedWriter>) -> std::io::Result<Self> {
+        let (tx, rx) = mpsc::sync_channel(2);
+        let (reply, replies) = mpsc::sync_channel(2);
+        let renderer = owner.clone();
+        let worker = std::thread::Builder::new().name("jackstay-metal-ready".into()).spawn(move || {
+            while let Ok((ticket, ready)) = rx.recv() {
+                let result = finish_render(&renderer, ticket, ready);
+                let failed = result.is_err();
+                if reply.send(result).is_err() || failed {
+                    break;
+                }
+            }
+        })?;
+        Ok(Self {
+            owner,
+            tickets: Some(tx),
+            replies,
+            worker: Some(worker),
+            last: None,
+            pending: std::collections::VecDeque::with_capacity(2),
+        })
+    }
+
+    fn retire(&mut self) -> std::result::Result<(), ArenaError> {
+        let result = self.replies.recv().map_err(|_| ArenaError::Closed)?;
+        self.pending.pop_front();
+        result.map(|_| ())
+    }
+
+    pub fn drain(&mut self) -> std::result::Result<(), ArenaError> {
+        while !self.pending.is_empty() {
+            self.retire()?;
+        }
+        self.last = None;
+        Ok(())
+    }
+
+    /// Returns whether a slot was submitted. Publication is asynchronous.
+    /// # Safety
+    /// Follow NativeArenaProducer::render_into and use one ordered Metal
+    /// queue for every write until drain returns successfully.
+    pub unsafe fn submit(
+        &mut self,
+        timestamp_ns: u64,
+        render: impl FnOnce(&IoSurface, u32) -> Result<*mut c_void>,
+    ) -> std::result::Result<bool, ArenaError> {
+        if self.pending.len() == 2 {
+            self.retire()?;
+        }
+        // SAFETY: the caller maintains exclusive ordered queue access.
+        let Some(ticket) = (unsafe { begin_render(&self.owner, self.last, timestamp_ns, render) })? else {
+            return Ok(false);
+        };
+        self.last = Some((ticket.2, ticket.1));
+        let (cancel, ready) = completion(&ticket);
+        self.tickets
+            .as_ref()
+            .unwrap()
+            .send((ticket, ready))
+            .map_err(|_| ArenaError::Closed)?;
+        self.pending.push_back(cancel);
+        Ok(true)
+    }
+}
+impl Drop for RenderPipeline {
+    fn drop(&mut self) {
+        self.tickets.take();
+        // Drain is the explicit publication barrier. Abandoning unsignalled
+        // writes instead closes the producer, preserving the GPU holds.
+        for cancel in self.pending.drain(..) {
+            let _ = cancel.try_send(false);
+        }
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+    }
+}
+
+unsafe fn render_slot(
+    pool: &mut MacosSurfacePool,
+    slot: u32,
+    fence: &mut MacosFence,
+    value: u64,
+    render: impl FnOnce(&IoSurface, u32) -> Result<*mut c_void>,
+) -> Result<()> {
+    // SAFETY: the common arena just claimed this index in the active pool.
+    let raw = unsafe { ffi::porthole_native_pool_copy_surface(pool.raw.as_ptr(), slot) };
+    // SAFETY: copy_surface transfers one retain.
+    let surface = unsafe { IoSurface::from_retained(NonNull::new(raw).expect("live pool slot")) };
+    let queue = render(&surface, slot)?;
+    fence.last_render = Some(value);
+    // SAFETY: queue lifetime is guaranteed by the caller, fence by the arena.
+    check("render-ready", unsafe {
+        ffi::porthole_native_render_ready(queue, fence.raw.as_ptr(), value)
+    })
 }
 
 impl NativeFrameBackend for MacosFrameBackend {
@@ -495,6 +699,8 @@ impl NativeFrameBackend for MacosFrameBackend {
             ffi::porthole_native_event_create(self.metal.raw.as_ptr(), &mut raw)
         })?;
         Ok(MacosFence {
+            waiter: None,
+            last_render: None,
             raw: NonNull::new(raw).expect("shim returned NULL event without error"),
             fence_id: next_unique_id(&NEXT_FENCE_ID),
         })
@@ -511,6 +717,12 @@ impl NativeFrameBackend for MacosFrameBackend {
                 message: "no staged frame to signal".to_string(),
             });
         };
+        // A previous direct writer may have used a different queue.
+        if let Some(previous) = fence.last_render.take() {
+            check("wait-for-render", unsafe {
+                ffi::porthole_native_metal_enqueue_wait(self.metal.raw.as_ptr(), fence.raw.as_ptr(), previous)
+            })?;
+        }
         // porthole_native_stage_commit takes ownership via __bridge_transfer;
         // forget the PendingStage so its Drop does not also call
         // porthole_native_stage_destroy (which would double-free).
@@ -549,30 +761,35 @@ impl crate::acquisition::arena::ReleaseTimeline for ConsumerFence {
     }
 
     fn notify_at(&self, value: u64, notification: crate::acquisition::arena::ReleaseNotification) -> Result<()> {
-        use crate::acquisition::arena::ReleaseNotification;
-        unsafe extern "C" fn notify(context: *mut c_void) {
-            // SAFETY: the Objective-C callback owner keeps this Box alive until
-            // its block is destroyed, including throughout callback execution.
-            let notification = unsafe { &*context.cast::<ReleaseNotification>() };
+        self.on_signal(value, move || {
             let _ = notification.notify();
+        });
+        Ok(())
+    }
+}
+
+impl ConsumerFence {
+    fn on_signal<F: Fn() + Send + Sync + 'static>(&self, value: u64, callback: F) {
+        unsafe extern "C" fn notify<F: Fn()>(context: *mut c_void) {
+            // SAFETY: the callback token owns this box throughout the call.
+            let callback = unsafe { &*context.cast::<F>() };
+            callback();
         }
-        unsafe extern "C" fn destroy(context: *mut c_void) {
-            // SAFETY: called exactly once by the callback owner's dealloc.
-            drop(unsafe { Box::from_raw(context.cast::<ReleaseNotification>()) });
+        unsafe extern "C" fn destroy<F>(context: *mut c_void) {
+            // SAFETY: called once from the callback token's dealloc.
+            drop(unsafe { Box::from_raw(context.cast::<F>()) });
         }
-        // SAFETY: event is retained by this registered ConsumerFence. The shim
-        // unconditionally takes the Box and frees it on callback destruction.
-        // Notification code neither blocks nor unwinds across Objective-C.
+        // SAFETY: the shim takes ownership even if already signalled. Both
+        // callbacks above only issue non-blocking notifications.
         unsafe {
             ffi::porthole_native_event_notify(
                 self.raw.as_ptr(),
                 value,
-                Box::into_raw(Box::new(notification)).cast(),
-                notify,
-                destroy,
+                Box::into_raw(Box::new(callback)).cast(),
+                notify::<F>,
+                destroy::<F>,
             );
         }
-        Ok(())
     }
 }
 
@@ -812,6 +1029,29 @@ mod tests {
         let surface = IoSurface::allocate(WIDTH, HEIGHT, PixelFormat::Bgra8Unorm).unwrap();
         surface.write_pixels(&gradient(seed)).unwrap();
         MacosCapturedFrame { surface }
+    }
+
+    #[test]
+    fn render_notifications_wait_for_the_event_and_allow_cancellation() {
+        use std::{
+            sync::{Arc, mpsc::RecvTimeoutError},
+            time::Duration,
+        };
+        let metal = MetalContext::new().unwrap();
+        let fence = Arc::new(ConsumerFence::new(&metal).unwrap());
+        let (_cancel, ready) = super::completion(&(fence.clone(), 1, 1));
+        assert_eq!(ready.recv_timeout(Duration::from_millis(1100)), Err(RecvTimeoutError::Timeout));
+        fence.signal_cpu(1);
+        assert!(ready.recv_timeout(Duration::from_secs(5)).unwrap());
+
+        let (cancel, ready) = super::completion(&(fence.clone(), 2, 1));
+        cancel.try_send(false).unwrap();
+        assert!(!ready.recv().unwrap());
+        drop(ready);
+        fence.signal_cpu(2);
+        // Registration after completion must also work.
+        let (_, ready) = super::completion(&(fence, 2, 1));
+        assert!(ready.recv_timeout(Duration::from_secs(5)).unwrap());
     }
 
     #[test]
