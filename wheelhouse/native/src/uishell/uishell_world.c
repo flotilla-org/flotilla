@@ -102,10 +102,20 @@ wh_world_ui(RD_WindowState *ws,UIShell_Overview *o,UI_Box *scene,UIShell_Overvie
   if(result<0){return 0;}
   if(result>=2)
   {
-    R_Handle image=uishell_prism_retain(s,raw);
-    if(r_handle_match(image,r_handle_zero())){return 0;}
-    if(!r_handle_match(s->prism_image,r_handle_zero())){r_tex2d_release(s->prism_image);}
-    s->prism_image=image;
+    // In the scripted desktop rehearsal, drop a completed camera update.
+    if(uishell_overview_benchmark.enabled && s->prism_trace && uishell_overview_benchmark.frame>=401)
+    {
+      static B32 dropped;
+      char *fault=getenv("WH_TEST_PRISM_RETAIN");
+      if(fault && (str8_match(str8_cstring(fault),str8_lit("always"),0) ||
+                   (!dropped && str8_match(str8_cstring(fault),str8_lit("once"),0))))
+      {
+        fprintf(stderr,"Reject adoption frame=%u shown=%llu\n",uishell_overview_benchmark.frame,progress.shown);
+        raw=0;
+        dropped=1;
+      }
+    }
+    if(!wh_prism_adopt(s,raw)){return s->prism_retry && !s->prism_disabled;}
     s->world_image_mode=mode;
   }
   if(s->prism_trace)

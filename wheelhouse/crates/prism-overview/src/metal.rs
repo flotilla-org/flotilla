@@ -58,6 +58,18 @@ pub unsafe extern "C" fn wh_prism_step(
     layer.submit_flat(slice::from_raw_parts(tiles, count), width, height, texture) as i32
 }
 
+/// The native host could not retain the texture just returned by show.
+/// Discard its picks and lease before any further input. Keep the revision
+/// floor so older in-flight replies cannot replace it. A fresh revision
+/// requests the same camera again on the next admitted frame.
+#[no_mangle]
+pub extern "C" fn wh_prism_reject_image(layer: &mut Layer) {
+    layer.displayed = None;
+    layer.startup_labels = None;
+    layer.lease = None;
+    layer.scene.rev += 1;
+}
+
 /// A host lease can outlive its worker and window. Each Metal command
 /// sampling this image holds another reference until completion.
 #[no_mangle]

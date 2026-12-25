@@ -410,7 +410,7 @@ struct UIShell_SidebarState
   B32 adjust_pinned;
   F32 lens_yaw, lens_pitch, lens_zoom;
   Vec2F32 lens_drag;
-  B32 prism_requested, prism_disabled, prism_trace, prism_pool;
+  B32 prism_requested, prism_disabled, prism_trace, prism_pool, prism_retry;
   // Three decimal u64 IDs with two separators. Borrowed AccessKit text
   // expires before the next draw can check the occurrence.
   U8 mark_request[64];
