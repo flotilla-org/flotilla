@@ -230,6 +230,11 @@ impl Provider {
         Link::subscribed(link, self.reader.as_deref()?)
     }
 
+    /// The tables flotillad last listed.
+    pub fn listing(&self) -> Option<&Listing> {
+        self.listing.as_ref()
+    }
+
     /// Takes what came since the host last looked, opens the watches the
     /// sources ask for, and returns the patches that bring the core up to
     /// date.

@@ -32,7 +32,7 @@ LINUX = ["prelude//os:linux", "prelude//cpu:x86_64"]
 def web():
     project = pnpm_project(name = "web", dir = "web", packages = PACKAGES, pnpm = "10.29.3", workspace = ["consumer"])
 
-    wasm_bindgen_package(name = "web-wasm", crate = ":binnacle-wasm", out_name = "binnacle_wasm")
+    wasm_bindgen_package(name = "web-wasm", crate = ":binnacle-wasm", out_name = "binnacle_wasm", visibility = ["PUBLIC"])
 
     wasm32(name = "surface-wasm32", actual = ":binnacle-surface")
 

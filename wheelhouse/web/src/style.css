@@ -21,7 +21,7 @@ body {
   color: var(--fg);
   font: 13px/1.4 ui-sans-serif, system-ui, sans-serif;
 }
-main {
+.sidebar {
   max-width: 360px;
   padding: 12px 16px;
 }
@@ -119,4 +119,96 @@ button {
   display: block;
   width: 100%;
   padding: 2px 10px;
+}
+
+/* The live page: the sidebar, a table and the inbox side by side. */
+.live #root {
+  display: grid;
+  grid-template-columns: 300px 1fr 340px;
+  height: 100vh;
+}
+.live .sidebar,
+.inbox {
+  overflow: auto;
+}
+.table {
+  display: grid;
+  grid-template-rows: auto 1fr;
+  min-width: 0;
+  border-inline: 1px solid var(--line);
+}
+.table header {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 8px 12px;
+}
+.grid {
+  position: relative;
+  min-height: 0;
+}
+.standing {
+  color: var(--attention);
+}
+.says,
+.message .line,
+.message .time {
+  color: var(--muted);
+}
+/* What is shown is as it was when the connection was lost. */
+.live:is([data-reading="old"], [data-reading="signed-out"]) :is(.grid, .messages) {
+  opacity: 0.6;
+}
+.inbox {
+  padding: 0 16px 12px;
+  overflow-wrap: anywhere;
+}
+.messages {
+  padding: 0;
+}
+.message {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  width: 100%;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+}
+.message .title {
+  grid-column: 1 / -1;
+}
+.tabs {
+  display: flex;
+  gap: 12px;
+}
+[aria-pressed="true"] {
+  font-weight: 600;
+}
+.link {
+  display: block;
+  text-decoration: underline;
+}
+.text {
+  white-space: pre-wrap;
+}
+.act {
+  display: grid;
+  gap: 4px;
+  margin-top: 8px;
+}
+.act label {
+  display: grid;
+}
+.act input,
+.act textarea,
+.act select {
+  font: inherit;
+}
+.act button {
+  justify-self: start;
+  padding: 2px 10px;
+  border: 1px solid var(--line);
+}
+.act button:disabled {
+  color: var(--muted);
+  cursor: default;
 }

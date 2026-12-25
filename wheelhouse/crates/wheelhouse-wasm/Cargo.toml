@@ -1,7 +1,7 @@
 [package]
 name = "wheelhouse-wasm"
 version = "0.1.0"
-description = "The sidebar core for the browser: the change stream and intents as JS objects, with generated TypeScript types"
+description = "A Wheelhouse page's one wasm module: the sidebar core, a fleet's tables on one connection and binnacle's grid"
 edition = "2021"
 license = "MIT OR Apache-2.0"
 
@@ -9,13 +9,21 @@ license = "MIT OR Apache-2.0"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+binnacle-core.workspace = true
+binnacle-described.workspace = true
+binnacle-format.workspace = true
+binnacle-surface.workspace = true
+binnacle-wasm.workspace = true
+js-sys = {workspace = true}
 serde.workspace = true
 serde.features = ["derive"]
 serde_json.workspace = true
 tsify = {workspace = true, features = ["js"]}
 wasm-bindgen = {workspace = true}
 wheelhouse-core.workspace = true
+wheelhouse-tables.workspace = true
 
 [dev-dependencies]
+ciborium.workspace = true
 wheelhouse-testkit.workspace = true
 hegeltest = {workspace = true}
