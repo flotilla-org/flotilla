@@ -3,6 +3,99 @@ load("//buck2:defs.bzl", "buildscript_run", "compile_fail_diagnostics", "increme
 load(":targets.bzl", "targets")
 
 export_file(
+    name = "prism-capture.Cargo.toml",
+    src = "crates/capture/Cargo.toml",
+    mode = "reference",
+)
+
+rust_library(
+    name = "prism-capture",
+    srcs = glob(["crates/capture/**"], exclude = ["crates/capture/target/**", "crates/capture/**/node_modules/**", "crates/capture/tests/**", "crates/capture/benches/**"]),
+    crate = "prism_capture",
+    crate_root = "crates/capture/src/lib.rs",
+    edition = "2021",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "prism_capture",
+        "CARGO_MANIFEST_DIR": "$(location :prism-capture.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "",
+        "CARGO_PKG_NAME": "prism-capture",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//third-party:wgpu",
+    ],
+    named_deps = {},
+    doctests = False,
+    incremental_enabled = incremental(),
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "prism-capture-unittest",
+    srcs = glob(["crates/capture/**"], exclude = ["crates/capture/target/**", "crates/capture/**/node_modules/**"]),
+    crate = "prism_capture",
+    crate_root = "crates/capture/src/lib.rs",
+    edition = "2021",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "prism_capture",
+        "CARGO_MANIFEST_DIR": "$(location :prism-capture.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "",
+        "CARGO_PKG_NAME": "prism-capture",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//third-party:wgpu",
+    ],
+    named_deps = {},
+    incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "prism/crates/capture",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rustfmt_check(
+    name = "prism-capture-rustfmt",
+    srcs = glob(["crates/capture/**"], exclude = ["crates/capture/target/**", "crates/capture/**/node_modules/**"]),
+    roots = {
+        "2021": ["crates/capture/src/lib.rs"],
+    },
+    config = None,
+)
+
+export_file(
     name = "prism-core.Cargo.toml",
     src = "crates/core/Cargo.toml",
     mode = "reference",
@@ -103,6 +196,195 @@ rustfmt_check(
     srcs = glob(["crates/core/**"], exclude = ["crates/core/target/**", "crates/core/**/node_modules/**"]),
     roots = {
         "2021": ["crates/core/src/lib.rs"],
+    },
+    config = None,
+)
+
+export_file(
+    name = "prism-loom.Cargo.toml",
+    src = "crates/loom/Cargo.toml",
+    mode = "reference",
+)
+
+rust_library(
+    name = "prism-loom",
+    srcs = glob(["crates/loom/**"], exclude = ["crates/loom/target/**", "crates/loom/**/node_modules/**", "crates/loom/tests/**", "crates/loom/benches/**"]),
+    crate = "prism_loom",
+    crate_root = "crates/loom/src/lib.rs",
+    edition = "2021",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "prism_loom",
+        "CARGO_MANIFEST_DIR": "$(location :prism-loom.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "",
+        "CARGO_PKG_NAME": "prism-loom",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//prism:prism-world",
+        "//third-party:bytemuck",
+        "//third-party:glam",
+        "//third-party:wgpu",
+    ],
+    named_deps = {},
+    doctests = False,
+    incremental_enabled = incremental(),
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "prism-loom-unittest",
+    srcs = glob(["crates/loom/**"], exclude = ["crates/loom/target/**", "crates/loom/**/node_modules/**"]),
+    crate = "prism_loom",
+    crate_root = "crates/loom/src/lib.rs",
+    edition = "2021",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "prism_loom",
+        "CARGO_MANIFEST_DIR": "$(location :prism-loom.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "",
+        "CARGO_PKG_NAME": "prism-loom",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//prism:prism-capture",
+        "//prism:prism-world",
+        "//third-party:bytemuck",
+        "//third-party:glam",
+        "//third-party:wgpu",
+    ],
+    named_deps = {},
+    incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "prism/crates/loom",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "prism-loom-test-metal",
+    srcs = glob(["crates/loom/**"], exclude = ["crates/loom/target/**", "crates/loom/**/node_modules/**"]),
+    crate = "metal",
+    crate_root = "crates/loom/tests/metal.rs",
+    edition = "2021",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "metal",
+        "CARGO_MANIFEST_DIR": "$(location :prism-loom.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "",
+        "CARGO_PKG_NAME": "prism-loom",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//prism:prism-capture",
+        "//prism:prism-world",
+        "//third-party:bytemuck",
+        "//third-party:glam",
+        "//third-party:wgpu",
+        ":prism-loom",
+    ],
+    named_deps = {},
+    incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "prism/crates/loom",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_binary(
+    name = "prism-loom-example-loom-film",
+    srcs = glob(["crates/loom/**"], exclude = ["crates/loom/target/**", "crates/loom/**/node_modules/**"]),
+    crate = "loom_film",
+    crate_root = "crates/loom/examples/loom-film.rs",
+    edition = "2021",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "loom_film",
+        "CARGO_MANIFEST_DIR": "$(location :prism-loom.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "",
+        "CARGO_PKG_NAME": "prism-loom",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//prism:prism-capture",
+        "//prism:prism-world",
+        "//third-party:bytemuck",
+        "//third-party:glam",
+        "//third-party:wgpu",
+        ":prism-loom",
+    ],
+    named_deps = {},
+    incremental_enabled = incremental(),
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rustfmt_check(
+    name = "prism-loom-rustfmt",
+    srcs = glob(["crates/loom/**"], exclude = ["crates/loom/target/**", "crates/loom/**/node_modules/**"]),
+    roots = {
+        "2021": ["crates/loom/examples/loom-film.rs", "crates/loom/src/lib.rs", "crates/loom/tests/metal.rs"],
     },
     config = None,
 )

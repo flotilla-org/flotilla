@@ -15,6 +15,12 @@ input and presentation targets.
   independently of device access. Enable `render` for World geometry or
   `study` for the example layout. The host validates a picked occurrence
   against the current frame before routing any action.
+* [`prism-capture`](crates/capture/src/lib.rs) reads back offline RGBA
+  frames and pipes stills or films to FFmpeg. Readback blocks until the
+  device finishes, so keep it off the live presentation path.
+* [`prism-loom`](crates/loom/README.md) follows a shuttle through a
+  working jacquard loom. The film example combines multiple exposures
+  for motion blur.
 
 ## Verify from the repository root
 
