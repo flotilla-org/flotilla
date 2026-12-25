@@ -81,7 +81,7 @@ class Split(unittest.TestCase):
         before, _ = test_shards.plan(list(deps), [], deps, times)
         self.assertEqual(len(before), 1)
         after, _ = test_shards.plan(list(deps), [], deps, test_shards.record(
-            times, [{"tests": {"root//a:new": room - 1}, "builds": {}}]))
+            times | {"cases": {}}, [{"tests": {"root//a:new": room - 1}, "builds": {}, "cases": {}}]))
         [holder] = [s for s in after if "root//a:new" in s["tests"]]
         self.assertEqual(holder["tests"], ["root//a:new"])
 
@@ -106,10 +106,11 @@ class Split(unittest.TestCase):
 
 class Times(unittest.TestCase):
     def test_a_measurement_moves_the_earlier_time_half_way(self):
-        old = {"tests": {"t": 10.0, "unrun": 7.0}, "builds": {"b": 4.0}}
-        measured = [{"tests": {"t": 20.0, "new": 3.0}, "builds": {"b": 6.0}}, {"tests": {}, "builds": {"b": 10.0}}]
+        old = {"tests": {"t": 10.0, "unrun": 7.0}, "builds": {"b": 4.0}, "cases": {"t x": 2.0}}
+        measured = [{"tests": {"t": 20.0, "new": 3.0}, "builds": {"b": 6.0}, "cases": {"t x": 4.0}},
+                    {"tests": {}, "builds": {"b": 10.0}, "cases": {"t y": 1.0}}]
         self.assertEqual(test_shards.record(old, measured),
-                         {"tests": {"t": 15.0, "unrun": 7.0, "new": 3.0}, "builds": {"b": 6.0}})
+                         {"tests": {"t": 15.0, "unrun": 7.0, "new": 3.0}, "builds": {"b": 6.0}, "cases": {"t x": 3.0, "t y": 1.0}})
 
     def test_only_a_passed_test_is_timed(self):
         def end(name, code):
