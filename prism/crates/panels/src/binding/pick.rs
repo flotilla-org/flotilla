@@ -18,6 +18,14 @@ impl<K: Eq> CapHit<K> {
         self.t
     }
 
+    /// Highest authored detail above the nominal cap plane, in local
+    /// millimetres. Use this bound when testing a hit against scene depth.
+    pub fn relief_mm(&self) -> f32 {
+        self.anchor.layout.0.controls[self.anchor.index]
+            .part
+            .relief_mm()
+    }
+
     /// Follow the selected control through motion, rejecting replacement,
     /// removal by layout change, and loss of its observed position.
     pub fn resolve(&self, occurrence: &K, frame: &Frame) -> Option<(&str, [f32; 3])> {

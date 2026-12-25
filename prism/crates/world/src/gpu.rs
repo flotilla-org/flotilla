@@ -136,9 +136,8 @@ pub const SUN_BIAS: DepthBiasState = DepthBiasState {
     clamp: 0.,
 };
 
-/// Where a pipeline draws, and how it combines with what is there. World,
-/// Glaze and Sun test forward depth. They don't suit a lens with
-/// [crate::Lens::reversed].
+/// Where a pipeline draws, and how it combines with what is there. Use
+/// [draw_with_lens_depth] for World and Glaze on a [crate::Lens::reversed] lens.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Stage {
     /// Opaque, on Prism's multisampled colour and depth.
@@ -146,7 +145,7 @@ pub enum Stage {
     /// Premultiplied over [Stage::World]. Tests depth without writing it and
     /// keeps the inverse depth already in alpha.
     Glaze,
-    /// The sun map. Usually without a fragment entry.
+    /// Forward sun map. Use [sun_cutout] for coverage without a colour attachment.
     Sun(DepthBiasState),
     /// Replaces a whole single-sample HDR image. No depth.
     Cover,
@@ -208,6 +207,78 @@ pub fn draw_with_raster(
     vertices: Option<VertexBufferLayout<'_>>,
     groups: &[Option<&BindGroupLayout>],
     raster: Raster,
+) -> RenderPipeline {
+    draw_with_lens_depth(d, module, vs, fs, stage, vertices, groups, raster, false)
+}
+
+/// Create the World or Glaze variant matching a lens's reversed flag.
+/// Supply any raster bias in the chosen depth convention. The sun map
+/// always uses forward depth, independent of camera projections.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_with_lens_depth(
+    d: &Device,
+    module: &ShaderModule,
+    vs: &str,
+    fs: Option<&str>,
+    stage: Stage,
+    vertices: Option<VertexBufferLayout<'_>>,
+    groups: &[Option<&BindGroupLayout>],
+    raster: Raster,
+    reversed: bool,
+) -> RenderPipeline {
+    pipeline(
+        d,
+        module,
+        vs,
+        fs.map(Fragment::Color),
+        stage,
+        vertices,
+        groups,
+        raster,
+        reversed,
+    )
+}
+
+/// Sun depth with alpha testing and no colour target. The fragment entry
+/// must return no colour and discard the uncovered samples.
+pub fn sun_cutout(
+    d: &Device,
+    module: &ShaderModule,
+    vs: &str,
+    coverage: &str,
+    vertices: Option<VertexBufferLayout<'_>>,
+    groups: &[Option<&BindGroupLayout>],
+    bias: DepthBiasState,
+) -> RenderPipeline {
+    pipeline(
+        d,
+        module,
+        vs,
+        Some(Fragment::Coverage(coverage)),
+        Stage::Sun(bias),
+        vertices,
+        groups,
+        Raster::default(),
+        false,
+    )
+}
+
+enum Fragment<'a> {
+    Color(&'a str),
+    Coverage(&'a str),
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pipeline(
+    d: &Device,
+    module: &ShaderModule,
+    vs: &str,
+    fs: Option<Fragment<'_>>,
+    stage: Stage,
+    vertices: Option<VertexBufferLayout<'_>>,
+    groups: &[Option<&BindGroupLayout>],
+    raster: Raster,
+    reversed: bool,
 ) -> RenderPipeline {
     let over = BlendComponent {
         src_factor: BlendFactor::One,
@@ -279,7 +350,13 @@ pub fn draw_with_raster(
         depth_stencil: depth.map(|(write, bias)| DepthStencilState {
             format: LAYER_FORMATS.depth,
             depth_write_enabled: Some(write),
-            depth_compare: Some(CompareFunction::LessEqual),
+            depth_compare: Some(
+                if reversed && matches!(stage, Stage::World | Stage::Glaze) {
+                    CompareFunction::GreaterEqual
+                } else {
+                    CompareFunction::LessEqual
+                },
+            ),
             stencil: Default::default(),
             bias,
         }),
@@ -291,11 +368,17 @@ pub fn draw_with_raster(
             },
             ..Default::default()
         },
-        fragment: fs.map(|entry| FragmentState {
-            module,
-            entry_point: Some(entry),
-            targets: &targets,
-            compilation_options: Default::default(),
+        fragment: fs.map(|kind| {
+            let (entry, outputs) = match kind {
+                Fragment::Color(entry) => (entry, targets.as_slice()),
+                Fragment::Coverage(entry) => (entry, &[][..]),
+            };
+            FragmentState {
+                module,
+                entry_point: Some(entry),
+                targets: outputs,
+                compilation_options: Default::default(),
+            }
         }),
         multiview_mask: None,
         cache: None,
@@ -445,4 +528,75 @@ fn grid_preserves_row_stride_and_provoking_vertices() {
     assert_eq!(&b[6..18], &[1, 2, 4, 4, 2, 5, 3, 4, 6, 6, 4, 7]);
     assert_eq!(a.len(), 36);
     assert_eq!(&b[30..], &[7, 8, 10, 10, 8, 11]);
+}
+
+/// Reusable per-extent scratch, shared sequentially across lenses. This is
+/// transient storage, not camera history. Overwrite before every read.
+/// With two different sizes, preserve the first while drawing the second.
+/// The second slot expires after a prepared frame with no other size.
+pub struct LensScratch<T> {
+    primary: Option<([u32; 2], T)>,
+    other: Option<([u32; 2], T)>,
+    used_other: bool,
+}
+
+impl<T> Default for LensScratch<T> {
+    fn default() -> Self {
+        Self {
+            primary: None,
+            other: None,
+            used_other: false,
+        }
+    }
+}
+
+impl<T> LensScratch<T> {
+    /// Pass Lens::first and the actual attachment extent. Use a separate
+    /// cache per device and format. Drop the cache to release both slots.
+    pub fn get(&mut self, first: bool, size: [u32; 2], create: impl FnOnce() -> T) -> &T {
+        let matches = |v: &([u32; 2], T)| v.0 == size;
+        if first {
+            if self.other.as_ref().is_some_and(matches) {
+                std::mem::swap(&mut self.primary, &mut self.other);
+            }
+            if !std::mem::take(&mut self.used_other) {
+                self.other = None;
+            }
+        }
+        let slot = if first || self.primary.is_none() || self.primary.as_ref().is_some_and(matches)
+        {
+            &mut self.primary
+        } else {
+            self.used_other = true;
+            &mut self.other
+        };
+        if !slot.as_ref().is_some_and(matches) {
+            *slot = Some((size, create()));
+        }
+        &slot.as_ref().unwrap().1
+    }
+}
+
+#[test]
+fn mixed_extents_keep_two_slots_then_release_the_unused_one() {
+    let mut scratch = LensScratch::default();
+    let mut allocations = 0;
+    let a = [1920, 1080];
+    let b = [640, 360];
+    for sizes in [[a, b], [b, a], [a, b], [a, a]] {
+        for (i, size) in sizes.into_iter().enumerate() {
+            assert_eq!(
+                *scratch.get(i == 0, size, || {
+                    allocations += 1;
+                    size
+                }),
+                size
+            );
+        }
+    }
+    assert_eq!(allocations, 2);
+    scratch.get(true, a, || panic!());
+    assert!(scratch.other.is_none());
+    scratch.get(true, b, || b);
+    assert!(scratch.other.is_none());
 }

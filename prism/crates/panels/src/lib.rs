@@ -17,6 +17,13 @@ pub enum Part {
 }
 
 impl Part {
+    fn relief_mm(self) -> f32 {
+        match self {
+            Self::Strip => 0.7,
+            Self::Key => 0.2,
+        }
+    }
+
     fn footprint_mm(self) -> [f32; 2] {
         match self {
             Self::Strip => [22., 23.],

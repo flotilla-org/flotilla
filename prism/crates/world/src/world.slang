@@ -371,18 +371,33 @@ float3 matter(Surface s,float3 n,float3 v,float3 l,float shadow) {
     return direct+env+scatter+base*(.16+.24*saturate(n.y));
 }
 
-// Finite horizontal panels. Estimate diffuse irradiance from projected
-// area, then integrate a blurred specular footprint over each rectangle.
-// Prepared lights follow the same road stations as their visible housings.
-float3 lightStrips(float3 p,float3 n,float3 r,float3 albedo,float fresnel,float blur,bool generalOnly) {
+// Local emitters share the stock material response. Vehicle strips (0)
+// only light coated surfaces, while general strips (1) and points (2)
+// also reach ordinary materials and equipment.
+float3 localLighting(float3 p,float3 n,float3 r,float3 albedo,float fresnel,float blur,bool generalOnly) {
     float3 sum=0.;
     for(uint i=0;i<frame.lighting.strips;i++) {
         let lamp=strips[i];
         if(generalOnly && lamp.radiance.w==0.) continue;
         let d=lamp.center.xyz-p;
-        let dist2=max(dot(d,d),.01);
+        let distanceSquared=dot(d,d);
+        let dist2=max(distanceSquared,.01);
         let fade=1.-smoothstep(64.,144.,dist2);
-        if(fade<=0. || d.y<=0.) continue;
+        if(fade<=0.) continue;
+        if(lamp.radiance.w==2.) {
+            // Use the same diffuse and reflected response as the strip.
+            // Broaden the highlight by the apparent radius near the source.
+            let direction=d*rsqrt(max(distanceSquared,1e-10));
+            let nl=saturate(dot(n,direction));
+            let radius2=lamp.across.w*lamp.across.w;
+            let range2=max(max(distanceSquared,radius2),1e-8);
+            let width=blur*blur+radius2/range2;
+            let offset=1.-saturate(dot(r,direction));
+            let lobe=width/((width+offset)*(width+offset));
+            sum+=lamp.radiance.rgb*(fade*nl*.31831/range2)*(albedo+.5*fresnel*lobe);
+            continue;
+        }
+        if(d.y<=0.) continue;
         let extent=float2(lamp.center.w,lamp.across.w);
         let projected=saturate(dot(n,d)*d.y/dist2);
         let solidAngle=4.*extent.x*extent.y/dist2;
@@ -512,7 +527,7 @@ float3 shadeMaterial(Surface s,float3 eye,float4 bounce) {
     if(tag>MatPanel-.5 && tag<MatPlate+.5) {
         float4 response;
         float3 base=equipment(s,reflect(-v,n),shadow,response);
-        if(frame.lighting.fill!=0u) base+=lightStrips(p,n,reflect(-v,n),response.rgb,.04,response.w,true);
+        if(frame.lighting.fill!=0u) base+=localLighting(p,n,reflect(-v,n),response.rgb,.04,response.w,true);
         if(frame.rings[0].w>0.) return base+ringLight(p,n);
         return base;
     }
@@ -592,7 +607,7 @@ float3 shadeMaterial(Surface s,float3 eye,float4 bounce) {
         let coat=.045+.955*edge;
         let reflected=lerp(skyline(r,.12),bounce.rgb,bounce.a);
         let fresnel=window ? .19+.81*edge : coat;
-        let lamps=lightStrips(p,n,r,window ? float3(0.) : diffuse,fresnel,window ? .023 : .047,false);
+        let lamps=localLighting(p,n,r,window ? float3(0.) : diffuse,fresnel,window ? .023 : .047,false);
         let flash=.00016/max(.000002,pow(1.-nh*nh*.99984,2.));
         if(window) color=paint*.23;
         let coated=color*(1.-coat)+reflected*fresnel*access+lamps
@@ -600,7 +615,7 @@ float3 shadeMaterial(Surface s,float3 eye,float4 bounce) {
         color=layers.z==1. ? coated : lerp(color,coated,layers.z);
     }
     else if(frame.lighting.fill!=0u) {
-        color+=lightStrips(p,n,r,diffuse,.04,max(.04,rough*.23),true);
+        color+=localLighting(p,n,r,diffuse,.04,max(.04,rough*.23),true);
     }
 #endif // base materials
     if(drop) color=.38*color+float3(.4,1.5,1.9)*(.08+pow(1.-nv,3.));

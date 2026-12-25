@@ -202,6 +202,19 @@ pub(super) struct Parts {
     has_glass: bool,
     owners: Vec<Option<usize>>,
 }
+impl Renderer {
+    /// Vertex and index buffer lengths retained by the rigid kit cache.
+    /// Includes expired sources until the next preparation. Excludes driver
+    /// padding and buffers retained only by in-flight draws.
+    pub fn rigid_geometry_bytes(&self) -> u64 {
+        self.parts
+            .cache
+            .iter()
+            .map(|part| part.vertices.size() + part.indices.size())
+            .sum()
+    }
+}
+
 impl Parts {
     pub(super) fn empty(&self) -> bool {
         self.batches.is_empty()

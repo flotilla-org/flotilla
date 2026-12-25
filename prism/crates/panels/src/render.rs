@@ -144,6 +144,17 @@ impl MountedPanel {
     /// Keep the plate and control bodies resident. Joint zero pins the
     /// lower edge of the pad skirts. The others follow document order.
     pub fn articulated(frame: Frame, center: Vec3, width: f32) -> Self {
+        Self::build_articulated(frame, center, width, false)
+    }
+
+    /// As in articulated, but joint zero carries the entire housing so the
+    /// receiver can pre-multiply every joint by a moving mount transform.
+    /// A fixed installation can avoid posing the housing with articulated.
+    pub fn mobile(frame: Frame, center: Vec3, width: f32) -> Self {
+        Self::build_articulated(frame, center, width, true)
+    }
+
+    fn build_articulated(frame: Frame, center: Vec3, width: f32, mobile: bool) -> Self {
         let mut geometry = Mesh::default();
         let mut moving = Articulation {
             joint_count: 1,
@@ -157,6 +168,14 @@ impl MountedPanel {
             Some(&mut ranges),
             Some(&mut moving),
         );
+        if mobile {
+            let base = moving.vertices.len() as u32;
+            moving.vertices.append(&mut geometry.vertices);
+            moving.joints.resize(moving.vertices.len(), 0);
+            moving
+                .indices
+                .extend(geometry.indices.drain(..).map(|i| base + i));
+        }
         let pose = JointPose {
             transform: glam::Mat4::IDENTITY.to_cols_array_2d(),
             lamp: -1.,
@@ -321,6 +340,29 @@ mod tests {
             position: Some(0.),
             light: Some(light),
         })
+    }
+
+    #[test]
+    fn mobile_housing_keeps_every_triangle_and_moves_with_joint_zero() {
+        let fixed = MountedPanel::articulated(frame(0.5), Vec3::ZERO, 1.);
+        let moving = MountedPanel::mobile(frame(0.5), Vec3::ZERO, 1.);
+        assert_eq!(fixed.poses(), moving.poses());
+        let base = fixed.source();
+        let caps = base.articulation.as_ref().unwrap();
+        let all = moving.source().articulation.as_ref().unwrap();
+        assert!(moving.source().vertices.is_empty() && moving.source().indices.is_empty());
+        assert!(!base.indices.is_empty());
+        assert_eq!(all.indices.len(), caps.indices.len() + base.indices.len());
+        assert_eq!(&all.indices[..caps.indices.len()], caps.indices.as_slice());
+        assert_eq!(
+            &all.vertices[..caps.vertices.len()],
+            caps.vertices.as_slice()
+        );
+        assert_eq!(&all.joints[..caps.joints.len()], caps.joints.as_slice());
+        for (&new, &old) in all.indices[caps.indices.len()..].iter().zip(&base.indices) {
+            assert_eq!(all.vertices[new as usize], base.vertices[old as usize]);
+            assert_eq!(all.joints[new as usize], 0);
+        }
     }
 
     #[test]

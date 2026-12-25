@@ -30,7 +30,7 @@ impl HdrSettings {
 
 const LEVELS: usize = 7;
 
-/// Optional final HDR layer. Retains one pyramid at the internal lens size.
+/// Optional final HDR layer. Reuses pyramids for up to two internal lens sizes.
 /// Set [crate::RendererOptions::host_halo] to skip the stock glow and
 /// [crate::RendererOptions::dither] to dither after the output transform.
 /// This layer also smooths high-contrast edges and rolls off saturated highlights.
@@ -42,8 +42,7 @@ pub struct HdrOptics {
     widen: RenderPipeline,
     expose: RenderPipeline,
     blank: TextureView,
-    pyramid: Vec<TextureView>,
-    size: [u32; 2],
+    pyramid: crate::gpu::LensScratch<Vec<TextureView>>,
 }
 
 fn image(d: &Device, [width, height]: [u32; 2]) -> TextureView {
@@ -152,8 +151,7 @@ impl HdrOptics {
             expose: make("expose", None),
             blank: image(d, [1; 2]),
             layout,
-            pyramid: Vec::new(),
-            size: [0; 2],
+            pyramid: Default::default(),
         }
     }
 }
@@ -171,12 +169,11 @@ impl Layer for HdrOptics {
         target: &TextureView,
     ) {
         let d = lens.device;
-        if self.size != lens.size {
-            self.size = lens.size;
-            self.pyramid = (1..=LEVELS)
+        let pyramid = self.pyramid.get(lens.first, lens.size, || {
+            (1..=LEVELS)
                 .map(|i| image(d, lens.size.map(|n| (n >> i).max(1))))
-                .collect();
-        }
+                .collect()
+        });
         let step = |e: &mut LayerEncoder<'_>,
                     label,
                     pipeline: &RenderPipeline,
@@ -203,7 +200,7 @@ impl Layer for HdrOptics {
         };
         let clear = Some(Color::TRANSPARENT);
         let mut from = source;
-        for level in &self.pyramid {
+        for level in pyramid {
             step(e, "HDR halo", &self.shrink, from, &self.blank, level, clear);
             from = level;
         }
@@ -212,9 +209,9 @@ impl Layer for HdrOptics {
                 e,
                 "HDR halo",
                 &self.widen,
-                &self.pyramid[i + 1],
+                &pyramid[i + 1],
                 &self.blank,
-                &self.pyramid[i],
+                &pyramid[i],
                 None,
             );
         }
@@ -223,7 +220,7 @@ impl Layer for HdrOptics {
             "HDR expose",
             &self.expose,
             source,
-            &self.pyramid[0],
+            &pyramid[0],
             target,
             clear,
         );

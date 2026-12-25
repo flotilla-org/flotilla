@@ -351,3 +351,6 @@ fn sparse_emissions_distinguish_relocations_from_fast_back_cueing() {
     assert_eq!(sample(legacy, legacy, 3.), held);
     assert_eq!(sample(legacy, legacy, 1.), travelled);
 }
+
+#[path = "swell/demand.rs"]
+mod demand;
