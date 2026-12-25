@@ -5,6 +5,7 @@
 //! A released launch is listed nowhere, and one that ended otherwise is listed while its convoy is
 //! live, its end shown. A read by a launch's own name finds any launch.
 
+use crate::convoy_reads::ConvoyRead;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -22,7 +23,7 @@ use crate::{
     terminal_reads::chosen,
     terminal_records::{newest_launches, TerminalRecord},
     vessel_records::{interrupted_message, VesselRecord},
-    Convoy, CrewWorkPhase, RepositoryKey, ResourceObject, Stance, VesselPhase, VesselPower, VesselPowerState, VesselRequirement, WorkPhase,
+    CrewWorkPhase, RepositoryKey, Stance, VesselPhase, VesselPower, VesselPowerState, VesselRequirement, WorkPhase,
 };
 
 /// A vessel as one launch of it reads here.
@@ -151,8 +152,8 @@ pub fn of_launches(reads: &dyn LifecycleReads, launches: Vec<VesselRecord>) -> R
 
 /// The vessels of `convoy`'s works among `vessels`, one of each name: the one on the host its
 /// placement chose, else this home's, else another's.
-pub fn crewed<'a>(convoy: &ResourceObject<Convoy>, vessels: impl IntoIterator<Item = &'a VesselRead>) -> BTreeMap<String, VesselRead> {
-    let of_convoy = vessels.into_iter().filter(|vessel| vessel.launch.convoy == convoy.metadata.name);
+pub fn crewed<'a>(convoy: &ConvoyRead, vessels: impl IntoIterator<Item = &'a VesselRead>) -> BTreeMap<String, VesselRead> {
+    let of_convoy = vessels.into_iter().filter(|vessel| vessel.launch.convoy == convoy.name());
     chosen(convoy, of_convoy, |vessel| (vessel.name(), Some(&vessel.launch), vessel.here))
 }
 

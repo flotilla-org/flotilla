@@ -15,13 +15,11 @@ use flotilla_protocol::{CanonicalHostId, IssueRef, IssueSource, IssueState, Plac
 use flotilla_resources::{
     canonicalize_repo_url, clone_key, interactive_single_workflow_spec,
     vessel_reads::{self, VesselRead},
-    Artifact, ArtifactSpec, BoundChangeRequest, CheckoutSpec, CheckoutWorktreeSpec, ClaimExit, ConvoyIssue, ConvoyRepositorySpec,
-    ConvoySpec, ConvoyStatus, CrewSource, CrewSpec, DockerEnvironmentSpec, DockerImagePullPolicy, EnvironmentSpec, ExitDeclaration,
+    AdmissionDocument, Artifact, ArtifactSpec, BoundChangeRequest, CheckoutSpec, CheckoutWorktreeSpec, ClaimExit, ConvoyIssue,
+    ConvoyRepositorySpec, ConvoySpec, CrewSource, CrewSpec, DockerEnvironmentSpec, DockerImagePullPolicy, EnvironmentSpec, ExitDeclaration,
     FulfilmentKindSpec, FulfilmentRealisation, IssueSnapshot, ObservedCheckoutSpec, Repository, RepositorySpec, Selector, Stance,
-    VesselRequirement, WorkflowSnapshot, CONVOY_LABEL, CREW_ORDINAL_LABEL, ROLE_LABEL, VESSEL_LABEL, VESSEL_ORDINAL_LABEL,
-    VESSEL_REF_LABEL,
+    VesselRequirement, WorkflowSnapshot, CONVOY_LABEL, CREW_ORDINAL_LABEL, VESSEL_LABEL, VESSEL_ORDINAL_LABEL, VESSEL_REF_LABEL,
 };
-use flotilla_resources::{BRIEF_ARTIFACTS_ANNOTATION, PLACEMENT_SNAPSHOT_ANNOTATION};
 use flotilla_store::{ensure_repository, CascadeCatalog};
 use flotilla_vcs::vcs::WorktreeMetadata;
 use rstest::rstest;
@@ -84,26 +82,32 @@ fn engine(home: &EngineHome) -> &EngineFixture {
     &home.engine.engine
 }
 
-/// Admits convoy `name` at `home` with `spec` and `status`, its placement snapshotted on
+/// Admits convoy `name` at `home` with `spec` and `workflow`, its placement snapshotted on
 /// fulfilment kind `kind`, as admission does; returns the launch.
-async fn admit(home: &EngineHome, name: &str, spec: ConvoySpec, status: ConvoyStatus, kind: &str) -> String {
-    admit_annotated(home, name, spec, status, &[(PLACEMENT_SNAPSHOT_ANNOTATION, kind)]).await
+async fn admit(home: &EngineHome, name: &str, spec: ConvoySpec, workflow: WorkflowSnapshot, kind: &str) -> String {
+    admit_with(home, name, spec, workflow, kind, |_| ()).await
 }
 
-/// [`admit`] with the admission's `annotations`.
-async fn admit_annotated(home: &EngineHome, name: &str, spec: ConvoySpec, status: ConvoyStatus, annotations: &[(&str, &str)]) -> String {
-    let mut convoy = flotilla_engine_convoys_testkit::convoy(NAMESPACE, name, spec, status);
-    for (key, value) in annotations {
-        convoy.metadata.annotations.insert((*key).to_owned(), (*value).to_owned());
-    }
+/// [`admit`], the rest of what admission decided set by `decide`.
+async fn admit_with(
+    home: &EngineHome,
+    name: &str,
+    spec: ConvoySpec,
+    workflow: WorkflowSnapshot,
+    kind: &str,
+    decide: impl FnOnce(&mut AdmissionDocument),
+) -> String {
+    let mut convoy = flotilla_engine_convoys_testkit::convoy(name, spec, workflow);
+    convoy.admission.placement_snapshot = Some(kind.to_owned());
+    decide(&mut convoy.admission);
     home.convoys.launch(convoy).await
 }
 
 /// Admits [`single_task_convoy`]'s convoy `name`, with one vessel `task`, placed on `kind`;
 /// returns the launch.
 async fn admit_single_task(home: &EngineHome, name: &str, task: &str, kind: &str) -> String {
-    let (spec, status) = single_task_convoy(home, NAMESPACE, task, REPO_URL, GIT_REF).await;
-    admit(home, name, spec, status, kind).await
+    let (spec, workflow) = single_task_convoy(home, NAMESPACE, task, REPO_URL, GIT_REF).await;
+    admit(home, name, spec, workflow, kind).await
 }
 
 /// [`single_task_convoy`]'s convoy, its spec adopting `checkouts` by repository.
@@ -111,17 +115,17 @@ async fn adopting(
     home: &EngineHome,
     task: &str,
     checkouts: BTreeMap<flotilla_resources::RepositoryKey, String>,
-) -> (ConvoySpec, ConvoyStatus) {
-    let (mut spec, status) = single_task_convoy(home, NAMESPACE, task, REPO_URL, GIT_REF).await;
+) -> (ConvoySpec, WorkflowSnapshot) {
+    let (mut spec, workflow) = single_task_convoy(home, NAMESPACE, task, REPO_URL, GIT_REF).await;
     spec.adopted_checkout_refs = checkouts;
-    (spec, status)
+    (spec, workflow)
 }
 
 /// The managed checkout of convoy launch `convoy` at `home` placed on this host, of its one
 /// repository, or of `repository` (its workspace slug) among several.
 async fn managed_checkout(home: &EngineHome, convoy: &str, repository: Option<&str>) -> String {
     use flotilla_resources::checkout_path::{checkout_name, checkout_placement_scope};
-    let scope = checkout_placement_scope(&home.convoy(convoy).await, Some(HOST_REF));
+    let scope = checkout_placement_scope(&home.convoy(convoy), Some(HOST_REF));
     checkout_name(convoy, repository.unwrap_or_default(), repository.is_some(), scope.as_deref())
 }
 
@@ -234,11 +238,9 @@ impl TestVessels<'_> {
 /// What the planner at `home` reads, as the composition root hands it.
 fn planning_reads(home: &EngineHome) -> VesselPlanningReads {
     VesselPlanningReads {
-        convoys: home.keyed(),
         repositories: home.keyed(),
         kinds: home.keyed(),
         artifacts: home.keyed(),
-        receivers: flotilla_messaging::ReceiverCatalog { convoys: home.listed(), sessions: Arc::clone(home.convoys.reads()) },
         cascade: CascadeCatalog { projects: home.listed(), designations: home.keyed(), crew_defaults: home.listed() },
     }
 }
@@ -265,7 +267,7 @@ async fn landed_convoy_does_not_recreate_a_missing_checkout() {
     let home = &open_home();
     let lease_engine = engine(home);
     let convoy = admit_single_task(home, "convoy-landed", "implement", "policy-landed").await;
-    flotilla_engine_convoys_testkit::land(&home.convoys.path(), &home.convoy(&convoy).await).await;
+    flotilla_engine_convoys_testkit::land(&home.convoys.path(), &home.convoy(&convoy).launch).await;
     create_host_direct_kind(home, NAMESPACE, "policy-landed", HOST_REF, "cleat").await;
     create_ready_host_direct_environment(&lease_engine.environments, HOST_REF, "/tmp/convoy-landed");
     let vessel = launch_workspace(home, &convoy, "implement").await;
@@ -289,7 +291,7 @@ async fn a_convoy_ending_during_provisioning_leaves_its_vessel_unfailed() {
     create_host_direct_kind(home, NAMESPACE, "policy-ending", HOST_REF, "cleat").await;
     create_ready_host_direct_environment(&lease_engine.environments, HOST_REF, "/tmp/convoy-ending");
     let vessel = launch_workspace(home, &convoy, "implement").await;
-    flotilla_engine_convoys_testkit::land(&home.convoys.path(), &home.convoy(&convoy).await).await;
+    flotilla_engine_convoys_testkit::land(&home.convoys.path(), &home.convoy(&convoy).launch).await;
 
     let reconciler = test_vessel_reconciler(home);
     reconciler.prepare(&vessel).await.expect("prepare");
@@ -320,27 +322,24 @@ async fn repositoryless_vessel_runs_tools_without_provisioning_a_checkout() {
         promises: Vec::new(),
         features: Default::default(),
     };
-    let status = ConvoyStatus {
-        workflow_snapshot: Some(WorkflowSnapshot {
-            cascade: None,
-            stall_nudges: Default::default(),
-            supervision: None,
-            exit: None,
-            turn_delivery: Default::default(),
-            vessels: vec![VesselRequirement {
-                needs: Default::default(),
-                name: "work".to_string(),
-                depends_on: Vec::new(),
-                repository_refs: None,
-                credential_refs: Default::default(),
-                credential_scopes: Default::default(),
-                credential_permissions: Default::default(),
-                crew: vec![owing_tool("shell", "bash")],
-            }],
-        }),
-        ..Default::default()
+    let workflow = WorkflowSnapshot {
+        cascade: None,
+        stall_nudges: Default::default(),
+        supervision: None,
+        exit: None,
+        turn_delivery: Default::default(),
+        vessels: vec![VesselRequirement {
+            needs: Default::default(),
+            name: "work".to_string(),
+            depends_on: Vec::new(),
+            repository_refs: None,
+            credential_refs: Default::default(),
+            credential_scopes: Default::default(),
+            credential_permissions: Default::default(),
+            crew: vec![owing_tool("shell", "bash")],
+        }],
     };
-    let convoy = admit(home, "convoy-scratch", spec, status, "policy-scratch").await;
+    let convoy = admit(home, "convoy-scratch", spec, workflow, "policy-scratch").await;
     create_host_direct_kind(home, NAMESPACE, "policy-scratch", HOST_REF, "cleat").await;
     create_ready_host_direct_environment(&lease_engine.environments, HOST_REF, "/Users/alice/dev/flotilla-repos");
     let vessel = launch_workspace(home, &convoy, "work").await;
@@ -413,8 +412,8 @@ async fn ready_vessel_records_requested_and_effective_stance() {
 async fn sequential_vessels_share_a_convoy_owned_worktree_checkout() {
     let home = &open_home();
     let lease_engine = engine(home);
-    let (mut spec, mut status) = single_task_convoy(home, NAMESPACE, "implement", REPO_URL, GIT_REF).await;
-    status.workflow_snapshot.as_mut().expect("workflow snapshot").vessels.push(VesselRequirement {
+    let (mut spec, mut workflow) = single_task_convoy(home, NAMESPACE, "implement", REPO_URL, GIT_REF).await;
+    workflow.vessels.push(VesselRequirement {
         needs: Default::default(),
         name: "review".to_string(),
         depends_on: vec!["implement".to_string()],
@@ -433,7 +432,7 @@ async fn sequential_vessels_share_a_convoy_owned_worktree_checkout() {
         }),
     )
     .expect("subjects");
-    let convoy = admit(home, "convoy-shared", spec, status, "policy-shared").await;
+    let convoy = admit(home, "convoy-shared", spec, workflow, "policy-shared").await;
     create_host_direct_kind(home, NAMESPACE, "policy-shared", HOST_REF, "cleat").await;
     create_ready_host_direct_environment(&lease_engine.environments, HOST_REF, "/Users/alice/dev/flotilla-repos");
     let clone_name =
@@ -548,34 +547,31 @@ async fn multi_repository_vessel_provisions_every_checkout_and_runs_crew_at_work
         None,
     )
     .expect("subjects");
-    let status = ConvoyStatus {
-        workflow_snapshot: Some(WorkflowSnapshot {
-            cascade: None,
-            stall_nudges: Default::default(),
-            supervision: None,
-            exit: None,
-            turn_delivery: Default::default(),
-            vessels: vec![VesselRequirement {
-                needs: Default::default(),
-                name: "implement".to_string(),
-                depends_on: Vec::new(),
-                repository_refs: None,
-                credential_refs: Default::default(),
-                credential_scopes: Default::default(),
-                credential_permissions: Default::default(),
-                crew: vec![CrewSpec::builder()
-                    .role("coder".to_string())
-                    .source(CrewSource::Agent {
-                        selector: Selector::for_capability("coding"),
-                        prompt: Some("Work across both repositories.".to_string()),
-                        brief_template: None,
-                    })
-                    .build()],
-            }],
-        }),
-        ..Default::default()
+    let workflow = WorkflowSnapshot {
+        cascade: None,
+        stall_nudges: Default::default(),
+        supervision: None,
+        exit: None,
+        turn_delivery: Default::default(),
+        vessels: vec![VesselRequirement {
+            needs: Default::default(),
+            name: "implement".to_string(),
+            depends_on: Vec::new(),
+            repository_refs: None,
+            credential_refs: Default::default(),
+            credential_scopes: Default::default(),
+            credential_permissions: Default::default(),
+            crew: vec![CrewSpec::builder()
+                .role("coder".to_string())
+                .source(CrewSource::Agent {
+                    selector: Selector::for_capability("coding"),
+                    prompt: Some("Work across both repositories.".to_string()),
+                    brief_template: None,
+                })
+                .build()],
+        }],
     };
-    let convoy = admit(home, "convoy-multi", spec, status, "policy-multi").await;
+    let convoy = admit(home, "convoy-multi", spec, workflow, "policy-multi").await;
     create_host_direct_kind(home, NAMESPACE, "policy-multi", HOST_REF, "cleat").await;
     create_ready_host_direct_environment(&lease_engine.environments, HOST_REF, "/Users/alice/dev/flotilla-repos");
     for (repository, url) in [
@@ -644,7 +640,7 @@ async fn multi_repository_convoy(
     home: &EngineHome,
     repositories: &[RepositorySpec],
     adopted: BTreeMap<flotilla_resources::RepositoryKey, String>,
-) -> (ConvoySpec, ConvoyStatus) {
+) -> (ConvoySpec, WorkflowSnapshot) {
     for repository in repositories {
         ensure_repository(&*home.keyed::<Repository>(), NAMESPACE, &repository.key(), repository).await.expect("repository should create");
     }
@@ -684,27 +680,24 @@ async fn multi_repository_convoy(
         promises: Vec::new(),
         features: Default::default(),
     };
-    let status = ConvoyStatus {
-        workflow_snapshot: Some(WorkflowSnapshot {
-            cascade: None,
-            stall_nudges: Default::default(),
-            supervision: None,
-            exit: None,
-            turn_delivery: Default::default(),
-            vessels: vec![VesselRequirement {
-                needs: Default::default(),
-                name: "implement".to_string(),
-                depends_on: Vec::new(),
-                repository_refs: None,
-                credential_refs: Default::default(),
-                credential_scopes: Default::default(),
-                credential_permissions: Default::default(),
-                crew: vec![owing_tool("coder", "cargo test")],
-            }],
-        }),
-        ..Default::default()
+    let workflow = WorkflowSnapshot {
+        cascade: None,
+        stall_nudges: Default::default(),
+        supervision: None,
+        exit: None,
+        turn_delivery: Default::default(),
+        vessels: vec![VesselRequirement {
+            needs: Default::default(),
+            name: "implement".to_string(),
+            depends_on: Vec::new(),
+            repository_refs: None,
+            credential_refs: Default::default(),
+            credential_scopes: Default::default(),
+            credential_permissions: Default::default(),
+            crew: vec![owing_tool("coder", "cargo test")],
+        }],
     };
-    (spec, status)
+    (spec, workflow)
 }
 
 #[tokio::test(start_paused = true)]
@@ -721,7 +714,7 @@ async fn multi_repository_docker_mounts_the_workspace_and_each_git_common_dir() 
         repositories: &[RepositorySpec],
         adopted: BTreeMap<flotilla_resources::RepositoryKey, String>,
     ) -> String {
-        let (spec, status) = multi_repository_convoy(home, repositories, adopted).await;
+        let (spec, workflow) = multi_repository_convoy(home, repositories, adopted).await;
         create_docker_kind(
             home,
             NAMESPACE,
@@ -733,7 +726,7 @@ async fn multi_repository_docker_mounts_the_workspace_and_each_git_common_dir() 
                 .build(),
         )
         .await;
-        admit(home, "convoy-multi-docker", spec, status, "policy-multi-docker").await
+        admit(home, "convoy-multi-docker", spec, workflow, "policy-multi-docker").await
     }
     let convoy = admit_at(home, &repositories, BTreeMap::new()).await;
     create_ready_host_direct_environment(&lease_engine.environments, HOST_REF, "/Users/alice/dev/flotilla-repos");
@@ -938,28 +931,25 @@ async fn vessel_repository_scope_narrows_a_multi_repository_convoy() {
             promises: Vec::new(),
             features: Default::default(),
         };
-        let status = ConvoyStatus {
-            workflow_snapshot: Some(WorkflowSnapshot {
-                cascade: None,
-                stall_nudges: Default::default(),
-                supervision: None,
-                exit: None,
-                turn_delivery: Default::default(),
-                vessels: vec![VesselRequirement {
-                    needs: Default::default(),
-                    name: "implement".to_string(),
-                    depends_on: Vec::new(),
-                    repository_refs: Some(vec![cleat.key()]),
-                    credential_refs: Default::default(),
-                    credential_scopes: Default::default(),
-                    credential_permissions: Default::default(),
-                    crew: vec![owing_tool("coder", "cargo test")],
-                }],
-            }),
-            ..Default::default()
+        let workflow = WorkflowSnapshot {
+            cascade: None,
+            stall_nudges: Default::default(),
+            supervision: None,
+            exit: None,
+            turn_delivery: Default::default(),
+            vessels: vec![VesselRequirement {
+                needs: Default::default(),
+                name: "implement".to_string(),
+                depends_on: Vec::new(),
+                repository_refs: Some(vec![cleat.key()]),
+                credential_refs: Default::default(),
+                credential_scopes: Default::default(),
+                credential_permissions: Default::default(),
+                crew: vec![owing_tool("coder", "cargo test")],
+            }],
         };
         create_host_direct_kind(home, NAMESPACE, "policy-scoped", HOST_REF, "cleat").await;
-        admit(home, "convoy-scoped", spec, status, "policy-scoped").await
+        admit(home, "convoy-scoped", spec, workflow, "policy-scoped").await
     }
     let convoy = admit_at(home, (&flotilla, &cleat), BTreeMap::new()).await;
     create_ready_host_direct_environment(&lease_engine.environments, HOST_REF, "/Users/alice/dev/flotilla-repos");
@@ -1045,8 +1035,8 @@ async fn contained_requirement_runs_in_contained_docker_placement() {
 #[tokio::test(start_paused = true)]
 async fn docker_kind_environment_uses_constant_pull_policy_and_decided_instance() {
     let home = &open_home();
-    let (spec, mut status) = single_task_convoy(home, NAMESPACE, "implement", REPO_URL, GIT_REF).await;
-    status.placement_decision = Some(PlacementDecision {
+    let (spec, workflow) = single_task_convoy(home, NAMESPACE, "implement", REPO_URL, GIT_REF).await;
+    let placement = PlacementDecision {
         provider_instance: Some("rootless".to_string()),
         provider_workspace_root: None,
         provider_storage_host: None,
@@ -1058,8 +1048,9 @@ async fn docker_kind_environment_uses_constant_pull_policy_and_decided_instance(
         refused_candidates: Vec::new(),
         viable_not_selected: Vec::new(),
         allocation: None,
-    });
-    let convoy = admit(home, "convoy-decided", spec, status, "kind-decided").await;
+    };
+    let decide = |admission: &mut AdmissionDocument| admission.placement_decision = Some(placement);
+    let convoy = admit_with(home, "convoy-decided", spec, workflow, "kind-decided", decide).await;
     create_docker_kind(
         home,
         NAMESPACE,
@@ -1087,17 +1078,17 @@ async fn docker_kind_environment_uses_constant_pull_policy_and_decided_instance(
 async fn a_cloud_vessel_clones_below_the_workspace_root_and_crews_run_at_the_recorded_checkout() {
     let home = &open_home();
     let lease_engine = engine(home);
-    let (spec, mut status) = single_task_convoy(home, NAMESPACE, "implement", REPO_URL, GIT_REF).await;
+    let (spec, mut workflow) = single_task_convoy(home, NAMESPACE, "implement", REPO_URL, GIT_REF).await;
     // #4218: the vessel holds a grant for this repository and one for another.
     let repository = spec.repositories[0].repo_ref.clone();
     let other = flotilla_resources::RepositoryKey("other".to_string());
-    let requirement = &mut status.workflow_snapshot.as_mut().expect("workflow snapshot").vessels[0];
+    let requirement = &mut workflow.vessels[0];
     requirement.credential_refs = BTreeSet::from(["lab-forge".to_string(), "other-forge".to_string()]);
     requirement.credential_scopes = BTreeMap::from([
         ("lab-forge".to_string(), BTreeSet::from([repository.clone(), other.clone()])),
         ("other-forge".to_string(), BTreeSet::from([other.clone()])),
     ]);
-    status.placement_decision = Some(PlacementDecision {
+    let placement = PlacementDecision {
         provider_instance: Some("local".to_string()),
         provider_workspace_root: Some("/vessels".to_string()),
         provider_storage_host: None,
@@ -1109,8 +1100,9 @@ async fn a_cloud_vessel_clones_below_the_workspace_root_and_crews_run_at_the_rec
         refused_candidates: Vec::new(),
         viable_not_selected: Vec::new(),
         allocation: None,
-    });
-    let convoy = admit(home, "convoy-cloud", spec, status, "kind-cloud").await;
+    };
+    let decide = |admission: &mut AdmissionDocument| admission.placement_decision = Some(placement);
+    let convoy = admit_with(home, "convoy-cloud", spec, workflow, "kind-cloud", decide).await;
     let image = format!("crew@sha256:{}", "a".repeat(64));
     create_kind(
         home,
@@ -1201,11 +1193,16 @@ fn drydock_realisation(image: Option<flotilla_resources::PlacementImageSource>) 
     FulfilmentRealisation::Drydock { drydock, provider: "feta-docker".into(), image, size: drydock_size() }
 }
 
-/// The vessel of convoy `convoy`, admitted with `spec` and `status` on a drydock kind whose
+/// The vessel of convoy `convoy`, admitted with `spec` and `workflow` on a drydock kind whose
 /// provider stores on `storage_host`; an adopted checkout is [`ADOPTED_WORKTREE`], ready here.
-async fn drydock_vessel(home: &EngineHome, convoy: &str, (spec, mut status): (ConvoySpec, ConvoyStatus), storage_host: &str) -> VesselRead {
+async fn drydock_vessel(
+    home: &EngineHome,
+    convoy: &str,
+    (spec, workflow): (ConvoySpec, WorkflowSnapshot),
+    storage_host: &str,
+) -> VesselRead {
     let lease_engine = engine(home);
-    status.placement_decision = Some(PlacementDecision {
+    let placement = PlacementDecision {
         provider_instance: Some("feta-docker".to_string()),
         provider_workspace_root: Some("/workspace".to_string()),
         provider_storage_host: Some(storage_host.to_string()),
@@ -1217,21 +1214,20 @@ async fn drydock_vessel(home: &EngineHome, convoy: &str, (spec, mut status): (Co
         refused_candidates: Vec::new(),
         viable_not_selected: Vec::new(),
         allocation: None,
-    });
+    };
     let adopted = spec.adopted_checkout_refs.iter().next().map(|(repo_ref, checkout)| (repo_ref.clone(), checkout.clone()));
-    let mut annotations = vec![(PLACEMENT_SNAPSHOT_ANNOTATION, "kind-drydock".to_string())];
-    if let Some((repo_ref, _)) = &adopted {
-        let worktree = ObservedCheckoutSpec {
-            r#ref: GIT_REF.to_string(),
-            path: ADOPTED_WORKTREE.to_string(),
-            repo_ref: repo_ref.clone(),
-            host_ref: HOST_REF.to_string(),
-            is_main: false,
-        };
-        annotations.push((flotilla_resources::ADOPTED_CHECKOUT_ANNOTATION, serde_json::to_string(&worktree).expect("adopted checkout")));
-    }
-    let annotations = annotations.iter().map(|(key, value)| (*key, value.as_str())).collect::<Vec<_>>();
-    let convoy = admit_annotated(home, convoy, spec, status, &annotations).await;
+    let worktree = adopted.as_ref().map(|(repo_ref, _)| ObservedCheckoutSpec {
+        r#ref: GIT_REF.to_string(),
+        path: ADOPTED_WORKTREE.to_string(),
+        repo_ref: repo_ref.clone(),
+        host_ref: HOST_REF.to_string(),
+        is_main: false,
+    });
+    let decide = |admission: &mut AdmissionDocument| {
+        admission.placement_decision = Some(placement);
+        admission.adopted_checkout = worktree;
+    };
+    let convoy = admit_with(home, convoy, spec, workflow, "kind-drydock", decide).await;
     let image = format!("crew@sha256:{}", "a".repeat(64));
     let kind = FulfilmentKindSpec::builder()
         .host_ref(String::new())
@@ -1399,8 +1395,8 @@ async fn a_drydock_vessel_whose_provider_did_not_mount_its_checkouts_clones() {
 async fn docker_environment_enables_the_adapters_its_crew_requires(#[case] adapter: &str, #[case] enabled: Option<&str>) {
     let home = &open_home();
     let lease_engine = engine(home);
-    let (spec, mut status) = single_task_convoy(home, NAMESPACE, "implement", REPO_URL, GIT_REF).await;
-    status.workflow_snapshot.as_mut().expect("workflow snapshot").vessels[0].crew = vec![CrewSpec::builder()
+    let (spec, mut workflow) = single_task_convoy(home, NAMESPACE, "implement", REPO_URL, GIT_REF).await;
+    workflow.vessels[0].crew = vec![CrewSpec::builder()
         .role("probe".to_string())
         .source(CrewSource::Agent {
             selector: Selector { adapter: Some(adapter.to_string()), ..Selector::for_capability("code") },
@@ -1408,7 +1404,7 @@ async fn docker_environment_enables_the_adapters_its_crew_requires(#[case] adapt
             brief_template: None,
         })
         .build()];
-    let convoy = admit(home, "convoy-adapter", spec, status, "kind-adapter").await;
+    let convoy = admit(home, "convoy-adapter", spec, workflow, "kind-adapter").await;
     create_docker_kind(
         home,
         NAMESPACE,
@@ -1682,9 +1678,9 @@ fn assert_contained_tracking(env: &BTreeMap<String, String>) {
 async fn docker_worktree_rejects_an_adopted_checkout_without_shared_clone_metadata() {
     let home = &open_home();
     let lease_engine = engine(home);
-    let (spec, status) =
+    let (spec, workflow) =
         adopting(home, "implement", BTreeMap::from([(repo_ref(), "adopted-checkout-convoy-adopted-docker".to_string())])).await;
-    let convoy = admit(home, "convoy-adopted-docker", spec, status, "policy-adopted-docker").await;
+    let convoy = admit(home, "convoy-adopted-docker", spec, workflow, "policy-adopted-docker").await;
     create_docker_kind(
         home,
         NAMESPACE,
@@ -1878,8 +1874,8 @@ async fn child_failure_propagates_to_workspace_failure() {
 async fn adopted_checkout_ref_reuses_checkout_without_creating_clone_or_checkout() {
     let home = &open_home();
     let lease_engine = engine(home);
-    let (spec, status) = adopting(home, "implement", BTreeMap::from([(repo_ref(), "adopted-checkout-convoy-adopted".to_string())])).await;
-    let convoy = admit(home, "convoy-adopted", spec, status, "policy-adopted").await;
+    let (spec, workflow) = adopting(home, "implement", BTreeMap::from([(repo_ref(), "adopted-checkout-convoy-adopted".to_string())])).await;
+    let convoy = admit(home, "convoy-adopted", spec, workflow, "policy-adopted").await;
     create_host_direct_kind(home, NAMESPACE, "policy-adopted", HOST_REF, "cleat").await;
     create_ready_host_direct_environment(&lease_engine.environments, HOST_REF, "/Users/alice/dev/flotilla-repos");
     create_ready_adopted_checkout(lease_engine, "adopted-checkout-convoy-adopted", "/Users/alice/dev/flotilla-existing");
@@ -1906,10 +1902,10 @@ async fn first_agent_is_provisioned_with_a_durable_crew_brief_while_later_agents
     let home = &open_home();
     let lease_engine = engine(home);
     let repo_ref = repo_ref();
-    let (spec, mut status) =
+    let (spec, mut workflow) =
         adopting(home, "implement", BTreeMap::from([(repo_ref.clone(), "adopted-checkout-convoy-crew".to_string())])).await;
-    status.workflow_snapshot.as_mut().expect("workflow snapshot").exit = Some(ExitDeclaration::Claim(ClaimExit));
-    status.workflow_snapshot.as_mut().expect("workflow snapshot").vessels[0].crew = vec![
+    workflow.exit = Some(ExitDeclaration::Claim(ClaimExit));
+    workflow.vessels[0].crew = vec![
         CrewSpec::builder()
             .role("coder".to_string())
             .source(CrewSource::Agent {
@@ -1927,9 +1923,8 @@ async fn first_agent_is_provisioned_with_a_durable_crew_brief_while_later_agents
             })
             .build(),
     ];
-    status.workflow_snapshot.as_mut().expect("workflow snapshot").vessels[0].credential_scopes =
-        BTreeMap::from([("github-app".to_string(), BTreeSet::from([repo_ref.clone()]))]);
-    let convoy = admit(home, "convoy-crew", spec, status, "policy-crew").await;
+    workflow.vessels[0].credential_scopes = BTreeMap::from([("github-app".to_string(), BTreeSet::from([repo_ref.clone()]))]);
+    let convoy = admit(home, "convoy-crew", spec, workflow, "policy-crew").await;
     create_host_direct_kind(home, NAMESPACE, "policy-crew", HOST_REF, "cleat").await;
     create_ready_host_direct_environment(&lease_engine.environments, HOST_REF, "/Users/alice/dev/flotilla-repos");
     create_ready_adopted_checkout(lease_engine, "adopted-checkout-convoy-crew", "/Users/alice/dev/flotilla-existing");
@@ -1961,8 +1956,8 @@ async fn first_agent_is_provisioned_with_a_durable_crew_brief_while_later_agents
 async fn vessel_waits_for_admission_brief_envelope_then_pins_its_digest() {
     let home = &open_home();
     let lease_engine = engine(home);
-    let (spec, mut status) = adopting(home, "implement", BTreeMap::from([(repo_ref(), "adopted-artifact".to_string())])).await;
-    status.workflow_snapshot.as_mut().expect("workflow snapshot").vessels[0].crew = vec![CrewSpec::builder()
+    let (spec, mut workflow) = adopting(home, "implement", BTreeMap::from([(repo_ref(), "adopted-artifact".to_string())])).await;
+    workflow.vessels[0].crew = vec![CrewSpec::builder()
         .role("coder".to_string())
         .source(CrewSource::Agent {
             selector: Selector::for_capability("coding"),
@@ -1970,8 +1965,7 @@ async fn vessel_waits_for_admission_brief_envelope_then_pins_its_digest() {
             brief_template: None,
         })
         .build()];
-    let annotations = [(PLACEMENT_SNAPSHOT_ANNOTATION, "policy-artifact"), (BRIEF_ARTIFACTS_ANNOTATION, "true")];
-    let convoy = admit_annotated(home, "convoy-artifact", spec, status, &annotations).await;
+    let convoy = admit_with(home, "convoy-artifact", spec, workflow, "policy-artifact", |admission| admission.brief_artifacts = true).await;
     create_host_direct_kind(home, NAMESPACE, "policy-artifact", HOST_REF, "cleat").await;
     create_ready_host_direct_environment(&lease_engine.environments, HOST_REF, "/Users/alice/dev/flotilla-repos");
     create_ready_adopted_checkout(lease_engine, "adopted-artifact", "/Users/alice/dev/flotilla-existing");
@@ -2024,14 +2018,14 @@ async fn repo_level_brief_template_override_changes_one_block_for_that_repo_conv
 
     let home = &open_home();
     let lease_engine = engine(home);
-    let (spec, mut status) =
+    let (spec, mut workflow) =
         adopting(home, "implement", BTreeMap::from([(repo_ref(), "adopted-checkout-convoy-repo-override".to_string())])).await;
-    status.workflow_snapshot.as_mut().expect("workflow snapshot").exit = Some(ExitDeclaration::Claim(ClaimExit));
-    status.workflow_snapshot.as_mut().expect("workflow snapshot").vessels[0].crew = vec![CrewSpec::builder()
+    workflow.exit = Some(ExitDeclaration::Claim(ClaimExit));
+    workflow.vessels[0].crew = vec![CrewSpec::builder()
         .role("coder".to_string())
         .source(CrewSource::Agent { selector: Selector::for_capability("coding"), prompt: None, brief_template: None })
         .build()];
-    let convoy = admit(home, "convoy-repo-override", spec, status, "policy-repo-override").await;
+    let convoy = admit(home, "convoy-repo-override", spec, workflow, "policy-repo-override").await;
     create_host_direct_kind(home, NAMESPACE, "policy-repo-override", HOST_REF, "cleat").await;
     create_ready_host_direct_environment(&lease_engine.environments, HOST_REF, "/Users/alice/dev/flotilla-repos");
     create_ready_adopted_checkout(
@@ -2104,18 +2098,15 @@ async fn issue_carrying_convoy_without_prompt_assigns_the_issue_in_the_brief() {
         None,
     )
     .expect("subjects");
-    let status = ConvoyStatus {
-        workflow_snapshot: Some(WorkflowSnapshot {
-            cascade: None,
-            stall_nudges: Default::default(),
-            supervision: None,
-            exit: None,
-            turn_delivery: Default::default(),
-            vessels: interactive_single_workflow_spec().vessels,
-        }),
-        ..Default::default()
+    let workflow = WorkflowSnapshot {
+        cascade: None,
+        stall_nudges: Default::default(),
+        supervision: None,
+        exit: None,
+        turn_delivery: Default::default(),
+        vessels: interactive_single_workflow_spec().vessels,
     };
-    let convoy = admit(home, "convoy-issue-brief", spec, status, "policy-issue-brief").await;
+    let convoy = admit(home, "convoy-issue-brief", spec, workflow, "policy-issue-brief").await;
     create_host_direct_kind(home, NAMESPACE, "policy-issue-brief", HOST_REF, "cleat").await;
     create_ready_host_direct_environment(&lease_engine.environments, HOST_REF, "/Users/alice/dev/flotilla-repos");
     create_ready_adopted_checkout(lease_engine, "adopted-checkout-issue-brief", "/Users/alice/dev/flotilla-existing");
@@ -2307,58 +2298,51 @@ async fn create_convoy_with_labeled_processes(home: &EngineHome, name: &str, rep
         promises: Vec::new(),
         features: Default::default(),
     };
-    let status = ConvoyStatus {
-        workflow_snapshot: Some(WorkflowSnapshot {
-            cascade: None,
-            stall_nudges: Default::default(),
-            supervision: None,
-            exit: None,
-            turn_delivery: Default::default(),
-            vessels: vec![
-                VesselRequirement {
-                    needs: Default::default(),
-                    name: "implement".to_string(),
-                    depends_on: Vec::new(),
-                    repository_refs: None,
-                    credential_refs: Default::default(),
-                    credential_scopes: Default::default(),
-                    credential_permissions: Default::default(),
-                    crew: vec![owing_tool("coder", "cargo fmt --check")],
-                },
-                VesselRequirement {
-                    needs: Default::default(),
-                    name: "review".to_string(),
-                    depends_on: vec!["implement".to_string()],
-                    repository_refs: None,
-                    credential_refs: BTreeSet::from(["github-app".to_string()]),
-                    credential_scopes: BTreeMap::from([("github-app".to_string(), BTreeSet::from([repository_key]))]),
-                    credential_permissions: Default::default(),
-                    crew: vec![
-                        CrewSpec::builder()
-                            .role("build".to_string())
-                            .source(CrewSource::Tool { command: "cargo check".to_string() })
-                            .build(),
-                        CrewSpec::builder()
-                            .role("test".to_string())
-                            .source(CrewSource::Tool { command: "cargo test".to_string() })
-                            .labels(BTreeMap::from([
-                                ("service".to_string(), "api".to_string()),
-                                ("team".to_string(), "platform".to_string()),
-                                (CONVOY_LABEL.to_string(), "wrong-convoy".to_string()),
-                                (VESSEL_LABEL.to_string(), "wrong-task".to_string()),
-                                (VESSEL_REF_LABEL.to_string(), "wrong-workspace".to_string()),
-                                (ROLE_LABEL.to_string(), "wrong-role".to_string()),
-                                (VESSEL_ORDINAL_LABEL.to_string(), "999".to_string()),
-                                (CREW_ORDINAL_LABEL.to_string(), "999".to_string()),
-                            ]))
-                            .build(),
-                    ],
-                },
-            ],
-        }),
-        ..Default::default()
+    let workflow = WorkflowSnapshot {
+        cascade: None,
+        stall_nudges: Default::default(),
+        supervision: None,
+        exit: None,
+        turn_delivery: Default::default(),
+        vessels: vec![
+            VesselRequirement {
+                needs: Default::default(),
+                name: "implement".to_string(),
+                depends_on: Vec::new(),
+                repository_refs: None,
+                credential_refs: Default::default(),
+                credential_scopes: Default::default(),
+                credential_permissions: Default::default(),
+                crew: vec![owing_tool("coder", "cargo fmt --check")],
+            },
+            VesselRequirement {
+                needs: Default::default(),
+                name: "review".to_string(),
+                depends_on: vec!["implement".to_string()],
+                repository_refs: None,
+                credential_refs: BTreeSet::from(["github-app".to_string()]),
+                credential_scopes: BTreeMap::from([("github-app".to_string(), BTreeSet::from([repository_key]))]),
+                credential_permissions: Default::default(),
+                crew: vec![
+                    CrewSpec::builder().role("build".to_string()).source(CrewSource::Tool { command: "cargo check".to_string() }).build(),
+                    CrewSpec::builder()
+                        .role("test".to_string())
+                        .source(CrewSource::Tool { command: "cargo test".to_string() })
+                        .labels(BTreeMap::from([
+                            ("service".to_string(), "api".to_string()),
+                            ("team".to_string(), "platform".to_string()),
+                            (CONVOY_LABEL.to_string(), "wrong-convoy".to_string()),
+                            (VESSEL_LABEL.to_string(), "wrong-task".to_string()),
+                            (VESSEL_REF_LABEL.to_string(), "wrong-workspace".to_string()),
+                            (VESSEL_ORDINAL_LABEL.to_string(), "999".to_string()),
+                            (CREW_ORDINAL_LABEL.to_string(), "999".to_string()),
+                        ]))
+                        .build(),
+                ],
+            },
+        ],
     };
-    admit(home, name, spec, status, kind).await
+    admit(home, name, spec, workflow, kind).await
 }
 
 /// The tool session for `role` of launch `vessel` the engine holds running in `env_ref`.
@@ -2515,7 +2499,6 @@ async fn a_vessel_reaches_ready_from_wakes_alone(#[case] remote: bool) {
         .with_federated_dependencies(CanonicalHostId::resolved(HOST_REF)),
     );
     let wake = flotilla_crew::reconcilers::vessel::ConvoyVesselWake::new(
-        NAMESPACE,
         Arc::clone(home.convoys.reads()),
         Arc::new(flotilla_provisioning::engine::artifacts::EngineArtifactChanges::new(Arc::clone(service))),
         accounts,

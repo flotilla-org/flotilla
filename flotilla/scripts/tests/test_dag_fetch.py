@@ -92,64 +92,23 @@ class DagFetchTest(unittest.TestCase):
         }
         fleet = {
                 "dispatch": {"entries": []},
-                "resource": {
-                    "records": [
-                        {
-                            "object": {
-                                "metadata": {
-                                    "name": "exact-association",
-                                    "annotations": {"flotilla.work/last-synced-at": "2026-08-10T12:30:00Z"},
-                                    "resourceVersion": "9",
-                                },
-                                "spec": {
-                                    "issues": [
-                                        {
-                                            "reference": {
-                                                "id": "3",
-                                                "source": {
-                                                    "service": "https://github.com",
-                                                    "scope": "flotilla-org/andamento",
-                                                },
-                                            }
-                                        }
-                                    ]
-                                },
-                                "status": {
-                                    "phase": "Active",
-                                    "placement_decision": {"target_host": {"display_name": "kiwi"}},
-                                },
-                            },
-                            "provenance": {"source": "replica", "lastSyncedAt": "2026-08-10T12:30:00Z"},
-                        },
-                        {
-                            "object": {
-                                "metadata": {"name": "exact-association", "resourceVersion": "10"},
-                                "spec": {
-                                    "issues": [
-                                        {
-                                            "reference": {
-                                                "id": "3",
-                                                "source": {
-                                                    "service": "https://github.com",
-                                                    "scope": "flotilla-org/andamento",
-                                                },
-                                            }
-                                        }
-                                    ]
-                                },
-                                "status": {
-                                    "phase": "Active",
-                                    "placement_decision": {"target_host": {"display_name": "newer-host"}},
-                                },
-                            },
-                            "provenance": {"source": "replica", "lastSyncedAt": "2026-08-10T12:30:00Z"},
-                        }
-                    ]
-                },
+                "table": [
+                    {
+                        "metadata.name": "exact-association",
+                        "status.phase": "Active",
+                        "host": "kiwi",
+                        "spec.issues": [
+                            {"service": "https://github.com", "scope": "flotilla-org/andamento", "id": "3"},
+                            {"service": "https://forge.test", "scope": "flotilla-org/flotilla", "id": "12"},
+                        ],
+                    },
+                    # A launch that cannot be read has no phase, host or issues to show.
+                    {"metadata.name": "unreadable", "status.phase": None, "host": None, "spec.issues": None},
+                ],
                 "ls": {
                     "rows": [
-                        {"convoy": "exact-association", "host": "aaa", "staleness": {"kind": "stale"}},
-                        {"convoy": "exact-association", "host": "zzz", "staleness": {"kind": "current"}},
+                        {"convoy": "tidy @ andamento", "convoy_ref": "exact-association", "host": "aaa", "staleness": {"kind": "stale"}},
+                        {"convoy": "tidy @ andamento", "convoy_ref": "exact-association", "host": "zzz", "staleness": {"kind": "current"}},
                     ]
                 },
         }
@@ -182,8 +141,12 @@ import json, sys
 data = json.loads({json.dumps(payload)!r})
 if sys.argv[1:3] == ['dispatch', 'board']:
     result = data['boards'][sys.argv[sys.argv.index('--project') + 1]]
+elif sys.argv[1:3] == ['table', 'convoys']:
+    # As flotilla-table prints: only the columns asked for.
+    columns = sys.argv[sys.argv.index('--columns') + 1].split(',')
+    result = [{{column: row[column] for column in columns}} for row in data['fleet']['table']]
 else:
-    result = data['fleet'][sys.argv[1] if sys.argv[1] in {{'resource', 'dispatch'}} else 'ls']
+    result = data['fleet'][sys.argv[1]]
 print(json.dumps(result))
 """
         path.write_text(body)
@@ -192,7 +155,7 @@ print(json.dumps(result))
     def test_dispatchability_is_owned_by_the_daemon(self):
         # No native blocker does not imply readiness. Conversely, the client's
         # tracker snapshot cannot override the daemon's maintained ready set.
-        self.fleet["resource"]["records"] = []
+        self.fleet["table"] = []
         self.fleet["ls"]["entries"] = []
         output = self.root / "ready.json"
         env = os.environ | {"PATH": f"{self.bin}:{os.environ['PATH']}"}
@@ -218,7 +181,7 @@ print(json.dumps(result))
         self.assertEqual(tickets["flotilla-org/flotilla#10"]["status"], "landed")
         self.assertEqual(tickets["flotilla-org/flotilla#12"]["status"], "blocked")
         self.assertEqual(tickets["flotilla-org/andamento#3"]["status"], "at-sea")
-        self.assertEqual(tickets["flotilla-org/andamento#3"]["convoys"][0]["host"], "newer-host")
+        self.assertEqual(tickets["flotilla-org/andamento#3"]["convoys"][0]["host"], "kiwi")
         self.assertEqual(tickets["flotilla-org/andamento#3"]["convoys"][0]["staleness"], {"kind": "current"})
         self.assertEqual(tickets["flotilla-org/flotilla#10"]["pullRequests"][0]["ci"], "success")
         self.assertEqual(

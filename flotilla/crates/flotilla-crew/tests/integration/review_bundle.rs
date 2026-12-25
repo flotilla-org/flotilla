@@ -2,8 +2,8 @@ use std::fs;
 
 use flotilla_crew::review_bundle::{validate_settlement_claim, ClaimAdmissibilityError};
 use flotilla_resources::{
-    CrewWorkPhase, CrewWorkState, FindingResolution, ReviewBundleIndex, ReviewCheck, ReviewCheckOutcome, ReviewFinding, ReviewRefPair,
-    ReviewRound, SettlementClaimEvidence, REVIEW_BUNDLE_INDEX_FILE,
+    FindingResolution, ReviewBundleIndex, ReviewCheck, ReviewCheckOutcome, ReviewFinding, ReviewRefPair, ReviewRound,
+    SettlementClaimEvidence, REVIEW_BUNDLE_INDEX_FILE,
 };
 
 fn refs() -> ReviewRefPair {
@@ -115,12 +115,10 @@ fn finding_resolution_has_only_the_protocol_states() {
 
 #[test]
 fn settlement_claim_carries_the_complete_evidence_reference() {
-    let state = CrewWorkState::builder().phase(CrewWorkPhase::Done).claim_evidence(claim("sha256:reviewed-head")).build();
+    let serialized = serde_json::to_value(claim("sha256:reviewed-head")).expect("serialize settlement claim");
 
-    let serialized = serde_json::to_value(&state).expect("serialize settlement claim");
-
-    assert_eq!(serialized["claim_evidence"]["refs"]["base"], "refs/heads/main");
-    assert_eq!(serialized["claim_evidence"]["refs"]["head"], "refs/heads/topic");
-    assert_eq!(serialized["claim_evidence"]["bundle_url"], "https://objects.example/reviews/project/convoy/1/");
-    assert_eq!(serialized["claim_evidence"]["claimed_head_digest"], "sha256:reviewed-head");
+    assert_eq!(serialized["refs"]["base"], "refs/heads/main");
+    assert_eq!(serialized["refs"]["head"], "refs/heads/topic");
+    assert_eq!(serialized["bundle_url"], "https://objects.example/reviews/project/convoy/1/");
+    assert_eq!(serialized["claimed_head_digest"], "sha256:reviewed-head");
 }

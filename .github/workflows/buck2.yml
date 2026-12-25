@@ -732,13 +732,14 @@ jobs:
       # Wheelhouse's app with the bundled ConPTY and its Windows checks
       # (generated sources against the committed copies, UI diagnostics,
       # ConPTY), jackstay's D3D11 viewer smoke and porthole's .NET helper.
+      # script_test's own smoke tests too: test_slots failed here alone (#5441).
       - name: Build and test
         shell: bash
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
           echo "BUCK2_SINCE=$(date +%s)" >> "$GITHUB_ENV"
           start=$(date +%s)
-          tests=$(buck2 uquery 'kind(script_test, //wheelhouse: + //jackstay: + //porthole:)')
+          tests=$(buck2 uquery 'kind(script_test, //wheelhouse: + //jackstay: + //porthole: + //buck2/script_test/smoke:)')
           buck2 build --skip-incompatible-targets $tests
           # One at a time, as the workflows ran them: the UI tests drive the
           # one desktop (foreground window, synthetic input) and wait on

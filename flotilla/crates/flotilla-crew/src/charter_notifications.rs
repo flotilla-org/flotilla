@@ -3,23 +3,23 @@ use std::{path::PathBuf, sync::Arc};
 
 use async_trait::async_trait;
 use flotilla_agent::adapter::{seat_members, CrewBriefTemplateResolver, SeatBrief};
-use flotilla_messaging::ReceiverCatalog;
 use flotilla_messaging::{CharterBriefInput, CharterBriefRenderer, CharterProseRenderer};
+use flotilla_resources::lifecycle_reads::LifecycleReads;
 use flotilla_resources::{CrewSource, ResourceError, TerminalCrewContext};
 use flotilla_store::CascadeCatalog;
 
 use flotilla_config::ConfigStore;
 
-/// Renders a changed charter with the crew's address book, read from `receivers` and `cascades`.
+/// Renders a changed charter with the crew's address book, read from `reads` and `cascades`.
 pub struct LiveCharterBriefRenderer {
-    receivers: ReceiverCatalog,
+    reads: Arc<dyn LifecycleReads>,
     cascades: CascadeCatalog,
     config: Arc<ConfigStore>,
 }
 
 impl LiveCharterBriefRenderer {
-    pub fn new(receivers: ReceiverCatalog, cascades: CascadeCatalog, config: Arc<ConfigStore>) -> Self {
-        Self { receivers, cascades, config }
+    pub fn new(reads: Arc<dyn LifecycleReads>, cascades: CascadeCatalog, config: Arc<ConfigStore>) -> Self {
+        Self { reads, cascades, config }
     }
 }
 
@@ -31,15 +31,12 @@ impl CharterBriefRenderer for LiveCharterBriefRenderer {
         let holder = holder.ok_or_else(|| ResourceError::invalid("charter brief requires an agent holder"))?;
         let vessel = holder.work();
         let context = TerminalCrewContext {
-            namespace: convoy.metadata.namespace.clone(),
-            convoy: convoy.metadata.name.clone(),
+            namespace: input.project.metadata.namespace.clone(),
+            convoy: convoy.name().to_owned(),
             vessel_ref: holder.name.clone(),
         };
-        let requirement = convoy
-            .status
-            .as_ref()
-            .and_then(|status| status.workflow_snapshot.as_ref())
-            .and_then(|workflow| workflow.vessels.iter().find(|requirement| requirement.name == vessel));
+        let vessels = &convoy.workflow().vessels;
+        let requirement = vessels.iter().find(|requirement| requirement.name == vessel);
         let process = requirement.and_then(|requirement| requirement.crew.iter().find(|process| process.role == input.role));
         let (prompt, template) = match process.map(|process| &process.source) {
             Some(CrewSource::Agent { prompt, brief_template, .. }) => (prompt.as_deref(), brief_template.as_deref()),
@@ -56,8 +53,6 @@ impl CharterBriefRenderer for LiveCharterBriefRenderer {
         );
         options.apply_cascade(Some(&cascade), input.role);
         options.has_credential_scope = requirement.is_some_and(|requirement| !requirement.credential_scopes.is_empty());
-        let vessels =
-            convoy.status.as_ref().and_then(|status| status.workflow_snapshot.as_ref()).map_or(&[][..], |workflow| &workflow.vessels);
         // Match first-turn eager/latent launch labels; the address book
         // separately reports current holders from live records.
         let members = seat_members(requirement, vessel, vessels, &|index, _| {
@@ -65,13 +60,13 @@ impl CharterBriefRenderer for LiveCharterBriefRenderer {
         });
         let repositories = requirement
             .and_then(|requirement| requirement.repository_refs.clone())
-            .unwrap_or_else(|| convoy.spec.repositories.iter().map(|repository| repository.repo_ref.clone()).collect());
+            .unwrap_or_else(|| convoy.launch.admission.repositories.iter().map(|repository| repository.repo_ref.clone()).collect());
         let empty_scopes = Default::default();
         let scopes = requirement.map(|requirement| &requirement.credential_scopes).unwrap_or(&empty_scopes);
-        let address = flotilla_resources::crew_role_address(&input.project.metadata.name, &convoy.metadata.name, vessel, input.role);
-        let book = flotilla_messaging::crew_address_book(&self.receivers, &self.cascades, &context.namespace, &address).await?;
+        let address = flotilla_resources::crew_role_address(&input.project.metadata.name, convoy.name(), vessel, input.role);
+        let book = flotilla_messaging::crew_address_book(self.reads.as_ref(), &self.cascades, &context.namespace, &address).await?;
         let brief = SeatBrief {
-            convoy,
+            convoy: &convoy.launch,
             context: &context,
             vessel,
             role: input.role,
@@ -97,8 +92,7 @@ mod tests {
     use flotilla_messaging::{reconcile_charter_notifications_with_receivers, MessageReceiverSnapshot};
     use flotilla_resources::definition_provenance::{BOOTSTRAP_COMMIT_ANNOTATION, BOOTSTRAP_REPOSITORY_ANNOTATION};
     use flotilla_resources::{
-        ConvoySpec, ConvoyStatus, CrewSpec, InputMeta, Project, ProjectSpec, ReadResourceList, RoleDefinition, Selector, VesselRequirement,
-        WorkflowSnapshot,
+        ConvoySpec, CrewSpec, InputMeta, Project, ProjectSpec, ReadResourceList, RoleDefinition, Selector, VesselRequirement,
     };
     use flotilla_store::kind_ports::ApplyMeta;
 
@@ -114,7 +108,7 @@ mod tests {
         let primitives = home.messages().primitives();
         let config_dir = tempfile::tempdir().expect("config");
         let renderer = LiveCharterBriefRenderer::new(
-            ReceiverCatalog { convoys: home.listed(), sessions: home.reads() },
+            home.reads(),
             CascadeCatalog { projects: home.listed(), designations: home.keyed(), crew_defaults: home.listed() },
             Arc::new(ConfigStore::with_base(config_dir.path())),
         );
@@ -129,26 +123,16 @@ mod tests {
                 .source(CrewSource::Agent { selector: Selector::for_capability("coding"), prompt: None, brief_template: None })
                 .build()
         };
-        let status = ConvoyStatus {
-            workflow_snapshot: Some(WorkflowSnapshot {
-                cascade: None,
-                exit: None,
-                turn_delivery: Default::default(),
-                stall_nudges: Default::default(),
-                supervision: None,
-                vessels: vec![VesselRequirement::builder()
-                    .name("work".into())
-                    .crew(vec![
-                        CrewSpec::builder().role("watch".into()).source(CrewSource::Tool { command: "true".into() }).build(),
-                        agent("guide"),
-                        agent("checker"),
-                    ])
-                    .build()],
-            }),
-            ..Default::default()
-        };
+        let workflow = flotilla_engine_convoys_testkit::workflow(vec![VesselRequirement::builder()
+            .name("work".into())
+            .crew(vec![
+                CrewSpec::builder().role("watch".into()).source(CrewSource::Tool { command: "true".into() }).build(),
+                agent("guide"),
+                agent("checker"),
+            ])
+            .build()]);
         let spec = ConvoySpec::builder().workflow_ref("standing".into()).project_ref("root".into()).role("guide".into()).build();
-        let launch = home.admit("guide", spec, status).await;
+        let launch = home.admit("guide", spec, workflow).await;
         let vessel = home.vessel(&launch, "work", "env");
         let holder = home.session(&vessel, "guide", "guide-terminal", "env");
         let holder_launch = home.fixture().terminals.record(&holder);
@@ -168,7 +152,7 @@ mod tests {
                 ]))
                 .build();
             projects.apply("flotilla", ApplyMeta::of(&meta), spec).await.expect("applied revision");
-            let receivers = MessageReceiverSnapshot::load(&renderer.receivers, "flotilla").await.expect("receivers");
+            let receivers = MessageReceiverSnapshot::load(renderer.reads.as_ref()).expect("receivers");
             let listed = ReadResourceList { items: home.listed::<Project>().listed("flotilla").await.expect("projects") };
             reconcile_charter_notifications_with_receivers(&notices, &renderer, &renderer.cascades.sources(), &receivers, &listed)
                 .await

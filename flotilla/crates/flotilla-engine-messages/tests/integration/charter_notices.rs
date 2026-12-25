@@ -4,12 +4,11 @@
 
 use std::sync::Arc;
 
-use flotilla_engine_convoys_testkit::{agent, EngineHome};
+use flotilla_engine_convoys_testkit::{agent, workflow, EngineHome};
 use flotilla_engine_messages::{EngineCharterNotices, MessagePrimitives};
 use flotilla_engine_messages_testkit::{designate_fleet, intent};
 use flotilla_messaging::{
     reconcile_charter_notifications_with_receivers, CharterBriefInput, CharterBriefRenderer, CharterProseRenderer, MessageReceiverSnapshot,
-    ReceiverCatalog,
 };
 use flotilla_provisioning::engine::manifest_root::EngineManifestRoots;
 use flotilla_provisioning_testkit::TerminalsFixture;
@@ -17,8 +16,7 @@ use flotilla_resources::{
     definitions::{stamp, DefinitionOrigin},
     manifest_roots::{ManifestRoots, RootDeclaration},
     terminal_records::TerminalLaunchSource,
-    ConvoySpec, ConvoyStatus, MessageRelation, Project, ProjectSpec, ReadResourceList, ResolvedCascade, ResourceError, RoleDefinition,
-    VesselRequirement, WorkflowSnapshot,
+    ConvoySpec, MessageRelation, Project, ProjectSpec, ReadResourceList, ResolvedCascade, ResourceError, RoleDefinition, VesselRequirement,
 };
 use flotilla_state_machines::machines::message::{DropReason, MessageState};
 use flotilla_store::{kind_ports::ApplyMeta, load_metrics::measure, CascadeSources};
@@ -56,19 +54,10 @@ async fn guided(cascade: Option<ResolvedCascade>, brief: &str) -> (EngineHome, S
         RootDeclaration { host: "home-a".into(), path: "/manifests".into(), source: "project-map".into(), binding: None, ops: false };
     roots.declare(NAMESPACE, ROOT, root).await.expect("the manifest root");
     home.keyed::<Project>().apply(NAMESPACE, declared_at("declared"), spec).await.expect("project");
-    let status = ConvoyStatus {
-        workflow_snapshot: Some(WorkflowSnapshot {
-            cascade: cascade.map(Box::new),
-            vessels: vec![VesselRequirement::builder().name("work".to_owned()).crew(vec![agent("guide")]).build()],
-            exit: None,
-            turn_delivery: Default::default(),
-            stall_nudges: Default::default(),
-            supervision: None,
-        }),
-        ..ConvoyStatus::default()
-    };
+    let mut frozen = workflow(vec![VesselRequirement::builder().name("work".to_owned()).crew(vec![agent("guide")]).build()]);
+    frozen.cascade = cascade.map(Box::new);
     let launch =
-        home.admit("root-one", ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("root".into()).build(), status).await;
+        home.admit("root-one", ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("root".into()).build(), frozen).await;
     let engine = &home.engine.engine;
     let vessel = engine.vessels.request(&launch, "work", "host");
     let mut request = TerminalsFixture::agent(&vessel, "guide", "env");
@@ -89,8 +78,7 @@ async fn apply_revision(home: &EngineHome, revision: &str) {
 
 /// One notification pass over what `home` holds, rendered by `renderer`.
 async fn pass(home: &EngineHome, notices: &EngineCharterNotices, renderer: &dyn CharterBriefRenderer) -> Result<(), ResourceError> {
-    let receivers = ReceiverCatalog { convoys: home.listed(), sessions: Arc::clone(home.convoys.reads()) };
-    let receivers = MessageReceiverSnapshot::load(&receivers, NAMESPACE).await.expect("receivers");
+    let receivers = MessageReceiverSnapshot::load(home.lifecycle().as_ref()).expect("receivers");
     let projects = ReadResourceList { items: home.listed::<Project>().listed(NAMESPACE).await.expect("projects") };
     let sources = CascadeSources { projects: home.keyed(), designations: home.keyed(), crew_defaults: home.queried() };
     reconcile_charter_notifications_with_receivers(notices, renderer, &sources, &receivers, &projects).await

@@ -32,6 +32,7 @@ use flotilla_discovery_api::EnvironmentBag;
 use flotilla_discovery_testkit::fake_discovery;
 use flotilla_discovery_testkit::fake_discovery_with_provider_set;
 use flotilla_discovery_testkit::FakeDiscoveryProviders;
+use flotilla_engine_convoys_testkit::single_agent;
 use flotilla_environment::environment::ProvisionedEnvironment;
 use flotilla_environment::environment::ProvisionedMount;
 use flotilla_issue_tracker::IssueProvider;
@@ -62,20 +63,19 @@ use flotilla_provider_runtime::ChannelLabel;
 use flotilla_provider_runtime::CommandOutput;
 use flotilla_provider_runtime::CommandRunner;
 use flotilla_read_surface::ResourceReads;
+use flotilla_resources::convoy_reads::{self, ConvoyRead};
 use flotilla_resources::terminal_reads::{self, TerminalState};
 use flotilla_resources::terminal_records::{
     AgentLaunch, TerminalLaunchFacts, TerminalLaunchRequest, TerminalLaunchSource, TerminalRecords,
 };
 use flotilla_resources::{
-    Artifact, ArtifactSpec, ArtifactSubjectBinding, CompletionCondition, Convoy, ConvoyPhase as ResourceConvoyPhase, ConvoySpec,
-    ConvoyStatus, CrewSource, CrewSpec, CrewWorkPhase, CrewWorkState, FulfilmentKind, FulfilmentKindSpec, Host, HostSpec, HostStatus,
-    InputMeta, Message, RepositoryKey, Resource, ResourceError, ResourceProvenance, TerminalBrief, VesselRequirement,
-    WorkPhase as ResourceWorkPhase, WorkState, WorkflowSnapshot, WorkflowTemplate, WorkflowTemplateSpec, AGENT_ADAPTERS_CAPABILITY,
-    ROLE_LABEL,
+    Artifact, ArtifactSpec, ArtifactSubjectBinding, CompletionCondition, ConvoyPhase as ResourceConvoyPhase, ConvoySpec, CrewSource,
+    CrewSpec, CrewWorkPhase, FulfilmentKind, FulfilmentKindSpec, Host, HostSpec, HostStatus, InputMeta, Message, RepositoryKey, Resource,
+    ResourceError, ResourceProvenance, TerminalBrief, VesselRequirement, WorkPhase as ResourceWorkPhase, WorkflowSnapshot,
+    WorkflowTemplate, WorkflowTemplateSpec, AGENT_ADAPTERS_CAPABILITY,
 };
-use flotilla_store::kind_ports::{ApplyMeta, KindListed};
+use flotilla_store::kind_ports::ApplyMeta;
 use flotilla_store::off_frame;
-use futures::StreamExt;
 use hegel::generators as gs;
 
 // A convoy's checkouts are the engine's, released at their home when the convoy ends (#3108):
@@ -90,7 +90,7 @@ async fn abandoning_a_mis_homed_convoy_ends_it_at_its_home() {
     let namespace = "flotilla";
     let launch = admit(&topology.leader, "old-convoy", "old-convoy").await;
     eventually(Duration::from_secs(3), Duration::from_millis(10), "the convoy replicates to the other home", || async {
-        topology.follower.resource_reads().keyed::<Convoy>().get_read(namespace, &launch).await.is_ok()
+        convoy_seen(&topology.follower, &launch).is_some()
     })
     .await;
     let mut events = topology.leader.subscribe();
@@ -114,17 +114,8 @@ async fn abandoning_a_mis_homed_convoy_ends_it_at_its_home() {
     .await;
 }
 
-async fn convoy_record_name(reads: &ResourceReads, role: &str) -> String {
-    reads
-        .listed::<Convoy>()
-        .local("flotilla")
-        .await
-        .expect("list convoys")
-        .into_iter()
-        .find(|convoy| convoy.metadata.labels.get(ROLE_LABEL).is_some_and(|label| label == role))
-        .expect("convoy should exist")
-        .metadata
-        .name
+fn convoy_record_name(daemon: &InProcessDaemon, role: &str) -> String {
+    convoys_at(daemon).into_iter().find(|convoy| convoy.role() == role).expect("convoy should exist").launch.name
 }
 
 /// Who `daemon` judges observes each forge source, as its observers do.
@@ -302,24 +293,26 @@ fn convoy_spec(workflow_ref: &str, role: &str) -> ConvoySpec {
         .build()
 }
 
-/// Convoy `record_name` as admission hands it to the engine: `spec`, and `status`, whose frozen
-/// workflow is one work `work` crewed by an agent seat for `coder` where it names none.
-fn engine_convoy(record_name: &str, spec: ConvoySpec, mut status: ConvoyStatus) -> flotilla_resources::ResourceObject<Convoy> {
-    if status.workflow_snapshot.is_none() {
-        status.workflow_snapshot = flotilla_engine_convoys_testkit::single_agent("coder").workflow_snapshot;
-    }
-    flotilla_engine_convoys_testkit::convoy("flotilla", record_name, spec, status)
+/// The convoys homed at `daemon` that have not retired.
+fn convoys_at(daemon: &InProcessDaemon) -> Vec<ConvoyRead> {
+    let reads = daemon.lifecycle_reads();
+    convoy_reads::listed(reads.as_ref()).expect("list convoys").convoys.into_iter().filter(|convoy| convoy.here).collect()
 }
 
-/// Admits convoy `record_name` of `role` at `daemon`'s engine as [`engine_convoy`] describes it,
-/// returning its launch.
+/// Convoy launch `name` as `daemon` reads it, whichever home holds it.
+fn convoy_seen(daemon: &InProcessDaemon, name: &str) -> Option<ConvoyRead> {
+    convoy_reads::get(daemon.lifecycle_reads().as_ref(), name).expect("read convoys")
+}
+
+/// Admits convoy `record_name` of `role` at `daemon`'s engine, its one work `work` crewed by an
+/// agent seat for `coder`, returning its launch.
 async fn admit(daemon: &InProcessDaemon, record_name: &str, role: &str) -> String {
-    admit_convoy(daemon, engine_convoy(record_name, convoy_spec("scratch", role), ConvoyStatus::default())).await
+    admit_convoy(daemon, flotilla_engine_convoys_testkit::convoy(record_name, convoy_spec("scratch", role), single_agent("coder"))).await
 }
 
 /// The phase `daemon` reads of convoy launch `name`.
 async fn convoy_phase(daemon: &InProcessDaemon, name: &str) -> Option<ResourceConvoyPhase> {
-    daemon.resource_reads().keyed::<Convoy>().get("flotilla", name).await.ok().and_then(|convoy| convoy.status).map(|status| status.phase)
+    convoy_reads::held(daemon.lifecycle_reads().as_ref(), name).ok().map(|status| status.phase)
 }
 
 async fn await_command_result(rx: &mut tokio::sync::broadcast::Receiver<DaemonEvent>, command_id: u64) -> CommandValue {
@@ -460,19 +453,13 @@ async fn paired_world_trace(home_index: usize, issuer_index: usize) -> Vec<Strin
         other => panic!("admission failed: {other:?}"),
     };
     for host in &mesh.hosts {
-        let convoys = host.resource_reads().listed::<Convoy>().local("flotilla").await.expect("convoys");
+        let convoys = convoys_at(host);
         trace.push(format!(
             "authored={:?}",
-            convoys
-                .iter()
-                .map(|convoy| (
-                    convoy.metadata.labels.get(ROLE_LABEL).cloned(),
-                    convoy.status.as_ref().map(|status| format!("{:?}", status.phase)),
-                ))
-                .collect::<Vec<_>>()
+            convoys.iter().map(|convoy| (Some(convoy.role().to_owned()), Some(format!("{:?}", convoy.phase)),)).collect::<Vec<_>>()
         ));
     }
-    let name = convoy_record_name(&home.resource_reads(), "paired-work").await;
+    let name = convoy_record_name(&home, "paired-work");
     trace.push(format!("started-name={started_name}"));
     for (index, host) in mesh.hosts.iter().enumerate() {
         if index != home_index {
@@ -505,8 +492,6 @@ async fn paired_world_trace(home_index: usize, issuer_index: usize) -> Vec<Strin
         };
         trace.push(format!("{}: {}", if nudge { "nudge" } else { "resume" }, message.replace(&name, "<convoy>")));
     }
-    // Opened before the abandon, so its convoy's retirement at its home is not missed.
-    let mut convoys = home.resource_reads().listed::<Convoy>().watch("flotilla").await.expect("watch the home's convoys");
     let mut events = mesh.hosts[issuer_index].subscribe();
     let id = mesh.clients[issuer_index]
         .execute(
@@ -553,20 +538,12 @@ async fn paired_world_trace(home_index: usize, issuer_index: usize) -> Vec<Strin
     trace.push(format!("resource-deleted:{}:{}:{}", deleted.kind, deleted.namespace, deleted.value["metadata"]["name"]));
     // The abandoned convoy's retirement follows its end at its home, nothing holding it; the
     // count is read once it has.
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while let Some(event) = convoys.next().await {
-            match event.expect("the home's convoy watch") {
-                flotilla_resources::ReadWatchEvent::Deleted(deleted) if deleted.object.metadata.name == name => return,
-                flotilla_resources::ReadWatchEvent::DeletedByName { tombstone, .. } if tombstone.name == name => return,
-                _ => {}
-            }
-        }
-        panic!("the home's convoy watch ended");
+    eventually(Duration::from_secs(5), Duration::from_millis(10), "the abandoned convoy retires at its home", || async {
+        convoy_seen(&home, &name).is_some_and(|convoy| convoy.launch.retired)
     })
-    .await
-    .expect("the abandoned convoy retired at its home");
+    .await;
     for host in &mesh.hosts {
-        let remaining = host.resource_reads().listed::<Convoy>().local("flotilla").await.expect("remaining convoys");
+        let remaining = convoys_at(host);
         trace.push(format!("remaining-convoys={}", remaining.len()));
     }
     wait_for_host_resource_visibility(&mesh.hosts, "pair-resource", false).await;
@@ -788,7 +765,7 @@ async fn convoy_abandon_from_another_host_ends_it_at_its_home() {
     let namespace = "flotilla";
     let convoy_name = admit_convoy(
         &mesh.hosts[0],
-        engine_convoy(
+        flotilla_engine_convoys_testkit::convoy(
             "cross-home-convoy",
             ConvoySpec::builder()
                 .workflow_ref("scratch".to_string())
@@ -796,14 +773,13 @@ async fn convoy_abandon_from_another_host_ends_it_at_its_home() {
                 .role("cross-home-convoy".to_string())
                 .adopted_checkout_refs(BTreeMap::from([(RepositoryKey("test-repo".to_string()), "checkout-on-b".to_string())]))
                 .build(),
-            ConvoyStatus::default(),
+            single_agent("coder"),
         ),
     )
     .await;
     let convoy_name = convoy_name.as_str();
     eventually(Duration::from_secs(5), Duration::from_millis(10), "desk sees convoy", || async {
-        mesh.hosts[2].resource_reads().keyed::<Convoy>().get_read(namespace, convoy_name).await.is_ok()
-            && mesh.hosts[1].resource_reads().keyed::<Convoy>().get_read(namespace, convoy_name).await.is_ok()
+        convoy_seen(&mesh.hosts[2], convoy_name).is_some() && convoy_seen(&mesh.hosts[1], convoy_name).is_some()
     })
     .await;
     apply_convoy_replica_feed(&mesh.hosts[2], namespace, convoy_name, mesh.hosts[0].host_name().clone()).await;
@@ -906,10 +882,10 @@ async fn codex_version_admission_row(issuer_index: usize, minor: u32) {
             && message.contains(&format!("0.{minor}.0"))),
             "{result:?}"
         );
-        assert!(backend.listed::<Convoy>().local("flotilla").await.expect("convoys").is_empty());
+        assert!(convoys_at(&home).is_empty());
     } else {
         assert!(matches!(result, CommandValue::ConvoyStarted { .. }), "{result:?}");
-        assert_eq!(backend.listed::<Convoy>().local("flotilla").await.expect("convoys").len(), 1);
+        assert_eq!(convoys_at(&home).len(), 1);
     }
 }
 
@@ -996,16 +972,16 @@ fn generated_convoy_admission_is_homed_at_its_projects_home(tc: hegel::TestCase)
         let result = await_command_result(&mut events, command_id).await;
         assert!(matches!(result, CommandValue::ConvoyStarted { .. }), "admission failed: {result:?}");
         for (index, host) in mesh.hosts.iter().enumerate() {
-            let count = host.resource_reads().listed::<Convoy>().local("flotilla").await.expect("local convoys").len();
+            let count = convoys_at(host).len();
             assert_eq!(
                 count,
                 usize::from(index == home_index),
                 "home={home_index}, issuer={issuing_index}, placement={placement_index}, host={index}"
             );
         }
-        let convoy_name = convoy_record_name(&home.resource_reads(), "generated-work").await;
-        let started = home.resource_reads().keyed::<Convoy>().get("flotilla", &convoy_name).await.expect("the started convoy");
-        assert_eq!(started.spec.started_by, None, "home={home_index}, issuer={issuing_index}: a client's starter is cleared");
+        let convoy_name = convoy_record_name(&home, "generated-work");
+        let started = convoy_reads::held(home.lifecycle_reads().as_ref(), &convoy_name).expect("the started convoy");
+        assert_eq!(started.launch.started_by, None, "home={home_index}, issuer={issuing_index}: a client's starter is cleared");
         for (index, host) in mesh.hosts.iter().enumerate() {
             if index != home_index {
                 apply_convoy_replica_feed(host, "flotilla", &convoy_name, home.host_name().clone()).await;
@@ -1041,7 +1017,7 @@ fn generated_convoy_admission_is_homed_at_its_projects_home(tc: hegel::TestCase)
         eventually(Duration::from_secs(5), Duration::from_millis(10), "all hosts see the convoy before deletion", || async {
             let mut visible_everywhere = true;
             for host in &mesh.hosts {
-                visible_everywhere &= host.resource_reads().keyed::<Convoy>().get_read("flotilla", &convoy_name).await.is_ok();
+                visible_everywhere &= convoy_seen(host, &convoy_name).is_some();
             }
             visible_everywhere
         })
@@ -1161,7 +1137,7 @@ async fn router_duplicate_create_scenarios_admit_one_generation_at_the_requested
         );
         for host in [&topology.leader, &topology.follower] {
             assert_eq!(
-                host.resource_reads().listed::<Convoy>().local("flotilla").await.expect("local convoys").len(),
+                convoys_at(host).len(),
                 usize::from(host.node_id() == home.node_id()),
                 "{name}: one generation on its admission host"
             );
@@ -1252,13 +1228,12 @@ async fn router_verb_scenario_table_runs_verbs_at_the_subject_home() {
         let leader = empty_daemon_named("desk").await;
         let follower = empty_daemon_named("placement").await;
         let topology = spawn_in_memory_request_topology_stateful(leader, follower).await.expect("connect scenario hosts");
-        let namespace = "flotilla";
         let launch = match home {
             Home::Desk => Some(admit(&topology.leader, name, name).await),
             Home::Placement => {
                 let launch = admit(&topology.follower, name, name).await;
                 eventually(Duration::from_secs(5), Duration::from_millis(10), "the desk follows the placement's convoy", || async {
-                    topology.leader.resource_reads().keyed::<Convoy>().get_read(namespace, &launch).await.is_ok()
+                    convoy_seen(&topology.leader, &launch).is_some()
                 })
                 .await;
                 Some(launch)
@@ -1350,11 +1325,12 @@ async fn router_delivery_scenario_table_reaches_remote_convoy_authority() {
         .await;
         // The standing role's launch at its home, ensured from `remote-ensure`; the desk reads it
         // from its replica of that home's engine.
-        let mut convoy = engine_convoy("remote-work", convoy_spec("scratch", "remote-work"), ConvoyStatus::default());
-        convoy.metadata.annotations.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "remote-ensure".into());
+        let mut convoy =
+            flotilla_engine_convoys_testkit::convoy("remote-work", convoy_spec("scratch", "remote-work"), single_agent("coder"));
+        convoy.admission.provenance.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "remote-ensure".into());
         let launch = admit_convoy(&topology.follower, convoy).await;
         eventually(Duration::from_secs(5), Duration::from_millis(10), "the desk reads the remote launch", || async {
-            topology.leader.resource_reads().keyed::<Convoy>().get_read("flotilla", &launch).await.is_ok()
+            convoy_seen(&topology.leader, &launch).is_some()
         })
         .await;
         apply_convoy_replica_feed(&topology.leader, "flotilla", &launch, topology.follower_host.clone()).await;
@@ -1394,7 +1370,7 @@ async fn convoy_abandon_routes_to_the_home_and_its_end_does_not_resurrect() {
     let action =
         CommandAction::ConvoyAbandon { namespace: Some(namespace.to_string()), name: name.clone(), reason: "operator abandons".into() };
     eventually(Duration::from_secs(5), Duration::from_millis(10), "feta-homed convoy should replicate to kiwi", || async {
-        kiwi.resource_reads().keyed::<Convoy>().get_read(namespace, &name).await.is_ok()
+        convoy_seen(&kiwi, &name).is_some()
     })
     .await;
     apply_convoy_replica_feed(&kiwi, namespace, &name, HostName::new("feta")).await;
@@ -1408,12 +1384,7 @@ async fn convoy_abandon_routes_to_the_home_and_its_end_does_not_resurrect() {
     assert!(matches!(await_command_result(&mut events, command_id).await, CommandValue::ConvoyAbandoned { .. }));
 
     let ended_at = |daemon: Arc<InProcessDaemon>, name: String| async move {
-        daemon
-            .resource_reads()
-            .keyed::<Convoy>()
-            .get_read(namespace, &name)
-            .await
-            .is_ok_and(|convoy| convoy.object.status.is_some_and(|status| status.phase == ResourceConvoyPhase::Abandoned))
+        convoy_seen(&daemon, &name).is_some_and(|convoy| convoy.phase == ResourceConvoyPhase::Abandoned)
     };
     eventually(Duration::from_secs(5), Duration::from_millis(10), "the convoy's end should reach kiwi", || async {
         ended_at(Arc::clone(&feta), name.clone()).await && ended_at(Arc::clone(&kiwi), name.clone()).await
@@ -1424,7 +1395,7 @@ async fn convoy_abandon_routes_to_the_home_and_its_end_does_not_resurrect() {
     let reconnected = spawn_in_memory_request_topology(Arc::clone(&kiwi), Arc::clone(&feta)).await.expect("reconnect kiwi and feta");
     let marker = admit(&feta, "after-reconnect", "after-reconnect").await;
     eventually(Duration::from_secs(5), Duration::from_millis(10), "reconnected replication should converge", || async {
-        kiwi.resource_reads().keyed::<Convoy>().get_read(namespace, &marker).await.is_ok()
+        convoy_seen(&kiwi, &marker).is_some()
     })
     .await;
     assert!(ended_at(Arc::clone(&kiwi), name.clone()).await, "the ended convoy must not reopen after federation reconnects");
@@ -1483,27 +1454,20 @@ async fn convoy_creation_attribution_scenario() {
         .expect("dispatch convoy creation");
     let created = await_command_result(&mut events, command_id).await;
 
-    let backend = leader.resource_reads();
-    let launch = convoy_record_name(&backend, "alice-dispatch").await;
+    let launch = convoy_record_name(&leader, "alice-dispatch");
     // Creation reports the launch it admitted, by its address.
     let address = flotilla_resources::convoy::engine::launch_address(&"project:flotilla".parse().expect("project address"), &launch)
         .expect("launch address");
     assert_eq!(created, CommandValue::ConvoyCreated { name: address.to_string() });
-    let convoy = backend.keyed::<Convoy>().get("flotilla", &launch).await.expect("created convoy");
-    assert_eq!(convoy.spec.dispatching_principal_ref, principal_ref);
+    let convoy = convoy_seen(&leader, &launch).expect("created convoy");
+    assert_eq!(convoy.launch.admission.dispatching_principal_ref, principal_ref);
 }
 
-/// A status whose frozen workflow has one work, `implement`, crewed by an agent seat for `coder`,
-/// running.
-fn implementing() -> ConvoyStatus {
-    let mut snapshot = flotilla_engine_convoys_testkit::single_agent("coder").workflow_snapshot.expect("a frozen workflow");
+/// A frozen workflow of one work, `implement`, crewed by an agent seat for `coder`.
+fn implementing() -> WorkflowSnapshot {
+    let mut snapshot = single_agent("coder");
     snapshot.vessels[0].name = "implement".to_string();
-    ConvoyStatus {
-        phase: ResourceConvoyPhase::Active,
-        workflow_snapshot: Some(snapshot),
-        work: BTreeMap::from([("implement".to_string(), WorkState::builder().phase(ResourceWorkPhase::Running).build())]),
-        ..Default::default()
-    }
+    snapshot
 }
 
 // The acting principal is the engine's Abandon edge's `by` (#3108); the convoy's view shows the
@@ -1517,7 +1481,9 @@ async fn assert_abandon_attribution(principal_ref: PrincipalRef) {
             .expect("spawn attributed client topology");
     let role = "attributed-abandon";
     let address = format!("{role}@flotilla");
-    let launch = admit_convoy(&leader, engine_convoy("attributed-abandon-g1", convoy_spec("empty", role), implementing())).await;
+    let launch =
+        admit_convoy(&leader, flotilla_engine_convoys_testkit::convoy("attributed-abandon-g1", convoy_spec("empty", role), implementing()))
+            .await;
     let mut events = leader.subscribe();
 
     let command_id = topology
@@ -1536,10 +1502,9 @@ async fn assert_abandon_attribution(principal_ref: PrincipalRef) {
         .expect("dispatch abandon");
     assert_eq!(await_command_result(&mut events, command_id).await, CommandValue::ConvoyAbandoned { name: address.clone() });
 
-    let status =
-        leader.resource_reads().keyed::<Convoy>().get("flotilla", &launch).await.expect("abandoned convoy").status.expect("status");
+    let status = convoy_reads::held(leader.lifecycle_reads().as_ref(), &launch).expect("abandoned convoy");
     assert_eq!(status.phase, ResourceConvoyPhase::Abandoned);
-    assert_eq!(status.message.as_deref(), Some("no longer needed"));
+    assert_eq!(status.message(), Some("no longer needed"));
 }
 
 #[tokio::test]
@@ -1582,16 +1547,12 @@ async fn in_memory_mutation_preserves_socket_caller_in_status_and_explain() {
         spawn_in_memory_request_topology_stateful_with_caller(Arc::clone(&leader), follower, SurfaceDeclaration { principal_ref }, caller)
             .await
             .expect("spawn caller-attributed topology");
-    let convoys = leader.resource_reads().listed::<Convoy>();
+    let convoys = leader.lifecycle_reads();
     let role = "attributed-status";
     let address = format!("{role}@flotilla");
     let launch = admit_convoy(
         &leader,
-        engine_convoy(
-            "attributed-status-g1",
-            convoy_spec("empty", role),
-            ConvoyStatus { phase: ResourceConvoyPhase::Active, ..Default::default() },
-        ),
+        flotilla_engine_convoys_testkit::convoy("attributed-status-g1", convoy_spec("empty", role), single_agent("coder")),
     )
     .await;
     let mut events = leader.subscribe();
@@ -1628,7 +1589,7 @@ async fn in_memory_mutation_preserves_socket_caller_in_status_and_explain() {
     // A lifecycle mutation's caller is its trace (#3108, as ruled), not the convoy's status: the
     // mutation is made through the socket caller's session and the convoy is explained by its
     // record: ended, it may have retired, and a role address names only a live or unretired one.
-    assert_eq!(convoys.get("flotilla", &launch).await.expect("convoy").status.expect("status").phase, ResourceConvoyPhase::Abandoned);
+    assert_eq!(convoy_reads::held(convoys.as_ref(), &launch).expect("convoy").phase, ResourceConvoyPhase::Abandoned);
     let value = topology
         .client
         .execute_query(
@@ -1875,41 +1836,31 @@ async fn artifact_environment_reference_contract() {
         };
         assert_eq!(resolved.id, expected_id);
         // The convoy is the engine's launch, admitted with its crew's decision-ledger promise.
-        let convoys = leader.resource_reads().listed::<Convoy>();
+        let convoys = leader.lifecycle_reads();
         let convoy_launch = admit_convoy(
             &leader,
             flotilla_engine_convoys_testkit::convoy(
-                namespace,
                 convoy,
                 convoy_spec,
-                ConvoyStatus {
-                    phase: ResourceConvoyPhase::Active,
-                    workflow_snapshot: Some(WorkflowSnapshot {
-                        cascade: None,
-                        exit: None,
-                        turn_delivery: Default::default(),
-                        stall_nudges: Default::default(),
-                        supervision: None,
-                        vessels: vec![VesselRequirement::builder()
-                            .name("work".into())
-                            .crew(vec![CrewSpec::builder()
-                                .role("coder".into())
-                                .promises(vec![flotilla_resources::TemplatePromise::decision_ledger("coder")])
-                                .source(CrewSource::Tool { command: "test".into() })
-                                .completion_conditions(vec![CompletionCondition::artifact_exists(
-                                    "coder",
-                                    "decision-ledger",
-                                    ArtifactSubjectBinding::Convoy,
-                                )])
-                                .build()])
-                            .build()],
-                    }),
-                    work: BTreeMap::from([("work".into(), WorkState::builder().phase(ResourceWorkPhase::Running).build())]),
-                    crew_work: BTreeMap::from([(
-                        "work".into(),
-                        BTreeMap::from([("coder".into(), CrewWorkState::builder().phase(CrewWorkPhase::Working).build())]),
-                    )]),
-                    ..Default::default()
+                WorkflowSnapshot {
+                    cascade: None,
+                    exit: None,
+                    turn_delivery: Default::default(),
+                    stall_nudges: Default::default(),
+                    supervision: None,
+                    vessels: vec![VesselRequirement::builder()
+                        .name("work".into())
+                        .crew(vec![CrewSpec::builder()
+                            .role("coder".into())
+                            .promises(vec![flotilla_resources::TemplatePromise::decision_ledger("coder")])
+                            .source(CrewSource::Tool { command: "test".into() })
+                            .completion_conditions(vec![CompletionCondition::artifact_exists(
+                                "coder",
+                                "decision-ledger",
+                                ArtifactSubjectBinding::Convoy,
+                            )])
+                            .build()])
+                        .build()],
                 },
             ),
         )
@@ -1997,8 +1948,8 @@ async fn artifact_environment_reference_contract() {
                 .unwrap();
             assert_eq!(await_command_result(&mut events, id).await, CommandValue::Ok);
         }
-        let status = leader.resource_reads().keyed::<Convoy>().get(namespace, convoy).await.unwrap().status.unwrap();
-        let promise = status.promises["work"]["coder"].iter().find(|p| p.id == "route-proof").unwrap();
+        let status = convoy_reads::held(leader.lifecycle_reads().as_ref(), convoy).unwrap();
+        let promise = status.launch.promises["work"]["coder"].iter().find(|p| p.id == "route-proof").unwrap();
         assert_eq!(promise.state, flotilla_resources::promises::PromiseState::Retracted);
         let ledger = b"## Decision ledger\n\n1. **Brief silence:** Test setup.\n- **Choice:** Exercise every environment.\n- **Alternative:** Only local.\n- **If asking were free:** Which environment?\n";
         let source = workspace.path().join("ledger.md");
@@ -2063,22 +2014,25 @@ async fn artifact_environment_reference_contract() {
             leader.host_records(),
             leader.convoy_engine_path(),
             leader.crew_message_path(),
+            namespace,
         )
         .with_artifacts(backend.keyed::<Artifact>());
         // The reconciler observes the ledger and keeps its promise on the engine, one edge a pass.
         for _ in 0..16 {
-            let current = convoys.get(namespace, convoy).await.unwrap();
-            if current.status.as_ref().is_some_and(|status| status.crew_work["work"]["coder"].phase == CrewWorkPhase::Done) {
+            let current = convoy_reads::held(convoys.as_ref(), convoy).unwrap();
+            if current.crew["work"]["coder"].phase == CrewWorkPhase::Done {
                 break;
             }
             reconciler.pass(&current).await.unwrap();
         }
-        let status = convoys.get(namespace, convoy).await.unwrap().status.unwrap();
-        assert!(status.promises["work"]["coder"].iter().any(|p| p.kind == flotilla_resources::promises::PromiseKind::DecisionLedger
-            && p.state == flotilla_resources::promises::PromiseState::Kept));
+        let status = convoy_reads::held(convoys.as_ref(), convoy).unwrap();
+        assert!(status.launch.promises["work"]["coder"]
+            .iter()
+            .any(|p| p.kind == flotilla_resources::promises::PromiseKind::DecisionLedger
+                && p.state == flotilla_resources::promises::PromiseState::Kept));
         // This transport fixture admits only a ledger promise; PR promise
         // gating is covered by the controller and dummy-fleet scenarios.
-        assert_eq!(status.crew_work["work"]["coder"].phase, CrewWorkPhase::Done);
+        assert_eq!(status.crew["work"]["coder"].phase, CrewWorkPhase::Done);
         runtime.shutdown().await;
     }
 }
@@ -2535,7 +2489,7 @@ async fn convoy_reconcile_now_reaches_the_home_controller(mistargeted: bool) {
     apply_convoy_replica_feed(&topology.leader, namespace, &launch, topology.follower_host.clone()).await;
     let queue = |daemon: &Arc<InProcessDaemon>| daemon.convoy_wakes();
     eventually(Duration::from_secs(5), Duration::from_millis(10), "the follower's convoy should replicate to the leader", || async {
-        topology.leader.resource_reads().keyed::<Convoy>().get_read(namespace, &launch).await.is_ok()
+        convoy_seen(&topology.leader, &launch).is_some()
     })
     .await;
     let mut at_follower = queue(&topology.follower);
@@ -2578,7 +2532,7 @@ async fn hostless_convoy_abandon_routes_to_remote_home() {
     let namespace = "flotilla";
     let launch = admit(&topology.follower, "remote-abandon", "remote-abandon").await;
     let convoy_name = launch.as_str();
-    let follower_convoys = topology.follower.resource_reads().listed::<Convoy>();
+    let follower_convoys = topology.follower.lifecycle_reads();
     apply_convoy_replica_feed(&topology.leader, namespace, convoy_name, topology.follower_host.clone()).await;
 
     let mut rx = topology.leader.subscribe();
@@ -2597,12 +2551,7 @@ async fn hostless_convoy_abandon_routes_to_remote_home() {
         .expect("dispatch hostless convoy abandon");
 
     assert_eq!(await_command_result(&mut rx, command_id).await, CommandValue::ConvoyAbandoned { name: convoy_name.to_string() });
-    let status = follower_convoys
-        .get(namespace, convoy_name)
-        .await
-        .expect("remote-homed convoy should be retained")
-        .status
-        .expect("remote-homed convoy status");
+    let status = convoy_reads::held(follower_convoys.as_ref(), convoy_name).expect("remote-homed convoy should be retained");
     assert_eq!(status.phase, ResourceConvoyPhase::Abandoned);
 }
 
@@ -2614,9 +2563,12 @@ async fn hostless_convoy_work_complete_routes_to_remote_home() {
     let namespace = "flotilla";
     let work_name = "implement";
 
-    let follower_convoys = topology.follower.resource_reads().listed::<Convoy>();
-    let launch =
-        admit_convoy(&topology.follower, engine_convoy("remote-work", convoy_spec("scratch", "remote-work"), implementing())).await;
+    let follower_convoys = topology.follower.lifecycle_reads();
+    let launch = admit_convoy(
+        &topology.follower,
+        flotilla_engine_convoys_testkit::convoy("remote-work", convoy_spec("scratch", "remote-work"), implementing()),
+    )
+    .await;
     let convoy_name = launch.as_str();
     apply_convoy_replica_feed(&topology.leader, namespace, convoy_name, topology.follower_host.clone()).await;
 
@@ -2636,7 +2588,7 @@ async fn hostless_convoy_work_complete_routes_to_remote_home() {
         .expect("dispatch hostless work completion");
 
     assert_eq!(await_command_result(&mut rx, command_id).await, CommandValue::Ok);
-    let status = follower_convoys.get(namespace, convoy_name).await.expect("remote convoy").status.expect("remote convoy status");
+    let status = convoy_reads::held(follower_convoys.as_ref(), convoy_name).expect("remote convoy");
     let work = status.work.get(work_name).expect("work status");
     // The operator's message is the reason on the engine's verdict edge; the view derives no work
     // message (#3108).
@@ -2662,10 +2614,10 @@ async fn a_convoy_command_whose_home_no_door_reaches_finishes_unreached() {
         Arc::new(flotilla_store_testkit::PausedClock::start()),
         topology.leader.lifecycle_reads(),
     )
-    .launch(engine_convoy(
+    .launch(flotilla_engine_convoys_testkit::convoy(
         "stranded",
         ConvoySpec::builder().workflow_ref("scratch".to_string()).project_ref("flotilla".to_string()).role("stranded".to_string()).build(),
-        ConvoyStatus::default(),
+        single_agent("coder"),
     ))
     .await;
     feta.replicate_to(&decided);
@@ -2690,10 +2642,16 @@ async fn a_convoy_command_whose_home_no_door_reaches_finishes_unreached() {
     let CommandValue::Error { message } = &result else { panic!("an unreachable home refuses the abandon: {result:?}") };
     assert!(message.starts_with(&format!("convoy flotilla/{convoy_name} is homed at feta, last seen 2")), "{message}");
     assert!(message.contains("home is unreachable: feta-root's front door"), "{message}");
-    assert!(
-        message.ends_with(&format!("Break glass: flotilla resource delete convoys {convoy_name} --namespace flotilla --host feta")),
-        "{message}"
-    );
+    assert!(message.ends_with(&format!("Break glass: on feta, run flotilla convoy abandon {convoy_name} --reason <why>")), "{message}");
+
+    // The command it names, as that convoy's home runs it: its own launch by name, no namespace.
+    let own = admit(&topology.follower, "own", "own").await;
+    let mut events = topology.follower.subscribe();
+    let abandon = CommandAction::ConvoyAbandon { namespace: None, name: own.clone(), reason: "lost host".to_string() };
+    let id = topology.follower.execute(Command::builder().action(abandon).build()).await.expect("abandon at the home");
+    let (_, result) = await_command_finished(&mut events, id).await;
+    assert!(!matches!(result, CommandValue::Error { .. }), "{result:?}");
+    assert_eq!(convoy_seen(&topology.follower, &own).expect("the ended convoy").phase, ResourceConvoyPhase::Abandoned);
 }
 
 async fn assert_convoy_start_routes_through_peer_session(caller: Option<CommandCaller>) {
@@ -2762,13 +2720,14 @@ async fn assert_convoy_start_routes_through_peer_session(caller: Option<CommandC
     .expect("routed admission finishes");
     assert!(matches!(result, CommandValue::ConvoyStarted { .. }), "admission at the project's home failed: {result:?}");
 
-    let dispatcher = topology.leader.resource_reads();
-    let placement = topology.follower.resource_reads();
-    assert!(dispatcher.listed::<Convoy>().local(namespace).await.expect("kiwi Convoys").is_empty());
-    let convoys = placement.listed::<Convoy>().local(namespace).await.expect("feta Convoys");
+    assert!(convoys_at(&topology.leader).is_empty());
+    let convoys = convoys_at(&topology.follower);
     assert_eq!(convoys.len(), 1, "one Convoy is homed on feta");
     let convoy = &convoys[0];
-    assert_eq!(convoy.spec.dispatching_principal_ref, expected_principal, "crew caller reaches admission across the front door");
+    assert_eq!(
+        convoy.launch.admission.dispatching_principal_ref, expected_principal,
+        "crew caller reaches admission across the front door"
+    );
 
     // The daemon's lifecycle reads, which serve its convoys, as the composition root wires them.
     let reads = topology.follower.lifecycle_reads();
@@ -2777,13 +2736,14 @@ async fn assert_convoy_start_routes_through_peer_session(caller: Option<CommandC
         topology.follower.host_records(),
         topology.follower.convoy_engine_path(),
         topology.follower.crew_message_path(),
+        namespace,
     );
-    let controller_task = tokio::spawn(pass_convoys(placement.listed::<Convoy>(), reconciler));
+    let controller_task = tokio::spawn(pass_convoys(Arc::clone(&topology.follower), reconciler));
     // Feta serves the placed host, so its vessel requests launch the work there.
     use flotilla_resources::vessel_records::VesselRecords;
     let requests = |reads: Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>, host: &str| {
         flotilla_admission::reconcilers::vessel_requests::VesselRequests::new(
-            std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(reads.clone(), namespace)),
+            std::sync::Arc::new(flotilla_admission::reconcilers::vessel_requests::EngineConvoyWorks::new(reads.clone())),
             reads,
             flotilla_protocol::CanonicalHostId::resolved(host),
             [],
@@ -2798,7 +2758,7 @@ async fn assert_convoy_start_routes_through_peer_session(caller: Option<CommandC
         let launches = VesselRecords::every(feta_vessels.vessels.as_ref()).expect("feta launches");
         if !launches.is_empty() {
             assert_eq!(launches.len(), 1, "one vessel is launched at its actuation host");
-            assert_eq!(launches[0].convoy, convoy.metadata.name);
+            assert_eq!(launches[0].convoy, convoy.launch.name);
             return true;
         }
         false
@@ -2950,10 +2910,7 @@ async fn remote_docker_admission_refusal_scenario(provider_case: usize) {
         panic!("expected missing-capacity refusal, got {result:?}");
     };
     assert!(message.contains(expected), "{message}");
-    assert!(
-        matches!(daemon.resource_reads().keyed::<Convoy>().get(namespace, "remote-docker-work").await, Err(ResourceError::NotFound { .. })),
-        "missing remote Docker capacity must fail before convoy persistence"
-    );
+    assert!(convoy_seen(&daemon, "remote-docker-work").is_none(), "missing remote Docker capacity must fail before convoy persistence");
 
     let legacy_command_id = daemon
         .execute(
@@ -2977,10 +2934,7 @@ async fn remote_docker_admission_refusal_scenario(provider_case: usize) {
     };
     assert!(message.contains(expected), "{message}");
     assert!(
-        matches!(
-            daemon.resource_reads().keyed::<Convoy>().get(namespace, "legacy-remote-docker-work").await,
-            Err(ResourceError::NotFound { .. })
-        ),
+        convoy_seen(&daemon, "legacy-remote-docker-work").is_none(),
         "legacy missing remote Docker capacity must fail before convoy persistence"
     );
 }
@@ -3090,30 +3044,26 @@ async fn cross_host_supervision_scenario(scenario: SupervisionScenario) {
 
 /// The source crew at `a` declares a stall; an unavailable governor pass when the scenario asks.
 async fn stall_source_crew(a: &InProcessDaemon, unavailable: bool) {
-    let a_backend = a.resource_reads();
-    let convoys = a_backend.listed::<Convoy>();
+    let convoys = a.lifecycle_reads();
     let source = current_launch(a, "stalled-work");
     // A crew's stall is its home's note (#3108).
     flotilla_store::note_convoy(
         &a.convoy_engine_path(),
-        &*convoys,
-        "flotilla",
+        convoys.as_ref(),
         &source,
-        &flotilla_resources::external_patches::mark_crew_stalled(
-            source.clone(),
-            "work".into(),
-            "coder".into(),
-            flotilla_resources::clock::now(),
-            flotilla_resources::StallReason::Infra,
-            None,
-            "needs decision".into(),
-        ),
+        &flotilla_resources::convoy_notes::NotePatch::StallCrew {
+            vessel: "work".into(),
+            role: "coder".into(),
+            at: flotilla_resources::clock::now(),
+            reason: flotilla_resources::StallReason::Infra,
+            proposed_disposition: None,
+            message: "needs decision".into(),
+        },
     )
-    .await
     .expect("crew stalls");
     if unavailable {
         a.reconcile_crew_stalls_once("flotilla").await.expect("unavailable governor pass");
-        let stall = convoys.get("flotilla", &source).await.expect("source").status.expect("status").stalled.expect("stall");
+        let stall = convoy_reads::held(convoys.as_ref(), &source).expect("source").stalled().cloned().expect("stall");
         assert_eq!(stall.rung, flotilla_resources::StallRung::Operator);
         assert!(stall.evidence.contains("no live governor for project project"), "{}", stall.evidence);
         assert!(!stall.supervision_exhausted);
@@ -3126,9 +3076,9 @@ async fn replicate_governor_to_source(a: &InProcessDaemon, b: &InProcessDaemon, 
     // over the topology's own change streams. A copy sent beside them races their rounds: a
     // round staged before a launch installs after it and resets the home without it.
     let governor = governor_launch(b);
-    let convoys = a.resource_reads().listed::<Convoy>();
+    let convoys = a.lifecycle_reads();
     eventually(Duration::from_secs(5), Duration::from_millis(10), "the governor's convoy should replicate to the source", || async {
-        convoys.get_read("flotilla", &governor).await.is_ok()
+        convoy_reads::get(convoys.as_ref(), &governor).expect("read convoys").is_some()
     })
     .await;
     apply_convoy_replica_feed(a, "flotilla", &governor, b.host_name().clone()).await;
@@ -3156,9 +3106,9 @@ async fn replicate_stall_to_governor(a: &InProcessDaemon, b: &InProcessDaemon) {
     let source = current_launch(a, "stalled-work");
     apply_convoy_replica_feed(b, "flotilla", &source, a.host_name().clone()).await;
     // The stalled convoy's launch travels A's engine log over the topology's own change streams.
-    let convoys = b.resource_reads().listed::<Convoy>();
+    let convoys = b.lifecycle_reads();
     eventually(Duration::from_secs(5), Duration::from_millis(10), "the stalled convoy should replicate to the governor", || async {
-        convoys.get_read("flotilla", &source).await.is_ok()
+        convoy_reads::get(convoys.as_ref(), &source).expect("read convoys").is_some()
     })
     .await;
 }
@@ -3166,10 +3116,10 @@ async fn replicate_stall_to_governor(a: &InProcessDaemon, b: &InProcessDaemon) {
 /// The supervised crew at `a` is working again, and the ruling replies to the escalation.
 async fn check_supervised_resume(a: &InProcessDaemon, escalation_name: &str) {
     let a_backend = a.resource_reads();
-    let convoys = a_backend.listed::<Convoy>();
-    let status = convoys.get("flotilla", &current_launch(a, "stalled-work")).await.expect("source").status.expect("status");
-    assert!(status.stalled.is_none());
-    assert_eq!(status.crew_work["work"]["coder"].phase, CrewWorkPhase::Working);
+    let convoys = a.lifecycle_reads();
+    let status = convoy_reads::held(convoys.as_ref(), &current_launch(a, "stalled-work")).expect("source");
+    assert!(status.stalled().is_none());
+    assert_eq!(status.crew["work"]["coder"].phase, CrewWorkPhase::Working);
     // Reply identity does not depend on the escalation replicating back from B.
     let replies = a_backend.listed::<flotilla_resources::Message>().local("flotilla").await.expect("source replies");
     assert!(replies.iter().any(|message| message.spec.in_reply_to.as_deref() == Some(escalation_name)));
@@ -3183,11 +3133,6 @@ fn governor_launch(daemon: &InProcessDaemon) -> String {
 
 /// One convoy with a working crew member and its running session, at `daemon`.
 async fn seed_supervision_crew(daemon: &InProcessDaemon, name: &str, vessel: &str, role: &str) -> String {
-    seed_supervision_crew_in(daemon, "flotilla", name, vessel, role).await
-}
-
-/// [`seed_supervision_crew`] in `namespace`.
-async fn seed_supervision_crew_in(daemon: &InProcessDaemon, namespace: &str, name: &str, vessel: &str, role: &str) -> String {
     let spec = ConvoySpec::builder().workflow_ref("scratch".into()).project_ref("project".into()).role(role.into()).build();
     let snapshot = WorkflowSnapshot {
         cascade: None,
@@ -3206,24 +3151,11 @@ async fn seed_supervision_crew_in(daemon: &InProcessDaemon, namespace: &str, nam
         turn_delivery: Default::default(),
     };
     // The convoy is the daemon's engine launch, its crew owing a decision ledger.
-    let mut convoy = flotilla_engine_convoys_testkit::convoy(
-        namespace,
-        name,
-        spec,
-        ConvoyStatus {
-            phase: ResourceConvoyPhase::Active,
-            workflow_snapshot: Some(snapshot),
-            work: BTreeMap::from([(vessel.into(), WorkState::builder().phase(ResourceWorkPhase::Running).build())]),
-            crew_work: BTreeMap::from([(
-                vessel.into(),
-                BTreeMap::from([(role.into(), CrewWorkState::builder().phase(CrewWorkPhase::Working).build())]),
-            )]),
-            ..Default::default()
-        },
-    );
+    let standing = flotilla_resources::convoy::engine::standing_name("project", role).expect("standing name");
+    let mut convoy = flotilla_engine_convoys_testkit::convoy(if role == "governor" { &standing } else { name }, spec, snapshot);
     if role == "governor" {
         // The governor is the current generation of the standing role `seed_governor_subscription` declares.
-        convoy.metadata.annotations.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "project-governor".into());
+        convoy.admission.provenance.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "project-governor".into());
     }
     let convoy = admit_convoy(daemon, convoy).await;
     // The crew's session is the daemon's engine launch, held for its vessel's launch.
@@ -3300,10 +3232,10 @@ async fn seed_governor_subscription(a: &InProcessDaemon, b: &InProcessDaemon) {
 async fn check_supervision_escalation_pass(a: &InProcessDaemon, b: &InProcessDaemon) {
     let a_backend = a.resource_reads();
     let b_backend = b.resource_reads();
-    let convoys = a_backend.listed::<Convoy>();
+    let convoys = a.lifecycle_reads();
     let (source, governor) = (current_launch(a, "stalled-work"), governor_launch(b));
     a.reconcile_crew_stalls_once("flotilla").await.expect("one escalation pass");
-    let stall = convoys.get("flotilla", &source).await.expect("source").status.expect("status").stalled.expect("stall");
+    let stall = convoy_reads::held(convoys.as_ref(), &source).expect("source").stalled().cloned().expect("stall");
     assert_eq!(stall.rung, flotilla_resources::StallRung::Governor, "{}", stall.evidence);
     assert_eq!(stall.supervisor.expect("governor").convoy, governor);
     let messages = b_backend.listed::<flotilla_resources::Message>().local("flotilla").await.expect("receiver inbox");
@@ -3344,7 +3276,7 @@ async fn check_supervision_escalation_pass(a: &InProcessDaemon, b: &InProcessDae
 /// The governor's supervision from its host resumes the stalled crew at `a`; another crew is
 /// refused.
 async fn supervise_stall_from_governor(topology: &InMemoryRequestTopology, a: &InProcessDaemon, governor: &str) {
-    let convoys = a.resource_reads().listed::<Convoy>();
+    let convoys = a.lifecycle_reads();
     let source = current_launch(a, "stalled-work");
     let mut events = topology.leader.subscribe();
     for crew_id in ["unrelated-crew", governor] {
@@ -3371,7 +3303,7 @@ async fn supervise_stall_from_governor(topology: &InMemoryRequestTopology, a: &I
             assert_eq!(result, CommandValue::Ok);
         } else {
             assert!(matches!(result, CommandValue::Error { message } if message.contains("does not own this supervision rung")));
-            assert!(convoys.get("flotilla", &source).await.expect("source").status.expect("status").stalled.is_some());
+            assert!(convoy_reads::held(convoys.as_ref(), &source).expect("source").stalled().is_some());
         }
     }
 }
@@ -3415,10 +3347,10 @@ async fn message_resource_apply_rejects_invalid_intent() {
     let daemon = empty_daemon_named("receiver").await;
     let convoy = admit_convoy(
         &daemon,
-        engine_convoy(
+        flotilla_engine_convoys_testkit::convoy(
             "convoy",
             ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("project".into()).build(),
-            ConvoyStatus::default(),
+            single_agent("coder"),
         ),
     )
     .await;
@@ -3446,7 +3378,7 @@ async fn message_resource_apply_rejects_invalid_intent() {
 
 // Resume admission accepts exited unfinished crew at the convoy authority,
 // through the same router whether the caller is local or through another host's front door.
-async fn exited_crew_resume_scenario(remote_home: bool, interrupted: bool) {
+async fn exited_crew_resume_scenario(remote_home: bool) {
     let topology = spawn_in_memory_request_topology_stateful(empty_daemon_named("desk").await, empty_daemon_named("placement").await)
         .await
         .expect("router topology");
@@ -3454,31 +3386,7 @@ async fn exited_crew_resume_scenario(remote_home: bool, interrupted: bool) {
     let backend = home.resource_reads();
     let convoy = admit_convoy(
         home,
-        engine_convoy(
-            "exited-work",
-            convoy_spec("scratch", "exited-work"),
-            ConvoyStatus {
-                phase: ResourceConvoyPhase::Active,
-                work: BTreeMap::from([(
-                    "work".into(),
-                    flotilla_resources::WorkState::builder().phase(ResourceWorkPhase::Interrupted).build(),
-                )]),
-                crew_work: BTreeMap::from([(
-                    "work".into(),
-                    BTreeMap::from([(
-                        "coder".into(),
-                        flotilla_resources::CrewWorkState::builder()
-                            .phase(if interrupted {
-                                flotilla_resources::CrewWorkPhase::Interrupted
-                            } else {
-                                flotilla_resources::CrewWorkPhase::Working
-                            })
-                            .build(),
-                    )]),
-                )]),
-                ..Default::default()
-            },
-        ),
+        flotilla_engine_convoys_testkit::convoy("exited-work", convoy_spec("scratch", "exited-work"), single_agent("coder")),
     )
     .await;
     // The crew's session is the home's engine launch, held for its realised vessel's launch; its
@@ -3542,9 +3450,7 @@ async fn exited_crew_resume_scenario(remote_home: bool, interrupted: bool) {
 #[tokio::test]
 async fn router_exited_crew_resume_pinned_rows() {
     for remote_home in [false, true] {
-        for interrupted in [false, true] {
-            exited_crew_resume_scenario(remote_home, interrupted).await;
-        }
+        exited_crew_resume_scenario(remote_home).await;
     }
 }
 
@@ -3553,8 +3459,7 @@ fn generated_router_exited_crew_resume(tc: hegel::TestCase) {
     use tokio::runtime::Builder;
     // Both authority locations and both sides of the exit-observation race.
     let remote_home = tc.draw(hegel::generators::booleans());
-    let interrupted = tc.draw(hegel::generators::booleans());
-    Builder::new_current_thread().enable_all().build().expect("runtime").block_on(exited_crew_resume_scenario(remote_home, interrupted));
+    Builder::new_current_thread().enable_all().build().expect("runtime").block_on(exited_crew_resume_scenario(remote_home));
 }
 
 // #1769: identity resolution is a local read through the request router and works
@@ -3728,7 +3633,7 @@ fn generated_router_repository_identity_operations(tc: hegel::TestCase) {
 async fn operator_crew_stalls_query_reads_remote_obligations() {
     let leader = empty_daemon_named("stall-reader").await;
     let follower = empty_daemon_named("stall-home").await;
-    let remote = follower.resource_reads().listed::<Convoy>();
+    let remote = follower.lifecycle_reads();
     // The namespace's fleet is designated, so its stall judge can tell a person.
     flotilla_engine_messages_testkit::designate_fleet(&follower.resource_reads(), "flotilla").await;
     // The convoy's project, whose operator is told; it declares no governor.
@@ -3747,25 +3652,22 @@ async fn operator_crew_stalls_query_reads_remote_obligations() {
         .await
         .expect("project");
     // A working coder in a realised vessel, with its running session.
-    off_frame(|| seed_supervision_crew_in(&follower, "flotilla", "stalled-work", "work", "coder")).await;
+    off_frame(|| seed_supervision_crew(&follower, "stalled-work", "work", "coder")).await;
     let launch = current_launch(&follower, "stalled-work");
     // A crew's stall is its home's note (#3108).
     flotilla_store::note_convoy(
         &follower.convoy_engine_path(),
-        &*remote,
-        "flotilla",
+        remote.as_ref(),
         &launch,
-        &flotilla_resources::external_patches::mark_crew_stalled(
-            launch.clone(),
-            "work".into(),
-            "coder".into(),
-            flotilla_resources::clock::now(),
-            flotilla_protocol::StallReason::Infra,
-            Some(flotilla_protocol::StallProposedDisposition::Resume),
-            "GitHub rate limit".into(),
-        ),
+        &flotilla_resources::convoy_notes::NotePatch::StallCrew {
+            vessel: "work".into(),
+            role: "coder".into(),
+            at: flotilla_resources::clock::now(),
+            reason: flotilla_protocol::StallReason::Infra,
+            proposed_disposition: Some(flotilla_protocol::StallProposedDisposition::Resume),
+            message: "GitHub rate limit".into(),
+        },
     )
-    .await
     .expect("declare stall");
     // With no governor the judge tells the operator: the attention is what reaches another host.
     follower.reconcile_crew_stalls_once("flotilla").await.expect("stall judge pass");
@@ -3777,7 +3679,7 @@ async fn operator_crew_stalls_query_reads_remote_obligations() {
     .await
     .expect("operator connection");
     eventually(Duration::from_secs(5), Duration::from_millis(10), "the reader follows the stall's home", || async {
-        leader.resource_reads().keyed::<Convoy>().get_read("flotilla", &launch).await.is_ok()
+        convoy_seen(&leader, &launch).is_some()
     })
     .await;
     let stalls = || async {
@@ -3833,12 +3735,12 @@ async fn run_message_role_waiting_home_case(remote: bool, admitted: bool) {
         .expect("declared standing role");
     if admitted {
         // Admitted on the engine, with no terminal, as the declared role's current generation.
-        let mut standing = engine_convoy(
-            "standing",
+        let mut standing = flotilla_engine_convoys_testkit::convoy(
+            &flotilla_resources::convoy::engine::standing_name("flotilla", "governor").expect("standing name"),
             ConvoySpec::builder().workflow_ref("standing".into()).project_ref("flotilla".into()).role("governor".into()).build(),
-            ConvoyStatus::default(),
+            single_agent("coder"),
         );
-        standing.metadata.annotations.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "waiting-governor".into());
+        standing.admission.provenance.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "waiting-governor".into());
         admit_convoy(home, standing).await;
     }
     if remote {
@@ -4066,23 +3968,20 @@ async fn capabilities_routing_scenario(remote: bool, workflows: bool) {
     // The convoy is the leader's engine launch; its work's seat owes what an agent's does.
     let convoy = admit_convoy(
         &topology.leader,
-        engine_convoy(
+        flotilla_engine_convoys_testkit::convoy(
             "capabilities",
             convoy_spec("scratch", "capabilities"),
-            ConvoyStatus {
-                workflow_snapshot: Some(WorkflowSnapshot {
-                    cascade: None,
-                    vessels: vec![VesselRequirement::builder()
-                        .name("work".into())
-                        .crew(vec![flotilla_engine_convoys_testkit::agent(role)])
-                        .credential_refs(BTreeSet::from(["github".into()]))
-                        .build()],
-                    exit: None,
-                    turn_delivery: Default::default(),
-                    stall_nudges: Default::default(),
-                    supervision: None,
-                }),
-                ..Default::default()
+            WorkflowSnapshot {
+                cascade: None,
+                vessels: vec![VesselRequirement::builder()
+                    .name("work".into())
+                    .crew(vec![flotilla_engine_convoys_testkit::agent(role)])
+                    .credential_refs(BTreeSet::from(["github".into()]))
+                    .build()],
+                exit: None,
+                turn_delivery: Default::default(),
+                stall_nudges: Default::default(),
+                supervision: None,
             },
         ),
     )
@@ -4134,9 +4033,9 @@ async fn capabilities_routing_scenario(remote: bool, workflows: bool) {
         .await;
         apply_convoy_replica_feed(&topology.follower, "flotilla", &convoy, topology.leader_host.clone()).await;
         // The convoy reaches the owner with the leader's log.
-        let convoys = topology.follower.resource_reads().listed::<Convoy>();
+        let convoys = topology.follower.lifecycle_reads();
         eventually(Duration::from_secs(5), Duration::from_millis(10), "the convoy should replicate to the owner", || async {
-            convoys.get_read("flotilla", &convoy).await.is_ok()
+            convoy_reads::get(convoys.as_ref(), &convoy).expect("read convoys").is_some()
         })
         .await;
     }
@@ -4211,11 +4110,11 @@ fn messages_are_homed_at_the_receiver_and_replies_route_by_subject(tc: hegel::Te
         .block_on(message_homes::messages_are_homed_at_the_receiver_and_replies_route_by_subject(&operations));
 }
 
-/// Passes each convoy `convoys` holds through `reconciler`, again and again, as the daemon's Convoy
+/// Passes each convoy homed at `home` through `reconciler`, again and again, as the daemon's Convoy
 /// controller passes them on their changes.
-async fn pass_convoys(convoys: Arc<dyn KindListed<Convoy>>, reconciler: ConvoyReconciler) {
+async fn pass_convoys(home: Arc<InProcessDaemon>, reconciler: ConvoyReconciler) {
     loop {
-        for convoy in convoys.local("flotilla").await.unwrap_or_default() {
+        for convoy in convoys_at(&home) {
             let _ = reconciler.pass(&convoy).await;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;

@@ -3,3 +3,9 @@ export_file(
     name = "run.py",
     visibility = ["PUBLIC"],
 )
+
+# test_slots's setup (defs.bzl).
+export_file(
+    name = "slots.py",
+    visibility = ["PUBLIC"],
+)

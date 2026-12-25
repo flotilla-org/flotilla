@@ -363,7 +363,7 @@ async fn a_notice_is_the_dispatchers_until_its_convoy_ends() {
     let mut messages = Default::default();
     sweep(&crew.primitives, NAMESPACE, &mut messages).await.expect("sweep");
     assert_eq!(crew.notices().await.0, open, "it waits while the convoy runs");
-    let convoy = crew.home.convoy(&crew.convoy).await;
+    let convoy = crew.home.convoy(&crew.convoy).launch;
     crew.home.convoys.path().abandon(&convoy, "operator", "abandoned").await.expect("abandon");
     sweep(&crew.primitives, NAMESPACE, &mut messages).await.expect("sweep");
     assert_eq!(crew.notices().await.0, []);

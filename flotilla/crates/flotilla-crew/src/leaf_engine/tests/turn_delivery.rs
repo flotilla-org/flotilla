@@ -36,14 +36,13 @@ async fn queued_turn_case(rung: TurnDeliveryRung, state: usize, age: i64) {
     let now = start + chrono::Duration::seconds(age);
     // The original firing need not remain eligible: health still follows receipts.
     interrupt(&case);
-    let mut status = case.status().await;
-    assert_eq!(status.phase, ConvoyPhase::Interrupted);
-    status.attention = None;
-    status.stalls.clear();
-    status.turn_deliveries.insert("review".into(), queued_turn(rung, start, start, "turn"));
-    // Episodes, including their original age, survive the status's wire form.
-    let status: ConvoyStatus = serde_json::from_value(serde_json::to_value(status).unwrap()).unwrap();
-    case.note(|noted| *noted = status).await;
+    let mut convoy = case.convoy();
+    assert_eq!(convoy.phase, ConvoyPhase::Interrupted);
+    convoy.notes.attention = None;
+    convoy.notes.stalls.clear();
+    convoy.notes.turn_deliveries.insert("review".into(), queued_turn(rung, start, start, "turn"));
+    let queued = convoy.notes;
+    case.note(|notes| *notes = queued);
     message_to_coder(&case, "turn", "review wake").await;
     let attention = TerminalAttention {
         state: [
@@ -59,17 +58,21 @@ async fn queued_turn_case(rung: TurnDeliveryRung, state: usize, age: i64) {
     let mut notes = case.home.engine().memory().subscribe();
     for repeat in 0..2 {
         notes_changed(&mut notes);
-        case.wake.judge_stalls_at("flotilla", &case.objects().await, now).await.unwrap();
+        case.wake.judge_stalls_at("flotilla", &case.objects(), now).await.unwrap();
         if repeat == 1 {
             assert!(!notes_changed(&mut notes), "unchanged queue evidence must not write every tick");
         }
-        let status = case.status().await;
-        assert!(matches!(status.turn_deliveries["review"].episodes[0].outcome, TurnDeliveryOutcome::Queued { .. }), "repeat {repeat}");
+        let convoy = case.convoy();
+        assert!(
+            matches!(convoy.notes.turn_deliveries["review"].episodes[0].outcome, TurnDeliveryOutcome::Queued { .. }),
+            "repeat {repeat}"
+        );
         assert_eq!(
-            status.attention.as_ref().map(|attention| attention.source.as_str()),
+            convoy.notes.attention.as_ref().map(|attention| attention.source.as_str()),
             (age > 300).then_some(ConvoyAttention::QUEUED_TURN_SOURCE)
         );
-        let TurnDeliveryOutcome::Queued { queued_at, blocking_reason, .. } = &status.turn_deliveries["review"].episodes[0].outcome else {
+        let TurnDeliveryOutcome::Queued { queued_at, blocking_reason, .. } = &convoy.notes.turn_deliveries["review"].episodes[0].outcome
+        else {
             panic!("queued")
         };
         assert_eq!(*queued_at, start);
@@ -84,52 +87,47 @@ async fn queued_turn_case(rung: TurnDeliveryRung, state: usize, age: i64) {
     }
     case.home.end(&case.work, terminal_phase).await;
     deliver_to_coder(&case, "turn", now).await;
-    case.caught_up(&case.wake).await;
-    case.wake.judge_stalls_at("flotilla", &case.objects().await, now).await.unwrap();
-    let status = case.status().await;
-    assert!(matches!(status.turn_deliveries["review"].episodes[0].outcome, TurnDeliveryOutcome::Delivered {
+    case.wake.judge_stalls_at("flotilla", &case.objects(), now).await.unwrap();
+    let convoy = case.convoy();
+    assert!(matches!(convoy.notes.turn_deliveries["review"].episodes[0].outcome, TurnDeliveryOutcome::Delivered {
                 rung: delivered_rung, ..
             } if delivered_rung == rung));
-    assert!(status.attention.is_none());
-    assert_eq!(status.phase, terminal_phase, "receipt observations must preserve the terminal outcome");
-    assert_eq!(status.turn_deliveries["review"].episodes.len(), 1);
+    assert!(convoy.notes.attention.is_none());
+    assert_eq!(convoy.phase, terminal_phase, "receipt observations must preserve the terminal outcome");
+    assert_eq!(convoy.notes.turn_deliveries["review"].episodes.len(), 1);
     assert_eq!(queued_turn_evidence(None, None), (false, "terminal session unavailable".into()));
 }
 
-// A health tick applies all queued observations atomically, with one resource
-// watch event even when several blockers and the advisory attention change.
+// A health tick applies all queued observations atomically, with one change of the
+// notes even when several blockers and the advisory attention change.
 #[tokio::test(start_paused = true)]
 async fn queued_turn_observations_write_once_per_convoy() {
-    use futures::FutureExt;
     let case = idle_nudge_scenario().await;
     let now = flotilla_resources::clock::now();
-    let convoys = case.surface.listed::<Convoy>();
     interrupt(&case);
-    let convoy = case
-        .note(|status| {
-            status.stalls.clear();
-            status.attention = None;
-            for source in ["review", "checks"] {
-                let queued = queued_turn(TurnDeliveryRung::WarmSession, now, now - chrono::Duration::seconds(301), source);
-                status.turn_deliveries.insert(source.into(), queued);
-            }
-        })
-        .await;
-    assert_eq!(convoy.status.as_ref().unwrap().phase, ConvoyPhase::Interrupted);
-    let mut watch = convoys.watch("flotilla").await.unwrap();
+    let convoy = case.note(|notes| {
+        notes.stalls.clear();
+        notes.attention = None;
+        for source in ["review", "checks"] {
+            let queued = queued_turn(TurnDeliveryRung::WarmSession, now, now - chrono::Duration::seconds(301), source);
+            notes.turn_deliveries.insert(source.into(), queued);
+        }
+    });
+    assert_eq!(convoy.phase, ConvoyPhase::Interrupted);
+    let mut noted = case.home.engine().memory().subscribe();
     case.wake.observe_queued_turns("flotilla", &convoy, &BTreeMap::new(), now).await.unwrap();
-    assert!(matches!(watch.next().await.unwrap().unwrap(), flotilla_resources::ReadWatchEvent::Modified(_)));
-    assert!(watch.next().now_or_never().is_none(), "one tick must emit only one status update");
-    let observed = case.convoy().await;
-    let attention = observed.status.as_ref().unwrap().attention.as_ref().unwrap();
+    assert_eq!(noted.try_recv().as_ref(), Ok(&case.work));
+    assert!(noted.try_recv().is_err(), "one tick must write the notes only once");
+    let observed = case.convoy();
+    let attention = observed.notes.attention.as_ref().unwrap();
     assert!(attention.reason.contains("review"));
     assert!(attention.reason.contains("checks"));
-    for delivery in observed.status.as_ref().unwrap().turn_deliveries.values() {
+    for delivery in observed.notes.turn_deliveries.values() {
         let TurnDeliveryOutcome::Queued { blocking_reason, .. } = &delivery.episodes[0].outcome else { panic!("queued") };
         assert_eq!(blocking_reason, "terminal session unavailable");
     }
     case.wake.observe_queued_turns("flotilla", &observed, &BTreeMap::new(), now).await.unwrap();
-    assert!(watch.next().now_or_never().is_none(), "unchanged batches must not write");
+    assert!(noted.try_recv().is_err(), "unchanged batches must not write");
 }
 
 /// A turn to the coder, Message `message_id`, queued at `queued_at` on `rung`.
@@ -179,33 +177,33 @@ async fn silent_working_turn_reaches_supervision() {
     observe_session(&case.home, "governor-1-governor", Some(busy));
     observe_actor(&case, wake, TerminalAttentionState::Working, start).await;
     observe_actor(&case, wake, TerminalAttentionState::Working, start + chrono::Duration::seconds(899)).await;
-    assert!(case.status().await.stalled.is_none());
+    assert!(case.stalled().is_none());
     observe_actor(&case, wake, TerminalAttentionState::Working, start + chrono::Duration::seconds(900)).await;
-    let status = case.status().await;
-    let stall = status.stalled.expect("silent working turn must stall");
+    let read = case.convoy();
+    let stall = read.stalled().expect("silent working turn must stall");
     assert!(stall.evidence.contains("turn inactivity bound"), "{}", stall.evidence);
     assert_eq!(stall.source, StallEvidenceSource::Session);
     assert_eq!(stall.rung, StallRung::Governor);
-    assert_eq!(stall.supervisor.expect("supervisor").convoy, case.governor("governor"));
+    assert_eq!(stall.supervisor.as_ref().expect("supervisor").convoy, case.governor("governor"));
     assert_eq!(
         delivery.requests.lock().expect("deliveries")[0].convoy,
         case.governor("governor"),
         "a busy TUI needs supervision, not a queued nudge"
     );
     // The real watch loop re-arms the row with its supervisor as maker.
-    wake.sync_rows("flotilla", &case.objects().await).await.expect("re-arm supervised rows");
+    wake.sync_rows("flotilla", &case.objects()).await.expect("re-arm supervised rows");
     // Repeated Working redraws must not clear a supervised stall.
     observe_actor(&case, wake, TerminalAttentionState::Working, start + chrono::Duration::seconds(901)).await;
-    assert!(case.status().await.stalled.is_some());
+    assert!(case.stalled().is_some());
     assert_eq!(delivery.requests.lock().expect("deliveries").len(), 1);
     observe_claude_hook(&case, wake, "pre-tool-use", start + chrono::Duration::seconds(902)).await;
-    let recovered = case.status().await;
-    assert!(recovered.stalled.is_none(), "tool activity recovers the maker: {:?}", recovered.stalled);
+    let recovered = case.convoy();
+    assert!(recovered.stalled().is_none(), "tool activity recovers the maker: {:?}", recovered.stalled());
 }
 
 async fn stalled_at(case: &Case, wake: &ReconcilerWake, now: DateTime<Utc>) -> Option<flotilla_resources::StalledCondition> {
-    wake.judge_stalls_at("flotilla", &case.objects().await, now).await.expect("judge turn");
-    case.status().await.stalled
+    wake.judge_stalls_at("flotilla", &case.objects(), now).await.expect("judge turn");
+    case.stalled()
 }
 
 // #3108: a long turn that keeps calling tools is never bounded by its length; the bound counts
@@ -255,10 +253,10 @@ async fn silent_turn_survives_stale_and_unobservable_evidence() {
         case.judge(wake, start + chrono::Duration::seconds(120)).await;
         observe_actor_source(&case, wake, TerminalAttentionState::Unobservable, source, start + chrono::Duration::seconds(121)).await;
         observe_actor(&case, wake, TerminalAttentionState::Working, start + chrono::Duration::seconds(900)).await;
-        let status = case.status().await;
-        assert!(status.stalled.expect("silent turn still stalls").evidence.contains("turn inactivity bound"));
+        let read = case.convoy();
+        assert!(read.stalled().expect("silent turn still stalls").evidence.contains("turn inactivity bound"));
         observe_claude_hook(&case, wake, "pre-tool-use", start + chrono::Duration::seconds(901)).await;
-        let stalled = case.status().await.stalled;
+        let stalled = case.stalled();
         assert!(stalled.is_none(), "new turn activity restores ability ({source:?}): {stalled:?}");
     }
 }
@@ -278,18 +276,16 @@ fn delivery_failures_are_durable_and_log_once() {
                     let (surface, home) = engine_backend().await;
                     let limit = if kind == 2 || kind == 3 { 0 } else { 3 };
                     let mut wake = supervision_wake_with_limit(&home, limit);
-                    let convoys = surface.listed::<Convoy>();
                     // The turn's target, the coder, is absent while a reviewer crews the work; the
                     // reviewer hands its work to the coder to bring it back.
                     let crewed = if kind == 3 || kind == 4 { "reviewer" } else { "coder" };
-                    let mut status = single_agent(crewed);
-                    status.workflow_snapshot.as_mut().expect("workflow").vessels[0].crew[0].promises =
-                        vec![flotilla_resources::TemplatePromise::decision_ledger(crewed)];
-                    let launch = home.admit("stalled-work", convoy_spec(), status).await;
+                    let mut workflow = single_agent(crewed);
+                    workflow.vessels[0].crew[0].promises = vec![flotilla_resources::TemplatePromise::decision_ledger(crewed)];
+                    let launch = home.admit("stalled-work", convoy_spec(), workflow).await;
                     let launch = launch.as_str();
                     let vessel = home.vessel(launch, "work", "env");
                     home.seat(launch, (&vessel, "work"), (crewed, "crew-session"), CrewWorkPhase::Done).await;
-                    let phase = convoys.get("flotilla", launch).await.expect("tracing scenario").status.expect("tracing scenario").phase;
+                    let phase = home.view(launch).phase;
                     assert_eq!(phase, ConvoyPhase::Landing);
                     // What is observed comes after the crew's claim: evidence no newer asks for nothing.
                     tokio::time::advance(Duration::from_secs(1)).await;
@@ -377,31 +373,30 @@ fn delivery_failures_are_durable_and_log_once() {
                                 LeafFire { subscription_id: id, watcher_id: uuid::Uuid::nil(), leaf: leaf.clone(), value: "fail".into() },
                             )
                             .await;
-                        let status = convoys.get("flotilla", launch).await.expect("tracing scenario").status.expect("tracing scenario");
-                        let failure = status.turn_deliveries["checks"].failure.as_ref().expect("tracing scenario");
+                        let convoy = home.view(launch);
+                        let failure = convoy.notes.turn_deliveries["checks"].failure.as_ref().expect("tracing scenario");
                         assert_eq!(failure.kind == flotilla_resources::TurnDeliveryFailureKind::Permanent, permanent);
                         assert_eq!(failure.attempts, 1);
                         assert!(failure.retry_at > flotilla_resources::clock::now());
                     }
                     let retry_at = |at: DateTime<Utc>| {
-                        move |status: &mut ConvoyStatus| {
-                            let delivery = status.turn_deliveries.get_mut("checks").expect("delivery retry fixture");
+                        move |notes: &mut ConvoyNotes| {
+                            let delivery = notes.turn_deliveries.get_mut("checks").expect("delivery retry fixture");
                             delivery.failure.as_mut().expect("delivery retry fixture").retry_at = at;
                         }
                     };
                     if kind == 3 {
                         // No observation or convoy event after the watch starts:
                         // its own deadline must re-evaluate this level-triggered leaf.
-                        home.note(launch, retry_at(flotilla_resources::clock::now() + chrono::Duration::milliseconds(30))).await;
+                        home.note(launch, retry_at(flotilla_resources::clock::now() + chrono::Duration::milliseconds(30)));
                         let row = wake.subscriptions.rows().await.into_iter().next().expect("row");
                         let _ = tokio::time::timeout(Duration::from_millis(150), wake.subscriptions.watch_row_once(row)).await;
-                        let status =
-                            convoys.get("flotilla", launch).await.expect("delivery retry fixture").status.expect("delivery retry fixture");
-                        assert_eq!(status.turn_deliveries["checks"].failure.as_ref().expect("delivery retry fixture").attempts, 2);
+                        let convoy = home.view(launch);
+                        assert_eq!(convoy.notes.turn_deliveries["checks"].failure.as_ref().expect("delivery retry fixture").attempts, 2);
                         return;
                     }
                     // Advance the durable deadline without a wall-clock sleep.
-                    home.note(launch, retry_at(flotilla_resources::clock::now() - chrono::Duration::seconds(1))).await;
+                    home.note(launch, retry_at(flotilla_resources::clock::now() - chrono::Duration::seconds(1)));
                     let row = wake
                         .subscriptions
                         .rows()
@@ -415,29 +410,27 @@ fn delivery_failures_are_durable_and_log_once() {
                             LeafFire { subscription_id: row.id, watcher_id: uuid::Uuid::nil(), leaf: leaf.clone(), value: "fail".into() },
                         )
                         .await;
-                    let status = convoys.get("flotilla", launch).await.expect("tracing scenario").status.expect("tracing scenario");
-                    let failure = status.turn_deliveries["checks"].failure.as_ref().expect("tracing scenario");
+                    let read = home.view(launch);
+                    let failure = read.notes.turn_deliveries["checks"].failure.as_ref().expect("tracing scenario");
                     assert_eq!(failure.attempts, if permanent { 1 } else { 2 });
                     if !permanent {
                         assert_eq!(failure.retry_at.signed_duration_since(failure.failed_at), chrono::Duration::seconds(10));
                     }
                     if kind == 4 {
                         // The reviewer hands its work to the coder: the coder is crewed.
-                        let convoy = convoys.get("flotilla", launch).await.expect("delivery retry fixture");
+                        let convoy = home.view(launch);
                         home.engine()
-                            .reassign(&convoy, ("work", "reviewer"), ("work", "coder"), &[])
+                            .reassign(&convoy.launch, ("work", "reviewer"), ("work", "coder"), &[])
                             .await
                             .expect("hand the work to the coder");
-                        let status =
-                            home.note(launch, retry_at(flotilla_resources::clock::now())).await.status.expect("delivery retry fixture");
-                        assert_eq!(status.phase, ConvoyPhase::Landing);
-                        assert!(status.crew_work["work"].contains_key("coder"), "the coder is crewed");
+                        let convoy = home.note(launch, retry_at(flotilla_resources::clock::now()));
+                        assert_eq!(convoy.phase, ConvoyPhase::Landing);
+                        assert!(convoy.crew["work"].contains_key("coder"), "the coder is crewed");
                         wake.subscriptions
                             .fire(row.id, LeafFire { subscription_id: row.id, watcher_id: uuid::Uuid::nil(), leaf, value: "fail".into() })
                             .await;
-                        let status =
-                            convoys.get("flotilla", launch).await.expect("delivery retry fixture").status.expect("delivery retry fixture");
-                        let failure = status.turn_deliveries["checks"].failure.as_ref().expect("delivery retry fixture");
+                        let convoy = home.view(launch);
+                        let failure = convoy.notes.turn_deliveries["checks"].failure.as_ref().expect("delivery retry fixture");
                         assert_eq!(failure.attempts, 3);
                         assert!(
                             !failure.reason.contains("phase") && !failure.reason.contains("crew is absent"),
@@ -537,7 +530,6 @@ async fn issue_turn_delivery_fires_once_for_changed_issue() {
             None,
         )
         .expect("subjects");
-    let convoys = surface.listed::<Convoy>();
     let claim_at = flotilla_resources::clock::now() - chrono::Duration::seconds(2);
     // The coder kept the decision ledger it owed, at https://example.com/ledger: the launch is landing.
     let launch = home.admit("issue-turn", spec, ledger_owed()).await;
@@ -546,7 +538,7 @@ async fn issue_turn_delivery_fires_once_for_changed_issue() {
     home.seat(launch, (&vessel, "work"), ("coder", "issue-turn-coder"), CrewWorkPhase::Working).await;
     submit_ledger(&home, launch, "https://example.com/ledger", claim_at).await;
     home.keep(launch, "work", "coder").await;
-    assert_eq!(convoys.get("flotilla", launch).await.expect("convoy").status.expect("status").phase, ConvoyPhase::Landing);
+    assert_eq!(home.view(launch).phase, ConvoyPhase::Landing);
     let leaf = flotilla_resources::address::issue_reference_address(&reference, &[])
         .and_then(|address| flotilla_resources::address::leaf_for(&address))
         .map(|address| Leaf { address, field_path: ".state".into(), operator: LeafOperator::Equal, literal: "closed".into() })
@@ -606,14 +598,7 @@ async fn issue_turn_delivery_fires_once_for_changed_issue() {
         .expect("observation");
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            if convoys
-                .get("flotilla", launch)
-                .await
-                .expect("convoy")
-                .status
-                .as_ref()
-                .is_some_and(|status| status.turn_deliveries.get("issue").is_some_and(|delivery| !delivery.episodes.is_empty()))
-            {
+            if home.view(launch).notes.turn_deliveries.get("issue").is_some_and(|delivery| !delivery.episodes.is_empty()) {
                 break;
             }
             tokio::task::yield_now().await;
@@ -631,8 +616,8 @@ async fn issue_turn_delivery_fires_once_for_changed_issue() {
     let ledger = flotilla_resources::address::artifact_slot_record_name(launch, "coder", "decision-ledger", launch).expect("ledger slot");
     assert!(brief.contains(&format!("Decision ledger: {ledger}")), "{brief}");
     assert!(brief.contains("feature/issue"));
-    let status = convoys.get("flotilla", launch).await.expect("convoy").status.expect("status");
-    assert_eq!(status.turn_deliveries["issue"].episodes.len(), 1);
+    let convoy = home.view(launch);
+    assert_eq!(convoy.notes.turn_deliveries["issue"].episodes.len(), 1);
     watch.abort();
 }
 
@@ -651,8 +636,7 @@ fn rejected_promise_arms_owner_turn(tc: hegel::TestCase) {
         let table = &wake.subscriptions;
         let actuator = Arc::new(RecordingTurnDelivery::default());
         table.set_turn_delivery_actuator(actuator.clone()).await;
-        let convoys = surface.listed::<Convoy>();
-        let status = ConvoyStatus { workflow_snapshot: Some(stock_snapshot("single-agent")), ..Default::default() };
+        let status = stock_snapshot("single-agent");
         let launch = home
             .admit(
                 "rejected-promise",
@@ -676,9 +660,9 @@ fn rejected_promise_arms_owner_turn(tc: hegel::TestCase) {
                 verdict: None,
             },
         };
-        let convoy = convoys.get("flotilla", launch).await.unwrap();
-        home.engine().promise(&convoy, "work", "coder", &submit, Actor::Crew).await.expect("the coder submits its PR");
-        assert_eq!(convoys.get("flotilla", launch).await.unwrap().status.unwrap().crew_work["work"]["coder"].phase, phase);
+        let convoy = home.view(launch);
+        home.engine().promise(&convoy.launch, "work", "coder", &submit, Actor::Crew).await.expect("the coder submits its PR");
+        assert_eq!(home.view(launch).crew["work"]["coder"].phase, phase);
         let requests = surface.listed::<ChangeRequest>();
         let name = cr_name("github.com", "flotilla-org/flotilla", 42);
         let cr = requests
@@ -711,8 +695,8 @@ fn rejected_promise_arms_owner_turn(tc: hegel::TestCase) {
         let observed = requests.set_status("flotilla", &name, &cr.metadata.resource_version, &observed).await.unwrap();
         let rejected = observe_promise(&home, launch, &BTreeMap::from([(name.clone(), observed)]), &BTreeMap::new()).await;
         assert!(rejected, "the closed PR rejects the submission");
-        let current = convoys.get("flotilla", launch).await.unwrap();
-        wake.sync_rows("flotilla", &HashMap::from([(launch.to_owned(), current)])).await.unwrap();
+        let current = home.view(launch);
+        wake.sync_rows("flotilla", &HashMap::from([(launch.to_owned(), Arc::new(current))])).await.unwrap();
         let row = table
             .rows()
             .await
@@ -724,14 +708,7 @@ fn rejected_promise_arms_owner_turn(tc: hegel::TestCase) {
         // it after actuation can leave the fake's request recorded without an episode.
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
-                if convoys
-                    .get("flotilla", launch)
-                    .await
-                    .unwrap()
-                    .status
-                    .as_ref()
-                    .is_some_and(|status| status.turn_deliveries.get(source).is_some_and(|delivery| !delivery.episodes.is_empty()))
-                {
+                if home.view(launch).notes.turn_deliveries.get(source).is_some_and(|delivery| !delivery.episodes.is_empty()) {
                     break;
                 }
                 tokio::task::yield_now().await;
@@ -768,7 +745,7 @@ fn empty_queued_batches_preserve_attention_cleanup(tc: hegel::TestCase) {
     let attention_kind = tc.draw(gs::integers::<usize>().min_value(0).max_value(2));
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().unwrap();
     runtime.block_on(async {
-        let (surface, home) = engine_backend().await;
+        let (_, home) = engine_backend().await;
         let wake = supervision_wake(&home);
         let now = flotilla_resources::clock::now();
         let attention = (attention_kind != 0).then(|| flotilla_resources::ConvoyAttention {
@@ -776,17 +753,15 @@ fn empty_queued_batches_preserve_attention_cleanup(tc: hegel::TestCase) {
             reason: "attention must be reconciled without queued episodes".into(),
             raised_at: now,
         });
-        let status = ConvoyStatus { attention: attention.clone(), ..ledger_owed() };
-        let launch = launch_at(&home, "attention", status, phase).await;
-        let resolver = surface.listed::<Convoy>();
-        let before = resolver.get("flotilla", &launch).await.unwrap();
+        let launch = launch_at(&home, "attention", ledger_owed(), phase).await;
+        let before = home.note(&launch, |notes| notes.attention = attention.clone());
         let mut notes = home.engine().memory().subscribe();
         wake.observe_queued_turns("flotilla", &before, &BTreeMap::new(), now).await.unwrap();
-        let after = resolver.get("flotilla", &launch).await.unwrap();
-        // A Landed launch's view shows no attention, so it has none to repair.
+        let after = home.view(&launch);
+        // A Landed launch reads with no attention.
         let shown = phase != ConvoyPhase::Landed;
         let expected = if attention_kind == 1 || !shown { None } else { attention };
-        assert_eq!(after.status.as_ref().unwrap().attention, expected);
+        assert_eq!(after.attention().cloned(), expected);
         assert_eq!(notes_changed(&mut notes), attention_kind == 1 && shown);
     });
 }
@@ -1027,7 +1002,6 @@ async fn replica_status_turn_delivery() {
                 let leaf = case.leaf();
                 let name = flotilla_resources::address::leaf_record_name(&leaf.address, &[]).unwrap();
                 let rule = case.rule(&leaf);
-                let convoys = engine.listed::<Convoy>();
                 let merged = source == "merged";
                 // A merge reaches a coder stalled at work; the other observations a coder that is done.
                 let phase = if merged { ConvoyPhase::Active } else { ConvoyPhase::Landing };
@@ -1036,27 +1010,16 @@ async fn replica_status_turn_delivery() {
                 if merged {
                     let vessel = engine.fixture().vessels.request(launch, "work", "home");
                     engine.session(&vessel, "coder", "remote-turn-coder", "env");
-                    engine
-                        .note(launch, |status| {
-                            external_patches::mark_crew_stalled(
-                                launch.into(),
-                                "work".into(),
-                                "coder".into(),
-                                base,
-                                flotilla_resources::StallReason::Infra,
-                                None,
-                                "waiting on PR".into(),
-                            )
-                            .apply(status)
-                        })
-                        .await;
-                    let status = convoys.get("flotilla", launch).await.unwrap().status.unwrap();
-                    assert_eq!(status.crew_work["work"]["coder"].phase, CrewWorkPhase::Stalled);
+                    let reason = flotilla_resources::StallReason::Infra;
+                    let (vessel, role, message) = ("work".into(), "coder".into(), "waiting on PR".into());
+                    engine.patch(launch, &NotePatch::StallCrew { vessel, role, at: base, reason, proposed_disposition: None, message });
+                    let convoy = engine.view(launch);
+                    assert_eq!(convoy.crew["work"]["coder"].phase, CrewWorkPhase::Stalled);
                 }
                 // A launch starts, and its coder claims, when admitted: evidence older than that is
                 // never a turn, so an observation from between the judgement and now still follows it.
-                let status = convoys.get("flotilla", launch).await.unwrap().status.unwrap();
-                let judged = status.crew_work["work"]["coder"].finished_at.or(status.started_at).expect("launch started");
+                let convoy = engine.view(launch);
+                let judged = convoy.crew["work"]["coder"].finished_at.unwrap_or(convoy.launch.admitted_at);
                 tokio::time::advance(Duration::from_secs(1)).await;
                 let setup = ReplicaTurnSetup {
                     home: &engine,
@@ -1102,8 +1065,8 @@ async fn replica_status_turn_delivery() {
                 case.assert_message_subject(subject, observed_at);
                 table.fire(id, firing).await;
                 assert_eq!(actuator.requests.lock().unwrap().len(), 1, "duplicate {source} is idempotent");
-                let status = convoys.get("flotilla", launch).await.unwrap().status.unwrap();
-                assert!(status.turn_deliveries[source].failure.is_none());
+                let convoy = engine.view(launch);
+                assert!(convoy.notes.turn_deliveries[source].failure.is_none());
                 refresher.release(id).await;
                 issues.release(id).await;
             }
@@ -1120,7 +1083,7 @@ struct Rounds {
     /// The PR's record.
     name: String,
     launch: String,
-    _home: Arc<EngineHome>,
+    home: Arc<EngineHome>,
 }
 
 /// [`Rounds`] whose coder reads `phase`, and whose workflow also delivers turns on `custom`, a
@@ -1130,14 +1093,13 @@ async fn review_rounds_fixture(phase: CrewWorkPhase, custom: Option<&str>) -> Ro
     let wake = supervision_wake(&home);
     let actuator = Arc::new(RecordingTurnDelivery::default());
     wake.subscriptions.set_turn_delivery_actuator(actuator.clone()).await;
-    let convoys = surface.listed::<Convoy>();
     let mut snapshot = stock_snapshot("single-agent");
     if let Some(predicate) = custom {
         let mut rule = snapshot.turn_delivery["checks-settled"].clone();
         rule.on = flotilla_resources::parse_leaf_template(predicate).expect("custom predicate");
         snapshot.turn_delivery.insert("custom-pending".into(), rule);
     }
-    let status = ConvoyStatus { workflow_snapshot: Some(snapshot), ..Default::default() };
+    let status = snapshot;
     let launch = home
         .admit("rounds", ConvoySpec::builder().project_ref("flotilla".into()).workflow_ref("single-agent".into()).build(), status)
         .await;
@@ -1147,10 +1109,10 @@ async fn review_rounds_fixture(phase: CrewWorkPhase, custom: Option<&str>) -> Ro
         source: flotilla_protocol::IssueSource { service: "github.com".into(), scope: "flotilla-org/flotilla".into() },
         id: "3557".into(),
     };
-    let convoy = home.view(&launch).await;
-    home.engine().link(&convoy, &pr, SubjectDiscoverySource::Claim, "crew").await.expect("the crew claims its PR");
+    let convoy = home.view(&launch);
+    home.engine().link(&convoy.launch, &pr, SubjectDiscoverySource::Claim, "crew").await.expect("the crew claims its PR");
     home.seat(&launch, (&vessel, "work"), ("coder", "rounds-coder"), phase).await;
-    let updated = convoys.get("flotilla", &launch).await.expect("active crew");
+    let updated = home.view(&launch);
     let name = cr_name("github.com", "flotilla-org/flotilla", 3557);
     surface
         .keyed::<ChangeRequest>()
@@ -1166,14 +1128,14 @@ async fn review_rounds_fixture(phase: CrewWorkPhase, custom: Option<&str>) -> Ro
         )
         .await
         .expect("PR record");
-    wake.sync_rows("flotilla", &HashMap::from([(launch.clone(), updated)])).await.expect("turn rows");
+    wake.sync_rows("flotilla", &HashMap::from([(launch.clone(), Arc::new(updated))])).await.expect("turn rows");
     // Drive each firing deterministically rather than through background watches.
     for task in wake.subscriptions.inner.tasks.lock().await.drain().map(|(_, task)| task) {
         task.abort();
     }
     // What is observed of the PR comes after the work started: evidence no newer asks for nothing.
     tokio::time::advance(Duration::from_secs(1)).await;
-    Rounds { surface, wake, actuator, name, launch, _home: home }
+    Rounds { surface, wake, actuator, name, launch, home }
 }
 
 async fn turn_row(wake: &ReconcilerWake, wanted: &str) -> LeafSubscriptionRow {
@@ -1196,7 +1158,7 @@ async fn fire_turn_row(wake: &ReconcilerWake, launch: &str, row: &LeafSubscripti
 // deliver green once, while duplicate outcomes stay deduplicated.
 #[tokio::test(start_paused = true)]
 async fn four_review_rounds_deliver_the_green_checks_on_the_last_round() {
-    let Rounds { surface, wake, actuator, name, launch, .. } = review_rounds_fixture(CrewWorkPhase::Working, None).await;
+    let Rounds { surface, wake, actuator, name, launch, home } = review_rounds_fixture(CrewWorkPhase::Working, None).await;
     let launch = launch.as_str();
     let records = surface.listed::<ChangeRequest>();
     let checks = turn_row(&wake, "checks-settled").await;
@@ -1244,10 +1206,10 @@ async fn four_review_rounds_deliver_the_green_checks_on_the_last_round() {
     let last = &requests.last().expect("green turn").brief;
     assert!(last.contains("- Head SHA: `a2bc4085`") && last.contains("- Checks: pass"), "{last}");
     assert_eq!(actuator.holds.load(Ordering::SeqCst), 0);
-    let status = surface.keyed::<Convoy>().get("flotilla", launch).await.expect("convoy").status.expect("status");
-    assert_eq!(status.turn_deliveries["checks-settled"].episodes.len(), 5);
-    assert!(status.turn_delivery_holds().is_empty());
-    assert!(status.attention.is_none());
+    let convoy = home.view(launch);
+    assert_eq!(convoy.notes.turn_deliveries["checks-settled"].episodes.len(), 5);
+    assert!(convoy.turn_delivery_holds().is_empty());
+    assert!(convoy.notes.attention.is_none());
 }
 
 // Run 4: the stock checks rule's turns ask the crew to act only when checks fail. Delivery reads
@@ -1255,7 +1217,7 @@ async fn four_review_rounds_deliver_the_green_checks_on_the_last_round() {
 // checks-passed turn leaves a seat that has submitted its PR owing nothing.
 #[tokio::test(start_paused = true)]
 async fn a_checks_turn_asks_to_act_only_when_checks_fail() {
-    let Rounds { surface, wake, name, launch, .. } = review_rounds_fixture(CrewWorkPhase::Working, None).await;
+    let Rounds { surface, wake, name, launch, home, .. } = review_rounds_fixture(CrewWorkPhase::Working, None).await;
     let records = surface.listed::<ChangeRequest>();
     let checks = turn_row(&wake, "checks-settled").await;
     for checks_now in [ObservedChecks::Fail, ObservedChecks::Pass] {
@@ -1276,9 +1238,12 @@ async fn a_checks_turn_asks_to_act_only_when_checks_fail() {
         records.set_status("flotilla", &name, &current.metadata.resource_version, &observed).await.expect("observe checks");
         fire_turn_row(&wake, &launch, &checks).await;
     }
-    let status = surface.keyed::<Convoy>().get("flotilla", &launch).await.expect("convoy").status.expect("status");
-    let episodes: Vec<_> =
-        status.turn_deliveries["checks-settled"].episodes.iter().map(|episode| (episode.subject_revision.as_str(), episode.owes)).collect();
+    let convoy = home.view(&launch);
+    let episodes: Vec<_> = convoy.notes.turn_deliveries["checks-settled"]
+        .episodes
+        .iter()
+        .map(|episode| (episode.subject_revision.as_str(), episode.owes))
+        .collect();
     assert_eq!(episodes, [("ae5be374@fail:e3b0c44298fc1c14", true), ("ae5be374@pass", false)]);
 }
 
@@ -1355,15 +1320,14 @@ async fn artifact_rounds_at_one_head_hold_until_the_head_moves() {
             Some(BoundChangeRequest::builder().id("1392".into()).repository_ref(repo_ref).title("rounds".into()).build()),
         )
         .expect("subjects");
-    let convoys = surface.listed::<Convoy>();
     let base = flotilla_resources::clock::now();
     // The coder kept what it owed: the launch is landing.
     let launch = home.admit("rounds", spec, ledger_owed()).await;
     let launch = launch.as_str();
     home.vessel(launch, "work", "env");
     home.keep(launch, "work", "coder").await;
-    let status = convoys.get("flotilla", launch).await.expect("convoy").status.expect("status");
-    assert_eq!((status.phase, status.work["work"].phase), (ConvoyPhase::Landing, WorkPhase::Complete));
+    let convoy = home.view(launch);
+    assert_eq!((convoy.phase, convoy.work["work"].phase), (ConvoyPhase::Landing, WorkPhase::Complete));
     let records = surface.listed::<ChangeRequest>();
     records
         .create(
@@ -1378,7 +1342,7 @@ async fn artifact_rounds_at_one_head_hold_until_the_head_moves() {
         )
         .await
         .expect("change request");
-    let held = |status: &ConvoyStatus| (!status.turn_delivery_holds().is_empty(), status.attention.is_some());
+    let held = |convoy: &ConvoyRead| (!convoy.turn_delivery_holds().is_empty(), convoy.notes.attention.is_some());
     let delivered = || actuator.requests.lock().expect("requests").len();
     let holds = || actuator.holds.load(Ordering::SeqCst);
 
@@ -1392,26 +1356,26 @@ async fn artifact_rounds_at_one_head_hold_until_the_head_moves() {
     // Round 4: a fourth consecutive turn without a new head is refused and held.
     round("aaa", 4).await;
     assert_eq!((delivered(), holds()), (3, 1));
-    let status = convoys.get("flotilla", launch).await.expect("convoy").status.expect("status");
-    let refusal = status.turn_deliveries[source].episodes.last().expect("refusal");
+    let convoy = home.view(launch);
+    let refusal = convoy.notes.turn_deliveries[source].episodes.last().expect("refusal");
     let TurnDeliveryOutcome::Refused { reason, refused_at, hold_executed: true } = &refusal.outcome else {
         panic!("fourth round at one head is refused: {refusal:?}");
     };
     assert!(reason.contains("at subject revision `aaa`"), "{reason}");
     // The production actuator records the hold state field beside the refusal.
     let hold = ConvoyAttention { source: source.into(), reason: reason.clone(), raised_at: *refused_at };
-    home.note(launch, |status| flotilla_resources::ConvoyStatusPatch::HoldTurnDelivery { source: source.into(), hold }.apply(status)).await;
+    home.patch(launch, &NotePatch::HoldTurnDelivery { source: source.into(), hold });
 
     // Round 5 at the same head stays held, without a second hold.
     round("aaa", 5).await;
     assert_eq!((delivered(), holds()), (3, 1));
-    assert_eq!(held(&convoys.get("flotilla", launch).await.expect("convoy").status.expect("status")), (true, true));
+    assert_eq!(held(&home.view(launch)), (true, true));
 
     // Round 6 at a new head is progress: delivered, and the hold is released.
     observe_review_head(&surface, "bbb").await;
     round("bbb", 6).await;
     assert_eq!((delivered(), holds()), (4, 1));
-    assert_eq!(held(&convoys.get("flotilla", launch).await.expect("convoy").status.expect("status")), (false, false));
+    assert_eq!(held(&home.view(launch)), (false, false));
     assert_eq!(
         actuator.requests.lock().expect("requests").last().expect("new head turn").subject_revision,
         format!("bbb@{}", flotilla_resources::artifact::blob_digest_of(b"round-6"))
@@ -1514,7 +1478,6 @@ async fn concurrent_delivery_failures_for_one_convoy_share_one_status_write() {
 async fn concurrent_failures_share_one_write() {
     let case = project_supervision_case(&[]).await;
     let table = &case.wake.subscriptions;
-    let convoys = case.surface.listed::<Convoy>();
     let work = case.work.as_str();
     let key = ("flotilla".to_string(), case.work.clone());
     let sources = (0..19).map(|index| format!("merged-unclaimed-{index}")).collect::<Vec<_>>();
@@ -1528,14 +1491,14 @@ async fn concurrent_failures_share_one_write() {
     assert!(!notes_changed(&mut notes), "followers do not write");
     // The in-flight writer finishes; the next firing writes everything pending at once.
     table.inner.pending_failures.lock().expect("pending").get_mut(&key).expect("pending entry").writing = false;
-    let mut watch = convoys.watch("flotilla").await.expect("convoy watch");
+    let mut noted = case.home.engine().memory().subscribe();
     let error = DeliveryError::from("terminal was not ready".to_string());
     table.record_delivery_failure("flotilla", work, "checks-settled", &error).await.expect("writer");
-    let first = tokio::time::timeout(Duration::from_secs(2), watch.next()).await.expect("one write").expect("watch open").expect("event");
-    assert!(tokio::time::timeout(Duration::from_millis(50), watch.next()).await.is_err(), "exactly one status write: {first:?}");
-    let status = case.status().await;
+    assert_eq!(noted.try_recv().as_ref(), Ok(&case.work), "one write");
+    assert!(noted.try_recv().is_err(), "exactly one write of the notes");
+    let convoy = case.convoy();
     for source in sources.iter().map(String::as_str).chain(["checks-settled"]) {
-        let failure = status.turn_deliveries[source].failure.as_ref().expect("recorded failure");
+        let failure = convoy.notes.turn_deliveries[source].failure.as_ref().expect("recorded failure");
         assert_eq!(failure.attempts, 1, "{source}");
         assert!(failure.reason.starts_with("terminal was not ready"), "{source}");
     }
@@ -1566,9 +1529,9 @@ async fn concurrent_delivery_failure_burst_records_every_source() {
     for task in tasks {
         task.await.expect("task").expect("failure recorded without exhausting the retry budget");
     }
-    let status = case.status().await;
+    let convoy = case.convoy();
     for index in 0..32 {
-        assert_eq!(status.turn_deliveries[&format!("turn-{index}")].failure.as_ref().expect("failure").attempts, 1);
+        assert_eq!(convoy.notes.turn_deliveries[&format!("turn-{index}")].failure.as_ref().expect("failure").attempts, 1);
     }
     assert!(table.inner.pending_failures.lock().expect("pending").is_empty());
 }
@@ -1591,9 +1554,9 @@ async fn failure_write_for_a_missing_convoy_prunes_its_batch() {
         assert!(table.inner.pending_failures.lock().expect("pending").is_empty(), "a missing convoy's failures are pruned");
         case.home.admit_reserved(&late, convoy_spec(), ledger_owed()).await;
         table.record_delivery_failure("flotilla", &late, "checks-settled", &error).await.expect("next writer");
-        let status = case.home.view(&late).await.status.expect("status");
-        assert_eq!(status.turn_deliveries["checks-settled"].failure.as_ref().expect("recorded").attempts, 1);
-        assert!(!status.turn_deliveries.contains_key("merged-unclaimed"), "the pruned failure is not resurrected");
+        let convoy = case.home.view(&late);
+        assert_eq!(convoy.notes.turn_deliveries["checks-settled"].failure.as_ref().expect("recorded").attempts, 1);
+        assert!(!convoy.notes.turn_deliveries.contains_key("merged-unclaimed"), "the pruned failure is not resurrected");
         assert!(table.inner.pending_failures.lock().expect("pending").is_empty());
     }
     .with_subscriber(flotilla_log_testkit::capture(tracing::Level::WARN).0)
@@ -1641,8 +1604,8 @@ fn failure_writer_requeues_on_cancel_and_never_frees_a_newer_slot() {
 
 // #4409: a seat the judge stalls on its idleness, waiting on its checks, keeps its checks and
 // review turns; one whose crew declared a stall waits on its supervisor and does not.
-#[test]
-fn only_a_declared_stall_holds_a_seats_checks_turns() {
+#[tokio::test(start_paused = true)]
+async fn only_a_declared_stall_holds_a_seats_checks_turns() {
     use flotilla_resources::{StallEvidenceSource, StallRung, StalledCondition};
 
     let rule = flotilla_resources::single_agent_workflow_spec().turn_delivery.shift_remove("checks-settled").expect("the stock rule");
@@ -1652,19 +1615,15 @@ fn only_a_declared_stall_holds_a_seats_checks_turns() {
         operator: LeafOperator::NotEqual,
         literal: "pending".into(),
     };
-    let seat = |phase| {
-        let mut status = flotilla_resources::ConvoyStatus { phase: ConvoyPhase::Active, ..Default::default() };
-        let work = flotilla_resources::CrewWorkState::builder().phase(phase).build();
-        status.crew_work.entry("work".into()).or_default().insert("coder".into(), work);
-        status
-    };
-    let eligible =
-        |status: &flotilla_resources::ConvoyStatus| super::super::stalls::is_active_change_request_probe(status, &rule, &leaf, &[]);
+    let (_, home) = engine_backend().await;
+    let launch = home.admit("seat", convoy_spec(), single_agent("coder")).await;
+    let vessel = home.vessel(&launch, "work", "env");
+    home.seat(&launch, (&vessel, "work"), ("coder", "seat-coder"), CrewWorkPhase::Working).await;
+    let eligible = |convoy: &ConvoyRead| super::super::stalls::is_active_change_request_probe(convoy, &rule, &leaf, &[]);
 
-    assert!(eligible(&seat(CrewWorkPhase::Working)));
+    assert!(eligible(&home.view(&launch)));
 
-    let mut judged = seat(CrewWorkPhase::Stalled);
-    judged.stalls.set(StalledCondition {
+    let idle = StalledCondition {
         leaves: vec![Leaf {
             address: LeafAddress::Work { convoy: "c".into(), work: "work".into() },
             field_path: ".crew.coder.phase".into(),
@@ -1684,20 +1643,15 @@ fn only_a_declared_stall_holds_a_seats_checks_turns() {
         reason: None,
         proposed_disposition: None,
         nudge_history: Vec::new(),
-    });
-    assert!(eligible(&judged), "a seat stalled on its idleness keeps its checks turns");
+    };
+    home.patch(&launch, &NotePatch::SetStall { condition: idle });
+    assert!(eligible(&home.view(&launch)), "a seat stalled on its idleness keeps its checks turns");
 
-    let mut declared = seat(CrewWorkPhase::Working);
-    external_patches::mark_crew_stalled(
-        "c".into(),
-        "work".into(),
-        "coder".into(),
-        flotilla_resources::clock::now(),
-        flotilla_resources::StallReason::Infra,
-        None,
-        "CI is down".into(),
-    )
-    .apply(&mut declared);
-    assert_eq!(declared.crew_work["work"]["coder"].phase, CrewWorkPhase::Stalled);
+    home.note(&launch, |notes| notes.stalls.clear());
+    let (at, reason) = (flotilla_resources::clock::now(), flotilla_resources::StallReason::Infra);
+    let (vessel, role, message) = ("work".into(), "coder".into(), "CI is down".into());
+    home.patch(&launch, &NotePatch::StallCrew { vessel, role, at, reason, proposed_disposition: None, message });
+    let declared = home.view(&launch);
+    assert_eq!(declared.crew["work"]["coder"].phase, CrewWorkPhase::Stalled);
     assert!(!eligible(&declared), "a declared stall waits on its supervisor");
 }

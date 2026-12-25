@@ -9,7 +9,12 @@ use std::sync::Arc;
 use flotilla_engine_messages_testkit::EngineMessagesHome;
 use flotilla_provisioning_testkit::{EngineReads, ENGINE_NAMESPACE};
 use flotilla_read_surface::ResourceReads;
-use flotilla_resources::{Clock, Convoy, ConvoySpec, ConvoyStatus, HostSpec, HostStatus, ResourceObject};
+use flotilla_resources::{
+    convoy_reads::ConvoyRead,
+    convoy_records::{ConvoyNotes, ConvoyRecord},
+    lifecycle_reads::LifecycleReads,
+    Clock, ConvoySpec, HostSpec, HostStatus, WorkflowSnapshot,
+};
 use flotilla_schema_sqlite::stream::Service;
 
 use crate::EngineConvoysHome;
@@ -19,7 +24,6 @@ pub struct EngineHome {
     pub engine: EngineReads,
     pub convoys: EngineConvoysHome,
     pub messages: EngineMessagesHome,
-    namespace: String,
 }
 
 impl EngineHome {
@@ -40,7 +44,7 @@ impl EngineHome {
         let messages = EngineMessagesHome::over_with_clock(Arc::clone(&engine.service), namespace, &engine.reads, clock);
         // As the composition root installs them: a seat is read through its convoy and vessel.
         messages.primitives().install_lifecycle_reads(Arc::clone(convoys.reads())).expect("lifecycle reads");
-        Self { engine, convoys, messages, namespace: namespace.to_owned() }
+        Self { engine, convoys, messages }
     }
 
     /// The surface every kind is served through.
@@ -53,10 +57,15 @@ impl EngineHome {
         &self.engine.service
     }
 
-    /// Admits convoy `name` with `spec` and `status` as the next launch of `name`, the way
+    /// Admits convoy `name` with `spec`, `workflow` frozen, as the next launch of `name`, the way
     /// admission does; returns the launch.
-    pub async fn admit(&self, name: &str, spec: ConvoySpec, status: ConvoyStatus) -> String {
-        self.convoys.launch(crate::convoy(&self.namespace, name, spec, status)).await
+    pub async fn admit(&self, name: &str, spec: ConvoySpec, workflow: WorkflowSnapshot) -> String {
+        self.launch(crate::convoy(name, spec, workflow)).await
+    }
+
+    /// Admits `convoy` as the next launch of what it is a launch of; returns the launch.
+    pub async fn launch(&self, convoy: ConvoyRecord) -> String {
+        self.convoys.launch(convoy).await
     }
 
     /// Resolves once the store's views hold every write its log holds now, by position: a follower
@@ -76,9 +85,19 @@ impl EngineHome {
         self.engine.put_host_at_its_home(name, spec, status).await;
     }
 
-    /// The launch `launch` as the surface reads it.
-    pub async fn convoy(&self, launch: &str) -> ResourceObject<Convoy> {
-        self.reads().keyed::<Convoy>().get(&self.namespace, launch).await.expect("read the launch")
+    /// The lifecycle reads of this home, its convoys included.
+    pub fn lifecycle(&self) -> &Arc<dyn LifecycleReads> {
+        self.convoys.reads()
+    }
+
+    /// Launch `launch` as this home reads it now, with the crew its vessels and sessions show.
+    pub fn convoy(&self, launch: &str) -> ConvoyRead {
+        self.convoys.convoy(launch)
+    }
+
+    /// Changes this home's notes on launch `launch`.
+    pub fn note(&self, launch: &str, change: impl FnOnce(&mut ConvoyNotes)) {
+        self.convoys.note(launch, change);
     }
 }
 

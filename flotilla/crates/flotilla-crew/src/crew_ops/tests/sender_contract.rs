@@ -4,7 +4,7 @@ use flotilla_resources::{CrewWorkPhase, HoldAct};
 
 use super::fixture;
 use crate::crew_ops::{convoy_message_address, CrewTurnDeliveryActuator};
-use flotilla_resources::{Convoy as ResourceConvoy, ConvoySpec};
+use flotilla_resources::ConvoySpec;
 
 // The delivery port must refuse both operations after its owning service stops;
 // retaining the actuator cannot keep the service alive (#2221).
@@ -46,14 +46,12 @@ async fn actuator_refuses_delivery_and_hold_after_service_stops() {
 // #2592: attribution uses role/project addresses.
 #[tokio::test(start_paused = true)]
 async fn convoy_message_addresses_are_role_and_project() {
-    let convoy = flotilla_provisioning_testkit::object::<ResourceConvoy>(
-        "named-project",
-        ConvoySpec::builder()
-            .workflow_ref("workflow".to_string())
-            .role("graphql-budget".to_string())
-            .project_ref("project".to_string())
-            .build(),
-        Default::default(),
-    );
-    assert_eq!(convoy_message_address(&convoy), "graphql-budget@project");
+    let home = crate::engine_home::EngineHome::open("flotilla", "host");
+    let spec = ConvoySpec::builder()
+        .workflow_ref("workflow".to_string())
+        .role("graphql-budget".to_string())
+        .project_ref("project".to_string())
+        .build();
+    let launch = home.admit("named-project", spec, flotilla_engine_convoys_testkit::single_agent("coder")).await;
+    assert_eq!(convoy_message_address(&home.view(&launch)), "graphql-budget@project");
 }

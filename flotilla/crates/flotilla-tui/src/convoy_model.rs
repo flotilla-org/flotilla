@@ -6,7 +6,7 @@
 
 use flotilla_address::{Address, Kind as AddressKind};
 use flotilla_protocol::{
-    result_set::{self as wire, SurfaceState},
+    result_set::{self as wire, ConvoyPhase, SurfaceState, WorkPhase},
     HostName, PlacementDecision, PrincipalRef, RepoKey, ResourceRef,
 };
 
@@ -46,84 +46,6 @@ impl ConvoyId {
 
     pub fn name(&self) -> &str {
         self.0.split_once('/').map(|(_, name)| name).expect("ConvoyId always contains '/'")
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConvoyPhase {
-    Pending,
-    Active,
-    Interrupted,
-    Landing,
-    Landed,
-    Failed,
-    Abandoned,
-    /// Ended, how not held here.
-    Ended,
-}
-
-impl From<wire::ConvoyPhase> for ConvoyPhase {
-    fn from(phase: wire::ConvoyPhase) -> Self {
-        match phase {
-            wire::ConvoyPhase::Pending => Self::Pending,
-            wire::ConvoyPhase::Active => Self::Active,
-            wire::ConvoyPhase::Interrupted => Self::Interrupted,
-            wire::ConvoyPhase::Landing => Self::Landing,
-            wire::ConvoyPhase::Landed => Self::Landed,
-            wire::ConvoyPhase::Failed => Self::Failed,
-            wire::ConvoyPhase::Abandoned => Self::Abandoned,
-            wire::ConvoyPhase::Ended => Self::Ended,
-        }
-    }
-}
-
-impl ConvoyPhase {
-    pub fn is_terminal(self) -> bool {
-        matches!(self, Self::Landed | Self::Failed | Self::Abandoned | Self::Ended)
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::Active => "active",
-            Self::Interrupted => "interrupted",
-            Self::Landing => "landing",
-            Self::Landed => "landed",
-            Self::Failed => "failed",
-            Self::Abandoned => "abandoned",
-            Self::Ended => "ended",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum WorkPhase {
-    Pending,
-    Ready,
-    Launching,
-    Running,
-    Stalled,
-    Interrupted,
-    Complete,
-    Failed,
-    Cancelled,
-    Abandoned,
-}
-
-impl From<wire::WorkPhase> for WorkPhase {
-    fn from(phase: wire::WorkPhase) -> Self {
-        match phase {
-            wire::WorkPhase::Pending => Self::Pending,
-            wire::WorkPhase::Ready => Self::Ready,
-            wire::WorkPhase::Launching => Self::Launching,
-            wire::WorkPhase::Running => Self::Running,
-            wire::WorkPhase::Stalled => Self::Stalled,
-            wire::WorkPhase::Interrupted => Self::Interrupted,
-            wire::WorkPhase::Complete => Self::Complete,
-            wire::WorkPhase::Failed => Self::Failed,
-            wire::WorkPhase::Cancelled => Self::Cancelled,
-            wire::WorkPhase::Abandoned => Self::Abandoned,
-        }
     }
 }
 
@@ -202,7 +124,6 @@ pub struct ConvoySummary {
     pub started_at: Option<Timestamp>,
     pub finished_at: Option<Timestamp>,
     pub observed_workflow_ref: Option<String>,
-    pub initializing: bool,
     #[builder(default)]
     pub surface_state: SurfaceState,
 }
@@ -219,7 +140,7 @@ impl From<&wire::ConvoyRow> for ConvoySummary {
             origin_host: row.resource.host.clone(),
             workflow_ref: row.workflow_ref.clone(),
             dispatching_principal_ref: row.dispatching_principal_ref.clone(),
-            phase: row.phase.map(Into::into),
+            phase: row.phase,
             unreadable: row.unreadable.clone(),
             placement_decision: row.placement_decision.clone(),
             message: row.message.clone(),
@@ -232,7 +153,6 @@ impl From<&wire::ConvoyRow> for ConvoySummary {
             started_at: row.started_at,
             finished_at: row.finished_at,
             observed_workflow_ref: row.observed_workflow_ref.clone(),
-            initializing: row.initializing,
             surface_state: row.surface_state,
         }
     }
@@ -246,7 +166,7 @@ impl ConvoySummary {
 
     /// The phase as the surfaces label it; an unreadable launch has none.
     pub fn phase_label(&self) -> &'static str {
-        self.phase.map_or("unreadable", ConvoyPhase::label)
+        self.phase.map_or("unreadable", |phase| phase.as_str())
     }
 
     pub fn address(&self) -> String {
@@ -269,7 +189,7 @@ fn vessel_summary(row: &wire::ConvoyRow, vessel: &wire::VesselRow) -> VesselSumm
         name: vessel.name.clone(),
         surface_state: vessel.surface_state,
         depends_on: vessel.depends_on.clone(),
-        phase: vessel.phase.into(),
+        phase: vessel.phase,
         placement_decision: vessel.placement_decision.clone(),
         crew,
         host: Some(vessel.host.clone()),

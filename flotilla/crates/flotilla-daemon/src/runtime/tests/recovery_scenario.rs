@@ -1,6 +1,7 @@
 use super::*;
 use crate::testkits::engine::runtime_checkouts;
 use flotilla_admission::repository_inspection::{LocalCheckoutInspection, RepositoryInspection, RepositoryInspector};
+use flotilla_resources::convoy_reads;
 
 /// Every inspected path is a checkout of `repository` on `main`, on host `host_ref`.
 struct CheckoutOf {
@@ -146,15 +147,15 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
         .expect("create crew convoy");
     let created = wait_for_command_result(&mut rx, create_id).await;
 
-    let convoys = surface.listed::<Convoy>();
-    let crew_record = convoy_record_name(&surface, "crew-convoy").await;
+    let convoys = daemon.lifecycle_reads();
+    let crew_record = convoy_record_name(&daemon, "crew-convoy");
     assert_eq!(created, created_launch(NAMESPACE, &crew_record));
     wait_until(|| {
         let convoys = convoys.clone();
         let crew_record = crew_record.clone();
         async move {
             matches!(
-                convoys.get(NAMESPACE, &crew_record).await.ok().and_then(|convoy| convoy.status).as_ref(),
+                convoy_reads::held(convoys.as_ref(), &crew_record).ok().as_ref(),
                 Some(status)
                     if status.phase == ConvoyPhase::Active
                         && matches!(status.work.get("implement"), Some(task) if task.phase == WorkPhase::Running)
@@ -234,15 +235,14 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
         crew_list.members.iter().map(|member| (member.role.as_str(), member.state.as_str())).collect::<Vec<_>>(),
         vec![("coder", "active"), ("reviewer", "latent"), ("watcher", "active")]
     );
-    let initial_status = convoys.get(NAMESPACE, &crew_record).await.expect("crew convoy").status.expect("convoy status");
-    assert_eq!(initial_status.crew_work["implement"]["coder"].phase, flotilla_resources::CrewWorkPhase::Working);
+    let initial_status = convoy_reads::held(convoys.as_ref(), &crew_record).expect("crew convoy");
+    assert_eq!(initial_status.crew["implement"]["coder"].phase, flotilla_resources::CrewWorkPhase::Working);
     // The reviewer is latent above and has no terminal session yet, so the
     // convoy status has to agree rather than report a crew member that was
     // never launched as working.
-    assert_eq!(initial_status.crew_work["implement"]["reviewer"].phase, flotilla_resources::CrewWorkPhase::Pending);
-    assert_eq!(initial_status.crew_work["implement"]["reviewer"].started_at, None);
+    assert_eq!(initial_status.crew["implement"]["reviewer"].phase, flotilla_resources::CrewWorkPhase::Pending);
     // The view lists every crew member of the work; the tool crew owes nothing.
-    assert!(initial_status.promises.get("implement").and_then(|roles| roles.get("watcher")).is_none_or(Vec::is_empty));
+    assert!(initial_status.launch.promises.get("implement").and_then(|roles| roles.get("watcher")).is_none_or(Vec::is_empty));
 
     let ledger_name = flotilla_resources::address::record_name(
         &flotilla_resources::address::artifact_address(&crew_record, "coder", "decision-ledger", &crew_record).expect("artifact address"),
@@ -275,17 +275,14 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
         let convoys = convoys.clone();
         let crew_record = crew_record.clone();
         async move {
-            convoys
-                .get(NAMESPACE, &crew_record)
-                .await
+            convoy_reads::held(convoys.as_ref(), &crew_record)
                 .ok()
-                .and_then(|c| c.status)
-                .is_some_and(|s| s.crew_work["implement"]["coder"].phase == flotilla_resources::CrewWorkPhase::Done)
+                .is_some_and(|s| s.crew["implement"]["coder"].phase == flotilla_resources::CrewWorkPhase::Done)
         }
     })
     .await;
     assert_eq!(
-        convoys.get(NAMESPACE, &crew_record).await.unwrap().status.unwrap().crew_work["implement"]["coder"].completion_authority,
+        convoy_reads::held(convoys.as_ref(), &crew_record).unwrap().crew["implement"]["coder"].completion_authority,
         flotilla_resources::WorkCompletionAuthority::Promises
     );
 
@@ -394,17 +391,17 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
         let convoys = convoys.clone();
         let crew_record = crew_record.clone();
         async move {
-            convoys.get(NAMESPACE, &crew_record).await.ok().and_then(|convoy| convoy.status).is_some_and(|status| {
+            convoy_reads::held(convoys.as_ref(), &crew_record).ok().is_some_and(|status| {
                 status.phase == ConvoyPhase::Active && status.work.get("implement").is_some_and(|work| work.phase == WorkPhase::Running)
             })
         }
     })
     .await;
-    let reopened = convoys.get(NAMESPACE, &crew_record).await.expect("reopened convoy").status.expect("reopened status");
-    assert_eq!(reopened.crew_work["implement"]["coder"].phase, flotilla_resources::CrewWorkPhase::Working);
+    let reopened = convoy_reads::held(convoys.as_ref(), &crew_record).expect("reopened convoy");
+    assert_eq!(reopened.crew["implement"]["coder"].phase, flotilla_resources::CrewWorkPhase::Working);
     // The hand-back moved only `recovery-work`: the reviewer still owes its own ledger, so it is
     // still working.
-    assert_eq!(reopened.crew_work["implement"]["reviewer"].phase, flotilla_resources::CrewWorkPhase::Working);
+    assert_eq!(reopened.crew["implement"]["reviewer"].phase, flotilla_resources::CrewWorkPhase::Working);
 
     for handle in controller_handles {
         handle.abort();
@@ -422,7 +419,7 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
     .await;
     let (daemon, pool) = crew_daemon(Arc::clone(&config)).await;
     let surface = daemon.resource_reads();
-    let convoys = surface.listed::<Convoy>();
+    let convoys = daemon.lifecycle_reads();
     let host_ref = daemon.local_host_id().expect("local host id after restart").to_string();
     daemon.set_repository_inspector(Arc::new(CheckoutOf { repository: repository.clone(), host_ref })).await;
     let local_registry = probe_local_provider_registry(&daemon, &config, None).await.expect("crew provider registry after restart").0;
@@ -468,10 +465,10 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
         let convoys = convoys.clone();
         let crew_record = crew_record.clone();
         async move {
-            convoys.get(NAMESPACE, &crew_record).await.ok().and_then(|convoy| convoy.status).is_some_and(|status| {
+            convoy_reads::held(convoys.as_ref(), &crew_record).ok().is_some_and(|status| {
                 status.phase == ConvoyPhase::Active
                     && status.work["implement"].phase == WorkPhase::Running
-                    && status.crew_work["implement"]["coder"].phase == flotilla_resources::CrewWorkPhase::Working
+                    && status.crew["implement"]["coder"].phase == flotilla_resources::CrewWorkPhase::Working
             })
         }
     })
@@ -573,20 +570,13 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
     wait_until(|| {
         let convoys = convoys.clone();
         let crew_record = crew_record.clone();
-        async move {
-            convoys
-                .get(NAMESPACE, &crew_record)
-                .await
-                .ok()
-                .and_then(|convoy| convoy.status)
-                .is_some_and(|status| status.phase == ConvoyPhase::Landed)
-        }
+        async move { convoy_reads::held(convoys.as_ref(), &crew_record).ok().is_some_and(|status| status.phase == ConvoyPhase::Landed) }
     })
     .await;
-    let completed = convoys.get(NAMESPACE, &crew_record).await.expect("completed convoy").status.expect("completed status");
+    let completed = convoy_reads::held(convoys.as_ref(), &crew_record).expect("completed convoy");
     assert_eq!(completed.work["implement"].phase, WorkPhase::Complete);
     // The crew that owed promises is done; the view derives the others' phases from their seats.
-    assert_eq!(completed.crew_work["implement"]["coder"].phase, flotilla_resources::CrewWorkPhase::Done);
+    assert_eq!(completed.crew["implement"]["coder"].phase, flotilla_resources::CrewWorkPhase::Done);
 
     surface
         .keyed::<WorkflowTemplate>()
@@ -628,7 +618,7 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
         wait_for_command_result(&mut rx, create_id).await,
         CommandValue::Error { message: "unknown agent capability `architect`".to_string() }
     );
-    assert!(convoys.get(NAMESPACE, "unknown-convoy").await.is_err(), "rejected convoy should not be persisted");
+    assert!(convoy_reads::held(convoys.as_ref(), "unknown-convoy").is_err(), "rejected convoy should not be persisted");
 
     for handle in controller_handles {
         handle.abort();

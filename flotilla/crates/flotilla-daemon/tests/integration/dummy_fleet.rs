@@ -5,6 +5,7 @@
 
 use crate::text;
 use flotilla_protocol::table::Row;
+use flotilla_resources::convoy_reads::ConvoyRead;
 use std::{collections::BTreeMap, time::Duration};
 
 use flotilla_daemon::runtime::RuntimeOptions;
@@ -18,26 +19,26 @@ use flotilla_protocol::{
     CommandAction, ConvoyNaming,
 };
 use flotilla_resources::{
-    Convoy, ConvoyPhase, ConvoyStatus, CrewWorkPhase, FleetDesignation, FleetDesignationSpec, Host, Resource, ResourceObject, StatusPatch,
-    WorkflowTemplate, FLEET_DESIGNATION_NAME,
+    ConvoyPhase, CrewWorkPhase, FleetDesignation, FleetDesignationSpec, Host, Resource, ResourceObject, StatusPatch, WorkflowTemplate,
+    FLEET_DESIGNATION_NAME,
 };
 
 /// Long runners' turns in the harness's `[dummy_fleet.agent]`.
 const LONG_RUNNER_TURNS: u32 = 2;
 
-/// The convoy named `name`, once `done` holds for its status.
-fn convoy<'a>(name: &'a str, done: impl Fn(&ConvoyStatus) -> bool + 'a) -> impl Fn(&ResourceObject<Convoy>) -> bool + 'a {
-    move |convoy| convoy.metadata.name == name && convoy.status.as_ref().is_some_and(&done)
+/// The convoy named `name`, once `done` holds for it.
+fn convoy<'a>(name: &'a str, done: impl Fn(&ConvoyRead) -> bool + 'a) -> impl Fn(&ConvoyRead) -> bool + 'a {
+    move |convoy| convoy.launch.name == name && done(convoy)
 }
 
-fn in_phase(name: &str, phase: ConvoyPhase) -> impl Fn(&ResourceObject<Convoy>) -> bool + '_ {
+fn in_phase(name: &str, phase: ConvoyPhase) -> impl Fn(&ConvoyRead) -> bool + '_ {
     convoy(name, move |status| status.phase == phase)
 }
 
 /// A crew stall a supervisor can act on: the crew's work and the convoy's
 /// stall condition, both published by the crew and maintained by the leaf engine.
-fn stalled(name: &str) -> impl Fn(&ResourceObject<Convoy>) -> bool + '_ {
-    convoy(name, |status| status.stalled.is_some())
+fn stalled(name: &str) -> impl Fn(&ConvoyRead) -> bool + '_ {
+    convoy(name, |status| status.stalled().is_some())
 }
 
 /// The promises of `vessel`'s `role` in convoy `name`, as explain reads them: the engine's.
@@ -53,9 +54,9 @@ async fn promises(fleet: &TestDaemon, name: &str, vessel: &str, role: &str) -> V
 }
 
 /// Dispatch a convoy of `mix` onto the dummy kind and wait for it to land.
-async fn deliver(fleet: &TestDaemon, mix: CrewMix) -> (ResourceObject<Convoy>, DummyFleetSnapshot) {
+async fn deliver(fleet: &TestDaemon, mix: CrewMix) -> (ConvoyRead, DummyFleetSnapshot) {
     let name = fleet.dispatch(mix, DUMMY_FULFILMENT_KIND).await;
-    let landed = fleet.wait("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
+    let landed = fleet.wait_convoy("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
     (landed, fleet.counts())
 }
 
@@ -64,13 +65,12 @@ async fn a_lone_coder_keeps_its_change_request_promise_and_lands() {
     let fleet = TestDaemon::builder().start().await;
     let (convoy, snapshot) = deliver(&fleet, CrewMix::Coder).await;
     assert_eq!((snapshot.crews_completed, snapshot.change_requests_opened, snapshot.crews_failed), (1, 1, 0));
-    let promises = promises(&fleet, &convoy.metadata.name, "coder", "coder").await;
-    let status = convoy.status.expect("status");
+    let promises = promises(&fleet, &convoy.launch.name, "coder", "coder").await;
     let promise = promises.iter().find(|p| p.kind == flotilla_resources::promises::PromiseKind::Pr).expect("pr promise");
     assert_eq!(promise.state, flotilla_resources::promises::PromiseState::Kept);
     assert_eq!(promise.id, "template/pr");
     assert_eq!(promise.source, flotilla_resources::promises::PromiseSource::Template);
-    let done = &status.crew_work["coder"]["coder"];
+    let done = &convoy.crew["coder"]["coder"];
     assert_eq!(done.completion_authority, flotilla_resources::WorkCompletionAuthority::Promises);
     // A seat whose promises are kept is Done, finished when they were kept.
     assert_eq!(done.phase, flotilla_resources::CrewWorkPhase::Done);
@@ -84,11 +84,11 @@ async fn a_convoys_branch_change_request_is_linked_as_what_it_produces() {
     let fleet = TestDaemon::builder().start().await;
     let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     fleet
-        .wait(
+        .wait_convoy(
             "the branch's change request linked",
             convoy(&name, |status| {
-                status.branch_subject_scan_at.is_some()
-                    && status.subjects.iter().any(|entry| {
+                status.notes.branch_subject_scan_at.is_some()
+                    && status.launch.subjects.iter().any(|entry| {
                         entry.subject.kind == flotilla_protocol::SubjectKind::ChangeRequest
                             && entry.relationship == flotilla_protocol::Relationship::Produces
                     })
@@ -148,8 +148,8 @@ async fn a_named_convoy_records_its_naming_and_has_its_project() {
     let CommandValue::ConvoyExplanation(explained) = fleet.execute(explain(&dispatched)).await else { panic!("an explanation") };
     assert_eq!(explained.naming, Some(ConvoyNaming::Explicit));
     assert_eq!(explained.dispatch_score_error, None);
-    let found = fleet.get::<Convoy>(&dispatched).await.expect("the dispatched convoy");
-    assert_eq!(found.spec.project_ref, catalog::FLEET_PROJECT);
+    let found = fleet.convoy(&dispatched).expect("the dispatched convoy");
+    assert_eq!(found.launch.project, catalog::FLEET_PROJECT);
     let CommandValue::ConvoyExplanation(explained) = fleet.execute(explain(&created)).await else { panic!("an explanation") };
     assert_eq!(explained.naming, Some(ConvoyNaming::Explicit));
 }
@@ -160,12 +160,11 @@ async fn a_reviewed_coder_lands_after_its_reviewer_answers() {
     let (convoy, snapshot) = deliver(&fleet, CrewMix::CoderReviewer).await;
     assert_eq!(snapshot.crews_completed, 2, "{snapshot:?}");
     assert_eq!(snapshot.turns_received, 2, "the review request and its answer are delivered turns: {snapshot:?}");
-    let promises = promises(&fleet, &convoy.metadata.name, "coder", "coder").await;
-    let status = convoy.status.unwrap();
+    let promises = promises(&fleet, &convoy.launch.name, "coder", "coder").await;
     let pr = promises.iter().find(|p| p.kind == flotilla_resources::promises::PromiseKind::Pr).unwrap();
     assert_eq!(pr.id, "template/pr");
     assert_eq!(pr.state, flotilla_resources::promises::PromiseState::Kept);
-    assert!(status.crew_work.values().flat_map(|crew| crew.values()).all(|work| work.phase == CrewWorkPhase::Done));
+    assert!(convoy.crew.values().flat_map(|crew| crew.values()).all(|work| work.phase == CrewWorkPhase::Done));
 }
 
 // Behaviour: a crew keeps its own role's promises through a handoff (#3574 decision 3). A
@@ -183,7 +182,7 @@ async fn co_located_reviewed_coders_settle_their_own_promises() {
         names.push(fleet.dispatch(CrewMix::CoderReviewer, DUMMY_FULFILMENT_KIND).await);
     }
     for name in &names {
-        fleet.wait("Landed", in_phase(name, ConvoyPhase::Landed)).await;
+        fleet.wait_convoy("Landed", in_phase(name, ConvoyPhase::Landed)).await;
         // Each role's promises are its own and kept: the change request stays with the coder.
         for (role, holds_pr) in [("coder", true), ("reviewer", false)] {
             let held = promises(&fleet, name, "coder", role).await;
@@ -241,7 +240,7 @@ async fn a_crew_sees_the_convoys_other_vessels_crew() {
     let fleet = TestDaemon::builder().agent("turn_delay_ms = 600000").start().await;
     let name = fleet.dispatch(CrewMix::LongRunner, DUMMY_FULFILMENT_KIND).await;
     let session = crate::crew_terminal(&fleet, &name, "governor").await;
-    let vessels = fleet.get::<Convoy>(&name).await.expect("convoy").status.expect("status").workflow_snapshot.expect("workflow").vessels;
+    let vessels = fleet.convoy(&name).expect("convoy").workflow().vessels.clone();
     let aide = vessels.iter().find(|vessel| vessel.crew.iter().any(|crew| crew.role == "aide")).expect("the aide's vessel").name.clone();
     let governor = vessels.iter().find(|vessel| vessel.crew.iter().any(|crew| crew.role == "governor")).expect("governor's").name.clone();
     assert_ne!(aide, governor, "the aide sits in another vessel");
@@ -264,8 +263,8 @@ async fn an_environment_that_fails_to_realise_fails_its_convoy() {
     let fleet = TestDaemon::builder().environment("failure_rate = 1.0").start().await;
     let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     fleet
-        .wait("Failed, with its reason", |found: &ResourceObject<Convoy>| {
-            in_phase(&name, ConvoyPhase::Failed)(found) && found.status.as_ref().is_some_and(|status| status.message.is_some())
+        .wait_convoy("Failed, with its reason", |found: &ConvoyRead| {
+            in_phase(&name, ConvoyPhase::Failed)(found) && found.message().is_some()
         })
         .await;
     assert_eq!(fleet.counts().sessions_launched, 0);
@@ -295,16 +294,16 @@ async fn a_failing_crew_proposes_failure_and_its_supervisor_fails_the_convoy() {
     let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     // The crew publishes its stall before the script records its failure. Wait for
     // accounting before supervision can tear down the crew session.
-    fleet.wait("failure accounting", |_: &ResourceObject<Convoy>| fleet.counts().crews_failed > 0).await;
+    fleet.wait_convoy("failure accounting", |_: &ConvoyRead| fleet.counts().crews_failed > 0).await;
     assert_eq!(fleet.counts().crews_failed, 1);
-    fleet.wait("a supervisable stall", stalled(&name)).await;
+    fleet.wait_convoy("a supervisable stall", stalled(&name)).await;
     let failed = fleet.execute(supervise(&name, CrewSupervisionAction::Fail)).await;
     assert!(!matches!(failed, CommandValue::Error { .. }), "{failed:?}");
-    let crew_failed = |status: &ConvoyStatus| status.crew_work["coder"]["coder"].phase == CrewWorkPhase::Failed;
-    fleet.wait("coder Failed", convoy(&name, crew_failed)).await;
+    let crew_failed = |status: &ConvoyRead| status.crew["coder"]["coder"].phase == CrewWorkPhase::Failed;
+    fleet.wait_convoy("coder Failed", convoy(&name, crew_failed)).await;
     // A supervisor's failure decision ends the convoy, not just the crew.
-    let ended = fleet.wait("Failed", in_phase(&name, ConvoyPhase::Failed)).await;
-    assert!(ended.status.as_ref().expect("status").stalled.is_none(), "terminal convoys have no stall");
+    let ended = fleet.wait_convoy("Failed", in_phase(&name, ConvoyPhase::Failed)).await;
+    assert!(ended.stalled().is_none(), "terminal convoys have no stall");
 }
 
 #[tokio::test(start_paused = true)]
@@ -313,12 +312,12 @@ async fn a_stalled_crew_resumes_on_supervision_and_lands() {
     let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     // The crew publishes its stall before recording accounting; wait for both
     // before supervision resumes the script.
-    fleet.wait("stall accounting", |_: &ResourceObject<Convoy>| fleet.counts().crews_stalled > 0).await;
-    fleet.wait("a supervisable stall", stalled(&name)).await;
+    fleet.wait_convoy("stall accounting", |_: &ConvoyRead| fleet.counts().crews_stalled > 0).await;
+    fleet.wait_convoy("a supervisable stall", stalled(&name)).await;
     assert_eq!(fleet.counts().crews_stalled, 1);
     let resumed = fleet.execute(supervise(&name, CrewSupervisionAction::Resume)).await;
     assert!(!matches!(resumed, CommandValue::Error { .. }), "{resumed:?}");
-    fleet.wait("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
+    fleet.wait_convoy("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
 }
 
 // An access delivered to a convoy's crew is removed when the convoy ends, and one delivered into
@@ -331,7 +330,7 @@ async fn access_deliveries_go_when_their_convoy_or_place_ends_and_the_convoy_ret
 
     let fleet = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
     let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    fleet.wait("a supervisable stall", stalled(&name)).await;
+    fleet.wait_convoy("a supervisable stall", stalled(&name)).await;
     let launch_of = flotilla_resources::convoy::launch_of(&name).to_owned();
     let environment = fleet
         .wait_row("the crew's environment", "environment", "", |row| {
@@ -375,7 +374,7 @@ async fn access_deliveries_go_when_their_convoy_or_place_ends_and_the_convoy_ret
         .execute(CommandAction::ConvoyAbandon { namespace: Some(NAMESPACE.into()), name: name.clone(), reason: "end its accesses".into() })
         .await;
     assert!(!matches!(abandoned, CommandValue::Error { .. }), "{abandoned:?}");
-    fleet.wait("Abandoned", in_phase(&name, ConvoyPhase::Abandoned)).await;
+    fleet.wait_convoy("Abandoned", in_phase(&name, ConvoyPhase::Abandoned)).await;
     fleet.wait_gone::<AccessDelivery>("to-the-crew").await;
     fleet.wait_gone::<AccessDelivery>("into-the-environment").await;
     retired(&fleet, &name).await;
@@ -390,7 +389,7 @@ async fn access_deliveries_go_when_their_convoy_or_place_ends_and_the_convoy_ret
 async fn a_crew_reaches_the_daemon_through_its_vessels_forward() {
     let fleet = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
     let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    fleet.wait("a supervisable stall", stalled(&name)).await;
+    fleet.wait_convoy("a supervisable stall", stalled(&name)).await;
     let session = crate::crew_terminal(&fleet, &name, "coder").await;
     // The stalled crew's turn stopped: its Stop hook reports it idle.
     fleet
@@ -427,7 +426,7 @@ async fn a_crew_reaches_the_daemon_through_its_vessels_forward() {
 
     let resumed = fleet.execute(supervise(&name, CrewSupervisionAction::Resume)).await;
     assert!(!matches!(resumed, CommandValue::Error { .. }), "{resumed:?}");
-    fleet.wait("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
+    fleet.wait_convoy("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
     let ledgers = fleet.list::<flotilla_resources::Artifact>().await;
     assert!(
         ledgers.iter().any(|artifact| artifact.spec.kind == "decision-ledger"
@@ -453,13 +452,13 @@ async fn a_finished_long_runner_handles_a_late_handoff_and_lands() {
     same_vessel.roles[1].needs = needs;
     fleet.apply::<WorkflowTemplate>(CrewMix::LongRunner.workflow_name(), same_vessel).await;
     let name = fleet.dispatch(CrewMix::LongRunner, DUMMY_FULFILMENT_KIND).await;
-    let ready = |status: &ConvoyStatus| {
-        status.crew_work.get("governor").is_some_and(|crew| {
+    let ready = |status: &ConvoyRead| {
+        status.crew.get("governor").is_some_and(|crew| {
             crew.get("governor").is_some_and(|work| work.phase == CrewWorkPhase::Done)
                 && crew.get("aide").is_some_and(|work| work.phase == CrewWorkPhase::Pending)
         })
     };
-    fleet.wait("finished governor and available aide", convoy(&name, ready)).await;
+    fleet.wait_convoy("finished governor and available aide", convoy(&name, ready)).await;
     let session = crate::crew_terminal(&fleet, &name, "governor").await;
     let context = flotilla_protocol::query::CrewCommandContext {
         namespace: Some(NAMESPACE.into()),
@@ -483,12 +482,9 @@ async fn a_finished_long_runner_handles_a_late_handoff_and_lands() {
     // derived Done. Keep this legacy handoff fixture's explicit operator override.
     let completed = fleet.execute(CommandAction::CrewComplete { context, message: None, disposition: None }).await;
     assert_eq!(completed, CommandValue::Ok);
-    let landed = fleet.wait("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
+    let landed = fleet.wait_convoy("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
     assert_eq!(fleet.counts().turns_received, before.turns_received + 1, "the reopened governor receives the handoff turn");
-    assert_eq!(
-        landed.status.expect("status").crew_work["governor"]["governor"].completion_authority,
-        flotilla_resources::WorkCompletionAuthority::Promises
-    );
+    assert_eq!(landed.crew["governor"]["governor"].completion_authority, flotilla_resources::WorkCompletionAuthority::Promises);
 }
 
 // The supervisor is eagerly launched with no claim, waits for a delivered
@@ -543,7 +539,7 @@ async fn a_missing_fleet_designation_waits_and_delivery_resumes_when_it_arrives(
         people: Vec::new(),
     };
     fleet.apply::<FleetDesignation>(FLEET_DESIGNATION_NAME, designation).await;
-    fleet.wait("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
+    fleet.wait_convoy("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
     fleet
         .wait("health clearing the wait", |host: &ResourceObject<Host>| {
             host.status.as_ref().is_some_and(|status| status.conditions.iter().all(|c| c.condition_type != "Message/FleetDesignation"))
@@ -574,7 +570,7 @@ async fn an_operators_ruling_reaches_the_crew_from_the_projects_operator() {
 async fn operator_turn_scenario(noted: bool) {
     let fleet = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
     let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    fleet.wait("a supervisable stall", stalled(&name)).await;
+    fleet.wait_convoy("a supervisable stall", stalled(&name)).await;
     let turns = fleet.counts().turns_received;
     let sent = if noted {
         fleet
@@ -592,7 +588,7 @@ async fn operator_turn_scenario(noted: bool) {
         fleet.execute(supervise(&name, CrewSupervisionAction::Resume)).await
     };
     assert!(!matches!(sent, CommandValue::Error { .. }), "{sent:?}");
-    fleet.wait("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
+    fleet.wait_convoy("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
     assert_eq!(fleet.counts().turns_received, turns + 1, "the operator's turn reached the crew");
 }
 
@@ -608,9 +604,9 @@ async fn an_operator_resumes_and_abandons_convoys_through_their_verbs() {
     let fleet = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
     let resumed = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     let abandoned = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    let subject = |convoy: &ResourceObject<Convoy>| format!("project:{}/convoy:{}", convoy.spec.project_ref, convoy.spec.role);
-    let to_resume = subject(&fleet.wait("a supervisable stall", stalled(&resumed)).await);
-    let to_abandon = subject(&fleet.wait("a supervisable stall", stalled(&abandoned)).await);
+    let subject = |convoy: &ConvoyRead| format!("project:{}/convoy:{}", convoy.launch.project, convoy.role());
+    let to_resume = subject(&fleet.wait_convoy("a supervisable stall", stalled(&resumed)).await);
+    let to_abandon = subject(&fleet.wait_convoy("a supervisable stall", stalled(&abandoned)).await);
     let directory = tempfile::Builder::new().prefix("fv-").tempdir_in("/tmp").expect("socket directory");
     let socket = directory.path().join("flotilla.sock");
     let _serving = fleet.serve_socket(&socket);
@@ -628,7 +624,7 @@ async fn an_operator_resumes_and_abandons_convoys_through_their_verbs() {
     assert_eq!((status, &answer["outcomes"][0]["status"]), (200, &serde_json::json!("done")), "convoy.resume: {answer}");
     let told = &answer["outcomes"][0]["result"]["kind"];
     assert!(told == "convoy_brief_delivered" || told == "convoy_brief_queued", "convoy.resume says what became of the prompt: {answer}");
-    fleet.wait("Landed", in_phase(&resumed, ConvoyPhase::Landed)).await;
+    fleet.wait_convoy("Landed", in_phase(&resumed, ConvoyPhase::Landed)).await;
     assert_eq!(fleet.counts().turns_received, turns + 1, "the operator's turn reached the crew");
 
     let (status, answer) = flotilla_daemon_testkit::front_door::invoke_verb(
@@ -639,12 +635,12 @@ async fn an_operator_resumes_and_abandons_convoys_through_their_verbs() {
     )
     .await;
     assert_eq!((status, &answer["outcomes"][0]["status"]), (200, &serde_json::json!("done")), "convoy.abandon: {answer}");
-    fleet.wait("Abandoned", in_phase(&abandoned, ConvoyPhase::Abandoned)).await;
+    fleet.wait_convoy("Abandoned", in_phase(&abandoned, ConvoyPhase::Abandoned)).await;
 }
 
 /// The convoys of the `task` workflow the fleet holds.
-async fn task_convoys(fleet: &TestDaemon) -> Vec<ResourceObject<Convoy>> {
-    fleet.list::<Convoy>().await.into_iter().filter(|convoy| convoy.spec.workflow_ref == flotilla_resources::TASK_WORKFLOW).collect()
+async fn task_convoys(fleet: &TestDaemon) -> Vec<ConvoyRead> {
+    fleet.convoys().into_iter().filter(|convoy| convoy.launch.workflow_ref == flotilla_resources::TASK_WORKFLOW).collect()
 }
 
 // Behaviour (#4968): a start through `convoy.start` with only a brief (and the fleet's one harness) admits a `task` convoy, whose
@@ -671,8 +667,8 @@ async fn a_start_with_only_a_brief_lands_its_task_on_the_report() {
     let address = answer["outcomes"][0]["result"]["convoy"].as_str().expect("the convoy's address").to_owned();
     assert!(address.starts_with(&format!("{project}/convoy:")), "{address}");
     let [convoy] = task_convoys(&fleet).await.try_into().expect("one task convoy");
-    let landed = fleet.wait("Landed", in_phase(&convoy.metadata.name, ConvoyPhase::Landed)).await;
-    let promises = promises(&fleet, &landed.metadata.name, "work", "worker").await;
+    let landed = fleet.wait_convoy("Landed", in_phase(&convoy.launch.name, ConvoyPhase::Landed)).await;
+    let promises = promises(&fleet, &landed.launch.name, "work", "worker").await;
     let kinds: Vec<_> = promises.iter().map(|promise| (promise.kind, promise.state)).collect();
     assert_eq!(kinds, [(flotilla_resources::promises::PromiseKind::Report, flotilla_resources::promises::PromiseState::Kept)]);
     assert_eq!(fleet.counts().change_requests_opened, 0, "a task opens no PR");
@@ -712,7 +708,7 @@ async fn a_start_needing_what_no_candidate_offers_is_refused_with_its_reason() {
 async fn a_repeated_resume_invocation_delivers_one_message() {
     let mut fleet = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
     let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    fleet.wait("a supervisable stall", stalled(&name)).await;
+    fleet.wait_convoy("a supervisable stall", stalled(&name)).await;
     let turns = fleet.counts().turns_received;
     let resume = || CommandAction::ConvoyResume {
         namespace: Some(NAMESPACE.into()),
@@ -730,7 +726,7 @@ async fn a_repeated_resume_invocation_delivers_one_message() {
         let sent = fleet.execute(resume()).await;
         assert!(!matches!(sent, CommandValue::Error { .. }), "{sent:?}");
     }
-    fleet.wait("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
+    fleet.wait_convoy("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
     assert_eq!(fleet.counts().turns_received, turns + 1, "the invocation's one turn reached the crew");
 }
 
@@ -771,15 +767,13 @@ async fn a_standing_ensure_readmits_after_abandon() {
     )
     .await;
     let first = fleet
-        .wait("a first generation", |convoy: &ResourceObject<Convoy>| {
-            convoy.metadata.annotations.get(flotilla_resources::ENSURED_FROM_ANNOTATION).map(String::as_str) == Some("engine-standing")
-        })
+        .wait_convoy("a first generation", |convoy: &ConvoyRead| convoy.launch.ensured_from() == Some("engine-standing"))
         .await
-        .metadata
+        .launch
         .name;
-    let open = |status: &ConvoyStatus| !status.phase.is_terminal();
+    let open = |status: &ConvoyRead| !status.phase.is_terminal();
     // Abandon refuses a convoy still moving out of Pending.
-    fleet.wait("the first generation Active", in_phase(&first, ConvoyPhase::Active)).await;
+    fleet.wait_convoy("the first generation Active", in_phase(&first, ConvoyPhase::Active)).await;
     let abandoned = fleet
         .execute(CommandAction::ConvoyAbandon {
             namespace: Some(NAMESPACE.into()),
@@ -790,15 +784,15 @@ async fn a_standing_ensure_readmits_after_abandon() {
     assert!(!matches!(abandoned, CommandValue::Error { .. }), "{abandoned:?}");
     // The ended generation waits out its backoff.
     let second = fleet
-        .wait("a fresh generation after abandon", |next: &ResourceObject<Convoy>| {
-            ensured_from(next, "engine-standing") && next.metadata.name != first
+        .wait_convoy("a fresh generation after abandon", |next: &ConvoyRead| {
+            ensured_from(next, "engine-standing") && next.launch.name != first
         })
         .await
-        .metadata
+        .launch
         .name;
-    fleet.wait("the next generation admitted", convoy(&second, open)).await;
-    let ended = fleet.get::<Convoy>(&first).await.expect("the abandoned convoy");
-    assert_eq!(ended.status.map(|status| status.phase), Some(ConvoyPhase::Abandoned), "the abandoned convoy stays ended");
+    fleet.wait_convoy("the next generation admitted", convoy(&second, open)).await;
+    let ended = fleet.convoy(&first).expect("the abandoned convoy");
+    assert_eq!(ended.phase, ConvoyPhase::Abandoned, "the abandoned convoy stays ended");
     assert_eq!(generations_of(&fleet, "engine-standing").await.len(), 2, "one new admission, beside the abandoned convoy");
 }
 
@@ -846,9 +840,9 @@ async fn rolling_a_standing_role_relaunches_its_crew_in_the_same_convoy() {
         }
     };
     declare("rolled-workflow").await;
-    let first = fleet.wait("the role's convoy", |convoy: &ResourceObject<Convoy>| ensured_from(convoy, "rolled-governor")).await;
-    let first = first.metadata.name;
-    fleet.wait("the convoy Active", in_phase(&first, ConvoyPhase::Active)).await;
+    let first = fleet.wait_convoy("the role's convoy", |convoy: &ConvoyRead| ensured_from(convoy, "rolled-governor")).await;
+    let first = first.launch.name;
+    fleet.wait_convoy("the convoy Active", in_phase(&first, ConvoyPhase::Active)).await;
     let launched = fleet.wait_row("the crew's vessel ready", "vessels", "", crate::ready_vessel_of(&first)).await;
     let launched = text(&launched, "metadata.name").to_owned();
 
@@ -873,9 +867,9 @@ async fn finish_roll(fleet: &TestDaemon, first: &str, launched: &str) {
         })
         .await;
     let convoys = generations_of(fleet, "rolled-governor").await;
-    assert_eq!(convoys.iter().map(|convoy| convoy.metadata.name.as_str()).collect::<Vec<_>>(), [first], "the roll keeps the one convoy");
-    let status = convoys[0].status.as_ref().expect("status");
-    assert_eq!(status.phase, ConvoyPhase::Active, "{:?}", status.message);
+    assert_eq!(convoys.iter().map(|convoy| convoy.launch.name.as_str()).collect::<Vec<_>>(), [first], "the roll keeps the one convoy");
+    let status = &convoys[0];
+    assert_eq!(status.phase, ConvoyPhase::Active, "{:?}", status.message());
 }
 
 // Behaviour (#4818): a role is unique only within its project, while a repository may be a member
@@ -920,9 +914,13 @@ async fn two_projects_governors_sharing_a_repository_are_both_admitted_and_run()
     for project in ["fleet", "harbour"] {
         let ensure = format!("{project}-governor");
         let governor =
-            fleet.wait(&format!("{project}'s governor admitted"), |convoy: &ResourceObject<Convoy>| ensured_from(convoy, &ensure)).await;
-        assert_eq!(governor.spec.r#ref.as_deref(), Some(format!("{project}/governor").as_str()), "the branch names the project");
-        fleet.wait(&format!("{project}'s governor Active"), in_phase(&governor.metadata.name, ConvoyPhase::Active)).await;
+            fleet.wait_convoy(&format!("{project}'s governor admitted"), |convoy: &ConvoyRead| ensured_from(convoy, &ensure)).await;
+        assert_eq!(
+            governor.launch.admission.r#ref.as_deref(),
+            Some(format!("{project}/governor").as_str()),
+            "the branch names the project"
+        );
+        fleet.wait_convoy(&format!("{project}'s governor Active"), in_phase(&governor.launch.name, ConvoyPhase::Active)).await;
     }
     assert_eq!(fleet.counts().command_errors, 0);
 }
@@ -946,13 +944,13 @@ async fn catalog_forge_url(fleet: &TestDaemon) -> String {
 }
 
 /// The generations of the standing role ensure `ensure` declares.
-async fn generations_of(fleet: &TestDaemon, ensure: &str) -> Vec<ResourceObject<Convoy>> {
-    fleet.every::<Convoy>().await.into_iter().filter(|convoy| ensured_from(convoy, ensure)).collect()
+async fn generations_of(fleet: &TestDaemon, ensure: &str) -> Vec<ConvoyRead> {
+    fleet.every_convoy().await.into_iter().filter(|convoy| ensured_from(convoy, ensure)).collect()
 }
 
 /// Whether `convoy` is a generation of the standing role ensure `ensure` declares.
-fn ensured_from(convoy: &ResourceObject<Convoy>, ensure: &str) -> bool {
-    convoy.metadata.annotations.get(flotilla_resources::ENSURED_FROM_ANNOTATION).map(String::as_str) == Some(ensure)
+fn ensured_from(convoy: &ConvoyRead, ensure: &str) -> bool {
+    convoy.launch.ensured_from() == Some(ensure)
 }
 
 // A fixed admitted identity makes the dummy provider's seeded failure draw
@@ -967,14 +965,7 @@ async fn create_through_admission(fleet: &TestDaemon, role: &str, workflow: &str
 
 /// The record name of the convoy whose role is `role`.
 pub(crate) async fn convoy_named(fleet: &TestDaemon, role: &str) -> String {
-    fleet
-        .every::<Convoy>()
-        .await
-        .into_iter()
-        .find(|convoy| convoy.spec.role == role)
-        .unwrap_or_else(|| panic!("no convoy {role}"))
-        .metadata
-        .name
+    fleet.every_convoy().await.into_iter().find(|convoy| convoy.role() == role).unwrap_or_else(|| panic!("no convoy {role}")).launch.name
 }
 
 // A real governor must resume a stalled coder and deliver its convoy.
@@ -1010,8 +1001,8 @@ async fn supervised_coder_scenario(action: CrewSupervisionAction) {
         Some(vec![SupervisionTarget::ConvoyCrew { vessel: "governor".into(), role: "governor".into() }, SupervisionTarget::Operator]);
     fleet.apply::<WorkflowTemplate>("engine-supervised", workflow).await;
     let name = create_through_admission(&fleet, &role, "engine-supervised").await;
-    let supervised = |status: &ConvoyStatus| status.stalled.as_ref().is_some_and(|stall| stall.supervisor.is_some());
-    fleet.wait("crew-supervised stall", convoy(&name, supervised)).await;
+    let supervised = |status: &ConvoyRead| status.stalled().as_ref().is_some_and(|stall| stall.supervisor.is_some());
+    fleet.wait_convoy("crew-supervised stall", convoy(&name, supervised)).await;
     let supervisor = crate::crew_terminal(&fleet, &name, "governor").await;
     let actor = text(&supervisor, "resource.name").to_owned();
     let mut ruling = supervise(&name, action);
@@ -1020,7 +1011,7 @@ async fn supervised_coder_scenario(action: CrewSupervisionAction) {
     }
     assert_eq!(fleet.execute(ruling).await, CommandValue::Ok, "the named crew supervisor can rule");
     let phase = if action == CrewSupervisionAction::Resume { ConvoyPhase::Landed } else { ConvoyPhase::Failed };
-    fleet.wait("the ruling's outcome", in_phase(&name, phase)).await;
+    fleet.wait_convoy("the ruling's outcome", in_phase(&name, phase)).await;
 }
 
 // Behaviour: the load fleet's standing governor, kept by its ConvoyEnsure, receives a stalled
@@ -1045,19 +1036,19 @@ async fn the_standing_governor_resumes_a_stalled_coder() {
         assert!(matches!(applied, CommandValue::ResourceObject(_)), "apply {kind} {name}: {applied:?}");
     }
     let governor = fleet
-        .wait("the standing governor's generation", |convoy: &ResourceObject<Convoy>| {
-            convoy.metadata.annotations.get(flotilla_resources::ENSURED_FROM_ANNOTATION).map(String::as_str) == Some(catalog::GOVERNOR_ROLE)
+        .wait_convoy("the standing governor's generation", |convoy: &ConvoyRead| {
+            convoy.launch.ensured_from() == Some(catalog::GOVERNOR_ROLE)
         })
         .await
-        .metadata
+        .launch
         .name;
-    fleet.wait("the governor Active", in_phase(&governor, ConvoyPhase::Active)).await;
+    fleet.wait_convoy("the governor Active", in_phase(&governor, ConvoyPhase::Active)).await;
     let name = create_through_admission(&fleet, &role, CrewMix::Coder.workflow_name()).await;
-    let governed = |status: &ConvoyStatus| {
-        status.stalls.iter().filter_map(|stall| stall.supervisor.as_ref()).any(|supervisor| supervisor.convoy == governor)
+    let governed = |status: &ConvoyRead| {
+        status.notes.stalls.iter().filter_map(|stall| stall.supervisor.as_ref()).any(|supervisor| supervisor.convoy == governor)
     };
-    fleet.wait("a stall the governor supervises", convoy(&name, governed)).await;
-    fleet.wait("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
+    fleet.wait_convoy("a stall the governor supervises", convoy(&name, governed)).await;
+    fleet.wait_convoy("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
     assert_eq!(fleet.counts().crews_stalled, 1, "only the coder stalled");
     assert_eq!(fleet.counts().command_errors, 0);
 }
@@ -1076,14 +1067,14 @@ async fn a_standing_roles_environment_takes_a_docker_safe_name() {
         assert!(matches!(applied, CommandValue::ResourceObject(_)), "apply {kind} {name}: {applied:?}");
     }
     let governor = fleet
-        .wait("the standing governor's generation", |convoy: &ResourceObject<Convoy>| {
-            convoy.metadata.annotations.get(flotilla_resources::ENSURED_FROM_ANNOTATION).map(String::as_str) == Some(catalog::GOVERNOR_ROLE)
+        .wait_convoy("the standing governor's generation", |convoy: &ConvoyRead| {
+            convoy.launch.ensured_from() == Some(catalog::GOVERNOR_ROLE)
         })
         .await
-        .metadata
+        .launch
         .name;
     assert!(governor.contains(':') && governor.contains('/'), "a standing launch is named in address form: {governor}");
-    fleet.wait("the governor Active", in_phase(&governor, ConvoyPhase::Active)).await;
+    fleet.wait_convoy("the governor Active", in_phase(&governor, ConvoyPhase::Active)).await;
     fleet
         .wait_row("the governor's vessel's environment", "environment", "", |row| {
             row["resource.name"].as_str().is_some_and(|name| name.contains("governor"))
@@ -1108,14 +1099,14 @@ async fn a_daemon_restart_restores_an_active_convoy_and_lands() {
     let fleet = TestDaemon::builder().agent("turn_delay_ms = 3000").settings("host_name = \"restart-proof\"\n").start().await;
     let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     let before = fleet
-        .wait("a launched coder before its first submission", |found: &ResourceObject<Convoy>| {
-            found.metadata.name == name && fleet.counts().sessions_launched == 1
+        .wait_convoy("a launched coder before its first submission", |found: &ConvoyRead| {
+            found.launch.name == name && fleet.counts().sessions_launched == 1
         })
         .await;
     let fleet = fleet.restart().await;
-    let restored = fleet.get::<Convoy>(&name).await.expect("restored convoy");
-    assert_eq!(restored.spec, before.spec, "the convoy's promises and seats survive restart");
-    fleet.wait("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
+    let restored = fleet.convoy(&name).expect("restored convoy");
+    assert_eq!(restored.launch, before.launch, "the convoy's promises and seats survive restart");
+    fleet.wait_convoy("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
     assert_eq!(fleet.counts().sessions_launched, 1, "the surviving process is adopted");
 }
 
@@ -1141,7 +1132,7 @@ async fn abandoned_with_its_change_request_open(fleet: &TestDaemon) -> String {
         .execute(CommandAction::ConvoyAbandon { namespace: Some(NAMESPACE.into()), name: name.clone(), reason: "end it".into() })
         .await;
     assert!(!matches!(abandoned, CommandValue::Error { .. }), "{abandoned:?}");
-    fleet.wait("Abandoned", in_phase(&name, ConvoyPhase::Abandoned)).await;
+    fleet.wait_convoy("Abandoned", in_phase(&name, ConvoyPhase::Abandoned)).await;
     name
 }
 
@@ -1152,19 +1143,17 @@ async fn with_its_change_request_submitted(fleet: &TestDaemon) -> String {
     name
 }
 
-/// Waits until convoy `name`'s coder has submitted its change request.
+/// Waits until convoy `name`'s coder has submitted its change request and it is linked, which the
+/// submission writes second: a convoy ended between the two never links it.
 async fn change_request_submitted(fleet: &TestDaemon, name: &str) {
     use flotilla_resources::promises::{PromiseKind, PromiseState};
 
-    let submitted = |status: &ConvoyStatus| {
-        status
-            .promises
-            .values()
-            .flat_map(BTreeMap::values)
-            .flatten()
-            .any(|promise| promise.kind == PromiseKind::Pr && promise.state == PromiseState::Submitted)
+    let submitted = |status: &ConvoyRead| {
+        let mut promises = status.launch.promises.values().flat_map(BTreeMap::values).flatten();
+        promises.any(|promise| promise.kind == PromiseKind::Pr && promise.state == PromiseState::Submitted)
+            && !status.launch.subjects.is_empty()
     };
-    fleet.wait("the coder's change request submitted", convoy(name, submitted)).await;
+    fleet.wait_convoy("the coder's change request submitted", convoy(name, submitted)).await;
 }
 
 /// Waits until convoy `name` has retired.
@@ -1179,7 +1168,7 @@ async fn an_ended_session_that_nothing_holds_retires() {
     let fleet = TestDaemon::builder().start().await;
     let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     let session = field(&session_of(&fleet, &name, "coder").await, "resource.name").expect("its name");
-    fleet.wait("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
+    fleet.wait_convoy("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
     fleet.wait_logged("agent_session", &session, "Retired").await;
     let fleet = fleet.restart().await;
     fleet.wait_logged("agent_session", &session, "Retired").await;
@@ -1218,8 +1207,8 @@ async fn a_retired_convoy_leaves_the_described_tables_and_their_watches() {
     let listed = |rows: Vec<flotilla_protocol::table::Row>| rows.iter().any(|row| field(row, "resource.name").as_deref() == Some(&name));
     assert!(!listed(fleet.rows("convoy", "").await), "a retired convoy is not listed");
     assert!(!listed(fleet.rows("convoy_subjects", "").await), "nor are its subjects");
-    let read = fleet.get::<Convoy>(&name).await.expect("a retired convoy reads by name");
-    assert_eq!(read.status.expect("status").phase, ConvoyPhase::Abandoned);
+    let read = fleet.convoy(&name).expect("a retired convoy reads by name");
+    assert_eq!(read.phase, ConvoyPhase::Abandoned);
     let explain = CommandAction::QueryExplainConvoy { namespace: Some(NAMESPACE.into()), name: name.clone() };
     assert!(matches!(fleet.execute(explain).await, CommandValue::ConvoyExplanation(_)), "and explains");
 }
@@ -1289,8 +1278,8 @@ async fn a_session_with_an_unresolved_message_retires_once_it_is_resolved() {
         Some(vec![SupervisionTarget::ConvoyCrew { vessel: "governor".into(), role: "governor".into() }, SupervisionTarget::Operator]);
     fleet.apply::<WorkflowTemplate>("retiring-supervised", workflow).await;
     let name = create_through_admission(&fleet, &role, "retiring-supervised").await;
-    let supervised = |status: &ConvoyStatus| status.stalled.as_ref().is_some_and(|stall| stall.supervisor.is_some());
-    fleet.wait("crew-supervised stall", convoy(&name, supervised)).await;
+    let supervised = |status: &ConvoyRead| status.stalled().as_ref().is_some_and(|stall| stall.supervisor.is_some());
+    fleet.wait_convoy("crew-supervised stall", convoy(&name, supervised)).await;
     let open = |row: &flotilla_protocol::table::Row| field(row, "state").as_deref() == Some("Open");
     let awaited =
         field(&fleet.wait_row("the stall awaits its governor", "awaiting_reply", "", open).await, "resource.name").expect("its name");
@@ -1388,7 +1377,7 @@ async fn released_after_a_restart(failed: bool) {
     let name = if failed {
         let name = create_through_admission(&fleet, &role, CrewMix::CoderReviewer.workflow_name()).await;
         change_request_submitted(&fleet, &name).await;
-        fleet.wait("the reviewer's stall", stalled(&name)).await;
+        fleet.wait_convoy("the reviewer's stall", stalled(&name)).await;
         let fail = CommandAction::CrewSupervise {
             namespace: Some(NAMESPACE.into()),
             convoy: name.clone(),
@@ -1399,7 +1388,7 @@ async fn released_after_a_restart(failed: bool) {
             actor_crew_id: None,
         };
         assert_eq!(fleet.execute(fail).await, CommandValue::Ok);
-        fleet.wait("Failed", in_phase(&name, ConvoyPhase::Failed)).await;
+        fleet.wait_convoy("Failed", in_phase(&name, ConvoyPhase::Failed)).await;
         name
     } else {
         abandoned_with_its_change_request_open(&fleet).await
@@ -1451,7 +1440,7 @@ async fn a_long_runner_exchange_survives_a_daemon_restart() {
         })
         .await;
     let fleet = fleet.restart().await;
-    fleet.wait("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
+    fleet.wait_convoy("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
     let counts = fleet.counts();
     assert_eq!(counts.command_errors, 0, "{counts:?}: {:?}", fleet.command_error_samples());
 }
@@ -1504,7 +1493,7 @@ async fn a_coder_relaunched_after_its_change_request_is_kept_does_not_deliver_it
     tokio::time::timeout(Duration::from_secs(600), kept).await.expect("the coder's change request is kept");
     assert_eq!(fleet.counts().crews_completed, 0, "the review is not yet answered: {:?}", fleet.counts());
     assert!(fleet.end_crew(&name, "coder"), "the coder's process ends");
-    fleet.wait("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
+    fleet.wait_convoy("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
     let counts = fleet.counts();
     assert_eq!(
         (counts.change_requests_opened, counts.sessions_launched, counts.turns_received),
@@ -1528,18 +1517,15 @@ async fn refused_submissions_are_retried_and_each_turn_lands_once() {
 
 async fn mid_review(fleet: &TestDaemon, name: &str) {
     fleet
-        .wait("the coder's change request, before the review is answered", |found: &ResourceObject<Convoy>| {
+        .wait_convoy("the coder's change request, before the review is answered", |found: &ConvoyRead| {
             let counts = fleet.counts();
-            found.metadata.name == name
-                && counts.change_requests_opened == 1
-                && counts.sessions_launched == 2
-                && counts.crews_completed == 0
+            found.launch.name == name && counts.change_requests_opened == 1 && counts.sessions_launched == 2 && counts.crews_completed == 0
         })
         .await;
 }
 
 async fn acted_on_each_turn_once(fleet: &TestDaemon, name: &str) {
-    fleet.wait("Landed", in_phase(name, ConvoyPhase::Landed)).await;
+    fleet.wait_convoy("Landed", in_phase(name, ConvoyPhase::Landed)).await;
     let counts = fleet.counts();
     assert_eq!((counts.change_requests_opened, counts.sessions_launched, counts.turns_received), (1, 2, 2), "{counts:?}");
     assert_eq!(counts.command_errors, 0, "{counts:?}: {:?}", fleet.command_error_samples());
@@ -1606,8 +1592,8 @@ async fn a_failing_standing_crew_relaunches_in_its_convoy_until_held_and_resumes
     apply_annotated::<ConvoyEnsure>(&fleet, "quartermaster", &annotations, ensure).await;
 
     let convoys = || generations_of(&fleet, "quartermaster");
-    let convoy = fleet.wait("the role's convoy", |convoy: &ResourceObject<Convoy>| ensured_from(convoy, "quartermaster")).await;
-    let convoy = convoy.metadata.name;
+    let convoy = fleet.wait_convoy("the role's convoy", |convoy: &ConvoyRead| ensured_from(convoy, "quartermaster")).await;
+    let convoy = convoy.launch.name;
     // Each failed launch waits out its backoff, then relaunches in the convoy.
     let held = |set: &flotilla_protocol::ResultSet| {
         set.rows
@@ -1621,7 +1607,7 @@ async fn a_failing_standing_crew_relaunches_in_its_convoy_until_held_and_resumes
     assert_eq!((role.strikes, role.convoy_ref.as_deref()), (3, Some(convoy.as_str())), "three failed launches hold the role on its convoy");
     let held_convoys = convoys().await;
     assert_eq!(held_convoys.len(), 1, "the role keeps one convoy");
-    assert!(held_convoys[0].status.as_ref().is_some_and(|status| !status.phase.is_terminal()), "the held convoy stays open");
+    assert!(!held_convoys[0].is_over(), "the held convoy stays open");
     let explain = CommandAction::QueryExplainConvoy { namespace: Some(NAMESPACE.into()), name: convoy.clone() };
     let CommandValue::ConvoyExplanation(explained) = fleet.execute(explain.clone()).await else { panic!("an explanation") };
     let why: Vec<&str> = explained.launches.iter().map(|launch| launch.why.as_str()).collect();
@@ -1675,9 +1661,8 @@ async fn a_failing_standing_crew_relaunches_in_its_convoy_until_held_and_resumes
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
     fleet
-        .wait("the resumed crew running", |convoy: &ResourceObject<Convoy>| {
-            convoy.metadata.name == held_convoys[0].metadata.name
-                && convoy.status.as_ref().is_some_and(|status| status.phase == ConvoyPhase::Active)
+        .wait_convoy("the resumed crew running", |convoy: &ConvoyRead| {
+            convoy.launch.name == held_convoys[0].launch.name && convoy.phase == ConvoyPhase::Active
         })
         .await;
     assert_eq!(convoys().await.len(), 1, "resumed, the role still keeps one convoy");
@@ -1736,7 +1721,7 @@ async fn stall_in_person_inbox(fleet: &TestDaemon, name: &str) -> flotilla_proto
         if let Some(item) = listing.items.into_iter().find(|item| item.sender == "fleet:lab/role:stall-judge" && item.body.contains(name)) {
             return item;
         }
-        let stall = fleet.get::<Convoy>(name).await.and_then(|convoy| convoy.status).and_then(|status| status.stalled);
+        let stall = fleet.convoy(name).and_then(|convoy| convoy.stalled().cloned());
         assert!(tokio::time::Instant::now() < deadline, "the stall never reached the operator: {stall:?}");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -1750,12 +1735,12 @@ async fn stall_in_person_inbox(fleet: &TestDaemon, name: &str) -> flotilla_proto
 async fn a_stall_ending_at_a_person_who_holds_no_project_role_reaches_their_own_inbox() {
     let fleet = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
     let name = stalling_convoy_in(&fleet, "unheld", &[], "to-the-person").await;
-    fleet.wait("a stall", stalled(&name)).await;
+    fleet.wait_convoy("a stall", stalled(&name)).await;
 
     let item = stall_in_person_inbox(&fleet, &name).await;
     assert_eq!(item.inbox, "fleet:lab/role:operator", "{item:?}");
     assert!(item.body.contains("Evidence: dummy crew stalled at its configured rate"), "the stall's evidence: {item:?}");
-    let stall = fleet.get::<Convoy>(&name).await.and_then(|convoy| convoy.status).and_then(|status| status.stalled);
+    let stall = fleet.convoy(&name).and_then(|convoy| convoy.stalled().cloned());
     let stall = stall.expect("still stalled");
     assert!(!stall.evidence.contains("delivery failed"), "{stall:?}");
     // The person acts on it there: acknowledged, it waits no more.
@@ -1774,12 +1759,12 @@ async fn a_stall_ending_at_a_person_who_holds_no_project_role_reaches_their_own_
 async fn a_stall_ending_at_a_person_reaches_the_role_their_charter_declares() {
     let fleet = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
     let name = stalling_convoy_in(&fleet, "held", &["owner"], "to-the-owner").await;
-    fleet.wait("a stall", stalled(&name)).await;
+    fleet.wait_convoy("a stall", stalled(&name)).await;
 
     let item = stall_in_person_inbox(&fleet, &name).await;
     assert_eq!(item.inbox, "project:held/role:owner", "{item:?}");
     assert!(item.body.contains("Evidence: dummy crew stalled at its configured rate"), "the stall's evidence: {item:?}");
-    let stall = fleet.get::<Convoy>(&name).await.and_then(|convoy| convoy.status).and_then(|status| status.stalled);
+    let stall = fleet.convoy(&name).and_then(|convoy| convoy.stalled().cloned());
     assert!(!stall.expect("still stalled").evidence.contains("delivery failed"));
 }
 
@@ -1790,7 +1775,7 @@ async fn a_lone_coder_realises_its_resources_and_delivers() {
     let fleet = TestDaemon::builder().start().await;
     let (_, landed) = deliver(&fleet, CrewMix::Coder).await;
     assert_eq!((landed.environments_provisioned, landed.sessions_launched, landed.crews_completed), (1, 1, 1), "{landed:?}");
-    fleet.wait("the environment torn down", |_: &ResourceObject<Convoy>| fleet.counts().live_environments == 0).await;
+    fleet.wait_convoy("the environment torn down", |_: &ConvoyRead| fleet.counts().live_environments == 0).await;
     assert_eq!(fleet.counts().environments_destroyed, 1);
 }
 
@@ -1799,7 +1784,7 @@ async fn a_lone_coder_realises_its_resources_and_delivers() {
 async fn an_unrealised_environment_records_failure_without_a_terminal() {
     let fleet = TestDaemon::builder().environment("failure_rate = 1.0").start().await;
     let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    fleet.wait("Failed", in_phase(&name, ConvoyPhase::Failed)).await;
+    fleet.wait_convoy("Failed", in_phase(&name, ConvoyPhase::Failed)).await;
     assert!(fleet.rows("terminal_session", "").await.is_empty(), "no terminal launches");
     assert_eq!(fleet.counts().sessions_launched, 0);
 }
@@ -1845,7 +1830,7 @@ async fn input_needed_and_declaration_refusals_are_read_from_their_records() {
 
     let fleet = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
     let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    fleet.wait("a stall", stalled(&name)).await;
+    fleet.wait_convoy("a stall", stalled(&name)).await;
     // The stalled crew's hook reports it idle; the person's input is asked after that.
     let session = crate::crew_terminal(&fleet, &name, "coder").await;
     fleet
@@ -1987,7 +1972,7 @@ macro_rules! replication_kinds {
 
 // Each kind the stalled crew and the fixtures make. Not here, as no stalled dummy crew makes
 // them: AccountBinding and AccountProvision (written only by the account controllers) and
-// ManifestRoot (only by a home's manifest reconciler); nor Vessel, TerminalSession, Clone,
+// ManifestRoot (only by a home's manifest reconciler); nor Convoy, Vessel, TerminalSession, Clone,
 // Environment, Checkout and ImageBuild, which the resource commands no longer serve: they are the engine's tables (#5086). Message's, Vessel's and TerminalSession's log following
 // is engine_only's; a build demanded at another home is provisioning's
 // `a_build_demanded_at_another_home_is_built_and_read_at_its_builder`.
@@ -1995,7 +1980,6 @@ replication_kinds!(
     AccessDelivery,
     Artifact,
     ChangeRequest,
-    Convoy,
     ConvoyEnsure,
     CredentialGrant,
     CredentialSpec,
@@ -2074,7 +2058,7 @@ async fn two_daemons_replicate_every_kind() {
     // A stalled crew keeps its vessel, environment, checkout, session and messages.
     let (stalled_a, stalled_b) =
         tokio::join!(a.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND), b.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND));
-    tokio::join!(a.wait("a stall", stalled(&stalled_a)), b.wait("a stall", stalled(&stalled_b)));
+    tokio::join!(a.wait_convoy("a stall", stalled(&stalled_a)), b.wait_convoy("a stall", stalled(&stalled_b)));
     apply_transport_fixtures(&a, "engine-a").await;
     apply_transport_fixtures(&b, "engine-b").await;
     let (before_a, before_b) = tokio::join!(inventories(&a), inventories(&b));
@@ -2141,16 +2125,16 @@ async fn a_coder_waiting_on_its_checks_gets_a_turn_when_they_settle(fail_rate: f
     fleet.apply::<WorkflowTemplate>("shepherding-coder", workflow).await;
     let name = create_through_admission(&fleet, "shepherding-coder-0", "shepherding-coder").await;
 
-    let escalated = |status: &ConvoyStatus| {
-        status.stalls.about(Some(("coder", "coder"))).is_some_and(|stall| stall.rung != flotilla_resources::StallRung::Nudge)
-            && !status.turn_deliveries.contains_key(CHECKS_RULE)
+    let escalated = |status: &ConvoyRead| {
+        status.notes.stalls.about(Some(("coder", "coder"))).is_some_and(|stall| stall.rung != flotilla_resources::StallRung::Nudge)
+            && !status.notes.turn_deliveries.contains_key(CHECKS_RULE)
     };
-    fleet.wait("the idle coder's stall escalated before its checks settle", convoy(&name, escalated)).await;
+    fleet.wait_convoy("the idle coder's stall escalated before its checks settle", convoy(&name, escalated)).await;
     let suffix = format!("@{settled}");
     let delivered = |turns: usize| {
         let suffix = suffix.clone();
-        move |status: &ConvoyStatus| {
-            status.turn_deliveries.get(CHECKS_RULE).is_some_and(|delivery| {
+        move |status: &ConvoyRead| {
+            status.notes.turn_deliveries.get(CHECKS_RULE).is_some_and(|delivery| {
                 let new_turns = delivery.episodes.iter().filter(|episode| {
                     episode.subject_revision.contains(&suffix)
                         && matches!(episode.outcome, flotilla_resources::TurnDeliveryOutcome::MessageAccepted { new_turn: true, .. })
@@ -2159,13 +2143,13 @@ async fn a_coder_waiting_on_its_checks_gets_a_turn_when_they_settle(fail_rate: f
             })
         }
     };
-    fleet.wait("the checks turn", convoy(&name, delivered(1))).await;
+    fleet.wait_convoy("the checks turn", convoy(&name, delivered(1))).await;
     for rerun in 1..=reruns {
         assert!(fleet.rerun_checks(&name, "coder"), "the coder's change request is on the dummy forge");
-        fleet.wait("the re-run's checks turn", convoy(&name, delivered(1 + rerun))).await;
+        fleet.wait_convoy("the re-run's checks turn", convoy(&name, delivered(1 + rerun))).await;
     }
-    let answered = |_: &ResourceObject<Convoy>| fleet.counts().crews_completed == 1;
-    fleet.wait("the coder acting on its checks turn", answered).await;
+    let answered = |_: &ConvoyRead| fleet.counts().crews_completed == 1;
+    fleet.wait_convoy("the coder acting on its checks turn", answered).await;
     fleet
 }
 
@@ -2192,7 +2176,7 @@ async fn coder_holding_its_pr(fleet: &TestDaemon) -> String {
     workflow.stall_nudges.insert("coder/coder".into(), ladder);
     fleet.apply::<WorkflowTemplate>("holding-coder", workflow).await;
     let name = create_through_admission(fleet, ROLE, "holding-coder").await;
-    fleet.wait("the coder's PR", |_: &ResourceObject<Convoy>| fleet.counts().change_requests_opened == 1).await;
+    fleet.wait_convoy("the coder's PR", |_: &ConvoyRead| fleet.counts().change_requests_opened == 1).await;
     name
 }
 
@@ -2200,8 +2184,8 @@ async fn coder_holding_its_pr(fleet: &TestDaemon) -> String {
 /// request: longer than the harness's own wait.
 const BRANCH_LOOKUP_INTERVAL: Duration = Duration::from_secs(15 * 60);
 
-fn produces_a_change_request(status: &ConvoyStatus) -> bool {
-    status.subjects.iter().any(|entry| entry.subject.kind == flotilla_protocol::SubjectKind::ChangeRequest)
+fn produces_a_change_request(status: &ConvoyRead) -> bool {
+    status.launch.subjects.iter().any(|entry| entry.subject.kind == flotilla_protocol::SubjectKind::ChangeRequest)
 }
 
 // Behaviour (#5193): a crew's open PR is followed whether or not the crew has submitted it: the
@@ -2226,15 +2210,15 @@ async fn a_coder_holding_its_unsubmitted_pr_gets_one_turn(fail_rate: f64, settle
         .await;
     let name = coder_holding_its_pr(&fleet).await;
     tokio::time::sleep(BRANCH_LOOKUP_INTERVAL).await;
-    fleet.wait("the unsubmitted PR followed", convoy(&name, produces_a_change_request)).await;
+    fleet.wait_convoy("the unsubmitted PR followed", convoy(&name, produces_a_change_request)).await;
     assert_eq!(fleet.counts().turns_received, 0, "{settled}: nothing wakes the coder before its checks settle");
 
     tokio::time::sleep(Duration::from_secs(10 * 60)).await;
-    let woken = |_: &ResourceObject<Convoy>| fleet.counts().crews_completed == 1;
-    fleet.wait("the coder, woken, submitting its PR and finishing", woken).await;
+    let woken = |_: &ConvoyRead| fleet.counts().crews_completed == 1;
+    fleet.wait_convoy("the coder, woken, submitting its PR and finishing", woken).await;
     tokio::time::sleep(Duration::from_secs(30 * 60)).await;
-    let status = fleet.get::<Convoy>(&name).await.expect("the convoy").status.expect("its status");
-    let turns = status.turn_deliveries["checks-settled"]
+    let status = fleet.convoy(&name).expect("the convoy");
+    let turns = status.notes.turn_deliveries["checks-settled"]
         .episodes
         .iter()
         .filter(|episode| matches!(episode.outcome, flotilla_resources::TurnDeliveryOutcome::MessageAccepted { new_turn: true, .. }))
@@ -2251,7 +2235,7 @@ async fn explain_names_an_open_pr_that_nothing_follows() {
     let fleet = TestDaemon::builder().change_request("merge_after_ms = 86400000\nchecks_after_ms = 86400000\n").start().await;
     let name = coder_holding_its_pr(&fleet).await;
     tokio::time::sleep(BRANCH_LOOKUP_INTERVAL).await;
-    fleet.wait("the PR followed", convoy(&name, produces_a_change_request)).await;
+    fleet.wait_convoy("the PR followed", convoy(&name, produces_a_change_request)).await;
     let explain = || async {
         match fleet.execute(CommandAction::QueryExplainConvoy { namespace: None, name: name.clone() }).await {
             CommandValue::ConvoyExplanation(explanation) => *explanation,
@@ -2323,7 +2307,7 @@ async fn an_ops_entry_with_a_field_this_build_does_not_declare_is_applied_and_th
 // the written brief out of reach).
 #[tokio::test(start_paused = true)]
 async fn a_crew_of_a_project_bound_at_a_subpath_starts_at_the_checkout_root_and_is_told_the_subpath() {
-    use flotilla_resources::{Convoy, Project, ProjectRepositoryRole, ProjectRepositorySpec};
+    use flotilla_resources::{Project, ProjectRepositoryRole, ProjectRepositorySpec};
 
     let fleet = TestDaemon::builder().agent("turn_delay_ms = 600000").start().await;
     let forge = catalog::forge(&catalog_forge_url(&fleet).await);
@@ -2357,16 +2341,17 @@ async fn a_crew_of_a_project_bound_at_a_subpath_starts_at_the_checkout_root_and_
         copies.iter().all(|copy| copy.as_str().is_some_and(|copy| copy.trim_end_matches('/') == cwd)),
         "the session starts at the checkout root {copies:?}, not in the subpath: {cwd}"
     );
-    let convoy = fleet.wait("the convoy", |convoy: &ResourceObject<Convoy>| convoy.spec.project_ref == "api").await;
+    let convoy = fleet.wait_convoy("the convoy", |convoy: &ConvoyRead| convoy.launch.project == "api").await;
     assert_eq!(
-        convoy.spec.repositories.iter().map(|repository| repository.subpaths.clone()).collect::<Vec<_>>(),
+        convoy.launch.admission.repositories.iter().map(|repository| repository.subpaths.clone()).collect::<Vec<_>>(),
         vec![vec!["services/api".to_string()]],
         "the convoy carries the subpath its brief names"
     );
 }
 
 /// Admits a coder that submits its PR, then waits idle at its prompt for one more turn, as a crew
-/// shepherding its PR does; returns its convoy's name once the PR is open.
+/// shepherding its PR does; returns its convoy's name once the PR is open
+/// and it is idle.
 async fn idle_coder(fleet: &TestDaemon) -> String {
     let mut workflow = CrewMix::Coder.workflow(LONG_RUNNER_TURNS);
     // The coder submits its PR, then waits idle at its prompt for one more turn: shepherding.
@@ -2382,7 +2367,9 @@ async fn idle_coder(fleet: &TestDaemon) -> String {
     workflow.stall_nudges.insert("coder/coder".into(), ladder);
     fleet.apply::<WorkflowTemplate>("idle-coder", workflow).await;
     let name = create_through_admission(fleet, "idle-coder-0", "idle-coder").await;
-    fleet.wait("the coder's PR", |_: &ResourceObject<Convoy>| fleet.counts().change_requests_opened == 1).await;
+    fleet.wait_convoy("the coder's PR", |_: &ConvoyRead| fleet.counts().change_requests_opened == 1).await;
+    let idle = |row: &Row| text(row, "convoy") == name && text(row, "activity") == "Idle";
+    fleet.wait_row("the coder idle at its prompt", "agent_session", "", idle).await;
     name
 }
 
@@ -2420,7 +2407,7 @@ async fn a_brief_to_a_working_crew_waits_visibly_and_is_delivered_once() {
 
     let pending = |pending: bool| {
         convoy(&name, move |status| {
-            status.crew_work.values().flat_map(|crew| crew.get("coder")).any(|state| state.pending_follow_up.is_some() == pending)
+            status.crew.values().flat_map(|crew| crew.get("coder")).any(|state| state.pending_follow_up.is_some() == pending)
         })
     };
     // The brief may be continued soon after it is queued, so the convoy is watched from before
@@ -2430,11 +2417,11 @@ async fn a_brief_to_a_working_crew_waits_visibly_and_is_delivered_once() {
             tokio::time::sleep(Duration::from_millis(1)).await;
             fleet.execute(resume_with(&name, "Operator note: and then this.")).await
         },
-        fleet.wait("the brief pending on the convoy", pending(true)),
+        fleet.wait_convoy("the brief pending on the convoy", pending(true)),
     );
     assert!(matches!(second, CommandValue::ConvoyBriefQueued { .. }), "{second:?}");
 
-    fleet.wait("the pending brief continued", pending(false)).await;
+    fleet.wait_convoy("the pending brief continued", pending(false)).await;
     let message = fleet.wait_row("the queued brief received", "message", "", |row| {
         row.get("body").map(serde_json::Value::to_string).is_some_and(|body| body.contains("and then this"))
             && row.get("state").and_then(serde_json::Value::as_str) == Some("Settled")
@@ -2454,7 +2441,7 @@ async fn a_brief_to_a_crew_idle_at_its_prompt_starts_its_turn() {
     let turns = fleet.counts().turns_received;
     let sent = fleet.execute(resume_with(&name, "Operator note: carry on.")).await;
     assert!(!matches!(sent, CommandValue::Error { .. }), "{sent:?}");
-    fleet.wait("the brief typed into the crew", |_: &ResourceObject<Convoy>| fleet.counts().turns_received > turns).await;
+    fleet.wait_convoy("the brief typed into the crew", |_: &ConvoyRead| fleet.counts().turns_received > turns).await;
     let message = fleet.wait_row("the brief received", "message", "", |row| {
         row.get("body").map(serde_json::Value::to_string).is_some_and(|body| body.contains("carry on"))
             && row.get("state").and_then(serde_json::Value::as_str) == Some("Settled")

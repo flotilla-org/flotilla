@@ -487,7 +487,12 @@ impl FearnoughtServers {
             convoy: convoy.to_owned(),
             vessel_ref: record.vessel.clone(),
         };
-        let grants = super::terminal::fulfilment_grants_for_terminal(&card_records(&self.state.daemon.resource_reads()), &context).await;
+        let grants = super::terminal::fulfilment_grants_for_terminal(
+            &card_records(&self.state.daemon.resource_reads()),
+            self.state.daemon.lifecycle_reads().as_ref(),
+            &context,
+        )
+        .await;
         may_run_unattended(grants.as_ref())
     }
 
@@ -538,7 +543,15 @@ impl FearnoughtServers {
         let requirement = vessel_reads::requirement(self.state.daemon.lifecycle_reads().as_ref(), &record.vessel)?;
         let (mut env, adapter) = self.environment(record, &requirement, &convoy, &role, &place).await?;
         let reads = self.state.daemon.resource_reads();
-        let version = placed_harness_version(&reads, &self.state.namespace, &convoy, Some(vessel.work()), &record.harness).await;
+        let version = placed_harness_version(
+            &reads,
+            self.state.daemon.lifecycle_reads().as_ref(),
+            &self.state.namespace,
+            &convoy,
+            Some(vessel.work()),
+            &record.harness,
+        )
+        .await;
         let home = self.state.launched_home(&record.environment, &env, |environment| {
             flotilla_protocol::agent_choice::harness_home(&record.harness, environment)
         });

@@ -38,7 +38,7 @@ def _test_slots_impl(ctx: AnalysisContext) -> list[Provider]:
     return [
         DefaultInfo(),
         LocalResourceInfo(
-            setup = cmd_args(python, "-c", "import sys; print(open(sys.argv[1]).read())", slots),
+            setup = cmd_args(python, ctx.attrs._setup, slots),
             resource_env_vars = {"BUCK_TEST_SLOT": "slot"},
         ),
     ]
@@ -53,6 +53,7 @@ test_slots = rule(
     attrs = {
         "count": attrs.int(default = 1),
         "_python_bootstrap": attrs.default_only(attrs.toolchain_dep(default = "toolchains//:python_bootstrap", providers = [PythonBootstrapToolchainInfo])),
+        "_setup": attrs.default_only(attrs.source(default = "//buck2/script_test:slots.py")),
     },
 )
 

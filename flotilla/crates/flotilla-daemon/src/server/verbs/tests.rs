@@ -18,7 +18,10 @@ use super::{
     invoke::{AllowAll, Arrival, Policy, Refusal, Verbs},
     subjects::StoredSubjects,
 };
-use crate::server::tables::{self, Held};
+use crate::server::{
+    tables::{self, Held},
+    tests::convoys_table,
+};
 
 #[derive(Verb, Deserialize)]
 #[verb(name = "convoy.wipe", subject = "convoy", effect = "destructive", invocation)]
@@ -60,7 +63,7 @@ struct Convoys;
 #[async_trait]
 impl Subjects for Convoys {
     fn table(&self, kind: Kind) -> Option<Table> {
-        (kind == Kind::Convoy).then(|| tables::descriptor("convoys", tables::SubjectTables::registered().of_table("convoys").as_ref()))
+        (kind == Kind::Convoy).then(convoys_table)
     }
 
     async fn held(&self, _namespace: &str, _address: &Address) -> Result<Held, String> {

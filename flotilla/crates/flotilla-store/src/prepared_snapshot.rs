@@ -1,15 +1,17 @@
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::{collections::BTreeSet, sync::Arc};
 
-use flotilla_resources::*;
+use flotilla_resources::{
+    convoy_records::{ConvoyListing, UnreadableLaunch},
+    lifecycle_reads::LifecycleReads,
+    unreadable::no_launch,
+    *,
+};
 
 use crate::kind_ports::KindListed;
 
 #[derive(Clone)]
 pub struct PreparedSnapshotGarbageCollector {
-    convoys: Arc<dyn KindListed<Convoy>>,
+    convoys: Arc<dyn LifecycleReads>,
     workflows: Arc<dyn KindListed<WorkflowTemplate>>,
     placements: Arc<dyn KindListed<FulfilmentKind>>,
     namespace: String,
@@ -23,7 +25,7 @@ pub struct PreparedSnapshotGcResult {
 
 impl PreparedSnapshotGarbageCollector {
     pub fn new(
-        convoys: Arc<dyn KindListed<Convoy>>,
+        convoys: Arc<dyn LifecycleReads>,
         workflows: Arc<dyn KindListed<WorkflowTemplate>>,
         placements: Arc<dyn KindListed<FulfilmentKind>>,
         namespace: impl Into<String>,
@@ -40,38 +42,25 @@ impl PreparedSnapshotGarbageCollector {
     /// The releasing convoy may still be listed: a refused admission's launch or an ended convoy
     /// retains no claim on its snapshots.
     pub async fn collect(&self, releasing: &str) -> Result<PreparedSnapshotGcResult, ResourceError> {
-        let convoys = self.convoys.sources(&self.namespace).await?;
+        let convoys = self.convoys.convoys().map_err(ResourceError::other)?;
         let mut workflow_refs = BTreeSet::new();
         let mut placement_refs = BTreeSet::new();
-        let mut unread = Vec::new();
-        for source in convoys {
-            if matches!(source.provenance, ResourceProvenance::Local) && source.object.metadata.name == releasing {
+        let ConvoyListing { records, mut unreadable } = convoys.every().map_err(ResourceError::other)?;
+        unreadable.retain(|launch| launch.home != convoys.home() || launch.name != releasing);
+        for launch in records {
+            if launch.home == convoys.home() && launch.name == releasing {
                 continue;
             }
-            let convoy = source.object;
-            if unreadable::unreadable_reason(&convoy).is_some() {
-                unread.push(convoy);
-                continue;
-            }
-            workflow_refs.insert(convoy.spec.workflow_ref);
-            if let Some(snapshot) = convoy.metadata.annotations.get(WORKFLOW_SNAPSHOT_ANNOTATION) {
-                workflow_refs.insert(snapshot.clone());
-            }
-            if let Some(policy) = convoy.spec.placement_policy {
-                placement_refs.insert(policy);
-            }
-            if let Some(snapshot) = convoy.metadata.annotations.get(PLACEMENT_SNAPSHOT_ANNOTATION) {
-                placement_refs.insert(snapshot.clone());
-            }
-            if let Some(encoded) = convoy.metadata.annotations.get(crate::VESSEL_PLACEMENTS_ANNOTATION) {
-                if let Ok(pins) = serde_json::from_str::<BTreeMap<String, crate::VesselPlacementPin>>(encoded) {
-                    placement_refs.extend(pins.into_values().map(|pin| pin.kind_ref));
-                }
-            }
+            let admission = launch.admission;
+            workflow_refs.insert(launch.workflow_ref);
+            workflow_refs.extend(admission.workflow_template);
+            placement_refs.extend(admission.placement_policy);
+            placement_refs.extend(admission.placement_snapshot);
+            placement_refs.extend(admission.vessel_placements.into_values().map(|pin| pin.kind_ref));
         }
         Ok(PreparedSnapshotGcResult {
-            workflows_deleted: self.release(&*self.workflows, WORKFLOW_SNAPSHOT_KIND, &workflow_refs, &unread, releasing).await?,
-            placements_deleted: self.release(&*self.placements, PLACEMENT_SNAPSHOT_KIND, &placement_refs, &unread, releasing).await?,
+            workflows_deleted: self.release(&*self.workflows, WORKFLOW_SNAPSHOT_KIND, &workflow_refs, &unreadable, releasing).await?,
+            placements_deleted: self.release(&*self.placements, PLACEMENT_SNAPSHOT_KIND, &placement_refs, &unreadable, releasing).await?,
         })
     }
 
@@ -81,7 +70,7 @@ impl PreparedSnapshotGarbageCollector {
         snapshots: &dyn KindListed<R>,
         kind: &str,
         referenced: &BTreeSet<String>,
-        unread: &[ResourceObject<Convoy>],
+        unreadable: &[UnreadableLaunch],
         releasing: &str,
     ) -> Result<usize, ResourceError> {
         let mut deleted = 0;
@@ -90,7 +79,7 @@ impl PreparedSnapshotGarbageCollector {
                 && snapshot.metadata.labels.get(CONVOY_LABEL).is_some_and(|owner| owner == releasing)
                 && !referenced.contains(&snapshot.metadata.name)
             {
-                unreadable::no_convoy(unread).map_err(ResourceError::other)?;
+                no_launch(unreadable).map_err(ResourceError::other)?;
                 match snapshots.delete(&self.namespace, &snapshot.metadata.name).await {
                     Ok(_) => deleted += 1,
                     Err(ResourceError::NotFound { .. }) => {}

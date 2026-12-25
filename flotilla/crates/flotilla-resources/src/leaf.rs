@@ -1,9 +1,10 @@
+use crate::convoy_reads::ConvoyRead;
 use std::{cmp::Ordering, time::Duration};
 
 use chrono::{DateTime, Utc};
 use flotilla_protocol::{Leaf, LeafAddress, LeafKind, LeafOperator};
 
-use crate::{vessel_reads::VesselRead, Artifact, ChangeRequest, Convoy, CrewWorkPhase, CrewWorkState, Issue, ResourceObject, WorkState};
+use crate::{vessel_reads::VesselRead, Artifact, ChangeRequest, CrewWorkPhase, CrewWorkState, Issue, ResourceObject, WorkState};
 
 pub const ADMITTED_LEAF_VOCABULARY: &[(&str, &str)] = &[
     ("convoy", ".status.phase"),
@@ -214,7 +215,7 @@ impl LeafSubject for ArtifactLeafSubject<'_> {
     }
 }
 
-pub struct ConvoyLeafSubject<'a>(pub &'a ResourceObject<Convoy>);
+pub struct ConvoyLeafSubject<'a>(pub &'a ConvoyRead);
 
 impl LeafSubject for ConvoyLeafSubject<'_> {
     fn kind(&self) -> LeafKind {
@@ -223,8 +224,8 @@ impl LeafSubject for ConvoyLeafSubject<'_> {
 
     fn value(&self, field_path: &str) -> Option<LeafValue> {
         match field_path {
-            ".status.phase" => self.0.status.as_ref().map(|status| LeafValue::Text(format!("{:?}", status.phase))),
-            ".status.stalled" => self.0.status.as_ref().map(|status| LeafValue::Text(status.stalled.is_some().to_string())),
+            ".status.phase" => Some(LeafValue::Text(format!("{:?}", self.0.phase))),
+            ".status.stalled" => Some(LeafValue::Text(self.0.stalled().is_some().to_string())),
             _ => None,
         }
     }
@@ -272,7 +273,6 @@ impl LeafSubject for WorkLeafSubject<'_> {
                 let role = crew_role_path(path).expect("validated crew path");
                 self.crew?.get(role).map(|state| LeafValue::Text(format!("{:?}", state.phase)))
             }
-            ".latest-claim.disposition" => self.latest_claim()?.disposition.clone().map(LeafValue::Text),
             ".latest-claim.claimed-at" => self.latest_claim()?.finished_at.map(LeafValue::Timestamp),
             _ => None,
         }

@@ -483,8 +483,8 @@ mod tests {
         assert_eq!(artifact.spec.digest, digest);
         home_blobs.sync_once().await.expect("sync to fleet store");
         // The launch ends; its brief outlives it.
-        let ended = home.convoy(convoy).await;
-        home.convoys.path().abandon(&ended, "operator", "abandoned").await.expect("end the launch");
+        let ended = home.convoy(convoy);
+        home.convoys.path().abandon(&ended.launch, "operator", "abandoned").await.expect("end the launch");
         assert!(artifacts.get(namespace, &artifact.metadata.name).await.is_ok());
         let fetched = remote_blobs.get(&BlobDigest::parse(&digest).expect("valid digest")).await.expect("fetch on remote host");
         assert_eq!(fetched.as_deref(), Some(body.as_slice()));
