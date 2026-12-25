@@ -11,14 +11,14 @@
 //! handle's generation and a delta's fields, can't panic and aren't guarded.
 use super::*;
 use std::ffi::c_void;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use conversation_events::STATUS_REQUIRES_ACTION;
-use wheelhouse_rich_text::{
+use ::rich_text::{
     copy_block, Alert, Align, Anchor, Attr, Color, CopyAction, Delta, Detail, FindOptions, FindStatus, Format, Input, Key, Line, ListOp,
     Match, Measure, Metrics, NodeContent, Op, Part, Pending, Point, Position, RichText, Role, SectionKind, SubscriptionId, SurfaceKind,
     SurfaceVariant, ToolKind, ToolStatus, Tree, View, Window, BACKFILL_BUDGET, MATCH_LIMIT, NO_STRING,
 };
+use conversation_events::STATUS_REQUIRES_ACTION;
 
 /// A node's content, new or changed: read it with wheelhouse_rich_delta_node.
 pub const WHEELHOUSE_RICH_OP_UPSERT: u32 = 0;
@@ -167,7 +167,7 @@ pub const WHEELHOUSE_RICH_ALERT_IMPORTANT: u32 = 3;
 pub const WHEELHOUSE_RICH_ALERT_WARNING: u32 = 4;
 pub const WHEELHOUSE_RICH_ALERT_CAUTION: u32 = 5;
 
-/// An A2UI surface Item's kind (wheelhouse-surface's ItemKind).
+/// An A2UI surface Item's kind (surface's ItemKind).
 pub const WHEELHOUSE_RICH_SURFACE_TEXT: u32 = 0;
 pub const WHEELHOUSE_RICH_SURFACE_ROW: u32 = 1;
 pub const WHEELHOUSE_RICH_SURFACE_COLUMN: u32 = 2;
@@ -916,7 +916,8 @@ pub unsafe extern "C" fn wheelhouse_rich_text_backfill(
     }
     run(h, error_out, |h| {
         let budget = if budget_us == 0 { BACKFILL_BUDGET } else { Duration::from_micros(budget_us) };
-        let left = h.rich.backfill(budget);
+        let started = Instant::now();
+        let left = h.rich.backfill(budget, || started.elapsed());
         if let Some(out) = remaining_out.as_mut() {
             *out = left as u64;
         }
@@ -1432,7 +1433,7 @@ struct HostMeasure<'a> {
 }
 
 impl Measure for HostMeasure<'_> {
-    fn heights(&mut self, window: &Window, heights: &mut [f32]) {
+    fn heights(&mut self, _: &View, window: &Window, heights: &mut [f32]) {
         window_out(self.entries, window);
         // SAFETY: the caller of wheelhouse_rich_text_place's contract; the
         // buffers are as long as count says.
@@ -1903,7 +1904,7 @@ const GENERATE_MAX_LINES: usize = 1_000_000;
 pub unsafe extern "C" fn wheelhouse_rich_text_generate(seed: u64, lines: usize, out: *mut Bytes, error_out: *mut *mut c_char) -> u32 {
     pure(error_out, || {
         let lines = lines.min(GENERATE_MAX_LINES);
-        let markdown = wheelhouse_rich_text::generate::render(&wheelhouse_rich_text::generate::large(seed, lines));
+        let markdown = ::rich_text::generate::render(&::rich_text::generate::large(seed, lines));
         write_bytes(out, markdown.into_bytes())
     })
     .is_some() as u32
@@ -1921,8 +1922,7 @@ pub unsafe extern "C" fn wheelhouse_rich_text_generate_conversation(
     out: *mut Bytes,
     error_out: *mut *mut c_char,
 ) -> u32 {
-    pure(error_out, || write_bytes(out, wheelhouse_rich_text::generate::conversation::large(seed, bytes.min(GENERATE_MAX_BYTES)))).is_some()
-        as u32
+    pure(error_out, || write_bytes(out, ::rich_text::generate::conversation::large(seed, bytes.min(GENERATE_MAX_BYTES)))).is_some() as u32
 }
 
 /// Show "N of count+" until the scan is done, and after, if `capped`.

@@ -1,0 +1,155 @@
+{"type":"Hello","contract":2,"capabilities":{"input":true}}
+{"type":"Hello","contract":2,"threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","cwd":"/home/user/demo","capabilities":{"input":true,"modes":["steer","queue"],"withdraw":true,"commands":true,"roots":[{"path":"/home/user/demo","local":true}]}}
+{"type":"StateSnapshot","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","key":"status","mediaType":"application/json","snapshot":"idle","seq":3}
+{"type":"StateSnapshot","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","key":"commands","mediaType":"application/vnd.flotilla.commands+json","snapshot":[],"seq":4}
+{"type":"RunStarted","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","runId":"de74c62d-5338-4216-a570-449b847eea24","timestamp":1798213719595,"seq":5}
+{"type":"StateSnapshot","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","key":"status","mediaType":"application/json","snapshot":"running","seq":6}
+{"type":"TextMessageStart","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"u1","role":"user","seq":7}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"u1","delta":"How is the parser laid out?","seq":8}
+{"type":"TextMessageEnd","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"u1","seq":9}
+{"type":"ReasoningMessageStart","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_1.reasoning","seq":10}
+{"type":"ReasoningMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_1.reasoning","delta":"They want","seq":11}
+{"type":"ReasoningMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_1.reasoning","delta":" an overvi","seq":12}
+{"type":"ReasoningMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_1.reasoning","delta":"ew. Read","seq":13}
+{"type":"ReasoningMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_1.reasoning","delta":" the two","seq":14}
+{"type":"ReasoningMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_1.reasoning","delta":" stages first,","seq":15}
+{"type":"ReasoningMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_1.reasoning","delta":" then descri","seq":16}
+{"type":"ReasoningMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_1.reasoning","delta":"be how","seq":17}
+{"type":"ReasoningMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_1.reasoning","delta":" a line","seq":18}
+{"type":"ReasoningMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_1.reasoning","delta":" goes throug","seq":19}
+{"type":"ReasoningMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_1.reasoning","delta":"h them.","seq":20}
+{"type":"ReasoningMessageEnd","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_1.reasoning","seq":21}
+{"type":"TextMessageStart","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_1","role":"assistant","seq":22}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_1","delta":"I'll read","seq":23}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_1","delta":" both stages","seq":24}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_1","delta":" first.","seq":25}
+{"type":"TextMessageEnd","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_1","seq":26}
+{"type":"ToolCallStart","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","toolCallId":"toolu_1","toolCallName":"Read","kind":"read","parentMessageId":"msg_2","timestamp":1798213719596,"seq":27}
+{"type":"ToolCallArgs","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","toolCallId":"toolu_1","delta":"{\"file_path\":\"/home/user/demo/src/tokenise.rs\"}","seq":28}
+{"type":"ToolCallEnd","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","toolCallId":"toolu_1","title":"/home/user/demo/src/tokenise.rs","seq":29}
+{"type":"ToolCallResult","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","toolCallId":"toolu_1","messageId":"toolu_1-result","status":"ok","mediaType":"text/plain","content":"1\tpub fn tokenise(line: &str) -> Vec<Word> {\n2\t    Words::new(line).collect()\n3\t}\n","seq":30}
+{"type":"ToolCallStart","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","toolCallId":"toolu_2","toolCallName":"Read","kind":"read","parentMessageId":"msg_3","timestamp":1798213719597,"seq":31}
+{"type":"ToolCallArgs","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","toolCallId":"toolu_2","delta":"{\"file_path\":\"/home/user/demo/src/builder.rs\"}","seq":32}
+{"type":"ToolCallEnd","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","toolCallId":"toolu_2","title":"/home/user/demo/src/builder.rs","seq":33}
+{"type":"ToolCallResult","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","toolCallId":"toolu_2","messageId":"toolu_2-result","status":"ok","mediaType":"text/plain","content":"1\tpub struct Builder<'a> {\n2\t    words: &'a [Word],\n3\t}\n","seq":34}
+{"type":"ToolCallStart","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","toolCallId":"toolu_3","toolCallName":"Bash","kind":"shell","parentMessageId":"msg_4","timestamp":1798213719597,"seq":35}
+{"type":"ToolCallArgs","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","toolCallId":"toolu_3","delta":"{\"command\":\"cargo test --quiet\",\"description\":\"Run the tests\"}","seq":36}
+{"type":"ToolCallEnd","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","toolCallId":"toolu_3","title":"Run the tests","seq":37}
+{"type":"ToolCallResult","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","toolCallId":"toolu_3","messageId":"toolu_3-result","status":"ok","mediaType":"text/x-ansi","content":"\u001b[32mtest result: ok\u001b[0m. 81 passed; 0 failed\n\u001b[33mwarning\u001b[0m: unused import: `std::fmt`\n","seq":38}
+{"type":"TextMessageStart","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","role":"assistant","seq":39}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":"The parser","seq":40}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" is in","seq":41}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" **two stages","seq":42}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":"**, and","seq":43}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" each has","seq":44}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" its own","seq":45}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" tests.\n\n##","seq":46}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" How a","seq":47}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" line is","seq":48}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" read\n\n1.","seq":49}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" The *token","seq":50}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":"iser* cuts","seq":51}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" the line","seq":52}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" into words.","seq":53}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" It keeps","seq":54}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" quotes and","seq":55}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" escapes.\n2.","seq":56}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" The builde","seq":57}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":"r turns","seq":58}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" the words","seq":59}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" into a","seq":60}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" tree, and","seq":61}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" reports the","seq":62}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" first error","seq":63}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" with its","seq":64}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" place:\n   -","seq":65}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" an unknow","seq":66}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":"n comman","seq":67}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":"d, with","seq":68}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" the neares","seq":69}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":"t name","seq":70}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":"\n   - a","seq":71}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" missing argume","seq":72}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":"nt\n   -","seq":73}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" anything left","seq":74}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" over at","seq":75}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" the end","seq":76}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":"\n\n> [!NOTE","seq":77}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":"]\n>","seq":78}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" The tokeni","seq":79}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":"ser never","seq":80}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" fails: an","seq":81}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" unclosed quote","seq":82}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" runs to","seq":83}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" the end","seq":84}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" of the","seq":85}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" line, and","seq":86}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" the builde","seq":87}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":"r report","seq":88}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":"s it.","seq":89}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":"\n\nThe builde","seq":90}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":"r's entry","seq":91}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" point is","seq":92}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" short:\n\n```rus","seq":93}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":"t\n///","seq":94}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" Reads one","seq":95}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" line, or","seq":96}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" says where","seq":97}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" it went","seq":98}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" wrong.\npub","seq":99}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" fn parse(","seq":100}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":"line: &str)","seq":101}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" -> Result","seq":102}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":"<Command, ParseE","seq":103}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":"rror> {","seq":104}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":"\n    let words","seq":105}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" = tokeni","seq":106}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":"se(line);\n    let","seq":107}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" mut builde","seq":108}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":"r =","seq":109}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" Builder::new(&words);\n    let","seq":110}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" command =","seq":111}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" builder.command()?;\n    builde","seq":112}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":"r.end()?;\n    Ok(com","seq":113}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":"mand)\n}","seq":114}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":"\n```\n\n|","seq":115}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" Stage |","seq":116}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" File |","seq":117}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" Tests |","seq":118}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" Time per","seq":119}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" line |","seq":120}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":"\n|:--|:--|--:|--:|\n|","seq":121}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" Tokeniser |","seq":122}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" `src/tokenise.rs` |","seq":123}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" 41 |","seq":124}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" 0.4 µs","seq":125}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" |\n|","seq":126}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" Builder |","seq":127}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" `src/builder.rs` |","seq":128}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" 28 |","seq":129}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" 1.1 µs","seq":130}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" |\n|","seq":131}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" Errors |","seq":132}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" `src/error.rs` |","seq":133}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" 12 |","seq":134}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" – |","seq":135}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":"\n\nWhat is","seq":136}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" left to","seq":137}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" do:\n\n-","seq":138}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" [x] Report","seq":139}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" the column","seq":140}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" of an","seq":141}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" error\n-","seq":142}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" [ ]","seq":143}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" Suggest the","seq":144}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" nearest comman","seq":145}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":"d, see","seq":146}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" [the edit","seq":147}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" distance](https://example.com/edit-distance)\n-","seq":148}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" [ ]","seq":149}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" Read a","seq":150}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" script from","seq":151}
+{"type":"TextMessageContent","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","delta":" [src/script.rs](src/script.rs)\n","seq":152}
+{"type":"TextMessageEnd","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","messageId":"msg_5","seq":153}
+{"type":"RunFinished","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","runId":"de74c62d-5338-4216-a570-449b847eea24","seq":154}
+{"type":"StateSnapshot","threadId":"a0be186d-52db-41c4-88a7-28907decaa3a","key":"status","mediaType":"application/json","snapshot":"idle","seq":155}

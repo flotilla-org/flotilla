@@ -20,6 +20,10 @@ members = [
     "fearnought/crates/conversation-events",
     "fearnought/crates/fearnought",
     "fearnought/crates/fearnought-client",
+    "fearnought/crates/fearnought-wasm",
+    "fearnought/crates/fearnought-wasm-host",
+    "fearnought/crates/rich-text",
+    "fearnought/crates/surface",
     "flotilla",
     "flotilla/crates/flotilla-address",
     "flotilla/crates/flotilla-admission",
@@ -133,10 +137,7 @@ members = [
     "wheelhouse/crates/wheelhouse-glyph-cache",
     "wheelhouse/crates/wheelhouse-html",
     "wheelhouse/crates/wheelhouse-ingress",
-    "wheelhouse/crates/wheelhouse-rich-text",
-    "wheelhouse/crates/wheelhouse-stream",
     "wheelhouse/crates/wheelhouse-suite",
-    "wheelhouse/crates/wheelhouse-surface",
     "wheelhouse/crates/wheelhouse-tables",
     "wheelhouse/crates/wheelhouse-terminal",
     "wheelhouse/crates/wheelhouse-testkit",
@@ -411,6 +412,7 @@ regex = {version = "1.13.1", default-features = false}
 regex-automata = {version = "0.4", default-features = false}
 regex-syntax = "0.8"
 reqwest = {version = "0.13.2", default-features = false}
+rich-text = {path = "fearnought/crates/rich-text"}
 rigging-condition = {path = "rigging/crates/rigging-condition"}
 rigging-http-client = {path = "rigging/crates/rigging-http-client", default-features = false}
 rigging-http-serve = {path = "rigging/crates/rigging-http-serve"}
@@ -449,8 +451,10 @@ slab = "0.4"
 smallvec = {version = "1", default-features = false}
 socket2 = "0.6"
 spki = {version = "0.7", default-features = false}
+stream = {path = "rigging/crates/stream"}
 strum = {version = "0.28", default-features = false}
 subtle = "2"
+surface = {path = "fearnought/crates/surface"}
 syn = "2"
 syn3 = {package = "syn", version = "3"}
 sync_wrapper = "1"
@@ -497,9 +501,6 @@ webpki-root-certs = "1"
 webpki-roots = "1"
 wheelhouse-core = {path = "wheelhouse/crates/wheelhouse-core"}
 wheelhouse-ingress = {path = "wheelhouse/crates/wheelhouse-ingress"}
-wheelhouse-rich-text = {path = "wheelhouse/crates/wheelhouse-rich-text"}
-wheelhouse-stream = {path = "wheelhouse/crates/wheelhouse-stream"}
-wheelhouse-surface = {path = "wheelhouse/crates/wheelhouse-surface"}
 wheelhouse-suite = {path = "wheelhouse/crates/wheelhouse-suite"}
 wheelhouse-tables = {path = "wheelhouse/crates/wheelhouse-tables"}
 wheelhouse-terminal = {path = "wheelhouse/crates/wheelhouse-terminal"}

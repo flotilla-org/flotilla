@@ -979,7 +979,7 @@ typedef struct BinnacleGrid BinnacleGrid;
 
 #define WHEELHOUSE_RICH_ALERT_CAUTION 5
 
-// An A2UI surface Item's kind (wheelhouse-surface's ItemKind).
+// An A2UI surface Item's kind (surface's ItemKind).
 #define WHEELHOUSE_RICH_SURFACE_TEXT 0
 
 #define WHEELHOUSE_RICH_SURFACE_ROW 1

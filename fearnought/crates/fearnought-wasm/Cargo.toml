@@ -1,0 +1,20 @@
+[package]
+name = "fearnought-wasm"
+version = "0.1.0"
+description = "A conversation for the browser: Rich Text's window as page elements, with generated TypeScript types"
+publish = false
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+console_error_panic_hook.workspace = true
+conversation-events.workspace = true
+js-sys.workspace = true
+rich-text.workspace = true
+serde = {workspace = true, features = ["derive"]}
+serde_json.workspace = true
+tsify = {workspace = true, features = ["js"]}
+wasm-bindgen.workspace = true

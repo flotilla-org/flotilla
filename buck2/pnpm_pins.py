@@ -36,6 +36,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LOCKFILES = [
     "binnacle/web/pnpm-lock.yaml",
     "drydock/hosts/typescript/pnpm-lock.yaml",
+    "fearnought/web/pnpm-lock.yaml",
     "wheelhouse/web/pnpm-lock.yaml",
 ]
 REGISTRY = "https://registry.npmjs.org/"
