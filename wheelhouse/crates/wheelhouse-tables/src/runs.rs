@@ -2,15 +2,15 @@
 //! sent on the verb route a described table's row menu uses, in a slot of
 //! its own, and ends as one [`Answer`].
 
-use binnacle_described::{not_done, std_random, CommandRequest, HostRequest, VerbAnswer, VerbRequest};
-use binnacle_described_http::Event;
+use binnacle_described::{not_done, CommandRequest, Event, HostRequest, VerbAnswer, VerbRequest};
 use rigging_verbs::wire::new_invocation_id;
 
+use crate::port::{Came, Port, Slot};
 use crate::subjects::Subject;
-use crate::watcher::{Came, Watcher};
+use crate::Random;
 
 /// The first slot a run is served in, past any table's.
-const FIRST: u64 = 1 << 32;
+const FIRST: Slot = 1 << 32;
 
 /// Who asked for a run, for the host to find them by: a window and its
 /// core's request there.
@@ -28,7 +28,7 @@ pub struct Answer {
 }
 
 struct Run {
-    slot: u64,
+    slot: Slot,
     ticket: Ticket,
     invocation: String,
     address: String,
@@ -36,30 +36,34 @@ struct Run {
     command: Option<String>,
 }
 
-#[derive(Default)]
 pub(crate) struct Runs {
+    random: Random,
     running: Vec<Run>,
     ended: Vec<Answer>,
     started: u64,
 }
 
 impl Runs {
+    pub(crate) fn new(random: Random) -> Runs {
+        Runs { random, running: Vec::new(), ended: Vec::new(), started: 0 }
+    }
+
     /// Whether `slot` is one of a run's.
-    pub(crate) fn holds(slot: u64) -> bool {
+    pub(crate) fn holds(slot: Slot) -> bool {
         slot >= FIRST
     }
 
-    pub(crate) fn start(&mut self, ticket: Ticket, verb: &str, subject: Subject, reason: &str, watcher: &Watcher) {
+    pub(crate) fn start(&mut self, ticket: Ticket, verb: &str, subject: Subject, reason: &str, port: &mut Port) {
         let slot = FIRST + self.started;
         self.started += 1;
-        let invocation = new_invocation_id(std_random());
+        let invocation = new_invocation_id((self.random)());
         let request = VerbRequest {
             name: verb.to_owned(),
             invocation: invocation.clone(),
             subjects: vec![subject.address.clone()],
             params: [("reason".to_owned(), reason.into())].into_iter().collect(),
         };
-        watcher.invoke(slot, HostRequest::InvokeVerb(request));
+        port.invoke(slot, HostRequest::InvokeVerb(request));
         self.running.push(Run { slot, ticket, invocation, address: subject.address, command: None });
     }
 
@@ -68,7 +72,7 @@ impl Runs {
     }
 
     /// Takes what came for the run in `slot`.
-    pub(crate) fn came(&mut self, slot: u64, came: Came, watcher: &Watcher) {
+    pub(crate) fn came(&mut self, slot: Slot, came: Came, port: &mut Port) {
         let Some(at) = self.running.iter().position(|run| run.slot == slot) else { return };
         let run = &mut self.running[at];
         let outcome = match came {
@@ -91,7 +95,7 @@ impl Runs {
             (Some(outcome), _) => outcome,
             (None, Some(command)) => {
                 let request = CommandRequest { invocation: run.invocation.clone(), command: command.clone() };
-                watcher.invoke(slot, HostRequest::FollowCommand(request));
+                port.invoke(slot, HostRequest::FollowCommand(request));
                 return;
             }
             (None, None) => Err("no outcome".into()),

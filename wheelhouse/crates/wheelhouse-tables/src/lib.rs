@@ -4,6 +4,8 @@
 //! from a server by their link, and given ones: plain-text cells, as a
 //! Rich Text table Embed has them (#561). Each is a Table Source and the text its
 //! cells draw; the Grid over it is the host's, which pumps it each frame.
+//! Nothing here does I/O or reads a clock: a host gives the time, and serves
+//! what each [`Reads`] asks.
 
 mod acts;
 mod addressee;
@@ -13,24 +15,23 @@ mod items;
 mod list;
 mod menu;
 mod opens;
+mod port;
 mod provider;
 mod readiness;
 mod runs;
 mod selecting;
 mod subjects;
 mod summary;
-mod tender;
-mod watcher;
 
 pub use acts::{Act, Acting, Acts, Button, Field, FieldKind};
-pub use described::{Link, Wake};
+pub use described::Link;
 pub use list::{List, Tab};
 pub use menu::{Chip, MenuValue, MenuView};
-pub use provider::{route, Binding, Provider, Route, Standing, NO_HOME, NO_LOCAL, OVER_SSH};
+pub use port::{refusal, Ask, Came, Reads, Refused, Slot};
+pub use provider::{Provider, Standing};
 pub use readiness::{readiness, Observed, KEY_READINESS, UNKNOWN};
 pub use runs::{Answer, Ticket};
 pub use selecting::Item;
-pub use tender::Tender;
 /// An Item Action of a described table's row: a verb is named as its
 /// server names it.
 pub type ItemAction = wheelhouse_core::item_actions::ItemAction<String>;
@@ -46,6 +47,7 @@ use binnacle_core::{
     Availability, Axis, AxisConfig, Distinct, DistinctQuery, Effect, FacetRoute, FindDirection, FindMatch, FindQuery, Grid, ItemKind, Key,
     Located, Outline, Position, Scalar, Stamped, Support, TextQuery, TextSupport, ViewSpec, Viewport,
 };
+use binnacle_format::Timestamp;
 use binnacle_memory::column_filter::value_label;
 use binnacle_memory::copy::{gather, CopyText};
 use binnacle_memory::{pump, FindCount, FindStep, IdentitySource, MemorySource, Moved, PumpSource, Viewed};
@@ -54,11 +56,8 @@ use wheelhouse_core::item_actions::ItemActions;
 /// The tables, by the name a host opens them with.
 pub const NAMES: [&str; 3] = ["records", "huge", "live"];
 
-/// What a tab over the table `name` names says: a described table's table
-/// name (`convoys`), not its link; a canned table's own name.
-pub fn title(name: &str) -> String {
-    Link::table(name).unwrap_or_else(|| name.to_owned())
-}
+/// Random bytes, to name a run of a verb with.
+pub type Random = fn() -> [u8; 16];
 
 /// The host's measures, in its unit (pixels): a line of text and the width
 /// of a digit, which the tables' default sizes are counted in.
@@ -565,11 +564,11 @@ impl Table {
     }
 
     /// The described table at `link` and an empty Grid for it, sized in
-    /// `metrics`, its dates drawn `utc_offset` seconds east of UTC. `wake`
-    /// is called from another thread whenever data comes; the host then
-    /// draws a frame, which takes it in. `None` if no thread could start.
-    pub fn open_described(link: &Link, metrics: Metrics, utc_offset: i32, wake: Wake) -> Option<(Table, Grid)> {
-        let described = described::Described::open(link, utc_offset, wake).ok()?;
+    /// `metrics`, its dates drawn `utc_offset` seconds east of UTC, and each
+    /// run of a verb named by `random`. The host serves what it asks for
+    /// ([`Reads`]), and draws a frame when something has come.
+    pub fn open_described(link: &Link, metrics: Metrics, utc_offset: i32, random: Random) -> (Table, Grid) {
+        let described = described::Described::open(link, utc_offset, random);
         let grid = match link.list {
             // A list's one column is as wide as the host makes it.
             Some(_) => new_grid(AxisConfig::new(0, LIST_LINES * metrics.line), AxisConfig::new(0, 40.0 * metrics.digit)),
@@ -578,7 +577,7 @@ impl Table {
                 AxisConfig::new(0, 14.0 * metrics.digit).header(5.0 * metrics.digit).gap(1.0),
             ),
         };
-        Some((Table::new(Kind::Described(Box::new(described)), metrics), grid))
+        (Table::new(Kind::Described(Box::new(described)), metrics), grid)
     }
 
     /// Resizes `grid` for new `metrics`, as when the host's text size
@@ -624,10 +623,10 @@ impl Table {
     }
 
     /// Advances the table's own clock to `now` (the host's, from any fixed
-    /// start), telling `grid` what changed. Returns how long until it
+    /// start), and draws its dates as they read at `date`, telling `grid` what changed. Returns how long until it
     /// changes again by itself, or `None` if it never does.
     /// A described table takes in what came from its server.
-    pub fn tick(&mut self, grid: &mut Grid, now: Duration) -> Option<Duration> {
+    pub fn tick(&mut self, grid: &mut Grid, now: Duration, date: Timestamp) -> Option<Duration> {
         if self.due.is_some_and(|due| due <= now) {
             self.revision += 1;
             self.due = None;
@@ -639,7 +638,7 @@ impl Table {
         if note.is_none() {
             self.note = None;
         }
-        let wake = self.tick_kind(grid, now);
+        let wake = self.tick_kind(grid, now, date);
         // A time already said stands: frames in between don't put it off.
         self.due = match (self.due, wake.map(|wake| now + wake)) {
             (Some(a), Some(b)) => Some(a.min(b)),
@@ -658,12 +657,12 @@ impl Table {
         self.revision
     }
 
-    fn tick_kind(&mut self, grid: &mut Grid, now: Duration) -> Option<Duration> {
+    fn tick_kind(&mut self, grid: &mut Grid, now: Duration, date: Timestamp) -> Option<Duration> {
         let live = match &mut self.kind {
             Kind::Live(live) => live,
             Kind::Described(d) => {
                 // What came may change what matches: count again.
-                let (wake, changed) = d.tick(grid);
+                let (wake, changed) = d.tick(grid, date);
                 if changed {
                     self.find.count = None;
                     self.revision += 1;
@@ -967,6 +966,21 @@ impl Table {
             (Axis::Rows, _) => {
                 let _ = write!(out, "{}", key.0);
             }
+        }
+    }
+}
+
+impl Reads for Table {
+    fn poll_ask(&mut self) -> Option<(Slot, Ask)> {
+        match &mut self.kind {
+            Kind::Described(d) => d.port.poll_ask(),
+            _ => None,
+        }
+    }
+
+    fn receive(&mut self, slot: Slot, came: Came) {
+        if let Kind::Described(d) = &mut self.kind {
+            d.port.receive(slot, came);
         }
     }
 }

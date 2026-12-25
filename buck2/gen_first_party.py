@@ -319,11 +319,14 @@ PLATFORMS = {
     "macos": ("aarch64-apple-darwin", "prelude//os:macos"),
     "windows": ("x86_64-pc-windows-msvc", "prelude//os:windows"),
 }
+# The members built for wasm32 whose dependencies there are not Linux's.
+WASM32 = {"tender-types"}
+WASM32_PLATFORM = {"wasm32": ("wasm32-unknown-unknown", "prelude//os:none")}
 PLATFORM_OS = {"linux": "prelude//os:linux", "macos": "prelude//os:macos", "windows": "prelude//os:windows"}
 
 # --- cfg evaluation for each platform --------------------------------------------
 CFG = {}
-for _plat, (_triple, _) in PLATFORMS.items():
+for _plat, (_triple, _) in (PLATFORMS | WASM32_PLATFORM).items():
     CFG[_plat] = {line.replace('"', "") for line in subprocess.run(
         ["rustc", "--print", "cfg", "--target", _triple], capture_output=True, text=True, check=True).stdout.splitlines()}
 
@@ -363,7 +366,7 @@ def cfg_true(expr, plat="linux"):
     if expr is None:
         return True
     if not expr.startswith("cfg("):
-        return expr == PLATFORMS[plat][0]
+        return expr == (PLATFORMS | WASM32_PLATFORM)[plat][0]
     cfg = CFG[plat]
     toks = re.findall(r'[A-Za-z_][A-Za-z0-9_]*|"[^"]*"|[(),=]', expr[4:-1])
     pos = 0
@@ -511,7 +514,7 @@ def fmt_dict(d, indent="    ", raw=False):
 
 
 def _select(by_plat, fmt):
-    branches = {PLATFORMS[plat][1]: fmt(v, "        ") for plat, v in by_plat.items() if plat != "linux"}
+    branches = {(PLATFORMS | WASM32_PLATFORM)[plat][1]: fmt(v, "        ") for plat, v in by_plat.items() if plat != "linux"}
     branches["DEFAULT"] = fmt(by_plat["linux"], "        ")
     return "select({\n" + "".join(f"        {q(k)}: {v},\n" for k, v in branches.items()) + "    })"
 
@@ -601,6 +604,8 @@ for pid, variant in jobs:
     prefix = "" if cdir == "." else cdir + "/"
     node = res[pid]
     features_by_plat = platform_features(p)
+    if pkg in WASM32:
+        features_by_plat["wasm32"] = features_by_plat["linux"]
     if variant:
         features_by_plat = {plat: variant_features(p, fs, spec) for plat, fs in features_by_plat.items()}
     features = fmt_sel_list(features_by_plat)
@@ -612,7 +617,7 @@ for pid, variant in jobs:
 
     # Each platform's dependencies, by kind: {plat: {kind: {pkg id: extern name}}}.
     kinds = {}
-    for plat in PLATFORMS:
+    for plat in features_by_plat:
         normal, build, dev = {}, {}, {}
         for d in node["deps"]:
             for k in d["dep_kinds"]:

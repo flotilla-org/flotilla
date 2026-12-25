@@ -14,7 +14,8 @@ use binnacle_described_http::Endpoint;
 use binnacle_testkit::fake_tables::{FakeTable, FakeTables, Request, Running, Step};
 use serde_json::{json, Value as Json};
 use served::{crewed, hand, inbox_of, param, text, verb, verbs, verbs_params, Host};
-use wheelhouse_tables::{inbox, Acting, ItemAction, Link, Provider};
+use wheelhouse_tables::{inbox, Acting, ItemAction, Link};
+use wheelhouse_tables_http::{ServedLink, ServedProvider};
 
 fn letter(id: &str, state: &str, day: u32) -> Row {
     [
@@ -111,7 +112,7 @@ const TABS: &str = "rows=list&sort=state,-at&tab=state:To%20do:open&tab=state:Al
 
 fn open(fake: &Running) -> Host {
     let url = format!("{}/tables/letters?namespace=flotilla&{TABS}", fake.url().unwrap());
-    Host::open_link(&Link::parse(&url).unwrap())
+    Host::open_link(&ServedLink::parse(&url).unwrap())
 }
 
 /// Each row's two lines, in the order shown.
@@ -306,9 +307,10 @@ fn a_link_that_names_no_server_waits_for_who_is_reading() {
     let _fake = fake(vec![letter("a", "open", 1), theirs]).unix(&socket).start().expect("the fake starts");
     let (wake, woken) = mpsc::channel();
     let wake = Mutex::new(wake);
-    let mut provider = Provider::start(Endpoint::Unix(socket), Box::new(move || wake.lock().unwrap().send(()).unwrap_or(()))).unwrap();
+    let mut provider =
+        ServedProvider::start(Endpoint::Unix(socket), Box::new(move || wake.lock().unwrap().send(()).unwrap_or(()))).unwrap();
     let link = "flotilla:/tables/letters?namespace=flotilla&rows=list&reader=to";
-    assert!(Link::parse(link).is_none() && provider.link(link).is_none());
+    assert!(ServedLink::parse(link).is_none() && provider.link(link).is_none());
     while provider.link(link).is_none() {
         woken.recv_timeout(Duration::from_secs(10)).expect("who is reading");
         provider.poll();
@@ -322,13 +324,12 @@ fn a_link_that_names_no_server_waits_for_who_is_reading() {
 
 #[hegel::test]
 fn an_inbox_is_the_readers_or_a_named_participants(tc: hegel::TestCase) {
-    let endpoint = Endpoint::Tcp("http://h:1".into());
     let name = tc.draw(hegel::generators::text());
-    let own = Link::subscribed(&inbox::link(""), &endpoint, &name).unwrap();
+    let own = Link::subscribed(&inbox::link(""), &name).unwrap();
     let to = format!("to == {}", json!(name));
     assert_eq!((own.table.as_str(), own.wheres.as_slice()), ("inbox", [to.clone()].as_slice()));
     if !name.is_empty() {
-        let theirs = Link::subscribed(&inbox::link(&name), &endpoint, "person:other").unwrap();
+        let theirs = Link::subscribed(&inbox::link(&name), "person:other").unwrap();
         assert_eq!(theirs.wheres, [to]);
         assert_eq!(theirs.list.unwrap().tabs.len(), own.list.unwrap().tabs.len());
     }
@@ -429,7 +430,8 @@ fn no_message_is_offered_where_none_is_taken() {
     mine.insert("to".into(), text("fleet:f/ship:s/hand:ann"));
     let fake = crewed(letters_to_hands(vec![mine]), vec![hand("ann", Some("ship.hail"))]);
     let endpoint = Endpoint::Tcp(fake.url().unwrap());
-    let mut own = Host::open_link(&Link::subscribed(&inbox::link(""), &endpoint, "fleet:f/ship:s/hand:ann").unwrap());
+    let link = Link::subscribed(&inbox::link(""), "fleet:f/ship:s/hand:ann").unwrap();
+    let mut own = Host::open_link(&ServedLink { endpoint, link });
     own.until("the letter", |h| rows(h).len() == 1);
     assert!(own.table.message().is_none(), "one's own inbox is no one to write to");
 

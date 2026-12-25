@@ -4,7 +4,8 @@
 use super::*;
 use crate::tables::{handle, WheelhouseTable};
 use std::ffi::c_void;
-use wheelhouse_tables::{route, Answer, Link, Metrics, Provider, Standing, Subject, Table, Ticket};
+use wheelhouse_tables::{Answer, Link, Metrics, Standing, Subject, Ticket};
+use wheelhouse_tables_http::{route, ServedProvider, ServedTable};
 
 /// Nothing stands in the way; the tables may still be coming.
 pub const WHEELHOUSE_STANDING_CLEAR: u32 = 0;
@@ -20,7 +21,7 @@ pub const WHEELHOUSE_STANDING_NOT_ADMITTED: u32 = 3;
 pub type WheelhouseTablesProviderApply = Option<unsafe extern "C" fn(context: *mut c_void, json: *const u8, len: usize) -> u32>;
 
 pub struct WheelhouseTablesProvider {
-    provider: Provider,
+    provider: ServedProvider,
     answers: std::vec::IntoIter<Answer>,
     /// What the last answer given out borrows.
     answer: Option<Answer>,
@@ -61,7 +62,7 @@ pub unsafe extern "C" fn wheelhouse_tables_provider_start(
     // SAFETY: the caller's contract.
     let started = unsafe { daemon.read().and_then(|daemon| Ok((daemon, publication.read()?))) }.and_then(|(daemon, publication)| {
         let route = route(&daemon, &publication, |name| std::env::var_os(name), tender_types::paths::runtime_dir_from_env)?;
-        Provider::on(route, Box::new(move || wake.map_or((), |wake| wake()))).map_err(|e| format!("flotillad's tables: {e}"))
+        ServedProvider::on(route, Box::new(move || wake.map_or((), |wake| wake()))).map_err(|e| format!("flotillad's tables: {e}"))
     });
     match started {
         Ok(provider) => Box::into_raw(Box::new(WheelhouseTablesProvider { provider, answers: Vec::new().into_iter(), answer: None })),
@@ -201,7 +202,7 @@ pub unsafe extern "C" fn wheelhouse_tables_provider_open_table(
     };
     let wake = Box::new(move || wake.map_or((), |wake| wake()));
     let link = provider.provider.link(link);
-    handle(link.and_then(|link| Table::open_described(&link, Metrics { line, digit }, utc_offset, wake)))
+    handle(link.and_then(|link| ServedTable::open(&link, Metrics { line, digit }, utc_offset, wake)))
 }
 
 /// How the subscription stands (WHEELHOUSE_STANDING_*), for a host that

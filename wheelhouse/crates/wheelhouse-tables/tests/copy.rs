@@ -3,6 +3,7 @@
 //! alone without a selection; and nothing past binnacle's limit, which the
 //! status line says for a while.
 use binnacle_core::{Action, Axis, FocusStep, Grid, Key, Viewport};
+use binnacle_format::Timestamp;
 use std::time::Duration;
 use wheelhouse_tables::{Metrics, Table};
 
@@ -102,11 +103,11 @@ fn a_huge_selection_past_the_limit_copies_nothing_and_says_so_for_a_while() {
 
     // The note stands for a few seconds from the tick after the copy.
     let start = Duration::from_secs(100);
-    let wake = table.tick(&mut grid, start).expect("the note's end wakes the host");
+    let wake = table.tick(&mut grid, start, Timestamp::from_unix_nanos(0)).expect("the note's end wakes the host");
     assert!(wake >= Duration::from_secs(2) && wake <= Duration::from_secs(10), "{wake:?}");
-    assert!(table.tick(&mut grid, start + wake / 2).is_some());
+    assert!(table.tick(&mut grid, start + wake / 2, Timestamp::from_unix_nanos(0)).is_some());
     assert!(table.status().is_some(), "still said halfway");
-    assert_eq!(table.tick(&mut grid, start + wake), None);
+    assert_eq!(table.tick(&mut grid, start + wake, Timestamp::from_unix_nanos(0)), None);
     assert_eq!(table.status(), None, "gone at its end");
 
     // A copy that fits ends the note at once.

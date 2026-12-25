@@ -13,14 +13,12 @@ use std::sync::{mpsc, Arc};
 use std::thread;
 use std::time::Duration;
 
-use binnacle_described::HostRequest;
-use binnacle_described_http::{Endpoint, Event, Options, Transport};
+use binnacle_described_http::{Endpoint, Options, Transport};
 use http_body_util::{BodyExt, Empty, Limited};
 use hyper::body::{Bytes, Incoming};
 use hyper::client::conn::http1;
 use hyper::{header, Request, Response};
 use hyper_util::rt::TokioIo;
-use tender_types::api;
 use tokio::io::{AsyncRead, AsyncWrite};
 #[cfg(windows)]
 use tokio::net::windows::named_pipe::ClientOptions;
@@ -30,6 +28,7 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 use tokio::task::{spawn_local, JoinHandle, LocalSet};
 
 use crate::Wake;
+use wheelhouse_tables::{Ask, Came, Reads, Refused, Slot};
 
 /// How long a read waits before asking again, doubling to the most.
 const FIRST_WAIT: Duration = Duration::from_secs(1);
@@ -48,28 +47,6 @@ const MOST_READ: usize = 16 << 20;
 /// The longest line a followed feed may send: a Tender event is far
 /// shorter, so a longer one is a feed gone wrong, and it is read again.
 const MOST_LINE: usize = 256 << 10;
-
-/// What came for a slot.
-#[allow(clippy::large_enum_variant)]
-pub(crate) enum Came {
-    Event(Event),
-    /// A read's body, once it was served.
-    Read(Vec<u8>),
-    /// The server refused a read, and why; it is asked again.
-    Refused(Refused),
-    /// A line of a followed feed.
-    Line(Vec<u8>),
-    /// A followed feed couldn't be read, or ended, and why; it is read
-    /// again from its start.
-    Lost(String),
-}
-
-/// An answer that wasn't 2xx.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Refused {
-    pub(crate) status: u16,
-    pub(crate) why: String,
-}
 
 /// Why a request got no body.
 enum Unserved {
@@ -91,21 +68,11 @@ impl Unserved {
     }
 }
 
-enum Ask {
-    Watch(HostRequest),
-    /// A verb's run, or a read of how it goes.
-    Invoke(HostRequest),
-    /// After a wait.
-    Read(String, Duration),
-    Follow(Endpoint, String),
-    Close,
-}
-
 pub(crate) struct Watcher {
-    asks: Option<UnboundedSender<(u64, u64, Ask)>>,
-    came: mpsc::Receiver<(u64, u64, Came)>,
+    asks: Option<UnboundedSender<(Slot, u64, Ask)>>,
+    came: mpsc::Receiver<(Slot, u64, Came)>,
     /// The latest request's number in each slot, whose events alone count.
-    opened: RefCell<HashMap<u64, u64>>,
+    opened: RefCell<HashMap<Slot, u64>>,
     /// A wake is on its way and the host has not looked since: a snapshot's
     /// thousands of rows wake it once, not once each.
     woken: Arc<AtomicBool>,
@@ -113,13 +80,14 @@ pub(crate) struct Watcher {
 }
 
 impl Watcher {
-    pub(crate) fn start(options: Options, wake: Wake) -> std::io::Result<Watcher> {
+    /// Serves asks at `options`' endpoint, and a followed feed at `feed`.
+    pub(crate) fn start(options: Options, feed: Option<Endpoint>, wake: Wake) -> std::io::Result<Watcher> {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-        let (asks, mut asked) = unbounded_channel::<(u64, u64, Ask)>();
+        let (asks, mut asked) = unbounded_channel::<(Slot, u64, Ask)>();
         let (came, taken) = mpsc::channel();
         let woken = Arc::new(AtomicBool::new(false));
         let pending = woken.clone();
-        let send = move |slot: u64, number: u64, what: Came| {
+        let send = move |slot: Slot, number: u64, what: Came| {
             if came.send((slot, number, what)).is_ok() && !pending.swap(true, Ordering::AcqRel) {
                 wake();
             }
@@ -129,12 +97,12 @@ impl Watcher {
         let thread = thread::Builder::new().name("wheelhouse-tables".into()).spawn(move || {
             LocalSet::new().block_on(&runtime, async move {
                 let send = Rc::new(send);
-                let mut serving: HashMap<u64, JoinHandle<()>> = HashMap::new();
+                let mut serving: HashMap<Slot, JoinHandle<()>> = HashMap::new();
                 while let Some((slot, number, ask)) = asked.recv().await {
                     if let Some(old) = serving.remove(&slot) {
                         old.abort();
                     }
-                    let (transport, endpoint, send) = (transport.clone(), endpoint.clone(), send.clone());
+                    let (transport, endpoint, feed, send) = (transport.clone(), endpoint.clone(), feed.clone(), send.clone());
                     let task = match ask {
                         Ask::Watch(request) => spawn_local(async move {
                             transport.watch(&request, |event| send(slot, number, Came::Event(event))).await;
@@ -147,7 +115,8 @@ impl Watcher {
                             let body = read_until_served(&endpoint, &path, |refused| send(slot, number, Came::Refused(refused))).await;
                             send(slot, number, Came::Read(body));
                         }),
-                        Ask::Follow(feed, path) => spawn_local(async move {
+                        Ask::Follow(path) => spawn_local(async move {
+                            let Some(feed) = feed else { return };
                             follow(&feed, &path, |came| send(slot, number, came)).await;
                         }),
                         Ask::Close => continue,
@@ -164,47 +133,30 @@ impl Watcher {
 
     /// What came since the host last looked, each with its slot, of each
     /// slot's latest request; anything that comes after wakes it again.
-    pub(crate) fn take(&self) -> Vec<(u64, Came)> {
+    pub(crate) fn take(&self) -> Vec<(Slot, Came)> {
         self.woken.store(false, Ordering::Release);
         let opened = self.opened.borrow();
-        let latest = |slot: u64, number: u64| opened.get(&slot) == Some(&number);
+        let latest = |slot: Slot, number: u64| opened.get(&slot) == Some(&number);
         self.came.try_iter().filter(|(slot, number, _)| latest(*slot, *number)).map(|(slot, _, came)| (slot, came)).collect()
     }
 
-    /// Serves `request` in `slot`.
-    pub(crate) fn watch(&self, slot: u64, request: HostRequest) {
-        self.ask(slot, Ask::Watch(request));
+    /// Sends what `reads` asks for.
+    pub(crate) fn send(&self, reads: &mut impl Reads) {
+        while let Some((slot, ask)) = reads.poll_ask() {
+            self.ask(slot, ask);
+        }
     }
 
-    /// Sends a verb's `request` in `slot`: its answer comes as one event.
-    pub(crate) fn invoke(&self, slot: u64, request: HostRequest) {
-        self.ask(slot, Ask::Invoke(request));
+    /// Gives `reads` what came for it, once what it has asked for since is
+    /// sent, so nothing of a request it has replaced is given.
+    pub(crate) fn give(&self, reads: &mut impl Reads) {
+        self.send(reads);
+        for (slot, came) in self.take() {
+            reads.receive(slot, came);
+        }
     }
 
-    /// Reads `path` in `slot` until the server serves it, waiting 1s and
-    /// doubling to 30s after each failure.
-    pub(crate) fn read(&self, slot: u64, path: &str) {
-        self.read_after(slot, path, Duration::ZERO);
-    }
-
-    /// As [`Watcher::read`], after `wait`.
-    pub(crate) fn read_after(&self, slot: u64, path: &str, wait: Duration) {
-        self.ask(slot, Ask::Read(path.to_owned(), wait));
-    }
-
-    /// Follows the feed `GET path` at `endpoint` in `slot`: each line, as it
-    /// comes, and when it is lost, connecting again from 250ms doubling to
-    /// 5s.
-    pub(crate) fn follow(&self, slot: u64, endpoint: Endpoint, path: &str) {
-        self.ask(slot, Ask::Follow(endpoint, path.to_owned()));
-    }
-
-    /// Stops what `slot` serves.
-    pub(crate) fn close(&self, slot: u64) {
-        self.ask(slot, Ask::Close);
-    }
-
-    fn ask(&self, slot: u64, ask: Ask) {
+    pub(crate) fn ask(&self, slot: Slot, ask: Ask) {
         let Some(asks) = &self.asks else { return };
         let mut opened = self.opened.borrow_mut();
         let number = opened.get(&slot).map_or(1, |n| n + 1);
@@ -345,19 +297,8 @@ async fn get(endpoint: &Endpoint, path: &str, accept: &str) -> Result<(Response<
         status => {
             let (response, _connection) = response;
             let body = Limited::new(response.into_body(), 4 << 10).collect().await.map(|b| b.to_bytes()).unwrap_or_default();
-            Err(Unserved::Refused(Refused { status: status.as_u16(), why: refusal(Some(status.as_u16()), &body) }))
+            Err(Unserved::Refused(Refused::new(status.as_u16(), &body)))
         }
-    }
-}
-
-/// Why a watch was refused: the error body's message, else its status.
-pub(crate) fn refusal(status: Option<u16>, body: &[u8]) -> String {
-    let message = serde_json::from_slice::<api::ErrorBody>(body).ok().map(|e| e.message).filter(|m| !m.is_empty());
-    match (status, message) {
-        (Some(status), Some(message)) => format!("HTTP {status}: {message}"),
-        (Some(status), None) => format!("HTTP {status}"),
-        (None, Some(message)) => message,
-        (None, None) => String::from_utf8_lossy(body).into_owned(),
     }
 }
 
@@ -391,6 +332,8 @@ where
 
 #[cfg(test)]
 mod tests {
+    use binnacle_described_http::Event;
+
     use super::*;
 
     #[test]
@@ -417,12 +360,5 @@ mod tests {
         came.send((1, 1, Came::Event(Event::Ended))).unwrap();
         let slots: Vec<u64> = watcher.take().into_iter().map(|(slot, _)| slot).collect();
         assert_eq!(slots, [0, 1], "slot 0's latest end and slot 1's");
-    }
-
-    #[test]
-    fn a_refusal_says_the_servers_message_or_its_status() {
-        assert_eq!(refusal(Some(403), br#"{"code":"denied","message":"not for host callers"}"#), "HTTP 403: not for host callers");
-        assert_eq!(refusal(Some(404), b"no"), "HTTP 404");
-        assert_eq!(refusal(None, b"no named pipes here"), "no named pipes here");
     }
 }

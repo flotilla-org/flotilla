@@ -2,16 +2,18 @@
 //! needs its identity to let the machine in.
 
 use std::path::Path;
+use std::time::Duration;
 
 use binnacle_described_http::{Endpoint, Options};
 use tender_types::api::{Instance, EVENTS, IDENTITY};
 
-use crate::provider::control;
-use crate::watcher::{Came, Watcher};
+use crate::route::control;
+use crate::watcher::Watcher;
 use crate::Wake;
+use wheelhouse_tables::{Ask, Came, Slot};
 
-const FEED: u64 = 0;
-const WHO: u64 = 1;
+const FEED: Slot = 0;
+const WHO: Slot = 1;
 
 /// Follows Tender's change feed, and reads its identity each time the feed
 /// opens: another Tender may answer after one is installed.
@@ -26,8 +28,8 @@ impl Tender {
     /// from another thread whenever something comes.
     pub fn follow(runtime: &Path, wake: Wake) -> std::io::Result<Tender> {
         let control: Endpoint = control(runtime);
-        let watcher = Watcher::start(Options::new(control.clone()), wake)?;
-        watcher.follow(FEED, control, EVENTS);
+        let watcher = Watcher::start(Options::new(control.clone()), Some(control), wake)?;
+        watcher.ask(FEED, Ask::Follow(EVENTS.to_owned()));
         Ok(Tender { watcher, answering: false, identity: None })
     }
 
@@ -37,7 +39,7 @@ impl Tender {
             match (slot, came) {
                 (FEED, Came::Line(_)) if !self.answering => {
                     self.answering = true;
-                    self.watcher.read(WHO, IDENTITY);
+                    self.watcher.ask(WHO, Ask::Read(IDENTITY.to_owned(), Duration::ZERO));
                 }
                 (FEED, Came::Lost(_)) => self.answering = false,
                 (WHO, Came::Read(body)) => match serde_json::from_slice(&body) {

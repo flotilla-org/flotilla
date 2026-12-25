@@ -1,142 +1,44 @@
 //! Flotilla's Content Provider: one connection to a flotillad, whose
 //! tables hold the whole fleet, replicas included. It reads the listing
-//! (`GET /tables`), watches each subject and facet table the listing marks,
-//! and wakes the host whenever something comes; the host takes what came
-//! with [`Provider::poll`], as the patches [`Subjects`] gives. The listing
+//! (`GET /tables`) and watches each subject and facet table the listing
+//! marks; the host takes what came with [`Provider::poll`], as the patches [`Subjects`] gives. The listing
 //! is read again when a watch comes back after losing its connection, as a
 //! daemon that restarted may list other tables.
 //!
-//! The flotillad is this machine's, at its socket, or another host's,
-//! reached through the Tender Binding of its HTTP front door's publication
-//! ([`Binding`]). Then the provider follows Tender's change feed for the
+//! The flotillad may be another host's, reached through the Tender Binding
+//! of its HTTP front door's publication. Then the provider follows Tender's change feed for the
 //! Binding's state, which its status says while it isn't following.
 //!
 //! A table flotillad refused is opened again when the listing changes,
 //! when the Binding comes back, and when the host asks ([`Provider::retry`]).
 
 use std::collections::BTreeMap;
-use std::ffi::OsString;
-use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use binnacle_described::{Listing, Message};
-use binnacle_described_http::{Endpoint, Event, Options};
+use binnacle_described::{Event, Listing, Message};
 use tender_types::api::{self, Event as TenderEvent, PeerState, PeerStatus};
-use tender_types::{paths, BindingState, Fingerprint, PublicationId, UnavailableReason};
+use tender_types::{BindingState, Fingerprint, PublicationId, UnavailableReason};
 use wheelhouse_core::MetadataPatch;
 
+use crate::port::{refusal, Ask, Came, Port, Reads, Refused, Slot};
 use crate::runs::{Answer, Runs, Ticket};
 use crate::subjects::{Subject, Subjects, TableId};
-use crate::watcher::{refusal, Came, Refused, Watcher};
-use crate::{Link, Wake};
-
-/// What a subscription to a daemon reached over ssh shows: Wheelhouse no
-/// longer reads one.
-pub const OVER_SSH: &str =
-    "a daemon reached over ssh isn't read any more: subscribe to its host's Tender publication, tender/<fingerprint>:flotilla/http/<fleet>/<home>, instead";
-/// What a subscription to Flotilla's own daemon shows where none runs.
-pub const NO_LOCAL: &str =
-    "no flotillad runs on this machine: subscribe to a host's Tender publication, tender/<fingerprint>:flotilla/http/<fleet>/<home>, instead";
-/// What it shows when there is no home to find the local flotillad's socket in.
-pub const NO_HOME: &str = "no home to find the local flotillad's socket in";
+use crate::{Link, Random};
 
 /// The slot the listing is read in, the one Tender's feed is followed in,
 /// and each table's watch has its own after them.
-const LISTING: u64 = 0;
-const FEED: u64 = 1;
+const LISTING: Slot = 0;
+const FEED: Slot = 1;
 /// The one the server's root is read in, which says who is reading.
-const ROOT: u64 = 2;
+const ROOT: Slot = 2;
 
-fn slot(table: TableId) -> u64 {
+fn slot(table: TableId) -> Slot {
     table.0 + ROOT + 1
 }
 
 /// How often the listing is read again while flotillad refuses a table, to
 /// open it again when the listing changes.
 const RELIST: Duration = Duration::from_secs(60);
-
-/// Where a subscription's flotillad is read from here.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Route {
-    /// Flotilla's own on this machine, at its socket.
-    Local(Endpoint),
-    Binding(Binding),
-}
-
-/// The one place that decides where a subscription's tables are read: its
-/// `publication` through Tender, whatever else it names; Flotilla's own
-/// daemon with neither; and never a `daemon` (an ssh endpoint), which
-/// saved subscriptions may still name. `env` finds the local socket;
-/// `tender` gives Tender's runtime directory, asked only for a publication.
-pub fn route(
-    daemon: &str,
-    publication: &str,
-    env: impl Fn(&str) -> Option<OsString>,
-    tender: impl FnOnce() -> Result<PathBuf, String>,
-) -> Result<Route, String> {
-    if !publication.is_empty() {
-        let runtime = tender().map_err(|e| format!("failed: no Tender runtime directory here ({e})"))?;
-        return Binding::new(publication, &runtime).map(Route::Binding);
-    }
-    if !daemon.is_empty() {
-        return Err(OVER_SSH.to_owned());
-    }
-    if !cfg!(unix) {
-        return Err(NO_LOCAL.to_owned());
-    }
-    local_daemon_socket(env).map(|socket| Route::Local(Endpoint::Unix(socket))).ok_or_else(|| NO_HOME.to_owned())
-}
-
-/// The local flotillad's socket: `FLOTILLA_DAEMON_SOCKET`, else
-/// `run/flotilla.sock` in its config directory (`$FLOTILLA_ROOT/config`,
-/// else `$XDG_CONFIG_HOME/flotilla`, else `~/.config/flotilla`).
-fn local_daemon_socket(env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
-    if let Some(socket) = env("FLOTILLA_DAEMON_SOCKET").filter(|s| !s.is_empty()) {
-        return Some(socket.into());
-    }
-    let config = match (env("FLOTILLA_ROOT"), env("XDG_CONFIG_HOME"), env("HOME")) {
-        (Some(root), _, _) => PathBuf::from(root).join("config"),
-        (None, Some(config), _) => PathBuf::from(config).join("flotilla"),
-        (None, None, Some(home)) => PathBuf::from(home).join(".config/flotilla"),
-        (None, None, None) => return None,
-    };
-    Some(config.join("run/flotilla.sock"))
-}
-
-/// A flotillad's HTTP front door as a Tender publication, and where this
-/// machine reaches it: its Binding's Local Endpoint, and Tender's control
-/// API, whose change feed says how the Binding stands. Both are Unix
-/// sockets, or named pipes on Windows.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Binding {
-    pub publication: PublicationId,
-    pub endpoint: Endpoint,
-    pub control: Endpoint,
-}
-
-impl Binding {
-    /// The Binding of `publication`, written `<scope>:<name>` as `tender
-    /// bindings` prints it (`tender/<fingerprint>:flotilla/http/<fleet>/<home>`), under
-    /// Tender's runtime directory `runtime`.
-    pub fn new(publication: &str, runtime: &Path) -> Result<Binding, String> {
-        let publication = publication.parse().map_err(|error| format!("failed: {error}"))?;
-        let bound = tender_types::Binding::new(publication, runtime);
-        Ok(Binding { publication: bound.publication, endpoint: local(bound.endpoint), control: control(runtime) })
-    }
-}
-
-/// Tender's control API under its runtime directory `runtime`.
-pub(crate) fn control(runtime: &Path) -> Endpoint {
-    local(paths::control_socket(runtime))
-}
-
-/// A Local Endpoint: a Unix socket, or a named pipe on Windows.
-fn local(path: PathBuf) -> Endpoint {
-    match cfg!(windows) {
-        true => Endpoint::Pipe(path),
-        false => Endpoint::Unix(path),
-    }
-}
 
 /// How a table's watch stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -266,10 +168,9 @@ impl Following {
 }
 
 pub struct Provider {
-    endpoint: Endpoint,
     /// Who flotillad says is reading, once it has.
     reader: Option<String>,
-    watcher: Watcher,
+    port: Port,
     subjects: Subjects,
     /// The listing last read.
     listing: Option<Listing>,
@@ -288,18 +189,15 @@ pub struct Provider {
 }
 
 impl Provider {
-    /// Reads the flotillad at `endpoint`; `wake` is called from another
-    /// thread whenever something comes.
-    pub fn start(endpoint: Endpoint, wake: Wake) -> std::io::Result<Provider> {
-        let watcher = Watcher::start(Options::new(endpoint.clone()), wake)?;
-        watcher.read(LISTING, "/tables");
-        watcher.read(ROOT, "/");
-        let subjects = Subjects::new(&Listing::default());
-        Ok(Provider {
-            endpoint,
+    /// Reads a flotillad's tables; `random` names each run of a verb.
+    pub fn new(random: Random) -> Provider {
+        let mut port = Port::default();
+        port.read(LISTING, "/tables");
+        port.read(ROOT, "/");
+        Provider {
             reader: None,
-            watcher,
-            subjects,
+            port,
+            subjects: Subjects::new(&Listing::default()),
             listing: None,
             watches: BTreeMap::new(),
             lost: false,
@@ -307,51 +205,38 @@ impl Provider {
             binding: None,
             unlisted: None,
             unread: false,
-            runs: Runs::default(),
-        })
+            runs: Runs::new(random),
+        }
     }
 
-    /// Reads the flotillad behind `binding`'s Local Endpoint, following
-    /// Tender's change feed for how the Binding stands.
-    pub fn through(binding: Binding, wake: Wake) -> std::io::Result<Provider> {
-        let mut provider = Provider::start(binding.endpoint, wake)?;
-        provider.subjects = provider.subjects.read_from(vec!["--daemon".to_owned(), binding.publication.to_string()]);
-        provider.watcher.follow(FEED, binding.control, api::EVENTS);
-        provider.binding = Some(Following::new(binding.publication));
-        Ok(provider)
+    /// Names the flotillad read as flotilla's commands do, in the commands
+    /// that open its entities.
+    pub fn read_from(mut self, arguments: Vec<String>) -> Provider {
+        self.subjects = self.subjects.read_from(arguments);
+        self
+    }
+
+    /// Reads it behind the Binding of `publication`, following Tender's
+    /// change feed for how that stands.
+    pub fn through(mut self, publication: PublicationId) -> Provider {
+        self.port.follow(FEED, api::EVENTS);
+        self.binding = Some(Following::new(publication));
+        self
     }
 
     /// The table a `flotilla:` link names, read here: `None` for any other
     /// link, and until flotillad has said who is reading.
     pub fn link(&self, link: &str) -> Option<Link> {
-        Link::subscribed(link, &self.endpoint, self.reader.as_deref()?)
-    }
-
-    /// Reads the flotillad `route` names.
-    pub fn on(route: Route, wake: Wake) -> std::io::Result<Provider> {
-        match route {
-            Route::Local(endpoint) => {
-                let socket = match &endpoint {
-                    Endpoint::Unix(socket) => socket.to_str().map(str::to_owned),
-                    _ => None,
-                };
-                let mut provider = Provider::start(endpoint, wake)?;
-                if let Some(socket) = socket {
-                    provider.subjects = provider.subjects.read_from(vec!["--socket".to_owned(), socket]);
-                }
-                Ok(provider)
-            }
-            Route::Binding(binding) => Provider::through(binding, wake),
-        }
+        Link::subscribed(link, self.reader.as_deref()?)
     }
 
     /// Takes what came since the host last looked, opens the watches the
     /// sources ask for, and returns the patches that bring the core up to
     /// date.
     pub fn poll(&mut self) -> Vec<MetadataPatch> {
-        for (slot, came) in self.watcher.take() {
+        while let Some((slot, came)) = self.port.take() {
             if Runs::holds(slot) {
-                self.runs.came(slot, came, &self.watcher);
+                self.runs.came(slot, came, &mut self.port);
                 continue;
             }
             match (slot, came) {
@@ -392,7 +277,7 @@ impl Provider {
                                 *watch = Watch::Opening;
                             }
                             if std::mem::take(&mut self.lost) {
-                                self.watcher.read(LISTING, "/tables");
+                                self.port.read(LISTING, "/tables");
                             }
                             self.subjects.receive(table, message);
                         }
@@ -414,12 +299,12 @@ impl Provider {
             }
         }
         for (table, request) in self.subjects.requests() {
-            self.watcher.watch(slot(table), request);
+            self.port.watch(slot(table), request);
             self.watches.insert(table, Watch::Opening);
         }
         if !self.relisting && self.watches.values().any(|w| matches!(w, Watch::Failed(_))) {
             self.relisting = true;
-            self.watcher.read_after(LISTING, "/tables", RELIST);
+            self.port.read_after(LISTING, "/tables", RELIST);
         }
         self.subjects.changes()
     }
@@ -431,7 +316,7 @@ impl Provider {
     pub fn run(&mut self, ticket: Ticket, verb: &str, subject: Subject, reason: &str) {
         match self.binding.as_ref().and_then(Following::status) {
             Some((_, says)) => self.runs.refuse(ticket, format!("the fleet can't be reached ({says})")),
-            None => self.runs.start(ticket, verb, subject, reason, &self.watcher),
+            None => self.runs.start(ticket, verb, subject, reason, &mut self.port),
         }
     }
 
@@ -472,7 +357,7 @@ impl Provider {
     fn relist(&mut self, listing: Listing) {
         let changed = self.listing.as_ref().is_some_and(|before| *before != listing);
         for table in self.subjects.relist(&listing) {
-            self.watcher.close(slot(table));
+            self.port.close(slot(table));
             self.watches.remove(&table);
         }
         self.listing = Some(listing);
@@ -486,7 +371,7 @@ impl Provider {
     /// the Binding coming back does.
     pub fn retry(&mut self) {
         self.relisting = false;
-        self.watcher.read(LISTING, "/tables");
+        self.port.read(LISTING, "/tables");
         self.reopen(|watch| matches!(watch, Watch::Failed(_) | Watch::Retrying));
     }
 
@@ -540,64 +425,21 @@ impl Provider {
     }
 }
 
+impl Reads for Provider {
+    fn poll_ask(&mut self) -> Option<(Slot, Ask)> {
+        self.port.poll_ask()
+    }
+
+    fn receive(&mut self, slot: Slot, came: Came) {
+        self.port.receive(slot, came);
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
-
-    fn env<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<OsString> + 'a {
-        move |name: &str| pairs.iter().find(|(n, _)| *n == name).map(|(_, v)| OsString::from(v))
-    }
-
-    #[test]
-    fn the_local_daemon_socket_is_found_as_flotilla_finds_it() {
-        const ALL: [(&str, &str); 4] =
-            [("FLOTILLA_DAEMON_SOCKET", "/s.sock"), ("FLOTILLA_ROOT", "/r"), ("XDG_CONFIG_HOME", "/x"), ("HOME", "/h")];
-        assert_eq!(local_daemon_socket(env(&ALL)), Some("/s.sock".into()));
-        assert_eq!(local_daemon_socket(env(&ALL[1..])), Some("/r/config/run/flotilla.sock".into()));
-        assert_eq!(local_daemon_socket(env(&ALL[2..])), Some("/x/flotilla/run/flotilla.sock".into()));
-        assert_eq!(local_daemon_socket(env(&ALL[3..])), Some("/h/.config/flotilla/run/flotilla.sock".into()));
-        assert_eq!(local_daemon_socket(env(&[])), None);
-    }
-
-    fn runtime() -> Result<PathBuf, String> {
-        Ok(PathBuf::from("/run/user/1000/tender"))
-    }
-
-    fn unused() -> Result<PathBuf, String> {
-        unreachable!("only a publication asks for Tender's runtime directory")
-    }
-
-    /// A publication is read through its Binding; Flotilla's own daemon at
-    /// its socket on Unix, and nowhere else; a daemon over ssh never.
-    #[test]
-    fn a_subscription_routes_to_its_binding_its_own_daemon_or_nowhere() {
-        let home = [("HOME", "/h")];
-        let id = PublicationId::new("tender/ab12", "flotilla/http");
-        let route = route("", "tender/ab12:flotilla/http", env(&home), runtime).unwrap();
-        let Route::Binding(binding) = route else { panic!("{route:?}") };
-        assert_eq!(binding.publication, id);
-        assert_eq!(binding.endpoint, local(paths::binding_path(Path::new("/run/user/1000/tender"), &id)));
-        assert_eq!(binding.control, local("/run/user/1000/tender/control".into()));
-        assert_eq!(super::route("ssh://feta", "", env(&home), unused), Err(OVER_SSH.to_owned()));
-        let both = super::route("ssh://feta", "tender/ab12:flotilla/http", env(&home), runtime);
-        assert!(matches!(both, Ok(Route::Binding(ref b)) if b.publication == id), "a publication wins: {both:?}");
-        let own = super::route("", "", env(&home), unused);
-        match cfg!(unix) {
-            true => {
-                assert_eq!(own, Ok(Route::Local(Endpoint::Unix("/h/.config/flotilla/run/flotilla.sock".into()))));
-                assert_eq!(super::route("", "", env(&[]), unused), Err(NO_HOME.to_owned()));
-            }
-            false => assert_eq!(own, Err(NO_LOCAL.to_owned())),
-        }
-        let none = || Err("no runtime".to_owned());
-        assert_eq!(
-            super::route("", "tender/ab12:flotilla/http", env(&home), none),
-            Err("failed: no Tender runtime directory here (no runtime)".to_owned())
-        );
-        for bad in ["tender/ab12", ":flotilla/http", "tender/ab12:"] {
-            assert!(super::route("", bad, env(&home), runtime).unwrap_err().starts_with("failed: "), "{bad}");
-        }
-    }
 
     fn says((_, says): (Standing, String)) -> String {
         says

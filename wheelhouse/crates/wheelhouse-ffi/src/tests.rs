@@ -2135,7 +2135,7 @@ fn a_daemon_over_ssh_or_a_malformed_publication_starts_no_provider_and_says_why(
         said
     }
     unsafe {
-        assert_eq!(refused("ssh://feta", ""), wheelhouse_tables::OVER_SSH);
+        assert_eq!(refused("ssh://feta", ""), wheelhouse_tables_http::OVER_SSH);
         // A publication wins over a daemon, so a malformed one says why, not OVER_SSH.
         assert!(refused("", "flotilla/http").starts_with("failed: "));
         assert!(refused("ssh://feta", "flotilla/http").starts_with("failed: "));

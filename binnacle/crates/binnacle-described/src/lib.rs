@@ -15,6 +15,7 @@
 mod about;
 mod answer;
 mod clause;
+mod event;
 mod facet;
 mod keys;
 mod layout;
@@ -28,6 +29,7 @@ mod wire;
 
 pub use about::{About, Fill};
 pub use answer::{VerbAnswer, not_done, std_random};
+pub use event::{Event, Unserved};
 pub use facet::{Endpoint, Facet, Relation};
 pub use listing::{ListedKind, Listing};
 pub use message::{

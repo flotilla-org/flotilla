@@ -22,6 +22,7 @@ fearnought-client.workspace = true
 conversation-events.workspace = true
 wheelhouse-rich-text.workspace = true
 wheelhouse-tables.workspace = true
+wheelhouse-tables-http.workspace = true
 wheelhouse-suite.workspace = true
 binnacle-core.workspace = true
 binnacle-group.workspace = true
