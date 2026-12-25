@@ -499,9 +499,6 @@ class Trial:
         self.drydockd = None
         self.forge_process = None
         self.local_root = None
-        # Whether vessels keep state on this host's own filesystem, to be removed after them. Nothing the
-        # daemon reports of a provider says so.
-        self.host_filesystem = False
         self.convoys = set()
         self.environments = set()
         self.convoy = None
@@ -913,7 +910,7 @@ class Trial:
         for process in (self.daemon, self.drydockd, self.forge_process):
             stop(process)
         problems.extend(sweep(self.root))
-        left = [path for path in vessel_state(self.convoys, self.environments) if path.exists()] if self.host_filesystem else []
+        left = [path for path in vessel_state(self.convoys, self.environments) if path.exists()]
         if left:
             for path in left:
                 remove_tree(path)

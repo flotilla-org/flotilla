@@ -130,21 +130,20 @@ fn a_retired_resource_name_is_refused_with_the_command_that_replaced_it() {
     };
     for (old, new) in [
         ("apply --file a.json --host feta", "flotilla manifest apply --file a.json --host feta"),
-        ("apply -f a.json", "flotilla manifest apply --file a.json"),
+        ("apply -f a.json", "flotilla manifest apply -f a.json"),
         ("sync projects app", "flotilla manifest sync projects app"),
         ("adopt projects app --namespace ops", "flotilla manifest adopt projects app --namespace ops"),
         ("explain projects app --json", "flotilla manifest explain projects app --json"),
         ("delete projects app", "flotilla manifest delete projects app"),
         ("delete hosts kiwi --replica gone", "flotilla fleet forget-home gone"),
+        ("delete --replica=gone hosts kiwi", "flotilla fleet forget-home gone"),
         ("reconcile-now ConvoyEnsure governor", "flotilla reconcile ConvoyEnsure governor"),
         ("remove-remote key git@host:a/b", "flotilla repo remove-remote key git@host:a/b"),
         ("remove-remote key url --host feta", "flotilla host feta repo remove-remote key url"),
-        ("list repositories --include-replicas", "flotilla table repository"),
-        ("list Host --local-only --json", "flotilla table host --json"),
-        ("get fulfilment-kind lab", "flotilla table fulfilment_kind --where resource.name==lab"),
-        ("watch ConvoyEnsure --from-cursor abc", "flotilla table convoy_ensure"),
-        ("list frobs", "flotilla table"),
-        ("list --help", "flotilla table"),
+        ("remove-remote --host=feta key a;b", "flotilla host feta repo remove-remote key 'a;b'"),
+        ("list repositories --include-replicas", "flotilla table"),
+        ("get Host kiwi", "flotilla table"),
+        ("watch ConvoyEnsure --from-cursor abc", "flotilla table"),
     ] {
         let said = refused(old);
         assert!(said.contains(&format!("`{new}`")), "{old}: {said}");
