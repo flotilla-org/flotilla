@@ -10,11 +10,18 @@ import timing
 
 
 class Seconds(unittest.TestCase):
+    # `buck2 log what-ran` writes minutes and hours before colons (#5494).
     def test_what_ran_durations_read_as_seconds(self):
-        cases = {"0.0s": 0.0, "3.1s": 3.1, "850ms": 0.85, "1m2.5s": 62.5, "1h2m": 3720.0, "40us": 4e-5, "": 0.0, None: 0.0}
+        cases = {"0.0s": 0.0, "3.1s": 3.1, "59.9s": 59.9, "1:00.0s": 60.0, "2:44.8s": 164.8, "10:42.3s": 642.3,
+                 "1:02:03.4s": 3723.4, "": 0.0, None: 0.0}
         for text, expected in cases.items():
             with self.subTest(text=text):
                 self.assertAlmostEqual(timing.seconds(text), expected)
+
+    def test_a_duration_in_another_form_is_refused_rather_than_misread(self):
+        for text in ("1m2.5s", "850ms", "2:44.8", "x2:44.8s"):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                timing.seconds(text)
 
 
 def node(kind, start, total, **fields):

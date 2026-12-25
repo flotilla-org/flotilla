@@ -459,15 +459,18 @@ jobs:
           # keep a four-core runner near full without starving hegel's
           # 30 s TooSlow health check. CI selects hegel's ci profile, a fixed
           # seed per test, as under Cargo: Buck passes tests no variable itself.
+          # A sharded test binary's tests are dealt out by the times the plan was
+          # made from, the same for every job (buck2/rust_shard.py).
           buck2/cache_guard.py python3 buck2/linux_test.py run tests --report "$RUNNER_TEMP/linux-test-report.json" -- \
-            --skip-incompatible-targets @"$RUNNER_TEMP/shard/tests.txt" -- --env RUST_TEST_THREADS=2 --env "CI=$CI" --timeout 900
+            --skip-incompatible-targets @"$RUNNER_TEMP/shard/tests.txt" -- --env RUST_TEST_THREADS=2 --env "CI=$CI" \
+            --env "RUST_SHARD_TIMES=$RUNNER_TEMP/linux-test-plan/times.json" --env "RUST_SHARD_RECORD=$RUNNER_TEMP/cases" --timeout 900
           echo "Tests: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
       - name: 'Timing: Buck2'
         if: ${{ !cancelled() && env.BUCK2_SINCE != '' }}
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
           python3 buck2/timing.py --since "$BUCK2_SINCE" --copy-to "$RUNNER_TEMP/buck2-logs" --summary "$GITHUB_STEP_SUMMARY"
-          python3 buck2/test_shards.py measure --log-dir "$RUNNER_TEMP/buck2-logs" --out "$RUNNER_TEMP/times/times-${{ matrix.shard.id }}.json"
+          python3 buck2/test_shards.py measure --log-dir "$RUNNER_TEMP/buck2-logs" --cases "$RUNNER_TEMP/cases" --out "$RUNNER_TEMP/times/times-${{ matrix.shard.id }}.json"
           df -h /
       - name: What the action cache gave
         if: ${{ !cancelled() }}
@@ -536,7 +539,7 @@ jobs:
             [ "$TESTS" = success ]
           fi
       # What this run measured, joined to the earlier times, for the next runs'
-      # splits (the `linux-test-times` artifact). Its trouble fails nothing.
+      # splits (the `linux-target-times` artifact). Its trouble fails nothing.
       - uses: actions/checkout@v4
         if: always()
         continue-on-error: true
@@ -558,7 +561,7 @@ jobs:
         if: always() && steps.record.outcome == 'success'
         continue-on-error: true
         with:
-          name: linux-test-times
+          name: linux-target-times
           path: ${{ runner.temp }}/times
           overwrite: true
           retention-days: 90

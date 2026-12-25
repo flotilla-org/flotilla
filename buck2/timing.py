@@ -71,10 +71,16 @@ def logs_since(log_dir, since):
 
 
 def seconds(text):
-    """'1m2.5s', '850ms', '3.2s', '1h2m', ... as seconds."""
+    """'0.1s', '31.4s', '2:44.8s', '1:02:03.4s' as seconds: how Buck2's log writes a
+    duration, hours and minutes before colons. Anything else is an error, since a
+    part read wrong is a wrong time that looks right (#5494)."""
+    if not text:
+        return 0.0
+    if not re.fullmatch(r"(\d+:){0,2}\d+(\.\d+)?s", text):
+        raise ValueError(f"not a duration Buck2 writes: {text!r}")
     total = 0.0
-    for value, unit in re.findall(r"([0-9.]+)\s*(h|ms|us|µs|m|s)", text or ""):
-        total += float(value) * {"h": 3600, "m": 60, "s": 1, "ms": 1e-3, "us": 1e-6, "µs": 1e-6}[unit]
+    for part in text[:-1].split(":"):
+        total = total * 60 + float(part)
     return total
 
 
@@ -224,7 +230,7 @@ def main():
             print("actions: " + (", ".join(f"{n} {k.lower()}" for k, n in sorted(kinds.items())) or "none"))
             every += ran
             print("\n".join(critical_path(log)))
-        except RuntimeError as error:
+        except (RuntimeError, ValueError) as error:
             print(f"timing: cannot read {log}: {error}")
         if os.environ.get("GITHUB_ACTIONS"):
             print("::endgroup::")

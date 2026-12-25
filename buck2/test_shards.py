@@ -4,7 +4,7 @@
     buck2/test_shards.py times --out FILE
     buck2/test_shards.py plan --tests FILE --targets FILE --times FILE --out PLAN
     buck2/test_shards.py shard N --plan PLAN --out DIR
-    buck2/test_shards.py measure --log-dir DIR --out FILE
+    buck2/test_shards.py measure --log-dir DIR --cases DIR --out FILE
     buck2/test_shards.py record --times FILE --out FILE MEASURED...
     buck2/test_shards.py packages [--check]
 
@@ -19,10 +19,12 @@ writes the plan and, under GitHub Actions, the job's `shards` output: the
 matrix, with the system packages each shard needs (SYSTEM).
 
 `shard` writes shard N's tests.txt and targets.txt into DIR. `measure` reads
-what a shard's tests and builds took from its Buck2 event logs, `record` joins
+what a shard's tests and builds took from its Buck2 event logs, and what each test
+of a sharded test binary took from the files buck2/rust_shard.py left in
+--cases, which deals that binary's tests out by them. `record` joins
 the shards' measurements to the earlier times (half old, half new, which
 evens out a slow runner), and `times` fetches the earlier times: the newest
-`linux-test-times` artifacts of this repository's runs, on any branch. With
+`linux-target-times` artifacts of this repository's runs, on any branch. With
 none, or no answer from GitHub, every test counts alike, and the split is
 uneven but whole. `packages` prints every package a shard can need, which
 names CI's action cache (buck2/action-cache); `--check` fails when SYSTEM
@@ -52,7 +54,10 @@ CACHED = 0.2  # seconds for an action from the cache, whose own time is mostly i
 SHARED = 2.0  # seconds: cheaper targets do not decide where a test goes
 WEIGHTS = (1, 3)  # tries at the split, by how far shared building outweighs evenness
 MOVES = 100  # at most, after each try
-ARTIFACT = "linux-test-times"  # read across branches: rename it (here and in buck2.yml) to change its shape
+# Read across branches: rename it (here and in buck2.yml) to change its shape, or to drop what earlier runs
+# recorded. `linux-test-times` had lost the minutes of every build of one or more (#5494).
+ARTIFACT = "linux-target-times"
+KINDS = ("tests", "builds", "cases")
 
 # The system packages a target needs, by a target below it: a shard installs
 # those of its tests and no others. `browsers` stands for the libraries
@@ -253,15 +258,16 @@ def plan(tests, targets, deps, times):
 # --- the times ---------------------------------------------------------------
 
 def read_times(path):
-    """A times file: {"tests": {target: seconds}, "builds": {target: seconds}}."""
+    """A times file: seconds by test target (`tests`), built target (`builds`)
+    and test of a sharded binary (`cases`, named by rust_shard.py's `case`)."""
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
 def overlay(tables):
     """Tables, oldest first, as one: a target's newest time."""
-    out = {"tests": {}, "builds": {}}
+    out = {kind: {} for kind in KINDS}
     for table in tables:
-        for kind in out:
+        for kind in KINDS:
             out[kind].update(table[kind])
     return out
 
@@ -310,15 +316,24 @@ def test_seconds(lines):
     return out
 
 
-def measure(log_dir):
-    tests, builds = {}, collections.Counter()
+def measure(log_dir, cases_dir):
+    tests, builds, cases = {}, collections.Counter(), {}
+    for path in sorted(cases_dir.glob("*.json")):
+        cases.update(json.loads(path.read_text(encoding="utf-8")))
     for log in timing.logs_since(log_dir, 0):
-        for seconds, executor, identity in timing.actions(log):
+        try:
+            actions = timing.actions(log)
+        except ValueError as error:
+            # No time beats a wrong one, and neither fails the job.
+            print(f"::warning::No build times from {log.name}: {error}")
+            actions = []
+        for seconds, executor, identity in actions:
             # An action's identity names its configuration; a test run's does not.
             if " (" in identity:
                 builds[label(identity)] += CACHED if executor == "Cache" else seconds
         tests.update(test_seconds(timing.run("log", "show", str(log)).splitlines()))
-    return {"tests": {t: round(s, 1) for t, s in tests.items()}, "builds": {t: round(s, 1) for t, s in builds.items()}}
+    return {"tests": {t: round(s, 1) for t, s in tests.items()}, "builds": {t: round(s, 1) for t, s in builds.items()},
+            "cases": cases}
 
 
 # --- commands ----------------------------------------------------------------
@@ -364,7 +379,7 @@ def shard_command(args):
 
 
 def times_command(args):
-    times = {"tests": {}, "builds": {}}
+    times = overlay([])
     try:
         times = fetch_times(os.environ.get("GITHUB_REPOSITORY", "flotilla-org/flotilla"))
     except (subprocess.SubprocessError, OSError, ValueError, KeyError, zipfile.BadZipFile) as error:
@@ -377,7 +392,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     for name, options in {"times": ["out"], "plan": ["tests", "targets", "times", "out"], "shard": ["plan", "out"],
-                          "measure": ["log-dir", "out"], "record": ["times", "out"], "packages": []}.items():
+                          "measure": ["log-dir", "cases", "out"], "record": ["times", "out"], "packages": []}.items():
         command = commands.add_parser(name)
         for option in options:
             command.add_argument(f"--{option}", required=True)
@@ -395,7 +410,7 @@ def main():
     elif args.command == "shard":
         shard_command(args)
     elif args.command == "measure":
-        write(args.out, json.dumps(measure(Path(args.log_dir))))
+        write(args.out, json.dumps(measure(Path(args.log_dir), Path(args.cases))))
     elif args.command == "record":
         write(args.out, json.dumps(record(read_times(args.times), [read_times(m) for m in args.measured])))
     else:
