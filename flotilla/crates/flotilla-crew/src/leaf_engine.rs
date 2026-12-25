@@ -270,6 +270,11 @@ struct LeafSubscriptionTableInner {
     decisions: crate::decision_log::DecisionLog,
     supervisor_context: Mutex<HashMap<stalls::SupervisorContextKey, String>>,
     operator_told: Mutex<stalls::OperatorTold>,
+    /// The namespaces whose open stalls are noted again since the start. Held only while they are
+    /// read, never over a send.
+    stalls_restored: Mutex<HashSet<String>>,
+    /// The convoys a stall's durable record and its note are being written or withdrawn for.
+    stall_records: stalls::StallRecords,
     #[cfg(test)]
     snapshot_loads: AtomicUsize,
     #[cfg(test)]
@@ -391,6 +396,8 @@ impl LeafSubscriptionTable {
                 decisions: Default::default(),
                 supervisor_context: Default::default(),
                 operator_told: Default::default(),
+                stalls_restored: Default::default(),
+                stall_records: Default::default(),
                 #[cfg(test)]
                 snapshot_loads: AtomicUsize::new(0),
                 #[cfg(test)]
@@ -513,8 +520,8 @@ pub(crate) use supervision::EscalationAdmission;
 mod turn_delivery;
 mod wake;
 
-pub(crate) use stalls::crew_role_address;
 pub use stalls::NO_EXIT_STALL_EVIDENCE;
+pub(crate) use stalls::{crew_role_address, DeclaredStall};
 pub use supervision::supervises;
 pub(crate) use turn_delivery::turn_message_producer_key;
 
