@@ -3514,6 +3514,8 @@ struct UIShell_RtHeaderDraw
   B32 collapsed;
   B32 hovered;
   B32 focused;
+  // How far the wash reaches past the row, whose marks start at its edge.
+  F32 reach;
   Vec4F32 wash;
   Vec4F32 focus_color;
 };
@@ -3521,8 +3523,9 @@ struct UIShell_RtHeaderDraw
 internal UI_BOX_CUSTOM_DRAW(uishell_rt_header_draw)
 {
   UIShell_RtHeaderDraw *d = (UIShell_RtHeaderDraw *)user_data;
-  if(d->hovered) { dr_rect(box->rect, d->wash, 4.f, 0, 1.f); }
-  if(d->focused) { dr_rect(pad_2f32(box->rect, 1.f), d->focus_color, 3.f, 1.5f, 1.f); }
+  Rng2F32 r = r2f32p(box->rect.x0 - d->reach, box->rect.y0, box->rect.x1 + d->reach, box->rect.y1);
+  if(d->hovered) { dr_rect(r, d->wash, 4.f, 0, 1.f); }
+  if(d->focused) { dr_rect(pad_2f32(r, 1.f), d->focus_color, 3.f, 1.5f, 1.f); }
 }
 
 // A header's mark for its kind, in the font it is drawn in. Never a caret,
@@ -6870,7 +6873,10 @@ WH_VIEW_UI_FUNCTION_DEF(rich_text)
       RD_FontSlot icon_slot = RD_FontSlot_Icons;
       String8 icon = uishell_rt_tool_icon(n, &icon_slot);
       UI_Box *box = &ui_nil_box;
-      UI_Rect(r2f32p(p->rect.x0, top, p->rect.x1, top + row)) UI_ChildLayoutAxis(Axis2_X)
+      // In a bubble, from where its text starts.
+      F32 inset = p->style->chrome & UIShell_RtChrome_Background ? uishell_rt_em(t, p->style->inset_x) : 0;
+      d->reach = inset ? 0 : t->look.space_xs;
+      UI_Rect(r2f32p(p->rect.x0 + inset, top, p->rect.x1 - inset, top + row)) UI_ChildLayoutAxis(Axis2_X)
       {
         box = ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_Clip, "###rt_header_%llx", (unsigned long long)n->key);
       }
@@ -6879,23 +6885,31 @@ WH_VIEW_UI_FUNCTION_DEF(rich_text)
       {
         // The text takes what the marks leave, as wide as it is and no
         // wider; past that it is cut with an ellipsis.
-        F32 em = ui_top_font_size(), pad = floor_f32(em*0.6f);
+        F32 em = ui_top_font_size(), pad = floor_f32(em*0.6f), gap = t->look.icon_gap;
+        // One column for either caret, so toggling moves nothing.
+        FNT_Tag icons = rd_font_from_slot(RD_FontSlot_Icons);
+        F32 chevron_w = 0;
+        RD_IconKind carets[] = {RD_IconKind_RightCaret, RD_IconKind_DownCaret, RD_IconKind_RightArrow};
+        for EachElement(k, carets) { chevron_w = Max(chevron_w, ceil_f32(fnt_dim_from_tag_size_string(icons, em, 0, 0, rd_icon_kind_text_table[carets[k]]).x)); }
+        F32 icon_w = ceil_f32(fnt_dim_from_tag_size_string(rd_font_from_slot(icon_slot), em, 0, 0, icon).x);
         FNT_Tag font = ui_top_font();
         F32 duration_w = duration.size ? fnt_dim_from_tag_size_string(font, em, 0, 0, duration).x + pad : 0;
         F32 failed_w = failed.size ? fnt_dim_from_tag_size_string(font, em, 0, 0, failed).x + pad : 0;
         F32 detail_w = detail.size ? fnt_dim_from_tag_size_string(font, em, 0, 0, detail).x + pad : 0;
-        F32 room = dim_2f32(box->rect).x - em*(1.6f + 1.6f + 1.8f) - duration_w - failed_w;
+        F32 room = dim_2f32(box->rect).x - (chevron_w + icon_w + 2*gap + em*1.8f) - duration_w - failed_w;
         F32 label_w = Clamp(0, fnt_dim_from_tag_size_string(font, em, 0, 0, label).x + pad, room);
         detail_w = Clamp(0, detail_w, room - label_w);
-        UI_PrefWidth(ui_em(1.6f, 1)) UI_TagF("weak") RD_Font(RD_FontSlot_Icons) UI_TextAlignment(UI_TextAlign_Center)
+        UI_PrefWidth(ui_px(chevron_w, 1)) UI_TagF("weak") RD_Font(RD_FontSlot_Icons) UI_TextPadding(0)
         {
           ui_build_box_from_stringf(UI_BoxFlag_DrawText, "%S###rt_chevron", rd_icon_kind_text_table[chevron]);
         }
-        UI_PrefWidth(ui_em(1.6f, 1)) UI_TagF("weak") RD_Font(icon_slot) UI_TextAlignment(UI_TextAlign_Center)
+        ui_spacer(ui_px(gap, 1));
+        UI_PrefWidth(ui_px(icon_w, 1)) UI_TagF("weak") RD_Font(icon_slot) UI_TextPadding(0)
         {
           ui_build_box_from_stringf(UI_BoxFlag_DrawText, "%S###rt_icon", icon);
         }
-        UI_PrefWidth(ui_px(label_w, 1)) ui_build_box_from_stringf(UI_BoxFlag_DrawText, "%S###rt_label", label);
+        ui_spacer(ui_px(gap, 1));
+        UI_PrefWidth(ui_px(label_w, 1)) UI_TextPadding(0) ui_build_box_from_stringf(UI_BoxFlag_DrawText, "%S###rt_label", label);
         if(failed.size) UI_PrefWidth(ui_px(failed_w, 1)) UI_TagF("bad") { ui_build_box_from_stringf(UI_BoxFlag_DrawText, "%S###rt_failed", failed); }
         if(detail.size) UI_PrefWidth(ui_px(detail_w, 1)) UI_TagF("weak") { ui_build_box_from_stringf(UI_BoxFlag_DrawText, "%S###rt_detail", detail); }
         ui_spacer(ui_pct(1, 0));

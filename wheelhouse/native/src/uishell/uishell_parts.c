@@ -80,6 +80,7 @@ uishell_look_from_font(FNT_Tag font, F32 size)
   l.space_m = floor_f32(l.px*0.75f);
   l.space_l = floor_f32(l.px*1.25f);
   l.paragraph_gap = floor_f32(l.px*0.65f);
+  l.icon_gap = floor_f32(l.px*0.4f);
   l.item_gap = floor_f32(l.px*0.2f);
   l.run_gap = l.space_m;
   l.speaker_gap = floor_f32(l.px*1.5f);

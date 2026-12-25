@@ -3161,6 +3161,20 @@ uishell_rt_diag_check_text(UIShell_RtDiag *d, UIShell_RichTextState *s)
   RichCheck(abs_f32(above - below) < 1.f && between < above, "the same space above a list as below it, and less between its items");
 }
 
+// Where a tool row's marks start, against the text and code around it.
+internal void
+uishell_rt_diag_check_edges(UIShell_RtDiag *d, UIShell_RichTextState *s)
+{
+  F32 text = uishell_rt_diag_filled(s, uishell_rt_diag_block_with(s, str8_lit("They share one datum."))).x0;
+  F32 code = uishell_rt_diag_filled(s, uishell_rt_diag_block_with(s, str8_lit("#define WRECK_OFFSET_M 40"))).x0;
+  UI_Box *icon = uishell_rt_diag_box_named(str8_lit("###rt_icon")), *label = uishell_rt_diag_box_named(str8_lit("###rt_label"));
+  F32 row = ui_box_text_position(uishell_rt_diag_box_named(str8_lit("###rt_chevron"))).x;
+  F32 gap = ui_box_text_position(label).x - (ui_box_text_position(icon).x + icon->display_fruns.dim.x);
+  fprintf(stderr, "AGENT_VIEW_SPACING left text %.1f code %.1f tool row %.1f, icon to title %.1f\n", text, code, row, gap);
+  RichCheck(abs_f32(text - code) < 1.f && abs_f32(text - row) < 1.f, "text, a code Block and a tool row share a left edge");
+  RichCheck(gap >= 3.f, "a tool row's title stands clear of its icon");
+}
+
 // A View too short for the conversation, at its end and then at its start:
 // the space there is what a change of speaker has. Leaves it at its end.
 internal UIShell_RichTextState *
@@ -3388,6 +3402,7 @@ uishell_agent_view_screenshots_in(RD_WindowState *ws, String8 suffix)
       s = uishell_rt_diag_frames(d, 4);
       uishell_rt_diag_check_spacing(d, s);
       uishell_rt_diag_check_text(d, s);
+      uishell_rt_diag_check_edges(d, s);
       ok &= uishell_rt_diag_screenshot(d, push_str8f(arena, "%S/%s%S.ppm", dir, sizes[i].name, suffix));
       // The controls of the code Block and the message under the pointer.
       d->mouse = center_2f32(uishell_rt_diag_filled(s, uishell_rt_diag_block_with(s, str8_lit("#define WRECK_OFFSET_M 40"))));
