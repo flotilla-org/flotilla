@@ -98,8 +98,8 @@ async fn admit_with(
     decide: impl FnOnce(&mut AdmissionDocument),
 ) -> String {
     let mut convoy = flotilla_engine_convoys_testkit::convoy(name, spec, workflow);
-    convoy.admission.placement_snapshot = Some(kind.to_owned());
-    decide(&mut convoy.admission);
+    Arc::make_mut(&mut convoy.admission).placement_snapshot = Some(kind.to_owned());
+    decide(Arc::make_mut(&mut convoy.admission));
     home.convoys.launch(convoy).await
 }
 

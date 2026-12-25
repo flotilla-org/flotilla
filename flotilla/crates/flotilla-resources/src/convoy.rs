@@ -1323,6 +1323,7 @@ pub enum ResumeIntent {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     fn linked(subject: &Subject, relationship: Relationship) -> DiscoveredSubject {
         let source = SubjectDiscovery { source: SubjectDiscoverySource::Claim, at: crate::clock::fixed() };
@@ -1509,7 +1510,7 @@ mod tests {
         }
         assert!(subject_relationship_conflicts(&convoy).is_empty(), "plural production is normal");
         let mut adopted = convoy.clone();
-        adopted.launch.admission.subjects.push(DeclaredSubject {
+        Arc::make_mut(&mut adopted.launch.admission).subjects.push(DeclaredSubject {
             subject: first.clone(),
             relationship: Relationship::Adopts,
             issue: None,

@@ -177,7 +177,7 @@ async fn differently_named_convoys_without_a_branch_get_their_own_fallback_branc
         let started = fleet.execute(CommandAction::ConvoyStart { intent }).await;
         assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
     }
-    let mut branches: Vec<_> = fleet.convoys().into_iter().map(|convoy| convoy.launch.admission.r#ref.expect("a branch")).collect();
+    let mut branches: Vec<_> = fleet.convoys().into_iter().map(|convoy| convoy.launch.admission.r#ref.clone().expect("a branch")).collect();
     branches.sort();
     assert_eq!(branches, ["first", "second"]);
 }

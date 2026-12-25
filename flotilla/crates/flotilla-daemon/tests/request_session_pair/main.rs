@@ -1327,7 +1327,7 @@ async fn router_delivery_scenario_table_reaches_remote_convoy_authority() {
         // from its replica of that home's engine.
         let mut convoy =
             flotilla_engine_convoys_testkit::convoy("remote-work", convoy_spec("scratch", "remote-work"), single_agent("coder"));
-        convoy.admission.provenance.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "remote-ensure".into());
+        Arc::make_mut(&mut convoy.admission).provenance.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "remote-ensure".into());
         let launch = admit_convoy(&topology.follower, convoy).await;
         eventually(Duration::from_secs(5), Duration::from_millis(10), "the desk reads the remote launch", || async {
             convoy_seen(&topology.leader, &launch).is_some()
@@ -3155,7 +3155,9 @@ async fn seed_supervision_crew(daemon: &InProcessDaemon, name: &str, vessel: &st
     let mut convoy = flotilla_engine_convoys_testkit::convoy(if role == "governor" { &standing } else { name }, spec, snapshot);
     if role == "governor" {
         // The governor is the current generation of the standing role `seed_governor_subscription` declares.
-        convoy.admission.provenance.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "project-governor".into());
+        Arc::make_mut(&mut convoy.admission)
+            .provenance
+            .insert(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "project-governor".into());
     }
     let convoy = admit_convoy(daemon, convoy).await;
     // The crew's session is the daemon's engine launch, held for its vessel's launch.
@@ -3740,7 +3742,9 @@ async fn run_message_role_waiting_home_case(remote: bool, admitted: bool) {
             ConvoySpec::builder().workflow_ref("standing".into()).project_ref("flotilla".into()).role("governor".into()).build(),
             single_agent("coder"),
         );
-        standing.admission.provenance.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "waiting-governor".into());
+        Arc::make_mut(&mut standing.admission)
+            .provenance
+            .insert(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "waiting-governor".into());
         admit_convoy(home, standing).await;
     }
     if remote {

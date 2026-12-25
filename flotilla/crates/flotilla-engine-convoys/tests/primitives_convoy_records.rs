@@ -150,7 +150,7 @@ async fn a_launch_reads_its_seats_links_stalls_and_end() {
     settled(&service).await;
     let record = records.get(&launch, None).expect("read").expect("held");
     assert_eq!((record.launch_of.as_str(), record.project.as_str(), record.workflow_ref.as_str()), ("fix-it", "fleet", "single"));
-    assert_eq!(record.admission, document());
+    assert_eq!(record.admission, Arc::new(document()));
     assert_eq!(record.admitted_at, time(1));
     assert_eq!(record.ended, None);
     assert_eq!(record.seats["work"]["coder"], SeatRecord::default());
@@ -183,6 +183,17 @@ async fn a_launch_reads_its_seats_links_stalls_and_end() {
             "fix-it",
             Link { subject: change.clone(), source: LinkSource::Claim, by: by.clone(), authority: Ref::new("granted") },
             Timestamp(3_000_000),
+        )
+        .expect("linked");
+    // Read between the two links: a reader that has the first link's time still finds the second's.
+    settled(&service).await;
+    assert_eq!(records.get(&launch, None).expect("read").expect("held").subjects[0].sources[0].at, time(3));
+    let second = stored_change_request_address("github.com", "flotilla-org/flotilla", 13, &[]).expect("change request");
+    convoys
+        .apply(
+            "fix-it",
+            Link { subject: second, source: LinkSource::Claim, by: by.clone(), authority: Ref::new("granted") },
+            Timestamp(3_500_000),
         )
         .expect("linked");
     convoys
@@ -220,7 +231,8 @@ async fn a_launch_reads_its_seats_links_stalls_and_end() {
             relaunches: 0,
         }
     );
-    assert_eq!(record.subjects.len(), 1);
+    let at: Vec<i64> = record.subjects.iter().map(|linked| linked.sources[0].at.timestamp_millis()).collect();
+    assert_eq!(at, [3_000, 3_500]);
     let linked = &record.subjects[0];
     assert_eq!(linked.subject, subject_for(&change).expect("subject"));
     assert_eq!(linked.relationship, Relationship::Produces);

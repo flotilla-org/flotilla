@@ -209,7 +209,7 @@ impl EngineHome {
     /// from `ensure`; returns the launch.
     pub async fn admit_ensured(&self, name: &str, ensure: &str, spec: ConvoySpec, workflow: WorkflowSnapshot) -> String {
         let mut convoy = flotilla_engine_convoys_testkit::convoy(name, spec, workflow);
-        convoy.admission.provenance.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.to_owned(), ensure.to_owned());
+        Arc::make_mut(&mut convoy.admission).provenance.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.to_owned(), ensure.to_owned());
         self.home.convoys.launch(convoy).await
     }
 

@@ -719,3 +719,29 @@ fn a_rolls_relaunch_replaces_the_configuration_in_place() {
     let branches: Vec<_> = spec.branches.iter().map(|row| row.record.repository.as_str().to_owned()).collect();
     assert_eq!(branches, ["a", "b"]);
 }
+
+// Behaviour: a convoy's admission document is decoded once however often it is read, by any copy of
+// the convoy; a refusal is told each time and kept by none; and a convoy that has been read equals
+// one that has not.
+#[test]
+fn an_admission_document_is_decoded_once() {
+    use std::cell::Cell;
+
+    use flotilla_state_machines::machines::convoy::AdmissionBytes;
+
+    let decodes = Cell::new(0);
+    let decode = |bytes: &[u8]| {
+        decodes.set(decodes.get() + 1);
+        Ok::<_, String>(bytes.len())
+    };
+    let admission = Frozen::new(AdmissionBytes::new(vec![1, 2])).expect("freeze");
+    for _ in 0..2 {
+        assert_eq!(admission.decoded(|_| Err::<usize, _>("refused".to_owned())), Err("refused".to_owned()));
+    }
+    let copy = admission.clone();
+    assert_eq!(admission.decoded(decode).as_deref(), Ok(&2));
+    assert_eq!(copy.decoded(decode).as_deref(), Ok(&2));
+    assert_eq!(decodes.get(), 1);
+    assert_eq!(*admission, AdmissionBytes::new(vec![1, 2]));
+    assert_ne!(*admission, AdmissionBytes::new(vec![1, 3]));
+}

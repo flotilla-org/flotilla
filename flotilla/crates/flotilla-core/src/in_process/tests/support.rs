@@ -584,8 +584,8 @@ pub(in crate::in_process) async fn admit_standing(
         .repositories(Vec::new())
         .build();
     let mut convoy = flotilla_engine_convoys_testkit::convoy(role, spec, snapshot);
-    convoy.admission.ensure_admission = Some(ensure);
-    convoy.admission.provenance.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.to_string(), role.to_string());
+    Arc::make_mut(&mut convoy.admission).ensure_admission = Some(ensure);
+    Arc::make_mut(&mut convoy.admission).provenance.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.to_string(), role.to_string());
     admit_convoy(daemon, convoy).await
 }
 

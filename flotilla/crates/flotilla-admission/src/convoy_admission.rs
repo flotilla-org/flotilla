@@ -1037,16 +1037,18 @@ impl ConvoyAdmission {
         };
         let mut convoy =
             ConvoyRecord::admitting(name, &self.home.to_string(), ConvoySpec { generation, ..spec.clone() }, document, self.clock.now())?;
-        convoy.admission.brief_artifacts = self.write_briefs(namespace, &convoy, workflow, Some(evidence)).await?;
+        Arc::make_mut(&mut convoy.admission).brief_artifacts = self.write_briefs(namespace, &convoy, workflow, Some(evidence)).await?;
         let result = async {
             let workflow_name = self.snapshot_name("workflow", name, workflow)?;
             ensure_prepared_workflow_snapshot(&*self.kinds.workflow_templates, namespace, &workflow_name, name, workflow).await?;
-            convoy.admission.workflow_template = Some(workflow_name);
+            Arc::make_mut(&mut convoy.admission).workflow_template = Some(workflow_name);
             if let Some(placement) = placement {
-                convoy.admission.placement_snapshot = Some(self.write_placement_snapshot(namespace, name, placement).await?);
+                Arc::make_mut(&mut convoy.admission).placement_snapshot =
+                    Some(self.write_placement_snapshot(namespace, name, placement).await?);
             }
             if let Some(vessel_placements) = vessel_placements {
-                convoy.admission.vessel_placements = self.write_vessel_placements(namespace, name, vessel_placements).await?;
+                Arc::make_mut(&mut convoy.admission).vessel_placements =
+                    self.write_vessel_placements(namespace, name, vessel_placements).await?;
             }
             let created = crate::image_build::demand_planned_builds(Arc::clone(&self.lifecycle_reads), image_builds).await?;
             let result = match commit {

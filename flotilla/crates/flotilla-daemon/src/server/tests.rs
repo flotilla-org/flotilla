@@ -2352,7 +2352,7 @@ pub(super) async fn supervisor_daemon() -> (tempfile::TempDir, Arc<InProcessDaem
         let name = if name == "supervisor" { supervisor.as_str() } else { name };
         let mut convoy = flotilla_engine_convoys_testkit::convoy(name, spec, status);
         if name == supervisor {
-            convoy.admission.provenance.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "holder".into());
+            Arc::make_mut(&mut convoy.admission).provenance.insert(flotilla_resources::ENSURED_FROM_ANNOTATION.into(), "holder".into());
         }
         let launch = admit_convoy(&daemon, convoy).await;
         install_engine(&daemon).vessels.request(&launch, "work", &host);

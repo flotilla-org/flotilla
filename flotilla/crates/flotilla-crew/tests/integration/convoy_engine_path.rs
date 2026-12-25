@@ -158,7 +158,7 @@ async fn ledger_convoy(store: &EngineReads) -> ConvoyRead {
 /// no checkout its standard exit settles as a claim exit.
 async fn landing_convoy(store: &EngineReads) -> ConvoyRead {
     let mut convoy = ledger_convoy(store).await;
-    convoy.launch.admission.workflow_snapshot.exit = Some(ExitDeclaration::standard_table());
+    Arc::make_mut(&mut convoy.launch.admission).workflow_snapshot.exit = Some(ExitDeclaration::standard_table());
     let landing = running(kept(convoy.launch), ConvoyNotes::default());
     assert_eq!(landing.phase, ConvoyPhase::Landing);
     landing
@@ -451,7 +451,7 @@ async fn a_capacity_wait_is_a_note() {
     let at = |status: HostStatus| HostFacts { status: Some(status), ..host_with_slots("feta", 0) };
     hosts.put(at(HostStatus { ready: false, ..slots(1) }));
     let mut convoy = ledger_convoy(&store).await;
-    convoy.launch.admission.placement_decision = Some(PlacementDecision {
+    Arc::make_mut(&mut convoy.launch.admission).placement_decision = Some(PlacementDecision {
         provider_instance: None,
         provider_workspace_root: None,
         provider_storage_host: None,
@@ -562,7 +562,7 @@ async fn a_capacity_wait_notes_the_host_it_waits_on() {
     let unready = host_with_slots("feta", 1);
     hosts.put(HostFacts { status: unready.status.map(|status| flotilla_resources::HostStatus { ready: false, ..status }), ..unready });
     let mut convoy = ledger_convoy(&store).await;
-    convoy.launch.admission.placement_decision = Some(placement_on("feta"));
+    Arc::make_mut(&mut convoy.launch.admission).placement_decision = Some(placement_on("feta"));
     let engine = Arc::new(Recording { holds: true, ..Default::default() });
     let reconciler = reconciler_on(&store, Arc::clone(&engine), hosts.clone());
 
@@ -1006,7 +1006,7 @@ async fn a_closed_change_request_this_home_observes_settles_landing() {
 
     let store = store();
     let mut convoy = landing_convoy(&store).await;
-    convoy.launch.admission.subjects = vec![flotilla_resources::DeclaredSubject {
+    Arc::make_mut(&mut convoy.launch.admission).subjects = vec![flotilla_resources::DeclaredSubject {
         subject: flotilla_protocol::Subject {
             kind: flotilla_protocol::SubjectKind::ChangeRequest,
             source: flotilla_protocol::IssueSource { service: "github.com".into(), scope: "org/repo".into() },

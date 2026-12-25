@@ -15,7 +15,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
         atomic::{AtomicU64, Ordering},
-        Mutex, PoisonError,
+        Arc, Mutex, PoisonError,
     },
 };
 
@@ -107,7 +107,8 @@ pub struct ConvoyRecord {
     /// The project it belongs to, by name.
     pub project: String,
     pub workflow_ref: String,
-    pub admission: AdmissionDocument,
+    /// What admission froze, shared with the engine record it was read from.
+    pub admission: Arc<AdmissionDocument>,
     /// When it was admitted: its creation's log time.
     pub admitted_at: DateTime<Utc>,
     /// That it ended, and how and when where held here; none while it is open.
@@ -275,7 +276,7 @@ impl ConvoyRecord {
             project: spec.project_ref,
             workflow_ref: spec.workflow_ref,
             promises: promises::admitted_promises(&admission.workflow_snapshot, &spec.promises, ensured),
-            admission,
+            admission: Arc::new(admission),
             admitted_at: at,
             ended: None,
             retired: false,

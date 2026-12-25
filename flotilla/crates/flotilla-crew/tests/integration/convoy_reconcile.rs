@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, time::Duration};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use flotilla_engine_convoys_testkit::{convoy, workflow, EngineHome};
 use flotilla_protocol::{IssueSource, Relationship, Subject, SubjectKind};
@@ -315,7 +315,7 @@ fn landing_many_old_merged_observations(tc: hegel::TestCase) {
     assert!(settlement.disposition.is_some(), "the satisfied exit yields the disposition the launch is delivered with");
     // An unmatched exit explains a false condition, never stale Merged evidence.
     let mut closed_only = convoy.clone();
-    if let Some(ExitDeclaration::Table(entries)) = &mut closed_only.launch.admission.workflow_snapshot.exit {
+    if let Some(ExitDeclaration::Table(entries)) = &mut Arc::make_mut(&mut closed_only.launch.admission).workflow_snapshot.exit {
         entries.retain(|disposition, _| disposition == "closed-unmerged");
     }
     let unmatched = evaluate_landing_settlement(&closed_only, &BTreeMap::new(), &[], &records, &[], Duration::from_secs(180), now);

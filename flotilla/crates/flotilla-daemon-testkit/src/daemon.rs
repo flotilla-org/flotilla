@@ -72,6 +72,7 @@ use flotilla_protocol::{
 use flotilla_provider_runtime::{CommandRunner, HttpClient};
 use flotilla_resources::{
     convoy_reads::{self, ConvoyRead},
+    crew_changes::{self, CrewChange},
     Clock, FleetDesignation, FulfilmentKind, Host, K8sResourceObject, Repository, RepositoryKey, Resource, ResourceObject, SystemClock,
     FLEET_DESIGNATION_NAME,
 };
@@ -841,28 +842,50 @@ impl TestDaemon {
     /// Every convoy this daemon lists or its log names: one that ended and retired has left
     /// [`Self::convoys`], and reads with how it ended. Launches of one name at two homes are both here.
     pub async fn every_convoy(&self) -> Vec<ConvoyRead> {
+        self.convoys_by_name().await.into_values().flatten().collect()
+    }
+
+    /// [`Self::every_convoy`], by launch name.
+    async fn convoys_by_name(&self) -> BTreeMap<String, Vec<ConvoyRead>> {
         let log = self.rows("convoy.log", "").await;
         // A launch another home held before this daemon followed it arrives without its log.
         let mut names: BTreeSet<String> = self.convoys().into_iter().map(|convoy| convoy.launch.name).collect();
         names.extend(log.iter().filter_map(|entry| entry.get("name")?.as_str()).map(str::to_owned));
-        let reads = self.daemon.lifecycle_reads();
-        let of_name = |name: String| convoy_reads::named(reads.as_ref(), &name, None).expect("the convoys read").convoys;
-        names.into_iter().flat_map(of_name).collect()
+        names.into_iter().map(|name| (name.clone(), self.convoys_named(&name))).collect()
     }
 
-    /// Wait until some convoy ([`Self::every_convoy`]) satisfies `done`, and return it. It reads
-    /// again at each change that may read a convoy differently and each change the fleet records,
-    /// and fails with every convoy's last state.
+    /// Launch `name` at every home that holds one, retired or not.
+    fn convoys_named(&self, name: &str) -> Vec<ConvoyRead> {
+        convoy_reads::named(self.daemon.lifecycle_reads().as_ref(), name, None).expect("the convoys read").convoys
+    }
+
+    /// Wait until some convoy ([`Self::every_convoy`]) satisfies `done`, and return it. It tries
+    /// them again at each change that may read a convoy differently, having read again the convoys
+    /// that change names, and at each change the fleet records, and fails with every convoy's last
+    /// state.
     pub fn wait_convoy<'a>(&'a self, what: &'a str, done: impl Fn(&ConvoyRead) -> bool + 'a) -> Wait<'a, ConvoyRead> {
         Wait::new(async move |deadline| {
             let mut changes = self.changes().convoys();
+            let mut convoys = self.convoys_by_name().await;
             loop {
-                let mut convoys = self.every_convoy().await;
-                if let Some(found) = convoys.iter().position(&done) {
-                    return convoys.swap_remove(found);
+                let reached = convoys.iter().find(|(_, launches)| launches.iter().any(&done)).map(|(name, _)| name.clone());
+                if let Some(name) = reached {
+                    // Returned only as it reads now.
+                    let mut launches = self.convoys_named(&name);
+                    if let Some(found) = launches.iter().position(&done) {
+                        return launches.swap_remove(found);
+                    }
+                    convoys.insert(name, launches);
+                    continue;
                 }
-                if !changes.next(deadline).await {
-                    panic!("no convoy reached {what}; last states: {convoys:#?}; fleet: {:?}", self.counts());
+                let Some(changed) = changes.next(deadline).await else {
+                    let last: Vec<_> = convoys.values().flatten().collect();
+                    panic!("no convoy reached {what}; last states: {last:#?}; fleet: {:?}", self.counts());
+                };
+                // One change naming no convoy may be of any.
+                match changed.iter().map(CrewChange::convoy).collect::<Option<BTreeSet<&str>>>() {
+                    Some(names) => convoys.extend(names.into_iter().map(|name| (name.to_owned(), self.convoys_named(name)))),
+                    None => convoys = self.convoys_by_name().await,
                 }
             }
         })
@@ -967,7 +990,7 @@ impl TestDaemon {
             let mut changes = self.changes().kind::<T>().await;
             loop {
                 let Some(last) = self.get::<T>(name).await else { return };
-                if !changes.next(deadline).await {
+                if changes.next(deadline).await.is_none() {
                     panic!("{} {name} was never removed; last state: {}", T::API_PATHS.kind, shown(&last));
                 }
             }
@@ -1037,7 +1060,7 @@ impl TestDaemon {
             target.push_str("&where=");
             target.push_str(&flotilla_address::encode(condition));
         }
-        let (status, body) = local_get(&self.daemon, &target).await;
+        let (status, body) = local_get(&self.main_http, &target).await;
         assert_eq!(status, 200, "GET {target}: {}", String::from_utf8_lossy(&body));
         let mut rows = Vec::new();
         for line in body.split(|byte| *byte == b'\n').filter(|line| !line.is_empty()) {
@@ -1064,7 +1087,7 @@ impl TestDaemon {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
         let (client, server) = tokio::net::UnixStream::pair().expect("socket pair");
         let mut client = Tracked::new(client);
-        let serving = tokio::spawn(flotilla_daemon::server::serve_local_http(server, Arc::clone(&self.daemon), None));
+        let serving = tokio::spawn(super::front_door::serve_http_stream(server, self.main_http.clone()));
         let params: String = params.iter().map(|(name, value)| format!("&{name}={}", flotilla_address::encode(value))).collect();
         let request = format!(
             "GET /tables/{table}/rows?namespace={NAMESPACE}&limit=10000&watch=true{params} HTTP/1.1\r\nHost: flotilla.local\r\nAccept: application/x-ndjson\r\n\r\n"
@@ -1096,7 +1119,7 @@ impl TestDaemon {
                 if let Some(found) = rows.iter().position(&done) {
                     return rows.swap_remove(found);
                 }
-                if !changes.next(deadline).await {
+                if changes.next(deadline).await.is_none() {
                     panic!("no {table} row reached {what}; last rows where {condition:?}: {}; fleet: {:?}", shown(&rows), self.counts());
                 }
             }
@@ -1121,7 +1144,7 @@ impl TestDaemon {
                 if let Some(found) = rows.iter().position(reached) {
                     return rows.swap_remove(found);
                 }
-                if !changes.next(deadline).await {
+                if changes.next(deadline).await.is_none() {
                     let last = &log[log.len().saturating_sub(20)..];
                     panic!(
                         "no {table} row reached {what}; held rows: {}; last log entries: {}; fleet: {:?}",
@@ -1147,7 +1170,7 @@ impl TestDaemon {
                 if entries.iter().any(|entry| text(entry, "to").as_deref() == Some(state)) {
                     return;
                 }
-                if !changes.next(deadline).await {
+                if changes.next(deadline).await.is_none() {
                     panic!("{table} {name} reached no {state}; its log entries: {}; fleet: {:?}", shown(&entries), self.counts());
                 }
             }
@@ -1348,7 +1371,7 @@ pub struct TableWatch {
     chunked: bool,
     /// Bytes read past the last whole message.
     buffer: Vec<u8>,
-    serving: tokio::task::JoinHandle<std::io::Result<()>>,
+    serving: tokio::task::JoinHandle<()>,
 }
 
 impl Drop for TableWatch {
@@ -1404,7 +1427,7 @@ struct ChangesBuilder<'a> {
 
 impl<'a> ChangesBuilder<'a> {
     /// And each change to a `T`, as `flotilla watch` streams them.
-    async fn kind<T: Resource>(self) -> Changes<'a> {
+    async fn kind<T: Resource>(self) -> Changes<'a, ()> {
         let resources = self.daemon.operator.resources.clone();
         let watched = watch_kind::<T>(&resources).await;
         let wakes = futures::stream::unfold((resources, watched), |(resources, mut watched)| async move {
@@ -1424,19 +1447,19 @@ impl<'a> ChangesBuilder<'a> {
     }
 
     /// And each change that may read a convoy differently.
-    fn convoys(self) -> Changes<'a> {
-        let changes = flotilla_resources::crew_changes::changes(self.daemon.daemon.lifecycle_reads());
-        self.with(changes.map(|_| ()).boxed())
+    fn convoys(self) -> Changes<'a, CrewChange> {
+        let changes = crew_changes::changes(self.daemon.daemon.lifecycle_reads());
+        self.with(changes)
     }
 
     /// And each change to the rows of `table`, as its watch streams them.
-    async fn table(self, table: &str) -> Changes<'a> {
+    async fn table(self, table: &str) -> Changes<'a, ()> {
         let watch = self.daemon.watch_table(table).await;
         let wakes = futures::stream::unfold(watch, |mut watch| async move { watch.read().await.map(|_| ((), watch)) });
         self.with(wakes.boxed())
     }
 
-    fn with(self, read: futures::stream::BoxStream<'a, ()>) -> Changes<'a> {
+    fn with<T>(self, read: futures::stream::BoxStream<'a, T>) -> Changes<'a, T> {
         Changes { fleet: self.daemon.fleet.changes(), read }
     }
 }
@@ -1447,17 +1470,18 @@ async fn watch_kind<T: Resource>(resources: &ResourceClient) -> Option<ResourceW
     resources.watch(request).await.ok()
 }
 
-/// The changes a wait wakes at.
-struct Changes<'a> {
+/// The changes a wait wakes at: those the fleet records, and each `T` of what the wait reads.
+struct Changes<'a, T> {
     fleet: watch::Receiver<u64>,
-    read: futures::stream::BoxStream<'a, ()>,
+    read: futures::stream::BoxStream<'a, T>,
 }
 
-impl Changes<'_> {
-    /// Waits for the next change, taking every other already made with it. False when the
-    /// virtual `deadline` comes first.
-    async fn next(&mut self, deadline: tokio::time::Instant) -> bool {
+impl<T> Changes<'_, T> {
+    /// Waits for the next change, taking every other already made with it: those of what the wait
+    /// reads, none when only the fleet recorded one. `None` when the virtual `deadline` comes first.
+    async fn next(&mut self, deadline: tokio::time::Instant) -> Option<Vec<T>> {
         let Self { fleet, read } = self;
+        let mut changed = Vec::new();
         let recorded = async {
             if fleet.changed().await.is_err() {
                 std::future::pending::<()>().await;
@@ -1465,12 +1489,14 @@ impl Changes<'_> {
         };
         tokio::select! {
             () = recorded => {}
-            Some(()) = read.next() => {}
-            () = tokio::time::sleep_until(deadline) => return false,
+            Some(change) = read.next() => changed.push(change),
+            () = tokio::time::sleep_until(deadline) => return None,
         }
-        while let Some(Some(())) = read.next().now_or_never() {}
+        while let Some(Some(change)) = read.next().now_or_never() {
+            changed.push(change);
+        }
         fleet.mark_unchanged();
-        true
+        Some(changed)
     }
 }
 
@@ -1578,18 +1604,18 @@ impl Operator {
     }
 }
 
-/// One GET over a connection the daemon serves as its main socket serves the
-/// operator's process: the status and the de-chunked body.
-async fn local_get(daemon: &Arc<InProcessDaemon>, target: &str) -> (u16, Vec<u8>) {
-    local_get_as(daemon, target, "application/x-ndjson").await
+/// One GET over a connection served by `http`, the daemon's own main socket router, as the main
+/// socket serves the operator's process: the status and the de-chunked body.
+async fn local_get(http: &MainHttp, target: &str) -> (u16, Vec<u8>) {
+    local_get_as(http, target, "application/x-ndjson").await
 }
 
 /// [`local_get`], accepting `accept`.
-async fn local_get_as(daemon: &Arc<InProcessDaemon>, target: &str, accept: &str) -> (u16, Vec<u8>) {
+async fn local_get_as(http: &MainHttp, target: &str, accept: &str) -> (u16, Vec<u8>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let (client, server) = tokio::net::UnixStream::pair().expect("socket pair");
     let mut client = Tracked::new(client);
-    let serving = tokio::spawn(flotilla_daemon::server::serve_local_http(server, Arc::clone(daemon), None));
+    let serving = tokio::spawn(super::front_door::serve_http_stream(server, http.clone()));
     let request = format!("GET {target} HTTP/1.1\r\nHost: flotilla.local\r\nAccept: {accept}\r\nConnection: close\r\n\r\n");
     client.write_all(request.as_bytes()).await.expect("send request");
     let mut response = Vec::new();

@@ -1203,7 +1203,7 @@ async fn admit_card_crew(daemon: &Arc<InProcessDaemon>, n: usize, kind: &str, bu
     };
     let spec = ConvoySpec::builder().project_ref(NAMESPACE.into()).workflow_ref("test".to_string()).build();
     let mut convoy = flotilla_engine_convoys_testkit::convoy(&name, spec, workflow);
-    convoy.admission.placement_decision = placement;
+    Arc::make_mut(&mut convoy.admission).placement_decision = placement;
     let launch = admit_convoy(daemon, convoy).await;
     let vessel = fixture.vessels.request(&launch, "work", &host);
     let environment = format!("cards-env-{n}");
