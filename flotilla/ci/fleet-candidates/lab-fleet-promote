@@ -506,6 +506,7 @@ def repackage_guest_tools(candidates, sources, cohort):
         metadata.update(sha256=candidate['sha256'], size_bytes=candidate['size_bytes'])
         candidate['metadata'] = (json.dumps(metadata, indent=2, sort_keys=True) + '\n').encode()
         inspect_inner_archive(candidate['archive'], platform, sources)
+    return catalog
 
 
 def generation_id(run, sources):
@@ -630,7 +631,13 @@ def main():
     tasks = get_json(f"{api_root}/actions/tasks?limit=50&page=1", read_token_value)
     validate_jobs(tasks, run)
     candidates = fetch_candidates(api_root, args.run_id, sources, read_token_value)
-    repackage_guest_tools(candidates, sources, args.run_id)
+    catalog = repackage_guest_tools(candidates, sources, args.run_id)
+    # Before anything is published: vessels on every host start from this image (#5465).
+    try:
+        tools_image = validation.require_tools_image(catalog)
+    except validation.ValidationError as error:
+        raise PromotionError(f"the release's drydock tools image: {error}") from error
+    print(f"drydock tools image: {tools_image or 'the address compiled into the release'}")
     generation = generation_id(run, sources)
     generation_manifest = build_generation_manifest(run, sources, candidates, generation)
     generation_bytes = (json.dumps(generation_manifest, indent=2, sort_keys=True) + "\n").encode()

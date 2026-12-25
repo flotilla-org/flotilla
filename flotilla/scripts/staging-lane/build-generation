@@ -22,6 +22,8 @@
 # --run is the generation's run number (default: minutes since the epoch, so later builds sort
 # later). The skill pins default to the fleet's current
 # ones. Zig packages come from upstream (FLEET_ZIG_PACKAGE_MIRROR=), so no mirror token is needed.
+# FLEET_TOOLS_IMAGE names the drydock tools image to use for a commit that is not on main
+# (ci/fleet-candidates/README.md, "The agent and the tools image").
 # Needs Docker. Prints the staged generation's name on its last line.
 set -euo pipefail
 
@@ -130,7 +132,7 @@ SH
 docker run --rm --user "$(id -u):$(id -g)" "${mounts[@]}" -w "$work/cand" -e HOME="$work/home" \
   -e BUCK2_CACHE="$work/buck2-cache" -e BUILDER_IMAGE="$tag" -e EVENT_LOGS="$event_logs" -e ORCH="$work/orch" -e FLEET_FLOTILLA_SHA="$commit" -e FLEET_MATTPOCOCK_SKILLS_SHA="$mattpocock" \
   -e FLEET_RJW_SKILLS_SHA="$rjw" -e FLEET_ZIG_PACKAGE_MIRROR= -e FORGEJO_RUN_ID="$run" -e CARGO_TARGET_DIR="$work/target" \
-  -e CARGO_INCREMENTAL=0 "$tag" bash -c "$build"
+  -e CARGO_INCREMENTAL=0 -e FLEET_TOOLS_IMAGE="${FLEET_TOOLS_IMAGE:-}" "$tag" bash -c "$build"
 built=$(date +%s)
 
 generation=$(python3 "$work/orch/flotilla/scripts/staging-lane/stage-generation" \

@@ -209,6 +209,16 @@ rust_toolchain="$(read_rust_pin "$rust_pin_file")"
 (cd "$(dirname "$rust_pin_file")" && env -u RUSTUP_TOOLCHAIN rustup toolchain install)
 export RUSTUP_TOOLCHAIN="$rust_toolchain"
 assert_rust_pin "$rust_pin_file"
+# The drydock tools image published from this commit's agent sources (#5465): the bundle ships the
+# agent that image holds and names the image, so a new vessel starts with the agent its host
+# expects. Empty when the bundle builds its own (release_agent.py says when).
+tools_image=
+release_agent="$PWD/release-agent"
+rm -rf "$release_agent"
+if [[ "$platform" == linux-* && "$source_layout" == tree ]]; then
+  tools_image="$(python3 "$(dirname "${BASH_SOURCE[0]}")/release_agent.py" --tree "$tree_root" --commit "$flotilla_sha" \
+    --repository https://github.com/flotilla-org/flotilla.git --output "$release_agent")"
+fi
 if [[ "$builder" == buck ]]; then
   # Buck's outputs, copied under Cargo's names; Buck runs every action in the
   # tree with relative paths, so no builder path needs remapping.
@@ -357,8 +367,9 @@ if [[ "$builder" == buck ]]; then
     outputs+=("flotilla-$sibling=//flotilla:flotilla-$sibling-bin-flotilla-$sibling")
   done
   if [[ "$platform" == linux-* ]]; then
-    outputs+=(flotilla-vessel=//flotilla:flotilla-cli-bin-flotilla-vessel drydock-agent=//drydock:drydock-agent-bin-drydock-agent
+    outputs+=(flotilla-vessel=//flotilla:flotilla-cli-bin-flotilla-vessel
       libghostty-vt.so.0='//cleat/ghostty:ghostty-vt-install[shared]')
+    [[ -n "$tools_image" ]] || outputs+=(drydock-agent=//drydock:drydock-agent-bin-drydock-agent)
   fi
   rm -rf "$target_dir"
   mkdir -p "$target_dir/release"
@@ -400,7 +411,7 @@ elif [[ "$source_layout" == tree ]]; then
   build_typescript_host "$drydock_root" "$target_dir/drydock-host-typescript"
   if [[ "$platform" == linux-* ]]; then
     cargo build --locked --release -p flotilla-cli --bin flotilla-vessel
-    cargo build --locked --release -p drydock-agent --bin drydock-agent
+    [[ -n "$tools_image" ]] || cargo build --locked --release -p drydock-agent --bin drydock-agent
   fi
 )
 drydockd_binary="$target_dir/release/drydockd"
@@ -511,7 +522,9 @@ write_typescript_host_wrapper "$bundle/bin/drydock-host-typescript"
 chmod 0755 "$bundle/bin/drydock-host-typescript"
 if [[ "$platform" == linux-* ]]; then
   install -m 0755 "$target_dir/release/flotilla-vessel" "$bundle/bin/flotilla-vessel"
-  install -m 0755 "$target_dir/release/drydock-agent" "$bundle/bin/drydock-agent"
+  drydock_agent_binary="$target_dir/release/drydock-agent"
+  [[ -z "$tools_image" ]] || drydock_agent_binary="$release_agent/drydock-agent"
+  install -m 0755 "$drydock_agent_binary" "$bundle/bin/drydock-agent"
 fi
 for sibling in ${siblings[@]+"${siblings[@]}"}; do
   install -m 0755 "$target_dir/release/flotilla-$sibling" "$bundle/bin/flotilla-$sibling"
@@ -606,6 +619,7 @@ export FLEET_RJW_SKILLS_SHA="$rjw_skills_sha"
 export FLEET_PROTOCOL_VERSION="$protocol_version"
 # The built source's guest composition declaration (#3874), embedded in the catalog.
 export FLEET_GUEST_LAYERS="$flotilla_root/stdlib/guest-layers"
+export FLEET_RELEASE_TOOLS_IMAGE="$tools_image"
 # The release tools at the orchestration commit (these scripts' own), which lab-release-bootstrap
 # runs promote and sign from and they check the installed copies against (#4862).
 FLEET_RELEASE_TOOLS="$(python3 "$(dirname "$0")/generation_validation.py" release-tools "$(dirname "$0")")"
@@ -631,7 +645,9 @@ if os.environ["FLEET_PLATFORM"] == "linux-x86_64-gnu2.36":
         "cleat": os.environ["FLEET_CLEAT_SHA"],
         "mattpocock-skills": os.environ["FLEET_MATTPOCOCK_SKILLS_SHA"],
         "rjw-skills": os.environ["FLEET_RJW_SKILLS_SHA"],
-    }, cohort, generation_validation.load_guest_layers(os.environ["FLEET_GUEST_LAYERS"]))
+    }, cohort, generation_validation.load_guest_layers(os.environ["FLEET_GUEST_LAYERS"]),
+        # Only a commit whose own validator takes it has one.
+        *filter(None, [os.environ["FLEET_RELEASE_TOOLS_IMAGE"]]))
 files = []
 for path in sorted(bundle.rglob("*")):
     if not path.is_file() or path.name == "manifest.json":
