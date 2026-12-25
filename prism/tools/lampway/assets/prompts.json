@@ -1,0 +1,56 @@
+[
+ {
+  "name": "crag",
+  "seeds": [
+   11
+  ],
+  "w": 1280,
+  "h": 1280,
+  "text": "Photographic surface scan of a natural mountain slate cliff, seen exactly straight on, filling the whole frame edge to edge. Grey and brown slate broken into angular blocks, ledges and vertical fractures, patches of pale and ochre lichen, a few tufts of dry grass in cracks. Completely flat even overcast light, no cast shadows, no sky, no horizon, uniform scale across the frame, very sharp detail."
+ },
+ {
+  "name": "larch",
+  "seeds": [
+   33
+  ],
+  "w": 1280,
+  "h": 768,
+  "text": "Botanical studio photograph of one single whole larch tree branch in golden autumn colour, side view, the cut thick end of the branch at the left edge and the tip pointing right, many side twigs hanging down, dense tufts of golden yellow needles along every twig. Isolated on a plain perfectly uniform pure blue background, even light, no shadow, the whole branch inside the frame."
+ },
+ {
+  "name": "house",
+  "seeds": [
+   41
+  ],
+  "w": 1536,
+  "h": 1024,
+  "text": "Perfectly frontal orthographic photograph of the front of one old three storey alpine lakeside town house, filling the whole frame edge to edge with no sky and no ground. Weathered cream lime plaster with stains and cracks, stone corners and stone window frames, tall windows with faded green wooden shutters, warm lamplight glowing in most windows, a balcony with iron railing. Flat overcast blue dusk light, no perspective, no people, no signs, no text."
+ },
+ {
+  "name": "turf",
+  "seeds": [
+   62
+  ],
+  "w": 1280,
+  "h": 1280,
+  "text": "Top-down orthographic ground texture, camera pointing vertically straight down from above, a flat patch of alpine turf in late autumn. Short matted straw coloured grass, brown moss, scattered tiny golden larch needles, small rust brown dead leaves, a few pebbles, bits of dark soil showing. Even distribution, no large objects, no plants in side view, no perspective, no horizon, flat overcast light, no shadows, very sharp, game texture photogrammetry scan."
+ },
+ {
+  "name": "fern",
+  "seeds": [
+   82
+  ],
+  "w": 1024,
+  "h": 1024,
+  "text": "Botanical studio photograph of one single whole bracken fern plant in rust brown autumn colour, side view at ground level, five or six arching fronds rising and spreading from one point at the bottom centre. Isolated on a plain perfectly uniform bright blue background, even light, no shadow, no soil, the whole plant inside the frame."
+ },
+ {
+  "name": "clump",
+  "seeds": [
+   92
+  ],
+  "w": 1024,
+  "h": 1024,
+  "text": "Botanical studio photograph of one single dense clump of tall dry golden mountain grass with thin seed heads, side view at ground level, blades rising and arching outward from one point at the bottom centre. Isolated on a plain perfectly uniform bright blue background, even light, no shadow, no soil, no pot, the whole clump inside the frame."
+ }
+]

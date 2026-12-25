@@ -1,0 +1,31 @@
+[workspace]
+
+[package]
+name = "prism-lampway"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "A playable descent. One simulation drives the window, the films and the tests."
+
+[dependencies]
+prism-world = { path = "../../crates/world" }
+prism-capture = { path = "../../crates/capture" }
+wgpu = { version = "=31.0.1", default-features = false, features = ["metal", "std", "wgsl"] }
+glam = { version = "0.33", features = ["bytemuck"] }
+image-webp = "0.2"
+bytemuck = { version = "1", features = ["derive"] }
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11"], optional = true }
+sdl3 = { version = "0.24", default-features = false, features = ["build-from-source-static"], optional = true }
+
+[features]
+window = ["dep:winit", "dep:sdl3"]
+
+[[bin]]
+name = "play"
+required-features = ["window"]
+
+[[bin]]
+name = "film"
+
+[profile.dev]
+opt-level = 2
