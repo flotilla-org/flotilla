@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use flotilla_daemon::store_inspection::StoreInspection;
 use flotilla_daemon_testkit::daemon::TestDaemon;
 use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FULFILMENT_KIND};
+use flotilla_resources::WorkflowTemplate;
 use serde_json::{json, Value};
 
 use crate::unreadable_records::{decided, rewrite};
@@ -60,7 +61,11 @@ async fn a_stopped_daemons_records_and_their_history_print_without_it() {
     assert_eq!((text(record, "kind"), text(record, "name"), text(record, "home")), ("Convoy", convoy.as_str(), home.as_str()));
     assert!(every.contains(record), "the same record prints alone as among them all");
     assert_eq!(show(&mut store, &format!("Convoy/{convoy}@{home}")), alone);
-    assert!(record["value"]["work"].is_array() || record["value"].as_object().is_some_and(|value| value.values().any(Value::is_array)));
+    let seats: Vec<_> = record["value"]["seats"].as_array().expect("its seats").iter().map(|seat| text(seat, "role")).collect();
+    assert_eq!(seats, ["coder"], "a table's rows print in the record under the field that holds them");
+    let promises = record["value"]["promises"].as_array().expect("its promises");
+    let submitted: Vec<_> = promises.iter().map(|promise| promise["submissions"].as_array().map(Vec::len)).collect();
+    assert_eq!(submitted, [Some(1); 3], "each promise with its own submissions, not every promise's");
 
     let history = log(&mut store, &format!("convoy/{convoy}"));
     assert_eq!(text(&history[0], "what"), "create");
@@ -78,6 +83,27 @@ async fn a_stopped_daemons_records_and_their_history_print_without_it() {
     let refused = store.log(&"boat/none".parse().expect("a name"), &mut Vec::new()).expect_err("no such kind");
     assert!(refused.contains("boat") && refused.contains("TerminalSession"), "{refused}");
     drop(store);
+    drop(stopped);
+}
+
+// Behaviour: more records and a longer history than one read takes print whole, each once.
+#[tokio::test(start_paused = true)]
+async fn records_and_a_history_longer_than_a_page_print_whole() {
+    const MANY: u32 = 600;
+    let daemon = TestDaemon::builder().start().await;
+    for at in 0..MANY {
+        daemon.apply::<WorkflowTemplate>("often", CrewMix::LongRunner.workflow(at + 1)).await;
+        daemon.apply::<WorkflowTemplate>(&format!("one-{at}"), CrewMix::Coder.workflow(1)).await;
+    }
+    let dir = daemon.config_dir();
+    let stopped = daemon.stop().await;
+    let mut store = inspection(&dir);
+    let every = lines(|out| store.show(None, out));
+    let names: Vec<_> = every.iter().map(|record| text(record, "name")).filter(|name| name.starts_with("one-")).collect();
+    assert_eq!((names.len(), names.iter().collect::<BTreeSet<_>>().len()), (MANY as usize, MANY as usize));
+    let history = log(&mut store, "WorkflowTemplate/often");
+    assert_eq!(history.len(), MANY as usize, "one entry an apply");
+    assert!(history.windows(2).all(|pair| pair[0]["position"].as_u64() < pair[1]["position"].as_u64()), "each once, oldest first");
     drop(stopped);
 }
 

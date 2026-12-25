@@ -9,12 +9,16 @@ use std::{collections::BTreeMap, io::Write, path::Path, str::FromStr};
 
 use base64::Engine;
 use flotilla_core::in_process::decided::{self, ENGINE_STORE};
-use flotilla_engine_store::store::{ResourceId, Snapshot, Store, StoreError, MAX_PAGE};
+use flotilla_engine_store::store::{ResourceId, Snapshot, Store, StoreError};
 use flotilla_schema::{
     Cause, Change, ChangeHeader, ColumnDef, ColumnType, Event, Hash, Identity, KindRegistry, Row, Rows, Step, Table, TableSet, Timestamp,
     Value,
 };
 use serde_json::{json, Map, Value as Json};
+
+/// Records or entries read at once: what is held in memory, and how long a read of a running daemon's
+/// store lasts.
+const PAGE: u32 = 256;
 
 /// A record as an operator names it: `<kind>/<name>`, at one home with `@<home>` after it. The kind
 /// is its name (`Convoy`, in any case) or its code.
@@ -111,7 +115,7 @@ impl StoreInspection {
     /// write-ahead log under a read, and what reads this output may wait for a person.
     fn record_page(&mut self, set: &TableSet, home: &str, after: Option<ResourceId>) -> Result<Option<(ResourceId, Vec<Json>)>, String> {
         let mut read = self.store.read().map_err(text)?;
-        let ids = read.identity_page(home, set.code, after, MAX_PAGE).map_err(text)?;
+        let ids = read.identity_page(home, set.code, after, PAGE).map_err(text)?;
         let Some(last) = ids.last().copied() else { return Ok(None) };
         let mut lines = Vec::new();
         for id in ids {
@@ -131,7 +135,7 @@ impl StoreInspection {
             loop {
                 let mut read = self.store.read().map_err(text)?;
                 let Some(id) = read.resolve(identity.kind, &identity.name, &identity.home).map_err(text)? else { break };
-                let events = read.changes(id, after, MAX_PAGE).map_err(text)?;
+                let events = read.changes(id, after, PAGE).map_err(text)?;
                 let Some(last) = events.last() else { break };
                 after = last.home_seq;
                 let mut lines = Vec::with_capacity(events.len());
