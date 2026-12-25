@@ -8,18 +8,20 @@ version=$("$compiler" -version 2>&1)
 cd "$(dirname "$0")/../crates"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
-mkdir -p "$scratch/world/tests"
+mkdir -p "$scratch/world/tests" "$scratch/loom"
+cp -R loom/src loom/compile.sh "$scratch/loom/"
 cp -R world/src world/materials.py world/compile.sh "$scratch/world/"
 cp -R world/tests/rail "$scratch/world/tests/"
 (
     cd "$scratch"
     bash world/compile.sh
+    bash loom/compile.sh
     cd world
     "$SLANGC" tests/rail/observer.slang -target wgsl -entry observe -line-directive-mode none -o tests/rail/observer.wgsl
     perl -0777 -pi -e 's/\r\n/\n/g; s/\n+\z/\n/' tests/rail/observer.wgsl
 )
 # Comparing directories also catches newly generated files missing from Git.
-for tree in world/src world/tests/rail; do
+for tree in world/src world/tests/rail loom/src; do
     # A Windows checkout may have CRLF where Slang's output now has LF.
     diff -qr --strip-trailing-cr "$tree" "$scratch/$tree"
 done

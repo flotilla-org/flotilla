@@ -18,6 +18,9 @@ input and presentation targets.
 * [`prism-capture`](crates/capture/src/lib.rs) reads back offline RGBA
   frames and pipes stills or films to FFmpeg. Readback blocks until the
   device finishes, so keep it off the live presentation path.
+* [`prism-loom`](crates/loom/README.md) follows a shuttle through a
+  working jacquard loom. The film example combines multiple exposures
+  for motion blur.
 
 ## Verify from the repository root
 
