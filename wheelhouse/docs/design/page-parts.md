@@ -27,6 +27,7 @@ the parts grow with the font.
 |---|---|
 | `line` | A line of text in a text box |
 | `space_xs` … `space_l` | Gaps: a menu's inset, a card's padding, between parts, a page's margin |
+| `run_gap`, `speaker_gap` | Between two neighbours in a conversation: of one speaker's run; where the speaker changes, and above the first and below the last |
 | `section_pad` | What the window's look adds round a page or a group; 0 in Classic. Terminals, tables and code don't use them |
 | `radius_small` | A row or a quiet button |
 | `radius_card` | Cards, tiles, menus and a prompt's bubble |

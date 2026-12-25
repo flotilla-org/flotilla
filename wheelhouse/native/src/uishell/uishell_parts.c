@@ -79,6 +79,8 @@ uishell_look_from_font(FNT_Tag font, F32 size)
   l.space_s = floor_f32(l.px*0.5f);
   l.space_m = floor_f32(l.px*0.75f);
   l.space_l = floor_f32(l.px*1.25f);
+  l.run_gap = l.space_m;
+  l.speaker_gap = floor_f32(l.px*1.5f);
   l.radius_small = floor_f32(l.px*0.3f);
   l.radius_card = floor_f32(l.px*0.9f);
   l.radius_pill = 1e6f;
