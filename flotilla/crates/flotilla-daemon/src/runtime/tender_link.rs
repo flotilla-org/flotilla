@@ -1,7 +1,7 @@
 //! The account's Tender instance as flotillad's publishers share it: its control API, the
-//! host condition saying it cannot be reached, a watch on its control socket appearing or
-//! going, and the one way a publication is made for, and kept to, the fleet's members. A Tender restart withdraws every API publication, so each publisher passes again when
-//! the watch fires.
+//! host condition saying it cannot be reached, a watch on its control socket appearing or going, and
+//! the one way a publication is made for the fleet's members and kept to them. A Tender restart
+//! withdraws every API publication, so each publisher passes again when the watch fires.
 
 use std::{
     collections::{BTreeMap, BTreeSet},

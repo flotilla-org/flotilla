@@ -8,8 +8,8 @@
 //! ([`FleetMembers::audience`]): to nobody while the designation lists nobody. A change to them
 //! changes the audience of what is published in place, so a terminal or conversation open to someone
 //! who stays, stays open. A pass runs when a terminal or feeder launch here changes, when an
-//! environment's handle is registered, when the
-//! fleet's members change, and when Tender's control socket appears or goes.
+//! environment's handle is registered, when the fleet's members change, and when Tender's control
+//! socket appears or goes.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
