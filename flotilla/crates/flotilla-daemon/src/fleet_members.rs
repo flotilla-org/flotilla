@@ -1,10 +1,12 @@
 //! The fleet's members, as this host's FleetDesignation lists them (#4981): its homes, the fleet
 //! daemons that are host callers of each other's front doors, and its people, each with the Tender
-//! instances that act for them. The front door is published to them alone, and the main socket
-//! admits a Tender caller only as one of them.
+//! instances that act for them. Everything this host publishes for its fleet through Tender (its
+//! front door, its Cleat daemons and its vessels' Fearnought servers) is published to them alone,
+//! as [`FleetMembers::audience`] gives them, and the main socket admits a Tender caller only as one
+//! of them.
 //!
 //! While the designation lists no home, or this host holds none, the fleet has no members this
-//! host knows: the door is published to nobody, every Tender caller is refused, and only the
+//! host knows: nothing is published, every Tender caller is refused, and only the
 //! callers on this machine are served (#5372).
 
 use std::{collections::BTreeSet, fmt, sync::Arc};
@@ -15,6 +17,7 @@ use flotilla_resources::{
     FLEET_DESIGNATION_NAME,
 };
 use futures::{stream::BoxStream, StreamExt};
+use tender_types::Fingerprint;
 
 /// This host's reading of its fleet's members, at each call.
 #[derive(Clone)]
@@ -51,6 +54,14 @@ impl FleetMembers {
             Some(held) if !held.spec.homes.is_empty() => Ok(held.spec),
             held => Err(self.no_homes(held.as_ref())),
         })
+    }
+
+    /// Whom everything this host publishes through Tender is published to now: every instance the
+    /// designation lists, its homes' and its people's, or nobody and why. An error says nothing of
+    /// who they are, so what is published stays as it is and nothing new is.
+    pub async fn audience(&self) -> Result<Result<BTreeSet<Fingerprint>, NoHomes>, String> {
+        let listed = |designation: FleetDesignationSpec| designation.instances().map(|instance| Fingerprint(instance.to_owned())).collect();
+        Ok(self.designation().await?.map(listed))
     }
 
     /// Tells this host the homes its designation lists, by the name each has in the store: `None`

@@ -55,8 +55,8 @@ use crate::{
     Availability, ByteStream, Error, Fingerprint, Grant, Incoming, Label, Lease, Publication, PublicationId, PublishRequest, Scope,
     Session, Tender,
     api::{
-        BindingEntry, Caller, Instance, PeerStatus, PublicationEntry, PublicationList, PublishEndpoint, RouteStatus, TrustedInstance,
-        TrustedMember,
+        BindingEntry, Caller, Instance, PeerStatus, PublicationEntry, PublicationList, PublishEndpoint, RouteStatus, SetAudience,
+        TrustedInstance, TrustedMember,
     },
     memory::MemoryTender,
     paths,
@@ -455,8 +455,7 @@ impl Inner {
                 && !configured.contains(&publication.id)
         });
         for publication in own.collect::<Vec<_>>() {
-            let lease = Lease { id: publication.id.clone(), generation: publication.generation, publisher: self.fingerprint().clone() };
-            if let Err(error) = self.policy().withdraw(&self.session, &lease).await {
+            if let Err(error) = self.policy().withdraw(&self.session, &self.lease(&publication)).await {
                 tracing::warn!(id = %publication.id, %error, "withdrawing an earlier publication failed");
             }
         }
@@ -467,21 +466,41 @@ impl Inner {
     /// taken over is reported as denied, not withdrawn on its behalf.
     pub(crate) async fn withdraw(&self, id: &PublicationId) -> Result<(), Error> {
         let mut state = self.state.lock().await;
-        let current = self.policy().publications().into_iter().find(|publication| &publication.id == id);
-        let Some(publication) = current else {
-            state.local.remove(id);
-            return Err(Error::UnknownPublication);
-        };
-        if &publication.publisher != self.fingerprint() {
-            state.local.remove(id);
-            return Err(Error::Denied);
-        }
+        let publication = self.own(&mut state, id)?;
         if publication.availability != Availability::Withdrawn {
-            let lease = Lease { id: id.clone(), generation: publication.generation, publisher: self.fingerprint().clone() };
-            self.policy().withdraw(&self.session, &lease).await?;
+            self.policy().withdraw(&self.session, &self.lease(&publication)).await?;
         }
         state.local.remove(id);
         Ok(())
+    }
+
+    /// The new audience also goes to the request that publishes again once a
+    /// lost endpoint answers, so a recovery never restores the earlier one.
+    pub(crate) async fn set_audience(&self, SetAudience { id, audience }: SetAudience) -> Result<Publication, Error> {
+        let mut state = self.state.lock().await;
+        let lease = self.lease(&self.own(&mut state, &id)?);
+        self.policy().set_audience(&self.session, &lease, audience.clone())?;
+        if let Some(local) = state.local.get_mut(&id) {
+            local.request.audience = Some(audience);
+        }
+        self.own(&mut state, &id)
+    }
+
+    /// The authority's record of a publication of this instance's own,
+    /// forgetting the local side of one that has gone or been taken over.
+    fn own(&self, state: &mut State, id: &PublicationId) -> Result<Publication, Error> {
+        let current = self.policy().publications().into_iter().find(|publication| &publication.id == id);
+        let refused = match current {
+            Some(publication) if &publication.publisher == self.fingerprint() => return Ok(publication),
+            Some(_) => Error::Denied,
+            None => Error::UnknownPublication,
+        };
+        state.local.remove(id);
+        Err(refused)
+    }
+
+    fn lease(&self, publication: &Publication) -> Lease {
+        Lease { id: publication.id.clone(), generation: publication.generation, publisher: publication.publisher.clone() }
     }
 
     pub(crate) async fn publications(&self) -> PublicationList {
@@ -491,12 +510,12 @@ impl Inner {
             .publications()
             .into_iter()
             .map(|publication| {
-                let endpoint = state
-                    .local
-                    .get(&publication.id)
-                    .filter(|local| local.lease.generation == publication.generation)
-                    .map(|local| local.request.endpoint.clone());
-                PublicationEntry { publication, endpoint }
+                let local = state.local.get(&publication.id).filter(|local| local.lease.generation == publication.generation);
+                PublicationEntry {
+                    endpoint: local.map(|local| local.request.endpoint.clone()),
+                    requested_audience: local.and_then(|local| local.request.audience.clone()),
+                    publication,
+                }
             })
             .collect();
         PublicationList { epoch: self.epoch.clone(), publications }
@@ -580,21 +599,22 @@ impl Inner {
                 if let Some(record) = ours
                     && record.availability == Availability::Unavailable
                 {
-                    recovering.push((local.lease.clone(), local.request.clone()));
+                    recovering.push((local.lease.clone(), local.request.endpoint.clone()));
                 }
                 ours.is_some()
             });
         }
-        for (lease, request) in recovering {
-            if !reachable(&request.endpoint).await {
+        for (lease, endpoint) in recovering {
+            if !reachable(&endpoint).await {
                 waiting = true;
                 continue;
             }
             let mut state = self.state.lock().await;
-            if state.local.get(&request.id).is_none_or(|local| local.lease != lease) {
+            // Read only now: its audience may have changed during the probe.
+            let Some(request) = state.local.get(&lease.id).filter(|local| local.lease == lease).map(|local| local.request.clone()) else {
                 continue;
-            }
-            let id = request.id.clone();
+            };
+            let id = lease.id;
             if let Err(error) = self.publish_locked(&mut state, request, true).await {
                 tracing::warn!(%id, %error, "republishing a recovered endpoint failed");
                 waiting = true;

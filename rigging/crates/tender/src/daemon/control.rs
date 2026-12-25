@@ -15,7 +15,7 @@ use rigging_http_wire::{Encoding, Wire};
 use super::{Inner, TrustError, events};
 use crate::{
     Error, PublicationId,
-    api::{self, Diagnostics, PublishEndpoint, TrustedInstance, Untrust},
+    api::{self, Diagnostics, PublishEndpoint, SetAudience, TrustedInstance, Untrust},
 };
 
 type Daemon = State<Arc<Inner>>;
@@ -26,6 +26,7 @@ pub(super) fn router(inner: Arc<Inner>) -> Router {
         .route(api::PUBLICATIONS, get(publications))
         .route(api::PUBLISH, post(publish))
         .route(api::WITHDRAW, post(withdraw))
+        .route(api::AUDIENCE, post(audience))
         .route(api::TRUSTED, get(trusted).post(trust))
         .route(api::UNTRUST, post(untrust))
         .route(api::DIAGNOSTICS, get(diagnostics))
@@ -59,6 +60,13 @@ async fn publish(State(inner): Daemon, encoding: Encoding, Wire(request): Wire<P
 async fn withdraw(State(inner): Daemon, encoding: Encoding, Wire(id): Wire<PublicationId>) -> Response {
     match inner.withdraw(&id).await {
         Ok(()) => encoding.ok(()).into_response(),
+        Err(error) => refusal(encoding, error),
+    }
+}
+
+async fn audience(State(inner): Daemon, encoding: Encoding, Wire(request): Wire<SetAudience>) -> Response {
+    match inner.set_audience(request).await {
+        Ok(publication) => encoding.ok(publication).into_response(),
         Err(error) => refusal(encoding, error),
     }
 }

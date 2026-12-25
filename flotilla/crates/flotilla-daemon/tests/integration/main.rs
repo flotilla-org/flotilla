@@ -21,6 +21,7 @@ mod engine_state;
 mod environment_shell;
 mod fearnought;
 mod fleet_people;
+mod fleet_publications;
 mod fleets;
 mod github_readers;
 mod gone_homes;

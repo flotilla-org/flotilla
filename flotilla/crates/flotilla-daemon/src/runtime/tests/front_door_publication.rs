@@ -17,7 +17,7 @@ use crate::runtime::{
 
 /// Has `daemon` hold a designation of the fleet that lists `homes`, as the store takes it:
 /// `manifest apply` and a charter refuse one that lists none, which an older build stored.
-async fn designate(daemon: &InProcessDaemon, homes: Vec<String>) {
+pub(super) async fn designate(daemon: &InProcessDaemon, homes: Vec<String>) {
     let spec = FleetDesignationSpec { fleet: Some("lab".into()), project: "fleet".into(), image_cache: None, homes, people: Vec::new() };
     let namespace = daemon.provisioning_namespace().await;
     let project = ProjectSpec::builder().display_name("Fleet".into()).build();
@@ -32,7 +32,7 @@ async fn designate(daemon: &InProcessDaemon, homes: Vec<String>) {
 
 /// A daemon configured under `dir`, bound to the charter `https://forge.test/charter`, holding a
 /// designation that lists a home.
-async fn designated(dir: &TestSocketDir) -> Arc<InProcessDaemon> {
+pub(super) async fn designated(dir: &TestSocketDir) -> Arc<InProcessDaemon> {
     fs::create_dir_all(dir.path().join("config")).expect("config directory");
     fs::write(
         dir.path().join("config/daemon.toml"),
