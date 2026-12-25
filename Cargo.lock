@@ -8511,6 +8511,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "prism-capture"
+version = "0.1.0"
+dependencies = [
+ "wgpu",
+]
+
+[[package]]
 name = "prism-core"
 version = "0.1.0"
 dependencies = [

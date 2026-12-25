@@ -603,6 +603,7 @@
 "presser 0.3.1": {"dependencies": []},
 "prettyplease 0.3.0": {"dependencies": ["proc-macro2 1.0.107", "syn 3.0.10"]},
 "primeorder 0.13.6": {"dependencies": ["elliptic-curve 0.13.8"]},
+"prism-capture 0.1.0": {"binaries": [], "dependencies": ["wgpu 31.0.1"], "directory": "prism/crates/capture"},
 "prism-core 0.1.0": {"binaries": [], "dependencies": ["bytemuck 1.25.2", "glam 0.33.12", "serde 1.0.230", "serde_json 1.0.157", "wgpu 31.0.1"], "directory": "prism/crates/core"},
 "prism-overview 0.1.0": {"binaries": [], "dependencies": ["glam 0.33.12", "pollster 0.4.0", "prism-core 0.1.0", "prism-world 0.1.0", "wgpu 31.0.1", "wheelhouse-core 0.1.0"], "directory": "wheelhouse/crates/prism-overview"},
 "prism-panels 0.1.0": {"binaries": [], "dependencies": ["glam 0.33.12", "prism-world 0.1.0", "serde 1.0.230", "serde_json 1.0.157"], "directory": "prism/crates/panels"},
