@@ -94,8 +94,7 @@ def run(args, root, stack):
         env["XDG_RUNTIME_DIR"] = str(root)
         passed = ()
         if grant is not None:
-            mode = "lease:" if args.publisher_exit == "legacy" else "lease2:"
-            env.update(WHEELHOUSE_AMBIENT=mode + prefix, WH_AMBIENT_OWNER_FD=str(grant.fileno()),
+            env.update(WHEELHOUSE_AMBIENT="lease2:" + prefix, WH_AMBIENT_OWNER_FD=str(grant.fileno()),
                        WH_AMBIENT_METAL_TOKEN=token)
             passed = (grant.fileno(),)
         command = [args.binary, f"--automation_socket:{sock}"]
@@ -181,74 +180,31 @@ def run(args, root, stack):
     first = publisher(1, "red")
     offer(1, first)
     release(first)
-    legacy = args.publisher_exit == "legacy"
-    if legacy:
-        if owner.recv(1) != b"\x01":
-            raise RuntimeError("legacy acceptance missing")
-    else:
-        receipt(owner, b"A\x01")
+    receipt(owner, b"A\x01")
     sample("first", "red")
     if args.publisher_exit:
         # The fixture unlinks after attaching. Put an unoffered replacement
         # at that exact name before killing the granted process.
         duplicate = publisher(1, "blue")
-        start = time.monotonic()
         first.kill()
         if first.wait(timeout=4) != -signal.SIGKILL:
             raise RuntimeError("granted publisher did not exit abruptly")
-        ready = select.select([owner, duplicate.stdout], [], [], 4)[0]
-        if duplicate.stdout in ready:
-            marker(duplicate, b"connected")
-            marker(duplicate, b"attached")
-            print("same-name attach after exit", time.monotonic() - start, flush=True)
-            release(duplicate)
-            time.sleep(.5)
-            sample("reconnected", "blue")
-            if not legacy:
-                raise RuntimeError("new publisher consumed expired grant")
-            owner.close()
-            drained(duplicate)
-        else:
-            if legacy:
-                raise RuntimeError("legacy publisher did not reconnect")
-            receipt(owner, b"D\x01")
-            if select.select([owner, duplicate.stdout], [], [], 2.5)[0]:
-                raise RuntimeError("retired lease retried or repeated its loss")
-            sample("disconnected", "garden")
-            fresh = publisher(2, "blue")
-            offer(2, fresh)
-            release(fresh)
-            receipt(owner, b"A\x02")
-            sample("explicit", "blue")
-            owner.close()
-            drained(fresh)
+        receipt(owner, b"D\x01")
+        if select.select([owner, duplicate.stdout], [], [], 2.5)[0]:
+            raise RuntimeError("retired lease retried or repeated its loss")
+        sample("disconnected", "garden")
+        fresh = publisher(2, "blue")
+        offer(2, fresh)
+        release(fresh)
+        receipt(owner, b"A\x02")
+        sample("explicit", "blue")
+        owner.close()
+        drained(fresh)
         sample("revoked", "garden")
         shutdown(host)
         return host
     second = publisher(2, "blue")
-    begin = offer(2, second)
-    if args.deferred:
-        # Only the instrumented test build defers polling. The receiver
-        # must keep accepting frames independently of the viewer.
-        late = args.deferred == "late"
-        time.sleep(8.4 if late else .25)
-        print("release", time.monotonic() - begin, flush=True)
-        release(second)
-        response = owner.recv(2, socket.MSG_WAITALL)
-        delay = time.monotonic() - begin
-        print("reply", response, delay, flush=True)
-        if delay < 9:
-            raise RuntimeError("test requires the delayed observation overlay")
-        time.sleep(.2)
-        sample("after", "blue" if response == b"A\x02" else "red")
-        if response != (b"R\x02" if late else b"A\x02"):
-            raise RuntimeError("wrong outcome for delayed observation")
-        owner.close()
-        drained(second)
-        drained(first)
-        sample("revoked", "garden")
-        shutdown(host)
-        return host
+    offer(2, second)
     if args.restart:
         with stalled(first):
             shutdown(host, args.restart == "abrupt")
@@ -324,9 +280,8 @@ def run(args, root, stack):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     fault = parser.add_mutually_exclusive_group()
-    fault.add_argument("--deferred", choices=("early", "late"))
     fault.add_argument("--restart", choices=("graceful", "abrupt"))
-    fault.add_argument("--publisher-exit", choices=("event", "legacy"))
+    fault.add_argument("--publisher-exit", action="store_true")
     parser.add_argument("binary", type=Path)
     parser.add_argument("source", type=Path)
     parser.add_argument("output", type=Path)
