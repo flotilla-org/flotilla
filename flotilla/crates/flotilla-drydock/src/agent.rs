@@ -39,7 +39,7 @@ impl AgentLink for DrydockLink {
                 // The installed release is checked once per process, so the reason never changes.
                 static WARNED: std::sync::Once = std::sync::Once::new();
                 WARNED.call_once(|| {
-                    tracing::warn!(%reason, "cannot read this release's drydock tools image; using the one compiled in, so new vessels get an agent upload");
+                    tracing::warn!(%reason, "cannot read this release's drydock tools image; using the one compiled in");
                 });
                 compiled()
             }
