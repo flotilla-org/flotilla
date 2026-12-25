@@ -84,7 +84,8 @@ fn lines(text: &str) -> Vec<String> {
 }
 
 /// Notes which of the turns `typed`, in the order they were typed, the prompt `text` holds: whole
-/// lines of it, the longest turn that fits, and of equal ones the first.
+/// lines of it, the longest turn that fits, and of equal ones the first. Codex may have joined them
+/// in any order, and with a person's.
 fn see_prompt(typed: &[std::sync::Arc<TypedText>], text: &str) {
     let mut awaited: Vec<_> = typed.iter().filter(|turn| turn.seen() != Seen::TakenUp).collect();
     awaited.iter().for_each(|turn| turn.see(Seen::Awaited));
@@ -583,9 +584,9 @@ mod tests {
         tells: bool,
         /// Hooks heard whose activity is not recorded yet.
         unrecorded: VecDeque<(AgentActivity, &'static str)>,
-        /// The prompts still to be submitted to it, each the turns it holds, by their index: its brief,
-        /// which holds none, then those typed.
-        given: VecDeque<Vec<usize>>,
+        /// The prompts still to be submitted to it, each what it holds: its brief, nothing; then the
+        /// turns typed, by their index, and a person's words, `None`.
+        given: VecDeque<Vec<Option<usize>>>,
         in_turn: bool,
         /// Each turn submitted, and whether it was taken up.
         turns: Vec<(Submission, bool)>,
@@ -612,18 +613,21 @@ mod tests {
                     let waiting = self.turns.iter().map(|(turn, _)| turn).filter(|turn| !view.took_up(turn)).map(|turn| turn.prompt).max();
                     let text = self.facts.typed("launch", &Self::text(self.turns.len()));
                     let turn = self.facts.get("launch").submission(Some(&view), self.now, Some(self.now), waiting, text);
-                    self.given.push_back(vec![self.turns.len()]);
+                    self.given.push_back(vec![Some(self.turns.len())]);
                     self.turns.push((turn, false));
                 }
                 Step::TakeUp => {
                     let Some(given) = self.given.pop_front() else { return };
                     self.in_turn = true;
                     self.facts.hook("launch", self.now);
-                    let text =
-                        if briefed { given.iter().map(|turn| Self::text(*turn)).collect::<Vec<_>>().join("\n") } else { "brief".into() };
+                    let text = if briefed {
+                        given.iter().map(|given| given.map_or("go\non".into(), Self::text)).collect::<Vec<_>>().join("\n")
+                    } else {
+                        "brief".into()
+                    };
                     self.facts.prompt_submit("launch", self.now, self.tells.then_some(text.as_str()));
                     self.unrecorded.push_back((AgentActivity::Working, "UserPromptSubmit"));
-                    given.into_iter().for_each(|turn| self.turns[turn].1 = true);
+                    given.into_iter().flatten().for_each(|turn| self.turns[turn].1 = true);
                 }
                 Step::Tool if self.in_turn => {
                     self.facts.hook("launch", self.now);
@@ -649,12 +653,7 @@ mod tests {
                     let next = self.given.remove(first + 1).expect("the next one typed");
                     self.given[first].extend(next);
                 }
-                Step::Person if self.tells && briefed => {
-                    self.in_turn = true;
-                    self.facts.hook("launch", self.now);
-                    self.facts.prompt_submit("launch", self.now, Some("go\non"));
-                    self.unrecorded.push_back((AgentActivity::Working, "UserPromptSubmit"));
-                }
+                Step::Person if self.tells => self.given.push_back(vec![None]),
                 _ => {}
             }
         }
@@ -674,16 +673,16 @@ mod tests {
         Record,
         /// A turn typed is dropped, or taken back by a person.
         Vanish,
-        /// A turn typed becomes one prompt with the next.
+        /// Something typed becomes one prompt with the next.
         Merge,
-        /// A person submits a prompt.
+        /// A person types too.
         Person,
     }
 
     // Behaviour (#5481, #5356): a turn is taken up once a prompt that holds it is submitted, and not by
     // the launch's brief, another turn, or their tools and stops. Where the harness says what each
-    // prompt was, that holds too when a typed turn vanishes or becomes one prompt with the next, and
-    // when a person submits one.
+    // prompt was, that holds too when a typed turn vanishes, or becomes one prompt with the next or
+    // with what a person typed.
     #[hegel::test(test_cases = 1000)]
     fn a_turn_is_taken_up_by_its_own_prompt_alone(tc: hegel::TestCase) {
         use Step::*;
