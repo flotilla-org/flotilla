@@ -16,7 +16,7 @@ use flotilla_schema::{Frozen, Kind, Ref, Text};
 use flotilla_state_machines::Resource;
 
 use super::{
-    reads::{indexed, keyed, latest, ReadError, Reading, StoreReads, View},
+    reads::{indexed, keyed, latest, view, ReadError, Reading, StoreReads, View},
     record_feed::RecordFeed,
     terminals::{agent_view, holder_vessel},
     EngineError, Lifecycles,
@@ -152,6 +152,25 @@ impl FeederRecords for EngineFeeders {
 
     fn of_vessel(&self, vessel: &str) -> Result<Vec<FeederRecord>, String> {
         self.records(&format!("of vessel {vessel}"), |read| indexed(read, &ProcessRequest::by_holder(&Holder::vessel(vessel))))
+    }
+
+    fn of_environment(&self, environment: &str) -> Result<Vec<FeederRecord>, String> {
+        // One environment's feeders may be of many convoys: one that does not read costs itself.
+        let query = ProcessRequest::by_environment(&Ref::new(environment.to_owned(), self.home()));
+        self.reads
+            .read(|read| {
+                let held = read.views().select::<_, Resource<Process>>(&query)?;
+                let mut records = Vec::with_capacity(held.found.len());
+                for found in held.found {
+                    match view(read, found).and_then(|view| record(read, view)) {
+                        Ok(launch) => records.push(launch),
+                        Err(error) if error.unreadable.is_some() => {}
+                        Err(error) => return Err(error),
+                    }
+                }
+                Ok(records)
+            })
+            .map_err(|error| format!("engine feeders in environment {environment}: {error}"))
     }
 
     fn live(&self) -> Result<Vec<FeederRecord>, String> {
