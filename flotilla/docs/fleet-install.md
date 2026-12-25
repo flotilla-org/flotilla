@@ -4,9 +4,10 @@ A host follows a release channel: `fleet-install follow <channel>` runs as its
 own user service and installs each generation the channel moves to (see
 [Release channels](#release-channels)). `scripts/fleet-install channel <channel>`
 installs what a channel names once, and `scripts/fleet-install <generation>`
-installs a named generation by hand, using the configured fleet reader
-credential. `scripts/fleet-install rollback` restores the previous verified
-generation and confirms its daemon's health as an install does; a daemon that
+installs a named generation by hand, from the source the follower's configuration
+names: Forgejo with the configured fleet reader credential, or the release store or
+directory of `source_url` or `source_dir`. `--from DIR` wins over it.
+`scripts/fleet-install rollback` restores the previous verified generation and confirms its daemon's health as an install does; a daemon that
 fails the confirmation leaves the rollback in place and exits non-zero, naming
 the refusal. `status` reports the current generation, what the followed channel
 names, and each host's interface versions.
@@ -130,8 +131,9 @@ install on the relay, `https://api.flotilla.work/i/<install>` (printed by
 `source_dir`: `<source_url>/channels/<channel>.json` and
 `<source_url>/packages/<generation>/<file>`. Every request carries
 `Authorization: Bearer <token>` from `source_token_file`; nothing reads Forgejo or
-ntfy. `source_url` is HTTPS (plain HTTP only to this host), and a configuration
-setting both `source_url` and `source_dir` is refused.
+ntfy. That holds for a generation named by hand too, with `--offline --start` or `--canary`
+as well: such a host needs no lab package token. `source_url` is HTTPS (plain HTTP only to
+this host), and a configuration setting both `source_url` and `source_dir` is refused.
 
 The wake is the install's relay stream, a websocket on `<source_url>/stream`
 filtered to this channel's moves (`source=release`, `subject_prefix=channel/<channel>`).

@@ -2203,7 +2203,7 @@ usage() {
   echo 'defaults: --min-free-bytes 5368709120 (5 GiB); --max-wait-seconds 600; ordinary confirmation 90 seconds' >&2
   echo 'channel NAME installs, once, the generation channel NAME names for this platform (the channel file is read from Forgejo with ~/.config/flotilla/fleet-channel-token); follow NAME runs as the fleet-follow user service and installs each generation the channel moves to' >&2
   echo 'rerun-canary, on the canary runner, probes again the generation its `from` channel names and moves `to` on a pass; FLEET_CANARY_IMAGE selects the crew image' >&2
-  echo '--from DIR installs a named generation from a pushed package directory (DIR/<generation>/generation.json and archive) instead of Forgejo; no package token is read' >&2
+  echo '--from DIR installs a named generation from a pushed package directory (DIR/<generation>/generation.json and archive) instead of the source fleet-follow.json names (Forgejo when it names none); no package token is read' >&2
   exit 2
 }
 
@@ -2265,6 +2265,7 @@ main() {
     [[ $# -eq 2 ]] || usage
     CANARY_ONLY=1
     PLATFORM="$(host_platform)"
+    use_follow_source
     install_generation "$2"
     return
   fi
@@ -2346,7 +2347,11 @@ main() {
     --prune) acquire_install_lock; prune_generations ;;
     rollback) rollback ;;
     -h|--help) usage ;;
-    *) install_generation "$1" ;;
+    *)
+      # A pushed directory given with --from is the source, whatever the follower's is.
+      [[ -n "$SOURCE_DIR" ]] || use_follow_source
+      install_generation "$1"
+      ;;
   esac
 }
 

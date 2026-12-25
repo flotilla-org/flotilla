@@ -111,8 +111,8 @@ rustfmt_check = rule(
 def sharded_rust_test(name, shards, rustc_flags, run_env, env = {}, target_compatible_with = [], **kwargs):
     """A `rust_test` run as `shards` tests side by side, for one that would
     take too long alone: its binary is built once, as `<name>-binary`, and
-    `<name>-1` to `<name>-<shards>` each run their part of the tests it lists
-    (buck2/rust_shard.py). `<name>` is all of them."""
+    `<name>-1` to `<name>-<shards>` each run their part of the tests it lists,
+    dealt out by their recorded times (buck2/rust_shard.py). `<name>` is all of them."""
     native.rust_binary(
         name = name + "-binary",
         env = env,
@@ -124,7 +124,7 @@ def sharded_rust_test(name, shards, rustc_flags, run_env, env = {}, target_compa
     for index, test in enumerate(tests):
         script_test(
             name = test,
-            cmd = ["{python}", "buck2/rust_shard.py", "{}/{}".format(index + 1, shards), "$(location :{}-binary)".format(name)],
+            cmd = ["{python}", "buck2/rust_shard.py", "root//{}:{}".format(native.package_name(), name), "{}/{}".format(index + 1, shards), "$(location :{}-binary)".format(name)],
             srcs = ["//buck2:rust_shard.py"],
             cwd = ".",
             # As the prelude runs a rust_test.

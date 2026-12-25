@@ -505,6 +505,19 @@ class SetupFleetHost(Host):
             self.assertIn(live["scope"], self.accept(described(publication), "--check"))
             self.assertEqual((self.files(), len(engine.ran)), (before, ran))
 
+    # A host described as taking no crews says so in daemon.toml, and --check tells the two apart
+    # both ways; described without it again, the key goes.
+    def test_a_host_is_closed_to_crews_as_described(self):
+        self.accept(self.host())
+        self.assertNotIn("takes_crews", tomllib.loads(self.daemon_toml.read_text()))
+        for described, other in ((self.host(takes_crews=False), self.host()), (self.host(), self.host(takes_crews=False))):
+            self.refuse(described, f"{self.daemon_toml} is not as described", arguments=("--check",))
+            self.accept(described)
+            self.accept(described, "--check")
+            self.assertEqual(tomllib.loads(self.daemon_toml.read_text()).get("takes_crews"), described.get("takes_crews"))
+            self.refuse(other, f"{self.daemon_toml} is not as described", arguments=("--check",))
+        self.refuse(self.host(takes_crews="no"), "takes_crews must be a bool")
+
     # What the operator adds beside the script's tables survives a change of description; an
     # instance that would go is refused, since environments may still be on it.
     def test_tables_it_does_not_manage_stay(self):

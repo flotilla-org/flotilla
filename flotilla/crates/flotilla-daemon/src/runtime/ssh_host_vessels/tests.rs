@@ -301,6 +301,7 @@ fn host(runner: Arc<dyn CommandRunner>) -> Host {
             docker_available: false,
             fearnought: false,
             max_vessels: None,
+            takes_crews: true,
         },
         environment_id: EnvironmentId::new(ENVIRONMENT),
         destination: "crew@b1".into(),

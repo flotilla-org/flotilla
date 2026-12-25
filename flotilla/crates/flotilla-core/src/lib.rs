@@ -8,6 +8,7 @@ pub mod host_identity;
 pub mod in_process;
 pub mod model;
 pub mod owner_calls;
+pub mod proven;
 pub(crate) mod repo_state;
 pub mod repository_inspection;
 pub mod resolve;

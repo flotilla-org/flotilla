@@ -142,6 +142,7 @@ pub(super) fn manual_profile(host_id: &str, docker_available: bool) -> LocalProv
         docker_available,
         fearnought: false,
         max_vessels: None,
+        takes_crews: true,
     }
 }
 

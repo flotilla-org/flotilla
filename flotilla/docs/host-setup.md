@@ -17,6 +17,9 @@ The description's format, with every key, is in `scripts/setup-fleet-host --help
 required key that is missing is refused by name. Tokens and keys are given as paths of
 files with mode 0600; the script never reads them.
 
+`takes_crews = false` in the description closes the host to crews of its own, as a fleet's home
+may be ([A host that takes no crews](configuration.md#a-host-that-takes-no-crews)).
+
 A file it did not write, or wrote for another fleet, is refused by name and left alone,
 unless it already says what is wanted. In a file it wrote, tables it does not manage
 (`[manifests]`, `[[blob_stores]]`, `[drydock.provider.*]`; drydock's `[registries]`) stay;
