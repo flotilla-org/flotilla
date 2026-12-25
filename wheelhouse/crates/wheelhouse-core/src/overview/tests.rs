@@ -3,10 +3,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use hegel::generators as gs;
 use hegel::TestCase;
 
-use super::scroller::{self, Extent, Range, Scroller};
 use super::*;
 use crate::presentation::{Presented, UNPLACED_WORKSPACES_SECTION};
 use crate::scaling_tests::{fleet, patch, text, Shape, CONFIG, PROVIDER};
+use crate::scroller::{self, Extent, Range, Scroller};
 use crate::sidebar::{Sidebar, Workspace};
 use crate::{tab_workspace_id, EntityRef, MetadataTarget, PlacementKey, PlacementSegment, WorkspaceId};
 

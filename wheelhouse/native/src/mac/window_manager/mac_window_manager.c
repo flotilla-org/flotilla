@@ -1021,6 +1021,7 @@ wm_window_open(Rng2F32 rect, WM_WindowFlags flags, String8 title)
   [window->ns_window setContentView:content_view];
   [content_view registerForDraggedTypes:@[NSPasteboardTypeFileURL, NSURLPboardType, NSFilenamesPboardType]];
   [content_view release];
+  mac_wm_add_touch_recognizer(window->ns_window);
   [window->ns_window setDelegate:window->delegate];
   [window->ns_window setReleasedWhenClosed:NO];
   [window->ns_window setAcceptsMouseMovedEvents:YES];
@@ -1492,6 +1493,7 @@ wm_window_popup_open(WM_Window owner_handle, U32 layer)
   [container addSubview:blur];
   [container addSubview:content_view positioned:NSWindowAbove relativeTo:blur];
   [panel setContentView:container];
+  mac_wm_add_touch_recognizer(panel);
   [container release];
   [content_view release];
   [blur release];
@@ -1759,6 +1761,8 @@ wm_get_events(Arena *arena, B32 wait)
                   timeout_us == max_U64 ? [NSDate distantFuture] :
                   [NSDate dateWithTimeIntervalSinceNow:(F64)timeout_us/1000000.0];
   B32 blocking = wait;
+  B32 was_pumping = mac_wm_state->pumping;
+  mac_wm_state->pumping = 1;
   for(;;)
   {
     U64 wait_begin_us = blocking ? now_time_us() : 0;
@@ -2013,6 +2017,8 @@ wm_get_events(Arena *arena, B32 wait)
     }
     limit = [NSDate distantPast];
   }
+  mac_wm_state->pumping = was_pumping;
+  mac_wm_take_touches(arena, &result);
   for(MAC_WM_Window *window = mac_wm_state->first_window; window != 0; window = window->next)
   {
     if(window->close_requested)

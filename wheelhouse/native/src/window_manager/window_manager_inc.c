@@ -22,6 +22,7 @@ WM_HookDecls
 # include "linux/window_manager/linux_wm_shared.c"
 #elif OS_MAC
 # include "mac/window_manager/mac_window_manager.c"
+# include "mac/window_manager/mac_touch.c"
 #else
 # error Window manager layer not implemented for this operating system.
 #endif

@@ -1432,6 +1432,37 @@ typedef struct BinnacleGrid BinnacleGrid;
 // Drawn as a space, advancing to the next tab stop.
 #define WH_TEXT_CLUSTER_TAB 64
 
+// A finger landed, moved, or lifted.
+#define WHEELHOUSE_TOUCH_BEGIN 0
+
+#define WHEELHOUSE_TOUCH_MOVE 1
+
+#define WHEELHOUSE_TOUCH_END 2
+
+// The pointer is at `x`, `y`.
+#define WHEELHOUSE_TOUCH_POINT 0
+
+#define WHEELHOUSE_TOUCH_PRESS 1
+
+#define WHEELHOUSE_TOUCH_RELEASE 2
+
+// As PRESS and RELEASE, of the right button.
+#define WHEELHOUSE_TOUCH_MENU_PRESS 3
+
+#define WHEELHOUSE_TOUCH_MENU_RELEASE 4
+
+// The content under `x`, `y` follows the finger by `dx`, `dy`.
+#define WHEELHOUSE_TOUCH_SCROLL 5
+
+// What is under `x`, `y` grows by `dx`: 0.1 is a tenth bigger.
+#define WHEELHOUSE_TOUCH_PINCH 6
+
+// The drag under way is off, and drops nothing.
+#define WHEELHOUSE_TOUCH_CANCEL 7
+
+// Nothing is under the pointer.
+#define WHEELHOUSE_TOUCH_LEAVE 8
+
 // Safe to use from several threads at once.
 typedef struct WhText WhText;
 
@@ -1477,6 +1508,9 @@ typedef struct WheelhouseSuite WheelhouseSuite;
 typedef struct WheelhouseTable WheelhouseTable;
 
 typedef struct WheelhouseTablesProvider WheelhouseTablesProvider;
+
+// One window's fingers. Places are in its points.
+typedef struct WheelhouseTouch WheelhouseTouch;
 
 // UTF-8 text, length-delimited (it may contain NUL). Input text is
 // borrowed for the call only; output text is borrowed from the object that
@@ -3895,6 +3929,32 @@ typedef struct {
   WhTextSegment *segments;
   size_t count;
 } WhTextSegments;
+
+typedef struct {
+  // WHEELHOUSE_TOUCH_POINT and the rest.
+  uint32_t kind;
+  float x;
+  float y;
+  float dx;
+  float dy;
+} WheelhouseTouchAct;
+
+// Acts in order, good until the next call on their WheelhouseTouch.
+typedef struct {
+  const WheelhouseTouchAct *v;
+  size_t count;
+} WheelhouseTouchActs;
+
+// What a finger landed on, or beside. Zeroed, it is content: a finger's
+// gestures there become what a mouse and a trackpad do.
+typedef struct {
+  // A boundary near it moves sideways, or up and down: a finger that
+  // moves that way drags it, held at `x`, `y`.
+  uint32_t moves_x;
+  uint32_t moves_y;
+  float x;
+  float y;
+} WheelhouseTouchUnder;
 
 
 
@@ -6556,6 +6616,35 @@ uint32_t wh_text_selection_rects(const WhTextLayout *layout,
 // A run id is (Block key, line, segment, generation). Returns 0 for a
 // malformed layout or a failed allocation.
 uint32_t wh_text_segments(const WhTextLayout *layout, WhTextAllocator alloc, WhTextSegments *out);
+
+WheelhouseTouch *wheelhouse_touch_create(void);
+
+void wheelhouse_touch_free(WheelhouseTouch *t);
+
+// A finger did `phase`, WHEELHOUSE_TOUCH_BEGIN and the rest. `under` counts
+// as it lands. `ignored` as it lands while a mouse button is down, which
+// keeps the pointer.
+WheelhouseTouchActs wheelhouse_touch_finger(WheelhouseTouch *t,
+                                            uint32_t phase,
+                                            uint64_t finger,
+                                            float x,
+                                            float y,
+                                            WheelhouseTouchUnder under,
+                                            uint32_t ignored,
+                                            uint64_t now_us);
+
+// The system took every finger back.
+WheelhouseTouchActs wheelhouse_touch_cancel(WheelhouseTouch *t);
+
+// Before each frame: a long press comes due, a glide goes on.
+WheelhouseTouchActs wheelhouse_touch_frame(WheelhouseTouch *t, uint64_t now_us);
+
+// When to build a frame though no finger moves, or 0.
+uint64_t wheelhouse_touch_due_us(const WheelhouseTouch *t, uint64_t now_us);
+
+// Whether a finger has the pointer: what a mouse does is left out until it
+// lifts.
+uint32_t wheelhouse_touch_down(const WheelhouseTouch *t);
 
 #ifdef __cplusplus
 }  // extern "C"

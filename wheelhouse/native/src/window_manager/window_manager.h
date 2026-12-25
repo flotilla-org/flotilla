@@ -139,10 +139,22 @@ typedef enum WM_EventKind
   // The modifiers held changed by a key that sends no press of its own
   // (macOS's Command): `modifiers` is what is held now.
   WM_EventKind_ModifiersChange,
+  // A finger on a screen: `touch_phase`, `finger` and `pos`. macOS only for
+  // now. Cancel ends every finger's touch.
+  WM_EventKind_Touch,
   WM_EventKind_PopupDismissed, // the compositor dismissed the owner's popup menu
   WM_EventKind_COUNT
 }
 WM_EventKind;
+
+typedef enum WM_TouchPhase
+{
+  WM_TouchPhase_Begin,
+  WM_TouchPhase_Move,
+  WM_TouchPhase_End,
+  WM_TouchPhase_Cancel,
+}
+WM_TouchPhase;
 
 typedef U32 WM_Modifiers;
 enum
@@ -212,6 +224,8 @@ struct WM_Event
   Vec2F32 pos;
   Vec2F32 delta;
   B32 scroll_is_precise;
+  WM_TouchPhase touch_phase;
+  U64 finger; // names it while it is down
   String8List strings;
 };
 

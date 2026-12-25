@@ -743,9 +743,11 @@ internal void uishell_jackstay_session_ui(UIShell_JackstayView *v,Rng2F32 rect)
     }
     for(UI_Event *event=0;ui_next_event(&event);) {
       if(event->kind==UI_EventKind_Scroll && inside) {
+        // A precise delta is in points, which the page then moves by.
+        F64 unit=event->scroll_is_precise?1.0:30.0;
         ft_input_event scroll={.kind=FT_INPUT_SCROLL,.geometry_revision=state.input.geometry.revision,
-          .pointer_x=input.x,.pointer_y=input.y,.x=event->delta_2f32.x/30.0,.y=event->delta_2f32.y/30.0,
-          .scroll_unit=FT_INPUT_SCROLL_LINE,.modifiers=uishell_jackstay_modifiers(event->modifiers)};
+          .pointer_x=input.x,.pointer_y=input.y,.x=event->delta_2f32.x/unit,.y=event->delta_2f32.y/unit,
+          .scroll_unit=event->scroll_is_precise?FT_INPUT_SCROLL_PIXEL:FT_INPUT_SCROLL_LINE,.modifiers=uishell_jackstay_modifiers(event->modifiers)};
         wh_js_send(v->session,&scroll);ui_eat_event(event);
       }
     }
